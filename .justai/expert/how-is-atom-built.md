@@ -71,13 +71,14 @@ the snapshot. Their HTTP API is not carried over. What they did is asked through
 
 ## What fast means
 
-Measured from the first version of the kernel, on one machine, with a million atoms:
+On one machine, with a million atoms. The kernel is measured against them with
+`bun bench/targets.ts`; `how-is-the-kernel-made.md` has the numbers.
 
-| Operation | Target |
-| --- | --- |
-| read an atom by id | under 1 ms |
-| list 100 children with the permission check | under 5 ms |
-| move a subtree of 10,000 atoms | under 100 ms |
+| Operation | Target | The kernel today |
+| --- | --- | --- |
+| read an atom by id | under 1 ms | 0.6 ms at worst, 7 µs on average |
+| list 100 children with the permission check | under 5 ms | 0.4 ms at worst |
+| move a subtree of 10,000 atoms | under 100 ms | 39 ms |
 
 ## Working rules
 
@@ -90,5 +91,6 @@ Measured from the first version of the kernel, on one machine, with a million at
 ## Related
 
 - `what-is-atom.md`
+- `how-is-the-kernel-made.md`
 - `where-is-atom-today.md`
 - `contract/the-contract-of-atom.md`

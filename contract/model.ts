@@ -70,15 +70,17 @@ export type ErrorCode =
   | "atom.name_required"
   | "atom.type_required"
   | "atom.cycle"
-  | "permission.unknown";
+  | "permission.unknown"
+  | "store.too_new";
 
 /** Every failure of the model has a name. Nothing fails by returning null. */
 export class AtomError extends Error {
   constructor(
     readonly code: ErrorCode,
-    message?: string,
+    /** What it was about: the id, the name, the place. */
+    readonly about?: string,
   ) {
-    super(message ?? code);
+    super(about ? `${code}: ${about}` : code);
     this.name = "AtomError";
   }
 }

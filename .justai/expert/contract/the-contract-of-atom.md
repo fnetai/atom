@@ -45,7 +45,7 @@ queries:
 # The contract of Atom
 
 What Atom does, written as rules. A rule has an id (`H7`), one sentence, and a test with
-the same id in `contract/rules/`. The kernel of this repository is whatever passes them.
+the same id in `contract/rules/`. The kernel of this repository (`src/kernel/`) passes them.
 
 The rules are written against one interface, `Model` (`contract/model.ts`). Anything that
 implements it can be put under them with `contract(subject)`.
@@ -70,7 +70,7 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | [The hierarchy](the-hierarchy.md) | H1 to H13 | `contract/rules/hierarchy.ts` |
 | [Permissions](permissions.md) | P1 to P9 | `contract/rules/permissions.ts` |
 | [The snapshot](the-snapshot.md) | S1 to S4 | `contract/rules/snapshot.ts` |
-| [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST9 | with the kernel |
+| [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST9 | `src/kernel/store.test.ts` (ST3 to ST6) |
 | [The registry](the-registry.md) | G1 to G8 | with the registry |
 | [Failures](failures.md) | | |
 | [Open](open-questions.md) | what is not decided | |

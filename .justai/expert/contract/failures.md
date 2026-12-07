@@ -26,6 +26,7 @@ queries:
   - "atom.type_required"
   - "atom.cycle"
   - "permission.unknown"
+  - "store.too_new"
 
   # Imperative/task forms
   - "Find the rule behind an error of Atom"
@@ -53,8 +54,10 @@ saying which rule was broken.
 | `atom.type_required` | a doc without a type | R3 |
 | `atom.cycle` | a move under itself | H11 |
 | `permission.unknown` | a permission that does not exist | P8 |
+| `store.too_new` | a store written by a newer Atom | ST4 |
 
 A read of something that is not there is `null`: that is an answer, not a failure.
 
-The list grows with the kernel (not permitted, a type that refuses its atom, a store that
-is too new). A name, once given, is not reused for something else.
+A failure carries its name and what it was about: `atom.name_taken: notes`.
+
+The list grows (not permitted, a type that refuses its atom). A name, once given, is not reused for something else.

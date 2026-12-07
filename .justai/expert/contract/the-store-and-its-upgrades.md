@@ -50,7 +50,8 @@ queries:
 
 # The store and its upgrades
 
-Decided for the new Atom; the tests come with the kernel. The aim of this chapter is one
+Decided for the new Atom. ST3 to ST6 are tested in `src/kernel/store.test.ts`; ST7 starts
+with the first release, ST8 with the export, ST9 with the second kind of store. The aim of this chapter is one
 sentence: **an upgrade of Atom never asks anyone to think about a database schema.**
 
 Atom already keeps that promise to the one who uses it: a new kind of thing is a new type

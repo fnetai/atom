@@ -12,9 +12,16 @@
 # So is the seed (seed/): the system atoms every Atom starts with. A question about a type,
 # a role or a permission of Atom is answered from the atom that defines it.
 #
+# So are the kernel (src/) and the measurement of it (bench/): a question about how Atom
+# does something is answered from the code that does it.
+#
 # Patterns match the file name and folders are searched already.
 sources:
   - dir: contract
+    patterns: ["*.ts"]
+  - dir: src
+    patterns: ["*.ts"]
+  - dir: bench
     patterns: ["*.ts"]
   - dir: seed
     patterns: ["*.yaml"]

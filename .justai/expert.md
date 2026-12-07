@@ -38,6 +38,7 @@ a hierarchy the user builds, and types, permissions and the system itself kept a
 | `what-is-atom.md` | the short definition, and the idea it is built on |
 | `how-is-atom-built.md` | Bun on its built-in modules, one repository, one process; where Flownet meets Atom; the old repositories as the reference |
 | `where-is-atom-today.md` | what exists, what does not, and the order it is built in |
+| `how-is-the-kernel-made.md` | the kernel: synchronous operations, one table, a subtree as a range, permissions in a few searches, the measurements |
 
 ## The contract
 

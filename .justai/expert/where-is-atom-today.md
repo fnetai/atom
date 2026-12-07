@@ -5,9 +5,10 @@ tags:
   - roadmap
 
 summary: |
-  Today Atom is its contract: the model written as rules with tests, checked against the old
-  Atom, and the seed. There is no kernel yet. It is built in this order: kernel, API and
-  sign-in, types, registry, gateway and running flows, orchestration, interface.
+  Today Atom is its contract (the model as rules with tests, checked against the old Atom),
+  the seed, and the kernel: atoms, hierarchy and permissions on a store in the process, which
+  passes the contract and meets its speed targets with a million atoms. There is no server
+  yet. Next: API and sign-in, types, registry, gateway and running flows, orchestration, interface.
 
 queries:
   # Questions
@@ -28,7 +29,8 @@ queries:
   - "Find out which part of Atom to work on next"
 
   # Symptoms
-  - "There is no src folder in the Atom repo"
+  - "There is no server in the Atom repo"
+  - "I cannot start Atom"
 ---
 
 # Where is Atom today?
@@ -38,14 +40,14 @@ queries:
 | The contract: record, hierarchy, permissions, snapshot, as rules with tests | exists; the 29 rules taken from the old Atom pass against it |
 | The seed: the system atoms every Atom starts with (`seed/system.yaml`) | exists, taken from the old Atom |
 | The oracle: the old Atom, to ask what it did | exists |
-| The kernel | not yet |
-| Everything after it | not yet |
+| The kernel: atoms, hierarchy, move, the seed, permissions, on a store in the process (`src/kernel/`) | exists; the 36 rules pass on it, and the targets are met with a million atoms (`how-is-the-kernel-made.md`) |
+| A server, sign-in, and everything after | not yet |
 
 ## The order
 
 | Step | Gives | Done when |
 | --- | --- | --- |
-| 1. Kernel | atoms, hierarchy, move, the seed, permissions, on a store in the process | the contract passes on it |
+| 1. Kernel (done) | atoms, hierarchy, move, the seed, permissions, on a store in the process | the contract passes on it |
 | 2. API and sign-in | an HTTP surface, sessions, failures with names | someone signs in and manages atoms with nothing else installed |
 | 3. Types | a type makes its atoms keep its rules | an atom that breaks them is refused |
 | 4. Registry | publishing and reading versions, keeping their files | the Flownet CLI publishes into Atom |
