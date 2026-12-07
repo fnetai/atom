@@ -13,7 +13,7 @@ inside it. It is written for [Bun](https://bun.com), on what Bun brings and noth
 
 | | |
 | --- | --- |
-| The contract: what Atom does, as rules with tests | here: [docs/contract](docs/contract/README.md) |
+| The contract: what Atom does, as rules with tests | here: [.justai/expert/contract](.justai/expert/contract/the-contract-of-atom.md) |
 | The kernel: atoms, hierarchy, permissions, on a store in the same process | next |
 | The API, sign-in, types, the registry, the gateway, running flows | after it |
 
@@ -27,7 +27,7 @@ bun run typecheck
 
 | Folder | |
 | --- | --- |
-| `docs/contract/` | the rules, in words |
+| `.justai/` | what this repository knows about itself: what Atom is, how it is built, and the rules, in words ([index](.justai/expert.md)) |
 | `contract/` | the rules, as tests, and the `Model` they are written against |
 | `seed/` | the system atoms every Atom starts with |
-| `oracle/` | the old Atom, to ask what it did ([oracle/README.md](oracle/README.md)) |
+| `oracle/` | the old Atom, to ask what it did |

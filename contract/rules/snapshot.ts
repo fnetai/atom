@@ -4,7 +4,7 @@ import { loadSnapshot, readSnapshot } from "../snapshot";
 
 export const seedFile = new URL("../../seed/system.yaml", import.meta.url).pathname;
 
-// docs/contract/snapshot.md
+// .justai/expert/contract/the-snapshot.md
 export function snapshotRules(subject: Subject) {
   chapter(subject, "snapshot", c => {
     c.rule("S1", "loading the seed puts every atom of it in the store, under the parent the file gives it", "old", async m => {

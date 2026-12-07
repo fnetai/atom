@@ -1,3 +1,46 @@
+---
+tags:
+  - atom
+  - contract
+  - registry
+  - packages
+  - versions
+  - flownet
+
+summary: |
+  The registry is where what Flownet builds is kept in Atom: packages, forms, flows, nodes and
+  resources, each under a scope, with versions. A version is published once under an exact
+  number and read by a number or a range. Rules G1 to G8, taken from reading the old API.
+
+queries:
+  # Questions
+  - "Where does Atom keep packages, forms, flows and nodes?"
+  - "How is a version published to Atom?"
+  - "Can a published version be changed?"
+  - "How does Atom pick a version from a range?"
+  - "Who owns a scope in Atom?"
+  - "Where are the files of a version kept?"
+
+  # Noun/keyword phrases
+  - "registry"
+  - "@scope/name"
+  - "fnet.flow fnet.form fnet.node fnet.package fnet.resource"
+  - "fnet.flow.version"
+  - "scope"
+  - "publish"
+  - "storage provider"
+  - "rules G1 to G8"
+
+  # Imperative/task forms
+  - "Publish a version of a flow to Atom"
+  - "Read the highest version in a range"
+  - "Understand the layout of the registry"
+
+  # Symptoms
+  - "version already exists"
+  - "a version is refused because it is not exact"
+---
+
 # The registry
 
 Where what Flownet builds is kept: packages, forms, flows, nodes, resources, each with its

@@ -1,3 +1,43 @@
+---
+tags:
+  - atom
+  - contract
+  - open
+  - design
+
+summary: |
+  What is not decided about Atom yet: what a type makes its atoms keep, whether a type can
+  change, whether a urn is unique, order and paging of lists, the shape of an id, a changed seed
+  atom, history, search, and what Atom asks of a flow it runs.
+
+queries:
+  # Questions
+  - "What is not decided about Atom yet?"
+  - "Does Atom check an atom against its type?"
+  - "What do doc.paths and config.validations of a type do?"
+  - "Does Atom keep a history of an atom?"
+  - "How does Atom search?"
+  - "In what order does Atom list atoms?"
+
+  # Noun/keyword phrases
+  - "open questions"
+  - "type system"
+  - "doc.paths"
+  - "config.validations"
+  - "extends"
+  - "id format"
+  - "history"
+  - "search"
+  - "paging"
+
+  # Imperative/task forms
+  - "See what is still to be designed in Atom"
+  - "Decide a design question of Atom"
+
+  # Symptoms
+  - "a type does not stop an atom that breaks its rules"
+---
+
 # Open
 
 Not decided. Each is settled in this folder, as rules, before code is written for it.

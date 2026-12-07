@@ -4,7 +4,7 @@ import { chapter, fails, names, unique, type Chapter, type Subject } from "../ru
 import { loadSnapshot, readSnapshot } from "../snapshot";
 import { seedFile } from "./snapshot";
 
-// docs/contract/permissions.md
+// .justai/expert/contract/permissions.md
 export function permissionRules(subject: Subject) {
   chapter(
     subject,

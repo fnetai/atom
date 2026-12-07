@@ -1,4 +1,4 @@
-// The contract, asked of the old Atom. Runs when ATOM_ORACLE_URL is set (see ./README.md).
+// The contract, asked of the old Atom. Runs when ATOM_ORACLE_URL is set (see .justai/expert/how-do-i-ask-the-old-atom-what-it-did.md).
 //
 // With ATOM_ORACLE_ASK_NEW=1 the old Atom is also asked about the rules of kind "new".
 // Those are expected to fail: the failures show where the new Atom differs from the old.

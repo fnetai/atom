@@ -1,0 +1,10 @@
+# What this repo tells the Flownet expert about itself.
+#
+# Everything under .justai/ is synced by fnetai/expert-sync: the index (expert.md) and the
+# documents in expert/. They say what Atom is, how it is built, where it stands, and the
+# contract: what Atom does, as rules with ids (expert/contract/).
+#
+# No source is declared yet. The code of the contract (contract/) and the seed (seed/) are
+# the first that belong here: a question about a rule is best answered with the test that
+# checks it. They are added when the repository is opened.
+sources: []

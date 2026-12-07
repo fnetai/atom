@@ -1,7 +1,7 @@
 import { expect } from "bun:test";
 import { chapter, fails, names, unique, type Subject } from "../rule";
 
-// docs/contract/hierarchy.md
+// .justai/expert/contract/the-hierarchy.md
 export function hierarchyRules(subject: Subject) {
   chapter(subject, "hierarchy", c => {
     c.rule("H1", "an atom without a parent is a root; a parent that is given has to exist", "old", async m => {

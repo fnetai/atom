@@ -1,7 +1,7 @@
 import { expect } from "bun:test";
 import { chapter, fails, unique, type Subject } from "../rule";
 
-// docs/contract/record.md
+// .justai/expert/contract/the-record.md
 export function recordRules(subject: Subject) {
   chapter(subject, "record", c => {
     c.rule("R1", "an atom has an id, a parent, a doc, a config, a urn, and when and by whom", "old", async m => {

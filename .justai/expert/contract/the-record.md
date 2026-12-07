@@ -1,3 +1,47 @@
+---
+tags:
+  - atom
+  - contract
+  - record
+  - doc
+  - model
+
+summary: |
+  Atom has one kind of record, the atom: an id, a parent, a doc (a JSON object whose name and
+  type are the atom's name and type), a config, a urn, and when and by whom. Rules R1 to R10.
+
+queries:
+  # Questions
+  - "What is an atom?"
+  - "Which fields does an atom have?"
+  - "Where are the name and the type of an atom kept?"
+  - "How do I rename an atom?"
+  - "What is the urn of an atom?"
+  - "What is the difference between doc and config?"
+
+  # Noun/keyword phrases
+  - "atom record"
+  - "doc.name"
+  - "doc.type"
+  - "doc.system"
+  - "urn"
+  - "config"
+  - "created_by updated_by"
+  - "rules R1 to R10"
+
+  # Imperative/task forms
+  - "Understand the record model of Atom"
+  - "Rename an atom"
+  - "Find an atom by its urn"
+  - "Update the doc of an atom"
+
+  # Symptoms
+  - "atom.name_required"
+  - "atom.type_required"
+  - "atom.not_found"
+  - "updated_at does not change after an update"
+---
+
 # The record
 
 There is one kind of record, the atom.

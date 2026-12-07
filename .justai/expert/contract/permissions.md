@@ -1,3 +1,53 @@
+---
+tags:
+  - atom
+  - contract
+  - permissions
+  - rbac
+  - roles
+  - groups
+
+summary: |
+  Who may do what in Atom is data: users, groups, roles, permissions and grants are atoms. An
+  atom is governed by the nearest atom on its path that has a grant list, itself included, and
+  that list decides alone. Rules P1 to P9.
+
+queries:
+  # Questions
+  - "How do permissions work in Atom?"
+  - "How do I give a user access to an atom?"
+  - "What is a grant list?"
+  - "Why can nobody see an atom I created?"
+  - "Do the permissions of a parent add to those of a child?"
+  - "How is a role made in Atom?"
+  - "How is a user added to a group in Atom?"
+
+  # Noun/keyword phrases
+  - "atom.rbac"
+  - "atom.rbac.user"
+  - "atom.rbac.group"
+  - "atom.role.permission"
+  - "atom.group.member"
+  - "role_id"
+  - "atom.get atom.list atom.create atom.edit atom.delete atom.share"
+  - "can(user, permission, atom)"
+  - "childrenAs"
+  - "rules P1 to P9"
+
+  # Imperative/task forms
+  - "Grant a role on an atom to a user"
+  - "Grant a role on an atom to a group"
+  - "Check whether a user holds a permission on an atom"
+  - "List the children a user may see"
+  - "Understand the permission rule of Atom"
+
+  # Symptoms
+  - "permission.unknown"
+  - "an atom is visible to nobody"
+  - "a user lost access after a grant list was added below"
+  - "the same atom is listed twice"
+---
+
 # Permissions
 
 Who may do what is data. Users, groups, roles, permissions and grants are atoms, and a

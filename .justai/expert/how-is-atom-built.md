@@ -1,0 +1,94 @@
+---
+tags:
+  - atom
+  - architecture
+  - bun
+  - flownet
+  - decisions
+
+summary: |
+  Atom is written for Bun, on Bun's built-in modules and nothing else, in one repository, as
+  one process with its store inside it. Its rules are code in the kernel, not in the database.
+  The kernel is not a Flownet project; Flownet makes the small applications that Atom keeps,
+  serves and runs. The earlier Atom repositories are the reference for the model, not the base
+  of the code.
+
+queries:
+  # Questions
+  - "How is Atom built?"
+  - "Why is Atom written for Bun?"
+  - "Does Atom have dependencies?"
+  - "Is Atom a Flownet project?"
+  - "How do Atom and Flownet work together?"
+  - "Why is Atom one repository?"
+  - "Does Atom need PostgreSQL, Redis or Keycloak?"
+  - "What happened to atom-api, atom-db and atom-gateway?"
+  - "How fast does Atom have to be?"
+
+  # Noun/keyword phrases
+  - "Atom architecture"
+  - "Bun built-in modules"
+  - "bun:sqlite"
+  - "Bun.SQL"
+  - "one process"
+  - "built-in gateway"
+  - "kernel"
+  - "atom-api atom-db atom-gateway atom-ui"
+  - "performance targets of Atom"
+
+  # Imperative/task forms
+  - "Decide whether something belongs in the kernel of Atom"
+  - "Add a capability to Atom without a dependency"
+  - "Understand where Flownet meets Atom"
+  - "Check a Bun API before using it in Atom"
+
+  # Symptoms
+  - "A change to Atom wants to add a package"
+  - "A rule of Atom is being written as a trigger or a view"
+---
+
+# How is Atom built?
+
+## The decisions
+
+| Decision | Because |
+| --- | --- |
+| **Bun, on its built-in modules only.** Atom has no runtime dependency. | One thing to install and to upgrade. What Bun brings (an HTTP server, SQLite, a SQL client, hashing, YAML, workers, a test runner, a compiler to one file) covers what Atom needs. |
+| **One repository, one process.** | The earlier Atom was four services and needed three more beside it. Most of what a request cost was the way between them. |
+| **The store is inside the process.** PostgreSQL is another store for many copies in a cloud, behind the same rules. | Local is the point: an Atom is a folder on a machine. |
+| **The rules are code in the kernel, not in the database.** | Two kinds of store have to obey the same rules, and a rule should be changed by changing code (`contract/the-store-and-its-upgrades.md`). |
+| **The kernel is not a Flownet project.** | Atom is the most critical piece and should not be bent to the shape of a build tool. Neither needs the other. |
+| **Flownet makes what Atom hosts.** Viewers, editors, forms, flows and services are built by Flownet, published into Atom's registry and attached to types and addresses. | Each does what it is for. |
+| **The gateway and the running of flows are parts of Atom**, not services beside it. | What an address serves is said by atoms; a flow that Atom runs is called without leaving the process when it can be. |
+| **Isolation is the job of the container**, not of the kernel. | Atom does not sandbox what it runs. |
+
+## The earlier Atom
+
+`atom-api`, `atom-db`, `atom-gateway` and `atom-ui` are the earlier Atom. They stay as they
+are and are read as the reference for the **model**: the record, the hierarchy, permissions,
+the snapshot. Their HTTP API is not carried over. What they did is asked through the oracle
+(`how-do-i-ask-the-old-atom-what-it-did.md`), not remembered.
+
+## What fast means
+
+Measured from the first version of the kernel, on one machine, with a million atoms:
+
+| Operation | Target |
+| --- | --- |
+| read an atom by id | under 1 ms |
+| list 100 children with the permission check | under 5 ms |
+| move a subtree of 10,000 atoms | under 100 ms |
+
+## Working rules
+
+- **Before a Bun API is used or ruled out, it is checked**: against the installed version and
+  the page for it (`https://bun.com/llms.txt` lists them). Bun moves fast.
+- **A built-in before a helper, a helper before a package.** A package needs a reason that is
+  written down.
+- **A behaviour is a rule first.** It gets an id, a sentence and a test in the contract, then code.
+
+## Related
+
+- `what-is-atom.md`
+- `where-is-atom-today.md`
+- `contract/the-contract-of-atom.md`

@@ -1,3 +1,50 @@
+---
+tags:
+  - atom
+  - contract
+  - store
+  - upgrade
+  - migration
+  - schema
+
+summary: |
+  An upgrade of Atom never asks anyone to think about a database schema. The rules live in the
+  kernel and not in the database, what is stored is one small table, what can be computed is
+  rebuilt and not migrated, an upgrade is automatic, forward only and whole, a copy is made
+  first, and every released format stays openable. Rules ST1 to ST8.
+
+queries:
+  # Questions
+  - "How is the database schema of Atom upgraded?"
+  - "Do I have to run migrations when I upgrade Atom?"
+  - "What happens to my data when I install a newer Atom?"
+  - "Can I go back after an upgrade of Atom?"
+  - "Why are the rules of Atom not in the database?"
+  - "How do I move Atom from one kind of store to another?"
+  - "Can I get all my atoms out of Atom?"
+
+  # Noun/keyword phrases
+  - "schema upgrade"
+  - "migration"
+  - "store version"
+  - "backup before upgrade"
+  - "derived indexes"
+  - "embedded store and PostgreSQL"
+  - "export all atoms"
+  - "rules ST1 to ST8"
+
+  # Imperative/task forms
+  - "Upgrade Atom to a newer version"
+  - "Go back to the store before an upgrade"
+  - "Decide whether a change needs a migration"
+  - "Add a field without a schema change"
+
+  # Symptoms
+  - "the store is newer than this Atom"
+  - "an upgrade stopped half way"
+  - "a schema change broke an installation"
+---
+
 # The store and its upgrades
 
 Decided for the new Atom; the tests come with the kernel. The aim of this chapter is one
@@ -19,4 +66,4 @@ atom, and nothing in the database changes. This chapter keeps it for Atom's own 
 
 The system atoms have their own upgrade, and it is not about the schema: a newer Atom
 loads its newer seed (S1 to S3). An atom of the seed that someone changed is a question
-that is still open (see [Open](open.md)).
+that is still open (see [Open](open-questions.md)).

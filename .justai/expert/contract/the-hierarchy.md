@@ -1,3 +1,49 @@
+---
+tags:
+  - atom
+  - contract
+  - hierarchy
+  - tree
+  - path
+  - move
+
+summary: |
+  Atoms form trees that the user builds. Any atom can hold others, names are unique among the
+  children of one parent, the path of an atom is the ids from its root down to itself, a move
+  carries everything below with it, and a remove takes everything below with it. Rules H1 to H13.
+
+queries:
+  # Questions
+  - "Can any atom have children?"
+  - "What is the path of an atom?"
+  - "What happens to the children when an atom is moved?"
+  - "What happens to the children when an atom is removed?"
+  - "Can two atoms have the same name?"
+  - "Can an atom be moved under itself?"
+
+  # Noun/keyword phrases
+  - "atom hierarchy"
+  - "parent_id"
+  - "path"
+  - "children"
+  - "subtree"
+  - "move"
+  - "root atom"
+  - "rules H1 to H13"
+
+  # Imperative/task forms
+  - "Move an atom to another parent"
+  - "Remove an atom and everything below it"
+  - "List the children of an atom"
+  - "Understand how Atom keeps a tree"
+
+  # Symptoms
+  - "atom.name_taken"
+  - "atom.parent_not_found"
+  - "atom.cycle"
+  - "two roots with the same name"
+---
+
 # The hierarchy
 
 Atoms form trees. The one who uses Atom builds them; Atom gives the way to build, not the

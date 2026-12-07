@@ -1,3 +1,50 @@
+---
+tags:
+  - atom
+  - contract
+  - snapshot
+  - seed
+  - import
+  - export
+
+summary: |
+  A snapshot is a set of atoms in a file that belongs to no store: ids are local to the file
+  and references are rewritten when it is loaded. The seed of Atom is one. Loading is repeatable:
+  the same file loaded again changes nothing. Rules S1 to S4.
+
+queries:
+  # Questions
+  - "What is a snapshot in Atom?"
+  - "What is the seed of Atom?"
+  - "How do the system atoms get into a new Atom?"
+  - "What is the format of seed/system.yaml?"
+  - "How are references between atoms kept in a snapshot?"
+  - "What do dependsOn and deferredDependsOn mean?"
+
+  # Noun/keyword phrases
+  - "snapshot"
+  - "seed/system.yaml"
+  - "version 0.1.1"
+  - "dependsOn"
+  - "deferredDependsOn"
+  - "ref: true"
+  - "deferred: true"
+  - "loadSnapshot"
+  - "readSnapshot"
+  - "rules S1 to S4"
+
+  # Imperative/task forms
+  - "Load the seed into a store"
+  - "Load a snapshot twice"
+  - "Write a reference to another atom in a snapshot"
+  - "Understand how a snapshot is loaded"
+
+  # Symptoms
+  - "Snapshot: the parent of an atom is not loaded"
+  - "Snapshot: the type of an atom is not in the snapshot"
+  - "a reference holds a number instead of an id"
+---
+
 # The snapshot
 
 A snapshot is a set of atoms written so that it belongs to no store. The seed of Atom
