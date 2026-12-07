@@ -1,0 +1,169 @@
+// The old Atom as a Model: its PostgreSQL schema (fnetai/atom-db, queries/default), used
+// the way its API (fnetai/atom-api) used it. It is here to answer one question: what did
+// the old Atom do? Nothing in the new Atom is built on it.
+//
+// It adds nothing to the old behaviour except names for its failures, and one
+// `distinct`: the old view returns an atom once for every role that gives the permission.
+
+import { SQL } from "bun";
+import { AtomError, type Atom, type AtomChange, type Id, type JsonObject, type Model, type NewAtom } from "../contract/model";
+
+interface Row {
+  id: string;
+  parent_id: string | null;
+  path: string;
+  name: string | null;
+  type: string | null;
+  system: boolean | null;
+  doc: JsonObject;
+  config: JsonObject | null;
+  urn: string | null;
+  created_at: Date;
+  updated_at: Date;
+  created_by?: string | null;
+  updated_by?: string | null;
+}
+
+const UNIQUE = "23505";
+const FOREIGN_KEY = "23503";
+
+export function openOracle(url: string): Model {
+  const sql = new SQL(url);
+
+  const toAtom = (row: Row): Atom => ({
+    id: row.id,
+    parent_id: row.parent_id,
+    path: row.path.split("."),
+    name: row.name ?? "",
+    type: row.type ?? "",
+    system: row.system === true,
+    doc: row.doc,
+    config: row.config,
+    urn: row.urn,
+    created_at: row.created_at.toISOString(),
+    updated_at: row.updated_at.toISOString(),
+    created_by: row.created_by ?? null,
+    updated_by: row.updated_by ?? null,
+  });
+
+  const named = (error: unknown): never => {
+    if (error instanceof SQL.PostgresError) {
+      if (error.errno === UNIQUE) throw new AtomError("atom.name_taken", error.message);
+      if (error.errno === FOREIGN_KEY) throw new AtomError("atom.parent_not_found", error.message);
+    }
+    throw error;
+  };
+
+  const get = async (id: Id): Promise<Atom | null> => {
+    const rows: Row[] = await sql`select * from atom where id = ${id}`;
+    return rows[0] ? toAtom(rows[0]) : null;
+  };
+
+  const existing = async (id: Id): Promise<Atom> => {
+    const atom = await get(id);
+    if (!atom) throw new AtomError("atom.not_found", id);
+    return atom;
+  };
+
+  const permissionId = async (name: string): Promise<Id> => {
+    const rows: { id: string }[] = await sql`
+      select a.id from atom a
+        join atom folder on folder.id = a.parent_id and folder.urn = 'permissions'
+      where a.type = 'atom.permission' and a.name = ${name}`;
+    if (!rows[0]) throw new AtomError("permission.unknown", name);
+    return rows[0].id;
+  };
+
+  return {
+    async create(atom: NewAtom, by?: Id) {
+      try {
+        const rows: Row[] = await sql`
+          insert into atom (id, parent_id, doc, config, urn, created_by, updated_by)
+          values (newhashid(), ${atom.parent_id}, ${atom.doc}, ${atom.config ?? null}, ${atom.urn ?? null}, ${by ?? null}, ${by ?? null})
+          returning *`;
+        return toAtom(rows[0]!);
+      } catch (error) {
+        return named(error);
+      }
+    },
+
+    get,
+
+    async child(parent_id, name) {
+      const rows: Row[] =
+        parent_id === null
+          ? await sql`select * from atom where parent_id is null and name = ${name}`
+          : await sql`select * from atom where parent_id = ${parent_id} and name = ${name}`;
+      return rows[0] ? toAtom(rows[0]) : null;
+    },
+
+    async children(parent_id) {
+      const rows: Row[] =
+        parent_id === null
+          ? await sql`select * from atom where parent_id is null order by name`
+          : await sql`select * from atom where parent_id = ${parent_id} order by name`;
+      return rows.map(toAtom);
+    },
+
+    async subtree(id) {
+      const rows: Row[] = await sql`select * from atom where path <@ (select path from atom where id = ${id}) order by path`;
+      return rows.map(toAtom);
+    },
+
+    async byUrn(urn) {
+      const rows: Row[] = await sql`select * from atom where urn = ${urn} limit 1`;
+      return rows[0] ? toAtom(rows[0]) : null;
+    },
+
+    async update(id, change: AtomChange, by?: Id) {
+      const now = await existing(id);
+      const doc = change.doc ?? now.doc;
+      const config = change.config === undefined ? now.config : change.config;
+      const urn = change.urn === undefined ? now.urn : change.urn;
+      try {
+        const rows: Row[] = await sql`
+          update atom set doc = ${doc}, config = ${config}, urn = ${urn}, updated_by = ${by ?? now.updated_by}
+          where id = ${id} returning *`;
+        return toAtom(rows[0]!);
+      } catch (error) {
+        return named(error);
+      }
+    },
+
+    async move(id, parent_id, by?: Id) {
+      const now = await existing(id);
+      try {
+        await sql`update atom set parent_id = ${parent_id}, updated_by = ${by ?? now.updated_by} where id = ${id}`;
+      } catch (error) {
+        return named(error);
+      }
+      return existing(id);
+    },
+
+    async remove(id) {
+      await existing(id);
+      const counted: { n: number }[] = await sql`select count(*)::int as n from atom where path <@ (select path from atom where id = ${id})`;
+      await sql`delete from atom where id = ${id}`;
+      return counted[0]!.n;
+    },
+
+    async can(user_id, permission, atom_id) {
+      const permission_id = await permissionId(permission);
+      const rows: { permitted: boolean }[] = await sql`select hasAtomPermission(${user_id}, ${permission_id}, ${atom_id}) as permitted`;
+      return rows[0]?.permitted === true;
+    },
+
+    async childrenAs(user_id, permission, parent_id) {
+      const permission_id = await permissionId(permission);
+      const rows: Row[] =
+        parent_id === null
+          ? await sql`select distinct on (id) * from atom_with_rbac where permission_id = ${permission_id} and user_id = ${user_id} and parent_id is null`
+          : await sql`select distinct on (id) * from atom_with_rbac where permission_id = ${permission_id} and user_id = ${user_id} and parent_id = ${parent_id}`;
+      return rows.map(toAtom).sort((a, b) => a.name.localeCompare(b.name));
+    },
+
+    async close() {
+      await sql.close();
+    },
+  };
+}

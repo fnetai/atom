@@ -1,0 +1,22 @@
+# The store and its upgrades
+
+Decided for the new Atom; the tests come with the kernel. The aim of this chapter is one
+sentence: **an upgrade of Atom never asks anyone to think about a database schema.**
+
+Atom already keeps that promise to the one who uses it: a new kind of thing is a new type
+atom, and nothing in the database changes. This chapter keeps it for Atom's own upgrades.
+
+| Rule | |
+| --- | --- |
+| ST1 | **The rules are in the kernel, not in the database.** Path, uniqueness, cascade and permissions are code. The store keeps and finds rows. So an embedded store on one machine and PostgreSQL in a cloud obey the same rules, and a change of a rule is a change of code. |
+| ST2 | **What is stored is small and stays.** One table of atoms with the fields of the record. A field of a doc is never a column. |
+| ST3 | **What can be computed is not an upgrade.** Indexes, search tables and whatever the kernel holds in memory are derived from the atoms. Atom can drop and rebuild them at any start; changing one is not a migration. |
+| ST4 | **The store knows its version.** A store carries the number of its format. Atom refuses a store that is newer than itself, by name, and never opens it for writing. |
+| ST5 | **An upgrade is automatic, forward only and whole.** Starting a newer Atom on an older store runs the steps between the two versions in one transaction. Either all of them hold or the store is as it was. |
+| ST6 | **Before an upgrade there is a copy.** For a store in a file, Atom writes a copy next to it before the first step, and says where. Going back is putting the copy in place. |
+| ST7 | **Every version that was released stays openable.** A store of each released format is kept in this repository, and a test opens each of them with the current Atom and puts it under the contract. |
+| ST8 | **Everything can leave.** All atoms, not only the system atoms, can be written as a snapshot and loaded into an empty store, of the same or of another kind. This is also the way from one kind of store to another. |
+
+The system atoms have their own upgrade, and it is not about the schema: a newer Atom
+loads its newer seed (S1 to S3). An atom of the seed that someone changed is a question
+that is still open (see [Open](open.md)).

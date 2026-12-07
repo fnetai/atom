@@ -1,0 +1,1492 @@
+version: 0.1.1
+atoms:
+  - id: '0'
+    parent_id: null
+    doc:
+      name: user.directories
+      type: atom.user.directory.folder
+      system: true
+    config: null
+    urn: userdirs
+    dependsOn: []
+    deferredDependsOn: []
+  - id: '1'
+    parent_id: null
+    doc:
+      name: system
+      type: atom.system.folder
+      system: true
+    config: null
+    urn: system
+    dependsOn: []
+    deferredDependsOn: []
+  - id: '2'
+    parent_id: '1'
+    doc:
+      name: types
+      type: atom.type.folder
+      system: true
+    config: null
+    urn: types
+    dependsOn:
+      - '1'
+    deferredDependsOn: []
+  - id: '3'
+    parent_id: '1'
+    doc:
+      name: rbac
+      type: atom.rbac.folder
+      system: true
+    config: null
+    urn: rbac
+    dependsOn:
+      - '1'
+    deferredDependsOn: []
+  - id: '4'
+    parent_id: '1'
+    doc:
+      name: groups
+      type: atom.group.folder
+      system: true
+    config: null
+    urn: groups
+    dependsOn:
+      - '1'
+    deferredDependsOn: []
+  - id: '5'
+    parent_id: '1'
+    doc:
+      name: roles
+      type: atom.role.folder
+      system: true
+    config: null
+    urn: roles
+    dependsOn:
+      - '1'
+    deferredDependsOn: []
+  - id: '6'
+    parent_id: '1'
+    doc:
+      name: services
+      type: atom.service.folder
+      system: true
+    config: null
+    urn: services
+    dependsOn:
+      - '1'
+    deferredDependsOn: []
+  - id: '7'
+    parent_id: '0'
+    doc:
+      name: '52'
+      type: atom.user.directory
+      system: true
+    config: null
+    urn: userdir/root
+    dependsOn:
+      - '0'
+      - '52'
+    deferredDependsOn: []
+  - id: '8'
+    parent_id: '1'
+    doc:
+      name: permissions
+      type: atom.permission.folder
+      system: true
+    config: null
+    urn: permissions
+    dependsOn:
+      - '1'
+    deferredDependsOn: []
+  - id: '9'
+    parent_id: '1'
+    doc:
+      name: applications
+      type: atom.application.folder
+      system: true
+    config: null
+    urn: apps
+    dependsOn:
+      - '1'
+    deferredDependsOn: []
+  - id: '10'
+    parent_id: '1'
+    doc:
+      name: users
+      type: atom.user.folder
+      system: true
+    config: null
+    urn: users
+    dependsOn:
+      - '1'
+    deferredDependsOn: []
+  - id: '11'
+    parent_id: '8'
+    doc:
+      name: system.list
+      type: atom.permission
+      system: true
+    config: null
+    urn: permission/system.list
+    dependsOn:
+      - '8'
+    deferredDependsOn: []
+  - id: '12'
+    parent_id: '8'
+    doc:
+      name: system.get
+      type: atom.permission
+      system: true
+    config: null
+    urn: permission/system.get
+    dependsOn:
+      - '8'
+    deferredDependsOn: []
+  - id: '13'
+    parent_id: '8'
+    doc:
+      name: system.delete
+      type: atom.permission
+      system: true
+    config: null
+    urn: permission/system.delete
+    dependsOn:
+      - '8'
+    deferredDependsOn: []
+  - id: '14'
+    parent_id: '8'
+    doc:
+      name: atom.get
+      type: atom.permission
+      system: true
+    config: null
+    urn: permission/atom.get
+    dependsOn:
+      - '8'
+    deferredDependsOn: []
+  - id: '15'
+    parent_id: '8'
+    doc:
+      name: atom.share
+      type: atom.permission
+      system: true
+    config: null
+    urn: permission/atom.share
+    dependsOn:
+      - '8'
+    deferredDependsOn: []
+  - id: '16'
+    parent_id: '8'
+    doc:
+      name: system.create
+      type: atom.permission
+      system: true
+    config: null
+    urn: permission/system.create
+    dependsOn:
+      - '8'
+    deferredDependsOn: []
+  - id: '17'
+    parent_id: '5'
+    doc:
+      name: viewer
+      type: atom.role
+      system: true
+    config: null
+    urn: role/viewer
+    dependsOn:
+      - '5'
+    deferredDependsOn: []
+  - id: '18'
+    parent_id: '5'
+    doc:
+      name: owner
+      type: atom.role
+      system: true
+    config: null
+    urn: role/owner
+    dependsOn:
+      - '5'
+    deferredDependsOn: []
+  - id: '19'
+    parent_id: '2'
+    doc:
+      name: atom.type
+      type: atom.type
+      system: true
+      extends: atom
+    config: null
+    urn: type/atom.type
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '20'
+    parent_id: '2'
+    doc:
+      name: atom.user.directory
+      type: atom.type
+      paths:
+        - ref: true
+          name: name
+          type: atom.user
+      system: true
+    config: null
+    urn: type/atom.user.directory
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '21'
+    parent_id: '2'
+    doc:
+      name: fnet.node.scope
+      type: atom.type
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '22'
+    parent_id: '2'
+    doc:
+      name: atom.permission
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.permission
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '23'
+    parent_id: '2'
+    doc:
+      name: fnet.form.scope
+      type: atom.type
+      system: true
+    config:
+      validations:
+        - type: type
+          childs:
+            - name: fnet.form
+          parents:
+            - name: fnet.form.service
+    urn: null
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '24'
+    parent_id: '2'
+    doc:
+      name: atom
+      type: atom.type
+      paths:
+        - name: name
+          type: string
+        - name: type
+          type: string
+        - name: system
+          type: bool
+          optional: true
+      system: true
+    config: null
+    urn: type/atom
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '25'
+    parent_id: '2'
+    doc:
+      name: atom.user.directory.folder
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.user.directory.folder
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '26'
+    parent_id: '2'
+    doc:
+      name: atom.user
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.user
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '27'
+    parent_id: '2'
+    doc:
+      name: fnet.flow.service
+      type: atom.type
+      system: true
+      extends: atom.service
+    config:
+      validations:
+        - type: type
+          childs:
+            - name: fnet.flow.scope
+          parents:
+            - name: atom.service.folder
+    urn: type/fnet.flow.service
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '28'
+    parent_id: '2'
+    doc:
+      name: atom.permission.folder
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.permission.folder
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '29'
+    parent_id: '2'
+    doc:
+      name: fnet.package.scope
+      type: atom.type
+      system: true
+    config:
+      validations:
+        - type: type
+          childs:
+            - name: fnet.package
+          parents:
+            - name: fnet.package.service
+    urn: null
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '30'
+    parent_id: '2'
+    doc:
+      name: fnet.package.version
+      type: atom.type
+      system: true
+    config:
+      validations:
+        - type: type
+          parents:
+            - name: fnet.package
+    urn: type/fnet.package.version
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '31'
+    parent_id: '2'
+    doc:
+      name: atom.type.folder
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.type.folder
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '32'
+    parent_id: '2'
+    doc:
+      name: fnet.node
+      type: atom.type
+      system: true
+    config: null
+    urn: type/fnet.node
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '33'
+    parent_id: '2'
+    doc:
+      name: atom.service.folder
+      type: atom.type
+      system: true
+    config:
+      validations:
+        - type: type
+          childs:
+            - name: atom.service
+    urn: type/atom.service.folder
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '34'
+    parent_id: '2'
+    doc:
+      name: fnet.node.version
+      type: atom.type
+      system: true
+    config:
+      validations:
+        - type: type
+          parents:
+            - name: fnet.node
+    urn: type/fnet.node.version
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '35'
+    parent_id: '2'
+    doc:
+      name: atom.role.permission
+      type: atom.type
+      paths:
+        - ref: true
+          name: name
+          type: atom.permission
+      system: true
+    config: null
+    urn: type/atom.role.permission
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '36'
+    parent_id: '2'
+    doc:
+      name: atom.role.folder
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.role.folder
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '37'
+    parent_id: '2'
+    doc:
+      name: fnet.flow.version
+      type: atom.type
+      system: true
+    config:
+      validations:
+        - type: type
+          parents:
+            - name: fnet.flow
+    urn: type/fnet.flow.version
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '38'
+    parent_id: '2'
+    doc:
+      name: fnet.form.version
+      type: atom.type
+      system: true
+    config:
+      validations:
+        - type: type
+          parents:
+            - name: fnet.form
+    urn: type/fnet.form.version
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '39'
+    parent_id: '2'
+    doc:
+      name: atom.role
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.role
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '40'
+    parent_id: '2'
+    doc:
+      name: fnet.form
+      type: atom.type
+      system: true
+    config: null
+    urn: type/fnet.form
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '41'
+    parent_id: '2'
+    doc:
+      name: atom.group.member
+      type: atom.type
+      paths:
+        - ref: true
+          name: name
+          type: atom.user
+      system: true
+    config: null
+    urn: type/atom.group.member
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '42'
+    parent_id: '2'
+    doc:
+      name: atom.rbac.user
+      type: atom.type
+      paths:
+        - ref: true
+          name: name
+          type: atom.user
+        - ref: true
+          name: role_id
+          type: atom.role
+      system: true
+    config: null
+    urn: type/atom.rbac.user
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '43'
+    parent_id: '2'
+    doc:
+      name: fnet.flow
+      type: atom.type
+      system: true
+    config: null
+    urn: type/fnet.flow
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '44'
+    parent_id: '9'
+    doc:
+      name: atom-gateway
+      type: atom.application
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '9'
+    deferredDependsOn: []
+  - id: '45'
+    parent_id: '2'
+    doc:
+      name: atom.rbac
+      type: atom.type
+      paths:
+        - ref: true
+          name: name
+          type: atom
+      system: true
+    config: null
+    urn: type/atom.rbac
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '46'
+    parent_id: '2'
+    doc:
+      name: atom.folder
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.folder
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '47'
+    parent_id: '2'
+    doc:
+      name: atom.system.folder
+      type: atom.type
+      system: true
+    config:
+      validations:
+        - type: count
+          count: 1
+          scope: global
+    urn: type/atom.system.folder
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '48'
+    parent_id: '2'
+    doc:
+      name: atom.rbac.folder
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.rbac.folder
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '49'
+    parent_id: '2'
+    doc:
+      name: atom.user.idp
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.user.idp
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '50'
+    parent_id: '5'
+    doc:
+      name: editor
+      type: atom.role
+      system: true
+    config: null
+    urn: role/editor
+    dependsOn:
+      - '5'
+    deferredDependsOn: []
+  - id: '51'
+    parent_id: '5'
+    doc:
+      name: public
+      type: atom.role
+      system: true
+    config: null
+    urn: role/public
+    dependsOn:
+      - '5'
+    deferredDependsOn: []
+  - id: '52'
+    parent_id: '10'
+    doc:
+      name: root
+      type: atom.user
+      system: true
+    config: null
+    urn: user/root
+    dependsOn:
+      - '10'
+    deferredDependsOn: []
+  - id: '53'
+    parent_id: '10'
+    doc:
+      name: guest
+      type: atom.user
+      system: true
+    config: null
+    urn: user/guest
+    dependsOn:
+      - '10'
+    deferredDependsOn: []
+  - id: '54'
+    parent_id: '2'
+    doc:
+      name: atom.group.folder
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.group.folder
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '55'
+    parent_id: '2'
+    doc:
+      name: fnet.node.service
+      type: atom.type
+      system: true
+      extends: atom.service
+    config:
+      validations:
+        - type: type
+          childs:
+            - name: fnet.node.scope
+          parents:
+            - name: atom.service.folder
+    urn: type/fnet.node.service
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '56'
+    parent_id: '2'
+    doc:
+      name: atom.group.member.folder
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.group.member.folder
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '57'
+    parent_id: '2'
+    doc:
+      name: fnet.flow.scope
+      type: atom.type
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '58'
+    parent_id: '2'
+    doc:
+      name: fnet.form.service
+      type: atom.type
+      system: true
+      extends: atom.service
+    config:
+      validations:
+        - type: type
+          childs:
+            - name: fnet.form.scope
+          parents:
+            - name: atom.service.folder
+    urn: type/fnet.form.service
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '59'
+    parent_id: '2'
+    doc:
+      name: atom.rbac.group
+      type: atom.type
+      paths:
+        - ref: true
+          name: name
+          type: atom.group
+        - ref: true
+          name: role_id
+          type: atom.role
+      system: true
+    config: null
+    urn: type/atom.rbac.group
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '60'
+    parent_id: '2'
+    doc:
+      name: atom.application
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.application
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '61'
+    parent_id: '2'
+    doc:
+      name: fnet.package
+      type: atom.type
+      system: true
+    config:
+      validations:
+        - type: type
+          childs:
+            - name: fnet.package.version
+          parents:
+            - name: fnet.package.scope
+    urn: type/fnet.package
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '62'
+    parent_id: '2'
+    doc:
+      name: fnet.package.service
+      type: atom.type
+      system: true
+      extends: atom.service
+    config:
+      validations:
+        - type: type
+          childs:
+            - name: fnet.package.scope
+          parents:
+            - name: atom.service.folder
+    urn: type/fnet.package.service
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '63'
+    parent_id: '2'
+    doc:
+      name: atom.user.idp.folder
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.user.idp.folder
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '64'
+    parent_id: '2'
+    doc:
+      name: atom.service
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.service
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '65'
+    parent_id: '2'
+    doc:
+      name: atom.user.folder
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.user.folder
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '66'
+    parent_id: '2'
+    doc:
+      name: atom.group
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.group
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '67'
+    parent_id: '2'
+    doc:
+      name: atom.gateway.path
+      type: atom.type
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '68'
+    parent_id: '9'
+    doc:
+      name: atom
+      type: atom.application
+      legacy:
+        schema_id: '113'
+        template_id: '112'
+      system: true
+    config:
+      paths:
+        - ref: true
+          name: legacy.schema_id
+          type: atom
+          deferred: true
+        - ref: true
+          name: legacy.template_id
+          type: atom
+          deferred: true
+    urn: app/atom
+    dependsOn:
+      - '9'
+    deferredDependsOn:
+      - '113'
+      - '112'
+  - id: '69'
+    parent_id: '6'
+    doc:
+      name: fnet.package
+      type: fnet.package.service
+      system: true
+    config: null
+    urn: service/fnet.package
+    dependsOn:
+      - '6'
+    deferredDependsOn: []
+  - id: '70'
+    parent_id: '6'
+    doc:
+      name: fnet.form
+      type: fnet.form.service
+      system: true
+    config: null
+    urn: service/fnet.form
+    dependsOn:
+      - '6'
+    deferredDependsOn: []
+  - id: '71'
+    parent_id: '6'
+    doc:
+      name: fnet.node
+      type: fnet.node.service
+      system: true
+    config: null
+    urn: service/fnet.node
+    dependsOn:
+      - '6'
+    deferredDependsOn: []
+  - id: '72'
+    parent_id: '6'
+    doc:
+      name: fnet.flow
+      type: fnet.flow.service
+      system: true
+    config: null
+    urn: service/fnet.flow
+    dependsOn:
+      - '6'
+    deferredDependsOn: []
+  - id: '73'
+    parent_id: '3'
+    doc:
+      name: '0'
+      type: atom.rbac
+      system: true
+    config: null
+    urn: rbac/userdirs
+    dependsOn:
+      - '3'
+      - '0'
+    deferredDependsOn: []
+  - id: '74'
+    parent_id: '3'
+    doc:
+      name: '1'
+      type: atom.rbac
+      system: true
+    config: null
+    urn: rbac/system
+    dependsOn:
+      - '3'
+      - '1'
+    deferredDependsOn: []
+  - id: '75'
+    parent_id: '4'
+    doc:
+      name: administrators
+      type: atom.group
+      system: true
+    config: null
+    urn: group/administrators
+    dependsOn:
+      - '4'
+    deferredDependsOn: []
+  - id: '76'
+    parent_id: '4'
+    doc:
+      name: unauthenticated
+      type: atom.group
+      system: true
+    config: null
+    urn: group/unauthenticated
+    dependsOn:
+      - '4'
+    deferredDependsOn: []
+  - id: '77'
+    parent_id: '8'
+    doc:
+      name: atom.edit
+      type: atom.permission
+      system: true
+    config: null
+    urn: permission/atom.edit
+    dependsOn:
+      - '8'
+    deferredDependsOn: []
+  - id: '78'
+    parent_id: '8'
+    doc:
+      name: atom.list
+      type: atom.permission
+      system: true
+    config: null
+    urn: permission/atom.list
+    dependsOn:
+      - '8'
+    deferredDependsOn: []
+  - id: '79'
+    parent_id: '2'
+    doc:
+      name: atom.storage.provider
+      type: atom.type
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '80'
+    parent_id: '2'
+    doc:
+      name: fnet.resource.service
+      type: atom.type
+      system: true
+      extends: atom.service
+    config: null
+    urn: null
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '81'
+    parent_id: '4'
+    doc:
+      name: authenticated
+      type: atom.group
+      system: true
+    config: null
+    urn: group/authenticated
+    dependsOn:
+      - '4'
+    deferredDependsOn: []
+  - id: '82'
+    parent_id: '2'
+    doc:
+      name: atom.application.folder
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.application.folder
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '83'
+    parent_id: '2'
+    doc:
+      name: fnet.resource.scope
+      type: atom.type
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '84'
+    parent_id: '2'
+    doc:
+      name: fnet.resource
+      type: atom.type
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '85'
+    parent_id: '6'
+    doc:
+      name: fnet.resource
+      type: fnet.resource.service
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '6'
+    deferredDependsOn: []
+  - id: '86'
+    parent_id: '2'
+    doc:
+      name: fnet.resource.version
+      type: atom.type
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '87'
+    parent_id: '8'
+    doc:
+      name: system.share
+      type: atom.permission
+      system: true
+    config: null
+    urn: permission/system.share
+    dependsOn:
+      - '8'
+    deferredDependsOn: []
+  - id: '88'
+    parent_id: '8'
+    doc:
+      name: system.edit
+      type: atom.permission
+      system: true
+    config: null
+    urn: permission/system.edit
+    dependsOn:
+      - '8'
+    deferredDependsOn: []
+  - id: '89'
+    parent_id: '8'
+    doc:
+      name: atom.delete
+      type: atom.permission
+      system: true
+    config: null
+    urn: permission/atom.delete
+    dependsOn:
+      - '8'
+    deferredDependsOn: []
+  - id: '90'
+    parent_id: '8'
+    doc:
+      name: atom.create
+      type: atom.permission
+      system: true
+    config: null
+    urn: permission/atom.create
+    dependsOn:
+      - '8'
+    deferredDependsOn: []
+  - id: '91'
+    parent_id: '18'
+    doc:
+      name: '87'
+      type: atom.role.permission
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '18'
+      - '87'
+    deferredDependsOn: []
+  - id: '92'
+    parent_id: '18'
+    doc:
+      name: '16'
+      type: atom.role.permission
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '18'
+      - '16'
+    deferredDependsOn: []
+  - id: '93'
+    parent_id: '18'
+    doc:
+      name: '13'
+      type: atom.role.permission
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '18'
+      - '13'
+    deferredDependsOn: []
+  - id: '94'
+    parent_id: '18'
+    doc:
+      name: '88'
+      type: atom.role.permission
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '18'
+      - '88'
+    deferredDependsOn: []
+  - id: '95'
+    parent_id: '18'
+    doc:
+      name: '77'
+      type: atom.role.permission
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '18'
+      - '77'
+    deferredDependsOn: []
+  - id: '96'
+    parent_id: '18'
+    doc:
+      name: '15'
+      type: atom.role.permission
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '18'
+      - '15'
+    deferredDependsOn: []
+  - id: '97'
+    parent_id: '18'
+    doc:
+      name: '11'
+      type: atom.role.permission
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '18'
+      - '11'
+    deferredDependsOn: []
+  - id: '98'
+    parent_id: '18'
+    doc:
+      name: '78'
+      type: atom.role.permission
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '18'
+      - '78'
+    deferredDependsOn: []
+  - id: '99'
+    parent_id: '74'
+    doc:
+      name: '75'
+      type: atom.rbac.group
+      system: true
+      role_id: '18'
+    config: null
+    urn: null
+    dependsOn:
+      - '74'
+      - '75'
+      - '18'
+    deferredDependsOn: []
+  - id: '100'
+    parent_id: '74'
+    doc:
+      name: '52'
+      type: atom.rbac.user
+      system: true
+      role_id: '18'
+    config: null
+    urn: null
+    dependsOn:
+      - '74'
+      - '52'
+      - '18'
+    deferredDependsOn: []
+  - id: '101'
+    parent_id: '73'
+    doc:
+      name: '52'
+      type: atom.rbac.user
+      system: true
+      role_id: '18'
+    config: null
+    urn: null
+    dependsOn:
+      - '73'
+      - '52'
+      - '18'
+    deferredDependsOn: []
+  - id: '102'
+    parent_id: '73'
+    doc:
+      name: '75'
+      type: atom.rbac.group
+      system: true
+      role_id: '18'
+    config: null
+    urn: null
+    dependsOn:
+      - '73'
+      - '75'
+      - '18'
+    deferredDependsOn: []
+  - id: '103'
+    parent_id: '44'
+    doc:
+      name: paths
+      type: atom.folder
+      system: true
+    config:
+      validations:
+        - type: type
+          childs:
+            - name: atom.gateway.path
+    urn: null
+    dependsOn:
+      - '44'
+    deferredDependsOn: []
+  - id: '104'
+    parent_id: '81'
+    doc:
+      name: members
+      type: atom.group.member.folder
+      system: true
+    config: null
+    urn: group/authenticated/members
+    dependsOn:
+      - '81'
+    deferredDependsOn: []
+  - id: '105'
+    parent_id: '75'
+    doc:
+      name: members
+      type: atom.group.member.folder
+      system: true
+    config: null
+    urn: group/administrators/members
+    dependsOn:
+      - '75'
+    deferredDependsOn: []
+  - id: '106'
+    parent_id: '76'
+    doc:
+      name: members
+      type: atom.group.member.folder
+      system: true
+    config: null
+    urn: group/unauthenticated/members
+    dependsOn:
+      - '76'
+    deferredDependsOn: []
+  - id: '107'
+    parent_id: '68'
+    doc:
+      name: legacy
+      type: atom.folder
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '68'
+    deferredDependsOn: []
+  - id: '108'
+    parent_id: '18'
+    doc:
+      name: '90'
+      type: atom.role.permission
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '18'
+      - '90'
+    deferredDependsOn: []
+  - id: '109'
+    parent_id: '18'
+    doc:
+      name: '12'
+      type: atom.role.permission
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '18'
+      - '12'
+    deferredDependsOn: []
+  - id: '110'
+    parent_id: '18'
+    doc:
+      name: '89'
+      type: atom.role.permission
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '18'
+      - '89'
+    deferredDependsOn: []
+  - id: '111'
+    parent_id: '18'
+    doc:
+      name: '14'
+      type: atom.role.permission
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '18'
+      - '14'
+    deferredDependsOn: []
+  - id: '112'
+    parent_id: '107'
+    doc:
+      name: entity-template
+      type: atom
+      entity:
+        atom:
+          doc:
+            name: null
+            type: atom
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '107'
+    deferredDependsOn: []
+  - id: '113'
+    parent_id: '107'
+    doc:
+      app:
+        links:
+          - as: /entity/atom
+            href: /entity/atom
+            title: Atom
+        search:
+          atom:
+            where:
+              OR:
+                - id:
+                    equals: null
+                - name:
+                    startsWith: null
+                - type:
+                    startsWith: null
+            orderBy:
+              updated_at: desc
+        columns:
+          atom:
+            - as: /entity/atom?where[parent_id]={id}
+              href: /entity/atom
+              icon: subright
+              type: link
+              field: action.atom.view
+              title: Atoms
+            - as: /entity/atom/{id}
+              href: /entity/atom/[id]
+              type: link
+              field: id
+              title: Id
+              value: '{id}'
+            - field: doc.name
+              title: Name
+            - field: doc.type
+              title: Type
+            - as: /entity/atom/create?parent_id={id}
+              href: /entity/atom/create
+              icon: add
+              type: link
+              field: action.atom
+              title: Add Atom
+            - as: /entity/atom?where[id]={parent_id}
+              href: /entity/atom
+              type: link
+              field: parent_id
+              title: Parent
+              value: '{parent_id}'
+            - field: doc.system
+              title: System
+        sections:
+          - atom
+      name: entity-schema
+      type: atom
+      entity:
+        atom:
+          title: Atom
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '107'
+    deferredDependsOn: []
+  - id: '114'
+    parent_id: '106'
+    doc:
+      name: '53'
+      type: atom.group.member
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '106'
+      - '53'
+    deferredDependsOn: []
+  - id: '115'
+    parent_id: '105'
+    doc:
+      name: '52'
+      type: atom.group.member
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '105'
+      - '52'
+    deferredDependsOn: []
