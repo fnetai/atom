@@ -11,7 +11,7 @@ summary: |
   An upgrade of Atom never asks anyone to think about a database schema. The rules live in the
   kernel and not in the database, what is stored is one small table, what can be computed is
   rebuilt and not migrated, an upgrade is automatic, forward only and whole, a copy is made
-  first, and every released format stays openable. Rules ST1 to ST8.
+  first, and every released format stays openable. Rules ST1 to ST9.
 
 queries:
   # Questions
@@ -31,7 +31,9 @@ queries:
   - "derived indexes"
   - "embedded store and PostgreSQL"
   - "export all atoms"
-  - "rules ST1 to ST8"
+  - "rules ST1 to ST9"
+  - "two requests at once"
+  - "unique index, lock, serializable transaction"
 
   # Imperative/task forms
   - "Upgrade Atom to a newer version"
@@ -42,6 +44,7 @@ queries:
   # Symptoms
   - "the store is newer than this Atom"
   - "an upgrade stopped half way"
+  - "two atoms with the same name under one parent after concurrent requests"
   - "a schema change broke an installation"
 ---
 
@@ -55,7 +58,7 @@ atom, and nothing in the database changes. This chapter keeps it for Atom's own 
 
 | Rule | |
 | --- | --- |
-| ST1 | **The rules are in the kernel, not in the database.** Path, uniqueness, cascade and permissions are code. The store keeps and finds rows. So an embedded store on one machine and PostgreSQL in a cloud obey the same rules, and a change of a rule is a change of code. |
+| ST1 | **The kernel defines every rule; the store may help to keep it.** Path, uniqueness, cascade and permissions are stated once, in the kernel and in the contract, and a change of a rule is a change of code. A rule about more than one row (a name among its siblings, the paths of a subtree in a move, a remove with everything below) has to hold when two requests arrive at once. An embedded store keeps it by running one operation as one transaction on one thread. A store that several kernels share has to back it with what it offers: a unique index, a lock, a serializable transaction. |
 | ST2 | **What is stored is small and stays.** One table of atoms with the fields of the record. A field of a doc is never a column. |
 | ST3 | **What can be computed is not an upgrade.** Indexes, search tables and whatever the kernel holds in memory are derived from the atoms. Atom can drop and rebuild them at any start; changing one is not a migration. |
 | ST4 | **The store knows its version.** A store carries the number of its format. Atom refuses a store that is newer than itself, by name, and never opens it for writing. |
@@ -63,6 +66,7 @@ atom, and nothing in the database changes. This chapter keeps it for Atom's own 
 | ST6 | **Before an upgrade there is a copy.** For a store in a file, Atom writes a copy next to it before the first step, and says where. Going back is putting the copy in place. |
 | ST7 | **Every version that was released stays openable.** A store of each released format is kept in this repository, and a test opens each of them with the current Atom and puts it under the contract. |
 | ST8 | **Everything can leave.** All atoms, not only the system atoms, can be written as a snapshot and loaded into an empty store, of the same or of another kind. This is also the way from one kind of store to another. |
+| ST9 | **Every kind of store passes the same contract, also under load.** The rules run against each store Atom can use, and with them a test that sends the same create and the same move from two connections at once: one succeeds, the other fails by name, and the tree is whole. |
 
 The system atoms have their own upgrade, and it is not about the schema: a newer Atom
 loads its newer seed (S1 to S3). An atom of the seed that someone changed is a question

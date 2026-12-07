@@ -50,7 +50,7 @@ What Atom does, as rules. Each rule has an id, one sentence, and a test with the
 | `contract/the-hierarchy.md` | parents, names, the path, move and remove (H1 to H13) |
 | `contract/permissions.md` | users, groups, roles and grants as atoms; the nearest grant list decides (P1 to P9) |
 | `contract/the-snapshot.md` | the file format of a set of atoms, references, the seed, loading (S1 to S4) |
-| `contract/the-store-and-its-upgrades.md` | upgrades without a schema to think about (ST1 to ST8) |
+| `contract/the-store-and-its-upgrades.md` | upgrades without a schema to think about (ST1 to ST9) |
 | `contract/the-registry.md` | packages, forms, flows and nodes with their versions (G1 to G8) |
 | `contract/failures.md` | the names of the failures |
 | `contract/open-questions.md` | what is not decided |

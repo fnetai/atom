@@ -70,7 +70,7 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | [The hierarchy](the-hierarchy.md) | H1 to H13 | `contract/rules/hierarchy.ts` |
 | [Permissions](permissions.md) | P1 to P9 | `contract/rules/permissions.ts` |
 | [The snapshot](the-snapshot.md) | S1 to S4 | `contract/rules/snapshot.ts` |
-| [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST8 | with the kernel |
+| [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST9 | with the kernel |
 | [The registry](the-registry.md) | G1 to G8 | with the registry |
 | [Failures](failures.md) | | |
 | [Open](open-questions.md) | what is not decided | |

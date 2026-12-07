@@ -8,7 +8,7 @@ tags:
 
 summary: |
   Atom is written for Bun, on Bun's built-in modules and nothing else, in one repository, as
-  one process with its store inside it. Its rules are code in the kernel, not in the database.
+  one process with its store inside it. Its rules are defined in the kernel, not in the database.
   The kernel is not a Flownet project; Flownet makes the small applications that Atom keeps,
   serves and runs. The earlier Atom repositories are the reference for the model, not the base
   of the code.
@@ -56,7 +56,7 @@ queries:
 | **Bun, on its built-in modules only.** Atom has no runtime dependency. | One thing to install and to upgrade. What Bun brings (an HTTP server, SQLite, a SQL client, hashing, YAML, workers, a test runner, a compiler to one file) covers what Atom needs. |
 | **One repository, one process.** | The earlier Atom was four services and needed three more beside it. Most of what a request cost was the way between them. |
 | **The store is inside the process.** PostgreSQL is another store for many copies in a cloud, behind the same rules. | Local is the point: an Atom is a folder on a machine. |
-| **The rules are code in the kernel, not in the database.** | Two kinds of store have to obey the same rules, and a rule should be changed by changing code (`contract/the-store-and-its-upgrades.md`). |
+| **The kernel defines every rule; the store may help to keep it.** | Two kinds of store have to obey the same rules, and a rule should be changed by changing code. Where several kernels share one store, the store backs the rules that are about more than one row (`contract/the-store-and-its-upgrades.md`). |
 | **The kernel is not a Flownet project.** | Atom is the most critical piece and should not be bent to the shape of a build tool. Neither needs the other. |
 | **Flownet makes what Atom hosts.** Viewers, editors, forms, flows and services are built by Flownet, published into Atom's registry and attached to types and addresses. | Each does what it is for. |
 | **The gateway and the running of flows are parts of Atom**, not services beside it. | What an address serves is said by atoms; a flow that Atom runs is called without leaving the process when it can be. |
