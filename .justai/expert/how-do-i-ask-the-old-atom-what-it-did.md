@@ -55,6 +55,10 @@ bun run oracle:down     # removes the container and what was in it
 
 `ATOM_DB_DIR` names the checkout when it is somewhere else.
 
+`fnetai/atom-db` is the earlier Atom and is not public. Without it the oracle cannot be
+started; `bun test` then runs the contract against what is in this repository only, and says
+that the old Atom was not asked.
+
 ## Old or new?
 
 To learn whether the old Atom keeps a rule, ask it about the rules of kind new as well:

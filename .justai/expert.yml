@@ -1,10 +1,20 @@
 # What this repo tells the Flownet expert about itself.
 #
-# Everything under .justai/ is synced by fnetai/expert-sync: the index (expert.md) and the
-# documents in expert/. They say what Atom is, how it is built, where it stands, and the
-# contract: what Atom does, as rules with ids (expert/contract/).
+# Everything under .justai/ is synced by fnetai/expert-sync into the `flownet` dataset (the
+# action's default, so no `dataset:` line): the index (expert.md) and the documents in
+# expert/. They say what Atom is, how it is built, where it stands, and the contract: what
+# Atom does, as rules with ids (expert/contract/).
 #
-# No source is declared yet. The code of the contract (contract/) and the seed (seed/) are
-# the first that belong here: a question about a rule is best answered with the test that
-# checks it. They are added when the repository is opened.
-sources: []
+# The code of the contract is synced as well: the Model the rules are written against, the
+# snapshot loader, and the rules as tests (contract/). A question about a rule can then be
+# answered with the test that checks it.
+#
+# So is the seed (seed/): the system atoms every Atom starts with. A question about a type,
+# a role or a permission of Atom is answered from the atom that defines it.
+#
+# Patterns match the file name and folders are searched already.
+sources:
+  - dir: contract
+    patterns: ["*.ts"]
+  - dir: seed
+    patterns: ["*.yaml"]
