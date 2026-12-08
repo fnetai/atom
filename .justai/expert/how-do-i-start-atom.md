@@ -46,6 +46,8 @@ queries:
   - "GET /health"
   - "port 4280"
   - "src/server"
+  - "src/server/atoms.ts"
+  - "who asks a request before sign-in"
 
   # Imperative/task forms
   - "Start Atom on this machine"
@@ -123,7 +125,8 @@ too, as `Host` carries it: `ATOM_ORIGIN=https://atom.example.org` and
 when sign-in is built.
 
 What `ATOM_FRONT`, `ATOM_ORIGIN` and `ATOM_ORIGINS` decide comes with sign-in and the
-requests about atoms; today they are read and checked, and Atom does not start when one of
+requests that change atoms; no answer carries `Access-Control-*` yet. Today they are read
+and checked, and Atom does not start when one of
 them cannot be.
 
 ## The key of the installation
@@ -206,6 +209,8 @@ up and its store does not answer.
 | `src/server/settings.ts` | the start settings (A47) and the name of the key file (A37) |
 | `src/server/key.ts` | finding, making and checking the key (A37, A45) |
 | `src/server/serve.ts` | `Bun.serve` on each address, the `Host` check, how an answer and a failure look |
+| `src/server/atoms.ts` | the requests about atoms that read (W1 to W4, W7, W14, W15) |
+| `src/server/asker.ts` | who asks a request: the guest, until sign-in is built (A1) |
 | `src/server/start.ts` | the order of a start, and the seed (A52) |
 | `src/server/main.ts` | `bun run start` |
 

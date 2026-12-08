@@ -8,8 +8,9 @@ summary: |
   Today Atom is its contract (the model as rules with tests, checked against the old Atom),
   the seed, and the kernel: atoms, hierarchy and permissions on a store in the process, which
   passes the contract and meets its speed targets with a million atoms. The server starts,
-  keeps the key of its store, answers this machine only and says whether it is up; signing
-  in and the requests about atoms come next. Then types, registry, gateway and running
+  keeps the key of its store, answers this machine only, says whether it is up, and answers
+  the requests about atoms that read, as the guest; signing in and the requests that change
+  atoms come next. Then types, registry, gateway and running
   flows, orchestration, interface.
 
 queries:
@@ -34,7 +35,8 @@ queries:
   - "Find out which part of Atom to work on next"
 
   # Symptoms
-  - "The Atom server answers only /health"
+  - "Every atom answers 404 over HTTP"
+  - "Can I read atoms over HTTP yet?"
   - "I cannot start Atom"
 ---
 

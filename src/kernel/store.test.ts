@@ -234,6 +234,17 @@ describe("kernel: store", () => {
     });
     expect(names).toEqual(["kept", "kept"]);
     expect(reader.get(id)!.name).toBe("changed");
+
+    // For reads only: a write inside is refused by name, also inside a transaction inside it,
+    // and what fails in it leaves with its name, or as it came.
+    expect(codeOf(() => reader.reading(() => reader.update(id, { config: null })))).toBe("input.invalid");
+    expect(codeOf(() => reader.reading(() => reader.transaction(() => reader.remove(id))))).toBe("input.invalid");
+    expect(reader.get(id)).not.toBeNull();
+    expect(codeOf(() => reader.reading(() => reader.children(null, { limit: 0 })))).toBe("page.invalid");
+    const mine = new Error("mine");
+    expect(() => reader.reading(() => { throw mine; })).toThrow(mine);
+    // A write after a reading is a write again.
+    expect(reader.update(id, { config: null }).id).toBe(id);
     writer.close();
     reader.close();
   });
@@ -840,6 +851,7 @@ describe("kernel: store", () => {
       () => open.can(user, "atom.get", atom.id),
       () => open.childrenAs(user, "atom.get", null),
       () => open.transaction(() => 1),
+      () => open.reading(() => 1),
     ]) {
       expect(codeOf(work)).toBe("store.too_new");
     }
@@ -869,6 +881,7 @@ describe("kernel: store", () => {
       () => kernel.can(user, "atom.get", id),
       () => kernel.childrenAs(user, "atom.get", null),
       () => kernel.transaction(() => 1),
+      () => kernel.reading(() => 1),
       () => kernel.pragma("synchronous"),
     ]) {
       expect(codeOf(work)).toBe("store.closed");

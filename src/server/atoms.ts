@@ -39,10 +39,17 @@ function shown(atom: Atom): Response {
   return answer(atom, 200, { ETag: `"${atom.revision}"` });
 }
 
-/** W3, W14: an atom the one who asks may read, and that a request may name; else null. */
+/**
+ * W3, W14: an atom the one who asks may read, and that a request may name; else null. An
+ * atom that is not there costs the same asking as one that is (the folders looked up, a
+ * permission asked), so that how long the answer takes says as little as the answer.
+ */
 function readable(kernel: Kernel, asker: Asker, atom: Atom | null): Atom | null {
-  if (atom === null || out(kernel).ofReach(atom)) return null;
-  return kernel.can(asker.user, "atom.get", atom.id) ? atom : null;
+  const hidden = out(kernel);
+  const asked = atom ?? kernel.byUrn("system");
+  const allowed = asked !== null && kernel.can(asker.user, "atom.get", asked.id);
+  if (atom === null || hidden.ofReach(atom)) return null;
+  return allowed ? atom : null;
 }
 
 function one(kernel: Kernel, asker: Asker, atom: Atom | null): Response {

@@ -179,6 +179,8 @@ export class Kernel {
   readonly #marks: Marks;
   readonly #inOne: ReturnType<Database["transaction"]>;
   #closed = false;
+  /** How deep in `reading` the kernel is: a write there is refused. */
+  #readings = 0;
 
   readonly #formatNow: Statement<{ user_version: number }, []>;
   readonly #get: Statement<Row, [string]>;
@@ -290,10 +292,18 @@ export class Kernel {
   /**
    * Several reads answered from one state of the store, as each read alone is: what one of
    * them says still holds for the next. Takes no lock for writing; inside a transaction it
-   * is part of it.
+   * is part of it. For reads only: a write inside it is refused with `input.invalid`, as
+   * it could neither wait for another Atom (ST11) nor see what was written since it began.
    */
   reading<T>(work: () => T): T {
-    return this.#reading(work);
+    return this.#reading(() => {
+      this.#readings++;
+      try {
+        return work();
+      } finally {
+        this.#readings--;
+      }
+    });
   }
 
   create(atom: NewAtom, by?: Id): Atom {
@@ -726,6 +736,7 @@ export class Kernel {
   /** What an operation checks and what it writes, as one; inside another, as a part that holds or goes as a whole. */
   #writing<T>(work: () => T): T {
     return this.#asking(() => {
+      if (this.#readings > 0) throw new AtomError("input.invalid", "a write inside a reading");
       const inside = this.#db.inTransaction;
       return this.#inOne.immediate(() => {
         if (!inside) this.#current();

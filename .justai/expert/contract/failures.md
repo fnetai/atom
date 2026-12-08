@@ -72,7 +72,7 @@ saying which rule was broken.
 
 | Name | When | Rule |
 | --- | --- | --- |
-| `atom.not_found` | a change to an atom that is not there | R9 |
+| `atom.not_found` | a change to an atom that is not there; over HTTP also a read of one, or of one the user may not read (`404`) | R9, W3 |
 | `atom.parent_not_found` | a parent that is not there | H1, H10 |
 | `atom.name_taken` | a name that a sibling has | H2, H9, H13 |
 | `atom.urn_taken` | a urn that another atom has | R11 |
@@ -96,7 +96,7 @@ saying which rule was broken.
 | `store.closed` | an operation on an Atom that was closed | ST13 |
 | `store.failed` | the store, or the system about one of its files, could not do what it was asked: a file that is not a store, a folder that is not there, a full disk, an upgrade step that failed, a copy that could not be written, an older store that holds what this Atom does not allow, a path the system cannot take. What it said is in the failure | ST4, ST5, ST16, ST17 |
 
-The server's own, of how Atom starts and of what it answers before a request is looked at:
+The server's own, of how Atom starts and of what it answers about a request:
 
 | Name | When | Rule |
 | --- | --- | --- |
@@ -108,7 +108,9 @@ The server's own, of how Atom starts and of what it answers before a request is 
 | `permission.denied` | a request about an atom the user may see and may not do: `403`, with the permission that was asked for | W4 |
 | `server.failed` | something without a name of its own failed while a request was answered: `500`; what it was is in the log | W5 |
 
-A read of something that is not there is `null`: that is an answer, not a failure.
+A read of something that is not there is `null` in the kernel: that is an answer, not a
+failure. Over HTTP it is `404 atom.not_found`, as a read of something the user may not
+read is (W3).
 
 A failure carries its name and what it was about: `atom.name_taken: notes`. When it came
 from below the model, what the store said is kept with it as its cause.

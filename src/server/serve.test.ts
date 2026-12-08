@@ -6,7 +6,7 @@ import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { AtomError } from "../../contract/model";
 import { Kernel } from "../kernel/kernel";
-import { goesWithout, type Log } from "./serve";
+import { answer, goesWithout, type Log } from "./serve";
 import { readSettings } from "./settings";
 import { SEED, start, type Started } from "./start";
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
@@ -145,7 +145,7 @@ describe("server: listening and answering", () => {
     await atom.stop();
   });
 
-  test("W5 a path that is not there, or a method a path does not take, is answered by its name", async () => {
+  test("W5 W1 a path that is not there, or a method a path does not take, is answered by its name; a path is taken as a browser makes it plain", async () => {
     const atom = await running();
     const nowhere = await ask(atom, "/nowhere");
     expect(nowhere.status).toBe(404);
@@ -166,11 +166,35 @@ describe("server: listening and answering", () => {
     await atom.stop();
   });
 
+  test("W5 a route that Bun did not answer is found again as Bun finds it: a part written out before a :name, and a :name decoded as Bun decodes it", async () => {
+    const atom = await running({}, {
+      routes: {
+        "/t/:id": { GET: (_, params) => answer({ id: params.id }), PUT: () => answer({}) },
+        "/t/batch": { POST: () => answer({}) },
+      },
+    });
+    const deleted = await ask(atom, "/t/batch", undefined, { method: "DELETE" });
+    expect(deleted.status).toBe(405);
+    expect(deleted.headers.get("allow")).toBe("POST");
+    for (const [sent, meant] of [["%E2%9C%93", "✓"], ["%zz", "\uFFFD"], ["x%zzy", "x\uFFFDy"], ["a%", "a\uFFFD"], ["%E0%A4%A", "\uFFFD\uFFFDA"]] as const) {
+      // As Bun's route gives it, and as the server's own finding gives it for a path made plain.
+      expect(((await (await ask(atom, `/t/${sent}`)).json()) as { id: string }).id).toBe(meant);
+      const socket = await Bun.connect({ hostname: "127.0.0.1", port: atom.port, socket: { data(_, data) { said += new TextDecoder().decode(data); } } });
+      let said = "";
+      socket.write(`GET /q/../t/${sent} HTTP/1.1\r\nHost: localhost:${atom.port}\r\nConnection: close\r\n\r\n`);
+      for (let i = 0; i < 50 && !said.includes("}"); i++) await Bun.sleep(10);
+      socket.end();
+      expect(JSON.parse(said.slice(said.indexOf("{"))).id).toBe(meant);
+    }
+    await atom.stop();
+  });
+
   test("W5 a failure is answered with its name, and nothing of what it was about", async () => {
     const atom = await running({}, {
       routes: {
         "/named": { GET: () => { throw new AtomError("store.busy", "/a/path/of/the/store.db"); } },
         "/unnamed": { GET: () => { throw new Error("a secret path /home/someone"); } },
+        "/theirs": { GET: () => { throw new AtomError("input.invalid", "name\natom: listening on evil"); } },
       },
     });
     const named = await ask(atom, "/named");
@@ -179,6 +203,13 @@ describe("server: listening and answering", () => {
     const unnamed = await ask(atom, "/unnamed");
     expect(unnamed.status).toBe(500);
     expect(await unnamed.text()).toBe(JSON.stringify({ error: "server.failed" }));
+
+    // A failure of Atom's goes to the log on one line; what the request did wrong does not go there at all.
+    lines.length = 0;
+    expect((await ask(atom, "/theirs")).status).toBe(400);
+    expect(lines).toEqual([]);
+    await ask(atom, "/named");
+    expect(lines).toEqual([`a request failed: ${JSON.stringify("store.busy: /a/path/of/the/store.db")}`]);
     await atom.stop();
   });
 });

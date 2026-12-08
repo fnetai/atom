@@ -17,6 +17,8 @@ let docs: Atom;
 let open: Atom;
 let listOnly: Atom;
 let closed: Atom;
+let below: Atom;
+let secret: Atom;
 
 /** A request asked by `as` (a key of `users`, or nobody: the guest). */
 async function ask(path: string, as?: string, init: RequestInit = {}): Promise<Response> {
@@ -69,8 +71,12 @@ beforeAll(async () => {
   docs = kernel.create({ parent_id: null, doc: { name: "docs", type: "atom.folder" } });
   open = kernel.create({ parent_id: docs.id, doc: { name: "open", type: "atom.folder" } });
   listOnly = kernel.create({ parent_id: docs.id, doc: { name: "list-only", type: "atom.folder" } });
-  closed = kernel.create({ parent_id: docs.id, doc: { name: "closed", type: "atom.folder" } });
+  closed = kernel.create({ parent_id: docs.id, doc: { name: "closed", type: "atom.folder" }, urn: "test/closed" });
   kernel.create({ parent_id: open.id, doc: { name: "inside", type: "atom.folder" } });
+  // Below what the reader may not see, something the reader may read: it is hidden all the same.
+  below = kernel.create({ parent_id: closed.id, doc: { name: "below", type: "atom.folder" } });
+  // A root of its own that the reader may not read.
+  secret = kernel.create({ parent_id: null, doc: { name: "secret", type: "atom.folder" } });
 
   grant(docs.id, users.reader, reading);
   grant(listOnly.id, users.reader, listing);
@@ -78,6 +84,8 @@ beforeAll(async () => {
   kernel.remove(kernel.child(kernel.byUrn("rbac")!.id, closed.id)!.id);
   // `closed` has a list of its own that does not name the reader.
   grant(closed.id, users.root, reading);
+  grant(below.id, users.reader, reading);
+  grant(secret.id, users.root, reading);
   // The lister may look at docs and not list it.
   grant(docs.id, users.lister, looking);
 });
@@ -96,6 +104,15 @@ describe("server: the requests about atoms that read", () => {
     expect((await json(`/api/v1/roots/docs`, "reader")).body.id).toBe(docs.id);
     expect((await json(`/api/v1/atoms/${docs.id}/child/open`, "reader")).body.id).toBe(open.id);
     expect((await json(`/api/v1/urn/${encodeURIComponent("user/root")}`, "root")).body.id).toBe(users.root);
+    // Every request that answers an atom gives its ETag, and answers as W22 says.
+    for (const path of [`/api/v1/roots/docs`, `/api/v1/atoms/${docs.id}/child/open`, `/api/v1/urn/${encodeURIComponent("test/closed")}`]) {
+      const answer = await ask(path, path.includes("urn") ? "root" : "reader");
+      const body = (await answer.json()) as Atom;
+      expect(answer.headers.get("etag")).toBe(`"${body.revision}"`);
+      expect(answer.headers.get("cache-control")).toBe("no-store");
+      expect(answer.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(answer.headers.get("content-type")).toStartWith("application/json");
+    }
   });
 
   test("W3 what the user may not see is answered like what is not there", async () => {
@@ -105,6 +122,12 @@ describe("server: the requests about atoms that read", () => {
     expect(hidden.status).toBe(404);
     expect(hidden.body).toEqual({ error: "atom.not_found" });
     expect((await json(`/api/v1/atoms/${docs.id}/child/closed`, "reader")).status).toBe(404);
+    // By its urn and as a root, as by its id.
+    expect((await json(`/api/v1/urn/${encodeURIComponent("test/closed")}`, "reader")).body).toEqual({ error: "atom.not_found" });
+    expect((await json(`/api/v1/roots/secret`, "reader")).body).toEqual({ error: "atom.not_found" });
+    // An atom the user may list and not read is not there for its children or its subtree either.
+    expect((await json(`/api/v1/atoms/${listOnly.id}/children`, "reader")).body).toEqual({ error: "atom.not_found" });
+    expect((await json(`/api/v1/atoms/${listOnly.id}/subtree`, "reader")).body).toEqual({ error: "atom.not_found" });
     expect((await json(`/api/v1/atoms/${closed.id}/children`, "reader")).body).toEqual({ error: "atom.not_found" });
     expect((await json(`/api/v1/atoms/${closed.id}/subtree`, "reader")).body).toEqual({ error: "atom.not_found" });
     expect((await json(`/api/v1/atoms/${closed.id}/can/atom.get`, "reader")).body).toEqual({ error: "atom.not_found" });
@@ -130,6 +153,17 @@ describe("server: the requests about atoms that read", () => {
     expect(full.doc).toEqual({ name: "open", type: "atom.folder" });
   });
 
+  test("W7 a list comes in pages, the roots too, and a page is asked in digits", async () => {
+    const roots = await json(`/api/v1/roots?limit=1`, "root");
+    expect(roots.body.atoms.length).toBe(1);
+    const more = await json(`/api/v1/roots?limit=1000&after=${encodeURIComponent(roots.body.next)}`, "root");
+    expect(more.body.atoms.map((a: Atom) => a.id)).not.toContain(roots.body.atoms[0].id);
+    expect(more.body.atoms.length).toBeGreaterThan(0);
+    for (const query of ["limit=%2B1", "limit=1e2", "limit=%201", "limit=0x10"]) {
+      expect((await json(`/api/v1/roots?${query}`, "root")).body).toEqual({ error: "page.invalid" });
+    }
+  });
+
   test("W7 a list comes in pages", async () => {
     const first = await json(`/api/v1/atoms/${docs.id}/children?limit=1`, "reader");
     expect(first.body.atoms.length).toBe(1);
@@ -145,9 +179,10 @@ describe("server: the requests about atoms that read", () => {
 
   test("W7 a subtree shows the atom and what may be listed below it; what is not shown hides what is below it", async () => {
     const { body } = await json(`/api/v1/atoms/${docs.id}/subtree`, "reader");
-    // In the order of the subtree, each after the one it is in; `closed` and what is in it are not shown.
-    expect(body.atoms[0].name).toBe("docs");
+    // In the order of the subtree as the user (P20); `closed` is not shown, and hides `below`, which the reader may read.
+    expect(body.atoms.map((a: Atom) => a.id)).toEqual(kernel.subtreeAs(users.reader!, "atom.list", docs.id, {}, "atom.get").atoms.map(a => a.id));
     expect(body.atoms.map((a: Atom) => a.name).sort()).toEqual(["docs", "inside", "list-only", "open"]);
+    expect(kernel.can(users.reader!, "atom.get", below.id)).toBe(true);
     expect(body.atoms.find((a: Atom) => a.id === listOnly.id)).toEqual({ id: listOnly.id, name: "list-only", type: "atom.folder" });
   });
 
@@ -157,46 +192,74 @@ describe("server: the requests about atoms that read", () => {
   });
 
   test("W14 nothing at or below the folders of signing in is reached by a request about atoms, whoever asks", async () => {
-    const signIn = kernel.byUrn("sign-in")!;
-    const way = kernel.create({ parent_id: signIn.id, doc: { name: "a-way", type: "atom.user.password" } });
-    // root holds everything, and still:
-    expect(kernel.can(users.root!, "atom.get", way.id)).toBe(true);
-    const lists = kernel.byUrn("rbac")!;
-    const listOfSignIn = kernel.create({ parent_id: lists.id, doc: { name: signIn.id, type: "atom.rbac" } });
-    kernel.create({ parent_id: listOfSignIn.id, doc: { name: users.root!, type: "atom.rbac.user", role_id: kernel.byUrn("role/owner")!.id } });
-    try {
-      for (const path of [
-        `/api/v1/atoms/${signIn.id}`,
-        `/api/v1/atoms/${way.id}`,
-        `/api/v1/urn/sign-in`,
-        `/api/v1/atoms/${signIn.id}/child/a-way`,
-        `/api/v1/atoms/${signIn.id}/children`,
-        `/api/v1/atoms/${signIn.id}/subtree`,
-        `/api/v1/atoms/${way.id}/can/atom.get`,
-        `/api/v1/atoms/${listOfSignIn.id}`,
-      ]) {
-        const { status, body } = await json(path, "root");
-        expect(status).toBe(404);
-        expect(body).toEqual({ error: "atom.not_found" });
+    for (const urn of ["sign-in", "sessions", "tokens", "idps"]) {
+      const folder = kernel.byUrn(urn)!;
+      const inside = kernel.create({ parent_id: folder.id, doc: { name: "something", type: "atom.folder" } });
+      // root holds everything, and still:
+      expect(kernel.can(users.root!, "atom.get", inside.id)).toBe(true);
+      const lists = kernel.byUrn("rbac")!;
+      const listOfFolder = kernel.create({ parent_id: lists.id, doc: { name: folder.id, type: "atom.rbac" } });
+      const grantInList = kernel.create({ parent_id: listOfFolder.id, doc: { name: users.root!, type: "atom.rbac.user", role_id: kernel.byUrn("role/owner")!.id } });
+      const listOfInside = kernel.create({ parent_id: lists.id, doc: { name: inside.id, type: "atom.rbac" } });
+      kernel.create({ parent_id: listOfInside.id, doc: { name: users.root!, type: "atom.rbac.user", role_id: kernel.byUrn("role/owner")!.id } });
+      try {
+        for (const path of [
+          `/api/v1/atoms/${folder.id}`,
+          `/api/v1/atoms/${inside.id}`,
+          `/api/v1/urn/${urn}`,
+          `/api/v1/atoms/${folder.id}/child/something`,
+          `/api/v1/atoms/${folder.id}/children`,
+          `/api/v1/atoms/${folder.id}/subtree`,
+          `/api/v1/atoms/${inside.id}/can/atom.get`,
+          `/api/v1/atoms/${listOfFolder.id}`,
+          `/api/v1/atoms/${grantInList.id}`,
+          `/api/v1/atoms/${listOfInside.id}`,
+          `/api/v1/atoms/${listOfFolder.id}/children`,
+        ]) {
+          const { status, body } = await json(path, "root");
+          expect([path, status]).toEqual([path, 404]);
+          expect(body).toEqual({ error: "atom.not_found" });
+        }
+        // The folder itself is listed where it lies; what is in it is in no list and no subtree,
+        // nor is a grant list named for it or for what is in it.
+        const system = kernel.byUrn("system")!;
+        const children = await json(`/api/v1/atoms/${system.id}/children?limit=1000`, "root");
+        expect(children.body.atoms.map((a: Atom) => a.id)).toContain(folder.id);
+        const ids: Id[] = [];
+        let after: string | null = null;
+        do {
+          const page: { body: { atoms: Atom[]; next: string | null } } = await json(`/api/v1/atoms/${system.id}/subtree?limit=1000${after ? `&after=${encodeURIComponent(after)}` : ""}`, "root");
+          ids.push(...page.body.atoms.map(a => a.id));
+          after = page.body.next;
+        } while (after !== null);
+        expect(ids).toContain(folder.id);
+        expect(ids).not.toContain(inside.id);
+        expect(ids).not.toContain(listOfFolder.id);
+        expect(ids).not.toContain(grantInList.id);
+        expect(ids).not.toContain(listOfInside.id);
+        const rbac = await json(`/api/v1/atoms/${lists.id}/children?limit=1000`, "root");
+        expect(rbac.body.atoms.map((a: Atom) => a.id)).not.toContain(listOfFolder.id);
+        expect(rbac.body.atoms.map((a: Atom) => a.id)).not.toContain(listOfInside.id);
+      } finally {
+        kernel.remove(inside.id);
+        if (kernel.get(listOfFolder.id) !== null) kernel.remove(listOfFolder.id);
       }
-      // The folder itself is listed where it lies; what is in it is in no list and no subtree.
-      const system = kernel.byUrn("system")!;
-      const children = await json(`/api/v1/atoms/${system.id}/children?limit=1000`, "root");
-      expect(children.body.atoms.map((a: Atom) => a.id)).toContain(signIn.id);
-      const ids: Id[] = [];
-      let after: string | null = null;
-      do {
-        const page: { body: { atoms: Atom[]; next: string | null } } = await json(`/api/v1/atoms/${system.id}/subtree?limit=1000${after ? `&after=${encodeURIComponent(after)}` : ""}`, "root");
-        ids.push(...page.body.atoms.map(a => a.id));
-        after = page.body.next;
-      } while (after !== null);
-      expect(ids).toContain(signIn.id);
-      expect(ids).not.toContain(way.id);
-      const rbac = await json(`/api/v1/atoms/${lists.id}/children?limit=1000`, "root");
-      expect(rbac.body.atoms.map((a: Atom) => a.id)).not.toContain(listOfSignIn.id);
-    } finally {
-      kernel.remove(way.id);
-      kernel.remove(listOfSignIn.id);
+    }
+  });
+
+  test("W1 a path made plain names the same atom, as Bun gives what it names", async () => {
+    for (const [path, as, id] of [
+      [`/api/v1/x/../atoms/${docs.id}`, "reader", docs.id],
+      [`/api/v1/x/../urn/user%2Froot`, "root", users.root],
+      [`/api/v1/x/../atoms/${docs.id}/child/open`, "reader", open.id],
+    ] as const) {
+      const socket = await Bun.connect({ hostname: "127.0.0.1", port: atom.port, socket: { data(_, data) { said += new TextDecoder().decode(data); } } });
+      let said = "";
+      socket.write(`GET ${path} HTTP/1.1\r\nHost: localhost:${atom.port}\r\nx-test-as: ${users[as]}\r\nConnection: close\r\n\r\n`);
+      for (let i = 0; i < 100 && !said.includes("}"); i++) await Bun.sleep(10);
+      socket.end();
+      expect(said).toStartWith("HTTP/1.1 200");
+      expect(JSON.parse(said.slice(said.indexOf("\r\n\r\n") + 4)).id).toBe(id);
     }
   });
 

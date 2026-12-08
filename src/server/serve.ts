@@ -2,7 +2,7 @@
 // looks. See .justai/expert/contract/the-api.md and who-is-asking.md (A40 to A43).
 
 import type { Server } from "bun";
-import { AtomError } from "../../contract/model";
+import { AtomError, type ErrorCode } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import { LOOPBACK, originOf, type StartSettings } from "./settings";
 
@@ -93,9 +93,12 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     // Bun gives `fetch` the server as its second argument, never params.
     fetch: (req: Request) => unmatched(req),
     error(error: Error) {
-      // W5: the name, and nothing of the store, a path or a stack. What it was is for the log.
-      log.error("a request failed", error);
-      return failure(error instanceof AtomError ? error.code : "server.failed");
+      // W5: the name, and nothing of the store, a path or a stack. What it was is for the log,
+      // when it is a failure of Atom's: what a request did wrong is its answer alone, so that
+      // whoever asks cannot fill the log, nor write lines of their own into it.
+      const name = error instanceof AtomError ? error.code : "server.failed";
+      if ((STATUS[name] ?? 500) >= 500) log.error(`a request failed: ${JSON.stringify(error instanceof AtomError ? error.message : String(error))}`, error);
+      return failure(name);
     },
   });
 
@@ -132,26 +135,61 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
   };
 }
 
-/** The route a path is, and what it names, as Bun matches it: a `:name` is one part, never empty. */
+/**
+ * The route a path is, and what it names, as Bun matches it: a `:name` is one part, never
+ * empty, and a part written out is taken before a `:name` in the same place.
+ */
 function matching(routes: Routes, path: string): { methods: Routes[string]; params: Params } | null {
   const parts = path.split("/");
-  for (const [pattern, methods] of Object.entries(routes)) {
-    const wanted = pattern.split("/");
-    if (wanted.length !== parts.length) continue;
+  const patterns = Object.keys(routes)
+    .map(pattern => pattern.split("/"))
+    .filter(wanted => wanted.length === parts.length)
+    .sort(moreWrittenOut);
+  for (const wanted of patterns) {
     const params: Params = {};
-    if (wanted.every((part, i) => (part.startsWith(":") ? parts[i] !== "" && (params[part.slice(1)] = decoded(parts[i]!)) !== undefined : part === parts[i]))) {
-      return { methods, params };
-    }
+    const fits = wanted.every((part, i) => {
+      if (!part.startsWith(":")) return part === parts[i];
+      if (parts[i] === "") return false;
+      params[part.slice(1)] = decoded(parts[i]!);
+      return true;
+    });
+    if (fits) return { methods: routes[wanted.join("/")]!, params };
   }
   return null;
 }
 
-function decoded(part: string): string {
-  try {
-    return decodeURIComponent(part);
-  } catch {
-    return part;
+/** The pattern with a part written out where the other has a `:name` comes first. */
+function moreWrittenOut(a: string[], b: string[]): number {
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i]!.startsWith(":");
+    const right = b[i]!.startsWith(":");
+    if (left !== right) return left ? 1 : -1;
   }
+  return 0;
+}
+
+/** As Bun 1.4.5 decodes a part (measured): a `%` without two hex digits, and what is not UTF-8, is U+FFFD. */
+function decoded(part: string): string {
+  const bytes: number[] = [];
+  const text = new TextEncoder();
+  for (let i = 0; i < part.length; ) {
+    if (part[i] === "%") {
+      const hex = part.slice(i + 1, i + 3);
+      if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+        bytes.push(parseInt(hex, 16));
+        i += 3;
+      } else {
+        // Bun takes the two that follow with it when there are two, and the `%` alone at the end.
+        bytes.push(0xef, 0xbf, 0xbd);
+        i += hex.length === 2 ? 3 : 1;
+      }
+      continue;
+    }
+    const char = String.fromCodePoint(part.codePointAt(i)!);
+    bytes.push(...text.encode(char));
+    i += char.length;
+  }
+  return new TextDecoder().decode(new Uint8Array(bytes));
 }
 
 /**
@@ -196,7 +234,7 @@ const STATUS: Partial<Record<string, number>> = {
  * W5: a failure is answered with its name and the status that goes with it; what it was
  * about only where it is something the request itself said (`with`).
  */
-export function failure(name: string, headers: Record<string, string> = {}, with_: Record<string, string> = {}): Response {
+export function failure(name: ErrorCode, headers: Record<string, string> = {}, with_: Record<string, string> = {}): Response {
   return answer({ error: name, ...with_ }, STATUS[name] ?? 500, headers);
 }
 

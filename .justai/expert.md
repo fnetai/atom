@@ -62,6 +62,6 @@ What Atom does, as rules. Each rule has an id, one sentence, and a test with the
 
 | Document | Holds |
 | --- | --- |
-| `how-do-i-start-atom.md` | the server: the start settings in the environment or a file, the key of the installation, where Atom listens and whom it answers, `/health` |
+| `how-do-i-start-atom.md` | the server: the start settings in the environment or a file, the key of the installation, where Atom listens and whom it answers, what it answers today, `/health` |
 | `how-do-i-ask-the-old-atom-what-it-did.md` | the oracle: the old Atom's database in a container, and the contract run against it |
 | `how-is-a-change-made.md` | a rule first, the roles that read a change before it reaches `main`, the tests on Linux and macOS |
