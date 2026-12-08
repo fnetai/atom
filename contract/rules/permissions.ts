@@ -517,6 +517,7 @@ export function permissionRules(subject: Subject) {
         await fails(m.update(system.id, { urn: "system-before" }), "atom.kept");
         await fails(m.update(system.id, { doc: { ...system.doc, name: "renamed" } }), "atom.kept");
         await fails(m.update(system.id, { doc: { ...system.doc, type: "atom.folder" } }), "atom.kept");
+        await fails(m.update(system.id, { doc: { ...system.doc, system: !system.system } }), "atom.kept");
         await fails(m.create({ parent_id: root.id, doc: { name: "another-system", type: "atom.folder" }, urn: "system" }), "atom.urn_taken");
       });
 
