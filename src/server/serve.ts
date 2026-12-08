@@ -24,11 +24,13 @@ export interface Serving {
   stop(): Promise<void>;
 }
 
-type Handler = (req: Request) => Response | Promise<Response>;
-type Routes = Record<string, Partial<Record<"GET" | "POST" | "PUT" | "PATCH" | "DELETE", Handler>>>;
+/** The parts of a path a route names with `:name`, as Bun gives them: decoded. */
+export type Params = Record<string, string>;
+export type Handler = (req: Request, params: Params) => Response | Promise<Response>;
+export type Routes = Record<string, Partial<Record<"GET" | "POST" | "PUT" | "PATCH" | "DELETE", Handler>>>;
 
-/** For tests: routes beside Atom's own, answered as Atom's own are. */
 export interface ServeOptions {
+  /** The routes beside `/health`: the API (start.ts), and for tests their own. */
   routes?: Routes;
 }
 
@@ -44,30 +46,38 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
   };
 
   let hosts = new Set<string>();
-  const guarded = (handler: Handler): Handler => req => {
+  const guarded = (handler: Handler) => (req: Request, params: Params) => {
     // A41: what a page elsewhere points at this machine under its own name gets nothing.
     const host = req.headers.get("host")?.toLowerCase();
     if (host === undefined || !hosts.has(host)) return failure("request.misdirected");
-    return handler(req);
+    return handler(req, params);
   };
 
-  const bunRoutes: Record<string, Record<string, Handler>> = {};
+  // Bun gives a route the server as its second argument, and what the path names as `req.params`.
+  const bunRoutes: Record<string, Record<string, (req: Request) => Response | Promise<Response>>> = {};
   for (const [path, methods] of Object.entries(routes)) {
-    bunRoutes[path] = Object.fromEntries(Object.entries(methods).map(([method, handler]) => [method, guarded(handler!)]));
+    bunRoutes[path] = Object.fromEntries(
+      Object.entries(methods).map(([method, handler]) => {
+        const answered = guarded(handler!);
+        return [method, (req: Request) => answered(req, (req as Request & { params?: Params }).params ?? {})];
+      }),
+    );
   }
 
-  const unmatched = guarded(req => {
+  const unmatched = (req: Request) => guarded(() => {
     // The path only: the rest of `req.url` is made of the `Host` the request sent. Bun's
     // routes match the path as it was sent, `req.url` has it made plain (`/x/../health` is
-    // `/health`): what the routes did not match by the one is answered here by the other.
-    const methods = routes[new URL(req.url).pathname];
-    if (methods === undefined) return failure("path.unknown");
+    // `/health`), and a method a route does not take comes here too: what the routes did
+    // not answer is matched here again, by the plain path.
+    const found = matching(routes, new URL(req.url).pathname);
+    if (found === null) return failure("path.unknown");
+    const { methods, params } = found;
     const handler = methods[req.method as keyof typeof methods] ?? (req.method === "HEAD" ? methods.GET : undefined);
-    if (handler !== undefined) return handler(req);
+    if (handler !== undefined) return handler(req, params);
     const allowed = Object.keys(methods);
     if (allowed.includes("GET")) allowed.push("HEAD");
     return failure("method.unknown", { Allow: allowed.join(", ") });
-  });
+  })(req, {});
 
   const options_ = (hostname: string, port: number) => ({
     hostname,
@@ -80,7 +90,8 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     maxRequestBodySize: BODY_LIMIT,
     ...(settings.tls ? { tls: { cert: Bun.file(settings.tls.cert), key: Bun.file(settings.tls.key) } } : {}),
     routes: bunRoutes,
-    fetch: unmatched,
+    // Bun gives `fetch` the server as its second argument, never params.
+    fetch: (req: Request) => unmatched(req),
     error(error: Error) {
       // W5: the name, and nothing of the store, a path or a stack. What it was is for the log.
       log.error("a request failed", error);
@@ -121,6 +132,28 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
   };
 }
 
+/** The route a path is, and what it names, as Bun matches it: a `:name` is one part, never empty. */
+function matching(routes: Routes, path: string): { methods: Routes[string]; params: Params } | null {
+  const parts = path.split("/");
+  for (const [pattern, methods] of Object.entries(routes)) {
+    const wanted = pattern.split("/");
+    if (wanted.length !== parts.length) continue;
+    const params: Params = {};
+    if (wanted.every((part, i) => (part.startsWith(":") ? parts[i] !== "" && (params[part.slice(1)] = decoded(parts[i]!)) !== undefined : part === parts[i]))) {
+      return { methods, params };
+    }
+  }
+  return null;
+}
+
+function decoded(part: string): string {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return part;
+  }
+}
+
 /**
  * A41: a system without IPv6 has no ::1, and Atom goes on without it, when nothing else was
  * said about where it listens. Any other failure, the port taken above all, stops it: who
@@ -146,17 +179,25 @@ function health(kernel: Kernel): Response {
 
 /** The statuses of the-api.md, for the names this server answers so far; anything else is 500. */
 const STATUS: Partial<Record<string, number>> = {
-  "request.misdirected": 421,
+  "input.invalid": 400,
+  "page.invalid": 400,
+  "permission.unknown": 400,
+  "permission.denied": 403,
+  "atom.not_found": 404,
   "path.unknown": 404,
   "method.unknown": 405,
+  "request.misdirected": 421,
   "store.busy": 503,
   "store.too_new": 503,
   "store.closed": 503,
 };
 
-/** W5: a failure is answered with its name and the status that goes with it. */
-export function failure(name: string, headers: Record<string, string> = {}): Response {
-  return answer({ error: name }, STATUS[name] ?? 500, headers);
+/**
+ * W5: a failure is answered with its name and the status that goes with it; what it was
+ * about only where it is something the request itself said (`with`).
+ */
+export function failure(name: string, headers: Record<string, string> = {}, with_: Record<string, string> = {}): Response {
+  return answer({ error: name, ...with_ }, STATUS[name] ?? 500, headers);
 }
 
 /** Every answer is JSON, kept by no cache, and read as nothing else. */

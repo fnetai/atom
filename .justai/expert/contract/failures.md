@@ -48,6 +48,7 @@ queries:
   - "path.unknown"
   - "method.unknown"
   - "server.failed"
+  - "permission.denied"
 
   # Imperative/task forms
   - "Find the rule behind an error of Atom"
@@ -104,6 +105,7 @@ The server's own, of how Atom starts and of what it answers before a request is 
 | `request.misdirected` | a request whose `Host` is not one Atom answers to: `421` | A41 |
 | `path.unknown` | a path Atom has nothing at: `404` | W5 |
 | `method.unknown` | a method the path does not take: `405` | W5 |
+| `permission.denied` | a request about an atom the user may see and may not do: `403`, with the permission that was asked for | W4 |
 | `server.failed` | something without a name of its own failed while a request was answered: `500`; what it was is in the log | W5 |
 
 A read of something that is not there is `null`: that is an answer, not a failure.

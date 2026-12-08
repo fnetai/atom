@@ -11,7 +11,8 @@ summary: |
   on every atom the operation touches; grant lists keep their names and places; an atom the
   user may not see is answered like one that is not there; a failure is answered with its
   name; every answer is JSON that no cache keeps. Rules W1 to W22: GET /health and how an
-  answer and a failure look are built, the requests about atoms are designed and not built yet.
+  answer and a failure look are built, and the requests about atoms that read; the requests
+  that change something are designed and not built yet.
 
 queries:
   # Questions
@@ -71,8 +72,12 @@ queries:
 The rules are here first, and their tests come with the code. The tests ask a running Atom
 by HTTP. Built so far: `GET /health` (W19) and the failures answered before any request is
 looked at (W5, below), and how every answer looks (W22), in `src/server/serve.ts`; of W13,
-that `*` and `null` are never named (the start settings refuse them). The rest is designed,
-not built. Until a request takes a body, a body over 2.5 mebibytes is refused by Bun itself,
+that `*` and `null` are never named (the start settings refuse them). The requests about
+atoms that read are built (`src/server/atoms.ts`): an atom by its id, a child, a root, by
+its urn; the children, the roots and a subtree as the user; `can`; `/me` (W1 to W4, W7,
+W8's `ETag`, W14, W15 for the guest). Until sign-in is built, every request over HTTP is
+asked by the guest, who holds what is granted to it or to `unauthenticated` (A2); the tests
+ask as a user they choose. The requests that change something are designed, not built. Until a request takes a body, a body over 2.5 mebibytes is refused by Bun itself,
 before Atom sees the request: `413` with nothing in it, whatever its `Host` (W9 comes with
 the requests that take bodies). The HTTP API of the old Atom is not carried over
 (`the-contract-of-atom.md`); this is a new one, made for the model as the contract states

@@ -222,6 +222,22 @@ describe("kernel: store", () => {
     kernel.close();
   });
 
+  test("several reads in one reading are answered from one state of the store, and hold no other Atom from writing", () => {
+    const { file, id } = storeWithAnAtom();
+    const reader = Kernel.open(file);
+    const writer = Kernel.open(file, { wait: 0 });
+    const names = reader.reading(() => {
+      const before = reader.get(id)!.name;
+      // Another Atom writes in between, and is not kept waiting.
+      writer.update(id, { doc: { name: "changed", type: "atom" } });
+      return [before, reader.get(id)!.name];
+    });
+    expect(names).toEqual(["kept", "kept"]);
+    expect(reader.get(id)!.name).toBe("changed");
+    writer.close();
+    reader.close();
+  });
+
   test("no statement of the kernel reads the whole table", () => {
     const { file } = storeWithAnAtom();
     const db = new Database(file);

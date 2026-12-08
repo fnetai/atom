@@ -287,6 +287,15 @@ export class Kernel {
     }
   }
 
+  /**
+   * Several reads answered from one state of the store, as each read alone is: what one of
+   * them says still holds for the next. Takes no lock for writing; inside a transaction it
+   * is part of it.
+   */
+  reading<T>(work: () => T): T {
+    return this.#reading(work);
+  }
+
   create(atom: NewAtom, by?: Id): Atom {
     return this.#writing(() => {
       if (typeof atom !== "object" || atom === null) throw new AtomError("input.invalid", "an atom to create: an object");

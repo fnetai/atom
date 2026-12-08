@@ -5,6 +5,8 @@
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { asModel, Kernel } from "../kernel/kernel";
 import { keyOfStore, type KeyFrom } from "./key";
+import { guest, type Asker } from "./asker";
+import { atomRoutes } from "./atoms";
 import { serve, type Log, type ServeOptions, type Serving } from "./serve";
 import type { StartSettings } from "./settings";
 
@@ -21,7 +23,12 @@ export interface Started extends Serving {
  * Starts Atom on `settings`. What stops it from starting leaves as a failure with its name
  * (`settings.invalid`, `store.key`, `store.*`), and nothing is left open behind it.
  */
-export async function start(settings: StartSettings, log: Log, options: ServeOptions = {}): Promise<Started> {
+export interface StartOptions extends ServeOptions {
+  /** For tests: who asks a request, in place of the guest. Nothing else sets it. */
+  askedBy?: (req: Request) => Asker;
+}
+
+export async function start(settings: StartSettings, log: Log, options: StartOptions = {}): Promise<Started> {
   const kernel = Kernel.open(settings.store);
   try {
     // A52: a store that no server has started yet has no fingerprint. Loading the seed
@@ -37,7 +44,8 @@ export async function start(settings: StartSettings, log: Log, options: ServeOpt
     if (key.from === "memory") log.info("the store is in memory, and so is its key");
     if (key.forgotten > 0) log.info(`the key was replaced: ${key.forgotten} passwords, second steps and provider secrets are gone`);
 
-    const serving = serve(kernel, settings, log, options);
+    const askerOf = options.askedBy ?? (() => guest(kernel));
+    const serving = serve(kernel, settings, log, { routes: { ...atomRoutes(kernel, askerOf), ...options.routes } });
     return {
       ...serving,
       kernel,

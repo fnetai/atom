@@ -25,6 +25,7 @@ queries:
   - "How do I move a store to another machine?"
   - "How do I let Atom answer from another machine?"
   - "Is Atom up?"
+  - "Why does every atom answer 404?"
   - "Which port does Atom listen on?"
   - "How do I stop Atom?"
   - "What if the port of Atom is taken?"
@@ -176,6 +177,18 @@ request and whatever its `Host`, with an empty body: `400` for a request it cann
 A path Atom has nothing at is `404 path.unknown`; a method the path does not take is
 `405 method.unknown` with `Allow`; a failure answers its name, and anything without one is
 `500 server.failed`. What it was about goes to the log, never to the answer (W5).
+
+## What it answers
+
+Besides `/health`, the requests about atoms that read (`contract/the-api.md`): an atom by
+its id, its urn, a child, a root, the children, the roots and a subtree in pages, `can`, and
+`/api/v1/me`. Until sign-in is built, every request is asked by the guest, who holds only
+what is granted to `user/guest` or to the group `unauthenticated` (A2): on a store as the
+seed makes it, that is nothing, and every atom is answered `404 atom.not_found`.
+
+```sh
+curl -s http://localhost:4280/api/v1/me      # {"user":{"id":"...","name":"guest"},"guest":true}
+```
 
 ## Is it up?
 
