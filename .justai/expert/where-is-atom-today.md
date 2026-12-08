@@ -43,7 +43,7 @@ queries:
 | The seed: the system atoms every Atom starts with (`seed/system.yaml`) | exists, taken from the old Atom |
 | The oracle: the old Atom, to ask what it did | exists |
 | The kernel: atoms, hierarchy, move, the seed, permissions, on a store in the process (`src/kernel/`) | exists; all 52 rules pass on it, on macOS and on Linux, and the targets are met with a million atoms (`how-is-the-kernel-made.md`) |
-| The API and sign-in | designed as rules, not built: `contract/who-is-asking.md` (A1 to A20), `contract/the-api.md` (W1 to W14) |
+| The API and sign-in | designed as rules, not built: `contract/who-is-asking.md` (A1 to A21), `contract/the-api.md` (W1 to W15) |
 | Everything after | not yet |
 
 ## The order
