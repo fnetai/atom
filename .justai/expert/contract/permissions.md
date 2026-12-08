@@ -10,7 +10,7 @@ tags:
 summary: |
   Who may do what in Atom is data: users, groups, roles, permissions and grants are atoms. An
   atom is governed by the nearest atom on its path that has a grant list, itself included, and
-  that list decides alone. Rules P1 to P17.
+  that list decides alone. Rules P1 to P20.
 
 queries:
   # Questions
@@ -39,7 +39,7 @@ queries:
   - "atom.get atom.list atom.create atom.edit atom.delete atom.share"
   - "can(user, permission, atom)"
   - "childrenAs"
-  - "rules P1 to P17"
+  - "rules P1 to P20"
   - "sealed mark"
   - "GROUP_GRANTS_LIMIT"
   - "LOOK_AT_MOST"
@@ -47,6 +47,10 @@ queries:
   - "GRANT_LIMIT"
   - "grant.fixed"
   - "atom.kept"
+  - "subtreeAs"
+  - "Does atom.get on a system atom ask for system.get?"
+  - "How do I list a subtree as a user?"
+  - "Can a listing say whether the user may also read each atom?"
   - "Can the rbac, roles, groups or permissions folder be moved or removed?"
   - "Can a grant list be renamed or moved?"
   - "members child of a group"
@@ -117,8 +121,23 @@ group the user is a member of, whose role holds the permission.
 | P15 | A grant is small: its doc is at most a kibibyte. | new |
 | P16 | A grant list and a grant are made where they belong and stay what and where they are; a grant list keeps its name. | new |
 | P17 | The folders a permission is read from keep their urn, name, type and place, and are not removed. | new |
+| P18 | A permission named `atom.*` is asked of a system atom as `system.*`. | new |
+| P19 | Listing as a user can say, for each atom shown, whether the user also holds a second permission. | new |
+| P20 | A subtree as a user shows the atom and what is below it that the user may see, each after the one it is in; what is not shown hides what is below it; one answer looks at ten thousand atoms at most. | new |
 
 ## Listing as a user
+
+Two ways: the children of one atom (`childrenAs`), and an atom with what is below it
+(`subtreeAs`, P20). In a subtree, an atom the user may not see hides what is below it, even
+an atom below that the user may see: what is shown is always a tree, each atom after the
+one it is in. Both can be asked a second permission (P19): the page then says, for each atom
+it shows, whether the user holds that too (`held`). That is how whoever answers requests
+shows an atom the user may list and not read as its name alone, without asking once more
+for every atom.
+
+A system atom (`system: true`) is asked for `system.*` where `atom.*` is named (P18): who
+may read the atoms of the seed is decided by `system.get`, and the same request works on
+both kinds. A permission named `system.*` is asked as it is, of any atom.
 
 One answer does a bounded amount of work. Atom looks at 10,000 children for one answer
 (P11), and asks at most 10,000 grants to groups (P14), and then answers with what it found

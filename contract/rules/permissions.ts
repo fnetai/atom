@@ -521,6 +521,124 @@ export function permissionRules(subject: Subject) {
         await fails(m.create({ parent_id: root.id, doc: { name: "another-system", type: "atom.folder" }, urn: "system" }), "atom.urn_taken");
       });
 
+      c.rule("P18", "a permission named atom.* is asked of a system atom as system.*", "new", async m => {
+        const root = await c.root();
+        const plain = await m.create({ parent_id: root.id, doc: { name: "plain", type: "atom" } });
+        const kept = await m.create({ parent_id: root.id, doc: { name: "kept", type: "atom", system: true } });
+        const [atomOnly, systemOnly] = [await makeUser(c), await makeUser(c)];
+        await grant(c, root, { user: atomOnly }, await makeRole(c, ["atom.get", "atom.list"]));
+        await grant(c, root, { user: systemOnly }, await makeRole(c, ["system.get", "system.list"]));
+
+        expect(await m.can(atomOnly.id, "atom.get", plain.id)).toBe(true);
+        expect(await m.can(atomOnly.id, "atom.get", kept.id)).toBe(false);
+        expect(await m.can(systemOnly.id, "atom.get", plain.id)).toBe(false);
+        expect(await m.can(systemOnly.id, "atom.get", kept.id)).toBe(true);
+        // what is named system.* is asked as it is, of any atom
+        expect(await m.can(systemOnly.id, "system.get", plain.id)).toBe(true);
+        expect(await m.can(atomOnly.id, "system.get", kept.id)).toBe(false);
+
+        // and so when listing: each child is asked by what it is
+        expect((await m.childrenAs(atomOnly.id, "atom.list", root.id)).atoms.map(a => a.name)).toEqual(["plain"]);
+        expect((await m.childrenAs(systemOnly.id, "atom.list", root.id)).atoms.map(a => a.name)).toEqual(["kept"]);
+        expect(names((await m.subtreeAs(systemOnly.id, "atom.list", root.id)).atoms)).toEqual([]);
+        expect(names((await m.subtreeAs(atomOnly.id, "atom.list", root.id)).atoms)).toEqual([root.name, "plain"].sort());
+      });
+
+      c.rule("P19", "listing as a user can say, for each atom shown, whether the user also holds a second permission", "new", async m => {
+        const root = await c.root();
+        const user = await makeUser(c);
+        await grant(c, root, { user }, await makeRole(c, ["atom.list", "atom.get"]));
+        const listOnly = await makeRole(c, ["atom.list"]);
+        for (const name of ["a", "b", "c", "d"]) {
+          const child = await m.create({ parent_id: root.id, doc: { name, type: "atom" } });
+          if (name === "b" || name === "d") await grant(c, child, { user }, listOnly);
+        }
+
+        const page = await m.childrenAs(user.id, "atom.list", root.id, undefined, "atom.get");
+        expect(page.atoms.map(a => a.name)).toEqual(["a", "b", "c", "d"]);
+        expect(page.held).toEqual([true, false, true, false]);
+        // a page at a time, each answer with its own
+        const first = await m.childrenAs(user.id, "atom.list", root.id, { limit: 3 }, "atom.get");
+        expect([first.atoms.map(a => a.name), first.held]).toEqual([["a", "b", "c"], [true, false, true]]);
+        const second = await m.childrenAs(user.id, "atom.list", root.id, { limit: 3, after: first.next! }, "atom.get");
+        expect([second.atoms.map(a => a.name), second.held, second.next]).toEqual([["d"], [false], null]);
+        // without a second permission, nothing is said of one
+        expect((await m.childrenAs(user.id, "atom.list", root.id)).held).toBeUndefined();
+        // a page cut short by its size says it of the atoms it holds, and no more
+        const heavy = await m.create({ parent_id: root.id, doc: { name: "heavy", type: "atom.folder" } });
+        const large = "ü".repeat((DOC_LIMIT - 200) / 2);
+        for (let i = 0; i < 5; i++) await m.create({ parent_id: heavy.id, doc: { name: `large-${i}`, type: "atom", text: large }, config: { text: large } });
+        const cut = await m.childrenAs(user.id, "atom.list", heavy.id, undefined, "atom.get");
+        expect(cut.atoms).toHaveLength(4);
+        expect(cut.held).toEqual([true, true, true, true]);
+        // a mark is for the list it was given for, the second permission included
+        await fails(m.childrenAs(user.id, "atom.list", root.id, { limit: 3, after: first.next! }), "page.invalid");
+        await fails(m.childrenAs(user.id, "atom.list", root.id, undefined, "atom.no-such"), "permission.unknown");
+
+        // and the same of a subtree
+        const below = await m.subtreeAs(user.id, "atom.list", root.id, undefined, "atom.get");
+        expect(below.atoms.map(a => a.name)).toEqual([root.name, ...(await m.subtree(root.id)).atoms.slice(1).map(a => a.name)]);
+        expect(below.held).toEqual(below.atoms.map(a => a.name !== "b" && a.name !== "d"));
+      });
+
+      c.rule("P20", "a subtree as a user shows the atom and what is below it that the user may see, each after the one it is in; what is not shown hides what is below it; one answer looks at ten thousand atoms at most", "new", async m => {
+        const root = await c.root();
+        const user = await makeUser(c);
+        const lister = await makeRole(c, ["atom.list"]);
+        await grant(c, root, { user }, lister);
+        const a = await m.create({ parent_id: root.id, doc: { name: "a", type: "atom.folder" } });
+        const a1 = await m.create({ parent_id: a.id, doc: { name: "a1", type: "atom.folder" } });
+        await m.create({ parent_id: a1.id, doc: { name: "a1x", type: "atom" } });
+        // b has a grant list of its own that does not name the user; b1, below it, has one that does
+        const b = await m.create({ parent_id: root.id, doc: { name: "b", type: "atom.folder" } });
+        await grant(c, b, { user: await makeUser(c) }, lister);
+        const b1 = await m.create({ parent_id: b.id, doc: { name: "b1", type: "atom" } });
+        await grant(c, b1, { user }, lister);
+        await m.create({ parent_id: root.id, doc: { name: "c", type: "atom" } });
+
+        const shown = ["a", "a1", "a1x", "c", root.name].sort();
+        for (const limit of [1, 2, 100]) {
+          const atoms = await all(page => m.subtreeAs(user.id, "atom.list", root.id, page), limit);
+          expect([limit, names(atoms)]).toEqual([limit, shown]);
+          expect(atoms[0]!.id).toBe(root.id);
+          const place = new Map(atoms.map((atom, index) => [atom.id, index]));
+          for (const atom of atoms.slice(1)) expect(place.get(atom.parent_id!)!).toBeLessThan(place.get(atom.id)!);
+        }
+        // b1 is granted, and still not shown: what is not shown hides what is below it
+        expect(await m.can(user.id, "atom.list", b1.id)).toBe(true);
+        // and what is below it is passed over, not looked at: ten thousand more atoms under b
+        // do not make the answer longer
+        for (let i = 0; i < 10_001; i++) await m.create({ parent_id: b1.id, doc: { name: `below-${i}`, type: "atom" } });
+        const whole = await m.subtreeAs(user.id, "atom.list", root.id, { limit: 1000 });
+        expect([names(whole.atoms), whole.next]).toEqual([shown, null]);
+
+        // who may not see the atom gets nothing of it
+        const stranger = await makeUser(c);
+        expect(await m.subtreeAs(stranger.id, "atom.list", root.id)).toEqual({ atoms: [], next: null });
+        // a mark is for this list, where it lay
+        const first = await m.subtreeAs(user.id, "atom.list", root.id, { limit: 2 });
+        await fails(m.subtree(root.id, { limit: 2, after: first.next! }), "page.invalid");
+        await fails(m.subtreeAs(stranger.id, "atom.list", root.id, { limit: 2, after: first.next! }), "page.invalid");
+        await fails(m.subtreeAs(user.id, "atom.list", a.id, { limit: 2, after: first.next! }), "page.invalid");
+
+        // One answer looks at ten thousand atoms at most. Here 10,001 children that the user
+        // may not see, each by a grant list of its own, and one at the end that it may.
+        const wide = await m.create({ parent_id: root.id, doc: { name: "wide", type: "atom.folder" } });
+        const lists = (await m.byUrn("rbac"))!;
+        for (let i = 0; i < 10_001; i++) {
+          const child = await m.create({ parent_id: wide.id, doc: { name: `h-${String(i).padStart(5, "0")}`, type: "atom" } });
+          c.discard(await m.create({ parent_id: lists.id, doc: { name: child.id, type: "atom.rbac" } }));
+        }
+        await m.create({ parent_id: wide.id, doc: { name: "z-shown", type: "atom" } });
+        // a subtree comes in the order of its paths, so the one that is shown can be anywhere
+        // among them: what is asked is that two answers are needed, and that they show it once
+        const one = await m.subtreeAs(user.id, "atom.list", wide.id, { limit: 1000 });
+        expect(one.next).not.toBeNull();
+        const two = await m.subtreeAs(user.id, "atom.list", wide.id, { limit: 1000, after: one.next! });
+        expect(two.next).toBeNull();
+        expect([...one.atoms, ...two.atoms].map(x => x.name)).toEqual(["wide", "z-shown"]);
+      }, 120_000);
+
       c.rule("P8", "asking about a permission that does not exist is an error, not a no", "new", async m => {
         const root = await c.root();
         const user = await makeUser(c);

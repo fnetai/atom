@@ -21,6 +21,7 @@ import {
   type Model,
   type NewAtom,
   type Page,
+  type PageAs,
   type PageRequest,
 } from "../../contract/model";
 import { nameOf, unopened } from "./failures";
@@ -69,6 +70,7 @@ interface Place {
   path: string;
   name: string;
   type: string;
+  system: number;
 }
 
 /** What the roots are children of, where the store needs a value. Also what every name comes after. */
@@ -118,18 +120,20 @@ const inSubtree = (n: number) => `(path = ?${n} or (path >= ?${n + 1} and path <
 export const STATEMENTS = {
   format: "PRAGMA user_version",
   get: "select * from atom where id = ?",
-  place: "select id, parent_id, path, name, type from atom where id = ?",
+  place: "select id, parent_id, path, name, type, system from atom where id = ?",
   child: "select * from atom where coalesce(parent_id, '') = ? and name = ?",
   // H14: the children of ?1 whose names come after ?2, in the order of their names.
   children: "select * from atom where coalesce(parent_id, '') = ?1 and name > ?2 order by name limit ?3",
   // The same, without their docs: for looking at children that may not be shown. P11.
-  look: "select id, parent_id, path, name, type from atom where coalesce(parent_id, '') = ?1 and name > ?2 order by name limit ?3",
+  look: "select id, parent_id, path, name, type, system from atom where coalesce(parent_id, '') = ?1 and name > ?2 order by name limit ?3",
+  // The same for a subtree: the paths after ?1 and before ?2, without their docs. P20.
+  lookBelow: "select id, parent_id, path, name, type, system from atom where path > ?1 and path < ?2 order by path limit ?3",
   // H16: the paths after ?1 and before ?2, in their order. Everything below an atom is such a range.
   range: "select * from atom where path > ?1 and path < ?2 order by path limit ?3",
   // The atoms whose ids are in the JSON array ?1.
   byIds: "select * from atom where id in (select value from json_each(?1))",
   byUrn: "select * from atom where urn = ?",
-  placeByUrn: "select id, parent_id, path, name, type from atom where urn = ?",
+  placeByUrn: "select id, parent_id, path, name, type, system from atom where urn = ?",
   insert: `insert into atom (id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by)
            values ($id, $parent_id, $path, $name, $type, $system, $doc, $config, $urn, $revision, $created_at, $updated_at, $created_by, $updated_by)`,
   write: "update atom set name = ?, type = ?, system = ?, doc = ?, config = ?, urn = ?, revision = ?, updated_at = ?, updated_by = ? where id = ?",
@@ -177,6 +181,7 @@ export class Kernel {
   readonly #child: Statement<Row, [string, string]>;
   readonly #children: Statement<Row, [string, string, number]>;
   readonly #look: Statement<Place, [string, string, number]>;
+  readonly #lookBelow: Statement<Place, [string, string, number]>;
   readonly #range: Statement<Row, [string, string, number]>;
   readonly #byIds: Statement<Row, [string]>;
   readonly #byUrn: Statement<Row, [string]>;
@@ -208,6 +213,7 @@ export class Kernel {
     this.#child = db.prepare(STATEMENTS.child);
     this.#children = db.prepare(STATEMENTS.children);
     this.#look = db.prepare(STATEMENTS.look);
+    this.#lookBelow = db.prepare(STATEMENTS.lookBelow);
     this.#range = db.prepare(STATEMENTS.range);
     this.#byIds = db.prepare(STATEMENTS.byIds);
     this.#byUrn = db.prepare(STATEMENTS.byUrn);
@@ -482,53 +488,42 @@ export class Kernel {
     return this.#reading(() => {
       const user = text(user_id, "user_id");
       const id = text(atom_id, "atom_id");
-      const permission_id = this.#permission(permission);
+      const ask = this.#asker(permission);
       const atom = this.#place.get(id);
       if (!atom) return false;
       const who = this.#who();
       if (!who) return false;
       const list = this.#governing(who, atom.path);
-      return list !== null && this.#holds(who, list, user, permission_id) === true;
+      return list !== null && this.#holds(who, list, user, ask(atom)) === true;
     });
   }
 
   /**
-   * P5, P10, P11. A page of the children of `parent_id` on which the user holds the
+   * P5, P10, P11, P19. A page of the children of `parent_id` on which the user holds the
    * permission. A page can hold fewer atoms than were asked for, even none, and not be the
    * end; only a `next` of null says the list has ended.
    */
-  childrenAs(user_id: Id, permission: string, parent_id: Id | null, page?: PageRequest): Page {
+  childrenAs(user_id: Id, permission: string, parent_id: Id | null, page?: PageRequest, also?: string): PageAs {
     return this.#reading(() => {
       const user = text(user_id, "user_id");
       const parent = textOrNull(parent_id, "parent_id");
-      const permission_id = this.#permission(permission);
-      const list = listOf("childrenAs", parent ?? ROOTS, user, permission_id);
+      const asking = this.#askingAs(user, permission, also);
+      const list = listOf("childrenAs", parent ?? ROOTS, user, ...asking.names);
       const { after, limit } = asked(page);
       let cursor = after === null ? ROOTS : this.#marks.open(list, after);
 
       const who = this.#who();
-      if (!who) return { atoms: [], next: null };
+      if (!who) return asking.empty();
 
       // P4: a child is governed by its own grant list when it has one, and else by what governs its parent.
       let inherited: Id | null = null;
       if (parent !== null) {
         const above = this.#place.get(parent);
-        if (!above) return { atoms: [], next: null };
+        if (!above) return asking.empty();
         inherited = this.#governing(who, above.path);
       }
 
-      const verdicts = new Map<Id, boolean>();
-      const asking: Asking = { left: ASK_AT_MOST };
-      /** Whether the list gives the user the permission; nothing when this answer may not ask so much any more. */
-      const permitted = (grants: Id): boolean | null => {
-        const known = verdicts.get(grants);
-        if (known !== undefined) return known;
-        const verdict = this.#holds(who, grants, user, permission_id, asking);
-        if (verdict !== null) verdicts.set(grants, verdict);
-        return verdict;
-      };
-
-      const seen: Place[] = [];
+      const seen: Seen[] = [];
       let left = LOOK_AT_MOST;
       for (;;) {
         const step = Math.min(Math.max(limit + 1, PAGE), PAGE_LIMIT, left);
@@ -537,23 +532,88 @@ export class Kernel {
 
         const own = new Map(this.#listsFor.all(who.lists, JSON.stringify(looked.map(place => place.id))).map(found => [found.name, found.id]));
         for (const place of looked) {
-          const grants = own.get(place.id) ?? inherited;
-          const verdict = grants === null ? false : permitted(grants);
+          const verdict = asking.verdict(who, own.get(place.id) ?? inherited, place);
           // P14: enough asked for one answer. This child is for the next one: the list
           // goes on after the child before it.
-          if (verdict === null) return this.#shown(seen, list, cursor);
-          if (verdict) {
+          if (verdict === null) return this.#shown(seen, list, cursor, asking.also);
+          if (verdict.holds) {
             // One more than the page holds: the list goes on after the last atom of the page.
-            if (seen.length === limit) return this.#shown(seen, list, seen[limit - 1]!.name);
-            seen.push(place);
+            if (seen.length === limit) return this.#shown(seen, list, seen[limit - 1]!.place.name, asking.also);
+            seen.push({ place, held: verdict.held, mark: place.name });
           }
           cursor = place.name;
         }
 
-        if (looked.length < step) return this.#shown(seen, list, null);
+        if (looked.length < step) return this.#shown(seen, list, null, asking.also);
         // Enough looked at for one answer. The place to go on from may be a child the user
         // may not see; the mark is sealed, and says only that the list goes on.
-        if (left <= 0) return this.#shown(seen, list, cursor);
+        if (left <= 0) return this.#shown(seen, list, cursor, asking.also);
+      }
+    });
+  }
+
+  /**
+   * P20. A page of the atom and what is below it on which the user holds the permission,
+   * each after the one it is in. An atom that is not shown hides what is below it. One answer
+   * looks at as many atoms as listing children does, and says where to go on.
+   */
+  subtreeAs(user_id: Id, permission: string, id: Id, page?: PageRequest, also?: string): PageAs {
+    return this.#reading(() => {
+      const user = text(user_id, "user_id");
+      const top = this.#place.get(text(id, "id"));
+      const asking = this.#askingAs(user, permission, also);
+      const { after, limit } = asked(page);
+      if (!top) {
+        if (after !== null) throw new AtomError("page.invalid", "after: not a mark that Atom gave for this list");
+        return asking.empty();
+      }
+      // H18: as for a subtree, a mark is for the subtree where it lay.
+      const list = listOf("subtreeAs", top.path, user, ...asking.names);
+      const { lower, upper } = below(top.path);
+      let cursor: string | null = after === null ? null : this.#marks.open(list, after);
+
+      const who = this.#who();
+      if (!who) return asking.empty();
+
+      // What governs each atom that was shown, by its path: what is below it inherits it (P4).
+      const governs = new Map<string, Id | null>();
+      const inherited = (path: string): Id | null => {
+        const at = path.lastIndexOf(SEPARATOR);
+        if (at === -1) return null;
+        const above = path.slice(0, at);
+        if (!governs.has(above)) governs.set(above, this.#governing(who, above));
+        return governs.get(above)!;
+      };
+
+      const seen: Seen[] = [];
+      let left = LOOK_AT_MOST;
+      // What is below an atom that is not shown is passed over: it is the range up to here.
+      let hidden: string | null = null;
+      for (;;) {
+        const step = Math.min(Math.max(limit + 1, PAGE), PAGE_LIMIT, left);
+        const looked = cursor === null ? [top, ...this.#lookBelow.all(lower, upper, step - 1)] : this.#lookBelow.all(cursor < lower ? lower : cursor, upper, step);
+        left -= looked.length;
+
+        const own = new Map(this.#listsFor.all(who.lists, JSON.stringify(looked.map(place => place.id))).map(found => [found.name, found.id]));
+        for (const place of looked) {
+          if (hidden !== null && place.path.startsWith(hidden)) continue;
+          const grants = own.get(place.id) ?? inherited(place.path);
+          const verdict = asking.verdict(who, grants, place);
+          if (verdict === null) return this.#shown(seen, list, cursor, asking.also);
+          if (verdict.holds) {
+            if (seen.length === limit) return this.#shown(seen, list, seen[limit - 1]!.place.path, asking.also);
+            seen.push({ place, held: verdict.held, mark: place.path });
+            governs.set(place.path, grants);
+            cursor = place.path;
+          } else {
+            // Nothing below it is shown: the next look begins after all of it.
+            hidden = place.path + SEPARATOR;
+            cursor = below(place.path).upper;
+          }
+        }
+
+        if (looked.length < step) return this.#shown(seen, list, null, asking.also);
+        if (left <= 0) return this.#shown(seen, list, cursor, asking.also);
       }
     });
   }
@@ -650,23 +710,69 @@ export class Kernel {
    * order it was seen in, for as long as the page stays within PAGE_BYTES. When that cuts
    * the page short, the list goes on after the last atom that is shown.
    */
-  #shown(seen: Place[], list: string, after: string | null): Page {
+  #shown(seen: Seen[], list: string, after: string | null, also: boolean): PageAs {
     const atoms: Atom[] = [];
     let bytes = 0;
+    const page = (next: string | null): PageAs =>
+      also ? { atoms, next, held: seen.slice(0, atoms.length).map(one => one.held === true) } : { atoms, next };
     for (let at = 0; at < seen.length; at += WHOLE_AT_A_TIME) {
       const some = seen.slice(at, at + WHOLE_AT_A_TIME);
-      const whole = new Map(this.#byIds.all(JSON.stringify(some.map(place => place.id))).map(row => [row.id, row]));
-      for (const place of some) {
-        const row = whole.get(place.id)!;
+      const whole = new Map(this.#byIds.all(JSON.stringify(some.map(one => one.place.id))).map(row => [row.id, row]));
+      for (const one of some) {
+        const row = whole.get(one.place.id)!;
         const size = sizeOf(row);
-        if (atoms.length > 0 && bytes + size > PAGE_BYTES) {
-          return { atoms, next: this.#marks.seal(list, seen[atoms.length - 1]!.name) };
-        }
+        if (atoms.length > 0 && bytes + size > PAGE_BYTES) return page(this.#marks.seal(list, seen[atoms.length - 1]!.mark));
         atoms.push(toAtom(row));
         bytes += size;
       }
     }
-    return { atoms, next: after === null ? null : this.#marks.seal(list, after) };
+    return page(after === null ? null : this.#marks.seal(list, after));
+  }
+
+  /**
+   * P18. Which permission is asked of an atom: one named `atom.<x>` is asked of a system
+   * atom as `system.<x>`. Each is found once, when it is first needed.
+   */
+  #asker(name: string): (place: Place) => Id {
+    const wanted = text(name, "permission");
+    const asked = this.#permission(wanted);
+    const counterpart = wanted.startsWith("atom.") ? `system.${wanted.slice("atom.".length)}` : null;
+    let system: Id | undefined;
+    return place => {
+      if (place.system !== 1 || counterpart === null) return asked;
+      system ??= this.#permission(counterpart);
+      return system;
+    };
+  }
+
+  /** P14, P19: what listing as a user asks of each grant list, counted, and remembered for the answer. */
+  #askingAs(user: Id, permission: string, also: string | undefined) {
+    const ask = this.#asker(permission);
+    const askAlso = also === undefined ? null : this.#asker(text(also, "also"));
+    const verdicts = new Map<string, boolean>();
+    const budget: Asking = { left: ASK_AT_MOST };
+    const permitted = (who: Who, grants: Id, permission_id: Id): boolean | null => {
+      const key = `${grants} ${permission_id}`;
+      const known = verdicts.get(key);
+      if (known !== undefined) return known;
+      const verdict = this.#holds(who, grants, user, permission_id, budget);
+      if (verdict !== null) verdicts.set(key, verdict);
+      return verdict;
+    };
+    return {
+      names: also === undefined ? [permission] : [permission, also],
+      also: askAlso !== null,
+      empty: (): PageAs => (askAlso !== null ? { atoms: [], next: null, held: [] } : { atoms: [], next: null }),
+      /** Whether the user holds the permission, and the second one; nothing when this answer may not ask so much any more. */
+      verdict: (who: Who, grants: Id | null, place: Place): { holds: boolean; held?: boolean } | null => {
+        if (grants === null) return { holds: false };
+        const holds = permitted(who, grants, ask(place));
+        if (holds === null) return null;
+        if (!holds || askAlso === null) return { holds };
+        const held = permitted(who, grants, askAlso(place));
+        return held === null ? null : { holds, held };
+      },
+    };
   }
 
   /**
@@ -781,6 +887,15 @@ export class Kernel {
   }
 }
 
+/** An atom that a page of what a user may see is to show, with what is asked beside it. */
+interface Seen {
+  place: Place;
+  /** Whether the user holds the second permission, when one was asked. */
+  held?: boolean;
+  /** What the mark of the page holds when the page ends with it: a name, or a path. */
+  mark: string;
+}
+
 /** How many grants to groups an answer may still ask. P14. */
 interface Asking {
   left: number;
@@ -878,7 +993,8 @@ export function asModel(kernel: Kernel): Model {
     move: async (id, parent_id, by) => kernel.move(id, parent_id, by),
     remove: async id => kernel.remove(id),
     can: async (user_id, permission, atom_id) => kernel.can(user_id, permission, atom_id),
-    childrenAs: async (user_id, permission, parent_id, page) => kernel.childrenAs(user_id, permission, parent_id, page),
+    childrenAs: async (user_id, permission, parent_id, page, also) => kernel.childrenAs(user_id, permission, parent_id, page, also),
+    subtreeAs: async (user_id, permission, id, page, also) => kernel.subtreeAs(user_id, permission, id, page, also),
     close: async () => kernel.close(),
   };
 }
