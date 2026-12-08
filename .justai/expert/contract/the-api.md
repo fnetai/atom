@@ -10,7 +10,7 @@ summary: |
   /api/v1. Before an operation the API asks whether the user holds the permission for it,
   on every atom the operation touches; grant lists keep their names and places; an atom the
   user may not see is answered like one that is not there; a failure is answered with its
-  name. Rules W1 to W20, designed and not built yet.
+  name. Rules W1 to W21, designed and not built yet.
 
 queries:
   # Questions
@@ -24,6 +24,7 @@ queries:
   - "How large can a request to Atom be?"
   - "Who may change who may do what on an atom?"
   - "What does a move or a remove ask for?"
+  - "Can sharing an atom lock the administrators out?"
   - "Does the API of Atom speak HTTP/2?"
 
   # Noun/keyword phrases
@@ -35,7 +36,7 @@ queries:
   - "after and limit"
   - "status codes"
   - "CORS"
-  - "rules W1 to W20"
+  - "rules W1 to W21"
   - "Bun.serve"
   - "grant list name"
   - "urns of Atom"
@@ -141,6 +142,7 @@ They answer only what A35 allows, as the requests of `/me` do, and each that cha
 | W18 | **Some urns are Atom's.** A request cannot give an atom a urn without a slash, or one that begins as the urns of the seed do (`type/`, `role/`, `group/`, `user/`, `permission/`, `rbac/`, `service/`, `app/`, `userdir/`, `settings/`): those name what Atom finds by them. |
 | W19 | **Atom says that it is up without being asked who asks.** `GET /health` answers whether the process is up and whether its store answers, and nothing else. |
 | W20 | **The API answers a version of itself.** A change that would break a client of `/api/v1` is a new `/api/v2` beside it. Recorded requests and their answers hold `/api/v1`: a test that may not be changed to let a change through. |
+| W21 | **The administrators are in every grant list a request makes.** Making a grant list makes in the same transaction a grant to the group `administrators` with the role `owner` (`role/owner`). A request cannot remove that grant or change its role. So sharing an atom with someone never takes it away from the administrators, as the nearest list decides alone (P4). |
 
 ## Failures and statuses
 
