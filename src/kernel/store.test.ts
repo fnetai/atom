@@ -222,7 +222,7 @@ describe("kernel: store", () => {
     kernel.close();
   });
 
-  test("several reads in one reading are answered from one state of the store, and hold no other Atom from writing", () => {
+  test("ST18 several reads in one reading are answered from one state of the store, and hold no other Atom from writing; a write inside is refused", () => {
     const { file, id } = storeWithAnAtom();
     const reader = Kernel.open(file);
     const writer = Kernel.open(file, { wait: 0 });

@@ -70,13 +70,14 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     // `/health`), and a method a route does not take comes here too: what the routes did
     // not answer is matched here again, by the plain path.
     const found = matching(routes, new URL(req.url).pathname);
-    if (found === null) return failure("path.unknown");
-    const { methods, params } = found;
-    const handler = methods[req.method as keyof typeof methods] ?? (req.method === "HEAD" ? methods.GET : undefined);
-    if (handler !== undefined) return handler(req, params);
-    const allowed = Object.keys(methods);
-    if (allowed.includes("GET")) allowed.push("HEAD");
-    return failure("method.unknown", { Allow: allowed.join(", ") });
+    if (found.length === 0) return failure("path.unknown");
+    // HEAD is answered as GET is, as Bun answers it.
+    const want = (req.method === "HEAD" ? "GET" : req.method) as keyof Routes[string];
+    const route = found.find(({ methods }) => methods[want] !== undefined);
+    if (route !== undefined) return route.methods[want]!(req, route.params);
+    const allowed = new Set(found.flatMap(({ methods }) => Object.keys(methods)));
+    if (allowed.has("GET")) allowed.add("HEAD");
+    return failure("method.unknown", { Allow: [...allowed].join(", ") });
   })(req, {});
 
   const options_ = (hostname: string, port: number) => ({
@@ -136,11 +137,13 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
 }
 
 /**
- * The route a path is, and what it names, as Bun matches it: a `:name` is one part, never
- * empty, and a part written out is taken before a `:name` in the same place.
+ * The routes a path is, and what they name, as Bun matches them: a `:name` is one part,
+ * never empty, and a part written out is taken before a `:name` in the same place. Bun
+ * chooses for each method apart, so every pattern that fits is kept, the closest first.
  */
-function matching(routes: Routes, path: string): { methods: Routes[string]; params: Params } | null {
+function matching(routes: Routes, path: string): { methods: Routes[string]; params: Params }[] {
   const parts = path.split("/");
+  const found: { methods: Routes[string]; params: Params }[] = [];
   const patterns = Object.keys(routes)
     .map(pattern => pattern.split("/"))
     .filter(wanted => wanted.length === parts.length)
@@ -153,9 +156,9 @@ function matching(routes: Routes, path: string): { methods: Routes[string]; para
       params[part.slice(1)] = decoded(parts[i]!);
       return true;
     });
-    if (fits) return { methods: routes[wanted.join("/")]!, params };
+    if (fits) found.push({ methods: routes[wanted.join("/")]!, params });
   }
-  return null;
+  return found;
 }
 
 /** The pattern with a part written out where the other has a `:name` comes first. */
@@ -168,7 +171,10 @@ function moreWrittenOut(a: string[], b: string[]): number {
   return 0;
 }
 
-/** As Bun 1.4.5 decodes a part (measured): a `%` without two hex digits, and what is not UTF-8, is U+FFFD. */
+/**
+ * As Bun 1.4.5 decodes a part (measured): a `%` without two hex digits is U+FFFD, and so is
+ * each sequence of bytes that is not UTF-8, once for the sequence.
+ */
 function decoded(part: string): string {
   const bytes: number[] = [];
   const text = new TextEncoder();
@@ -189,7 +195,39 @@ function decoded(part: string): string {
     bytes.push(...text.encode(char));
     i += char.length;
   }
-  return new TextDecoder().decode(new Uint8Array(bytes));
+  return utf8(bytes);
+}
+
+/** UTF-8, with one U+FFFD for each sequence that is not: overlong, a surrogate, past U+10FFFF, cut short. */
+function utf8(bytes: number[]): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; ) {
+    const lead = bytes[i]!;
+    const length = lead < 0x80 ? 1 : lead >= 0xc0 && lead < 0xe0 ? 2 : lead >= 0xe0 && lead < 0xf0 ? 3 : lead >= 0xf0 && lead < 0xf8 ? 4 : 0;
+    if (length === 1) {
+      out += String.fromCharCode(lead);
+      i++;
+      continue;
+    }
+    if (length === 0) {
+      out += "\uFFFD";
+      i++;
+      continue;
+    }
+    let following = 0;
+    while (following < length - 1 && i + 1 + following < bytes.length && (bytes[i + 1 + following]! & 0xc0) === 0x80) following++;
+    if (following < length - 1) {
+      out += "\uFFFD";
+      i += 1 + following;
+      continue;
+    }
+    let point = lead & (0xff >> (length + 1));
+    for (let k = 1; k < length; k++) point = (point << 6) | (bytes[i + k]! & 0x3f);
+    const least = [0, 0, 0x80, 0x800, 0x10000][length]!;
+    out += point < least || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff) ? "\uFFFD" : String.fromCodePoint(point);
+    i += length;
+  }
+  return out;
 }
 
 /**

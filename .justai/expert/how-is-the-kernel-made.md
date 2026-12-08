@@ -41,6 +41,7 @@ queries:
   - "asModel"
   - "kernel.transaction"
   - "kernel.reading"
+  - "input.invalid inside kernel.reading"
   - "kernel.close"
   - "src/kernel/kernel.ts"
   - "src/kernel/store.ts"
@@ -110,7 +111,8 @@ its result, not a promise.
 That is how the kernel keeps its rules by code alone, also with several Atoms on one file
 (ST1). `kernel.reading(() => { ... })` answers several reads from one state of the store, without
 holding another Atom from writing: the server reads what a request asks and whether the
-user may, in one. `kernel.transaction(() => { ... })` runs several operations as one; one inside
+user may, in one. It is for reads only: a write inside it is refused with `input.invalid`
+(ST18). `kernel.transaction(() => { ... })` runs several operations as one; one inside
 another is whole in itself, so when it fails and the outer one goes on, nothing of it stays.
 `kernel.close()` lets go of the store: whatever is asked of that kernel afterwards fails
 with `store.closed`, and closing inside `kernel.transaction` is refused (ST13).

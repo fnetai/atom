@@ -173,10 +173,23 @@ describe("server: listening and answering", () => {
         "/t/batch": { POST: () => answer({}) },
       },
     });
-    const deleted = await ask(atom, "/t/batch", undefined, { method: "DELETE" });
-    expect(deleted.status).toBe(405);
-    expect(deleted.headers.get("allow")).toBe("POST");
-    for (const [sent, meant] of [["%E2%9C%93", "✓"], ["%zz", "\uFFFD"], ["x%zzy", "x\uFFFDy"], ["a%", "a\uFFFD"], ["%E0%A4%A", "\uFFFD\uFFFDA"]] as const) {
+    // Bun chooses a route for each method apart: on /t/batch, POST is its own and GET and PUT are /t/:id's.
+    for (const path of ["/t/batch", "/q/../t/batch"]) {
+      const socket = await Bun.connect({ hostname: "127.0.0.1", port: atom.port, socket: { data(_, data) { said += new TextDecoder().decode(data); } } });
+      let said = "";
+      socket.write(`DELETE ${path} HTTP/1.1\r\nHost: localhost:${atom.port}\r\nConnection: close\r\n\r\n`);
+      for (let i = 0; i < 50 && !said.includes("}"); i++) await Bun.sleep(10);
+      socket.end();
+      expect(said).toStartWith("HTTP/1.1 405");
+      expect(said.toLowerCase()).toContain("allow: post, get, put, head");
+      const got = await Bun.connect({ hostname: "127.0.0.1", port: atom.port, socket: { data(_, data) { answered += new TextDecoder().decode(data); } } });
+      let answered = "";
+      got.write(`GET ${path} HTTP/1.1\r\nHost: localhost:${atom.port}\r\nConnection: close\r\n\r\n`);
+      for (let i = 0; i < 50 && !answered.includes("}"); i++) await Bun.sleep(10);
+      got.end();
+      expect(answered).toContain('{"id":"batch"}');
+    }
+    for (const [sent, meant] of [["%E2%9C%93", "✓"], ["%zz", "\uFFFD"], ["x%zzy", "x\uFFFDy"], ["a%", "a\uFFFD"], ["%E0%A4%A", "\uFFFD\uFFFDA"], ["%C0%80", "\uFFFD"], ["%ED%A0%80", "\uFFFD"], ["%F4%90%80%80", "\uFFFD"], ["%F0%9F%98%80", "😀"]] as const) {
       // As Bun's route gives it, and as the server's own finding gives it for a path made plain.
       expect(((await (await ask(atom, `/t/${sent}`)).json()) as { id: string }).id).toBe(meant);
       const socket = await Bun.connect({ hostname: "127.0.0.1", port: atom.port, socket: { data(_, data) { said += new TextDecoder().decode(data); } } });

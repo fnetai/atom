@@ -159,6 +159,10 @@ describe("server: the requests about atoms that read", () => {
     const more = await json(`/api/v1/roots?limit=1000&after=${encodeURIComponent(roots.body.next)}`, "root");
     expect(more.body.atoms.map((a: Atom) => a.id)).not.toContain(roots.body.atoms[0].id);
     expect(more.body.atoms.length).toBeGreaterThan(0);
+    // The first of each is taken.
+    expect((await json(`/api/v1/roots?limit=1&limit=x`, "root")).body.atoms.length).toBe(1);
+    expect((await json(`/api/v1/roots?limit=x&limit=1`, "root")).body).toEqual({ error: "page.invalid" });
+    expect((await json(`/api/v1/roots?limit=1000&after=${encodeURIComponent(roots.body.next)}&after=not-a-mark`, "root")).body.atoms).toEqual(more.body.atoms);
     for (const query of ["limit=%2B1", "limit=1e2", "limit=%201", "limit=0x10"]) {
       expect((await json(`/api/v1/roots?${query}`, "root")).body).toEqual({ error: "page.invalid" });
     }
@@ -244,6 +248,18 @@ describe("server: the requests about atoms that read", () => {
         kernel.remove(inside.id);
         if (kernel.get(listOfFolder.id) !== null) kernel.remove(listOfFolder.id);
       }
+    }
+  });
+
+  test("W1 a path made plain names no atom by an empty part", async () => {
+    for (const path of [`/api/v1/x/../atoms//children`, `/api/v1/x/../roots/`]) {
+      const socket = await Bun.connect({ hostname: "127.0.0.1", port: atom.port, socket: { data(_, data) { said += new TextDecoder().decode(data); } } });
+      let said = "";
+      socket.write(`GET ${path} HTTP/1.1\r\nHost: localhost:${atom.port}\r\nx-test-as: ${users.root}\r\nConnection: close\r\n\r\n`);
+      for (let i = 0; i < 100 && !said.includes("}"); i++) await Bun.sleep(10);
+      socket.end();
+      expect(said).toStartWith("HTTP/1.1 404");
+      expect(said).toContain('{"error":"path.unknown"}');
     }
   });
 

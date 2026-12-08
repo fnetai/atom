@@ -12,7 +12,7 @@ summary: |
   every rule and the store may help to keep it, what is stored is small and stays, what can
   be computed is rebuilt and not migrated, an upgrade is automatic, forward only and whole, a
   copy is made first, and every format that was on main stays openable. A store and its copies
-  are for their owner alone. Rules ST1 to ST17.
+  are for their owner alone. Rules ST1 to ST18.
 
 queries:
   # Questions
@@ -47,7 +47,9 @@ queries:
   - "derived indexes"
   - "embedded store and PostgreSQL"
   - "export all atoms"
-  - "rules ST1 to ST17"
+  - "rules ST1 to ST18"
+  - "kernel.reading"
+  - "input.invalid inside kernel.reading"
   - "-wal and -shm files beside the store"
   - "format-1.copy"
   - ".part file beside the store"
@@ -110,6 +112,7 @@ word "before" in ST15, which only an Atom that died at that moment would show.
 | ST15 | **A copy does not hold the key of the store's marks.** The key is taken out of a copy, and written over, before the copy gets its name, whether the upgrade it was made for then holds or not. The store keeps its key: a mark given before an upgrade is good after it. The fingerprint of the key of the installation, which is no secret, stays in the copy. |
 | ST16 | **An upgrade asks first whether the store can be what the newer Atom needs.** The Atom of format 1 kept fewer limits. A store that holds what this Atom does not allow (an id longer than Atom gives or with a slash in it, an atom whose path is not its parent's path and its own id, a name, a type or a urn over 255 bytes, a urn that is empty, a doc or a config that this Atom would not take, an atom below level 64, a name, a type or a system mark that is not what the doc says, a grant list with more than a thousand grants to groups, a grant over a kibibyte) is not upgraded: `store.failed` says what is in the way and which atom, and the store is as it was. |
 | ST17 | **What is given to open a store is a path, and its options an object.** Or nothing, for a store in memory and for the options. Anything else, a `durability` that is neither `full` nor `normal` included, is refused with `input.invalid`; a path that the system cannot take is `store.failed`. |
+| ST18 | **A reading is for reads.** Several reads asked as one reading are answered from one state of the store, and hold no other Atom from writing. A write inside a reading, also a transaction inside it, is refused with `input.invalid`: there it could neither wait for another Atom (ST11) nor see what was written since the reading began. |
 
 ## Two kinds of store
 

@@ -38,6 +38,8 @@ queries:
 
   # Symptoms
   - "a type does not stop an atom that breaks its rules"
+  - "Can the time of an answer tell whether an atom exists?"
+  - "Can someone count the atoms in sign-in by short pages?"
 ---
 
 # Open
