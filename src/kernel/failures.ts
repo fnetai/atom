@@ -35,7 +35,8 @@ export function named<T>(work: () => T, where?: string): T {
  * What went wrong while a store was being opened, by its name. Only Atom's own work runs
  * there: what the system refused about a file (the store, its folder, its copy) carries
  * the name of a system error, and is a failure of the store. Inside an operation the same
- * is not done: what a caller throws from its own work in a transaction leaves as it came.
+ * is not done, and what a caller throws from its own work in a transaction leaves as it
+ * came, whatever it is (`Kernel.transaction`).
  */
 export function unopened(error: unknown, file: string): unknown {
   const named = nameOf(error, file);

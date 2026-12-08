@@ -106,6 +106,12 @@ another is whole in itself, so when it fails and the outer one goes on, nothing 
 `kernel.close()` lets go of the store: whatever is asked of that kernel afterwards fails
 with `store.closed`, and closing inside `kernel.transaction` is refused (ST13).
 
+Every failure leaves the kernel with a name (`contract/failures.md`). The rules the kernel
+checks throw their names themselves; what the store refuses (SQLite's own errors) is given
+a name in `src/kernel/failures.ts`, and what the system refuses about a file while a store
+is opened is `store.failed`. What the work given to `kernel.transaction` throws itself is
+the caller's: it undoes the transaction and leaves as it came, whatever it is.
+
 `asModel(kernel)` gives the same kernel the promise shape of `Model`, which the contract is
 written against and which a store that is not in the process will need.
 

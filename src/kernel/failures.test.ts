@@ -63,6 +63,10 @@ describe("kernel: failures", () => {
       Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED", syscall: "connect" }),
       Object.assign(new Error("no such file"), { code: "ENOENT", syscall: "open", path: "/somewhere/else" }),
       Object.assign(new Error("mine"), { code: "EMINE" }),
+      // an error of a store of the caller's own, which is not this one
+      thrownBy(db => db.run("this is not SQL")),
+      thrownBy(db => db.run("insert into atom values ('a', 'p', 'x', 'x', null), ('b', 'p', 'x', 'x', null)")),
+      "not even an error",
     ]) {
       let caught: unknown;
       try {
@@ -74,8 +78,9 @@ describe("kernel: failures", () => {
         caught = error;
       }
       expect(caught).toBe(mine);
-      expect(nameOf(mine)).toBe(mine);
     }
+    // while what an operation of the kernel fails with, inside the same work, has its name
+    expect(() => kernel.transaction(() => kernel.update("nothing-here", { config: null }))).toThrow("atom.not_found");
     expect(kernel.child(null, "undone")).toBeNull();
     kernel.close();
   });
