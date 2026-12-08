@@ -2,7 +2,7 @@
 // looks. See .justai/expert/contract/the-api.md and who-is-asking.md (A40 to A43).
 
 import type { Server } from "bun";
-import { AtomError } from "../../contract/model";
+import { AtomError, type ErrorCode } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import { LOOPBACK, originOf, type StartSettings } from "./settings";
 
@@ -24,11 +24,13 @@ export interface Serving {
   stop(): Promise<void>;
 }
 
-type Handler = (req: Request) => Response | Promise<Response>;
-type Routes = Record<string, Partial<Record<"GET" | "POST" | "PUT" | "PATCH" | "DELETE", Handler>>>;
+/** The parts of a path a route names with `:name`, as Bun gives them: decoded. */
+export type Params = Record<string, string>;
+export type Handler = (req: Request, params: Params) => Response | Promise<Response>;
+export type Routes = Record<string, Partial<Record<"GET" | "POST" | "PUT" | "PATCH" | "DELETE", Handler>>>;
 
-/** For tests: routes beside Atom's own, answered as Atom's own are. */
 export interface ServeOptions {
+  /** The routes beside `/health`: the API (start.ts), and for tests their own. */
   routes?: Routes;
 }
 
@@ -44,30 +46,39 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
   };
 
   let hosts = new Set<string>();
-  const guarded = (handler: Handler): Handler => req => {
+  const guarded = (handler: Handler) => (req: Request, params: Params) => {
     // A41: what a page elsewhere points at this machine under its own name gets nothing.
     const host = req.headers.get("host")?.toLowerCase();
     if (host === undefined || !hosts.has(host)) return failure("request.misdirected");
-    return handler(req);
+    return handler(req, params);
   };
 
-  const bunRoutes: Record<string, Record<string, Handler>> = {};
+  // Bun gives a route the server as its second argument, and what the path names as `req.params`.
+  const bunRoutes: Record<string, Record<string, (req: Request) => Response | Promise<Response>>> = {};
   for (const [path, methods] of Object.entries(routes)) {
-    bunRoutes[path] = Object.fromEntries(Object.entries(methods).map(([method, handler]) => [method, guarded(handler!)]));
+    bunRoutes[path] = Object.fromEntries(
+      Object.entries(methods).map(([method, handler]) => {
+        const answered = guarded(handler!);
+        return [method, (req: Request) => answered(req, (req as Request & { params?: Params }).params ?? {})];
+      }),
+    );
   }
 
-  const unmatched = guarded(req => {
+  const unmatched = (req: Request) => guarded(() => {
     // The path only: the rest of `req.url` is made of the `Host` the request sent. Bun's
     // routes match the path as it was sent, `req.url` has it made plain (`/x/../health` is
-    // `/health`): what the routes did not match by the one is answered here by the other.
-    const methods = routes[new URL(req.url).pathname];
-    if (methods === undefined) return failure("path.unknown");
-    const handler = methods[req.method as keyof typeof methods] ?? (req.method === "HEAD" ? methods.GET : undefined);
-    if (handler !== undefined) return handler(req);
-    const allowed = Object.keys(methods);
-    if (allowed.includes("GET")) allowed.push("HEAD");
-    return failure("method.unknown", { Allow: allowed.join(", ") });
-  });
+    // `/health`), and a method a route does not take comes here too: what the routes did
+    // not answer is matched here again, by the plain path.
+    const found = matching(routes, new URL(req.url).pathname);
+    if (found.length === 0) return failure("path.unknown");
+    // HEAD is answered as GET is, as Bun answers it.
+    const want = (req.method === "HEAD" ? "GET" : req.method) as keyof Routes[string];
+    const route = found.find(({ methods }) => methods[want] !== undefined);
+    if (route !== undefined) return route.methods[want]!(req, route.params);
+    const allowed = new Set(found.flatMap(({ methods }) => Object.keys(methods)));
+    if (allowed.has("GET")) allowed.add("HEAD");
+    return failure("method.unknown", { Allow: [...allowed].join(", ") });
+  })(req, {});
 
   const options_ = (hostname: string, port: number) => ({
     hostname,
@@ -80,11 +91,15 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     maxRequestBodySize: BODY_LIMIT,
     ...(settings.tls ? { tls: { cert: Bun.file(settings.tls.cert), key: Bun.file(settings.tls.key) } } : {}),
     routes: bunRoutes,
-    fetch: unmatched,
+    // Bun gives `fetch` the server as its second argument, never params.
+    fetch: (req: Request) => unmatched(req),
     error(error: Error) {
-      // W5: the name, and nothing of the store, a path or a stack. What it was is for the log.
-      log.error("a request failed", error);
-      return failure(error instanceof AtomError ? error.code : "server.failed");
+      // W5: the name, and nothing of the store, a path or a stack. What it was is for the log,
+      // when it is a failure of Atom's: what a request did wrong is its answer alone, so that
+      // whoever asks cannot fill the log, nor write lines of their own into it.
+      const name = error instanceof AtomError ? error.code : "server.failed";
+      if ((STATUS[name] ?? 500) >= 500) log.error(`a request failed: ${JSON.stringify(error instanceof AtomError ? error.message : String(error))}`, error);
+      return failure(name);
     },
   });
 
@@ -122,6 +137,100 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
 }
 
 /**
+ * The routes a path is, and what they name, as Bun matches them: a `:name` is one part,
+ * never empty, and a part written out is taken before a `:name` in the same place. Bun
+ * chooses for each method apart, so every pattern that fits is kept, the closest first.
+ */
+function matching(routes: Routes, path: string): { methods: Routes[string]; params: Params }[] {
+  const parts = path.split("/");
+  const found: { methods: Routes[string]; params: Params }[] = [];
+  const patterns = Object.keys(routes)
+    .map(pattern => pattern.split("/"))
+    .filter(wanted => wanted.length === parts.length)
+    .sort(moreWrittenOut);
+  for (const wanted of patterns) {
+    const params: Params = {};
+    const fits = wanted.every((part, i) => {
+      if (!part.startsWith(":")) return part === parts[i];
+      if (parts[i] === "") return false;
+      params[part.slice(1)] = decoded(parts[i]!);
+      return true;
+    });
+    if (fits) found.push({ methods: routes[wanted.join("/")]!, params });
+  }
+  return found;
+}
+
+/** The pattern with a part written out where the other has a `:name` comes first. */
+function moreWrittenOut(a: string[], b: string[]): number {
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i]!.startsWith(":");
+    const right = b[i]!.startsWith(":");
+    if (left !== right) return left ? 1 : -1;
+  }
+  return 0;
+}
+
+/**
+ * As Bun 1.4.5 decodes a part (measured): a `%` without two hex digits is U+FFFD, and so is
+ * each sequence of bytes that is not UTF-8, once for the sequence.
+ */
+function decoded(part: string): string {
+  const bytes: number[] = [];
+  const text = new TextEncoder();
+  for (let i = 0; i < part.length; ) {
+    if (part[i] === "%") {
+      const hex = part.slice(i + 1, i + 3);
+      if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+        bytes.push(parseInt(hex, 16));
+        i += 3;
+      } else {
+        // Bun takes the two that follow with it when there are two, and the `%` alone at the end.
+        bytes.push(0xef, 0xbf, 0xbd);
+        i += hex.length === 2 ? 3 : 1;
+      }
+      continue;
+    }
+    const char = String.fromCodePoint(part.codePointAt(i)!);
+    bytes.push(...text.encode(char));
+    i += char.length;
+  }
+  return utf8(bytes);
+}
+
+/** UTF-8, with one U+FFFD for each sequence that is not: overlong, a surrogate, past U+10FFFF, cut short. */
+function utf8(bytes: number[]): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; ) {
+    const lead = bytes[i]!;
+    const length = lead < 0x80 ? 1 : lead >= 0xc0 && lead < 0xe0 ? 2 : lead >= 0xe0 && lead < 0xf0 ? 3 : lead >= 0xf0 && lead < 0xf8 ? 4 : 0;
+    if (length === 1) {
+      out += String.fromCharCode(lead);
+      i++;
+      continue;
+    }
+    if (length === 0) {
+      out += "\uFFFD";
+      i++;
+      continue;
+    }
+    let following = 0;
+    while (following < length - 1 && i + 1 + following < bytes.length && (bytes[i + 1 + following]! & 0xc0) === 0x80) following++;
+    if (following < length - 1) {
+      out += "\uFFFD";
+      i += 1 + following;
+      continue;
+    }
+    let point = lead & (0xff >> (length + 1));
+    for (let k = 1; k < length; k++) point = (point << 6) | (bytes[i + k]! & 0x3f);
+    const least = [0, 0, 0x80, 0x800, 0x10000][length]!;
+    out += point < least || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff) ? "\uFFFD" : String.fromCodePoint(point);
+    i += length;
+  }
+  return out;
+}
+
+/**
  * A41: a system without IPv6 has no ::1, and Atom goes on without it, when nothing else was
  * said about where it listens. Any other failure, the port taken above all, stops it: who
  * holds [::1] on Atom's port would get what a browser sends to localhost.
@@ -146,17 +255,25 @@ function health(kernel: Kernel): Response {
 
 /** The statuses of the-api.md, for the names this server answers so far; anything else is 500. */
 const STATUS: Partial<Record<string, number>> = {
-  "request.misdirected": 421,
+  "input.invalid": 400,
+  "page.invalid": 400,
+  "permission.unknown": 400,
+  "permission.denied": 403,
+  "atom.not_found": 404,
   "path.unknown": 404,
   "method.unknown": 405,
+  "request.misdirected": 421,
   "store.busy": 503,
   "store.too_new": 503,
   "store.closed": 503,
 };
 
-/** W5: a failure is answered with its name and the status that goes with it. */
-export function failure(name: string, headers: Record<string, string> = {}): Response {
-  return answer({ error: name }, STATUS[name] ?? 500, headers);
+/**
+ * W5: a failure is answered with its name and the status that goes with it; what it was
+ * about only where it is something the request itself said (`with`).
+ */
+export function failure(name: ErrorCode, headers: Record<string, string> = {}, with_: Record<string, string> = {}): Response {
+  return answer({ error: name, ...with_ }, STATUS[name] ?? 500, headers);
 }
 
 /** Every answer is JSON, kept by no cache, and read as nothing else. */

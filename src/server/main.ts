@@ -8,7 +8,8 @@ import { start } from "./start";
 
 const log: Log = {
   info: line => console.log(`atom: ${line}`),
-  error: (line, error) => console.error(`atom: ${line}`, error ?? ""),
+  // One line, whatever a failure says: its stack escaped, as the line before it is.
+  error: (line, error) => console.error(`atom: ${line}${error instanceof Error ? ` ${JSON.stringify(error.stack ?? error.message)}` : ""}`),
 };
 
 try {

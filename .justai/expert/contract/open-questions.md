@@ -38,6 +38,8 @@ queries:
 
   # Symptoms
   - "a type does not stop an atom that breaks its rules"
+  - "Can the time of an answer tell whether an atom exists?"
+  - "Can someone count the atoms in sign-in by short pages?"
 ---
 
 # Open
@@ -52,6 +54,7 @@ Not decided. Each is settled in this folder, as rules, before code is written fo
 | What happens to a seed atom that someone changed, when a newer seed is loaded? | The old tool overwrites it. |
 | Is there a history of an atom, and a record of what changed? | The old schema had a history table and removed it. Today an atom says who made it, who changed it last and how many times it changed (R12); nothing says what happened in what order. Several Atoms on one store, a flow that waits, and anyone asking "who changed this" will each want an ordered record of changes. It can come with a later format of the store. |
 | What happens to what names an atom, when the atom is removed? | A grant names a user or a group, a membership names a user, a role's permission names a permission: each by the id in its name. Removing the atom leaves them behind, pointing at nothing. P9 removes the grant list of what is removed, and no more; for a removed user, its grant in the list of its directory goes (A50), and its other grants and memberships stay. This belongs with the types: a type says which of its places hold the id of another atom. |
+| How much can the time of an answer, or the length of a page, tell? | A request about an atom does the same asking whether the atom is there or not (the folders of signing in are looked up, a permission is asked), so that a read the user may not do takes about as long as one of an atom that does not exist; no answer is made to take a fixed time. A list or a subtree leaves out what is in the folders of signing in after the kernel has paged it: whoever may list `system` can count, by short or empty pages, the atoms in those folders. A subtree as the user that does not go below them at all (as P20 does below an atom not shown) would close that; it comes with sign-in, when there is something in them. |
 | Search | The old API has a where-language over name, type, id and path. Nothing over the content of a doc. |
 | Who is the creator of the seed atoms? | The old tool sets `created_by` to root after loading. |
 | What does Atom ask of a flow it runs? | How it is started, how it says it is alive, how it is called inside the host, as a worker, as a process. With the Flownet side. |

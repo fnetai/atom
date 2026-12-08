@@ -48,6 +48,7 @@ queries:
   - "path.unknown"
   - "method.unknown"
   - "server.failed"
+  - "permission.denied"
 
   # Imperative/task forms
   - "Find the rule behind an error of Atom"
@@ -71,7 +72,7 @@ saying which rule was broken.
 
 | Name | When | Rule |
 | --- | --- | --- |
-| `atom.not_found` | a change to an atom that is not there | R9 |
+| `atom.not_found` | a change to an atom that is not there; over HTTP also a read of one, or of one the user may not read (`404`) | R9, W3 |
 | `atom.parent_not_found` | a parent that is not there | H1, H10 |
 | `atom.name_taken` | a name that a sibling has | H2, H9, H13 |
 | `atom.urn_taken` | a urn that another atom has | R11 |
@@ -87,7 +88,7 @@ saying which rule was broken.
 | `atom.kept` | the urn, name, type, system mark or place of `rbac`, `roles`, `groups`, `permissions` or the root `system` that holds them changed, or one of them moved or removed | P17 |
 | `grant.fixed` | a grant list made elsewhere than under `rbac`, a grant made elsewhere than in a grant list, a grant list renamed, either moved, or an atom made one or unmade one by a change of its type | P16 |
 | `atom.changed` | an update that expected a revision the atom does not have | R12 |
-| `input.invalid` | something in a shape it cannot have, or that JSON could not hold as it is: a doc that is not an object, an id that is not text or is longer than a name can be, a date in a doc, a doc that is not what was written down of it when the two are compared; also a `wait` that is not a time, a store file that is not a path, options that are not an object or name a `durability` there is not, and closing an Atom in the middle of a transaction | R14, ST11, ST13, ST17 |
+| `input.invalid` | something in a shape it cannot have, or that JSON could not hold as it is: a doc that is not an object, an id that is not text or is longer than a name can be, a date in a doc, a doc that is not what was written down of it when the two are compared; also a `wait` that is not a time, a store file that is not a path, options that are not an object or name a `durability` there is not, closing an Atom in the middle of a transaction, and a write inside a reading | R14, ST11, ST13, ST17, ST18 |
 | `page.invalid` | a page size that is not a whole number from 1 to 1,000, or a mark that Atom did not give for that list | H15, H18 |
 | `permission.unknown` | a permission that does not exist | P8 |
 | `store.too_new` | a store written by a newer Atom, also when it became newer while this Atom had it open | ST4, ST12 |
@@ -95,7 +96,7 @@ saying which rule was broken.
 | `store.closed` | an operation on an Atom that was closed | ST13 |
 | `store.failed` | the store, or the system about one of its files, could not do what it was asked: a file that is not a store, a folder that is not there, a full disk, an upgrade step that failed, a copy that could not be written, an older store that holds what this Atom does not allow, a path the system cannot take. What it said is in the failure | ST4, ST5, ST16, ST17 |
 
-The server's own, of how Atom starts and of what it answers before a request is looked at:
+The server's own, of how Atom starts and of what it answers about a request:
 
 | Name | When | Rule |
 | --- | --- | --- |
@@ -104,9 +105,12 @@ The server's own, of how Atom starts and of what it answers before a request is 
 | `request.misdirected` | a request whose `Host` is not one Atom answers to: `421` | A41 |
 | `path.unknown` | a path Atom has nothing at: `404` | W5 |
 | `method.unknown` | a method the path does not take: `405` | W5 |
+| `permission.denied` | a request about an atom the user may see and may not do: `403`, with the permission that was asked for | W4 |
 | `server.failed` | something without a name of its own failed while a request was answered: `500`; what it was is in the log | W5 |
 
-A read of something that is not there is `null`: that is an answer, not a failure.
+A read of something that is not there is `null` in the kernel: that is an answer, not a
+failure. Over HTTP it is `404 atom.not_found`, as a read of something the user may not
+read is (W3).
 
 A failure carries its name and what it was about: `atom.name_taken: notes`. When it came
 from below the model, what the store said is kept with it as its cause.

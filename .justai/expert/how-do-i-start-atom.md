@@ -25,6 +25,7 @@ queries:
   - "How do I move a store to another machine?"
   - "How do I let Atom answer from another machine?"
   - "Is Atom up?"
+  - "Why does every atom answer 404?"
   - "Which port does Atom listen on?"
   - "How do I stop Atom?"
   - "What if the port of Atom is taken?"
@@ -45,6 +46,8 @@ queries:
   - "GET /health"
   - "port 4280"
   - "src/server"
+  - "src/server/atoms.ts"
+  - "who asks a request before sign-in"
 
   # Imperative/task forms
   - "Start Atom on this machine"
@@ -122,7 +125,8 @@ too, as `Host` carries it: `ATOM_ORIGIN=https://atom.example.org` and
 when sign-in is built.
 
 What `ATOM_FRONT`, `ATOM_ORIGIN` and `ATOM_ORIGINS` decide comes with sign-in and the
-requests about atoms; today they are read and checked, and Atom does not start when one of
+requests that change atoms; no answer carries `Access-Control-*` yet. Today they are read
+and checked, and Atom does not start when one of
 them cannot be.
 
 ## The key of the installation
@@ -177,6 +181,18 @@ A path Atom has nothing at is `404 path.unknown`; a method the path does not tak
 `405 method.unknown` with `Allow`; a failure answers its name, and anything without one is
 `500 server.failed`. What it was about goes to the log, never to the answer (W5).
 
+## What it answers
+
+Besides `/health`, the requests about atoms that read (`contract/the-api.md`): an atom by
+its id, its urn, a child, a root, the children, the roots and a subtree in pages, `can`, and
+`/api/v1/me`. Until sign-in is built, every request is asked by the guest, who holds only
+what is granted to `user/guest` or to the group `unauthenticated` (A2): on a store as the
+seed makes it, that is nothing, and every atom is answered `404 atom.not_found`.
+
+```sh
+curl -s http://localhost:4280/api/v1/me      # {"user":{"id":"...","name":"guest"},"guest":true}
+```
+
 ## Is it up?
 
 ```sh
@@ -193,6 +209,8 @@ up and its store does not answer.
 | `src/server/settings.ts` | the start settings (A47) and the name of the key file (A37) |
 | `src/server/key.ts` | finding, making and checking the key (A37, A45) |
 | `src/server/serve.ts` | `Bun.serve` on each address, the `Host` check, how an answer and a failure look |
+| `src/server/atoms.ts` | the requests about atoms that read (W1 to W4, W7, W14, W15) |
+| `src/server/asker.ts` | who asks a request: the guest, until sign-in is built (A1) |
 | `src/server/start.ts` | the order of a start, and the seed (A52) |
 | `src/server/main.ts` | `bun run start` |
 

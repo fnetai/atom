@@ -158,6 +158,7 @@ export type ErrorCode =
   | "request.misdirected"
   | "path.unknown"
   | "method.unknown"
+  | "permission.denied"
   | "server.failed";
 
 /** Every failure of the model has a name. Nothing fails by returning null. */

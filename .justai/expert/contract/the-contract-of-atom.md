@@ -70,9 +70,9 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | [The hierarchy](the-hierarchy.md) | H1 to H19 | `contract/rules/hierarchy.ts` |
 | [Permissions](permissions.md) | P1 to P22 | `contract/rules/permissions.ts` |
 | [The snapshot](the-snapshot.md) | S1 to S4 | `contract/rules/snapshot.ts` |
-| [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST17 | `src/kernel/store.test.ts` (all but ST8) |
+| [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST18 | `src/kernel/store.test.ts` (all but ST8) |
 | [Who is asking](who-is-asking.md) | A1 to A52 | `src/server/*.test.ts` for A37, A40, A41, A45, A47, A52, and for A42 (the origin) and A43 (where Atom may listen) in part; the rest with sign-in (designed, not built) |
-| [The API](the-api.md) | W1 to W22 | `src/server/*.test.ts` for W5 (the failures answered so far), W19, W22, and W13 in part (`*` and `null` refused); the rest with the API (designed, not built) |
+| [The API](the-api.md) | W1 to W22 | `src/server/*.test.ts` for W19 and W22; W1 to W5, W7 and W14 as far as the requests that read go; W8 (the `ETag`), W15 (the guest) and W13 (`*` and `null` refused) in part; the rest with the requests that change something and with sign-in (designed, not built) |
 | [The registry](the-registry.md) | G1 to G8 | with the registry |
 | [Failures](failures.md) | | |
 | [Open](open-questions.md) | what is not decided | |
