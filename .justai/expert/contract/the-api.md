@@ -137,7 +137,7 @@ They answer only what A35 allows, as the requests of `/me` do, and each that cha
 | W14 | **The secret folders are out of reach.** No request about atoms names an atom at or below `sign-in`, `sessions`, `tokens` or `idps` as its atom, its parent or the place of a move, nor a grant list named for one; what is in them is reached only by the requests of signing in and of looking after it, which answer what A35 allows. |
 | W15 | **A request can ask who it is.** `GET /api/v1/me` answers the user; for a token also its name, its end, its permissions, and the atoms it is bound to, by id, and by name only where the user may read them now. For the guest it says so. |
 | W16 | **A grant list keeps its name and its place.** The kernel keeps it (P16): a grant list is made only under `rbac` and a grant only in a list, a list keeps its name, neither is moved or made by a change of type. Making a grant list asks for `atom.share` on the atom it is named for; making, changing or removing a grant asks for `atom.share` on the atom of its list. |
-| W17 | **The folders of the seed stay as the seed makes them.** The atoms of the seed that hold others (`system`, `users`, `groups`, `roles`, `permissions`, `rbac`, `types`, `services`, `apps`, `userdirs`, the folders of A35) are not moved, renamed or removed by a request, nor is their urn, type or system mark changed. |
+| W17 | **The folders of the seed stay as the seed makes them.** The atoms of the seed that hold others (`system`, `users`, `groups`, `roles`, `permissions`, `rbac`, `types`, `services`, `apps`, `userdirs`, the folders of A35) are not moved, renamed or removed by a request, nor is their urn, type or system mark changed. For `rbac`, `roles`, `groups` and `permissions` the kernel keeps it too (P17). |
 | W18 | **Some urns are Atom's.** A request cannot give an atom a urn without a slash, or one that begins as the urns of the seed do (`type/`, `role/`, `group/`, `user/`, `permission/`, `rbac/`, `service/`, `app/`, `userdir/`, `settings/`): those name what Atom finds by them. |
 | W19 | **Atom says that it is up without being asked who asks.** `GET /health` answers whether the process is up and whether its store answers, and nothing else. |
 | W20 | **The API answers a version of itself.** A change that would break a client of `/api/v1` is a new `/api/v2` beside it. Recorded requests and their answers hold `/api/v1`: a test that may not be changed to let a change through. |
@@ -150,7 +150,7 @@ They answer only what A35 allows, as the requests of `/me` do, and each that cha
 | 401 | `session.ended`, `session.unknown`, `token.ended`, `token.unknown`, `sign_in.refused`, `sign_in.step_required`, `sign_in.again` |
 | 403 | `permission.denied`, `request.forged`, `sign_in.way_off`, `setup.refused` |
 | 404 | `atom.not_found` (and what W3 turns into it) |
-| 409 | `atom.name_taken`, `atom.urn_taken`, `atom.cycle`, `atom.too_deep`, `atom.too_many`, `grant.fixed` |
+| 409 | `atom.name_taken`, `atom.urn_taken`, `atom.cycle`, `atom.too_deep`, `atom.too_many`, `grant.fixed`, `atom.kept` |
 | 412 | `atom.changed` |
 | 413 | `atom.too_large`, `request.too_large` |
 | 429 | `sign_in.too_many` |

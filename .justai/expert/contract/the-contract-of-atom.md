@@ -68,7 +68,7 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | --- | --- | --- |
 | [The record](the-record.md) | R1 to R14 | `contract/rules/record.ts` |
 | [The hierarchy](the-hierarchy.md) | H1 to H19 | `contract/rules/hierarchy.ts` |
-| [Permissions](permissions.md) | P1 to P16 | `contract/rules/permissions.ts` |
+| [Permissions](permissions.md) | P1 to P17 | `contract/rules/permissions.ts` |
 | [The snapshot](the-snapshot.md) | S1 to S4 | `contract/rules/snapshot.ts` |
 | [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST17 | `src/kernel/store.test.ts` (all but ST8) |
 | [Who is asking](who-is-asking.md) | A1 to A47 | with sign-in (designed, not built) |
@@ -96,7 +96,7 @@ Found by asking the old Atom about rules of kind new (`ATOM_ORACLE_ASK_NEW=1`):
 | H11 | does not return: moving an atom under itself runs until the query is killed |
 | H13 | lets two roots have the same name |
 | P9 | leaves the grant list of a removed atom behind |
-| P16 | makes a grant list or a grant anywhere, and lets a grant list be renamed, either be moved, and an atom become one or stop being one by a change of type, as any atom |
+| P16, P17 | lets the urn of `rbac` be taken away (the rest of P17, the folders renamed, moved or removed as any atom, is known from reading `oracle/model.ts`); makes a grant list or a grant anywhere, and lets a grant list be renamed, either be moved, and an atom become one or stop being one by a change of type, as any atom |
 
 Known from reading its schema and its API, not from asking: the `Model` over the old Atom
 (`oracle/model.ts`) is where these would have to be, and it adds what the rule needs.

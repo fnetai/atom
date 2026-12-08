@@ -93,6 +93,15 @@ const WHOLE_AT_A_TIME = 16;
 
 const GRANT_LIST = "atom.rbac";
 const GRANT_TO_USER = "atom.rbac.user";
+/**
+ * P17: the folders a permission is read from, found by their urns, where the seed puts them:
+ * directly under the root `system`. They keep their urn, name, type, system mark and place,
+ * and are not removed; nor is what they lie in moved or removed. Another atom in their
+ * place would decide who may do what.
+ */
+const KEPT = ["rbac", "roles", "groups", "permissions"];
+const SYSTEM = "system";
+
 /** P16: the types of what says who may do what. An atom is made one of these, and stays it, where it was made. */
 const FIXED = new Set([GRANT_LIST, GRANT_TO_USER, "atom.rbac.group"]);
 
@@ -385,6 +394,11 @@ export class Kernel {
       // list keeps its name, which is the id of the atom it governs.
       if (said && said.type !== row.type && (FIXED.has(row.type) || FIXED.has(said.type))) throw fixed("is made as what it is, and stays it");
       if (said && row.type === GRANT_LIST && said.name !== row.name) throw fixed("a grant list keeps its name");
+      if (row.urn !== null && this.#kept().some(place => place.id === row.id)) {
+        if (urn !== row.urn || (said && (said.name !== row.name || said.type !== row.type || (said.system ? 1 : 0) !== row.system))) {
+          throw kept(row.urn, "keeps its urn, its name, its type and its system mark");
+        }
+      }
 
       const updated: Row = {
         ...row,
@@ -425,6 +439,11 @@ export class Kernel {
       if (sibling && sibling.id !== id) throw new AtomError("atom.name_taken", row.name);
       // P16: a grant list stays under the folder of the lists, and a grant in its list.
       if (FIXED.has(row.type) && to !== row.parent_id) throw fixed("is not moved");
+      if (to !== row.parent_id) {
+        // P17: neither they nor what they lie in.
+        const held = this.#kept().find(place => isAtOrUnder(place.path, row.path));
+        if (held) throw kept(held.urn, "is not moved, nor what it lies in");
+      }
 
       const path = pathUnder(parent?.path ?? null, id);
       this.#repath.run(path, row.path.length + 1, row.path, lower, upper);
@@ -440,6 +459,9 @@ export class Kernel {
     return this.#writing(() => {
       const row = this.#existing(text(id, "id"));
       const { lower, upper } = below(row.path);
+      // P17: what a permission is read from does not go, nor anything it lies in.
+      const held = this.#kept().find(place => isAtOrUnder(place.path, row.path));
+      if (held) throw kept(held.urn, "is not removed, nor what it lies in");
       const removed = this.#count.get(row.path, lower, upper)!.n;
 
       // P9: the grant lists of what goes, go too.
@@ -647,6 +669,22 @@ export class Kernel {
     return { atoms, next: after === null ? null : this.#marks.seal(list, after) };
   }
 
+  /**
+   * P17: what is kept. The folders a permission is read from, where the seed puts them,
+   * directly under the root `system`; and that root, while it holds one of them. Each is
+   * looked up once.
+   */
+  #kept(): (Place & { urn: string })[] {
+    const system = this.#placeByUrn.get(SYSTEM);
+    if (!system || system.parent_id !== null) return [];
+    const folders: (Place & { urn: string })[] = [];
+    for (const urn of KEPT) {
+      const folder = this.#placeByUrn.get(urn);
+      if (folder && folder.parent_id === system.id) folders.push({ ...folder, urn });
+    }
+    return folders.length === 0 ? [] : [{ ...system, urn: SYSTEM }, ...folders];
+  }
+
   /** P16: a grant list is made under the folder of the lists, and a grant in a grant list. */
   #placed(parent: Place | null, type: string): void {
     if (type === GRANT_LIST) {
@@ -787,6 +825,10 @@ function small(said: { type: string; json: string }): void {
   if ((said.type === GRANT_TO_USER || said.type === GRANT_TO_GROUP) && Buffer.byteLength(said.json, "utf8") > GRANT_LIMIT) {
     throw new AtomError("atom.too_large", `a grant: at most ${GRANT_LIMIT} bytes as JSON`);
   }
+}
+
+function kept(urn: string, about: string): AtomError {
+  return new AtomError("atom.kept", `${urn} ${about}`);
 }
 
 function fixed(about: string): AtomError {

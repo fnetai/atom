@@ -480,6 +480,47 @@ export function permissionRules(subject: Subject) {
         expect(await m.can(owner.id, "atom.get", folder.id)).toBe(false);
       });
 
+      c.rule("P17", "the folders a permission is read from keep their urn, name, type and place, and are not removed", "new", async m => {
+        const root = await c.root();
+        const user = await makeUser(c);
+        const reader = await makeRole(c, ["atom.get"]);
+        const leaf = await m.create({ parent_id: root.id, doc: { name: "leaf", type: "atom" } });
+        await grant(c, leaf, { user }, reader);
+        expect(await m.can(user.id, "atom.get", leaf.id)).toBe(true);
+        const system = (await m.byUrn("system"))!;
+
+        for (const urn of ["rbac", "roles", "groups", "permissions"]) {
+          const folder = (await m.byUrn(urn))!;
+          await fails(m.update(folder.id, { urn: null }), "atom.kept");
+          await fails(m.update(folder.id, { urn: `${urn}-elsewhere` }), "atom.kept");
+          await fails(m.update(folder.id, { doc: { ...folder.doc, name: `${folder.name}-renamed` } }), "atom.kept");
+          await fails(m.update(folder.id, { doc: { ...folder.doc, type: "atom.folder" } }), "atom.kept");
+          await fails(m.move(folder.id, root.id), "atom.kept");
+          await fails(m.move(folder.id, null), "atom.kept");
+          await fails(m.remove(folder.id), "atom.kept");
+          await fails(m.update(folder.id, { doc: { ...folder.doc, system: !folder.system } }), "atom.kept");
+          // what holds it neither goes nor is moved: moved under a folder of someone's, it
+          // would put every grant list under that folder's list
+          await fails(m.remove(system.id), "atom.kept");
+          await fails(m.move(system.id, root.id), "atom.kept");
+          // and nothing else can take its urn
+          await fails(m.create({ parent_id: root.id, doc: { name: `in-place-of-${urn}`, type: "atom.folder" }, urn }), "atom.urn_taken");
+          // what is not its urn, name, type or place can change
+          expect((await m.update(folder.id, { config: { note: "kept" } })).config).toEqual({ note: "kept" });
+          await m.update(folder.id, { config: folder.config ?? null });
+          expect((await m.byUrn(urn))?.id).toBe(folder.id);
+        }
+        expect(await m.can(user.id, "atom.get", leaf.id)).toBe(true);
+
+        // and the root they lie in keeps what it is found by, and what it is
+        await fails(m.update(system.id, { urn: null }), "atom.kept");
+        await fails(m.update(system.id, { urn: "system-before" }), "atom.kept");
+        await fails(m.update(system.id, { doc: { ...system.doc, name: "renamed" } }), "atom.kept");
+        await fails(m.update(system.id, { doc: { ...system.doc, type: "atom.folder" } }), "atom.kept");
+        await fails(m.update(system.id, { doc: { ...system.doc, system: !system.system } }), "atom.kept");
+        await fails(m.create({ parent_id: root.id, doc: { name: "another-system", type: "atom.folder" }, urn: "system" }), "atom.urn_taken");
+      });
+
       c.rule("P8", "asking about a permission that does not exist is an error, not a no", "new", async m => {
         const root = await c.root();
         const user = await makeUser(c);

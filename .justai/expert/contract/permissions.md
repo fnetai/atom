@@ -10,7 +10,7 @@ tags:
 summary: |
   Who may do what in Atom is data: users, groups, roles, permissions and grants are atoms. An
   atom is governed by the nearest atom on its path that has a grant list, itself included, and
-  that list decides alone. Rules P1 to P16.
+  that list decides alone. Rules P1 to P17.
 
 queries:
   # Questions
@@ -39,13 +39,15 @@ queries:
   - "atom.get atom.list atom.create atom.edit atom.delete atom.share"
   - "can(user, permission, atom)"
   - "childrenAs"
-  - "rules P1 to P16"
+  - "rules P1 to P17"
   - "sealed mark"
   - "GROUP_GRANTS_LIMIT"
   - "LOOK_AT_MOST"
   - "ASK_AT_MOST"
   - "GRANT_LIMIT"
   - "grant.fixed"
+  - "atom.kept"
+  - "Can the rbac, roles, groups or permissions folder be moved or removed?"
   - "Can a grant list be renamed or moved?"
   - "members child of a group"
 
@@ -114,6 +116,7 @@ group the user is a member of, whose role holds the permission.
 | P14 | Listing as a user asks at most ten thousand grants to groups for one answer, and then says where to go on. | new |
 | P15 | A grant is small: its doc is at most a kibibyte. | new |
 | P16 | A grant list and a grant are made where they belong and stay what and where they are; a grant list keeps its name. | new |
+| P17 | The folders a permission is read from keep their urn, name, type and place, and are not removed. | new |
 
 ## Listing as a user
 
@@ -184,6 +187,27 @@ whom it names (its name), which points it at another user or group; whoever answ
 requests asks for `atom.share` on the atom of its list for that, as for making it. A grant
 or a list can be removed; with a list go its grants. So a grant comes into a list only by being made there, and
 that is where the thousand of P13 is counted.
+
+## The folders a permission is read from
+
+A permission is read from four folders, found by their urns: `rbac` (the grant lists),
+`roles`, `groups` and `permissions`. Another atom in the place of one of them would decide
+who may do what; one of them moved under a folder of someone's, or `system` with them,
+would put every grant list under that folder's list. So (P17) these four keep their urn,
+their name, their type, their system mark and their place, which is their path: they are
+not moved or removed. The root they lie in, `system`, is kept the same way while it holds
+one of them: its urn, by which they are found where they belong, its name, type and system
+mark, and its place. Each of these is refused with `atom.kept`. Their config can change, and what is in them is atoms
+like any other, kept by the rules above.
+
+This holds for the folders where the seed puts them, directly under the root `system`. An
+atom that carries one of these urns elsewhere, in a store the seed was not loaded into, is
+not kept by it, so it can be put right and the seed loaded; that no request can give such
+an urn is the API's rule (W18). But a root with the urn `system` and one of the four below
+it is kept whatever its name and type, also when it was made in a store without the seed
+by someone else, and the seed can then not be loaded into that store: the server loads the
+seed before it answers anything. A store in which an Atom from before P17 moved `system`,
+or one of the four away from it, is not kept by P17 at all.
 
 A question reads the grant that names the user, and the grant to each group the user is
 in, and it finds them by their type: whatever else lies in a grant list under the same

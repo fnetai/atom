@@ -125,6 +125,7 @@ export type ErrorCode =
   | "atom.cycle"
   | "atom.changed"
   | "grant.fixed"
+  | "atom.kept"
   | "input.invalid"
   | "page.invalid"
   | "permission.unknown"
