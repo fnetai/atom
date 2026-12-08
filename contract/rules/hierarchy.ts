@@ -1,6 +1,6 @@
 import { expect } from "bun:test";
 import { DEPTH_LIMIT, DOC_LIMIT, PAGE, PAGE_BYTES, PAGE_LIMIT, type Atom } from "../model";
-import { all, chapter, fails, names, unique, type Subject } from "../rule";
+import { all, bytesOf, chapter, fails, names, unique, type Subject } from "../rule";
 
 // .justai/expert/contract/the-hierarchy.md
 export function hierarchyRules(subject: Subject) {
@@ -244,20 +244,27 @@ export function hierarchyRules(subject: Subject) {
       expect(names(await all(page => m.subtree(one.id, page), 2))).toEqual(["a", "b", "c", "one"]);
     });
 
-    c.rule("H19", "a page holds about eight mebibytes at most: a page of large atoms is shorter, and says where the next begins", "new", async m => {
+    c.rule("H19", "a page holds at most eight mebibytes of docs and configs: a page of large atoms is shorter, and says where the next begins", "new", async m => {
       const root = await c.root();
-      const large = "x".repeat(DOC_LIMIT - 200);
-      const count = 12;
-      for (let i = 0; i < count; i++) await m.create({ parent_id: root.id, doc: { name: `large-${String(i).padStart(2, "0")}`, type: "atom", text: large } });
+      // Letters of two bytes each: the size of a page is counted in bytes, and here there
+      // are twice as many of them as there are characters. Each atom is about two mebibytes.
+      const large = "ü".repeat((DOC_LIMIT - 200) / 2);
+      const count = 9;
+      const made = Array.from({ length: count }, (_, i) => `large-${i}`);
+      for (const name of made) await m.create({ parent_id: root.id, doc: { name, type: "atom", text: large }, config: { text: large } });
 
       for (const list of [(page?: { after?: string; limit?: number }) => m.children(root.id, page), (page?: { after?: string; limit?: number }) => m.subtree(root.id, page)]) {
         const first = await list({ limit: 100 });
-        expect(first.atoms.length).toBeGreaterThan(0);
+        expect(first.atoms.length).toBeGreaterThan(1);
         expect(first.atoms.length).toBeLessThan(count);
-        expect(first.atoms.reduce((bytes, atom) => bytes + JSON.stringify(atom.doc).length, 0)).toBeLessThanOrEqual(PAGE_BYTES);
         expect(first.next).not.toBeNull();
+        expect(bytesOf(first.atoms)).toBeLessThanOrEqual(PAGE_BYTES);
+        // and it is as full as it can be: the atom that follows would not have fitted
+        const following = await list({ limit: 1, after: first.next! });
+        expect(bytesOf([...first.atoms, ...following.atoms])).toBeGreaterThan(PAGE_BYTES);
       }
-      expect((await all(page => m.children(root.id, page), 100)).map(a => a.name)).toEqual(Array.from({ length: count }, (_, i) => `large-${String(i).padStart(2, "0")}`));
+      expect((await all(page => m.children(root.id, page), 100)).map(a => a.name)).toEqual(made);
+      expect(names(await all(page => m.subtree(root.id, page), 100))).toEqual([root.name, ...made].sort());
       // one atom is never too much for a page
       expect((await m.children(root.id, { limit: 1 })).atoms).toHaveLength(1);
     }, 60_000);

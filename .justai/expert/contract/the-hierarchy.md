@@ -83,20 +83,22 @@ structure. Any atom can hold others: a folder is only one type among the rest.
 | H12 | Removing an atom removes everything below it. | old |
 | H13 | Two roots cannot have the same name either. | new |
 | H14 | Children come in the order of their names, a page at a time, and a page says where the next begins. | new |
-| H15 | No list comes whole: a page has 100 atoms unless a size is asked for, and never more than 1,000. | new |
+| H15 | No list comes whole: a page has 100 atoms unless a size is asked for, and never more than 1,000. A size that is not a whole number from 1 to 1,000 is refused with `page.invalid`. | new |
 | H16 | A subtree comes with each atom after the one it is in, a page at a time. | new |
 | H17 | An atom is at most 64 levels deep; a create or a move that would go deeper is refused. | new |
 | H18 | A mark is good for the list it was given for and for no other. | new |
-| H19 | A page holds about eight mebibytes at most: a page of large atoms is shorter, and says where the next begins. | new |
+| H19 | A page holds at most eight mebibytes of docs and configs: a page of large atoms is shorter, and says where the next begins. | new |
 
 ## Lists come in pages
 
 No list of Atom comes whole. `children`, `subtree` and listing as a user answer with a page
 (`Page`): some atoms and `next`, the mark to give as `after` (in a `PageRequest`) for the
 atoms that follow. A `next` of null says the list has ended. A page has 100 atoms when no
-`limit` is given and 1,000 at most, and about eight mebibytes of docs and configs at most:
-a page of large atoms is shorter than was asked for, and its `next` says where to go on.
-One atom is never too much for a page.
+`limit` is given and 1,000 at most, and at most eight mebibytes (8,388,608 bytes) of docs
+and configs, counted as the bytes of their JSON: a page of large atoms is shorter than was
+asked for, and its `next` says where to go on. One atom is never too much for a page: it
+holds two mebibytes at most. This is so for every list, listing as a user included (its
+test is with P10).
 
 The order of names is by the bytes of the name in UTF-8. It is the one order every store
 can give, so a folder lists the same way wherever it is kept. It is not the order of a
@@ -105,8 +107,9 @@ dictionary: `Zulu` comes before `alpha`, and `10` before `9`.
 A mark is made by Atom and means something to Atom only. It is good for the list it was
 given for (the children of that parent, as that user, with that permission; the subtree of
 that atom where it lay) and is refused for any other with `page.invalid`. When a subtree
-is moved, the marks of its pages are good for nothing: the list is begun again. Do not
-keep marks for long: they are for going on, not for coming back.
+is moved, the marks of its pages are good for nothing: the list is begun again. The same
+after an upgrade of the store, which gives it a new key for its marks (ST15). Do not keep
+marks for long: they are for going on, not for coming back.
 
 A list read in pages is not a picture of one moment. What is made, moved or removed between
 two pages can make an atom come twice or not at all. A page itself is read from one state.

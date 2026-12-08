@@ -30,19 +30,22 @@ export interface Said {
 /** R2, R3, R5, R6, R13, R14. Reads the name, the type and the system mark from a doc, or refuses it. */
 export function readDoc(doc: unknown): Said {
   if (!isObject(doc)) throw new AtomError("input.invalid", "doc: an object");
-  const { name, type } = doc;
+  // What is read here is what is stored: the name and the type come from the doc as it
+  // was written down, not from a second look at what was given.
+  const { value, json } = stored(doc, "doc");
+  const { name, type } = value;
   if (typeof name !== "string" || name === "") throw new AtomError("atom.name_required");
   if (typeof type !== "string" || type === "") throw new AtomError("atom.type_required");
   if (!fits(name)) throw new AtomError("atom.name_invalid", `a name is well-formed text of at most ${NAME_LIMIT} bytes`);
   if (!fits(type)) throw new AtomError("atom.type_invalid", `a type is well-formed text of at most ${NAME_LIMIT} bytes`);
-  return { name, type, system: doc.system === true, json: stored(doc, "doc") };
+  return { name, type, system: value.system === true, json };
 }
 
 /** R13, R14. A config as it is stored: an object or nothing. */
 export function readConfig(config: unknown): string | null {
   if (config === null || config === undefined) return null;
   if (!isObject(config)) throw new AtomError("input.invalid", "config: an object or null");
-  return stored(config, "config");
+  return stored(config, "config").json;
 }
 
 /** R13, R14. A urn: well-formed text of at most NAME_LIMIT bytes, or nothing. */
@@ -62,9 +65,14 @@ export function readExpecting(expecting: unknown): number | null {
   return expecting;
 }
 
-/** R14. An id, a name, a permission: text that is there. */
+/**
+ * R14. An id, a name, a permission: text that is there, and no longer than a name can be.
+ * Nothing in a store is named by more, so nothing longer can be meant.
+ */
 export function text(value: unknown, what: string): string {
-  if (typeof value !== "string" || value === "" || !value.isWellFormed()) throw new AtomError("input.invalid", `${what}: text`);
+  if (typeof value !== "string" || value === "" || !fits(value)) {
+    throw new AtomError("input.invalid", `${what}: well-formed text of at most ${NAME_LIMIT} bytes`);
+  }
   return value;
 }
 
@@ -110,18 +118,38 @@ function fits(value: string): boolean {
   return value.isWellFormed() && Buffer.byteLength(value, "utf8") <= NAME_LIMIT;
 }
 
-/** R5, R13, R14. The JSON of a doc or a config, when it is something JSON can hold as it is and is not too large. */
-function stored(value: JsonObject, what: string): string {
+/**
+ * R5, R13, R14. A doc or a config as it is stored, when it is something JSON can hold as
+ * it is and is not too large. The answer is the JSON and the value read back from it.
+ *
+ * R5 says that what is stored is what was given. So the value is looked at (`holdable`),
+ * written down, read back, and the two are compared: a value that shows one thing to one
+ * look and another to the next, or that writes itself down as something it is not, is
+ * refused. What is read back is plain data, and it is what the limits are measured on.
+ */
+function stored(value: JsonObject, what: string): { value: JsonObject; json: string } {
   holdable(value, what, 1);
-  const json = JSON.stringify(value);
+  let json: string;
+  try {
+    json = JSON.stringify(value);
+  } catch {
+    throw new AtomError("input.invalid", `${what}: only what JSON can hold as it is`);
+  }
+  if (typeof json !== "string") throw new AtomError("input.invalid", `${what}: only what JSON can hold as it is`);
   if (Buffer.byteLength(json, "utf8") > DOC_LIMIT) throw new AtomError("atom.too_large", `${what}: at most ${DOC_LIMIT} bytes as JSON`);
-  return json;
+
+  const back: unknown = JSON.parse(json);
+  if (!isObject(back)) throw new AtomError("input.invalid", `${what}: an object`);
+  holdable(back, what, 1);
+  if (!Bun.deepEquals(back, value, true)) throw new AtomError("input.invalid", `${what}: only what JSON can hold as it is`);
+  return { value: back, json };
 }
 
 /**
  * R5: what is stored is what was given. So what JSON would change or drop is refused: a
- * number that is not finite, a date, a value that is not there, anything that is not
- * plain data. What refers to itself is, by that, nested too deep.
+ * number that is not finite or is a zero with a sign, a date, a value that is not there, a
+ * key that is not text, a list with more than its items, anything that is not plain data.
+ * What refers to itself is, by that, nested too deep.
  */
 function holdable(value: unknown, what: string, level: number): void {
   if (value === null) return;
@@ -130,7 +158,7 @@ function holdable(value: unknown, what: string, level: number): void {
     case "boolean":
       return;
     case "number":
-      if (Number.isFinite(value)) return;
+      if (Number.isFinite(value) && !Object.is(value, -0)) return;
       throw new AtomError("input.invalid", `${what}: a number that JSON can hold`);
     case "object":
       break;
@@ -138,7 +166,9 @@ function holdable(value: unknown, what: string, level: number): void {
       throw new AtomError("input.invalid", `${what}: only what JSON can hold as it is`);
   }
   if (level > DOC_DEPTH) throw new AtomError("atom.too_large", `${what}: nested at most ${DOC_DEPTH} levels`);
+  if (Object.getOwnPropertySymbols(value).length > 0) throw new AtomError("input.invalid", `${what}: keys that are text`);
   if (Array.isArray(value)) {
+    if (Object.keys(value).length !== value.length) throw new AtomError("input.invalid", `${what}: a list of its items and nothing else`);
     for (let at = 0; at < value.length; at++) holdable(value[at], what, level + 1);
     return;
   }

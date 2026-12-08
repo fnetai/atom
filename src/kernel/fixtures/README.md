@@ -5,7 +5,7 @@ by the Atom of that time, and `../store.test.ts` opens a copy of each with the A
 
 | File | Format | Written by | Holds |
 | --- | --- | --- | --- |
-| `format-1.sqlite` | 1 | commit `1784132` | the seed (116 atoms), a folder `notes` with three atoms and a folder below it; two atoms that carry the urn `note/first`, which format 1 allowed |
+| `format-1.sqlite` | 1 | commit `1784132` | 121 atoms: the seed (116), and a root folder `notes` that holds the atoms `first` and `second` and the folder `inner` with the atom `leaf`. `first` and `second` both carry the urn `note/first`, which format 1 allowed |
 
 A fixture is never written again. A new format gets a new file, made by the Atom that
 writes that format, with a script like this one (run in a checkout of that commit):

@@ -2,7 +2,7 @@
 // only by an Atom on the same store and only for the list it was made for. What it holds
 // (a name, a path) may be something the one who carries it may not see.
 
-import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
 import { AtomError } from "../../contract/model";
 
 const IV = 12;
@@ -10,7 +10,9 @@ const TAG = 16;
 /**
  * What a mark holds is filled up to a whole number of blocks before it is sealed, so that
  * the length of a mark does not tell the length of a name. A name is at most 255 bytes:
- * every mark of a list of children has the same length.
+ * every mark of a list of children has the same length. The mark of a subtree holds a
+ * path, and is one, two or three blocks long with the depth of the atom it stands for,
+ * which whoever reads the subtree is shown anyway.
  */
 const BLOCK = 320;
 const NO_SALT = Buffer.alloc(0);
@@ -56,10 +58,12 @@ export class Marks {
   /**
    * Each list has a key of its own, made from the key of the store and the name of the
    * list. So a mark of one list is nothing to another, and the number of marks that one
-   * key seals, which this way of sealing bounds, is counted for each list alone.
+   * key seals, which this way of sealing bounds, is counted for each list alone. The name
+   * goes in as its digest: a name of any length makes a key.
    */
   #keyOf(list: string): Buffer {
-    return Buffer.from(hkdfSync("sha256", this.#key, NO_SALT, Buffer.from(list, "utf8"), 32));
+    const name = createHash("sha256").update(list, "utf8").digest();
+    return Buffer.from(hkdfSync("sha256", this.#key, NO_SALT, name, 32));
   }
 }
 

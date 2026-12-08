@@ -3,7 +3,7 @@
 import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { AtomError, type ErrorCode } from "../../contract/model";
@@ -64,10 +64,46 @@ function codeOf(work: () => unknown): ErrorCode | "nothing" {
 
 /** Another Atom on the same store, as a process of its own. Answers what it printed. */
 async function another<T>(file: string, ...args: string[]): Promise<T> {
-  const process = Bun.spawn([Bun.argv[0]!, contend, file, ...args], { stdout: "pipe", stderr: "pipe" });
+  return started<T>(file, args, {});
+}
+
+async function started<T>(file: string, args: string[], env: Record<string, string>): Promise<T> {
+  const process = Bun.spawn([Bun.argv[0]!, contend, file, ...args], { stdout: "pipe", stderr: "pipe", env: { ...Bun.env, ...env } });
   const [out, err, code] = await Promise.all([new Response(process.stdout).text(), new Response(process.stderr).text(), process.exited]);
   if (code !== 0) throw new Error(`contend ${args.join(" ")} ended with ${code}: ${err}`);
   return JSON.parse(out) as T;
+}
+
+interface Timed {
+  began: number;
+  ended: number;
+}
+
+/**
+ * Several Atoms on the same store that begin at one moment, each a process of its own.
+ * A test of what happens at the same time says nothing unless it did happen at the same
+ * time: this fails when they did not all meet.
+ */
+async function together<T extends Timed[]>(file: string, ...each: string[][]): Promise<T> {
+  const at = String(Date.now() + 1500);
+  const results = (await Promise.all(each.map(args => started<Timed>(file, args, { ATOM_CONTEND_AT: at })))) as T;
+  expect(Math.min(...results.map(one => one.ended))).toBeGreaterThan(Math.max(...results.map(one => one.began)));
+  return results;
+}
+
+async function until(holds: () => boolean, what: string): Promise<void> {
+  for (const end = Date.now() + 15_000; !holds(); await Bun.sleep(5)) {
+    if (Date.now() > end) throw new Error(`waited in vain for ${what}`);
+  }
+}
+
+const modeOf = (path: string) => (statSync(path).mode & 0o777).toString(8);
+
+function keyOf(file: string): string {
+  const db = new Database(file);
+  const { value } = db.query("select value from store where name = 'mark_key'").get() as { value: string };
+  db.close(true);
+  return value;
 }
 
 /** Every atom lies under its parent: its path is the path of its parent and its own id. */
@@ -193,32 +229,34 @@ describe("kernel: store", () => {
     const grant = kernel.create({ parent_id: list.id, doc: { name: user.id, type: "atom.rbac.user", role_id: roleA.id } });
     kernel.close();
 
-    const [writer, reader] = await Promise.all([
-      another<{ swaps: number }>(file, "swap", grant.id, roleA.id, roleB.id, held.id, "600"),
-      another<{ asked: number; yes: number; listed: number }>(file, "ask", user.id, "atom.list", leaf.id, root.id, "600"),
-    ]);
+    const [writer, reader] = await together<[Timed & { swaps: number }, Timed & { asked: number; yes: number; listed: number }]>(
+      file,
+      ["swap", grant.id, roleA.id, roleB.id, held.id, "600"],
+      ["ask", user.id, "atom.list", leaf.id, root.id, "600"],
+    );
     expect(writer.swaps).toBeGreaterThan(20);
     expect(reader.asked).toBeGreaterThan(100);
     expect({ yes: reader.yes, listed: reader.listed }).toEqual({ yes: 0, listed: 0 });
   }, 20_000);
 
-  test("ST1 what is below an atom is read from one state of the store, while another Atom moves atoms in and out", async () => {
+  test("ST1 what is below an atom is read from one state of the store, while another Atom moves that atom", async () => {
     const file = newFile();
     const kernel = Kernel.open(file);
-    const top = kernel.create({ parent_id: null, doc: { name: "top", type: "atom.folder" } });
-    const outside = kernel.create({ parent_id: null, doc: { name: "outside", type: "atom.folder" } });
-    // Two atoms that are moved together, in one transaction: in every state of the store
-    // either both are below the top or neither is.
-    const a = kernel.create({ parent_id: outside.id, doc: { name: "a", type: "atom" } });
-    const b = kernel.create({ parent_id: outside.id, doc: { name: "b", type: "atom" } });
-    for (let i = 0; i < 300; i++) kernel.create({ parent_id: top.id, doc: { name: `filler-${i}`, type: "atom" } });
+    const [here, there] = ["here", "there"].map(name => kernel.create({ parent_id: null, doc: { name, type: "atom.folder" } }));
+    const top = kernel.create({ parent_id: here!.id, doc: { name: "top", type: "atom.folder" } });
+    const below = 300;
+    for (let i = 0; i < below; i++) kernel.create({ parent_id: top.id, doc: { name: `below-${i}`, type: "atom" } });
     kernel.close();
 
-    const [writer, reader] = await Promise.all([
-      another<{ swaps: number }>(file, "pair", a.id, b.id, top.id, outside.id, "600"),
-      another<{ read: number; torn: number }>(file, "census", top.id, a.id, b.id, "600"),
-    ]);
-    expect(writer.swaps).toBeGreaterThan(20);
+    // Reading a subtree is two questions: where the atom lies, and what lies below that
+    // place. The other Atom moves the atom all the time. Asked of two states of the store,
+    // the second question finds nothing where the atom no longer is.
+    const [writer, reader] = await together<[Timed & { moves: number }, Timed & { read: number; torn: number }]>(
+      file,
+      ["shuttle", top.id, here!.id, there!.id, "600"],
+      ["census", top.id, String(below + 1), "600"],
+    );
+    expect(writer.moves).toBeGreaterThan(20);
     expect(reader.read).toBeGreaterThan(50);
     expect(reader.torn).toBe(0);
   }, 20_000);
@@ -296,8 +334,66 @@ describe("kernel: store", () => {
     expect(readFileSync(open).equals(main)).toBe(true);
     expect(readFileSync(`${open}-wal`).equals(wal)).toBe(true);
     expect((db.query("select id from atom").all() as { id: string }[]).map(row => row.id)).toEqual(["written-last"]);
+    db.run("PRAGMA wal_checkpoint(TRUNCATE)");
     db.close(true);
+
+    // The file of that store alone, as one copies or restores it: refused, the same to
+    // the byte, and nothing was made beside it.
+    const alone = newFile();
+    copyFileSync(open, alone);
+    expect(codeOf(() => Kernel.open(alone))).toBe("store.too_new");
+    expect(readFileSync(alone).equals(readFileSync(open))).toBe(true);
+    expect(readdirSync(folder).filter(name => name.startsWith(basename(alone)))).toEqual([basename(alone)]);
   });
+
+  test("ST4 a newer store whose Atom died with its last writes still in the log is refused and left as it is", async () => {
+    const file = newFile();
+    const flag = `${file}.written`;
+    const newer = Bun.spawn([Bun.argv[0]!, contend, file, "newer", String(FORMAT + 5), flag], { stdout: "ignore", stderr: "ignore" });
+    await until(() => existsSync(flag), "the newer Atom to write");
+    newer.kill("SIGKILL");
+    await newer.exited;
+
+    // Nobody has the store open now. An Atom that opened it with the right to write would
+    // fold the log into the file when it let go again.
+    const main = readFileSync(file);
+    const wal = readFileSync(`${file}-wal`);
+    expect(wal.length).toBeGreaterThan(0);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(codeOf(() => Kernel.open(file))).toBe("store.too_new");
+      expect(readFileSync(file).equals(main)).toBe(true);
+      expect(readFileSync(`${file}-wal`).equals(wal)).toBe(true);
+    }
+    // and what the one that died had written is there for an Atom that can read it
+    const db = new Database(file);
+    expect((db.query("select id from atom").all() as { id: string }[]).map(row => row.id)).toEqual(["written-last"]);
+    expect((db.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(FORMAT + 5);
+    db.close(true);
+  }, 20_000);
+
+  test("ST4 a store whose format cannot be looked at is not opened another way to find out", async () => {
+    // A newer Atom that keeps no log holds its store for itself alone.
+    const file = newFile();
+    const flag = `${file}.held`;
+    const release = `${file}.release`;
+    const holder = another<{ held: boolean }>(file, "newer-held", String(FORMAT + 5), flag, release);
+    await until(() => existsSync(flag), "the newer Atom to hold its store");
+    const before = readFileSync(file);
+    expect(codeOf(() => Kernel.open(file, { wait: 0 }))).toBe("store.busy");
+    expect(readFileSync(file).equals(before)).toBe(true);
+    writeFileSync(release, "go");
+    await holder;
+    expect(codeOf(() => Kernel.open(file))).toBe("store.too_new");
+
+    // What is not a store at all is refused by name, and left as it is.
+    const other = newFile();
+    writeFileSync(other, "this is not a store of Atom, it is some text. ".repeat(20));
+    const text = readFileSync(other);
+    expect(codeOf(() => Kernel.open(other))).toBe("store.failed");
+    expect(readFileSync(other).equals(text)).toBe(true);
+    expect(codeOf(() => Kernel.open(folder))).toBe("store.failed");
+    expect(codeOf(() => Kernel.open(join(folder, "no-such-folder", "store.sqlite")))).toBe("store.failed");
+  }, 20_000);
 
   test("ST5 a newer Atom brings an older store to its format when it opens it, and keeps what was in it", () => {
     const { file, id } = storeWithAnAtom();
@@ -347,8 +443,10 @@ describe("kernel: store", () => {
     const root = kernel.create({ parent_id: null, doc: { name: "root", type: "atom.folder" } });
     kernel.close();
 
-    const writer = another<{ made: number; stopped: string | null }>(file, "fill", root.id, "3000");
-    await Bun.sleep(400);
+    // The writer goes on until it is told that the store is newer than it; it says when it has begun.
+    const writing = `${file}.writing`;
+    const writer = another<{ made: number; stopped: string | null }>(file, "fill", root.id, "20000", writing);
+    await until(() => existsSync(writing), "the older Atom to write");
     const upgraded = await another<{ opened: boolean; copy: string | null }>(file, "upgrade");
     expect(upgraded.opened).toBe(true);
     expect(upgraded.copy).toBe(`${file}.format-${PLAN.format}.copy`);
@@ -368,6 +466,37 @@ describe("kernel: store", () => {
     expect(inCopy).toEqual({ n: inStore.n, low: 1, high: 1 });
     expect(inStore.low).toBe(101);
   }, 30_000);
+
+  test("ST5 an upgrade that cannot write its copy fails by name and leaves the store as it was", () => {
+    const { file, id } = storeWithAnAtom();
+    // where the copy would go, there is a folder with something in it
+    const copy = `${file}.format-${PLAN.format}.copy`;
+    mkdirSync(copy);
+    writeFileSync(join(copy, "in-the-way"), "");
+
+    expect(codeOf(() => Kernel.open(file, { plan: next }))).toBe("store.failed");
+    expect(formatOf(file)).toBe(PLAN.format);
+    expect(columnsOf(file)).not.toContain("note");
+    expect(readdirSync(folder).filter(name => name.startsWith(basename(file)) && name.includes(".part"))).toEqual([]);
+    const kernel = Kernel.open(file);
+    expect(kernel.get(id)?.name).toBe("kept");
+    kernel.close();
+  });
+
+  test("ST12 an Atom that reads without pause while another upgrades the store never reads what is of the newer format", async () => {
+    for (let round = 0; round < 4; round++) {
+      const { file, id } = storeWithAnAtom();
+      const reading = `${file}.reading`;
+      const reader = another<{ read: number; ahead: number; stopped: string | null }>(file, "watch", id, reading);
+      await until(() => existsSync(reading), "the older Atom to read");
+      await another(file, "upgrade");
+      const read = await reader;
+      // The step of the newer format adds 100 to every revision. The older Atom either
+      // read the atom as it was, or was told that the store is newer than it.
+      expect({ ahead: read.ahead, stopped: read.stopped }).toEqual({ ahead: 0, stopped: "store.too_new" });
+      expect(read.read).toBeGreaterThan(0);
+    }
+  }, 60_000);
 
   test("several Atoms that open a store that is not there yet all open it", async () => {
     for (let round = 0; round < 3; round++) {
@@ -477,16 +606,10 @@ describe("kernel: store", () => {
 
     // One begins at the first name and the other at the last, at one moment.
     const total = 4000;
-    const at = String(Date.now() + 1500);
-    type Made = { made: number[]; began: number; ended: number };
-    const [one, two] = await Promise.all([
-      another<Made>(file, "names", root.id, String(total), at, "up"),
-      another<Made>(file, "names", root.id, String(total), at, "down"),
-    ]);
+    type Made = Timed & { made: number[] };
+    const [one, two] = await together<[Made, Made]>(file, ["names", root.id, String(total), "up"], ["names", root.id, String(total), "down"]);
     const all = [...one.made, ...two.made].sort((a, b) => a - b);
     expect(all).toEqual(Array.from({ length: total }, (_, i) => i));
-    // they were at it at the same time
-    expect(Math.min(one.ended, two.ended)).toBeGreaterThan(Math.max(one.began, two.began));
 
     const db = new Database(file);
     expect((db.query("select count(*) as n from atom where parent_id = ?").get(root.id) as { n: number }).n).toBe(total);
@@ -501,11 +624,12 @@ describe("kernel: store", () => {
     const box = kernel.create({ parent_id: a!.id, doc: { name: "box", type: "atom.folder" } });
     kernel.close();
 
-    const [first, second, maker] = await Promise.all([
-      another<{ moves: number }>(file, "shuttle", box.id, a!.id, b!.id, "600"),
-      another<{ moves: number }>(file, "shuttle", box.id, c!.id, d!.id, "600"),
-      another<{ made: number }>(file, "fill", box.id, "600"),
-    ]);
+    const [first, second, maker] = await together<[Timed & { moves: number }, Timed & { moves: number }, Timed & { made: number }]>(
+      file,
+      ["shuttle", box.id, a!.id, b!.id, "600"],
+      ["shuttle", box.id, c!.id, d!.id, "600"],
+      ["fill", box.id, "600"],
+    );
     expect(first.moves + second.moves).toBeGreaterThan(20);
     expect(maker.made).toBeGreaterThan(20);
 
@@ -536,30 +660,44 @@ describe("kernel: store", () => {
     const user = setup.byUrn("user/root")!;
     setup.close();
 
-    const flag = `${file}.held`;
-    const holder = another<{ held: number }>(file, "hold", "700", flag);
-    while (!existsSync(flag)) await Bun.sleep(5);
+    // Another Atom holds the store in a transaction until it is told to let go.
+    const [held, release, waiting] = [`${file}.held`, `${file}.release`, `${file}.waiting`];
+    const holder = another<{ held: boolean }>(file, "hold", held, release);
+    await until(() => existsSync(held), "the other Atom to hold the store");
 
     const impatient = Kernel.open(file, { wait: 0 });
     expect(codeOf(() => impatient.create({ parent_id: null, doc: { name: "impatient", type: "atom" } }))).toBe("store.busy");
-    // every way of reading answers at once, with the store held by the other
-    const started = Date.now();
-    expect(impatient.get(root.id)?.name).toBe("root");
-    expect(impatient.children(root.id).atoms).toEqual([]);
-    expect(impatient.subtree(root.id).atoms).toHaveLength(1);
-    expect(impatient.can(user.id, "atom.get", root.id)).toBe(false);
-    expect(impatient.childrenAs(user.id, "atom.list", root.id).atoms).toEqual([]);
-    expect(Date.now() - started).toBeLessThan(200);
     impatient.close();
 
-    const patient = Kernel.open(file);
-    expect(patient.pragma("busy_timeout")).toBe(5000);
-    const began = Date.now();
-    expect(patient.create({ parent_id: null, doc: { name: "patient", type: "atom" } }).name).toBe("patient");
-    expect(Date.now() - began).toBeGreaterThan(200);
-    patient.close();
+    // One that would wait five seconds to write reads at once, every way there is: these
+    // answers come while the store is still held, for nobody has let it go.
+    const reader = Kernel.open(file);
+    expect(reader.pragma("busy_timeout")).toBe(5000);
+    expect(reader.get(root.id)?.name).toBe("root");
+    expect(reader.child(null, "root")?.id).toBe(root.id);
+    expect(reader.byUrn("user/root")?.id).toBe(user.id);
+    expect(reader.children(root.id).atoms).toEqual([]);
+    expect(reader.subtree(root.id).atoms).toHaveLength(1);
+    expect(reader.can(user.id, "atom.get", root.id)).toBe(false);
+    expect(reader.childrenAs(user.id, "atom.list", root.id).atoms).toEqual([]);
+    reader.close();
+
+    // One that writes waits: it began before the store was let go, and ended after.
+    const patient = another<Timed>(file, "make", "patient", waiting);
+    await until(() => existsSync(waiting), "the patient Atom to begin");
+    await Bun.sleep(150);
+    const released = Date.now();
+    writeFileSync(release, "go");
+    const wrote = await patient;
     await holder;
-  }, 20_000);
+    expect(wrote.began).toBeLessThan(released);
+    expect(wrote.ended).toBeGreaterThanOrEqual(released);
+
+    const after = Kernel.open(file);
+    expect(after.child(null, "patient")).not.toBeNull();
+    expect(after.child(null, "impatient")).toBeNull();
+    after.close();
+  }, 30_000);
 
   test("ST11 a wait is milliseconds, and Infinity is as long as it takes", () => {
     const waitOf = (wait: number) => {
@@ -630,5 +768,59 @@ describe("kernel: store", () => {
     }
     // and it has let go of the file: nothing of the write-ahead log is needed to read the store
     expect(formatOf(file)).toBe(FORMAT);
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "ST14 a store that Atom makes, what lies beside it and every copy of it are for their owner alone; a store that was there keeps its mode, and its copy takes it",
+    () => {
+      const file = newFile();
+      const kernel = Kernel.open(file);
+      kernel.create({ parent_id: null, doc: { name: "kept", type: "atom" } });
+      expect([file, `${file}-wal`, `${file}-shm`].map(modeOf)).toEqual(["600", "600", "600"]);
+      kernel.close();
+      const upgraded = Kernel.open(file, { plan: next });
+      expect(modeOf(upgraded.copy!)).toBe("600");
+      upgraded.close();
+      expect(modeOf(file)).toBe("600");
+
+      // The owner of a store has let a group read it: Atom leaves that as it is, and the copy is like the store.
+      const shared = storeWithAnAtom().file;
+      chmodSync(shared, 0o640);
+      const again = Kernel.open(shared, { plan: next });
+      expect([shared, again.copy!].map(modeOf)).toEqual(["640", "640"]);
+      again.close();
+
+      // A file that is there and empty is a store that is about to be made: it keeps the mode it was given.
+      const empty = newFile();
+      writeFileSync(empty, "", { mode: 0o644 });
+      chmodSync(empty, 0o644);
+      Kernel.open(empty).close();
+      expect(modeOf(empty)).toBe("644");
+      expect(formatOf(empty)).toBe(FORMAT);
+    },
+  );
+
+  test("ST15 an upgrade gives the store a new key for its marks: a mark given before it is good for nothing after it, and the copy does not hold the key of the store", () => {
+    const file = newFile();
+    const before = Kernel.open(file);
+    for (const name of ["a", "b", "c"]) before.create({ parent_id: null, doc: { name, type: "atom" } });
+    const mark = before.children(null, { limit: 1 }).next!;
+    expect(before.children(null, { limit: 1, after: mark }).atoms.map(atom => atom.name)).toEqual(["b"]);
+    before.close();
+    const key = keyOf(file);
+
+    const after = Kernel.open(file, { plan: next });
+    expect(codeOf(() => after.children(null, { limit: 1, after: mark }))).toBe("page.invalid");
+    // the list is read from its beginning again, with marks of the new key
+    const fresh = after.children(null, { limit: 1 }).next!;
+    expect(after.children(null, { limit: 1, after: fresh }).atoms.map(atom => atom.name)).toEqual(["b"]);
+    after.close();
+
+    expect(keyOf(after.copy!)).toBe(key);
+    expect(keyOf(file)).not.toBe(key);
+    // opening the store again does not change the key once more
+    const kept = keyOf(file);
+    Kernel.open(file, { plan: next }).close();
+    expect(keyOf(file)).toBe(kept);
   });
 });

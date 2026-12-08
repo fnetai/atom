@@ -121,10 +121,19 @@ atom that is moved, not for what is below it.
 A doc is kept as it was given (R5), so it can hold only what comes back the same: text,
 numbers that are finite, true and false, null, lists and plain objects of these. What JSON
 would change or drop is refused, not stored otherwise: a number that is not a number, a
-date, a field with no value, anything that is not plain data. A doc that holds itself has
-no last level and is refused as nested too deep.
+zero with a minus sign, a date, a field with no value, a key that is not text, a list that
+carries something beside its items, anything that is not plain data. A doc that holds
+itself has no last level and is refused as nested too deep.
+
+Atom does not take a doc at its word. It looks at what it was given, writes it down as
+JSON, reads that back, and compares the two; the name, the type and the size are taken
+from what was read back. A value from code in the same process that shows one thing at one
+look and another at the next, or that writes itself down as something else, is refused:
+what is stored is always what the name and the type of the atom were read from. The same
+holds for a config.
 
 A doc is an object, a config an object or nothing, an id text. What comes in another shape
 (a doc that is a list, a parent that is a number, an expected revision that is text) is
-`input.invalid`, not a crash.
+`input.invalid`, not a crash, whichever operation it is given to. So is an id, a name or a
+permission of more than 255 bytes: nothing in a store is named by more.
 

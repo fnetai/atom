@@ -77,7 +77,7 @@ export const NAME_LIMIT = 255;
 /** The largest doc and the largest config, in bytes of their JSON, and how deep they can be nested. */
 export const DOC_LIMIT = 1024 * 1024;
 export const DOC_DEPTH = 64;
-/** About how many bytes of docs and configs one page holds at most; a page of large atoms is shorter. */
+/** How many bytes of docs and configs, as their JSON, one page holds at most; a page of large atoms is shorter. H19. */
 export const PAGE_BYTES = 8 * 1024 * 1024;
 /** How many grants to groups one grant list can hold. */
 export const GROUP_GRANTS_LIMIT = 1000;

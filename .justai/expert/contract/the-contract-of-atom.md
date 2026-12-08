@@ -68,9 +68,9 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | --- | --- | --- |
 | [The record](the-record.md) | R1 to R14 | `contract/rules/record.ts` |
 | [The hierarchy](the-hierarchy.md) | H1 to H19 | `contract/rules/hierarchy.ts` |
-| [Permissions](permissions.md) | P1 to P13 | `contract/rules/permissions.ts` |
+| [Permissions](permissions.md) | P1 to P14 | `contract/rules/permissions.ts` |
 | [The snapshot](the-snapshot.md) | S1 to S4 | `contract/rules/snapshot.ts` |
-| [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST13 | `src/kernel/store.test.ts` (all but ST8) |
+| [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST15 | `src/kernel/store.test.ts` (all but ST8) |
 | [The registry](the-registry.md) | G1 to G8 | with the registry |
 | [Failures](failures.md) | | |
 | [Open](open-questions.md) | what is not decided | |
@@ -103,6 +103,6 @@ Known from reading its schema and its API, not from asking: the `Model` over the
 | R9, P8, R14 | answers `null` (HTTP 200) where something is missing, not allowed or in the wrong shape, and stores what JSON makes of a doc |
 | R11 | lets two atoms carry the same urn |
 | R12 | does not count the changes of an atom: the last writer wins, always |
-| R13, H17, H19, P13 | has no limit on a name, a doc, the depth, the size of an answer or the grants of a list |
+| R13, H17, H19, P13, P14 | has no limit on a name, a doc, the depth, the size of an answer, the grants of a list or the work of one answer |
 | H14 to H16, H18, P10, P11 | gives a list whole, however long, and in no order |
 | P12 | takes any atom as a role or as a group, if a grant names it |

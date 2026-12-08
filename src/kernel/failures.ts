@@ -3,12 +3,17 @@
 
 import { AtomError } from "../../contract/model";
 
-/** The failure by its name: an AtomError as it is, an error of the store named, anything else as it came. */
+/** The failure by its name: an AtomError as it is, an error of the store or of its files named, anything else as it came. */
 export function nameOf(error: unknown, where?: string): unknown {
   if (error instanceof AtomError) return error;
   const code = (error as { code?: unknown } | null)?.code;
-  if (typeof code !== "string" || !code.startsWith("SQLITE_")) return error;
+  if (typeof code !== "string") return error;
   const message = (error as Error).message;
+  // What the system refused about a file (the store, its folder, its copy) is a failure of the store too.
+  if (typeof (error as { syscall?: unknown }).syscall === "string") {
+    return new AtomError("store.failed", where ? `${where}: ${message}` : message, error);
+  }
+  if (!code.startsWith("SQLITE_")) return error;
   const about = where ? `${where}: ${message}` : `${code}: ${message}`;
 
   if (code.startsWith("SQLITE_BUSY") || code.startsWith("SQLITE_LOCKED")) {

@@ -2,7 +2,7 @@
 // .justai/expert/contract/the-store-and-its-upgrades.md for the rules it keeps.
 
 import { Database } from "bun:sqlite";
-import { closeSync, fsyncSync, openSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { AtomError } from "../../contract/model";
 import { nameOf } from "./failures";
@@ -111,10 +111,17 @@ export function openStore(file: string, options: StoreOptions = {}): Opened {
   const wait = waitOf(options.wait);
   const inMemory = file === ":memory:";
 
-  // ST4: a store that is refused is looked at and left alone.
   if (!inMemory) {
-    const found = peek(file);
-    if (found !== null && found > plan.format) throw tooNew(found, plan.format);
+    try {
+      // ST14: a store that is not there yet is made for its owner alone. ST4: one that is
+      // there is first looked at without the right to write, and left alone when it is refused.
+      if (!made(file)) {
+        const found = peek(file, wait);
+        if (found > plan.format) throw tooNew(found, plan.format);
+      }
+    } catch (error) {
+      throw nameOf(error, file);
+    }
   }
 
   let db: Database;
@@ -138,7 +145,7 @@ export function openStore(file: string, options: StoreOptions = {}): Opened {
       db.run("PRAGMA fullfsync = ON");
     }
 
-    const copy = upgrade(db, file, plan, wait, inMemory);
+    const copy = upgrade(db, file, plan, wait, inMemory, options.durability !== "normal");
     settle(db);
     return { db, format: plan.format, copy };
   } catch (error) {
@@ -157,23 +164,60 @@ export function tooNew(found: number, read: number): AtomError {
 }
 
 /**
- * ST4. The format of the store in a file, read without the right to write, so that a
- * store that turns out to be too new was not touched. Nothing when it cannot be read this
- * way (no file yet, or a file that can only be read by one who may write).
+ * ST14. Makes the file of a store that is not there yet, so that only its owner can read
+ * and write it; the files the store keeps beside it take their mode from it. False when
+ * there is a file already: that one keeps the mode it has.
  */
-function peek(file: string): number | null {
-  let db: Database;
+function made(file: string): boolean {
   try {
-    db = new Database(file, { readonly: true });
-  } catch {
-    return null;
+    closeSync(openSync(file, "wx", 0o600));
+    return true;
+  } catch (error) {
+    if ((error as { code?: unknown }).code === "EEXIST") return false;
+    throw error;
   }
+}
+
+/**
+ * ST4. The format of the store in a file that is there, found without the right to write,
+ * so that a store that turns out to be too new was not written to.
+ *
+ * A store of Atom is in write-ahead mode from its first page. When it has no log beside
+ * it, or an empty one, its first page says all there is to say, and the format is read
+ * from the file as it lies: nothing is opened, and nothing is made beside it. That is
+ * also the only way to read a store that was copied alone, on a system whose SQLite does
+ * not open such a file read-only. When there is a log, the store is asked read-only: it
+ * waits for another Atom as a statement does, and when it cannot say what the format is
+ * it fails. The store is not opened another way to find out.
+ */
+function peek(file: string, wait: number): number {
+  const head = headOf(file);
+  if (head.length === 0) return 0;
+  const writeAhead = head.length === HEAD && head.toString("latin1", 0, MAGIC.length) === MAGIC && head[18] === 2 && head[19] === 2;
+  if (writeAhead && (statSync(`${file}-wal`, { throwIfNoEntry: false })?.size ?? 0) === 0) return head.readInt32BE(USER_VERSION_AT);
+
+  const db = new Database(file, { readonly: true });
   try {
+    db.run(`PRAGMA busy_timeout = ${wait}`);
     return formatOf(db);
-  } catch {
-    return null;
   } finally {
     db.close(true);
+  }
+}
+
+// The first page of an SQLite file begins with these bytes; the two after byte 18 are 2
+// for write-ahead mode, and the four at byte 60 are `user_version`. https://sqlite.org/fileformat2.html
+const HEAD = 100;
+const MAGIC = "SQLite format 3\u0000";
+const USER_VERSION_AT = 60;
+
+function headOf(file: string): Buffer {
+  const handle = openSync(file, "r");
+  try {
+    const head = Buffer.alloc(HEAD);
+    return head.subarray(0, readSync(handle, head, 0, HEAD, 0));
+  } finally {
+    closeSync(handle);
   }
 }
 
@@ -184,7 +228,7 @@ function peek(file: string): number | null {
  * as it was. Atoms that open an older store at the same moment wait here for the first,
  * and then find nothing left to do.
  */
-function upgrade(db: Database, file: string, plan: Plan, wait: number, inMemory: boolean): string | null {
+function upgrade(db: Database, file: string, plan: Plan, wait: number, inMemory: boolean, full: boolean): string | null {
   if (formatOf(db) === plan.format) return null;
 
   return db
@@ -193,9 +237,15 @@ function upgrade(db: Database, file: string, plan: Plan, wait: number, inMemory:
       if (format > plan.format) throw tooNew(format, plan.format);
       if (format === plan.format) return null;
 
-      const copy = format > 0 && !inMemory ? copyOf(file, format, wait) : null;
+      const copy = format > 0 && !inMemory ? copyOf(file, format, wait, full) : null;
       for (let next = format + 1; next <= plan.format; next++) {
         for (const step of plan.steps[next] ?? []) db.run(step);
+      }
+      // The copy holds the key the marks of this store were sealed with. The store gets
+      // another: a mark given before the upgrade is good for nothing after it, and whoever
+      // comes to hold the copy cannot read the marks of the store.
+      if (db.query("select 1 from sqlite_master where type = 'table' and name = 'store'").get() !== null) {
+        db.run("update store set value = ? where name = 'mark_key'", [newKey()]);
       }
       db.run(`PRAGMA user_version = ${plan.format}`);
       return copy;
@@ -208,32 +258,42 @@ function upgrade(db: Database, file: string, plan: Plan, wait: number, inMemory:
  * Atom that holds the store and has not written to it yet, and it reads through a
  * connection of its own: what it copies is the store as it was before the upgrade, and no
  * other Atom can change that meanwhile. A copy of an earlier attempt is replaced.
+ *
+ * ST14: the copy holds every atom, so it is written inside a folder that only its owner
+ * can enter, and is given the mode of the store before it gets its name.
  */
-function copyOf(file: string, format: number, wait: number): string {
+function copyOf(file: string, format: number, wait: number, full: boolean): string {
   const copy = `${file}.format-${format}.copy`;
   // Whoever holds the store is the only one writing a copy: what is left of others was left by an Atom that died.
   const folder = dirname(file);
   for (const name of readdirSync(folder)) {
     if (name.startsWith(`${basename(file)}.format-`) && (name.endsWith(".part") || name.endsWith(".part-journal"))) {
-      rmSync(join(folder, name), { force: true });
+      rmSync(join(folder, name), { recursive: true, force: true });
     }
   }
 
   const part = `${copy}.${Bun.randomUUIDv7()}.part`;
+  const written = join(part, "copy");
   try {
+    mkdirSync(part, { mode: 0o700 });
     const reader = new Database(file);
     try {
       reader.run(`PRAGMA busy_timeout = ${wait}`);
-      reader.run("VACUUM INTO ?", [part]);
+      if (full) {
+        // ST10: ask for the copy to be put on the disk the way the store is. It is synced again below, by name.
+        reader.run("PRAGMA synchronous = FULL");
+        reader.run("PRAGMA fullfsync = ON");
+      }
+      reader.run("VACUUM INTO ?", [written]);
     } finally {
       reader.close(true);
     }
-    synced(part);
-    renameSync(part, copy);
+    chmodSync(written, statSync(file).mode & 0o777);
+    synced(written);
+    renameSync(written, copy);
     synced(folder);
   } finally {
-    rmSync(part, { force: true });
-    rmSync(`${part}-journal`, { force: true });
+    rmSync(part, { recursive: true, force: true });
   }
   return copy;
 }

@@ -57,7 +57,7 @@ queries:
 3. **The documents.** Whatever the change makes untrue in `.justai/` is corrected in the
    same change, with its queries.
 4. **The roles read it.** What they find is fixed or answered.
-5. **A pull request.** The tests run on it, on Linux and on macOS; it is merged when they pass.
+5. **A pull request.** The tests run on it, on Linux and on macOS. It is merged when they pass and what the roles found is fixed or answered.
 
 ## The roles
 
@@ -67,7 +67,7 @@ repository, and reports only what it verified.
 
 | Role | Asks | Reads a change that |
 | --- | --- | --- |
-| `atom-contract-keeper` | Is every behaviour a rule, and does its test fail when the rule is broken? It names the broken implementation that would still pass, and tries it in a copy. | adds, changes or removes a behaviour, a rule, a failure name, or the `Model` |
+| `atom-contract-keeper` | Is every behaviour a rule, and does its test fail when the rule is broken? It names the broken implementation that would still pass, and tries it in a copy of the repository. | adds, changes or removes a behaviour, a rule, a failure name, or the `Model` |
 | `atom-kernel-reviewer` | Is it correct, also when two things happen at once? Does anything read a whole table or return a list nobody bounded? Does an upgrade hold? What two Atoms do at once it shows with two processes. | touches `src/kernel/` or the format of the store |
 | `atom-security-reviewer` | What can someone do or learn that they should not? Each finding comes with the calls that do it. | touches permissions, sign-in, sessions, tokens, secrets, or anything that answers a request |
 | `atom-platform-verifier` | Is every Bun API what the code takes it to be, in the installed version, on Linux and on macOS? Did anything become a dependency? | uses a Bun API that is new to the repository, or changes `package.json`, `.bun-version` or a workflow |

@@ -96,3 +96,9 @@ export async function all(read: (page: PageRequest) => Promise<Page>, limit?: nu
     after = page.next;
   }
 }
+
+/** H19. What the atoms of a page weigh: the bytes of their docs and configs as JSON. */
+export function bytesOf(atoms: Atom[]): number {
+  const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
+  return atoms.reduce((sum, atom) => sum + bytes(atom.doc) + (atom.config === null ? 0 : bytes(atom.config)), 0);
+}

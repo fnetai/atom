@@ -170,6 +170,8 @@ export function recordRules(subject: Subject) {
       };
       expect((await m.update(atom.id, { doc: { name: "a", type: "atom", deep: nested(DOC_DEPTH) } })).name).toBe("a");
       await fails(m.update(atom.id, { doc: { name: "a", type: "atom", deep: nested(DOC_DEPTH + 1) } }), "atom.too_large");
+      // a config has the same room as a doc
+      expect((await m.update(atom.id, { config: { deep: nested(DOC_DEPTH) } })).config).toEqual({ deep: nested(DOC_DEPTH) });
       await fails(m.update(atom.id, { config: { deep: nested(DOC_DEPTH + 1) } }), "atom.too_large");
     }, 60_000);
 
@@ -190,18 +192,106 @@ export function recordRules(subject: Subject) {
       await fails(m.update(root.id, { config: null, expecting: 1.5 }), "input.invalid");
       await fails(m.move(root.id, wrong(7)), "input.invalid");
       await fails(m.remove(wrong(null)), "input.invalid");
+      // every way of asking refuses what cannot name anything
+      await fails(m.child(wrong(7), "a"), "input.invalid");
+      await fails(m.child(root.id, wrong(7)), "input.invalid");
+      await fails(m.children(wrong(7)), "input.invalid");
+      await fails(m.subtree(wrong(7)), "input.invalid");
+      await fails(m.byUrn(wrong(7)), "input.invalid");
+      await fails(m.can(wrong(7), "atom.get", root.id), "input.invalid");
+      await fails(m.can(root.id, wrong(7), root.id), "input.invalid");
+      await fails(m.can(root.id, "atom.get", wrong(7)), "input.invalid");
+      await fails(m.childrenAs(wrong(7), "atom.get", null), "input.invalid");
+      await fails(m.childrenAs(root.id, wrong(7), null), "input.invalid");
+      await fails(m.childrenAs(root.id, "atom.get", wrong(7)), "input.invalid");
+      // and what is longer than anything is named by: nothing can be meant by it
+      const long = "x".repeat(NAME_LIMIT + 1);
+      await fails(m.get(long), "input.invalid");
+      await fails(m.child(root.id, long), "input.invalid");
+      await fails(m.children(long), "input.invalid");
+      await fails(m.subtree(long), "input.invalid");
+      await fails(m.byUrn(long), "input.invalid");
+      await fails(m.create({ parent_id: long, doc: { name: "a", type: "atom" } }), "input.invalid");
+      await fails(m.update(long, { config: null }), "input.invalid");
+      await fails(m.move(root.id, long), "input.invalid");
+      await fails(m.remove(long), "input.invalid");
+      await fails(m.can("u".repeat(5000), "atom.get", root.id), "input.invalid");
+      await fails(m.can(root.id, long, root.id), "input.invalid");
+      await fails(m.childrenAs("u".repeat(5000), "atom.get", null), "input.invalid");
+      await fails(m.childrenAs(root.id, "atom.get", long), "input.invalid");
 
       // R5 says a doc is kept as it was given: what JSON would change or drop is not taken
       const doc = (extra: unknown) => ({ name: "a", type: "atom", extra }) as never;
-      for (const extra of [Number.NaN, Number.POSITIVE_INFINITY, new Date(0), undefined, 10n, () => 1, new Map(), [1, undefined]]) {
+      const kept = await m.create({ parent_id: root.id, doc: { name: "kept", type: "atom", n: 1 }, config: { k: 1 } });
+      // a list that carries something beside its items, and a key that is not text
+      const listWithMore: unknown[] & { more?: string } = [1, 2];
+      listWithMore.more = "beside the items";
+      const keyed = { [Symbol("key")]: 1 };
+      for (const extra of [Number.NaN, Number.POSITIVE_INFINITY, -0, new Date(0), undefined, 10n, () => 1, new Map(), [1, undefined], listWithMore, keyed]) {
         await fails(m.create({ parent_id: root.id, doc: doc(extra) }), "input.invalid");
         await fails(m.create({ parent_id: root.id, doc: { name: "a", type: "atom" }, config: { extra } as never }), "input.invalid");
+        await fails(m.update(kept.id, { doc: doc(extra) }), "input.invalid");
+        await fails(m.update(kept.id, { config: { extra } as never }), "input.invalid");
       }
       // what holds itself has no last level
       const loop: Record<string, unknown> = { name: "a", type: "atom" };
       loop.self = loop;
       await fails(m.create({ parent_id: root.id, doc: loop as never }), "atom.too_large");
-      expect((await m.children(root.id)).atoms).toEqual([]);
+
+      // A doc that is not the same at every look, or that writes itself down as another:
+      // what would be stored is not what was given, and what its name and type are
+      // depends on who looks. None of them is taken.
+      let looks = 0;
+      const changing = {
+        get name() {
+          return `name-${looks++}`;
+        },
+        type: "atom",
+      };
+      const disguised = { name: "a", type: "atom" };
+      Object.defineProperty(disguised, "toJSON", { value: () => ({ name: "a", type: "atom.rbac.user", role_id: "any" }), enumerable: false });
+      for (const odd of [changing, disguised]) {
+        await fails(m.create({ parent_id: root.id, doc: odd as never }), "input.invalid");
+        await fails(m.update(kept.id, { doc: odd as never }), "input.invalid");
+        await fails(m.update(kept.id, { config: odd as never }), "input.invalid");
+      }
+      // one that is shallow at the first look and too deep at the next is measured as it would be stored
+      let seen = 0;
+      const deepening = {
+        name: "a",
+        type: "atom",
+        get deep() {
+          if (seen++ === 0) return "shallow";
+          let value: unknown = "bottom";
+          for (let level = 0; level < DOC_DEPTH + 1; level++) value = [value];
+          return value;
+        },
+      };
+      await fails(m.create({ parent_id: root.id, doc: deepening as never }), "atom.too_large");
+      // R2 holds whatever a doc shows at which look: one that says one name for a while
+      // and another from then on is refused, or is an atom whose name is the one its doc says.
+      for (let steady = 1; steady <= 8; steady++) {
+        let asked = 0;
+        const turning = {
+          get name() {
+            return asked++ < steady ? `turning-${steady}` : `turned-${steady}`;
+          },
+          type: "atom",
+        };
+        let atom;
+        try {
+          atom = await m.create({ parent_id: root.id, doc: turning as never });
+        } catch {
+          continue;
+        }
+        expect(atom.name).toBe(atom.doc.name as string);
+        expect((await m.child(root.id, atom.name))?.doc.name).toBe(atom.name);
+        await m.remove(atom.id);
+      }
+
+      // nothing of all that came to be, and what was there is as it was
+      expect((await m.children(root.id)).atoms.map(a => a.name)).toEqual(["kept"]);
+      expect(await m.get(kept.id)).toEqual(kept);
     });
 
     c.rule("R9", "what is not there is null to a read and atom.not_found to a change", "new", async m => {

@@ -8,10 +8,10 @@ tags:
 
 summary: |
   The kernel of Atom is one class, Kernel, over a SQLite store inside the process
-  (bun:sqlite). Its operations are synchronous. One that writes is one transaction, and one
-  that asks several things reads them from one state, so nothing comes between what it checks
-  and what it does. A path is the ids joined by a slash, a subtree is a range of paths, a
-  permission is answered in a few index searches written in code, and a page mark is sealed.
+  (bun:sqlite). Its operations are synchronous. One that writes is one transaction, and
+  whatever is asked is read from one state of the store, so nothing comes between what it
+  checks and what it does. A path is the ids joined by a slash, a subtree is a range of paths,
+  a permission is answered in a few index searches written in code, and a page mark is sealed.
 
 queries:
   # Questions
@@ -28,6 +28,8 @@ queries:
   - "How is the mark of a page made?"
   - "Which version of SQLite does Atom need?"
   - "How do I change the format of the store?"
+  - "How does Atom look at a store before it opens it?"
+  - "How much work does one answer of the kernel do at most?"
 
   # Noun/keyword phrases
   - "Kernel"
@@ -49,6 +51,8 @@ queries:
   - "durability full normal"
   - "wait option"
   - "explain query plan"
+  - "LOOK_AT_MOST ASK_AT_MOST"
+  - "the first page of the store file, user_version"
 
   # Imperative/task forms
   - "Open a store of Atom from code"
@@ -88,15 +92,19 @@ its result, not a promise.
 
 - **An operation that writes is one transaction.** Nothing comes between what it checks (is
   the name free, is the parent there, is this a cycle, is it too deep) and what it writes.
-- **An operation that asks several things reads them from one state.** `can`, `childrenAs`
-  and `subtree` each run several statements; they run in one read transaction. Without it,
-  a second Atom writing to the same file could change the store between two of those
-  statements, and the answer would be one that was true in no state of the store.
-- **Every operation first asks whether the store is still of its format** (ST12).
+- **Whatever is asked is answered from one state of the store.** Every read runs in one
+  read transaction, and the first thing it reads there is the format of the store (ST12).
+  `can`, `childrenAs` and `subtree` each run several statements; without the transaction, a
+  second Atom writing to the same file could change the store between two of them, and the
+  answer would be one that was true in no state of the store. And a read of a single atom
+  could be a read of a store that another Atom had just brought to a format this one does
+  not know.
 
 That is how the kernel keeps its rules by code alone, also with several Atoms on one file
 (ST1). `kernel.transaction(() => { ... })` runs several operations as one; one inside
 another is whole in itself, so when it fails and the outer one goes on, nothing of it stays.
+`kernel.close()` lets go of the store: whatever is asked of that kernel afterwards fails
+with `store.closed`, and closing inside `kernel.transaction` is refused (ST13).
 
 `asModel(kernel)` gives the same kernel the promise shape of `Model`, which the contract is
 written against and which a store that is not in the process will need.
@@ -133,25 +141,30 @@ the mark of the page before, so the size of the subtree does not matter to it.
 
 1. The grant lists of the atoms on the path, in one search; the deepest one governs.
 2. The grant that list has for the user, in one search.
-3. The grants to groups of that list, at most a thousand (P13); for each, whether the user
-   is in the member folder of the group.
-4. Is the role of the grant a role, and does it have a child named by the permission.
+3. The names of the grants to groups of that list, at most a thousand (P13), read from the
+   index alone; for each, whether the user is in the `members` child of the group.
+4. Is the role of the grant a role, and does it have a child of the type for that, named by
+   the permission.
 
 Nothing is searched by the name of the user outside the list: what someone can make
 elsewhere (atoms that look like grants or memberships) is never looked at.
 
 Listing as a user does step 1 once for the parent, then looks at the children a portion at
 a time in the order of their names, without their docs, finds which of them have a list of
-their own in one more search, and asks each list once. It stops when the page is full, or
-after looking at 10,000 children, and says where to go on. What is shown is read whole at
-the end, a few atoms at a time, until the page has its eight mebibytes.
+their own in one more search, and asks each list once. It stops when the page is full,
+after looking at 10,000 children (`LOOK_AT_MOST`, P11), or after asking 10,000 grants to
+groups (`ASK_AT_MOST`, P14), and says where to go on: one answer does a bounded amount of
+work, whatever the folder holds. What is shown is read whole at the end, sixteen atoms at a
+time, and an atom that would take the page over its eight mebibytes is left for the next
+(H19).
 
 These are steps in code on purpose. Written as one statement with joins, the store planned
-the same rule as a read of the whole index: 1.6 ms a question at 100,000 atoms, and growing
-with the store. As steps it stays flat. Every statement of the kernel is in one list,
-`STATEMENTS`, and a test asks the store for its plan of each and fails when one of them
-reads the whole table. No statement reads into a doc: what a grant says is read in code, so
-a doc that the store's own reader of JSON would refuse cannot stop a question.
+the same rule as a read of the whole index, and a question took longer the larger the store
+was. As steps it does not. The statements of the operations are in one list, `STATEMENTS`
+in `kernel.ts`, and a test asks the store for its plan of each and fails when one of them
+reads the whole table. (Opening and upgrading a store has statements of its own, in
+`store.ts`.) No statement reads into a doc: what a grant says is read in code, so a doc
+that the store's own reader of JSON would refuse cannot stop a question.
 
 ## A mark is sealed
 
@@ -160,12 +173,16 @@ of a child that the one who carries the mark may not see. So a mark is sealed
 (`src/kernel/mark.ts`): AES-256-GCM with a key of the list it is for, made from the key of
 the store and the name of the list (which parent, which user, which permission; for a
 subtree, where it lies). Only an Atom on the same store can read it, and only for that
-list. What it holds is filled up to a fixed size first, so that the length of a mark does
-not tell the length of a name.
+list. What it holds is filled up to a whole number of blocks of 320 bytes first: a name is
+at most 255 bytes, so every mark of a list of children is 464 characters long, whatever
+the name it stands for. The mark of a subtree holds a path and is one, two or three blocks
+long with the depth of the atom it stands for, which whoever reads the subtree is shown
+anyway.
 
 The key of the store is made by the system's generator when a store is first opened, and
-is kept in the `store` table. It keeps the marks from the people who are handed them; whoever
-holds the store file holds the atoms anyway.
+is kept in the `store` table (the row `mark_key`). It keeps the marks from the people who
+are handed them; whoever holds the store file holds the atoms anyway. An upgrade gives the
+store a new key (ST15), so the copy that an upgrade leaves behind does not hold it.
 
 ## The format, and how it changes
 
@@ -180,34 +197,52 @@ of the format before, put it in `src/kernel/fixtures/`, and add the format to th
 `store.test.ts` and `kernel.test.ts`. To change an index: put it in `DERIVED` under a new
 name and its old name in `RETIRED`; that is not a format.
 
-Opening a store looks at its format without the right to write, so that a store that is
-too new is not touched. Then it takes the store for itself, reads the format again, writes
-the copy through a second connection (which sees the store as it was, because the first has
-not written yet), and runs the steps. Several Atoms that open an older store at the same
-moment wait for the first, and find nothing left to do.
+Opening a store goes in this order:
+
+1. A store that is not there yet is made as an empty file that only its owner can read and
+   write (ST14).
+2. One that is there is looked at without the right to write (ST4). A store of Atom is in
+   write-ahead mode from its first page, so when it has no log beside it, its first page
+   says all there is to say: the format is read from the bytes of the file (`user_version`,
+   at byte 60), nothing is opened, and nothing is made beside it. That is also how a store
+   that was copied alone is read, which Apple's SQLite does not open read-only. When there
+   is a log, the store is asked read-only, waiting for another Atom as a statement does. A
+   store that is too new, or whose format cannot be found out, is refused here.
+3. Then the store is opened to be written, and its format is read again.
+4. For an older store, the Atom takes the store for itself, reads the format once more,
+   writes the copy through a second connection (which sees the store as it was, because the
+   first has not written yet) inside a folder only its owner can enter, gives the copy the
+   mode of the store and then its name, runs the steps, and gives the store a new key for
+   its marks. Several Atoms that open an older store at the same moment wait for the first,
+   and find nothing left to do.
+5. What is derived and missing is made (ST3).
 
 ## Two things at once
 
 What two Atoms do to one store at the same moment is tested with two processes, not argued.
 `src/kernel/testing/contend.ts` is a second Atom as a process of its own, with a few things
-it can do for a while (make the same names, move a subtree back and forth, hold the store,
-change who may do what, ask whether a user may); `store.test.ts` starts one or more of them
-with `Bun.spawn` and looks at what is in the store afterwards.
+it can do (make the same names, move a subtree back and forth, hold the store until told to
+let go, change who may do what, ask whether a user may, read a subtree or an atom again and
+again), and it can stand for an Atom of a later format that died with its last writes in
+the log. `store.test.ts` starts one or more of them with `Bun.spawn` and looks at what they
+saw and at what is in the store afterwards. Those that are to meet begin at one moment and
+say when they began and ended, and the test fails when they did not meet; where one has to
+wait for another, the order of what happened is checked, not how long it took.
 
 ## What is on the disk
 
 A store is opened so that what an operation has answered is on the disk (ST10): SQLite syncs
 at every commit, and on macOS the system is asked not to keep the write back.
-`Kernel.open(file, { durability: "normal" })` syncs less often and writes about two and a
-half times as fast; the last operations before a loss of power can then be lost.
+`Kernel.open(file, { durability: "normal" })` syncs less often and writes two to three
+times as fast (the table below); the last operations before a loss of power can then be
+lost. The copy that an upgrade makes is synced before it gets its name.
 
 ## Why bun:sqlite
 
-Measured on the same operations, `bun:sqlite` was about 2.3 times as fast as `Bun.SQL` with
-its SQLite adapter for inserts and for reads by id. More than the speed: it is synchronous,
-which is what lets one operation be one uninterrupted transaction. `Bun.SQL` is where a
-store shared by several kernels over a network (PostgreSQL) will come from, behind the same
-contract (ST9).
+It is synchronous, which is what lets one operation be one uninterrupted transaction, and
+an answer comes back without the way through a promise that `Bun.SQL` takes for each
+statement. `Bun.SQL` is where a store shared by several kernels over a network (PostgreSQL)
+will come from, behind the same contract (ST9).
 
 On macOS Bun uses Apple's SQLite, elsewhere its own. The kernel needs SQLite 3.38 or newer:
 `strict` tables (3.37), the JSON function `json_each` built in (3.38), `VACUUM INTO` (3.27),
@@ -222,19 +257,21 @@ are for the 99th of a hundred answers.
 
 | Operation | Target | Mean | 99th | Worst |
 | --- | --- | --- | --- | --- |
-| read an atom by id | under 1 ms | 7 µs | 10 µs | 0.4 ms |
-| may the user read it, four levels down | | 49 µs | 59 µs | 0.4 ms |
-| list 100 children | | 70 µs | 0.1 ms | 0.4 ms |
-| list 100 children with the permission check | under 5 ms | 362 µs | 0.6 ms | 0.9 ms |
-| create an atom, as a transaction of its own (durability normal) | | 142 µs | 0.7 ms | 18 ms |
-| create an atom, as a transaction of its own (durability full) | | 292 µs | 1.4 ms | 17 ms |
-| move a subtree of about 10,200 atoms | under 100 ms | 46 ms | | |
-| remove a subtree of about 10,200 atoms | | 131 ms | | |
+| read an atom by id | under 1 ms | 6 µs | 9 µs | 0.4 ms |
+| may the user read it, four levels down | | 43 µs | 53 µs | 0.4 ms |
+| list 100 children | | 71 µs | 0.16 ms | 0.4 ms |
+| list 100 children with the permission check | under 5 ms | 340 µs | 0.6 ms | 1.0 ms |
+| create an atom, as a transaction of its own (durability normal) | | 143 µs | 0.7 ms | 19 ms |
+| create an atom, as a transaction of its own (durability full) | | 0.3 to 0.5 ms | 1.4 to 3 ms | 20 ms |
+| move a subtree of about 10,200 atoms | under 100 ms | 45 to 53 ms | | |
+| remove a subtree of about 10,200 atoms | | 125 to 131 ms | | |
 
-Creating the million atoms took 13 s (about 80,000 a second, 10,000 to a transaction). The
-store is 392 MB; the process used 42 MB. Reads do not depend on the durability. The worst
-of a hundred thousand answers moves from run to run, and so does everything when the
-machine is busy with something else; the 99th on a quiet machine does not.
+Creating the million atoms took 12.5 s (about 80,000 a second, 10,000 to a transaction).
+The store is 392 MB; the process used 41 MB. Reads do not depend on the durability. Where
+the table gives two numbers, they are of different runs: a write that waits for the disk
+(durability full) takes what the disk takes at that moment, and has been measured between
+0.29 and 0.46 ms on this machine. The worst of a hundred thousand answers moves from run
+to run, and so does everything when the machine is busy with something else.
 
 The test workflow runs the same measurement, small, on Linux and on macOS with every pull
 request. Not measured yet: many requests at once.

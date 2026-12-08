@@ -10,7 +10,7 @@ tags:
 summary: |
   Who may do what in Atom is data: users, groups, roles, permissions and grants are atoms. An
   atom is governed by the nearest atom on its path that has a grant list, itself included, and
-  that list decides alone. Rules P1 to P13.
+  that list decides alone. Rules P1 to P14.
 
 queries:
   # Questions
@@ -25,6 +25,9 @@ queries:
   - "Does a permission check get slower when a folder is shared with many users?"
   - "What can someone who may see nothing learn from listing a folder?"
   - "How many groups can a folder be shared with?"
+  - "How much work can one listing of a folder cost?"
+  - "Who is a member of a group in Atom?"
+  - "What does the layer that answers requests have to check before it asks the kernel?"
 
   # Noun/keyword phrases
   - "atom.rbac"
@@ -36,10 +39,12 @@ queries:
   - "atom.get atom.list atom.create atom.edit atom.delete atom.share"
   - "can(user, permission, atom)"
   - "childrenAs"
-  - "rules P1 to P13"
+  - "rules P1 to P14"
   - "sealed mark"
   - "GROUP_GRANTS_LIMIT"
   - "LOOK_AT_MOST"
+  - "ASK_AT_MOST"
+  - "members child of a group"
 
   # Imperative/task forms
   - "Grant a role on an atom to a user"
@@ -58,6 +63,8 @@ queries:
   - "a role I made does not give its permissions"
   - "atom.too_many"
   - "a permission check is slow for a user in many groups"
+  - "a user I put in a group is not treated as a member"
+  - "listing a folder as a user takes many short answers"
 ---
 
 # Permissions
@@ -101,12 +108,19 @@ group the user is a member of, whose role holds the permission.
 | P11 | A page of what a user may see can be short, even empty, without being the end, and its mark says only that the list goes on. | new |
 | P12 | A grant counts only when its role is a role and its group is a group. | new |
 | P13 | A grant list holds at most a thousand grants to groups. | new |
+| P14 | Listing as a user asks at most ten thousand grants to groups for one answer, and then says where to go on. | new |
 
 ## Listing as a user
 
-Atom looks at 10,000 children for one answer and answers with what it found. So a user who
-may see little of a large folder gets short pages, even empty ones, and not a long wait.
-Only a `next` of null says the list has ended.
+One answer does a bounded amount of work. Atom looks at 10,000 children for one answer
+(P11), and asks 10,000 grants to groups (P14), and then answers with what it found and
+says where to go on. So a user who may see little of a large folder gets short pages, even
+empty ones, and not a long wait; and a folder whose children have long grant lists of
+their own costs many short answers, not one that takes as long as all of those lists
+together. Only a `next` of null says the list has ended.
+
+A child whose grant list names the user directly costs nothing of the ten thousand: the
+grants to groups of a list are asked only when the user is not granted by name.
 
 The mark of such a page may stand for a child the user may not see. It is sealed: nobody
 but Atom can read it, it is refused for another user, another folder or another permission,
@@ -114,10 +128,11 @@ and every mark of a list of children has the same length, whatever the name it s
 A page that holds the last child the user may see says so (`next` is null) even when
 children the user may not see follow, as long as Atom could look to the end.
 
-What listing does tell someone who may see nothing of a folder: how large the folder is,
-in ten-thousands (the number of empty answers), and less exactly by how long an answer
-takes. Whether that question may be asked at all is for whoever answers requests to decide,
-by asking for `atom.list` on the folder itself before its children are listed.
+What listing does tell someone who may see nothing of a folder: about how large the folder
+is (the number of empty answers), and less exactly by how long an answer takes, which also
+says something about how many children lie between two that are shown. Whether that
+question may be asked at all is for whoever answers requests to decide, by asking for
+`atom.list` on the folder itself before its children are listed.
 
 ## What counts as a role and as a group
 
@@ -126,6 +141,14 @@ them only to the real thing: a role is an `atom.role` directly under `roles`, a 
 `atom.group` directly under `groups`. An atom of someone's own that only looks like a role,
 with a permission below it, gives nothing to anyone, and neither does a thing of another
 type that lies in the right place.
+
+The same care one level down. A role holds a permission by a child of the type
+`atom.role.permission` named by the id of the permission; a child of another type with
+that name gives nothing. The members of a group are the children of the type
+`atom.group.member` of its child named `members`, which has to be an
+`atom.group.member.folder`; a member folder of another name, however it is typed, makes
+nobody a member. So whoever may write to `members` of a group decides who is in it, and
+nobody else does.
 
 ## What a question costs
 
@@ -136,6 +159,23 @@ shared with ten thousand users is asked as fast as one shared with ten. And noth
 someone can make outside the list (atoms that look like memberships, in a folder of their
 own) is ever looked at.
 
+The thousand holds however a grant comes to be in a list: made there, moved there, or
+turned into a grant to a group by a change of its type; and an atom that already has more
+than a thousand such grants below it cannot be turned into a grant list.
+
 A grant is read as it is and never by the store's own reader of JSON, so a grant with a doc
 that such a reader would refuse cannot stop a question; it only gives nothing.
 
+## For whoever answers requests
+
+The kernel answers whoever calls it: `can` and `childrenAs` are questions, and `create`,
+`update`, `move` and `remove` do not ask who is calling. The layer that answers requests
+from outside asks first, and has to mind what an answer gives away:
+
+- `atom.name_taken`, `atom.urn_taken` and `atom.parent_not_found` each say that something
+  is or is not there. Ask whether the caller may see the place before the operation is
+  tried, and answer one who may not as if the place were not there.
+- What a failure is about (`about`) can hold a name or the path of the store. Show the
+  name of the failure, and decide what else is shown.
+- Ask for `atom.list` on a folder before its children are listed as a user (above).
+- Who may write under `rbac`, `roles` and `groups` decides who may do what everywhere.

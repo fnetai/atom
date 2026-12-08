@@ -15,7 +15,7 @@ What matters, in order:
 3. **Secrets.** Nothing secret is stored as it is: passwords and tokens as hashes, what must be read back encrypted with a key that is not in the store. Compared in constant time. Never in a log, a failure, a snapshot or a test fixture. Random values from the system's generator.
 4. **Input from outside.** Sizes, depths and counts have limits. Nothing from a request is put into a statement, a path of the file system, a header or a command as text. JSON that is not an object where an object is expected.
 5. **Staying up.** One request cannot hold the store, fill the disk or the memory, or make the process wait without end. Attempts to sign in are limited.
-6. **The repository.** No key, token, password, host name, or name of a company or a person in the diff, in a fixture, or in a commit message.
+6. **The repository.** No key, token, password, host name, or name of a company or a person in the diff, in a fixture, or in a commit message. The line with which the tool that wrote a commit signs it (`Co-Authored-By:`) is not such a name.
 
 Show each finding with the input that does it: a request, a script, a sequence of calls. Run `bun test`. Keep your scripts outside the repository. Change no file in it, commit nothing, push nothing.
 
