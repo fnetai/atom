@@ -579,14 +579,15 @@ export function permissionRules(subject: Subject) {
         const publish = await m.create({ parent_id: permissions.id, doc: { name: unique("atom.publish"), type: "atom.permission" } });
         c.discard(publish);
         const publisher = await makeUser(c);
-        const role = await makeRole(c, ["atom.list"]);
+        const role = await makeRole(c, ["atom.list", "system.list"]);
         await m.create({ parent_id: role.id, doc: { name: publish.id, type: "atom.role.permission" } });
         await grant(c, root, { user: publisher }, role);
         expect(await m.can(publisher.id, publish.name, plain.id)).toBe(true);
         expect(await m.can(publisher.id, publish.name, kept.id)).toBe(false);
         expect((await m.childrenAs(publisher.id, publish.name, root.id)).atoms.map(a => a.name)).toEqual(["plain"]);
+        // asked as the second permission, too: the system atom is listed, and it is not held there
         const both = await m.childrenAs(publisher.id, "atom.list", root.id, undefined, publish.name);
-        expect([both.atoms.map(a => a.name), both.held]).toEqual([["plain"], [true]]);
+        expect([both.atoms.map(a => a.name), both.held]).toEqual([["kept", "plain"], [false, true]]);
         expect(names((await m.subtreeAs(publisher.id, publish.name, root.id)).atoms)).toEqual([root.name, "plain"].sort());
       });
 
