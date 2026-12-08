@@ -167,10 +167,9 @@ of `who-is-asking.md`.
 Each is a rule of its own, with its test, before the API is written:
 
 - **A grant list keeps its name and its place** (W16), as a rule of the kernel and not only
-  of the API: an update that renames an `atom.rbac`, a move of one, or a move of a grant
-  out of its list, is refused. Today the kernel lets them through: renaming a grant list
-  after another atom's id puts that list over the other atom, which is how a user who may
-  share their own folder could make themselves an administrator.
+  of the API: done, as P16 (`permissions.md`). Renaming a grant list after another atom's
+  id would have put that list over the other atom, which is how a user who may share their
+  own folder could have made themselves an administrator.
 - **Listing as a user with a second permission:** `childrenAs` and a `subtreeAs` that say,
   for each atom shown, whether the user also holds `atom.get`, and that bound one answer
   as P11 does.

@@ -68,7 +68,7 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | --- | --- | --- |
 | [The record](the-record.md) | R1 to R14 | `contract/rules/record.ts` |
 | [The hierarchy](the-hierarchy.md) | H1 to H19 | `contract/rules/hierarchy.ts` |
-| [Permissions](permissions.md) | P1 to P15 | `contract/rules/permissions.ts` |
+| [Permissions](permissions.md) | P1 to P16 | `contract/rules/permissions.ts` |
 | [The snapshot](the-snapshot.md) | S1 to S4 | `contract/rules/snapshot.ts` |
 | [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST17 | `src/kernel/store.test.ts` (all but ST8) |
 | [Who is asking](who-is-asking.md) | A1 to A47 | with sign-in (designed, not built) |
@@ -108,3 +108,4 @@ Known from reading its schema and its API, not from asking: the `Model` over the
 | R13, H17, H19, P13 to P15 | has no limit on a name, a doc, the depth, the size of an answer, the grants of a list, the work of one answer or the size of a grant |
 | H14 to H16, H18, P10, P11 | gives a list whole, however long, and in no order |
 | P12 | takes any atom as a role or as a group, if a grant names it |
+| P16 | lets a grant list be renamed, moved or made by a change of type, as any atom |

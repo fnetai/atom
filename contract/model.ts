@@ -124,6 +124,7 @@ export type ErrorCode =
   | "atom.too_many"
   | "atom.cycle"
   | "atom.changed"
+  | "grant.fixed"
   | "input.invalid"
   | "page.invalid"
   | "permission.unknown"

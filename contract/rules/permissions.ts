@@ -278,7 +278,8 @@ export function permissionRules(subject: Subject) {
         c.discard(listOfM);
         const looksLike = await m.create({ parent_id: listOfM.id, doc: { name: user.id, type: "atom", role_id: reader.id } });
         expect(await m.can(user.id, "atom.get", m2.id)).toBe(false);
-        expect((await m.update(looksLike.id, { doc: { ...looksLike.doc, type: "atom.rbac.user" } })).type).toBe("atom.rbac.user");
+        await m.remove(looksLike.id);
+        await m.create({ parent_id: listOfM.id, doc: { name: user.id, type: "atom.rbac.user", role_id: reader.id } });
         expect(await m.can(user.id, "atom.get", m2.id)).toBe(true);
 
         // A group has its members in its child named `members`, each an atom of the type
@@ -327,31 +328,14 @@ export function permissionRules(subject: Subject) {
         await m.create({ parent_id: list, doc: { name: group.id, type: "atom.rbac.group", role_id: reader.id } });
         expect(await m.can(member.id, "atom.get", leaf.id)).toBe(true);
 
-        // there is no room for one more, however it comes
+        // There is no room for one more. A grant comes into a list only by being made there
+        // (P16), so that is where the thousand is counted.
         await fails(m.create({ parent_id: list, doc: { name: "one-more", type: "atom.rbac.group", role_id: reader.id } }), "atom.too_many");
-        await fails(m.update(first.id, { doc: { ...first.doc, type: "atom.rbac.group" } }), "atom.too_many");
-        const elsewhere = await grant(c, other, { group: await makeGroup(c, [member]) }, reader);
-        await fails(m.move(elsewhere.id, list), "atom.too_many");
         // grants to users are not counted
         expect((await grant(c, leaf, { user: member }, reader)).type).toBe("atom.rbac.user");
-
-        // Nor does a list come to hold more by becoming a list afterwards: an atom with a
-        // thousand and one grants to groups below it cannot be made a grant list.
-        const third = await m.create({ parent_id: root.id, doc: { name: "third", type: "atom" } });
-        const lists = (await m.byUrn("rbac"))!;
-        const later = await m.create({ parent_id: lists.id, doc: { name: third.id, type: "atom.folder" } });
-        c.discard(later);
-        for (let i = 0; i < GROUP_GRANTS_LIMIT; i++) {
-          await m.create({ parent_id: later.id, doc: { name: `group-${String(i).padStart(4, "0")}`, type: "atom.rbac.group", role_id: reader.id } });
-        }
-        const last = await m.create({ parent_id: later.id, doc: { name: group.id, type: "atom.rbac.group", role_id: reader.id } });
-        await fails(m.update(later.id, { doc: { ...later.doc, type: "atom.rbac" } }), "atom.too_many");
-        expect(await m.can(member.id, "atom.get", third.id)).toBe(false);
-        // with a thousand it can, and then every one of them is asked
-        await m.remove((await m.child(later.id, "group-0000"))!.id);
-        expect((await m.update(later.id, { doc: { ...later.doc, type: "atom.rbac" } })).type).toBe("atom.rbac");
-        expect((await m.child(later.id, group.id))?.id).toBe(last.id);
-        expect(await m.can(member.id, "atom.get", third.id)).toBe(true);
+        // and with one of the thousand gone, there is room again
+        await m.remove((await m.child(list, "group-0000"))!.id);
+        expect((await m.create({ parent_id: list, doc: { name: "one-more", type: "atom.rbac.group", role_id: reader.id } })).type).toBe("atom.rbac.group");
       }, 60_000);
 
       c.rule("P14", "listing as a user asks at most ten thousand grants to groups for one answer, and then says where to go on", "new", async m => {
@@ -427,6 +411,57 @@ export function permissionRules(subject: Subject) {
         // what is not a grant is not held to it, and the grant that was there still counts
         expect((await m.get(large.id))?.type).toBe("atom");
         expect(await m.can(user.id, "atom.get", leaf.id)).toBe(true);
+      });
+
+      c.rule("P16", "a grant list and a grant are made where they belong and stay what and where they are; a grant list keeps its name", "new", async m => {
+        const root = await c.root();
+        const lists = (await m.byUrn("rbac"))!;
+        const [owner, other] = [await makeUser(c), await makeUser(c)];
+        const sharer = await makeRole(c, ["atom.get", "atom.share"]);
+        const folder = await m.create({ parent_id: root.id, doc: { name: "owned", type: "atom.folder" } });
+        const given = await grant(c, folder, { user: owner }, sharer);
+        const list = (await m.get(given.parent_id!))!;
+        const elsewhere = await m.create({ parent_id: root.id, doc: { name: "elsewhere", type: "atom.folder" } });
+
+        // made only where they belong
+        await fails(m.create({ parent_id: root.id, doc: { name: elsewhere.id, type: "atom.rbac" } }), "grant.fixed");
+        await fails(m.create({ parent_id: null, doc: { name: unique("list"), type: "atom.rbac" } }), "grant.fixed");
+        await fails(m.create({ parent_id: root.id, doc: { name: other.id, type: "atom.rbac.user", role_id: sharer.id } }), "grant.fixed");
+        await fails(m.create({ parent_id: lists.id, doc: { name: other.id, type: "atom.rbac.group", role_id: sharer.id } }), "grant.fixed");
+
+        // A grant list keeps its name. Renamed after the id of another atom, it would come
+        // to govern that atom: here the members of the administrators, whom the owner of a
+        // folder of their own could then join.
+        const administrators = (await m.byUrn("group/administrators/members"))!;
+        await fails(m.update(list.id, { doc: { ...list.doc, name: administrators.id } }), "grant.fixed");
+        expect((await m.child(lists.id, administrators.id))).toBeNull();
+        expect(await m.can(owner.id, "system.create", administrators.id)).toBe(false);
+        expect((await m.get(list.id))?.name).toBe(folder.id);
+
+        // nothing becomes one by a change, and nothing stops being one
+        const plain = await m.create({ parent_id: list.id, doc: { name: other.id, type: "atom", role_id: sharer.id } });
+        await fails(m.update(plain.id, { doc: { ...plain.doc, type: "atom.rbac.user" } }), "grant.fixed");
+        await fails(m.update(given.id, { doc: { ...given.doc, type: "atom.rbac.group" } }), "grant.fixed");
+        await fails(m.update(given.id, { doc: { ...given.doc, type: "atom" } }), "grant.fixed");
+        await fails(m.update(list.id, { doc: { ...list.doc, type: "atom.folder" } }), "grant.fixed");
+        const third = await m.create({ parent_id: root.id, doc: { name: "third", type: "atom" } });
+        const folderInLists = await m.create({ parent_id: lists.id, doc: { name: third.id, type: "atom.folder" } });
+        c.discard(folderInLists);
+        await fails(m.update(folderInLists.id, { doc: { ...folderInLists.doc, type: "atom.rbac" } }), "grant.fixed");
+
+        // nor is moved
+        const second = await grant(c, elsewhere, { user: other }, sharer);
+        await fails(m.move(list.id, root.id), "grant.fixed");
+        await fails(m.move(given.id, second.parent_id!), "grant.fixed");
+        await fails(m.move(given.id, root.id), "grant.fixed");
+
+        // what a grant says can change, and a grant or a list can go
+        const changed = await m.update(given.id, { doc: { ...given.doc, role_id: (await makeRole(c, ["atom.get"])).id } });
+        expect(changed.type).toBe("atom.rbac.user");
+        expect(await m.can(owner.id, "atom.share", folder.id)).toBe(false);
+        expect(await m.can(owner.id, "atom.get", folder.id)).toBe(true);
+        await m.remove(given.id);
+        expect(await m.can(owner.id, "atom.get", folder.id)).toBe(false);
       });
 
       c.rule("P8", "asking about a permission that does not exist is an error, not a no", "new", async m => {

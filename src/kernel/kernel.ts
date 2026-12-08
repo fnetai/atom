@@ -93,6 +93,8 @@ const WHOLE_AT_A_TIME = 16;
 
 const GRANT_LIST = "atom.rbac";
 const GRANT_TO_USER = "atom.rbac.user";
+/** P16: the types of what says who may do what. An atom is made one of these, and stays it, where it was made. */
+const FIXED = new Set([GRANT_LIST, GRANT_TO_USER, "atom.rbac.group"]);
 
 const GRANT_TO_GROUP = "atom.rbac.group";
 
@@ -277,6 +279,7 @@ export class Kernel {
       if (this.#child.get(parent_id ?? ROOTS, said.name)) throw new AtomError("atom.name_taken", said.name);
       if (urn !== null && this.#placeByUrn.get(urn)) throw new AtomError("atom.urn_taken", urn);
       small(said);
+      this.#placed(parent, said.type);
       this.#room(parent, said.type);
 
       const id = newId();
@@ -378,12 +381,10 @@ export class Kernel {
       const config = newConfig === undefined ? row.config : readConfig(newConfig);
       const urn = newUrn === undefined ? row.urn : readUrn(newUrn);
       if (urn !== null && urn !== row.urn && this.#placeByUrn.get(urn)) throw new AtomError("atom.urn_taken", urn);
-      if (said && said.type !== row.type) {
-        // P13, both ways in: an atom that becomes a grant to a group, and an atom that
-        // becomes a grant list with the grants to groups it already has below it.
-        this.#room(row.parent_id === null ? null : this.#place.get(row.parent_id), said.type);
-        if (said.type === GRANT_LIST && this.#nthOfKind.get(id, GRANT_TO_GROUP, GROUP_GRANTS_LIMIT)) throw tooMany();
-      }
+      // P16: nothing becomes a grant list or a grant by a change, nor stops being one; a grant
+      // list keeps its name, which is the id of the atom it governs.
+      if (said && said.type !== row.type && (FIXED.has(row.type) || FIXED.has(said.type))) throw fixed("is made as what it is, and stays it");
+      if (said && row.type === GRANT_LIST && said.name !== row.name) throw fixed("a grant list keeps its name");
 
       const updated: Row = {
         ...row,
@@ -422,7 +423,8 @@ export class Kernel {
 
       const sibling = this.#child.get(to ?? ROOTS, row.name);
       if (sibling && sibling.id !== id) throw new AtomError("atom.name_taken", row.name);
-      if (to !== row.parent_id) this.#room(parent, row.type);
+      // P16: a grant list stays under the folder of the lists, and a grant in its list.
+      if (FIXED.has(row.type) && to !== row.parent_id) throw fixed("is not moved");
 
       const path = pathUnder(parent?.path ?? null, id);
       this.#repath.run(path, row.path.length + 1, row.path, lower, upper);
@@ -645,6 +647,16 @@ export class Kernel {
     return { atoms, next: after === null ? null : this.#marks.seal(list, after) };
   }
 
+  /** P16: a grant list is made under the folder of the lists, and a grant in a grant list. */
+  #placed(parent: Place | null, type: string): void {
+    if (type === GRANT_LIST) {
+      const lists = this.#placeByUrn.get("rbac");
+      if (lists === null || parent === null || parent.id !== lists.id) throw fixed("a grant list is made under the folder of the lists");
+    } else if (FIXED.has(type) && (parent === null || parent.type !== GRANT_LIST)) {
+      throw fixed("a grant is made in a grant list");
+    }
+  }
+
   /** P13: a grant list has room for a thousand grants to groups. */
   #room(parent: Place | null, type: string): void {
     if (type !== GRANT_TO_GROUP || parent === null || parent.type !== GRANT_LIST) return;
@@ -775,6 +787,10 @@ function small(said: { type: string; json: string }): void {
   if ((said.type === GRANT_TO_USER || said.type === GRANT_TO_GROUP) && Buffer.byteLength(said.json, "utf8") > GRANT_LIMIT) {
     throw new AtomError("atom.too_large", `a grant: at most ${GRANT_LIMIT} bytes as JSON`);
   }
+}
+
+function fixed(about: string): AtomError {
+  return new AtomError("grant.fixed", about);
 }
 
 function tooMany(): AtomError {
