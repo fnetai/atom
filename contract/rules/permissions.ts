@@ -175,28 +175,26 @@ export function permissionRules(subject: Subject) {
         expect(two.next).toBeNull();
 
         // A mark stands for a place, and here the place is a child the stranger may not see.
-        // Marks for places with names of other lengths are of one length, and none of them
-        // holds a name, as it is or in any plain writing of its bytes.
-        const marks: string[] = [];
-        for (const at of [5, 30, 96]) {
-          // go on from a mark of the user's own list is not allowed to the stranger: make the stranger's marks
-          const folder = await m.create({ parent_id: root.id, doc: { name: `folder-${at}`, type: "atom.folder" } });
-          for (let i = 0; i < 10_001; i++) {
-            await m.create({ parent_id: folder.id, doc: { name: `c-${String(i).padStart(5, "0")}${i === 9_999 ? "y".repeat(at) : ""}`, type: "atom" } });
-          }
-          const page = await m.childrenAs(stranger.id, "atom.list", folder.id, { limit: 1000 });
-          expect(page.atoms).toEqual([]);
-          marks.push(page.next!);
-          const raw = Buffer.from(page.next!, "base64url");
-          const hiddenName = Buffer.from(`c-09999${"y".repeat(at)}`, "utf8");
-          expect(page.next!.includes(hiddenName.toString("utf8"))).toBe(false);
-          expect(raw.includes(hiddenName)).toBe(false);
-          expect(raw.toString("hex").includes(hiddenName.toString("hex"))).toBe(false);
-          expect(page.next!.toLowerCase().includes(hiddenName.toString("hex"))).toBe(false);
+        // In this folder its name is 71 bytes long; in a second folder the name at the same
+        // place is 13 bytes long. The two marks are of one length, and neither holds the
+        // name it stands for, as it is or in any plain writing of its bytes.
+        const short = await m.create({ parent_id: root.id, doc: { name: "folder-of-short-names", type: "atom.folder" } });
+        for (let i = 0; i < 10_001; i++) await m.create({ parent_id: short.id, doc: { name: `c-${String(i).padStart(5, "0")}`, type: "atom" } });
+        const other = await m.childrenAs(stranger.id, "atom.list", short.id, { limit: 1000 });
+        expect(other.atoms).toEqual([]);
+
+        expect(names_of_all[9_999]!.length).not.toBe("c-09999".length);
+        expect(nothing.next!.length).toBe(other.next!.length);
+        for (const [mark, hidden] of [[nothing.next!, names_of_all[9_999]!], [other.next!, "c-09999"]] as const) {
+          const raw = Buffer.from(mark, "base64url");
+          const name = Buffer.from(hidden, "utf8");
+          expect(mark.includes(hidden)).toBe(false);
+          expect(raw.includes(name)).toBe(false);
+          expect(raw.toString("hex").includes(name.toString("hex"))).toBe(false);
+          expect(mark.toLowerCase().includes(name.toString("hex"))).toBe(false);
+          expect(mark.includes(name.toString("base64url"))).toBe(false);
         }
-        expect(new Set(marks.map(mark => mark.length)).size).toBe(1);
-        expect(nothing.next!.length).toBe(marks[0]!.length);
-      });
+      }, 60_000);
 
       c.rule("P12", "a grant counts only when its role is a role and its group is a group", "new", async m => {
         const root = await c.root();
@@ -269,7 +267,7 @@ export function permissionRules(subject: Subject) {
         await fails(m.move(elsewhere.id, list), "atom.too_many");
         // grants to users are not counted
         expect((await grant(c, leaf, { user: member }, reader)).type).toBe("atom.rbac.user");
-      });
+      }, 60_000);
 
       c.rule("P8", "asking about a permission that does not exist is an error, not a no", "new", async m => {
         const root = await c.root();

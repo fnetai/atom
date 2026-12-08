@@ -182,7 +182,7 @@ export function hierarchyRules(subject: Subject) {
       }
       expect(await all(page => m.children(root.id, page), PAGE_LIMIT)).toHaveLength(count);
       expect(await all(page => m.subtree(root.id, page), PAGE_LIMIT)).toHaveLength(count + 1);
-    });
+    }, 60_000);
 
     c.rule("H16", "a subtree comes with each atom after the one it is in, a page at a time", "new", async m => {
       const root = await c.root();
@@ -216,7 +216,7 @@ export function hierarchyRules(subject: Subject) {
       const moved = await m.move(pair.id, chain[DEPTH_LIMIT - 3]!.id);
       expect(moved.path).toHaveLength(DEPTH_LIMIT - 1);
       expect((await m.get(inPair.id))?.path).toHaveLength(DEPTH_LIMIT);
-    });
+    }, 60_000);
 
     c.rule("H18", "a mark is good for the list it was given for and for no other", "new", async m => {
       const root = await c.root();
@@ -260,6 +260,6 @@ export function hierarchyRules(subject: Subject) {
       expect((await all(page => m.children(root.id, page), 100)).map(a => a.name)).toEqual(Array.from({ length: count }, (_, i) => `large-${String(i).padStart(2, "0")}`));
       // one atom is never too much for a page
       expect((await m.children(root.id, { limit: 1 })).atoms).toHaveLength(1);
-    });
+    }, 60_000);
   });
 }

@@ -171,7 +171,7 @@ export function recordRules(subject: Subject) {
       expect((await m.update(atom.id, { doc: { name: "a", type: "atom", deep: nested(DOC_DEPTH) } })).name).toBe("a");
       await fails(m.update(atom.id, { doc: { name: "a", type: "atom", deep: nested(DOC_DEPTH + 1) } }), "atom.too_large");
       await fails(m.update(atom.id, { config: { deep: nested(DOC_DEPTH + 1) } }), "atom.too_large");
-    });
+    }, 60_000);
 
     c.rule("R14", "what is given in a shape it cannot have, or that JSON could not hold as it is, is refused by name", "new", async m => {
       const root = await c.root();

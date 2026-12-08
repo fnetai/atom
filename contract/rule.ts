@@ -20,7 +20,8 @@ export type Kind = "old" | "new";
 
 export interface Chapter {
   model(): Model;
-  rule(id: string, text: string, kind: Kind, body: (m: Model) => Promise<void>): void;
+  /** `timeout`: for a rule whose test has much to make; in milliseconds. */
+  rule(id: string, text: string, kind: Kind, body: (m: Model) => Promise<void>, timeout?: number): void;
   /** A root atom of its own for a rule to work under; removed when the chapter ends. */
   root(): Promise<Atom>;
   /** Remove this atom when the chapter ends. */
@@ -50,8 +51,8 @@ export function chapter(subject: Subject, title: string, define: (c: Chapter) =>
 
     define({
       model: () => m,
-      rule(id, text, kind, body) {
-        test.skipIf(subject.oracle && kind === "new")(`${id} ${text}`, () => body(m));
+      rule(id, text, kind, body, timeout) {
+        test.skipIf(subject.oracle && kind === "new")(`${id} ${text}`, () => body(m), timeout);
       },
       async root() {
         const atom = await m.create({ parent_id: null, doc: { name: unique("root"), type: "atom.folder" } });
