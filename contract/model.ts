@@ -150,7 +150,15 @@ export type ErrorCode =
   | "store.too_new"
   | "store.busy"
   | "store.closed"
-  | "store.failed";
+  | "store.failed"
+  // The server's: Atom does not start with these two (A45, A47) ...
+  | "store.key"
+  | "settings.invalid"
+  // ... and answers these (A41, W5).
+  | "request.misdirected"
+  | "path.unknown"
+  | "method.unknown"
+  | "server.failed";
 
 /** Every failure of the model has a name. Nothing fails by returning null. */
 export class AtomError extends Error {

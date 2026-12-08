@@ -12,7 +12,7 @@
 # So is the seed (seed/): the system atoms every Atom starts with. A question about a type,
 # a role or a permission of Atom is answered from the atom that defines it.
 #
-# So are the kernel (src/) and the measurement of it (bench/): a question about how Atom
+# So are the kernel and the server (src/) and the measurement (bench/): a question about how Atom
 # does something is answered from the code that does it.
 #
 # So are the roles that read a change before it reaches main (.claude/agents/): what each

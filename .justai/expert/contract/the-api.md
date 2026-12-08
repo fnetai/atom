@@ -10,7 +10,8 @@ summary: |
   /api/v1. Before an operation the API asks whether the user holds the permission for it,
   on every atom the operation touches; grant lists keep their names and places; an atom the
   user may not see is answered like one that is not there; a failure is answered with its
-  name. Rules W1 to W21, designed and not built yet.
+  name; every answer is JSON that no cache keeps. Rules W1 to W22: GET /health and how an
+  answer and a failure look are built, the requests about atoms are designed and not built yet.
 
 queries:
   # Questions
@@ -36,7 +37,8 @@ queries:
   - "after and limit"
   - "status codes"
   - "CORS"
-  - "rules W1 to W21"
+  - "rules W1 to W22"
+  - "Cache-Control no-store nosniff"
   - "Bun.serve"
   - "grant list name"
   - "urns of Atom"
@@ -58,12 +60,21 @@ queries:
   - "403 request.forged"
   - "413 atom.too_large"
   - "429 sign_in.too_many"
+  - "421 request.misdirected"
+  - "404 path.unknown"
+  - "405 method.unknown"
+  - "500 server.failed"
 ---
 
 # The API
 
-Designed, not built: the rules are here first, and their tests come with the code. The
-tests ask a running Atom by HTTP. The HTTP API of the old Atom is not carried over
+The rules are here first, and their tests come with the code. The tests ask a running Atom
+by HTTP. Built so far: `GET /health` (W19) and the failures answered before any request is
+looked at (W5, below), and how every answer looks (W22), in `src/server/serve.ts`; of W13,
+that `*` and `null` are never named (the start settings refuse them). The rest is designed,
+not built. Until a request takes a body, a body over 2.5 mebibytes is refused by Bun itself,
+before Atom sees the request: `413` with nothing in it, whatever its `Host` (W9 comes with
+the requests that take bodies). The HTTP API of the old Atom is not carried over
 (`the-contract-of-atom.md`); this is a new one, made for the model as the contract states
 it.
 
@@ -122,7 +133,7 @@ They answer only what A35 allows, as the requests of `/me` do, and each that cha
 
 | Rule | |
 | --- | --- |
-| W1 | **Each request is one operation.** Of the model, or of signing in. JSON in, JSON out, under `/api/v1`. |
+| W1 | **Each request is one operation.** Of the model, or of signing in. JSON in, JSON out, under `/api/v1`. A path is taken as a browser makes it plain: `/x/../health` is `/health`. |
 | W2 | **The API asks before it calls.** Each request asks the kernel whether the user holds the permission the tables name, on every atom they name, and calls the operation only when all of them are held. |
 | W3 | **What the user may not see is not there.** A request about an atom on which the user does not hold `atom.get` (as its atom, its parent or the place of a move) is answered like one about an atom that does not exist: `404 atom.not_found`. |
 | W4 | **What the user may see and may not do is refused by name.** `403 permission.denied`, with the permission that was asked for. |
@@ -134,15 +145,16 @@ They answer only what A35 allows, as the requests of `/me` do, and each that cha
 | W10 | **Who asks is found first.** A request with a session or a token that ended or is unknown is answered so (`401 session.ended`, `session.unknown`, `token.ended`, `token.unknown`), whatever it asks for; none of them is answered as the guest. The requests that make a session (password, step, passkey, a provider's return, setup) do not read the cookie. |
 | W11 | **A request from a browser that changes something is Atom's own.** With a cookie, its `Origin` (or, when it has none, `Sec-Fetch-Site: same-origin`) has to be Atom's origin from the settings, and it has to carry the token Atom gave that session against forged requests; otherwise `403 request.forged`. A request with a bearer token needs neither. |
 | W12 | **A request that makes a session is Atom's own too.** The requests of signing in check the origin as W11 does, take only `Content-Type: application/json`, and a provider's return is taken only by the browser that left. |
-| W13 | **Other origins are let in by the start settings.** No other origin may read an answer unless the start settings name it (A47); `*` and `null` are never named. A named origin never gets to send the cookie. |
+| W13 | **Other origins are let in by the start settings.** No other origin may read an answer unless the start settings name it (A47); `*`, `null` and Atom's own origin are never named. A named origin never gets to send the cookie. |
 | W14 | **The secret folders are out of reach.** No request about atoms names an atom at or below `sign-in`, `sessions`, `tokens` or `idps` as its atom, its parent or the place of a move, nor a grant list named for one; what is in them is reached only by the requests of signing in and of looking after it, which answer what A35 allows. |
 | W15 | **A request can ask who it is.** `GET /api/v1/me` answers the user; for a token also its name, its end, its permissions, and the atoms it is bound to, by id, and by name only where the user may read them now. For the guest it says so. |
 | W16 | **A grant list keeps its name and its place.** The kernel keeps it (P16): a grant list is made only under `rbac` and a grant only in a list, a list keeps its name, neither is moved or made by a change of type. Making a grant list asks for `atom.share` on the atom it is named for; making, changing or removing a grant asks for `atom.share` on the atom of its list. Removing a grant list asks for `atom.share` on the atom it is named for. |
 | W17 | **The folders of the seed stay as the seed makes them.** The atoms of the seed that hold others (`system`, `users`, `groups`, `roles`, `permissions`, `rbac`, `types`, `services`, `apps`, `userdirs`, `settings`, the folders of A35) are not moved, renamed or removed by a request, nor is their urn, type or system mark changed. For `rbac`, `roles`, `groups` and `permissions` the kernel keeps it too (P17). `group/administrators`, its `members` and `role/owner` are kept the same way. A request that would is refused with `atom.kept`. |
 | W18 | **Some urns are Atom's.** A request cannot give an atom a urn without a slash, or one that begins as the urns of the seed do (`type/`, `role/`, `group/`, `user/`, `permission/`, `rbac/`, `service/`, `app/`, `userdir/`, `settings/`): those name what Atom finds by them. This is asked before whether the urn is taken. |
-| W19 | **Atom says that it is up without being asked who asks.** `GET /health` answers whether the process is up and whether its store answers, and nothing else. |
+| W19 | **Atom says that it is up without being asked who asks.** `GET /health` answers whether the process is up and whether its store answers, and nothing else: `200` when it does, `503` when the store does not answer. |
 | W20 | **The API answers a version of itself.** A change that would break a client of `/api/v1` is a new `/api/v2` beside it. Recorded requests and their answers hold `/api/v1`: a test that may not be changed to let a change through. |
 | W21 | **The administrators are in every grant list that a request or Atom makes.** Making a grant list, by a request or by Atom for a directory (A48), makes in the same transaction a grant to `group/administrators` with `role/owner`. That grant keeps its name, its type and its role, and goes only with its list: a request that would change or remove it is refused with `grant.fixed`. So sharing an atom with someone never takes it away from the administrators, as the nearest list decides alone (P4). |
+| W22 | **An answer is JSON that nothing keeps.** Every answer Atom gives, a failure too, is `application/json`, with `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. |
 
 ## Failures and statuses
 
@@ -151,18 +163,20 @@ They answer only what A35 allows, as the requests of `/me` do, and each that cha
 | 400 | `input.invalid`, `page.invalid`, `atom.name_required`, `atom.type_required`, `atom.name_invalid`, `atom.type_invalid`, `atom.urn_invalid`, `permission.unknown`, `password.invalid`, `request.forwarded` |
 | 401 | `session.ended`, `session.unknown`, `token.ended`, `token.unknown`, `sign_in.refused`, `sign_in.step_required`, `sign_in.again` |
 | 403 | `permission.denied`, `request.forged`, `sign_in.way_off`, `setup.refused` |
-| 404 | `atom.not_found` (and what W3 turns into it) |
+| 404 | `atom.not_found` (and what W3 turns into it), `path.unknown` |
+| 405 | `method.unknown`, with the methods the path takes in `Allow` |
 | 409 | `atom.name_taken`, `atom.urn_taken`, `atom.cycle`, `atom.too_deep`, `atom.too_many`, `grant.fixed`, `atom.kept` |
 | 412 | `atom.changed` |
+| 421 | `request.misdirected`: a `Host` Atom does not answer to (A41), before anything Atom answers |
 | 413 | `atom.too_large`, `request.too_large` |
 | 429 | `sign_in.too_many` |
 | 503 | `store.busy`, `store.too_new`, `store.closed` |
+| 500 | `store.failed`, and anything without a name of its own as `server.failed`; the name is sent, what it was about is not |
 
-`store.key` is not an answer: with it Atom does not start (A45).
-| 500 | `store.failed`, and anything without a name; the name is sent, what it was about is not |
+`store.key` and `settings.invalid` are not answers: with them Atom does not start (A45, A47).
 
-Every new name, of this chapter and of `who-is-asking.md`, is listed in one place: the end
-of `who-is-asking.md`.
+Every new name, of this chapter and of `who-is-asking.md`, is listed at the end of
+`who-is-asking.md` and, once it is built, in `failures.md` with when it comes.
 
 ## What the kernel has to give for this
 

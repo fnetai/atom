@@ -7,14 +7,17 @@ tags:
 summary: |
   Today Atom is its contract (the model as rules with tests, checked against the old Atom),
   the seed, and the kernel: atoms, hierarchy and permissions on a store in the process, which
-  passes the contract and meets its speed targets with a million atoms. There is no server
-  yet. Next: API and sign-in, types, registry, gateway and running flows, orchestration, interface.
+  passes the contract and meets its speed targets with a million atoms. The server starts,
+  keeps the key of its store, answers this machine only and says whether it is up; signing
+  in and the requests about atoms come next. Then types, registry, gateway and running
+  flows, orchestration, interface.
 
 queries:
   # Questions
   - "What exists of Atom today?"
   - "Can I install Atom?"
   - "Is there a server in the Atom repo?"
+  - "Can I sign in to Atom yet?"
   - "What is built next in Atom?"
   - "In what order is Atom built?"
   - "When does Atom run on PostgreSQL?"
@@ -31,7 +34,7 @@ queries:
   - "Find out which part of Atom to work on next"
 
   # Symptoms
-  - "There is no server in the Atom repo"
+  - "The Atom server answers only /health"
   - "I cannot start Atom"
 ---
 
@@ -43,7 +46,8 @@ queries:
 | The seed: the system atoms every Atom starts with (`seed/system.yaml`) | exists: taken from the old Atom, with what step 2 rests on (the folders and settings of signing in) |
 | The oracle: the old Atom, to ask what it did | exists |
 | The kernel: atoms, hierarchy, move, the seed, permissions, on a store in the process (`src/kernel/`) | exists; all 59 rules pass on it, on macOS and on Linux, and the targets are met with a million atoms (`how-is-the-kernel-made.md`) |
-| The API and sign-in | designed as rules, not built: `contract/who-is-asking.md` (A1 to A51), `contract/the-api.md` (W1 to W21) |
+| The server: start settings, the key of the installation, where it listens and whom it answers, `/health` (`src/server/`) | exists: A37, A40, A41, A45, A47, A52, W5, W19 and W22 pass on it, and A42, A43 and W13 in part, on macOS and on Linux (`how-do-i-start-atom.md`) |
+| Sign-in and the requests about atoms | designed as rules, not built: the rest of `contract/who-is-asking.md` (A1 to A52) and of `contract/the-api.md` (W1 to W22) |
 | Everything after | not yet |
 
 ## The order
