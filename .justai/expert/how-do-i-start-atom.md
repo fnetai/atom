@@ -150,12 +150,14 @@ The store keeps the key's fingerprint, an HMAC of a fixed text (A45). So:
   (`store.key: no key was found for this store`). The kernel opened alone, without the
   server, opens the store all the same.
 - **A key that was lost** cannot be had back. The refusal says how to replace it:
-  `ATOM_KEY_REPLACED=<the first 16 hex digits of the store's fingerprint>` (`none` for a
-  store without one) starts Atom once with a new key, given, or made when none is found. The
-  passwords, the authenticator apps and the client secrets of providers in the store count
-  as gone, and the store takes the new fingerprint; passkeys, recovery codes, sessions and
-  tokens stay. When the key found matches, or is found for a store without a fingerprint, nothing is replaced and nothing is lost, whatever
-  is said: a value left behind in the environment does nothing while the key is there. The
+  `ATOM_KEY_REPLACED=<the first 16 hex digits of the store's fingerprint>` starts Atom once
+  with a new key, given, or made when none is found; for a store without a fingerprint,
+  `ATOM_KEY_REPLACED=none` starts it with a key made, as a key given there is simply taken.
+  The passwords, the authenticator apps and the client secrets of providers in the store
+  count as gone, and the store takes the new fingerprint; passkeys, recovery codes, sessions
+  and tokens stay. When the key found matches, or is found for a store without a
+  fingerprint, nothing is replaced and nothing is lost, whatever is said: a value left
+  behind in the environment does nothing while the key is there. The
   value names this store as it was, so when the key is lost again it names a fingerprint the
   store no longer has, and stops Atom instead of replacing anything.
 
