@@ -42,6 +42,12 @@ queries:
   - "store.busy"
   - "store.closed"
   - "store.failed"
+  - "store.key"
+  - "settings.invalid"
+  - "request.misdirected"
+  - "path.unknown"
+  - "method.unknown"
+  - "server.failed"
 
   # Imperative/task forms
   - "Find the rule behind an error of Atom"
@@ -53,6 +59,9 @@ queries:
   - "atom.name_taken"
   - "atom.cycle"
   - "permission.unknown"
+  - "Atom does not start: store.key"
+  - "Atom does not start: settings.invalid"
+  - "421 Misdirected Request from Atom"
 ---
 
 # Failures
@@ -85,6 +94,17 @@ saying which rule was broken.
 | `store.busy` | another Atom is writing to the same store and did not finish in the time this one waits, or has the store for itself alone when it is opened | ST11, ST4 |
 | `store.closed` | an operation on an Atom that was closed | ST13 |
 | `store.failed` | the store, or the system about one of its files, could not do what it was asked: a file that is not a store, a folder that is not there, a full disk, an upgrade step that failed, a copy that could not be written, an older store that holds what this Atom does not allow, a path the system cannot take. What it said is in the failure | ST4, ST5, ST16, ST17 |
+
+The server's own, of how Atom starts and of what it answers before a request is looked at:
+
+| Name | When | Rule |
+| --- | --- | --- |
+| `settings.invalid` | a start setting that cannot be: no store, a port that is not one, an address that is not an IP address, a host not as `Host` carries it, an origin that is not one or is `*` or `null`, a certificate without its key, a file of settings that others can write; another address than this machine's without a certificate, a front server or plain `http` said. Atom does not start | A40 to A43, A47 |
+| `store.key` | the key of the installation cannot be found or read, is not 64 hex digits, can be read by others than its owner, or is not the key of the store. Atom does not start | A37, A45 |
+| `request.misdirected` | a request whose `Host` is not one Atom answers to: `421` | A41 |
+| `path.unknown` | a path Atom has nothing at: `404` | W5 |
+| `method.unknown` | a method the path does not take: `405` | W5 |
+| `server.failed` | something without a name of its own failed while a request was answered: `500`; what it was is in the log | W5 |
 
 A read of something that is not there is `null`: that is an answer, not a failure.
 

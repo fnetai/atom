@@ -15,13 +15,15 @@ inside it. It is written for [Bun](https://bun.com), on what Bun brings and noth
 | --- | --- |
 | The contract: what Atom does, as rules with tests | here: [.justai/expert/contract](.justai/expert/contract/the-contract-of-atom.md) |
 | The kernel: atoms, hierarchy, permissions, on a store in the same process | here: `src/kernel/` ([how it is made](.justai/expert/how-is-the-kernel-made.md)) |
-| The API, sign-in, types, the registry, the gateway, running flows | next |
+| The server: start settings, the key of the installation, whom it answers, `/health` | here: `src/server/` ([how to start it](.justai/expert/how-do-i-start-atom.md)) |
+| Sign-in and the requests about atoms, types, the registry, the gateway, running flows | next |
 
 ## Working on it
 
 ```sh
 bun install    # types for the editor and the type check; Atom itself has no dependencies
-bun test                  # the contract, against the kernel
+ATOM_STORE=./atom.db bun run start   # Atom on http://localhost:4280
+bun test                  # the contract, against the kernel and the server
 bun run typecheck
 bun bench/targets.ts      # the kernel against its speed targets, with a million atoms
 ```
@@ -35,6 +37,7 @@ reaches `main`.
 | `.justai/` | what this repository knows about itself: what Atom is, how it is built, and the rules, in words ([index](.justai/expert.md)) |
 | `contract/` | the rules, as tests, and the `Model` they are written against |
 | `src/kernel/` | the kernel |
+| `src/server/` | the server: how Atom starts and whom it answers |
 | `bench/` | the measurements |
 | `seed/` | the system atoms every Atom starts with |
 | `oracle/` | the old Atom, to ask what it did |

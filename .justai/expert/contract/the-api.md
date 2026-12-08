@@ -58,12 +58,17 @@ queries:
   - "403 request.forged"
   - "413 atom.too_large"
   - "429 sign_in.too_many"
+  - "421 request.misdirected"
+  - "404 path.unknown"
+  - "405 method.unknown"
+  - "500 server.failed"
 ---
 
 # The API
 
-Designed, not built: the rules are here first, and their tests come with the code. The
-tests ask a running Atom by HTTP. The HTTP API of the old Atom is not carried over
+The rules are here first, and their tests come with the code. The tests ask a running Atom
+by HTTP. Built so far: `GET /health` (W19) and the failures answered before any request is
+looked at (W5, below), in `src/server/serve.ts`; the rest is designed, not built. The HTTP API of the old Atom is not carried over
 (`the-contract-of-atom.md`); this is a new one, made for the model as the contract states
 it.
 
@@ -151,15 +156,17 @@ They answer only what A35 allows, as the requests of `/me` do, and each that cha
 | 400 | `input.invalid`, `page.invalid`, `atom.name_required`, `atom.type_required`, `atom.name_invalid`, `atom.type_invalid`, `atom.urn_invalid`, `permission.unknown`, `password.invalid`, `request.forwarded` |
 | 401 | `session.ended`, `session.unknown`, `token.ended`, `token.unknown`, `sign_in.refused`, `sign_in.step_required`, `sign_in.again` |
 | 403 | `permission.denied`, `request.forged`, `sign_in.way_off`, `setup.refused` |
-| 404 | `atom.not_found` (and what W3 turns into it) |
+| 404 | `atom.not_found` (and what W3 turns into it), `path.unknown` |
+| 405 | `method.unknown`, with the methods the path takes in `Allow` |
 | 409 | `atom.name_taken`, `atom.urn_taken`, `atom.cycle`, `atom.too_deep`, `atom.too_many`, `grant.fixed`, `atom.kept` |
 | 412 | `atom.changed` |
+| 421 | `request.misdirected`: a `Host` Atom does not answer to (A41), before anything else |
 | 413 | `atom.too_large`, `request.too_large` |
 | 429 | `sign_in.too_many` |
 | 503 | `store.busy`, `store.too_new`, `store.closed` |
+| 500 | `store.failed`, and anything without a name of its own as `server.failed`; the name is sent, what it was about is not |
 
-`store.key` is not an answer: with it Atom does not start (A45).
-| 500 | `store.failed`, and anything without a name; the name is sent, what it was about is not |
+`store.key` and `settings.invalid` are not answers: with them Atom does not start (A45, A47).
 
 Every new name, of this chapter and of `who-is-asking.md`, is listed in one place: the end
 of `who-is-asking.md`.

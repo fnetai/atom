@@ -13,7 +13,8 @@ summary: |
   else installed: by password, by passkey, by an OpenID provider, with a second step when the
   user has one, and by token for programs. Ways to sign in, sessions and tokens are atoms
   in folders no request reaches; secrets are kept as digests or sealed with a key that is
-  not in the store. Rules A1 to A51, designed and not built yet.
+  not in the store. Rules A1 to A52; how Atom starts and whom it answers is built (A37, A40
+  to A43, A45, A47, A52), signing in is designed and not built yet.
 
 queries:
   # Questions
@@ -57,7 +58,7 @@ queries:
   - "recovery codes"
   - "guest user"
   - "argon2id"
-  - "rules A1 to A51"
+  - "rules A1 to A52"
   - "atom.user.session"
   - "atom.user.token"
   - "atom.user.password atom.user.passkey atom.user.idp atom.user.totp atom.user.recovery"
@@ -99,9 +100,11 @@ queries:
 
 # Who is asking
 
-Designed, not built: the rules are here first, and their tests come with the code
-(`how-is-a-change-made.md`). They are written against the server, not against `Model`: a
-test starts Atom in its own process and asks it by HTTP, as a browser or a program would.
+The rules are here first, and their tests come with the code (`how-is-a-change-made.md`).
+They are written against the server, not against `Model`: a test starts Atom and asks it by
+HTTP, as a browser or a program would. Built so far: how Atom starts and whom it answers,
+A37, A40 to A43, A45, A47 and A52, tested in `src/server/*.test.ts`; how to start it is in
+`../how-do-i-start-atom.md`. Signing in, sessions and tokens are designed, not built.
 
 The old Atom is not the reference for this chapter. It signed nobody in itself: it took a
 token from an identity server that had to be installed beside it. What is kept from it: a
@@ -228,7 +231,7 @@ as a member of `authenticated` (A3).
 | Rule | |
 | --- | --- |
 | A40 | **Atom speaks TLS when it is given a certificate.** With a certificate and its key in the settings, Atom serves `https`. Atom cannot make a certificate for itself with what Bun brings. |
-| A41 | **Without a certificate Atom answers this machine only.** It listens on `127.0.0.1` and `::1`, and answers only requests whose `Host` is `localhost`, `127.0.0.1` or `[::1]` with its port, or a name the settings give: a page elsewhere that points its own name at this machine gets nothing. |
+| A41 | **Without a certificate Atom answers this machine only.** It listens on `127.0.0.1` and on `::1` (when the system has IPv6), and answers only requests whose `Host` is `localhost`, `127.0.0.1` or `[::1]` with its port, or a name the settings give: a page elsewhere that points its own name at this machine gets nothing. |
 | A42 | **Atom's own origin comes from the settings.** The origin, the relying party of passkeys and the address providers send a user back to are set, never read from `Host` or `Origin`. On this machine the default is `http://localhost:<port>`. |
 | A43 | **Plain `http` from elsewhere signs nobody in.** When the settings say that Atom answers plain `http` from other machines, only tokens are taken there; passwords, passkeys and providers are off, because a password would cross the network as it is and no browser keeps a `Secure` cookie there. Atom does not start on another address without a certificate unless a front server is named or this is said. |
 | A44 | **The ways that are on are data.** `settings/sign-in` says which ways can be used. A way that is off answers `sign_in.way_off`. Passwords, passkeys and the second step are on at the start; providers are off until the settings turn them on. Registering oneself is not in this step (see below). |
@@ -239,6 +242,7 @@ as a member of `authenticated` (A3).
 | A49 | **A user's directory stays where it was made.** A request of anyone but the administrators does not move, rename or remove a user's directory, change its type or its urn, or remove its grant list, and is refused with `atom.kept`; what is in it is the user's to arrange. The administrators may, so that the directory of a removed user can be put away. The directory of `user/root`, which the seed makes, keeps the urn the seed gives it (`userdir/root`). |
 | A50 | **What a removed user had stays with the administrators.** Removing a user removes its grant in the list of its directory; the directory and what is in it stay, governed by that list, which still names the administrators (W21). A user made later with the same address is another user, with another directory. |
 | A51 | **Atom keeps nothing from its administrators.** What any user has, in its directory or elsewhere, the administrators may read, change and remove, but for what W17 and W21 keep for everyone; only what A35 keeps is out of their reach. |
+| A52 | **A store no server has started gets the seed.** When the server starts on a store that has no fingerprint (A45), it loads `seed/system.yaml` before it looks for the key. Loading it again makes only what is missing and puts back what the seed says (S3), so a start stopped half way through is finished by the next one. A store that has a fingerprint is not given the seed again: what was changed or removed of it stays so. The kernel opened alone does not load it. |
 
 ### What a browser does on this machine
 
@@ -301,7 +305,9 @@ else: no client, no exchange, no browser. Before it does anything it can ask who
   of them here: `session.ended`, `session.unknown`, `token.ended`, `token.unknown`,
   `sign_in.refused`, `sign_in.too_many`, `sign_in.step_required`, `sign_in.again`,
   `sign_in.way_off`, `password.invalid`, `setup.refused`, `store.key`, `request.forwarded`,
-  `permission.denied`, `request.forged`, `request.too_large`.
+  `permission.denied`, `request.forged`, `request.too_large`, and, for how Atom starts and
+  what it answers before anything else, `settings.invalid`, `request.misdirected`,
+  `path.unknown`, `method.unknown` and `server.failed`. Done for `store.key` and those five.
 
 ## Related
 

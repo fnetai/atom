@@ -1,0 +1,211 @@
+// The key of the installation (A37) and what a store knows of it (A45). The key is never
+// in the store; the store keeps its fingerprint, so that a store opened with another key is
+// found out before anything is sealed or read with it. The kernel opened alone never reads
+// the key.
+
+import { closeSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { dirname } from "node:path";
+import { AtomError, type Id } from "../../contract/model";
+import type { Kernel } from "../kernel/kernel";
+import type { StartSettings } from "./settings";
+
+/** The fixed text whose HMAC with the key is the fingerprint. Changing it would make every key not match. */
+export const FINGERPRINT_TEXT = "atom: the key of the installation";
+
+/** A45: the folders whose content depends on the key. While they are empty, nothing is sealed with it. */
+const SEALED_IN = ["sign-in", "idps"] as const;
+
+/** A45: the ways to sign in that a replaced key makes gone, and the field of a provider that was sealed with it (A36). */
+const GONE_WITH_THE_KEY = ["atom.user.password", "atom.user.totp"] as const;
+const PROVIDER = "atom.idp";
+const PROVIDER_SECRET = "client_secret";
+
+export function fingerprintOf(key: Uint8Array): string {
+  return createHmac("sha256", key).update(FINGERPRINT_TEXT).digest("hex");
+}
+
+/** How the key of a start was had: for the log, never the key itself. */
+export type KeyFrom = "environment" | "file" | "made" | "memory";
+
+export interface KeyOfStore {
+  key: Buffer;
+  from: KeyFrom;
+  /** A45: the store had no fingerprint, or another one, and has this key's now. */
+  fingerprinted: boolean;
+  /** A45: how many ways to sign in and secrets of providers a replaced key made gone. */
+  forgotten: number;
+}
+
+/**
+ * A45. The key of the installation for the store `kernel` has open. The store keeps the
+ * key's fingerprint: a store without one gets it now; a key is made only for a store that
+ * has none and holds nothing sealed. A key that cannot be found or does not match stops
+ * Atom from starting with `store.key`, unless the settings say it was replaced on purpose.
+ */
+export function keyOfStore(kernel: Kernel, settings: StartSettings): KeyOfStore {
+  const found = findKey(settings);
+  const kept = kernel.keyFingerprint();
+
+  if (found !== null && kept !== null && same(kept, fingerprintOf(found.key))) {
+    // Nothing was replaced, whatever was said: nothing is forgotten.
+    return { key: found.key, from: found.from, fingerprinted: false, forgotten: 0 };
+  }
+
+  if (settings.keyReplaced) {
+    const had = found ?? makeKey(settings);
+    let forgotten = 0;
+    kernel.transaction(() => {
+      forgotten = forget(kernel);
+      kernel.setKeyFingerprint(fingerprintOf(had.key));
+    });
+    return { key: had.key, from: had.from, fingerprinted: true, forgotten };
+  }
+
+  if (kept === null) {
+    if (found !== null) {
+      kernel.setKeyFingerprint(fingerprintOf(found.key));
+      return { key: found.key, from: found.from, fingerprinted: true, forgotten: 0 };
+    }
+    if (!holdsSealed(kernel)) {
+      const made = makeKey(settings);
+      kernel.setKeyFingerprint(fingerprintOf(made.key));
+      return { key: made.key, from: made.from, fingerprinted: true, forgotten: 0 };
+    }
+    throw new AtomError("store.key", `the store holds what was sealed with a key, has no fingerprint of it, and no key was found${where(settings)}`);
+  }
+
+  if (found === null) throw new AtomError("store.key", `no key was found for this store${where(settings)}`);
+  throw new AtomError("store.key", `the key ${found.from === "environment" ? "in ATOM_KEY" : `in ${settings.keyFile}`} is not the key of this store`);
+}
+
+/** A37: the key from the environment, or from its file; null when there is none. */
+export function findKey(settings: StartSettings): { key: Buffer; from: KeyFrom } | null {
+  if (settings.key !== null) return { key: fromHex(settings.key, "ATOM_KEY"), from: "environment" };
+  if (settings.keyFile === null) return null;
+
+  let handle: number;
+  try {
+    handle = openSync(settings.keyFile, "r");
+  } catch (error) {
+    if ((error as { code?: unknown }).code === "ENOENT") return null;
+    throw new AtomError("store.key", `${settings.keyFile} cannot be read`, error);
+  }
+  try {
+    const stat = fstatSync(handle);
+    if (!stat.isFile()) throw new AtomError("store.key", `${settings.keyFile} is not a file`);
+    // A37: only its owner can read it. One that others can read is a key that has left.
+    if (process.getuid && stat.uid !== process.getuid()) throw new AtomError("store.key", `${settings.keyFile} belongs to another user`);
+    if ((stat.mode & 0o077) !== 0) throw new AtomError("store.key", `${settings.keyFile} can be read or written by others than its owner`);
+    return { key: fromHex(readFileSync(handle, "utf8").trim(), settings.keyFile), from: "file" };
+  } finally {
+    closeSync(handle);
+  }
+}
+
+/** A37: 32 bytes from the system's generator, written where the key is kept; for a store in memory, kept in memory only. */
+function makeKey(settings: StartSettings): { key: Buffer; from: KeyFrom } {
+  const key = randomBytes(32);
+  if (settings.keyFile === null) return { key, from: "memory" };
+
+  try {
+    mkdirSync(dirname(settings.keyFile), { recursive: true, mode: 0o700 });
+  } catch (error) {
+    throw new AtomError("store.key", `the folder of ${settings.keyFile} cannot be made`, error);
+  }
+  let handle: number;
+  try {
+    // Made, never replaced: two starts at once write one key, and the second finds it.
+    handle = openSync(settings.keyFile, "wx", 0o600);
+  } catch (error) {
+    if ((error as { code?: unknown }).code === "EEXIST") {
+      const there = findKey(settings);
+      if (there !== null) return there;
+    }
+    throw new AtomError("store.key", `${settings.keyFile} cannot be written`, error);
+  }
+  try {
+    writeSync(handle, `${key.toString("hex")}\n`);
+    fsyncSync(handle);
+  } catch (error) {
+    throw new AtomError("store.key", `${settings.keyFile} cannot be written`, error);
+  } finally {
+    closeSync(handle);
+  }
+  syncFolder(dirname(settings.keyFile));
+  return { key, from: "made" };
+}
+
+/** The name of a new file is in its folder only once the folder is written. */
+function syncFolder(folder: string): void {
+  let handle: number | null = null;
+  try {
+    handle = openSync(folder, "r");
+    fsyncSync(handle);
+  } catch {
+    // Not every system lets a folder be synced; the key is written all the same.
+  } finally {
+    if (handle !== null) closeSync(handle);
+  }
+}
+
+/** A45: whether anything in the store depends on the key: a way to sign in, a provider. */
+function holdsSealed(kernel: Kernel): boolean {
+  return SEALED_IN.some(urn => {
+    const folder = kernel.byUrn(urn);
+    return folder !== null && kernel.children(folder.id, { limit: 1 }).atoms.length > 0;
+  });
+}
+
+/**
+ * A45: with a replaced key, the passwords and the secrets of authenticator apps are gone,
+ * and so are the client secrets of providers; the providers stay, without one.
+ */
+function forget(kernel: Kernel): number {
+  const gone: Id[] = [];
+  const providers: Id[] = [];
+  for (const urn of SEALED_IN) {
+    const folder = kernel.byUrn(urn);
+    if (folder === null) continue;
+    let after: string | undefined;
+    do {
+      const page = kernel.subtree(folder.id, { limit: 1000, after });
+      for (const atom of page.atoms) {
+        if ((GONE_WITH_THE_KEY as readonly string[]).includes(atom.type)) gone.push(atom.id);
+        else if (atom.type === PROVIDER && PROVIDER_SECRET in atom.doc) providers.push(atom.id);
+      }
+      after = page.next ?? undefined;
+    } while (after !== undefined);
+  }
+
+  let forgotten = 0;
+  for (const id of gone) {
+    // One may lie below another that went already.
+    if (kernel.get(id) === null) continue;
+    kernel.remove(id);
+    forgotten++;
+  }
+  for (const id of providers) {
+    const provider = kernel.get(id);
+    if (provider === null) continue;
+    const { [PROVIDER_SECRET]: _, ...doc } = provider.doc;
+    kernel.update(id, { doc });
+    forgotten++;
+  }
+  return forgotten;
+}
+
+function fromHex(text: string, from: string): Buffer {
+  if (!/^[0-9a-fA-F]{64}$/.test(text)) throw new AtomError("store.key", `${from} is not a key: 64 hex digits`);
+  return Buffer.from(text, "hex");
+}
+
+function same(a: string, b: string): boolean {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+function where(settings: StartSettings): string {
+  return settings.keyFile === null ? " (ATOM_KEY)" : ` (ATOM_KEY, or ${settings.keyFile})`;
+}

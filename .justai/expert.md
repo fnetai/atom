@@ -52,8 +52,8 @@ What Atom does, as rules. Each rule has an id, one sentence, and a test with the
 | `contract/permissions.md` | users, groups, roles and grants as atoms; the nearest grant list decides; what one answer costs, grant lists and the folders of permissions that stay what they are; a subtree as a user; what governs an atom (P1 to P22) |
 | `contract/the-snapshot.md` | the file format of a set of atoms, references, the seed, loading (S1 to S4) |
 | `contract/the-store-and-its-upgrades.md` | upgrades without a schema to think about; the files beside the store, who can read it, upgrading an Atom that is running, going back; SQLite and PostgreSQL (ST1 to ST17) |
-| `contract/who-is-asking.md` | designed, not built: sign-in by password, passkey and OpenID provider, a second step, sessions, tokens for programs (A1 to A51) |
-| `contract/the-api.md` | designed, not built: the HTTP requests, the permission each asks for, how a failure is answered (W1 to W21) |
+| `contract/who-is-asking.md` | how Atom starts and whom it answers, built; designed, not built: sign-in by password, passkey and OpenID provider, a second step, sessions, tokens for programs (A1 to A52) |
+| `contract/the-api.md` | the HTTP requests, the permission each asks for, how a failure is answered (W1 to W21); built: `/health` and the failures answered before anything else |
 | `contract/the-registry.md` | packages, forms, flows and nodes with their versions (G1 to G8) |
 | `contract/failures.md` | the names of the failures |
 | `contract/open-questions.md` | what is not decided |
@@ -62,5 +62,6 @@ What Atom does, as rules. Each rule has an id, one sentence, and a test with the
 
 | Document | Holds |
 | --- | --- |
+| `how-do-i-start-atom.md` | the server: the start settings in the environment or a file, the key of the installation, where Atom listens and whom it answers, `/health` |
 | `how-do-i-ask-the-old-atom-what-it-did.md` | the oracle: the old Atom's database in a container, and the contract run against it |
 | `how-is-a-change-made.md` | a rule first, the roles that read a change before it reaches `main`, the tests on Linux and macOS |
