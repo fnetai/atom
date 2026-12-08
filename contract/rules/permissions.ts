@@ -511,6 +511,13 @@ export function permissionRules(subject: Subject) {
           expect((await m.byUrn(urn))?.id).toBe(folder.id);
         }
         expect(await m.can(user.id, "atom.get", leaf.id)).toBe(true);
+
+        // and the root they lie in keeps what it is found by, and what it is
+        await fails(m.update(system.id, { urn: null }), "atom.kept");
+        await fails(m.update(system.id, { urn: "system-before" }), "atom.kept");
+        await fails(m.update(system.id, { doc: { ...system.doc, name: "renamed" } }), "atom.kept");
+        await fails(m.update(system.id, { doc: { ...system.doc, type: "atom.folder" } }), "atom.kept");
+        await fails(m.create({ parent_id: root.id, doc: { name: "another-system", type: "atom.folder" }, urn: "system" }), "atom.urn_taken");
       });
 
       c.rule("P8", "asking about a permission that does not exist is an error, not a no", "new", async m => {

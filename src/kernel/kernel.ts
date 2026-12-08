@@ -100,6 +100,7 @@ const GRANT_TO_USER = "atom.rbac.user";
  * place would decide who may do what.
  */
 const KEPT = ["rbac", "roles", "groups", "permissions"];
+const SYSTEM = "system";
 
 /** P16: the types of what says who may do what. An atom is made one of these, and stays it, where it was made. */
 const FIXED = new Set([GRANT_LIST, GRANT_TO_USER, "atom.rbac.group"]);
@@ -393,7 +394,7 @@ export class Kernel {
       // list keeps its name, which is the id of the atom it governs.
       if (said && said.type !== row.type && (FIXED.has(row.type) || FIXED.has(said.type))) throw fixed("is made as what it is, and stays it");
       if (said && row.type === GRANT_LIST && said.name !== row.name) throw fixed("a grant list keeps its name");
-      if (row.urn !== null && KEPT.includes(row.urn) && this.#kept(row.urn)?.id === row.id) {
+      if (row.urn !== null && this.#kept().some(place => place.id === row.id)) {
         if (urn !== row.urn || (said && (said.name !== row.name || said.type !== row.type || (said.system ? 1 : 0) !== row.system))) {
           throw kept(row.urn, "keeps its urn, its name, its type and its system mark");
         }
@@ -440,10 +441,8 @@ export class Kernel {
       if (FIXED.has(row.type) && to !== row.parent_id) throw fixed("is not moved");
       if (to !== row.parent_id) {
         // P17: neither they nor what they lie in.
-        for (const urn of KEPT) {
-          const folder = this.#kept(urn);
-          if (folder && isAtOrUnder(folder.path, row.path)) throw kept(urn, "is not moved, nor what it lies in");
-        }
+        const held = this.#kept().find(place => isAtOrUnder(place.path, row.path));
+        if (held) throw kept(held.urn, "is not moved, nor what it lies in");
       }
 
       const path = pathUnder(parent?.path ?? null, id);
@@ -461,10 +460,8 @@ export class Kernel {
       const row = this.#existing(text(id, "id"));
       const { lower, upper } = below(row.path);
       // P17: what a permission is read from does not go, nor anything it lies in.
-      for (const urn of KEPT) {
-        const folder = this.#kept(urn);
-        if (folder && isAtOrUnder(folder.path, row.path)) throw kept(urn, "is not removed, nor what it lies in");
-      }
+      const held = this.#kept().find(place => isAtOrUnder(place.path, row.path));
+      if (held) throw kept(held.urn, "is not removed, nor what it lies in");
       const removed = this.#count.get(row.path, lower, upper)!.n;
 
       // P9: the grant lists of what goes, go too.
@@ -672,12 +669,20 @@ export class Kernel {
     return { atoms, next: after === null ? null : this.#marks.seal(list, after) };
   }
 
-  /** P17: the folder of this urn, when it lies where the seed puts it: directly under the root `system`. */
-  #kept(urn: string): Place | null {
-    const folder = this.#placeByUrn.get(urn);
-    if (!folder || folder.parent_id === null) return null;
-    const system = this.#placeByUrn.get("system");
-    return system && system.parent_id === null && folder.parent_id === system.id ? folder : null;
+  /**
+   * P17: what is kept. The folders a permission is read from, where the seed puts them,
+   * directly under the root `system`; and that root, while it holds one of them. Each is
+   * looked up once.
+   */
+  #kept(): (Place & { urn: string })[] {
+    const system = this.#placeByUrn.get(SYSTEM);
+    if (!system || system.parent_id !== null) return [];
+    const folders: (Place & { urn: string })[] = [];
+    for (const urn of KEPT) {
+      const folder = this.#placeByUrn.get(urn);
+      if (folder && folder.parent_id === system.id) folders.push({ ...folder, urn });
+    }
+    return folders.length === 0 ? [] : [{ ...system, urn: SYSTEM }, ...folders];
   }
 
   /** P16: a grant list is made under the folder of the lists, and a grant in a grant list. */

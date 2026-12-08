@@ -195,14 +195,17 @@ A permission is read from four folders, found by their urns: `rbac` (the grant l
 who may do what; one of them moved under a folder of someone's, or `system` with them,
 would put every grant list under that folder's list. So (P17) these four keep their urn,
 their name, their type, their system mark and their place, which is their path: they are
-not moved or removed, and what they lie in (`system`) is not moved or removed either. Each
-of these is refused with `atom.kept`. Their config can change, and what is in them is atoms
+not moved or removed. The root they lie in, `system`, is kept the same way while it holds
+one of them: its urn, by which they are found where they belong, its name, type and system
+mark, and its place. Each of these is refused with `atom.kept`. Their config can change, and what is in them is atoms
 like any other, kept by the rules above.
 
 This holds for the folders where the seed puts them, directly under the root `system`. An
 atom that carries one of these urns elsewhere, in a store the seed was not loaded into, is
 not kept by it, so it can be put right and the seed loaded; that no request can give such
-an urn is the API's rule (W18).
+an urn is the API's rule (W18). Whoever makes a root `system` with one of the four below
+it in a store without the seed has made what the seed makes, and it is kept: the server
+loads the seed before it answers anything.
 
 A question reads the grant that names the user, and the grant to each group the user is
 in, and it finds them by their type: whatever else lies in a grant list under the same

@@ -75,7 +75,7 @@ saying which rule was broken.
 | `atom.too_deep` | a create or a move that would put an atom below level 64 | H17 |
 | `atom.too_many` | one more grant to a group in a grant list that holds a thousand | P13 |
 | `atom.cycle` | a move under itself | H11 |
-| `atom.kept` | the urn, name, type, system mark or place of `rbac`, `roles`, `groups` or `permissions` changed, or one of them, or what it lies in, moved or removed | P17 |
+| `atom.kept` | the urn, name, type, system mark or place of `rbac`, `roles`, `groups`, `permissions` or the root `system` that holds them changed, or one of them moved or removed | P17 |
 | `grant.fixed` | a grant list made elsewhere than under `rbac`, a grant made elsewhere than in a grant list, a grant list renamed, either moved, or an atom made one or unmade one by a change of its type | P16 |
 | `atom.changed` | an update that expected a revision the atom does not have | R12 |
 | `input.invalid` | something in a shape it cannot have, or that JSON could not hold as it is: a doc that is not an object, an id that is not text or is longer than a name can be, a date in a doc, a doc that is not what was written down of it when the two are compared; also a `wait` that is not a time, a store file that is not a path, options that are not an object or name a `durability` there is not, and closing an Atom in the middle of a transaction | R14, ST11, ST13, ST17 |

@@ -1129,5 +1129,20 @@ describe("kernel: store", () => {
     const rbac = kernel.byUrn("rbac")!;
     expect(codeOf(() => kernel.update(rbac.id, { urn: null }))).toBe("atom.kept");
     kernel.close();
+
+    // An atom that carries the urn system and is not a root, with an rbac below it, is not
+    // what the seed makes either.
+    const other = Kernel.open();
+    const theirs = other.create({ parent_id: null, doc: { name: "theirs", type: "atom.folder" } });
+    const fake = other.create({ parent_id: theirs.id, doc: { name: "system", type: "atom.folder" }, urn: "system" });
+    other.create({ parent_id: fake.id, doc: { name: "rbac", type: "atom.folder" }, urn: "rbac" });
+    expect(other.remove(theirs.id)).toBe(3);
+    // nor is an atom with one of the four urns that does not lie directly under the root system
+    const root = other.create({ parent_id: null, doc: { name: "system", type: "atom.folder" }, urn: "system" });
+    const elsewhere = other.create({ parent_id: null, doc: { name: "elsewhere", type: "atom.folder" } });
+    other.create({ parent_id: elsewhere.id, doc: { name: "rbac", type: "atom.folder" }, urn: "rbac" });
+    expect(other.remove(elsewhere.id)).toBe(2);
+    expect(other.remove(root.id)).toBe(1);
+    other.close();
   });
 });
