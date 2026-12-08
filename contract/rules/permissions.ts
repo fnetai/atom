@@ -839,10 +839,10 @@ export function permissionRules(subject: Subject) {
         expect(everything).not.toContain("under-unseen");
         const getter = await makeUser(c);
         await grant(c, root, { user: getter }, await makeRole(c, ["atom.list", "atom.get"]));
-        const open = await m.subtreeAs(getter.id, "atom.list", root.id, { limit: 3 }, "atom.get");
-        const closedToo = await m.subtreeAs(getter.id, "atom.list", root.id, { limit: 3 }, "atom.get", [shut.id]);
-        expect(closedToo.held).toEqual(open.held);
-        expect(closedToo.held!.every(Boolean)).toBe(true);
+        const closedAlone = await m.subtreeAs(getter.id, "atom.list", shut.id, {}, "atom.get", [shut.id]);
+        expect([names(closedAlone.atoms), closedAlone.held]).toEqual([["shut"], [true]]);
+        const closedAmong = await m.subtreeAs(getter.id, "atom.list", shut.id, {}, "atom.get", [shut.id, root.id]);
+        expect(closedAmong.held).toEqual([true]);
 
         // Closed, the atom asked for is shown alone.
         expect(names((await m.subtreeAs(user.id, "atom.list", shut.id, {}, undefined, [shut.id])).atoms)).toEqual(["shut"]);
