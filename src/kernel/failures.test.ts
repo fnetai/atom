@@ -55,6 +55,29 @@ describe("kernel: failures", () => {
     expect(nameOf(already)).toBe(already);
     const bug = new TypeError("a mistake in the code");
     expect(nameOf(bug)).toBe(bug);
+
+    // What a caller throws from its own work inside a transaction is the caller's: it
+    // leaves as it came, also when it looks like an error of the system.
+    const kernel = Kernel.open();
+    for (const mine of [
+      Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED", syscall: "connect" }),
+      Object.assign(new Error("no such file"), { code: "ENOENT", syscall: "open", path: "/somewhere/else" }),
+      Object.assign(new Error("mine"), { code: "EMINE" }),
+    ]) {
+      let caught: unknown;
+      try {
+        kernel.transaction(() => {
+          kernel.create({ parent_id: null, doc: { name: "undone", type: "atom" } });
+          throw mine;
+        });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBe(mine);
+      expect(nameOf(mine)).toBe(mine);
+    }
+    expect(kernel.child(null, "undone")).toBeNull();
+    kernel.close();
   });
 
   test("a file that is not a store, and a folder that is not there, are store.failed", () => {

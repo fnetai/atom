@@ -610,6 +610,11 @@ describe("kernel: store", () => {
     // and one of an Atom that wrote its copy as a file beside the store
     writeFileSync(`${copy}.0191-older.part`, "half a copy");
     writeFileSync(`${copy}.0191-older.part-journal`, "and its journal");
+    // Beside the store lies what is not this store's: the folder in which a copy of
+    // another store is being written, one whose own name begins as this store's copies do.
+    const others = `${copy}.format-${PLAN.format}.copy.0193-of-another.part`;
+    mkdirSync(others);
+    writeFileSync(join(others, "copy"), "a copy of another store, being written");
 
     // the upgrade that holds copies the store as it is now
     const kernel = Kernel.open(file, { plan: next });
@@ -620,8 +625,10 @@ describe("kernel: store", () => {
     expect(late.children(null).atoms.map(atom => atom.name)).toEqual(["kept", "written-between"]);
     expect(late.get(id)?.name).toBe("kept");
     late.close();
-    // nothing of an attempt is left beside the store
-    expect(readdirSync(folder).filter(name => name.startsWith(basename(file)) && name.includes(".part"))).toEqual([]);
+    // nothing of an attempt of this store is left beside it, and what is another store's is as it was
+    expect(readdirSync(folder).filter(name => name.startsWith(basename(file)) && name.includes(".part"))).toEqual([basename(others)]);
+    expect(readFileSync(join(others, "copy"), "utf8")).toBe("a copy of another store, being written");
+    rmSync(others, { recursive: true });
   });
 
   test("ST7 a store of format 1, written by the Atom of that time, opens and is what it was", () => {
@@ -871,6 +878,7 @@ describe("kernel: store", () => {
       }
       writeFileSync(stop, "stop");
       await watcher;
+      // every mode it was ever seen with: it is made for its owner, not made and then closed
       expect(readFileSync(seen, "utf8")).toBe("700");
     },
     60_000,
@@ -953,6 +961,10 @@ describe("kernel: store", () => {
     const nested = (levels: number) => `{"name":"odd","type":"atom","deep":${"[".repeat(levels - 1)}${"]".repeat(levels - 1)}}`;
     const breaks: [string, (db: Database) => string][] = [
       ["an id of 13 bytes", db => (written(db, { id: "zz-1-too-long", name: "odd", type: "atom" }), "zz-1-too-long")],
+      ["an id with a slash in it", db => (written(db, { id: "zz-1/x", name: "odd", type: "atom" }), "zz-1/x")],
+      ["an atom that does not lie where its path says", db => (written(db, { id: "zz-1", name: "odd", type: "atom", path: "zz-0/zz-1" }), "zz-1")],
+      ["an atom whose parent is not there", db => (written(db, { id: "zz-1", parent_id: "zz-0", name: "odd", type: "atom" }), "zz-1")],
+      ["a system mark that is not what the doc says", db => (written(db, { id: "zz-1", name: "odd", type: "atom", doc: `{"name":"odd","type":"atom","system":true}` }), "zz-1")],
       ["a doc that says its name twice", db => (written(db, { id: "zz-1", name: "odd", type: "atom", doc: `{"name":"odd","type":"atom","name":"other"}` }), "zz-1")],
       ["a doc without a type", db => (written(db, { id: "zz-1", name: "odd", type: "atom", doc: `{"name":"odd"}` }), "zz-1")],
       ["a doc nested 65 levels", db => (written(db, { id: "zz-1", name: "odd", type: "atom", doc: nested(65) }), "zz-1")],
@@ -993,6 +1005,35 @@ describe("kernel: store", () => {
         db => (written(db, { id: "zz-1", name: "some", type: "atom.rbac.group", doc: docOf({ name: "some", type: "atom.rbac.group", role_id: "r" }, 1025) }), "zz-1"),
       ],
     ];
+    // What the failure says is in the way, for each of them.
+    const says: Record<string, string> = {
+      "an id of 13 bytes": "an id of more than 12 bytes, or with a slash in it",
+      "an id with a slash in it": "an id of more than 12 bytes, or with a slash in it",
+      "an atom that does not lie where its path says": "an atom whose path is not the path of its parent and its own id",
+      "an atom whose parent is not there": "an atom whose path is not the path of its parent and its own id",
+      "a system mark that is not what the doc says": "a name, a type or a system mark that is not what the doc says",
+      "a doc that says its name twice": "a name, a type or a system mark that is not what the doc says",
+      "a doc without a type": "does not take (atom.type_required)",
+      "a doc nested 65 levels": "does not take (atom.too_large)",
+      "a config nested 65 levels": "does not take (atom.too_large)",
+      "a name of 256 bytes": "a name, a type or a urn of more than 255 bytes",
+      "a type of 256 bytes": "a name, a type or a urn of more than 255 bytes",
+      "a urn of 256 bytes": "a name, a type or a urn of more than 255 bytes",
+      "a urn that is empty": "a urn that is empty",
+      "a config that is a number": "does not take (input.invalid)",
+      "a config that is a list": "does not take (input.invalid)",
+      "a doc that is a list": "does not take (input.invalid)",
+      "a doc that is not JSON": "does not take (not JSON)",
+      "a doc nested deeper than the store reads": "does not take (atom.too_large)",
+      "a doc of a mebibyte and a byte": "a doc or a config of more than 1048576 bytes",
+      "a config of a mebibyte and a byte": "a doc or a config of more than 1048576 bytes",
+      "an atom at level 65": "an atom below level 64",
+      "a name that is not what the doc says": "a name, a type or a system mark that is not what the doc says",
+      "a type that is not what the doc says": "a name, a type or a system mark that is not what the doc says",
+      "a grant list with a thousand and one grants to groups": "a grant list with more than 1000 grants to groups",
+      "a grant to a user of 1,025 bytes": "a grant of more than 1024 bytes",
+      "a grant to a group of 1,025 bytes": "a grant of more than 1024 bytes",
+    };
     for (const [what, put] of breaks) {
       const file = newFile();
       copyFileSync(fixture, file);
@@ -1011,7 +1052,8 @@ describe("kernel: store", () => {
         failure = error;
       }
       expect([what, (failure as AtomError | undefined)?.code]).toEqual([what, "store.failed"]);
-      // it says which atom is in the way
+      // it says what is in the way, and which atom
+      expect((failure as AtomError).about).toContain(says[what]!);
       expect([what, (failure as AtomError).about?.includes(`atom ${inTheWay})`)]).toEqual([what, true]);
       expect(formatOf(file)).toBe(1);
       expect(columnsOf(file)).not.toContain("revision");

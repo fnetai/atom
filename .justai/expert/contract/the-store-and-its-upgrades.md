@@ -35,6 +35,7 @@ queries:
   - "Can I delete the .copy file beside the store?"
   - "Who can read the store file of Atom?"
   - "Why does Atom refuse to upgrade my store?"
+  - "Is a page mark still good after an upgrade?"
   - "Do I have to stop Atom before I upgrade it?"
   - "Can I copy the store file to another machine?"
 
@@ -79,6 +80,7 @@ queries:
   - "the store is broken after I put the copy back"
   - "store.closed"
   - "the store cannot be brought to format"
+  - "input.invalid when opening a store"
   - "a -shm file appeared beside a store that was refused"
 ---
 
@@ -106,8 +108,8 @@ word "before" in ST15, which only an Atom that died at that moment would show.
 | ST13 | **An Atom that was closed stays closed.** Closing lets go of the store. Whatever is asked of it afterwards is refused with `store.closed`. Closing in the middle of a transaction is refused with `input.invalid`. |
 | ST14 | **A store is its owner's.** The file of a store that Atom makes, what the store keeps beside it, and every copy of it can be read and written by their owner and by nobody else (mode 0600). A store that was there keeps the mode it has, and its copy takes the same. |
 | ST15 | **A copy does not hold the key of the store's marks.** The key is taken out of a copy, and written over, before the copy gets its name, whether the upgrade it was made for then holds or not. The store keeps its key: a mark given before an upgrade is good after it. |
-| ST16 | **An upgrade asks first whether the store can be what the newer Atom needs.** The Atom of format 1 kept fewer limits. A store that holds what this Atom does not allow (an id longer than Atom gives, a name, a type or a urn over 255 bytes, a doc or a config that this Atom would not take, an atom below level 64, a name or a type that is not what the doc says, a grant list with more than a thousand grants to groups, a grant over a kibibyte) is not upgraded: `store.failed` says what is in the way and which atom, and the store is as it was. |
-| ST17 | **What is given to open a store is a path.** Or nothing, for a store in memory. Anything else is refused with `input.invalid`. |
+| ST16 | **An upgrade asks first whether the store can be what the newer Atom needs.** The Atom of format 1 kept fewer limits. A store that holds what this Atom does not allow (an id longer than Atom gives or with a slash in it, an atom whose path is not its parent's path and its own id, a name, a type or a urn over 255 bytes, a urn that is empty, a doc or a config that this Atom would not take, an atom below level 64, a name, a type or a system mark that is not what the doc says, a grant list with more than a thousand grants to groups, a grant over a kibibyte) is not upgraded: `store.failed` says what is in the way and which atom, and the store is as it was. |
+| ST17 | **What is given to open a store is a path, and its options an object.** Or nothing, for a store in memory and for the options. Anything else is refused with `input.invalid`; a path that the system cannot take is `store.failed`. |
 
 ## Two kinds of store
 
@@ -126,10 +128,9 @@ More than one Atom can open the same SQLite file, for example a command beside a
 server (ST11). The store does not hand itself on in turns. One that waits looks again
 after a while, and an Atom that writes again and again without rest can take the store
 back each time before the other has looked: the one that waits is promised nothing before
-its `wait` is over, and then gets `store.busy`. An Atom that writes all the time is a
-server under load, which rests between requests; a tool that writes in a loop beside a
-server should rest too, or do its work in few transactions. `wait` is what SQLite calls
-`busy_timeout`.
+its `wait` is over, and then gets `store.busy`. A tool that writes in a loop beside a
+server should rest between its writes, or do its work in few transactions. `wait` is what
+SQLite calls `busy_timeout`.
 
 ## The files beside the store
 
@@ -155,7 +156,10 @@ Whoever can read the store file can read every atom in it, and the key its marks
 sealed with. So Atom makes a store, and every copy of one, for its owner alone (ST14), and
 writes a copy inside a folder that only the owner can enter until it is whole. An Atom
 that dies while it writes a copy leaves that folder behind, with a part in it that can
-still hold the key; the next Atom that upgrades the store, or tries to, removes it.
+still hold the key; the next Atom that upgrades the store, or tries to, removes it. It
+removes exactly the names its own copies are written under, and nothing else that lies
+beside the store. A file named like a copy is a copy: do not use one as a store where it
+lies, put it back under the name of the store first (below).
 
 A copy (`<file>.format-<n>.copy`) is not read by Atom again. It holds every atom as of the
 upgrade: keep it as carefully as the store, and remove it when nobody will go back to it.
@@ -183,8 +187,8 @@ every Atom of format 1 before its store is opened by a newer one.**
 Before anything is written, an upgrade asks the store whether it holds something the newer
 Atom does not allow (ST16). The Atom of format 1 had no limit on names, docs, depth or
 grants, and this Atom relies on those limits: it would answer wrongly, or not at all, for
-what breaks them. Such a store is refused with `store.failed`: "the store cannot be
-brought to format 2: it holds ...", with what is in the way and one atom that is. Nothing
+what breaks them. Such a store is refused with `store.failed`. The failure says
+"the store cannot be brought to format 2: it holds ...", with what is in the way and one atom that is. Nothing
 is changed and no copy is made. The atom is put right with the Atom of the older format,
 and the upgrade is tried again. No Atom of format 1 was ever released, and a store written
 through the Atom of this format cannot come to hold any of it.
@@ -194,6 +198,10 @@ are then read once, each the way the kernel reads a doc when it is given one (R2
 R14), and not by the store's own reader of JSON, which does not read every doc as the
 kernel does. Only a store of format 1 is asked: from format 2 on, nothing that breaks
 these limits can be written.
+
+What is asked is what the kernel relies on to answer rightly: the limits, the path, and
+what is kept beside a doc as a repeat of it. What it does not rely on is not asked: a date
+that is not a date is answered as it is stored.
 
 ## Going back
 

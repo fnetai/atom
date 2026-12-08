@@ -38,8 +38,8 @@
 //
 //   bun contend.ts <store> watch-copy <watching> <seen> <stop>
 //                                                            look, again and again, for the folder in which a copy of the
-//                                                            store is being written; write its mode into <seen> when it is
-//                                                            there, and go on until the stop file is there
+//                                                            store is being written; write every mode it is seen with into
+//                                                            <seen>, and go on until the stop file is there
 
 import { Database } from "bun:sqlite";
 import { existsSync, readdirSync, statSync, writeFileSync } from "node:fs";
@@ -97,11 +97,16 @@ function later(): boolean {
     const folder = dirname(file!);
     writeFileSync(watching!, "watching");
     let looks = 0;
+    const modes = new Set<string>();
     for (const end = Date.now() + PATIENCE; !existsSync(stop!) && Date.now() < end; looks++) {
       for (const name of readdirSync(folder)) {
         if (!name.startsWith(`${basename(file!)}.format-`) || !name.endsWith(".part")) continue;
         try {
-          writeFileSync(seen!, (statSync(join(folder, name)).mode & 0o777).toString(8));
+          const mode = (statSync(join(folder, name)).mode & 0o777).toString(8);
+          if (modes.has(mode)) continue;
+          // every mode it is ever seen with, not only the last
+          modes.add(mode);
+          writeFileSync(seen!, [...modes].sort().join(","));
         } catch {
           // gone again between the two looks
         }

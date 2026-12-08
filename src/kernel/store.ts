@@ -5,7 +5,7 @@ import { Database } from "bun:sqlite";
 import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { AtomError, DEPTH_LIMIT, DOC_LIMIT, GRANT_LIMIT, GROUP_GRANTS_LIMIT, NAME_LIMIT } from "../../contract/model";
-import { nameOf } from "./failures";
+import { unopened } from "./failures";
 import { newKey } from "./mark";
 import { readConfig, readDoc } from "./rules";
 
@@ -89,7 +89,14 @@ const one = (where: string) => `select id from atom where ${where} limit 1`;
 /** The ids Atom gives are this long (`newId`); a path, and so the mark of a subtree, is measured by it. */
 const ID_BYTES = 12;
 export const NEEDS: { until: number; what: string; find: string }[] = [
-  { until: 1, what: `an id of more than ${ID_BYTES} bytes`, find: one(`${bytes("id")} > ${ID_BYTES}`) },
+  { until: 1, what: `an id of more than ${ID_BYTES} bytes, or with a slash in it`, find: one(`${bytes("id")} > ${ID_BYTES} or instr(id, '/') > 0`) },
+  {
+    until: 1,
+    what: "an atom whose path is not the path of its parent and its own id",
+    find: `select child.id as id from atom child left join atom parent on parent.id = child.parent_id
+           where child.path <> case when child.parent_id is null then child.id else parent.path || '/' || child.id end
+              or (child.parent_id is not null and parent.id is null) limit 1`,
+  },
   {
     until: 1,
     what: `a name, a type or a urn of more than ${NAME_LIMIT} bytes, or a urn that is empty`,
@@ -111,17 +118,20 @@ export const NEEDS: { until: number; what: string; find: string }[] = [
 const DOCS_UNTIL = 1;
 
 /**
- * ST16. The first atom whose doc or config this Atom would not have taken, or whose name
- * or type is not what its doc says: read the way the kernel reads a doc, not the way the
+ * ST16. The first atom whose doc or config this Atom would not have taken, or whose name,
+ * type or system mark is not what its doc says: read the way the kernel reads a doc, not the way the
  * store's own reader of JSON would, which differs from it (in a doc that says a name
  * twice, for one). One pass over the atoms.
  */
 function unfit(db: Database): { id: string; what: string } | null {
-  const rows = db.query("select id, name, type, doc, config from atom").iterate() as Iterable<{ id: string; name: string; type: string; doc: string; config: string | null }>;
+  type Kept = { id: string; name: string; type: string; system: number; doc: string; config: string | null };
+  const rows = db.query("select id, name, type, system, doc, config from atom").iterate() as Iterable<Kept>;
   for (const row of rows) {
     try {
       const said = readDoc(JSON.parse(row.doc));
-      if (said.name !== row.name || said.type !== row.type) return { id: row.id, what: "a name or a type that is not what the doc says" };
+      if (said.name !== row.name || said.type !== row.type || said.system !== (row.system === 1)) {
+        return { id: row.id, what: "a name, a type or a system mark that is not what the doc says" };
+      }
       if (row.config !== null && readConfig(JSON.parse(row.config)) === null) return { id: row.id, what: "a config that is not an object" };
     } catch (error) {
       const why = error instanceof AtomError ? error.code : "not JSON";
@@ -181,7 +191,7 @@ export function openStore(file: string, options: StoreOptions = {}): Opened {
         if (found > plan.format) throw tooNew(found, plan.format);
       }
     } catch (error) {
-      throw nameOf(error, file);
+      throw unopened(error, file);
     }
   }
 
@@ -189,7 +199,7 @@ export function openStore(file: string, options: StoreOptions = {}): Opened {
   try {
     db = new Database(file, { strict: true });
   } catch (error) {
-    throw nameOf(error, file);
+    throw unopened(error, file);
   }
 
   try {
@@ -211,7 +221,7 @@ export function openStore(file: string, options: StoreOptions = {}): Opened {
     return { db, format: plan.format, copy };
   } catch (error) {
     db.close(true);
-    throw nameOf(error, file);
+    throw unopened(error, file);
   }
 }
 
@@ -373,10 +383,12 @@ function copyOf(file: string, format: number, wait: number, full: boolean): stri
  */
 function sweep(file: string): void {
   const folder = dirname(file);
+  // Exactly the names this store's copies are written under: `<file>.format-<n>.copy.<id>.part`.
+  // A store that lies beside this one under a longer name has parts of its own, which are not this one's.
+  const own = `${basename(file)}.format-`;
+  const rest = /^\d+\.copy\.[^.]+\.part(-journal)?$/;
   for (const name of readdirSync(folder)) {
-    if (name.startsWith(`${basename(file)}.format-`) && (name.endsWith(".part") || name.endsWith(".part-journal"))) {
-      rmSync(join(folder, name), { recursive: true, force: true });
-    }
+    if (name.startsWith(own) && rest.test(name.slice(own.length))) rmSync(join(folder, name), { recursive: true, force: true });
   }
 }
 

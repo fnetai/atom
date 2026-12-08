@@ -235,7 +235,7 @@ saw and at what is in the store afterwards. Those that are to meet begin at one 
 say when they began and ended, and the test fails when they did not meet; where one has to
 wait for another, the order of what happened is checked, not how long it took. Those that
 write again and again rest a millisecond after each write: the store does not hand itself
-on in turns, and on a slow machine an Atom that never rests keeps the others out. What
+on in turns, and on a slow machine an Atom that never rests can keep the others out. What
 such a test asks is that each of them had its turns, ten at least, not how many more.
 
 ## What is on the disk

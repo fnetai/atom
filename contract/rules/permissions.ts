@@ -270,6 +270,17 @@ export function permissionRules(subject: Subject) {
         await grant(c, h, { user }, hollow);
         expect(await m.can(user.id, "atom.get", h.id)).toBe(false);
 
+        // A grant is an atom of the type for that: something else in a grant list, under
+        // the user's id and with a role in it, gives nothing.
+        const m2 = await leaf("m");
+        const lists = (await m.byUrn("rbac"))!;
+        const listOfM = await m.create({ parent_id: lists.id, doc: { name: m2.id, type: "atom.rbac" } });
+        c.discard(listOfM);
+        const looksLike = await m.create({ parent_id: listOfM.id, doc: { name: user.id, type: "atom", role_id: reader.id } });
+        expect(await m.can(user.id, "atom.get", m2.id)).toBe(false);
+        expect((await m.update(looksLike.id, { doc: { ...looksLike.doc, type: "atom.rbac.user" } })).type).toBe("atom.rbac.user");
+        expect(await m.can(user.id, "atom.get", m2.id)).toBe(true);
+
         // A group has its members in its child named `members`, each an atom of the type
         // for that, named by the user. What is made elsewhere under the group, or there
         // as something else, makes nobody a member.

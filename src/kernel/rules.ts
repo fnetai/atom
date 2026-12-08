@@ -140,7 +140,7 @@ function stored(value: JsonObject, what: string): { value: JsonObject; json: str
 
   const back: unknown = JSON.parse(json);
   if (!isObject(back)) throw new AtomError("input.invalid", `${what}: an object`);
-  holdable(back, what, 1);
+  nested(back, what, 1);
   if (!Bun.deepEquals(back, value, true)) throw new AtomError("input.invalid", `${what}: only what JSON can hold as it is`);
   return { value: back, json };
 }
@@ -169,19 +169,31 @@ function holdable(value: unknown, what: string, level: number): void {
   if (level > DOC_DEPTH) throw new AtomError("atom.too_large", `${what}: nested at most ${DOC_DEPTH} levels`);
   if (Object.getOwnPropertySymbols(value).length > 0) throw new AtomError("input.invalid", `${what}: keys that are text`);
   const kind: unknown = Object.getPrototypeOf(value);
-  const keys = Object.keys(value);
-  // What a value has and does not show (a field that is not listed) would be dropped too.
+  // Everything a value has by a name, shown or not. One look: on a long list this is what a doc costs to take.
   const all = Object.getOwnPropertyNames(value).length;
   if (Array.isArray(value)) {
     if (kind !== Array.prototype) throw new AtomError("input.invalid", `${what}: plain lists only`);
-    // A list has its items and its length, and nothing else.
-    if (keys.length !== value.length || all !== value.length + 1) throw new AtomError("input.invalid", `${what}: a list of its items and nothing else`);
+    // A list has its items and its length, and nothing else. (An item that is missing is found below.)
+    if (all !== value.length + 1) throw new AtomError("input.invalid", `${what}: a list of its items and nothing else`);
     for (let at = 0; at < value.length; at++) holdable(value[at], what, level + 1);
     return;
   }
   if (kind !== Object.prototype && kind !== null) throw new AtomError("input.invalid", `${what}: plain objects only`);
+  const keys = Object.keys(value);
+  // What a value has and does not show (a field that is not listed) would be dropped too.
   if (all !== keys.length) throw new AtomError("input.invalid", `${what}: only fields that are listed`);
   for (const key of keys) holdable((value as Record<string, unknown>)[key], what, level + 1);
+}
+
+/** R13: what was read back from JSON, which is plain data, is nested at most DOC_DEPTH levels. */
+function nested(value: unknown, what: string, level: number): void {
+  if (typeof value !== "object" || value === null) return;
+  if (level > DOC_DEPTH) throw new AtomError("atom.too_large", `${what}: nested at most ${DOC_DEPTH} levels`);
+  if (Array.isArray(value)) {
+    for (let at = 0; at < value.length; at++) nested(value[at], what, level + 1);
+    return;
+  }
+  for (const key in value) nested((value as Record<string, unknown>)[key], what, level + 1);
 }
 
 /** H4. */

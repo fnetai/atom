@@ -23,7 +23,7 @@ import {
   type Page,
   type PageRequest,
 } from "../../contract/model";
-import { nameOf } from "./failures";
+import { nameOf, unopened } from "./failures";
 import { Marks } from "./mark";
 import {
   asked,
@@ -228,7 +228,7 @@ export class Kernel {
       return new Kernel(db, format, copy);
     } catch (error) {
       db.close(true);
-      throw nameOf(error, file);
+      throw unopened(error, file);
     }
   }
 

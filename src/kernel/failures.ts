@@ -3,17 +3,12 @@
 
 import { AtomError } from "../../contract/model";
 
-/** The failure by its name: an AtomError as it is, an error of the store or of its files named, anything else as it came. */
+/** The failure by its name: an AtomError as it is, an error of the store named, anything else as it came. */
 export function nameOf(error: unknown, where?: string): unknown {
   if (error instanceof AtomError) return error;
   const code = (error as { code?: unknown } | null)?.code;
   if (typeof code !== "string") return error;
   const message = (error as Error).message;
-  // What the system refused about a file (the store, its folder, its copy) is a failure of the store too.
-  // It carries the name of a system error (ENOENT, ENAMETOOLONG), with or without the call that met it.
-  if (typeof (error as { syscall?: unknown }).syscall === "string" || /^E[A-Z0-9]+$/.test(code)) {
-    return new AtomError("store.failed", where ? `${where}: ${message}` : message, error);
-  }
   if (!code.startsWith("SQLITE_")) return error;
   const about = where ? `${where}: ${message}` : `${code}: ${message}`;
 
@@ -34,4 +29,18 @@ export function named<T>(work: () => T, where?: string): T {
   } catch (error) {
     throw nameOf(error, where);
   }
+}
+
+/**
+ * What went wrong while a store was being opened, by its name. Only Atom's own work runs
+ * there: what the system refused about a file (the store, its folder, its copy) carries
+ * the name of a system error, and is a failure of the store. Inside an operation the same
+ * is not done: what a caller throws from its own work in a transaction leaves as it came.
+ */
+export function unopened(error: unknown, file: string): unknown {
+  const named = nameOf(error, file);
+  if (named instanceof AtomError) return named;
+  const code = (error as { code?: unknown } | null)?.code;
+  if (typeof code !== "string" || !/^E[A-Z0-9]+$/.test(code)) return error;
+  return new AtomError("store.failed", `${file}: ${(error as Error).message}`, error);
 }
