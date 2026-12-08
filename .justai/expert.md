@@ -52,6 +52,8 @@ What Atom does, as rules. Each rule has an id, one sentence, and a test with the
 | `contract/permissions.md` | users, groups, roles and grants as atoms; the nearest grant list decides; what one answer costs (P1 to P15) |
 | `contract/the-snapshot.md` | the file format of a set of atoms, references, the seed, loading (S1 to S4) |
 | `contract/the-store-and-its-upgrades.md` | upgrades without a schema to think about; the files beside the store, who can read it, upgrading an Atom that is running, going back; SQLite and PostgreSQL (ST1 to ST17) |
+| `contract/who-is-asking.md` | designed, not built: sign-in by password, passkey and OpenID provider, a second step, sessions, tokens for programs (A1 to A20) |
+| `contract/the-api.md` | designed, not built: the HTTP requests, the permission each asks for, how a failure is answered (W1 to W14) |
 | `contract/the-registry.md` | packages, forms, flows and nodes with their versions (G1 to G8) |
 | `contract/failures.md` | the names of the failures |
 | `contract/open-questions.md` | what is not decided |
