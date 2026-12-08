@@ -1,0 +1,6 @@
+{"measured": "2026-12-08", "system": "macOS", "browser": "Chrome 158.0", "host": "localhost:48731", "secureContext": true, "atomCookiesSentBack": ["__Host-atom-a", "atom-b", "atom-c"]}
+{"measured": "2026-12-08", "system": "macOS", "browser": "Safari 27.2", "host": "localhost:48731", "secureContext": true, "atomCookiesSentBack": ["atom-b", "atom-c"]}
+{"measured": "2026-12-08", "system": "macOS", "browser": "Firefox 156.0", "host": "localhost:48731", "secureContext": true, "atomCookiesSentBack": ["__Host-atom-a", "atom-b", "atom-c"]}
+{"measured": "2026-12-08", "system": "macOS", "browser": "Chrome 158.0", "host": "127.0.0.1:48731", "secureContext": true, "atomCookiesSentBack": ["__Host-atom-a", "atom-b", "atom-c"]}
+{"measured": "2026-12-08", "system": "macOS", "browser": "Firefox 156.0", "host": "127.0.0.1:48731", "secureContext": true, "atomCookiesSentBack": ["__Host-atom-a", "atom-b", "atom-c"]}
+{"measured": "2026-12-08", "system": "macOS", "browser": "Safari 27.2", "host": "127.0.0.1:48731", "secureContext": true, "atomCookiesSentBack": ["atom-b", "atom-c"]}

@@ -6,10 +6,11 @@ tags:
   - http
 
 summary: |
-  The HTTP surface of Atom: every operation of the model is one request, JSON in and JSON
-  out, under /api/v1. Before an operation the API asks whether the user holds the permission
-  for it, an atom the user may not see is answered like one that is not there, and a failure
-  is answered with its name. Rules W1 to W15, designed and not built yet.
+  The HTTP surface of Atom: each request is one operation, JSON in and JSON out, under
+  /api/v1. Before an operation the API asks whether the user holds the permission for it,
+  on every atom the operation touches; grant lists keep their names and places; an atom the
+  user may not see is answered like one that is not there; a failure is answered with its
+  name. Rules W1 to W20, designed and not built yet.
 
 queries:
   # Questions
@@ -21,22 +22,30 @@ queries:
   - "How do I avoid overwriting someone else's change through the API?"
   - "Does the API of Atom allow requests from other origins?"
   - "How large can a request to Atom be?"
+  - "Who may change who may do what on an atom?"
+  - "What does a move or a remove ask for?"
+  - "Does the API of Atom speak HTTP/2?"
 
   # Noun/keyword phrases
   - "HTTP API"
   - "/api/v1/atoms"
+  - "/api/v1/me"
+  - "/health"
   - "ETag If-Match revision"
   - "after and limit"
   - "status codes"
   - "CORS"
-  - "rules W1 to W15"
+  - "rules W1 to W20"
   - "Bun.serve"
+  - "grant list name"
+  - "urns of Atom"
 
   # Imperative/task forms
   - "Read an atom over HTTP"
   - "Create an atom over HTTP"
   - "List the children of an atom over HTTP"
   - "Move an atom over HTTP"
+  - "Share an atom with a user over HTTP"
 
   # Symptoms
   - "404 for an atom that is there"
@@ -45,68 +54,92 @@ queries:
   - "401 token.ended"
   - "401 token.unknown"
   - "403 permission.denied"
+  - "403 request.forged"
   - "413 atom.too_large"
   - "429 sign_in.too_many"
 ---
 
 # The API
 
-Designed, not built: the rules are here first, and their tests come with the code. The HTTP
-API of the old Atom is not carried over (`the-contract-of-atom.md`); this is a new one, made
-for the model as the contract states it.
+Designed, not built: the rules are here first, and their tests come with the code. The
+tests ask a running Atom by HTTP. The HTTP API of the old Atom is not carried over
+(`the-contract-of-atom.md`); this is a new one, made for the model as the contract states
+it.
 
 The kernel answers whoever calls it. The API is where a request from outside becomes a call:
 it finds out who is asking (`who-is-asking.md`), asks whether they may, calls the kernel,
 and decides what of the answer is shown.
 
-## The requests
+## The requests about atoms
 
 | Request | Does | Asks for |
 | --- | --- | --- |
 | `GET /api/v1/atoms/:id` | `get` | `atom.get` on the atom |
 | `GET /api/v1/atoms/:id/child/:name`, `GET /api/v1/roots/:name` | `child` | `atom.get` on the atom found |
-| `GET /api/v1/urn/:urn` | `byUrn` | `atom.get` on the atom found |
-| `GET /api/v1/atoms/:id/children`, `GET /api/v1/roots` | `childrenAs` | `atom.list` on the parent, and on each child that is shown |
-| `GET /api/v1/atoms/:id/subtree` | `subtree` | `atom.list` on the atom, and on each atom that is shown |
-| `POST /api/v1/atoms` | `create` | `atom.create` on the parent |
+| `GET /api/v1/urn/:urn` (the urn written with `%2F` for each `/`) | `byUrn` | `atom.get` on the atom found |
+| `GET /api/v1/atoms/:id/children` | children as the user | `atom.get` and `atom.list` on the parent; `atom.list` on each child shown |
+| `GET /api/v1/roots` | the roots as the user | `atom.list` on each root shown |
+| `GET /api/v1/atoms/:id/subtree` | a subtree as the user | `atom.get` and `atom.list` on the atom; `atom.list` on each atom shown |
+| `POST /api/v1/atoms` | `create` | `atom.create` on the parent; `system.create` on `system` for a root |
 | `PATCH /api/v1/atoms/:id` | `update` | `atom.edit` on the atom |
-| `POST /api/v1/atoms/:id/move` | `move` | `atom.edit` on the atom and `atom.create` on the new parent |
-| `DELETE /api/v1/atoms/:id` | `remove` | `atom.delete` on the atom |
-| `GET /api/v1/atoms/:id/can/:permission` | `can`, for the one who asks | nothing more: it says what they hold |
+| `POST /api/v1/atoms/:id/move` | `move` | `atom.delete` on the atom where it is, `atom.create` on the new parent, and `atom.share` on the atom when what governs it changes |
+| `DELETE /api/v1/atoms/:id` | `remove` | `atom.delete` on the atom and on every atom below it that has a grant list of its own |
+| `GET /api/v1/atoms/:id/can/:permission` | `can`, for the one who asks | `atom.get` on the atom |
 | `GET /api/v1/me` | who is asking (W15) | nothing |
+| `GET /health` | whether Atom is up (W13) | nothing |
 
 For a system atom (`system: true`) the permission asked for is the `system.*` one of the
-same name. Making a root asks for `system.create` on `system`. Who may do what on an atom
-is itself atoms under `rbac`, and reading or changing those asks for `atom.share` on the
-atom they are about.
+same name. Which atom decides is the one the permission is asked on: for a new atom its
+parent; a new atom whose doc says `system: true`, or a change that makes `system` true or
+false, also asks for `system.create` on its parent.
+
+## The requests of signing in
+
+| Request | Does | Rule |
+| --- | --- | --- |
+| `POST /api/v1/sign-in/password` | a name and a password; a session, or `sign_in.step_required` | A11 to A17, A21 |
+| `POST /api/v1/sign-in/step` | the handle and a code; a session | A21, A22 |
+| `POST /api/v1/sign-in/passkey/challenge`, `POST /api/v1/sign-in/passkey` | a challenge, then a passkey's answer; a session | A18 to A20 |
+| `GET /api/v1/sign-in/provider/:id`, `GET /api/v1/sign-in/provider/:id/return` | off to a provider and back; a session | A23 to A26 |
+| `POST /api/v1/sign-out` | ends this session | A7 |
+| `POST /api/v1/setup` | the setup code, and the first user or a password again | A38, A39 |
+| `POST /api/v1/register` | registering oneself, when it is on | A44 |
+| `GET /api/v1/me/sessions`, `DELETE /api/v1/me/sessions/:id`, `DELETE /api/v1/me/sessions` | one's sessions | A29, A30 |
+| `GET /api/v1/me/tokens`, `POST /api/v1/me/tokens`, `DELETE /api/v1/me/tokens/:id` | one's tokens | A27, A30 to A34 |
+| `GET /api/v1/me/ways`, `POST /api/v1/me/ways/...`, `DELETE /api/v1/me/ways/:id`, `PUT /api/v1/me/password` | one's ways to sign in | A27, A28, A30 |
 
 ## The rules
 
 | Rule | |
 | --- | --- |
-| W1 | **Every operation of the model is one request.** JSON in, JSON out, under `/api/v1`. An atom is answered in the shape the model gives it. |
-| W2 | **The API asks before it calls.** Each request asks the kernel whether the user holds the permission the table names, on the atom the table names, and calls the operation only then. |
-| W3 | **What the user may not see is not there.** A request about an atom on which the user does not hold `atom.get` is answered like one about an atom that does not exist: `404 atom.not_found`, for every operation, also where the kernel would have answered `atom.name_taken`, `atom.urn_taken` or `atom.parent_not_found`. |
+| W1 | **Each request is one operation.** Of the model, or of signing in. JSON in, JSON out, under `/api/v1`. |
+| W2 | **The API asks before it calls.** Each request asks the kernel whether the user holds the permission the tables name, on every atom they name, and calls the operation only when all of them are held. |
+| W3 | **What the user may not see is not there.** A request about an atom on which the user does not hold `atom.get` (as its atom, its parent or the place of a move) is answered like one about an atom that does not exist: `404 atom.not_found`. |
 | W4 | **What the user may see and may not do is refused by name.** `403 permission.denied`, with the permission that was asked for. |
-| W5 | **A failure is answered with its name.** `{ "error": "atom.name_taken" }` and the status that goes with it. What the failure was about is sent only where it is something the request itself said. Nothing of the store, of a path or of a stack is sent. |
-| W6 | **A list comes in pages.** `?limit=` and `?after=` are the page request of the model; the answer is `{ "atoms": [...], "next": ... }`. A child or an atom of a subtree on which the user holds `atom.list` and not `atom.get` is shown as its id, its name and its type, and nothing else. |
-| W7 | **A change can say what it expects.** An answer with an atom carries its revision as `ETag`. An update with `If-Match` is the update that expects that revision: `412 atom.changed` when the atom has been changed since. |
-| W8 | **A request about an atom has a size.** A body of more than 2.5 mebibytes is refused before it is read whole: `413 atom.too_large`. A request that is not JSON, or JSON in a shape it cannot have, is `400 input.invalid`. The files of a published version are not atoms and are megabytes: how they are sent, and how large they can be, is a rule of the registry (G7). |
-| W9 | **Who asks is found first.** A request with a session that has ended is `401 session.ended`, one with a token that has ended `401 token.ended`, one with a token Atom never gave `401 token.unknown`, whatever it asks for; none of them is answered as the guest (A3, A12). |
-| W10 | **A request from a browser that changes something is Atom's own.** With a cookie, the origin of the request has to be Atom's and the request has to carry the token of its session against forged requests (A4); otherwise `403 request.forged`. A request with a bearer token needs neither. |
-| W11 | **Other origins are let in by data.** No other origin may read an answer unless the settings name it. Named origins never get to send the cookie. |
-| W12 | **What is secret is never an answer.** The atoms below `sign-in`, `sessions` and `tokens` are not reached by these requests, by anyone; they have requests of their own that show what A17 allows. |
-| W13 | **Atom says that it is up without being asked who asks.** `GET /health` answers whether the process is up and whether its store answers, and nothing else. |
-| W14 | **The API answers a version of itself.** A change that would break a client of `/api/v1` is a new `/api/v2` beside it. |
-| W15 | **A request can ask who it is.** `GET /api/v1/me` answers the user; for a token also its name, its end, the permissions it names and the atoms it is bound to. For the guest it says so. |
+| W5 | **A failure is answered with its name.** `{ "error": "atom.name_taken" }` and the status that goes with it. What a failure was about is sent only where it is something the request itself said. Nothing of the store, of a path or of a stack is sent. |
+| W6 | **A taken name or urn is said without what it was about.** `409 atom.name_taken` and `409 atom.urn_taken` carry nothing more. Who may make atoms in a folder learns by them which names are taken in it, also by atoms they may not see; who may give urns learns which urns are taken anywhere. That is known and accepted: names and urns are not secrets. |
+| W7 | **A list comes in pages, and shows only what may be shown.** `?limit=` and `?after=` are the page request of the model; the answer is `{ "atoms": [...], "next": ... }`. An atom on which the user holds `atom.list` and not `atom.get` is shown as its id, its name and its type. In a subtree, an atom that is not shown hides what is below it, and one answer looks at as many atoms as listing children does (P11). |
+| W8 | **A change can say what it expects.** An answer with an atom carries its revision as `ETag` (`"<revision>"`). An update with `If-Match` is the update that expects that revision: `412 atom.changed` when the atom has been changed since. |
+| W9 | **A request has a size.** A body about an atom is at most 2.5 mebibytes (`413 atom.too_large`), any other body at most 64 kibibytes; a body is cut off when it is longer, whether or not it said its length. A request that is not JSON, or JSON in a shape it cannot have, is `400 input.invalid`. |
+| W10 | **Who asks is found first.** A request with a session or a token that ended or is unknown is answered so (`401 session.ended`, `session.unknown`, `token.ended`, `token.unknown`), whatever it asks for; none of them is answered as the guest. The requests that sign in do not read the cookie. |
+| W11 | **A request from a browser that changes something is Atom's own.** With a cookie, its `Origin` (or, when it has none, `Sec-Fetch-Site: same-origin`) has to be Atom's origin from the settings, and it has to carry the token Atom gave that session against forged requests; otherwise `403 request.forged`. A request with a bearer token needs neither. |
+| W12 | **A request that makes a session is Atom's own too.** The requests of signing in check the origin as W11 does, take only `Content-Type: application/json`, and a provider's return is taken only by the browser that left. |
+| W13 | **Other origins are let in by the settings.** No other origin may read an answer unless the settings name it; `*` and `null` are never named. A named origin never gets to send the cookie. |
+| W14 | **The secret folders are out of reach.** No request about atoms names an atom at or below `sign-in`, `sessions`, `tokens` or `idps` as its atom, its parent or the place of a move; what is in them is reached only by the requests of signing in, which answer what A35 allows. |
+| W15 | **A request can ask who it is.** `GET /api/v1/me` answers the user; for a token also its name, its end, its permissions, and the atoms it is bound to, by id, and by name only where the user may read them now. For the guest it says so. |
+| W16 | **A grant list keeps its name and its place.** The name of a grant list is the id of the atom it governs, and never changes; a grant list is never moved, and lies only under `rbac`; a grant is never moved out of its list. Making a grant list asks for `atom.share` on the atom it is named for; making, changing or removing a grant asks for `atom.share` on the atom of its list. |
+| W17 | **The folders of the seed stay where the seed puts them.** The atoms of the seed that hold others (`system`, `users`, `groups`, `roles`, `permissions`, `rbac`, `types`, the folders of A35) are not moved, renamed or removed by a request. |
+| W18 | **Some urns are Atom's.** A request cannot give an atom a urn without a slash, or one that begins as the urns of the seed do (`type/`, `role/`, `group/`, `user/`, `permission/`, `rbac/`, `service/`, `app/`, `userdir/`, `settings/`): those name what Atom finds by them. |
+| W19 | **Atom says that it is up without being asked who asks.** `GET /health` answers whether the process is up and whether its store answers, and nothing else. |
+| W20 | **The API answers a version of itself.** A change that would break a client of `/api/v1` is a new `/api/v2` beside it. Recorded requests and their answers hold `/api/v1`: a test that may not be changed to let a change through. |
 
 ## Failures and statuses
 
 | Status | Failures |
 | --- | --- |
-| 400 | `input.invalid`, `page.invalid`, `atom.name_required`, `atom.type_required`, `atom.name_invalid`, `atom.type_invalid`, `atom.urn_invalid`, `permission.unknown` |
-| 401 | `session.ended`, `token.ended`, `token.unknown`, `sign_in.refused`, `sign_in.step_required` |
-| 403 | `permission.denied`, `request.forged`, `sign_in.way_off` |
+| 400 | `input.invalid`, `page.invalid`, `atom.name_required`, `atom.type_required`, `atom.name_invalid`, `atom.type_invalid`, `atom.urn_invalid`, `permission.unknown`, `password.invalid` |
+| 401 | `session.ended`, `session.unknown`, `token.ended`, `token.unknown`, `sign_in.refused`, `sign_in.step_required`, `sign_in.again` |
+| 403 | `permission.denied`, `request.forged`, `sign_in.way_off`, `setup.refused` |
 | 404 | `atom.not_found` (and what W3 turns into it) |
 | 409 | `atom.name_taken`, `atom.urn_taken`, `atom.cycle`, `atom.too_deep`, `atom.too_many` |
 | 412 | `atom.changed` |
@@ -115,20 +148,33 @@ atom they are about.
 | 503 | `store.busy`, `store.too_new`, `store.closed` |
 | 500 | `store.failed`, and anything without a name; the name is sent, what it was about is not |
 
+`permission.denied` and `request.forged` are new names, with the names of
+`who-is-asking.md`.
+
 ## What the kernel has to give for this
 
-Two things the kernel does not have yet, each a rule of its own before the API is written:
+Each is a rule of its own, with its test, before the API is written:
 
-- `childrenAs` and a `subtreeAs` that answer, for each atom shown, whether the user also
-  holds a second permission (`atom.get`), so that W6 does not ask once more for every atom.
-- A permission asked for a system atom: whether `system.*` is asked instead of `atom.*` is
-  decided by the atom (`system: true`), and is cheaper asked inside the kernel, from the
-  same state.
+- **A grant list keeps its name and its place** (W16), as a rule of the kernel and not only
+  of the API: an update that renames an `atom.rbac`, a move of one, or a move of a grant
+  out of its list, is refused. Today the kernel lets them through: renaming a grant list
+  after another atom's id puts that list over the other atom, which is how a user who may
+  share their own folder could make themselves an administrator.
+- **Listing as a user with a second permission:** `childrenAs` and a `subtreeAs` that say,
+  for each atom shown, whether the user also holds `atom.get`, and that bound one answer
+  as P11 does.
+- **A permission on a system atom:** whether `system.*` is asked instead of `atom.*` is
+  decided by the atom, and is cheaper and safer asked inside the kernel, from the same state.
+- **Removing as a user:** whether the user holds `atom.delete` on every atom below that has
+  a grant list of its own, asked in the same transaction that removes.
+
+`Model` changes with these, and the old Atom's `Model` (`oracle/`) carries them or names
+them as not kept.
 
 ## What it is built with
 
-`Bun.serve` with its `routes`, on HTTP/1.1 and HTTP/2; `req.cookies`; `Response.json`.
-One process. No package is added.
+`Bun.serve` with its `routes`, on HTTP/1.1; HTTP/2 (`http2: true`) when Bun no longer calls
+it experimental. `req.cookies`, `Response.json`. One process. No package is added.
 
 ## Related
 
