@@ -21,6 +21,8 @@ export interface Atom {
   doc: JsonObject;
   config: JsonObject | null;
   urn: string | null;
+  /** How many times the atom has been written: 1 when it is made, one more with every change. */
+  revision: number;
   created_at: string;
   updated_at: string;
   created_by: Id | null;
@@ -38,16 +40,52 @@ export interface AtomChange {
   doc?: JsonObject;
   config?: JsonObject | null;
   urn?: string | null;
+  /**
+   * The `revision` the atom had when it was read. When it is given and the atom has been
+   * changed since, the update is refused with `atom.changed`.
+   */
+  expecting?: number;
 }
+
+/** Which part of a list is asked for. */
+export interface PageRequest {
+  /** The `next` of the page before. Without it, the list from its beginning. */
+  after?: string;
+  /** How many atoms at most. Without it, PAGE; never more than PAGE_LIMIT. */
+  limit?: number;
+}
+
+export interface Page {
+  atoms: Atom[];
+  /**
+   * The mark to ask `after` for what follows, or null when the list has ended. A mark is
+   * made by Atom for one list and says nothing to anyone else. A page of what a user may
+   * see can be short, even empty, and not be the end: only null says so.
+   */
+  next: string | null;
+}
+
+/** The size of a page when none is asked for, and the largest that can be asked for. */
+export const PAGE = 100;
+export const PAGE_LIMIT = 1000;
+
+/** How many levels an atom can be below nothing: a root is at level 1. */
+export const DEPTH_LIMIT = 64;
+/** The longest name and the longest urn, in bytes of UTF-8. */
+export const NAME_LIMIT = 255;
+/** The largest doc and the largest config, in bytes of their JSON. */
+export const DOC_LIMIT = 1024 * 1024;
 
 export interface Model {
   create(atom: NewAtom, by?: Id): Promise<Atom>;
   get(id: Id): Promise<Atom | null>;
   /** The child of `parent_id` with this name. */
   child(parent_id: Id | null, name: string): Promise<Atom | null>;
-  children(parent_id: Id | null): Promise<Atom[]>;
-  /** The atom and everything below it. */
-  subtree(id: Id): Promise<Atom[]>;
+  /** The children of `parent_id`, in the order of their names: by the bytes of the name in UTF-8. */
+  children(parent_id: Id | null, page?: PageRequest): Promise<Page>;
+  /** The atom and everything below it, each atom after the one it is in. */
+  subtree(id: Id, page?: PageRequest): Promise<Page>;
+  /** The atom that carries the urn. */
   byUrn(urn: string): Promise<Atom | null>;
   /** A part that is given replaces the stored one as a whole. */
   update(id: Id, change: AtomChange, by?: Id): Promise<Atom>;
@@ -57,8 +95,8 @@ export interface Model {
 
   /** Whether the user holds the permission (by name, such as `atom.get`) on the atom. */
   can(user_id: Id, permission: string, atom_id: Id): Promise<boolean>;
-  /** The children of `parent_id` on which the user holds the permission. */
-  childrenAs(user_id: Id, permission: string, parent_id: Id | null): Promise<Atom[]>;
+  /** The children of `parent_id` on which the user holds the permission, in the order of their names. */
+  childrenAs(user_id: Id, permission: string, parent_id: Id | null, page?: PageRequest): Promise<Page>;
 
   close(): Promise<void>;
 }
@@ -67,11 +105,21 @@ export type ErrorCode =
   | "atom.not_found"
   | "atom.parent_not_found"
   | "atom.name_taken"
+  | "atom.urn_taken"
   | "atom.name_required"
   | "atom.type_required"
+  | "atom.name_invalid"
+  | "atom.too_large"
+  | "atom.too_deep"
   | "atom.cycle"
+  | "atom.changed"
+  | "input.invalid"
+  | "page.invalid"
   | "permission.unknown"
-  | "store.too_new";
+  | "store.too_new"
+  | "store.busy"
+  | "store.closed"
+  | "store.failed";
 
 /** Every failure of the model has a name. Nothing fails by returning null. */
 export class AtomError extends Error {
@@ -79,8 +127,10 @@ export class AtomError extends Error {
     readonly code: ErrorCode,
     /** What it was about: the id, the name, the place. */
     readonly about?: string,
+    /** What was underneath, when the failure came from below the model. */
+    cause?: unknown,
   ) {
-    super(about ? `${code}: ${about}` : code);
+    super(about ? `${code}: ${about}` : code, cause === undefined ? undefined : { cause });
     this.name = "AtomError";
   }
 }

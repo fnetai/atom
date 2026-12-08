@@ -15,6 +15,9 @@
 # So are the kernel (src/) and the measurement of it (bench/): a question about how Atom
 # does something is answered from the code that does it.
 #
+# So are the roles that read a change before it reaches main (.claude/agents/): what each
+# of them looks for is what Atom holds itself to.
+#
 # Patterns match the file name and folders are searched already.
 sources:
   - dir: contract
@@ -23,5 +26,7 @@ sources:
     patterns: ["*.ts"]
   - dir: bench
     patterns: ["*.ts"]
+  - dir: .claude/agents
+    patterns: ["*.md"]
   - dir: seed
     patterns: ["*.yaml"]

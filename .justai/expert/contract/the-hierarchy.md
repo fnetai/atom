@@ -10,7 +10,7 @@ tags:
 summary: |
   Atoms form trees that the user builds. Any atom can hold others, names are unique among the
   children of one parent, the path of an atom is the ids from its root down to itself, a move
-  carries everything below with it, and a remove takes everything below with it. Rules H1 to H13.
+  carries everything below with it, and a remove takes everything below with it. Rules H1 to H18.
 
 queries:
   # Questions
@@ -20,6 +20,11 @@ queries:
   - "What happens to the children when an atom is removed?"
   - "Can two atoms have the same name?"
   - "Can an atom be moved under itself?"
+  - "In what order are the children of an atom listed?"
+  - "How do I read a long list of atoms?"
+  - "How many atoms does a list return?"
+  - "How deep can atoms be nested?"
+  - "Can I keep the next of a page and use it later?"
 
   # Noun/keyword phrases
   - "atom hierarchy"
@@ -29,7 +34,13 @@ queries:
   - "subtree"
   - "move"
   - "root atom"
-  - "rules H1 to H13"
+  - "Page and PageRequest"
+  - "next and after of a list of atoms"
+  - "limit of a page of atoms"
+  - "PAGE and PAGE_LIMIT"
+  - "DEPTH_LIMIT"
+  - "mark of a page"
+  - "rules H1 to H18"
 
   # Imperative/task forms
   - "Move an atom to another parent"
@@ -42,6 +53,10 @@ queries:
   - "atom.parent_not_found"
   - "atom.cycle"
   - "two roots with the same name"
+  - "page.invalid"
+  - "atom.too_deep"
+  - "an atom came twice while I was reading a list in pages"
+  - "a folder with very many atoms takes long to list"
 ---
 
 # The hierarchy
@@ -64,3 +79,33 @@ structure. Any atom can hold others: a folder is only one type among the rest.
 | H11 | An atom cannot be moved under itself or under anything below it. | new |
 | H12 | Removing an atom removes everything below it. | old |
 | H13 | Two roots cannot have the same name either. | new |
+| H14 | Children come in the order of their names, a page at a time, and a page says where the next begins. | new |
+| H15 | No list comes whole: a page has 100 atoms unless a size is asked for, and never more than 1,000. | new |
+| H16 | A subtree comes with each atom after the one it is in, a page at a time. | new |
+| H17 | An atom is at most 64 levels deep; a create or a move that would go deeper is refused. | new |
+| H18 | A mark is good for the list it was given for and for no other. | new |
+
+## Lists come in pages
+
+No list of Atom comes whole. `children`, `subtree` and listing as a user answer with a page
+(`Page`): some atoms and `next`, the mark to give as `after` (in a `PageRequest`) for the
+atoms that follow. A `next` of null says the list has ended. A page has 100 atoms when no
+`limit` is given and 1,000 at most.
+
+The order of names is by the bytes of the name in UTF-8. It is the one order every store
+can give, so a folder lists the same way wherever it is kept. It is not the order of a
+dictionary: `Zulu` comes before `alpha`, and `10` before `9`.
+
+A mark is made by Atom and means something to Atom only. It is good for the list it was
+given for (the children of that parent, as that user) and is refused for any other with
+`page.invalid`. Do not keep marks for long: they are for going on, not for coming back.
+
+A list read in pages is not a picture of one moment. What is made, moved or removed between
+two pages can make an atom come twice or not at all. A page itself is read from one state.
+
+## How deep
+
+An atom is at most 64 levels deep, a root being at level 1. A move counts the deepest atom
+of what is moved. Without a limit, the path of an atom, which the store keeps, grows with
+every level, and a chain of a few thousand atoms would cost what millions cost side by side.
+

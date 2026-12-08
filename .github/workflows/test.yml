@@ -1,0 +1,30 @@
+name: test
+
+# The contract and the type check, on the two systems Atom runs on. Bun brings its own
+# SQLite on Linux and uses the system's on macOS, so the same tests ask two stores.
+# No secret is used here, so it is safe to run on a pull request.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun test
+      # The measurement, small: 30,000 atoms. It shows the numbers of this system in the log.
+      - run: bun bench/targets.ts 3

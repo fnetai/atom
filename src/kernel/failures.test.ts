@@ -1,0 +1,77 @@
+// Every failure has a name, those of the store included.
+
+import { Database } from "bun:sqlite";
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AtomError } from "../../contract/model";
+import { nameOf } from "./failures";
+import { Kernel } from "./kernel";
+
+/** What the store itself throws for `sql`, on a store the kernel made. */
+function thrownBy(run: (db: Database) => void): unknown {
+  const db = new Database(":memory:");
+  db.run(`create table atom (id text primary key, parent_id text, path text not null, name text not null, urn text) strict`);
+  db.run(`create unique index atom_ix_sibling on atom (coalesce(parent_id, ''), name)`);
+  db.run(`create unique index atom_ix_urn_one on atom (urn) where urn is not null`);
+  db.run(`insert into atom values ('a', null, 'a', 'same', 'the-urn')`);
+  try {
+    run(db);
+  } catch (error) {
+    return error;
+  } finally {
+    db.close(true);
+  }
+  throw new Error("the store did not refuse it");
+}
+
+describe("kernel: failures", () => {
+  test("what the indexes behind the rules refuse carries the name of the rule, and what the store said as its cause", () => {
+    const sibling = thrownBy(db => db.run(`insert into atom values ('b', null, 'b', 'same', null)`));
+    const named = nameOf(sibling) as AtomError;
+    expect(named).toBeInstanceOf(AtomError);
+    expect(named.code).toBe("atom.name_taken");
+    expect(named.cause).toBe(sibling);
+
+    const urn = nameOf(thrownBy(db => db.run(`insert into atom values ('b', null, 'b', 'other', 'the-urn')`))) as AtomError;
+    expect(urn.code).toBe("atom.urn_taken");
+  });
+
+  test("anything else the store refuses is store.failed, with what it said", () => {
+    const syntax = thrownBy(db => db.run("this is not SQL"));
+    const named = nameOf(syntax, "a.sqlite") as AtomError;
+    expect(named.code).toBe("store.failed");
+    expect(named.message).toContain("a.sqlite");
+    expect(named.message).toContain("syntax error");
+    expect(named.cause).toBe(syntax);
+
+    const id = nameOf(thrownBy(db => db.run(`insert into atom values ('a', null, 'x', 'x', null)`))) as AtomError;
+    expect(id.code).toBe("store.failed");
+  });
+
+  test("a failure that has a name keeps it, and what is not of the store is not renamed", () => {
+    const already = new AtomError("atom.cycle", "x under x");
+    expect(nameOf(already)).toBe(already);
+    const bug = new TypeError("a mistake in the code");
+    expect(nameOf(bug)).toBe(bug);
+  });
+
+  test("a file that is not a store, and a folder that is not there, are store.failed", () => {
+    const folder = mkdtempSync(join(tmpdir(), "atom-failures-"));
+    const text = join(folder, "not-a-store.sqlite");
+    writeFileSync(text, "this is a text file, not a store\n".repeat(200));
+    for (const file of [text, join(folder, "no", "such", "folder", "atom.sqlite")]) {
+      let caught: unknown;
+      try {
+        Kernel.open(file);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(AtomError);
+      expect((caught as AtomError).code).toBe("store.failed");
+      expect((caught as AtomError).cause).toBeDefined();
+    }
+    rmSync(folder, { recursive: true, force: true });
+  });
+});

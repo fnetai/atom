@@ -5,3 +5,7 @@ node_modules
 *.sqlite-shm
 .env
 .env.*
+*.copy
+*.part
+# ST7: the stores of earlier formats are kept
+!src/kernel/fixtures/*.sqlite

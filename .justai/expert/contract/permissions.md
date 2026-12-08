@@ -10,7 +10,7 @@ tags:
 summary: |
   Who may do what in Atom is data: users, groups, roles, permissions and grants are atoms. An
   atom is governed by the nearest atom on its path that has a grant list, itself included, and
-  that list decides alone. Rules P1 to P9.
+  that list decides alone. Rules P1 to P12.
 
 queries:
   # Questions
@@ -21,6 +21,8 @@ queries:
   - "Do the permissions of a parent add to those of a child?"
   - "How is a role made in Atom?"
   - "How is a user added to a group in Atom?"
+  - "Can someone learn the names of atoms they may not see?"
+  - "Does a permission check get slower when a folder is shared with many users?"
 
   # Noun/keyword phrases
   - "atom.rbac"
@@ -32,7 +34,9 @@ queries:
   - "atom.get atom.list atom.create atom.edit atom.delete atom.share"
   - "can(user, permission, atom)"
   - "childrenAs"
-  - "rules P1 to P9"
+  - "rules P1 to P12"
+  - "sealed mark"
+  - "atom_ix_member"
 
   # Imperative/task forms
   - "Grant a role on an atom to a user"
@@ -46,6 +50,9 @@ queries:
   - "an atom is visible to nobody"
   - "a user lost access after a grant list was added below"
   - "the same atom is listed twice"
+  - "a page has fewer atoms than the limit but next is not null"
+  - "childrenAs returns an empty page that is not the end"
+  - "a role I made does not give its permissions"
 ---
 
 # Permissions
@@ -85,3 +92,31 @@ group the user is a member of, whose role holds the permission.
 | P7 | A grant that is removed stops counting at once. | old |
 | P8 | Asking about a permission that does not exist is an error, not a no. | new |
 | P9 | Removing an atom removes its grant list. | new |
+| P10 | Listing as a user comes in the order of the names, a page at a time, and a page holds only what the user may see. | new |
+| P11 | A page of what a user may see can be short, even empty, without being the end, and its mark tells nothing of what the user may not see. | new |
+| P12 | A grant counts only when its role is a role and its group is a group. | new |
+
+## Listing as a user
+
+Atom looks at a bounded number of children for one answer (10,000) and answers with what it
+found. So a user who may see little of a large folder gets short pages, even empty ones, and
+not a long wait. Only a `next` of null says the list has ended.
+
+The mark of such a page may stand for a child the user may not see. It is sealed: nobody
+but Atom can read it, and it is refused for another user, another folder or another
+permission. A page that holds the last child the user may see says so (`next` is null) even
+when children the user may not see follow, as long as Atom could look to the end.
+
+## What counts as a role and as a group
+
+A grant names a role by its id (`role_id`) and a group by its id (its name). Atom follows
+them only to the real thing: a role is an `atom.role` directly under `roles`, a group is an
+`atom.group` directly under `groups`. An atom of someone's own that only looks like a role,
+with a permission below it, gives nothing to anyone.
+
+## What a question costs
+
+A question asks the grant list for the user and for each group the user is a member of. Its
+work grows with the groups of one user, not with the length of the grant list: a folder
+shared with ten thousand users is asked as fast as one shared with ten.
+

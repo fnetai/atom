@@ -55,7 +55,7 @@ queries:
 | --- | --- |
 | **Bun, on its built-in modules only.** Atom has no runtime dependency. | One thing to install and to upgrade. What Bun brings (an HTTP server, SQLite, a SQL client, hashing, YAML, workers, a test runner, a compiler to one file) covers what Atom needs. |
 | **One repository, one process.** | The earlier Atom was four services and needed three more beside it. Most of what a request cost was the way between them. |
-| **The store is inside the process.** PostgreSQL is another store for many copies in a cloud, behind the same rules. | Local is the point: an Atom is a folder on a machine. |
+| **The store is inside the process: SQLite.** PostgreSQL is the second store, for several Atoms as a cluster in a cloud, under the same contract. | Local is the point: an Atom is a folder on a machine. The two together cover what Atom is for. |
 | **The kernel defines every rule; the store may help to keep it.** | Two kinds of store have to obey the same rules, and a rule should be changed by changing code. Where several kernels share one store, the store backs the rules that are about more than one row (`contract/the-store-and-its-upgrades.md`). |
 | **The kernel is not a Flownet project.** | Atom is the most critical piece and should not be bent to the shape of a build tool. Neither needs the other. |
 | **Flownet makes what Atom hosts.** Viewers, editors, forms, flows and services are built by Flownet, published into Atom's registry and attached to types and addresses. | Each does what it is for. |
@@ -71,14 +71,16 @@ the snapshot. Their HTTP API is not carried over. What they did is asked through
 
 ## What fast means
 
-On one machine, with a million atoms. The kernel is measured against them with
-`bun bench/targets.ts`; `how-is-the-kernel-made.md` has the numbers.
+On one machine, with a million atoms, at the 99th of a hundred answers:
 
-| Operation | Target | The kernel today |
-| --- | --- | --- |
-| read an atom by id | under 1 ms | 0.6 ms at worst, 7 µs on average |
-| list 100 children with the permission check | under 5 ms | 0.4 ms at worst |
-| move a subtree of 10,000 atoms | under 100 ms | 39 ms |
+| Operation | Target |
+| --- | --- |
+| read an atom by id | under 1 ms |
+| list 100 children with the permission check | under 5 ms |
+| move a subtree of 10,000 atoms | under 100 ms |
+
+The kernel is measured against them with `bun bench/targets.ts`, and meets them;
+`how-is-the-kernel-made.md` has the numbers.
 
 ## Working rules
 
@@ -87,10 +89,13 @@ On one machine, with a million atoms. The kernel is measured against them with
 - **A built-in before a helper, a helper before a package.** A package needs a reason that is
   written down.
 - **A behaviour is a rule first.** It gets an id, a sentence and a test in the contract, then code.
+- **A change is read by someone who did not write it** before it reaches `main`, and is
+  tested on Linux and on macOS: `how-is-a-change-made.md`.
 
 ## Related
 
 - `what-is-atom.md`
 - `how-is-the-kernel-made.md`
+- `how-is-a-change-made.md`
 - `where-is-atom-today.md`
 - `contract/the-contract-of-atom.md`

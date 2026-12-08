@@ -47,11 +47,11 @@ What Atom does, as rules. Each rule has an id, one sentence, and a test with the
 | Document | Holds |
 | --- | --- |
 | `contract/the-contract-of-atom.md` | how the rules are kept and run; old and new; where the old Atom differs |
-| `contract/the-record.md` | the atom: its fields, name and type in the doc, the urn (R1 to R10) |
-| `contract/the-hierarchy.md` | parents, names, the path, move and remove (H1 to H13) |
-| `contract/permissions.md` | users, groups, roles and grants as atoms; the nearest grant list decides (P1 to P9) |
+| `contract/the-record.md` | the atom: its fields, name and type in the doc, the urn, the count of its changes (R1 to R14) |
+| `contract/the-hierarchy.md` | parents, names, the path, move and remove, lists in pages, how deep (H1 to H18) |
+| `contract/permissions.md` | users, groups, roles and grants as atoms; the nearest grant list decides; what a page shows a user (P1 to P12) |
 | `contract/the-snapshot.md` | the file format of a set of atoms, references, the seed, loading (S1 to S4) |
-| `contract/the-store-and-its-upgrades.md` | upgrades without a schema to think about (ST1 to ST9) |
+| `contract/the-store-and-its-upgrades.md` | upgrades without a schema to think about; SQLite and PostgreSQL (ST1 to ST12) |
 | `contract/the-registry.md` | packages, forms, flows and nodes with their versions (G1 to G8) |
 | `contract/failures.md` | the names of the failures |
 | `contract/open-questions.md` | what is not decided |
@@ -61,3 +61,4 @@ What Atom does, as rules. Each rule has an id, one sentence, and a test with the
 | Document | Holds |
 | --- | --- |
 | `how-do-i-ask-the-old-atom-what-it-did.md` | the oracle: the old Atom's database in a container, and the contract run against it |
+| `how-is-a-change-made.md` | a rule first, the roles that read a change before it reaches `main`, the tests on Linux and macOS |

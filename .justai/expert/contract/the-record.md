@@ -8,7 +8,7 @@ tags:
 
 summary: |
   Atom has one kind of record, the atom: an id, a parent, a doc (a JSON object whose name and
-  type are the atom's name and type), a config, a urn, and when and by whom. Rules R1 to R10.
+  type are the atom's name and type), a config, a urn, and when and by whom. Rules R1 to R14.
 
 queries:
   # Questions
@@ -18,6 +18,10 @@ queries:
   - "How do I rename an atom?"
   - "What is the urn of an atom?"
   - "What is the difference between doc and config?"
+  - "What happens when two people edit the same atom?"
+  - "Can two atoms have the same urn?"
+  - "How long can the name of an atom be?"
+  - "How large can a doc be?"
 
   # Noun/keyword phrases
   - "atom record"
@@ -27,7 +31,13 @@ queries:
   - "urn"
   - "config"
   - "created_by updated_by"
-  - "rules R1 to R10"
+  - "revision"
+  - "expecting"
+  - "optimistic concurrency"
+  - "rules R1 to R14"
+  - "NAME_LIMIT"
+  - "DOC_LIMIT"
+  - "limits of an atom"
 
   # Imperative/task forms
   - "Understand the record model of Atom"
@@ -40,6 +50,12 @@ queries:
   - "atom.type_required"
   - "atom.not_found"
   - "updated_at does not change after an update"
+  - "atom.urn_taken"
+  - "atom.changed"
+  - "my change was overwritten by someone else"
+  - "atom.name_invalid"
+  - "atom.too_large"
+  - "input.invalid"
 ---
 
 # The record
@@ -52,10 +68,13 @@ There is one kind of record, the atom.
 | `parent_id` | the atom it is in, or none |
 | `doc` | what the atom is: a JSON object. `doc.name` and `doc.type` are its name and type |
 | `config` | how the atom is to be treated: a JSON object, or none |
-| `urn` | a fixed address for an atom that code has to find, such as `types` or `role/owner`, or none |
+| `urn` | a fixed address for an atom that code has to find, such as `types` or `role/owner`, or none. A urn names one atom |
+| `revision` | how many times the atom has been written: 1 when it is made, one more with every change |
 | `created_at`, `updated_at`, `created_by`, `updated_by` | when and by whom |
 
-`name`, `type`, `system` and `path` are read from the rest; they are not stored on their own.
+`name`, `type`, `system` and `path` say nothing new: they are read from the doc and from
+where the atom is. Nobody sets them. (A store may keep them beside the doc so that it can
+find and order atoms without reading docs; `how-is-the-kernel-made.md`.)
 
 | Rule | | Kind |
 | --- | --- | --- |
@@ -69,3 +88,26 @@ There is one kind of record, the atom.
 | R8 | An atom is found by its urn. | old |
 | R9 | What is not there is `null` to a read and `atom.not_found` to a change. | new |
 | R10 | An update moves `updated_at` forward and records who made it. | new |
+| R11 | A urn names one atom: a second atom cannot take a urn that is in use. | new |
+| R12 | An atom counts its changes, and an update that says which one it expects is refused when there has been another. | new |
+| R13 | A name is well-formed text of at most 255 bytes, and a doc or a config at most a mebibyte. | new |
+| R14 | What is given in a shape it cannot have is refused by name. | new |
+
+## Two people, one atom
+
+Someone reads an atom at revision 4 and edits it. Meanwhile someone else saves, and the atom
+is at revision 5. The first one's update says `expecting: 4` and is refused with
+`atom.changed`, instead of silently undoing the other's work. An update that does not say
+what it expects is not checked: the last one wins. The count is kept by the store, not read
+from a clock, so it means the same when several Atoms share one store. A move counts for the
+atom that is moved, not for what is below it.
+
+## Limits
+
+| | At most |
+| --- | --- |
+| a name, a urn | 255 bytes of UTF-8, and well-formed: half of a pair of code units is not text |
+| a doc, a config | 1,048,576 bytes as JSON |
+
+A doc is an object, a config an object or nothing, an id text. What comes in another shape
+(a doc that is a list, a parent that is a number) is `input.invalid`, not a crash.

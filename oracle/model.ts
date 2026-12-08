@@ -2,11 +2,25 @@
 // the way its API (fnetai/atom-api) used it. It is here to answer one question: what did
 // the old Atom do? Nothing in the new Atom is built on it.
 //
-// It adds nothing to the old behaviour except names for its failures, and one
-// `distinct`: the old view returns an atom once for every role that gives the permission.
+// It adds nothing to the old behaviour except names for its failures, lists in pages (the
+// old API gave a list whole and in no order), and one `distinct`: the old view returns an
+// atom once for every role that gives the permission. The old Atom does not count the
+// changes of an atom: `revision` is always 0 here.
 
 import { SQL } from "bun";
-import { AtomError, type Atom, type AtomChange, type Id, type JsonObject, type Model, type NewAtom } from "../contract/model";
+import {
+  AtomError,
+  PAGE,
+  PAGE_LIMIT,
+  type Atom,
+  type AtomChange,
+  type Id,
+  type JsonObject,
+  type Model,
+  type NewAtom,
+  type Page,
+  type PageRequest,
+} from "../contract/model";
 
 interface Row {
   id: string;
@@ -40,6 +54,7 @@ export function openOracle(url: string): Model {
     doc: row.doc,
     config: row.config,
     urn: row.urn,
+    revision: 0,
     created_at: row.created_at.toISOString(),
     updated_at: row.updated_at.toISOString(),
     created_by: row.created_by ?? null,
@@ -97,17 +112,22 @@ export function openOracle(url: string): Model {
       return rows[0] ? toAtom(rows[0]) : null;
     },
 
-    async children(parent_id) {
+    async children(parent_id, page) {
+      const { after, limit } = asked(page);
       const rows: Row[] =
         parent_id === null
-          ? await sql`select * from atom where parent_id is null order by name`
-          : await sql`select * from atom where parent_id = ${parent_id} order by name`;
-      return rows.map(toAtom);
+          ? await sql`select * from atom where parent_id is null and name collate "C" > ${after} order by name collate "C" limit ${limit + 1}`
+          : await sql`select * from atom where parent_id = ${parent_id} and name collate "C" > ${after} order by name collate "C" limit ${limit + 1}`;
+      return paged(rows.map(toAtom), limit, atom => atom.name);
     },
 
-    async subtree(id) {
-      const rows: Row[] = await sql`select * from atom where path <@ (select path from atom where id = ${id}) order by path`;
-      return rows.map(toAtom);
+    async subtree(id, page) {
+      const { after, limit } = asked(page);
+      const rows: Row[] = await sql`
+        select * from atom
+        where path <@ (select path from atom where id = ${id}) and path::text collate "C" > ${after}
+        order by path::text collate "C" limit ${limit + 1}`;
+      return paged(rows.map(toAtom), limit, atom => atom.path.join("."));
     },
 
     async byUrn(urn) {
@@ -120,6 +140,7 @@ export function openOracle(url: string): Model {
       const doc = change.doc ?? now.doc;
       const config = change.config === undefined ? now.config : change.config;
       const urn = change.urn === undefined ? now.urn : change.urn;
+      if (change.expecting !== undefined) throw new AtomError("atom.changed", "the old Atom does not count the changes of an atom");
       try {
         const rows: Row[] = await sql`
           update atom set doc = ${doc}, config = ${config}, urn = ${urn}, updated_by = ${by ?? now.updated_by}
@@ -153,17 +174,36 @@ export function openOracle(url: string): Model {
       return rows[0]?.permitted === true;
     },
 
-    async childrenAs(user_id, permission, parent_id) {
+    async childrenAs(user_id, permission, parent_id, page) {
+      const { after, limit } = asked(page);
       const permission_id = await permissionId(permission);
       const rows: Row[] =
         parent_id === null
-          ? await sql`select distinct on (id) * from atom_with_rbac where permission_id = ${permission_id} and user_id = ${user_id} and parent_id is null`
-          : await sql`select distinct on (id) * from atom_with_rbac where permission_id = ${permission_id} and user_id = ${user_id} and parent_id = ${parent_id}`;
-      return rows.map(toAtom).sort((a, b) => a.name.localeCompare(b.name));
+          ? await sql`
+              select * from (select distinct on (id) * from atom_with_rbac
+                             where permission_id = ${permission_id} and user_id = ${user_id} and parent_id is null) seen
+              where name collate "C" > ${after} order by name collate "C" limit ${limit + 1}`
+          : await sql`
+              select * from (select distinct on (id) * from atom_with_rbac
+                             where permission_id = ${permission_id} and user_id = ${user_id} and parent_id = ${parent_id}) seen
+              where name collate "C" > ${after} order by name collate "C" limit ${limit + 1}`;
+      return paged(rows.map(toAtom), limit, atom => atom.name);
     },
 
     async close() {
       await sql.close();
     },
   };
+}
+
+function asked(page: PageRequest | undefined): { after: string; limit: number } {
+  const limit = page?.limit ?? PAGE;
+  if (!Number.isInteger(limit) || limit < 1 || limit > PAGE_LIMIT) throw new AtomError("page.invalid", `limit ${String(page?.limit)}`);
+  return { after: page?.after ?? "", limit };
+}
+
+function paged(atoms: Atom[], limit: number, mark: (atom: Atom) => string): Page {
+  const more = atoms.length > limit;
+  const kept = more ? atoms.slice(0, limit) : atoms;
+  return { atoms: kept, next: more ? mark(kept[kept.length - 1]!) : null };
 }

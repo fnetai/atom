@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { DOC_LIMIT, NAME_LIMIT } from "../model";
 import { chapter, fails, unique, type Subject } from "../rule";
 
 // .justai/expert/contract/the-record.md
@@ -88,6 +89,84 @@ export function recordRules(subject: Subject) {
       const atom = await m.create({ parent_id: root.id, doc: { name: "a", type: "atom" }, urn });
       expect((await m.byUrn(urn))?.id).toBe(atom.id);
       expect(await m.byUrn(unique("no-such"))).toBeNull();
+    });
+
+    c.rule("R11", "a urn names one atom: a second atom cannot take a urn that is in use", "new", async m => {
+      const root = await c.root();
+      const urn = unique("urn");
+      const first = await m.create({ parent_id: root.id, doc: { name: "first", type: "atom" }, urn });
+      await fails(m.create({ parent_id: root.id, doc: { name: "second", type: "atom" }, urn }), "atom.urn_taken");
+
+      const other = await m.create({ parent_id: root.id, doc: { name: "other", type: "atom" } });
+      await fails(m.update(other.id, { urn }), "atom.urn_taken");
+      expect((await m.update(first.id, { urn })).urn).toBe(urn); // keeping its own is not taking it
+
+      await m.remove(first.id);
+      expect((await m.update(other.id, { urn })).urn).toBe(urn);
+    });
+
+    c.rule("R12", "an atom counts its changes, and an update that says which one it expects is refused when there has been another", "new", async m => {
+      const root = await c.root();
+      const read = await m.create({ parent_id: root.id, doc: { name: "a", type: "atom", text: "as read" } });
+      expect(read.revision).toBe(1);
+
+      const mine = await m.update(read.id, { doc: { ...read.doc, text: "mine" }, expecting: read.revision });
+      expect(mine.doc.text).toBe("mine");
+      expect(mine.revision).toBe(2);
+      // someone else read the atom when I did, and writes after me
+      await fails(m.update(read.id, { doc: { ...read.doc, text: "theirs" }, expecting: read.revision }), "atom.changed");
+      // a revision that is not the one the atom has is refused, whichever way it is off
+      await fails(m.update(read.id, { doc: { ...read.doc, text: "ahead" }, expecting: mine.revision + 1 }), "atom.changed");
+      expect((await m.get(read.id))?.doc.text).toBe("mine");
+      expect((await m.get(read.id))?.revision).toBe(2);
+      // without saying what is expected, the last one wins
+      const last = await m.update(read.id, { doc: { ...read.doc, text: "last" } });
+      expect([last.doc.text, last.revision]).toEqual(["last", 3]);
+
+      // a move is a change of the atom that is moved, not of what is below it
+      const folder = await m.create({ parent_id: root.id, doc: { name: "folder", type: "atom.folder" } });
+      const below = await m.create({ parent_id: read.id, doc: { name: "below", type: "atom" } });
+      expect((await m.move(read.id, folder.id)).revision).toBe(4);
+      expect((await m.get(below.id))?.revision).toBe(1);
+    });
+
+    c.rule("R13", "a name is well-formed text of at most 255 bytes, and a doc or a config at most a mebibyte", "new", async m => {
+      const root = await c.root();
+      const longest = "n".repeat(NAME_LIMIT);
+      expect((await m.create({ parent_id: root.id, doc: { name: longest, type: "atom" } })).name).toBe(longest);
+      await fails(m.create({ parent_id: root.id, doc: { name: longest + "n", type: "atom" } }), "atom.name_invalid");
+      // 128 letters of two bytes each are 256 bytes
+      await fails(m.create({ parent_id: root.id, doc: { name: "ü".repeat(128), type: "atom" } }), "atom.name_invalid");
+      // half of a pair of code units is not text
+      await fails(m.create({ parent_id: root.id, doc: { name: "half-\ud800", type: "atom" } }), "atom.name_invalid");
+
+      const atom = await m.create({ parent_id: root.id, doc: { name: "a", type: "atom" } });
+      await fails(m.update(atom.id, { doc: { name: longest + "n", type: "atom" } }), "atom.name_invalid");
+
+      const large = "x".repeat(DOC_LIMIT);
+      await fails(m.create({ parent_id: root.id, doc: { name: "large", type: "atom", text: large } }), "atom.too_large");
+      await fails(m.create({ parent_id: root.id, doc: { name: "large", type: "atom" }, config: { text: large } }), "atom.too_large");
+      await fails(m.update(atom.id, { doc: { name: "a", type: "atom", text: large } }), "atom.too_large");
+      const fits = "x".repeat(DOC_LIMIT - 100);
+      expect((await m.update(atom.id, { doc: { name: "a", type: "atom", text: fits } })).doc.text).toBe(fits);
+    });
+
+    c.rule("R14", "what is given in a shape it cannot have is refused by name", "new", async m => {
+      const root = await c.root();
+      const wrong = (value: unknown) => value as never;
+      await fails(m.create({ parent_id: root.id, doc: wrong(null) }), "input.invalid");
+      await fails(m.create({ parent_id: root.id, doc: wrong(["a", "list"]) }), "input.invalid");
+      await fails(m.create({ parent_id: root.id, doc: wrong("text") }), "input.invalid");
+      await fails(m.create({ parent_id: wrong(7), doc: { name: "a", type: "atom" } }), "input.invalid");
+      await fails(m.create({ parent_id: root.id, doc: { name: "a", type: "atom" }, config: wrong([1]) }), "input.invalid");
+      await fails(m.create({ parent_id: root.id, doc: { name: "a", type: "atom" }, urn: wrong(7) }), "input.invalid");
+      await fails(m.create({ parent_id: root.id, doc: { name: "a", type: "atom" }, urn: "" }), "input.invalid");
+      await fails(m.create({ parent_id: root.id, doc: { name: "a", type: "atom" } }, wrong(7)), "input.invalid");
+      await fails(m.get(wrong(7)), "input.invalid");
+      await fails(m.update(root.id, wrong(null)), "input.invalid");
+      await fails(m.move(root.id, wrong(7)), "input.invalid");
+      await fails(m.remove(wrong(null)), "input.invalid");
+      expect((await m.children(root.id)).atoms).toEqual([]);
     });
 
     c.rule("R9", "what is not there is null to a read and atom.not_found to a change", "new", async m => {

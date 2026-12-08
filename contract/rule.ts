@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { AtomError, type Atom, type ErrorCode, type Id, type Model } from "./model";
+import { AtomError, type Atom, type ErrorCode, type Id, type Model, type Page, type PageRequest } from "./model";
 
 /** Something the rules are run against. */
 export interface Subject {
@@ -82,4 +82,16 @@ export async function fails(promise: Promise<unknown>, code: ErrorCode): Promise
 
 export function names(atoms: Atom[]): string[] {
   return atoms.map(a => a.name).sort();
+}
+
+/** Every atom of a list, read page by page. */
+export async function all(read: (page: PageRequest) => Promise<Page>, limit?: number): Promise<Atom[]> {
+  const atoms: Atom[] = [];
+  let after: string | undefined;
+  for (;;) {
+    const page = await read({ after, limit });
+    atoms.push(...page.atoms);
+    if (page.next === null) return atoms;
+    after = page.next;
+  }
 }

@@ -26,7 +26,17 @@ queries:
   - "atom.type_required"
   - "atom.cycle"
   - "permission.unknown"
+  - "atom.urn_taken"
+  - "atom.name_invalid"
+  - "atom.too_large"
+  - "atom.too_deep"
+  - "atom.changed"
+  - "input.invalid"
+  - "page.invalid"
   - "store.too_new"
+  - "store.busy"
+  - "store.closed"
+  - "store.failed"
 
   # Imperative/task forms
   - "Find the rule behind an error of Atom"
@@ -50,14 +60,29 @@ saying which rule was broken.
 | `atom.not_found` | a change to an atom that is not there | R9 |
 | `atom.parent_not_found` | a parent that is not there | H1, H10 |
 | `atom.name_taken` | a name that a sibling has | H2, H9, H13 |
+| `atom.urn_taken` | a urn that another atom has | R11 |
 | `atom.name_required` | a doc without a name | R3 |
 | `atom.type_required` | a doc without a type | R3 |
+| `atom.name_invalid` | a name of more than 255 bytes, or that is not well-formed text | R13 |
+| `atom.too_large` | a doc or a config of more than a mebibyte | R13 |
+| `atom.too_deep` | a create or a move that would put an atom below level 64 | H17 |
 | `atom.cycle` | a move under itself | H11 |
+| `atom.changed` | an update that expected a revision the atom does not have | R12 |
+| `input.invalid` | something in a shape it cannot have: a doc that is not an object, an id that is not text | R14 |
+| `page.invalid` | a page size that is not a whole number from 1 to 1,000, or a mark that Atom did not give for that list | H15, H18 |
 | `permission.unknown` | a permission that does not exist | P8 |
-| `store.too_new` | a store written by a newer Atom | ST4 |
+| `store.too_new` | a store written by a newer Atom, also when it became newer while this Atom had it open | ST4, ST12 |
+| `store.busy` | another Atom is writing to the same store and did not finish in the time this one waits | ST11 |
+| `store.closed` | an operation on an Atom that was closed | |
+| `store.failed` | the store could not do what it was asked: a file that is not a store, a folder that is not there, a full disk, an upgrade step that failed. What it said is in the failure | ST5 |
 
 A read of something that is not there is `null`: that is an answer, not a failure.
 
-A failure carries its name and what it was about: `atom.name_taken: notes`.
+A failure carries its name and what it was about: `atom.name_taken: notes`. When it came
+from below the model, what the store said is kept with it as its cause.
+
+What a failure is about is for the one who runs Atom: it can hold the path of the store
+file or the name of an atom. What is shown to someone who asks from outside is the name of
+the failure; what else is shown is decided where the request is answered.
 
 The list grows (not permitted, a type that refuses its atom). A name, once given, is not reused for something else.

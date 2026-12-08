@@ -17,6 +17,8 @@ queries:
   - "Is there a server in the Atom repo?"
   - "What is built next in Atom?"
   - "In what order is Atom built?"
+  - "When does Atom run on PostgreSQL?"
+  - "Is there a release of Atom?"
 
   # Noun/keyword phrases
   - "Atom status"
@@ -37,10 +39,10 @@ queries:
 
 | | Today |
 | --- | --- |
-| The contract: record, hierarchy, permissions, snapshot, as rules with tests | exists; the 29 rules taken from the old Atom pass against it |
+| The contract: record, hierarchy, permissions, snapshot, as rules with tests | exists: 48 rules; the 29 taken from the old Atom pass against it |
 | The seed: the system atoms every Atom starts with (`seed/system.yaml`) | exists, taken from the old Atom |
 | The oracle: the old Atom, to ask what it did | exists |
-| The kernel: atoms, hierarchy, move, the seed, permissions, on a store in the process (`src/kernel/`) | exists; the 36 rules pass on it, and the targets are met with a million atoms (`how-is-the-kernel-made.md`) |
+| The kernel: atoms, hierarchy, move, the seed, permissions, on a store in the process (`src/kernel/`) | exists; all 48 rules pass on it, on macOS and on Linux, and the targets are met with a million atoms (`how-is-the-kernel-made.md`) |
 | A server, sign-in, and everything after | not yet |
 
 ## The order
@@ -48,12 +50,20 @@ queries:
 | Step | Gives | Done when |
 | --- | --- | --- |
 | 1. Kernel (done) | atoms, hierarchy, move, the seed, permissions, on a store in the process | the contract passes on it |
-| 2. API and sign-in | an HTTP surface, sessions, failures with names | someone signs in and manages atoms with nothing else installed |
+| 2. API and sign-in | an HTTP surface, sessions, failures with names; several ways to sign in | someone signs in and manages atoms with nothing else installed |
 | 3. Types | a type makes its atoms keep its rules | an atom that breaks them is refused |
 | 4. Registry | publishing and reading versions, keeping their files | the Flownet CLI publishes into Atom |
 | 5. Gateway and hosting | addresses served by atoms; flows run inside the host, as a worker or as a process; triggers | a published flow opens at an address |
 | 6. Orchestration | a run of a flow, where it waits and the signal it got, as atoms | a run goes on after a restart |
 | 7. Interface | a shell; the rest is small applications made with Flownet | |
+
+Beside these, with no fixed place in the order yet:
+
+| | Gives | Rule |
+| --- | --- | --- |
+| Export and import of everything | all atoms out of a store and into another | ST8 |
+| The PostgreSQL store | several Atoms as a cluster in a cloud | ST9 |
+| The first release | a version number; from then on a store of every released format is kept | ST7 |
 
 The same measurements are taken at the end of each step (`how-is-atom-built.md`).
 

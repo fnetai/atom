@@ -67,7 +67,9 @@ To learn whether the old Atom keeps a rule, ask it about the rules of kind new a
 ATOM_ORACLE_ASK_NEW=1 bun test
 ```
 
-The failures are the differences. `contract/the-contract-of-atom.md` lists the ones found.
+The failures are differences, and `contract/the-contract-of-atom.md` lists the ones found.
+Not every difference shows this way: where a rule needs something the old Atom never had (a
+page, an order, a name for a failure), the `Model` over it adds that, and the rule passes.
 One of them does not fail but hang: asking about H11 moves an atom under itself, and the old
 Atom never returns. `bun run oracle:down` clears the query that stays behind.
 

@@ -1,6 +1,6 @@
 import { expect } from "bun:test";
 import type { Atom, Model } from "../model";
-import { chapter, fails, names, unique, type Chapter, type Subject } from "../rule";
+import { all, chapter, fails, names, unique, type Chapter, type Subject } from "../rule";
 import { loadSnapshot, readSnapshot } from "../snapshot";
 import { seedFile } from "./snapshot";
 
@@ -18,7 +18,7 @@ export function permissionRules(subject: Subject) {
 
         expect(await m.can(user.id, "atom.get", leaf.id)).toBe(false);
         expect(await m.can(seedRoot.id, "atom.get", leaf.id)).toBe(false);
-        expect(await m.childrenAs(user.id, "atom.list", root.id)).toEqual([]);
+        expect((await m.childrenAs(user.id, "atom.list", root.id)).atoms).toEqual([]);
       });
 
       c.rule("P2", "a grant to a user gives the permissions of its role, on the atom and on everything below it", "old", async m => {
@@ -78,8 +78,9 @@ export function permissionRules(subject: Subject) {
         await grant(c, closed, { user: other }, await makeRole(c, ["atom.list"]));
 
         const listed = await m.childrenAs(user.id, "atom.list", root.id);
-        expect(listed.map(a => a.name).sort()).toEqual(["b", "c"]);
-        expect(names(await m.childrenAs(other.id, "atom.list", root.id))).toEqual(["a-closed"]);
+        expect(names(listed.atoms)).toEqual(["b", "c"]);
+        expect(listed.atoms).toHaveLength(2);
+        expect(names((await m.childrenAs(other.id, "atom.list", root.id)).atoms)).toEqual(["a-closed"]);
       });
 
       c.rule("P6", "an atom is governed by where it is now", "old", async m => {
@@ -103,6 +104,93 @@ export function permissionRules(subject: Subject) {
         expect(await m.can(user.id, "atom.get", root.id)).toBe(true);
         await m.remove(given.id);
         expect(await m.can(user.id, "atom.get", root.id)).toBe(false);
+      });
+
+      c.rule("P10", "listing as a user comes in the order of the names, a page at a time, and a page holds only what the user may see", "new", async m => {
+        const root = await c.root();
+        const [user, other] = [await makeUser(c), await makeUser(c)];
+        await grant(c, root, { user }, await makeRole(c, ["atom.list"]));
+        const hidden = await makeRole(c, ["atom.list"]);
+        const expected: string[] = [];
+        // made in no order, so that the order of the answer is the order of the names
+        for (const i of [7, 2, 8, 0, 5, 3, 1, 6, 4]) {
+          const name = `n-${i}`;
+          const atom = await m.create({ parent_id: root.id, doc: { name, type: "atom.folder" } });
+          // every third one has a grant list of its own that does not name the user
+          if (i % 3 === 1) await grant(c, atom, { user: other }, hidden);
+          else expected.push(name);
+        }
+        expected.sort();
+
+        const first = await m.childrenAs(user.id, "atom.list", root.id, { limit: 4 });
+        expect(first.atoms.map(a => a.name)).toEqual(expected.slice(0, 4));
+        expect(first.next).not.toBeNull();
+        expect((await all(page => m.childrenAs(user.id, "atom.list", root.id, page), 4)).map(a => a.name)).toEqual(expected);
+        expect((await all(page => m.childrenAs(user.id, "atom.list", root.id, page), 1)).map(a => a.name)).toEqual(expected);
+
+        // the last child the user may see is followed only by one it may not: the list has ended
+        expect((await m.childrenAs(user.id, "atom.list", root.id, { limit: expected.length })).next).toBeNull();
+        await fails(m.childrenAs(user.id, "atom.list", root.id, { limit: 0 }), "page.invalid");
+        await fails(m.childrenAs(user.id, "atom.list", root.id, { limit: 1001 }), "page.invalid");
+        // a mark is for one user's list
+        await fails(m.childrenAs(other.id, "atom.list", root.id, { limit: 4, after: first.next! }), "page.invalid");
+      });
+
+      c.rule("P11", "a page of what a user may see can be short, even empty, without being the end, and its mark tells nothing of what the user may not see", "new", async m => {
+        const root = await c.root();
+        const [stranger, user] = [await makeUser(c), await makeUser(c)];
+        const reader = await makeRole(c, ["atom.list"]);
+        // 10,500 children that nobody is granted, and three of them that one user is
+        const shown = [40, 5_000, 10_400];
+        const names_of_all: string[] = [];
+        for (let i = 0; i < 10_500; i++) {
+          const name = `person-${String(i).padStart(5, "0")}@example.com`;
+          names_of_all.push(name);
+          const atom = await m.create({ parent_id: root.id, doc: { name, type: "atom" } });
+          if (shown.includes(i)) await grant(c, atom, { user }, reader);
+        }
+
+        // who may see nothing gets nothing, in more than one answer, and no name with it
+        let pages = 0;
+        let after: string | undefined;
+        for (;;) {
+          const page = await m.childrenAs(stranger.id, "atom.list", root.id, { limit: 1000, after });
+          pages++;
+          expect(page.atoms).toEqual([]);
+          if (page.next === null) break;
+          expect(names_of_all.some(name => page.next!.includes(name) || Buffer.from(page.next!, "base64url").toString("utf8").includes(name))).toBe(false);
+          after = page.next;
+        }
+        expect(pages).toBe(2);
+
+        // who may see three gets the three, over the same answers
+        expect((await all(page => m.childrenAs(user.id, "atom.list", root.id, page), 1000)).map(a => a.name)).toEqual(shown.map(i => names_of_all[i]!));
+      });
+
+      c.rule("P12", "a grant counts only when its role is a role and its group is a group", "new", async m => {
+        const root = await c.root();
+        const leaf = await m.create({ parent_id: root.id, doc: { name: "leaf", type: "atom" } });
+        const user = await makeUser(c);
+        const get = (await m.byUrn("permission/atom.get"))!;
+
+        // something that looks like a role, in a folder of the user's own
+        const fake = await m.create({ parent_id: root.id, doc: { name: "not-a-role", type: "atom.role" } });
+        await m.create({ parent_id: fake.id, doc: { name: get.id, type: "atom.role.permission" } });
+        await grant(c, leaf, { user }, fake);
+        expect(await m.can(user.id, "atom.get", leaf.id)).toBe(false);
+
+        // something that looks like a group, in a folder of the user's own
+        const other = await m.create({ parent_id: root.id, doc: { name: "other", type: "atom" } });
+        const crowd = await m.create({ parent_id: root.id, doc: { name: "not-a-group", type: "atom.group" } });
+        const members = await m.create({ parent_id: crowd.id, doc: { name: "members", type: "atom.group.member.folder" } });
+        await m.create({ parent_id: members.id, doc: { name: user.id, type: "atom.group.member" } });
+        await grant(c, other, { group: crowd }, await makeRole(c, ["atom.get"]));
+        expect(await m.can(user.id, "atom.get", other.id)).toBe(false);
+
+        // the same two grants with a role under roles and a group under groups do count
+        const third = await m.create({ parent_id: root.id, doc: { name: "third", type: "atom" } });
+        await grant(c, third, { group: await makeGroup(c, [user]) }, await makeRole(c, ["atom.get"]));
+        expect(await m.can(user.id, "atom.get", third.id)).toBe(true);
       });
 
       c.rule("P8", "asking about a permission that does not exist is an error, not a no", "new", async m => {
