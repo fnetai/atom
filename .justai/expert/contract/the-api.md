@@ -10,7 +10,7 @@ summary: |
   /api/v1. Before an operation the API asks whether the user holds the permission for it,
   on every atom the operation touches; grant lists keep their names and places; an atom the
   user may not see is answered like one that is not there; a failure is answered with its
-  name. Rules W1 to W20, designed and not built yet.
+  name. Rules W1 to W21, designed and not built yet.
 
 queries:
   # Questions
@@ -24,6 +24,7 @@ queries:
   - "How large can a request to Atom be?"
   - "Who may change who may do what on an atom?"
   - "What does a move or a remove ask for?"
+  - "Can sharing an atom lock the administrators out?"
   - "Does the API of Atom speak HTTP/2?"
 
   # Noun/keyword phrases
@@ -35,7 +36,7 @@ queries:
   - "after and limit"
   - "status codes"
   - "CORS"
-  - "rules W1 to W20"
+  - "rules W1 to W21"
   - "Bun.serve"
   - "grant list name"
   - "urns of Atom"
@@ -136,11 +137,12 @@ They answer only what A35 allows, as the requests of `/me` do, and each that cha
 | W13 | **Other origins are let in by the start settings.** No other origin may read an answer unless the start settings name it (A47); `*` and `null` are never named. A named origin never gets to send the cookie. |
 | W14 | **The secret folders are out of reach.** No request about atoms names an atom at or below `sign-in`, `sessions`, `tokens` or `idps` as its atom, its parent or the place of a move, nor a grant list named for one; what is in them is reached only by the requests of signing in and of looking after it, which answer what A35 allows. |
 | W15 | **A request can ask who it is.** `GET /api/v1/me` answers the user; for a token also its name, its end, its permissions, and the atoms it is bound to, by id, and by name only where the user may read them now. For the guest it says so. |
-| W16 | **A grant list keeps its name and its place.** The kernel keeps it (P16): a grant list is made only under `rbac` and a grant only in a list, a list keeps its name, neither is moved or made by a change of type. Making a grant list asks for `atom.share` on the atom it is named for; making, changing or removing a grant asks for `atom.share` on the atom of its list. |
-| W17 | **The folders of the seed stay as the seed makes them.** The atoms of the seed that hold others (`system`, `users`, `groups`, `roles`, `permissions`, `rbac`, `types`, `services`, `apps`, `userdirs`, the folders of A35) are not moved, renamed or removed by a request, nor is their urn, type or system mark changed. For `rbac`, `roles`, `groups` and `permissions` the kernel keeps it too (P17). |
-| W18 | **Some urns are Atom's.** A request cannot give an atom a urn without a slash, or one that begins as the urns of the seed do (`type/`, `role/`, `group/`, `user/`, `permission/`, `rbac/`, `service/`, `app/`, `userdir/`, `settings/`): those name what Atom finds by them. |
+| W16 | **A grant list keeps its name and its place.** The kernel keeps it (P16): a grant list is made only under `rbac` and a grant only in a list, a list keeps its name, neither is moved or made by a change of type. Making a grant list asks for `atom.share` on the atom it is named for; making, changing or removing a grant asks for `atom.share` on the atom of its list. Removing a grant list asks for `atom.share` on the atom it is named for. |
+| W17 | **The folders of the seed stay as the seed makes them.** The atoms of the seed that hold others (`system`, `users`, `groups`, `roles`, `permissions`, `rbac`, `types`, `services`, `apps`, `userdirs`, the folders of A35) are not moved, renamed or removed by a request, nor is their urn, type or system mark changed. For `rbac`, `roles`, `groups` and `permissions` the kernel keeps it too (P17). `group/administrators`, its `members` and `role/owner` are kept the same way. A request that would is refused with `atom.kept`. |
+| W18 | **Some urns are Atom's.** A request cannot give an atom a urn without a slash, or one that begins as the urns of the seed do (`type/`, `role/`, `group/`, `user/`, `permission/`, `rbac/`, `service/`, `app/`, `userdir/`, `settings/`): those name what Atom finds by them. This is asked before whether the urn is taken. |
 | W19 | **Atom says that it is up without being asked who asks.** `GET /health` answers whether the process is up and whether its store answers, and nothing else. |
 | W20 | **The API answers a version of itself.** A change that would break a client of `/api/v1` is a new `/api/v2` beside it. Recorded requests and their answers hold `/api/v1`: a test that may not be changed to let a change through. |
+| W21 | **The administrators are in every grant list that a request or Atom makes.** Making a grant list, by a request or by Atom for a directory (A48), makes in the same transaction a grant to `group/administrators` with `role/owner`. That grant keeps its name, its type and its role, and goes only with its list: a request that would change or remove it is refused with `grant.fixed`. So sharing an atom with someone never takes it away from the administrators, as the nearest list decides alone (P4). |
 
 ## Failures and statuses
 
