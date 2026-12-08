@@ -629,18 +629,19 @@ export class Kernel {
    * each after the one it is in. An atom that is not shown hides what is below it. One answer
    * looks at as many atoms as listing children does, and says where to go on.
    */
-  subtreeAs(user_id: Id, permission: string, id: Id, page?: PageRequest, also?: string): PageAs {
+  subtreeAs(user_id: Id, permission: string, id: Id, page?: PageRequest, also?: string, closing?: Id[]): PageAs {
     return this.#reading(() => {
       const user = text(user_id, "user_id");
       const top = this.#place.get(text(id, "id"));
       const asking = this.#askingAs(user, permission, also);
+      const closed = closedOf(closing);
       const { after, limit } = asked(page);
       if (!top) {
         if (after !== null) throw new AtomError("page.invalid", "after: not a mark that Atom gave for this list");
         return asking.empty();
       }
       // H18: as for a subtree, a mark is for the subtree where it lay.
-      const list = listOf("subtreeAs", top.path, user, ...asking.names);
+      const list = listOf("subtreeAs", top.path, user, ...asking.names, ...[...closed].sort());
       const { lower, upper } = below(top.path);
       let cursor: string | null = after === null ? null : this.#marks.open(list, after);
 
@@ -663,7 +664,7 @@ export class Kernel {
       let hidden: string | null = null;
       for (;;) {
         const step = Math.min(Math.max(limit + 1, PAGE), PAGE_LIMIT, left);
-        const looked = cursor === null ? [top, ...this.#lookBelow.all(lower, upper, step - 1)] : this.#lookBelow.all(cursor < lower ? lower : cursor, upper, step);
+        const looked: Place[] = cursor === null ? [top, ...this.#lookBelow.all(lower, upper, step - 1)] : this.#lookBelow.all(cursor < lower ? lower : cursor, upper, step);
         left -= looked.length;
 
         const own = new Map(this.#listsFor.all(who.lists, JSON.stringify(looked.map(place => place.id))).map(found => [found.name, found.id]));
@@ -673,10 +674,17 @@ export class Kernel {
           const verdict = asking.verdict(who, grants, place);
           if (verdict === null) return this.#shown(seen, list, cursor, asking.also);
           if (verdict.holds) {
-            if (seen.length === limit) return this.#shown(seen, list, seen[limit - 1]!.place.path, asking.also);
-            seen.push({ place, held: verdict.held, mark: place.path });
+            if (seen.length === limit) return this.#shown(seen, list, seen[limit - 1]!.mark, asking.also);
+            // P23: a closed atom is shown, and nothing below it is looked at, on this page or the next:
+            // a page that ends with it goes on after all of it.
+            const shut = closed.has(place.id);
+            seen.push({ place, held: verdict.held, mark: shut ? below(place.path).upper : place.path });
             governs.set(place.path, grants);
             cursor = place.path;
+            if (shut) {
+              hidden = place.path + SEPARATOR;
+              cursor = below(place.path).upper;
+            }
           } else {
             // Nothing below it is shown: the next look begins after all of it.
             hidden = place.path + SEPARATOR;
@@ -1002,6 +1010,15 @@ const PRAGMAS = new Map<string, string>([
  * The name of a list, for its marks: what kind of list it is and what it is a list of.
  * Written so that no two lists can have one name, whatever their parts hold.
  */
+/** P23: at most this many atoms are closed in one subtree. */
+export const CLOSING_AT_MOST = 100;
+
+function closedOf(closing: unknown): Set<Id> {
+  if (closing === undefined) return new Set();
+  if (!Array.isArray(closing) || closing.length > CLOSING_AT_MOST) throw new AtomError("input.invalid", `closing: at most ${CLOSING_AT_MOST} ids`);
+  return new Set(closing.map(id => text(id, "closing")));
+}
+
 function listOf(...parts: string[]): string {
   return JSON.stringify(parts);
 }
@@ -1075,7 +1092,7 @@ export function asModel(kernel: Kernel): Model {
     governing: async atom_id => kernel.governing(atom_id),
     listedBelow: async (atom_id, limit) => kernel.listedBelow(atom_id, limit),
     childrenAs: async (user_id, permission, parent_id, page, also) => kernel.childrenAs(user_id, permission, parent_id, page, also),
-    subtreeAs: async (user_id, permission, id, page, also) => kernel.subtreeAs(user_id, permission, id, page, also),
+    subtreeAs: async (user_id, permission, id, page, also, closing) => kernel.subtreeAs(user_id, permission, id, page, also, closing),
     close: async () => kernel.close(),
   };
 }

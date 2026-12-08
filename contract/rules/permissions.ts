@@ -771,6 +771,46 @@ export function permissionRules(subject: Subject) {
         expect(await m.listedBelow("no-such-atom", 10)).toEqual([]);
       });
 
+      c.rule("P23", "a subtree as a user can close atoms: a closed atom is shown as it would be, and nothing below it is shown or looked at, so no page tells what is there", "new", async m => {
+        const root = await c.root();
+        const user = await makeUser(c);
+        const lister = await makeRole(c, ["atom.list"]);
+        await grant(c, root, { user }, lister);
+        const shut = await m.create({ parent_id: root.id, doc: { name: "shut", type: "atom.folder" } });
+        const inside = await m.create({ parent_id: shut.id, doc: { name: "inside", type: "atom" } });
+        // An atom after the closed one in the order of the subtree, so that a page can end with it and go on.
+        let after = await m.create({ parent_id: root.id, doc: { name: "after", type: "atom" } });
+        for (let i = 0; after.id < shut.id && i < 100; i++) {
+          await m.remove(after.id);
+          after = await m.create({ parent_id: root.id, doc: { name: "after", type: "atom" } });
+        }
+        // Ten thousand and one atoms below what is closed: more than one answer looks at.
+        for (let i = 0; i < 10_001; i++) await m.create({ parent_id: inside.id, doc: { name: `below-${i}`, type: "atom" } });
+
+        const shown = [root.name, "after", "shut"].sort();
+        for (const limit of [1, 2, 100]) {
+          const pages: Atom[][] = [];
+          for (let after: string | undefined; ; ) {
+            const page = await m.subtreeAs(user.id, "atom.list", root.id, { limit, after }, undefined, [shut.id]);
+            pages.push(page.atoms);
+            if (page.next === null) break;
+            after = page.next;
+          }
+          expect([limit, names(pages.flat())]).toEqual([limit, shown]);
+          // No page is short for what is closed: every page but the last is full, and none is empty.
+          for (const page of pages.slice(0, -1)) expect([limit, page.length]).toEqual([limit, limit]);
+          expect(pages.at(-1)!.length).toBeGreaterThan(0);
+        }
+        // Closed, the atom asked for is shown alone.
+        expect(names((await m.subtreeAs(user.id, "atom.list", shut.id, {}, undefined, [shut.id])).atoms)).toEqual(["shut"]);
+        // A mark is for the list with what it closes (H18).
+        const first = await m.subtreeAs(user.id, "atom.list", root.id, { limit: 1 }, undefined, [shut.id]);
+        await fails(m.subtreeAs(user.id, "atom.list", root.id, { limit: 1, after: first.next! }), "page.invalid");
+        // At most a hundred closed, given as ids.
+        await fails(m.subtreeAs(user.id, "atom.list", root.id, {}, undefined, Array.from({ length: 101 }, (_, i) => `x${i}`)), "input.invalid");
+        await fails(m.subtreeAs(user.id, "atom.list", root.id, {}, undefined, "shut" as unknown as string[]), "input.invalid");
+      }, 240_000);
+
       c.rule("P8", "asking about a permission that does not exist is an error, not a no", "new", async m => {
         const root = await c.root();
         const user = await makeUser(c);
