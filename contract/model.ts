@@ -109,6 +109,10 @@ export interface Model {
 
   /** Whether the user holds the permission (by name, such as `atom.get`) on the atom. */
   can(user_id: Id, permission: string, atom_id: Id): Promise<boolean>;
+  /** The atom whose grant list decides for this one: itself, an atom above it, or nothing. */
+  governing(atom_id: Id): Promise<Id | null>;
+  /** The atoms at or below this one that have a grant list of their own: at most `limit`. */
+  listedBelow(atom_id: Id, limit: number): Promise<Id[]>;
   /**
    * The children of `parent_id` on which the user holds the permission, in the order of their
    * names; with `also`, whether the user holds that permission too, on each of them.

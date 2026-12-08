@@ -48,7 +48,7 @@ queries:
 # The snapshot
 
 A snapshot is a set of atoms written so that it belongs to no store. The seed of Atom
-(`seed/system.yaml`: types, permissions, roles, groups, the first users) is one.
+(`seed/system.yaml`: types, permissions, roles, groups, the first users, the directory of `user/root`, and the folders and settings of signing in) is one.
 
 ```yaml
 version: 0.1.1
@@ -66,6 +66,8 @@ A place in a doc that holds the id of another atom is a reference. The type of t
 names such places in `doc.paths` (`ref: true`), and an atom can name its own in
 `config.paths`. In the file a reference holds a local id; loading puts the id of the atom
 in the store there. A reference marked `deferred: true` is filled in after every atom exists.
+The name of a grant list cannot be such a reference: a grant list keeps its name (P16), so
+the atom it names has to be loaded before it.
 
 An atom of the file is the same atom as one in the store when it has the same name under
 the same parent.

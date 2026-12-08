@@ -49,6 +49,8 @@ queries:
   - "FORMAT STEPS DERIVED RETIRED PLAN"
   - "atom table"
   - "store table mark_key"
+  - "key_fingerprint keyFingerprint setKeyFingerprint"
+  - "governing listedBelow"
   - "atom_ix_sibling atom_ix_path atom_ix_urn_one atom_ix_kind"
   - "src/kernel/testing/contend.ts"
   - "bench/targets.ts"
@@ -129,8 +131,11 @@ written against and which a store that is not in the process will need.
 | `path` | the ids from the root to the atom, joined by `/` |
 | `name`, `type`, `system` | what the doc says, repeated so that it can be found and ordered without reading the doc; the kernel writes them with every doc |
 
-`store` holds the little the store has to know about itself: today one row, the key the
-marks of pages are sealed with.
+`store` holds the little the store has to know about itself: the key the marks of pages
+are sealed with (`mark_key`), and, once a server has given it one, the fingerprint of the
+key of the installation (`key_fingerprint`, A45; `keyFingerprint` and `setKeyFingerprint`).
+An upgrade copy keeps the fingerprint and not the mark key (ST15), so that a store put back
+from a copy still knows which key is its own.
 
 Four indexes, all derived (ST3): one name among the children of one parent
 (`atom_ix_sibling`, which also lists children in the order of their names), the path

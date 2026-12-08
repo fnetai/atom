@@ -118,7 +118,7 @@ Atom signs users in by itself. A machine with Atom on it and nothing else is eno
 | session | an `atom.user.session`: when it began, when it was last used, when it ends at the latest, how the user signed in, the digest of its token | in the folder of the user under `sessions` |
 | token | an `atom.user.token`: a name, what it may do, when it ends, the digest of the token | in the folder of the user under `tokens` |
 | provider | an `atom.idp`: an OpenID issuer, the client Atom is to it, who may come in by it | under `idps` |
-| settings of sign-in | one atom, `settings/sign-in`: which ways are on, and the numbers (the idle time and the latest end of a session, the waits of A15) | under `system` |
+| settings of sign-in | one atom, `settings/sign-in`: which ways are on, and the numbers (the idle time and the latest end of a session, the waits of A15); what A12 and A32 fix is not a setting | under `settings`, under `system` |
 | start settings | what Atom is started with (A47): never in the store | the environment, or a file of Atom's owner |
 
 The folders `sign-in`, `sessions`, `tokens` and `idps` lie under `system` and are made by
@@ -231,7 +231,7 @@ as a member of `authenticated` (A3).
 | A41 | **Without a certificate Atom answers this machine only.** It listens on `127.0.0.1` and `::1`, and answers only requests whose `Host` is `localhost`, `127.0.0.1` or `[::1]` with its port, or a name the settings give: a page elsewhere that points its own name at this machine gets nothing. |
 | A42 | **Atom's own origin comes from the settings.** The origin, the relying party of passkeys and the address providers send a user back to are set, never read from `Host` or `Origin`. On this machine the default is `http://localhost:<port>`. |
 | A43 | **Plain `http` from elsewhere signs nobody in.** When the settings say that Atom answers plain `http` from other machines, only tokens are taken there; passwords, passkeys and providers are off, because a password would cross the network as it is and no browser keeps a `Secure` cookie there. Atom does not start on another address without a certificate unless a front server is named or this is said. |
-| A44 | **The ways that are on are data.** `settings/sign-in` says which ways can be used. A way that is off answers `sign_in.way_off`. Passwords and passkeys are on at the start. Registering oneself is not in this step (see below). |
+| A44 | **The ways that are on are data.** `settings/sign-in` says which ways can be used. A way that is off answers `sign_in.way_off`. Passwords, passkeys and the second step are on at the start; providers are off until the settings turn them on. Registering oneself is not in this step (see below). |
 | A45 | **A store knows its key.** The server keeps in the store a fingerprint of the key of the installation (an HMAC of a fixed text). A store that has none yet, as one made before this step, gets it at the first start of the server, with the key found then; Atom makes a key only for a store without a fingerprint that holds no ways to sign in and no sealed secrets. Another store without a fingerprint and without a key found is one whose key does not match. A store whose key cannot be found, or does not match, stops Atom from starting, with `store.key`, unless the start settings say for that one start that the key was replaced on purpose: then the passwords, the secrets of authenticator apps and the client secrets of providers in that store count as gone, and the store gets the new fingerprint. The kernel opened alone, without the server, does not read the key. |
 | A46 | **Every other failure of a sign-in is `sign_in.refused`.** A challenge that is wrong or old, a provider's answer whose state, nonce, issuer, audience, time or algorithm is not what A23 asks, an address of a domain that is not let in, and a setup code that is wrong. |
 | A47 | **What decides how Atom is reached is a start setting.** The certificate and its key, the file of the key of the installation, a replaced key, where Atom listens, the names it answers in `Host`, plain `http` from elsewhere, the front server, the origin and the other origins that may read answers (W13) are read when Atom starts, from its environment or a file of its owner, never from the store, and no request changes them. A replaced key is said for one start and is not kept. Where these rules say "the settings" of these things, they mean the start settings. |
@@ -288,9 +288,11 @@ else: no client, no exchange, no browser. Before it does anything it can ask who
   four folders of A35. That is a rule on main promising less, said here first.
 - The seed gains the folders, types and settings of this chapter, `user/root` in
   `authenticated`, and a grant list of its own for the directory of `user/root`, which the
-  seed has already (A48).
+  seed has already (A48). Done: `sign-in`, `sessions`, `tokens`, `idps` and `settings`
+  under `system`, the types of the ways, of sessions, of tokens and of providers, and
+  `settings/sign-in` with the numbers of this chapter.
 - ST2 says what a store keeps about itself: with this step also the fingerprint of the key
-  of the installation (A45).
+  of the installation (A45). Done: the kernel keeps it.
 - "The files beside the store" says that the store file alone can be moved and opens where
   it is put. With this step the server opens a moved store only with its key: given as
   `ATOM_KEY`, or as the key file moved with it to the name of its new folder (A37). The

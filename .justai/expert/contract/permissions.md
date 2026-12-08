@@ -10,7 +10,7 @@ tags:
 summary: |
   Who may do what in Atom is data: users, groups, roles, permissions and grants are atoms. An
   atom is governed by the nearest atom on its path that has a grant list, itself included, and
-  that list decides alone. Rules P1 to P20.
+  that list decides alone. Rules P1 to P22.
 
 queries:
   # Questions
@@ -39,7 +39,7 @@ queries:
   - "atom.get atom.list atom.create atom.edit atom.delete atom.share"
   - "can(user, permission, atom)"
   - "childrenAs"
-  - "rules P1 to P20"
+  - "rules P1 to P22"
   - "sealed mark"
   - "GROUP_GRANTS_LIMIT"
   - "LOOK_AT_MOST"
@@ -52,6 +52,8 @@ queries:
   - "How do I list a subtree as a user?"
   - "Can a listing say whether the user may also read each atom?"
   - "held PageAs also"
+  - "Which grant list decides for an atom?"
+  - "governing listedBelow"
   - "Can the rbac, roles, groups or permissions folder be moved or removed?"
   - "Can a grant list be renamed or moved?"
   - "members child of a group"
@@ -125,6 +127,8 @@ group the user is a member of, whose role holds the permission.
 | P18 | A permission named `atom.*` is asked of a system atom as `system.*`, and where there is no `system.*`, nobody holds it there. | new |
 | P19 | Listing as a user can say, for each atom shown, whether the user also holds a second permission. | new |
 | P20 | A subtree as a user shows the atom and what is below it that the user may see, each after the one it is in; what is not shown hides what is below it; one answer looks at ten thousand atoms at most. | new |
+| P21 | What governs an atom can be asked: the atom whose grant list decides for it, or nothing. | new |
+| P22 | The atoms at or below an atom that have a grant list of their own can be listed, at most as many as are asked for. | new |
 
 ## Listing as a user
 
@@ -193,6 +197,17 @@ whether the user is a member. Its work does not grow with the grants to users: a
 shared with ten thousand users is asked as fast as one shared with ten. And nothing that
 someone can make outside the list (atoms that look like memberships, in a folder of their
 own) is ever looked at.
+
+## What a request asks before it changes something
+
+Whoever answers requests asks the kernel more than `can` before some changes (`the-api.md`):
+whether moving an atom changes what governs it, which it does when the atom has no grant
+list of its own (`governing` of the atom, P21, is not the atom) and what governs it is not
+what governs its new parent; and whether removing an atom removes something the user may
+not remove, which is asked of each atom below it that has a grant list of its own
+(`listedBelow`, P22: who asks for one more than it wants learns whether there are more).
+Finding those atoms reads the whole subtree, however few it asks for. It asks inside the same transaction as the change, so that what it was answered still
+holds when the change is written.
 
 ## Grant lists and grants stay what and where they are
 

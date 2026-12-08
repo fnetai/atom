@@ -39,10 +39,10 @@ queries:
 
 | | Today |
 | --- | --- |
-| The contract: record, hierarchy, permissions, snapshot, as rules with tests | exists: 57 rules; the 29 taken from the old Atom pass against it |
-| The seed: the system atoms every Atom starts with (`seed/system.yaml`) | exists, taken from the old Atom |
+| The contract: record, hierarchy, permissions, snapshot, as rules with tests | exists: 59 rules; the 29 taken from the old Atom pass against it |
+| The seed: the system atoms every Atom starts with (`seed/system.yaml`) | exists: taken from the old Atom, with what step 2 rests on (the folders and settings of signing in) |
 | The oracle: the old Atom, to ask what it did | exists |
-| The kernel: atoms, hierarchy, move, the seed, permissions, on a store in the process (`src/kernel/`) | exists; all 57 rules pass on it, on macOS and on Linux, and the targets are met with a million atoms (`how-is-the-kernel-made.md`) |
+| The kernel: atoms, hierarchy, move, the seed, permissions, on a store in the process (`src/kernel/`) | exists; all 59 rules pass on it, on macOS and on Linux, and the targets are met with a million atoms (`how-is-the-kernel-made.md`) |
 | The API and sign-in | designed as rules, not built: `contract/who-is-asking.md` (A1 to A51), `contract/the-api.md` (W1 to W21) |
 | Everything after | not yet |
 
