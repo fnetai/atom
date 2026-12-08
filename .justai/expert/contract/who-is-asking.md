@@ -109,8 +109,25 @@ its default (the relying party of passkeys and where providers send a user back 
 them); of A43 where Atom may listen (what plain `http` from elsewhere takes comes with
 sign-in). A user made, changed or removed by a request about atoms keeps A3, A5 and A48
 to A50 (`changes.ts`): its membership of `authenticated`, its directory and the grants in
-its list; what A4 and A50 say of sessions, tokens and ways comes with them. How to start it
-is in `../how-do-i-start-atom.md`. Signing in, sessions and tokens are designed, not built.
+its list. Setting up and signing in with a password are built (`signin.ts`, `accounts.ts`,
+`throttle.ts`): A1 (a bearer token is always unknown, tokens are not given yet), A4, A6 to
+A15, A17, A38, A39, and A44 for passwords; A16, passkeys, the second step, providers and
+tokens are designed, not built. How to start it is in `../how-do-i-start-atom.md`.
+
+### How it is kept
+
+- A user's ways to sign in are in a folder named by its id under `sign-in`; its password is
+  the atom `password` there, of type `atom.user.password`, holding the hash.
+- A user's sessions are in a folder named by its id under `sessions`. A session is an
+  `atom.user.session` whose urn is `session/<the SHA-256 of its token, in hex>`, so that it
+  is found by the token without knowing whose it is; it holds when it began, was last used,
+  ends at the latest, how it began, and, once ended, when and why. The token is kept
+  nowhere.
+- The guard of a session against forged requests (W11) is an HMAC of the session's digest
+  with the key of the installation; a browser's change carries it as `X-Atom-Guard`, and
+  signing in and `/api/v1/me` give it.
+- The setup code and the counts of tries (A15) are kept in the process: a new start gives a
+  new code and begins the counts again.
 
 The old Atom is not the reference for this chapter. It signed nobody in itself: it took a
 token from an identity server that had to be installed beside it. What is kept from it: a

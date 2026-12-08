@@ -161,6 +161,17 @@ export type ErrorCode =
   | "method.unknown"
   | "permission.denied"
   | "request.too_large"
+  // Of signing in (who-is-asking.md).
+  | "session.ended"
+  | "session.unknown"
+  | "token.unknown"
+  | "sign_in.refused"
+  | "sign_in.too_many"
+  | "sign_in.way_off"
+  | "password.invalid"
+  | "setup.refused"
+  | "request.forged"
+  | "request.forwarded"
   | "server.failed";
 
 /** Every failure of the model has a name. Nothing fails by returning null. */

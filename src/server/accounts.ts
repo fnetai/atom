@@ -1,0 +1,200 @@
+// Ways to sign in and sessions, as atoms (who-is-asking.md): a user's ways are in a folder of
+// its own under `sign-in`, its sessions in one under `sessions`. No request about atoms
+// reaches them (W14); only the requests of signing in, which answer what A35 allows.
+
+import { AtomError, type Atom, type Id, type JsonObject } from "../../contract/model";
+import type { Kernel } from "../kernel/kernel";
+import { digestOf, keyed, newToken } from "./secrets";
+
+export const PASSWORD = "atom.user.password";
+export const SESSION = "atom.user.session";
+const USER = "atom.user";
+const DAY = 24 * 60 * 60 * 1000;
+
+/** A11: argon2id with 64 MiB of memory and two passes, Bun's own settings, named so a hash made otherwise is seen. */
+export const HASHING = { algorithm: "argon2id", memoryCost: 65536, timeCost: 2 } as const;
+const HASHED_SO = `$argon2id$v=19$m=${HASHING.memoryCost},t=${HASHING.timeCost},p=1$`;
+
+/** A13: what a sign-in that has no password to check checks, so that it takes as long as one that has. */
+let nothing: Promise<string> | null = null;
+function nothingToCheck(): Promise<string> {
+  nothing ??= Bun.password.hash(newToken(), HASHING);
+  return nothing;
+}
+
+/** The folder of a user under `sign-in` or `sessions`, made when it is first needed. */
+export function folderOf(kernel: Kernel, urn: "sign-in" | "sessions", user: Id, make: boolean): Atom | null {
+  const folder = kernel.byUrn(urn);
+  if (folder === null) throw new AtomError("store.failed", `the store has no ${urn}`);
+  const own = kernel.child(folder.id, user);
+  if (own !== null || !make) return own;
+  return kernel.create({ parent_id: folder.id, doc: { name: user, type: "atom.folder" } });
+}
+
+/** A12: at least 10 characters and at most 1,024 bytes; nothing else is asked of it. */
+export function checkPassword(password: unknown): string {
+  if (typeof password !== "string" || [...password].length < 10 || Buffer.byteLength(password) > 1024) {
+    throw new AtomError("password.invalid", "at least 10 characters and at most 1,024 bytes");
+  }
+  return password;
+}
+
+/** A11: the hash of a password; made before the transaction that keeps it, as hashing waits. */
+export function hashOf(key: Uint8Array, password: string): Promise<string> {
+  return Bun.password.hash(keyed(key, "password", password), HASHING);
+}
+
+/** A11: keeps a user's password, made or made again. */
+export function keepPassword(kernel: Kernel, user: Id, hash: string): void {
+  const folder = folderOf(kernel, "sign-in", user, true)!;
+  const doc: JsonObject = { name: "password", type: PASSWORD, hash, at: new Date().toISOString() };
+  const there = kernel.child(folder.id, "password");
+  if (there === null) kernel.create({ parent_id: folder.id, doc });
+  else kernel.update(there.id, { doc });
+}
+
+/** The user named so in `users`, or null. */
+export function userNamed(kernel: Kernel, name: string): Atom | null {
+  const users = kernel.byUrn("users");
+  if (users === null || name === "" || Buffer.byteLength(name) > 255) return null;
+  const user = kernel.child(users.id, name);
+  return user !== null && user.type === USER ? user : null;
+}
+
+/** The hash of a user's password, or null. */
+export function passwordOf(kernel: Kernel, user: Id): string | null {
+  const folder = folderOf(kernel, "sign-in", user, false);
+  const password = folder === null ? null : kernel.child(folder.id, "password");
+  return password !== null && password.type === PASSWORD && typeof password.doc.hash === "string" ? password.doc.hash : null;
+}
+
+/**
+ * A13: whether the password is the one kept. The password function runs once whatever the
+ * case: a user that is not there, switched off, or without a password is checked against
+ * nothing, and is refused all the same.
+ */
+export async function passwordHolds(key: Uint8Array, hash: string | null, password: string): Promise<boolean> {
+  const held = await Bun.password.verify(keyed(key, "password", password), hash ?? (await nothingToCheck()));
+  return held && hash !== null;
+}
+
+/** A11: a hash made with other settings is made again at the next sign-in that succeeds. */
+export function madeOtherwise(hash: string): boolean {
+  return !hash.startsWith(HASHED_SO);
+}
+
+/** A38: a way that signs in alone: a password, a passkey, a provider link. */
+export function hasWay(kernel: Kernel, user: Id): boolean {
+  const folder = folderOf(kernel, "sign-in", user, false);
+  if (folder === null) return false;
+  return kernel.children(folder.id, { limit: 1000 }).atoms.some(way => way.type === PASSWORD || way.type === "atom.user.passkey" || way.type === "atom.user.idp");
+}
+
+/** The administrators, by the members of `group/administrators`. */
+export function administrators(kernel: Kernel): Id[] {
+  const members = kernel.byUrn("group/administrators/members");
+  if (members === null) return [];
+  const found: Id[] = [];
+  let after: string | undefined;
+  do {
+    const page = kernel.children(members.id, { limit: 1000, after });
+    for (const member of page.atoms) if (kernel.get(member.name)?.type === USER) found.push(member.name);
+    after = page.next ?? undefined;
+  } while (after !== undefined);
+  return found;
+}
+
+/** A38: whether no administrator has a way to sign in. */
+export function nobodyCanSignIn(kernel: Kernel): boolean {
+  return !administrators(kernel).some(user => hasWay(kernel, user));
+}
+
+// ---- Sessions (A6 to A8) ----
+
+export interface SessionNumbers {
+  idleDays: number;
+  latestDays: number;
+}
+
+/** A7: the numbers of `settings/sign-in`, 14 and 90 days unless set. */
+export function sessionNumbers(kernel: Kernel): SessionNumbers {
+  const session = (kernel.byUrn("settings/sign-in")?.doc.session ?? {}) as JsonObject;
+  const days = (value: unknown, otherwise: number) => (typeof value === "number" && value > 0 && value <= 3650 ? value : otherwise);
+  return { idleDays: days(session.idle_days, 14), latestDays: days(session.latest_days, 90) };
+}
+
+/** A6: a session, and its token, shown once; only its digest is kept, as its urn. */
+export function makeSession(kernel: Kernel, user: Id, how: string): { token: string; session: Atom } {
+  const token = newToken();
+  const digest = digestOf(token);
+  const now = Date.now();
+  const { latestDays } = sessionNumbers(kernel);
+  const folder = folderOf(kernel, "sessions", user, true)!;
+  const session = kernel.create({
+    parent_id: folder.id,
+    doc: { name: digest.slice(0, 16), type: SESSION, began: iso(now), used: iso(now), ends: iso(now + latestDays * DAY), how },
+    urn: `session/${digest}`,
+  });
+  return { token, session };
+}
+
+export type Found = { state: "on"; user: Atom; session: Atom; digest: string } | { state: "ended" } | { state: "unknown" };
+
+/**
+ * A7, A8: the session a token is the token of. It has ended when it was ended, when it was
+ * not used for the idle time, at its latest end, or when its user is switched off; it is
+ * unknown when Atom never gave it, or its user was removed with it.
+ */
+export function sessionOf(kernel: Kernel, token: string): Found {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return { state: "unknown" };
+  const digest = digestOf(token);
+  const session = kernel.byUrn(`session/${digest}`);
+  if (session === null || session.type !== SESSION) return { state: "unknown" };
+  const folder = session.parent_id === null ? null : kernel.get(session.parent_id);
+  const owner = folder === null ? null : kernel.get(folder.name);
+  if (owner === null || owner.type !== USER) return { state: "unknown" };
+  if (typeof session.doc.ended === "string") return { state: "ended" };
+  const now = Date.now();
+  const { idleDays } = sessionNumbers(kernel);
+  const used = Date.parse(String(session.doc.used));
+  const ends = Date.parse(String(session.doc.ends));
+  if (owner.doc.off === true || !(now < ends) || !(now < used + idleDays * DAY)) return { state: "ended" };
+  return { state: "on", user: owner, session, digest };
+}
+
+/** A30: when a session was last used is written at most once a minute. */
+export function used(kernel: Kernel, session: Atom): void {
+  const now = Date.now();
+  if (now - Date.parse(String(session.doc.used)) < 60_000) return;
+  kernel.update(session.id, { doc: { ...session.doc, used: iso(now) } });
+}
+
+/** A7: a session ends; it is remembered as ended (A8). */
+export function endSession(kernel: Kernel, session: Atom, why: string): void {
+  if (typeof session.doc.ended === "string") return;
+  kernel.update(session.id, { doc: { ...session.doc, ended: iso(Date.now()), why } });
+}
+
+/** A4: every session of a user ends, as when it is switched off. */
+export function endSessionsOf(kernel: Kernel, user: Id, why: string): void {
+  const folder = folderOf(kernel, "sessions", user, false);
+  if (folder === null) return;
+  let after: string | undefined;
+  do {
+    const page = kernel.children(folder.id, { limit: 1000, after });
+    for (const session of page.atoms) if (session.type === SESSION) endSession(kernel, session, why);
+    after = page.next ?? undefined;
+  } while (after !== undefined);
+}
+
+/** A4: a user that is removed takes its ways and its sessions with it. */
+export function forgetUser(kernel: Kernel, user: Id): void {
+  for (const urn of ["sign-in", "sessions"] as const) {
+    const folder = folderOf(kernel, urn, user, false);
+    if (folder !== null) kernel.remove(folder.id);
+  }
+}
+
+function iso(time: number): string {
+  return new Date(time).toISOString();
+}

@@ -5,7 +5,8 @@
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { asModel, Kernel } from "../kernel/kernel";
 import { keyOfStore, type KeyFrom } from "./key";
-import { guest, type Asker } from "./asker";
+import type { Asker } from "./asker";
+import { askerOf, cookieNameOf, gateOf, guarded, setupCodeFor, signInRoutes } from "./signin";
 import { atomRoutes } from "./atoms";
 import { changeRoutes } from "./changes";
 import { serve, type Log, type Routes, type ServeOptions, type Serving } from "./serve";
@@ -16,8 +17,10 @@ export const SEED = new URL("../../seed/system.yaml", import.meta.url).pathname;
 
 export interface Started extends Serving {
   kernel: Kernel;
-  /** How the key was had, for the log. The key itself is kept by what needs it, never shown. */
+  /** How the key was had, for the log. */
   keyFrom: KeyFrom;
+  /** The key of the installation, for what in the process needs it; never shown, never logged. */
+  key: Buffer;
 }
 
 /**
@@ -45,12 +48,26 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     if (key.from === "memory") log.info("the store is in memory, and so is its key");
     if (key.forgotten > 0) log.info(`the key was replaced: ${key.forgotten} passwords, second steps and provider secrets are gone`);
 
-    const askerOf = options.askedBy ?? (() => guest(kernel));
-    const serving = serve(kernel, settings, log, { routes: merged(atomRoutes(kernel, askerOf), changeRoutes(kernel, askerOf), options.routes ?? {}) });
+    // The origin and the cookie are known once the port is: before any request is answered.
+    const gate = gateOf(kernel, key.key, "http://localhost:0");
+    const asking = options.askedBy ?? ((req: Request) => askerOf(gate, req));
+    const routes = merged(
+      atomRoutes(kernel, asking),
+      changeRoutes(kernel, asking, (req, asker) => guarded(gate, req, asker)),
+      signInRoutes(gate, asking),
+      options.routes ?? {},
+    );
+    const serving = serve(kernel, settings, log, { routes, cookie: () => gate.cookie });
+    gate.origin = serving.origin;
+    gate.cookie = cookieNameOf(serving.origin);
+    // A10: on this machine over http, a browser keeps cookies apart by name, not by port.
+    if (gate.cookie !== "__Host-atom-session") log.info(`the session cookie is ${gate.cookie}: other servers on localhost receive it, and can set it`);
+    setupCodeFor(gate, settings.store, log);
     return {
       ...serving,
       kernel,
       keyFrom: key.from,
+      key: key.key,
       async stop() {
         await serving.stop();
         kernel.close();
