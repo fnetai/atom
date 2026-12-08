@@ -93,6 +93,13 @@ const WHOLE_AT_A_TIME = 16;
 
 const GRANT_LIST = "atom.rbac";
 const GRANT_TO_USER = "atom.rbac.user";
+/**
+ * P17: the folders a permission is read from, found by their urns. They keep their urn,
+ * name, type and place, and are not removed: another atom in their place would decide who
+ * may do what.
+ */
+const KEPT = ["rbac", "roles", "groups", "permissions"];
+
 /** P16: the types of what says who may do what. An atom is made one of these, and stays it, where it was made. */
 const FIXED = new Set([GRANT_LIST, GRANT_TO_USER, "atom.rbac.group"]);
 
@@ -385,6 +392,9 @@ export class Kernel {
       // list keeps its name, which is the id of the atom it governs.
       if (said && said.type !== row.type && (FIXED.has(row.type) || FIXED.has(said.type))) throw fixed("is made as what it is, and stays it");
       if (said && row.type === GRANT_LIST && said.name !== row.name) throw fixed("a grant list keeps its name");
+      if (row.urn !== null && KEPT.includes(row.urn) && (urn !== row.urn || (said && (said.name !== row.name || said.type !== row.type)))) {
+        throw kept(row.urn, "keeps its urn, its name and its type");
+      }
 
       const updated: Row = {
         ...row,
@@ -425,6 +435,7 @@ export class Kernel {
       if (sibling && sibling.id !== id) throw new AtomError("atom.name_taken", row.name);
       // P16: a grant list stays under the folder of the lists, and a grant in its list.
       if (FIXED.has(row.type) && to !== row.parent_id) throw fixed("is not moved");
+      if (row.urn !== null && KEPT.includes(row.urn) && to !== row.parent_id) throw kept(row.urn, "is not moved");
 
       const path = pathUnder(parent?.path ?? null, id);
       this.#repath.run(path, row.path.length + 1, row.path, lower, upper);
@@ -440,6 +451,11 @@ export class Kernel {
     return this.#writing(() => {
       const row = this.#existing(text(id, "id"));
       const { lower, upper } = below(row.path);
+      // P17: what a permission is read from does not go, nor anything it lies in.
+      for (const urn of KEPT) {
+        const folder = this.#placeByUrn.get(urn);
+        if (folder && isAtOrUnder(folder.path, row.path)) throw kept(urn, "is not removed");
+      }
       const removed = this.#count.get(row.path, lower, upper)!.n;
 
       // P9: the grant lists of what goes, go too.
@@ -787,6 +803,10 @@ function small(said: { type: string; json: string }): void {
   if ((said.type === GRANT_TO_USER || said.type === GRANT_TO_GROUP) && Buffer.byteLength(said.json, "utf8") > GRANT_LIMIT) {
     throw new AtomError("atom.too_large", `a grant: at most ${GRANT_LIMIT} bytes as JSON`);
   }
+}
+
+function kept(urn: string, about: string): AtomError {
+  return new AtomError("atom.kept", `${urn} ${about}`);
 }
 
 function fixed(about: string): AtomError {
