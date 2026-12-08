@@ -88,6 +88,8 @@ describe("server: start settings", () => {
       { ATOM_CERT: join(folder, "no-cert.pem"), ATOM_CERT_KEY: join(folder, "no-key.pem") },
       { ATOM_PLAIN_HTTP: "maybe" },
       { ATOM_KEY_REPLACED: "please" },
+      { ATOM_KEY_REPLACED: "yes" },
+      { ATOM_KEY_REPLACED: "0123456789ABCDEF" },
       { ATOM_FRONT: "front.test" },
     ]) {
       expect(refused({ ATOM_STORE: store, ...env }).code).toBe("settings.invalid");
@@ -100,6 +102,12 @@ describe("server: start settings", () => {
     expect(refused({ ATOM_STORE: store, ATOM_CERT: join(folder, "cert.pem") }).message).toContain("goes with its key");
   });
 
+  test("A45 a replaced key is said for one store: the beginning of its fingerprint, or none", () => {
+    expect(readSettings({ ATOM_STORE: store }).keyReplaced).toBeNull();
+    expect(readSettings({ ATOM_STORE: store, ATOM_KEY_REPLACED: "none" }).keyReplaced).toBe("none");
+    expect(readSettings({ ATOM_STORE: store, ATOM_KEY_REPLACED: "0123456789abcdef" }).keyReplaced).toBe("0123456789abcdef");
+  });
+
   test("A41 a name the settings give is answered as Host carries it", () => {
     expect(readSettings({ ATOM_STORE: store, ATOM_HOSTS: "Atom.Test, atom.test:8443" }).hosts).toEqual(["atom.test", "atom.test:8443"]);
   });
@@ -109,6 +117,11 @@ describe("server: start settings", () => {
     expect(refused({ ATOM_STORE: store, ATOM_LISTEN: "192.0.2.1", ATOM_ORIGIN: "http://atom.test" }).code).toBe("settings.invalid");
     expect(readSettings({ ATOM_STORE: store, ATOM_LISTEN: "0.0.0.0", ATOM_ORIGIN: "https://atom.test", ATOM_FRONT: "127.0.0.1" }).front).toEqual(["127.0.0.1"]);
     expect(readSettings({ ATOM_STORE: store, ATOM_LISTEN: "::", ATOM_ORIGIN: "http://atom.test", ATOM_PLAIN_HTTP: "yes" }).plainHttp).toBe(true);
+    const cert = settingsFile("elsewhere.cert.pem", "certificate");
+    const key = settingsFile("elsewhere.key.pem", "key");
+    expect(readSettings({ ATOM_STORE: store, ATOM_LISTEN: "0.0.0.0", ATOM_ORIGIN: "https://atom.test", ATOM_CERT: cert, ATOM_CERT_KEY: key }).listen).toEqual(["0.0.0.0"]);
+    // An address with a zone is an address, and not this machine.
+    expect(refused({ ATOM_STORE: store, ATOM_LISTEN: "fe80::1%lo0" }).code).toBe("settings.invalid");
     // Every loopback address is this machine.
     expect(readSettings({ ATOM_STORE: store, ATOM_LISTEN: "127.0.0.2, 0:0:0:0:0:0:0:1" }).listen).toEqual(["127.0.0.2", "0:0:0:0:0:0:0:1"]);
   });

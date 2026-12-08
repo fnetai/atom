@@ -52,7 +52,11 @@ export function keyOfStore(kernel: Kernel, settings: StartSettings): KeyOfStore 
     return { key: found.key, from: found.from, fingerprinted: false, forgotten: 0 };
   }
 
-  if (settings.keyReplaced) {
+  if (settings.keyReplaced !== null) {
+    // For this store only: a value said for another store, or left behind, replaces nothing.
+    if (settings.keyReplaced !== replacing(kept)) {
+      throw new AtomError("store.key", `ATOM_KEY_REPLACED=${settings.keyReplaced} is not said for this store, whose fingerprint begins ${replacing(kept)}`);
+    }
     const had = found ?? makeKey(settings);
     let forgotten = 0;
     kernel.transaction(() => {
@@ -72,11 +76,20 @@ export function keyOfStore(kernel: Kernel, settings: StartSettings): KeyOfStore 
       kernel.setKeyFingerprint(fingerprintOf(made.key));
       return { key: made.key, from: made.from, fingerprinted: true, forgotten: 0 };
     }
-    throw new AtomError("store.key", `the store holds what was sealed with a key, has no fingerprint of it, and no key was found${where(settings)}`);
+    throw new AtomError("store.key", `the store holds what was sealed with a key, has no fingerprint of it, and no key was found${where(settings)}${toReplace(kept)}`);
   }
 
-  if (found === null) throw new AtomError("store.key", `no key was found for this store${where(settings)}`);
-  throw new AtomError("store.key", `the key ${found.from === "environment" ? "in ATOM_KEY" : `in ${settings.keyFile}`} is not the key of this store`);
+  if (found === null) throw new AtomError("store.key", `no key was found for this store${where(settings)}${toReplace(kept)}`);
+  throw new AtomError("store.key", `the key ${found.from === "environment" ? "in ATOM_KEY" : `in ${settings.keyFile}`} is not the key of this store${toReplace(kept)}`);
+}
+
+/** A45: what ATOM_KEY_REPLACED has to say for this store: the beginning of its fingerprint, or `none`. */
+export function replacing(kept: string | null): string {
+  return kept === null ? "none" : kept.slice(0, 16);
+}
+
+function toReplace(kept: string | null): string {
+  return `; a key replaced on purpose is said with ATOM_KEY_REPLACED=${replacing(kept)}, and what was sealed with the old one is gone`;
 }
 
 /** A37: the key from the environment, or from its file; null when there is none. */

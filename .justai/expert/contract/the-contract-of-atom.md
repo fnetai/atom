@@ -71,8 +71,8 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | [Permissions](permissions.md) | P1 to P22 | `contract/rules/permissions.ts` |
 | [The snapshot](the-snapshot.md) | S1 to S4 | `contract/rules/snapshot.ts` |
 | [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST17 | `src/kernel/store.test.ts` (all but ST8) |
-| [Who is asking](who-is-asking.md) | A1 to A52 | `src/server/*.test.ts` for A37, A40 to A43, A45, A47, A52; the rest with sign-in (designed, not built) |
-| [The API](the-api.md) | W1 to W21 | `src/server/serve.test.ts` for W5 (the failures answered so far) and W19; the rest with the API (designed, not built) |
+| [Who is asking](who-is-asking.md) | A1 to A52 | `src/server/*.test.ts` for A37, A40, A41, A45, A47, A52, and for A42 (the origin) and A43 (where Atom may listen) in part; the rest with sign-in (designed, not built) |
+| [The API](the-api.md) | W1 to W22 | `src/server/*.test.ts` for W5 (the failures answered so far), W19, W22, and W13 in part (`*` and `null` refused); the rest with the API (designed, not built) |
 | [The registry](the-registry.md) | G1 to G8 | with the registry |
 | [Failures](failures.md) | | |
 | [Open](open-questions.md) | what is not decided | |

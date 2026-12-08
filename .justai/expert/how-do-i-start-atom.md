@@ -10,8 +10,9 @@ summary: |
   `bun run start` starts Atom as a server. Its start settings come from the environment
   (ATOM_STORE, ATOM_PORT, ATOM_LISTEN, ATOM_HOSTS, ATOM_CERT, ...) or a JSON file of its
   owner named by ATOM_SETTINGS. On first start a store gets the seed and a key of the
-  installation, kept beside the user's config, never in the store. Without a certificate
-  Atom answers this machine only. GET /health says whether it is up.
+  installation, kept beside the user's config, never in the store. It listens on port 4280
+  of this machine unless told otherwise, answers only a Host it knows, and stops on SIGINT
+  or SIGTERM. GET /health says whether it is up.
 
 queries:
   # Questions
@@ -24,6 +25,9 @@ queries:
   - "How do I move a store to another machine?"
   - "How do I let Atom answer from another machine?"
   - "Is Atom up?"
+  - "Which port does Atom listen on?"
+  - "How do I stop Atom?"
+  - "What if the port of Atom is taken?"
 
   # Noun/keyword phrases
   - "bun run start"
@@ -39,6 +43,7 @@ queries:
   - "ATOM_FRONT ATOM_PLAIN_HTTP"
   - "~/.config/atom key file"
   - "GET /health"
+  - "port 4280"
   - "src/server"
 
   # Imperative/task forms
@@ -53,7 +58,9 @@ queries:
   - "atom: store.key: no key was found for this store"
   - "atom: store.key: the key in ATOM_KEY is not the key of this store"
   - "421 request.misdirected"
-  - "not listening on ::1"
+  - "not listening on ::1: this system has no IPv6"
+  - "settings.invalid: ::1 port 4280: Failed to start server. Is port 4280 in use?"
+  - "ATOM_KEY_REPLACED is not said for this store"
 ---
 
 # How do I start Atom?
@@ -76,7 +83,9 @@ and `SIGTERM`, after the requests it is answering.
    sealed with one, and checked against the store's fingerprint (A45). A key that cannot be
    found or does not match stops Atom with `store.key`.
 4. Atom listens. Without a certificate, on `127.0.0.1` and `::1` only; on a system without
-   IPv6 it says `not listening on ::1` and goes on with `127.0.0.1`.
+   IPv6 it says `not listening on ::1: this system has no IPv6` and goes on with
+   `127.0.0.1`. A port that is taken on either address, also by another Atom, stops it with
+   `settings.invalid`: Atom never shares its port.
 
 ## The start settings
 
@@ -99,15 +108,18 @@ in the environment and as an array in the file; yes and no as `yes`/`no` (or `tr
 | `ATOM_ORIGIN` | `origin` | Atom's own origin (A42) | `http://localhost:<port>`, `https` with a certificate; needed when Atom listens elsewhere |
 | `ATOM_ORIGINS` | `origins` | the other origins that may read answers (W13); never `*` or `null` | none |
 | `ATOM_KEY` | | the key of the installation, as 64 hex digits; Atom takes it out of its environment once read | the key file |
-| `ATOM_KEY_REPLACED` | | the key was replaced on purpose, for this one start (A45) | no |
+| `ATOM_KEY_REPLACED` | | the key was replaced on purpose, for this one start of this one store: the first 16 hex digits of the store's fingerprint, or `none`, as the refusal shows them (A45) | no |
 | `ATOM_SETTINGS` | | the file of settings | none |
 
 `ATOM_KEY` and `ATOM_KEY_REPLACED` are never in the file: a key in a file is the key file,
 and a replaced key is said for one start and not kept.
 
 Listening on an address that is not this machine's needs a certificate, a front server, or
-`ATOM_PLAIN_HTTP=yes`, and an origin; otherwise Atom does not start (A43). Over plain `http`
-from elsewhere only tokens will be taken, when sign-in is built.
+`ATOM_PLAIN_HTTP=yes`, and an origin; otherwise Atom does not start (A43). Atom answers only
+the names it knows in `Host` (below), so the name others reach it by goes in `ATOM_HOSTS`
+too, as `Host` carries it: `ATOM_ORIGIN=https://atom.example.org` and
+`ATOM_HOSTS=atom.example.org`. Over plain `http` from elsewhere only tokens will be taken,
+when sign-in is built.
 
 What `ATOM_FRONT`, `ATOM_ORIGIN` and `ATOM_ORIGINS` decide comes with sign-in and the
 requests about atoms; today they are read and checked, and Atom does not start when one of
@@ -115,7 +127,12 @@ them cannot be.
 
 ## The key of the installation
 
-32 bytes, never in the store (A37). Atom looks for it in `ATOM_KEY`, then in its file:
+32 bytes, never in the store (A37). Atom looks for it in `ATOM_KEY`, then in its file. Atom
+takes `ATOM_KEY` out of its environment once read; the system still shows the environment a
+process was started with to its own user (`ps eww`), so a key file is the better place on a
+machine others share.
+
+
 
 ```
 $XDG_CONFIG_HOME/atom/<store file name>-<16 hex digits>.key     (~/.config/atom/ without XDG_CONFIG_HOME)
@@ -123,8 +140,9 @@ $XDG_CONFIG_HOME/atom/<store file name>-<16 hex digits>.key     (~/.config/atom/
 
 The 16 hex digits are the beginning of the SHA-256 of the folder the store is in, with its
 links followed: two stores of the same name in two folders have two keys. The file holds the
-key as 64 hex digits; Atom makes it readable by its owner only, in a folder only its owner
-can open, and refuses one that others can read.
+key as 64 hex digits; Atom makes it readable by its owner only, and refuses one that others
+can read. The folder `atom` that Atom makes for it only its owner can open; a folder that was
+there already keeps what it allows.
 
 The store keeps the key's fingerprint, an HMAC of a fixed text (A45). So:
 
@@ -133,21 +151,27 @@ The store keeps the key's fingerprint, an HMAC of a fixed text (A45). So:
   copy the key file to the name of the new folder. Without it Atom does not start
   (`store.key: no key was found for this store`). The kernel opened alone, without the
   server, opens the store all the same.
-- **A key that was lost** cannot be had back. `ATOM_KEY_REPLACED=yes` starts Atom once with
-  a new key (given, or made when none is found): the passwords, the authenticator apps and
-  the client secrets of providers in the store count as gone, and the store takes the new
-  fingerprint. Passkeys, sessions and tokens stay. When the key found matches, nothing is
-  replaced and nothing is lost, whatever is said.
+- **A key that was lost** cannot be had back. The refusal says how to replace it:
+  `ATOM_KEY_REPLACED=<the first 16 hex digits of the store's fingerprint>` (`none` for a
+  store without one) starts Atom once with a new key, given, or made when none is found. The
+  passwords, the authenticator apps and the client secrets of providers in the store count
+  as gone, and the store takes the new fingerprint; passkeys, recovery codes, sessions and
+  tokens stay. The value names this store as it was: left behind in the environment, it
+  names a store that is no longer there, and stops Atom instead of replacing anything again.
+  When the key found matches, nothing is replaced and nothing is lost, whatever is said.
 
 ## Whom Atom answers
 
-Without a certificate Atom listens on this machine only, and answers a request only when its
-`Host` is `localhost`, `127.0.0.1` or `[::1]` with Atom's port, or one of `ATOM_HOSTS`
-exactly (A41). Anything else, also a request without `Host`, gets `421`
+Atom answers a request only when its `Host` is `localhost`, `127.0.0.1` or `[::1]` with
+Atom's port, or one of `ATOM_HOSTS` exactly (A41), with a certificate or without, wherever it
+listens. Anything else, also a request without `Host`, gets `421`
 `{"error":"request.misdirected"}`: a page elsewhere that points its own name at this machine
 gets nothing.
 
-Every answer is JSON, with `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+Every answer Atom gives is JSON, with `Cache-Control: no-store` and
+`X-Content-Type-Options: nosniff` (W22). Bun answers two things itself, before Atom sees the
+request and whatever its `Host`, with an empty body: `400` for a request it cannot read, and
+`413` for a body over 2.5 mebibytes.
 A path Atom has nothing at is `404 path.unknown`; a method the path does not take is
 `405 method.unknown` with `Allow`; a failure answers its name, and anything without one is
 `500 server.failed`. What it was about goes to the log, never to the answer (W5).
@@ -171,10 +195,11 @@ up and its store does not answer.
 | `src/server/start.ts` | the order of a start, and the seed (A52) |
 | `src/server/main.ts` | `bun run start` |
 
-TLS itself is not tested: Bun cannot make a certificate, and the tests bring no other tool.
+`src/server/fixtures/` holds a certificate for `localhost` made for the tests of A40, with
+its key: it vouches for nothing and is no secret.
 
 ## Related
 
 - `contract/who-is-asking.md`: A37 to A47, A52
-- `contract/the-api.md`: W5, W19, the statuses
+- `contract/the-api.md`: W5, W13, W19, W22, the statuses
 - `contract/failures.md`: `settings.invalid`, `store.key` and the names above

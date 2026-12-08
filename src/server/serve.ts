@@ -57,9 +57,13 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
   }
 
   const unmatched = guarded(req => {
-    // The path only: the rest of `req.url` is made of the `Host` the request sent.
+    // The path only: the rest of `req.url` is made of the `Host` the request sent. Bun's
+    // routes match the path as it was sent, `req.url` has it made plain (`/x/../health` is
+    // `/health`): what the routes did not match by the one is answered here by the other.
     const methods = routes[new URL(req.url).pathname];
     if (methods === undefined) return failure("path.unknown");
+    const handler = methods[req.method as keyof typeof methods] ?? (req.method === "HEAD" ? methods.GET : undefined);
+    if (handler !== undefined) return handler(req);
     const allowed = Object.keys(methods);
     if (allowed.includes("GET")) allowed.push("HEAD");
     return failure("method.unknown", { Allow: allowed.join(", ") });
@@ -68,6 +72,9 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
   const options_ = (hostname: string, port: number) => ({
     hostname,
     port,
+    // Left unsaid, Bun shares the port with another process that listens on it (macOS and
+    // Linux, Bun 1.4.5): a second Atom would take half of the requests. Said, it is refused.
+    reusePort: false,
     development: false,
     maxRequestBodySize: BODY_LIMIT,
     ...(settings.tls ? { tls: { cert: Bun.file(settings.tls.cert), key: Bun.file(settings.tls.key) } } : {}),
@@ -88,12 +95,11 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
       try {
         servers.push(Bun.serve(options_(address, port)));
       } catch (error) {
-        // A41: a system without IPv6 has no ::1. Only when nothing else was said is that let go.
-        if (settings.listenDefault && address === LOOPBACK[1] && servers.length > 0) {
-          log.info(`not listening on ${address}: ${(error as Error).message}`);
+        if (goesWithout(address, error, settings) && servers.length > 0) {
+          log.info(`not listening on ${address}: this system has no IPv6`);
           continue;
         }
-        throw error;
+        throw new AtomError("settings.invalid", `${address} port ${port}: ${(error as Error).message}`, error);
       }
     }
   } catch (error) {
@@ -112,6 +118,16 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
       await Promise.all(servers.map(server => server.stop()));
     },
   };
+}
+
+/**
+ * A41: a system without IPv6 has no ::1, and Atom goes on without it, when nothing else was
+ * said about where it listens. Any other failure, the port taken above all, stops it: who
+ * holds [::1] on Atom's port would get what a browser sends to localhost.
+ */
+export function goesWithout(address: string, error: unknown, settings: Pick<StartSettings, "listenDefault">): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return settings.listenDefault && address === LOOPBACK[1] && (code === "EADDRNOTAVAIL" || code === "EAFNOSUPPORT");
 }
 
 /** W19: whether the process is up, and whether its store answers. Nothing else. */

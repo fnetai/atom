@@ -53,7 +53,7 @@ What Atom does, as rules. Each rule has an id, one sentence, and a test with the
 | `contract/the-snapshot.md` | the file format of a set of atoms, references, the seed, loading (S1 to S4) |
 | `contract/the-store-and-its-upgrades.md` | upgrades without a schema to think about; the files beside the store, who can read it, upgrading an Atom that is running, going back; SQLite and PostgreSQL (ST1 to ST17) |
 | `contract/who-is-asking.md` | how Atom starts and whom it answers, built; designed, not built: sign-in by password, passkey and OpenID provider, a second step, sessions, tokens for programs (A1 to A52) |
-| `contract/the-api.md` | the HTTP requests, the permission each asks for, how a failure is answered (W1 to W21); built: `/health` and the failures answered before anything else |
+| `contract/the-api.md` | the HTTP requests, the permission each asks for, how a failure is answered (W1 to W22); built: `/health`, how an answer looks, and the failures answered before anything else |
 | `contract/the-registry.md` | packages, forms, flows and nodes with their versions (G1 to G8) |
 | `contract/failures.md` | the names of the failures |
 | `contract/open-questions.md` | what is not decided |

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AtomError } from "../../contract/model";
 import { Kernel } from "../kernel/kernel";
-import { fingerprintOf, keyOfStore } from "./key";
+import { fingerprintOf, keyOfStore, replacing } from "./key";
 import { readSettings, type StartSettings } from "./settings";
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { asModel } from "../kernel/kernel";
@@ -125,7 +125,14 @@ describe("server: the key of the installation", () => {
     const provider = kernel.create({ parent_id: idps.id, doc: { name: "a-provider", type: "atom.idp", client_id: "the-client", client_secret: "sealed" } }).id;
 
     const replacement = "33".repeat(32);
-    const replaced = { ...settings, key: replacement, keyReplaced: true };
+    const before = kernel.keyFingerprint();
+    // Said for another store, nothing is replaced, and nothing is forgotten.
+    expect(refusedBy(() => keyOfStore(kernel, { ...settings, key: replacement, keyReplaced: "0123456789abcdef" })).code).toBe("store.key");
+    expect(refusedBy(() => keyOfStore(kernel, { ...settings, key: replacement, keyReplaced: "none" })).code).toBe("store.key");
+    expect(kernel.get(password)).not.toBeNull();
+    expect(kernel.keyFingerprint()).toBe(before);
+
+    const replaced = { ...settings, key: replacement, keyReplaced: replacing(before) };
     const had = keyOfStore(kernel, replaced);
     expect(had.forgotten).toBe(3);
     expect(kernel.keyFingerprint()).toBe(fingerprintOf(Buffer.from(replacement, "hex")));
@@ -139,6 +146,38 @@ describe("server: the key of the installation", () => {
     const later = addWay(kernel, "atom.user.password", "a-later-password");
     expect(keyOfStore(kernel, replaced).forgotten).toBe(0);
     expect(kernel.get(later)).not.toBeNull();
+
+    // Left behind and the key lost again, it is said for a store that is no longer there.
+    expect(refusedBy(() => keyOfStore(kernel, { ...replaced, key: null })).code).toBe("store.key");
+    expect(kernel.get(later)).not.toBeNull();
+    kernel.close();
+  });
+
+  test("A45 a key replaced on purpose when none is found is made, and only then", async () => {
+    const settings = place();
+    const kernel = await seeded(settings);
+    const first = keyOfStore(kernel, settings);
+    const password = addWay(kernel, "atom.user.password", "a-password");
+    rmSync(settings.keyFile!);
+
+    const refusal = refusedBy(() => keyOfStore(kernel, settings));
+    expect(refusal.message).toContain(`ATOM_KEY_REPLACED=${replacing(kernel.keyFingerprint())}`);
+    expect(existsSync(settings.keyFile!)).toBe(false);
+
+    const had = keyOfStore(kernel, { ...settings, keyReplaced: replacing(kernel.keyFingerprint()) });
+    expect(had.from).toBe("made");
+    expect(had.key.equals(first.key)).toBe(false);
+    expect(kernel.keyFingerprint()).toBe(fingerprintOf(had.key));
+    expect(kernel.get(password)).toBeNull();
+    kernel.close();
+  });
+
+  test("A45 a provider is something sealed: a store that holds one gets no key made for it", async () => {
+    const settings = place();
+    const kernel = await seeded(settings);
+    kernel.create({ parent_id: kernel.byUrn("idps")!.id, doc: { name: "a-provider", type: "atom.idp" } });
+    expect(refusedBy(() => keyOfStore(kernel, settings)).code).toBe("store.key");
+    expect(existsSync(settings.keyFile!)).toBe(false);
     kernel.close();
   });
 

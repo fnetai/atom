@@ -2,16 +2,21 @@
 
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { AtomError } from "../../contract/model";
 import { Kernel } from "../kernel/kernel";
-import type { Log } from "./serve";
+import { goesWithout, type Log } from "./serve";
 import { readSettings } from "./settings";
-import { start, type Started } from "./start";
+import { SEED, start, type Started } from "./start";
+import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
+import { asModel } from "../kernel/kernel";
 
 const folder = realpathSync(mkdtempSync(join(tmpdir(), "atom-serve-")));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
+
+/** Whether this system has ::1: CI and Docker do, a system with IPv6 turned off does not. */
+const ipv6 = Object.values(networkInterfaces()).some(addresses => addresses?.some(address => address.address === "::1"));
 
 const lines: string[] = [];
 const log: Log = { info: line => lines.push(line), error: line => lines.push(line) };
@@ -38,6 +43,17 @@ describe("server: listening and answering", () => {
     await atom.stop();
   });
 
+  test("W22 every answer, a failure too, is JSON that nothing keeps", async () => {
+    const atom = await running();
+    for (const [path, host, method] of [["/health", `localhost:${atom.port}`, "GET"], ["/nowhere", `localhost:${atom.port}`, "GET"], ["/health", `localhost:${atom.port}`, "DELETE"], ["/health", "evil.test", "GET"]] as const) {
+      const answer = await ask(atom, path, host, { method });
+      expect(answer.headers.get("content-type")).toStartWith("application/json");
+      expect(answer.headers.get("cache-control")).toBe("no-store");
+      expect(answer.headers.get("x-content-type-options")).toBe("nosniff");
+    }
+    await atom.stop();
+  });
+
   test("W19 when the store does not answer, /health says so", async () => {
     const atom = await running();
     atom.kernel.close();
@@ -49,8 +65,52 @@ describe("server: listening and answering", () => {
 
   test("A41 without a certificate Atom listens on both loopback addresses, on one port", async () => {
     const atom = await running();
-    expect(atom.urls).toEqual([`http://127.0.0.1:${atom.port}/`, `http://[::1]:${atom.port}/`]);
-    expect((await ask(atom, "/health", `localhost:${atom.port}`, {}, "::1")).status).toBe(200);
+    if (ipv6) {
+      expect(atom.urls).toEqual([`http://127.0.0.1:${atom.port}/`, `http://[::1]:${atom.port}/`]);
+      expect((await ask(atom, "/health", `localhost:${atom.port}`, {}, "::1")).status).toBe(200);
+    } else {
+      expect(atom.urls).toEqual([`http://127.0.0.1:${atom.port}/`]);
+    }
+    await atom.stop();
+  });
+
+  test("A41 a port that is taken stops Atom, on either address, also when another Atom has it", async () => {
+    const first = await running();
+    const second = await running({ ATOM_PORT: String(first.port) }).then(() => null, error => error);
+    expect((second as AtomError).code).toBe("settings.invalid");
+    await first.stop();
+
+    // Who holds [::1] on Atom's port would get what a browser sends to localhost.
+    if (!ipv6) return;
+    const holder = Bun.serve({ hostname: "::1", port: 0, reusePort: false, fetch: () => new Response("another") });
+    try {
+      const refused = await running({ ATOM_PORT: String(holder.port) }).then(() => null, error => error);
+      expect((refused as AtomError).code).toBe("settings.invalid");
+      // Nothing of Atom stays listening on 127.0.0.1 behind it.
+      expect(await fetch(`http://127.0.0.1:${holder.port}/health`).then(() => "answered", () => "refused")).toBe("refused");
+    } finally {
+      holder.stop(true);
+    }
+  });
+
+  test("A41 only a system without IPv6, and only when nothing else was said, lets Atom go on without ::1", () => {
+    const missing = Object.assign(new Error("address not available"), { code: "EADDRNOTAVAIL" });
+    const taken = Object.assign(new Error("in use"), { code: "EADDRINUSE" });
+    expect(goesWithout("::1", missing, { listenDefault: true })).toBe(true);
+    expect(goesWithout("::1", Object.assign(new Error(), { code: "EAFNOSUPPORT" }), { listenDefault: true })).toBe(true);
+    expect(goesWithout("::1", taken, { listenDefault: true })).toBe(false);
+    expect(goesWithout("::1", missing, { listenDefault: false })).toBe(false);
+    expect(goesWithout("127.0.0.1", missing, { listenDefault: true })).toBe(false);
+  });
+
+  test("A40 with a certificate and its key Atom speaks https", async () => {
+    const fixtures = join(import.meta.dir, "fixtures");
+    const atom = await running({ ATOM_CERT: join(fixtures, "localhost.cert.pem"), ATOM_CERT_KEY: join(fixtures, "localhost.key.pem") });
+    expect(atom.urls[0]).toStartWith("https://");
+    expect(atom.origin).toBe(`https://localhost:${atom.port}`);
+    const answer = await fetch(`https://127.0.0.1:${atom.port}/health`, { headers: { host: `localhost:${atom.port}` }, tls: { rejectUnauthorized: false } });
+    expect(await answer.json()).toEqual({ up: true, store: true });
+    expect(await fetch(`http://127.0.0.1:${atom.port}/health`, { headers: { host: `localhost:${atom.port}` } }).then(() => "plain answered", () => "refused")).toBe("refused");
     await atom.stop();
   });
 
@@ -95,6 +155,14 @@ describe("server: listening and answering", () => {
     expect(posted.headers.get("allow")).toBe("GET, HEAD");
     expect(await posted.json()).toEqual({ error: "method.unknown" });
     expect((await ask(atom, "/health", undefined, { method: "HEAD" })).status).toBe(200);
+    // A path that is made plain first is answered as the plain one.
+    const socket = await Bun.connect({ hostname: "127.0.0.1", port: atom.port, socket: { data(_, data) { said += new TextDecoder().decode(data); } } });
+    let said = "";
+    socket.write(`GET /x/../health HTTP/1.1\r\nHost: localhost:${atom.port}\r\nConnection: close\r\n\r\n`);
+    for (let i = 0; i < 50 && !said.includes("}"); i++) await Bun.sleep(10);
+    socket.end();
+    expect(said).toStartWith("HTTP/1.1 200");
+    expect(said).toContain('{"up":true,"store":true}');
     await atom.stop();
   });
 
@@ -131,6 +199,28 @@ describe("server: starting", () => {
     expect(second.keyFrom).toBe("file");
     expect(second.kernel.byUrn("settings/sign-in")).toBeNull();
     await second.stop();
+  });
+
+  test("A52 the seed is loaded before the key is looked for: a start the key stops has loaded it all the same", async () => {
+    const store = join(folder, "before-key.db");
+    const kernel = Kernel.open(store);
+    await loadSnapshot(asModel(kernel), await readSnapshot(SEED));
+    kernel.remove(kernel.byUrn("settings/sign-in")!.id);
+    // Something sealed, no fingerprint, no key: the key stops this start.
+    kernel.create({ parent_id: kernel.byUrn("sign-in")!.id, doc: { name: "a-password", type: "atom.user.password" } });
+    kernel.close();
+
+    const refused = await running({ ATOM_STORE: store, XDG_CONFIG_HOME: join(folder, "config-before-key") }).then(() => null, error => error);
+    expect((refused as AtomError).code).toBe("store.key");
+    const after = Kernel.open(store);
+    expect(after.byUrn("settings/sign-in")).not.toBeNull();
+    after.close();
+  });
+
+  test("A52 the kernel opened alone does not load the seed", () => {
+    const kernel = Kernel.open(":memory:");
+    expect(kernel.children(null).atoms).toEqual([]);
+    kernel.close();
   });
 
   test("A52 a start stopped half way through the seed is finished by the next", async () => {

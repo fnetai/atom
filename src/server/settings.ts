@@ -32,8 +32,12 @@ export interface StartSettings {
   keyFile: string | null;
   /** A37: the key given in the environment, as 64 hex digits; taken out of the environment once read. */
   key: string | null;
-  /** A45: the key was replaced on purpose, for this one start. */
-  keyReplaced: boolean;
+  /**
+   * A45: the key was replaced on purpose, for this one start of this one store: the first
+   * 16 hex digits of the fingerprint the store has (which the refusal shows), or `none`
+   * for a store that has none. A value left behind names a store that is no longer there.
+   */
+  keyReplaced: string | null;
   /** A43: plain `http` from other machines is answered. */
   plainHttp: boolean;
   /** A43: the addresses of the front server, the only ones whose forwarded headers count. */
@@ -71,6 +75,9 @@ const IN_ENVIRONMENT: Record<InFile, string> = {
  * setting that cannot be is `settings.invalid`, with what was wrong.
  */
 export function readSettings(env: Environment = process.env): StartSettings {
+  // A37: out of the environment Atom gives to what it starts. Bun.spawn without `env` still
+  // passes on the environment the process was started with, so everything Atom starts is
+  // given its environment explicitly.
   const key = env.ATOM_KEY;
   delete env.ATOM_KEY;
 
@@ -100,7 +107,7 @@ export function readSettings(env: Environment = process.env): StartSettings {
   }
   if (elsewhere.length > 0 && origin === null) throw invalid("origin", "is needed when Atom listens elsewhere than this machine");
 
-  const keyReplaced = yesOrNo(env.ATOM_KEY_REPLACED ?? false, "ATOM_KEY_REPLACED");
+  const keyReplaced = readReplaced(env.ATOM_KEY_REPLACED);
   const keyFileSaid = said("key_file");
   const keyFile = keyFileSaid !== undefined ? readPath(keyFileSaid, "key_file") : store === ":memory:" ? null : defaultKeyFile(store, env);
 
@@ -200,7 +207,14 @@ function readAddress(value: string, name: string): string {
 
 export function isLoopback(address: string): boolean {
   if (isIP(address) === 4) return address.startsWith("127.");
-  if (isIP(address) === 6) return new URL(`http://[${address}]/`).hostname === "[::1]";
+  if (isIP(address) === 6) {
+    // An address with a zone (`fe80::1%lo0`) is no URL host, and is not the loopback either.
+    try {
+      return new URL(`http://[${address}]/`).hostname === "[::1]";
+    } catch {
+      return false;
+    }
+  }
   return false;
 }
 
@@ -249,6 +263,12 @@ function readOrigin(value: unknown, name: string): string {
     throw invalid(name, `${JSON.stringify(value)} is not an origin: a scheme, a host and a port`);
   }
   return url.origin;
+}
+
+function readReplaced(value: string | undefined): string | null {
+  if (value === undefined || value === "") return null;
+  if (value === "none" || /^[0-9a-f]{16}$/.test(value)) return value;
+  throw invalid("ATOM_KEY_REPLACED", "is not the beginning of the store's fingerprint (16 hex digits, as the refusal shows it) or none");
 }
 
 function list(value: unknown, name: string): string[] {

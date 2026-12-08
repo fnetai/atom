@@ -99,8 +99,8 @@ The server's own, of how Atom starts and of what it answers before a request is 
 
 | Name | When | Rule |
 | --- | --- | --- |
-| `settings.invalid` | a start setting that cannot be: no store, a port that is not one, an address that is not an IP address, a host not as `Host` carries it, an origin that is not one or is `*` or `null`, a certificate without its key, a file of settings that others can write; another address than this machine's without a certificate, a front server or plain `http` said. Atom does not start | A40 to A43, A47 |
-| `store.key` | the key of the installation cannot be found or read, is not 64 hex digits, can be read by others than its owner, or is not the key of the store. Atom does not start | A37, A45 |
+| `settings.invalid` | a start setting that cannot be: no store, a port that is not one or is taken on an address, an address that is not an IP address, a host not as `Host` carries it, an origin that is not one or is `*`, `null` or Atom's own among the others, a certificate without its key, a replaced key not said as A45 says, a file of settings that others can write or that names what is not a setting; another address than this machine's without a certificate, a front server or plain `http` said, or without an origin. Atom does not start | A40 to A43, A45, A47, W13 |
+| `store.key` | the key of the installation cannot be found or read, is not 64 hex digits, can be read by others than its owner, or is not the key of the store; a replacement said for another store, or left behind. Atom does not start | A37, A45 |
 | `request.misdirected` | a request whose `Host` is not one Atom answers to: `421` | A41 |
 | `path.unknown` | a path Atom has nothing at: `404` | W5 |
 | `method.unknown` | a method the path does not take: `405` | W5 |
