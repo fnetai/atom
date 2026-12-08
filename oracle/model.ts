@@ -174,7 +174,9 @@ export function openOracle(url: string): Model {
       return rows[0]?.permitted === true;
     },
 
-    async childrenAs(user_id, permission, parent_id, page) {
+    async childrenAs(user_id, permission, parent_id, page, also) {
+      // P19 is a rule of kind new: the old Atom answers one permission at a time.
+      if (also !== undefined) throw new Error("the old Atom does not answer a second permission (P19)");
       const { after, limit } = asked(page);
       const permission_id = await permissionId(permission);
       const rows: Row[] =
@@ -188,6 +190,11 @@ export function openOracle(url: string): Model {
                              where permission_id = ${permission_id} and user_id = ${user_id} and parent_id = ${parent_id}) seen
               where name collate "C" > ${after} order by name collate "C" limit ${limit + 1}`;
       return paged(rows.map(toAtom), limit, atom => atom.name);
+    },
+
+    async subtreeAs() {
+      // P20 is a rule of kind new: the old Atom has no such question.
+      throw new Error("the old Atom does not list a subtree as a user (P20)");
     },
 
     async close() {

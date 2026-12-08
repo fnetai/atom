@@ -32,6 +32,8 @@ queries:
   - "How do I change the format of the store?"
   - "How does Atom look at a store before it opens it?"
   - "How much work does one answer of the kernel do at most?"
+  - "How does the kernel list a subtree as a user?"
+  - "subtreeAs"
 
   # Noun/keyword phrases
   - "Kernel"
@@ -96,7 +98,7 @@ its result, not a promise.
   the name free, is the parent there, is this a cycle, is it too deep) and what it writes.
 - **Whatever is asked is answered from one state of the store.** Every read runs in one
   read transaction, and the first thing it reads there is the format of the store (ST12).
-  `can`, `childrenAs` and `subtree` each run several statements; without the transaction, a
+  `can`, `childrenAs`, `subtreeAs` and `subtree` each run several statements; without the transaction, a
   second Atom writing to the same file could change the store between two of them, and the
   answer would be one that was true in no state of the store. And a read of a single atom
   could be a read of a store that another Atom had just brought to a format this one does
@@ -158,6 +160,10 @@ the mark of the page before, so the size of the subtree does not matter to it.
 Nothing is searched by the name of the user outside the list: what someone can make
 elsewhere (atoms that look like grants or memberships) is never looked at.
 
+A permission named `atom.*` is asked of a system atom as `system.*` (P18). The one named is
+looked up when the question begins (an unknown one is refused, P8); the `system.*` beside
+it when it is first needed, and where there is none, nothing is asked of a system atom.
+
 Listing as a user does step 1 once for the parent, then looks at the children a portion at
 a time in the order of their names, without their docs, finds which of them have a list of
 their own in one more search, and asks each list once. It stops when the page is full,
@@ -167,6 +173,15 @@ all), and says where to go on: one answer does a bounded amount of work, whateve
 folder holds. What it reads of grants is bounded too: a grant is at most a kibibyte (P15). What is shown is read whole at the end, sixteen atoms at a
 time, and an atom that would take the page over its eight mebibytes is left for the next
 (H19).
+
+A subtree as a user (P20) walks the range of paths below the atom in the same way, a
+portion at a time and without docs. Each atom inherits what governs the atom it is in,
+remembered for the atoms already shown; an atom that is not shown makes the next look begin
+after everything below it, so a large part that is hidden is not looked into again. What a
+look has already read of it is passed over, and counts against the ten thousand: with large
+pages, a subtree with much that is hidden can take a few more answers. The bounds are those
+of listing children. With a second permission (P19), each
+list is asked that too, once, from the same count.
 
 These are steps in code on purpose. Written as one statement with joins, the store planned
 the same rule as a read of the whole index, and a question took longer the larger the store

@@ -170,11 +170,8 @@ Each is a rule of its own, with its test, before the API is written:
   of the API: done, as P16 (`permissions.md`). Renaming a grant list after another atom's
   id would have put that list over the other atom, which is how a user who may share their
   own folder could have made themselves an administrator.
-- **Listing as a user with a second permission:** `childrenAs` and a `subtreeAs` that say,
-  for each atom shown, whether the user also holds `atom.get`, and that bound one answer
-  as P11 does.
-- **A permission on a system atom:** whether `system.*` is asked instead of `atom.*` is
-  decided by the atom, and is cheaper and safer asked inside the kernel, from the same state.
+- **Listing as a user with a second permission:** done, as P19 and P20 (`permissions.md`).
+- **A permission on a system atom:** done, as P18.
 - **Removing as a user:** whether the user holds `atom.delete` on every atom below that has
   a grant list of its own, asked in the same transaction that removes.
 

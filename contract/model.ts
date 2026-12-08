@@ -84,6 +84,12 @@ export const GROUP_GRANTS_LIMIT = 1000;
 /** The largest doc of a grant, in bytes of its JSON: a grant says a name, a type and a role. */
 export const GRANT_LIMIT = 1024;
 
+/** A page of what a user may see. */
+export interface PageAs extends Page {
+  /** When a second permission was asked: for each atom of the page, whether the user holds that too. */
+  held?: boolean[];
+}
+
 export interface Model {
   create(atom: NewAtom, by?: Id): Promise<Atom>;
   get(id: Id): Promise<Atom | null>;
@@ -103,8 +109,16 @@ export interface Model {
 
   /** Whether the user holds the permission (by name, such as `atom.get`) on the atom. */
   can(user_id: Id, permission: string, atom_id: Id): Promise<boolean>;
-  /** The children of `parent_id` on which the user holds the permission, in the order of their names. */
-  childrenAs(user_id: Id, permission: string, parent_id: Id | null, page?: PageRequest): Promise<Page>;
+  /**
+   * The children of `parent_id` on which the user holds the permission, in the order of their
+   * names; with `also`, whether the user holds that permission too, on each of them.
+   */
+  childrenAs(user_id: Id, permission: string, parent_id: Id | null, page?: PageRequest, also?: string): Promise<PageAs>;
+  /**
+   * The atom and what is below it on which the user holds the permission, each after the one
+   * it is in; an atom that is not shown hides what is below it. With `also` as in `childrenAs`.
+   */
+  subtreeAs(user_id: Id, permission: string, id: Id, page?: PageRequest, also?: string): Promise<PageAs>;
 
   close(): Promise<void>;
 }
