@@ -28,8 +28,11 @@ queries:
   - "permission.unknown"
   - "atom.urn_taken"
   - "atom.name_invalid"
+  - "atom.type_invalid"
+  - "atom.urn_invalid"
   - "atom.too_large"
   - "atom.too_deep"
+  - "atom.too_many"
   - "atom.changed"
   - "input.invalid"
   - "page.invalid"
@@ -64,16 +67,19 @@ saying which rule was broken.
 | `atom.name_required` | a doc without a name | R3 |
 | `atom.type_required` | a doc without a type | R3 |
 | `atom.name_invalid` | a name of more than 255 bytes, or that is not well-formed text | R13 |
-| `atom.too_large` | a doc or a config of more than a mebibyte | R13 |
+| `atom.type_invalid` | a type of more than 255 bytes, or that is not well-formed text | R13 |
+| `atom.urn_invalid` | a urn of more than 255 bytes, or that is not well-formed text | R13 |
+| `atom.too_large` | a doc or a config of more than a mebibyte, or nested more than 64 levels | R13 |
 | `atom.too_deep` | a create or a move that would put an atom below level 64 | H17 |
+| `atom.too_many` | one more grant to a group in a grant list that holds a thousand | P13 |
 | `atom.cycle` | a move under itself | H11 |
 | `atom.changed` | an update that expected a revision the atom does not have | R12 |
-| `input.invalid` | something in a shape it cannot have: a doc that is not an object, an id that is not text | R14 |
+| `input.invalid` | something in a shape it cannot have, or that JSON could not hold as it is: a doc that is not an object, an id that is not text, a date in a doc; also a `wait` that is not a time, and closing an Atom in the middle of a transaction | R14, ST11, ST13 |
 | `page.invalid` | a page size that is not a whole number from 1 to 1,000, or a mark that Atom did not give for that list | H15, H18 |
 | `permission.unknown` | a permission that does not exist | P8 |
 | `store.too_new` | a store written by a newer Atom, also when it became newer while this Atom had it open | ST4, ST12 |
 | `store.busy` | another Atom is writing to the same store and did not finish in the time this one waits | ST11 |
-| `store.closed` | an operation on an Atom that was closed | |
+| `store.closed` | an operation on an Atom that was closed | ST13 |
 | `store.failed` | the store could not do what it was asked: a file that is not a store, a folder that is not there, a full disk, an upgrade step that failed. What it said is in the failure | ST5 |
 
 A read of something that is not there is `null`: that is an answer, not a failure.

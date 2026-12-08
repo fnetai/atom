@@ -62,26 +62,31 @@ queries:
 ## The roles
 
 A change is read by someone who did not write it. Each role is an agent in
-`.claude/agents/`, starts without the author's conclusions, and reports only what it
-verified, with the input that shows it.
+`.claude/agents/`, starts without the author's conclusions, changes nothing in the
+repository, and reports only what it verified.
 
 | Role | Asks | Reads a change that |
 | --- | --- | --- |
-| `atom-contract-keeper` | Is every behaviour a rule, and does its test fail when the rule is broken? It breaks the code on purpose and sees whether a test notices. | adds, changes or removes a behaviour, a rule, a failure name, or the `Model` |
-| `atom-kernel-reviewer` | Is it correct, also when two things happen at once? Does anything read a whole table or return a list nobody bounded? Does an upgrade hold? It runs two processes on one store. | touches `src/kernel/` or the format of the store |
+| `atom-contract-keeper` | Is every behaviour a rule, and does its test fail when the rule is broken? It names the broken implementation that would still pass, and tries it in a copy. | adds, changes or removes a behaviour, a rule, a failure name, or the `Model` |
+| `atom-kernel-reviewer` | Is it correct, also when two things happen at once? Does anything read a whole table or return a list nobody bounded? Does an upgrade hold? What two Atoms do at once it shows with two processes. | touches `src/kernel/` or the format of the store |
 | `atom-security-reviewer` | What can someone do or learn that they should not? Each finding comes with the calls that do it. | touches permissions, sign-in, sessions, tokens, secrets, or anything that answers a request |
 | `atom-platform-verifier` | Is every Bun API what the code takes it to be, in the installed version, on Linux and on macOS? Did anything become a dependency? | uses a Bun API that is new to the repository, or changes `package.json`, `.bun-version` or a workflow |
 | `atom-knowledge-keeper` | Is every sentence in `.justai/` true of the code, and can it be found by what someone would type? Did anything private go into a public repository? | changes what a document says, or adds something a document should say |
 
-The first time the roles read the kernel, they found what its own tests had not: a page
-mark that gave away names the user may not see, a permission answered from a mix of two
-states when a second Atom was writing, an upgrade that ran twice, and tests that a broken
-kernel passed. That is what they are for.
+A change is merged when its tests pass and what the roles found is fixed or answered.
 
 ## The tests
 
 `.github/workflows/test.yml` runs on every pull request and every push to `main`, on Linux
-and on macOS: the type check (`bun check`), `bun test`, and the measurement on a small store.
+and on macOS. To run what it runs:
+
+```sh
+bun install --frozen-lockfile
+bun run typecheck          # bun check
+bun test
+bun bench/targets.ts 3     # the measurement on a small store: 30,000 atoms
+```
+
 Bun brings its own SQLite on Linux and uses the system's on macOS, so the same tests ask two
 stores.
 

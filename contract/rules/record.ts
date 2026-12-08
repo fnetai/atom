@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import { DOC_LIMIT, NAME_LIMIT } from "../model";
+import { DOC_DEPTH, DOC_LIMIT, NAME_LIMIT } from "../model";
 import { chapter, fails, unique, type Subject } from "../rule";
 
 // .justai/expert/contract/the-record.md
@@ -130,28 +130,50 @@ export function recordRules(subject: Subject) {
       expect((await m.get(below.id))?.revision).toBe(1);
     });
 
-    c.rule("R13", "a name is well-formed text of at most 255 bytes, and a doc or a config at most a mebibyte", "new", async m => {
+    c.rule("R13", "a name, a type and a urn are well-formed text of at most 255 bytes; a doc or a config is at most a mebibyte, nested at most 64 levels", "new", async m => {
       const root = await c.root();
       const longest = "n".repeat(NAME_LIMIT);
-      expect((await m.create({ parent_id: root.id, doc: { name: longest, type: "atom" } })).name).toBe(longest);
-      await fails(m.create({ parent_id: root.id, doc: { name: longest + "n", type: "atom" } }), "atom.name_invalid");
-      // 128 letters of two bytes each are 256 bytes
-      await fails(m.create({ parent_id: root.id, doc: { name: "ü".repeat(128), type: "atom" } }), "atom.name_invalid");
+      const tooLong = longest + "n";
+      // 128 letters of two bytes each are 256 bytes, in 128 characters
+      const tooManyBytes = "ü".repeat(128);
       // half of a pair of code units is not text
-      await fails(m.create({ parent_id: root.id, doc: { name: "half-\ud800", type: "atom" } }), "atom.name_invalid");
+      const half = "half-\ud800";
 
+      expect((await m.create({ parent_id: root.id, doc: { name: longest, type: longest }, urn: unique("u").padEnd(NAME_LIMIT, "u") })).name).toBe(longest);
+      for (const bad of [tooLong, tooManyBytes, half]) {
+        await fails(m.create({ parent_id: root.id, doc: { name: bad, type: "atom" } }), "atom.name_invalid");
+        await fails(m.create({ parent_id: root.id, doc: { name: "a", type: bad } }), "atom.type_invalid");
+        await fails(m.create({ parent_id: root.id, doc: { name: "a", type: "atom" }, urn: bad }), "atom.urn_invalid");
+      }
       const atom = await m.create({ parent_id: root.id, doc: { name: "a", type: "atom" } });
-      await fails(m.update(atom.id, { doc: { name: longest + "n", type: "atom" } }), "atom.name_invalid");
+      await fails(m.update(atom.id, { doc: { name: tooLong, type: "atom" } }), "atom.name_invalid");
+      await fails(m.update(atom.id, { doc: { name: "a", type: tooLong } }), "atom.type_invalid");
+      await fails(m.update(atom.id, { urn: tooLong }), "atom.urn_invalid");
 
+      // the size is counted in bytes: this text is under the limit in characters and over it in bytes
+      const inBytes = "ü".repeat(DOC_LIMIT / 2 + 8);
       const large = "x".repeat(DOC_LIMIT);
-      await fails(m.create({ parent_id: root.id, doc: { name: "large", type: "atom", text: large } }), "atom.too_large");
-      await fails(m.create({ parent_id: root.id, doc: { name: "large", type: "atom" }, config: { text: large } }), "atom.too_large");
-      await fails(m.update(atom.id, { doc: { name: "a", type: "atom", text: large } }), "atom.too_large");
+      for (const text of [large, inBytes]) {
+        await fails(m.create({ parent_id: root.id, doc: { name: "large", type: "atom", text } }), "atom.too_large");
+        await fails(m.create({ parent_id: root.id, doc: { name: "large", type: "atom" }, config: { text } }), "atom.too_large");
+        await fails(m.update(atom.id, { doc: { name: "a", type: "atom", text } }), "atom.too_large");
+        await fails(m.update(atom.id, { config: { text } }), "atom.too_large");
+      }
       const fits = "x".repeat(DOC_LIMIT - 100);
       expect((await m.update(atom.id, { doc: { name: "a", type: "atom", text: fits } })).doc.text).toBe(fits);
+
+      // a doc is the first level; what is in it can go down to the last
+      const nested = (levels: number) => {
+        let value: unknown = "bottom";
+        for (let level = 1; level < levels; level++) value = [value];
+        return value as never;
+      };
+      expect((await m.update(atom.id, { doc: { name: "a", type: "atom", deep: nested(DOC_DEPTH) } })).name).toBe("a");
+      await fails(m.update(atom.id, { doc: { name: "a", type: "atom", deep: nested(DOC_DEPTH + 1) } }), "atom.too_large");
+      await fails(m.update(atom.id, { config: { deep: nested(DOC_DEPTH + 1) } }), "atom.too_large");
     });
 
-    c.rule("R14", "what is given in a shape it cannot have is refused by name", "new", async m => {
+    c.rule("R14", "what is given in a shape it cannot have, or that JSON could not hold as it is, is refused by name", "new", async m => {
       const root = await c.root();
       const wrong = (value: unknown) => value as never;
       await fails(m.create({ parent_id: root.id, doc: wrong(null) }), "input.invalid");
@@ -164,8 +186,21 @@ export function recordRules(subject: Subject) {
       await fails(m.create({ parent_id: root.id, doc: { name: "a", type: "atom" } }, wrong(7)), "input.invalid");
       await fails(m.get(wrong(7)), "input.invalid");
       await fails(m.update(root.id, wrong(null)), "input.invalid");
+      await fails(m.update(root.id, { config: null, expecting: wrong("1") }), "input.invalid");
+      await fails(m.update(root.id, { config: null, expecting: 1.5 }), "input.invalid");
       await fails(m.move(root.id, wrong(7)), "input.invalid");
       await fails(m.remove(wrong(null)), "input.invalid");
+
+      // R5 says a doc is kept as it was given: what JSON would change or drop is not taken
+      const doc = (extra: unknown) => ({ name: "a", type: "atom", extra }) as never;
+      for (const extra of [Number.NaN, Number.POSITIVE_INFINITY, new Date(0), undefined, 10n, () => 1, new Map(), [1, undefined]]) {
+        await fails(m.create({ parent_id: root.id, doc: doc(extra) }), "input.invalid");
+        await fails(m.create({ parent_id: root.id, doc: { name: "a", type: "atom" }, config: { extra } as never }), "input.invalid");
+      }
+      // what holds itself has no last level
+      const loop: Record<string, unknown> = { name: "a", type: "atom" };
+      loop.self = loop;
+      await fails(m.create({ parent_id: root.id, doc: loop as never }), "atom.too_large");
       expect((await m.children(root.id)).atoms).toEqual([]);
     });
 

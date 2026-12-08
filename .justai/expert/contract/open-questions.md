@@ -7,8 +7,9 @@ tags:
 
 summary: |
   What is not decided about Atom yet: what a type makes its atoms keep, whether a type can
-  change, the shape of an id, a changed seed atom, a record of changes, what happens to what
-  names a removed atom, search, and what Atom asks of a flow it runs.
+  change, the shape of an id, a changed seed atom, who made the seed atoms, a record of
+  changes, what happens to what names a removed atom, search, and what Atom asks of a flow
+  it runs.
 
 queries:
   # Questions

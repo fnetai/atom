@@ -38,7 +38,7 @@ a hierarchy the user builds, and types, permissions and the system itself kept a
 | `what-is-atom.md` | the short definition, and the idea it is built on |
 | `how-is-atom-built.md` | Bun on its built-in modules, one repository, one process; where Flownet meets Atom; the old repositories as the reference |
 | `where-is-atom-today.md` | what exists, what does not, and the order it is built in |
-| `how-is-the-kernel-made.md` | the kernel: synchronous operations, one table, a subtree as a range, permissions in a few searches, the measurements |
+| `how-is-the-kernel-made.md` | the kernel: synchronous operations that are whole, two tables, a subtree as a range, permissions in a few searches, sealed marks, the format and how it changes, the measurements |
 
 ## The contract
 
@@ -48,10 +48,10 @@ What Atom does, as rules. Each rule has an id, one sentence, and a test with the
 | --- | --- |
 | `contract/the-contract-of-atom.md` | how the rules are kept and run; old and new; where the old Atom differs |
 | `contract/the-record.md` | the atom: its fields, name and type in the doc, the urn, the count of its changes (R1 to R14) |
-| `contract/the-hierarchy.md` | parents, names, the path, move and remove, lists in pages, how deep (H1 to H18) |
-| `contract/permissions.md` | users, groups, roles and grants as atoms; the nearest grant list decides; what a page shows a user (P1 to P12) |
+| `contract/the-hierarchy.md` | parents, names, the path, move and remove, lists in pages, how deep (H1 to H19) |
+| `contract/permissions.md` | users, groups, roles and grants as atoms; the nearest grant list decides; what a page shows a user (P1 to P13) |
 | `contract/the-snapshot.md` | the file format of a set of atoms, references, the seed, loading (S1 to S4) |
-| `contract/the-store-and-its-upgrades.md` | upgrades without a schema to think about; SQLite and PostgreSQL (ST1 to ST12) |
+| `contract/the-store-and-its-upgrades.md` | upgrades without a schema to think about; SQLite and PostgreSQL (ST1 to ST13) |
 | `contract/the-registry.md` | packages, forms, flows and nodes with their versions (G1 to G8) |
 | `contract/failures.md` | the names of the failures |
 | `contract/open-questions.md` | what is not decided |

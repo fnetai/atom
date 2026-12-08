@@ -2,19 +2,21 @@
 // .justai/expert/contract/the-store-and-its-upgrades.md for the rules it keeps.
 
 import { Database } from "bun:sqlite";
-import { closeSync, fsyncSync, openSync, renameSync, rmSync } from "node:fs";
-import { dirname } from "node:path";
+import { closeSync, fsyncSync, openSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { AtomError } from "../../contract/model";
 import { nameOf } from "./failures";
+import { newKey } from "./mark";
 
 /** The format of the store this Atom writes. ST4. */
 export const FORMAT = 2;
 
 /**
- * ST5. The steps from one format to the next, by the format they lead to. A step is never
- * changed once it is on `main`; a new format is a new entry.
+ * ST5, ST7. The steps from one format to the next, by the format they lead to. A step is
+ * never changed once it is on `main`: a test keeps the fingerprint of each. A new format
+ * is a new entry.
  */
-const STEPS: Record<number, string[]> = {
+export const STEPS: Record<number, string[]> = {
   1: [
     // name, type and system repeat what the doc says, so that they can be found and
     // ordered without reading the doc. The kernel writes them with every doc. ST2, ST3.
@@ -43,15 +45,13 @@ const STEPS: Record<number, string[]> = {
      where urn is not null and rowid not in (select min(rowid) from atom where urn is not null group by urn)`,
     // What the store has to know about itself. Not atoms: nothing here is anybody's content.
     `create table store (name text primary key, value text not null) strict`,
-    // The key the marks of pages are sealed with (P11). Every Atom on this store reads the same marks.
-    `insert into store (name, value) values ('mark_key', lower(hex(randomblob(32))))`,
   ],
 };
 
 /**
- * ST3. What is derived from the atoms. It is made at every start when it is missing, and
- * an index whose name is no longer here is dropped: changing this list is not a migration.
- * Every name starts with `atom_ix_`; a changed index gets a new name.
+ * ST3. What is derived from the atoms: made when a store is opened and it is missing.
+ * Changing this list is not a migration. Every name starts with `atom_ix_`; an index that
+ * changes gets a new name, and its old name goes to RETIRED.
  */
 const DERIVED: Record<string, string> = {
   // H2, H13: one name among the children of one parent; the roots count as children of ''.
@@ -61,9 +61,16 @@ const DERIVED: Record<string, string> = {
   atom_ix_path: `create unique index atom_ix_path on atom (path)`,
   // R8, R11: a urn names one atom.
   atom_ix_urn_one: `create unique index atom_ix_urn_one on atom (urn) where urn is not null`,
-  // P3: the groups a user is a member of, without reading the grants of a list.
-  atom_ix_member: `create index atom_ix_member on atom (name) where type = 'atom.group.member'`,
+  // P3, P13: the children of one parent that are of one type, such as the grants to groups in a grant list.
+  atom_ix_kind: `create index atom_ix_kind on atom (coalesce(parent_id, ''), type, name)`,
 };
+
+/**
+ * ST3. Indexes that an earlier Atom made and this one has no use for. They are dropped.
+ * An index that is in neither list is left alone: it is of an Atom this one does not know,
+ * which may have the store open.
+ */
+const RETIRED = ["atom_ix_urn"];
 
 /** What a store is brought to when it is opened. The tests open a store with a later plan. */
 export interface Plan {
@@ -78,7 +85,7 @@ export interface StoreOptions {
   /**
    * ST10. `full` (the default): what an operation has answered is on the disk, also when
    * the power goes the moment after. `normal`: the last operations before a loss of power
-   * can be lost; the store stays whole. About two and a half times as fast for writes.
+   * can be lost; the store stays whole.
    */
   durability?: "full" | "normal";
   /**
@@ -97,14 +104,18 @@ export interface Opened {
 
 const WAIT = 5000;
 const LONGEST_WAIT = 2 ** 31 - 1;
-/** How often an upgrade starts over because another Atom changed the store while the copy was written. */
-const ATTEMPTS = 5;
 
 /** Opens the store at `file`, or one in memory for `:memory:`, and brings it to the format of the plan. */
 export function openStore(file: string, options: StoreOptions = {}): Opened {
   const plan = options.plan ?? PLAN;
   const wait = waitOf(options.wait);
   const inMemory = file === ":memory:";
+
+  // ST4: a store that is refused is looked at and left alone.
+  if (!inMemory) {
+    const found = peek(file);
+    if (found !== null && found > plan.format) throw tooNew(found, plan.format);
+  }
 
   let db: Database;
   try {
@@ -115,10 +126,8 @@ export function openStore(file: string, options: StoreOptions = {}): Opened {
 
   try {
     db.run(`PRAGMA busy_timeout = ${wait}`);
-
-    // ST4: looked at before anything is set, so that a store that is refused is left as it is.
     const found = formatOf(db);
-    if (found > plan.format) throw tooNew(file, found, plan.format);
+    if (found > plan.format) throw tooNew(found, plan.format);
 
     if (!inMemory) patiently(() => db.run("PRAGMA journal_mode = WAL"), wait);
     if (options.durability === "normal") {
@@ -129,8 +138,8 @@ export function openStore(file: string, options: StoreOptions = {}): Opened {
       db.run("PRAGMA fullfsync = ON");
     }
 
-    const copy = upgrade(db, file, plan, inMemory);
-    derive(db);
+    const copy = upgrade(db, file, plan, wait, inMemory);
+    settle(db);
     return { db, format: plan.format, copy };
   } catch (error) {
     db.close(true);
@@ -143,78 +152,118 @@ export function formatOf(db: Database): number {
   return (db.query("PRAGMA user_version").get() as { user_version: number }).user_version;
 }
 
-export function tooNew(file: string, found: number, read: number): AtomError {
-  return new AtomError("store.too_new", `${file}: the store has format ${found}; this Atom reads up to ${read}`);
+export function tooNew(found: number, read: number): AtomError {
+  return new AtomError("store.too_new", `the store has format ${found}; this Atom reads up to ${read}`);
 }
 
 /**
- * ST5, ST6. Brings the store to the format of the plan: a copy first, then every step in
- * one transaction. The format is read again inside that transaction, where no other Atom
- * can write: when another one has upgraded or changed the store since the copy was
- * written, this one starts over.
+ * ST4. The format of the store in a file, read without the right to write, so that a
+ * store that turns out to be too new was not touched. Nothing when it cannot be read this
+ * way (no file yet, or a file that can only be read by one who may write).
  */
-function upgrade(db: Database, file: string, plan: Plan, inMemory: boolean): string | null {
-  for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
-    const format = formatOf(db);
-    if (format > plan.format) throw tooNew(file, format, plan.format);
-    if (format === plan.format) return null;
+function peek(file: string): number | null {
+  let db: Database;
+  try {
+    db = new Database(file, { readonly: true });
+  } catch {
+    return null;
+  }
+  try {
+    return formatOf(db);
+  } catch {
+    return null;
+  } finally {
+    db.close(true);
+  }
+}
 
-    const copy = format > 0 && !inMemory ? `${file}.format-${format}.copy` : null;
-    // Written under a name of this attempt alone: several Atoms may be at this at once,
-    // and only the one that upgrades puts its copy in place.
-    const part = copy ? `${copy}.${Bun.randomUUIDv7()}.part` : null;
-    const seen = changesOf(db);
+/**
+ * ST5, ST6. Brings the store to the format of the plan, in one transaction: the store is
+ * taken first, so that no other Atom can write; then the format is read again, a copy of
+ * the store as it is written, and the steps run. Either all of it holds or the store is
+ * as it was. Atoms that open an older store at the same moment wait here for the first,
+ * and then find nothing left to do.
+ */
+function upgrade(db: Database, file: string, plan: Plan, wait: number, inMemory: boolean): string | null {
+  if (formatOf(db) === plan.format) return null;
 
-    let done = false;
-    try {
-      if (part) {
-        db.run("VACUUM INTO ?", [part]);
-        synced(part);
+  return db
+    .transaction((): string | null => {
+      const format = formatOf(db);
+      if (format > plan.format) throw tooNew(format, plan.format);
+      if (format === plan.format) return null;
+
+      const copy = format > 0 && !inMemory ? copyOf(file, format, wait) : null;
+      for (let next = format + 1; next <= plan.format; next++) {
+        for (const step of plan.steps[next] ?? []) db.run(step);
       }
-      done = db
-        .transaction((): boolean => {
-          if (formatOf(db) !== format || changesOf(db) !== seen) return false;
-          if (part && copy) {
-            renameSync(part, copy);
-            synced(dirname(copy));
-          }
-          for (let next = format + 1; next <= plan.format; next++) {
-            for (const step of plan.steps[next] ?? []) db.run(step);
-          }
-          db.run(`PRAGMA user_version = ${plan.format}`);
-          return true;
-        })
-        .immediate();
-    } finally {
-      // The copy is in place by its own name when the upgrade began; what is left under
-      // the name of this attempt is of no use to anyone.
-      if (part) rmSync(part, { force: true });
-    }
+      db.run(`PRAGMA user_version = ${plan.format}`);
+      return copy;
+    })
+    .immediate();
+}
 
-    if (done) return copy;
+/**
+ * ST6. Writes the store as it is next to itself, and says where. It is called by the
+ * Atom that holds the store and has not written to it yet, and it reads through a
+ * connection of its own: what it copies is the store as it was before the upgrade, and no
+ * other Atom can change that meanwhile. A copy of an earlier attempt is replaced.
+ */
+function copyOf(file: string, format: number, wait: number): string {
+  const copy = `${file}.format-${format}.copy`;
+  // Whoever holds the store is the only one writing a copy: what is left of others was left by an Atom that died.
+  const folder = dirname(file);
+  for (const name of readdirSync(folder)) {
+    if (name.startsWith(`${basename(file)}.format-`) && (name.endsWith(".part") || name.endsWith(".part-journal"))) {
+      rmSync(join(folder, name), { force: true });
+    }
   }
 
-  throw new AtomError("store.busy", `${file}: other Atoms kept changing the store while this one tried to upgrade it`);
+  const part = `${copy}.${Bun.randomUUIDv7()}.part`;
+  try {
+    const reader = new Database(file);
+    try {
+      reader.run(`PRAGMA busy_timeout = ${wait}`);
+      reader.run("VACUUM INTO ?", [part]);
+    } finally {
+      reader.close(true);
+    }
+    synced(part);
+    renameSync(part, copy);
+    synced(folder);
+  } finally {
+    rmSync(part, { force: true });
+    rmSync(`${part}-journal`, { force: true });
+  }
+  return copy;
 }
 
-/** ST3. Makes what is derived and missing, and drops what is no longer known, with the store held. */
-function derive(db: Database): void {
-  const listed = () =>
-    (db.query("select name from sqlite_master where type = 'index' and name like 'atom_ix_%'").all() as { name: string }[]).map(row => row.name);
-  const settled = (present: string[]) => present.length === Object.keys(DERIVED).length && present.every(name => name in DERIVED);
+/**
+ * ST3. What the store needs beside its atoms and can make itself: the derived indexes,
+ * and the key of its marks. Looked at first, and made with the store held, where it is
+ * looked at again: another Atom may have made it in between.
+ */
+function settle(db: Database): void {
+  const missing = () => {
+    const present = (db.query("select name from sqlite_master where type = 'index' and name like 'atom_ix_%'").all() as { name: string }[]).map(
+      row => row.name,
+    );
+    return {
+      make: Object.keys(DERIVED).filter(name => !present.includes(name)),
+      drop: RETIRED.filter(name => present.includes(name)),
+      key: db.query("select 1 from store where name = 'mark_key'").get() === null,
+    };
+  };
 
-  if (settled(listed())) return;
+  const looked = missing();
+  if (looked.make.length === 0 && looked.drop.length === 0 && !looked.key) return;
   db.transaction(() => {
-    // Read again: another Atom may have done it between the look and the lock.
-    const present = listed();
-    for (const name of present) if (!(name in DERIVED)) db.run(`drop index ${name}`);
-    for (const [name, sql] of Object.entries(DERIVED)) if (!present.includes(name)) db.run(sql);
+    const now = missing();
+    for (const name of now.drop) db.run(`drop index ${name}`);
+    for (const name of now.make) db.run(DERIVED[name]!);
+    // P11: the key the marks of pages are sealed with. Every Atom on this store reads the same marks.
+    if (now.key) db.run("insert into store (name, value) values ('mark_key', ?)", [newKey()]);
   }).immediate();
-}
-
-/** A number that changes whenever another connection has written to the store. */
-function changesOf(db: Database): number {
-  return (db.query("PRAGMA data_version").get() as { data_version: number }).data_version;
 }
 
 /** Asks the system to put a file, or a folder's list of names, on the disk. */

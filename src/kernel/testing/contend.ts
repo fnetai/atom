@@ -11,6 +11,10 @@
 //                                                            keep the permission away from the user, two writes at a time
 //   bun contend.ts <store> ask <user> <permission> <atom> <parent> <ms>
 //                                                            ask whether the user may, as often as the time allows
+//   bun contend.ts <store> pair <a> <b> <inside> <outside> <ms>
+//                                                            move two atoms into a subtree and out of it, both at once
+//   bun contend.ts <store> census <top> <a> <b> <ms>         read the subtree whole, as often as the time allows, and
+//                                                            count how often it held one of the two and not the other
 //   bun contend.ts <store> open                              open the store and close it
 //   bun contend.ts <store> upgrade                           open the store with a plan one format ahead, whose step can be counted
 
@@ -63,13 +67,44 @@ switch (mode) {
   case "fill": {
     const [parent, ms] = rest;
     let made = 0;
-    for (const end = until(ms!); Date.now() < end; ) {
-      const top = kernel.create({ parent_id: parent!, doc: { name: Bun.randomUUIDv7(), type: "atom.folder" } });
-      const mid = kernel.create({ parent_id: top.id, doc: { name: "mid", type: "atom.folder" } });
-      kernel.create({ parent_id: mid.id, doc: { name: "leaf", type: "atom" } });
-      made += 3;
+    let stopped: string | null = null;
+    try {
+      for (const end = until(ms!); Date.now() < end; ) {
+        const top = kernel.create({ parent_id: parent!, doc: { name: Bun.randomUUIDv7(), type: "atom.folder" } });
+        const mid = kernel.create({ parent_id: top.id, doc: { name: "mid", type: "atom.folder" } });
+        kernel.create({ parent_id: mid.id, doc: { name: "leaf", type: "atom" } });
+        made += 3;
+      }
+    } catch (error) {
+      // ST12: an Atom that writes when the store becomes newer than it is told so, and stops.
+      if (!(error instanceof AtomError) || error.code !== "store.too_new") throw error;
+      stopped = error.code;
     }
-    result = { made };
+    result = { made, stopped };
+    break;
+  }
+  case "pair": {
+    const [a, b, inside, outside, ms] = rest;
+    let swaps = 0;
+    for (const end = until(ms!); Date.now() < end; swaps++) {
+      const to = swaps % 2 === 0 ? inside! : outside!;
+      kernel.transaction(() => {
+        kernel.move(a!, to);
+        kernel.move(b!, to);
+      });
+    }
+    result = { swaps };
+    break;
+  }
+  case "census": {
+    const [top, a, b, ms] = rest;
+    let read = 0;
+    let torn = 0;
+    for (const end = until(ms!); Date.now() < end; read++) {
+      const ids = new Set(kernel.subtree(top!, { limit: 1000 }).atoms.map(atom => atom.id));
+      if (ids.has(a!) !== ids.has(b!)) torn++;
+    }
+    result = { read, torn };
     break;
   }
   case "hold": {

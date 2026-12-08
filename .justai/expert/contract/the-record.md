@@ -22,6 +22,8 @@ queries:
   - "Can two atoms have the same urn?"
   - "How long can the name of an atom be?"
   - "How large can a doc be?"
+  - "Can a doc hold a date or undefined?"
+  - "How deep can a doc be nested?"
 
   # Noun/keyword phrases
   - "atom record"
@@ -37,6 +39,7 @@ queries:
   - "rules R1 to R14"
   - "NAME_LIMIT"
   - "DOC_LIMIT"
+  - "DOC_DEPTH"
   - "limits of an atom"
 
   # Imperative/task forms
@@ -54,8 +57,12 @@ queries:
   - "atom.changed"
   - "my change was overwritten by someone else"
   - "atom.name_invalid"
+  - "atom.type_invalid"
+  - "atom.urn_invalid"
   - "atom.too_large"
   - "input.invalid"
+  - "a date in a doc is refused"
+  - "NaN in a doc is refused"
 ---
 
 # The record
@@ -90,8 +97,8 @@ find and order atoms without reading docs; `how-is-the-kernel-made.md`.)
 | R10 | An update moves `updated_at` forward and records who made it. | new |
 | R11 | A urn names one atom: a second atom cannot take a urn that is in use. | new |
 | R12 | An atom counts its changes, and an update that says which one it expects is refused when there has been another. | new |
-| R13 | A name is well-formed text of at most 255 bytes, and a doc or a config at most a mebibyte. | new |
-| R14 | What is given in a shape it cannot have is refused by name. | new |
+| R13 | A name, a type and a urn are well-formed text of at most 255 bytes; a doc or a config is at most a mebibyte, nested at most 64 levels. | new |
+| R14 | What is given in a shape it cannot have, or that JSON could not hold as it is, is refused by name. | new |
 
 ## Two people, one atom
 
@@ -106,8 +113,18 @@ atom that is moved, not for what is below it.
 
 | | At most |
 | --- | --- |
-| a name, a urn | 255 bytes of UTF-8, and well-formed: half of a pair of code units is not text |
-| a doc, a config | 1,048,576 bytes as JSON |
+| a name, a type, a urn | 255 bytes of UTF-8, and well-formed: half of a pair of code units is not text |
+| a doc, a config | 1,048,576 bytes as JSON, and 64 levels of lists and objects inside each other |
+
+## What a doc can hold
+
+A doc is kept as it was given (R5), so it can hold only what comes back the same: text,
+numbers that are finite, true and false, null, lists and plain objects of these. What JSON
+would change or drop is refused, not stored otherwise: a number that is not a number, a
+date, a field with no value, anything that is not plain data. A doc that holds itself has
+no last level and is refused as nested too deep.
 
 A doc is an object, a config an object or nothing, an id text. What comes in another shape
-(a doc that is a list, a parent that is a number) is `input.invalid`, not a crash.
+(a doc that is a list, a parent that is a number, an expected revision that is text) is
+`input.invalid`, not a crash.
+

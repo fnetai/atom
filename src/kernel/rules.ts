@@ -1,7 +1,7 @@
 // The rules that need no store: what may come in, what a doc has to say, what an id is,
 // what a path is.
 
-import { AtomError, DOC_LIMIT, NAME_LIMIT, PAGE, PAGE_LIMIT, type Id, type JsonObject, type PageRequest } from "../../contract/model";
+import { AtomError, DOC_DEPTH, DOC_LIMIT, NAME_LIMIT, PAGE, PAGE_LIMIT, type Id, type JsonObject, type PageRequest } from "../../contract/model";
 
 /** Ids are joined with this to make the stored path. An id never contains it. */
 export const SEPARATOR = "/";
@@ -27,37 +27,44 @@ export interface Said {
   json: string;
 }
 
-/** R2, R3, R6, R13, R14. Reads the name, the type and the system mark from a doc, or refuses it. */
+/** R2, R3, R5, R6, R13, R14. Reads the name, the type and the system mark from a doc, or refuses it. */
 export function readDoc(doc: unknown): Said {
   if (!isObject(doc)) throw new AtomError("input.invalid", "doc: an object");
   const { name, type } = doc;
   if (typeof name !== "string" || name === "") throw new AtomError("atom.name_required");
   if (typeof type !== "string" || type === "") throw new AtomError("atom.type_required");
-  if (!name.isWellFormed() || Buffer.byteLength(name, "utf8") > NAME_LIMIT) {
-    throw new AtomError("atom.name_invalid", `a name is well-formed text of at most ${NAME_LIMIT} bytes`);
-  }
-  return { name, type, system: doc.system === true, json: sized(doc, "doc") };
+  if (!fits(name)) throw new AtomError("atom.name_invalid", `a name is well-formed text of at most ${NAME_LIMIT} bytes`);
+  if (!fits(type)) throw new AtomError("atom.type_invalid", `a type is well-formed text of at most ${NAME_LIMIT} bytes`);
+  return { name, type, system: doc.system === true, json: stored(doc, "doc") };
 }
 
-/** R14. A config as it is stored: an object or nothing. */
+/** R13, R14. A config as it is stored: an object or nothing. */
 export function readConfig(config: unknown): string | null {
   if (config === null || config === undefined) return null;
   if (!isObject(config)) throw new AtomError("input.invalid", "config: an object or null");
-  return sized(config, "config");
+  return stored(config, "config");
 }
 
-/** R14. A urn: text of at most NAME_LIMIT bytes, or nothing. */
+/** R13, R14. A urn: well-formed text of at most NAME_LIMIT bytes, or nothing. */
 export function readUrn(urn: unknown): string | null {
   if (urn === null || urn === undefined) return null;
-  if (typeof urn !== "string" || urn === "" || !urn.isWellFormed() || Buffer.byteLength(urn, "utf8") > NAME_LIMIT) {
-    throw new AtomError("input.invalid", `urn: well-formed text of at most ${NAME_LIMIT} bytes, or null`);
-  }
+  if (typeof urn !== "string" || urn === "") throw new AtomError("input.invalid", "urn: text or null");
+  if (!fits(urn)) throw new AtomError("atom.urn_invalid", `a urn is well-formed text of at most ${NAME_LIMIT} bytes`);
   return urn;
 }
 
-/** R14. */
+/** R12, R14. The revision an update expects, when it says one. */
+export function readExpecting(expecting: unknown): number | null {
+  if (expecting === undefined) return null;
+  if (typeof expecting !== "number" || !Number.isInteger(expecting) || expecting < 1) {
+    throw new AtomError("input.invalid", "expecting: the revision of the atom, a whole number");
+  }
+  return expecting;
+}
+
+/** R14. An id, a name, a permission: text that is there. */
 export function text(value: unknown, what: string): string {
-  if (typeof value !== "string" || value === "") throw new AtomError("input.invalid", `${what}: text`);
+  if (typeof value !== "string" || value === "" || !value.isWellFormed()) throw new AtomError("input.invalid", `${what}: text`);
   return value;
 }
 
@@ -84,14 +91,60 @@ export function asked(page: PageRequest | undefined): { after: string | null; li
   return { after, limit };
 }
 
+/** The role a grant names, read from its doc; nothing when the doc does not say one. */
+export function roleOf(doc: string): string | null {
+  try {
+    const role = (JSON.parse(doc) as JsonObject).role_id;
+    return typeof role === "string" ? role : null;
+  } catch {
+    return null;
+  }
+}
+
 function isObject(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function sized(value: JsonObject, what: string): string {
+/** Well-formed text of at most NAME_LIMIT bytes. */
+function fits(value: string): boolean {
+  return value.isWellFormed() && Buffer.byteLength(value, "utf8") <= NAME_LIMIT;
+}
+
+/** R5, R13, R14. The JSON of a doc or a config, when it is something JSON can hold as it is and is not too large. */
+function stored(value: JsonObject, what: string): string {
+  holdable(value, what, 1);
   const json = JSON.stringify(value);
   if (Buffer.byteLength(json, "utf8") > DOC_LIMIT) throw new AtomError("atom.too_large", `${what}: at most ${DOC_LIMIT} bytes as JSON`);
   return json;
+}
+
+/**
+ * R5: what is stored is what was given. So what JSON would change or drop is refused: a
+ * number that is not finite, a date, a value that is not there, anything that is not
+ * plain data. What refers to itself is, by that, nested too deep.
+ */
+function holdable(value: unknown, what: string, level: number): void {
+  if (value === null) return;
+  switch (typeof value) {
+    case "string":
+    case "boolean":
+      return;
+    case "number":
+      if (Number.isFinite(value)) return;
+      throw new AtomError("input.invalid", `${what}: a number that JSON can hold`);
+    case "object":
+      break;
+    default:
+      throw new AtomError("input.invalid", `${what}: only what JSON can hold as it is`);
+  }
+  if (level > DOC_DEPTH) throw new AtomError("atom.too_large", `${what}: nested at most ${DOC_DEPTH} levels`);
+  if (Array.isArray(value)) {
+    for (let at = 0; at < value.length; at++) holdable(value[at], what, level + 1);
+    return;
+  }
+  const kind: unknown = Object.getPrototypeOf(value);
+  if (kind !== Object.prototype && kind !== null) throw new AtomError("input.invalid", `${what}: plain objects only`);
+  for (const key of Object.keys(value)) holdable((value as Record<string, unknown>)[key], what, level + 1);
 }
 
 /** H4. */

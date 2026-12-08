@@ -59,8 +59,9 @@ export interface Page {
   atoms: Atom[];
   /**
    * The mark to ask `after` for what follows, or null when the list has ended. A mark is
-   * made by Atom for one list and says nothing to anyone else. A page of what a user may
-   * see can be short, even empty, and not be the end: only null says so.
+   * made by Atom for one list and says nothing to anyone else. A page can be shorter than
+   * was asked for, and a page of what a user may see even empty, and not be the end: only
+   * null says so.
    */
   next: string | null;
 }
@@ -71,10 +72,15 @@ export const PAGE_LIMIT = 1000;
 
 /** How many levels an atom can be below nothing: a root is at level 1. */
 export const DEPTH_LIMIT = 64;
-/** The longest name and the longest urn, in bytes of UTF-8. */
+/** The longest name, type and urn, in bytes of UTF-8. */
 export const NAME_LIMIT = 255;
-/** The largest doc and the largest config, in bytes of their JSON. */
+/** The largest doc and the largest config, in bytes of their JSON, and how deep they can be nested. */
 export const DOC_LIMIT = 1024 * 1024;
+export const DOC_DEPTH = 64;
+/** About how many bytes of docs and configs one page holds at most; a page of large atoms is shorter. */
+export const PAGE_BYTES = 8 * 1024 * 1024;
+/** How many grants to groups one grant list can hold. */
+export const GROUP_GRANTS_LIMIT = 1000;
 
 export interface Model {
   create(atom: NewAtom, by?: Id): Promise<Atom>;
@@ -109,8 +115,11 @@ export type ErrorCode =
   | "atom.name_required"
   | "atom.type_required"
   | "atom.name_invalid"
+  | "atom.type_invalid"
+  | "atom.urn_invalid"
   | "atom.too_large"
   | "atom.too_deep"
+  | "atom.too_many"
   | "atom.cycle"
   | "atom.changed"
   | "input.invalid"
