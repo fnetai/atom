@@ -339,7 +339,7 @@ describe("server: the requests about atoms that change something", () => {
     expect(await ask("PATCH", `/api/v1/atoms/${roots.id}`, "viewer", { doc: { ...roots.doc, name: users.viewer } })).toMatchObject({ status: 403, body: { error: "permission.denied" } });
     const editors = kernel.create({ parent_id: list.id, doc: { name: users.editor!, type: "atom.rbac.user", role_id: roles.sharing! } });
     expect(await ask("PATCH", `/api/v1/atoms/${editors.id}`, "viewer", { doc: { ...editors.doc, name: users.sharer } })).toMatchObject({ status: 403, body: { error: "permission.denied" } });
-    expect(kernel.get(editors.id)!.name).toBe(users.editor);
+    expect(kernel.get(editors.id)!.name).toBe(users.editor!);
     kernel.remove(editors.id);
     expect(await ask("POST", "/api/v1/atoms", "viewer", { parent_id: list.id, doc: { name: users.editor, type: "atom.rbac.user", role_id: roles.editing } })).toMatchObject({ status: 403, body: { error: "permission.denied" } });
     // What it holds itself it may give.
