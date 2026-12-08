@@ -23,8 +23,14 @@ const server = Bun.serve({
   fetch(req) {
     const url = new URL(req.url);
     if (url.pathname === "/check") {
-      const cookies = (req.headers.get("cookie") ?? "").split(";").map(c => c.trim().split("=")[0]).filter(Boolean).sort();
-      appendFileSync(out, JSON.stringify({ host: url.host, agent: req.headers.get("user-agent"), secureContext: url.searchParams.get("secure"), cookies }) + "\n");
+      // Only the three cookies of this page: the browser may send others it keeps for localhost.
+      const cookies = (req.headers.get("cookie") ?? "").split(";").map(c => c.trim().split("=")[0]!).filter(name => name.includes("atom-")).sort();
+      const agent = req.headers.get("user-agent") ?? "";
+      const name = agent.includes("Firefox") ? "Firefox" : agent.includes("Chrome") ? "Chrome" : agent.includes("Safari") ? "Safari" : "another";
+      const version = agent.match(/(?:Firefox|Chrome|Version)\/(\d+(?:\.\d+)?)/)?.[1] ?? "";
+      const measured = new Date().toISOString().slice(0, 10);
+      const system = process.platform === "darwin" ? "macOS" : process.platform;
+      appendFileSync(out, JSON.stringify({ measured, system, browser: `${name} ${version}`, host: url.host, secureContext: url.searchParams.get("secure") === "true", atomCookiesSentBack: cookies }) + "\n");
       return new Response("ok");
     }
     const headers = new Headers({ "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });

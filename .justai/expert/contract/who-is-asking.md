@@ -13,7 +13,7 @@ summary: |
   else installed: by password, by passkey, by an OpenID provider, with a second step when the
   user has one, and by token for programs. Ways to sign in, sessions and tokens are atoms
   in folders no request reaches; secrets are kept as digests or sealed with a key that is
-  not in the store. Rules A1 to A44, designed and not built yet.
+  not in the store. Rules A1 to A46, designed and not built yet.
 
 queries:
   # Questions
@@ -35,6 +35,8 @@ queries:
   - "Why do passkeys not work on 127.0.0.1?"
   - "How is a user switched off?"
   - "Can someone take over an account through an OpenID provider?"
+  - "What happens when the key of the installation is lost?"
+  - "Can people register themselves in Atom?"
   - "What can a token do that is bound to some atoms?"
 
   # Noun/keyword phrases
@@ -50,7 +52,7 @@ queries:
   - "recovery codes"
   - "guest user"
   - "argon2id"
-  - "rules A1 to A44"
+  - "rules A1 to A46"
   - "atom.user.session"
   - "atom.user.token"
   - "atom.user.password atom.user.passkey atom.user.idp atom.user.totp atom.user.recovery"
@@ -81,6 +83,9 @@ queries:
   - "token.unknown"
   - "password.invalid"
   - "setup.refused"
+  - "store.key"
+  - "request.forwarded"
+  - "everyone has to wait after five wrong passwords behind a proxy"
   - "a request is answered as the guest"
   - "a token stopped working"
   - "nobody can sign in after a store was loaded from a snapshot"
@@ -124,8 +129,8 @@ as a member of `authenticated` (A3).
 | --- | --- |
 | A1 | **Every request is asked by one user.** By the user of the token when the request carries `Authorization: Bearer`, and then its cookie is not read; else by the user of its session cookie; else by the guest (`user/guest`). |
 | A2 | **What the guest may do is data.** A grant to the guest, or to the group `unauthenticated` it is in, makes something public. Nothing else gives the guest anything. |
-| A3 | **Every user but the guest is in `authenticated`.** A user is a member from the moment it is made, the users of the seed included. A grant to `authenticated` reaches everyone who is signed in, and every user that comes in by a provider or by registering (A22, A39). |
-| A4 | **A user who is switched off is asked by nobody.** A user is switched off by `off: true` in its doc. Switching off ends the user's sessions and tokens at once; switching back on does not bring them back. |
+| A3 | **Every user but the guest is in `authenticated`.** Atom makes the membership in the transaction that makes the user, the users of the seed included; a request cannot remove it, nor make the guest a member. A grant to `authenticated` reaches everyone who is signed in, and every user that comes in by a provider (A25). |
+| A4 | **A user who is switched off, or removed, is asked by nobody.** A user is switched off by `off: true` in its doc. Switching off ends the user's sessions and tokens at once; switching back on does not bring them back. Removing a user removes its sessions, tokens and ways to sign in with it. |
 | A5 | **A user's name and whether it is off are changed only with `system.edit` on `users`.** A user cannot rename itself to another address, or switch itself back on. |
 
 ## Sessions
@@ -133,10 +138,10 @@ as a member of `authenticated` (A3).
 | Rule | |
 | --- | --- |
 | A6 | **A session is known by a token that is shown once.** Signing in makes a session and answers with its token. Atom keeps the SHA-256 digest of the token and finds the session by that digest; the token itself is kept nowhere. |
-| A7 | **A session ends.** When the user signs out; when it was not used for the idle time (14 days unless set); at its latest end whatever its use (90 days unless set); when it is removed; when its user is switched off. |
+| A7 | **A session ends.** When the user signs out; when it was not used for the idle time (14 days unless set); at its latest end whatever its use (90 days unless set); when it is removed; when its user is switched off or removed. |
 | A8 | **An ended session is told from one that never was.** A request with the token of a session that ended answers `session.ended`, one with a token Atom never gave, or no longer remembers, `session.unknown`; both clear the cookie, and neither is answered as the guest. An ended session is remembered for 90 days. |
 | A9 | **The cookie is `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, and names no domain.** |
-| A10 | **Over TLS the cookie is `__Host-atom-session`.** On this machine over plain `http` it is `atom-session-<port>`, has no `Max-Age` (it ends with the browser), and Atom says when it starts that the other servers on `localhost` receive it: a browser does not keep cookies apart by port. (Why not `__Host-` there: the measurement below.) |
+| A10 | **When Atom's origin (A42) is `https`, the cookie is `__Host-atom-session`.** When it is `http://localhost`, the cookie is `atom-session-<port>`, has no `Max-Age` (it ends with the browser), and Atom says when it starts that the other servers on `localhost` receive it and can set it: a browser does not keep cookies apart by port. (Why not `__Host-` there: the measurement below.) |
 
 ## Passwords
 
@@ -148,7 +153,7 @@ as a member of `authenticated` (A3).
 | A14 | **At most as many password checks run at once as the machine has cores.** A try beyond that is answered `sign_in.too_many` before any work is done. |
 | A15 | **Trying is limited by the name and by the address.** Tries are counted by the name as it was typed, whether or not a user has it, and by the address (an IPv6 address by its /64). A try counts when it begins. After five failures the next try waits one second, and each failure after that doubles the wait, up to fifteen minutes: `sign_in.too_many`, with how long. A success clears the count of that name, not of the address. |
 | A16 | **The count of a name does not hold its user out.** A browser that has signed in as a user carries a mark of that, and its tries for that name are counted apart. Passkey and provider sign-ins are never held by the count of a name. |
-| A17 | **The address of a request is the one its connection came from.** A forwarded address is believed only when the connection came from a front server the settings name, and then it is the right-most address that is not that server's. No front server is named at the start. |
+| A17 | **The address of a request is the one its connection came from.** A forwarded address is believed only when the connection came from a front server the settings name, and then it is the right-most address that is not that server's. No front server is named at the start. A request that carries `Forwarded`, `X-Forwarded-For` or `X-Real-IP` on a connection from no named front server is refused with `request.forwarded`, which says that the front server has to be named. |
 
 ## Passkeys
 
@@ -156,7 +161,7 @@ as a member of `authenticated` (A3).
 | --- | --- |
 | A18 | **A passkey signs in without a name and without a password.** Only passkeys that the device can find by itself are used, so nothing is asked that tells whether a user exists. The challenge is good once and for five minutes, and is bound to the browser that asked for it (and to the user, when a passkey is being added). |
 | A19 | **A passkey is checked as WebAuthn says.** The origin and the relying party come from the settings, never from the request; the user is verified by the device; the signature is checked against the key Atom kept; a counter that is not zero has to grow, and a counter of zero is taken as a device that does not count. |
-| A20 | **A passkey needs a name, not a number.** Browsers make and use passkeys on `http://localhost` and on a name served over TLS, and never on an IP address such as `127.0.0.1`. |
+| A20 | **Passkeys are offered only where Atom's origin is a name.** `https://<name>`, or `http://localhost`; never an IP address, where browsers make no passkey (the WebAuthn standard refuses one as a domain). |
 
 ## The second step
 
@@ -193,7 +198,7 @@ as a member of `authenticated` (A3).
 | Rule | |
 | --- | --- |
 | A31 | **A token can be told from other text.** It is `atom_`, 32 bytes from the system's generator, and a check of those; one whose check fails is `token.unknown` before anything is looked up. It is shown once, and kept as its SHA-256 digest. |
-| A32 | **A token ends.** At the time given when it is made, a year after at most; when it is removed; when its user is switched off. An ended token answers `token.ended`, one never given or no longer remembered `token.unknown`. An ended token is remembered for 90 days. |
+| A32 | **A token ends.** At the time given when it is made, a year after at most; when it is removed; when its user is switched off or removed. An ended token answers `token.ended`, one never given or no longer remembered `token.unknown`. An ended token is remembered for 90 days. |
 | A33 | **A token is its user with less.** It names the permissions it may use and, when it names atoms, may use them only on those atoms and on what lies below them: every atom a request asks a permission on (both places of a move, the parent of a new atom) lies there. It needs no browser, and is asked no second step when it is used. |
 | A34 | **A token does not change how anyone signs in.** It makes no token, changes no way, and does not end sessions or tokens: those requests need a session. |
 
@@ -201,15 +206,15 @@ as a member of `authenticated` (A3).
 
 | Rule | |
 | --- | --- |
-| A35 | **Nothing secret leaves.** What is in `sign-in`, `sessions`, `tokens` and `idps` is never answered as it is: a session as when and how, a token as its name, end and last use, a way as that it is there, a provider without its secret. No secret, and no name that was typed into a sign-in that failed, is in a log or a failure. A snapshot of all atoms (ST8) leaves out what is in those four folders. |
+| A35 | **Nothing secret leaves.** What is in `sign-in`, `sessions`, `tokens` and `idps` is never answered as it is, and no list or subtree shows it: a session is shown as when and how, a token as its name, end and last use, a way as that it is there, a provider without its secret. No secret, and no name that was typed into a sign-in that failed, is in a log or a failure. A snapshot of all atoms (ST8) leaves out what is in those four folders. |
 | A36 | **What only has to be compared is a digest; what has to be read back is sealed.** A password, a token, a recovery code: a hash or a digest. The secret of an authenticator app and a provider's client secret: AES-256-GCM with the key of the installation, bound to the atom and the field it is for. |
-| A37 | **The key of the installation is not in the store.** 32 bytes from the system's generator. From `ATOM_KEY`, which Atom takes out of its environment once read so that nothing it starts inherits it; or from a file that only its owner can read, made the first time, outside the folder of the store unless the settings say where. |
+| A37 | **The key of the installation is not in the store.** 32 bytes from the system's generator. From `ATOM_KEY` (64 hex digits), which Atom takes out of its environment once read; or from the file `<name of the store file>-<the first 16 hex digits of the SHA-256 of its folder>.key` in `$XDG_CONFIG_HOME/atom`, or `~/.config/atom` when that is not set, which only its owner can read, unless the settings name another file. A store in memory has a key in memory only. Everything Atom starts is given its environment by Atom, never the one Atom has. |
 
 ## Setting up
 
 | Rule | |
 | --- | --- |
-| A38 | **While no user has a way to sign in, there is a setup code.** 128 bits from the system's generator, written to `<store>.setup`, which only its owner can read, and printed only when Atom's output is a terminal. It is good for an hour and once; a new start gives a new one. A store just made, and one loaded from a snapshot, are such stores. |
+| A38 | **While no user has a way to sign in, there is a setup code.** 128 bits from the system's generator, written to `<store>.setup` (for a store in memory, printed only), which only its owner can read, and printed only when Atom's output is a terminal. It is good for an hour and once; a new start gives a new one. A store just made, one loaded from a snapshot, and one whose key was replaced (A45) are such stores. |
 | A39 | **The setup code is taken only on this machine.** From a request that came from a loopback address with a loopback name in its `Host`; its tries count under A15. Taking it makes the first user, in the administrators and in `authenticated`, or gives an administrator a password again; it is one transaction, a second one fails with `setup.refused`, and the file is removed. |
 
 ## On this machine, and from elsewhere
@@ -220,7 +225,9 @@ as a member of `authenticated` (A3).
 | A41 | **Without a certificate Atom answers this machine only.** It listens on `127.0.0.1` and `::1`, and answers only requests whose `Host` is `localhost`, `127.0.0.1` or `[::1]` with its port, or a name the settings give: a page elsewhere that points its own name at this machine gets nothing. |
 | A42 | **Atom's own origin comes from the settings.** The origin, the relying party of passkeys and the address providers send a user back to are set, never read from `Host` or `Origin`. On this machine the default is `http://localhost:<port>`. |
 | A43 | **Plain `http` from elsewhere signs nobody in.** When the settings say that Atom answers plain `http` from other machines, only tokens are taken there; passwords, passkeys and providers are off, because a password would cross the network as it is and no browser keeps a `Secure` cookie there. Atom does not start on another address without a certificate unless a front server is named or this is said. |
-| A44 | **The ways that are on are data.** `settings/sign-in` says which ways can be used and whether someone can register themselves. A way that is off answers `sign_in.way_off`. Passwords and passkeys are on at the start; registering oneself is off, and when it is on, registering answers the same whether or not the address is a user's. |
+| A44 | **The ways that are on are data.** `settings/sign-in` says which ways can be used. A way that is off answers `sign_in.way_off`. Passwords and passkeys are on at the start. Registering oneself is not in this step (see below). |
+| A45 | **A store knows its key.** It keeps a fingerprint of the key of the installation (an HMAC of a fixed text). Atom makes a key only for a store that is new. A store whose key Atom cannot find, or whose key does not match, stops Atom with `store.key`, unless the settings say that the key was replaced on purpose: then the passwords, the secrets of authenticator apps and the client secrets of providers in that store count as gone, and the store gets the new fingerprint. |
+| A46 | **Every other failure of a sign-in is `sign_in.refused`.** A challenge that is wrong or old, a provider's answer whose state, nonce, issuer, audience, time or algorithm is not what A23 asks, an address of a domain that is not let in, and a setup code that is wrong. |
 
 ### What a browser does on this machine
 
@@ -238,6 +245,14 @@ A10). Passkeys were not measured: the WebAuthn standard refuses an IP address as
 domain of a passkey, and Chrome answers `SecurityError` on `http://127.0.0.1` (A20). Atom
 on this machine is opened as `http://localhost:<port>`.
 
+### Providers that are known
+
+Google's issuer is one value and says when an address is verified, so it can let in users
+by domain (A25). GitHub's sign-in says no address is verified, and Microsoft's common
+sign-in stands for many tenants under one pattern: with these, Atom lets in users it has
+linked (A24), and nobody new by address; a Microsoft tenant of one's own has an issuer of
+one value.
+
 ## For programs
 
 A program signs in with a token (A31 to A34): the Flownet CLI publishing from a person's
@@ -252,6 +267,7 @@ else: no client, no exchange, no browser. Before it does anything it can ask who
 | Signing in by a link or a code sent by e-mail | Atom cannot send mail yet. It comes when a flow can be the sender (step 5). |
 | Signing a person in from the command line without copying a token (the device flow) | One more way under A44, when the registry is there to publish into (step 4). |
 | Atom as the OpenID provider of the applications it serves | Applications served by Atom on its own origin use Atom's session, and so are trusted like Atom itself. Giving an application less than that, and signing in elsewhere with Atom, are for the gateway (step 5). |
+| Registering oneself | Users are named by an e-mail address, and Atom cannot send mail yet to see that an address is the registering person's. Without that, anyone could take another's address, who could then never come in by a provider (A24). It comes with mail (step 5). Until then an administrator makes users. |
 | SAML, LDAP | A provider that speaks OpenID covers them (most identity servers do). |
 | A record of who signed in when | With the record of changes (see [Open](open-questions.md)). Until then, sign-ins are in the log of the process, without the names typed. |
 
@@ -261,10 +277,11 @@ else: no client, no exchange, no browser. Before it does anything it can ask who
   four folders of A35. That is a rule on main promising less, said here first.
 - The seed gains the folders, types and settings of this chapter, and `user/root` in
   `authenticated`.
-- `contract/model.ts` and `failures.md` gain the names of this chapter: `session.ended`,
-  `session.unknown`, `token.ended`, `token.unknown`, `sign_in.refused`, `sign_in.too_many`,
-  `sign_in.step_required`, `sign_in.again`, `sign_in.way_off`, `password.invalid`,
-  `setup.refused`.
+- `contract/model.ts` and `failures.md` gain the names of this chapter and of the API, all
+  of them here: `session.ended`, `session.unknown`, `token.ended`, `token.unknown`,
+  `sign_in.refused`, `sign_in.too_many`, `sign_in.step_required`, `sign_in.again`,
+  `sign_in.way_off`, `password.invalid`, `setup.refused`, `store.key`, `request.forwarded`,
+  `permission.denied`, `request.forged`, `request.too_large`.
 
 ## Related
 
