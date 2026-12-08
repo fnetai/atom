@@ -176,7 +176,8 @@ gets nothing.
 Every answer Atom gives is JSON, with `Cache-Control: no-store` and
 `X-Content-Type-Options: nosniff` (W22). Bun answers two things itself, before Atom sees the
 request and whatever its `Host`, with an empty body: `400` for a request it cannot read, and
-`413` for a body over 2.5 mebibytes.
+`413` for a body over 10 mebibytes. A shorter body that is too long for its request is
+refused by name (`atom.too_large`, `request.too_large`).
 A path Atom has nothing at is `404 path.unknown`; a method the path does not take is
 `405 method.unknown` with `Allow`; a failure answers its name, and anything without one is
 `500 server.failed`. What it was about goes to the log, never to the answer (W5).
@@ -187,7 +188,8 @@ Besides `/health`, the requests about atoms (`contract/the-api.md`): an atom by 
 urn, a child, a root, the children, the roots and a subtree in pages, `can`, `/api/v1/me`;
 and create, update, move and remove. Until sign-in is built, every request is asked by the guest, who holds only
 what is granted to `user/guest` or to the group `unauthenticated` (A2): on a store as the
-seed makes it, that is nothing, and every atom is answered `404 atom.not_found`.
+seed makes it, that is nothing: every request that names an atom is answered
+`404 atom.not_found`, and making a root `403 permission.denied` (`system.create`).
 
 ```sh
 curl -s http://localhost:4280/api/v1/me      # {"user":{"id":"...","name":"guest"},"guest":true}
@@ -210,7 +212,7 @@ up and its store does not answer.
 | `src/server/key.ts` | finding, making and checking the key (A37, A45) |
 | `src/server/serve.ts` | `Bun.serve` on each address, the `Host` check, how an answer and a failure look |
 | `src/server/atoms.ts` | the requests about atoms that read (W1 to W4, W7, W14, W15) |
-| `src/server/changes.ts` | the requests about atoms that change something (W2 to W9, W16 to W18, W21) |
+| `src/server/changes.ts` | the requests about atoms that change something (W2 to W6, W8, W9, W14, W16 to W18, W21) |
 | `src/server/asker.ts` | who asks a request: the guest, until sign-in is built (A1) |
 | `src/server/start.ts` | the order of a start, and the seed (A52) |
 | `src/server/main.ts` | `bun run start` |

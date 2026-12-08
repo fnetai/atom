@@ -29,9 +29,10 @@ const KEPT = [
   "system", "users", "groups", "roles", "permissions", "rbac", "types", "services", "apps", "userdirs", "settings",
   "sign-in", "sessions", "tokens", "idps",
   "group/administrators", "group/administrators/members", "role/owner",
-  // A49: the directory of user/root keeps the urn the seed gives it.
-  "userdir/root",
 ] as const;
+
+/** A49: the directory of user/root keeps the urn the seed gives it; the rest of it is as any directory's. */
+const ROOT_DIRECTORY = "userdir/root";
 
 /** W18: the urns that name what Atom finds by them. */
 const ATOMS_URNS = ["type/", "role/", "group/", "user/", "permission/", "rbac/", "service/", "app/", "userdir/", "settings/"] as const;
@@ -138,6 +139,7 @@ function update(kernel: Kernel, asker: Asker, id: Id, body: JsonObject, expectin
     kept(kernel, asker, atom);
     keptMember(kernel, atom);
   }
+  if (reurned && atom.urn === ROOT_DIRECTORY) throw new AtomError("atom.kept", ROOT_DIRECTORY);
 
   const list = listOf(kernel, atom);
   if (list !== null) {

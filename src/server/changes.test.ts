@@ -152,6 +152,10 @@ describe("server: the requests about atoms that change something", () => {
     const target = (await ask("POST", at, "editor", { parent_id: docs.id, doc: { name: "to-move", type: "atom" } })).body.id;
     expect(await ask("POST", `/api/v1/atoms/${target}/move`, "editor", JSON.stringify({ parent_id: docs.id, pad: "x".repeat(65 * 1024) }))).toMatchObject({ status: 413, body: { error: "request.too_large" } });
     expect(kernel.child(docs.id, "long")).toBeNull();
+    // Longer than Bun takes at all: Bun's own 413, empty, before Atom sees it.
+    const huge = await raw(`POST ${at} HTTP/1.1\r\nHost: localhost:${atom.port}\r\nContent-Type: application/json\r\nContent-Length: ${11 * 1024 * 1024}\r\n\r\n`);
+    expect(huge).toStartWith("HTTP/1.1 413");
+    expect(huge).not.toContain("{");
   });
 
   test("W8 an update with If-Match expects that revision", async () => {
@@ -330,6 +334,8 @@ describe("server: the requests about atoms that change something", () => {
     // The administrators may, but the directory of user/root keeps the urn the seed gives it.
     const rootDirectory = kernel.byUrn("userdir/root")!;
     expect(await ask("PATCH", `/api/v1/atoms/${rootDirectory.id}`, "root", { urn: null })).toMatchObject({ status: 409, body: { error: "atom.kept" } });
+    expect(await ask("PATCH", `/api/v1/atoms/${rootDirectory.id}`, "root", { urn: "notes/root" })).toMatchObject({ status: 409, body: { error: "atom.kept" } });
+    expect((await ask("PATCH", `/api/v1/atoms/${rootDirectory.id}`, "root", { doc: { ...rootDirectory.doc, note: "the administrators may" } })).status).toBe(200);
     expect((await ask("PATCH", `/api/v1/atoms/${directory.id}`, "root", { doc: { ...directory.doc, put_away: true } })).status).toBe(200);
   });
 

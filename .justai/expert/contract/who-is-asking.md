@@ -14,7 +14,8 @@ summary: |
   user has one, and by token for programs. Ways to sign in, sessions and tokens are atoms
   in folders no request reaches; secrets are kept as digests or sealed with a key that is
   not in the store. Rules A1 to A52; how Atom starts and whom it answers is built (A37, A40,
-  A41, A45, A47, A52, and A42, A43 in part), signing in is designed and not built yet.
+  A41, A45, A47, A52, and A42, A43 in part), and what a request about atoms keeps of a user
+  (A3, A5, A48 to A50); signing in is designed and not built yet.
 
 queries:
   # Questions
@@ -312,7 +313,8 @@ else: no client, no exchange, no browser. Before it does anything it can ask who
   `sign_in.way_off`, `password.invalid`, `setup.refused`, `store.key`, `request.forwarded`,
   `permission.denied`, `request.forged`, `request.too_large`, and, for how Atom starts and
   what it answers before anything else, `settings.invalid`, `request.misdirected`,
-  `path.unknown`, `method.unknown` and `server.failed`. Done for `store.key` and those five.
+  `path.unknown`, `method.unknown` and `server.failed`. Done for `store.key`, those five,
+  `permission.denied` and `request.too_large`.
 
 ## Related
 

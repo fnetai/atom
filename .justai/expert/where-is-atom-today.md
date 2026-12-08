@@ -37,6 +37,7 @@ queries:
   - "Every atom answers 404 over HTTP"
   - "Can I read atoms over HTTP yet?"
   - "Can I create atoms over HTTP?"
+  - "Can I change atoms over HTTP yet?"
   - "I cannot start Atom"
 ---
 
