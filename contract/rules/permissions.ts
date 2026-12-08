@@ -731,16 +731,22 @@ export function permissionRules(subject: Subject) {
         expect(await m.governing(leaf.id)).toBe(inner.id);
         await m.move(leaf.id, root.id);
         expect(await m.governing(leaf.id)).toBeNull();
-        // what is not there is governed by nothing
+        // what lies under rbac named by an atom and is not a grant list governs nothing
+        const lists = (await m.byUrn("rbac"))!;
+        c.discard(await m.create({ parent_id: lists.id, doc: { name: leaf.id, type: "atom.folder" } }));
+        expect(await m.governing(leaf.id)).toBeNull();
+        // what is not there is governed by nothing, also when a grant list carries its id
         await m.remove(elsewhere.id);
         expect(await m.governing(elsewhere.id)).toBeNull();
+        c.discard(await m.create({ parent_id: lists.id, doc: { name: "no-such-atom", type: "atom.rbac" } }));
+        expect(await m.governing("no-such-atom")).toBeNull();
         // the seed's own atoms are governed by the list of system
         const system = (await m.byUrn("system"))!;
         expect(await m.governing((await m.byUrn("roles"))!.id)).toBe(system.id);
         await fails(m.governing(7 as never), "input.invalid");
       });
 
-      c.rule("P22", "the atoms at or below an atom that have a grant list of their own can be listed, as many as are asked for and one more", "new", async m => {
+      c.rule("P22", "the atoms at or below an atom that have a grant list of their own can be listed, at most as many as are asked for", "new", async m => {
         const root = await c.root();
         const user = await makeUser(c);
         const reader = await makeRole(c, ["atom.get"]);
@@ -757,9 +763,10 @@ export function permissionRules(subject: Subject) {
         expect((await m.listedBelow(root.id, 10)).sort()).toEqual([root.id, a1.id, b.id].sort());
         expect(await m.listedBelow(a.id, 10)).toEqual([a1.id]);
         expect(await m.listedBelow(a1.id, 10)).toEqual([a1.id]);
-        // as many as are asked for: one more than is wanted says that there are more
+        // at most as many as are asked for: who asks for one more than it wants learns whether there are more
         expect(await m.listedBelow(root.id, 2)).toHaveLength(2);
         await fails(m.listedBelow(root.id, 0), "input.invalid");
+        await fails(m.listedBelow(root.id, 1.5), "input.invalid");
         await fails(m.listedBelow(root.id, 10_001), "input.invalid");
         expect(await m.listedBelow("no-such-atom", 10)).toEqual([]);
       });

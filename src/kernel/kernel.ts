@@ -507,8 +507,9 @@ export class Kernel {
   }
 
   /**
-   * P22. The atoms at or below this one that have a grant list of their own, in the order of
-   * their ids: at most `limit`, so one more than is wanted says that there are more.
+   * P22. The atoms at or below this one that have a grant list of their own: at most `limit`,
+   * so who asks for one more than it wants learns whether there are more. Finding them reads
+   * the subtree whole, however few are asked for.
    */
   listedBelow(atom_id: Id, limit: number): Id[] {
     return this.#reading(() => {

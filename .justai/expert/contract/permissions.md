@@ -128,7 +128,7 @@ group the user is a member of, whose role holds the permission.
 | P19 | Listing as a user can say, for each atom shown, whether the user also holds a second permission. | new |
 | P20 | A subtree as a user shows the atom and what is below it that the user may see, each after the one it is in; what is not shown hides what is below it; one answer looks at ten thousand atoms at most. | new |
 | P21 | What governs an atom can be asked: the atom whose grant list decides for it, or nothing. | new |
-| P22 | The atoms at or below an atom that have a grant list of their own can be listed, as many as are asked for and one more. | new |
+| P22 | The atoms at or below an atom that have a grant list of their own can be listed, at most as many as are asked for. | new |
 
 ## Listing as a user
 
@@ -201,10 +201,12 @@ own) is ever looked at.
 ## What a request asks before it changes something
 
 Whoever answers requests asks the kernel more than `can` before some changes (`the-api.md`):
-whether moving an atom changes what governs it, which is asked as `governing` (P21) of the
-atom and of its new parent; and whether removing an atom removes something the user may not
-remove, which is asked of each atom below it that has a grant list of its own (`listedBelow`,
-P22). It asks inside the same transaction as the change, so that what it was answered still
+whether moving an atom changes what governs it, which it does when the atom has no grant
+list of its own (`governing` of the atom, P21, is not the atom) and what governs it is not
+what governs its new parent; and whether removing an atom removes something the user may
+not remove, which is asked of each atom below it that has a grant list of its own
+(`listedBelow`, P22: who asks for one more than it wants learns whether there are more).
+Finding those atoms reads the whole subtree, however few it asks for. It asks inside the same transaction as the change, so that what it was answered still
 holds when the change is written.
 
 ## Grant lists and grants stay what and where they are

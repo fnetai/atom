@@ -925,6 +925,10 @@ describe("kernel: store", () => {
     const mark = before.children(null, { limit: 1 }).next!;
     before.close();
     const [key] = keysIn(file);
+    // what a server keeps beside it, the fingerprint of the key of the installation, is not a secret, and stays in a copy
+    const marked = Kernel.open(file);
+    marked.setKeyFingerprint("the-fingerprint");
+    marked.close();
     const copy = `${file}.format-${PLAN.format}.copy`;
     // the key is text in the file of the store: a search of a file for it finds it when it is there
     expect(readFileSync(file).includes(Buffer.from(key!))).toBe(true);
@@ -932,6 +936,9 @@ describe("kernel: store", () => {
     // written over; Apple's SQLite writes over what is deleted in any case.
     const withoutIt = () => {
       expect(keysIn(copy)).toEqual([]);
+      const kept = new Database(copy);
+      expect((kept.query("select value from store where name = 'key_fingerprint'").get() as { value: string }).value).toBe("the-fingerprint");
+      kept.close(true);
       expect(readFileSync(copy).includes(Buffer.from(key!))).toBe(false);
     };
 

@@ -1643,18 +1643,14 @@ atoms:
         password: true
         passkey: true
         totp: true
-        provider: true
+        provider: false
       session:
         idle_days: 14
         latest_days: 90
-      password:
-        shortest: 10
       tries:
         free: 5
         first_wait_seconds: 1
         longest_wait_seconds: 900
-      token:
-        longest_days: 365
     config: null
     urn: settings/sign-in
     dependsOn:
