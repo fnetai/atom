@@ -250,8 +250,12 @@ export class Kernel {
         }
       });
     } catch (error) {
+      // What comes out here is their error, as it came or with a name put on it on the
+      // way; or, when undoing the transaction failed too, the failure of the store, which
+      // is the one to show.
       const own = theirs as { error: unknown } | null;
-      throw own === null ? error : own.error;
+      if (own !== null && (error === own.error || (error instanceof AtomError && error.cause === own.error))) throw own.error;
+      throw error;
     }
   }
 

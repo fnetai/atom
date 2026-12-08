@@ -25,6 +25,8 @@ queries:
   - "Why does the kernel use bun:sqlite and not Bun.SQL?"
   - "How fast is the kernel of Atom?"
   - "How do I run several operations of Atom as one?"
+  - "What does kernel.transaction throw when my own code throws inside it?"
+  - "How does an error of SQLite become a failure of Atom?"
   - "How is the mark of a page made?"
   - "Which version of SQLite does Atom need?"
   - "How do I change the format of the store?"

@@ -193,8 +193,10 @@ is changed and no copy is made. The atom is put right with the Atom of the older
 and the upgrade is tried again. No Atom of format 1 was ever released, and a store written
 through the Atom of this format cannot come to hold any of it.
 
-The ids, the sizes, the levels and the grants are each asked in one read of the table;
-whether each atom lies under its parent, in one read with a look at the parent of each. The docs
+The ids, the sizes, the levels and the size of a grant are each asked in one read of the
+table; whether each atom lies under its parent, in one read with a look at the parent of
+each; how many grants to groups a list has, in one read of the grants with a look at the
+list of each. The docs
 are then read once, each the way the kernel reads a doc when it is given one (R2, R3, R13,
 R14), and not by the store's own reader of JSON, which does not read every doc as the
 kernel does. Only a store of format 1 is asked: from format 2 on, nothing that breaks

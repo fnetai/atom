@@ -79,6 +79,11 @@ describe("kernel: failures", () => {
       }
       expect(caught).toBe(mine);
     }
+    // and outside a transaction too, what does not carry a code of the store is not given a name
+    for (const code of ["ECONNREFUSED", "ENOENT", "EMINE", "ERR_INVALID_ARG_TYPE"]) {
+      const other = Object.assign(new Error("not of the store"), { code, syscall: "open" });
+      expect(nameOf(other)).toBe(other);
+    }
     // while what an operation of the kernel fails with, inside the same work, has its name
     expect(() => kernel.transaction(() => kernel.update("nothing-here", { config: null }))).toThrow("atom.not_found");
     expect(kernel.child(null, "undone")).toBeNull();

@@ -126,14 +126,17 @@ that is there and not listed, a list that carries something beside its items or 
 kind of its own, anything that is not plain data. A doc that holds itself has no last
 level and is refused as nested too deep.
 
-Atom does not take a doc at its word. It looks at what it was given, writes it down as
-JSON, reads that back, and compares the two; the name, the type and the size are taken
-from what was read back. So what is stored is always what the name and the type of the
-atom were read from, whatever the value does. One from code in the same process that
-writes itself down as something else is refused. One that shows one thing at one look and
-another at the next is refused when the first look shows something a doc cannot hold, or
-when the comparison finds it different from what was written down; otherwise it is stored
-as what was written down. The same holds for a config.
+Atom does not take a doc at its word. It takes three looks: one to see that everything in
+it is something a doc can hold, one to write it down as JSON, and one to compare what was
+written down, read back, with the doc. The name, the type and the size are taken from what
+was written down. So what is stored is always what the name and the type of the atom were
+read from, whatever the value does.
+
+A value from code in the same process can show something else at each look. It is refused
+when the first look shows something a doc cannot hold; when it cannot be written down, or
+what is written down is too large or nested too deep; or when the comparison finds what
+was written down different from the doc. Otherwise what was written down is stored. The
+same holds for a config.
 
 A doc is an object, a config an object or nothing, an id text. What comes in another shape
 (a doc that is a list, a parent that is a number, an expected revision that is text) is

@@ -282,6 +282,28 @@ export function recordRules(subject: Subject) {
         },
       };
       await fails(m.create({ parent_id: root.id, doc: deepening as never }), "atom.too_large");
+      // and one that throws when it is looked at, at whichever look, cannot be held
+      for (let fine = 0; fine < 4; fine++) {
+        let asked = 0;
+        const throwing = {
+          name: "a",
+          type: "atom",
+          get field() {
+            if (asked++ >= fine) throw new Error("not to be looked at");
+            return "fine";
+          },
+        };
+        let caught: unknown;
+        try {
+          await m.create({ parent_id: root.id, doc: throwing as never });
+        } catch (error) {
+          caught = error;
+        }
+        // refused by name, or taken when it never threw at a look Atom took
+        if (caught !== undefined) await fails(Promise.reject(caught), "input.invalid");
+        else await m.remove((await m.child(root.id, "a"))!.id);
+      }
+      await fails(m.create({ parent_id: root.id, doc: { name: "a", type: "atom", get field(): string { throw new Error("never"); } } as never }), "input.invalid");
       // R2 holds whatever a doc shows at which look: one that says one name for a while
       // and another from then on is refused, or is an atom whose name is the one its doc says.
       for (let steady = 1; steady <= 8; steady++) {

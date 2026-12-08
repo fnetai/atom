@@ -128,7 +128,13 @@ function fits(value: string): boolean {
  * refused. What is read back is plain data, and it is what the limits are measured on.
  */
 function stored(value: JsonObject, what: string): { value: JsonObject; json: string } {
-  holdable(value, what, 1);
+  const unheld = () => new AtomError("input.invalid", `${what}: only what JSON can hold as it is`);
+  try {
+    holdable(value, what, 1);
+  } catch (error) {
+    // What a value throws when it is looked at is not a failure of its own: the value cannot be held.
+    throw error instanceof AtomError ? error : unheld();
+  }
   let json: string;
   try {
     json = JSON.stringify(value);
@@ -141,7 +147,13 @@ function stored(value: JsonObject, what: string): { value: JsonObject; json: str
   const back: unknown = JSON.parse(json);
   if (!isObject(back)) throw new AtomError("input.invalid", `${what}: an object`);
   nested(back, what, 1);
-  if (!Bun.deepEquals(back, value, true)) throw new AtomError("input.invalid", `${what}: only what JSON can hold as it is`);
+  let same: boolean;
+  try {
+    same = Bun.deepEquals(back, value, true);
+  } catch {
+    throw unheld();
+  }
+  if (!same) throw unheld();
   return { value: back, json };
 }
 
