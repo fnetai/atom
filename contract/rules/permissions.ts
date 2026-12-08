@@ -833,7 +833,24 @@ export function permissionRules(subject: Subject) {
         // A mark is for the list with what it closes (H18).
         const first = await m.subtreeAs(user.id, "atom.list", root.id, { limit: 1 }, undefined, [shut.id]);
         await fails(m.subtreeAs(user.id, "atom.list", root.id, { limit: 1, after: first.next! }), "page.invalid");
-        // At most a hundred closed, given as ids.
+        // Each look stops at a closed atom: eleven closed, with a thousand atoms below each, do
+        // not use up what one answer looks at.
+        const many = await m.create({ parent_id: root.id, doc: { name: "many", type: "atom.folder" } });
+        const boxes: Atom[] = [];
+        for (let b = 0; b < 11; b++) {
+          const one = await m.create({ parent_id: many.id, doc: { name: `box-${b}`, type: "atom.folder" } });
+          boxes.push(one);
+          for (let i = 0; i < 1000; i++) await m.create({ parent_id: one.id, doc: { name: `in-${i}`, type: "atom" } });
+        }
+        const whole = await m.subtreeAs(user.id, "atom.list", many.id, { limit: 1000 }, undefined, boxes.map(b => b.id));
+        expect([whole.atoms.length, whole.next]).toEqual([12, null]);
+        // The same atoms closed, in any order and named twice, are the same list (H18).
+        const ids = boxes.map(b => b.id);
+        const part = await m.subtreeAs(user.id, "atom.list", many.id, { limit: 2 }, undefined, ids);
+        expect((await m.subtreeAs(user.id, "atom.list", many.id, { limit: 2, after: part.next! }, undefined, [...ids].reverse().concat(ids[0]!))).atoms.length).toBe(2);
+        // At most a hundred closed, given as ids; one named a hundred and one times is one.
+        expect((await m.subtreeAs(user.id, "atom.list", shut.id, {}, undefined, Array.from({ length: 101 }, () => shut.id))).atoms.length).toBe(1);
+        await fails(m.subtreeAs(user.id, "atom.list", root.id, {}, undefined, new Array(3)), "input.invalid");
         await fails(m.subtreeAs(user.id, "atom.list", root.id, {}, undefined, Array.from({ length: 101 }, (_, i) => `x${i}`)), "input.invalid");
         await fails(m.subtreeAs(user.id, "atom.list", root.id, {}, undefined, "shut" as unknown as string[]), "input.invalid");
       }, 240_000);

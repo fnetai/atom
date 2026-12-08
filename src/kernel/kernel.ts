@@ -1023,8 +1023,12 @@ export const CLOSING_AT_MOST = 100;
 
 function closedOf(closing: unknown): Set<Id> {
   if (closing === undefined) return new Set();
-  if (!Array.isArray(closing) || closing.length > CLOSING_AT_MOST) throw new AtomError("input.invalid", `closing: at most ${CLOSING_AT_MOST} ids`);
-  return new Set(closing.map(id => text(id, "closing")));
+  if (!Array.isArray(closing)) throw new AtomError("input.invalid", `closing: at most ${CLOSING_AT_MOST} ids`);
+  const closed = new Set<Id>();
+  // Every place, holes too, is an id; one id named twice is one atom.
+  for (let i = 0; i < closing.length; i++) closed.add(text(closing[i], "closing"));
+  if (closed.size > CLOSING_AT_MOST) throw new AtomError("input.invalid", `closing: at most ${CLOSING_AT_MOST} ids`);
+  return closed;
 }
 
 function listOf(...parts: string[]): string {
