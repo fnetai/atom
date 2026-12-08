@@ -111,7 +111,7 @@ showing (A17).
 | A1 | **Every request is asked by one user.** By the user of its session or of its token; by the guest (`user/guest`) when it carries neither. What the guest may do is data, like for any user: a grant to the guest, or to the group `unauthenticated` it is in, makes something public. |
 | A2 | **A session is known by a token that is shown once.** Signing in makes a session and answers with its token. Atom keeps a digest of the token, never the token, and compares in constant time. |
 | A3 | **A session ends.** When the user signs out; when it was not used for the idle time (14 days unless set); at its latest end whatever its use (90 days unless set); when the user or someone who may removes it. One that has ended is refused with `session.ended`, and the request is not answered as the guest. |
-| A4 | **In a browser the token is a cookie nobody else can read or send.** `HttpOnly`, `SameSite=Lax`, for this host only, and `Secure` with the `__Host-` prefix wherever Atom is reached over TLS. A request with a cookie that changes something has to come from Atom's own origin and carry the token Atom gave that session against forged requests. |
+| A4 | **In a browser the token is a cookie nobody else can read or send.** `HttpOnly`, `Secure`, `SameSite=Lax`, for this host only. Where Atom is reached over TLS its name carries the `__Host-` prefix; on this machine over plain `http` it does not, because not every browser keeps a cookie of that name there. A request with a cookie that changes something has to come from Atom's own origin and carry the token Atom gave that session against forged requests. |
 | A5 | **A password is kept as an argon2id hash.** It is at least 10 characters and at most 1,024 bytes; nothing else is asked of it. A hash made with weaker settings than today's is made again at the next sign-in. |
 | A6 | **A sign-in that fails says one thing.** A wrong password, a user that does not exist, a user without a password and a user who is switched off are all `sign_in.refused`, and take the same time: the work of checking a password is done also when there is none to check. |
 | A7 | **Trying is limited.** After five failures for one user or from one address, the next try has to wait, twice as long each time, up to fifteen minutes: `sign_in.too_many`, with how long. A success does not clear what the address did to other users. The address is the one the request came from; a server in front of Atom is believed about another address only when the settings name it, and none is named at the start. |
@@ -135,10 +135,17 @@ showing (A17).
 Atom at home is `http://localhost`, with no certificate. That is the first picture to get
 right, and three rules meet in it: the cookie (A4), passkeys (A8), and TLS (A21).
 
-- On this machine, by `http://localhost`: a browser counts it as a safe place, so a passkey
-  works. Whether every browser also takes a `Secure` cookie there is **to be measured in
-  Chrome, Firefox and Safari before A4 is fixed**; A4 is written so that the cookie is
-  `Secure` where there is TLS and host-only without it.
+- On this machine, by `http://localhost` or `http://127.0.0.1`: a browser counts it as a
+  safe place, so a passkey works, and a `Secure` cookie is kept. Measured with
+  `bench/cookies-on-loopback.ts` on macOS on 2026-12-08:
+
+  | Browser | Safe place, passkeys there | `Secure` cookie | `__Host-` cookie |
+  | --- | --- | --- | --- |
+  | Chrome 158 | yes | kept | kept |
+  | Firefox 156 | yes | kept | kept |
+  | Safari 27.2 | yes | kept | not kept |
+
+  So the cookie is `Secure` everywhere, and carries the `__Host-` prefix only over TLS (A4).
 - From another machine on the same network, by `http://192.168...`: no browser gives a
   passkey there, and a password would cross the network as it is. So Atom does not listen
   there unless it is told to (A21).
