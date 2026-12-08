@@ -139,7 +139,9 @@ export const STATEMENTS = {
   // of a group that holds its members, whether a parent has a child of a name and a type.
   // Each is one search. Written as one statement with joins, the same rule was planned by
   // the store as a read of the whole index, and a question took longer the larger the store was.
-  grant: "select type, doc from atom where coalesce(parent_id, '') = ? and name = ?",
+  // The grant of the type ?2 that a list has for the name ?3. Found by its type, so that
+  // the doc that is read is a grant's, which is small (P15), whatever else lies in the list.
+  grant: "select doc from atom indexed by atom_ix_kind where coalesce(parent_id, '') = ?1 and type = ?2 and name = ?3",
   // Only the names: read from the index alone, whatever the grants hold.
   grantsOfKind: "select name from atom where coalesce(parent_id, '') = ?1 and type = ?2 order by name limit ?3",
   // P13: the child of ?1 of the type ?2 that has ?3 others of that type before it, when there are so many.
@@ -177,7 +179,7 @@ export class Kernel {
   readonly #delete: Statement<unknown, [string, string, string]>;
   readonly #listsOf: Statement<{ path: string }, [string, string, string, string]>;
   readonly #listsFor: Statement<{ id: string; name: string }, [string, string]>;
-  readonly #grant: Statement<{ type: string; doc: string }, [string, string]>;
+  readonly #grant: Statement<{ doc: string }, [string, string, string]>;
   readonly #grantsOfKind: Statement<{ name: string }, [string, string, number]>;
   readonly #nthOfKind: Statement<{ name: string }, [string, string, number]>;
   readonly #kid: Statement<{ id: string; type: string }, [string, string]>;
@@ -673,16 +675,16 @@ export class Kernel {
    * answer is then nothing, neither yes nor no.
    */
   #holds(who: Who, list: Id, user_id: Id, permission_id: Id, asking?: Asking): boolean | null {
-    const direct = this.#grant.get(list, user_id);
-    if (direct && direct.type === GRANT_TO_USER && this.#roleHolds(who, roleOf(direct.doc), permission_id)) return true;
+    const direct = this.#grant.get(list, GRANT_TO_USER, user_id);
+    if (direct && this.#roleHolds(who, roleOf(direct.doc), permission_id)) return true;
 
     const groups = this.#grantsOfKind.all(list, GRANT_TO_GROUP, GROUP_GRANTS_LIMIT);
     if (asking && groups.length > asking.left) return null;
     for (const { name } of groups) {
       if (asking) asking.left--;
       if (!this.#isMember(who, name, user_id)) continue;
-      const grant = this.#grant.get(list, name);
-      if (grant && grant.type === GRANT_TO_GROUP && this.#roleHolds(who, roleOf(grant.doc), permission_id)) return true;
+      const grant = this.#grant.get(list, GRANT_TO_GROUP, name);
+      if (grant && this.#roleHolds(who, roleOf(grant.doc), permission_id)) return true;
     }
     return false;
   }

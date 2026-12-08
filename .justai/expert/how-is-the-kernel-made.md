@@ -140,7 +140,8 @@ the mark of the page before, so the size of the subtree does not matter to it.
 ## A permission is a few searches, in code
 
 1. The grant lists of the atoms on the path, in one search; the deepest one governs.
-2. The grant that list has for the user, in one search.
+2. The grant that list has for the user, in one search by type and name (`atom_ix_kind`):
+   only a grant is read, and a grant is small (P15).
 3. The names of the grants to groups of that list, at most a thousand (P13), read from the
    index alone; for each, whether the user is in the `members` child of the group.
 4. Is the role of the grant a role, and does it have a child of the type for that, named by
@@ -193,7 +194,8 @@ statements from each format to the next), `DERIVED` (the indexes), `RETIRED` (th
 indexes of earlier Atoms, to drop), `PLAN` (format and steps together, which a test
 replaces with one that is a format ahead).
 
-To change what is stored: add an entry to `STEPS` and raise `FORMAT`. Never edit a step
+To change what is stored: add an entry to `STEPS` and raise `FORMAT`. (A format that
+changes what a mark holds also gives the store a new `mark_key` in its steps.) Never edit a step
 that is on `main`; a test keeps the fingerprint of each. Then write a store with the Atom
 of the format before, put it in `src/kernel/fixtures/`, and add the format to the lists in
 `store.test.ts` and `kernel.test.ts`. To change an index: put it in `DERIVED` under a new
@@ -212,7 +214,8 @@ Opening a store goes in this order:
    store that is too new, or whose format cannot be found out, is refused here.
 3. Then the store is opened to be written, and its format is read again.
 4. For an older store, the Atom takes the store for itself, reads the format once more,
-   asks whether the store holds anything this Atom does not allow (ST16), writes the copy
+   removes what an Atom that died while it wrote a copy left behind, asks whether the
+   store holds anything this Atom does not allow (ST16), writes the copy
    through a second connection (which sees the store as it was, because the first has not
    written yet) inside a folder only its owner can enter, takes the key of the marks out
    of the copy, gives it the mode of the store and then its name, and runs the steps.
@@ -233,7 +236,7 @@ say when they began and ended, and the test fails when they did not meet; where 
 wait for another, the order of what happened is checked, not how long it took. Those that
 write again and again rest a millisecond after each write: the store does not hand itself
 on in turns, and on a slow machine an Atom that never rests keeps the others out. What
-such a test asks is that each of them did something, not how much.
+such a test asks is that each of them had its turns, ten at least, not how many more.
 
 ## What is on the disk
 

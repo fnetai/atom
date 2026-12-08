@@ -395,7 +395,9 @@ export function permissionRules(subject: Subject) {
         const list = given.parent_id!;
         const filled = (doc: Record<string, string>, bytes: number) => {
           const without = Buffer.byteLength(JSON.stringify({ ...doc, note: "" }), "utf8");
-          return { ...doc, note: "x".repeat(bytes - without) };
+          // letters of two bytes each, and one of one byte when the number is odd: the limit is in bytes
+          const room = bytes - without;
+          return { ...doc, note: "ü".repeat(Math.floor(room / 2)) + "x".repeat(room % 2) };
         };
         const asUser = { name: "someone", type: "atom.rbac.user", role_id: reader.id };
         const asGroup = { name: "some-group", type: "atom.rbac.group", role_id: reader.id };

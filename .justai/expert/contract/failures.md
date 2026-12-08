@@ -74,7 +74,7 @@ saying which rule was broken.
 | `atom.too_many` | one more grant to a group in a grant list that holds a thousand, or making a grant list of an atom that has more than a thousand below it | P13 |
 | `atom.cycle` | a move under itself | H11 |
 | `atom.changed` | an update that expected a revision the atom does not have | R12 |
-| `input.invalid` | something in a shape it cannot have, or that JSON could not hold as it is: a doc that is not an object, an id that is not text or is longer than a name can be, a date in a doc, a doc that is not the same at every look; also a `wait` that is not a time, a store file that is not a path, and closing an Atom in the middle of a transaction | R14, ST11, ST13 |
+| `input.invalid` | something in a shape it cannot have, or that JSON could not hold as it is: a doc that is not an object, an id that is not text or is longer than a name can be, a date in a doc, a doc that is not the same at every look; also a `wait` that is not a time, a store file that is not a path, and closing an Atom in the middle of a transaction | R14, ST11, ST13, ST17 |
 | `page.invalid` | a page size that is not a whole number from 1 to 1,000, or a mark that Atom did not give for that list | H15, H18 |
 | `permission.unknown` | a permission that does not exist | P8 |
 | `store.too_new` | a store written by a newer Atom, also when it became newer while this Atom had it open | ST4, ST12 |

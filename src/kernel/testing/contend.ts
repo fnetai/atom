@@ -33,9 +33,17 @@
 //   bun contend.ts <store> newer-held <format> <flag> <release>
 //                                                            make a store of that format that keeps no log, and hold it for
 //                                                            itself alone until the release file is there
+//
+// And one that is no Atom at all:
+//
+//   bun contend.ts <store> watch-copy <watching> <seen> <stop>
+//                                                            look, again and again, for the folder in which a copy of the
+//                                                            store is being written; write its mode into <seen> when it is
+//                                                            there, and go on until the stop file is there
 
 import { Database } from "bun:sqlite";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { AtomError } from "../../../contract/model";
 import { Kernel } from "../kernel";
 import { PLAN, type Plan } from "../store";
@@ -82,6 +90,24 @@ function later(): boolean {
     db.run("commit");
     db.close(true);
     console.log(JSON.stringify({ held: true }));
+    return true;
+  }
+  if (mode === "watch-copy") {
+    const [watching, seen, stop] = rest;
+    const folder = dirname(file!);
+    writeFileSync(watching!, "watching");
+    let looks = 0;
+    for (const end = Date.now() + PATIENCE; !existsSync(stop!) && Date.now() < end; looks++) {
+      for (const name of readdirSync(folder)) {
+        if (!name.startsWith(`${basename(file!)}.format-`) || !name.endsWith(".part")) continue;
+        try {
+          writeFileSync(seen!, (statSync(join(folder, name)).mode & 0o777).toString(8));
+        } catch {
+          // gone again between the two looks
+        }
+      }
+    }
+    console.log(JSON.stringify({ looks }));
     return true;
   }
   return false;

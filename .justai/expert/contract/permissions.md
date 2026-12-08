@@ -169,9 +169,10 @@ turned into a grant to a group by a change of its type; and an atom that already
 than a thousand such grants below it cannot be turned into a grant list.
 
 A question reads the grant that names the user, and the grant to each group the user is
-in. So a grant is small (P15): its doc, which says a name, a type and a role, is at most
-1,024 bytes as JSON, whether the grant is made, changed, or made of something else by a
-change of its type. A move changes who may do what (P6): what governs an atom is asked
+in, and it finds them by their type: whatever else lies in a grant list under the same
+name is not read. So a grant is small (P15): its doc, which says a name, a type and a
+role, is at most 1,024 bytes as JSON (`GRANT_LIMIT`), whether the grant is made, changed,
+or made of something else by a change of its type. A move changes who may do what (P6): what governs an atom is asked
 where the atom is at that moment.
 
 A grant is read as it is and never by the store's own reader of JSON, so a grant with a doc

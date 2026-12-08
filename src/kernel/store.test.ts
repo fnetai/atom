@@ -6,10 +6,10 @@ import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { AtomError, type ErrorCode } from "../../contract/model";
+import { AtomError, GROUP_GRANTS_LIMIT, type ErrorCode } from "../../contract/model";
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
-import { asModel, Kernel, STATEMENTS } from "./kernel";
-import { FORMAT, ownFolder, PLAN, STEPS, type Plan } from "./store";
+import { ASK_AT_MOST, asModel, Kernel, STATEMENTS } from "./kernel";
+import { FORMAT, NEEDS, PLAN, STEPS, type Plan } from "./store";
 
 const folder = mkdtempSync(join(tmpdir(), "atom-store-"));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
@@ -84,7 +84,7 @@ interface Timed {
  * A test of what happens at the same time says nothing unless it did happen at the same
  * time: this fails when they did not all meet. Those that write again and again rest a
  * millisecond after each write, so that each of them gets its turns however slow the
- * machine is; what a test then asks is that each did something, not how much.
+ * machine is; what a test then asks is that each had its turns (TURNS), not how many more.
  */
 async function together<T extends Timed[]>(file: string, ...each: string[][]): Promise<T> {
   const at = String(Date.now() + 1500);
@@ -92,6 +92,12 @@ async function together<T extends Timed[]>(file: string, ...each: string[][]): P
   expect(Math.min(...results.map(one => one.ended))).toBeGreaterThan(Math.max(...results.map(one => one.began)));
   return results;
 }
+
+/**
+ * How many times each Atom of a test of things at once has to have done its part, at
+ * least: enough that what the test looks for had its chances, few enough for a slow machine.
+ */
+const TURNS = 10;
 
 async function until(holds: () => boolean, what: string): Promise<void> {
   for (const end = Date.now() + 15_000; !holds(); await Bun.sleep(5)) {
@@ -112,14 +118,46 @@ function keysIn(file: string): string[] {
 const fixture = Bun.fileURLToPath(new URL("./fixtures/format-1.sqlite", import.meta.url));
 
 /** A row as the Atom of format 1 wrote it, put into a store of that format by hand. */
-function written(db: Database, row: { id: string; parent_id?: string | null; path?: string; name: string; type: string; doc?: string }): void {
+interface Written {
+  id: string;
+  parent_id?: string | null;
+  path?: string;
+  name: string;
+  type: string;
+  doc?: string;
+  config?: string;
+  urn?: string;
+}
+
+function written(db: Database, row: Written): void {
   const doc = row.doc ?? JSON.stringify({ name: row.name, type: row.type });
   const path = row.path ?? (row.parent_id ? `${row.parent_id}/${row.id}` : row.id);
   db.run(
     `insert into atom (id, parent_id, path, name, type, system, doc, config, urn, created_at, updated_at, created_by, updated_by)
-     values (?, ?, ?, ?, ?, 0, ?, null, null, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', null, null)`,
-    [row.id, row.parent_id ?? null, path, row.name, row.type, doc],
+     values (?, ?, ?, ?, ?, 0, ?, ?, ?, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', null, null)`,
+    [row.id, row.parent_id ?? null, path, row.name, row.type, doc, row.config ?? null, row.urn ?? null],
   );
+}
+
+/** A doc, as JSON, that is exactly so many bytes. */
+function docOf(fields: Record<string, string>, bytes: number): string {
+  const empty = Buffer.byteLength(JSON.stringify({ ...fields, fill: "" }), "utf8");
+  return JSON.stringify({ ...fields, fill: "x".repeat(bytes - empty) });
+}
+
+/** Atoms one below the other, by hand: the last of them is at the level asked for. Answers its id. */
+function chain(db: Database, levels: number): string {
+  let parent: string | null = null;
+  let path = "";
+  db.transaction(() => {
+    for (let level = 1; level <= levels; level++) {
+      const id = `zz-level-${level}`;
+      path = parent === null ? id : `${path}/${id}`;
+      written(db, { id, parent_id: parent, path, name: id, type: "atom.folder" });
+      parent = id;
+    }
+  })();
+  return parent!;
 }
 
 /** Every atom lies under its parent: its path is the path of its parent and its own id. */
@@ -193,6 +231,32 @@ describe("kernel: store", () => {
       const reads = plan.filter(step => step.startsWith("SCAN") && !step.includes("json_each"));
       expect({ statement: name, reads }).toEqual({ statement: name, reads: [] });
     }
+    // P15: a grant is found by its type, in the index, so that the doc that is read is a grant's
+    const grant = (db.query(`explain query plan ${STATEMENTS.grant}`).all() as { detail: string }[]).map(step => step.detail);
+    expect(grant).toHaveLength(1);
+    expect(grant[0]).toContain("atom_ix_kind (<expr>=? AND type=? AND name=?)");
+    db.close(true);
+  });
+
+  test("P14 one grant list is never more than an answer may ask, so every answer gets on", () => {
+    // A list is asked whole or not at all. Were a list longer than what one answer may
+    // ask, the answer that came to it would never get past it.
+    expect(GROUP_GRANTS_LIMIT).toBeLessThanOrEqual(ASK_AT_MOST);
+  });
+
+  test("ST16 what an upgrade asks of a store reads the table once for each question, however many lists there are", () => {
+    const file = newFile();
+    copyFileSync(fixture, file);
+    const db = new Database(file);
+    for (const need of NEEDS) {
+      const plan = (db.query(`explain query plan ${need.find}`).all() as { detail: string }[]).map(step => step.detail);
+      // one read of the table, and nothing that is asked again for every row it finds
+      expect({ need: need.what, scans: plan.filter(step => step.startsWith("SCAN")).length, again: plan.filter(step => step.includes("CORRELATED")) }).toEqual({
+        need: need.what,
+        scans: 1,
+        again: [],
+      });
+    }
     db.close(true);
   });
 
@@ -250,8 +314,8 @@ describe("kernel: store", () => {
       ["swap", grant.id, roleA.id, roleB.id, held.id, "600"],
       ["ask", user.id, "atom.list", leaf.id, root.id, "600"],
     );
-    expect(writer.swaps).toBeGreaterThan(0);
-    expect(reader.asked).toBeGreaterThan(0);
+    expect(writer.swaps).toBeGreaterThanOrEqual(TURNS);
+    expect(reader.asked).toBeGreaterThanOrEqual(TURNS);
     expect({ yes: reader.yes, listed: reader.listed }).toEqual({ yes: 0, listed: 0 });
   }, 20_000);
 
@@ -272,8 +336,8 @@ describe("kernel: store", () => {
       ["shuttle", top.id, here!.id, there!.id, "600"],
       ["census", top.id, String(below + 1), "600"],
     );
-    expect(writer.moves).toBeGreaterThan(0);
-    expect(reader.read).toBeGreaterThan(0);
+    expect(writer.moves).toBeGreaterThanOrEqual(TURNS);
+    expect(reader.read).toBeGreaterThanOrEqual(TURNS);
     expect(reader.torn).toBe(0);
   }, 20_000);
 
@@ -454,7 +518,7 @@ describe("kernel: store", () => {
     }
   }, 30_000);
 
-  test("ST5 a newer Atom upgrades a store that an older one is writing to without pause", async () => {
+  test("ST5 a newer Atom upgrades a store that an older one is writing to, one operation after the other", async () => {
     const file = newFile();
     const kernel = Kernel.open(file);
     const root = kernel.create({ parent_id: null, doc: { name: "root", type: "atom.folder" } });
@@ -462,7 +526,7 @@ describe("kernel: store", () => {
 
     // The writer goes on until it is told that the store is newer than it; it says when it has begun.
     const writing = `${file}.writing`;
-    const writer = another<{ made: number; stopped: string | null }>(file, "fill", root.id, "20000", writing);
+    const writer = started<{ made: number; stopped: string | null }>(file, ["fill", root.id, "20000", writing], { ATOM_CONTEND_REST: "1" });
     await until(() => existsSync(writing), "the older Atom to write");
     const upgraded = await another<{ opened: boolean; copy: string | null }>(file, "upgrade");
     expect(upgraded.opened).toBe(true);
@@ -651,7 +715,7 @@ describe("kernel: store", () => {
       ["shuttle", box.id, c!.id, d!.id, "600"],
       ["fill", box.id, "600"],
     );
-    expect(Math.min(first.moves, second.moves, maker.made)).toBeGreaterThan(0);
+    expect(Math.min(first.moves, second.moves, maker.made)).toBeGreaterThanOrEqual(TURNS);
 
     expect(astray(file)).toBe(0);
     const db = new Database(file);
@@ -791,6 +855,28 @@ describe("kernel: store", () => {
   });
 
   test.skipIf(process.platform === "win32")(
+    "ST14 while a copy is written it lies in a folder that only its owner can enter",
+    async () => {
+      // The owner of this store lets others read it. The folder the copy is written in is
+      // there only while it is written: another process looks for it, and an upgrade
+      // that fails after its copy is tried until that process has seen one.
+      const { file } = storeWithAnAtom();
+      chmodSync(file, 0o644);
+      const [watching, seen, stop] = [`${file}.watching`, `${file}.seen`, `${file}.stop`];
+      const watcher = another<{ looks: number }>(file, "watch-copy", watching, seen, stop);
+      await until(() => existsSync(watching), "the one that watches");
+      for (let attempt = 0; attempt < 500 && !existsSync(seen); attempt++) {
+        expect(codeOf(() => Kernel.open(file, { plan: broken }))).toBe("store.failed");
+        await Bun.sleep(1);
+      }
+      writeFileSync(stop, "stop");
+      await watcher;
+      expect(readFileSync(seen, "utf8")).toBe("700");
+    },
+    60_000,
+  );
+
+  test.skipIf(process.platform === "win32")(
     "ST14 a store that Atom makes, what lies beside it and every copy of it are for their owner alone; a store that was there keeps its mode, and its copy takes it",
     () => {
       const file = newFile();
@@ -809,11 +895,6 @@ describe("kernel: store", () => {
       const again = Kernel.open(shared, { plan: next });
       expect([shared, again.copy!].map(modeOf)).toEqual(["640", "640"]);
       again.close();
-
-      // While a copy is written it lies in a folder that nobody but the owner can enter.
-      const own = join(folder, "own-folder");
-      ownFolder(own);
-      expect(modeOf(own)).toBe("700");
 
       // A file that is there and empty is a store that is about to be made: it keeps the mode it was given.
       const empty = newFile();
@@ -835,6 +916,8 @@ describe("kernel: store", () => {
     const copy = `${file}.format-${PLAN.format}.copy`;
     // the key is text in the file of the store: a search of a file for it finds it when it is there
     expect(readFileSync(file).includes(Buffer.from(key!))).toBe(true);
+    // On Linux this search finds the key when it was only left out of the copy and not
+    // written over; Apple's SQLite writes over what is deleted in any case.
     const withoutIt = () => {
       expect(keysIn(copy)).toEqual([]);
       expect(readFileSync(copy).includes(Buffer.from(key!))).toBe(false);
@@ -864,30 +947,62 @@ describe("kernel: store", () => {
   });
 
   test("ST16 a store that holds what this Atom's format does not allow is not upgraded: it is refused by name, and is as it was", () => {
-    const long = "n".repeat(300);
-    const breaks: [string, (db: Database) => void][] = [
-      ["a name of more than 255 bytes", db => written(db, { id: "x1", name: long, type: "atom" })],
-      ["a type of more than 255 bytes", db => written(db, { id: "x1", name: "odd", type: long })],
-      ["a doc of more than a mebibyte", db => written(db, { id: "x1", name: "odd", type: "atom", doc: JSON.stringify({ name: "odd", type: "atom", text: "x".repeat(1024 * 1024) }) })],
-      ["an atom at level 65", db => written(db, { id: "x1", name: "odd", type: "atom", path: `${Array.from({ length: 64 }, (_, i) => `a${i}`).join("/")}/x1` })],
-      ["a name that is not what the doc says", db => written(db, { id: "x1", name: "odd", type: "atom", doc: JSON.stringify({ name: "other", type: "atom" }) })],
+    const long = "n".repeat(256);
+    const big = 1024 * 1024 + 1;
+    // Each puts one thing into a store of format 1 that this Atom does not allow, one step over its limit.
+    const nested = (levels: number) => `{"name":"odd","type":"atom","deep":${"[".repeat(levels - 1)}${"]".repeat(levels - 1)}}`;
+    const breaks: [string, (db: Database) => string][] = [
+      ["an id of 13 bytes", db => (written(db, { id: "zz-1-too-long", name: "odd", type: "atom" }), "zz-1-too-long")],
+      ["a doc that says its name twice", db => (written(db, { id: "zz-1", name: "odd", type: "atom", doc: `{"name":"odd","type":"atom","name":"other"}` }), "zz-1")],
+      ["a doc without a type", db => (written(db, { id: "zz-1", name: "odd", type: "atom", doc: `{"name":"odd"}` }), "zz-1")],
+      ["a doc nested 65 levels", db => (written(db, { id: "zz-1", name: "odd", type: "atom", doc: nested(65) }), "zz-1")],
+      ["a config nested 65 levels", db => (written(db, { id: "zz-1", name: "odd", type: "atom", config: nested(65) }), "zz-1")],
+      ["a name of 256 bytes", db => (written(db, { id: "zz-1", name: long, type: "atom" }), "zz-1")],
+      ["a type of 256 bytes", db => (written(db, { id: "zz-1", name: "odd", type: long }), "zz-1")],
+      ["a urn of 256 bytes", db => (written(db, { id: "zz-1", name: "odd", type: "atom", urn: long }), "zz-1")],
+      ["a urn that is empty", db => (written(db, { id: "zz-1", name: "odd", type: "atom", urn: "" }), "zz-1")],
+      ["a config that is a number", db => (written(db, { id: "zz-1", name: "odd", type: "atom", config: "5" }), "zz-1")],
+      ["a config that is a list", db => (written(db, { id: "zz-1", name: "odd", type: "atom", config: "[1,2]" }), "zz-1")],
+      ["a doc that is a list", db => (written(db, { id: "zz-1", name: "odd", type: "atom", doc: "[1,2]" }), "zz-1")],
+      ["a doc that is not JSON", db => (written(db, { id: "zz-1", name: "odd", type: "atom", doc: "{name: odd" }), "zz-1")],
+      [
+        "a doc nested deeper than the store reads",
+        db => (written(db, { id: "zz-1", name: "odd", type: "atom", doc: `{"name":"odd","type":"atom","deep":${"[".repeat(3000)}${"]".repeat(3000)}}` }), "zz-1"),
+      ],
+      ["a doc of a mebibyte and a byte", db => (written(db, { id: "zz-1", name: "odd", type: "atom", doc: docOf({ name: "odd", type: "atom" }, big) }), "zz-1")],
+      ["a config of a mebibyte and a byte", db => (written(db, { id: "zz-1", name: "odd", type: "atom", config: docOf({}, big) }), "zz-1")],
+      ["an atom at level 65", db => chain(db, 65)],
+      ["a name that is not what the doc says", db => (written(db, { id: "zz-1", name: "odd", type: "atom", doc: JSON.stringify({ name: "other", type: "atom" }) }), "zz-1")],
+      ["a type that is not what the doc says", db => (written(db, { id: "zz-1", name: "odd", type: "atom", doc: JSON.stringify({ name: "odd", type: "atom.rbac" }) }), "zz-1")],
       [
         "a grant list with a thousand and one grants to groups",
         db => {
-          written(db, { id: "x1", name: "some-atom", type: "atom.rbac" });
+          written(db, { id: "zz-1", name: "some-atom", type: "atom.rbac" });
           db.transaction(() => {
-            for (let i = 0; i <= 1000; i++) written(db, { id: `g${i}`, parent_id: "x1", name: `group-${i}`, type: "atom.rbac.group" });
+            for (let i = 0; i <= 1000; i++) written(db, { id: `zz-g${i}`, parent_id: "zz-1", name: `group-${i}`, type: "atom.rbac.group" });
           })();
+          return "zz-1";
         },
       ],
-      ["a grant of more than a kibibyte", db => written(db, { id: "x1", name: "someone", type: "atom.rbac.user", doc: JSON.stringify({ name: "someone", type: "atom.rbac.user", role_id: "r", note: "x".repeat(1024) }) })],
+      [
+        "a grant to a user of 1,025 bytes",
+        db => (written(db, { id: "zz-1", name: "someone", type: "atom.rbac.user", doc: docOf({ name: "someone", type: "atom.rbac.user", role_id: "r" }, 1025) }), "zz-1"),
+      ],
+      [
+        "a grant to a group of 1,025 bytes",
+        db => (written(db, { id: "zz-1", name: "some", type: "atom.rbac.group", doc: docOf({ name: "some", type: "atom.rbac.group", role_id: "r" }, 1025) }), "zz-1"),
+      ],
     ];
     for (const [what, put] of breaks) {
       const file = newFile();
       copyFileSync(fixture, file);
       const db = new Database(file);
-      put(db);
+      const inTheWay = put(db);
       db.close(true);
+      // and an Atom that died while it wrote a copy has left the folder of it behind
+      const left = `${file}.format-1.copy.0192-left.part`;
+      mkdirSync(left);
+      writeFileSync(join(left, "copy"), "half a copy");
 
       let failure: unknown;
       try {
@@ -897,38 +1012,57 @@ describe("kernel: store", () => {
       }
       expect([what, (failure as AtomError | undefined)?.code]).toEqual([what, "store.failed"]);
       // it says which atom is in the way
-      expect((failure as AtomError).about).toContain("x1");
+      expect([what, (failure as AtomError).about?.includes(`atom ${inTheWay})`)]).toEqual([what, true]);
       expect(formatOf(file)).toBe(1);
       expect(columnsOf(file)).not.toContain("revision");
       expect(existsSync(`${file}.format-1.copy`)).toBe(false);
+      // what the one that died left is gone, also when the upgrade is refused
+      expect(existsSync(left)).toBe(false);
 
       // with what was in the way gone, the store is upgraded
       const again = new Database(file);
-      again.run("delete from atom where id = 'x1' or parent_id = 'x1'");
+      again.run("delete from atom where id like 'zz-%'");
       again.close(true);
       const kernel = Kernel.open(file);
       expect(kernel.pragma("user_version")).toBe(FORMAT);
       kernel.close();
     }
-    // just inside each limit, a store is upgraded
+
+    // Exactly at each limit, all of it in one store, the store is upgraded.
     const file = newFile();
     copyFileSync(fixture, file);
     const db = new Database(file);
-    written(db, { id: "x1", name: "n".repeat(255), type: "t".repeat(255) });
-    written(db, { id: "x2", name: "list", type: "atom.rbac" });
+    const most = "n".repeat(255);
+    written(db, { id: "zz-names", name: most, type: most, urn: most, doc: JSON.stringify({ name: most, type: most }) });
+    written(db, { id: "zz-large", name: "large", type: "atom", doc: docOf({ name: "large", type: "atom" }, big - 1), config: docOf({}, big - 1) });
+    written(db, { id: "zz-nested", name: "odd", type: "atom", doc: nested(64), config: nested(64) });
+    const deepest = chain(db, 64);
+    written(db, { id: "zz-list", name: "list", type: "atom.rbac" });
     db.transaction(() => {
-      for (let i = 0; i < 1000; i++) written(db, { id: `g${i}`, parent_id: "x2", name: `group-${i}`, type: "atom.rbac.group" });
+      for (let i = 0; i < 1000; i++) written(db, { id: `zz-g${i}`, parent_id: "zz-list", name: `group-${i}`, type: "atom.rbac.group" });
     })();
+    written(db, { id: "zz-grant", parent_id: "zz-list", name: "someone", type: "atom.rbac.user", doc: docOf({ name: "someone", type: "atom.rbac.user", role_id: "r" }, 1024) });
     db.close(true);
+
     const kernel = Kernel.open(file);
-    expect(kernel.get("x1")?.name).toHaveLength(255);
-    expect(kernel.children("x2", { limit: 1000 }).atoms).toHaveLength(1000);
+    expect(kernel.byUrn(most)?.id).toBe("zz-names");
+    expect(Buffer.byteLength(JSON.stringify(kernel.get("zz-large")!.doc))).toBe(big - 1);
+    expect(Buffer.byteLength(JSON.stringify(kernel.get("zz-large")!.config))).toBe(big - 1);
+    expect(kernel.get(deepest)?.path).toHaveLength(64);
+    expect(kernel.get("zz-nested")?.name).toBe("odd");
+    expect(kernel.children("zz-list", { limit: 1000 }).atoms).toHaveLength(1000);
+    expect(kernel.child("zz-list", "someone")?.id).toBe("zz-grant");
     kernel.close();
   });
 
-  test("what is given as the file of a store has to be a path", () => {
+  test("ST17 what is given as the file of a store is a path, or nothing for a store in memory", () => {
     for (const file of ["", "with\u0000nul.sqlite", 7, null, {}]) expect(codeOf(() => Kernel.open(file as never))).toBe("input.invalid");
+    for (const options of [null, 5, "full"]) expect(codeOf(() => Kernel.open(":memory:", options as never))).toBe("input.invalid");
     Kernel.open().close();
     Kernel.open(undefined).close();
+    Kernel.open(":memory:", undefined).close();
+    // a path that the system cannot take is a failure of the store, by name
+    expect(codeOf(() => Kernel.open(join(folder, "n".repeat(5000))))).toBe("store.failed");
+    expect(codeOf(() => Kernel.open(join(folder, "n".repeat(300))))).toBe("store.failed");
   });
 });

@@ -129,10 +129,11 @@ level and is refused as nested too deep.
 Atom does not take a doc at its word. It looks at what it was given, writes it down as
 JSON, reads that back, and compares the two; the name, the type and the size are taken
 from what was read back. So what is stored is always what the name and the type of the
-atom were read from, whatever the value does: one from code in the same process that
-writes itself down as something else is refused, and one that shows one thing at one look
-and another at the next is refused when the looks Atom takes differ, and is otherwise
-stored as what was written down. The same holds for a config.
+atom were read from, whatever the value does. One from code in the same process that
+writes itself down as something else is refused. One that shows one thing at one look and
+another at the next is refused when what it shows at the comparison is not what was
+written down, and is otherwise stored as what was written down. The same holds for a
+config.
 
 A doc is an object, a config an object or nothing, an id text. What comes in another shape
 (a doc that is a list, a parent that is a number, an expected revision that is text) is

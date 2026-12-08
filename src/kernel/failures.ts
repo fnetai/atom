@@ -10,7 +10,8 @@ export function nameOf(error: unknown, where?: string): unknown {
   if (typeof code !== "string") return error;
   const message = (error as Error).message;
   // What the system refused about a file (the store, its folder, its copy) is a failure of the store too.
-  if (typeof (error as { syscall?: unknown }).syscall === "string") {
+  // It carries the name of a system error (ENOENT, ENAMETOOLONG), with or without the call that met it.
+  if (typeof (error as { syscall?: unknown }).syscall === "string" || /^E[A-Z0-9]+$/.test(code)) {
     return new AtomError("store.failed", where ? `${where}: ${message}` : message, error);
   }
   if (!code.startsWith("SQLITE_")) return error;

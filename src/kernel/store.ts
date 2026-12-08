@@ -7,6 +7,7 @@ import { basename, dirname, join } from "node:path";
 import { AtomError, DEPTH_LIMIT, DOC_LIMIT, GRANT_LIMIT, GROUP_GRANTS_LIMIT, NAME_LIMIT } from "../../contract/model";
 import { nameOf } from "./failures";
 import { newKey } from "./mark";
+import { readConfig, readDoc } from "./rules";
 
 /** The format of the store this Atom writes. ST4. */
 export const FORMAT = 2;
@@ -75,24 +76,60 @@ const RETIRED = ["atom_ix_urn"];
 /**
  * ST16. What this Atom needs of a store that an earlier one wrote, before it brings it to
  * its format: the limits it keeps and relies on, which the Atom of format 1 did not have.
- * Each is asked of the store as it is; what it finds is in the way, and the upgrade is
- * refused with the store as it was.
+ * Each is a question that finds one atom that is in the way; the upgrade is then refused,
+ * with the store as it was. `until` is the last format whose Atom did not keep the limit:
+ * a store of a later format cannot hold what breaks it, and is not asked.
+ *
+ * Each question reads the table once, however many atoms and lists there are: the upgrade
+ * holds the store while it asks. What is asked of the docs themselves comes after these,
+ * in `unfit`, so that no doc is read that is larger than a doc can be.
  */
 const bytes = (column: string) => `length(cast(coalesce(${column}, '') as blob))`;
-const NEEDS: { what: string; where: string }[] = [
+const one = (where: string) => `select id from atom where ${where} limit 1`;
+/** The ids Atom gives are this long (`newId`); a path, and so the mark of a subtree, is measured by it. */
+const ID_BYTES = 12;
+export const NEEDS: { until: number; what: string; find: string }[] = [
+  { until: 1, what: `an id of more than ${ID_BYTES} bytes`, find: one(`${bytes("id")} > ${ID_BYTES}`) },
   {
-    what: `a name, a type or a urn of more than ${NAME_LIMIT} bytes`,
-    where: `${bytes("name")} > ${NAME_LIMIT} or ${bytes("type")} > ${NAME_LIMIT} or ${bytes("urn")} > ${NAME_LIMIT}`,
+    until: 1,
+    what: `a name, a type or a urn of more than ${NAME_LIMIT} bytes, or a urn that is empty`,
+    find: one(`${bytes("name")} > ${NAME_LIMIT} or ${bytes("type")} > ${NAME_LIMIT} or ${bytes("urn")} > ${NAME_LIMIT} or urn = ''`),
   },
-  { what: `a doc or a config of more than ${DOC_LIMIT} bytes`, where: `${bytes("doc")} > ${DOC_LIMIT} or ${bytes("config")} > ${DOC_LIMIT}` },
-  { what: `an atom below level ${DEPTH_LIMIT}`, where: `length(path) - length(replace(path, '/', '')) >= ${DEPTH_LIMIT}` },
-  { what: "a name or a type that is not what the doc says", where: `name is not json_extract(doc, '$.name') or type is not json_extract(doc, '$.type')` },
+  { until: 1, what: `a doc or a config of more than ${DOC_LIMIT} bytes`, find: one(`${bytes("doc")} > ${DOC_LIMIT} or ${bytes("config")} > ${DOC_LIMIT}`) },
+  { until: 1, what: `an atom below level ${DEPTH_LIMIT}`, find: one(`length(path) - length(replace(path, '/', '')) >= ${DEPTH_LIMIT}`) },
   {
+    until: 1,
     what: `a grant list with more than ${GROUP_GRANTS_LIMIT} grants to groups`,
-    where: `type = 'atom.rbac' and (select count(*) from atom below where below.parent_id = atom.id and below.type = 'atom.rbac.group') > ${GROUP_GRANTS_LIMIT}`,
+    find: `select list.id as id from atom grant_ join atom list on list.id = grant_.parent_id
+           where grant_.type = 'atom.rbac.group' and list.type = 'atom.rbac'
+           group by list.id having count(*) > ${GROUP_GRANTS_LIMIT} limit 1`,
   },
-  { what: `a grant of more than ${GRANT_LIMIT} bytes`, where: `type in ('atom.rbac.user', 'atom.rbac.group') and ${bytes("doc")} > ${GRANT_LIMIT}` },
+  { until: 1, what: `a grant of more than ${GRANT_LIMIT} bytes`, find: one(`type in ('atom.rbac.user', 'atom.rbac.group') and ${bytes("doc")} > ${GRANT_LIMIT}`) },
 ];
+
+/** The last format whose Atom took docs that this one would not. */
+const DOCS_UNTIL = 1;
+
+/**
+ * ST16. The first atom whose doc or config this Atom would not have taken, or whose name
+ * or type is not what its doc says: read the way the kernel reads a doc, not the way the
+ * store's own reader of JSON would, which differs from it (in a doc that says a name
+ * twice, for one). One pass over the atoms.
+ */
+function unfit(db: Database): { id: string; what: string } | null {
+  const rows = db.query("select id, name, type, doc, config from atom").iterate() as Iterable<{ id: string; name: string; type: string; doc: string; config: string | null }>;
+  for (const row of rows) {
+    try {
+      const said = readDoc(JSON.parse(row.doc));
+      if (said.name !== row.name || said.type !== row.type) return { id: row.id, what: "a name or a type that is not what the doc says" };
+      if (row.config !== null && readConfig(JSON.parse(row.config)) === null) return { id: row.id, what: "a config that is not an object" };
+    } catch (error) {
+      const why = error instanceof AtomError ? error.code : "not JSON";
+      return { id: row.id, what: `a doc or a config that this Atom does not take (${why})` };
+    }
+  }
+  return null;
+}
 
 /** What a store is brought to when it is opened. The tests open a store with a later plan. */
 export interface Plan {
@@ -130,6 +167,7 @@ const LONGEST_WAIT = 2 ** 31 - 1;
 /** Opens the store at `file`, or one in memory for `:memory:`, and brings it to the format of the plan. */
 export function openStore(file: string, options: StoreOptions = {}): Opened {
   if (typeof file !== "string" || file === "" || file.includes("\u0000")) throw new AtomError("input.invalid", "file: the path of a store, or :memory:");
+  if (typeof options !== "object" || options === null) throw new AtomError("input.invalid", "options: an object, or nothing");
   const plan = options.plan ?? PLAN;
   const wait = waitOf(options.wait);
   const inMemory = file === ":memory:";
@@ -260,11 +298,19 @@ function upgrade(db: Database, file: string, plan: Plan, wait: number, inMemory:
       if (format > plan.format) throw tooNew(format, plan.format);
       if (format === plan.format) return null;
 
-      if (format > 0) {
-        for (const need of NEEDS) {
-          const found = db.query(`select id from atom where ${need.where} limit 1`).get() as { id: string } | null;
-          if (found) throw new AtomError("store.failed", `the store cannot be brought to format ${plan.format}: it holds ${need.what} (atom ${found.id})`);
-        }
+      // Whoever holds the store is the only one writing a copy: what is left of one was left by an Atom that died.
+      if (format > 0 && !inMemory) sweep(file);
+
+      const inTheWay = (what: string, id: string) =>
+        new AtomError("store.failed", `the store cannot be brought to format ${plan.format}: it holds ${what} (atom ${id})`);
+      for (const need of NEEDS) {
+        if (format < 1 || format > need.until) continue;
+        const found = db.query(need.find).get() as { id: string } | null;
+        if (found) throw inTheWay(need.what, found.id);
+      }
+      if (format >= 1 && format <= DOCS_UNTIL) {
+        const found = unfit(db);
+        if (found) throw inTheWay(found.what, found.id);
       }
       const copy = format > 0 && !inMemory ? copyOf(file, format, wait, full) : null;
       for (let next = format + 1; next <= plan.format; next++) {
@@ -285,22 +331,19 @@ function upgrade(db: Database, file: string, plan: Plan, wait: number, inMemory:
  * ST14: the copy holds every atom, so it is written inside a folder that only its owner
  * can enter, and is given the mode of the store before it gets its name. ST15: it does
  * not hold the key of the store's marks, which is taken out of it before it gets its name:
- * also the copy of an upgrade that then fails, or of an Atom that dies, is without it.
+ * also the copy of an upgrade that then fails is without it. An Atom that dies while it
+ * writes can leave a part that still holds the key, inside that folder; the next upgrade
+ * removes it (`sweep`).
  */
 function copyOf(file: string, format: number, wait: number, full: boolean): string {
   const copy = `${file}.format-${format}.copy`;
-  // Whoever holds the store is the only one writing a copy: what is left of others was left by an Atom that died.
   const folder = dirname(file);
-  for (const name of readdirSync(folder)) {
-    if (name.startsWith(`${basename(file)}.format-`) && (name.endsWith(".part") || name.endsWith(".part-journal"))) {
-      rmSync(join(folder, name), { recursive: true, force: true });
-    }
-  }
 
   const part = `${copy}.${Bun.randomUUIDv7()}.part`;
   const written = join(part, "copy");
   try {
-    ownFolder(part);
+    // ST14: a folder that only its owner can enter.
+    mkdirSync(part, { mode: 0o700 });
     const reader = new Database(file);
     try {
       reader.run(`PRAGMA busy_timeout = ${wait}`);
@@ -324,9 +367,17 @@ function copyOf(file: string, format: number, wait: number, full: boolean): stri
   return copy;
 }
 
-/** ST14. Makes a folder that only its owner can enter. */
-export function ownFolder(path: string): void {
-  mkdirSync(path, { mode: 0o700 });
+/**
+ * ST6, ST15. Removes what an Atom that died while it wrote a copy left beside the store:
+ * the folder of that copy, which may hold a part that still has the key in it.
+ */
+function sweep(file: string): void {
+  const folder = dirname(file);
+  for (const name of readdirSync(folder)) {
+    if (name.startsWith(`${basename(file)}.format-`) && (name.endsWith(".part") || name.endsWith(".part-journal"))) {
+      rmSync(join(folder, name), { recursive: true, force: true });
+    }
+  }
 }
 
 /**

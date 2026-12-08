@@ -37,7 +37,10 @@ export class Marks {
   /** A mark for `place` in the list named by `list`. */
   seal(list: string, place: string): string {
     const text = Buffer.from(place, "utf8");
-    const filled = Buffer.alloc(Math.ceil((2 + text.length) / BLOCK) * BLOCK);
+    const blocks = Math.ceil((2 + text.length) / BLOCK);
+    // Atom gives no mark that it would refuse.
+    if (blocks > MOST_BLOCKS) throw new AtomError("store.failed", "a place that is longer than a mark can hold");
+    const filled = Buffer.alloc(blocks * BLOCK);
     filled.writeUInt16BE(text.length, 0);
     text.copy(filled, 2);
 
