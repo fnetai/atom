@@ -10,7 +10,7 @@ tags:
 summary: |
   Who may do what in Atom is data: users, groups, roles, permissions and grants are atoms. An
   atom is governed by the nearest atom on its path that has a grant list, itself included, and
-  that list decides alone. Rules P1 to P15.
+  that list decides alone. Rules P1 to P16.
 
 queries:
   # Questions
@@ -39,12 +39,14 @@ queries:
   - "atom.get atom.list atom.create atom.edit atom.delete atom.share"
   - "can(user, permission, atom)"
   - "childrenAs"
-  - "rules P1 to P15"
+  - "rules P1 to P16"
   - "sealed mark"
   - "GROUP_GRANTS_LIMIT"
   - "LOOK_AT_MOST"
   - "ASK_AT_MOST"
   - "GRANT_LIMIT"
+  - "grant.fixed"
+  - "Can a grant list be renamed or moved?"
   - "members child of a group"
 
   # Imperative/task forms
@@ -111,6 +113,7 @@ group the user is a member of, whose role holds the permission.
 | P13 | A grant list holds at most a thousand grants to groups. | new |
 | P14 | Listing as a user asks at most ten thousand grants to groups for one answer, and then says where to go on. | new |
 | P15 | A grant is small: its doc is at most a kibibyte. | new |
+| P16 | A grant list and a grant are made where they belong and stay what and where they are; a grant list keeps its name. | new |
 
 ## Listing as a user
 
@@ -164,15 +167,29 @@ shared with ten thousand users is asked as fast as one shared with ten. And noth
 someone can make outside the list (atoms that look like memberships, in a folder of their
 own) is ever looked at.
 
-The thousand holds however a grant comes to be in a list: made there, moved there, or
-turned into a grant to a group by a change of its type; and an atom that already has more
-than a thousand such grants below it cannot be turned into a grant list.
+## Grant lists and grants stay what and where they are
+
+A grant list is named by the id of the atom it governs, so its name is what points at that
+atom. Were it renamed after the id of another atom, it would come to govern that one: the
+owner of a folder of their own, who may change its grant list, could rename the list after
+the members of the administrators and then join them. So (P16):
+
+- A grant list is made only directly under `rbac`, and a grant only in a grant list.
+- A grant list keeps its name; neither is moved.
+- Nothing becomes a grant list or a grant by a change of its type, and neither stops being
+  one: what was made as one stays one until it is removed.
+
+Each of these is refused with `grant.fixed`. What a grant says can change: its role, and
+whom it names (its name), which points it at another user or group; whoever answers
+requests asks for `atom.share` on the atom of its list for that, as for making it. A grant
+or a list can be removed; with a list go its grants. So a grant comes into a list only by being made there, and
+that is where the thousand of P13 is counted.
 
 A question reads the grant that names the user, and the grant to each group the user is
 in, and it finds them by their type: whatever else lies in a grant list under the same
 name is not read. So a grant is small (P15): its doc, which says a name, a type and a
-role, is at most 1,024 bytes as JSON (`GRANT_LIMIT`), whether the grant is made, changed,
-or made of something else by a change of its type. A move changes who may do what (P6): what governs an atom is asked
+role, is at most 1,024 bytes as JSON (`GRANT_LIMIT`), whether the grant is made or changed.
+A move changes who may do what (P6): what governs an atom is asked
 where the atom is at that moment.
 
 A grant is read as it is and never by the store's own reader of JSON, so a grant with a doc
