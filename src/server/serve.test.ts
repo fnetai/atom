@@ -155,7 +155,7 @@ describe("server: listening and answering", () => {
     expect(posted.headers.get("allow")).toBe("GET, HEAD");
     expect(await posted.json()).toEqual({ error: "method.unknown" });
     expect((await ask(atom, "/health", undefined, { method: "HEAD" })).status).toBe(200);
-    // A path that is made plain first is answered as the plain one.
+    // W1: a path that is made plain first is answered as the plain one.
     const socket = await Bun.connect({ hostname: "127.0.0.1", port: atom.port, socket: { data(_, data) { said += new TextDecoder().decode(data); } } });
     let said = "";
     socket.write(`GET /x/../health HTTP/1.1\r\nHost: localhost:${atom.port}\r\nConnection: close\r\n\r\n`);

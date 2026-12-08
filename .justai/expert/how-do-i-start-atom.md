@@ -59,7 +59,7 @@ queries:
   - "atom: store.key: the key in ATOM_KEY is not the key of this store"
   - "421 request.misdirected"
   - "not listening on ::1: this system has no IPv6"
-  - "settings.invalid: ::1 port 4280: Failed to start server. Is port 4280 in use?"
+  - "settings.invalid: 127.0.0.1 port 4280: Failed to start server. Is port 4280 in use?"
   - "ATOM_KEY_REPLACED is not said for this store"
 ---
 
@@ -132,8 +132,6 @@ takes `ATOM_KEY` out of its environment once read; the system still shows the en
 process was started with to its own user (`ps eww`), so a key file is the better place on a
 machine others share.
 
-
-
 ```
 $XDG_CONFIG_HOME/atom/<store file name>-<16 hex digits>.key     (~/.config/atom/ without XDG_CONFIG_HOME)
 ```
@@ -156,9 +154,10 @@ The store keeps the key's fingerprint, an HMAC of a fixed text (A45). So:
   store without one) starts Atom once with a new key, given, or made when none is found. The
   passwords, the authenticator apps and the client secrets of providers in the store count
   as gone, and the store takes the new fingerprint; passkeys, recovery codes, sessions and
-  tokens stay. The value names this store as it was: left behind in the environment, it
-  names a store that is no longer there, and stops Atom instead of replacing anything again.
-  When the key found matches, nothing is replaced and nothing is lost, whatever is said.
+  tokens stay. When the key found matches, or is found for a store without a fingerprint, nothing is replaced and nothing is lost, whatever
+  is said: a value left behind in the environment does nothing while the key is there. The
+  value names this store as it was, so when the key is lost again it names a fingerprint the
+  store no longer has, and stops Atom instead of replacing anything.
 
 ## Whom Atom answers
 

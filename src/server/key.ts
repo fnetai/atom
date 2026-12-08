@@ -52,6 +52,13 @@ export function keyOfStore(kernel: Kernel, settings: StartSettings): KeyOfStore 
     return { key: found.key, from: found.from, fingerprinted: false, forgotten: 0 };
   }
 
+  if (kept === null && found !== null) {
+    // A45: a store without a fingerprint gets the one of the key found. A replacement said
+    // (`none`, left behind from another store) has nothing to replace here.
+    kernel.setKeyFingerprint(fingerprintOf(found.key));
+    return { key: found.key, from: found.from, fingerprinted: true, forgotten: 0 };
+  }
+
   if (settings.keyReplaced !== null) {
     // For this store only: a value said for another store, or left behind, replaces nothing.
     if (settings.keyReplaced !== replacing(kept)) {
@@ -67,10 +74,6 @@ export function keyOfStore(kernel: Kernel, settings: StartSettings): KeyOfStore 
   }
 
   if (kept === null) {
-    if (found !== null) {
-      kernel.setKeyFingerprint(fingerprintOf(found.key));
-      return { key: found.key, from: found.from, fingerprinted: true, forgotten: 0 };
-    }
     if (!holdsSealed(kernel)) {
       const made = makeKey(settings);
       kernel.setKeyFingerprint(fingerprintOf(made.key));

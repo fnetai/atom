@@ -133,7 +133,7 @@ They answer only what A35 allows, as the requests of `/me` do, and each that cha
 
 | Rule | |
 | --- | --- |
-| W1 | **Each request is one operation.** Of the model, or of signing in. JSON in, JSON out, under `/api/v1`. |
+| W1 | **Each request is one operation.** Of the model, or of signing in. JSON in, JSON out, under `/api/v1`. A path is taken as a browser makes it plain: `/x/../health` is `/health`. |
 | W2 | **The API asks before it calls.** Each request asks the kernel whether the user holds the permission the tables name, on every atom they name, and calls the operation only when all of them are held. |
 | W3 | **What the user may not see is not there.** A request about an atom on which the user does not hold `atom.get` (as its atom, its parent or the place of a move) is answered like one about an atom that does not exist: `404 atom.not_found`. |
 | W4 | **What the user may see and may not do is refused by name.** `403 permission.denied`, with the permission that was asked for. |

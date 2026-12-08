@@ -72,8 +72,9 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
   const options_ = (hostname: string, port: number) => ({
     hostname,
     port,
-    // Left unsaid, Bun shares the port with another process that listens on it (macOS and
-    // Linux, Bun 1.4.5): a second Atom would take half of the requests. Said, it is refused.
+    // With `development: false` and this left unsaid, Bun 1.4.5 shares the port with another
+    // process that listens on it (macOS and Linux; the types say the default is false): a
+    // second Atom would take half of the requests. Said, the second is refused.
     reusePort: false,
     development: false,
     maxRequestBodySize: BODY_LIMIT,

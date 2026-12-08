@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AtomError } from "../../contract/model";
-import { DEFAULT_PORT, defaultKeyFile, originOf, readSettings } from "./settings";
+import { defaultKeyFile, originOf, readSettings } from "./settings";
 
 const folder = realpathSync(mkdtempSync(join(tmpdir(), "atom-settings-")));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
@@ -40,7 +40,7 @@ describe("server: start settings", () => {
     const settings = readSettings({ ATOM_STORE: store });
     expect(settings.listen).toEqual(["127.0.0.1", "::1"]);
     expect(settings.listenDefault).toBe(true);
-    expect(settings.port).toBe(DEFAULT_PORT);
+    expect(settings.port).toBe(4280);
     expect(settings.store).toBe(store);
     expect(settings.tls).toBeNull();
     expect(originOf(settings, 4280)).toBe("http://localhost:4280");

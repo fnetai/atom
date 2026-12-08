@@ -104,6 +104,15 @@ describe("server: the key of the installation", () => {
     expect(withWay.keyFingerprint()).toBe(fingerprintOf(Buffer.from("22".repeat(32), "hex")));
     withWay.close();
 
+    // Said `none`, left behind from another store, it replaces nothing where a key is found.
+    const leftOver = place({ ATOM_KEY: "23".repeat(32), ATOM_KEY_REPLACED: "none" });
+    const keyed = await seeded(leftOver);
+    const kept = addWay(keyed, "atom.user.password", "a-password");
+    expect(keyOfStore(keyed, leftOver).forgotten).toBe(0);
+    expect(keyed.get(kept)).not.toBeNull();
+    expect(keyed.keyFingerprint()).toBe(fingerprintOf(Buffer.from("23".repeat(32), "hex")));
+    keyed.close();
+
     const none = place();
     const sealed = await seeded(none);
     addWay(sealed, "atom.user.password", "a-password");
