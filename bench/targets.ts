@@ -1,8 +1,9 @@
 // Measures the kernel against the targets of .justai/expert/how-is-atom-built.md, on a
 // store in a file with about a million atoms.
 //
-//   bun bench/targets.ts            100 folders x 100 folders x 100 atoms
-//   bun bench/targets.ts 20         20 x 100 x 100, for a quick look
+//   bun bench/targets.ts               100 folders x 100 folders x 100 atoms, durability full
+//   bun bench/targets.ts 20            20 x 100 x 100, for a quick look
+//   bun bench/targets.ts 100 normal    the same million, with the store opened to be faster
 
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,7 +17,9 @@ const LEAVES = 100;
 
 const folder = mkdtempSync(join(tmpdir(), "atom-bench-"));
 const file = join(folder, "atom.sqlite");
-const kernel = Kernel.open(file);
+// The durability the store is opened with: `bun bench/targets.ts 100 normal` for the faster one.
+const durability = Bun.argv[3] === "normal" ? "normal" : "full";
+const kernel = Kernel.open(file, { durability });
 
 const elapsed = (from: number) => (Bun.nanoseconds() - from) / 1e6;
 const micro = (ms: number) => `${(ms * 1000).toFixed(1)} µs`;
@@ -29,7 +32,7 @@ function spread(times: number[]): string {
 }
 
 try {
-  await loadSnapshot(asModel(kernel), await readSnapshot(new URL("../seed/system.yaml", import.meta.url).pathname));
+  await loadSnapshot(asModel(kernel), await readSnapshot(Bun.fileURLToPath(new URL("../seed/system.yaml", import.meta.url))));
 
   // The tree: a root, TOP folders, MID folders in each, LEAVES atoms in each of those.
   let started = Bun.nanoseconds();
@@ -87,11 +90,17 @@ try {
   console.log(`create an atom                              -                 ${spread(timed(10_000, () => kernel.create({ parent_id: pick(mids), doc: { name: Bun.randomUUIDv7(), type: "atom" } })))}`);
 
   started = Bun.nanoseconds();
-  const moved = kernel.subtree(tops[0]!).length;
+  let moved = 0;
+  for (let after: string | undefined; ; ) {
+    const page = kernel.subtree(tops[0]!, { after, limit: 1000 });
+    moved += page.atoms.length;
+    if (page.next === null) break;
+    after = page.next;
+  }
   const counted = elapsed(started);
   started = Bun.nanoseconds();
   kernel.move(tops[0]!, tops[1]!);
-  console.log(`move a subtree of ${moved.toLocaleString("en")} atoms              target < 100 ms   ${elapsed(started).toFixed(1)} ms   (reading that subtree: ${counted.toFixed(1)} ms)`);
+  console.log(`move a subtree of ${moved.toLocaleString("en")} atoms              target < 100 ms   ${elapsed(started).toFixed(1)} ms   (reading that subtree, 1,000 at a time: ${counted.toFixed(1)} ms)`);
 
   started = Bun.nanoseconds();
   const removed = kernel.remove(tops[2]!);
@@ -99,7 +108,7 @@ try {
 
   kernel.close();
   console.log("");
-  console.log(`the store: ${(statSync(file).size / 1024 / 1024).toFixed(0)} MB    memory of the process: ${(process.memoryUsage.rss() / 1024 / 1024).toFixed(0)} MB    Bun ${Bun.version}, ${process.platform} ${process.arch}`);
+  console.log(`the store: ${(statSync(file).size / 1024 / 1024).toFixed(0)} MB    memory of the process: ${(process.memoryUsage.rss() / 1024 / 1024).toFixed(0)} MB    Bun ${Bun.version}, ${process.platform} ${process.arch}, durability ${durability}`);
 } finally {
   rmSync(folder, { recursive: true, force: true });
 }

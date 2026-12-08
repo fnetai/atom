@@ -66,11 +66,11 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 
 | Chapter | Rules | Tests |
 | --- | --- | --- |
-| [The record](the-record.md) | R1 to R10 | `contract/rules/record.ts` |
-| [The hierarchy](the-hierarchy.md) | H1 to H13 | `contract/rules/hierarchy.ts` |
-| [Permissions](permissions.md) | P1 to P9 | `contract/rules/permissions.ts` |
+| [The record](the-record.md) | R1 to R14 | `contract/rules/record.ts` |
+| [The hierarchy](the-hierarchy.md) | H1 to H19 | `contract/rules/hierarchy.ts` |
+| [Permissions](permissions.md) | P1 to P15 | `contract/rules/permissions.ts` |
 | [The snapshot](the-snapshot.md) | S1 to S4 | `contract/rules/snapshot.ts` |
-| [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST9 | `src/kernel/store.test.ts` (ST3 to ST6) |
+| [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST17 | `src/kernel/store.test.ts` (all but ST8) |
 | [The registry](the-registry.md) | G1 to G8 | with the registry |
 | [Failures](failures.md) | | |
 | [Open](open-questions.md) | what is not decided | |
@@ -85,13 +85,24 @@ ATOM_ORACLE_URL=... bun test  # also against the old Atom
 
 ## Where the old Atom differs
 
-Found by asking the old Atom about the rules of kind new (`ATOM_ORACLE_ASK_NEW=1`):
+Found by asking the old Atom about rules of kind new (`ATOM_ORACLE_ASK_NEW=1`):
 
 | Rule | The old Atom |
 | --- | --- |
 | R3 | stores an atom whose doc has no name or no type |
-| R9, P8 | answers `null` (HTTP 200) where something is missing or not allowed |
 | R10 | never changes `updated_at` |
 | H11 | does not return: moving an atom under itself runs until the query is killed |
 | H13 | lets two roots have the same name |
 | P9 | leaves the grant list of a removed atom behind |
+
+Known from reading its schema and its API, not from asking: the `Model` over the old Atom
+(`oracle/model.ts`) is where these would have to be, and it adds what the rule needs.
+
+| Rule | The old Atom |
+| --- | --- |
+| R9, P8, R14 | answers `null` (HTTP 200) where something is missing, not allowed or in the wrong shape, and stores what JSON makes of a doc |
+| R11 | lets two atoms carry the same urn |
+| R12 | does not count the changes of an atom: the last writer wins, always |
+| R13, H17, H19, P13 to P15 | has no limit on a name, a doc, the depth, the size of an answer, the grants of a list, the work of one answer or the size of a grant |
+| H14 to H16, H18, P10, P11 | gives a list whole, however long, and in no order |
+| P12 | takes any atom as a role or as a group, if a grant names it |

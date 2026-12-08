@@ -2,7 +2,7 @@ import { expect } from "bun:test";
 import { chapter, type Subject } from "../rule";
 import { loadSnapshot, readSnapshot } from "../snapshot";
 
-export const seedFile = new URL("../../seed/system.yaml", import.meta.url).pathname;
+export const seedFile = Bun.fileURLToPath(new URL("../../seed/system.yaml", import.meta.url));
 
 // .justai/expert/contract/the-snapshot.md
 export function snapshotRules(subject: Subject) {
@@ -28,7 +28,7 @@ export function snapshotRules(subject: Subject) {
       // a member of a group is named by the id of the user
       const root = (await m.byUrn("user/root"))!;
       const members = (await m.byUrn("group/administrators/members"))!;
-      expect((await m.children(members.id)).map(a => a.name)).toEqual([root.id]);
+      expect((await m.children(members.id)).atoms.map(a => a.name)).toEqual([root.id]);
 
       // a reference that points forward in the file
       const app = (await m.byUrn("app/atom"))!;

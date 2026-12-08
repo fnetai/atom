@@ -1,5 +1,6 @@
 import { expect } from "bun:test";
-import { chapter, fails, names, unique, type Subject } from "../rule";
+import { DEPTH_LIMIT, DOC_LIMIT, PAGE, PAGE_BYTES, PAGE_LIMIT, type Atom } from "../model";
+import { all, bytesOf, chapter, fails, names, unique, type Subject } from "../rule";
 
 // .justai/expert/contract/the-hierarchy.md
 export function hierarchyRules(subject: Subject) {
@@ -44,7 +45,7 @@ export function hierarchyRules(subject: Subject) {
       const root = await c.root();
       const notAFolder = await m.create({ parent_id: root.id, doc: { name: "note", type: "atom" } });
       const child = await m.create({ parent_id: notAFolder.id, doc: { name: "under-a-note", type: "atom" } });
-      expect(names(await m.children(notAFolder.id))).toEqual(["under-a-note"]);
+      expect(names((await m.children(notAFolder.id)).atoms)).toEqual(["under-a-note"]);
       expect(child.path).toEqual([root.id, notAFolder.id, child.id]);
     });
 
@@ -56,8 +57,8 @@ export function hierarchyRules(subject: Subject) {
       const a2 = await m.create({ parent_id: a.id, doc: { name: "a2", type: "atom.folder" } });
       await m.create({ parent_id: a2.id, doc: { name: "a2x", type: "atom" } });
 
-      expect(names(await m.children(root.id))).toEqual(["a", "b"]);
-      expect(names(await m.subtree(a.id))).toEqual(["a", "a1", "a2", "a2x"]);
+      expect(names((await m.children(root.id)).atoms)).toEqual(["a", "b"]);
+      expect(names((await m.subtree(a.id)).atoms)).toEqual(["a", "a1", "a2", "a2x"]);
     });
 
     c.rule("H7", "a move changes the parent, and the path of the atom and of everything below it follows", "old", async m => {
@@ -72,8 +73,8 @@ export function hierarchyRules(subject: Subject) {
       expect(moved.parent_id).toBe(to.id);
       expect(moved.path).toEqual([root.id, to.id, box.id]);
       expect((await m.get(leaf.id))?.path).toEqual([root.id, to.id, box.id, inner.id, leaf.id]);
-      expect(await m.children(from.id)).toEqual([]);
-      expect(names(await m.subtree(to.id))).toEqual(["box", "inner", "leaf", "to"]);
+      expect((await m.children(from.id)).atoms).toEqual([]);
+      expect(names((await m.subtree(to.id)).atoms)).toEqual(["box", "inner", "leaf", "to"]);
     });
 
     c.rule("H8", "a move to no parent makes the atom a root", "old", async m => {
@@ -132,5 +133,153 @@ export function hierarchyRules(subject: Subject) {
       const root = await c.root();
       await fails(m.create({ parent_id: null, doc: { name: root.name, type: "atom.folder" } }), "atom.name_taken");
     });
+
+    c.rule("H14", "children come in the order of their names, a page at a time, and a page says where the next begins", "new", async m => {
+      const root = await c.root();
+      // In the order of their bytes in UTF-8 these come otherwise than a dictionary or a
+      // comparison of JavaScript strings would have them.
+      const made = ["delta", "Zulu", "alpha", "10", "9", "éclair", "echo", "\uffff", "\u{10000}", "a b", "Bravo", "z"];
+      for (const name of made) await m.create({ parent_id: root.id, doc: { name, type: "atom" } });
+      const inOrder = made.toSorted((a, b) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8")));
+      expect(inOrder).not.toEqual(made.toSorted());
+      expect(inOrder).not.toEqual(made.toSorted((a, b) => a.localeCompare(b)));
+
+      const first = await m.children(root.id, { limit: 5 });
+      expect(first.atoms.map(a => a.name)).toEqual(inOrder.slice(0, 5));
+      expect(first.next).not.toBeNull();
+      const second = await m.children(root.id, { limit: 5, after: first.next! });
+      expect(second.atoms.map(a => a.name)).toEqual(inOrder.slice(5, 10));
+      const last = await m.children(root.id, { limit: 5, after: second.next! });
+      expect(last.atoms.map(a => a.name)).toEqual(inOrder.slice(10));
+      expect(last.next).toBeNull();
+
+      expect((await all(page => m.children(root.id, page), 1)).map(a => a.name)).toEqual(inOrder);
+      // a page that takes the last atom knows that it is the end
+      expect((await m.children(root.id, { limit: made.length })).next).toBeNull();
+    });
+
+    c.rule("H15", "no list comes whole: a page has 100 atoms unless a size is asked for, and never more than 1,000; a size that is not a whole number from 1 to 1,000 is refused with page.invalid", "new", async m => {
+      const root = await c.root();
+      const count = PAGE_LIMIT + 5;
+      for (let i = 0; i < count; i++) await m.create({ parent_id: root.id, doc: { name: `n-${String(i).padStart(4, "0")}`, type: "atom" } });
+
+      for (const list of [(page?: { after?: string; limit?: number }) => m.children(root.id, page), (page?: { after?: string; limit?: number }) => m.subtree(root.id, page)]) {
+        const whole = await list();
+        expect(whole.atoms).toHaveLength(PAGE);
+        expect(whole.next).not.toBeNull();
+        expect((await list({ limit: 5 })).atoms).toHaveLength(5);
+        // the largest page is filled, and is not the end
+        const largest = await list({ limit: PAGE_LIMIT });
+        expect(largest.atoms).toHaveLength(PAGE_LIMIT);
+        expect(largest.next).not.toBeNull();
+
+        await fails(list({ limit: PAGE_LIMIT + 1 }), "page.invalid");
+        await fails(list({ limit: 0 }), "page.invalid");
+        await fails(list({ limit: -1 }), "page.invalid");
+        await fails(list({ limit: 2.5 }), "page.invalid");
+        await fails(list({ limit: "5" as never }), "page.invalid");
+        await fails(list({ after: 7 as never }), "page.invalid");
+        // what is asked for a page is an object
+        await fails(list(7 as never), "page.invalid");
+        await fails(list("first" as never), "page.invalid");
+      }
+      expect(await all(page => m.children(root.id, page), PAGE_LIMIT)).toHaveLength(count);
+      expect(await all(page => m.subtree(root.id, page), PAGE_LIMIT)).toHaveLength(count + 1);
+    }, 60_000);
+
+    c.rule("H16", "a subtree comes with each atom after the one it is in, a page at a time", "new", async m => {
+      const root = await c.root();
+      const a = await m.create({ parent_id: root.id, doc: { name: "a", type: "atom.folder" } });
+      const a1 = await m.create({ parent_id: a.id, doc: { name: "a1", type: "atom.folder" } });
+      await m.create({ parent_id: a1.id, doc: { name: "a1x", type: "atom" } });
+      await m.create({ parent_id: root.id, doc: { name: "b", type: "atom" } });
+
+      const atoms = await all(page => m.subtree(root.id, page), 2);
+      expect(names(atoms)).toEqual(["a", "a1", "a1x", "b", root.name].sort());
+      expect(atoms[0]!.id).toBe(root.id);
+      const place = new Map(atoms.map((atom, index) => [atom.id, index]));
+      for (const atom of atoms.slice(1)) expect(place.get(atom.parent_id!)!).toBeLessThan(place.get(atom.id)!);
+    });
+
+    c.rule("H17", "an atom is at most 64 levels deep; a create or a move that would go deeper is refused", "new", async m => {
+      const root = await c.root();
+      const chain: Atom[] = [root];
+      while (chain.length < DEPTH_LIMIT) {
+        chain.push(await m.create({ parent_id: chain[chain.length - 1]!.id, doc: { name: "down", type: "atom.folder" } }));
+      }
+      const deepest = chain[chain.length - 1]!;
+      expect(deepest.path).toHaveLength(DEPTH_LIMIT);
+      await fails(m.create({ parent_id: deepest.id, doc: { name: "too-deep", type: "atom" } }), "atom.too_deep");
+
+      // a pair of atoms, two levels, fits under level 62 and not under level 63
+      const pair = await m.create({ parent_id: root.id, doc: { name: "pair", type: "atom.folder" } });
+      const inPair = await m.create({ parent_id: pair.id, doc: { name: "in-pair", type: "atom" } });
+      await fails(m.move(pair.id, chain[DEPTH_LIMIT - 2]!.id), "atom.too_deep");
+      expect((await m.get(inPair.id))?.path).toEqual([root.id, pair.id, inPair.id]);
+      const moved = await m.move(pair.id, chain[DEPTH_LIMIT - 3]!.id);
+      expect(moved.path).toHaveLength(DEPTH_LIMIT - 1);
+      expect((await m.get(inPair.id))?.path).toHaveLength(DEPTH_LIMIT);
+      // what lies at the deepest level can be reached a page at a time: its mark is one Atom reads
+      expect(await all(page => m.subtree(root.id, page), 1)).toHaveLength(DEPTH_LIMIT + 2);
+    }, 60_000);
+
+    c.rule("H18", "a mark is good for the list it was given for and for no other", "new", async m => {
+      const root = await c.root();
+      const one = await m.create({ parent_id: root.id, doc: { name: "one", type: "atom.folder" } });
+      const two = await m.create({ parent_id: root.id, doc: { name: "two", type: "atom.folder" } });
+      for (const parent of [one, two]) {
+        for (const name of ["a", "b", "c"]) await m.create({ parent_id: parent.id, doc: { name, type: "atom" } });
+      }
+
+      const mark = (await m.children(one.id, { limit: 1 })).next!;
+      expect((await m.children(one.id, { limit: 1, after: mark })).atoms.map(a => a.name)).toEqual(["b"]);
+      await fails(m.children(two.id, { limit: 1, after: mark }), "page.invalid");
+      await fails(m.subtree(one.id, { limit: 1, after: mark }), "page.invalid");
+      await fails(m.children(one.id, { limit: 1, after: "a" }), "page.invalid");
+      await fails(m.children(one.id, { limit: 1, after: mark.slice(0, -2) }), "page.invalid");
+      // nor is something far longer than any mark, or a mark for what is no longer there
+      await fails(m.children(one.id, { limit: 1, after: "A".repeat(4_000_000) }), "page.invalid");
+      const gone = await m.create({ parent_id: root.id, doc: { name: "gone", type: "atom.folder" } });
+      for (const name of ["a", "b"]) await m.create({ parent_id: gone.id, doc: { name, type: "atom" } });
+      const ofGone = (await m.subtree(gone.id, { limit: 1 })).next!;
+      await m.remove(gone.id);
+      await fails(m.subtree(gone.id, { limit: 1, after: ofGone }), "page.invalid");
+      expect(await m.subtree(gone.id)).toEqual({ atoms: [], next: null });
+
+      // the mark of a subtree is for the subtree where it lay: after a move it is good for nothing,
+      // and does not lead into what lies between the old place and the new
+      const first = await m.subtree(one.id, { limit: 2 });
+      const below = first.next!;
+      const second = await m.subtree(one.id, { limit: 2, after: below });
+      expect(names([...first.atoms, ...second.atoms])).toEqual(["a", "b", "c", "one"]);
+      await m.move(one.id, two.id);
+      await fails(m.subtree(one.id, { limit: 2, after: below }), "page.invalid");
+      expect(names(await all(page => m.subtree(one.id, page), 2))).toEqual(["a", "b", "c", "one"]);
+    });
+
+    c.rule("H19", "a page holds at most eight mebibytes of docs and configs: a page of large atoms is shorter, and says where the next begins", "new", async m => {
+      const root = await c.root();
+      // Letters of two bytes each: the size of a page is counted in bytes, and here there
+      // are twice as many of them as there are characters. Each atom is about two mebibytes.
+      const large = "ü".repeat((DOC_LIMIT - 200) / 2);
+      const count = 9;
+      const made = Array.from({ length: count }, (_, i) => `large-${i}`);
+      for (const name of made) await m.create({ parent_id: root.id, doc: { name, type: "atom", text: large }, config: { text: large } });
+
+      for (const list of [(page?: { after?: string; limit?: number }) => m.children(root.id, page), (page?: { after?: string; limit?: number }) => m.subtree(root.id, page)]) {
+        const first = await list({ limit: 100 });
+        expect(first.atoms.length).toBeGreaterThan(1);
+        expect(first.atoms.length).toBeLessThan(count);
+        expect(first.next).not.toBeNull();
+        expect(bytesOf(first.atoms)).toBeLessThanOrEqual(PAGE_BYTES);
+        // and it is as full as it can be: the atom that follows would not have fitted
+        const following = await list({ limit: 1, after: first.next! });
+        expect(bytesOf([...first.atoms, ...following.atoms])).toBeGreaterThan(PAGE_BYTES);
+      }
+      expect((await all(page => m.children(root.id, page), 100)).map(a => a.name)).toEqual(made);
+      expect(names(await all(page => m.subtree(root.id, page), 100))).toEqual([root.name, ...made].sort());
+      // one atom is never too much for a page
+      expect((await m.children(root.id, { limit: 1 })).atoms).toHaveLength(1);
+    }, 60_000);
   });
 }

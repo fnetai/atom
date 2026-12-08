@@ -1,0 +1,34 @@
+# Stores of the formats that were on main
+
+ST7: every format that was on `main` stays openable. A store of each is kept here, written
+by the Atom of that time, and `../store.test.ts` opens a copy of each with the Atom of today.
+
+| File | Format | Written by | Holds |
+| --- | --- | --- | --- |
+| `format-1.sqlite` | 1 | commit `1784132` | 121 atoms: the seed (116), and a root folder `notes` that holds the atoms `first` and `second` and the folder `inner` with the atom `leaf`. `first` and `second` both carry the urn `note/first`, which format 1 allowed |
+
+A fixture is never written again. A new format gets a new file, made by the Atom that
+writes that format, with a script like this one (run in a checkout of that commit):
+
+```ts
+// Run with the kernel of the commit that wrote format 1 (1784132): it makes the fixture
+// that the later Atoms have to be able to open.
+import { Database } from "bun:sqlite";
+import { loadSnapshot, readSnapshot } from "./contract/snapshot";
+import { asModel, Kernel } from "./src/kernel/kernel";
+const file = process.argv[2]!;
+const kernel = Kernel.open(file);
+await loadSnapshot(asModel(kernel), await readSnapshot("./seed/system.yaml"));
+const root = kernel.create({ parent_id: null, doc: { name: "notes", type: "atom.folder" } }, kernel.byUrn("user/root")!.id);
+const first = kernel.create({ parent_id: root.id, doc: { name: "first", type: "atom", text: "what an atom holds" }, urn: "note/first" });
+const inner = kernel.create({ parent_id: root.id, doc: { name: "inner", type: "atom.folder" } });
+kernel.create({ parent_id: inner.id, doc: { name: "leaf", type: "atom", list: [1, "two", null] }, config: { k: 1 } });
+// format 1 let two atoms carry one urn; the one made first was the one found
+kernel.create({ parent_id: root.id, doc: { name: "second", type: "atom" }, urn: "note/first" });
+kernel.update(first.id, { doc: { name: "first", type: "atom", text: "changed once" } });
+kernel.close();
+const db = new Database(file);
+db.run("PRAGMA wal_checkpoint(TRUNCATE)");
+console.log(db.query("select count(*) n, (select count(*) from atom where urn = 'note/first') same_urn from atom").get(), db.query("PRAGMA user_version").get());
+db.close(true);
+```

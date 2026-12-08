@@ -26,6 +26,10 @@ bun run typecheck
 bun bench/targets.ts      # the kernel against its speed targets, with a million atoms
 ```
 
+Every pull request and every push to `main` is tested on Linux and macOS with the Bun
+version in `.bun-version`. `CLAUDE.md` says how a change is made and who reads it before it
+reaches `main`.
+
 | Folder | |
 | --- | --- |
 | `.justai/` | what this repository knows about itself: what Atom is, how it is built, and the rules, in words ([index](.justai/expert.md)) |
@@ -34,3 +38,7 @@ bun bench/targets.ts      # the kernel against its speed targets, with a million
 | `bench/` | the measurements |
 | `seed/` | the system atoms every Atom starts with |
 | `oracle/` | the old Atom, to ask what it did |
+
+## License
+
+MIT. See [LICENSE](LICENSE).

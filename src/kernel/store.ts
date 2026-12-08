@@ -1,17 +1,23 @@
-// The store in a file (or in memory): one table of atoms. See
-// .justai/expert/contract/the-store-and-its-upgrades.md for the rules it keeps (ST1 to ST9).
+// The store in a file (or in memory). See
+// .justai/expert/contract/the-store-and-its-upgrades.md for the rules it keeps.
 
 import { Database } from "bun:sqlite";
-import { AtomError } from "../../contract/model";
+import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { AtomError, DEPTH_LIMIT, DOC_LIMIT, GRANT_LIMIT, GROUP_GRANTS_LIMIT, NAME_LIMIT } from "../../contract/model";
+import { unopened } from "./failures";
+import { newKey } from "./mark";
+import { readConfig, readDoc } from "./rules";
 
 /** The format of the store this Atom writes. ST4. */
-export const FORMAT = 1;
+export const FORMAT = 2;
 
 /**
- * ST5. The steps from one format to the next, by the format they lead to. A step is never
- * changed after a release; a new format is a new entry.
+ * ST5, ST7. The steps from one format to the next, by the format they lead to. A step is
+ * never changed once it is on `main`: a test keeps the fingerprint of each. A new format
+ * is a new entry.
  */
-const STEPS: Record<number, string[]> = {
+export const STEPS: Record<number, string[]> = {
   1: [
     // name, type and system repeat what the doc says, so that they can be found and
     // ordered without reading the doc. The kernel writes them with every doc. ST2, ST3.
@@ -31,22 +37,109 @@ const STEPS: Record<number, string[]> = {
        updated_by  text
      ) strict`,
   ],
+  2: [
+    // R12: an atom counts its changes. What was there has been written once, as far as anyone can say.
+    `alter table atom add column revision integer not null default 1`,
+    // R11: a urn names one atom. Format 1 let several atoms carry one urn and found the
+    // one made first; that one keeps it, and the others, which could not be found by it, lose it.
+    `update atom set urn = null
+     where urn is not null and rowid not in (select min(rowid) from atom where urn is not null group by urn)`,
+    // What the store has to know about itself. Not atoms: nothing here is anybody's content.
+    `create table store (name text primary key, value text not null) strict`,
+  ],
 };
 
 /**
- * ST3. What is derived from the atoms. It is made at every start when it is missing, and
- * an index whose name is no longer here is dropped: changing this list is not a migration.
- * Every name starts with `atom_ix_`.
+ * ST3. What is derived from the atoms: made when a store is opened and it is missing.
+ * Changing this list is not a migration. Every name starts with `atom_ix_`; an index that
+ * changes gets a new name, and its old name goes to RETIRED.
  */
 const DERIVED: Record<string, string> = {
   // H2, H13: one name among the children of one parent; the roots count as children of ''.
-  // Also what lists the children of a parent in the order of their names.
+  // Also what lists the children of a parent in the order of their names. H14.
   atom_ix_sibling: `create unique index atom_ix_sibling on atom (coalesce(parent_id, ''), name)`,
-  // H6, H7, H12: an atom and everything below it is a range of paths.
+  // H6, H7, H12, H16: an atom and everything below it is a range of paths.
   atom_ix_path: `create unique index atom_ix_path on atom (path)`,
-  // R8.
-  atom_ix_urn: `create index atom_ix_urn on atom (urn) where urn is not null`,
+  // R8, R11: a urn names one atom.
+  atom_ix_urn_one: `create unique index atom_ix_urn_one on atom (urn) where urn is not null`,
+  // P3, P13: the children of one parent that are of one type, such as the grants to groups in a grant list.
+  atom_ix_kind: `create index atom_ix_kind on atom (coalesce(parent_id, ''), type, name)`,
 };
+
+/**
+ * ST3. Indexes that an earlier Atom made and this one has no use for. They are dropped.
+ * An index that is in neither list is left alone: it is of an Atom this one does not know,
+ * which may have the store open.
+ */
+const RETIRED = ["atom_ix_urn"];
+
+/**
+ * ST16. What this Atom needs of a store that an earlier one wrote, before it brings it to
+ * its format: the limits it keeps and relies on, which the Atom of format 1 did not have.
+ * Each is a question that finds one atom that is in the way; the upgrade is then refused,
+ * with the store as it was. `until` is the last format whose Atom did not keep the limit:
+ * a store of a later format cannot hold what breaks it, and is not asked.
+ *
+ * Each question reads the table once, however many atoms and lists there are: the upgrade
+ * holds the store while it asks. What is asked of the docs themselves comes after these,
+ * in `unfit`, so that no doc is read that is larger than a doc can be.
+ */
+const bytes = (column: string) => `length(cast(coalesce(${column}, '') as blob))`;
+const one = (where: string) => `select id from atom where ${where} limit 1`;
+/** The ids Atom gives are this long (`newId`); a path, and so the mark of a subtree, is measured by it. */
+const ID_BYTES = 12;
+export const NEEDS: { until: number; what: string; find: string }[] = [
+  { until: 1, what: `an id of more than ${ID_BYTES} bytes, or with a slash in it`, find: one(`${bytes("id")} > ${ID_BYTES} or instr(id, '/') > 0`) },
+  {
+    until: 1,
+    what: "an atom whose path is not the path of its parent and its own id",
+    find: `select child.id as id from atom child left join atom parent on parent.id = child.parent_id
+           where child.path <> case when child.parent_id is null then child.id else parent.path || '/' || child.id end
+              or (child.parent_id is not null and parent.id is null) limit 1`,
+  },
+  {
+    until: 1,
+    what: `a name, a type or a urn of more than ${NAME_LIMIT} bytes, or a urn that is empty`,
+    find: one(`${bytes("name")} > ${NAME_LIMIT} or ${bytes("type")} > ${NAME_LIMIT} or ${bytes("urn")} > ${NAME_LIMIT} or urn = ''`),
+  },
+  { until: 1, what: `a doc or a config of more than ${DOC_LIMIT} bytes`, find: one(`${bytes("doc")} > ${DOC_LIMIT} or ${bytes("config")} > ${DOC_LIMIT}`) },
+  { until: 1, what: `an atom below level ${DEPTH_LIMIT}`, find: one(`length(path) - length(replace(path, '/', '')) >= ${DEPTH_LIMIT}`) },
+  {
+    until: 1,
+    what: `a grant list with more than ${GROUP_GRANTS_LIMIT} grants to groups`,
+    find: `select list.id as id from atom grant_ join atom list on list.id = grant_.parent_id
+           where grant_.type = 'atom.rbac.group' and list.type = 'atom.rbac'
+           group by list.id having count(*) > ${GROUP_GRANTS_LIMIT} limit 1`,
+  },
+  { until: 1, what: `a grant of more than ${GRANT_LIMIT} bytes`, find: one(`type in ('atom.rbac.user', 'atom.rbac.group') and ${bytes("doc")} > ${GRANT_LIMIT}`) },
+];
+
+/** The last format whose Atom took docs that this one would not. */
+const DOCS_UNTIL = 1;
+
+/**
+ * ST16. The first atom whose doc or config this Atom would not have taken, or whose name,
+ * type or system mark is not what its doc says: read the way the kernel reads a doc, not the way the
+ * store's own reader of JSON would, which differs from it (in a doc that says a name
+ * twice, for one). One pass over the atoms.
+ */
+function unfit(db: Database): { id: string; what: string } | null {
+  type Kept = { id: string; name: string; type: string; system: number; doc: string; config: string | null };
+  const rows = db.query("select id, name, type, system, doc, config from atom").iterate() as Iterable<Kept>;
+  for (const row of rows) {
+    try {
+      const said = readDoc(JSON.parse(row.doc));
+      if (said.name !== row.name || said.type !== row.type || said.system !== (row.system === 1)) {
+        return { id: row.id, what: "a name, a type or a system mark that is not what the doc says" };
+      }
+      if (row.config !== null && readConfig(JSON.parse(row.config)) === null) return { id: row.id, what: "a config that is not an object" };
+    } catch (error) {
+      const why = error instanceof AtomError ? error.code : "not JSON";
+      return { id: row.id, what: `a doc or a config that this Atom does not take (${why})` };
+    }
+  }
+  return null;
+}
 
 /** What a store is brought to when it is opened. The tests open a store with a later plan. */
 export interface Plan {
@@ -56,51 +149,327 @@ export interface Plan {
 
 export const PLAN: Plan = { format: FORMAT, steps: STEPS };
 
+export interface StoreOptions {
+  plan?: Plan;
+  /**
+   * ST10. `full` (the default): what an operation has answered is on the disk, also when
+   * the power goes the moment after. `normal`: the last operations before a loss of power
+   * can be lost; the store stays whole.
+   */
+  durability?: "full" | "normal";
+  /**
+   * ST11. How long, in milliseconds, an operation waits for another Atom that is writing
+   * to the same store. 5,000 when nothing is said; `Infinity` to wait as long as it takes.
+   */
+  wait?: number;
+}
+
 export interface Opened {
   db: Database;
+  format: number;
   /** Where the copy went, when opening meant an upgrade of a store in a file. ST6. */
   copy: string | null;
 }
 
+const WAIT = 5000;
+const LONGEST_WAIT = 2 ** 31 - 1;
+
 /** Opens the store at `file`, or one in memory for `:memory:`, and brings it to the format of the plan. */
-export function openStore(file: string, plan: Plan = PLAN): Opened {
+export function openStore(file: string, options: StoreOptions = {}): Opened {
+  if (typeof file !== "string" || file === "" || file.includes("\u0000")) throw new AtomError("input.invalid", "file: the path of a store, or :memory:");
+  if (typeof options !== "object" || options === null) throw new AtomError("input.invalid", "options: an object, or nothing");
+  const plan = options.plan ?? PLAN;
+  const wait = waitOf(options.wait);
   const inMemory = file === ":memory:";
-  const db = new Database(file, { strict: true });
-  let copy: string | null = null;
+
+  if (!inMemory) {
+    try {
+      // ST14: a store that is not there yet is made for its owner alone. ST4: one that is
+      // there is first looked at without the right to write, and left alone when it is refused.
+      if (!made(file)) {
+        const found = peek(file, wait);
+        if (found > plan.format) throw tooNew(found, plan.format);
+      }
+    } catch (error) {
+      throw unopened(error, file);
+    }
+  }
+
+  let db: Database;
+  try {
+    db = new Database(file, { strict: true });
+  } catch (error) {
+    throw unopened(error, file);
+  }
 
   try {
-    if (!inMemory) db.run("PRAGMA journal_mode = WAL");
-    db.run("PRAGMA synchronous = NORMAL");
+    db.run(`PRAGMA busy_timeout = ${wait}`);
+    const found = formatOf(db);
+    if (found > plan.format) throw tooNew(found, plan.format);
 
-    const format = (db.query("PRAGMA user_version").get() as { user_version: number }).user_version;
-    if (format > plan.format) {
-      throw new AtomError("store.too_new", `The store ${file} has format ${format}; this Atom reads up to ${plan.format}`);
+    if (!inMemory) patiently(() => db.run("PRAGMA journal_mode = WAL"), wait);
+    if (options.durability === "normal") {
+      db.run("PRAGMA synchronous = NORMAL");
+    } else {
+      db.run("PRAGMA synchronous = FULL");
+      // Where the system keeps writes back after a sync (macOS), ask it not to.
+      db.run("PRAGMA fullfsync = ON");
     }
 
-    if (format < plan.format) {
-      if (format > 0 && !inMemory) {
-        copy = `${file}.format-${format}.copy`;
-        db.run("VACUUM INTO ?", [copy]);
+    const copy = upgrade(db, file, plan, wait, inMemory, options.durability !== "normal");
+    settle(db);
+    return { db, format: plan.format, copy };
+  } catch (error) {
+    db.close(true);
+    throw unopened(error, file);
+  }
+}
+
+/** ST12: the format of the store as it is now. */
+export function formatOf(db: Database): number {
+  return (db.query("PRAGMA user_version").get() as { user_version: number }).user_version;
+}
+
+export function tooNew(found: number, read: number): AtomError {
+  return new AtomError("store.too_new", `the store has format ${found}; this Atom reads up to ${read}`);
+}
+
+/**
+ * ST14. Makes the file of a store that is not there yet, so that only its owner can read
+ * and write it; the files the store keeps beside it take their mode from it. False when
+ * there is a file already: that one keeps the mode it has.
+ */
+function made(file: string): boolean {
+  try {
+    closeSync(openSync(file, "wx", 0o600));
+    return true;
+  } catch (error) {
+    if ((error as { code?: unknown }).code === "EEXIST") return false;
+    throw error;
+  }
+}
+
+/**
+ * ST4. The format of the store in a file that is there, found without the right to write,
+ * so that a store that turns out to be too new was not written to.
+ *
+ * A store of Atom is in write-ahead mode from its first page. When it has no log beside
+ * it, or an empty one, its first page says all there is to say, and the format is read
+ * from the file as it lies: nothing is opened, and nothing is made beside it. That is
+ * also the only way to read a store that was copied alone, on a system whose SQLite does
+ * not open such a file read-only. When there is a log, the store is asked read-only: it
+ * waits for another Atom as a statement does, and when it cannot say what the format is
+ * it fails. The store is not opened another way to find out.
+ */
+function peek(file: string, wait: number): number {
+  const head = headOf(file);
+  if (head.length === 0) return 0;
+  const writeAhead = head.length === HEAD && head.toString("latin1", 0, MAGIC.length) === MAGIC && head[18] === 2 && head[19] === 2;
+  if (writeAhead && (statSync(`${file}-wal`, { throwIfNoEntry: false })?.size ?? 0) === 0) return head.readInt32BE(USER_VERSION_AT);
+
+  const db = new Database(file, { readonly: true });
+  try {
+    db.run(`PRAGMA busy_timeout = ${wait}`);
+    return formatOf(db);
+  } finally {
+    db.close(true);
+  }
+}
+
+// The first page of an SQLite file begins with these bytes; the two after byte 18 are 2
+// for write-ahead mode, and the four at byte 60 are `user_version`. https://sqlite.org/fileformat2.html
+const HEAD = 100;
+const MAGIC = "SQLite format 3\u0000";
+const USER_VERSION_AT = 60;
+
+function headOf(file: string): Buffer {
+  const handle = openSync(file, "r");
+  try {
+    const head = Buffer.alloc(HEAD);
+    return head.subarray(0, readSync(handle, head, 0, HEAD, 0));
+  } finally {
+    closeSync(handle);
+  }
+}
+
+/**
+ * ST5, ST6. Brings the store to the format of the plan, in one transaction: the store is
+ * taken first, so that no other Atom can write; then the format is read again, a copy of
+ * the store as it is written, and the steps run. Either all of it holds or the store is
+ * as it was. Atoms that open an older store at the same moment wait here for the first,
+ * and then find nothing left to do.
+ */
+function upgrade(db: Database, file: string, plan: Plan, wait: number, inMemory: boolean, full: boolean): string | null {
+  if (formatOf(db) === plan.format) return null;
+
+  return db
+    .transaction((): string | null => {
+      const format = formatOf(db);
+      if (format > plan.format) throw tooNew(format, plan.format);
+      if (format === plan.format) return null;
+
+      // Whoever holds the store is the only one writing a copy: what is left of one was left by an Atom that died.
+      if (format > 0 && !inMemory) sweep(file);
+
+      const inTheWay = (what: string, id: string) =>
+        new AtomError("store.failed", `the store cannot be brought to format ${plan.format}: it holds ${what} (atom ${id})`);
+      for (const need of NEEDS) {
+        if (format < 1 || format > need.until) continue;
+        const found = db.query(need.find).get() as { id: string } | null;
+        if (found) throw inTheWay(need.what, found.id);
       }
-      db.transaction(() => {
-        for (let next = format + 1; next <= plan.format; next++) {
-          for (const step of plan.steps[next] ?? []) db.run(step);
-        }
-        db.run(`PRAGMA user_version = ${plan.format}`);
-      }).immediate();
-    }
+      if (format >= 1 && format <= DOCS_UNTIL) {
+        const found = unfit(db);
+        if (found) throw inTheWay(found.what, found.id);
+      }
+      const copy = format > 0 && !inMemory ? copyOf(file, format, wait, full) : null;
+      for (let next = format + 1; next <= plan.format; next++) {
+        for (const step of plan.steps[next] ?? []) db.run(step);
+      }
+      db.run(`PRAGMA user_version = ${plan.format}`);
+      return copy;
+    })
+    .immediate();
+}
 
+/**
+ * ST6. Writes the store as it is next to itself, and says where. It is called by the
+ * Atom that holds the store and has not written to it yet, and it reads through a
+ * connection of its own: what it copies is the store as it was before the upgrade, and no
+ * other Atom can change that meanwhile. A copy of an earlier attempt is replaced.
+ *
+ * ST14: the copy holds every atom, so it is written inside a folder that only its owner
+ * can enter, and is given the mode of the store before it gets its name. ST15: it does
+ * not hold the key of the store's marks, which is taken out of it before it gets its name:
+ * also the copy of an upgrade that then fails is without it. An Atom that dies while it
+ * writes can leave a part that still holds the key, inside that folder; the next upgrade
+ * removes it (`sweep`).
+ */
+function copyOf(file: string, format: number, wait: number, full: boolean): string {
+  const copy = `${file}.format-${format}.copy`;
+  const folder = dirname(file);
+
+  const part = `${copy}.${Bun.randomUUIDv7()}.part`;
+  const written = join(part, "copy");
+  try {
+    // ST14: a folder that only its owner can enter.
+    mkdirSync(part, { mode: 0o700 });
+    const reader = new Database(file);
+    try {
+      reader.run(`PRAGMA busy_timeout = ${wait}`);
+      if (full) {
+        // ST10: ask for the copy to be put on the disk the way the store is. It is synced again below, by name.
+        reader.run("PRAGMA synchronous = FULL");
+        reader.run("PRAGMA fullfsync = ON");
+      }
+      reader.run("VACUUM INTO ?", [written]);
+    } finally {
+      reader.close(true);
+    }
+    withoutKey(written);
+    chmodSync(written, statSync(file).mode & 0o777);
+    synced(written);
+    renameSync(written, copy);
+    synced(folder);
+  } finally {
+    rmSync(part, { recursive: true, force: true });
+  }
+  return copy;
+}
+
+/**
+ * ST6, ST15. Removes what an Atom that died while it wrote a copy left beside the store:
+ * the folder of that copy, which may hold a part that still has the key in it.
+ */
+function sweep(file: string): void {
+  const folder = dirname(file);
+  // Exactly the names this store's copies are written under: `<file>.format-<n>.copy.<id>.part`.
+  // A store that lies beside this one under a longer name has parts of its own, which are not this one's.
+  const own = `${basename(file)}.format-`;
+  const rest = /^\d+\.copy\.[^.]+\.part(-journal)?$/;
+  for (const name of readdirSync(folder)) {
+    if (name.startsWith(own) && rest.test(name.slice(own.length))) rmSync(join(folder, name), { recursive: true, force: true });
+  }
+}
+
+/**
+ * ST15. Takes the key of the marks out of a copy, so that nothing of it stays in the file.
+ * An Atom that opens the copy as a store gives it a key of its own.
+ */
+function withoutKey(copy: string): void {
+  const db = new Database(copy);
+  try {
+    // What is deleted is written over, not only left out.
+    db.run("PRAGMA secure_delete = ON");
+    if (db.query("select 1 from sqlite_master where type = 'table' and name = 'store'").get() !== null) {
+      db.run("delete from store where name = 'mark_key'");
+    }
+  } finally {
+    db.close(true);
+  }
+}
+
+/**
+ * ST3. What the store needs beside its atoms and can make itself: the derived indexes,
+ * and the key of its marks. Looked at first, and made with the store held, where it is
+ * looked at again: another Atom may have made it in between.
+ */
+function settle(db: Database): void {
+  const missing = () => {
     const present = (db.query("select name from sqlite_master where type = 'index' and name like 'atom_ix_%'").all() as { name: string }[]).map(
       row => row.name,
     );
-    db.transaction(() => {
-      for (const name of present) if (!(name in DERIVED)) db.run(`drop index ${name}`);
-      for (const [name, sql] of Object.entries(DERIVED)) if (!present.includes(name)) db.run(sql);
-    }).immediate();
-  } catch (error) {
-    db.close();
-    throw error;
-  }
+    return {
+      make: Object.keys(DERIVED).filter(name => !present.includes(name)),
+      drop: RETIRED.filter(name => present.includes(name)),
+      key: db.query("select 1 from store where name = 'mark_key'").get() === null,
+    };
+  };
 
-  return { db, copy };
+  const looked = missing();
+  if (looked.make.length === 0 && looked.drop.length === 0 && !looked.key) return;
+  db.transaction(() => {
+    const now = missing();
+    for (const name of now.drop) db.run(`drop index ${name}`);
+    for (const name of now.make) db.run(DERIVED[name]!);
+    // P11: the key the marks of pages are sealed with. Every Atom on this store reads the same marks.
+    if (now.key) db.run("insert into store (name, value) values ('mark_key', ?)", [newKey()]);
+  }).immediate();
+}
+
+/** Asks the system to put a file, or a folder's list of names, on the disk. */
+function synced(path: string): void {
+  const handle = openSync(path, "r");
+  try {
+    fsyncSync(handle);
+  } finally {
+    closeSync(handle);
+  }
+}
+
+/** ST11. A wait in whole milliseconds that the store accepts. */
+function waitOf(wait: number | undefined): number {
+  if (wait === undefined) return WAIT;
+  if (typeof wait !== "number" || Number.isNaN(wait) || wait < 0) {
+    throw new AtomError("input.invalid", "wait: milliseconds, zero or more, or Infinity");
+  }
+  return Math.min(Math.trunc(wait), LONGEST_WAIT);
+}
+
+/**
+ * Some settings of the store do not wait for another Atom the way a statement does: they
+ * are refused at once. This tries them again for as long as a statement would wait.
+ */
+function patiently(work: () => void, wait: number): void {
+  const until = Date.now() + wait;
+  for (;;) {
+    try {
+      return work();
+    } catch (error) {
+      const code = (error as { code?: unknown }).code;
+      const busy = typeof code === "string" && (code.startsWith("SQLITE_BUSY") || code.startsWith("SQLITE_LOCKED"));
+      if (!busy || Date.now() >= until) throw error;
+      Bun.sleepSync(5);
+    }
+  }
 }

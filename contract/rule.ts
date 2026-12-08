@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { AtomError, type Atom, type ErrorCode, type Id, type Model } from "./model";
+import { AtomError, type Atom, type ErrorCode, type Id, type Model, type Page, type PageRequest } from "./model";
 
 /** Something the rules are run against. */
 export interface Subject {
@@ -20,7 +20,8 @@ export type Kind = "old" | "new";
 
 export interface Chapter {
   model(): Model;
-  rule(id: string, text: string, kind: Kind, body: (m: Model) => Promise<void>): void;
+  /** `timeout`: for a rule whose test has much to make; in milliseconds. */
+  rule(id: string, text: string, kind: Kind, body: (m: Model) => Promise<void>, timeout?: number): void;
   /** A root atom of its own for a rule to work under; removed when the chapter ends. */
   root(): Promise<Atom>;
   /** Remove this atom when the chapter ends. */
@@ -50,8 +51,8 @@ export function chapter(subject: Subject, title: string, define: (c: Chapter) =>
 
     define({
       model: () => m,
-      rule(id, text, kind, body) {
-        test.skipIf(subject.oracle && kind === "new")(`${id} ${text}`, () => body(m));
+      rule(id, text, kind, body, timeout) {
+        test.skipIf(subject.oracle && kind === "new")(`${id} ${text}`, () => body(m), timeout);
       },
       async root() {
         const atom = await m.create({ parent_id: null, doc: { name: unique("root"), type: "atom.folder" } });
@@ -82,4 +83,22 @@ export async function fails(promise: Promise<unknown>, code: ErrorCode): Promise
 
 export function names(atoms: Atom[]): string[] {
   return atoms.map(a => a.name).sort();
+}
+
+/** Every atom of a list, read page by page. */
+export async function all(read: (page: PageRequest) => Promise<Page>, limit?: number): Promise<Atom[]> {
+  const atoms: Atom[] = [];
+  let after: string | undefined;
+  for (;;) {
+    const page = await read({ after, limit });
+    atoms.push(...page.atoms);
+    if (page.next === null) return atoms;
+    after = page.next;
+  }
+}
+
+/** H19. What the atoms of a page weigh: the bytes of their docs and configs as JSON. */
+export function bytesOf(atoms: Atom[]): number {
+  const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
+  return atoms.reduce((sum, atom) => sum + bytes(atom.doc) + (atom.config === null ? 0 : bytes(atom.config)), 0);
 }

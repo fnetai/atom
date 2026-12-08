@@ -8,10 +8,11 @@ tags:
   - schema
 
 summary: |
-  An upgrade of Atom never asks anyone to think about a database schema. The rules live in the
-  kernel and not in the database, what is stored is one small table, what can be computed is
-  rebuilt and not migrated, an upgrade is automatic, forward only and whole, a copy is made
-  first, and every released format stays openable. Rules ST1 to ST9.
+  An upgrade of Atom never asks anyone to think about a database schema. The kernel defines
+  every rule and the store may help to keep it, what is stored is small and stays, what can
+  be computed is rebuilt and not migrated, an upgrade is automatic, forward only and whole, a
+  copy is made first, and every format that was on main stays openable. A store and its copies
+  are for their owner alone. Rules ST1 to ST17.
 
 queries:
   # Questions
@@ -22,6 +23,21 @@ queries:
   - "Why are the rules of Atom not in the database?"
   - "How do I move Atom from one kind of store to another?"
   - "Can I get all my atoms out of Atom?"
+  - "Which databases does Atom support?"
+  - "Does Atom run on PostgreSQL?"
+  - "Can two Atoms use the same store?"
+  - "Can a write be lost when the power goes?"
+  - "How long does Atom wait for a store that is locked?"
+  - "What happens to an Atom that is running when the store is upgraded?"
+  - "What happens when two Atoms upgrade the same store at once?"
+  - "How do I go back to the store before an upgrade?"
+  - "What are the -wal and -shm files beside the store?"
+  - "Can I delete the .copy file beside the store?"
+  - "Who can read the store file of Atom?"
+  - "Why does Atom refuse to upgrade my store?"
+  - "Is a page mark still good after an upgrade?"
+  - "Do I have to stop Atom before I upgrade it?"
+  - "Can I copy the store file to another machine?"
 
   # Noun/keyword phrases
   - "schema upgrade"
@@ -31,7 +47,18 @@ queries:
   - "derived indexes"
   - "embedded store and PostgreSQL"
   - "export all atoms"
-  - "rules ST1 to ST9"
+  - "rules ST1 to ST17"
+  - "-wal and -shm files beside the store"
+  - "format-1.copy"
+  - ".part file beside the store"
+  - "busy_timeout"
+  - "file mode 0600 of the store"
+  - "mark_key"
+  - "wait option of Kernel.open"
+  - "src/kernel/fixtures"
+  - "format of the store"
+  - "durability"
+  - "SQLite and PostgreSQL"
   - "two requests at once"
   - "unique index, lock, serializable transaction"
 
@@ -46,28 +73,148 @@ queries:
   - "an upgrade stopped half way"
   - "two atoms with the same name under one parent after concurrent requests"
   - "a schema change broke an installation"
+  - "store.busy"
+  - "store.failed"
+  - "database is locked"
+  - "store.too_new on an Atom that was running fine"
+  - "the store is broken after I put the copy back"
+  - "store.closed"
+  - "the store cannot be brought to format"
+  - "input.invalid when opening a store"
+  - "a -shm file appeared beside a store that was refused"
 ---
 
 # The store and its upgrades
 
-Decided for the new Atom. ST3 to ST6 are tested in `src/kernel/store.test.ts`; ST7 starts
-with the first release, ST8 with the export, ST9 with the second kind of store. The aim of this chapter is one
-sentence: **an upgrade of Atom never asks anyone to think about a database schema.**
-
-Atom already keeps that promise to the one who uses it: a new kind of thing is a new type
-atom, and nothing in the database changes. This chapter keeps it for Atom's own upgrades.
+Decided for the new Atom. They are tested in `src/kernel/store.test.ts`, except ST8, which
+comes with the export, the part of ST9 that is about a second kind of store, the words
+"on the disk" in ST6 and ST10, which no test can show without cutting the power, and the
+word "before" in ST15, which only an Atom that died at that moment would show.
 
 | Rule | |
 | --- | --- |
-| ST1 | **The kernel defines every rule; the store may help to keep it.** Path, uniqueness, cascade and permissions are stated once, in the kernel and in the contract, and a change of a rule is a change of code. A rule about more than one row (a name among its siblings, the paths of a subtree in a move, a remove with everything below) has to hold when two requests arrive at once. An embedded store keeps it by running one operation as one transaction on one thread. A store that several kernels share has to back it with what it offers: a unique index, a lock, a serializable transaction. |
-| ST2 | **What is stored is small and stays.** One table of atoms with the fields of the record. A field of a doc is never a column. |
-| ST3 | **What can be computed is not an upgrade.** Indexes, search tables and whatever the kernel holds in memory are derived from the atoms. Atom can drop and rebuild them at any start; changing one is not a migration. |
-| ST4 | **The store knows its version.** A store carries the number of its format. Atom refuses a store that is newer than itself, by name, and never opens it for writing. |
-| ST5 | **An upgrade is automatic, forward only and whole.** Starting a newer Atom on an older store runs the steps between the two versions in one transaction. Either all of them hold or the store is as it was. |
-| ST6 | **Before an upgrade there is a copy.** For a store in a file, Atom writes a copy next to it before the first step, and says where. Going back is putting the copy in place. |
-| ST7 | **Every version that was released stays openable.** A store of each released format is kept in this repository, and a test opens each of them with the current Atom and puts it under the contract. |
+| ST1 | **The kernel defines every rule; the store may help to keep it.** Path, uniqueness, cascade and permissions are stated once, in the kernel and in the contract, and a change of a rule is a change of code. A rule about more than one row (a name among its siblings, the paths of a subtree in a move, a remove with everything below) has to hold when two requests arrive at once, and whatever is asked of the store (an atom, may this user, what may this user see, what is below this atom) is answered from one state of it. An embedded store does both with transactions: one for each operation that writes, one for each question. A store that several kernels share over a network has to back the rules with what it offers: a unique index, a lock, a serializable transaction. |
+| ST2 | **What is stored is small and stays.** The atoms are in one table, with the fields of the record. A field of a doc is never a column of its own; the name, the type, the system mark and the path are kept beside the doc only as repeats of what the doc and the place of the atom say, written by the kernel and by nobody else. Beside the atoms the store keeps the little it has to know about itself: its format, and the key of its marks. |
+| ST3 | **What can be computed is not an upgrade.** Indexes, search tables and whatever the kernel holds in memory are derived from the atoms. Atom makes what is missing when it opens a store, and drops what an earlier Atom made and it has no use for; changing one is not a migration. An index that an Atom does not know is left alone: it is of an Atom that may have the store open. |
+| ST4 | **The store knows its version.** A store carries the number of its format. Atom refuses a store that is newer than itself with `store.too_new`, and does not write to it: its file and its log are the same to the byte afterwards. A store whose format cannot be looked at (another has it for itself alone: `store.busy`; it is not a store: `store.failed`) is refused too, and is not opened another way to find out. |
+| ST5 | **An upgrade is automatic, forward only and whole.** Starting a newer Atom on an older store runs the steps between the two versions in one transaction. Either all of them hold or the store is as it was: an upgrade that could not be done fails with `store.failed`, and can be tried again. Several Atoms that open an older store at the same moment upgrade it once. An older Atom that is writing to the store does not have to be stopped first: the newer one waits for its turn as any Atom that writes does (ST11), and the older one stops when the store is newer than it (ST12). |
+| ST6 | **Before an upgrade there is a copy.** For a store in a file, Atom writes a copy next to it before the first step (`<file>.format-<n>.copy`), asks the system to put it on the disk, and says where. The copy is the store as it was at the upgrade: Atom holds the store while it writes it. A copy from an earlier attempt is replaced by the newer one, which holds what was written since. |
+| ST7 | **Every format that was on `main` stays openable.** A store of each format is kept in this repository, written by the Atom of that time (`src/kernel/fixtures/`), and the tests open each of them with the current Atom, look at what is in it, and put it under the contract. A step of a format is never edited once it is on `main`: a test keeps the fingerprint of the steps of each. |
 | ST8 | **Everything can leave.** All atoms, not only the system atoms, can be written as a snapshot and loaded into an empty store, of the same or of another kind. This is also the way from one kind of store to another. |
-| ST9 | **Every kind of store passes the same contract, also under load.** The rules run against each store Atom can use, and with them a test that sends the same create and the same move from two connections at once: one succeeds, the other fails by name, and the tree is whole. |
+| ST9 | **Every kind of store passes the same contract, also under load.** The rules run against each store Atom can use, and with them tests in which several Atoms, as processes of their own, make the same atoms at the same moment (each is made once), move one subtree while atoms are made in it (the tree stays whole), and change who may do what, or where an atom lies, while the question is asked (the answer is never one that was true in no state). Each of these tests checks that the Atoms were at it at the same time. |
+| ST10 | **What an operation has answered is on the disk.** A store is opened so that a commit is synced before the operation returns, also against a loss of power. A store can be opened to be faster (`durability: "normal"`): then the last operations before a loss of power can be lost, and the store stays whole. That is a choice someone makes, not the default. |
+| ST11 | **An Atom waits for another that is writing.** More than one Atom can have one store open. One that wants to write while another does waits: five seconds unless it was opened with another `wait` (milliseconds; `Infinity` for as long as it takes; anything that is not a time is refused with `input.invalid`), and fails with `store.busy` when that is not enough. A read does not wait for a writer. |
+| ST12 | **An Atom that is open stops when the store becomes newer than it.** From format 2 on: when another Atom has brought the store to a newer format, the one that was open refuses whatever it is asked next, a read as well as a write, with `store.too_new`. It never reads or writes a format it does not know: the format is read from the same state of the store as the answer. The Atom of format 1 did not do this (see below). |
+| ST13 | **An Atom that was closed stays closed.** Closing lets go of the store. Whatever is asked of it afterwards is refused with `store.closed`. Closing in the middle of a transaction is refused with `input.invalid`. |
+| ST14 | **A store is its owner's.** The file of a store that Atom makes, what the store keeps beside it, and every copy of it can be read and written by their owner and by nobody else (mode 0600). A store that was there keeps the mode it has, and its copy takes the same. |
+| ST15 | **A copy does not hold the key of the store's marks.** The key is taken out of a copy, and written over, before the copy gets its name, whether the upgrade it was made for then holds or not. The store keeps its key: a mark given before an upgrade is good after it. |
+| ST16 | **An upgrade asks first whether the store can be what the newer Atom needs.** The Atom of format 1 kept fewer limits. A store that holds what this Atom does not allow (an id longer than Atom gives or with a slash in it, an atom whose path is not its parent's path and its own id, a name, a type or a urn over 255 bytes, a urn that is empty, a doc or a config that this Atom would not take, an atom below level 64, a name, a type or a system mark that is not what the doc says, a grant list with more than a thousand grants to groups, a grant over a kibibyte) is not upgraded: `store.failed` says what is in the way and which atom, and the store is as it was. |
+| ST17 | **What is given to open a store is a path, and its options an object.** Or nothing, for a store in memory and for the options. Anything else is refused with `input.invalid`; a path that the system cannot take is `store.failed`. |
+
+## Two kinds of store
+
+| Store | For | State |
+| --- | --- | --- |
+| SQLite, in the process | one machine: local and self-hosted. The default | exists |
+| PostgreSQL | several Atoms as a cluster in a cloud | planned |
+
+They are two kernels under one contract, each written in the terms of its store, and what
+the contract says is what makes them one product: the order of a list is by the bytes of
+the name (H14), a change is counted by the store and not read from a clock (R12), and a rule
+about more than one row holds under load (ST9). The way from one to the other is ST8: all
+atoms out of one store and into the other.
+
+More than one Atom can open the same SQLite file, for example a command beside a running
+server (ST11). The store does not hand itself on in turns. One that waits looks again
+after a while, and an Atom that writes again and again without rest can take the store
+back each time before the other has looked: the one that waits is promised nothing before
+its `wait` is over, and then gets `store.busy`. A tool that writes in a loop beside a
+server should rest between its writes, or do its work in few transactions. `wait` is what
+SQLite calls `busy_timeout`.
+
+## The files beside the store
+
+| File | |
+| --- | --- |
+| `<file>` | the store |
+| `<file>-wal`, `<file>-shm` | the store's log of its last writes and the index of that log. They belong to the store while an Atom has it open. On some systems (macOS) they stay after the last Atom has closed it: the log empty, its index 32 KiB |
+| `<file>.format-<n>.copy` | the store as it was before it was brought from format n to a newer one (ST6) |
+| `<file>.format-<n>.copy.<id>.part` | a folder in which a copy is being written. One that an Atom left behind when it died is removed at the next upgrade |
+
+After the last Atom has closed it, the store file alone is the store: it can be copied or
+moved without the two files beside it, and opens where it is put. After an Atom has died
+(the process was killed, the power went), its last writes are in the log: copy all three
+files, or open the store once and close it before copying the file alone.
+
+A store that Atom refused was not written to (ST4). When that store had a log, looking at
+it can leave a `-shm` file beside it, which any reader of such a store makes; the store
+file and its log are as they were.
+
+## Who can read a store
+
+Whoever can read the store file can read every atom in it, and the key its marks are
+sealed with. So Atom makes a store, and every copy of one, for its owner alone (ST14), and
+writes a copy inside a folder that only the owner can enter until it is whole. An Atom
+that dies while it writes a copy leaves that folder behind, with a part in it that can
+still hold the key; the next Atom that upgrades the store, or tries to, removes it. It
+removes exactly the names its own copies are written under, and nothing else that lies
+beside the store. A file named like a copy is a copy: do not use one as a store where it
+lies, put it back under the name of the store first (below).
+
+A copy (`<file>.format-<n>.copy`) is not read by Atom again. It holds every atom as of the
+upgrade: keep it as carefully as the store, and remove it when nobody will go back to it.
+It does not hold the key of the store's marks (the row `mark_key` of the table `store`):
+that is taken out of it, and written over, before the copy gets its name (ST15). Whoever
+comes to hold a copy cannot read the marks that the store gives out. A copy that is put
+back as the store is given a key of its own when it is opened.
+
+The store itself keeps its key across an upgrade, so a list that is being read a page at a
+time goes on after it. A format that changes what a mark holds has to give the store a new
+key as one of its steps, so that no mark of the earlier kind is read as one of the new.
+
+## Upgrading an Atom that is running
+
+From format 2 on, nothing has to be stopped by hand: start the newer Atom, and every older
+Atom that has the store open is told `store.too_new` at its next operation and does
+nothing more (ST12).
+
+The Atom of format 1 did not have that rule. It does not look at the format again once the
+store is open, and would go on writing rows of its own format into the newer store. **Stop
+every Atom of format 1 before its store is opened by a newer one.**
+
+## What an upgrade asks of a store
+
+Before anything is written, an upgrade asks the store whether it holds something the newer
+Atom does not allow (ST16). The Atom of format 1 had no limit on names, docs, depth or
+grants, and this Atom relies on those limits: it would answer wrongly, or not at all, for
+what breaks them. Such a store is refused with `store.failed`. The failure says
+"the store cannot be brought to format 2: it holds ...", with what is in the way and one atom that is. Nothing
+is changed and no copy is made. The atom is put right with the Atom of the older format,
+and the upgrade is tried again. No Atom of format 1 was ever released, and a store written
+through the Atom of this format cannot come to hold any of it.
+
+The sizes, the levels and the grants are each asked in one read of the table. The docs
+are then read once, each the way the kernel reads a doc when it is given one (R2, R3, R13,
+R14), and not by the store's own reader of JSON, which does not read every doc as the
+kernel does. Only a store of format 1 is asked: from format 2 on, nothing that breaks
+these limits can be written.
+
+What is asked is what the kernel relies on to answer rightly: the limits, the path, and
+what is kept beside a doc as a repeat of it. What it does not rely on is not asked: a date
+that is not a date is answered as it is stored.
+
+## Going back
+
+To put a store back as it was before an upgrade:
+
+1. Stop every Atom that has the store open.
+2. Remove `<file>-wal` and `<file>-shm`. They are of the newer store; left in place, the
+   store's log would be read into the copy and break it.
+3. Put the copy in place of the store: rename `<file>.format-<n>.copy` to `<file>`.
+4. Start the Atom of the older format.
+
+There is one copy for each format a store was brought from. A second upgrade from the same
+format (after going back) writes over it. A copy that is to be kept is moved away first.
 
 The system atoms have their own upgrade, and it is not about the schema: a newer Atom
 loads its newer seed (S1 to S3). An atom of the seed that someone changed is a question

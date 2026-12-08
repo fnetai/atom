@@ -1,0 +1,283 @@
+// A second Atom on the same store, as a process of its own: the tests of the store start
+// it to have something happen at the same moment. It prints one line of JSON.
+//
+// What goes on for a while begins at the time in ATOM_CONTEND_AT (milliseconds since 1970),
+// when that is set, so that several of these begin together however long each took to
+// start; each says when it began and when it ended, and the test checks that they met.
+// One that writes again and again rests for ATOM_CONTEND_REST milliseconds after each
+// write, when that is set: the store does not hand itself on in turns, and an Atom that
+// never rests can keep the others out for as long as it goes on.
+//
+//   bun contend.ts <store> names <parent> <count> <up|down>  make n-0 .. n-<count-1> under the parent, from one end or the other
+//   bun contend.ts <store> shuttle <atom> <a> <b> <ms>       move the atom between two parents for a while
+//   bun contend.ts <store> fill <parent> <ms> [flag]         make atoms under the parent, some of them deep, for a while or
+//                                                            until the store is newer than this Atom; touch the flag after the first
+//   bun contend.ts <store> hold <flag> <release>             hold the store in a transaction; touch the flag when it is held,
+//                                                            and let go when the release file is there
+//   bun contend.ts <store> make <name> <flag>                touch the flag, then make one root atom, waiting for whoever holds the store
+//   bun contend.ts <store> swap <grant> <roleA> <roleB> <held> <ms>
+//                                                            keep the permission away from the user, two writes at a time
+//   bun contend.ts <store> ask <user> <permission> <atom> <parent> <ms>
+//                                                            ask whether the user may, as often as the time allows
+//   bun contend.ts <store> census <top> <count> <ms>         read the subtree whole, as often as the time allows, and
+//                                                            count how often it was not the <count> atoms it is
+//   bun contend.ts <store> watch <atom> <flag>               read the atom until the store is newer than this Atom; count
+//                                                            how often what it read was already of the newer format
+//   bun contend.ts <store> open                              open the store and close it
+//   bun contend.ts <store> upgrade                           open the store with a plan one format ahead, whose step can be counted
+//
+// And two that are not Atoms of this format, but stand for one of a later format:
+//
+//   bun contend.ts <store> newer <format> <flag>             make a store of that format in write-ahead mode, leave its last
+//                                                            writes in the log, touch the flag, and stay until killed
+//   bun contend.ts <store> newer-held <format> <flag> <release>
+//                                                            make a store of that format that keeps no log, and hold it for
+//                                                            itself alone until the release file is there
+//
+// And one that is no Atom at all:
+//
+//   bun contend.ts <store> watch-copy <watching> <seen> <stop>
+//                                                            look, again and again, for the folder in which a copy of the
+//                                                            store is being written; write every mode it is seen with into
+//                                                            <seen>, and go on until the stop file is there
+
+import { Database } from "bun:sqlite";
+import { existsSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { AtomError } from "../../../contract/model";
+import { Kernel } from "../kernel";
+import { PLAN, type Plan } from "../store";
+
+/** One format ahead. Its step adds 100 to every revision, so that running it twice shows. */
+export const AHEAD: Plan = {
+  format: PLAN.format + 1,
+  steps: { ...PLAN.steps, [PLAN.format + 1]: ["update atom set revision = revision + 100"] },
+};
+
+/** The longest anything here waits for a file that a test was to write. */
+const PATIENCE = 20_000;
+
+const [file, mode, ...rest] = Bun.argv.slice(2);
+
+function awaited(path: string): void {
+  for (const end = Date.now() + PATIENCE; !existsSync(path); Bun.sleepSync(2)) {
+    if (Date.now() > end) throw new Error(`contend: nobody wrote ${path}`);
+  }
+}
+
+/** What is not an Atom of this format. Answers false for the modes that are. */
+function later(): boolean {
+  if (mode === "newer") {
+    const [format, flag] = rest;
+    const db = new Database(file!);
+    db.run("PRAGMA journal_mode = WAL");
+    db.run("PRAGMA wal_autocheckpoint = 0");
+    db.run("create table atom (id text primary key)");
+    db.run("insert into atom values ('written-last')");
+    db.run(`PRAGMA user_version = ${Number(format)}`);
+    writeFileSync(flag!, "written");
+    // Never closed: the test kills this process, as a loss of power would.
+    for (;;) Bun.sleepSync(1000);
+  }
+  if (mode === "newer-held") {
+    const [format, flag, release] = rest;
+    const db = new Database(file!);
+    db.run("create table atom (id text primary key)");
+    db.run(`PRAGMA user_version = ${Number(format)}`);
+    db.run("begin exclusive");
+    writeFileSync(flag!, "held");
+    awaited(release!);
+    db.run("commit");
+    db.close(true);
+    console.log(JSON.stringify({ held: true }));
+    return true;
+  }
+  if (mode === "watch-copy") {
+    const [watching, seen, stop] = rest;
+    const folder = dirname(file!);
+    writeFileSync(watching!, "watching");
+    let looks = 0;
+    const modes = new Set<string>();
+    for (const end = Date.now() + PATIENCE; !existsSync(stop!) && Date.now() < end; looks++) {
+      for (const name of readdirSync(folder)) {
+        if (!name.startsWith(`${basename(file!)}.format-`) || !name.endsWith(".part")) continue;
+        try {
+          const mode = (statSync(join(folder, name)).mode & 0o777).toString(8);
+          if (modes.has(mode)) continue;
+          // every mode it is ever seen with, not only the last
+          modes.add(mode);
+          writeFileSync(seen!, [...modes].sort().join(","));
+        } catch {
+          // gone again between the two looks
+        }
+      }
+    }
+    console.log(JSON.stringify({ looks }));
+    return true;
+  }
+  return false;
+}
+
+function atom(): void {
+  /** Waits for the moment the test named, and says when this began. */
+  const begin = (): number => {
+    const at = Number(Bun.env.ATOM_CONTEND_AT ?? 0);
+    while (Date.now() < at) Bun.sleepSync(1);
+    return Date.now();
+  };
+  // For the two that only open the store, opening is what happens at the same moment.
+  const opening = mode === "open" || mode === "upgrade" ? begin() : 0;
+  const kernel = Kernel.open(file!, { durability: "normal", plan: mode === "upgrade" ? AHEAD : undefined });
+  const until = (ms: string) => Date.now() + Number(ms);
+  const pause = (): void => {
+    const ms = Number(Bun.env.ATOM_CONTEND_REST ?? 0);
+    if (ms > 0) Bun.sleepSync(ms);
+  };
+  const tolerated = (work: () => void, ...codes: string[]): boolean => {
+    try {
+      work();
+      return true;
+    } catch (error) {
+      if (error instanceof AtomError && codes.includes(error.code)) return false;
+      throw error;
+    }
+  };
+
+  let result: Record<string, unknown>;
+  switch (mode) {
+    case "names": {
+      const [parent, count, order] = rest;
+      const made: number[] = [];
+      const began = begin();
+      for (let n = 0; n < Number(count); n++) {
+        const i = order === "down" ? Number(count) - 1 - n : n;
+        if (tolerated(() => kernel.create({ parent_id: parent!, doc: { name: `n-${i}`, type: "atom" } }), "atom.name_taken")) made.push(i);
+      }
+      result = { made, began, ended: Date.now() };
+      break;
+    }
+    case "shuttle": {
+      const [id, a, b, ms] = rest;
+      let moves = 0;
+      const began = begin();
+      for (const end = until(ms!); Date.now() < end; moves++) {
+        kernel.move(id!, moves % 2 === 0 ? b! : a!);
+        pause();
+      }
+      result = { moves, began, ended: Date.now() };
+      break;
+    }
+    case "fill": {
+      const [parent, ms, flag] = rest;
+      let made = 0;
+      let stopped: string | null = null;
+      const began = begin();
+      try {
+        for (const end = until(ms!); Date.now() < end; ) {
+          const top = kernel.create({ parent_id: parent!, doc: { name: Bun.randomUUIDv7(), type: "atom.folder" } });
+          const mid = kernel.create({ parent_id: top.id, doc: { name: "mid", type: "atom.folder" } });
+          kernel.create({ parent_id: mid.id, doc: { name: "leaf", type: "atom" } });
+          made += 3;
+          if (flag && made === 3) writeFileSync(flag, "writing");
+          pause();
+        }
+      } catch (error) {
+        // ST12: an Atom that writes when the store becomes newer than it is told so, and stops.
+        if (!(error instanceof AtomError) || error.code !== "store.too_new") throw error;
+        stopped = error.code;
+      }
+      result = { made, stopped, began, ended: Date.now() };
+      break;
+    }
+    case "census": {
+      const [top, count, ms] = rest;
+      let read = 0;
+      let torn = 0;
+      const began = begin();
+      for (const end = until(ms!); Date.now() < end; read++) {
+        if (kernel.subtree(top!, { limit: 1000 }).atoms.length !== Number(count)) torn++;
+      }
+      result = { read, torn, began, ended: Date.now() };
+      break;
+    }
+    case "watch": {
+      const [id, flag] = rest;
+      let read = 0;
+      let ahead = 0;
+      let stopped: string | null = null;
+      try {
+        for (const end = Date.now() + PATIENCE; Date.now() < end; read++) {
+          // The step of the plan that is a format ahead adds 100 to every revision.
+          if (kernel.get(id!)!.revision > 100) ahead++;
+          if (read === 0) writeFileSync(flag!, "reading");
+        }
+      } catch (error) {
+        if (!(error instanceof AtomError) || error.code !== "store.too_new") throw error;
+        stopped = error.code;
+      }
+      result = { read, ahead, stopped };
+      break;
+    }
+    case "hold": {
+      const [flag, release] = rest;
+      kernel.transaction(() => {
+        kernel.create({ parent_id: null, doc: { name: Bun.randomUUIDv7(), type: "atom" } });
+        writeFileSync(flag!, "held");
+        awaited(release!);
+      });
+      result = { held: true };
+      break;
+    }
+    case "make": {
+      const [name, flag] = rest;
+      const began = Date.now();
+      writeFileSync(flag!, "about to write");
+      kernel.create({ parent_id: null, doc: { name: name!, type: "atom" } });
+      result = { began, ended: Date.now() };
+      break;
+    }
+    case "swap": {
+      // The user's grant names role A or role B. The permission is held by the role the
+      // grant does not name. Each transaction moves both, so in every state of the store
+      // the user's role is without the permission.
+      const [grant, roleA, roleB, held, ms] = rest;
+      let swaps = 0;
+      const began = begin();
+      for (const end = until(ms!); Date.now() < end; swaps++) {
+        kernel.transaction(() => {
+          const toB = swaps % 2 === 0;
+          const doc = kernel.get(grant!)!.doc;
+          kernel.update(grant!, { doc: { ...doc, role_id: toB ? roleB! : roleA! } });
+          kernel.move(held!, toB ? roleA! : roleB!);
+        });
+        pause();
+      }
+      result = { swaps, began, ended: Date.now() };
+      break;
+    }
+    case "ask": {
+      const [user, permission, id, parent, ms] = rest;
+      let asked = 0;
+      let yes = 0;
+      let listed = 0;
+      const began = begin();
+      for (const end = until(ms!); Date.now() < end; asked++) {
+        if (kernel.can(user!, permission!, id!)) yes++;
+        if (kernel.childrenAs(user!, permission!, parent!).atoms.length > 0) listed++;
+      }
+      result = { asked, yes, listed, began, ended: Date.now() };
+      break;
+    }
+    case "open":
+    case "upgrade":
+      result = { opened: true, copy: kernel.copy, began: opening, ended: Date.now() };
+      break;
+    default:
+      throw new Error(`contend: no such mode: ${mode}`);
+  }
+
+  kernel.close();
+  console.log(JSON.stringify(result));
+}
+
+if (!later()) atom();

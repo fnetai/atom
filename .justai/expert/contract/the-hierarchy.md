@@ -10,7 +10,7 @@ tags:
 summary: |
   Atoms form trees that the user builds. Any atom can hold others, names are unique among the
   children of one parent, the path of an atom is the ids from its root down to itself, a move
-  carries everything below with it, and a remove takes everything below with it. Rules H1 to H13.
+  carries everything below with it, and a remove takes everything below with it. Rules H1 to H19.
 
 queries:
   # Questions
@@ -20,6 +20,11 @@ queries:
   - "What happens to the children when an atom is removed?"
   - "Can two atoms have the same name?"
   - "Can an atom be moved under itself?"
+  - "In what order are the children of an atom listed?"
+  - "How do I read a long list of atoms?"
+  - "How many atoms does a list return?"
+  - "How deep can atoms be nested?"
+  - "Can I keep the next of a page and use it later?"
 
   # Noun/keyword phrases
   - "atom hierarchy"
@@ -29,7 +34,14 @@ queries:
   - "subtree"
   - "move"
   - "root atom"
-  - "rules H1 to H13"
+  - "Page and PageRequest"
+  - "next and after of a list of atoms"
+  - "limit of a page of atoms"
+  - "PAGE and PAGE_LIMIT"
+  - "DEPTH_LIMIT"
+  - "mark of a page"
+  - "PAGE_BYTES"
+  - "rules H1 to H19"
 
   # Imperative/task forms
   - "Move an atom to another parent"
@@ -42,6 +54,12 @@ queries:
   - "atom.parent_not_found"
   - "atom.cycle"
   - "two roots with the same name"
+  - "page.invalid"
+  - "atom.too_deep"
+  - "an atom came twice while I was reading a list in pages"
+  - "a page has fewer atoms than I asked for"
+  - "page.invalid after I moved a folder"
+  - "a folder with very many atoms takes long to list"
 ---
 
 # The hierarchy
@@ -51,12 +69,12 @@ structure. Any atom can hold others: a folder is only one type among the rest.
 
 | Rule | | Kind |
 | --- | --- | --- |
-| H1 | An atom without a parent is a root. A parent that is given has to exist. | old |
+| H1 | An atom without a parent is a root; a parent that is given has to exist. | old |
 | H2 | Two children of one parent cannot have the same name, whatever their types. | old |
 | H3 | The same name under two parents is two atoms. | old |
 | H4 | The path of an atom is the ids from its root down to itself. | old |
 | H5 | An atom of any type can have children. | old |
-| H6 | `children` lists the atoms directly below; `subtree` the atom with everything below it. | old |
+| H6 | `children` lists the atoms directly below, and `subtree` the atom with everything below it. | old |
 | H7 | A move changes the parent, and the path of the atom and of everything below it follows. | old |
 | H8 | A move to no parent makes the atom a root. | old |
 | H9 | A move into a parent that has a child of that name is refused. | old |
@@ -64,3 +82,41 @@ structure. Any atom can hold others: a folder is only one type among the rest.
 | H11 | An atom cannot be moved under itself or under anything below it. | new |
 | H12 | Removing an atom removes everything below it. | old |
 | H13 | Two roots cannot have the same name either. | new |
+| H14 | Children come in the order of their names, a page at a time, and a page says where the next begins. | new |
+| H15 | No list comes whole: a page has 100 atoms unless a size is asked for, and never more than 1,000; a size that is not a whole number from 1 to 1,000 is refused with `page.invalid`. | new |
+| H16 | A subtree comes with each atom after the one it is in, a page at a time. | new |
+| H17 | An atom is at most 64 levels deep; a create or a move that would go deeper is refused. | new |
+| H18 | A mark is good for the list it was given for and for no other. | new |
+| H19 | A page holds at most eight mebibytes of docs and configs: a page of large atoms is shorter, and says where the next begins. | new |
+
+## Lists come in pages
+
+No list of Atom comes whole. `children`, `subtree` and listing as a user answer with a page
+(`Page`): some atoms and `next`, the mark to give as `after` (in a `PageRequest`) for the
+atoms that follow. A `next` of null says the list has ended. A page has 100 atoms when no
+`limit` is given and 1,000 at most, and at most eight mebibytes (8,388,608 bytes) of docs
+and configs, counted as the bytes of their JSON: a page of large atoms is shorter than was
+asked for, and its `next` says where to go on. One atom is never too much for a page: it
+holds two mebibytes at most. This is so for every list, listing as a user included (its
+test is with P10).
+
+The order of names is by the bytes of the name in UTF-8. It is the one order every store
+can give, so a folder lists the same way wherever it is kept. It is not the order of a
+dictionary: `Zulu` comes before `alpha`, and `10` before `9`.
+
+A mark is made by Atom and means something to Atom only. It is good for the list it was
+given for (the children of that parent, as that user, with that permission; the subtree of
+that atom where it lay) and is refused for any other with `page.invalid`. When a subtree
+is moved, the marks of its pages are good for nothing: the list is begun again. So is a
+mark of an atom that has been removed, and anything longer than a mark can be. Do not keep
+marks for long: they are for going on, not for coming back.
+
+A list read in pages is not a picture of one moment. What is made, moved or removed between
+two pages can make an atom come twice or not at all. A page itself is read from one state.
+
+## How deep
+
+An atom is at most 64 levels deep, a root being at level 1. A move counts the deepest atom
+of what is moved. Without a limit, the path of an atom, which the store keeps, grows with
+every level, and a chain of a few thousand atoms would cost what millions cost side by side.
+

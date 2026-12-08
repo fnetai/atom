@@ -1,0 +1,57 @@
+# Atom
+
+A small content management system: one kind of record (the atom), a hierarchy the user
+builds, and types, permissions and the system itself kept as atoms. Written for Bun, on
+Bun's built-in modules and nothing else. One process, with its store inside it.
+
+What this repository knows about itself is in `.justai/`. Start with `.justai/expert.md`,
+the index; `where-is-atom-today.md` says what exists and what is next.
+
+## How a change is made
+
+1. **A rule first.** A behaviour gets an id, one sentence and a test in the contract
+   (`.justai/expert/contract/`, `contract/rules/`), then code. A rule is never weakened to
+   make code pass.
+2. **Code.** In the terms of the documents: the names in the code are the names in the rules.
+3. **The documents.** Whatever the change makes untrue in `.justai/` is corrected in the same
+   change, with its queries.
+4. **The roles read it** (below). What they find is fixed or answered before the push.
+5. **A pull request.** The change goes to `main` through one: the tests run on Linux and macOS on it, and it is merged when they pass and the roles have been answered.
+
+```sh
+bun install          # types only; Atom has no runtime dependency
+bun test             # the contract and the store rules, against the kernel
+bun run typecheck    # bun check
+bun bench/targets.ts # the speed targets, with a million atoms (add a number for fewer)
+```
+
+## The roles
+
+A change is read by someone who did not write it. Each role is an agent in
+`.claude/agents/`, starts without the author's conclusions, and reports only what it
+verified. Which roles read a change depends on what the change touches:
+
+| Role | Reads | Has to read a change that |
+| --- | --- | --- |
+| `atom-contract-keeper` | the rules against their tests and their documents | adds, changes or removes a behaviour, a rule, a failure name, or the `Model` |
+| `atom-kernel-reviewer` | the kernel and the store: correctness, what holds when two things happen at once, the plans of the statements, upgrades | touches `src/kernel/` or the format of the store |
+| `atom-security-reviewer` | who may do what, and what leaves the process | touches permissions, sign-in, sessions, tokens, secrets, or anything that answers a request |
+| `atom-platform-verifier` | every Bun API the change uses, against the installed version and its page; dependencies; Linux and macOS | uses a Bun API that the repository did not use before, changes `package.json`, `.bun-version` or a workflow |
+| `atom-knowledge-keeper` | `.justai/` against the code; what a stranger and an agent will find | changes what a document says, or adds something a document should say |
+
+A change to a typo needs none of them. When in doubt, the role reads.
+
+## What does not go into this repository
+
+It is public. No name of a company, a person, a host or an installation; no key, token or
+password of anything real; no path of somebody's machine. The earlier Atom is named by its
+repositories (`atom-api`, `atom-db`, `atom-gateway`, `atom-ui`) and by nothing else.
+
+## Before a Bun API is used
+
+Bun moves fast. Check the installed version and the page for the API
+(`https://bun.com/llms.txt` lists them; each page is `https://bun.com/docs/<path>.md`), and
+run a small probe when behaviour matters. A built-in before a helper, a helper before a
+package; a package needs a reason that is written down.
+
+Documents, comments and commit messages are in English.
