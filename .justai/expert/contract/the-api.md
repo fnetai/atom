@@ -109,11 +109,11 @@ false, also asks for `system.create` on its parent.
 
 ## The requests of looking after sign-in
 
-They answer only what A35 allows, as the requests of `/me` do.
+They answer only what A35 allows, as the requests of `/me` do, and each that changes something carries proof as A27 says, of the one who asks: a session alone is not enough to let in a provider, or to change another's ways.
 
 | Request | Does | Asks for |
 | --- | --- | --- |
-| `GET`, `PUT /api/v1/sign-in/settings` | the settings of sign-in (A44) | `system.get`, `system.edit` on `settings/sign-in` |
+| `GET`, `PUT /api/v1/sign-in/settings` | the settings of sign-in: which ways are on, and the numbers (A44); never a start setting (A47) | `system.get`, `system.edit` on `settings/sign-in` |
 | `GET`, `POST /api/v1/sign-in/providers`, `PUT`, `DELETE /api/v1/sign-in/providers/:id` | the providers | `system.get`, `system.create`, `system.edit`, `system.delete` on `idps` |
 | `GET /api/v1/users/:id/sign-in`, `DELETE /api/v1/users/:id/sessions`, `DELETE /api/v1/users/:id/tokens`, `DELETE /api/v1/users/:id/ways/:way`, `PUT /api/v1/users/:id/password` | another user's sessions, tokens and ways: seen, ended, removed, a password set | `system.get` or `system.edit` on `sign-in`, `sessions` or `tokens`; setting a password asks for proof as A27 does, of the one who asks |
 
@@ -130,7 +130,7 @@ They answer only what A35 allows, as the requests of `/me` do.
 | W7 | **A list comes in pages, and shows only what may be shown.** `?limit=` and `?after=` are the page request of the model; the answer is `{ "atoms": [...], "next": ... }`. An atom on which the user holds `atom.list` and not `atom.get` is shown as its id, its name and its type. In a subtree, an atom that is not shown hides what is below it, and one answer looks at as many atoms as listing children does (P11). No list and no subtree shows what is in `sign-in`, `sessions`, `tokens` or `idps`, whoever asks. |
 | W8 | **A change can say what it expects.** An answer with an atom carries its revision as `ETag` (`"<revision>"`). An update with `If-Match` is the update that expects that revision: `412 atom.changed` when the atom has been changed since. |
 | W9 | **A request has a size.** A body about an atom is at most 2.5 mebibytes (`413 atom.too_large`), any other body at most 64 kibibytes (`413 request.too_large`); a body is cut off when it is longer, whether or not it said its length. A request that is not JSON, or JSON in a shape it cannot have, is `400 input.invalid`. |
-| W10 | **Who asks is found first.** A request with a session or a token that ended or is unknown is answered so (`401 session.ended`, `session.unknown`, `token.ended`, `token.unknown`), whatever it asks for; none of them is answered as the guest. The requests that make a session (the first table of signing in, and setup) do not read the cookie. |
+| W10 | **Who asks is found first.** A request with a session or a token that ended or is unknown is answered so (`401 session.ended`, `session.unknown`, `token.ended`, `token.unknown`), whatever it asks for; none of them is answered as the guest. The requests that make a session (password, step, passkey, a provider's return, setup) do not read the cookie. |
 | W11 | **A request from a browser that changes something is Atom's own.** With a cookie, its `Origin` (or, when it has none, `Sec-Fetch-Site: same-origin`) has to be Atom's origin from the settings, and it has to carry the token Atom gave that session against forged requests; otherwise `403 request.forged`. A request with a bearer token needs neither. |
 | W12 | **A request that makes a session is Atom's own too.** The requests of signing in check the origin as W11 does, take only `Content-Type: application/json`, and a provider's return is taken only by the browser that left. |
 | W13 | **Other origins are let in by the settings.** No other origin may read an answer unless the settings name it; `*` and `null` are never named. A named origin never gets to send the cookie. |
@@ -154,7 +154,9 @@ They answer only what A35 allows, as the requests of `/me` do.
 | 412 | `atom.changed` |
 | 413 | `atom.too_large`, `request.too_large` |
 | 429 | `sign_in.too_many` |
-| 503 | `store.busy`, `store.too_new`, `store.closed`, `store.key` |
+| 503 | `store.busy`, `store.too_new`, `store.closed` |
+
+`store.key` is not an answer: with it Atom does not start (A45).
 | 500 | `store.failed`, and anything without a name; the name is sent, what it was about is not |
 
 Every new name, of this chapter and of `who-is-asking.md`, is listed in one place: the end
