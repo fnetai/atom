@@ -51,7 +51,7 @@ queries:
 | The kernel: atoms, hierarchy, move, the seed, permissions, on a store in the process (`src/kernel/`) | exists; all 59 rules pass on it, on macOS and on Linux, and the targets are met with a million atoms (`how-is-the-kernel-made.md`) |
 | The server: start settings, the key of the installation, where it listens and whom it answers, `/health` (`src/server/`) | exists: A37, A40, A41, A45, A47, A52, W5, W19 and W22 pass on it, and A42, A43 and W13 in part, on macOS and on Linux (`how-do-i-start-atom.md`) |
 | The requests about atoms: an atom, its children, the roots, a subtree, `can`, `/me`; create, update, move, remove (`src/server/atoms.ts`, `changes.ts`) | exist, asked by the guest over HTTP until sign-in is built (`contract/the-api.md`) |
-| Sign-in | designed as rules, not built: the rest of `contract/who-is-asking.md` (A1 to A52) and of `contract/the-api.md` (W1 to W22) |
+| Sign-in | designed as rules, not built: the rest of `contract/who-is-asking.md` (A1 to A52) and of `contract/the-api.md` (W1 to W23) |
 | Everything after | not yet |
 
 ## The order

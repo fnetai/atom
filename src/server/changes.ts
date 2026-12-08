@@ -29,10 +29,10 @@ const KEPT = [
   "system", "users", "groups", "roles", "permissions", "rbac", "types", "services", "apps", "userdirs", "settings",
   "sign-in", "sessions", "tokens", "idps",
   "group/administrators", "group/administrators/members", "role/owner",
+  // A1 to A3 rest on these: who the guest is, who root is, and the groups of who is signed in.
+  "user/guest", "user/root",
+  "group/authenticated", "group/authenticated/members", "group/unauthenticated", "group/unauthenticated/members",
 ] as const;
-
-/** A49: the directory of user/root keeps the urn the seed gives it; the rest of it is as any directory's. */
-const ROOT_DIRECTORY = "userdir/root";
 
 /** W18: the urns that name what Atom finds by them. */
 const ATOMS_URNS = ["type/", "role/", "group/", "user/", "permission/", "rbac/", "service/", "app/", "userdir/", "settings/"] as const;
@@ -89,26 +89,32 @@ function create(kernel: Kernel, asker: Asker, body: JsonObject): Response {
   const into = parent_id === null ? null : kernel.get(parent_id);
   const grants = into !== null && listOf(kernel, into) === into;
 
+  // W3: what is named has to be seen; then what Atom keeps; then the permissions (W2).
   let at: Atom | null;
+  const asks: [string, Atom][] = [];
   if (into !== null && lists !== null && into.id === lists.id) {
     // W16: a grant list is made for the atom it is named for, by who may share that atom:
-    // `rbac` itself is nobody's to read.
+    // `rbac` itself is nobody's to read, and holds grant lists and nothing else.
     at = into;
-    mayDo(kernel, asker, "atom.share", need(kernel, asker, kernel.get(String(doc.name))));
+    const governed = need(kernel, asker, kernel.get(String(doc.name)));
+    if (doc.type !== GRANT_LIST) throw new AtomError("grant.fixed", "under rbac, grant lists only");
+    asks.push(["atom.share", governed]);
   } else if (grants) {
-    // W16: a grant is made on the atom of its list.
+    // W16: a grant is made on the atom of its list, and gives no more than its maker holds there.
     at = reach(kernel, asker, into!);
-    mayDo(kernel, asker, "atom.share", need(kernel, asker, kernel.get(into!.name)));
+    const governed = need(kernel, asker, kernel.get(into!.name));
+    asks.push(["atom.share", governed], ...rolesOf(kernel, doc.role_id).map(permission => [permission, governed] as [string, Atom]));
   } else if (parent_id === null) {
     at = null;
-    mayDo(kernel, asker, "system.create", kernel.byUrn("system")!);
+    asks.push(["system.create", kernel.byUrn("system")!]);
   } else {
     at = need(kernel, asker, into);
-    mayDo(kernel, asker, "atom.create", at);
+    asks.push(["atom.create", at]);
   }
   // A new atom marked as a system atom asks for system.create on its parent too.
-  if (doc.system === true) mayDo(kernel, asker, "system.create", at ?? kernel.byUrn("system")!);
-  keepsMembers(kernel, at, doc);
+  if (doc.system === true) asks.push(["system.create", at ?? kernel.byUrn("system")!]);
+  if (at !== null) keepsMembers(kernel, at, doc);
+  for (const [permission, on] of asks) mayDo(kernel, asker, permission, on);
 
   const made = kernel.create({ parent_id, doc, config: body.config as NewAtom["config"], urn: urn as string | null }, asker.user);
 
@@ -139,12 +145,16 @@ function update(kernel: Kernel, asker: Asker, id: Id, body: JsonObject, expectin
     kept(kernel, asker, atom);
     keptMember(kernel, atom);
   }
-  if (reurned && atom.urn === ROOT_DIRECTORY) throw new AtomError("atom.kept", ROOT_DIRECTORY);
+  // W18: a urn that is Atom's is not taken off or changed either: so the directory of user/root keeps its own (A49).
+  if (reurned && atom.urn !== null && reserved(atom.urn)) throw new AtomError("atom.kept", atom.urn);
 
   const list = listOf(kernel, atom);
   if (list !== null) {
-    // W16: a grant list and its grants are changed by who may share the atom of the list.
-    mayDo(kernel, asker, "atom.share", need(kernel, asker, kernel.get(list.name)));
+    // W16: a grant list and its grants are changed by who may share the atom of the list; a
+    // grant gives no more than the one who changes it holds there.
+    const governed = need(kernel, asker, kernel.get(list.name));
+    mayDo(kernel, asker, "atom.share", governed);
+    if (list !== atom && doc !== undefined) for (const permission of rolesOf(kernel, doc.role_id)) mayDo(kernel, asker, permission, governed);
   } else {
     mayDo(kernel, asker, "atom.edit", atom);
   }
@@ -165,6 +175,9 @@ function move(kernel: Kernel, asker: Asker, id: Id, body: JsonObject): Response 
 
   kept(kernel, asker, atom);
   keptMember(kernel, atom);
+  // A3: nothing comes into `authenticated` by a move either.
+  const members = kernel.byUrn("group/authenticated/members");
+  if (to !== null && members !== null && to.id === members.id) throw new AtomError("atom.kept", "a member of authenticated");
   fixedGrant(kernel, atom);
   mayDo(kernel, asker, "atom.delete", atom);
   mayDo(kernel, asker, to === null ? "system.create" : "atom.create", to ?? kernel.byUrn("system")!);
@@ -240,12 +253,19 @@ function mayDo(kernel: Kernel, asker: Asker, permission: string, atom: Atom): vo
 function checkUrn(urn: unknown): void {
   if (urn === null) return;
   if (typeof urn !== "string") throw new AtomError("input.invalid", "urn");
-  if (!urn.includes("/") || ATOMS_URNS.some(prefix => urn.startsWith(prefix))) throw new AtomError("atom.urn_invalid", urn);
+  if (reserved(urn)) throw new AtomError("atom.urn_invalid", urn);
+}
+
+function reserved(urn: string): boolean {
+  return !urn.includes("/") || ATOMS_URNS.some(prefix => urn.startsWith(prefix));
 }
 
 /** W17, A49: what the seed and the administrators rest on stays where and what it is; a user's directory, for anyone but the administrators. */
 function kept(kernel: Kernel, asker: Asker, atom: Atom): void {
   if (atom.urn !== null && (KEPT as readonly string[]).includes(atom.urn)) throw new AtomError("atom.kept", atom.urn);
+  // W17: nor the grant list of one of them, which is what gives the administrators what is below it.
+  const ofList = listOf(kernel, atom) === atom ? kernel.get(atom.name) : null;
+  if (ofList !== null && ofList.urn !== null && (KEPT as readonly string[]).includes(ofList.urn)) throw new AtomError("atom.kept", `the grant list of ${ofList.urn}`);
   const lists = kernel.byUrn("rbac");
   const isDirectory = atom.type === DIRECTORY && atom.parent_id === kernel.byUrn("userdirs")?.id;
   const listOfDirectory = lists !== null && atom.type === GRANT_LIST && atom.parent_id === lists.id && kernel.get(atom.name)?.type === DIRECTORY;
@@ -283,6 +303,28 @@ function listOf(kernel: Kernel, atom: Atom): Atom | null {
   if (atom.parent_id === null) return null;
   const parent = kernel.get(atom.parent_id);
   return parent !== null && parent.type === GRANT_LIST && parent.parent_id === lists.id ? parent : null;
+}
+
+/**
+ * W16: the permissions a role gives, by their names, for a grant that names it: who makes
+ * or changes the grant has to hold each of them on the atom of the list. A role that is
+ * not there gives nothing (P12), so asks nothing.
+ */
+function rolesOf(kernel: Kernel, role_id: unknown): string[] {
+  if (typeof role_id !== "string") return [];
+  const role = kernel.get(role_id);
+  if (role === null || role.type !== "atom.role") return [];
+  const names: string[] = [];
+  let after: string | undefined;
+  do {
+    const page = kernel.children(role.id, { limit: 1000, after });
+    for (const held of page.atoms) {
+      const permission = held.type === "atom.role.permission" ? kernel.get(held.name) : null;
+      if (permission !== null) names.push(permission.name);
+    }
+    after = page.next ?? undefined;
+  } while (after !== undefined);
+  return names;
 }
 
 /** Whether a user is one of the administrators. */
