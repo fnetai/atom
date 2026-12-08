@@ -25,7 +25,7 @@ queries:
   - "contract(subject)"
   - "Model interface"
   - "contract/rules"
-  - "rule ids R H P S ST G"
+  - "rule ids R H P S ST G A W"
   - "kind old, kind new"
   - "ATOM_ORACLE_URL"
   - "ATOM_ORACLE_ASK_NEW"
@@ -71,6 +71,8 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | [Permissions](permissions.md) | P1 to P15 | `contract/rules/permissions.ts` |
 | [The snapshot](the-snapshot.md) | S1 to S4 | `contract/rules/snapshot.ts` |
 | [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST17 | `src/kernel/store.test.ts` (all but ST8) |
+| [Who is asking](who-is-asking.md) | A1 to A47 | with sign-in (designed, not built) |
+| [The API](the-api.md) | W1 to W20 | with the API (designed, not built) |
 | [The registry](the-registry.md) | G1 to G8 | with the registry |
 | [Failures](failures.md) | | |
 | [Open](open-questions.md) | what is not decided | |
