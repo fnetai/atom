@@ -164,6 +164,11 @@ export const STATEMENTS = {
   kid: "select id, type from atom where coalesce(parent_id, '') = ? and name = ?",
   has: "select 1 as yes from atom where coalesce(parent_id, '') = ? and name = ? and type = ?",
   setting: "select value from store where name = ?",
+  // ST2: the fingerprint of the key of the installation, which a server keeps here (A45).
+  fingerprint: "select value from store where name = 'key_fingerprint'",
+  setFingerprint: "insert into store (name, value) values ('key_fingerprint', ?1) on conflict (name) do update set value = excluded.value",
+  // P22: the atoms of a subtree that have a grant list of their own: the names of the lists under ?1, at most ?5.
+  listedBelow: `select name from atom where coalesce(parent_id, '') = ?1 and type = 'atom.rbac' and name in (select id from atom where ${inSubtree(2)}) order by name limit ?5`,
 } as const;
 
 export class Kernel {
@@ -194,6 +199,9 @@ export class Kernel {
   readonly #deepest: Statement<{ n: number | null }, [string, string, string]>;
   readonly #delete: Statement<unknown, [string, string, string]>;
   readonly #listsOf: Statement<{ path: string }, [string, string, string, string]>;
+  readonly #listedBelow: Statement<{ name: string }, [string, string, string, string, number]>;
+  readonly #fingerprint: Statement<{ value: string }, []>;
+  readonly #setFingerprint: Statement<unknown, [string]>;
   readonly #listsFor: Statement<{ id: string; name: string }, [string, string]>;
   readonly #grant: Statement<{ doc: string }, [string, string, string]>;
   readonly #grantsOfKind: Statement<{ name: string }, [string, string, number]>;
@@ -226,6 +234,9 @@ export class Kernel {
     this.#deepest = db.prepare(STATEMENTS.deepest);
     this.#delete = db.prepare(STATEMENTS.delete);
     this.#listsOf = db.prepare(STATEMENTS.listsOf);
+    this.#listedBelow = db.prepare(STATEMENTS.listedBelow);
+    this.#fingerprint = db.prepare(STATEMENTS.fingerprint);
+    this.#setFingerprint = db.prepare(STATEMENTS.setFingerprint);
     this.#listsFor = db.prepare(STATEMENTS.listsFor);
     this.#grant = db.prepare(STATEMENTS.grant);
     this.#grantsOfKind = db.prepare(STATEMENTS.grantsOfKind);
@@ -481,6 +492,46 @@ export class Kernel {
 
       this.#delete.run(row.path, lower, upper);
       return removed;
+    });
+  }
+
+  /** P21. The atom whose grant list decides for this one: itself, an atom above it, or nothing. */
+  governing(atom_id: Id): Id | null {
+    return this.#reading(() => {
+      const atom = this.#place.get(text(atom_id, "atom_id"));
+      const who = this.#who();
+      if (!atom || !who) return null;
+      const list = this.#governing(who, atom.path);
+      return list === null ? null : this.#place.get(list)!.name;
+    });
+  }
+
+  /**
+   * P22. The atoms at or below this one that have a grant list of their own, in the order of
+   * their ids: at most `limit`, so one more than is wanted says that there are more.
+   */
+  listedBelow(atom_id: Id, limit: number): Id[] {
+    return this.#reading(() => {
+      if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > LOOK_AT_MOST) {
+        throw new AtomError("input.invalid", `limit: a whole number from 1 to ${LOOK_AT_MOST}`);
+      }
+      const atom = this.#place.get(text(atom_id, "atom_id"));
+      const who = this.#who();
+      if (!atom || !who) return [];
+      const { lower, upper } = below(atom.path);
+      return this.#listedBelow.all(who.lists, atom.path, lower, upper, limit).map(list => list.name);
+    });
+  }
+
+  /** ST2, A45. The fingerprint of the key of the installation that a server keeps in the store, when there is one. */
+  keyFingerprint(): string | null {
+    return this.#reading(() => this.#fingerprint.get()?.value ?? null);
+  }
+
+  /** ST2, A45. */
+  setKeyFingerprint(fingerprint: string): void {
+    this.#writing(() => {
+      this.#setFingerprint.run(text(fingerprint, "fingerprint"));
     });
   }
 
@@ -1000,6 +1051,8 @@ export function asModel(kernel: Kernel): Model {
     move: async (id, parent_id, by) => kernel.move(id, parent_id, by),
     remove: async id => kernel.remove(id),
     can: async (user_id, permission, atom_id) => kernel.can(user_id, permission, atom_id),
+    governing: async atom_id => kernel.governing(atom_id),
+    listedBelow: async (atom_id, limit) => kernel.listedBelow(atom_id, limit),
     childrenAs: async (user_id, permission, parent_id, page, also) => kernel.childrenAs(user_id, permission, parent_id, page, also),
     subtreeAs: async (user_id, permission, id, page, also) => kernel.subtreeAs(user_id, permission, id, page, also),
     close: async () => kernel.close(),

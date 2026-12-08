@@ -712,6 +712,58 @@ export function permissionRules(subject: Subject) {
         expect(two.atoms.map(x => x.name)).toEqual(inFirst ? [] : ["z-shown"]);
       }, 120_000);
 
+      c.rule("P21", "what governs an atom can be asked: the atom whose grant list decides for it, or nothing", "new", async m => {
+        const root = await c.root();
+        const folder = await m.create({ parent_id: root.id, doc: { name: "folder", type: "atom.folder" } });
+        const inner = await m.create({ parent_id: folder.id, doc: { name: "inner", type: "atom.folder" } });
+        const leaf = await m.create({ parent_id: inner.id, doc: { name: "leaf", type: "atom" } });
+        const elsewhere = await m.create({ parent_id: root.id, doc: { name: "elsewhere", type: "atom" } });
+        // nothing on the path has a list (P1)
+        expect(await m.governing(leaf.id)).toBeNull();
+        const user = await makeUser(c);
+        const reader = await makeRole(c, ["atom.get"]);
+        await grant(c, folder, { user }, reader);
+        expect(await m.governing(leaf.id)).toBe(folder.id);
+        expect(await m.governing(folder.id)).toBe(folder.id);
+        expect(await m.governing(elsewhere.id)).toBeNull();
+        // the nearest decides (P4), and where an atom is now (P6)
+        await grant(c, inner, { user }, reader);
+        expect(await m.governing(leaf.id)).toBe(inner.id);
+        await m.move(leaf.id, root.id);
+        expect(await m.governing(leaf.id)).toBeNull();
+        // what is not there is governed by nothing
+        await m.remove(elsewhere.id);
+        expect(await m.governing(elsewhere.id)).toBeNull();
+        // the seed's own atoms are governed by the list of system
+        const system = (await m.byUrn("system"))!;
+        expect(await m.governing((await m.byUrn("roles"))!.id)).toBe(system.id);
+        await fails(m.governing(7 as never), "input.invalid");
+      });
+
+      c.rule("P22", "the atoms at or below an atom that have a grant list of their own can be listed, as many as are asked for and one more", "new", async m => {
+        const root = await c.root();
+        const user = await makeUser(c);
+        const reader = await makeRole(c, ["atom.get"]);
+        const a = await m.create({ parent_id: root.id, doc: { name: "a", type: "atom.folder" } });
+        const a1 = await m.create({ parent_id: a.id, doc: { name: "a1", type: "atom" } });
+        const b = await m.create({ parent_id: root.id, doc: { name: "b", type: "atom" } });
+        const cAtom = await m.create({ parent_id: root.id, doc: { name: "c", type: "atom" } });
+        expect(await m.listedBelow(root.id, 10)).toEqual([]);
+        // what lies under rbac named by an atom and is not a grant list does not count
+        const lists = (await m.byUrn("rbac"))!;
+        c.discard(await m.create({ parent_id: lists.id, doc: { name: cAtom.id, type: "atom.folder" } }));
+        expect(await m.listedBelow(root.id, 10)).toEqual([]);
+        for (const atom of [root, a1, b]) await grant(c, atom, { user }, reader);
+        expect((await m.listedBelow(root.id, 10)).sort()).toEqual([root.id, a1.id, b.id].sort());
+        expect(await m.listedBelow(a.id, 10)).toEqual([a1.id]);
+        expect(await m.listedBelow(a1.id, 10)).toEqual([a1.id]);
+        // as many as are asked for: one more than is wanted says that there are more
+        expect(await m.listedBelow(root.id, 2)).toHaveLength(2);
+        await fails(m.listedBelow(root.id, 0), "input.invalid");
+        await fails(m.listedBelow(root.id, 10_001), "input.invalid");
+        expect(await m.listedBelow("no-such-atom", 10)).toEqual([]);
+      });
+
       c.rule("P8", "asking about a permission that does not exist is an error, not a no", "new", async m => {
         const root = await c.root();
         const user = await makeUser(c);

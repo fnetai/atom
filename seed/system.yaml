@@ -1490,3 +1490,225 @@ atoms:
       - '105'
       - '52'
     deferredDependsOn: []
+  - id: '116'
+    parent_id: '2'
+    doc:
+      name: atom.user.password
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.user.password
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '117'
+    parent_id: '2'
+    doc:
+      name: atom.user.passkey
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.user.passkey
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '118'
+    parent_id: '2'
+    doc:
+      name: atom.user.totp
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.user.totp
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '119'
+    parent_id: '2'
+    doc:
+      name: atom.user.recovery
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.user.recovery
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '120'
+    parent_id: '2'
+    doc:
+      name: atom.user.session
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.user.session
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '121'
+    parent_id: '2'
+    doc:
+      name: atom.user.token
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.user.token
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '122'
+    parent_id: '2'
+    doc:
+      name: atom.idp
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.idp
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '123'
+    parent_id: '2'
+    doc:
+      name: atom.settings
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.settings
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '124'
+    parent_id: '1'
+    doc:
+      name: sign-in
+      type: atom.folder
+      system: true
+    config: null
+    urn: sign-in
+    dependsOn:
+      - '1'
+    deferredDependsOn: []
+  - id: '125'
+    parent_id: '1'
+    doc:
+      name: sessions
+      type: atom.folder
+      system: true
+    config: null
+    urn: sessions
+    dependsOn:
+      - '1'
+    deferredDependsOn: []
+  - id: '126'
+    parent_id: '1'
+    doc:
+      name: tokens
+      type: atom.folder
+      system: true
+    config: null
+    urn: tokens
+    dependsOn:
+      - '1'
+    deferredDependsOn: []
+  - id: '127'
+    parent_id: '1'
+    doc:
+      name: idps
+      type: atom.folder
+      system: true
+    config: null
+    urn: idps
+    dependsOn:
+      - '1'
+    deferredDependsOn: []
+  - id: '128'
+    parent_id: '1'
+    doc:
+      name: settings
+      type: atom.folder
+      system: true
+    config: null
+    urn: settings
+    dependsOn:
+      - '1'
+    deferredDependsOn: []
+  - id: '129'
+    parent_id: '128'
+    doc:
+      name: sign-in
+      type: atom.settings
+      system: true
+      ways:
+        password: true
+        passkey: true
+        totp: true
+        provider: true
+      session:
+        idle_days: 14
+        latest_days: 90
+      password:
+        shortest: 10
+      tries:
+        free: 5
+        first_wait_seconds: 1
+        longest_wait_seconds: 900
+      token:
+        longest_days: 365
+    config: null
+    urn: settings/sign-in
+    dependsOn:
+      - '128'
+    deferredDependsOn: []
+  - id: '130'
+    parent_id: '104'
+    doc:
+      name: '52'
+      type: atom.group.member
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '104'
+      - '52'
+    deferredDependsOn: []
+  - id: '131'
+    parent_id: '3'
+    doc:
+      name: '7'
+      type: atom.rbac
+      system: true
+    config: null
+    urn: rbac/userdir/root
+    dependsOn:
+      - '3'
+      - '7'
+    deferredDependsOn: []
+  - id: '132'
+    parent_id: '131'
+    doc:
+      name: '52'
+      type: atom.rbac.user
+      system: true
+      role_id: '18'
+    config: null
+    urn: null
+    dependsOn:
+      - '131'
+      - '52'
+      - '18'
+    deferredDependsOn: []
+  - id: '133'
+    parent_id: '131'
+    doc:
+      name: '75'
+      type: atom.rbac.group
+      system: true
+      role_id: '18'
+    config: null
+    urn: null
+    dependsOn:
+      - '131'
+      - '75'
+      - '18'
+    deferredDependsOn: []

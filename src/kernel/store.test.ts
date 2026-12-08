@@ -1145,4 +1145,22 @@ describe("kernel: store", () => {
     expect(other.remove(root.id)).toBe(1);
     other.close();
   });
+
+  test("ST2 beside its atoms a store keeps the fingerprint of the key of the installation, when a server gives it one", () => {
+    const file = newFile();
+    const kernel = Kernel.open(file);
+    expect(kernel.keyFingerprint()).toBeNull();
+    kernel.setKeyFingerprint("first");
+    kernel.setKeyFingerprint("second");
+    expect(kernel.keyFingerprint()).toBe("second");
+    kernel.close();
+    const again = Kernel.open(file);
+    expect(again.keyFingerprint()).toBe("second");
+    expect(codeOf(() => again.setKeyFingerprint(""))).toBe("input.invalid");
+    again.close();
+    // it is kept in the table of what the store knows of itself, beside the key of its marks
+    const db = new Database(file);
+    expect((db.query("select name from store order by name").all() as { name: string }[]).map(row => row.name)).toEqual(["key_fingerprint", "mark_key"]);
+    db.close(true);
+  });
 });

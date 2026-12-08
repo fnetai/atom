@@ -175,7 +175,8 @@ Each is a rule of its own, with its test, before the API is written:
 - **Listing as a user with a second permission:** done, as P19 and P20 (`permissions.md`).
 - **A permission on a system atom:** done, as P18.
 - **Removing as a user:** whether the user holds `atom.delete` on every atom below that has
-  a grant list of its own, asked in the same transaction that removes.
+  a grant list of its own, asked in the same transaction that removes: done, as P22, with
+  P21 for what a move asks.
 
 `Model` changes with these, and the old Atom's `Model` (`oracle/`) carries them or names
 them as not kept.

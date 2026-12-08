@@ -192,6 +192,16 @@ export function openOracle(url: string): Model {
       return paged(rows.map(toAtom), limit, atom => atom.name);
     },
 
+    async governing() {
+      // P21 is a rule of kind new.
+      throw new Error("the old Atom does not say what governs an atom (P21)");
+    },
+
+    async listedBelow() {
+      // P22 is a rule of kind new.
+      throw new Error("the old Atom does not list the atoms with a grant list below one (P22)");
+    },
+
     async subtreeAs() {
       // P20 is a rule of kind new: the old Atom has no such question.
       throw new Error("the old Atom does not list a subtree as a user (P20)");

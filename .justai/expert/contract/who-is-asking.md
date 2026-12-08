@@ -288,9 +288,11 @@ else: no client, no exchange, no browser. Before it does anything it can ask who
   four folders of A35. That is a rule on main promising less, said here first.
 - The seed gains the folders, types and settings of this chapter, `user/root` in
   `authenticated`, and a grant list of its own for the directory of `user/root`, which the
-  seed has already (A48).
+  seed has already (A48). Done: `sign-in`, `sessions`, `tokens`, `idps` and `settings`
+  under `system`, the types of the ways, of sessions, of tokens and of providers, and
+  `settings/sign-in` with the numbers of this chapter.
 - ST2 says what a store keeps about itself: with this step also the fingerprint of the key
-  of the installation (A45).
+  of the installation (A45). Done: the kernel keeps it.
 - "The files beside the store" says that the store file alone can be moved and opens where
   it is put. With this step the server opens a moved store only with its key: given as
   `ATOM_KEY`, or as the key file moved with it to the name of its new folder (A37). The
