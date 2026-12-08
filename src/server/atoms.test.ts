@@ -252,8 +252,9 @@ describe("server: the requests about atoms that read", () => {
   });
 
   test("W7 P23 what is in the folders of signing in makes no page short: a subtree does not look below them", async () => {
-    const sessions = kernel.byUrn("sessions")!;
-    const made = Array.from({ length: 5 }, (_, i) => kernel.create({ parent_id: sessions.id, doc: { name: `s${i}`, type: "atom" } }));
+    const made = ["sign-in", "sessions", "tokens", "idps"].flatMap(urn =>
+      Array.from({ length: 5 }, (_, i) => kernel.create({ parent_id: kernel.byUrn(urn)!.id, doc: { name: `s${i}`, type: "atom" } })),
+    );
     try {
       const system = kernel.byUrn("system")!;
       for (let after: string | null | undefined = undefined; ; ) {

@@ -828,6 +828,20 @@ export function permissionRules(subject: Subject) {
         for (let i = 0; i < 99; i++) await m.create({ parent_id: box.id, doc: { name: `in-${i}`, type: "atom" } });
         expect(await lengths()).toEqual(empty);
 
+        // Shown as it would be: one the user may not see is not shown, and hides what is below it;
+        // asked with a second permission, it carries whether that is held, as an open one does.
+        const unseen = await m.create({ parent_id: root.id, doc: { name: "unseen", type: "atom.folder" } });
+        await grant(c, unseen, { user: await makeUser(c) }, lister);
+        await m.create({ parent_id: unseen.id, doc: { name: "under-unseen", type: "atom" } });
+        expect(names((await m.subtreeAs(user.id, "atom.list", root.id, { limit: 1000 }, undefined, [shut.id, unseen.id])).atoms)).not.toContain("unseen");
+        expect(names((await m.subtreeAs(user.id, "atom.list", root.id, { limit: 1000 }, undefined, [shut.id, unseen.id])).atoms)).not.toContain("under-unseen");
+        const getter = await makeUser(c);
+        await grant(c, root, { user: getter }, await makeRole(c, ["atom.list", "atom.get"]));
+        const open = await m.subtreeAs(getter.id, "atom.list", root.id, { limit: 3 }, "atom.get");
+        const closedToo = await m.subtreeAs(getter.id, "atom.list", root.id, { limit: 3 }, "atom.get", [shut.id]);
+        expect(closedToo.held).toEqual(open.held);
+        expect(closedToo.held!.every(Boolean)).toBe(true);
+
         // Closed, the atom asked for is shown alone.
         expect(names((await m.subtreeAs(user.id, "atom.list", shut.id, {}, undefined, [shut.id])).atoms)).toEqual(["shut"]);
         // A mark is for the list with what it closes (H18).
@@ -849,6 +863,7 @@ export function permissionRules(subject: Subject) {
         const part = await m.subtreeAs(user.id, "atom.list", many.id, { limit: 2 }, undefined, ids);
         expect((await m.subtreeAs(user.id, "atom.list", many.id, { limit: 2, after: part.next! }, undefined, [...ids].reverse().concat(ids[0]!))).atoms.length).toBe(2);
         // At most a hundred closed, given as ids; one named a hundred and one times is one.
+        expect((await m.subtreeAs(user.id, "atom.list", shut.id, {}, undefined, [shut.id, ...Array.from({ length: 99 }, (_, i) => `other-${i}`)])).atoms.length).toBe(1);
         expect((await m.subtreeAs(user.id, "atom.list", shut.id, {}, undefined, Array.from({ length: 101 }, () => shut.id))).atoms.length).toBe(1);
         await fails(m.subtreeAs(user.id, "atom.list", root.id, {}, undefined, new Array(3)), "input.invalid");
         await fails(m.subtreeAs(user.id, "atom.list", root.id, {}, undefined, Array.from({ length: 101 }, (_, i) => `x${i}`)), "input.invalid");
