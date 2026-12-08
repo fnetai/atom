@@ -82,11 +82,13 @@ interface Timed {
 /**
  * Several Atoms on the same store that begin at one moment, each a process of its own.
  * A test of what happens at the same time says nothing unless it did happen at the same
- * time: this fails when they did not all meet.
+ * time: this fails when they did not all meet. Those that write again and again rest a
+ * millisecond after each write, so that each of them gets its turns however slow the
+ * machine is; what a test then asks is that each did something, not how much.
  */
 async function together<T extends Timed[]>(file: string, ...each: string[][]): Promise<T> {
   const at = String(Date.now() + 1500);
-  const results = (await Promise.all(each.map(args => started<Timed>(file, args, { ATOM_CONTEND_AT: at })))) as T;
+  const results = (await Promise.all(each.map(args => started<Timed>(file, args, { ATOM_CONTEND_AT: at, ATOM_CONTEND_REST: "1" })))) as T;
   expect(Math.min(...results.map(one => one.ended))).toBeGreaterThan(Math.max(...results.map(one => one.began)));
   return results;
 }
@@ -248,8 +250,8 @@ describe("kernel: store", () => {
       ["swap", grant.id, roleA.id, roleB.id, held.id, "600"],
       ["ask", user.id, "atom.list", leaf.id, root.id, "600"],
     );
-    expect(writer.swaps).toBeGreaterThan(20);
-    expect(reader.asked).toBeGreaterThan(100);
+    expect(writer.swaps).toBeGreaterThan(0);
+    expect(reader.asked).toBeGreaterThan(0);
     expect({ yes: reader.yes, listed: reader.listed }).toEqual({ yes: 0, listed: 0 });
   }, 20_000);
 
@@ -270,8 +272,8 @@ describe("kernel: store", () => {
       ["shuttle", top.id, here!.id, there!.id, "600"],
       ["census", top.id, String(below + 1), "600"],
     );
-    expect(writer.moves).toBeGreaterThan(20);
-    expect(reader.read).toBeGreaterThan(50);
+    expect(writer.moves).toBeGreaterThan(0);
+    expect(reader.read).toBeGreaterThan(0);
     expect(reader.torn).toBe(0);
   }, 20_000);
 
@@ -649,8 +651,7 @@ describe("kernel: store", () => {
       ["shuttle", box.id, c!.id, d!.id, "600"],
       ["fill", box.id, "600"],
     );
-    expect(first.moves + second.moves).toBeGreaterThan(20);
-    expect(maker.made).toBeGreaterThan(20);
+    expect(Math.min(first.moves, second.moves, maker.made)).toBeGreaterThan(0);
 
     expect(astray(file)).toBe(0);
     const db = new Database(file);

@@ -230,7 +230,10 @@ again), and it can stand for an Atom of a later format that died with its last w
 the log. `store.test.ts` starts one or more of them with `Bun.spawn` and looks at what they
 saw and at what is in the store afterwards. Those that are to meet begin at one moment and
 say when they began and ended, and the test fails when they did not meet; where one has to
-wait for another, the order of what happened is checked, not how long it took.
+wait for another, the order of what happened is checked, not how long it took. Those that
+write again and again rest a millisecond after each write: the store does not hand itself
+on in turns, and on a slow machine an Atom that never rests keeps the others out. What
+such a test asks is that each of them did something, not how much.
 
 ## What is on the disk
 

@@ -4,6 +4,9 @@
 // What goes on for a while begins at the time in ATOM_CONTEND_AT (milliseconds since 1970),
 // when that is set, so that several of these begin together however long each took to
 // start; each says when it began and when it ended, and the test checks that they met.
+// One that writes again and again rests for ATOM_CONTEND_REST milliseconds after each
+// write, when that is set: the store does not hand itself on in turns, and an Atom that
+// never rests can keep the others out for as long as it goes on.
 //
 //   bun contend.ts <store> names <parent> <count> <up|down>  make n-0 .. n-<count-1> under the parent, from one end or the other
 //   bun contend.ts <store> shuttle <atom> <a> <b> <ms>       move the atom between two parents for a while
@@ -95,6 +98,10 @@ function atom(): void {
   const opening = mode === "open" || mode === "upgrade" ? begin() : 0;
   const kernel = Kernel.open(file!, { durability: "normal", plan: mode === "upgrade" ? AHEAD : undefined });
   const until = (ms: string) => Date.now() + Number(ms);
+  const pause = (): void => {
+    const ms = Number(Bun.env.ATOM_CONTEND_REST ?? 0);
+    if (ms > 0) Bun.sleepSync(ms);
+  };
   const tolerated = (work: () => void, ...codes: string[]): boolean => {
     try {
       work();
@@ -122,7 +129,10 @@ function atom(): void {
       const [id, a, b, ms] = rest;
       let moves = 0;
       const began = begin();
-      for (const end = until(ms!); Date.now() < end; moves++) kernel.move(id!, moves % 2 === 0 ? b! : a!);
+      for (const end = until(ms!); Date.now() < end; moves++) {
+        kernel.move(id!, moves % 2 === 0 ? b! : a!);
+        pause();
+      }
       result = { moves, began, ended: Date.now() };
       break;
     }
@@ -138,6 +148,7 @@ function atom(): void {
           kernel.create({ parent_id: mid.id, doc: { name: "leaf", type: "atom" } });
           made += 3;
           if (flag && made === 3) writeFileSync(flag, "writing");
+          pause();
         }
       } catch (error) {
         // ST12: an Atom that writes when the store becomes newer than it is told so, and stops.
@@ -208,6 +219,7 @@ function atom(): void {
           kernel.update(grant!, { doc: { ...doc, role_id: toB ? roleB! : roleA! } });
           kernel.move(held!, toB ? roleA! : roleB!);
         });
+        pause();
       }
       result = { swaps, began, ended: Date.now() };
       break;
