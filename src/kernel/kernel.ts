@@ -237,7 +237,26 @@ export class Kernel {
    * is whole in itself: when it fails and the outer one goes on, nothing of it stays.
    */
   transaction<T>(work: () => T): T {
-    return this.#writing(work);
+    // What the work itself throws is the caller's, and leaves as it came. The failures
+    // of the operations inside it have their names already.
+    let theirs: { error: unknown } | null = null;
+    try {
+      return this.#writing(() => {
+        try {
+          return work();
+        } catch (error) {
+          if (!(error instanceof AtomError)) theirs = { error };
+          throw error;
+        }
+      });
+    } catch (error) {
+      // What comes out here is their error, as it came or with a name put on it on the
+      // way; or, when undoing the transaction failed too, the failure of the store, which
+      // is the one to show.
+      const own = theirs as { error: unknown } | null;
+      if (own !== null && (error === own.error || (error instanceof AtomError && error.cause === own.error))) throw own.error;
+      throw error;
+    }
   }
 
   create(atom: NewAtom, by?: Id): Atom {

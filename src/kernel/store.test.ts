@@ -872,13 +872,17 @@ describe("kernel: store", () => {
       const [watching, seen, stop] = [`${file}.watching`, `${file}.seen`, `${file}.stop`];
       const watcher = another<{ looks: number }>(file, "watch-copy", watching, seen, stop);
       await until(() => existsSync(watching), "the one that watches");
-      for (let attempt = 0; attempt < 500 && !existsSync(seen); attempt++) {
+      // Forty copies at least, so that the one who watches sees many of them, at more
+      // than one moment of their making; and more, until it has seen one at all.
+      for (let attempt = 0; attempt < 500 && (attempt < 40 || !existsSync(seen)); attempt++) {
         expect(codeOf(() => Kernel.open(file, { plan: broken }))).toBe("store.failed");
         await Bun.sleep(1);
       }
       writeFileSync(stop, "stop");
       await watcher;
-      // every mode it was ever seen with: it is made for its owner, not made and then closed
+      // Every mode it was ever seen with. A folder that is made open is seen so on every
+      // system; one that is made open and closed the moment after is seen so where the
+      // moment is long enough to be seen (on macOS it is, on Linux it has not been).
       expect(readFileSync(seen, "utf8")).toBe("700");
     },
     60_000,
@@ -1097,9 +1101,13 @@ describe("kernel: store", () => {
     kernel.close();
   });
 
-  test("ST17 what is given as the file of a store is a path, or nothing for a store in memory", () => {
+  test("ST17 what is given to open a store is a path, and its options an object", () => {
     for (const file of ["", "with\u0000nul.sqlite", 7, null, {}]) expect(codeOf(() => Kernel.open(file as never))).toBe("input.invalid");
-    for (const options of [null, 5, "full"]) expect(codeOf(() => Kernel.open(":memory:", options as never))).toBe("input.invalid");
+    for (const options of [null, 5, "full", [], { durability: "fast" }, { durability: 1 }]) {
+      expect(codeOf(() => Kernel.open(":memory:", options as never))).toBe("input.invalid");
+    }
+    Kernel.open(":memory:", {}).close();
+    Kernel.open(":memory:", { durability: "normal" }).close();
     Kernel.open().close();
     Kernel.open(undefined).close();
     Kernel.open(":memory:", undefined).close();

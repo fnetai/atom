@@ -177,7 +177,10 @@ const LONGEST_WAIT = 2 ** 31 - 1;
 /** Opens the store at `file`, or one in memory for `:memory:`, and brings it to the format of the plan. */
 export function openStore(file: string, options: StoreOptions = {}): Opened {
   if (typeof file !== "string" || file === "" || file.includes("\u0000")) throw new AtomError("input.invalid", "file: the path of a store, or :memory:");
-  if (typeof options !== "object" || options === null) throw new AtomError("input.invalid", "options: an object, or nothing");
+  if (typeof options !== "object" || options === null || Array.isArray(options)) throw new AtomError("input.invalid", "options: an object, or nothing");
+  if (options.durability !== undefined && options.durability !== "full" && options.durability !== "normal") {
+    throw new AtomError("input.invalid", "durability: full or normal");
+  }
   const plan = options.plan ?? PLAN;
   const wait = waitOf(options.wait);
   const inMemory = file === ":memory:";
