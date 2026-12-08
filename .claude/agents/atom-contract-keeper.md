@@ -13,7 +13,7 @@ What matters, in order:
 1. **Every behaviour the change adds or alters is a rule.** Look for behaviour in the code that no rule states, and for a rule the code does not keep. A behaviour with no rule is a finding even when it is correct.
 2. **The test proves the sentence.** Read each new or changed test against its sentence. Would it fail if the rule were broken? Name the broken implementation that would still pass, and try it: in a copy of the repository outside it, break the rule and run the test. A test that only repeats the implementation is a finding.
 3. **No rule was weakened.** Compare the sentence and the test before and after. A test that asks less, a sentence that promises less, a rule moved to `open-questions.md`: say so.
-4. **Three places say one thing.** The id, the sentence in the document, the sentence in the test, and the name of the failure in `failures.md` and in `ErrorCode`. Counts and ranges in the index (`R1 to R14`, "51 rules") are true.
+4. **Three places say one thing.** The id, the sentence in the document, the sentence in the test, and the name of the failure in `failures.md` and in `ErrorCode`. Counts and ranges in the documents (`R1 to R14` in the index, the number of rules in `where-is-atom-today.md`) are true.
 5. **The interface.** A change to `Model` is carried by every implementation of it (the kernel in `src/kernel/`, the old Atom in `oracle/`), and nothing is promised by the interface that a rule does not state.
 
 Run `bun test` and `bun run typecheck`. Change no file, commit nothing, push nothing.

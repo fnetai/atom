@@ -80,18 +80,18 @@ There is one kind of record, the atom.
 | `created_at`, `updated_at`, `created_by`, `updated_by` | when and by whom |
 
 `name`, `type`, `system` and `path` say nothing new: they are read from the doc and from
-where the atom is. Nobody sets them. (A store may keep them beside the doc so that it can
+where the atom is. Nobody sets them: renaming an atom is changing `doc.name`. (A store may keep them beside the doc so that it can
 find and order atoms without reading docs; `how-is-the-kernel-made.md`.)
 
 | Rule | | Kind |
 | --- | --- | --- |
 | R1 | An atom has an id, a parent, a doc, a config, a urn, and when and by whom. | old |
-| R2 | Name and type are what the doc says, and follow the doc. Renaming is changing `doc.name`. | old |
+| R2 | Name and type are what the doc says, and follow the doc. | old |
 | R3 | A doc without a name or without a type is refused. | new |
 | R4 | The id is given by Atom, differs for every atom and never changes. | old |
 | R5 | The doc is kept as it was given. | old |
 | R6 | An atom is a system atom when its doc says `system: true`. | old |
-| R7 | An update replaces the doc, the config or the urn as a whole, and leaves the parts it does not name. | old |
+| R7 | An update replaces the doc, the config or the urn as a whole and leaves the parts it does not name. | old |
 | R8 | An atom is found by its urn. | old |
 | R9 | What is not there is `null` to a read and `atom.not_found` to a change. | new |
 | R10 | An update moves `updated_at` forward and records who made it. | new |
@@ -121,16 +121,18 @@ atom that is moved, not for what is below it.
 A doc is kept as it was given (R5), so it can hold only what comes back the same: text,
 numbers that are finite, true and false, null, lists and plain objects of these. What JSON
 would change or drop is refused, not stored otherwise: a number that is not a number, a
-zero with a minus sign, a date, a field with no value, a key that is not text, a list that
-carries something beside its items, anything that is not plain data. A doc that holds
-itself has no last level and is refused as nested too deep.
+zero with a minus sign, a date, a field with no value, a key that is not text, a field
+that is there and not listed, a list that carries something beside its items or is of a
+kind of its own, anything that is not plain data. A doc that holds itself has no last
+level and is refused as nested too deep.
 
 Atom does not take a doc at its word. It looks at what it was given, writes it down as
 JSON, reads that back, and compares the two; the name, the type and the size are taken
-from what was read back. A value from code in the same process that shows one thing at one
-look and another at the next, or that writes itself down as something else, is refused:
-what is stored is always what the name and the type of the atom were read from. The same
-holds for a config.
+from what was read back. So what is stored is always what the name and the type of the
+atom were read from, whatever the value does: one from code in the same process that
+writes itself down as something else is refused, and one that shows one thing at one look
+and another at the next is refused when the looks Atom takes differ, and is otherwise
+stored as what was written down. The same holds for a config.
 
 A doc is an object, a config an object or nothing, an id text. What comes in another shape
 (a doc that is a list, a parent that is a number, an expected revision that is text) is

@@ -10,7 +10,7 @@ tags:
 summary: |
   Who may do what in Atom is data: users, groups, roles, permissions and grants are atoms. An
   atom is governed by the nearest atom on its path that has a grant list, itself included, and
-  that list decides alone. Rules P1 to P14.
+  that list decides alone. Rules P1 to P15.
 
 queries:
   # Questions
@@ -39,11 +39,12 @@ queries:
   - "atom.get atom.list atom.create atom.edit atom.delete atom.share"
   - "can(user, permission, atom)"
   - "childrenAs"
-  - "rules P1 to P14"
+  - "rules P1 to P15"
   - "sealed mark"
   - "GROUP_GRANTS_LIMIT"
   - "LOOK_AT_MOST"
   - "ASK_AT_MOST"
+  - "GRANT_LIMIT"
   - "members child of a group"
 
   # Imperative/task forms
@@ -100,7 +101,7 @@ group the user is a member of, whose role holds the permission.
 | P3 | A grant to a group gives them to the members of the group. | old |
 | P4 | The nearest grant list on the path decides alone; lists further up do not add to it. | old |
 | P5 | Listing as a user gives the children the user holds the permission on, each once. | old |
-| P6 | An atom is governed by where it is now: a move changes who may do what. | old |
+| P6 | An atom is governed by where it is now. | old |
 | P7 | A grant that is removed stops counting at once. | old |
 | P8 | Asking about a permission that does not exist is an error, not a no. | new |
 | P9 | Removing an atom removes its grant list. | new |
@@ -109,18 +110,22 @@ group the user is a member of, whose role holds the permission.
 | P12 | A grant counts only when its role is a role and its group is a group. | new |
 | P13 | A grant list holds at most a thousand grants to groups. | new |
 | P14 | Listing as a user asks at most ten thousand grants to groups for one answer, and then says where to go on. | new |
+| P15 | A grant is small: its doc is at most a kibibyte. | new |
 
 ## Listing as a user
 
 One answer does a bounded amount of work. Atom looks at 10,000 children for one answer
-(P11), and asks 10,000 grants to groups (P14), and then answers with what it found and
-says where to go on. So a user who may see little of a large folder gets short pages, even
-empty ones, and not a long wait; and a folder whose children have long grant lists of
+(P11), and asks at most 10,000 grants to groups (P14), and then answers with what it found
+and says where to go on. So a user who may see little of a large folder gets short pages,
+even empty ones, and not a long wait; and a folder whose children have long grant lists of
 their own costs many short answers, not one that takes as long as all of those lists
 together. Only a `next` of null says the list has ended.
 
-A child whose grant list names the user directly costs nothing of the ten thousand: the
-grants to groups of a list are asked only when the user is not granted by name.
+The grants to groups of a list are asked whole or not at all: a list with more of them
+than the answer may still ask is left, with its child, for the next answer. A child whose
+grant list gives the user the permission by name costs nothing of the ten thousand; the
+groups of a list are asked when the user is not named in it, or is named with a role that
+does not hold the permission.
 
 The mark of such a page may stand for a child the user may not see. It is sealed: nobody
 but Atom can read it, it is refused for another user, another folder or another permission,
@@ -162,6 +167,12 @@ own) is ever looked at.
 The thousand holds however a grant comes to be in a list: made there, moved there, or
 turned into a grant to a group by a change of its type; and an atom that already has more
 than a thousand such grants below it cannot be turned into a grant list.
+
+A question reads the grant that names the user, and the grant to each group the user is
+in. So a grant is small (P15): its doc, which says a name, a type and a role, is at most
+1,024 bytes as JSON, whether the grant is made, changed, or made of something else by a
+change of its type. A move changes who may do what (P6): what governs an atom is asked
+where the atom is at that moment.
 
 A grant is read as it is and never by the store's own reader of JSON, so a grant with a doc
 that such a reader would refuse cannot stop a question; it only gives nothing.

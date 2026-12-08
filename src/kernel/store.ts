@@ -4,7 +4,7 @@
 import { Database } from "bun:sqlite";
 import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { AtomError } from "../../contract/model";
+import { AtomError, DEPTH_LIMIT, DOC_LIMIT, GRANT_LIMIT, GROUP_GRANTS_LIMIT, NAME_LIMIT } from "../../contract/model";
 import { nameOf } from "./failures";
 import { newKey } from "./mark";
 
@@ -72,6 +72,28 @@ const DERIVED: Record<string, string> = {
  */
 const RETIRED = ["atom_ix_urn"];
 
+/**
+ * ST16. What this Atom needs of a store that an earlier one wrote, before it brings it to
+ * its format: the limits it keeps and relies on, which the Atom of format 1 did not have.
+ * Each is asked of the store as it is; what it finds is in the way, and the upgrade is
+ * refused with the store as it was.
+ */
+const bytes = (column: string) => `length(cast(coalesce(${column}, '') as blob))`;
+const NEEDS: { what: string; where: string }[] = [
+  {
+    what: `a name, a type or a urn of more than ${NAME_LIMIT} bytes`,
+    where: `${bytes("name")} > ${NAME_LIMIT} or ${bytes("type")} > ${NAME_LIMIT} or ${bytes("urn")} > ${NAME_LIMIT}`,
+  },
+  { what: `a doc or a config of more than ${DOC_LIMIT} bytes`, where: `${bytes("doc")} > ${DOC_LIMIT} or ${bytes("config")} > ${DOC_LIMIT}` },
+  { what: `an atom below level ${DEPTH_LIMIT}`, where: `length(path) - length(replace(path, '/', '')) >= ${DEPTH_LIMIT}` },
+  { what: "a name or a type that is not what the doc says", where: `name is not json_extract(doc, '$.name') or type is not json_extract(doc, '$.type')` },
+  {
+    what: `a grant list with more than ${GROUP_GRANTS_LIMIT} grants to groups`,
+    where: `type = 'atom.rbac' and (select count(*) from atom below where below.parent_id = atom.id and below.type = 'atom.rbac.group') > ${GROUP_GRANTS_LIMIT}`,
+  },
+  { what: `a grant of more than ${GRANT_LIMIT} bytes`, where: `type in ('atom.rbac.user', 'atom.rbac.group') and ${bytes("doc")} > ${GRANT_LIMIT}` },
+];
+
 /** What a store is brought to when it is opened. The tests open a store with a later plan. */
 export interface Plan {
   format: number;
@@ -107,6 +129,7 @@ const LONGEST_WAIT = 2 ** 31 - 1;
 
 /** Opens the store at `file`, or one in memory for `:memory:`, and brings it to the format of the plan. */
 export function openStore(file: string, options: StoreOptions = {}): Opened {
+  if (typeof file !== "string" || file === "" || file.includes("\u0000")) throw new AtomError("input.invalid", "file: the path of a store, or :memory:");
   const plan = options.plan ?? PLAN;
   const wait = waitOf(options.wait);
   const inMemory = file === ":memory:";
@@ -237,15 +260,15 @@ function upgrade(db: Database, file: string, plan: Plan, wait: number, inMemory:
       if (format > plan.format) throw tooNew(format, plan.format);
       if (format === plan.format) return null;
 
+      if (format > 0) {
+        for (const need of NEEDS) {
+          const found = db.query(`select id from atom where ${need.where} limit 1`).get() as { id: string } | null;
+          if (found) throw new AtomError("store.failed", `the store cannot be brought to format ${plan.format}: it holds ${need.what} (atom ${found.id})`);
+        }
+      }
       const copy = format > 0 && !inMemory ? copyOf(file, format, wait, full) : null;
       for (let next = format + 1; next <= plan.format; next++) {
         for (const step of plan.steps[next] ?? []) db.run(step);
-      }
-      // The copy holds the key the marks of this store were sealed with. The store gets
-      // another: a mark given before the upgrade is good for nothing after it, and whoever
-      // comes to hold the copy cannot read the marks of the store.
-      if (db.query("select 1 from sqlite_master where type = 'table' and name = 'store'").get() !== null) {
-        db.run("update store set value = ? where name = 'mark_key'", [newKey()]);
       }
       db.run(`PRAGMA user_version = ${plan.format}`);
       return copy;
@@ -260,7 +283,9 @@ function upgrade(db: Database, file: string, plan: Plan, wait: number, inMemory:
  * other Atom can change that meanwhile. A copy of an earlier attempt is replaced.
  *
  * ST14: the copy holds every atom, so it is written inside a folder that only its owner
- * can enter, and is given the mode of the store before it gets its name.
+ * can enter, and is given the mode of the store before it gets its name. ST15: it does
+ * not hold the key of the store's marks, which is taken out of it before it gets its name:
+ * also the copy of an upgrade that then fails, or of an Atom that dies, is without it.
  */
 function copyOf(file: string, format: number, wait: number, full: boolean): string {
   const copy = `${file}.format-${format}.copy`;
@@ -275,7 +300,7 @@ function copyOf(file: string, format: number, wait: number, full: boolean): stri
   const part = `${copy}.${Bun.randomUUIDv7()}.part`;
   const written = join(part, "copy");
   try {
-    mkdirSync(part, { mode: 0o700 });
+    ownFolder(part);
     const reader = new Database(file);
     try {
       reader.run(`PRAGMA busy_timeout = ${wait}`);
@@ -288,6 +313,7 @@ function copyOf(file: string, format: number, wait: number, full: boolean): stri
     } finally {
       reader.close(true);
     }
+    withoutKey(written);
     chmodSync(written, statSync(file).mode & 0o777);
     synced(written);
     renameSync(written, copy);
@@ -296,6 +322,28 @@ function copyOf(file: string, format: number, wait: number, full: boolean): stri
     rmSync(part, { recursive: true, force: true });
   }
   return copy;
+}
+
+/** ST14. Makes a folder that only its owner can enter. */
+export function ownFolder(path: string): void {
+  mkdirSync(path, { mode: 0o700 });
+}
+
+/**
+ * ST15. Takes the key of the marks out of a copy, so that nothing of it stays in the file.
+ * An Atom that opens the copy as a store gives it a key of its own.
+ */
+function withoutKey(copy: string): void {
+  const db = new Database(copy);
+  try {
+    // What is deleted is written over, not only left out.
+    db.run("PRAGMA secure_delete = ON");
+    if (db.query("select 1 from sqlite_master where type = 'table' and name = 'store'").get() !== null) {
+      db.run("delete from store where name = 'mark_key'");
+    }
+  } finally {
+    db.close(true);
+  }
 }
 
 /**

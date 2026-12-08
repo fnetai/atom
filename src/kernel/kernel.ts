@@ -9,6 +9,7 @@ import type { Database, Statement } from "bun:sqlite";
 import {
   AtomError,
   DEPTH_LIMIT,
+  GRANT_LIMIT,
   GROUP_GRANTS_LIMIT,
   PAGE,
   PAGE_BYTES,
@@ -80,9 +81,10 @@ const ROOTS = "";
 export const LOOK_AT_MOST = 10_000;
 
 /**
- * P14: how many grants to groups one call of `childrenAs` asks before it answers with what
- * it has. A folder whose children have long grant lists of their own gets short pages,
- * not an answer that takes as long as all of those lists together.
+ * P14: how many grants to groups one call of `childrenAs` asks at most. A folder whose
+ * children have long grant lists of their own gets short pages, not an answer that takes
+ * as long as all of those lists together. A list is asked whole or not at all, so the
+ * number is never passed: a list that does not fit into what is left is for the next answer.
  */
 export const ASK_AT_MOST = 10_000;
 
@@ -253,6 +255,7 @@ export class Kernel {
       }
       if (this.#child.get(parent_id ?? ROOTS, said.name)) throw new AtomError("atom.name_taken", said.name);
       if (urn !== null && this.#placeByUrn.get(urn)) throw new AtomError("atom.urn_taken", urn);
+      small(said);
       this.#room(parent, said.type);
 
       const id = newId();
@@ -347,6 +350,7 @@ export class Kernel {
       if (expecting !== null && expecting !== row.revision) throw new AtomError("atom.changed", id);
 
       const said = doc === undefined ? null : readDoc(doc);
+      if (said) small(said);
       if (said && said.name !== row.name && this.#child.get(row.parent_id ?? ROOTS, said.name)) {
         throw new AtomError("atom.name_taken", said.name);
       }
@@ -439,7 +443,7 @@ export class Kernel {
       const who = this.#who();
       if (!who) return false;
       const list = this.#governing(who, atom.path);
-      return list !== null && this.#holds(who, list, user, permission_id);
+      return list !== null && this.#holds(who, list, user, permission_id) === true;
     });
   }
 
@@ -470,12 +474,12 @@ export class Kernel {
 
       const verdicts = new Map<Id, boolean>();
       const asking: Asking = { left: ASK_AT_MOST };
-      const permitted = (grants: Id): boolean => {
-        let verdict = verdicts.get(grants);
-        if (verdict === undefined) {
-          verdict = this.#holds(who, grants, user, permission_id, asking);
-          verdicts.set(grants, verdict);
-        }
+      /** Whether the list gives the user the permission; nothing when this answer may not ask so much any more. */
+      const permitted = (grants: Id): boolean | null => {
+        const known = verdicts.get(grants);
+        if (known !== undefined) return known;
+        const verdict = this.#holds(who, grants, user, permission_id, asking);
+        if (verdict !== null) verdicts.set(grants, verdict);
         return verdict;
       };
 
@@ -489,14 +493,16 @@ export class Kernel {
         const own = new Map(this.#listsFor.all(who.lists, JSON.stringify(looked.map(place => place.id))).map(found => [found.name, found.id]));
         for (const place of looked) {
           const grants = own.get(place.id) ?? inherited;
-          if (grants !== null && permitted(grants)) {
+          const verdict = grants === null ? false : permitted(grants);
+          // P14: enough asked for one answer. This child is for the next one: the list
+          // goes on after the child before it.
+          if (verdict === null) return this.#shown(seen, list, cursor);
+          if (verdict) {
             // One more than the page holds: the list goes on after the last atom of the page.
             if (seen.length === limit) return this.#shown(seen, list, seen[limit - 1]!.name);
             seen.push(place);
           }
           cursor = place.name;
-          // P14: enough asked for one answer. The list goes on after this child.
-          if (asking.left <= 0) return this.#shown(seen, list, cursor);
         }
 
         if (looked.length < step) return this.#shown(seen, list, null);
@@ -660,14 +666,19 @@ export class Kernel {
    * member of, whose role holds the permission. It asks the list for the user, and then
    * goes through the grants to groups of the list, of which there are at most a thousand
    * (P13): its work does not grow with the grants to users, nor with anything that
-   * someone who cannot write to the list can make. Each grant to a group it asks is
-   * counted in `asking`, when the one who asks keeps count (P14).
+   * someone who cannot write to the list can make.
+   *
+   * P14: when the one who asks keeps count (`asking`), each grant to a group that is asked
+   * is counted, and a list with more of them than may still be asked is not begun: the
+   * answer is then nothing, neither yes nor no.
    */
-  #holds(who: Who, list: Id, user_id: Id, permission_id: Id, asking?: Asking): boolean {
+  #holds(who: Who, list: Id, user_id: Id, permission_id: Id, asking?: Asking): boolean | null {
     const direct = this.#grant.get(list, user_id);
     if (direct && direct.type === GRANT_TO_USER && this.#roleHolds(who, roleOf(direct.doc), permission_id)) return true;
 
-    for (const { name } of this.#grantsOfKind.all(list, GRANT_TO_GROUP, GROUP_GRANTS_LIMIT)) {
+    const groups = this.#grantsOfKind.all(list, GRANT_TO_GROUP, GROUP_GRANTS_LIMIT);
+    if (asking && groups.length > asking.left) return null;
+    for (const { name } of groups) {
       if (asking) asking.left--;
       if (!this.#isMember(who, name, user_id)) continue;
       const grant = this.#grant.get(list, name);
@@ -733,6 +744,16 @@ function listOf(...parts: string[]): string {
 /** H19: what an atom adds to a page, in bytes of its doc and its config as they are stored. */
 function sizeOf(row: Row): number {
   return Buffer.byteLength(row.doc, "utf8") + (row.config === null ? 0 : Buffer.byteLength(row.config, "utf8"));
+}
+
+/**
+ * P15: a grant is small. Whether a user may is answered by reading grants, so what a
+ * grant can hold bounds what such a question can be made to read.
+ */
+function small(said: { type: string; json: string }): void {
+  if ((said.type === GRANT_TO_USER || said.type === GRANT_TO_GROUP) && Buffer.byteLength(said.json, "utf8") > GRANT_LIMIT) {
+    throw new AtomError("atom.too_large", `a grant: at most ${GRANT_LIMIT} bytes as JSON`);
+  }
 }
 
 function tooMany(): AtomError {

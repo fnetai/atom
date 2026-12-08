@@ -152,9 +152,10 @@ elsewhere (atoms that look like grants or memberships) is never looked at.
 Listing as a user does step 1 once for the parent, then looks at the children a portion at
 a time in the order of their names, without their docs, finds which of them have a list of
 their own in one more search, and asks each list once. It stops when the page is full,
-after looking at 10,000 children (`LOOK_AT_MOST`, P11), or after asking 10,000 grants to
-groups (`ASK_AT_MOST`, P14), and says where to go on: one answer does a bounded amount of
-work, whatever the folder holds. What is shown is read whole at the end, sixteen atoms at a
+after looking at 10,000 children (`LOOK_AT_MOST`, P11), or when the next list would take
+it over 10,000 grants to groups asked (`ASK_AT_MOST`, P14: a list is asked whole or not at
+all), and says where to go on: one answer does a bounded amount of work, whatever the
+folder holds. What it reads of grants is bounded too: a grant is at most a kibibyte (P15). What is shown is read whole at the end, sixteen atoms at a
 time, and an atom that would take the page over its eight mebibytes is left for the next
 (H19).
 
@@ -177,12 +178,13 @@ list. What it holds is filled up to a whole number of blocks of 320 bytes first:
 at most 255 bytes, so every mark of a list of children is 464 characters long, whatever
 the name it stands for. The mark of a subtree holds a path and is one, two or three blocks
 long with the depth of the atom it stands for, which whoever reads the subtree is shown
-anyway.
+anyway. Anything longer than a mark of three blocks is refused before any of it is read.
 
 The key of the store is made by the system's generator when a store is first opened, and
 is kept in the `store` table (the row `mark_key`). It keeps the marks from the people who
-are handed them; whoever holds the store file holds the atoms anyway. An upgrade gives the
-store a new key (ST15), so the copy that an upgrade leaves behind does not hold it.
+are handed them; whoever holds the store file holds the atoms anyway. The copy that an
+upgrade makes is without the key (ST15): it is taken out, and written over, before the
+copy gets its name.
 
 ## The format, and how it changes
 
@@ -202,19 +204,20 @@ Opening a store goes in this order:
 1. A store that is not there yet is made as an empty file that only its owner can read and
    write (ST14).
 2. One that is there is looked at without the right to write (ST4). A store of Atom is in
-   write-ahead mode from its first page, so when it has no log beside it, its first page
-   says all there is to say: the format is read from the bytes of the file (`user_version`,
+   write-ahead mode from its first page, so when it has no log beside it, or an empty one,
+   its first page says all there is to say: the format is read from the bytes of the file (`user_version`,
    at byte 60), nothing is opened, and nothing is made beside it. That is also how a store
    that was copied alone is read, which Apple's SQLite does not open read-only. When there
    is a log, the store is asked read-only, waiting for another Atom as a statement does. A
    store that is too new, or whose format cannot be found out, is refused here.
 3. Then the store is opened to be written, and its format is read again.
 4. For an older store, the Atom takes the store for itself, reads the format once more,
-   writes the copy through a second connection (which sees the store as it was, because the
-   first has not written yet) inside a folder only its owner can enter, gives the copy the
-   mode of the store and then its name, runs the steps, and gives the store a new key for
-   its marks. Several Atoms that open an older store at the same moment wait for the first,
-   and find nothing left to do.
+   asks whether the store holds anything this Atom does not allow (ST16), writes the copy
+   through a second connection (which sees the store as it was, because the first has not
+   written yet) inside a folder only its owner can enter, takes the key of the marks out
+   of the copy, gives it the mode of the store and then its name, and runs the steps.
+   Several Atoms that open an older store at the same moment wait for the first, and find
+   nothing left to do.
 5. What is derived and missing is made (ST3).
 
 ## Two things at once
@@ -258,13 +261,13 @@ are for the 99th of a hundred answers.
 | Operation | Target | Mean | 99th | Worst |
 | --- | --- | --- | --- | --- |
 | read an atom by id | under 1 ms | 6 µs | 9 µs | 0.4 ms |
-| may the user read it, four levels down | | 43 µs | 53 µs | 0.4 ms |
+| may the user read it, four levels down | | 38 to 46 µs | 47 to 74 µs | 0.4 ms |
 | list 100 children | | 71 µs | 0.16 ms | 0.4 ms |
 | list 100 children with the permission check | under 5 ms | 340 µs | 0.6 ms | 1.0 ms |
 | create an atom, as a transaction of its own (durability normal) | | 143 µs | 0.7 ms | 19 ms |
 | create an atom, as a transaction of its own (durability full) | | 0.3 to 0.5 ms | 1.4 to 3 ms | 20 ms |
-| move a subtree of about 10,200 atoms | under 100 ms | 45 to 53 ms | | |
-| remove a subtree of about 10,200 atoms | | 125 to 131 ms | | |
+| move a subtree of about 10,200 atoms | under 100 ms | 43 to 53 ms | | |
+| remove a subtree of about 10,200 atoms | | 125 to 150 ms | | |
 
 Creating the million atoms took 12.5 s (about 80,000 a second, 10,000 to a transaction).
 The store is 392 MB; the process used 41 MB. Reads do not depend on the durability. Where

@@ -85,14 +85,16 @@ function later(): boolean {
 }
 
 function atom(): void {
-  const kernel = Kernel.open(file!, { durability: "normal", plan: mode === "upgrade" ? AHEAD : undefined });
-  const until = (ms: string) => Date.now() + Number(ms);
   /** Waits for the moment the test named, and says when this began. */
   const begin = (): number => {
     const at = Number(Bun.env.ATOM_CONTEND_AT ?? 0);
     while (Date.now() < at) Bun.sleepSync(1);
     return Date.now();
   };
+  // For the two that only open the store, opening is what happens at the same moment.
+  const opening = mode === "open" || mode === "upgrade" ? begin() : 0;
+  const kernel = Kernel.open(file!, { durability: "normal", plan: mode === "upgrade" ? AHEAD : undefined });
+  const until = (ms: string) => Date.now() + Number(ms);
   const tolerated = (work: () => void, ...codes: string[]): boolean => {
     try {
       work();
@@ -225,7 +227,7 @@ function atom(): void {
     }
     case "open":
     case "upgrade":
-      result = { opened: true, copy: kernel.copy };
+      result = { opened: true, copy: kernel.copy, began: opening, ended: Date.now() };
       break;
     default:
       throw new Error(`contend: no such mode: ${mode}`);

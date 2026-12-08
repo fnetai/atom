@@ -15,6 +15,14 @@ const TAG = 16;
  * which whoever reads the subtree is shown anyway.
  */
 const BLOCK = 320;
+/**
+ * The longest thing a mark holds is the path of an atom at the deepest level: 64 ids of 12
+ * characters and the separators between them, 831 bytes, which is three blocks. What is
+ * longer than a mark of three blocks was not made by Atom, and is refused before any of
+ * it is read.
+ */
+const MOST_BLOCKS = 3;
+const LONGEST = Math.ceil(((IV + TAG + MOST_BLOCKS * BLOCK) * 4) / 3);
 const NO_SALT = Buffer.alloc(0);
 
 export class Marks {
@@ -42,6 +50,7 @@ export class Marks {
   /** The place a mark stands for, when Atom made it for this list; `page.invalid` otherwise. */
   open(list: string, mark: string): string {
     try {
+      if (mark.length > LONGEST) throw new Error("longer than a mark");
       const raw = Buffer.from(mark, "base64url");
       if (raw.length < IV + TAG + BLOCK || (raw.length - IV - TAG) % BLOCK !== 0) throw new Error("not the size of a mark");
       const decipher = createDecipheriv("aes-256-gcm", this.#keyOf(list), raw.subarray(0, IV));

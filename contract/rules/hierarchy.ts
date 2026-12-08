@@ -158,7 +158,7 @@ export function hierarchyRules(subject: Subject) {
       expect((await m.children(root.id, { limit: made.length })).next).toBeNull();
     });
 
-    c.rule("H15", "no list comes whole: a page has 100 atoms unless a size is asked for, and never more than 1,000", "new", async m => {
+    c.rule("H15", "no list comes whole: a page has 100 atoms unless a size is asked for, and never more than 1,000; a size that is not a whole number from 1 to 1,000 is refused with page.invalid", "new", async m => {
       const root = await c.root();
       const count = PAGE_LIMIT + 5;
       for (let i = 0; i < count; i++) await m.create({ parent_id: root.id, doc: { name: `n-${String(i).padStart(4, "0")}`, type: "atom" } });
@@ -179,6 +179,9 @@ export function hierarchyRules(subject: Subject) {
         await fails(list({ limit: 2.5 }), "page.invalid");
         await fails(list({ limit: "5" as never }), "page.invalid");
         await fails(list({ after: 7 as never }), "page.invalid");
+        // what is asked for a page is an object
+        await fails(list(7 as never), "page.invalid");
+        await fails(list("first" as never), "page.invalid");
       }
       expect(await all(page => m.children(root.id, page), PAGE_LIMIT)).toHaveLength(count);
       expect(await all(page => m.subtree(root.id, page), PAGE_LIMIT)).toHaveLength(count + 1);
@@ -216,6 +219,8 @@ export function hierarchyRules(subject: Subject) {
       const moved = await m.move(pair.id, chain[DEPTH_LIMIT - 3]!.id);
       expect(moved.path).toHaveLength(DEPTH_LIMIT - 1);
       expect((await m.get(inPair.id))?.path).toHaveLength(DEPTH_LIMIT);
+      // what lies at the deepest level can be reached a page at a time: its mark is one Atom reads
+      expect(await all(page => m.subtree(root.id, page), 1)).toHaveLength(DEPTH_LIMIT + 2);
     }, 60_000);
 
     c.rule("H18", "a mark is good for the list it was given for and for no other", "new", async m => {
@@ -232,6 +237,14 @@ export function hierarchyRules(subject: Subject) {
       await fails(m.subtree(one.id, { limit: 1, after: mark }), "page.invalid");
       await fails(m.children(one.id, { limit: 1, after: "a" }), "page.invalid");
       await fails(m.children(one.id, { limit: 1, after: mark.slice(0, -2) }), "page.invalid");
+      // nor is something far longer than any mark, or a mark for what is no longer there
+      await fails(m.children(one.id, { limit: 1, after: "A".repeat(4_000_000) }), "page.invalid");
+      const gone = await m.create({ parent_id: root.id, doc: { name: "gone", type: "atom.folder" } });
+      for (const name of ["a", "b"]) await m.create({ parent_id: gone.id, doc: { name, type: "atom" } });
+      const ofGone = (await m.subtree(gone.id, { limit: 1 })).next!;
+      await m.remove(gone.id);
+      await fails(m.subtree(gone.id, { limit: 1, after: ofGone }), "page.invalid");
+      expect(await m.subtree(gone.id)).toEqual({ atoms: [], next: null });
 
       // the mark of a subtree is for the subtree where it lay: after a move it is good for nothing,
       // and does not lead into what lies between the old place and the new

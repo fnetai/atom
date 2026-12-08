@@ -69,12 +69,12 @@ structure. Any atom can hold others: a folder is only one type among the rest.
 
 | Rule | | Kind |
 | --- | --- | --- |
-| H1 | An atom without a parent is a root. A parent that is given has to exist. | old |
+| H1 | An atom without a parent is a root; a parent that is given has to exist. | old |
 | H2 | Two children of one parent cannot have the same name, whatever their types. | old |
 | H3 | The same name under two parents is two atoms. | old |
 | H4 | The path of an atom is the ids from its root down to itself. | old |
 | H5 | An atom of any type can have children. | old |
-| H6 | `children` lists the atoms directly below; `subtree` the atom with everything below it. | old |
+| H6 | `children` lists the atoms directly below, and `subtree` the atom with everything below it. | old |
 | H7 | A move changes the parent, and the path of the atom and of everything below it follows. | old |
 | H8 | A move to no parent makes the atom a root. | old |
 | H9 | A move into a parent that has a child of that name is refused. | old |
@@ -83,7 +83,7 @@ structure. Any atom can hold others: a folder is only one type among the rest.
 | H12 | Removing an atom removes everything below it. | old |
 | H13 | Two roots cannot have the same name either. | new |
 | H14 | Children come in the order of their names, a page at a time, and a page says where the next begins. | new |
-| H15 | No list comes whole: a page has 100 atoms unless a size is asked for, and never more than 1,000. A size that is not a whole number from 1 to 1,000 is refused with `page.invalid`. | new |
+| H15 | No list comes whole: a page has 100 atoms unless a size is asked for, and never more than 1,000; a size that is not a whole number from 1 to 1,000 is refused with `page.invalid`. | new |
 | H16 | A subtree comes with each atom after the one it is in, a page at a time. | new |
 | H17 | An atom is at most 64 levels deep; a create or a move that would go deeper is refused. | new |
 | H18 | A mark is good for the list it was given for and for no other. | new |
@@ -107,8 +107,8 @@ dictionary: `Zulu` comes before `alpha`, and `10` before `9`.
 A mark is made by Atom and means something to Atom only. It is good for the list it was
 given for (the children of that parent, as that user, with that permission; the subtree of
 that atom where it lay) and is refused for any other with `page.invalid`. When a subtree
-is moved, the marks of its pages are good for nothing: the list is begun again. The same
-after an upgrade of the store, which gives it a new key for its marks (ST15). Do not keep
+is moved, the marks of its pages are good for nothing: the list is begun again. So is a
+mark of an atom that has been removed, and anything longer than a mark can be. Do not keep
 marks for long: they are for going on, not for coming back.
 
 A list read in pages is not a picture of one moment. What is made, moved or removed between

@@ -81,6 +81,8 @@ export const DOC_DEPTH = 64;
 export const PAGE_BYTES = 8 * 1024 * 1024;
 /** How many grants to groups one grant list can hold. */
 export const GROUP_GRANTS_LIMIT = 1000;
+/** The largest doc of a grant, in bytes of its JSON: a grant says a name, a type and a role. */
+export const GRANT_LIMIT = 1024;
 
 export interface Model {
   create(atom: NewAtom, by?: Id): Promise<Atom>;

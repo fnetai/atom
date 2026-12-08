@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import { DOC_LIMIT, GROUP_GRANTS_LIMIT, PAGE_BYTES, type Atom, type Model } from "../model";
+import { DOC_LIMIT, GRANT_LIMIT, GROUP_GRANTS_LIMIT, PAGE_BYTES, type Atom, type Model } from "../model";
 import { all, bytesOf, chapter, fails, names, unique, type Chapter, type Subject } from "../rule";
 import { loadSnapshot, readSnapshot } from "../snapshot";
 import { seedFile } from "./snapshot";
@@ -348,12 +348,13 @@ export function permissionRules(subject: Subject) {
         const [stranger, user] = [await makeUser(c), await makeUser(c)];
         const reader = await makeRole(c, ["atom.list"]);
         const lists = (await m.byUrn("rbac"))!;
-        // 25 children, each with a grant list of its own that holds a thousand grants to
-        // groups nobody is in. To learn that a user holds nothing by such a list, every
-        // one of its thousand has to be asked. Three of the lists name one user directly:
-        // that is found without asking a group.
-        const count = 25;
-        const direct = [3, 12, 24];
+        // 21 children, each with a grant list of its own that holds 999 grants to groups
+        // nobody is in. To learn that a user holds nothing by such a list, every one of
+        // its 999 has to be asked. Ten lists are 9,990; an eleventh would make it 10,989,
+        // so it is left for the next answer. Three of the lists name one user directly,
+        // with a role that holds the permission: that is found without asking a group.
+        const count = 21;
+        const direct = [3, 10, 20];
         const made: string[] = [];
         for (let i = 0; i < count; i++) {
           const name = `c-${String(i).padStart(2, "0")}`;
@@ -361,30 +362,59 @@ export function permissionRules(subject: Subject) {
           const child = await m.create({ parent_id: root.id, doc: { name, type: "atom" } });
           const list = await m.create({ parent_id: lists.id, doc: { name: child.id, type: "atom.rbac" } });
           c.discard(list);
-          for (let g = 0; g < GROUP_GRANTS_LIMIT; g++) {
+          for (let g = 0; g < GROUP_GRANTS_LIMIT - 1; g++) {
             await m.create({ parent_id: list.id, doc: { name: `group-${String(g).padStart(4, "0")}`, type: "atom.rbac.group", role_id: reader.id } });
           }
           if (direct.includes(i)) await m.create({ parent_id: list.id, doc: { name: user.id, type: "atom.rbac.user", role_id: reader.id } });
         }
+        const answers = async (who: Atom) => {
+          const pages: [string[], boolean][] = [];
+          for (let after: string | undefined; ; ) {
+            const page = await m.childrenAs(who.id, "atom.list", root.id, { after });
+            pages.push([page.atoms.map(a => a.name), page.next !== null]);
+            if (page.next === null) return pages;
+            after = page.next;
+          }
+        };
 
-        // who holds nothing: ten lists are asked for one answer, so the 25 take three
-        const answers: [string[], boolean][] = [];
-        for (let after: string | undefined; ; ) {
-          const page = await m.childrenAs(stranger.id, "atom.list", root.id, { after });
-          answers.push([page.atoms.map(a => a.name), page.next !== null]);
-          if (page.next === null) break;
-          after = page.next;
-        }
-        expect(answers).toEqual([[[], true], [[], true], [[], false]]);
+        // who holds nothing: ten lists for one answer, ten for the next, and the last
+        expect(await answers(stranger)).toEqual([[[], true], [[], true], [[], false]]);
 
-        // who is named by three of the lists gets those three, a page as far as the asking went
-        const one = await m.childrenAs(user.id, "atom.list", root.id);
-        expect(one.atoms.map(a => a.name)).toEqual([made[3]!]);
-        const two = await m.childrenAs(user.id, "atom.list", root.id, { after: one.next! });
-        expect(two.atoms.map(a => a.name)).toEqual([made[12]!]);
-        const three = await m.childrenAs(user.id, "atom.list", root.id, { after: two.next! });
-        expect([three.atoms.map(a => a.name), three.next]).toEqual([[made[24]!], null]);
+        // Who is named by three of the lists: those three cost nothing of the ten
+        // thousand, so the first answer gets as far as twelve children (ten lists asked,
+        // two found by name) and the second through the rest.
+        expect(await answers(user)).toEqual([[[made[3]!, made[10]!], true], [[made[20]!], false]]);
       }, 120_000);
+
+      c.rule("P15", "a grant is small: its doc is at most a kibibyte", "new", async m => {
+        const root = await c.root();
+        const leaf = await m.create({ parent_id: root.id, doc: { name: "leaf", type: "atom" } });
+        const user = await makeUser(c);
+        const reader = await makeRole(c, ["atom.get"]);
+        const given = await grant(c, leaf, { user }, reader);
+        const list = given.parent_id!;
+        const filled = (doc: Record<string, string>, bytes: number) => {
+          const without = Buffer.byteLength(JSON.stringify({ ...doc, note: "" }), "utf8");
+          return { ...doc, note: "x".repeat(bytes - without) };
+        };
+        const asUser = { name: "someone", type: "atom.rbac.user", role_id: reader.id };
+        const asGroup = { name: "some-group", type: "atom.rbac.group", role_id: reader.id };
+
+        // exactly a kibibyte is taken, one byte more is not: for both kinds of grant, made or changed
+        for (const doc of [asUser, asGroup]) {
+          await fails(m.create({ parent_id: list, doc: filled(doc, GRANT_LIMIT + 1) }), "atom.too_large");
+          const made = await m.create({ parent_id: list, doc: filled(doc, GRANT_LIMIT) });
+          expect(Buffer.byteLength(JSON.stringify(made.doc), "utf8")).toBe(GRANT_LIMIT);
+          await fails(m.update(made.id, { doc: filled(doc, GRANT_LIMIT + 1) }), "atom.too_large");
+        }
+        // nor does something large become a grant by a change of its type
+        const large = await m.create({ parent_id: list, doc: filled({ name: "large", type: "atom" }, GRANT_LIMIT + 1) });
+        await fails(m.update(large.id, { doc: { ...large.doc, type: "atom.rbac.user" } }), "atom.too_large");
+        await fails(m.update(large.id, { doc: { ...large.doc, type: "atom.rbac.group" } }), "atom.too_large");
+        // what is not a grant is not held to it, and the grant that was there still counts
+        expect((await m.get(large.id))?.type).toBe("atom");
+        expect(await m.can(user.id, "atom.get", leaf.id)).toBe(true);
+      });
 
       c.rule("P8", "asking about a permission that does not exist is an error, not a no", "new", async m => {
         const root = await c.root();

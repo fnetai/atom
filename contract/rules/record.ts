@@ -190,6 +190,7 @@ export function recordRules(subject: Subject) {
       await fails(m.update(root.id, wrong(null)), "input.invalid");
       await fails(m.update(root.id, { config: null, expecting: wrong("1") }), "input.invalid");
       await fails(m.update(root.id, { config: null, expecting: 1.5 }), "input.invalid");
+      await fails(m.update(root.id, { config: null, expecting: 0 }), "input.invalid");
       await fails(m.move(root.id, wrong(7)), "input.invalid");
       await fails(m.remove(wrong(null)), "input.invalid");
       // every way of asking refuses what cannot name anything
@@ -219,6 +220,13 @@ export function recordRules(subject: Subject) {
       await fails(m.can(root.id, long, root.id), "input.invalid");
       await fails(m.childrenAs("u".repeat(5000), "atom.get", null), "input.invalid");
       await fails(m.childrenAs(root.id, "atom.get", long), "input.invalid");
+      // the length is counted in bytes: 128 letters of two bytes each are one byte too many
+      await fails(m.get("ü".repeat(128)), "input.invalid");
+      await fails(m.child(root.id, "ü".repeat(128)), "input.invalid");
+      // and what is not well-formed text names nothing either
+      await fails(m.get("half-\ud800"), "input.invalid");
+      await fails(m.child(root.id, "half-\ud800"), "input.invalid");
+      await fails(m.byUrn("half-\ud800"), "input.invalid");
 
       // R5 says a doc is kept as it was given: what JSON would change or drop is not taken
       const doc = (extra: unknown) => ({ name: "a", type: "atom", extra }) as never;
@@ -227,7 +235,13 @@ export function recordRules(subject: Subject) {
       const listWithMore: unknown[] & { more?: string } = [1, 2];
       listWithMore.more = "beside the items";
       const keyed = { [Symbol("key")]: 1 };
-      for (const extra of [Number.NaN, Number.POSITIVE_INFINITY, -0, new Date(0), undefined, 10n, () => 1, new Map(), [1, undefined], listWithMore, keyed]) {
+      // a field that is there and is not listed, in an object and in a list; a list that is more than a list
+      const withUnlisted = Object.defineProperty({ seen: 1 }, "unseen", { value: 2, enumerable: false });
+      const listWithUnlisted = Object.defineProperty([1, 2], "unseen", { value: 3, enumerable: false });
+      class Special extends Array<number> {}
+      const special = Special.from([1, 2]);
+      const odd = [Number.NaN, Number.POSITIVE_INFINITY, -0, new Date(0), undefined, 10n, () => 1, new Map(), [1, undefined], listWithMore, keyed, withUnlisted, listWithUnlisted, special];
+      for (const extra of odd) {
         await fails(m.create({ parent_id: root.id, doc: doc(extra) }), "input.invalid");
         await fails(m.create({ parent_id: root.id, doc: { name: "a", type: "atom" }, config: { extra } as never }), "input.invalid");
         await fails(m.update(kept.id, { doc: doc(extra) }), "input.invalid");

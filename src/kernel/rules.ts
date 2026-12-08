@@ -148,7 +148,8 @@ function stored(value: JsonObject, what: string): { value: JsonObject; json: str
 /**
  * R5: what is stored is what was given. So what JSON would change or drop is refused: a
  * number that is not finite or is a zero with a sign, a date, a value that is not there, a
- * key that is not text, a list with more than its items, anything that is not plain data.
+ * key that is not text, a field that is not listed, a list with more than its items,
+ * anything that is not plain data.
  * What refers to itself is, by that, nested too deep.
  */
 function holdable(value: unknown, what: string, level: number): void {
@@ -167,14 +168,20 @@ function holdable(value: unknown, what: string, level: number): void {
   }
   if (level > DOC_DEPTH) throw new AtomError("atom.too_large", `${what}: nested at most ${DOC_DEPTH} levels`);
   if (Object.getOwnPropertySymbols(value).length > 0) throw new AtomError("input.invalid", `${what}: keys that are text`);
+  const kind: unknown = Object.getPrototypeOf(value);
+  const keys = Object.keys(value);
+  // What a value has and does not show (a field that is not listed) would be dropped too.
+  const all = Object.getOwnPropertyNames(value).length;
   if (Array.isArray(value)) {
-    if (Object.keys(value).length !== value.length) throw new AtomError("input.invalid", `${what}: a list of its items and nothing else`);
+    if (kind !== Array.prototype) throw new AtomError("input.invalid", `${what}: plain lists only`);
+    // A list has its items and its length, and nothing else.
+    if (keys.length !== value.length || all !== value.length + 1) throw new AtomError("input.invalid", `${what}: a list of its items and nothing else`);
     for (let at = 0; at < value.length; at++) holdable(value[at], what, level + 1);
     return;
   }
-  const kind: unknown = Object.getPrototypeOf(value);
   if (kind !== Object.prototype && kind !== null) throw new AtomError("input.invalid", `${what}: plain objects only`);
-  for (const key of Object.keys(value)) holdable((value as Record<string, unknown>)[key], what, level + 1);
+  if (all !== keys.length) throw new AtomError("input.invalid", `${what}: only fields that are listed`);
+  for (const key of keys) holdable((value as Record<string, unknown>)[key], what, level + 1);
 }
 
 /** H4. */
