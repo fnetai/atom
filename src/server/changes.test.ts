@@ -144,6 +144,25 @@ describe("server: the requests about atoms that change something", () => {
     }
   });
 
+  test("W2 what a request is is asked first, then what it names, then what Atom keeps, then the permissions; the kernel's own asking of an atom comes last", async () => {
+    // Its shape before what it names.
+    expect(await ask("PATCH", "/api/v1/atoms/no-such-atom", "viewer", { urn: "plain" })).toMatchObject({ status: 400, body: { error: "atom.urn_invalid" } });
+    expect(await ask("PATCH", "/api/v1/atoms/no-such-atom", "viewer", { doc: "a doc" })).toMatchObject({ status: 400, body: { error: "input.invalid" } });
+    expect(await ask("POST", "/api/v1/atoms/no-such-atom/move", "viewer", { parent_id: 5 })).toMatchObject({ status: 400, body: { error: "input.invalid" } });
+    expect(await ask("POST", "/api/v1/atoms", "viewer", { parent_id: closed.id, doc: { name: "x", type: "atom" }, urn: "plain" })).toMatchObject({ status: 400, body: { error: "atom.urn_invalid" } });
+    // What it names before what Atom keeps: who may not see the members of authenticated is not told they are kept.
+    expect(await ask("DELETE", `/api/v1/atoms/${kernel.byUrn("group/authenticated/members")!.id}`, "editor", undefined)).toMatchObject({ status: 404 });
+    // What Atom keeps before the permissions.
+    const apps = kernel.byUrn("apps")!;
+    const reading = role("system-reading", ["system.get", "system.list"]);
+    grant(apps.id, users.viewer!, reading);
+    grant(apps.id, users.root!, kernel.byUrn("role/owner")!.id);
+    expect(await ask("DELETE", `/api/v1/atoms/${apps.id}`, "viewer", undefined)).toMatchObject({ status: 409, body: { error: "atom.kept" } });
+    // The kernel asks for a name and a type when it makes the atom, after the permissions.
+    expect(await ask("POST", "/api/v1/atoms", "viewer", { parent_id: docs.id, doc: { type: "atom" } })).toMatchObject({ status: 403 });
+    expect(await ask("POST", "/api/v1/atoms", "editor", { parent_id: docs.id, doc: { type: "atom" } })).toMatchObject({ status: 400, body: { error: "atom.name_required" } });
+  });
+
   test("W2 a change of the system mark asks system.create on the parent", async () => {
     const plain = (await ask("POST", "/api/v1/atoms", "editor", { parent_id: docs.id, doc: { name: "to-mark", type: "atom.folder" } })).body;
     expect(await ask("PATCH", `/api/v1/atoms/${plain.id}`, "editor", { doc: { name: "to-mark", type: "atom.folder", system: true } })).toMatchObject({ status: 403, body: { permission: "system.create" } });
@@ -315,6 +334,13 @@ describe("server: the requests about atoms that change something", () => {
     // The viewer may share the project, and not delete it: not by making itself its owner.
     expect(await ask("PATCH", `/api/v1/atoms/${own.id}`, "viewer", { doc: { ...own.doc, role_id: kernel.byUrn("role/owner")!.id } })).toMatchObject({ status: 403, body: { error: "permission.denied" } });
     expect(kernel.get(own.id)!.doc.role_id).toBe(shareOnly);
+    // Nor by pointing another's grant at itself.
+    const roots = kernel.child(list.id, users.root!)!;
+    expect(await ask("PATCH", `/api/v1/atoms/${roots.id}`, "viewer", { doc: { ...roots.doc, name: users.viewer } })).toMatchObject({ status: 403, body: { error: "permission.denied" } });
+    const editors = kernel.create({ parent_id: list.id, doc: { name: users.editor!, type: "atom.rbac.user", role_id: roles.sharing! } });
+    expect(await ask("PATCH", `/api/v1/atoms/${editors.id}`, "viewer", { doc: { ...editors.doc, name: users.sharer } })).toMatchObject({ status: 403, body: { error: "permission.denied" } });
+    expect(kernel.get(editors.id)!.name).toBe(users.editor);
+    kernel.remove(editors.id);
     expect(await ask("POST", "/api/v1/atoms", "viewer", { parent_id: list.id, doc: { name: users.editor, type: "atom.rbac.user", role_id: roles.editing } })).toMatchObject({ status: 403, body: { error: "permission.denied" } });
     // What it holds itself it may give.
     expect((await ask("POST", "/api/v1/atoms", "viewer", { parent_id: list.id, doc: { name: users.editor, type: "atom.rbac.user", role_id: roles.viewing } })).status).toBe(201);
@@ -341,11 +367,16 @@ describe("server: the requests about atoms that change something", () => {
       expect([urn, (await ask("DELETE", `/api/v1/atoms/${kept.id}`, "root", undefined)).body]).toEqual([urn, { error: "atom.kept" }]);
       expect([urn, (await ask("PATCH", `/api/v1/atoms/${kept.id}`, "root", { urn: null })).body]).toEqual([urn, { error: "atom.kept" }]);
     }
-    // Nor are the grant lists they have removed: the administrators would lose what is below them.
+    // Nor are the grant lists the seed gave them removed: the administrators would lose what is below them.
     for (const urn of ["system", "userdirs"]) {
       const list = kernel.child(kernel.byUrn("rbac")!.id, kernel.byUrn(urn)!.id)!;
       expect([urn, (await ask("DELETE", `/api/v1/atoms/${list.id}`, "root", undefined)).body]).toEqual([urn, { error: "atom.kept" }]);
     }
+    // A list the administrators made for one later is theirs to remove.
+    const settings = kernel.byUrn("settings")!;
+    const added = await ask("POST", "/api/v1/atoms", "root", { parent_id: kernel.byUrn("rbac")!.id, doc: { name: settings.id, type: "atom.rbac" } });
+    expect(added.status).toBe(201);
+    expect((await ask("DELETE", `/api/v1/atoms/${added.body.id}`, "root", undefined)).status).toBe(200);
     // What is not its name, type, urn, system mark or place can change.
     expect((await ask("PATCH", `/api/v1/atoms/${apps.id}`, "root", { doc: { ...apps.doc, note: "ours" } })).status).toBe(200);
   });
@@ -389,6 +420,19 @@ describe("server: the requests about atoms that change something", () => {
     expect(await ask("PATCH", `/api/v1/atoms/${member.id}`, "root", { doc: { ...member.doc, name: kernel.byUrn("user/guest")!.id } })).toMatchObject({ status: 409, body: { error: "atom.kept" } });
     expect(await ask("POST", `/api/v1/atoms/${member.id}/move`, "root", { parent_id: elsewhere.id })).toMatchObject({ status: 409, body: { error: "atom.kept" } });
     expect(kernel.child(kernel.byUrn("group/authenticated/members")!.id, kernel.byUrn("user/guest")!.id)).toBeNull();
+  });
+
+  test("A48 a user is made in users by a create, and in no other way", async () => {
+    const elsewhere = await ask("POST", "/api/v1/atoms", "editor", { parent_id: docs.id, doc: { name: "not-a-user@atom.test", type: "atom.user" } });
+    expect(elsewhere).toMatchObject({ status: 409, body: { error: "atom.kept" } });
+    const plain = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: "a-folder", type: "atom.folder" } });
+    expect(await ask("PATCH", `/api/v1/atoms/${plain.id}`, "root", { doc: { name: "a-folder", type: "atom.user" } })).toMatchObject({ status: 409, body: { error: "atom.kept" } });
+    const someone = kernel.byUrn("users")!;
+    const user = kernel.child(someone.id, "editor@atom.test")!;
+    expect(await ask("POST", `/api/v1/atoms/${user.id}/move`, "root", { parent_id: docs.id })).toMatchObject({ status: 409, body: { error: "atom.kept" } });
+    expect(await ask("PATCH", `/api/v1/atoms/${user.id}`, "root", { doc: { ...user.doc, type: "atom.folder" } })).toMatchObject({ status: 409, body: { error: "atom.kept" } });
+    // Nor does anything come under rbac by a move.
+    expect(await ask("POST", `/api/v1/atoms/${plain.id}/move`, "root", { parent_id: kernel.byUrn("rbac")!.id })).toMatchObject({ status: 409, body: { error: "grant.fixed" } });
   });
 
   test("A49 the administrators may move, rename and put away a user's directory", async () => {
