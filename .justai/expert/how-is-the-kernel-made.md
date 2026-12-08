@@ -41,6 +41,8 @@ queries:
   - "asModel"
   - "kernel.transaction"
   - "kernel.reading"
+  - "subtreeAs closing"
+  - "CLOSING_AT_MOST"
   - "input.invalid inside kernel.reading"
   - "kernel.close"
   - "src/kernel/kernel.ts"
@@ -193,6 +195,12 @@ pages, a subtree with much that is hidden can take a few more answers. The bound
 of listing children. With a second permission (P19), each
 list is asked that too, once, from the same count.
 
+An atom can be asked to be closed (P23): it is shown as it would be, and nothing below it is
+read at all. Each look stops at the next closed atom (its path is the last it may read) and
+the next look begins after everything below it; a page that ends with it has its mark at
+the end of its range. So neither the length of a page nor the time it takes depends on what
+is in a closed atom. The server closes the folders of signing in in every subtree.
+
 These are steps in code on purpose. Written as one statement with joins, the store planned
 the same rule as a read of the whole index, and a question took longer the larger the store
 was. As steps it does not. The statements of the operations are in one list, `STATEMENTS`
@@ -207,7 +215,7 @@ The mark of a page says where the next one begins: a name, or a path. It can be 
 of a child that the one who carries the mark may not see. So a mark is sealed
 (`src/kernel/mark.ts`): AES-256-GCM with a key of the list it is for, made from the key of
 the store and the name of the list (which parent, which user, which permission; for a
-subtree, where it lies). Only an Atom on the same store can read it, and only for that
+subtree, where it lies and which atoms it closes). Only an Atom on the same store can read it, and only for that
 list. What it holds is filled up to a whole number of blocks of 320 bytes first: a name is
 at most 255 bytes, so every mark of a list of children is 464 characters long, whatever
 the name it stands for. The mark of a subtree holds a path and is one, two or three blocks

@@ -251,6 +251,23 @@ describe("server: the requests about atoms that read", () => {
     }
   });
 
+  test("W7 P23 what is in the folders of signing in makes no page short: a subtree does not look below them", async () => {
+    const made = ["sign-in", "sessions", "tokens", "idps"].flatMap(urn =>
+      Array.from({ length: 5 }, (_, i) => kernel.create({ parent_id: kernel.byUrn(urn)!.id, doc: { name: `s${i}`, type: "atom" } })),
+    );
+    try {
+      const system = kernel.byUrn("system")!;
+      for (let after: string | null | undefined = undefined; ; ) {
+        const page: { body: { atoms: Atom[]; next: string | null } } = await json(`/api/v1/atoms/${system.id}/subtree?limit=1${after ? `&after=${encodeURIComponent(after)}` : ""}`, "root");
+        if (page.body.next === null) break;
+        expect(page.body.atoms.length).toBe(1);
+        after = page.body.next;
+      }
+    } finally {
+      for (const atom of made) kernel.remove(atom.id);
+    }
+  });
+
   test("W1 a path made plain names no atom by an empty part", async () => {
     for (const path of [`/api/v1/x/../atoms//children`, `/api/v1/x/../roots/`]) {
       const socket = await Bun.connect({ hostname: "127.0.0.1", port: atom.port, socket: { data(_, data) { said += new TextDecoder().decode(data); } } });

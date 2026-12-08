@@ -45,10 +45,10 @@ queries:
 
 | | Today |
 | --- | --- |
-| The contract: record, hierarchy, permissions, snapshot, as rules with tests | exists: 59 rules; the 29 taken from the old Atom pass against it |
+| The contract: record, hierarchy, permissions, snapshot, as rules with tests | exists: 60 rules; the 29 taken from the old Atom pass against it |
 | The seed: the system atoms every Atom starts with (`seed/system.yaml`) | exists: taken from the old Atom, with what step 2 rests on (the folders and settings of signing in) |
 | The oracle: the old Atom, to ask what it did | exists |
-| The kernel: atoms, hierarchy, move, the seed, permissions, on a store in the process (`src/kernel/`) | exists; all 59 rules pass on it, on macOS and on Linux, and the targets are met with a million atoms (`how-is-the-kernel-made.md`) |
+| The kernel: atoms, hierarchy, move, the seed, permissions, on a store in the process (`src/kernel/`) | exists; all 60 rules pass on it, on macOS and on Linux, and the targets are met with a million atoms (`how-is-the-kernel-made.md`) |
 | The server: start settings, the key of the installation, where it listens and whom it answers, `/health` (`src/server/`) | exists: A37, A40, A41, A45, A47, A52, W5, W19 and W22 pass on it, and A42, A43 and W13 in part, on macOS and on Linux (`how-do-i-start-atom.md`) |
 | The requests about atoms: an atom, its children, the roots, a subtree, `can`, `/me`; create, update, move, remove (`src/server/atoms.ts`, `changes.ts`) | exist, asked by the guest over HTTP until sign-in is built (`contract/the-api.md`) |
 | Sign-in | designed as rules, not built: the rest of `contract/who-is-asking.md` (A1 to A52) and of `contract/the-api.md` (W1 to W23) |

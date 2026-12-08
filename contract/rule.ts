@@ -47,7 +47,8 @@ export function chapter(subject: Subject, title: string, define: (c: Chapter) =>
         }
       }
       await m.close();
-    });
+      // What a chapter made can be tens of thousands of atoms; taking them away is not a rule's time.
+    }, 120_000);
 
     define({
       model: () => m,

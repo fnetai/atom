@@ -88,7 +88,10 @@ function roots(kernel: Kernel, asker: Asker, req: Request): Response {
 function subtree(kernel: Kernel, asker: Asker, id: Id, req: Request): Response {
   const refused = listable(kernel, asker, id);
   if (refused !== null) return refused;
-  return listed(kernel.subtreeAs(asker.user, "atom.list", id, pageOf(req), "atom.get"), kernel);
+  // W7, P23: the folders of signing in are shown where they lie, closed: nothing in them is
+  // read, so neither a page's length nor its time says what is there.
+  const closing = SECRET_FOLDERS.map(urn => kernel.byUrn(urn)?.id).filter((folder): folder is Id => folder !== undefined);
+  return listed(kernel.subtreeAs(asker.user, "atom.list", id, pageOf(req), "atom.get", closing), kernel);
 }
 
 function can(kernel: Kernel, asker: Asker, id: Id, permission: string): Response {

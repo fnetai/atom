@@ -121,8 +121,9 @@ export interface Model {
   /**
    * The atom and what is below it on which the user holds the permission, each after the one
    * it is in; an atom that is not shown hides what is below it. With `also` as in `childrenAs`.
+   * The atoms in `closing` are shown, when they may be, and nothing below them is (P23).
    */
-  subtreeAs(user_id: Id, permission: string, id: Id, page?: PageRequest, also?: string): Promise<PageAs>;
+  subtreeAs(user_id: Id, permission: string, id: Id, page?: PageRequest, also?: string, closing?: Id[]): Promise<PageAs>;
 
   close(): Promise<void>;
 }

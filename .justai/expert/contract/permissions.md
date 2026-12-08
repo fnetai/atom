@@ -10,7 +10,7 @@ tags:
 summary: |
   Who may do what in Atom is data: users, groups, roles, permissions and grants are atoms. An
   atom is governed by the nearest atom on its path that has a grant list, itself included, and
-  that list decides alone. Rules P1 to P22.
+  that list decides alone. Rules P1 to P23.
 
 queries:
   # Questions
@@ -39,7 +39,10 @@ queries:
   - "atom.get atom.list atom.create atom.edit atom.delete atom.share"
   - "can(user, permission, atom)"
   - "childrenAs"
-  - "rules P1 to P22"
+  - "rules P1 to P23"
+  - "subtreeAs closing"
+  - "Can someone count the atoms in sign-in by short pages?"
+  - "Why does a subtree show the sessions folder but nothing in it?"
   - "sealed mark"
   - "GROUP_GRANTS_LIMIT"
   - "LOOK_AT_MOST"
@@ -129,6 +132,7 @@ group the user is a member of, whose role holds the permission.
 | P20 | A subtree as a user shows the atom and what is below it that the user may see, each after the one it is in; what is not shown hides what is below it; one answer looks at ten thousand atoms at most. | new |
 | P21 | What governs an atom can be asked: the atom whose grant list decides for it, or nothing. | new |
 | P22 | The atoms at or below an atom that have a grant list of their own can be listed, at most as many as are asked for. | new |
+| P23 | A subtree as a user can close atoms: a closed atom is shown as it would be, and nothing below it is shown or read, on that page or the next, so no page is short for what is there; at most a hundred atoms are closed in one subtree. | new |
 
 ## Listing as a user
 
