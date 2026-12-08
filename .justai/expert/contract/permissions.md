@@ -179,8 +179,10 @@ the members of the administrators and then join them. So (P16):
 - Nothing becomes a grant list or a grant by a change of its type, and neither stops being
   one: what was made as one stays one until it is removed.
 
-Each of these is refused with `grant.fixed`. What a grant says (its role) can change, and a
-grant or a list can be removed. So a grant comes into a list only by being made there, and
+Each of these is refused with `grant.fixed`. What a grant says can change: its role, and
+whom it names (its name), which points it at another user or group; whoever answers
+requests asks for `atom.share` on the atom of its list for that, as for making it. A grant
+or a list can be removed; with a list go its grants. So a grant comes into a list only by being made there, and
 that is where the thousand of P13 is counted.
 
 A question reads the grant that names the user, and the grant to each group the user is

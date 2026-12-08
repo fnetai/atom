@@ -404,11 +404,8 @@ export function permissionRules(subject: Subject) {
           expect(Buffer.byteLength(JSON.stringify(made.doc), "utf8")).toBe(GRANT_LIMIT);
           await fails(m.update(made.id, { doc: filled(doc, GRANT_LIMIT + 1) }), "atom.too_large");
         }
-        // nor does something large become a grant by a change of its type
-        const large = await m.create({ parent_id: list, doc: filled({ name: "large", type: "atom" }, GRANT_LIMIT + 1) });
-        await fails(m.update(large.id, { doc: { ...large.doc, type: "atom.rbac.user" } }), "atom.too_large");
-        await fails(m.update(large.id, { doc: { ...large.doc, type: "atom.rbac.group" } }), "atom.too_large");
         // what is not a grant is not held to it, and the grant that was there still counts
+        const large = await m.create({ parent_id: list, doc: filled({ name: "large", type: "atom" }, GRANT_LIMIT + 1) });
         expect((await m.get(large.id))?.type).toBe("atom");
         expect(await m.can(user.id, "atom.get", leaf.id)).toBe(true);
       });
@@ -435,7 +432,10 @@ export function permissionRules(subject: Subject) {
         const administrators = (await m.byUrn("group/administrators/members"))!;
         await fails(m.update(list.id, { doc: { ...list.doc, name: administrators.id } }), "grant.fixed");
         expect((await m.child(lists.id, administrators.id))).toBeNull();
-        expect(await m.can(owner.id, "system.create", administrators.id)).toBe(false);
+        expect(await m.can(owner.id, "atom.share", administrators.id)).toBe(false);
+        expect(await m.can(owner.id, "atom.get", administrators.id)).toBe(false);
+        // nor after any other name, whether or not an atom has it
+        await fails(m.update(list.id, { doc: { ...list.doc, name: "no-such-atom" } }), "grant.fixed");
         expect((await m.get(list.id))?.name).toBe(folder.id);
 
         // nothing becomes one by a change, and nothing stops being one
@@ -448,19 +448,35 @@ export function permissionRules(subject: Subject) {
         const folderInLists = await m.create({ parent_id: lists.id, doc: { name: third.id, type: "atom.folder" } });
         c.discard(folderInLists);
         await fails(m.update(folderInLists.id, { doc: { ...folderInLists.doc, type: "atom.rbac" } }), "grant.fixed");
+        // directly under `rbac` and in a grant list, not further down
+        await fails(m.create({ parent_id: folderInLists.id, doc: { name: third.id, type: "atom.rbac" } }), "grant.fixed");
+        const folderInList = await m.create({ parent_id: list.id, doc: { name: "a-folder", type: "atom.folder" } });
+        await fails(m.create({ parent_id: folderInList.id, doc: { name: other.id, type: "atom.rbac.user", role_id: sharer.id } }), "grant.fixed");
 
         // nor is moved
         const second = await grant(c, elsewhere, { user: other }, sharer);
         await fails(m.move(list.id, root.id), "grant.fixed");
+        await fails(m.move(list.id, folderInLists.id), "grant.fixed");
         await fails(m.move(given.id, second.parent_id!), "grant.fixed");
         await fails(m.move(given.id, root.id), "grant.fixed");
 
-        // what a grant says can change, and a grant or a list can go
+        // what a grant says can change: its role, and whom it names
         const changed = await m.update(given.id, { doc: { ...given.doc, role_id: (await makeRole(c, ["atom.get"])).id } });
         expect(changed.type).toBe("atom.rbac.user");
         expect(await m.can(owner.id, "atom.share", folder.id)).toBe(false);
         expect(await m.can(owner.id, "atom.get", folder.id)).toBe(true);
+        const named = await makeUser(c);
+        await m.update(given.id, { doc: { ...changed.doc, name: named.id } });
+        expect(await m.can(owner.id, "atom.get", folder.id)).toBe(false);
+        expect(await m.can(named.id, "atom.get", folder.id)).toBe(true);
+        // and a grant or a list can go: with the list, its grants
         await m.remove(given.id);
+        expect(await m.can(named.id, "atom.get", folder.id)).toBe(false);
+        const last = await grant(c, folder, { user: owner }, sharer);
+        expect(await m.can(owner.id, "atom.get", folder.id)).toBe(true);
+        // the list, the plain atom and the folder in it, and the last grant
+        expect(await m.remove(list.id)).toBe(4);
+        expect(await m.get(last.id)).toBeNull();
         expect(await m.can(owner.id, "atom.get", folder.id)).toBe(false);
       });
 

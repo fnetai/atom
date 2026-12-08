@@ -34,6 +34,7 @@ queries:
   - "atom.too_deep"
   - "atom.too_many"
   - "atom.changed"
+  - "grant.fixed"
   - "input.invalid"
   - "page.invalid"
   - "store.too_new"
@@ -71,7 +72,7 @@ saying which rule was broken.
 | `atom.urn_invalid` | a urn of more than 255 bytes, or that is not well-formed text | R13 |
 | `atom.too_large` | a doc or a config of more than a mebibyte, or nested more than 64 levels; a grant of more than a kibibyte | R13, P15 |
 | `atom.too_deep` | a create or a move that would put an atom below level 64 | H17 |
-| `atom.too_many` | one more grant to a group in a grant list that holds a thousand, or making a grant list of an atom that has more than a thousand below it | P13 |
+| `atom.too_many` | one more grant to a group in a grant list that holds a thousand | P13 |
 | `atom.cycle` | a move under itself | H11 |
 | `grant.fixed` | a grant list made elsewhere than under `rbac`, a grant made elsewhere than in a grant list, a grant list renamed, either moved, or an atom made one or unmade one by a change of its type | P16 |
 | `atom.changed` | an update that expected a revision the atom does not have | R12 |

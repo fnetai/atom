@@ -96,6 +96,7 @@ Found by asking the old Atom about rules of kind new (`ATOM_ORACLE_ASK_NEW=1`):
 | H11 | does not return: moving an atom under itself runs until the query is killed |
 | H13 | lets two roots have the same name |
 | P9 | leaves the grant list of a removed atom behind |
+| P16 | makes a grant list or a grant anywhere, and lets a grant list be renamed, either be moved, and an atom become one or stop being one by a change of type, as any atom |
 
 Known from reading its schema and its API, not from asking: the `Model` over the old Atom
 (`oracle/model.ts`) is where these would have to be, and it adds what the rule needs.
@@ -108,4 +109,3 @@ Known from reading its schema and its API, not from asking: the `Model` over the
 | R13, H17, H19, P13 to P15 | has no limit on a name, a doc, the depth, the size of an answer, the grants of a list, the work of one answer or the size of a grant |
 | H14 to H16, H18, P10, P11 | gives a list whole, however long, and in no order |
 | P12 | takes any atom as a role or as a group, if a grant names it |
-| P16 | lets a grant list be renamed, moved or made by a change of type, as any atom |
