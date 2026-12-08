@@ -51,6 +51,7 @@ queries:
   - "Does atom.get on a system atom ask for system.get?"
   - "How do I list a subtree as a user?"
   - "Can a listing say whether the user may also read each atom?"
+  - "held PageAs also"
   - "Can the rbac, roles, groups or permissions folder be moved or removed?"
   - "Can a grant list be renamed or moved?"
   - "members child of a group"
@@ -121,23 +122,27 @@ group the user is a member of, whose role holds the permission.
 | P15 | A grant is small: its doc is at most a kibibyte. | new |
 | P16 | A grant list and a grant are made where they belong and stay what and where they are; a grant list keeps its name. | new |
 | P17 | The folders a permission is read from keep their urn, name, type and place, and are not removed. | new |
-| P18 | A permission named `atom.*` is asked of a system atom as `system.*`. | new |
+| P18 | A permission named `atom.*` is asked of a system atom as `system.*`, and where there is no `system.*`, nobody holds it there. | new |
 | P19 | Listing as a user can say, for each atom shown, whether the user also holds a second permission. | new |
 | P20 | A subtree as a user shows the atom and what is below it that the user may see, each after the one it is in; what is not shown hides what is below it; one answer looks at ten thousand atoms at most. | new |
 
 ## Listing as a user
 
-Two ways: the children of one atom (`childrenAs`), and an atom with what is below it
-(`subtreeAs`, P20). In a subtree, an atom the user may not see hides what is below it, even
-an atom below that the user may see: what is shown is always a tree, each atom after the
-one it is in. Both can be asked a second permission (P19): the page then says, for each atom
+Two ways: the children of one atom (`childrenAs`: P5, P10, P11, in the order of their
+names), and an atom with what is below it (`subtreeAs`: P20, each atom after the one it is
+in, in the order of their paths). In a subtree, an atom the user may not see hides what is
+below it, even an atom below that the user may see: what is shown is always a tree. Both
+come in pages as every list does (H15, H19), both look at ten thousand atoms at most for
+one answer, and both ask ten thousand grants to groups at most for one answer (P14). Both can be asked a second permission (P19): the page then says, for each atom
 it shows, whether the user holds that too (`held`). That is how whoever answers requests
 shows an atom the user may list and not read as its name alone, without asking once more
 for every atom.
 
 A system atom (`system: true`) is asked for `system.*` where `atom.*` is named (P18): who
 may read the atoms of the seed is decided by `system.get`, and the same request works on
-both kinds. A permission named `system.*` is asked as it is, of any atom.
+both kinds. A permission named `system.*` is asked as it is, of any atom. A permission of
+someone's own that has no `system.*` beside it (an `atom.publish` with no `system.publish`)
+is held by nobody on a system atom, and a listing that names it answers as for any other.
 
 One answer does a bounded amount of work. Atom looks at 10,000 children for one answer
 (P11), and asks at most 10,000 grants to groups (P14), and then answers with what it found
@@ -240,7 +245,7 @@ that such a reader would refuse cannot stop a question; it only gives nothing.
 
 ## For whoever answers requests
 
-The kernel answers whoever calls it: `can` and `childrenAs` are questions, and `create`,
+The kernel answers whoever calls it: `can`, `childrenAs` and `subtreeAs` are questions, and `create`,
 `update`, `move` and `remove` do not ask who is calling. The layer that answers requests
 from outside asks first, and has to mind what an answer gives away:
 

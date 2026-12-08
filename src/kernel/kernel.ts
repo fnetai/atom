@@ -77,13 +77,13 @@ interface Place {
 const ROOTS = "";
 
 /**
- * P11: how many children one call of `childrenAs` looks at before it answers with what it
+ * P11: how many children one answer of `childrenAs` or `subtreeAs` looks at before it answers with what it
  * has. A user who may see little of a large folder gets short pages, not a long wait.
  */
 export const LOOK_AT_MOST = 10_000;
 
 /**
- * P14: how many grants to groups one call of `childrenAs` asks at most. A folder whose
+ * P14: how many grants to groups one answer of `childrenAs` or `subtreeAs` asks at most. A folder whose
  * children have long grant lists of their own gets short pages, not an answer that takes
  * as long as all of those lists together. A list is asked whole or not at all, so the
  * number is never passed: a list that does not fit into what is left is for the next answer.
@@ -494,7 +494,8 @@ export class Kernel {
       const who = this.#who();
       if (!who) return false;
       const list = this.#governing(who, atom.path);
-      return list !== null && this.#holds(who, list, user, ask(atom)) === true;
+      const permission_id = ask(atom);
+      return list !== null && permission_id !== null && this.#holds(who, list, user, permission_id) === true;
     });
   }
 
@@ -731,16 +732,21 @@ export class Kernel {
 
   /**
    * P18. Which permission is asked of an atom: one named `atom.<x>` is asked of a system
-   * atom as `system.<x>`. Each is found once, when it is first needed.
+   * atom as `system.<x>`; where there is no `system.<x>`, nothing is asked, and nobody
+   * holds it there. Each is found once, when it is first needed.
    */
-  #asker(name: string): (place: Place) => Id {
+  #asker(name: string): (place: Place) => Id | null {
     const wanted = text(name, "permission");
     const asked = this.#permission(wanted);
     const counterpart = wanted.startsWith("atom.") ? `system.${wanted.slice("atom.".length)}` : null;
-    let system: Id | undefined;
+    let system: Id | null | undefined;
     return place => {
       if (place.system !== 1 || counterpart === null) return asked;
-      system ??= this.#permission(counterpart);
+      if (system === undefined) {
+        const folder = this.#placeByUrn.get("permissions");
+        const found = folder ? this.#child.get(folder.id, counterpart) : null;
+        system = found && found.type === "atom.permission" ? found.id : null;
+      }
       return system;
     };
   }
@@ -751,7 +757,8 @@ export class Kernel {
     const askAlso = also === undefined ? null : this.#asker(text(also, "also"));
     const verdicts = new Map<string, boolean>();
     const budget: Asking = { left: ASK_AT_MOST };
-    const permitted = (who: Who, grants: Id, permission_id: Id): boolean | null => {
+    const permitted = (who: Who, grants: Id, permission_id: Id | null): boolean | null => {
+      if (permission_id === null) return false;
       const key = `${grants} ${permission_id}`;
       const known = verdicts.get(key);
       if (known !== undefined) return known;
