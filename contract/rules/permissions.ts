@@ -784,8 +784,8 @@ export function permissionRules(subject: Subject) {
           await m.remove(after.id);
           after = await m.create({ parent_id: root.id, doc: { name: "after", type: "atom" } });
         }
-        // Ten thousand and one atoms below what is closed: more than one answer looks at.
-        for (let i = 0; i < 10_001; i++) await m.create({ parent_id: inside.id, doc: { name: `below-${i}`, type: "atom" } });
+        // A thousand atoms below what is closed (eleven closed with a thousand each are below).
+        for (let i = 0; i < 1000; i++) await m.create({ parent_id: inside.id, doc: { name: `below-${i}`, type: "atom" } });
 
         const shown = [root.name, "after", "shut"].sort();
         for (const limit of [1, 2, 100]) {
