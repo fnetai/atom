@@ -7,7 +7,8 @@ import { asModel, Kernel } from "../kernel/kernel";
 import { keyOfStore, type KeyFrom } from "./key";
 import { guest, type Asker } from "./asker";
 import { atomRoutes } from "./atoms";
-import { serve, type Log, type ServeOptions, type Serving } from "./serve";
+import { changeRoutes } from "./changes";
+import { serve, type Log, type Routes, type ServeOptions, type Serving } from "./serve";
 import type { StartSettings } from "./settings";
 
 /** The seed, beside the code that loads it. */
@@ -45,7 +46,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     if (key.forgotten > 0) log.info(`the key was replaced: ${key.forgotten} passwords, second steps and provider secrets are gone`);
 
     const askerOf = options.askedBy ?? (() => guest(kernel));
-    const serving = serve(kernel, settings, log, { routes: { ...atomRoutes(kernel, askerOf), ...options.routes } });
+    const serving = serve(kernel, settings, log, { routes: merged(atomRoutes(kernel, askerOf), changeRoutes(kernel, askerOf), options.routes ?? {}) });
     return {
       ...serving,
       kernel,
@@ -59,4 +60,13 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     kernel.close();
     throw error;
   }
+}
+
+/** The routes of several sets as one: the methods of one path together. */
+function merged(...sets: Routes[]): Routes {
+  const all: Routes = {};
+  for (const set of sets) {
+    for (const [path, methods] of Object.entries(set)) all[path] = { ...all[path], ...methods };
+  }
+  return all;
 }

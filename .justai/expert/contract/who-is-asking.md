@@ -106,8 +106,10 @@ HTTP, as a browser or a program would. Built so far, and tested in `src/server/*
 how Atom starts and whom it answers, A37, A40, A41, A45, A47 and A52; of A42 the origin and
 its default (the relying party of passkeys and where providers send a user back come with
 them); of A43 where Atom may listen (what plain `http` from elsewhere takes comes with
-sign-in). How to start it is in `../how-do-i-start-atom.md`. Signing in, sessions and tokens
-are designed, not built.
+sign-in). A user made, changed or removed by a request about atoms keeps A3, A5 and A48
+to A50 (`changes.ts`): its membership of `authenticated`, its directory and the grants in
+its list; what A4 and A50 say of sessions, tokens and ways comes with them. How to start it
+is in `../how-do-i-start-atom.md`. Signing in, sessions and tokens are designed, not built.
 
 The old Atom is not the reference for this chapter. It signed nobody in itself: it took a
 token from an identity server that had to be installed beside it. What is kept from it: a

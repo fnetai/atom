@@ -6,8 +6,12 @@ import { AtomError, type ErrorCode } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import { LOOPBACK, originOf, type StartSettings } from "./settings";
 
-/** W9: the longest body Bun takes at all; each request asks for less where it has to. */
-export const BODY_LIMIT = 2.5 * 1024 * 1024;
+/**
+ * W9: the longest body Bun takes at all, before Atom sees the request: four times the
+ * longest a request takes, so that a body too long for its request is refused by its name
+ * (`atom.too_large`, `request.too_large`); only one longer than this is Bun's own empty 413.
+ */
+export const BODY_LIMIT = 10 * 1024 * 1024;
 
 export interface Log {
   info(line: string): void;
@@ -98,7 +102,7 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
       // when it is a failure of Atom's: what a request did wrong is its answer alone, so that
       // whoever asks cannot fill the log, nor write lines of their own into it.
       const name = error instanceof AtomError ? error.code : "server.failed";
-      if ((STATUS[name] ?? 500) >= 500) log.error(`a request failed: ${JSON.stringify(error instanceof AtomError ? error.message : String(error))}`, error);
+      if ((STATUS[name as ErrorCode] ?? 500) >= 500) log.error(`a request failed: ${JSON.stringify(error instanceof AtomError ? error.message : String(error))}`, error);
       return failure(name);
     },
   });
@@ -254,14 +258,30 @@ function health(kernel: Kernel): Response {
 }
 
 /** The statuses of the-api.md, for the names this server answers so far; anything else is 500. */
-const STATUS: Partial<Record<string, number>> = {
+export const STATUS: Partial<Record<ErrorCode, number>> = {
   "input.invalid": 400,
   "page.invalid": 400,
   "permission.unknown": 400,
+  "atom.name_required": 400,
+  "atom.type_required": 400,
+  "atom.name_invalid": 400,
+  "atom.type_invalid": 400,
+  "atom.urn_invalid": 400,
   "permission.denied": 403,
   "atom.not_found": 404,
+  "atom.parent_not_found": 404,
   "path.unknown": 404,
   "method.unknown": 405,
+  "atom.name_taken": 409,
+  "atom.urn_taken": 409,
+  "atom.cycle": 409,
+  "atom.too_deep": 409,
+  "atom.too_many": 409,
+  "grant.fixed": 409,
+  "atom.kept": 409,
+  "atom.changed": 412,
+  "atom.too_large": 413,
+  "request.too_large": 413,
   "request.misdirected": 421,
   "store.busy": 503,
   "store.too_new": 503,

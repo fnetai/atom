@@ -47,6 +47,7 @@ queries:
   - "port 4280"
   - "src/server"
   - "src/server/atoms.ts"
+  - "src/server/changes.ts"
   - "who asks a request before sign-in"
 
   # Imperative/task forms
@@ -124,8 +125,7 @@ too, as `Host` carries it: `ATOM_ORIGIN=https://atom.example.org` and
 `ATOM_HOSTS=atom.example.org`. Over plain `http` from elsewhere only tokens will be taken,
 when sign-in is built.
 
-What `ATOM_FRONT`, `ATOM_ORIGIN` and `ATOM_ORIGINS` decide comes with sign-in and the
-requests that change atoms; no answer carries `Access-Control-*` yet. Today they are read
+What `ATOM_FRONT`, `ATOM_ORIGIN` and `ATOM_ORIGINS` decide comes with sign-in; no answer carries `Access-Control-*` yet. Today they are read
 and checked, and Atom does not start when one of
 them cannot be.
 
@@ -183,9 +183,9 @@ A path Atom has nothing at is `404 path.unknown`; a method the path does not tak
 
 ## What it answers
 
-Besides `/health`, the requests about atoms that read (`contract/the-api.md`): an atom by
-its id, its urn, a child, a root, the children, the roots and a subtree in pages, `can`, and
-`/api/v1/me`. Until sign-in is built, every request is asked by the guest, who holds only
+Besides `/health`, the requests about atoms (`contract/the-api.md`): an atom by its id, its
+urn, a child, a root, the children, the roots and a subtree in pages, `can`, `/api/v1/me`;
+and create, update, move and remove. Until sign-in is built, every request is asked by the guest, who holds only
 what is granted to `user/guest` or to the group `unauthenticated` (A2): on a store as the
 seed makes it, that is nothing, and every atom is answered `404 atom.not_found`.
 
@@ -210,6 +210,7 @@ up and its store does not answer.
 | `src/server/key.ts` | finding, making and checking the key (A37, A45) |
 | `src/server/serve.ts` | `Bun.serve` on each address, the `Host` check, how an answer and a failure look |
 | `src/server/atoms.ts` | the requests about atoms that read (W1 to W4, W7, W14, W15) |
+| `src/server/changes.ts` | the requests about atoms that change something (W2 to W9, W16 to W18, W21) |
 | `src/server/asker.ts` | who asks a request: the guest, until sign-in is built (A1) |
 | `src/server/start.ts` | the order of a start, and the seed (A52) |
 | `src/server/main.ts` | `bun run start` |

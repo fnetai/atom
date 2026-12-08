@@ -295,6 +295,6 @@ describe("server: the requests about atoms that read", () => {
   test("W5 a method a request does not take is answered by its name, also where the path names an atom", async () => {
     const answer = await ask(`/api/v1/atoms/${docs.id}`, "reader", { method: "PUT" });
     expect(answer.status).toBe(405);
-    expect(answer.headers.get("allow")).toBe("GET, HEAD");
+    expect(answer.headers.get("allow")).toBe("GET, PATCH, DELETE, HEAD");
   });
 });
