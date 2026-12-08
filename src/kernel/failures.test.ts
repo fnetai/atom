@@ -67,6 +67,25 @@ describe("kernel: failures", () => {
       thrownBy(db => db.run("this is not SQL")),
       thrownBy(db => db.run("insert into atom values ('a', 'p', 'x', 'x', null), ('b', 'p', 'x', 'x', null)")),
       "not even an error",
+      // and what throws when it is asked what it is
+      new Proxy(
+        {},
+        {
+          get() {
+            throw new Error("not to be read");
+          },
+        },
+      ),
+      Object.defineProperty(new Error("mine"), "code", {
+        get() {
+          throw new Error("not to be read");
+        },
+      }),
+      Object.defineProperty(Object.assign(new Error("mine"), { code: "SQLITE_ERROR" }), "message", {
+        get() {
+          throw new Error("not to be read");
+        },
+      }),
     ]) {
       let caught: unknown;
       try {

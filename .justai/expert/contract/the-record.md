@@ -133,7 +133,8 @@ was written down. So what is stored is always what the name and the type of the 
 read from, whatever the value does.
 
 A value from code in the same process can show something else at each look. It is refused
-when the first look shows something a doc cannot hold; when it cannot be written down, or
+when it throws at any of them; when the first look shows something a doc cannot hold;
+when it cannot be written down, or
 what is written down is too large or nested too deep; or when the comparison finds what
 was written down different from the doc. Otherwise what was written down is stored. The
 same holds for a config.
