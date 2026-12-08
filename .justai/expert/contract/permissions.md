@@ -192,11 +192,17 @@ that is where the thousand of P13 is counted.
 
 A permission is read from four folders, found by their urns: `rbac` (the grant lists),
 `roles`, `groups` and `permissions`. Another atom in the place of one of them would decide
-who may do what; one of them moved under a folder of someone's would put every grant list
-under that folder's list. So (P17) these four keep their urn, their name, their type and
-their place, and are not removed; nor is anything they lie in, such as `system`. Each of
-these is refused with `atom.kept`. Their config can change, and what is in them is atoms
+who may do what; one of them moved under a folder of someone's, or `system` with them,
+would put every grant list under that folder's list. So (P17) these four keep their urn,
+their name, their type, their system mark and their place, which is their path: they are
+not moved or removed, and what they lie in (`system`) is not moved or removed either. Each
+of these is refused with `atom.kept`. Their config can change, and what is in them is atoms
 like any other, kept by the rules above.
+
+This holds for the folders where the seed puts them, directly under the root `system`. An
+atom that carries one of these urns elsewhere, in a store the seed was not loaded into, is
+not kept by it, so it can be put right and the seed loaded; that no request can give such
+an urn is the API's rule (W18).
 
 A question reads the grant that names the user, and the grant to each group the user is
 in, and it finds them by their type: whatever else lies in a grant list under the same

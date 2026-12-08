@@ -1115,4 +1115,19 @@ describe("kernel: store", () => {
     expect(codeOf(() => Kernel.open(join(folder, "n".repeat(5000))))).toBe("store.failed");
     expect(codeOf(() => Kernel.open(join(folder, "n".repeat(300))))).toBe("store.failed");
   });
+
+  test("P17 an atom that takes one of the urns of permissions where the seed does not put them is not kept, and can be put right", async () => {
+    // A store without the seed: someone gives a folder of theirs the urn rbac.
+    const kernel = Kernel.open();
+    const mine = kernel.create({ parent_id: null, doc: { name: "mine", type: "atom.folder" } });
+    const squatter = kernel.create({ parent_id: mine.id, doc: { name: "lists", type: "atom.folder" }, urn: "rbac" });
+    expect(kernel.update(squatter.id, { urn: null }).urn).toBeNull();
+    kernel.update(squatter.id, { urn: "rbac" });
+    expect(kernel.remove(mine.id)).toBe(2);
+    // and the seed then loads, and keeps its own
+    await loadSnapshot(asModel(kernel), await readSnapshot(seedFile));
+    const rbac = kernel.byUrn("rbac")!;
+    expect(codeOf(() => kernel.update(rbac.id, { urn: null }))).toBe("atom.kept");
+    kernel.close();
+  });
 });

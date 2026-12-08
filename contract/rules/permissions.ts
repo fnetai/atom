@@ -498,8 +498,11 @@ export function permissionRules(subject: Subject) {
           await fails(m.move(folder.id, root.id), "atom.kept");
           await fails(m.move(folder.id, null), "atom.kept");
           await fails(m.remove(folder.id), "atom.kept");
-          // what holds it does not go either
+          await fails(m.update(folder.id, { doc: { ...folder.doc, system: !folder.system } }), "atom.kept");
+          // what holds it neither goes nor is moved: moved under a folder of someone's, it
+          // would put every grant list under that folder's list
           await fails(m.remove(system.id), "atom.kept");
+          await fails(m.move(system.id, root.id), "atom.kept");
           // and nothing else can take its urn
           await fails(m.create({ parent_id: root.id, doc: { name: `in-place-of-${urn}`, type: "atom.folder" }, urn }), "atom.urn_taken");
           // what is not its urn, name, type or place can change

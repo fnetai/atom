@@ -96,7 +96,7 @@ Found by asking the old Atom about rules of kind new (`ATOM_ORACLE_ASK_NEW=1`):
 | H11 | does not return: moving an atom under itself runs until the query is killed |
 | H13 | lets two roots have the same name |
 | P9 | leaves the grant list of a removed atom behind |
-| P16, P17 | lets the folders of permissions be renamed, moved or removed as any atom; makes a grant list or a grant anywhere, and lets a grant list be renamed, either be moved, and an atom become one or stop being one by a change of type, as any atom |
+| P16, P17 | lets the urn of `rbac` be taken away (the rest of P17, the folders renamed, moved or removed as any atom, is known from reading `oracle/model.ts`); makes a grant list or a grant anywhere, and lets a grant list be renamed, either be moved, and an atom become one or stop being one by a change of type, as any atom |
 
 Known from reading its schema and its API, not from asking: the `Model` over the old Atom
 (`oracle/model.ts`) is where these would have to be, and it adds what the rule needs.
