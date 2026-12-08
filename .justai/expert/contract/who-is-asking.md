@@ -14,7 +14,8 @@ summary: |
   user has one, and by token for programs. Ways to sign in, sessions and tokens are atoms
   in folders no request reaches; secrets are kept as digests or sealed with a key that is
   not in the store. Rules A1 to A52; how Atom starts and whom it answers is built (A37, A40,
-  A41, A45, A47, A52, and A42, A43 in part), signing in is designed and not built yet.
+  A41, A45, A47, A52, and A42, A43 in part), and what a request about atoms keeps of a user
+  (A3, A5, A48 to A50); signing in is designed and not built yet.
 
 queries:
   # Questions
@@ -106,8 +107,10 @@ HTTP, as a browser or a program would. Built so far, and tested in `src/server/*
 how Atom starts and whom it answers, A37, A40, A41, A45, A47 and A52; of A42 the origin and
 its default (the relying party of passkeys and where providers send a user back come with
 them); of A43 where Atom may listen (what plain `http` from elsewhere takes comes with
-sign-in). How to start it is in `../how-do-i-start-atom.md`. Signing in, sessions and tokens
-are designed, not built.
+sign-in). A user made, changed or removed by a request about atoms keeps A3, A5 and A48
+to A50 (`changes.ts`): its membership of `authenticated`, its directory and the grants in
+its list; what A4 and A50 say of sessions, tokens and ways comes with them. How to start it
+is in `../how-do-i-start-atom.md`. Signing in, sessions and tokens are designed, not built.
 
 The old Atom is not the reference for this chapter. It signed nobody in itself: it took a
 token from an identity server that had to be installed beside it. What is kept from it: a
@@ -241,7 +244,7 @@ as a member of `authenticated` (A3).
 | A45 | **A store knows its key.** The server keeps in the store a fingerprint of the key of the installation (an HMAC of a fixed text). A store that has none yet, as one made before this step, gets it at the first start of the server, with the key found then; Atom makes a key only for a store without a fingerprint that holds no ways to sign in and no sealed secrets, and for a replacement said as below. Another store without a fingerprint and without a key found is one whose key does not match. A store whose key cannot be found, or does not match, stops Atom from starting, with `store.key`, unless the start settings say for that one start and that store that the key was replaced on purpose, by the first 16 hex digits of the store's fingerprint (`none` for a store without one), which the refusal shows: then the key found, or one made when none is found, is the key; the passwords, the secrets of authenticator apps and the client secrets of providers in that store count as gone, and the store gets the new fingerprint. When the key found matches, or is found for a store that has no fingerprint, nothing is replaced, whatever is said; so a replacement left behind after it was done replaces nothing. One said for another store, or left behind when the key is lost again, names a fingerprint the store does not have, replaces nothing, and stops Atom. The kernel opened alone, without the server, does not read the key. |
 | A46 | **Every other failure of a sign-in is `sign_in.refused`.** A challenge that is wrong or old, a provider's answer whose state, nonce, issuer, audience, time or algorithm is not what A23 asks, an address of a domain that is not let in, and a setup code that is wrong. |
 | A47 | **What decides how Atom is reached is a start setting.** The certificate and its key, the file of the key of the installation, a replaced key, where Atom listens, the names it answers in `Host`, plain `http` from elsewhere, the front server, the origin and the other origins that may read answers (W13) are read when Atom starts, from its environment or a file of its owner, never from the store, and no request changes them. A file that others than its owner can write, or that names what is not a setting, is refused. A replaced key is said for one start and one store (A45), and is not kept. Where these rules say "the settings" of these things, they mean the start settings. |
-| A48 | **Making a user makes its directory.** When a user other than the guest is made (by a request, by a provider, at setup), Atom makes in the same transaction an `atom.user.directory` named by the user's id, without a urn, under `user.directories` (urn `userdirs`), with a grant list in which the user and the administrators are owners. It is where a user keeps what is its own. |
+| A48 | **Making a user makes its directory.** When a user other than the guest is made (by a request, by a provider, at setup), Atom makes in the same transaction an `atom.user.directory` named by the user's id, without a urn, under `user.directories` (urn `userdirs`), with a grant list in which the user and the administrators are owners. It is where a user keeps what is its own. A user is made in `users` by a create and in no other way: a request does not make an `atom.user` elsewhere, move one, or make or unmake one by a change of type (`atom.kept`), so every user is welcomed so. |
 | A49 | **A user's directory stays where it was made.** A request of anyone but the administrators does not move, rename or remove a user's directory, change its type or its urn, or remove its grant list, and is refused with `atom.kept`; what is in it is the user's to arrange. The administrators may, so that the directory of a removed user can be put away. The directory of `user/root`, which the seed makes, keeps the urn the seed gives it (`userdir/root`). |
 | A50 | **What a removed user had stays with the administrators.** Removing a user removes its grant in the list of its directory; the directory and what is in it stay, governed by that list, which still names the administrators (W21). A user made later with the same address is another user, with another directory. |
 | A51 | **Atom keeps nothing from its administrators.** What any user has, in its directory or elsewhere, the administrators may read, change and remove, but for what W17 and W21 keep for everyone; only what A35 keeps is out of their reach. |
@@ -310,7 +313,8 @@ else: no client, no exchange, no browser. Before it does anything it can ask who
   `sign_in.way_off`, `password.invalid`, `setup.refused`, `store.key`, `request.forwarded`,
   `permission.denied`, `request.forged`, `request.too_large`, and, for how Atom starts and
   what it answers before anything else, `settings.invalid`, `request.misdirected`,
-  `path.unknown`, `method.unknown` and `server.failed`. Done for `store.key` and those five.
+  `path.unknown`, `method.unknown` and `server.failed`. Done for `store.key`, those five,
+  `permission.denied` and `request.too_large`.
 
 ## Related
 

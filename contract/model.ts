@@ -159,6 +159,7 @@ export type ErrorCode =
   | "path.unknown"
   | "method.unknown"
   | "permission.denied"
+  | "request.too_large"
   | "server.failed";
 
 /** Every failure of the model has a name. Nothing fails by returning null. */

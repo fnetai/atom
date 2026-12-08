@@ -35,8 +35,8 @@ export function atomRoutes(kernel: Kernel, askerOf: AskerOf): Routes {
 }
 
 /** W8: an atom is answered with its revision as its ETag. */
-function shown(atom: Atom): Response {
-  return answer(atom, 200, { ETag: `"${atom.revision}"` });
+export function shown(atom: Atom, status = 200): Response {
+  return answer(atom, status, { ETag: `"${atom.revision}"` });
 }
 
 /**
@@ -44,7 +44,7 @@ function shown(atom: Atom): Response {
  * atom that is not there costs the same asking as one that is (the folders looked up, a
  * permission asked), so that how long the answer takes says as little as the answer.
  */
-function readable(kernel: Kernel, asker: Asker, atom: Atom | null): Atom | null {
+export function readable(kernel: Kernel, asker: Asker, atom: Atom | null): Atom | null {
   const hidden = out(kernel);
   const asked = atom ?? kernel.byUrn("system");
   const allowed = asked !== null && kernel.can(asker.user, "atom.get", asked.id);
@@ -119,7 +119,7 @@ function pageOf(req: Request): PageRequest {
  * reach of a request about atoms; what is in one is in no list. A grant list named for such
  * an atom, and what is in it, is the same.
  */
-function out(kernel: Kernel) {
+export function out(kernel: Kernel) {
   const folders = SECRET_FOLDERS.map(urn => kernel.byUrn(urn)?.id).filter((id): id is Id => id !== undefined);
   const lists = kernel.byUrn("rbac")?.id ?? null;
   const governedSecret = (atom: Atom): boolean => {
