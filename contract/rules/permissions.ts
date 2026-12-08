@@ -833,8 +833,10 @@ export function permissionRules(subject: Subject) {
         const unseen = await m.create({ parent_id: root.id, doc: { name: "unseen", type: "atom.folder" } });
         await grant(c, unseen, { user: await makeUser(c) }, lister);
         await m.create({ parent_id: unseen.id, doc: { name: "under-unseen", type: "atom" } });
-        expect(names((await m.subtreeAs(user.id, "atom.list", root.id, { limit: 1000 }, undefined, [shut.id, unseen.id])).atoms)).not.toContain("unseen");
-        expect(names((await m.subtreeAs(user.id, "atom.list", root.id, { limit: 1000 }, undefined, [shut.id, unseen.id])).atoms)).not.toContain("under-unseen");
+        const everything = names(await all(page => m.subtreeAs(user.id, "atom.list", root.id, page, undefined, [shut.id, unseen.id]), 1000));
+        expect(everything).toContain("after");
+        expect(everything).not.toContain("unseen");
+        expect(everything).not.toContain("under-unseen");
         const getter = await makeUser(c);
         await grant(c, root, { user: getter }, await makeRole(c, ["atom.list", "atom.get"]));
         const open = await m.subtreeAs(getter.id, "atom.list", root.id, { limit: 3 }, "atom.get");
