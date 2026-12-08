@@ -771,7 +771,7 @@ export function permissionRules(subject: Subject) {
         expect(await m.listedBelow("no-such-atom", 10)).toEqual([]);
       });
 
-      c.rule("P23", "a subtree as a user can close atoms: a closed atom is shown as it would be, and nothing below it is shown or looked at, so no page tells what is there", "new", async m => {
+      c.rule("P23", "a subtree as a user can close atoms: a closed atom is shown as it would be, and nothing below it is shown or read, on that page or the next, so no page is short for what is there; at most a hundred atoms are closed in one subtree", "new", async m => {
         const root = await c.root();
         const user = await makeUser(c);
         const lister = await makeRole(c, ["atom.list"]);
@@ -801,6 +801,33 @@ export function permissionRules(subject: Subject) {
           for (const page of pages.slice(0, -1)) expect([limit, page.length]).toEqual([limit, limit]);
           expect(pages.at(-1)!.length).toBeGreaterThan(0);
         }
+        // Nor does what is closed make a page short where an answer runs out of what it looks at
+        // (P11): the same tree, with its closed atom empty and full, pages the same.
+        const tree = await m.create({ parent_id: root.id, doc: { name: "tree", type: "atom.folder" } });
+        // In the order of the subtree: one shown, the closed one, ninety-nine hidden with ninety-nine
+        // atoms below each (more than one answer looks at), one shown.
+        const made: Atom[] = [];
+        for (let i = 0; i < 102; i++) made.push(await m.create({ parent_id: tree.id, doc: { name: `n-${i}`, type: "atom.folder" } }));
+        made.sort((a, b) => (a.id < b.id ? -1 : 1));
+        const box = made[1]!;
+        for (const hiddenFolder of made.slice(2, 101)) {
+          await grant(c, hiddenFolder, { user: await makeUser(c) }, lister);
+          for (let i = 0; i < 99; i++) await m.create({ parent_id: hiddenFolder.id, doc: { name: `x-${i}`, type: "atom" } });
+        }
+        const lengths = async () => {
+          const found: number[] = [];
+          for (let after: string | undefined; ; ) {
+            const page = await m.subtreeAs(user.id, "atom.list", tree.id, { limit: 2, after }, undefined, [box.id]);
+            found.push(page.atoms.length);
+            if (page.next === null) break;
+            after = page.next;
+          }
+          return found;
+        };
+        const empty = await lengths();
+        for (let i = 0; i < 99; i++) await m.create({ parent_id: box.id, doc: { name: `in-${i}`, type: "atom" } });
+        expect(await lengths()).toEqual(empty);
+
         // Closed, the atom asked for is shown alone.
         expect(names((await m.subtreeAs(user.id, "atom.list", shut.id, {}, undefined, [shut.id])).atoms)).toEqual(["shut"]);
         // A mark is for the list with what it closes (H18).

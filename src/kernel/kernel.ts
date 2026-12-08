@@ -642,8 +642,16 @@ export class Kernel {
       }
       // H18: as for a subtree, a mark is for the subtree where it lay.
       const list = listOf("subtreeAs", top.path, user, ...asking.names, ...[...closed].sort());
-      const { lower, upper } = below(top.path);
+      const { lower } = below(top.path);
+      // P23: a closed top is shown alone; nothing below it is read.
+      const upper = closed.has(top.id) ? lower : below(top.path).upper;
       let cursor: string | null = after === null ? null : this.#marks.open(list, after);
+      // P23: each look stops at the next closed atom, so that nothing below one is ever read,
+      // and goes on after all of it.
+      const shut = [...closed]
+        .map(closedId => this.#place.get(closedId)?.path)
+        .filter((path): path is string => path !== undefined && path > lower && path < upper)
+        .sort();
 
       const who = this.#who();
       if (!who) return asking.empty();
@@ -664,7 +672,10 @@ export class Kernel {
       let hidden: string | null = null;
       for (;;) {
         const step = Math.min(Math.max(limit + 1, PAGE), PAGE_LIMIT, left);
-        const looked: Place[] = cursor === null ? [top, ...this.#lookBelow.all(lower, upper, step - 1)] : this.#lookBelow.all(cursor < lower ? lower : cursor, upper, step);
+        const from = cursor === null || cursor < lower ? lower : cursor;
+        const next = shut.find(path => path > from);
+        const until = next === undefined ? upper : next + SEPARATOR;
+        const looked: Place[] = cursor === null ? [top, ...this.#lookBelow.all(lower, until, step - 1)] : this.#lookBelow.all(from, until, step);
         left -= looked.length;
 
         const own = new Map(this.#listsFor.all(who.lists, JSON.stringify(looked.map(place => place.id))).map(found => [found.name, found.id]));
@@ -675,16 +686,11 @@ export class Kernel {
           if (verdict === null) return this.#shown(seen, list, cursor, asking.also);
           if (verdict.holds) {
             if (seen.length === limit) return this.#shown(seen, list, seen[limit - 1]!.mark, asking.also);
-            // P23: a closed atom is shown, and nothing below it is looked at, on this page or the next:
-            // a page that ends with it goes on after all of it.
-            const shut = closed.has(place.id);
-            seen.push({ place, held: verdict.held, mark: shut ? below(place.path).upper : place.path });
+            // P23: a closed atom is shown, and a page that ends with it goes on after all of it.
+            const isShut = closed.has(place.id);
+            seen.push({ place, held: verdict.held, mark: isShut ? below(place.path).upper : place.path });
             governs.set(place.path, grants);
-            cursor = place.path;
-            if (shut) {
-              hidden = place.path + SEPARATOR;
-              cursor = below(place.path).upper;
-            }
+            cursor = isShut ? below(place.path).upper : place.path;
           } else {
             // Nothing below it is shown: the next look begins after all of it.
             hidden = place.path + SEPARATOR;
@@ -692,7 +698,9 @@ export class Kernel {
           }
         }
 
-        if (looked.length < step) return this.#shown(seen, list, null, asking.also);
+        // A look that stopped at a closed atom has not reached the end of the subtree; it goes on after all of it.
+        if (looked.length < step && until === upper) return this.#shown(seen, list, null, asking.also);
+        if (looked.length < step && (cursor === null || cursor < below(next!).upper)) cursor = below(next!).upper;
         if (left <= 0) return this.#shown(seen, list, cursor, asking.also);
       }
     });

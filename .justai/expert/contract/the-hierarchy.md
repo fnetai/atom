@@ -106,7 +106,7 @@ dictionary: `Zulu` comes before `alpha`, and `10` before `9`.
 
 A mark is made by Atom and means something to Atom only. It is good for the list it was
 given for (the children of that parent, as that user, with that permission; the subtree of
-that atom where it lay) and is refused for any other with `page.invalid`. When a subtree
+that atom where it lay, with the atoms it closes, P23) and is refused for any other with `page.invalid`. When a subtree
 is moved, the marks of its pages are good for nothing: the list is begun again. So is a
 mark of an atom that has been removed, and anything longer than a mark can be. Do not keep
 marks for long: they are for going on, not for coming back.
