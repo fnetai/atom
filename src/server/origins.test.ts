@@ -78,6 +78,7 @@ describe("server: other origins", () => {
     expect(asked.headers.get("x-content-type-options")).toBe("nosniff");
     expect(asked.headers.get("vary")).toContain("Origin");
     expect(await asked.text()).toBe("");
+    expect(asked.headers.get("content-type")).toBeNull();
     // For an origin the settings do not name, there is no such request.
     const other = await ask("OPTIONS", "/api/v1/atoms/some-id", { origin: "https://elsewhere.example", "access-control-request-method": "PATCH" });
     expect(other.status).toBe(405);

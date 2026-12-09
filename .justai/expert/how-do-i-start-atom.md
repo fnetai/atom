@@ -18,8 +18,6 @@ summary: |
 
 queries:
   # Questions
-  - "Let a web app on another origin read Atom's answers"
-  - "atom: settings.invalid: origins (ATOM_ORIGINS)"
   - "How do I add an authenticator app?"
   - "How do I start Atom?"
   - "How do I run the Atom server?"
@@ -70,6 +68,7 @@ queries:
   - "X-Atom-Guard"
 
   # Imperative/task forms
+  - "Let a web app on another origin read Atom's answers"
   - "Start Atom on this machine"
   - "Start Atom with a store in memory"
   - "Give Atom a certificate"
@@ -77,6 +76,7 @@ queries:
   - "Check that Atom is up"
 
   # Symptoms
+  - "atom: settings.invalid: origins (ATOM_ORIGINS)"
   - "atom: settings.invalid"
   - "atom: store.key: no key was found for this store"
   - "atom: store.key: the key in ATOM_KEY is not the key of this store"
@@ -149,9 +149,10 @@ from (as `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for` does); an
 origin a browser's change has to come from (W11) and the name of the session cookie (A10).
 `ATOM_ORIGINS` names the other origins whose pages may read Atom's answers (W13), as a
 browser sends them (`https://app.example.org`): each is told so by its own name, never with
-the cookie, so a page there asks with a token (A31 to A34). Name only origins served over
-`https`: script put into the pages of a plain `http` origin by someone on the network could
-read what those pages may; Atom does not start when one cannot be.
+the cookie, so a page there asks with a token (A31 to A34); Atom does not start when one
+cannot be. An `http` origin is taken, but name only origins served over `https`: script put
+into the pages of a plain `http` origin by someone on the network could read what those
+pages may.
 
 ## The key of the installation
 
