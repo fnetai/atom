@@ -230,8 +230,9 @@ this machine: start Atom with `ATOM_RECOVER=<its name>`, and it stops and says t
 start with, `ATOM_RECOVER=<its name>:<16 hex digits>`; start once with that, and take the
 setup code it gives as above, with that name and a new password. Its second step is gone
 with its recovery codes, and its sessions end; the answer lists its tokens and passkeys,
-which stay, to look at. The value is good for how it signed in before: left behind, it
-gives nothing (A55).
+which stay, to look at. Until the code is taken, each start with the value gives a new
+one; once it is taken, the value is good for how it signed in before, and left behind it
+gives nothing (A55). Take it away from the environment all the same.
 
 ## Signing in
 

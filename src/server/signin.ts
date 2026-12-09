@@ -519,7 +519,9 @@ export function setupCodeFor(gate: Gate, store: string, log: Log, terminal = Boo
   // start, as `<name>:<stamp>`; said by its name alone, Atom says the stamp and does not start.
   let recovering: Atom | null = null;
   if (recover !== null) {
-    const colon = recover.lastIndexOf(":");
+    // A name that has a colon in it is a name alone when it is a user's name as it is.
+    const whole = gate.kernel.reading(() => userNamed(gate.kernel, recover)) !== null;
+    const colon = whole ? -1 : recover.lastIndexOf(":");
     const name = colon < 0 ? recover : recover.slice(0, colon);
     const said = colon < 0 ? null : recover.slice(colon + 1);
     const user = gate.kernel.reading(() => userNamed(gate.kernel, name));
