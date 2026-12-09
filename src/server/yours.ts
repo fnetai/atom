@@ -120,7 +120,8 @@ export function yourRoutes(gate: Gate): Routes {
     },
     "/api/v1/users/:id/sign-in": {
       GET: (req, { id }) => {
-        const asker = askerOf(gate, req);
+        // A34: what is in the folders of signing in is seen with a session, as one's own is.
+        const asker = withSession(req, false);
         return kernel.reading(() => {
           const user = userFor(kernel, asker, id!);
           mayOn(kernel, asker, "system.get", "sign-in");

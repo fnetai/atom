@@ -75,6 +75,8 @@ export function askerOf(gate: Gate, req: Request): Asker {
   if (/^bearer\s/i.test(authorization)) return bearer(gate, authorization.replace(/^bearer\s+/i, "").trim());
   const token = cookieOf(req, gate.cookie);
   if (token === null) return guest(gate.kernel);
+  // A43: over plain http from elsewhere only tokens are taken; a session's cookie would cross the network as it is.
+  if (overPlainHttp(gate, req)) throw new AtomError("sign_in.way_off");
   const found = gate.kernel.reading(() => sessionOf(gate.kernel, token));
   if (found.state === "unknown") throw new AtomError("session.unknown");
   if (found.state === "ended") {

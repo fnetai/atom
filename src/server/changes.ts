@@ -35,6 +35,8 @@ const KEPT = [
   "group/authenticated", "group/authenticated/members", "group/unauthenticated", "group/unauthenticated/members",
 ] as const;
 
+const SIGN_IN_SETTINGS = "settings/sign-in";
+
 /** W18: the urns that name what Atom finds by them. */
 const ATOMS_URNS = ["type/", "role/", "group/", "user/", "permission/", "rbac/", "service/", "app/", "userdir/", "settings/", "session/", "token/"] as const;
 
@@ -159,6 +161,8 @@ function update(kernel: Kernel, asker: Asker, id: Id, body: JsonObject, expectin
   const remarked = doc !== undefined && (doc.system === true) !== atom.system;
   const reurned = change.urn !== undefined && (change.urn ?? null) !== (atom.urn ?? null);
 
+  // A34: a user's name and whether it is off, and the settings of sign-in, change how someone signs in.
+  if ((atom.type === USER && doc !== undefined && (renamed || (doc.off === true) !== (atom.doc.off === true))) || atom.urn === SIGN_IN_SETTINGS) bySession(asker);
   fixedGrant(kernel, atom);
   if (renamed || retyped || remarked || reurned) {
     kept(kernel, asker, atom);
@@ -220,6 +224,8 @@ function move(kernel: Kernel, asker: Asker, id: Id, body: JsonObject): Response 
 
 function remove(kernel: Kernel, asker: Asker, id: Id): Response {
   const atom = reach(kernel, asker, kernel.get(id));
+  // A34: removing a user ends its sessions and tokens, and removing the settings of sign-in changes them.
+  if (atom.type === USER || atom.urn === SIGN_IN_SETTINGS) bySession(asker);
   kept(kernel, asker, atom);
   keptMember(kernel, atom);
   fixedGrant(kernel, atom);
@@ -274,6 +280,11 @@ function reach(kernel: Kernel, asker: Asker, atom: Atom | null): Atom {
 /** The parent of a new atom or the place of a move: null for the roots, else an atom the user may read. */
 function place(kernel: Kernel, asker: Asker, parent_id: Id | null): Atom | null {
   return parent_id === null ? null : need(kernel, asker, kernel.get(parent_id));
+}
+
+/** A34: what changes how someone signs in, or ends sessions or tokens, is not asked with a token. */
+function bySession(asker: Asker): void {
+  if (asker.scope !== undefined) throw new AtomError("session.unknown");
 }
 
 /** W4: the permission, as the kernel asks it (P18: `atom.*` on a system atom is `system.*`), or permission.denied with it. */

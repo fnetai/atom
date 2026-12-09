@@ -145,6 +145,17 @@ describe("server: tokens for programs", () => {
     expect(me.body.guest).toBe(false);
     expect(me.body.token).toMatchObject({ id, name: "publish", permissions: ["atom.get", "atom.list"], atoms: [{ id: ids.project, name: "project" }] });
     expect(me.body.guard).toBeUndefined();
+    expect(Date.parse(me.body.token.ends)).toBeGreaterThan(Date.now());
+    // An atom the user may no longer read is named by its id only.
+    const closed = await ask("POST", "/api/v1/atoms", { session: maker, body: { parent_id: ids.project, doc: { name: "closed", type: "atom.folder" } } });
+    const bound = await tokenFor(maker, { name: "closed later", permissions: ["atom.get"], atoms: [closed.body.id] });
+    const list = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: closed.body.id, type: "atom.rbac" } });
+    kernel.create({ parent_id: list.id, doc: { name: kernel.byUrn("group/administrators")!.id, type: "atom.rbac.group", role_id: kernel.byUrn("role/owner")!.id } });
+    expect((await ask("GET", "/api/v1/me", { token: bound.token })).body.token.atoms).toEqual([{ id: closed.body.id }]);
+    kernel.transaction(() => {
+      kernel.remove(list.id);
+      kernel.remove(closed.body.id);
+    });
     // A token that is unknown is answered so, whatever cookie comes with it.
     expect(await ask("GET", "/api/v1/me", { token: "atom_" + "A".repeat(48), session: other })).toMatchObject({ status: 401, body: { error: "token.unknown" } });
   });
@@ -171,6 +182,8 @@ describe("server: tokens for programs", () => {
     expect(await made({ name: "too long", permissions: ["atom.get"], days: 366 })).toMatchObject({ status: 400, body: { error: "input.invalid" } });
     expect(await made({ name: "too short", permissions: ["atom.get"], days: 0 })).toMatchObject({ status: 400, body: { error: "input.invalid" } });
     expect(await made({ name: "half", permissions: ["atom.get"], days: 1.5 })).toMatchObject({ status: 400, body: { error: "input.invalid" } });
+    expect(await made({ name: "many permissions", permissions: Array(101).fill("atom.get") })).toMatchObject({ status: 400, body: { error: "input.invalid" } });
+    expect(await made({ name: "many atoms", permissions: ["atom.get"], atoms: Array(101).fill(ids.project) })).toMatchObject({ status: 400, body: { error: "input.invalid" } });
   });
 
   test("A32 a token ends when it was made to, ninety days unless said, a year at most", async () => {
@@ -202,6 +215,10 @@ describe("server: tokens for programs", () => {
     const seen = (await ask("GET", "/api/v1/me/tokens", { session: maker })).body.tokens.find((t: { id: Id }) => t.id === id);
     expect(seen).toMatchObject({ id, name: "to end", permissions: ["atom.get"], atoms: null });
     expect(typeof seen.used).toBe("string");
+    // Written at most once a minute.
+    await Bun.sleep(5);
+    await ask("GET", "/api/v1/me", { token });
+    expect(kernel.get(id)!.doc.used).toBe(seen.used);
     const other = await signIn("other@atom.test");
     expect((await ask("DELETE", `/api/v1/me/tokens/${id}`, { session: other })).status).toBe(404);
     expect((await ask("DELETE", `/api/v1/me/tokens/${id}`, { session: maker, headers: { "x-atom-guard": "nope" } })).status).toBe(403);
@@ -240,6 +257,11 @@ describe("server: tokens for programs", () => {
     // Moved out of it, or from beside it into it: both places of a move lie there.
     expect((await ask("POST", `/api/v1/atoms/${made.body.id}/move`, { token, body: { parent_id: ids.elsewhere } })).status).toBe(404);
     expect((await ask("POST", `/api/v1/atoms/${ids.elsewhere}/move`, { token, body: { parent_id: ids.page } })).status).toBe(404);
+    // Each place of a move asks its own permission of the token.
+    const noDelete = await tokenFor(maker, { name: "creates", permissions: ["atom.get", "atom.create"] });
+    expect(await ask("POST", `/api/v1/atoms/${made.body.id}/move`, { token: noDelete.token, body: { parent_id: ids.elsewhere } })).toMatchObject({ status: 403, body: { permission: "atom.delete" } });
+    const noCreate = await tokenFor(maker, { name: "deletes", permissions: ["atom.get", "atom.delete"] });
+    expect(await ask("POST", `/api/v1/atoms/${made.body.id}/move`, { token: noCreate.token, body: { parent_id: ids.elsewhere } })).toMatchObject({ status: 403, body: { permission: "atom.create" } });
     // A list and a subtree of it show what lies there.
     const children = await ask("GET", `/api/v1/atoms/${ids.project}/children`, { token });
     expect(children.body.atoms.map((a: { name: string }) => a.name)).toEqual(["page"]);
@@ -272,6 +294,24 @@ describe("server: tokens for programs", () => {
     // In a subtree, what a token may not list hides what is below it.
     const subtree = (await ask("GET", `/api/v1/atoms/${kernel.byUrn("userdirs")!.id}/subtree?limit=1000`, { token: system.token })).body.atoms;
     expect(subtree.map((a: { name: string }) => a.name)).not.toContain("project");
+  });
+
+  test("A33 in a subtree, what a token may not list hides what lies below it", async () => {
+    const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
+    const held = kernel.create({ parent_id: ids.project!, doc: { name: "held", type: "atom.folder", system: true } });
+    const inside = kernel.create({ parent_id: held.id, doc: { name: "inside", type: "atom.folder" } });
+    const { token } = await tokenFor(admin, { name: "atoms only", permissions: ["atom.get", "atom.list"] }, ADMIN_PASSWORD);
+    const names = (await ask("GET", `/api/v1/atoms/${ids.project}/subtree?limit=1000`, { token })).body.atoms.map((a: { name: string }) => a.name);
+    expect(names).toContain("page");
+    expect(names).not.toContain("held");
+    expect(names).not.toContain("inside");
+    // Its user sees both.
+    const all = (await ask("GET", `/api/v1/atoms/${ids.project}/subtree?limit=1000`, { session: admin })).body.atoms.map((a: { name: string }) => a.name);
+    expect(all).toEqual(expect.arrayContaining(["held", "inside"]));
+    kernel.transaction(() => {
+      kernel.remove(inside.id);
+      kernel.remove(held.id);
+    });
   });
 
   test("A33 W7 in a list, a token that may not read an atom sees its id, its name and its type", async () => {
@@ -318,8 +358,13 @@ describe("server: tokens for programs", () => {
     expect(changed.body.tokens.map((t: { id: Id }) => t.id)).toEqual([newer.id]);
     expect(changed.body.tokens[0]).toEqual({ id: newer.id, name: "newer", made: newer.body.made });
     for (const { token } of [older, newer]) expect((await ask("GET", "/api/v1/me", { token })).status).toBe(200);
+    // One past its end is written as ended then, and not counted.
+    const lapsed = await tokenFor(maker, { name: "lapsed", permissions: ["atom.get"] });
+    const end = new Date(Date.now() - 3_600_000).toISOString();
+    kernel.update(lapsed.id, { doc: { ...kernel.get(lapsed.id)!.doc, ends: end } });
     const everywhere = await ask("DELETE", "/api/v1/me/sessions?everywhere=yes", { session: maker });
-    expect(everywhere.body.tokens).toBe(2);
+    expect(everywhere.body).toEqual({ ended: 1, tokens: 2 });
+    expect(kernel.get(lapsed.id)!.doc.ended).toBe(end);
     for (const { token } of [older, newer]) expect((await ask("GET", "/api/v1/me", { token })).body).toEqual({ error: "token.ended" });
   });
 
@@ -376,6 +421,31 @@ describe("server: tokens for programs", () => {
     // Seeing the tokens is not ending them.
     expect(await ask("DELETE", `/api/v1/users/${other}/tokens`, { session: maker })).toMatchObject({ status: 403, body: { permission: "system.edit" } });
     for (const list of lists) kernel.remove(list);
+  });
+
+  test("A34 nor switch a user off, rename it, remove it, or change the settings of sign-in, through the requests about atoms", async () => {
+    const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
+    const all = ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete", "system.get", "system.list", "system.create", "system.edit", "system.delete"];
+    const { token } = await tokenFor(admin, { name: "provisioning", permissions: all }, ADMIN_PASSWORD);
+    const user = ids["other@atom.test"]!;
+    const doc = kernel.get(user)!.doc;
+    const settings = kernel.byUrn("settings/sign-in")!;
+    for (const [method, path, body] of [
+      ["PATCH", `/api/v1/atoms/${user}`, { doc: { ...doc, off: true } }],
+      ["PATCH", `/api/v1/atoms/${user}`, { doc: { ...doc, name: "taken@atom.test" } }],
+      ["DELETE", `/api/v1/atoms/${user}`, undefined],
+      ["PATCH", `/api/v1/atoms/${settings.id}`, { doc: { ...settings.doc, ways: { password: false } } }],
+      ["DELETE", `/api/v1/atoms/${settings.id}`, undefined],
+      ["GET", `/api/v1/users/${user}/sign-in`, undefined],
+    ] as const) {
+      expect([method, path, await ask(method, path, { token, body })]).toMatchObject([method, path, { status: 401, body: { error: "session.unknown" } }]);
+    }
+    expect(kernel.get(user)!.doc).toEqual(doc);
+    expect(kernel.get(settings.id)!.doc).toEqual(settings.doc);
+    // What else it may change of a user, it changes.
+    const changed = await ask("PATCH", `/api/v1/atoms/${user}`, { token, body: { doc: { ...doc, note: "by the build" } } });
+    expect(changed.status).toBe(200);
+    expect((await ask("PATCH", `/api/v1/atoms/${user}`, { session: admin, body: { doc } })).status).toBe(200);
   });
 
   test("A54 a user has at most a hundred tokens on; the next is refused, and ended ones past a hundred go", async () => {

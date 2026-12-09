@@ -86,7 +86,7 @@ saying which rule was broken.
 
 | Name | When | Rule |
 | --- | --- | --- |
-| `atom.not_found` | a change to an atom that is not there; over HTTP also a read of one, or of one the user may not read (`404`) | R9, W3 |
+| `atom.not_found` | a change to an atom that is not there; over HTTP also a read of one, or of one the user may not read, or of one a token may not reach (A33), and an atom a new token names that its user may not read (`404`) | R9, W3, A33 |
 | `atom.parent_not_found` | a parent that is not there | H1, H10 |
 | `atom.name_taken` | a name that a sibling has | H2, H9, H13 |
 | `atom.urn_taken` | a urn that another atom has | R11 |
@@ -102,9 +102,9 @@ saying which rule was broken.
 | `atom.kept` | the urn, name, type, system mark or place of `rbac`, `roles`, `groups`, `permissions` or the root `system` that holds them changed, or one of them moved or removed; over HTTP also a folder of the seed, `group/administrators`, its members or `role/owner` renamed, moved, removed, or its urn, type or system mark changed; a user's directory, or its grant list, by anyone but the administrators, and the urn of the directory of `user/root` by anyone; a member of `authenticated` changed, moved or removed, the guest made one, or anything moved in; `user/guest`, `user/root` or the groups of who is signed in removed, renamed or moved; a urn that is Atom's taken off or changed; the grant list the seed gives one of those folders removed; a user made elsewhere than in `users`, moved, or made or unmade by a change of type | P17, W17, W18, A3, A48, A49 |
 | `grant.fixed` | a grant list made elsewhere than under `rbac`, a grant made elsewhere than in a grant list, a grant list renamed, either moved, or an atom made one or unmade one by a change of its type; over HTTP also the grant to the administrators in a grant list changed, moved or removed, and anything but a grant list made or moved under `rbac` | P16, W16, W21 |
 | `atom.changed` | an update that expected a revision the atom does not have | R12 |
-| `input.invalid` | something in a shape it cannot have, or that JSON could not hold as it is: a doc that is not an object, an id that is not text or is longer than a name can be, a date in a doc, a doc that is not what was written down of it when the two are compared; also a `wait` that is not a time, a store file that is not a path, options that are not an object or name a `durability` there is not, closing an Atom in the middle of a transaction, a write inside a reading, and atoms to close in a subtree that are not a list of ids, or more than a hundred different ones | R14, ST11, ST13, ST17, ST18, P23 |
+| `input.invalid` | something in a shape it cannot have, or that JSON could not hold as it is: a doc that is not an object, an id that is not text or is longer than a name can be, a date in a doc, a doc that is not what was written down of it when the two are compared; also a `wait` that is not a time, a store file that is not a path, options that are not an object or name a `durability` there is not, closing an Atom in the middle of a transaction, a write inside a reading, and atoms to close in a subtree that are not a list of ids, or more than a hundred different ones; a new token's name (1 to 100 characters), permissions or atoms (lists of 1 to 100), or days (a whole number from 1 to 365) | R14, ST11, ST13, ST17, ST18, P23 |
 | `page.invalid` | a page size that is not a whole number from 1 to 1,000, or a mark that Atom did not give for that list | H15, H18 |
-| `permission.unknown` | a permission that does not exist | P8 |
+| `permission.unknown` | a permission that does not exist; over HTTP also one a new token names (A33) | P8, A33 |
 | `store.too_new` | a store written by a newer Atom, also when it became newer while this Atom had it open | ST4, ST12 |
 | `store.busy` | another Atom is writing to the same store and did not finish in the time this one waits, or has the store for itself alone when it is opened | ST11, ST4 |
 | `store.closed` | an operation on an Atom that was closed | ST13 |
@@ -122,14 +122,14 @@ The server's own, of how Atom starts and of what it answers about a request:
 | `permission.denied` | a request about an atom the user may see and may not do: `403`, with the permission that was asked for | W4 |
 | `request.too_large` | a body that is not about an atom, of more than 64 kibibytes: `413` | W9 |
 | `session.ended` | a session cookie of a session that was ended, idle, past its latest end, or of a user switched off: `401`, and the cookie is cleared | A7, A8 |
-| `session.unknown` | a session cookie Atom never gave, no longer remembers, or of a user removed, and, without a session, signing out, asking about one's sessions and ways, setting one's password, or ending another's sessions or setting their password: `401`, and the cookie is cleared | A8, A34 |
+| `session.unknown` | a session cookie Atom never gave, no longer remembers, or of a user removed, and, without a session, signing out, asking about one's sessions, tokens and ways, making or ending a token, setting one's password, or seeing another's sign-in, ending another's sessions or tokens or setting their password; and those requests asked with a token, as is, with a token, switching a user off or on, renaming or removing it, or changing or removing `settings/sign-in`: `401`, and the cookie is cleared | A8, A34 |
 | `token.ended` | a bearer token that was ended, is past its end, or whose user is switched off: `401` | A1, A32, A4 |
 | `token.unknown` | a bearer token Atom never gave, no longer remembers, of a user removed, or whose shape or check fails: `401` | A1, A31, A32 |
 | `token.too_many` | making a token when its user has a hundred on: `409` | A54 |
 | `sign_in.refused` | a wrong password, a name that is no user's, a user without a password or switched off, a wrong setup code, a password changed while it was checked: one answer, `401` | A13, A28, A46 |
-| `sign_in.again` | a change of how one signs in (a new password, one set for another) without the proof of the one who asks, or with a wrong one: `401` | A27 |
+| `sign_in.again` | a change of how one signs in (a new password, one set for another, a new token) without the proof of the one who asks, or with a wrong one: `401` | A27 |
 | `sign_in.too_many` | a try of a name or from an address that waits, a sign-in or a proof (A15, A27), or a password check beyond as many as the machine has cores (A14): `429`, with how many seconds to wait as `wait` and `Retry-After` | A14, A15 |
-| `sign_in.way_off` | a way to sign in that `settings/sign-in` turns off, and a password or the setup code over plain `http` from elsewhere: `403` | A43, A44 |
+| `sign_in.way_off` | a way to sign in that `settings/sign-in` turns off, and a password, the setup code or a session's cookie over plain `http` from elsewhere: `403` | A43, A44 |
 | `password.invalid` | a password shorter than 10 characters or longer than 1,024 bytes: `400` | A12 |
 | `setup.refused` | no setup code now, one taken already, one asked from elsewhere than this machine, or a name of a user who is not an administrator: `403` | A38, A39 |
 | `request.forged` | a request from a browser that is not Atom's own, or a change with a session without its guard: `403` | W11, W12 |
