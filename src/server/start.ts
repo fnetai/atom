@@ -68,7 +68,12 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     gate.cookie = cookieNameOf(serving.origin);
     // A10: on this machine over http, a browser keeps cookies apart by name, not by port.
     if (new URL(serving.origin).hostname === "localhost") log.info(`the session cookie is ${gate.cookie}: other servers on localhost receive it, and can set it`);
-    setupCodeFor(gate, settings.store, log, options.terminal ?? Boolean(process.stdout.isTTY));
+    try {
+      setupCodeFor(gate, settings.store, log, options.terminal ?? Boolean(process.stdout.isTTY), settings.recover);
+    } catch (error) {
+      await serving.stop();
+      throw error;
+    }
     return {
       ...serving,
       kernel,

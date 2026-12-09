@@ -608,4 +608,52 @@ describe("server: the setup code of a store in a file", () => {
     await atom.stop();
     expect(keyed(Buffer.alloc(32), "password", "x")).not.toBe(keyed(Buffer.alloc(32, 1), "password", "x"));
   });
+
+  test("A55 an administrator who lost its second step is let back in from this machine, said for one start", async () => {
+    const env = place("recover.db");
+    let atom = await start(readSettings({ ...env }), log, { terminal: false });
+    const code = readFileSync(`${env.ATOM_STORE}.setup`, "utf8").trim();
+    const made = await post(atom.port, "/api/v1/setup", { code, name: "root", password: PASSWORD });
+    expect(made.status).toBe(201);
+    // A second administrator, and an app as root's second step.
+    const cookie = made.headers.getSetCookie().find(set => set.startsWith("atom-session-"))!.split(";")[0]!;
+    const { guard } = (await made.json()) as { guard: string };
+    const as = { cookie, "x-atom-guard": guard };
+    const users = atom.kernel.byUrn("users")!.id;
+    const other = await post(atom.port, "/api/v1/atoms", { parent_id: users, doc: { name: "other@atom.test", type: "atom.user" } }, as);
+    atom.kernel.create({ parent_id: atom.kernel.byUrn("group/administrators/members")!.id, doc: { name: ((await other.json()) as { id: string }).id, type: "atom.group.member" } });
+    const added = (await (await post(atom.port, "/api/v1/me/ways/app", { current: PASSWORD }, as)).json()) as { secret: string };
+    const { codeAt, stepOf } = await import("./steps");
+    const secret = Buffer.from(added.secret.split("").map(c => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0")).join("").match(/.{8}/g)!.map(b => parseInt(b, 2)));
+    expect((await post(atom.port, "/api/v1/me/ways/app/confirm", { code: codeAt(secret, stepOf(Date.now())) }, as)).status).toBe(200);
+    expect(((await (await post(atom.port, "/api/v1/sign-in/password", { name: "root", password: PASSWORD })).json()) as { error: string }).error).toBe("sign_in.step_required");
+    await atom.stop();
+    // Without it, no code: root has a way to sign in.
+    atom = await start(readSettings({ ...env }), log, { terminal: false });
+    expect(existsSync(`${env.ATOM_STORE}.setup`)).toBe(false);
+    await atom.stop();
+    // Naming no administrator, Atom does not start, and lets go of its port.
+    for (const recover of ["nobody@atom.test", "guest"]) {
+      const refused = await start(readSettings({ ...env, ATOM_RECOVER: recover }), log, { terminal: false }).catch(error => error);
+      expect(refused.code).toBe("settings.invalid");
+    }
+    // Said for root: a code for root alone.
+    lines.length = 0;
+    atom = await start(readSettings({ ...env, ATOM_RECOVER: "root" }), log, { terminal: false });
+    expect(lines.some(line => line.includes("root is let back in from this machine"))).toBe(true);
+    const again = readFileSync(`${env.ATOM_STORE}.setup`, "utf8").trim();
+    expect((await post(atom.port, "/api/v1/setup", { code: again, name: "other@atom.test", password: "another long password" })).status).toBe(403);
+    const back = await post(atom.port, "/api/v1/setup", { code: again, name: "root", password: "root's new password" });
+    expect(back.status).toBe(201);
+    // Its second step is gone with its recovery codes, its old session ended, its password the new one.
+    const folder = atom.kernel.child(atom.kernel.byUrn("sign-in")!.id, atom.kernel.byUrn("user/root")!.id)!;
+    expect(atom.kernel.children(folder.id).atoms.map(way => way.type)).toEqual(["atom.user.password"]);
+    // The cookie is named by the port, which a new start chose anew.
+    const me = await fetch(`http://127.0.0.1:${atom.port}/api/v1/me`, { headers: { host: `localhost:${atom.port}`, cookie: `atom-session-${atom.port}=${cookie.split("=")[1]}` } });
+    expect(((await me.json()) as { error: string }).error).toBe("session.ended");
+    expect((await post(atom.port, "/api/v1/sign-in/password", { name: "root", password: "root's new password" })).status).toBe(200);
+    // Good once.
+    expect((await post(atom.port, "/api/v1/setup", { code: again, name: "root", password: "root's newer password" })).status).toBe(403);
+    await atom.stop();
+  });
 });

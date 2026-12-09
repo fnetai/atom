@@ -115,7 +115,7 @@ The server's own, of how Atom starts and of what it answers about a request:
 
 | Name | When | Rule |
 | --- | --- | --- |
-| `settings.invalid` | a start setting that cannot be: no store, a port that is not one or is taken on an address, an address that is not an IP address, a host not as `Host` carries it, an origin that is not one or is `*`, `null` or Atom's own among the others, a certificate without its key, a replaced key not said as A45 says, a file of settings that others can write or that names what is not a setting; another address than this machine's without a certificate, a front server or plain `http` said, or without an origin. Atom does not start | A40 to A43, A45, A47, W13 |
+| `settings.invalid` | a start setting that cannot be: no store, a port that is not one or is taken on an address, an address that is not an IP address, a host not as `Host` carries it, an origin that is not one or is `*`, `null` or Atom's own among the others, a certificate without its key, a replaced key not said as A45 says, a file of settings that others can write or that names what is not a setting; another address than this machine's without a certificate, a front server or plain `http` said, or without an origin. Atom does not start; `ATOM_RECOVER` naming no administrator | A40 to A43, A45, A47, W13, A55 |
 | `store.key` | the key of the installation cannot be found or read, is not 64 hex digits, can be read by others than its owner, or is not the key of the store; a replacement that names a fingerprint the store does not have: said for another store, or left behind when the key is lost again. Atom does not start | A37, A45 |
 | `request.misdirected` | a request whose `Host` is not one Atom answers to: `421` | A41 |
 | `path.unknown` | a path Atom has nothing at: `404` | W5 |
@@ -133,7 +133,7 @@ The server's own, of how Atom starts and of what it answers about a request:
 | `sign_in.too_many` | a try of a name or from an address that waits, a sign-in, a proof, a step or the confirmation of an app (A15, A21, A22, A27), or a password check beyond as many as the machine has cores (A14): `429`, with how many seconds to wait as `wait` and `Retry-After` | A14, A15, A21, A22, A27 |
 | `sign_in.way_off` | a way to sign in that `settings/sign-in` turns off, and a password, the setup code or a session's cookie over plain `http` from elsewhere; passkeys where they are off, where Atom's origin is not a name (A20), or over plain `http` from elsewhere: `403` | A20, A43, A44 |
 | `password.invalid` | a password shorter than 10 characters or longer than 1,024 bytes: `400` | A12 |
-| `setup.refused` | no setup code now, one taken already, one asked from elsewhere than this machine, or a name of a user who is not an administrator: `403` | A38, A39 |
+| `setup.refused` | no setup code now, one taken already, one asked from elsewhere than this machine, a name of a user who is not an administrator, or, for a code that lets one administrator back in, another's name: `403` | A38, A39, A55 |
 | `request.forged` | a request from a browser that is not Atom's own, or a change with a session without its guard: `403` | W11, W12 |
 | `request.forwarded` | a request that says it was forwarded, on a connection from no front server the settings name: `400` | A17 |
 | `server.failed` | something without a name of its own failed while a request was answered: `500`; what it was is in the log | W5 |

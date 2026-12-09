@@ -19,8 +19,11 @@ import {
   passwordHolds,
   passwordOf,
   sessionNumbers,
+  everyOne,
   passkeyOf,
   passkeyUsed,
+  removeSecondStep,
+  SESSION,
   secondStepOf,
   sessionOf,
   takeStep,
@@ -55,8 +58,8 @@ export interface Gate {
   addresses: Counted;
   /** A14. */
   atOnce: AtOnce;
-  /** A38: the setup code while there is one. */
-  setup: { code: string; until: number; file: string | null } | null;
+  /** A38: the setup code while there is one; A55: for one administrator, when it lets that one back in. */
+  setup: { code: string; until: number; file: string | null; for?: Id } | null;
   /** A21: sign-ins waiting for their second step, by the digest of their handle. */
   steps: Map<string, Waiting>;
   /** A18: the challenges of passkeys given and not yet answered, by their digest. */
@@ -250,7 +253,19 @@ export function signInRoutes(gate: Gate, asking: (req: Request) => Asker = req =
         const hash = await hashOf(gate.key, password);
         return signedIn(gate, null, "setup", 201, () => {
           // One transaction: a second one, or one after an administrator has a way, is refused.
-          if (gate.setup !== setup || !nobodyCanSignIn(kernel)) throw new AtomError("setup.refused");
+          if (gate.setup !== setup) throw new AtomError("setup.refused");
+          if (setup.for !== undefined) {
+            // A55: the code lets one administrator back in: a new password, its second step
+            // gone with its recovery codes, its sessions ended.
+            const user = userNamed(kernel, name);
+            if (user === null || user.id !== setup.for || !administrators(kernel).includes(user.id)) throw new AtomError("setup.refused");
+            keepPassword(kernel, user.id, hash);
+            removeSecondStep(kernel, user.id);
+            // As a new password does (A28): its sessions end, its tokens stay.
+            for (const session of everyOne(kernel, "sessions", user.id, SESSION)) endSession(kernel, session, "let back in");
+            return user.id;
+          }
+          if (!nobodyCanSignIn(kernel)) throw new AtomError("setup.refused");
           const user = setupUser(kernel, name);
           keepPassword(kernel, user, hash);
           return user;
@@ -472,8 +487,13 @@ function setupUser(kernel: Kernel, name: string): Id {
  * for its owner alone, said in the log when Atom's output is a terminal; for a store in
  * memory, only said. A new start gives a new one.
  */
-export function setupCodeFor(gate: Gate, store: string, log: Log, terminal = Boolean(process.stdout.isTTY)): void {
-  if (!gate.kernel.reading(() => nobodyCanSignIn(gate.kernel))) return;
+export function setupCodeFor(gate: Gate, store: string, log: Log, terminal = Boolean(process.stdout.isTTY), recover: string | null = null): void {
+  // A55: an administrator who lost its second step is let back in from this machine, said for one start.
+  const recovering = recover === null ? null : gate.kernel.reading(() => userNamed(gate.kernel, recover));
+  if (recover !== null && (recovering === null || !gate.kernel.reading(() => administrators(gate.kernel)).includes(recovering.id))) {
+    throw new AtomError("settings.invalid", "ATOM_RECOVER names no administrator");
+  }
+  if (recovering === null && !gate.kernel.reading(() => nobodyCanSignIn(gate.kernel))) return;
   const code = newCode();
   const file = store === ":memory:" ? null : `${store}.setup`;
   if (file !== null) {
@@ -486,8 +506,9 @@ export function setupCodeFor(gate: Gate, store: string, log: Log, terminal = Boo
     }
     chmodSync(file, 0o600);
   }
-  gate.setup = { code, until: Date.now() + SETUP_HOURS * 3600_000, file };
-  if (file !== null) log.info(`no administrator can sign in: the setup code is in ${file}, good for an hour`);
+  gate.setup = { code, until: Date.now() + SETUP_HOURS * 3600_000, file, ...(recovering === null ? {} : { for: recovering.id }) };
+  const why = recovering === null ? "no administrator can sign in" : `${recovering.name} is let back in from this machine`;
+  if (file !== null) log.info(`${why}: the setup code is in ${file}, good for an hour`);
   if (file === null || terminal) log.info(`the setup code: ${code}`);
 }
 
