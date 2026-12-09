@@ -5,6 +5,9 @@ import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
 
+/** The headers of an answer that say what other origins may do. */
+const told = (answer: Response) => [...answer.headers.keys()].filter(name => name.startsWith("access-control-"));
+
 const NAMED = "https://app.example";
 const lines: string[] = [];
 const log: Log = { info: line => lines.push(line), error: line => lines.push(line) };
@@ -42,7 +45,7 @@ describe("server: other origins", () => {
     for (const headers of [{ origin: "https://elsewhere.example" }, { origin: "null" }, {}] as Record<string, string>[]) {
       const answered = await ask("GET", "/health", headers);
       expect(answered.status).toBe(200);
-      expect(answered.headers.get("access-control-allow-origin")).toBeNull();
+      expect(told(answered)).toEqual([]);
       expect(answered.headers.get("vary")).toContain("Origin");
     }
   });
@@ -52,9 +55,14 @@ describe("server: other origins", () => {
     expect(unknown.status).toBe(401);
     expect(await unknown.json()).toEqual({ error: "token.unknown" });
     expect(unknown.headers.get("access-control-allow-origin")).toBe(NAMED);
+    expect(unknown.headers.get("access-control-allow-credentials")).toBeNull();
+    expect(unknown.headers.get("vary")).toContain("Origin");
+    // And told nothing when its origin is not named.
+    expect(told(await ask("GET", "/api/v1/me", { origin: "https://elsewhere.example", authorization: `Bearer atom_${"A".repeat(48)}` }))).toEqual([]);
     const missing = await ask("GET", "/api/v1/nothing-here", { origin: NAMED });
     expect(missing.status).toBe(404);
     expect(missing.headers.get("access-control-allow-origin")).toBe(NAMED);
+    expect(missing.headers.get("access-control-allow-credentials")).toBeNull();
   });
 
   test("W13 a browser's question before a request is answered for a named origin: the methods of the path and the headers it may send", async () => {
@@ -65,10 +73,15 @@ describe("server: other origins", () => {
     expect(asked.headers.get("access-control-allow-headers")).toBe("authorization, content-type, if-match");
     expect(asked.headers.get("access-control-max-age")).toBe("600");
     expect(asked.headers.get("access-control-allow-credentials")).toBeNull();
+    // W22: kept by no cache and read as nothing else; it has no body, and so no type.
+    expect(asked.headers.get("cache-control")).toBe("no-store");
+    expect(asked.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(asked.headers.get("vary")).toContain("Origin");
+    expect(await asked.text()).toBe("");
     // For an origin the settings do not name, there is no such request.
     const other = await ask("OPTIONS", "/api/v1/atoms/some-id", { origin: "https://elsewhere.example", "access-control-request-method": "PATCH" });
     expect(other.status).toBe(405);
-    expect(other.headers.get("access-control-allow-origin")).toBeNull();
+    expect(told(other)).toEqual([]);
     // Nor for a path that is no request.
     expect((await ask("OPTIONS", "/api/v1/nothing-here", { origin: NAMED })).status).toBe(404);
   });
@@ -82,5 +95,28 @@ describe("server: other origins", () => {
     const changed = await ask("POST", "/api/v1/atoms", { origin: NAMED, cookie, "x-atom-guard": guard }, { parent_id: null, doc: { name: "from-the-app", type: "atom.folder" } });
     expect(changed.status).toBe(403);
     expect(await changed.json()).toEqual({ error: "request.forged" });
+  });
+
+  test("W13 Atom's own origin is never one of the others: made of the port, Atom does not start with it named", async () => {
+    const free = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
+    const port = free.port!;
+    free.stop(true);
+    const refused = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: String(port), ATOM_ORIGINS: `http://localhost:${port}` }), log).catch(error => error);
+    expect(refused.code).toBe("settings.invalid");
+    expect(refused.message).toContain("own origin");
+    // And it let go of the port.
+    const after = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: String(port) }), log);
+    expect(after.port).toBe(port);
+    await after.stop();
+  });
+
+  test("W13 an answer to a request Atom does not look at says it differs by Origin too", async () => {
+    const misdirected = await fetch(`http://127.0.0.1:${atom.port}/health`, { headers: { host: "elsewhere.example", origin: NAMED } });
+    expect(misdirected.status).toBe(421);
+    expect(misdirected.headers.get("vary")).toContain("Origin");
+    expect(told(misdirected)).toEqual([]);
+    const forwarded = await fetch(`http://127.0.0.1:${atom.port}/health`, { headers: { host: `localhost:${atom.port}`, origin: NAMED, "x-forwarded-for": "192.0.2.1" } });
+    expect(forwarded.status).toBe(400);
+    expect(forwarded.headers.get("vary")).toContain("Origin");
   });
 });

@@ -82,10 +82,10 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
   const guarded = (handler: Handler) => async (req: Request, params: Params, server?: Server<undefined>) => {
     // A41: what a page elsewhere points at this machine under its own name gets nothing.
     const host = req.headers.get("host")?.toLowerCase();
-    if (host === undefined || !hosts.has(host)) return failure("request.misdirected");
+    if (host === undefined || !hosts.has(host)) return failure("request.misdirected", { Vary: "Origin" });
     // A17: the address is the connection's; a forwarded one only from a front server the settings name.
     const address = addressFrom(req, server?.requestIP(req)?.address ?? null, settings.front);
-    if (address === null) return failure("request.forwarded");
+    if (address === null) return failure("request.forwarded", { Vary: "Origin" });
     addresses.set(req, address);
     let answered: Response;
     try {
@@ -124,7 +124,9 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
           "Access-Control-Allow-Methods": [...allowedHere].join(", "),
           "Access-Control-Allow-Headers": "authorization, content-type, if-match",
           "Access-Control-Max-Age": "600",
+          // W22: kept by no cache and read as nothing else; with no body, it has no type.
           "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
         },
       });
     }
@@ -175,10 +177,17 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
 
   const port = servers[0]!.port!;
   hosts = new Set([...["localhost", "127.0.0.1", "[::1]"].map(name => `${name}:${port}`), ...settings.hosts]);
+  // W13: Atom's own origin is never one of the others. Said in the settings, they refuse it;
+  // made of the port, it is known only now, and Atom does not start with it named.
+  const origin = originOf(settings, port);
+  if (settings.origins.includes(origin)) {
+    for (const server of servers) server.stop(true);
+    throw new AtomError("settings.invalid", `origins (ATOM_ORIGINS) names Atom's own origin, ${origin}`);
+  }
 
   return {
     port,
-    origin: originOf(settings, port),
+    origin,
     urls: servers.map(server => server.url.href),
     async stop() {
       await Promise.all(servers.map(server => server.stop()));

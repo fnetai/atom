@@ -15,6 +15,7 @@ summary: |
 
 queries:
   # Questions
+  - "Can a web app on another origin use Atom yet?"
   - "Can a program use Atom yet?"
   - "What exists of Atom today?"
   - "Can I install Atom?"

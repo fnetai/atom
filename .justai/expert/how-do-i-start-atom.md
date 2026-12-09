@@ -18,6 +18,8 @@ summary: |
 
 queries:
   # Questions
+  - "Let a web app on another origin read Atom's answers"
+  - "atom: settings.invalid: origins (ATOM_ORIGINS)"
   - "How do I add an authenticator app?"
   - "How do I start Atom?"
   - "How do I run the Atom server?"
@@ -147,7 +149,9 @@ from (as `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for` does); an
 origin a browser's change has to come from (W11) and the name of the session cookie (A10).
 `ATOM_ORIGINS` names the other origins whose pages may read Atom's answers (W13), as a
 browser sends them (`https://app.example.org`): each is told so by its own name, never with
-the cookie, so a page there asks with a token (A31); Atom does not start when one cannot be.
+the cookie, so a page there asks with a token (A31 to A34). Name only origins served over
+`https`: script put into the pages of a plain `http` origin by someone on the network could
+read what those pages may; Atom does not start when one cannot be.
 
 ## The key of the installation
 
@@ -279,7 +283,7 @@ up and its store does not answer.
 | --- | --- |
 | `src/server/settings.ts` | the start settings (A47) and the name of the key file (A37) |
 | `src/server/key.ts` | finding, making and checking the key (A37, A45) |
-| `src/server/serve.ts` | `Bun.serve` on each address, the `Host` check, how an answer and a failure look |
+| `src/server/serve.ts` | `Bun.serve` on each address, the `Host` check, how an answer and a failure look, and what other origins may read (W13) |
 | `src/server/atoms.ts` | the requests about atoms that read (W1 to W4, W7, W14) |
 | `src/server/changes.ts` | the requests about atoms that change something (W2 to W6, W8, W9, W14, W16 to W18, W21, W23) |
 | `src/server/asker.ts` | who asks a request (A1), and what a token lets it do (A33) |
