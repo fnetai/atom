@@ -4,7 +4,7 @@
 
 import { AtomError, type Atom, type Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
-import { checkPassword, endSession, folderOf, hashOf, keepPassword, passwordHolds, passwordOf, PASSWORD, SESSION, sessionNumbers } from "./accounts";
+import { checkPassword, endedAt, endSession, folderOf, hashOf, keepPassword, passwordHolds, passwordOf, PASSWORD, SESSION, sessionNumbers } from "./accounts";
 import type { Asker } from "./asker";
 import { readable } from "./atoms";
 import { bodyOf, OTHER_BODY_LIMIT } from "./changes";
@@ -13,7 +13,6 @@ import { addressOf, answer, type Routes } from "./serve";
 import { askerOf, guarded, type Gate } from "./signin";
 import { addressKey, triesOf } from "./throttle";
 
-const DAY = 24 * 60 * 60 * 1000;
 
 export function yourRoutes(gate: Gate): Routes {
   const { kernel } = gate;
@@ -45,9 +44,8 @@ export function yourRoutes(gate: Gate): Routes {
         const { count, self } = kernel.transaction(() => {
           const session = ownSession(kernel, asker.user, id!);
           if (session === null) throw new AtomError("atom.not_found");
-          const on = typeof session.doc.ended !== "string";
-          endSession(kernel, session, "ended by its user");
-          return { count: on ? 1 : 0, self: session.urn === `session/${asker.session}` };
+          const count = endSession(kernel, session, "ended by its user") ? 1 : 0;
+          return { count, self: session.urn === `session/${asker.session}` };
         });
         return answer({ ended: count }, 200, self ? { "Set-Cookie": clearedCookie(gate) } : {});
       },
@@ -155,11 +153,10 @@ function may(kernel: Kernel, asker: Asker, permission: string, urn: "sign-in" | 
 
 /** A30, A35: a user's sessions that are on, as when and how; the one that asks marked. */
 function sessionsOf(kernel: Kernel, user: Id, current: string | undefined) {
-  const now = Date.now();
   const { idleDays } = sessionNumbers(kernel);
   const off = kernel.get(user)?.doc.off === true;
   return listOf(kernel, user, SESSION)
-    .filter(session => !off && typeof session.doc.ended !== "string" && now < Date.parse(String(session.doc.ends)) && now < Date.parse(String(session.doc.used)) + idleDays * DAY)
+    .filter(session => !off && endedAt(session, idleDays) === null)
     .map(session => ({
       id: session.id,
       began: session.doc.began,
@@ -187,9 +184,8 @@ function ownSession(kernel: Kernel, user: Id, id: Id): Atom | null {
 function endAll(kernel: Kernel, user: Id, keep: string | null, why: string): number {
   let ended = 0;
   for (const session of listOf(kernel, user, SESSION)) {
-    if (typeof session.doc.ended === "string" || (keep !== null && session.urn === `session/${keep}`)) continue;
-    endSession(kernel, session, why);
-    ended++;
+    if (keep !== null && session.urn === `session/${keep}`) continue;
+    if (endSession(kernel, session, why)) ended++;
   }
   return ended;
 }

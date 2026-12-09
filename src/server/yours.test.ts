@@ -112,6 +112,24 @@ describe("server: what is yours", () => {
     expect((await ask("GET", "/api/v1/me", { session: one })).body).toEqual({ error: "session.ended" });
   });
 
+  test("A7 A30 a session that lapsed has ended: ending it again ends none, and leaves when it ended as it was", async () => {
+    const user = ids["counted@atom.test"]!;
+    const one = await signIn("counted@atom.test");
+    const folder = kernel.child(kernel.byUrn("sessions")!.id, user)!;
+    const now = Date.now();
+    // One past its latest end, one not used for longer than the idle time.
+    const late = kernel.create({ parent_id: folder.id, doc: { name: "late", type: "atom.user.session", began: new Date(now - 100 * 86_400_000).toISOString(), used: new Date(now - 60_000).toISOString(), ends: new Date(now - 89 * 86_400_000).toISOString(), how: "password" } });
+    const idle = kernel.create({ parent_id: folder.id, doc: { name: "idle", type: "atom.user.session", began: new Date(now - 30 * 86_400_000).toISOString(), used: new Date(now - 15 * 86_400_000).toISOString(), ends: new Date(now + 60 * 86_400_000).toISOString(), how: "password" } });
+    expect(await ask("DELETE", `/api/v1/me/sessions/${late.id}`, { session: one })).toMatchObject({ status: 200, body: { ended: 0 } });
+    expect((await ask("DELETE", "/api/v1/me/sessions", { session: one })).body).toEqual({ ended: 0 });
+    expect(kernel.get(late.id)!.doc).toEqual(late.doc);
+    expect(kernel.get(idle.id)!.doc).toEqual(idle.doc);
+    kernel.transaction(() => {
+      kernel.remove(late.id);
+      kernel.remove(idle.id);
+    });
+  });
+
   test("A30 A29 every session but this one, or every session", async () => {
     const one = await signIn("user@atom.test");
     const two = await signIn("user@atom.test");

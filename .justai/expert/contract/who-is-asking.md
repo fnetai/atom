@@ -237,7 +237,7 @@ as a member of `authenticated` (A3).
 
 | Rule | |
 | --- | --- |
-| A30 | **A user can see and end what is theirs.** Their sessions (this one marked), their tokens with their names, ends and last use, their ways to sign in; any one of them, or all sessions but this one. When a session or a token was last used is written at most once a minute. Ending the session one asks with clears its cookie; ending one that already ended ends none; a session that is not one's own is not there (`404`). An administrator who ends their own sessions as another's (W4) keeps the one they asked with, as all but this one does. |
+| A30 | **A user can see and end what is theirs.** Their sessions (this one marked), their tokens with their names, ends and last use, their ways to sign in; any one of them, or all sessions but this one. When a session or a token was last used is written at most once a minute. Ending the session one asks with clears its cookie; ending one that already ended ends none; a session that is not one's own is not there (`404`). An administrator who ends their own sessions as another's keeps the one they asked with, as all but this one does. |
 
 ## Tokens
 
