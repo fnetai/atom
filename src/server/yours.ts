@@ -140,6 +140,9 @@ export function yourRoutes(gate: Gate): Routes {
         const asker = withSession(req, true);
         const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
         const code = typeof body.code === "string" ? body.code.trim() : "";
+        // A44: nor confirmed once the second step is off.
+        const ways = kernel.reading(() => kernel.byUrn("settings/sign-in")?.doc.ways) as { totp?: unknown } | undefined;
+        if (ways?.totp !== true) throw new AtomError("sign_in.way_off");
         const counted = countTry(gate, req, asker.user);
         const codes = kernel.transaction(() => {
           const secret = pendingApp(kernel, gate.key, asker.user);
@@ -318,7 +321,7 @@ function appOf(kernel: Kernel, user: Id, id: Id): Atom {
   const folder = folderOf(kernel, "sign-in", user, false);
   const way = kernel.get(id);
   if (folder === null || way === null || way.parent_id !== folder.id || way.doc.pending === true) throw new AtomError("atom.not_found");
-  if (way.type !== TOTP) throw new AtomError("input.invalid", "only the second step is removed; a password is set again");
+  if (way.type !== TOTP) throw new AtomError("input.invalid", "only an app is removed this way: a password is set again, and recovery codes are asked for anew");
   return way;
 }
 

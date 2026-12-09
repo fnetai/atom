@@ -1,12 +1,13 @@
 // A21, A22, A27, A36, A44: the second step, an authenticator app and recovery codes.
 
-import { afterAll, beforeAll, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import type { Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { digestOf } from "./secrets";
+import { createDecipheriv } from "node:crypto";
+import { digestOf, seal, unseal } from "./secrets";
 import { base32, codeAt, newRecoveryCodes, recoveryDigest, stepOf, totpStep } from "./steps";
 
 const PASSWORD = "a long enough password";
@@ -102,7 +103,7 @@ beforeAll(async () => {
   ids.admin = setup.body.user.id;
   const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
   const people = kernel.byUrn("users")!.id;
-  for (const name of ["app@atom.test", "codes@atom.test", "lost@atom.test", "guess@atom.test", "race@atom.test", "plain@atom.test", "nobody@atom.test"]) {
+  for (const name of ["app@atom.test", "codes@atom.test", "lost@atom.test", "guess@atom.test", "race@atom.test", "plain@atom.test", "nobody@atom.test", "second@atom.test", "edge@atom.test", "partial@atom.test", "counted@atom.test"]) {
     const made = await ask("POST", "/api/v1/atoms", { session: admin, body: { parent_id: people, doc: { name, type: "atom.user" } } });
     ids[name] = made.body.id;
     expect((await ask("PUT", `/api/v1/users/${made.body.id}/password`, { session: admin, body: { password: PASSWORD, current: ADMIN_PASSWORD } })).status).toBe(200);
@@ -115,6 +116,13 @@ afterAll(async () => {
 
 beforeEach(() => {
   from = `127.0.30.${++tests}`;
+  // The clock stands still in a test, so that no step of thirty seconds ends between two codes
+  // a test means to be of one step; a test that wants another step moves it.
+  setSystemTime(new Date());
+});
+
+afterEach(() => {
+  setSystemTime();
 });
 
 describe("server: the second step", () => {
@@ -130,11 +138,28 @@ describe("server: the second step", () => {
     expect(totpStep(secret, "081804", 0, at)).toBe(stepOf(at));
     expect(totpStep(secret, "081804", stepOf(at), at)).toBeNull();
     expect(totpStep(secret, "081804", 0, at + 5 * 60_000)).toBeNull();
+    // The step before now, and the one after, are taken too, for a clock a little off; two away is not.
+    expect(totpStep(secret, codeAt(secret, stepOf(at) - 1), 0, at)).toBe(stepOf(at) - 1);
+    expect(totpStep(secret, codeAt(secret, stepOf(at) + 1), 0, at)).toBe(stepOf(at) + 1);
+    expect(totpStep(secret, codeAt(secret, stepOf(at) - 2), 0, at)).toBeNull();
     const { codes, digests } = newRecoveryCodes();
     expect(codes.length).toBe(10);
     expect(new Set(codes).size).toBe(10);
     for (const code of codes) expect(code.replace(/-/g, "")).toMatch(/^[0-9a-f]{20}$/);
     expect(recoveryDigest(codes[0]!.toUpperCase().replace(/-/g, " "))).toBe(digests[0]!);
+    // A36: sealed by a key made for sealing alone, and bound: neither the key of the installation
+    // itself nor another binding opens it.
+    const key = Buffer.alloc(32, 9);
+    const sealed = seal(key, "atom-1\nsecret", Buffer.from("the secret"));
+    expect(unseal(key, "atom-1\nsecret", sealed)!.toString()).toBe("the secret");
+    expect(unseal(key, "atom-2\nsecret", sealed)).toBeNull();
+    expect(unseal(Buffer.alloc(32, 8), "atom-1\nsecret", sealed)).toBeNull();
+    const raw = Buffer.from(sealed, "base64url");
+    const direct = createDecipheriv("aes-256-gcm", key, raw.subarray(0, 12));
+    direct.setAAD(Buffer.from("atom-1\nsecret"));
+    direct.setAuthTag(raw.subarray(raw.length - 16));
+    direct.update(raw.subarray(12, raw.length - 16));
+    expect(() => direct.final()).toThrow();
   });
 
   test("A21 A22 an app is added with proof, confirmed by a code of it, and answers ten recovery codes once", async () => {
@@ -345,9 +370,130 @@ describe("server: the second step", () => {
       const fresh = await ask("POST", "/api/v1/sign-in/password", { body: { name: "admin@atom.test", password: ADMIN_PASSWORD } });
       const admin = { cookie: first(fresh.cookies, `atom-session-${atom.port}`)!, guard: fresh.body.guard };
       expect(await ask("POST", "/api/v1/me/ways/app", { session: admin, body: { current: ADMIN_PASSWORD } })).toMatchObject({ status: 403, body: { error: "sign_in.way_off" } });
+    expect(await ask("POST", "/api/v1/me/ways/app/confirm", { session: admin, body: { code: "000000" } })).toMatchObject({ status: 403, body: { error: "sign_in.way_off" } });
       expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "lost@atom.test", password: PASSWORD } })).body.error).toBe("sign_in.step_required");
     } finally {
       kernel.update(settings.id, { doc: settings.doc });
     }
+  });
+
+  test("A21 A27 removing one's own app takes proof, and the recovery codes go with it", async () => {
+    const session = await signIn("second@atom.test");
+    const { secret, recovery } = await withApp(session);
+    const ways = (await ask("GET", "/api/v1/me/ways", { session })).body.ways;
+    const app = ways.find((w: { kind: string }) => w.kind === "app").id;
+    const codes = ways.find((w: { kind: string }) => w.kind === "recovery").id;
+    expect(await ask("DELETE", `/api/v1/me/ways/${app}`, { session, body: { current: PASSWORD } })).toMatchObject({ status: 401, body: { error: "sign_in.again" } });
+    expect(await ask("DELETE", `/api/v1/me/ways/${codes}`, { session, body: { current: PASSWORD, code: recovery[0] } })).toMatchObject({ status: 400, body: { error: "input.invalid" } });
+    expect((await ask("DELETE", `/api/v1/me/ways/${app}`, { session, body: { current: PASSWORD, code: laterCode(secret) } })).body).toEqual({ removed: true });
+    expect((await ask("GET", "/api/v1/me/ways", { session })).body.ways.map((w: { kind: string }) => w.kind)).toEqual(["password"]);
+    await signIn("second@atom.test");
+  });
+
+  test("A22 the code that confirms an app is taken; a new app takes the place of the old and of its recovery codes", async () => {
+    const session = await signIn("edge@atom.test");
+    const added = await ask("POST", "/api/v1/me/ways/app", { session, body: { current: PASSWORD } });
+    const code = codeOf(added.body.secret);
+    const confirmed = await ask("POST", "/api/v1/me/ways/app/confirm", { session, body: { code } });
+    expect(confirmed.status).toBe(200);
+    const step = async (with_: string) => {
+      const asked = await ask("POST", "/api/v1/sign-in/password", { body: { name: "edge@atom.test", password: PASSWORD } });
+      return (await ask("POST", "/api/v1/sign-in/step", { body: { handle: asked.body.handle, code: with_ }, cookie: first(asked.cookies, `atom-step-${atom.port}`) })).status;
+    };
+    expect(await step(code)).toBe(401);
+    forgive("edge@atom.test");
+    // A second app, added with proof of the first and confirmed by a code of its own.
+    const next = await ask("POST", "/api/v1/me/ways/app", { session, body: { current: PASSWORD, code: laterCode(added.body.secret) } });
+    expect(next.status).toBe(201);
+    const nextCode = codeOf(next.body.secret);
+    const again = await ask("POST", "/api/v1/me/ways/app/confirm", { session, body: { code: nextCode } });
+    expect(again.status).toBe(200);
+    setSystemTime(new Date(Date.now() + 60_000));
+    expect(await step(codeOf(added.body.secret))).toBe(401);
+    expect(await step(confirmed.body.recovery[0])).toBe(401);
+    forgive("edge@atom.test");
+    expect(await step(codeOf(next.body.secret))).toBe(200);
+    expect((await ask("GET", "/api/v1/me/ways", { session })).body.ways.filter((w: { kind: string }) => w.kind === "app").length).toBe(1);
+  });
+
+  test("W12 A43 A44 a step is Atom's own, is not taken over plain http from elsewhere, nor once passwords are off", async () => {
+    const asked = await ask("POST", "/api/v1/sign-in/password", { body: { name: "edge@atom.test", password: PASSWORD } });
+    const step = (headers: Record<string, string> = {}) =>
+      ask("POST", "/api/v1/sign-in/step", { body: { handle: asked.body.handle, code: laterCode(secrets["edge@atom.test"] ?? "") }, cookie: first(asked.cookies, `atom-step-${atom.port}`), headers });
+    expect(await step({ origin: "https://elsewhere.example" })).toMatchObject({ status: 403, body: { error: "request.forged" } });
+    expect(await step({ "x-forwarded-for": "192.0.2.10" })).toMatchObject({ status: 403, body: { error: "sign_in.way_off" } });
+    const settings = kernel.byUrn("settings/sign-in")!;
+    kernel.update(settings.id, { doc: { ...settings.doc, ways: { ...(settings.doc.ways as object), password: false } } });
+    try {
+      expect(await step()).toMatchObject({ status: 403, body: { error: "sign_in.way_off" } });
+    } finally {
+      kernel.update(settings.id, { doc: settings.doc });
+    }
+  });
+
+  test("A15 A22 a step and the confirmation of an app count by the address too", async () => {
+    from = "127.0.34.1";
+    for (let i = 0; i < 5; i++) await ask("POST", "/api/v1/sign-in/step", { body: { handle: `nothing ${i}`, code: "000000" } });
+    expect((await ask("POST", "/api/v1/sign-in/step", { body: { handle: "nothing", code: "000000" } })).status).toBe(429);
+    from = "127.0.34.2";
+    const session = await signIn("counted@atom.test");
+    const added = await ask("POST", "/api/v1/me/ways/app", { session, body: { current: PASSWORD } });
+    const wrong = codeOf(added.body.secret) === "000000" ? "111111" : "000000";
+    for (let i = 0; i < 5; i++) expect((await ask("POST", "/api/v1/me/ways/app/confirm", { session, body: { code: wrong } })).status).toBe(401);
+    expect((await ask("POST", "/api/v1/me/ways/app/confirm", { session, body: { code: codeOf(added.body.secret) } })).status).toBe(429);
+    // By the address: another user from it waits too.
+    forgive("counted@atom.test");
+    expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "partial@atom.test", password: PASSWORD } })).status).toBe(429);
+  });
+
+  test("A21 the limits: a step within five minutes and its cookie as long, an app confirmed within ten, at most ten thousand waiting", async () => {
+    const session = await signIn("partial@atom.test");
+    const base = Date.now();
+    const added = await ask("POST", "/api/v1/me/ways/app", { session, body: { current: PASSWORD } });
+    setSystemTime(new Date(base + 9 * 60_000));
+    expect((await ask("POST", "/api/v1/me/ways/app/confirm", { session, body: { code: codeOf(added.body.secret) } })).status).toBe(200);
+    const asked = await ask("POST", "/api/v1/sign-in/password", { body: { name: "partial@atom.test", password: PASSWORD } });
+    expect(asked.cookies.find(c => c.startsWith("atom-step-"))).toContain("Max-Age=300");
+    setSystemTime(new Date(base + 13 * 60_000));
+    expect((await ask("POST", "/api/v1/sign-in/step", { body: { handle: asked.body.handle, code: codeOf(added.body.secret) }, cookie: first(asked.cookies, `atom-step-${atom.port}`) })).status).toBe(200);
+    // At most ten of one user wait: past that, that user's that waited longest goes.
+    atom.gate.steps.clear();
+    const handles: string[] = [];
+    for (let i = 0; i < 11; i++) {
+      forgive("partial@atom.test");
+      handles.push((await ask("POST", "/api/v1/sign-in/password", { body: { name: "partial@atom.test", password: PASSWORD } })).body.handle);
+    }
+    expect(atom.gate.steps.size).toBe(10);
+    expect(atom.gate.steps.has(digestOf(handles[0]!))).toBe(false);
+    expect(atom.gate.steps.has(digestOf(handles[1]!))).toBe(true);
+    // At most ten thousand wait: past that, the one that waited longest goes.
+    const steps = atom.gate.steps;
+    steps.clear();
+    for (let i = 0; i < 10_000; i++) steps.set(`waiting ${i}`, { user: "nobody", browser: "", until: Date.now() + 60_000, hash: "", again: null });
+    await ask("POST", "/api/v1/sign-in/password", { body: { name: "partial@atom.test", password: PASSWORD } });
+    expect(steps.size).toBe(10_000);
+    expect(steps.has("waiting 0")).toBe(false);
+    expect(steps.has("waiting 1")).toBe(true);
+    steps.clear();
+  });
+
+  test("W4 removing another's app asks system.edit on sign-in", async () => {
+    const partial = await signIn("nobody@atom.test");
+    const target = ids["lost@atom.test"]!;
+    const role = (permissions: string[]) => {
+      const made = kernel.create({ parent_id: kernel.byUrn("roles")!.id, doc: { name: `steps-${permissions.join("-")}`, type: "atom.role" } });
+      for (const permission of permissions) kernel.create({ parent_id: made.id, doc: { name: kernel.byUrn(`permission/${permission}`)!.id, type: "atom.role.permission" } });
+      return made.id;
+    };
+    const grant = (on: Id, role_id: Id) => {
+      const list = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: on, type: "atom.rbac" } });
+      kernel.create({ parent_id: list.id, doc: { name: ids["nobody@atom.test"]!, type: "atom.rbac.user", role_id } });
+      kernel.create({ parent_id: list.id, doc: { name: kernel.byUrn("group/administrators")!.id, type: "atom.rbac.group", role_id: kernel.byUrn("role/owner")!.id } });
+      return list.id;
+    };
+    const lists = [grant(target, role(["atom.get"])), grant(kernel.byUrn("sign-in")!.id, role(["system.get"]))];
+    const app = kernel.child(kernel.child(kernel.byUrn("sign-in")!.id, target)!.id, "totp")!.id;
+    expect(await ask("DELETE", `/api/v1/users/${target}/ways/${app}`, { session: partial, body: { current: PASSWORD } })).toMatchObject({ status: 403, body: { permission: "system.edit" } });
+    for (const list of lists) kernel.remove(list);
   });
 });

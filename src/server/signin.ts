@@ -73,6 +73,8 @@ interface Waiting {
 /** A21: a step is taken within five minutes; at most this many wait at once. */
 const STEP_MINUTES = 5;
 const WAITING_AT_MOST = 10_000;
+/** A21: and at most this many of one user, so that one user does not push out another's. */
+const WAITING_OF_ONE_AT_MOST = 10;
 
 /** A10: `__Host-atom-session` over TLS; on this machine over http, one name for each port. */
 export function cookieNameOf(origin: string): string {
@@ -235,6 +237,8 @@ export function signInRoutes(gate: Gate, asking: (req: Request) => Asker = req =
         if (overPlainHttp(gate, req)) throw new AtomError("sign_in.way_off");
         const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
         const settings = kernel.reading(() => kernel.byUrn("settings/sign-in")?.doc);
+        // A44: the step finishes a sign-in by password, which may have been turned off since.
+        if ((settings?.ways as { password?: unknown } | undefined)?.password !== true) throw new AtomError("sign_in.way_off");
         const tries = triesOf(settings);
         const byAddress = `address ${addressKey(addressOf(req))}`;
         gate.addresses.begin(byAddress, tries);
@@ -383,6 +387,8 @@ export function setupCodeFor(gate: Gate, store: string, log: Log, terminal = Boo
 function stepRequired(gate: Gate, user: Id, hash: string, again: string | null): Response {
   const now = Date.now();
   for (const [handle, waiting] of gate.steps) if (now > waiting.until) gate.steps.delete(handle);
+  const theirs = [...gate.steps].filter(([, waiting]) => waiting.user === user);
+  for (const [handle] of theirs.slice(0, Math.max(0, theirs.length - (WAITING_OF_ONE_AT_MOST - 1)))) gate.steps.delete(handle);
   while (gate.steps.size >= WAITING_AT_MOST) gate.steps.delete(gate.steps.keys().next().value!);
   const handle = newToken();
   const browser = newToken();

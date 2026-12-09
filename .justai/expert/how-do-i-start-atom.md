@@ -13,7 +13,8 @@ summary: |
   installation, kept beside the user's config, never in the store. It listens on port 4280
   of this machine unless told otherwise, answers only a Host it knows, and stops on SIGINT
   or SIGTERM. A store whose administrators cannot sign in has a setup code that makes the
-  first one; then users sign in with a password. GET /health says whether it is up.
+  first one; then users sign in with a password, and with a second step when they have one.
+  GET /health says whether it is up.
 
 queries:
   # Questions
@@ -174,9 +175,9 @@ The store keeps the key's fingerprint, an HMAC of a fixed text (A45). So:
   `ATOM_KEY_REPLACED=<the first 16 hex digits of the store's fingerprint>` starts Atom once
   with a new key, given, or made when none is found; for a store without a fingerprint,
   `ATOM_KEY_REPLACED=none` starts it with a key made, as a key given there is simply taken.
-  The passwords, the authenticator apps and the client secrets of providers in the store
-  count as gone, and the store takes the new fingerprint; passkeys, recovery codes, sessions
-  and tokens stay. When the key found matches, or is found for a store without a
+  The passwords, the authenticator apps with their recovery codes, and the client secrets of
+  providers in the store count as gone, and the store takes the new fingerprint; passkeys,
+  sessions and tokens stay. When the key found matches, or is found for a store without a
   fingerprint, nothing is replaced and nothing is lost, whatever is said: a value left
   behind in the environment does nothing while the key is there. The
   value names this store as it was, so when the key is lost again it names a fingerprint the
@@ -218,7 +219,10 @@ gives that one a password again. The answer is a session, as signing in gives on
 
 `POST /api/v1/sign-in/password` with `{ "name", "password" }` answers the session as a cookie
 (`atom-session-<port>` on this machine, `__Host-atom-session` over TLS) and `{ user, guard,
-ends }`. A browser sends the cookie back; a change it asks also carries the guard as
+ends }`. For a user with a second step it answers `401 sign_in.step_required` with a
+`handle` instead, and `POST /api/v1/sign-in/step` with `{ "handle", "code" }`, from the same
+browser within five minutes, gives the session; the code is one of the user's app or a
+recovery code. A browser sends the cookie back; a change it asks also carries the guard as
 `X-Atom-Guard`, from Atom's own origin (W11). `GET /api/v1/me` says who is signed in, how,
 and gives the guard again. `POST /api/v1/sign-out`, with the guard, ends the session. After five failed tries
 of a name, or from an address, the next waits a second, then twice as long each time, up to
@@ -231,10 +235,15 @@ has cores (A14): count that much memory per core for signing in.
 With a session, `GET /api/v1/me/sessions` lists your sessions that are on, this one marked;
 `DELETE /api/v1/me/sessions/:id` ends one, `DELETE /api/v1/me/sessions` every one but this,
 and `?everywhere=yes` every one. `PUT /api/v1/me/password` with `{ "password", "current" }`
-sets a new password and ends your other sessions. An administrator sees another user's
+(and `"code"`, a code of your second step, when you have one) sets a new password and ends
+your other sessions. `POST /api/v1/me/ways/app` with your proof adds an authenticator app,
+and `POST /api/v1/me/ways/app/confirm` with a code of it makes it your second step and
+answers ten recovery codes, once. An administrator sees another user's
 ways and sessions at `GET /api/v1/users/:id/sign-in`, ends them with
 `DELETE /api/v1/users/:id/sessions`, and sets a password with
-`PUT /api/v1/users/:id/password`, giving their own current password as proof.
+`PUT /api/v1/users/:id/password`, giving their own current password (and a code of their
+own second step) as proof; `DELETE /api/v1/users/:id/ways/:way` removes another's app, for
+one who lost it.
 
 ## What it answers
 
@@ -268,12 +277,12 @@ up and its store does not answer.
 | `src/server/atoms.ts` | the requests about atoms that read (W1 to W4, W7, W14) |
 | `src/server/changes.ts` | the requests about atoms that change something (W2 to W6, W8, W9, W14, W16 to W18, W21, W23) |
 | `src/server/asker.ts` | who asks a request (A1), and what a token lets it do (A33) |
-| `src/server/signin.ts` | setting up, signing in with a password, the session and its cookie, signing out, forged requests (A1, A6 to A15, A38, A39, W10 to W12) |
-| `src/server/yours.ts` | what is a user's own: its sessions, tokens and ways, a new password; another's sign-in for the administrators (A27 to A34, A54) |
+| `src/server/signin.ts` | setting up, signing in with a password and the second step, the session and its cookie, signing out, forged requests (A1, A6 to A15, A21, A38, A39, W10 to W12) |
+| `src/server/yours.ts` | what is a user's own: its sessions, tokens and ways, its second step, a new password; another's sign-in for the administrators (A21, A22, A27 to A34, A54) |
 | `src/server/accounts.ts` | ways to sign in, sessions and tokens, as atoms |
 | `src/server/steps.ts` | the second step: codes of an authenticator app, and recovery codes (A21, A22) |
 | `src/server/throttle.ts` | how often and how many at once a sign-in is tried (A14, A15) |
-| `src/server/secrets.ts` | tokens, digests, and what the key makes of a password and a session's guard |
+| `src/server/secrets.ts` | tokens, digests, what the key makes of a password and a session's guard, and sealing (A36) |
 | `src/server/start.ts` | the order of a start, and the seed (A52) |
 | `src/server/main.ts` | `bun run start` |
 

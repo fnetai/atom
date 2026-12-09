@@ -12,12 +12,20 @@ summary: |
   user may not see is answered like one that is not there; a failure is answered with its
   name; every answer is JSON that no cache keeps. Rules W1 to W23: GET /health and how an
   answer and a failure look are built, the requests about atoms, reading and changing,
-  setting up and signing in with a password, one's sessions, tokens and password, another's
-  for the administrators, and a token for programs as the one who asks; the other ways to
+  setting up and signing in with a password, one's sessions, tokens, password and second
+  step, another's for the administrators, the second step of signing in, and a token for programs as the one who asks; the other ways to
   sign in are designed and not built yet.
 
 queries:
   # Questions
+  - "POST /api/v1/sign-in/step"
+  - "401 sign_in.step_required"
+  - "/api/v1/me/ways/app"
+  - "/api/v1/me/ways/app/confirm"
+  - "/api/v1/me/ways/recovery"
+  - "DELETE /api/v1/users/:id/ways/:way"
+  - "Add an authenticator app over HTTP"
+  - "Remove another user's second step"
   - "/api/v1/me/tokens"
   - "POST /api/v1/me/tokens"
   - "DELETE /api/v1/users/:id/tokens"
@@ -122,9 +130,10 @@ Built so far, in `src/server/`:
   its `token`).
 - One's sessions, tokens and ways, a new password, and another user's sign-in for the
   administrators (`yours.ts`): `/api/v1/me/sessions`, `/me/tokens`, `/me/ways` and the second
-  step, `/sign-in/step` (`signin.ts`),
+  step (`/me/ways/app`, `/me/ways/app/confirm`, `/me/ways/recovery`, `/me/ways/:id`),
   `/me/password`, `/api/v1/users/:id/sign-in`, `/users/:id/sessions`, `/users/:id/tokens`,
-  `/users/:id/password`.
+  `/users/:id/password`, `/users/:id/ways/:way`.
+- The second step of signing in, `/api/v1/sign-in/step` (`signin.ts`, A21, A22).
 - Who asks by a token (`signin.ts`, `accounts.ts`), and what it may do on every request
   that asks a permission (`asker.ts`, A33).
 - The requests about atoms that change something (`changes.ts`): create, update, move,
@@ -193,7 +202,7 @@ They answer only what A35 allows, as the requests of `/me` do. Setting a passwor
 | --- | --- | --- |
 | `GET`, `PUT /api/v1/sign-in/settings` | the settings of sign-in: which ways are on, and the numbers (A44); never a start setting (A47) | `system.get`, `system.edit` on `settings/sign-in` |
 | `GET`, `POST /api/v1/sign-in/providers`, `PUT`, `DELETE /api/v1/sign-in/providers/:id` | the providers | `system.get`, `system.create`, `system.edit`, `system.delete` on `idps` |
-| `GET /api/v1/users/:id/sign-in`, `DELETE /api/v1/users/:id/sessions`, `DELETE /api/v1/users/:id/tokens`, `DELETE /api/v1/users/:id/ways/:way`, `PUT /api/v1/users/:id/password` | another user's sessions, tokens and ways: seen, ended, removed, a password set; with a session (A34) | seeing asks `system.get` on `sign-in`, `sessions` and `tokens`; ending sessions `system.edit` on `sessions`, ending tokens `system.edit` on `tokens`, setting a password `system.edit` on `sign-in`, with proof as A27 asks, of the one who asks |
+| `GET /api/v1/users/:id/sign-in`, `DELETE /api/v1/users/:id/sessions`, `DELETE /api/v1/users/:id/tokens`, `DELETE /api/v1/users/:id/ways/:way`, `PUT /api/v1/users/:id/password` | another user's sessions, tokens and ways: seen, ended, removed, a password set; with a session (A34) | seeing asks `system.get` on `sign-in`, `sessions` and `tokens`; ending sessions `system.edit` on `sessions`, ending tokens `system.edit` on `tokens`, setting a password or removing another's second step `system.edit` on `sign-in`, with proof as A27 asks, of the one who asks |
 
 ## The rules
 
