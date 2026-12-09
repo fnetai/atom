@@ -9,12 +9,13 @@ summary: |
   the seed, and the kernel: atoms, hierarchy and permissions on a store in the process, which
   passes the contract and meets its speed targets with a million atoms. The server starts,
   keeps the key of its store, answers this machine only, says whether it is up, and answers
-  the requests about atoms, reading and changing, as a user signed in with a password, as a
-  program with a token, or as the guest; providers come next. Then types, registry, gateway and running
+  the requests about atoms, reading and changing, as a user signed in with a password or a
+  passkey, as a program with a token, or as the guest; providers come next. Then types, registry, gateway and running
   flows, orchestration, interface.
 
 queries:
   # Questions
+  - "Can I sign in to Atom with a passkey yet?"
   - "Can a web app on another origin use Atom yet?"
   - "Can a program use Atom yet?"
   - "What exists of Atom today?"

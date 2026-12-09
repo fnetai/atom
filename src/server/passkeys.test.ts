@@ -1,7 +1,7 @@
 // A18 to A20, and of A15, A16, A21, A27, A44, W18 what is of passkeys: a device made here,
 // as a browser and its authenticator would answer.
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
@@ -67,10 +67,15 @@ class Device {
   counter = 0;
   /** A device that does not count gives zero every time. */
   counts = true;
+  /** A key whose point is not on its curve, as a broken device might give. */
+  broken = false;
   pair!: CryptoKeyPair;
   user = "";
 
-  constructor(readonly kind: Kind = "ES256") {}
+  constructor(
+    readonly kind: Kind = "ES256",
+    readonly bits = 2048,
+  ) {}
 
   async ready(): Promise<this> {
     const algorithm =
@@ -78,7 +83,7 @@ class Device {
         ? { name: "ECDSA", namedCurve: "P-256" }
         : this.kind === "EdDSA"
           ? { name: "Ed25519" }
-          : { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: Uint8Array.of(1, 0, 1), hash: "SHA-256" };
+          : { name: "RSASSA-PKCS1-v1_5", modulusLength: this.bits, publicExponent: Uint8Array.of(1, 0, 1), hash: "SHA-256" };
     this.pair = (await crypto.subtle.generateKey(algorithm as never, true, ["sign", "verify"])) as CryptoKeyPair;
     return this;
   }
@@ -86,7 +91,7 @@ class Device {
   async cose(): Promise<Map<Value, Value>> {
     const jwk = (await crypto.subtle.exportKey("jwk", this.pair.publicKey)) as Record<string, string>;
     const b = (text: string) => new Uint8Array(Buffer.from(text, "base64url"));
-    if (this.kind === "ES256") return new Map<Value, Value>([[1, 2], [3, -7], [-1, 1], [-2, b(jwk.x!)], [-3, b(jwk.y!)]]);
+    if (this.kind === "ES256") return new Map<Value, Value>([[1, 2], [3, -7], [-1, 1], [-2, this.broken ? new Uint8Array(32).fill(1) : b(jwk.x!)], [-3, b(jwk.y!)]]);
     if (this.kind === "EdDSA") return new Map<Value, Value>([[1, 1], [3, -8], [-1, 6], [-2, b(jwk.x!)]]);
     return new Map<Value, Value>([[1, 3], [3, -257], [-1, b(jwk.n!)], [-2, b(jwk.e!)]]);
   }
@@ -98,9 +103,9 @@ class Device {
   }
 
   /** What `navigator.credentials.create` answers. */
-  async create(options: any, change: { origin?: string; type?: string; rpId?: string; flags?: number } = {}): Promise<any> {
+  async create(options: any, change: { origin?: string; type?: string; rpId?: string; flags?: number; crossOrigin?: boolean } = {}): Promise<any> {
     this.user = Buffer.from(options.user.id, "base64url").toString();
-    const clientDataJSON = Buffer.from(JSON.stringify({ type: change.type ?? "webauthn.create", challenge: options.challenge, origin: change.origin ?? atom.origin, crossOrigin: false }));
+    const clientDataJSON = Buffer.from(JSON.stringify({ type: change.type ?? "webauthn.create", challenge: options.challenge, origin: change.origin ?? atom.origin, crossOrigin: change.crossOrigin ?? false }));
     const attested = Buffer.concat([new Uint8Array(16), Uint8Array.of(this.id.length >> 8, this.id.length & 255), this.id, cbor(await this.cose())]);
     const authData = this.authData(change.rpId ?? options.rp.id, change.flags ?? 0x45, attested);
     const attestationObject = cbor(new Map<Value, Value>([["fmt", "none"], ["attStmt", new Map()], ["authData", authData]]));
@@ -108,9 +113,9 @@ class Device {
   }
 
   /** What `navigator.credentials.get` answers. */
-  async get(options: any, change: { origin?: string; type?: string; rpId?: string; flags?: number; user?: string; signer?: Device } = {}): Promise<any> {
+  async get(options: any, change: { origin?: string; type?: string; rpId?: string; flags?: number; user?: string; signer?: Device; crossOrigin?: boolean } = {}): Promise<any> {
     this.counter++;
-    const clientDataJSON = Buffer.from(JSON.stringify({ type: change.type ?? "webauthn.get", challenge: options.challenge, origin: change.origin ?? atom.origin }));
+    const clientDataJSON = Buffer.from(JSON.stringify({ type: change.type ?? "webauthn.get", challenge: options.challenge, origin: change.origin ?? atom.origin, ...(change.crossOrigin ? { crossOrigin: true } : {}) }));
     const authenticatorData = this.authData(change.rpId ?? options.rpId, change.flags ?? 0x05);
     const signer = change.signer ?? this;
     const signed = Buffer.concat([authenticatorData, sha256(clientDataJSON)]);
@@ -207,8 +212,14 @@ describe("server: passkeys", () => {
     expect(value).toEqual(new Map<unknown, unknown>([[1, 2], [-7, "text"], ["bytes", Uint8Array.of(1, 2, 3)], ["list", [1, -1, 300, 70000]]]) as never);
     expect(decode(Uint8Array.of(0xf5)).value).toBe(true);
     // What is cut short, runs on after its end, nests too deep, or is not as WebAuthn writes, is refused.
-    for (const bad of [Uint8Array.of(0x43, 1, 2), Uint8Array.of(0x01, 0x02), new Uint8Array(20).fill(0x81), Uint8Array.of(0xc0, 0x01), Uint8Array.of(0x5f)]) {
-      expect(() => decodeAll(bad)).toThrow();
+    for (const bad of [Uint8Array.of(0x43, 1, 2), Uint8Array.of(0x01, 0x02), new Uint8Array(20).fill(0x81), Uint8Array.of(0xc0, 0x01), Uint8Array.of(0x5f), Uint8Array.of(0x61, 0xff)]) {
+      let thrown: unknown;
+      try {
+        decodeAll(bad);
+      } catch (error) {
+        thrown = error;
+      }
+      expect((thrown as { code?: string }).code).toBe("input.invalid");
     }
     const raw = new Uint8Array(64).fill(7);
     raw[0] = 0x80;
@@ -291,6 +302,8 @@ describe("server: passkeys", () => {
       ["user not present", { flags: 0x04 }],
       ["another key", { signer: stranger }],
       ["another user", { user: ids["other@atom.test"]! }],
+      ["no user", { user: "" }],
+      ["from a frame of another origin", { crossOrigin: true }],
     ] as const) {
       from = `127.0.54.${++tests}`;
       expect([what, (await passkeySignIn(device, change)).status]).toEqual([what, 401]);
@@ -309,6 +322,27 @@ describe("server: passkeys", () => {
     expect((await addPasskey(session, still)).status).toBe(201);
     expect((await passkeySignIn(still)).status).toBe(200);
     expect((await passkeySignIn(still)).status).toBe(200);
+    // A device that counted gives zero no more: a counter kept, then zero, is refused.
+    still.counts = true;
+    still.counter = 0;
+    expect((await passkeySignIn(still)).status).toBe(200);
+    still.counts = false;
+    from = "127.0.57.1";
+    expect((await passkeySignIn(still)).status).toBe(401);
+    // A passkey removed while its answer was checked gives no session.
+    const racing = await new Device().ready();
+    expect((await addPasskey(session, racing, "racing")).status).toBe(201);
+    const verify = crypto.subtle.verify.bind(crypto.subtle);
+    const removed = spyOn(crypto.subtle, "verify").mockImplementation(async (...args: Parameters<typeof crypto.subtle.verify>) => {
+      const kept = kernel.byUrn(`passkey/${createHash("sha256").update(racing.id).digest("hex")}`);
+      if (kept !== null) kernel.remove(kept.id);
+      return verify(...args);
+    });
+    try {
+      expect((await passkeySignIn(racing)).status).toBe(401);
+    } finally {
+      removed.mockRestore();
+    }
     // A passkey Atom does not keep.
     expect((await passkeySignIn(stranger)).status).toBe(401);
     // A passkey only in a user's folder under sign-in: one planted elsewhere, or for what is no user, is none.
@@ -341,16 +375,40 @@ describe("server: passkeys", () => {
     expect(options.body.authenticatorSelection).toMatchObject({ residentKey: "required", userVerification: "required" });
     expect(options.body.rp).toEqual({ id: "localhost", name: "Atom" });
     expect(options.body.pubKeyCredParams.map((p: { alg: number }) => p.alg)).toEqual([-7, -8, -257]);
+    // 32 bytes from the system's generator, in base64url.
+    expect(Buffer.from(options.body.challenge, "base64url").length).toBe(32);
     const made = await device.create(options.body);
-    // Another session, even of another user, cannot answer it.
-    expect((await ask("POST", "/api/v1/me/ways/passkey", { session: other, body: made })).status).toBe(401);
+    // Another session, of this user or of another, cannot answer it.
+    const mine = await signIn("other@atom.test");
+    expect((await ask("POST", "/api/v1/me/ways/passkey", { session: mine, body: made })).status).toBe(401);
+    const again0 = await ask("POST", "/api/v1/me/ways/passkey/options", { session, body: { current: PASSWORD } });
+    expect((await ask("POST", "/api/v1/me/ways/passkey", { session: other, body: await device.create(again0.body) })).status).toBe(401);
     // Spent by that try.
     expect((await ask("POST", "/api/v1/me/ways/passkey", { session, body: made })).status).toBe(401);
+    // A name of 1 to 100 characters; one not given is "a passkey".
+    for (const name of ["", " ", "x".repeat(101), 7]) {
+      const named = await ask("POST", "/api/v1/me/ways/passkey/options", { session, body: { current: PASSWORD } });
+      expect(await ask("POST", "/api/v1/me/ways/passkey", { session, body: { ...(await (await new Device().ready()).create(named.body)), name } })).toMatchObject({ status: 400, body: { error: "input.invalid" } });
+    }
+    // A key that cannot be read, and an answer longer than is taken: input.invalid.
+    const broken = await new Device().ready();
+    broken.broken = true;
+    const brokenOptions = await ask("POST", "/api/v1/me/ways/passkey/options", { session, body: { current: PASSWORD } });
+    expect(await ask("POST", "/api/v1/me/ways/passkey", { session, body: await broken.create(brokenOptions.body) })).toMatchObject({ status: 400, body: { error: "input.invalid" } });
+    expect(await ask("POST", "/api/v1/me/ways/passkey", { session, body: { response: { clientDataJSON: "A".repeat(22_001) } } })).toMatchObject({ status: 400, body: { error: "input.invalid" } });
     expect((await addPasskey(session, device)).status).toBe(201);
     // The same device's passkey again is one Atom keeps already; and the device is told which it has.
     const twice = await ask("POST", "/api/v1/me/ways/passkey/options", { session, body: { current: PASSWORD } });
     expect(twice.body.excludeCredentials.map((c: { id: string }) => c.id)).toContain(b64(device.id));
     expect(await ask("POST", "/api/v1/me/ways/passkey", { session, body: await device.create(twice.body) })).toMatchObject({ status: 400, body: { error: "input.invalid" } });
+    // Text that is not UTF-8 in what the device answers, and an RS256 key weaker than 2048 bits: input.invalid.
+    const garbled = await ask("POST", "/api/v1/me/ways/passkey/options", { session, body: { current: PASSWORD } });
+    const answer = await (await new Device().ready()).create(garbled.body);
+    answer.response.attestationObject = b64(Uint8Array.of(0xa1, 0x62, 0xff, 0xfe, 0x00));
+    expect(await ask("POST", "/api/v1/me/ways/passkey", { session, body: answer })).toMatchObject({ status: 400, body: { error: "input.invalid" } });
+    const weak = await new Device("RS256", 1024).ready();
+    const weakOptions = await ask("POST", "/api/v1/me/ways/passkey/options", { session, body: { current: PASSWORD } });
+    expect(await ask("POST", "/api/v1/me/ways/passkey", { session, body: await weak.create(weakOptions.body) })).toMatchObject({ status: 400, body: { error: "input.invalid" } });
     // From another origin, or for another relying party, or without the user verified: refused.
     for (const change of [{ origin: "https://elsewhere.example" }, { rpId: "elsewhere.example" }, { flags: 0x41 }]) {
       const fresh = await new Device().ready();
@@ -386,8 +444,15 @@ describe("server: passkeys", () => {
     expect((await passkeySignIn(offDevice)).status).toBe(401);
     kernel.update(user.id, { doc: user.doc });
     expect((await passkeySignIn(offDevice)).status).toBe(200);
-    // An administrator removes another's passkey, with its own proof.
+    // A28: a new password ends no passkey, and says those added since the password before.
     const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
+    setSystemTime(new Date(Date.now() + 1000));
+    const reset = await ask("PUT", `/api/v1/users/${user.id}/password`, { session: admin, body: { password: PASSWORD, current: ADMIN_PASSWORD } });
+    expect(reset.body.passkeys.map((p: { name: string }) => p.name)).toEqual(["my laptop"]);
+    expect((await passkeySignIn(offDevice)).status).toBe(200);
+    const again = await ask("PUT", `/api/v1/users/${user.id}/password`, { session: admin, body: { password: PASSWORD, current: ADMIN_PASSWORD } });
+    expect(again.body.passkeys).toEqual([]);
+    // An administrator removes another's passkey, with its own proof.
     const theirs = (await ask("GET", `/api/v1/users/${user.id}/sign-in`, { session: admin })).body.ways.find((w: { kind: string }) => w.kind === "passkey").id;
     expect((await ask("DELETE", `/api/v1/users/${user.id}/ways/${theirs}`, { session: admin, body: { current: ADMIN_PASSWORD } })).body).toEqual({ removed: true });
     expect((await passkeySignIn(offDevice)).status).toBe(401);
@@ -419,12 +484,41 @@ describe("server: passkeys", () => {
       expect(await ask("POST", "/api/v1/sign-in/passkey", { body: {} })).toMatchObject({ status: 403, body: { error: "sign_in.way_off" } });
       const session = await signIn("keys@atom.test");
       expect(await ask("POST", "/api/v1/me/ways/passkey/options", { session, body: { current: PASSWORD } })).toMatchObject({ status: 403, body: { error: "sign_in.way_off" } });
+      expect(await ask("POST", "/api/v1/me/ways/passkey", { session, body: {} })).toMatchObject({ status: 403, body: { error: "sign_in.way_off" } });
     } finally {
       kernel.update(settings.id, { doc: settings.doc });
     }
     expect(await ask("POST", "/api/v1/sign-in/passkey/challenge", { body: {}, headers: { "x-forwarded-for": "192.0.2.20" } })).toMatchObject({ status: 403, body: { error: "sign_in.way_off" } });
     const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
     expect(await ask("POST", "/api/v1/atoms", { session: admin, body: { parent_id: null, doc: { name: "planted", type: "atom.folder" }, urn: "passkey/abc" } })).toMatchObject({ status: 400, body: { error: "atom.urn_invalid" } });
+  });
+
+  test("A20 where Atom's origin is an IP address, passkeys are not offered", async () => {
+    const free = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
+    const port = free.port!;
+    free.stop(true);
+    const bare = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: String(port), ATOM_ORIGIN: `http://127.0.0.1:${port}` }), log, { terminal: false });
+    try {
+      const asked = await fetch(`http://127.0.0.1:${port}/api/v1/sign-in/passkey/challenge`, { method: "POST", headers: { host: `127.0.0.1:${port}`, origin: `http://127.0.0.1:${port}`, "content-type": "application/json" }, body: "{}" });
+      expect([asked.status, await asked.json()]).toEqual([403, { error: "sign_in.way_off" }]);
+    } finally {
+      await bare.stop();
+    }
+  });
+
+  test("A18 at most ten challenges of one user wait to add a passkey", async () => {
+    atom.gate.challenges.clear();
+    const session = await signIn("keys@atom.test");
+    const given: string[] = [];
+    for (let i = 0; i < 11; i++) {
+      from = `127.0.58.${i + 1}`;
+      given.push((await ask("POST", "/api/v1/me/ways/passkey/options", { session, body: { current: PASSWORD } })).body.challenge);
+    }
+    const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+    expect(atom.gate.challenges.size).toBe(10);
+    expect(atom.gate.challenges.has(digest(given[0]!))).toBe(false);
+    expect(atom.gate.challenges.has(digest(given[10]!))).toBe(true);
+    atom.gate.challenges.clear();
   });
 
   test("A18 at most ten challenges of one address wait, and ten thousand in all", async () => {

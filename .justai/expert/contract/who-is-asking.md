@@ -20,6 +20,12 @@ summary: |
 
 queries:
   # Questions
+  - "Sign in to Atom with a passkey"
+  - "Remove a passkey"
+  - "I lost the device that has my passkey"
+  - "Which passkey algorithms does Atom take? ES256 EdDSA RS256"
+  - "Does a passkey sign-in need the second step?"
+  - "Does Atom check passkey attestation?"
   - "How do I add a passkey to Atom?"
   - "What is the atom-known cookie?"
   - "I get sign_in.too_many with the right password"
@@ -107,6 +113,12 @@ queries:
   - "Switch a user off"
 
   # Symptoms
+  - "atom-passkey-<port>"
+  - "__Host-atom-passkey"
+  - "passkey/ urn"
+  - "SecurityError on http://127.0.0.1"
+  - "signature counter does not grow"
+  - "input.invalid when adding a passkey"
   - "sign_in.refused"
   - "sign_in.too_many"
   - "sign_in.step_required"
@@ -132,7 +144,7 @@ The rules are here first, and their tests come with the code (`how-is-a-change-m
 They are written against the server, not against `Model`: a test starts Atom and asks it by
 HTTP, as a browser or a program would. Built so far, and tested in `src/server/*.test.ts`:
 how Atom starts and whom it answers, A37, A40, A41, A45, A47 and A52; of A42 the origin and
-its default (the relying party of passkeys and where providers send a user back come with
+its default and the relying party of passkeys (where providers send a user back comes with
 them); of A43 where Atom may listen, and that plain `http` from elsewhere takes tokens and
 no session. A user made, changed or removed by a request about atoms keeps A3, A5 and A48
 to A50 (`changes.ts`): its membership of `authenticated`, its directory and the grants in
@@ -145,7 +157,7 @@ built (`steps.ts`, `signin.ts`, `yours.ts`, `accounts.ts`, `secrets.ts`): A21 bu
 passkeys, A22, of A27 and A44 what is of the second step, and of A36 the sealing of an
 app's secret. A16 is built but for providers (`signin.ts`, `yours.ts`).
 Passkeys are built (`passkeys.ts`, `cbor.ts`, `signin.ts`, `yours.ts`): A18 to A20, and
-of A21 that a passkey is both steps. Providers are designed, not built; of A43, what plain `http` from elsewhere
+of A15, A16, A21, A43 and A44 what is of passkeys. Providers are designed, not built; of A43, what plain `http` from elsewhere
 refuses is built. How to start it is in `../how-do-i-start-atom.md`.
 
 ### How it is kept
@@ -171,8 +183,10 @@ refuses is built. How to start it is in `../how-do-i-start-atom.md`.
   added is `totp-pending` until a code of it confirms it. Its recovery codes are the atom
   `recovery`, of type `atom.user.recovery`, holding the digests of those not yet used.
 - A passkey is an `atom.user.passkey` in the user's folder under `sign-in`, whose urn is
-  `passkey/<the SHA-256 of the id its device gives it, in hex>`; it holds its public key, its
-  algorithm, its counter, its name, when it was made and last used. Nothing in it signs.
+  `passkey/<the SHA-256 of the id its device gives it, in hex>` and whose name is `passkey-`
+  and the first 16 hex digits of that digest; it holds the id itself (in base64url, so that
+  a device is told which it has), its public key, its algorithm, its counter, its name, when
+  it was made and last used. Nothing in it signs.
 - The setup code, the counts of tries (A15), the sign-ins waiting for their second step
   (A21) and the challenges of passkeys (A18) are kept in the process: a new start gives a new code, begins the counts again, and
   forgets what was waiting.
@@ -240,9 +254,18 @@ as a member of `authenticated` (A3).
 
 | Rule | |
 | --- | --- |
-| A18 | **A passkey signs in without a name and without a password.** Only passkeys that the device can find by itself are used, so nothing is asked that tells whether a user exists: a challenge to sign in names no passkey. A challenge is 32 bytes from the system's generator, good once and for five minutes; to sign in it is bound to the browser that asked for it by a cookie (`atom-passkey-<port>`, or `__Host-atom-passkey` over TLS, `HttpOnly`, `Secure`, `SameSite=Strict`), and to add a passkey to the user and the session that asked for it, with proof (A27). At most ten challenges of one address or user, and ten thousand in all, wait at once: past that, the one that waited longest goes. A passkey is found by the id its device gives it, kept once (a second of the same device is `input.invalid`), and the user the device names has to be the one Atom keeps it for. |
+| A18 | **A passkey signs in without a name and without a password.** Only passkeys that the device can find by itself are used, so nothing is asked that tells whether a user exists: a challenge to sign in names no passkey. A challenge is 32 bytes from the system's generator, good once and for five minutes; to sign in it is bound to the browser that asked for it by a cookie (`atom-passkey-<port>`, or `__Host-atom-passkey` over TLS, `HttpOnly`, `Secure`, `SameSite=Strict`), and to add a passkey to the user and the session that asked for it, with proof (A27). At most ten challenges of one address or user, and ten thousand in all, wait at once: past that, the one that waited longest goes. The session it makes says it began by `passkey`. A passkey is found by the id its device gives it, kept once (an id Atom keeps already is `input.invalid`; the options name the user's ids, so that its devices make no second), and the user the device names, which a passkey a device finds by itself always names, has to be the one Atom keeps it for. |
 | A19 | **A passkey is checked as WebAuthn says.** The origin and the relying party come from the settings, never from the request; the user is present and verified by the device; the signature, ES256, EdDSA (Ed25519) or RS256, is checked against the key Atom kept; a counter that is not zero has to grow, and a counter of zero, kept and given, is taken as a device that does not count. An attestation is not asked for and not trusted: the key is the user's because the user, signed in, made it. |
 | A20 | **Passkeys are offered only where Atom's origin is a name.** `https://<name>`, or `http://localhost`; never an IP address, where browsers make no passkey (the WebAuthn standard refuses one as a domain). |
+
+A user adds a passkey with `POST /api/v1/me/ways/passkey/options` (with its password as
+proof), gives what it answers to `navigator.credentials.create`, and sends the device's
+answer to `POST /api/v1/me/ways/passkey`. It then signs in with
+`POST /api/v1/sign-in/passkey/challenge` and the answer of `navigator.credentials.get` to
+`POST /api/v1/sign-in/passkey`, with no name and no password, and no second step. A passkey
+is removed with proof, by its user (`DELETE /api/v1/me/ways/:id`) or by an administrator
+(`DELETE /api/v1/users/:id/ways/:way`), for one who lost the device. The requests are in
+`the-api.md`.
 
 ## The second step
 
@@ -273,8 +296,8 @@ requests are in `the-api.md`; what an only administrator who lost both can do is
 
 | Rule | |
 | --- | --- |
-| A27 | **What changes how a user signs in carries proof in the same request.** Setting a password, adding or removing a way or a second step, making a token, and linking a provider carry the current password, a passkey, or the second step; a session alone is not enough, because on this machine other servers receive the cookie (A10). Ending a session or a token takes none. Without it: `sign_in.again`. A wrong proof counts under A15 with the tries of signing in as the one who asks, and by its address. For a user with a second step, the proof is what signs it in: the password and a code of the step (`code`), which is taken as A22 says. A passkey as proof is not taken yet: the password is. |
-| A28 | **A new password ends the user's other sessions.** Tokens stay, so that a program does not stop because a person changed a password; the answer lists the tokens made since the password before. A sign-in whose password changed while it was checked gets no session, and writes nothing back. An administrator who sets their own password keeps the session they asked with. |
+| A27 | **What changes how a user signs in carries proof in the same request.** Setting a password, adding or removing a way or a second step, making a token, and linking a provider carry what signs the user in: its current password, and a code of its second step when it has one; a session alone is not enough, because on this machine other servers receive the cookie (A10). Ending a session or a token takes none. Without it: `sign_in.again`. A wrong proof counts under A15 with the tries of signing in as the one who asks, and by its address. For a user with a second step, the proof is what signs it in: the password and a code of the step (`code`), which is taken as A22 says. A passkey as proof is not built yet (`open-questions.md`). To add a passkey, the proof goes with the request for its options, and binds the challenge its device answers (A18). |
+| A28 | **A new password ends the user's other sessions.** Tokens stay, so that a program does not stop because a person changed a password; passkeys stay too; the answer lists the tokens made, and the passkeys added, since the password before. A sign-in whose password changed while it was checked gets no session, and writes nothing back. An administrator who sets their own password keeps the session they asked with. |
 | A29 | **One request ends every session and every token of the user.** It answers how many of each it ended. |
 
 ## Seeing what is yours
@@ -297,7 +320,7 @@ requests are in `the-api.md`; what an only administrator who lost both can do is
 
 | Rule | |
 | --- | --- |
-| A35 | **Nothing secret leaves.** What is in `sign-in`, `sessions`, `tokens` and `idps` is never answered as it is, and no list or subtree shows it: a session is shown as when and how, a token as its name, what it may do, when it was made, last used and ends, a way as that it is there (and recovery codes as how many are left), a provider without its secret. No secret, and no name that was typed into a sign-in that failed, is in a log or a failure, but for the handle of a second step that `sign_in.step_required` gives the browser that holds its cookie (A21), which is not logged. A snapshot of all atoms (ST8) leaves out what is in those four folders. |
+| A35 | **Nothing secret leaves.** What is in `sign-in`, `sessions`, `tokens` and `idps` is never answered as it is, and no list or subtree shows it: a session is shown as when and how, a token as its name, what it may do, when it was made, last used and ends, a way as that it is there (recovery codes as how many are left, a passkey with its name and when it was last used), a provider without its secret. No secret, and no name that was typed into a sign-in that failed, is in a log or a failure, but for the handle of a second step that `sign_in.step_required` gives the browser that holds its cookie (A21), which is not logged. A snapshot of all atoms (ST8) leaves out what is in those four folders. |
 | A36 | **What only has to be compared is a digest; what has to be read back is sealed.** A password, a token, a recovery code: a hash or a digest. The secret of an authenticator app and a provider's client secret: AES-256-GCM with a key made of the key of the installation for sealing alone, bound to the atom and the field it is for, so that a sealed value copied to another atom does not open there. |
 | A37 | **The key of the installation is not in the store.** 32 bytes from the system's generator. From `ATOM_KEY` (64 hex digits), which Atom takes out of its environment once read; or from the file `<name of the store file>-<the first 16 hex digits of the SHA-256 of its folder>.key` in `$XDG_CONFIG_HOME/atom`, or `~/.config/atom` when that is not set, which only its owner can read, unless the settings name another file. A store in memory has a key in memory only. Everything Atom starts is given its environment by Atom, never the one Atom has. |
 

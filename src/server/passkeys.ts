@@ -87,7 +87,14 @@ function keyOf(cose: Map<Cbor, Cbor>): PasskeyKey {
   };
   if (alg === -7 && cose.get(1) === 2 && cose.get(-1) === 1) return { alg, jwk: { kty: "EC", crv: "P-256", x: bytes(-2), y: bytes(-3) } };
   if (alg === -8 && cose.get(1) === 1 && cose.get(-1) === 6) return { alg, jwk: { kty: "OKP", crv: "Ed25519", x: bytes(-2) } };
-  if (alg === -257 && cose.get(1) === 3) return { alg, jwk: { kty: "RSA", n: bytes(-1), e: bytes(-2) } };
+  if (alg === -257 && cose.get(1) === 3) {
+    // RS256 with a modulus of 2048 bits or more and the exponent 65537: nothing weaker is kept.
+    const n = cose.get(-1);
+    if (!(n instanceof Uint8Array) || (n.length > 0 && n[0] === 0 ? n.length - 1 : n.length) * 8 < 2048 || n.length > 1025 || bytes(-2) !== "AQAB") {
+      throw new AtomError("input.invalid", "an RS256 passkey takes a modulus of 2048 to 8192 bits and the exponent 65537");
+    }
+    return { alg, jwk: { kty: "RSA", n: bytes(-1), e: bytes(-2) } };
+  }
   throw new AtomError("input.invalid", "a passkey of an algorithm Atom does not take: ES256, EdDSA or RS256");
 }
 
@@ -120,7 +127,10 @@ export async function usedPasskey(answer: { clientDataJSON: Uint8Array; authenti
   const found = authenticatorData(answer.authenticatorData, relyingPartyOf(origin));
   const signed = Buffer.concat([answer.authenticatorData, createHash("sha256").update(answer.clientDataJSON).digest()]);
   const signature = Buffer.from(key.alg === -7 ? rawOf(answer.signature) : answer.signature);
-  const held = await crypto.subtle.verify(verifying(key.alg), await importOf(key), signature, signed).catch(() => false);
+  // A key that cannot be read, as of a store that was damaged, is a signature that does not hold.
+  const held = await importOf(key)
+    .then(imported => crypto.subtle.verify(verifying(key.alg), imported, signature, signed))
+    .catch(() => false);
   if (!held) throw refused();
   return found.counter;
 }
@@ -128,8 +138,7 @@ export async function usedPasskey(answer: { clientDataJSON: Uint8Array; authenti
 function importOf(key: PasskeyKey): Promise<CryptoKey> {
   const algorithm =
     key.alg === -7 ? { name: "ECDSA", namedCurve: "P-256" } : key.alg === -8 ? { name: "Ed25519" } : { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };
-  // The JWK is checked by WebCrypto itself; Bun types it as the DOM does, which this project does not load.
-  return (crypto.subtle.importKey as (format: "jwk", key: object, algorithm: object, extractable: boolean, uses: string[]) => Promise<CryptoKey>)("jwk", key.jwk, algorithm, false, ["verify"]);
+  return crypto.subtle.importKey("jwk", key.jwk, algorithm, false, ["verify"]);
 }
 
 function verifying(alg: Algorithm): Parameters<typeof crypto.subtle.verify>[0] {

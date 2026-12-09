@@ -289,8 +289,8 @@ export function signInRoutes(gate: Gate, asking: (req: Request) => Asker = req =
         if (entry.browser === undefined || browser === null || !same(digestOf(browser), entry.browser)) throw new AtomError("sign_in.refused");
         const found = kernel.reading(() => passkeyOf(kernel, bytesOf(body.rawId ?? body.id)));
         if (found === null) throw new AtomError("sign_in.refused");
-        // A18: the device says whose passkey it is; it has to be the user Atom keeps it for.
-        if (response.userHandle !== undefined && response.userHandle !== null && Buffer.from(bytesOf(response.userHandle)).toString() !== found.user.id) throw new AtomError("sign_in.refused");
+        // A18: a passkey the device finds by itself says whose it is; it has to be the user Atom keeps it for.
+        if (Buffer.from(bytesOf(response.userHandle ?? "")).toString() !== found.user.id) throw new AtomError("sign_in.refused");
         const counter = await usedPasskey({ clientDataJSON, authenticatorData: bytesOf(response.authenticatorData), signature: bytesOf(response.signature) }, gate.origin, found.key);
         const answered = signedIn(gate, found.user.id, "passkey", 200, () => {
           // A4: the user, and the passkey, read again where the session is made.

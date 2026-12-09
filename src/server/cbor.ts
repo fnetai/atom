@@ -35,7 +35,12 @@ export function decode(bytes: Uint8Array, at = 0, depth = 0): { value: Cbor; nex
     case 3: {
       if (next + length > bytes.length) throw bad("cut short");
       const piece = bytes.subarray(next, next + length);
-      return { value: major === 2 ? new Uint8Array(piece) : new TextDecoder("utf-8", { fatal: true }).decode(piece), next: next + length };
+      if (major === 2) return { value: new Uint8Array(piece), next: next + length };
+      try {
+        return { value: new TextDecoder("utf-8", { fatal: true }).decode(piece), next: next + length };
+      } catch {
+        throw bad("text that is not UTF-8");
+      }
     }
     case 4: {
       const items: Cbor[] = [];

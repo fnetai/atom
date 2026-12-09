@@ -302,16 +302,20 @@ export function yourRoutes(gate: Gate): Routes {
  * A28: a new password ends the user's other sessions, `keep` (the digest of one) kept; tokens
  * stay, and the answer lists those made since the password before.
  */
-function newPassword(kernel: Kernel, user: Id, hash: string, keep: string | null): { ended: number; tokens: { id: Id; name: unknown; made: unknown }[] } {
+function newPassword(kernel: Kernel, user: Id, hash: string, keep: string | null) {
   const before = folderOf(kernel, "sign-in", user, false);
   const was = before === null ? null : kernel.child(before.id, "password");
   const since = was === null ? -Infinity : Date.parse(String(was.doc.at));
+  // A28, A18: and the passkeys added since, which a new password does not end either.
+  const passkeys = (before === null ? [] : kernel.children(before.id, { limit: 1000 }).atoms)
+    .filter(way => way.type === PASSKEY && !(Date.parse(String(way.doc.at)) < since))
+    .map(way => ({ id: way.id, name: way.doc.label, at: way.doc.at }));
   keepPassword(kernel, user, hash);
   const ended = endAll(kernel, user, keep, "a new password");
   const tokens = tokensOf(kernel, user)
     .filter(token => !(Date.parse(String(token.made)) < since))
     .map(token => ({ id: token.id, name: token.name, made: token.made }));
-  return { ended, tokens };
+  return { ended, tokens, passkeys };
 }
 
 /**
