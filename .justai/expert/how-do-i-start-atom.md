@@ -145,8 +145,9 @@ too, as `Host` carries it: `ATOM_ORIGIN=https://atom.example.org` and
 from one of those addresses, to which the front server has to add the address it was asked
 from (as `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for` does); and `ATOM_ORIGIN` the
 origin a browser's change has to come from (W11) and the name of the session cookie (A10).
-What `ATOM_ORIGINS` decides comes with other origins (W13): no answer carries
-`Access-Control-*` yet; it is read and checked, and Atom does not start when it cannot be.
+`ATOM_ORIGINS` names the other origins whose pages may read Atom's answers (W13), as a
+browser sends them (`https://app.example.org`): each is told so by its own name, never with
+the cookie, so a page there asks with a token (A31); Atom does not start when one cannot be.
 
 ## The key of the installation
 

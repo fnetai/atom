@@ -18,6 +18,9 @@ summary: |
 
 queries:
   # Questions
+  - "CORS"
+  - "Let a web app on another origin call Atom"
+  - "Access-Control-Allow-Origin"
   - "POST /api/v1/sign-in/step"
   - "401 sign_in.step_required"
   - "/api/v1/me/ways/app"
@@ -119,9 +122,8 @@ by HTTP.
 Built so far, in `src/server/`:
 
 - `GET /health` (W19), the failures answered before a request is looked at (W5, below), and
-  how every answer looks (W22); of W13, that `*` and `null` are never named (the start
-  settings refuse them). Other origins are not let in yet: no answer carries
-  `Access-Control-*`.
+  how every answer looks (W22); other origins let in by the start settings, and never
+  with the cookie (W13, `serve.ts`).
 - The requests about atoms that read (`atoms.ts`): an atom by its id, a child, a root, by
   its urn; the children, the roots and a subtree as the user; `can` (W1 to W4, W7, W8's
   `ETag`, W14).
@@ -220,7 +222,7 @@ They answer only what A35 allows, as the requests of `/me` do. Setting a passwor
 | W10 | **Who asks is found first.** A request with a session or a token that ended or is unknown is answered so (`401 session.ended`, `session.unknown`, `token.ended`, `token.unknown`), whatever request of the API it asks (a path that is no request is `404 path.unknown`); none of them is answered as the guest. The requests that make a session (password, step, passkey, a provider's return, setup) do not read the session cookie. |
 | W11 | **A browser's change asked with a session is Atom's own.** A request that changes something with a session cookie, and says where it comes from (`Origin`, or when it has none `Sec-Fetch-Site`), has to say Atom's origin from the settings (`same-origin`); one that says neither is a program's, as a browser says it of every request that changes something across sites. It also has to carry the guard Atom gave that session (`X-Atom-Guard`); otherwise `403 request.forged`. A request without a session (the guest, a bearer token) needs neither: it carries nothing of anyone's to forge. |
 | W12 | **A request that makes a session is Atom's own too.** The requests of signing in check the origin as W11 does, take only `Content-Type: application/json`, and a provider's return is taken only by the browser that left. A request that says neither `Origin` nor `Sec-Fetch-Site` is taken as a program's: this weakens the first sentence on purpose, so that a program on this machine can set up Atom, and costs nothing from a browser, which says one of them of every request it sends across sites, and which cannot send JSON across sites without asking first. |
-| W13 | **Other origins are let in by the start settings.** No other origin may read an answer unless the start settings name it (A47); `*`, `null` and Atom's own origin are never named. A named origin never gets to send the cookie. |
+| W13 | **Other origins are let in by the start settings.** No other origin may read an answer unless the start settings name it (A47); `*`, `null` and Atom's own origin are never named. A named origin never gets to send the cookie. An answer to a request whose `Origin` the settings name says so by that name (`Access-Control-Allow-Origin`, never `*`), with `ETag` and `Retry-After` readable, and never `Access-Control-Allow-Credentials`, so that a browser sends no cookie with it and reads no answer to one; every answer says it differs by `Origin` (`Vary`). A browser's question before a request (`OPTIONS`) is answered for a named origin and a path that is a request: `204`, the methods of that path, the headers `authorization`, `content-type` and `if-match`, for ten minutes. For an origin the settings do not name, it is answered as a method the path does not take (`405 method.unknown`), and no answer to such an origin carries `Access-Control-*`. |
 | W14 | **The secret folders are out of reach.** No request about atoms names an atom at or below `sign-in`, `sessions`, `tokens` or `idps` as its atom, its parent or the place of a move, nor a grant list named for one; what is in them is reached only by the requests of signing in and of looking after it, which answer what A35 allows. |
 | W15 | **A request can ask who it is.** `GET /api/v1/me` answers the user; for a token also its id, its name, its end, its permissions, and the atoms it is bound to, by id, and by name only where the user may read them now. For the guest it says so. |
 | W16 | **A grant list keeps its name and its place.** The kernel keeps it (P16): a grant list is made only under `rbac` and a grant only in a list, a list keeps its name, neither is moved or made by a change of type. Making a grant list asks for `atom.share` on the atom it is named for; making, changing or removing a grant asks for `atom.share` on the atom of its list. Removing a grant list asks for `atom.share` on the atom it is named for. Who may read the atom of a list is answered about the list and its grants, in a change, as about that atom; reading them is asked of themselves. A grant gives no more than the one who makes or changes it holds on the atom of its list: whoever makes it, gives it another role, or points it at another user or group, is asked for every permission of that role there, and only then; so sharing an atom is not owning it. Under `rbac` there are grant lists and nothing else, made there and never moved there (`409 grant.fixed`). |
