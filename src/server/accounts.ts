@@ -74,7 +74,8 @@ export function passwordOf(kernel: Kernel, user: Id): string | null {
  * nothing, and is refused all the same.
  */
 export async function passwordHolds(key: Uint8Array, hash: string | null, password: string): Promise<boolean> {
-  const held = await Bun.password.verify(keyed(key, "password", password), hash ?? (await nothingToCheck()));
+  // A hash that cannot be read, as of a store that was damaged, is no password that holds.
+  const held = await Bun.password.verify(keyed(key, "password", password), hash ?? (await nothingToCheck())).catch(() => false);
   return held && hash !== null;
 }
 

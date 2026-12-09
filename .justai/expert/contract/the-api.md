@@ -11,8 +11,9 @@ summary: |
   on every atom the operation touches; grant lists keep their names and places; an atom the
   user may not see is answered like one that is not there; a failure is answered with its
   name; every answer is JSON that no cache keeps. Rules W1 to W23: GET /health and how an
-  answer and a failure look are built, and the requests about atoms, reading and changing;
-  signing in is designed and not built yet.
+  answer and a failure look are built, the requests about atoms, reading and changing, and
+  setting up and signing in with a password; the other ways to sign in and tokens are
+  designed and not built yet.
 
 queries:
   # Questions
@@ -59,6 +60,9 @@ queries:
   - "Make a user over HTTP"
   - "Sign in with a password over HTTP"
   - "X-Atom-Guard"
+  - "POST /api/v1/sign-out"
+  - "Sign out of Atom"
+  - "429 sign_in.too_many Retry-After"
   - "403 request.forged"
   - "401 session.ended"
   - "src/server/changes.ts"
@@ -72,11 +76,9 @@ queries:
   # Symptoms
   - "404 for an atom that is there"
   - "412 atom.changed"
-  - "401 session.ended"
   - "401 token.ended"
   - "401 token.unknown"
   - "403 permission.denied"
-  - "403 request.forged"
   - "413 atom.too_large"
   - "429 sign_in.too_many"
   - "421 request.misdirected"
@@ -104,8 +106,8 @@ Built so far, in `src/server/`:
   settings refuse them). Other origins are not let in yet: no answer carries
   `Access-Control-*`.
 - The requests about atoms that read (`atoms.ts`): an atom by its id, a child, a root, by
-  its urn; the children, the roots and a subtree as the user; `can`; `/me` (W1 to W4, W7,
-  W8's `ETag`, W14, W15 for the guest).
+  its urn; the children, the roots and a subtree as the user; `can` (W1 to W4, W7, W8's
+  `ETag`, W14).
 - Setting up, signing in with a password, signing out, and who asks by a session
   (`signin.ts`): W10 to W12, W15 with a session (its `session` and its `guard`).
 - The requests about atoms that change something (`changes.ts`): create, update, move,
@@ -159,7 +161,7 @@ false, also asks for `system.create` on its parent.
 | `POST /api/v1/sign-in/step` | the handle and a code; a session | A21, A22 |
 | `POST /api/v1/sign-in/passkey/challenge`, `POST /api/v1/sign-in/passkey` | a challenge, then a passkey's answer; a session | A18 to A20 |
 | `GET /api/v1/sign-in/provider/:id`, `GET /api/v1/sign-in/provider/:id/return` | off to a provider and back; a session | A23 to A26 |
-| `POST /api/v1/sign-out` | ends this session, and clears the cookie | A7 |
+| `POST /api/v1/sign-out` | ends this session, and clears the cookie; with the guard (W11) | A7 |
 | `POST /api/v1/setup` | `{ code, name, password }`: the first user, or a password again; a session as signing in does, `201` | A38, A39 |
 | `GET /api/v1/me/sessions`, `DELETE /api/v1/me/sessions/:id`, `DELETE /api/v1/me/sessions` | one's sessions | A29, A30 |
 | `GET /api/v1/me/tokens`, `POST /api/v1/me/tokens`, `DELETE /api/v1/me/tokens/:id` | one's tokens | A27, A30 to A34 |
@@ -189,7 +191,7 @@ They answer only what A35 allows, as the requests of `/me` do, and each that cha
 | W8 | **A change can say what it expects.** An answer with an atom carries its revision as `ETag` (`"<revision>"`). An update with `If-Match` is the update that expects that revision: `412 atom.changed` when the atom has been changed since. `If-Match` is one revision in quotes; anything else is `400 input.invalid`. |
 | W9 | **A request has a size.** A body about an atom is at most 2.5 mebibytes (`413 atom.too_large`), any other body at most 64 kibibytes (`413 request.too_large`); a body is cut off when it is longer, whether or not it said its length. A request that is not JSON (whose `Content-Type` is not `application/json`), or JSON in a shape it cannot have, is `400 input.invalid`. A body that says it is longer is refused before it is read. Bun itself refuses a body longer than 10 mebibytes, before Atom sees the request: `413` with nothing in it. |
 | W10 | **Who asks is found first.** A request with a session or a token that ended or is unknown is answered so (`401 session.ended`, `session.unknown`, `token.ended`, `token.unknown`), whatever it asks for; none of them is answered as the guest. The requests that make a session (password, step, passkey, a provider's return, setup) do not read the cookie. |
-| W11 | **A request from a browser that changes something is Atom's own.** A request that says where it comes from (`Origin`, or when it has none `Sec-Fetch-Site`) has to say Atom's origin from the settings (`same-origin`); one that says neither is a program's, as a browser says it of every request that changes something across sites. With a cookie, a change also has to carry the guard Atom gave that session (`X-Atom-Guard`); otherwise `403 request.forged`. A request with a bearer token needs neither. |
+| W11 | **A browser's change asked with a session is Atom's own.** A request that changes something with a session cookie, and says where it comes from (`Origin`, or when it has none `Sec-Fetch-Site`), has to say Atom's origin from the settings (`same-origin`); one that says neither is a program's, as a browser says it of every request that changes something across sites. It also has to carry the guard Atom gave that session (`X-Atom-Guard`); otherwise `403 request.forged`. A request without a session (the guest, a bearer token) needs neither: it carries nothing of anyone's to forge. |
 | W12 | **A request that makes a session is Atom's own too.** The requests of signing in check the origin as W11 does, take only `Content-Type: application/json`, and a provider's return is taken only by the browser that left. |
 | W13 | **Other origins are let in by the start settings.** No other origin may read an answer unless the start settings name it (A47); `*`, `null` and Atom's own origin are never named. A named origin never gets to send the cookie. |
 | W14 | **The secret folders are out of reach.** No request about atoms names an atom at or below `sign-in`, `sessions`, `tokens` or `idps` as its atom, its parent or the place of a move, nor a grant list named for one; what is in them is reached only by the requests of signing in and of looking after it, which answer what A35 allows. |

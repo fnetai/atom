@@ -12,7 +12,8 @@ summary: |
   owner named by ATOM_SETTINGS. On first start a store gets the seed and a key of the
   installation, kept beside the user's config, never in the store. It listens on port 4280
   of this machine unless told otherwise, answers only a Host it knows, and stops on SIGINT
-  or SIGTERM. GET /health says whether it is up.
+  or SIGTERM. A store whose administrators cannot sign in has a setup code that makes the
+  first one; then users sign in with a password. GET /health says whether it is up.
 
 queries:
   # Questions
@@ -54,7 +55,12 @@ queries:
   - "src/server"
   - "src/server/atoms.ts"
   - "src/server/changes.ts"
-  - "who asks a request before sign-in"
+  - "who asks a request"
+  - "no administrator can sign in: the setup code is in"
+  - "the session cookie is atom-session-"
+  - "atom-session-<port>"
+  - "Sign out of Atom"
+  - "X-Atom-Guard"
 
   # Imperative/task forms
   - "Start Atom on this machine"
@@ -129,11 +135,12 @@ Listening on an address that is not this machine's needs a certificate, a front 
 the names it knows in `Host` (below), so the name others reach it by goes in `ATOM_HOSTS`
 too, as `Host` carries it: `ATOM_ORIGIN=https://atom.example.org` and
 `ATOM_HOSTS=atom.example.org`. Over plain `http` from elsewhere only tokens will be taken,
-when sign-in is built.
+when tokens are given.
 
-What `ATOM_FRONT`, `ATOM_ORIGIN` and `ATOM_ORIGINS` decide comes with sign-in; no answer carries `Access-Control-*` yet. Today they are read
-and checked, and Atom does not start when one of
-them cannot be.
+`ATOM_FRONT` decides whose forwarded address is believed (A17), and `ATOM_ORIGIN` the
+origin a browser's change has to come from (W11) and the name of the session cookie (A10).
+What `ATOM_ORIGINS` decides comes with other origins (W13): no answer carries
+`Access-Control-*` yet; it is read and checked, and Atom does not start when it cannot be.
 
 ## The key of the installation
 
@@ -209,9 +216,11 @@ gives that one a password again. The answer is a session, as signing in gives on
 (`atom-session-<port>` on this machine, `__Host-atom-session` over TLS) and `{ user, guard,
 ends }`. A browser sends the cookie back; a change it asks also carries the guard as
 `X-Atom-Guard`, from Atom's own origin (W11). `GET /api/v1/me` says who is signed in, how,
-and gives the guard again. `POST /api/v1/sign-out` ends the session. After five failed tries
+and gives the guard again. `POST /api/v1/sign-out`, with the guard, ends the session. After five failed tries
 of a name, or from an address, the next waits a second, then twice as long each time, up to
-fifteen minutes (A15).
+fifteen minutes (A15); the answer says how long, as `wait` and `Retry-After`. A password
+check takes about 64 MiB of memory while it runs, and as many run at once as the machine
+has cores (A14): count that much memory per core for signing in.
 
 ## What it answers
 
@@ -242,7 +251,7 @@ up and its store does not answer.
 | `src/server/settings.ts` | the start settings (A47) and the name of the key file (A37) |
 | `src/server/key.ts` | finding, making and checking the key (A37, A45) |
 | `src/server/serve.ts` | `Bun.serve` on each address, the `Host` check, how an answer and a failure look |
-| `src/server/atoms.ts` | the requests about atoms that read (W1 to W4, W7, W14, W15) |
+| `src/server/atoms.ts` | the requests about atoms that read (W1 to W4, W7, W14) |
 | `src/server/changes.ts` | the requests about atoms that change something (W2 to W6, W8, W9, W14, W16 to W18, W21, W23) |
 | `src/server/asker.ts` | who asks a request (A1) |
 | `src/server/signin.ts` | setting up, signing in with a password, the session and its cookie, signing out, forged requests (A1, A6 to A15, A38, A39, W10 to W12) |

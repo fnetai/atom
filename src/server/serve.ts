@@ -117,6 +117,10 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
       // whoever asks cannot fill the log, nor write lines of their own into it.
       const name = error instanceof AtomError ? error.code : "server.failed";
       if ((STATUS[name as ErrorCode] ?? 500) >= 500) log.error(`a request failed: ${JSON.stringify(error instanceof AtomError ? error.message : String(error))}`, error);
+      // A15: a try that has to wait is told how long, in seconds.
+      if (name === "sign_in.too_many" && error instanceof AtomError && /^\d+$/.test(error.about ?? "")) {
+        return answer({ error: name, wait: Number(error.about) }, 429, { "Retry-After": error.about! });
+      }
       // A8: a session that ended or is unknown clears the cookie.
       if ((name === "session.ended" || name === "session.unknown") && options.cookie) return failure(name, { "Set-Cookie": cleared(options.cookie()) });
       return failure(name);
@@ -161,8 +165,10 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
  * `X-Real-IP` is believed only from a front server the settings name, and then the address
  * is the right-most that is not that server's; from anywhere else it is refused (null).
  */
-export function addressFrom(req: Request, connection: string | null, front: string[]): string | null {
+export function addressFrom(req: Request, given: string | null, front: string[]): string | null {
   const said = req.headers.get("x-forwarded-for") ?? req.headers.get("forwarded") ?? req.headers.get("x-real-ip");
+  // On `::`, a client over IPv4 comes as `::ffff:a.b.c.d`: it is `a.b.c.d`.
+  const connection = given === null ? null : plain(given);
   const from = connection ?? "unknown";
   if (said === null) return from;
   if (connection === null || !front.includes(connection)) return null;
@@ -172,12 +178,18 @@ export function addressFrom(req: Request, connection: string | null, front: stri
     : (req.headers.get("forwarded") ?? "").split(/[,;]/).map(part => /^\s*for="?\[?([^\]";]+)\]?(?::\d+)?"?\s*$/i.exec(part)?.[1] ?? "").filter(part => part !== "");
   const real = req.headers.get("x-real-ip");
   const named = chain.length > 0 ? chain : real !== null ? [real.trim()] : [];
-  return [...named].reverse().find(address => !front.includes(address)) ?? from;
+  return [...named].map(plain).reverse().find(address => !front.includes(address)) ?? from;
+}
+
+/** An IPv4 address mapped into IPv6 is the IPv4 address it maps. */
+export function plain(address: string): string {
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(address);
+  return mapped === null ? address : mapped[1]!;
 }
 
 /** A9: the cookie that ends one: the same name, emptied, kept for no time. */
 export function cleared(name: string): string {
-  return `${name}=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax`;
+  return new Bun.Cookie(name, "", { path: "/", httpOnly: true, secure: true, sameSite: "lax", maxAge: 0 }).serialize();
 }
 
 /**

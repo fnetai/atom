@@ -144,6 +144,12 @@ describe("server: signing in", () => {
     kernel.create({ parent_id: people.id, doc: { name: "nopassword@atom.test", type: "atom.user" } });
     const fresh = await Promise.all([["first@atom.test", "wrong again!"], ["nobody2@atom.test", PASSWORD]].map(([name, password]) => ask("POST", "/api/v1/sign-in/password", { body: { name, password } })));
     for (const answer of fresh) expect(answer).toMatchObject({ status: 401, body: { error: "sign_in.refused" }, cookie: null });
+    // A hash that cannot be read, as of a damaged store, is no password that holds.
+    const nopw = kernel.child(people.id, "nopassword@atom.test")!;
+    const { folderOf } = await import("./accounts");
+    const ways = folderOf(kernel, "sign-in", nopw.id, true)!;
+    kernel.create({ parent_id: ways.id, doc: { name: "password", type: "atom.user.password", hash: "not a hash" } });
+    expect(await ask("POST", "/api/v1/sign-in/password", { body: { name: "nopassword@atom.test", password: PASSWORD } })).toMatchObject({ status: 401, body: { error: "sign_in.refused" } });
   });
 
   test("A7 A8 a session ends: signed out, idle, at its latest end; an ended one is told from one never given, and neither is the guest", async () => {
@@ -288,8 +294,17 @@ describe("server: signing in", () => {
     from = "198.51.100.200";
     await ask("POST", "/api/v1/sign-in/password", { body: { name: "first@atom.test", password: PASSWORD } }).catch(() => null);
     for (let i = 0; i < 5; i++) await ask("POST", "/api/v1/sign-in/password", { body: { name: "first@atom.test", password: `wrong-${i}-password` } });
-    const held = await ask("POST", "/api/v1/sign-in/password", { body: { name: "first@atom.test", password: PASSWORD } });
-    expect(held).toMatchObject({ status: 429, body: { error: "sign_in.too_many" } });
+    const held = await fetch(`http://127.0.0.1:${atom.port}/api/v1/sign-in/password`, {
+      method: "POST",
+      headers: { host: `localhost:${atom.port}`, "x-forwarded-for": from, "content-type": "application/json", origin },
+      body: JSON.stringify({ name: "first@atom.test", password: PASSWORD }),
+    });
+    expect(held.status).toBe(429);
+    const told = (await held.json()) as { error: string; wait: number };
+    expect(told.error).toBe("sign_in.too_many");
+    // With how long: in the answer and as Retry-After.
+    expect(told.wait).toBeGreaterThan(0);
+    expect(held.headers.get("retry-after")).toBe(String(told.wait));
   });
 
   test("A14 at most as many password checks run at once as the machine has cores; one more is refused before any work", async () => {
@@ -307,6 +322,10 @@ describe("server: signing in", () => {
   test("A17 a forwarded address is refused unless a front server is named, and then the right-most that is not its own", async () => {
     const req = (headers: Record<string, string>) => new Request("http://x/", { headers });
     expect(addressFrom(req({}), "127.0.0.1", [])).toBe("127.0.0.1");
+    // On ::, an IPv4 client comes mapped; it is its IPv4 address, for the front server and for the count.
+    expect(addressFrom(req({}), "::ffff:127.0.0.1", [])).toBe("127.0.0.1");
+    expect(addressFrom(req({ "x-forwarded-for": "192.0.2.9" }), "::ffff:127.0.0.1", ["127.0.0.1"])).toBe("192.0.2.9");
+    expect(addressFrom(req({ "x-forwarded-for": "::ffff:192.0.2.9" }), "127.0.0.1", ["127.0.0.1"])).toBe("192.0.2.9");
     expect(addressFrom(req({ "x-forwarded-for": "192.0.2.9" }), "127.0.0.1", [])).toBeNull();
     expect(addressFrom(req({ "x-forwarded-for": "192.0.2.9" }), "198.51.100.1", ["127.0.0.1"])).toBeNull();
     expect(addressFrom(req({ "x-forwarded-for": "203.0.113.5, 192.0.2.9, 127.0.0.1" }), "127.0.0.1", ["127.0.0.1"])).toBe("192.0.2.9");

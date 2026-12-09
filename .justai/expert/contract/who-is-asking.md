@@ -14,8 +14,9 @@ summary: |
   user has one, and by token for programs. Ways to sign in, sessions and tokens are atoms
   in folders no request reaches; secrets are kept as digests or sealed with a key that is
   not in the store. Rules A1 to A52; how Atom starts and whom it answers is built (A37, A40,
-  A41, A45, A47, A52, and A42, A43 in part), and what a request about atoms keeps of a user
-  (A3, A5, A48 to A50); signing in is designed and not built yet.
+  A41, A45, A47, A52, and A42, A43 in part), what a request about atoms keeps of a user
+  (A3, A5, A48 to A50), setting up and signing in with a password, and sessions; passkeys,
+  the second step, providers and tokens are designed and not built yet.
 
 queries:
   # Questions
@@ -68,6 +69,9 @@ queries:
   - "installation key ATOM_KEY"
   - "setup code"
   - "DNS rebinding"
+  - "Where are sessions kept?"
+  - "Is the session token stored?"
+  - "session/ urn"
 
   # Imperative/task forms
   - "Sign in to Atom with a password"
@@ -107,7 +111,7 @@ HTTP, as a browser or a program would. Built so far, and tested in `src/server/*
 how Atom starts and whom it answers, A37, A40, A41, A45, A47 and A52; of A42 the origin and
 its default (the relying party of passkeys and where providers send a user back come with
 them); of A43 where Atom may listen (what plain `http` from elsewhere takes comes with
-sign-in). A user made, changed or removed by a request about atoms keeps A3, A5 and A48
+tokens). A user made, changed or removed by a request about atoms keeps A3, A5 and A48
 to A50 (`changes.ts`): its membership of `authenticated`, its directory and the grants in
 its list. Setting up and signing in with a password are built (`signin.ts`, `accounts.ts`,
 `throttle.ts`): A1 (a bearer token is always unknown, tokens are not given yet), A4, A6 to

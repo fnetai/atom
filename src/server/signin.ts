@@ -25,7 +25,7 @@ import {
 import { guest, type Asker } from "./asker";
 import { bodyOf, OTHER_BODY_LIMIT, welcome } from "./changes";
 import { guardOf, newCode, same } from "./secrets";
-import { addressOf, answer, failure, type Log, type Routes } from "./serve";
+import { addressOf, answer, cleared, type Log, type Routes } from "./serve";
 import { isLoopback } from "./settings";
 import { addressKey, AtOnce, Counted, triesOf } from "./throttle";
 
@@ -171,7 +171,7 @@ export function signInRoutes(gate: Gate, asking: (req: Request) => Asker = req =
           const session = kernel.byUrn(`session/${asker.session}`);
           if (session !== null) endSession(kernel, session, "signed out");
         });
-        return answer({ signed_out: true }, 200, { "Set-Cookie": `${gate.cookie}=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax` });
+        return answer({ signed_out: true }, 200, { "Set-Cookie": cleared(gate.cookie) });
       },
     },
     "/api/v1/me": {
@@ -204,7 +204,8 @@ function signedIn(gate: Gate, user: Id | null, how: string, status: number, work
   });
   const { latestDays } = sessionNumbers(kernel);
   const https = gate.cookie.startsWith("__Host-");
-  const cookie = `${gate.cookie}=${made.token}; Path=/; HttpOnly; Secure; SameSite=Lax${https ? `; Max-Age=${latestDays * 86400}` : ""}`;
+  // A9, A10: HttpOnly, Secure, SameSite=Lax, Path=/, no domain; over TLS it lasts the session's latest end.
+  const cookie = new Bun.Cookie(gate.cookie, made.token, { path: "/", httpOnly: true, secure: true, sameSite: "lax", ...(https ? { maxAge: latestDays * 86400 } : {}) }).serialize();
   const digest = String(made.session.urn).slice("session/".length);
   return answer(
     { user: { id: made.who, name: made.name }, guard: guardOf(gate.key, digest), ends: made.session.doc.ends },
@@ -253,12 +254,7 @@ export function setupCodeFor(gate: Gate, store: string, log: Log, terminal = Boo
 
 function cookieOf(req: Request, name: string): string | null {
   const header = req.headers.get("cookie");
-  if (header === null) return null;
-  for (const part of header.split(";")) {
-    const at = part.indexOf("=");
-    if (at !== -1 && part.slice(0, at).trim() === name) return part.slice(at + 1).trim();
-  }
-  return null;
+  return header === null ? null : new Bun.CookieMap(header).get(name);
 }
 
 export type { Atom };
