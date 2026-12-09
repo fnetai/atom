@@ -229,7 +229,10 @@ gives that one a password again. The answer is a session, as signing in gives on
 ends }`. For a user with a second step it answers `401 sign_in.step_required` with a
 `handle` instead, and `POST /api/v1/sign-in/step` with `{ "handle", "code" }`, from the same
 browser within five minutes, gives the session; the code is one of the user's app or a
-recovery code. A browser sends the cookie back; a change it asks also carries the guard as
+recovery code. A passkey signs in without a name and without a password, where Atom's
+origin is a name (`http://localhost:<port>` on this machine): `POST /api/v1/sign-in/passkey/challenge`,
+then the answer of `navigator.credentials.get` to `POST /api/v1/sign-in/passkey`; one is added
+with `POST /api/v1/me/ways/passkey/options` and `POST /api/v1/me/ways/passkey`. A browser sends the cookie back; a change it asks also carries the guard as
 `X-Atom-Guard`, from Atom's own origin (W11). `GET /api/v1/me` says who is signed in, how,
 and gives the guard again. `POST /api/v1/sign-out`, with the guard, ends the session. After five failed tries
 of a name, or from an address, the next waits a second, then twice as long each time, up to
@@ -292,6 +295,7 @@ up and its store does not answer.
 | `src/server/yours.ts` | what is a user's own: its sessions, tokens and ways, its second step, a new password; another's sign-in for the administrators (A16, A21, A22, A27 to A34, A54) |
 | `src/server/accounts.ts` | ways to sign in, sessions and tokens, as atoms |
 | `src/server/steps.ts` | the second step: codes of an authenticator app, and recovery codes (A21, A22) |
+| `src/server/passkeys.ts`, `src/server/cbor.ts` | what a passkey's device answers, checked as WebAuthn says (A18 to A20) |
 | `src/server/throttle.ts` | how often and how many at once a sign-in is tried (A14, A15) |
 | `src/server/secrets.ts` | tokens, digests, what the key makes of a password, a session's guard and a browser's mark, and sealing (A36) |
 | `src/server/start.ts` | the order of a start, and the seed (A52) |

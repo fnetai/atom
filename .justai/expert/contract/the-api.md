@@ -13,11 +13,14 @@ summary: |
   name; every answer is JSON that no cache keeps. Rules W1 to W23: GET /health and how an
   answer and a failure look are built, the requests about atoms, reading and changing,
   setting up and signing in with a password, one's sessions, tokens, password and second
-  step, another's for the administrators, the second step of signing in, other origins let in by the start settings, and a token for programs as the one who asks; the other ways to
+  step, another's for the administrators, the second step of signing in, passkeys, other origins let in by the start settings, and a token for programs as the one who asks; the other ways to
   sign in are designed and not built yet.
 
 queries:
   # Questions
+  - "POST /api/v1/sign-in/passkey"
+  - "/api/v1/me/ways/passkey"
+  - "WebAuthn over HTTP"
   - "Let a web app on another origin call Atom"
   - "POST /api/v1/sign-in/step"
   - "401 sign_in.step_required"
@@ -135,11 +138,14 @@ Built so far, in `src/server/`:
   (`signin.ts`): W10 to W12, W15 (with a session its `session` and its `guard`, with a token
   its `token`).
 - One's sessions, tokens and ways, a new password, and another user's sign-in for the
-  administrators (`yours.ts`): `/api/v1/me/sessions`, `/me/tokens`, `/me/ways` and the second
-  step (`/me/ways/app`, `/me/ways/app/confirm`, `/me/ways/recovery`, `/me/ways/:id`),
+  administrators (`yours.ts`): `/api/v1/me/sessions`, `/me/tokens`, `/me/ways`, the second
+  step (`/me/ways/app`, `/me/ways/app/confirm`, `/me/ways/recovery`, `/me/ways/:id`) and
+  passkeys (`/me/ways/passkey/options`, `/me/ways/passkey`),
   `/me/password`, `/api/v1/users/:id/sign-in`, `/users/:id/sessions`, `/users/:id/tokens`,
   `/users/:id/password`, `/users/:id/ways/:way`.
-- The second step of signing in, `/api/v1/sign-in/step` (`signin.ts`, A21, A22).
+- The second step of signing in, `/api/v1/sign-in/step`, and signing in with a passkey,
+  `/api/v1/sign-in/passkey/challenge` and `/api/v1/sign-in/passkey` (`signin.ts`,
+  `passkeys.ts`, A18 to A22).
 - Who asks by a token (`signin.ts`, `accounts.ts`), and what it may do on every request
   that asks a permission (`asker.ts`, A33).
 - The requests about atoms that change something (`changes.ts`): create, update, move,
@@ -191,14 +197,15 @@ false, also asks for `system.create` on its parent.
 | --- | --- | --- |
 | `POST /api/v1/sign-in/password` | `{ name, password }`; a session as the cookie and the browser's mark (A16), and `{ user, guard, ends }`, or, for a user with a second step, `401 sign_in.step_required` with `{ handle }` and the step's cookie | A11 to A17, A21 |
 | `POST /api/v1/sign-in/step` | `{ handle, code }`, in the browser that has the step's cookie, within five minutes of the password: a session as signing in gives | A16, A21, A22 |
-| `POST /api/v1/sign-in/passkey/challenge`, `POST /api/v1/sign-in/passkey` | a challenge, then a passkey's answer; a session | A18 to A20 |
+| `POST /api/v1/sign-in/passkey/challenge`, `POST /api/v1/sign-in/passkey` | a challenge, `{ challenge, rpId, userVerification, timeout, allowCredentials: [] }`, and its cookie; then the device's answer as `navigator.credentials.get` gives it, in base64url (`{ id, rawId, response: { clientDataJSON, authenticatorData, signature, userHandle } }`): a session as signing in gives | A15, A16, A18 to A21, A43, A44 |
 | `GET /api/v1/sign-in/provider/:id`, `GET /api/v1/sign-in/provider/:id/return` | off to a provider and back; a session | A23 to A26 |
 | `POST /api/v1/sign-out` | ends this session, and clears the cookie; with the guard (W11) | A7 |
 | `POST /api/v1/setup` | `{ code, name, password }`: the first user, or a password again; a session as signing in does, `201` | A38, A39 |
 | `GET /api/v1/me/sessions`, `DELETE /api/v1/me/sessions/:id`, `DELETE /api/v1/me/sessions` | one's sessions on: `{ sessions: [{ id, began, used, ends, how, this }] }`; one ended, or every one but this; with `?everywhere=yes`, every one and every token, answered `{ ended, tokens }` (A29); with a session, and to end one, its guard | A29, A30, A34 |
 | `GET /api/v1/me/tokens`, `POST /api/v1/me/tokens`, `DELETE /api/v1/me/tokens/:id` | one's tokens on: `{ tokens: [{ id, name, permissions, atoms, made, used, ends }] }`; a new one, `{ name, permissions, atoms?, days?, current }` (a name of 1 to 100 characters; permissions and atoms as lists of 1 to 100, counted as sent, a repeated one kept once; days a whole number from 1 to 365, 90 unless said), answered `201` with the token, shown once, and the rest; one ended, `{ ended }`; with a session, and to make or end one, its guard | A27, A30 to A34, A54 |
 | `GET /api/v1/me/ways`, `PUT /api/v1/me/password` | one's ways to sign in: `{ ways: [{ id, kind, at }] }`, the kind `password`, `app` or `recovery` (with how many are `left`); a new password, `{ password, current, code? }`, answered with how many sessions it ended and the tokens since the password before | A16, A27, A28, A30 |
-| `POST /api/v1/me/ways/app`, `POST /api/v1/me/ways/app/confirm`, `POST /api/v1/me/ways/recovery`, `DELETE /api/v1/me/ways/:id` | the second step: an app added with proof, `{ current, code? }`, answered `201 { secret, uri }`; confirmed by a code of it, `{ code }`, answered `{ recovery }`, ten codes shown once; new recovery codes with proof; the app removed with proof, and its recovery codes with it, `{ removed }` (a password is set again, not removed: `input.invalid`); each with a session and its guard | A16, A21, A22, A27, A44 |
+| `POST /api/v1/me/ways/passkey/options`, `POST /api/v1/me/ways/passkey` | a passkey: the options for `navigator.credentials.create`, with proof, `{ current, code? }`; then the device's answer, in base64url (`{ name?, id, rawId, response: { clientDataJSON, attestationObject } }`), answered `201 { id, kind, name }`; each with a session and its guard | A18 to A20, A27, A44 |
+| `POST /api/v1/me/ways/app`, `POST /api/v1/me/ways/app/confirm`, `POST /api/v1/me/ways/recovery`, `DELETE /api/v1/me/ways/:id` | the second step: an app added with proof, `{ current, code? }`, answered `201 { secret, uri }`; confirmed by a code of it, `{ code }`, answered `{ recovery }`, ten codes shown once; new recovery codes with proof; the app removed with proof, and its recovery codes with it, or a passkey alone, `{ removed }` (a password is set again, not removed: `input.invalid`); each with a session and its guard | A16, A21, A22, A27, A44 |
 
 ## The requests of looking after sign-in
 
@@ -231,7 +238,7 @@ They answer only what A35 allows, as the requests of `/me` do. Setting a passwor
 | W15 | **A request can ask who it is.** `GET /api/v1/me` answers the user; for a token also its id, its name, its end, its permissions, and the atoms it is bound to, by id, and by name only where the user may read them now. For the guest it says so. |
 | W16 | **A grant list keeps its name and its place.** The kernel keeps it (P16): a grant list is made only under `rbac` and a grant only in a list, a list keeps its name, neither is moved or made by a change of type. Making a grant list asks for `atom.share` on the atom it is named for; making, changing or removing a grant asks for `atom.share` on the atom of its list. Removing a grant list asks for `atom.share` on the atom it is named for. Who may read the atom of a list is answered about the list and its grants, in a change, as about that atom; reading them is asked of themselves. A grant gives no more than the one who makes or changes it holds on the atom of its list: whoever makes it, gives it another role, or points it at another user or group, is asked for every permission of that role there, and only then; so sharing an atom is not owning it. Under `rbac` there are grant lists and nothing else, made there and never moved there (`409 grant.fixed`). |
 | W17 | **The folders of the seed stay as the seed makes them.** The atoms of the seed that hold others (`system`, `users`, `groups`, `roles`, `permissions`, `rbac`, `types`, `services`, `apps`, `userdirs`, `settings`, the folders of A35) are not moved, renamed or removed by a request, nor is their urn, type or system mark changed. For `rbac`, `roles`, `groups` and `permissions` the kernel keeps it too (P17). `group/administrators`, its `members` and `role/owner` are kept the same way, and so are what A1 to A3 rest on: `user/guest`, `user/root`, `group/authenticated` and `group/unauthenticated` with their `members`. `settings/sign-in` is kept the same way: its doc is changed in place, with a session (A34). Nor is the grant list the seed gives one of them removed or renamed: it is what gives the administrators what lies below; a list the administrators make beside it later is theirs to remove. A request that would is refused with `atom.kept`. |
-| W18 | **Some urns are Atom's.** A request cannot give an atom a urn without a slash, or one that begins as the urns of the seed do (`type/`, `role/`, `group/`, `user/`, `permission/`, `rbac/`, `service/`, `app/`, `userdir/`, `settings/`, and `session/` and `token/`, by which Atom finds a session or a token): those name what Atom finds by them. This is asked before whether the urn is taken. Such a urn that an atom has is not taken off or changed by a request either (`409 atom.kept`). |
+| W18 | **Some urns are Atom's.** A request cannot give an atom a urn without a slash, or one that begins as the urns of the seed do (`type/`, `role/`, `group/`, `user/`, `permission/`, `rbac/`, `service/`, `app/`, `userdir/`, `settings/`, and `session/`, `token/` and `passkey/`, by which Atom finds a session, a token or a passkey): those name what Atom finds by them. This is asked before whether the urn is taken. Such a urn that an atom has is not taken off or changed by a request either (`409 atom.kept`). |
 | W19 | **Atom says that it is up without being asked who asks.** `GET /health` answers whether the process is up and whether its store answers, and nothing else: `200` when it does, `503` when the store does not answer. |
 | W20 | **The API answers a version of itself.** A change that would break a client of `/api/v1` is a new `/api/v2` beside it. Recorded requests and their answers hold `/api/v1`: a test that may not be changed to let a change through. |
 | W21 | **The administrators are in every grant list that a request or Atom makes.** Making a grant list, by a request or by Atom for a directory (A48), makes in the same transaction a grant to `group/administrators` with `role/owner`. That grant keeps its name, its type and its role, and goes only with its list: a request that would change or remove it is refused with `grant.fixed`. So sharing an atom with someone never takes it away from the administrators, as the nearest list decides alone (P4). |

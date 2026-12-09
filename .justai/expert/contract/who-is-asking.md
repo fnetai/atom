@@ -16,10 +16,11 @@ summary: |
   not in the store. Rules A1 to A54; how Atom starts and whom it answers is built (A37, A40,
   A41, A45, A47, A52, and A42, A43 in part), what a request about atoms keeps of a user
   (A3, A5, A48 to A50), setting up and signing in with a password, sessions, and tokens for
-  programs, and the second step; passkeys and providers are designed and not built yet.
+  programs, the second step, and passkeys; providers are designed and not built yet.
 
 queries:
   # Questions
+  - "How do I add a passkey to Atom?"
   - "What is the atom-known cookie?"
   - "I get sign_in.too_many with the right password"
   - "Someone keeps locking my account by guessing my password"
@@ -142,9 +143,9 @@ passwords, and of A27 to A30 what is of passwords, sessions and tokens
 are built (`accounts.ts`, `asker.ts`, `yours.ts`): A31 to A34 and A54. The second step is
 built (`steps.ts`, `signin.ts`, `yours.ts`, `accounts.ts`, `secrets.ts`): A21 but for
 passkeys, A22, of A27 and A44 what is of the second step, and of A36 the sealing of an
-app's secret. A16 is built but for passkeys and providers (`signin.ts`,
-`yours.ts`). Passkeys and
-providers are designed, not built; of A43, what plain `http` from elsewhere
+app's secret. A16 is built but for providers (`signin.ts`, `yours.ts`).
+Passkeys are built (`passkeys.ts`, `cbor.ts`, `signin.ts`, `yours.ts`): A18 to A20, and
+of A21 that a passkey is both steps. Providers are designed, not built; of A43, what plain `http` from elsewhere
 refuses is built. How to start it is in `../how-do-i-start-atom.md`.
 
 ### How it is kept
@@ -169,8 +170,11 @@ refuses is built. How to start it is in `../how-do-i-start-atom.md`.
   `atom.user.totp`, holding its sealed secret (A36) and the last step taken (A22); one being
   added is `totp-pending` until a code of it confirms it. Its recovery codes are the atom
   `recovery`, of type `atom.user.recovery`, holding the digests of those not yet used.
-- The setup code, the counts of tries (A15) and the sign-ins waiting for their second step
-  (A21) are kept in the process: a new start gives a new code, begins the counts again, and
+- A passkey is an `atom.user.passkey` in the user's folder under `sign-in`, whose urn is
+  `passkey/<the SHA-256 of the id its device gives it, in hex>`; it holds its public key, its
+  algorithm, its counter, its name, when it was made and last used. Nothing in it signs.
+- The setup code, the counts of tries (A15), the sign-ins waiting for their second step
+  (A21) and the challenges of passkeys (A18) are kept in the process: a new start gives a new code, begins the counts again, and
   forgets what was waiting.
 
 The old Atom is not the reference for this chapter. It signed nobody in itself: it took a
@@ -236,8 +240,8 @@ as a member of `authenticated` (A3).
 
 | Rule | |
 | --- | --- |
-| A18 | **A passkey signs in without a name and without a password.** Only passkeys that the device can find by itself are used, so nothing is asked that tells whether a user exists. The challenge is good once and for five minutes, and is bound to the browser that asked for it (and to the user, when a passkey is being added). |
-| A19 | **A passkey is checked as WebAuthn says.** The origin and the relying party come from the settings, never from the request; the user is verified by the device; the signature is checked against the key Atom kept; a counter that is not zero has to grow, and a counter of zero is taken as a device that does not count. |
+| A18 | **A passkey signs in without a name and without a password.** Only passkeys that the device can find by itself are used, so nothing is asked that tells whether a user exists: a challenge to sign in names no passkey. A challenge is 32 bytes from the system's generator, good once and for five minutes; to sign in it is bound to the browser that asked for it by a cookie (`atom-passkey-<port>`, or `__Host-atom-passkey` over TLS, `HttpOnly`, `Secure`, `SameSite=Strict`), and to add a passkey to the user and the session that asked for it, with proof (A27). At most ten challenges of one address or user, and ten thousand in all, wait at once: past that, the one that waited longest goes. A passkey is found by the id its device gives it, kept once (a second of the same device is `input.invalid`), and the user the device names has to be the one Atom keeps it for. |
+| A19 | **A passkey is checked as WebAuthn says.** The origin and the relying party come from the settings, never from the request; the user is present and verified by the device; the signature, ES256, EdDSA (Ed25519) or RS256, is checked against the key Atom kept; a counter that is not zero has to grow, and a counter of zero, kept and given, is taken as a device that does not count. An attestation is not asked for and not trusted: the key is the user's because the user, signed in, made it. |
 | A20 | **Passkeys are offered only where Atom's origin is a name.** `https://<name>`, or `http://localhost`; never an IP address, where browsers make no passkey (the WebAuthn standard refuses one as a domain). |
 
 ## The second step
@@ -269,7 +273,7 @@ requests are in `the-api.md`; what an only administrator who lost both can do is
 
 | Rule | |
 | --- | --- |
-| A27 | **What changes how a user signs in carries proof in the same request.** Setting a password, adding or removing a way or a second step, making a token, and linking a provider carry the current password, a passkey, or the second step; a session alone is not enough, because on this machine other servers receive the cookie (A10). Ending a session or a token takes none. Without it: `sign_in.again`. A wrong proof counts under A15 with the tries of signing in as the one who asks, and by its address. For a user with a second step, the proof is what signs it in: the password and a code of the step (`code`), which is taken as A22 says. |
+| A27 | **What changes how a user signs in carries proof in the same request.** Setting a password, adding or removing a way or a second step, making a token, and linking a provider carry the current password, a passkey, or the second step; a session alone is not enough, because on this machine other servers receive the cookie (A10). Ending a session or a token takes none. Without it: `sign_in.again`. A wrong proof counts under A15 with the tries of signing in as the one who asks, and by its address. For a user with a second step, the proof is what signs it in: the password and a code of the step (`code`), which is taken as A22 says. A passkey as proof is not taken yet: the password is. |
 | A28 | **A new password ends the user's other sessions.** Tokens stay, so that a program does not stop because a person changed a password; the answer lists the tokens made since the password before. A sign-in whose password changed while it was checked gets no session, and writes nothing back. An administrator who sets their own password keeps the session they asked with. |
 | A29 | **One request ends every session and every token of the user.** It answers how many of each it ended. |
 
