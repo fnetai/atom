@@ -59,16 +59,41 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     ...options.routes,
   };
 
+  /**
+   * W5: a failure is answered by its name, and nothing of the store, a path or a stack. What
+   * it was is for the log, when it is a failure of Atom's: what a request did wrong is its
+   * answer alone, so that whoever asks cannot fill the log, nor write lines of their own into it.
+   */
+  const failed = (error: unknown): Response => {
+    const name = error instanceof AtomError ? error.code : "server.failed";
+    if ((STATUS[name as ErrorCode] ?? 500) >= 500) log.error(`a request failed: ${JSON.stringify(error instanceof AtomError ? error.message : String(error))}`, error);
+    // A15: a try that has to wait is told how long, in seconds.
+    if (name === "sign_in.too_many" && error instanceof AtomError && /^\d+$/.test(error.about ?? "")) {
+      return answer({ error: name, wait: Number(error.about) }, 429, { "Retry-After": error.about! });
+    }
+    // W4: what may be seen and not done is refused with the permission that was asked for.
+    if (name === "permission.denied" && error instanceof AtomError && error.about !== undefined) return failure(name, {}, { permission: error.about });
+    // A8: a session that ended or is unknown clears the cookie.
+    if ((name === "session.ended" || name === "session.unknown") && options.cookie) return failure(name, { "Set-Cookie": cleared(options.cookie()) });
+    return failure(name);
+  };
+
   let hosts = new Set<string>();
-  const guarded = (handler: Handler) => (req: Request, params: Params, server?: Server<undefined>) => {
+  const guarded = (handler: Handler) => async (req: Request, params: Params, server?: Server<undefined>) => {
     // A41: what a page elsewhere points at this machine under its own name gets nothing.
     const host = req.headers.get("host")?.toLowerCase();
-    if (host === undefined || !hosts.has(host)) return failure("request.misdirected");
+    if (host === undefined || !hosts.has(host)) return failure("request.misdirected", { Vary: "Origin" });
     // A17: the address is the connection's; a forwarded one only from a front server the settings name.
     const address = addressFrom(req, server?.requestIP(req)?.address ?? null, settings.front);
-    if (address === null) return failure("request.forwarded");
+    if (address === null) return failure("request.forwarded", { Vary: "Origin" });
     addresses.set(req, address);
-    return handler(req, params);
+    let answered: Response;
+    try {
+      answered = await handler(req, params);
+    } catch (error) {
+      answered = failed(error);
+    }
+    return readableBy(req, answered, settings.origins);
   };
 
   // Bun gives a route the server as its second argument, and what the path names as `req.params`.
@@ -89,6 +114,22 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     // not answer is matched here again, by the plain path.
     const found = matching(routes, new URL(req.url).pathname);
     if (found.length === 0) return failure("path.unknown");
+    // W13: a browser asks first whether another origin may send this request; one the start
+    // settings name is told which methods and headers it may send, and the cookie is not one.
+    const allowedHere = new Set(found.flatMap(({ methods }) => Object.keys(methods)));
+    if (req.method === "OPTIONS" && settings.origins.includes(req.headers.get("origin") ?? "")) {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          "Access-Control-Allow-Methods": [...allowedHere].join(", "),
+          "Access-Control-Allow-Headers": "authorization, content-type, if-match",
+          "Access-Control-Max-Age": "600",
+          // W22: kept by no cache and read as nothing else; with no body, it has no type.
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    }
     // HEAD is answered as GET is, as Bun answers it.
     const want = (req.method === "HEAD" ? "GET" : req.method) as keyof Routes[string];
     const route = found.find(({ methods }) => methods[want] !== undefined);
@@ -111,22 +152,7 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     routes: bunRoutes,
     // Bun gives `fetch` the server as its second argument, never params.
     fetch: (req: Request, server: Server<undefined>) => unmatched(req, server),
-    error(error: Error) {
-      // W5: the name, and nothing of the store, a path or a stack. What it was is for the log,
-      // when it is a failure of Atom's: what a request did wrong is its answer alone, so that
-      // whoever asks cannot fill the log, nor write lines of their own into it.
-      const name = error instanceof AtomError ? error.code : "server.failed";
-      if ((STATUS[name as ErrorCode] ?? 500) >= 500) log.error(`a request failed: ${JSON.stringify(error instanceof AtomError ? error.message : String(error))}`, error);
-      // A15: a try that has to wait is told how long, in seconds.
-      if (name === "sign_in.too_many" && error instanceof AtomError && /^\d+$/.test(error.about ?? "")) {
-        return answer({ error: name, wait: Number(error.about) }, 429, { "Retry-After": error.about! });
-      }
-      // W4: what may be seen and not done is refused with the permission that was asked for.
-      if (name === "permission.denied" && error instanceof AtomError && error.about !== undefined) return failure(name, {}, { permission: error.about });
-      // A8: a session that ended or is unknown clears the cookie.
-      if ((name === "session.ended" || name === "session.unknown") && options.cookie) return failure(name, { "Set-Cookie": cleared(options.cookie()) });
-      return failure(name);
-    },
+    error: failed,
   });
 
   // Every address on one port: the first one chooses it when 0 is asked for.
@@ -151,10 +177,17 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
 
   const port = servers[0]!.port!;
   hosts = new Set([...["localhost", "127.0.0.1", "[::1]"].map(name => `${name}:${port}`), ...settings.hosts]);
+  // W13: Atom's own origin is never one of the others. Said in the settings, they refuse it;
+  // made of the port, it is known only now, and Atom does not start with it named.
+  const origin = originOf(settings, port);
+  if (settings.origins.includes(origin)) {
+    for (const server of servers) server.stop(true);
+    throw new AtomError("settings.invalid", `origins (ATOM_ORIGINS) names Atom's own origin, ${origin}`);
+  }
 
   return {
     port,
-    origin: originOf(settings, port),
+    origin,
     urls: servers.map(server => server.url.href),
     async stop() {
       await Promise.all(servers.map(server => server.stop()));
@@ -360,6 +393,21 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
  */
 export function failure(name: ErrorCode, headers: Record<string, string> = {}, with_: Record<string, string> = {}): Response {
   return answer({ error: name, ...with_ }, STATUS[name] ?? 500, headers);
+}
+
+/**
+ * W13: an answer to a request from an origin the start settings name may be read by it: it
+ * is told so, by name (never `*`), with what it may read of the headers; it is never told it
+ * may send the cookie (no `Access-Control-Allow-Credentials`), so a browser sends none and
+ * reads no answer to one. Every answer says that it differs by `Origin`.
+ */
+function readableBy(req: Request, answered: Response, origins: readonly string[]): Response {
+  const origin = req.headers.get("origin");
+  answered.headers.append("Vary", "Origin");
+  if (origin === null || !origins.includes(origin)) return answered;
+  answered.headers.set("Access-Control-Allow-Origin", origin);
+  answered.headers.set("Access-Control-Expose-Headers", "ETag, Retry-After");
+  return answered;
 }
 
 /** Every answer is JSON, kept by no cache, and read as nothing else. */

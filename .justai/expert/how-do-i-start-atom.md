@@ -68,6 +68,7 @@ queries:
   - "X-Atom-Guard"
 
   # Imperative/task forms
+  - "Let a web app on another origin read Atom's answers"
   - "Start Atom on this machine"
   - "Start Atom with a store in memory"
   - "Give Atom a certificate"
@@ -75,6 +76,7 @@ queries:
   - "Check that Atom is up"
 
   # Symptoms
+  - "atom: settings.invalid: origins (ATOM_ORIGINS)"
   - "atom: settings.invalid"
   - "atom: store.key: no key was found for this store"
   - "atom: store.key: the key in ATOM_KEY is not the key of this store"
@@ -145,8 +147,12 @@ too, as `Host` carries it: `ATOM_ORIGIN=https://atom.example.org` and
 from one of those addresses, to which the front server has to add the address it was asked
 from (as `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for` does); and `ATOM_ORIGIN` the
 origin a browser's change has to come from (W11) and the name of the session cookie (A10).
-What `ATOM_ORIGINS` decides comes with other origins (W13): no answer carries
-`Access-Control-*` yet; it is read and checked, and Atom does not start when it cannot be.
+`ATOM_ORIGINS` names the other origins whose pages may read Atom's answers (W13), as a
+browser sends them (`https://app.example.org`): each is told so by its own name, never with
+the cookie, so a page there asks with a token (A31 to A34); Atom does not start when one
+cannot be. An `http` origin is taken, but name only origins served over `https`: script put
+into the pages of a plain `http` origin by someone on the network could read what those
+pages may.
 
 ## The key of the installation
 
@@ -278,7 +284,7 @@ up and its store does not answer.
 | --- | --- |
 | `src/server/settings.ts` | the start settings (A47) and the name of the key file (A37) |
 | `src/server/key.ts` | finding, making and checking the key (A37, A45) |
-| `src/server/serve.ts` | `Bun.serve` on each address, the `Host` check, how an answer and a failure look |
+| `src/server/serve.ts` | `Bun.serve` on each address, the `Host` check, how an answer and a failure look, and what other origins may read (W13) |
 | `src/server/atoms.ts` | the requests about atoms that read (W1 to W4, W7, W14) |
 | `src/server/changes.ts` | the requests about atoms that change something (W2 to W6, W8, W9, W14, W16 to W18, W21, W23) |
 | `src/server/asker.ts` | who asks a request (A1), and what a token lets it do (A33) |
