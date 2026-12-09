@@ -124,13 +124,34 @@ export function sessionNumbers(kernel: Kernel): SessionNumbers {
   return { idleDays: days(session.idle_days, 14), latestDays: days(session.latest_days, 90) };
 }
 
+/** A8: an ended session is remembered this long, so that it is told from one never given. */
+const REMEMBERED_DAYS = 90;
+
+/** A53: a user has at most this many sessions on. */
+export const SESSIONS_AT_MOST = 100;
+
 /** A6: a session, and its token, shown once; only its digest is kept, as its urn. */
 export function makeSession(kernel: Kernel, user: Id, how: string): { token: string; session: Atom } {
   const token = newToken();
   const digest = digestOf(token);
   const now = Date.now();
-  const { latestDays } = sessionNumbers(kernel);
+  const { latestDays, idleDays } = sessionNumbers(kernel);
   const folder = folderOf(kernel, "sessions", user, true)!;
+  // A8: what ended longer ago than it is remembered goes; A53: past a hundred on, the one used longest ago ends.
+  const on: Atom[] = [];
+  let after: string | undefined;
+  do {
+    const page = kernel.children(folder.id, { limit: 1000, after });
+    for (const session of page.atoms) {
+      if (session.type !== SESSION) continue;
+      const ended = typeof session.doc.ended === "string" ? Date.parse(session.doc.ended) : Math.min(Date.parse(String(session.doc.ends)), Date.parse(String(session.doc.used)) + idleDays * DAY);
+      if (now - ended > REMEMBERED_DAYS * DAY) kernel.remove(session.id);
+      else if (typeof session.doc.ended !== "string" && ended > now) on.push(session);
+    }
+    after = page.next ?? undefined;
+  } while (after !== undefined);
+  on.sort((a, b) => String(a.doc.used).localeCompare(String(b.doc.used)));
+  for (const session of on.slice(0, Math.max(0, on.length - (SESSIONS_AT_MOST - 1)))) endSession(kernel, session, "too many sessions");
   const session = kernel.create({
     parent_id: folder.id,
     doc: { name: digest.slice(0, 16), type: SESSION, began: iso(now), used: iso(now), ends: iso(now + latestDays * DAY), how },

@@ -13,7 +13,7 @@ summary: |
   else installed: by password, by passkey, by an OpenID provider, with a second step when the
   user has one, and by token for programs. Ways to sign in, sessions and tokens are atoms
   in folders no request reaches; secrets are kept as digests or sealed with a key that is
-  not in the store. Rules A1 to A52; how Atom starts and whom it answers is built (A37, A40,
+  not in the store. Rules A1 to A53; how Atom starts and whom it answers is built (A37, A40,
   A41, A45, A47, A52, and A42, A43 in part), what a request about atoms keeps of a user
   (A3, A5, A48 to A50), setting up and signing in with a password, and sessions; passkeys,
   the second step, providers and tokens are designed and not built yet.
@@ -60,7 +60,10 @@ queries:
   - "recovery codes"
   - "guest user"
   - "argon2id"
-  - "rules A1 to A52"
+  - "rules A1 to A53"
+  - "Change my password in Atom"
+  - "End my other sessions"
+  - "sign_in.again"
   - "atom.user.session"
   - "atom.user.token"
   - "atom.user.password atom.user.passkey atom.user.idp atom.user.totp atom.user.recovery"
@@ -114,10 +117,10 @@ them); of A43 where Atom may listen (what plain `http` from elsewhere takes come
 tokens). A user made, changed or removed by a request about atoms keeps A3, A5 and A48
 to A50 (`changes.ts`): its membership of `authenticated`, its directory and the grants in
 its list. Setting up and signing in with a password are built (`signin.ts`, `accounts.ts`,
-`throttle.ts`): A1 (a bearer token is always unknown, tokens are not given yet), A4, A6, A7, A9
-to A15, A17, A38, A39, A8 and A43 in part, and A44 for passwords; A16, passkeys, the second step, providers and
-tokens are designed, not built; of A8, ended sessions are remembered and not yet forgotten
-after 90 days (`open-questions.md`); of A43, what plain `http` from elsewhere refuses is
+`throttle.ts`): A1 (a bearer token is always unknown, tokens are not given yet), A4, A6 to A15, A17,
+A38, A39, A53, A43 in part, A44 for passwords, and of A27 to A30 what is of passwords and
+sessions (`yours.ts`); A16, passkeys, the second step, providers and
+tokens are designed, not built; of A43, what plain `http` from elsewhere refuses is
 built. How to start it is in `../how-do-i-start-atom.md`.
 
 ### How it is kept
@@ -132,6 +135,8 @@ built. How to start it is in `../how-do-i-start-atom.md`.
 - The guard of a session against forged requests (W11) is an HMAC of the session's digest
   with the key of the installation; a browser's change carries it as `X-Atom-Guard`, and
   signing in and `/api/v1/me` give it.
+- An ended session goes once it has been remembered ninety days (A8): when its user next
+  signs in, its sessions that ended longer ago are removed.
 - The setup code and the counts of tries (A15) are kept in the process: a new start gives a
   new code and begins the counts again.
 
@@ -272,6 +277,7 @@ as a member of `authenticated` (A3).
 | A50 | **What a removed user had stays with the administrators.** Removing a user removes its grant in the list of its directory; the directory and what is in it stay, governed by that list, which still names the administrators (W21). A user made later with the same address is another user, with another directory. |
 | A51 | **Atom keeps nothing from its administrators.** What any user has, in its directory or elsewhere, the administrators may read, change and remove, but for what W17 and W21 keep for everyone; only what A35 keeps is out of their reach. |
 | A52 | **A store no server has started gets the seed.** When the server starts on a store that has no fingerprint (A45), it loads `seed/system.yaml` before it looks for the key. Loading it again makes only what is missing and puts back what the seed says (S3), so a start stopped half way through is finished by the next one. A store that has a fingerprint is not given the seed again: what was changed or removed of it stays so. The kernel opened alone does not load it. |
+| A53 | **A user has at most a hundred sessions on.** Signing in past that ends the session used longest ago. |
 
 ### What a browser does on this machine
 

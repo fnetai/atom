@@ -1,0 +1,230 @@
+// A8, A27 to A30, A34, A35, A53: what is a user's own, and what the administrators see of it.
+
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import type { Id } from "../../contract/model";
+import type { Kernel } from "../kernel/kernel";
+import { makeSession, SESSIONS_AT_MOST } from "./accounts";
+import type { Log } from "./serve";
+import { readSettings } from "./settings";
+import { start, type Started } from "./start";
+
+const PASSWORD = "a long enough password";
+const lines: string[] = [];
+const log: Log = { info: line => lines.push(line), error: line => lines.push(line) };
+
+let atom: Started;
+let kernel: Kernel;
+let from = "127.0.9.1";
+let tests = 0;
+const ids: Record<string, Id> = {};
+
+interface Answer {
+  status: number;
+  body: any;
+  cookie: string | null;
+}
+
+async function ask(method: string, path: string, options: { body?: unknown; session?: Session; headers?: Record<string, string> } = {}): Promise<Answer> {
+  const headers: Record<string, string> = { host: `localhost:${atom.port}`, origin: atom.origin, "x-forwarded-for": from, ...options.headers };
+  if (options.body !== undefined) headers["content-type"] = "application/json";
+  if (options.session) {
+    headers.cookie = options.session.cookie;
+    if (method !== "GET" && headers["x-atom-guard"] === undefined) headers["x-atom-guard"] = options.session.guard;
+  }
+  const answer = await fetch(`http://127.0.0.1:${atom.port}${path}`, { method, headers, body: options.body === undefined ? undefined : JSON.stringify(options.body) });
+  const text = await answer.text();
+  return { status: answer.status, body: text === "" ? null : JSON.parse(text), cookie: answer.headers.get("set-cookie") };
+}
+
+interface Session {
+  cookie: string;
+  guard: string;
+}
+
+async function signIn(name: string, password = PASSWORD): Promise<Session> {
+  const answer = await ask("POST", "/api/v1/sign-in/password", { body: { name, password } });
+  expect([name, answer.status]).toEqual([name, 200]);
+  return { cookie: answer.cookie!.split(";")[0]!, guard: answer.body.guard };
+}
+
+beforeAll(async () => {
+  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_FRONT: "127.0.0.1" }), log);
+  kernel = atom.kernel;
+  const code = lines.findLast(line => line.startsWith("the setup code: "))!.slice("the setup code: ".length);
+  const setup = await ask("POST", "/api/v1/setup", { body: { code, name: "admin@atom.test", password: PASSWORD } });
+  ids.admin = setup.body.user.id;
+  const admin = await signIn("admin@atom.test");
+  const people = kernel.byUrn("users")!.id;
+  for (const name of ["user@atom.test", "other@atom.test"]) {
+    const made = await ask("POST", "/api/v1/atoms", { session: admin, body: { parent_id: people, doc: { name, type: "atom.user" } } });
+    ids[name] = made.body.id;
+    expect((await ask("PUT", `/api/v1/users/${made.body.id}/password`, { session: admin, body: { password: PASSWORD, current: PASSWORD } })).status).toBe(200);
+  }
+});
+
+afterAll(async () => {
+  await atom.stop();
+});
+
+beforeEach(() => {
+  from = `127.0.9.${++tests}`;
+});
+
+describe("server: what is yours", () => {
+  test("A30 A35 a user sees its sessions that are on, as when and how, this one marked, and nothing of a token", async () => {
+    const one = await signIn("user@atom.test");
+    const two = await signIn("user@atom.test");
+    await signIn("other@atom.test");
+    const seen = await ask("GET", "/api/v1/me/sessions", { session: one });
+    expect(seen.status).toBe(200);
+    expect(seen.body.sessions.length).toBeGreaterThanOrEqual(2);
+    expect(seen.body.sessions.filter((s: { this: boolean }) => s.this).length).toBe(1);
+    for (const session of seen.body.sessions) expect(Object.keys(session).sort()).toEqual(["began", "ends", "how", "id", "this", "used"]);
+    expect(JSON.stringify(seen.body)).not.toContain(one.cookie.split("=")[1]!);
+    expect(JSON.stringify(seen.body)).not.toContain("session/");
+    // Another's are not among them.
+    const others = kernel.children(kernel.child(kernel.byUrn("sessions")!.id, ids["other@atom.test"]!)!.id).atoms.map(a => a.id);
+    for (const session of seen.body.sessions) expect(others).not.toContain(session.id);
+    expect((await ask("GET", "/api/v1/me/sessions", { session: two })).body.sessions.find((s: { this: boolean }) => s.this).id).not.toBe(seen.body.sessions.find((s: { this: boolean }) => s.this).id);
+  });
+
+  test("A30 a user ends one of its sessions; not another's; ending this one clears the cookie", async () => {
+    const one = await signIn("user@atom.test");
+    const two = await signIn("user@atom.test");
+    const twoId = (await ask("GET", "/api/v1/me/sessions", { session: two })).body.sessions.find((s: { this: boolean }) => s.this).id;
+    expect((await ask("DELETE", `/api/v1/me/sessions/${twoId}`, { session: one })).status).toBe(200);
+    expect((await ask("GET", "/api/v1/me", { session: two })).body).toEqual({ error: "session.ended" });
+    // An ended one is no longer among them.
+    expect((await ask("GET", "/api/v1/me/sessions", { session: one })).body.sessions.map((s: { id: Id }) => s.id)).not.toContain(twoId);
+    const theirs = await signIn("other@atom.test");
+    const theirId = (await ask("GET", "/api/v1/me/sessions", { session: theirs })).body.sessions.find((s: { this: boolean }) => s.this).id;
+    expect(await ask("DELETE", `/api/v1/me/sessions/${theirId}`, { session: one })).toMatchObject({ status: 404 });
+    expect((await ask("GET", "/api/v1/me", { session: theirs })).status).toBe(200);
+    const oneId = (await ask("GET", "/api/v1/me/sessions", { session: one })).body.sessions.find((s: { this: boolean }) => s.this).id;
+    const self = await ask("DELETE", `/api/v1/me/sessions/${oneId}`, { session: one });
+    expect(self.cookie).toContain("Max-Age=0");
+    expect((await ask("GET", "/api/v1/me", { session: one })).body).toEqual({ error: "session.ended" });
+  });
+
+  test("A30 A29 every session but this one, or every session", async () => {
+    const one = await signIn("user@atom.test");
+    const two = await signIn("user@atom.test");
+    const three = await signIn("user@atom.test");
+    const butThis = await ask("DELETE", "/api/v1/me/sessions", { session: one });
+    expect(butThis.body.ended).toBeGreaterThanOrEqual(2);
+    expect((await ask("GET", "/api/v1/me", { session: one })).status).toBe(200);
+    for (const session of [two, three]) expect((await ask("GET", "/api/v1/me", { session })).body).toEqual({ error: "session.ended" });
+    const four = await signIn("user@atom.test");
+    const everywhere = await ask("DELETE", "/api/v1/me/sessions?everywhere=yes", { session: one });
+    expect(everywhere.cookie).toContain("Max-Age=0");
+    for (const session of [one, four]) expect((await ask("GET", "/api/v1/me", { session })).body).toEqual({ error: "session.ended" });
+  });
+
+  test("A34 W11 these need a session, and a change carries its guard", async () => {
+    expect(await ask("GET", "/api/v1/me/sessions")).toMatchObject({ status: 401, body: { error: "session.unknown" } });
+    expect(await ask("DELETE", "/api/v1/me/sessions")).toMatchObject({ status: 401, body: { error: "session.unknown" } });
+    const one = await signIn("user@atom.test");
+    expect(await ask("DELETE", "/api/v1/me/sessions", { session: one, headers: { "x-atom-guard": "nope" } })).toMatchObject({ status: 403, body: { error: "request.forged" } });
+    expect(await ask("PUT", "/api/v1/me/password", { session: one, headers: { "x-atom-guard": "nope" }, body: { password: "another long password", current: PASSWORD } })).toMatchObject({ status: 403, body: { error: "request.forged" } });
+  });
+
+  test("A30 A35 a user sees its ways as that they are there", async () => {
+    const one = await signIn("user@atom.test");
+    const ways = await ask("GET", "/api/v1/me/ways", { session: one });
+    expect(ways.body.ways.map((w: { kind: string }) => w.kind)).toEqual(["password"]);
+    expect(JSON.stringify(ways.body)).not.toContain("argon2");
+  });
+
+  test("A27 A28 a new password carries the current one; it ends the other sessions, and the old one no longer signs in", async () => {
+    const one = await signIn("user@atom.test");
+    const two = await signIn("user@atom.test");
+    const next = "a brand new password";
+    expect(await ask("PUT", "/api/v1/me/password", { session: one, body: { password: next } })).toMatchObject({ status: 401, body: { error: "sign_in.again" } });
+    expect(await ask("PUT", "/api/v1/me/password", { session: one, body: { password: next, current: "not the password" } })).toMatchObject({ status: 401, body: { error: "sign_in.again" } });
+    expect(await ask("PUT", "/api/v1/me/password", { session: one, body: { password: "short", current: PASSWORD } })).toMatchObject({ status: 400, body: { error: "password.invalid" } });
+    const changed = await ask("PUT", "/api/v1/me/password", { session: one, body: { password: next, current: PASSWORD } });
+    expect(changed.status).toBe(200);
+    expect(changed.body.tokens).toEqual([]);
+    expect((await ask("GET", "/api/v1/me", { session: one })).status).toBe(200);
+    expect((await ask("GET", "/api/v1/me", { session: two })).body).toEqual({ error: "session.ended" });
+    expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "user@atom.test", password: PASSWORD } })).status).toBe(401);
+    await signIn("user@atom.test", next);
+    // Back, for the tests after.
+    await ask("PUT", "/api/v1/me/password", { session: one, body: { password: PASSWORD, current: next } });
+  });
+
+  test("A27 A15 a wrong proof counts, and the sixth waits", async () => {
+    const one = await signIn("other@atom.test");
+    // By the user, from addresses of their own: the sixth, from yet another, waits.
+    for (let i = 0; i < 5; i++) {
+      from = `127.0.10.${i + 1}`;
+      await ask("PUT", "/api/v1/me/password", { session: one, body: { password: "a brand new password", current: `wrong ${i}` } });
+    }
+    from = "127.0.10.99";
+    expect(await ask("PUT", "/api/v1/me/password", { session: one, body: { password: "a brand new password", current: PASSWORD } })).toMatchObject({ status: 429 });
+  });
+
+  test("the administrators see and end another's sessions, and set its password with proof of their own", async () => {
+    const admin = await signIn("admin@atom.test");
+    const theirs = await signIn("user@atom.test");
+    const user = ids["user@atom.test"]!;
+    const seen = await ask("GET", `/api/v1/users/${user}/sign-in`, { session: admin });
+    expect(seen.status).toBe(200);
+    expect(seen.body.ways.map((w: { kind: string }) => w.kind)).toEqual(["password"]);
+    expect(seen.body.sessions.length).toBeGreaterThan(0);
+    expect(seen.body.sessions.every((s: { this: boolean }) => !s.this)).toBe(true);
+    expect((await ask("DELETE", `/api/v1/users/${user}/sessions`, { session: admin })).status).toBe(200);
+    expect((await ask("GET", "/api/v1/me", { session: theirs })).body).toEqual({ error: "session.ended" });
+    const again = await signIn("user@atom.test");
+    expect(await ask("PUT", `/api/v1/users/${user}/password`, { session: admin, body: { password: "set by an administrator" } })).toMatchObject({ status: 401, body: { error: "sign_in.again" } });
+    expect((await ask("PUT", `/api/v1/users/${user}/password`, { session: admin, body: { password: "set by an administrator", current: PASSWORD } })).status).toBe(200);
+    expect((await ask("GET", "/api/v1/me", { session: again })).body).toEqual({ error: "session.ended" });
+    await signIn("user@atom.test", "set by an administrator");
+    await ask("PUT", `/api/v1/users/${user}/password`, { session: admin, body: { password: PASSWORD, current: PASSWORD } });
+  });
+
+  test("W3 W4 another user's sign-in is not there for whom may not read the user, and refused by name for whom may and may not see it", async () => {
+    const one = await signIn("user@atom.test");
+    const other = ids["other@atom.test"]!;
+    expect(await ask("GET", `/api/v1/users/${other}/sign-in`, { session: one })).toMatchObject({ status: 404 });
+    expect(await ask("DELETE", `/api/v1/users/${other}/sessions`, { session: one })).toMatchObject({ status: 404 });
+    // Let the user read the other user, and nothing of its sign-in.
+    const roles = kernel.byUrn("roles")!;
+    const reading = kernel.create({ parent_id: roles.id, doc: { name: "reading-users", type: "atom.role" } });
+    kernel.create({ parent_id: reading.id, doc: { name: kernel.byUrn("permission/atom.get")!.id, type: "atom.role.permission" } });
+    const list = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: other, type: "atom.rbac" } });
+    kernel.create({ parent_id: list.id, doc: { name: ids["user@atom.test"]!, type: "atom.rbac.user", role_id: reading.id } });
+    kernel.create({ parent_id: list.id, doc: { name: kernel.byUrn("group/administrators")!.id, type: "atom.rbac.group", role_id: kernel.byUrn("role/owner")!.id } });
+    expect(await ask("GET", `/api/v1/users/${other}/sign-in`, { session: one })).toMatchObject({ status: 403, body: { error: "permission.denied", permission: "system.get" } });
+    expect(await ask("DELETE", `/api/v1/users/${other}/sessions`, { session: one })).toMatchObject({ status: 403, body: { error: "permission.denied", permission: "system.edit" } });
+    expect(await ask("PUT", `/api/v1/users/${other}/password`, { session: one, body: { password: "not yours to set", current: PASSWORD } })).toMatchObject({ status: 403, body: { error: "permission.denied", permission: "system.edit" } });
+    // Refused before any proof is asked: a wrong one is not counted, nor answered.
+    expect(await ask("PUT", `/api/v1/users/${other}/password`, { session: one, body: { password: "not yours to set", current: "wrong" } })).toMatchObject({ status: 403, body: { error: "permission.denied" } });
+    // Seeing the sessions is not seeing the ways: both are asked.
+    const sessions = kernel.byUrn("sessions")!;
+    const roles2 = kernel.byUrn("roles")!;
+    const systemReading = kernel.create({ parent_id: roles2.id, doc: { name: "system-reading", type: "atom.role" } });
+    kernel.create({ parent_id: systemReading.id, doc: { name: kernel.byUrn("permission/system.get")!.id, type: "atom.role.permission" } });
+    const sessionsList = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: sessions.id, type: "atom.rbac" } });
+    kernel.create({ parent_id: sessionsList.id, doc: { name: ids["user@atom.test"]!, type: "atom.rbac.user", role_id: systemReading.id } });
+    kernel.create({ parent_id: sessionsList.id, doc: { name: kernel.byUrn("group/administrators")!.id, type: "atom.rbac.group", role_id: kernel.byUrn("role/owner")!.id } });
+    expect(await ask("GET", `/api/v1/users/${other}/sign-in`, { session: one })).toMatchObject({ status: 403, body: { permission: "system.get" } });
+    kernel.remove(sessionsList.id);
+  });
+
+  test("A8 A53 an ended session is remembered ninety days and then goes; a user has at most a hundred sessions on", async () => {
+    const user = ids["other@atom.test"]!;
+    const folder = kernel.child(kernel.byUrn("sessions")!.id, user)!;
+    const old = kernel.create({ parent_id: folder.id, doc: { name: "old", type: "atom.user.session", began: "2000-01-01T00:00:00.000Z", used: "2000-01-01T00:00:00.000Z", ends: "2000-03-01T00:00:00.000Z", how: "password", ended: new Date(Date.now() - 91 * 86_400_000).toISOString() } });
+    const recent = kernel.create({ parent_id: folder.id, doc: { name: "recent", type: "atom.user.session", began: "2000-01-01T00:00:00.000Z", used: "2000-01-01T00:00:00.000Z", ends: "2000-03-01T00:00:00.000Z", how: "password", ended: new Date(Date.now() - 89 * 86_400_000).toISOString() } });
+    kernel.transaction(() => {
+      for (let i = 0; i < SESSIONS_AT_MOST + 5; i++) makeSession(kernel, user, "password");
+    });
+    from = "127.0.9.200";
+    await signIn("other@atom.test");
+    expect(kernel.get(old.id)).toBeNull();
+    expect(kernel.get(recent.id)).not.toBeNull();
+    const on = kernel.children(folder.id, { limit: 1000 }).atoms.filter(s => s.type === "atom.user.session" && typeof s.doc.ended !== "string" && Date.parse(String(s.doc.ends)) > Date.now());
+    expect(on.length).toBe(SESSIONS_AT_MOST);
+  });
+});

@@ -121,6 +121,8 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
       if (name === "sign_in.too_many" && error instanceof AtomError && /^\d+$/.test(error.about ?? "")) {
         return answer({ error: name, wait: Number(error.about) }, 429, { "Retry-After": error.about! });
       }
+      // W4: what may be seen and not done is refused with the permission that was asked for.
+      if (name === "permission.denied" && error instanceof AtomError && error.about !== undefined) return failure(name, {}, { permission: error.about });
       // A8: a session that ended or is unknown clears the cookie.
       if ((name === "session.ended" || name === "session.unknown") && options.cookie) return failure(name, { "Set-Cookie": cleared(options.cookie()) });
       return failure(name);
@@ -336,6 +338,7 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "session.unknown": 401,
   "token.unknown": 401,
   "sign_in.refused": 401,
+  "sign_in.again": 401,
   "sign_in.too_many": 429,
   "sign_in.way_off": 403,
   "password.invalid": 400,
