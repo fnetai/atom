@@ -209,13 +209,16 @@ export function used(kernel: Kernel, session: Atom): void {
 }
 
 /**
- * A7: a session ends; it is remembered as ended (A8). One that already ended, or lapsed, is
- * left as it is, so that when it ended stays what A8 and A53 count from. Whether it ended one.
+ * A7: a session ends; it is remembered as ended (A8). Whether it ended one: one that was ended
+ * is left as it is, and one that lapsed is written as ended when it lapsed, so that A8 and A53
+ * count from then, and a longer idle time set later does not bring it back.
  */
 export function endSession(kernel: Kernel, session: Atom, why: string): boolean {
-  if (endedAt(session, sessionNumbers(kernel).idleDays) !== null) return false;
-  kernel.update(session.id, { doc: { ...session.doc, ended: iso(Date.now()), why } });
-  return true;
+  if (typeof session.doc.ended === "string") return false;
+  const lapsed = endedAt(session, sessionNumbers(kernel).idleDays);
+  const at = lapsed === null || Number.isNaN(lapsed) ? Date.now() : lapsed;
+  kernel.update(session.id, { doc: { ...session.doc, ended: iso(at), why } });
+  return lapsed === null;
 }
 
 /** A4: every session of a user ends, as when it is switched off. */

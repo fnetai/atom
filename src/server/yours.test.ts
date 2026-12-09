@@ -112,7 +112,7 @@ describe("server: what is yours", () => {
     expect((await ask("GET", "/api/v1/me", { session: one })).body).toEqual({ error: "session.ended" });
   });
 
-  test("A7 A30 a session that lapsed has ended: ending it again ends none, and leaves when it ended as it was", async () => {
+  test("A7 A30 a session that lapsed has ended: ending it again ends none, and writes it as ended when it lapsed", async () => {
     const user = ids["counted@atom.test"]!;
     const one = await signIn("counted@atom.test");
     const folder = kernel.child(kernel.byUrn("sessions")!.id, user)!;
@@ -122,12 +122,51 @@ describe("server: what is yours", () => {
     const idle = kernel.create({ parent_id: folder.id, doc: { name: "idle", type: "atom.user.session", began: new Date(now - 30 * 86_400_000).toISOString(), used: new Date(now - 15 * 86_400_000).toISOString(), ends: new Date(now + 60 * 86_400_000).toISOString(), how: "password" } });
     expect(await ask("DELETE", `/api/v1/me/sessions/${late.id}`, { session: one })).toMatchObject({ status: 200, body: { ended: 0 } });
     expect((await ask("DELETE", "/api/v1/me/sessions", { session: one })).body).toEqual({ ended: 0 });
-    expect(kernel.get(late.id)!.doc).toEqual(late.doc);
-    expect(kernel.get(idle.id)!.doc).toEqual(idle.doc);
+    // Written as ended when it lapsed, not now.
+    expect(kernel.get(late.id)!.doc.ended).toBe(late.doc.ends);
+    expect(Date.parse(String(kernel.get(idle.id)!.doc.ended))).toBe(Date.parse(String(idle.doc.used)) + 14 * 86_400_000);
     kernel.transaction(() => {
       kernel.remove(late.id);
       kernel.remove(idle.id);
     });
+  });
+
+  test("A4 A28 A29 a session that lapsed when it was ended stays ended when the idle time is made longer", async () => {
+    const user = ids["counted@atom.test"]!;
+    const settings = kernel.byUrn("settings/sign-in")!;
+    const name = (await signIn("counted@atom.test")).cookie.split("=")[0]!;
+    const idleOne = () => {
+      const { token, session } = kernel.transaction(() => makeSession(kernel, user, "password"));
+      kernel.update(session.id, { doc: { ...session.doc, used: new Date(Date.now() - 20 * 86_400_000).toISOString() } });
+      return { cookie: `${name}=${token}`, guard: "" };
+    };
+    const longer = async (check: Session) => {
+      kernel.update(settings.id, { doc: { ...settings.doc, session: { idle_days: 30 } } });
+      try {
+        expect((await ask("GET", "/api/v1/me", { session: check })).body).toEqual({ error: "session.ended" });
+      } finally {
+        kernel.update(settings.id, { doc: settings.doc });
+      }
+    };
+    // A28
+    let idle = idleOne();
+    let one = await signIn("counted@atom.test");
+    expect((await ask("PUT", "/api/v1/me/password", { session: one, body: { password: "counted's next password", current: PASSWORD } })).status).toBe(200);
+    await longer(idle);
+    expect((await ask("PUT", "/api/v1/me/password", { session: one, body: { password: PASSWORD, current: "counted's next password" } })).status).toBe(200);
+    // A29
+    idle = idleOne();
+    expect((await ask("DELETE", "/api/v1/me/sessions?everywhere=yes", { session: one })).status).toBe(200);
+    await longer(idle);
+    // A4
+    idle = idleOne();
+    const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
+    const doc = kernel.get(user)!.doc;
+    expect((await ask("PATCH", `/api/v1/atoms/${user}`, { session: admin, body: { doc: { ...doc, off: true } } })).status).toBe(200);
+    expect((await ask("PATCH", `/api/v1/atoms/${user}`, { session: admin, body: { doc } })).status).toBe(200);
+    await longer(idle);
+    one = await signIn("counted@atom.test");
+    expect((await ask("GET", "/api/v1/me", { session: one })).status).toBe(200);
   });
 
   test("A30 A29 every session but this one, or every session", async () => {
