@@ -177,7 +177,7 @@ false, also asks for `system.create` on its parent.
 
 ## The requests of looking after sign-in
 
-They answer only what A35 allows, as the requests of `/me` do. Setting a password, and what changes another's ways, tokens or providers, carry proof as A27 says, of the one who asks; ending another's sessions or tokens takes none: a session alone is not enough to let in a provider, or to change another's ways.
+They answer only what A35 allows, as the requests of `/me` do. Setting a password, and what changes another's ways, tokens or providers, carry proof as A27 says, of the one who asks, for a session alone is not enough to let in a provider or to change another's ways; ending another's sessions or tokens takes none.
 
 | Request | Does | Asks for |
 | --- | --- | --- |

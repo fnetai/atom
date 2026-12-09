@@ -104,7 +104,11 @@ describe("server: what is yours", () => {
     expect((await ask("GET", "/api/v1/me", { session: theirs })).status).toBe(200);
     const oneId = (await ask("GET", "/api/v1/me/sessions", { session: one })).body.sessions.find((s: { this: boolean }) => s.this).id;
     const self = await ask("DELETE", `/api/v1/me/sessions/${oneId}`, { session: one });
+    expect(self.body).toEqual({ ended: 1 });
     expect(self.cookie).toContain("Max-Age=0");
+    // One that already ended ends none.
+    const three = await signIn("user@atom.test");
+    expect((await ask("DELETE", `/api/v1/me/sessions/${twoId}`, { session: three })).body).toEqual({ ended: 0 });
     expect((await ask("GET", "/api/v1/me", { session: one })).body).toEqual({ error: "session.ended" });
   });
 
@@ -196,8 +200,8 @@ describe("server: what is yours", () => {
     const one = await signIn("counted@atom.test");
     from = "127.0.11.1";
     for (let i = 0; i < 5; i++) await ask("PUT", "/api/v1/me/password", { session: one, body: { password: "a brand new password", current: `wrong ${i}` } });
-    const someone = await signIn("user@atom.test").catch(() => null);
-    expect(someone).toBeNull();
+    // The address waits, for a sign-in as anyone.
+    expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "user@atom.test", password: PASSWORD } })).status).toBe(429);
     // The user's count is cleared by a right proof: four wrong, a right one, four wrong, a right one, each from an address of its own.
     const two = await (async () => { from = "127.0.12.250"; return signIn("user@atom.test"); })();
     for (const round of [0, 1]) {
@@ -233,6 +237,22 @@ describe("server: what is yours", () => {
     expect((await ask("GET", "/api/v1/me", { session: again })).body).toEqual({ error: "session.ended" });
     await signIn("user@atom.test", "set by an administrator");
     expect((await ask("PUT", `/api/v1/users/${user}/password`, { session: admin, body: { password: PASSWORD, current: ADMIN_PASSWORD } })).status).toBe(200);
+  });
+
+  test("A28 A30 an administrator acting on itself as another keeps the session it asks with, and ends its others", async () => {
+    const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
+    const elsewhere = await signIn("admin@atom.test", ADMIN_PASSWORD);
+    const ended = await ask("DELETE", `/api/v1/users/${ids.admin}/sessions`, { session: admin });
+    expect(ended.body.ended).toBeGreaterThanOrEqual(1);
+    expect((await ask("GET", "/api/v1/me", { session: admin })).status).toBe(200);
+    expect((await ask("GET", "/api/v1/me", { session: elsewhere })).body).toEqual({ error: "session.ended" });
+    const another = await signIn("admin@atom.test", ADMIN_PASSWORD);
+    const next = "the administrator's next password";
+    expect((await ask("PUT", `/api/v1/users/${ids.admin}/password`, { session: admin, body: { password: next, current: ADMIN_PASSWORD } })).status).toBe(200);
+    expect((await ask("GET", "/api/v1/me", { session: admin })).status).toBe(200);
+    expect((await ask("GET", "/api/v1/me", { session: another })).body).toEqual({ error: "session.ended" });
+    // Back, for the tests after.
+    expect((await ask("PUT", `/api/v1/users/${ids.admin}/password`, { session: admin, body: { password: ADMIN_PASSWORD, current: next } })).status).toBe(200);
   });
 
   test("W3 W4 another user's sign-in is not there for whom may not read the user, and refused by name for whom may and may not see it", async () => {
