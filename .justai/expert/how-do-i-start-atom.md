@@ -18,6 +18,7 @@ summary: |
 
 queries:
   # Questions
+  - "How do I add an authenticator app?"
   - "How do I start Atom?"
   - "How do I run the Atom server?"
   - "Which environment variables does Atom read?"
