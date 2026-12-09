@@ -451,6 +451,12 @@ describe("server: tokens for programs", () => {
     expect(await ask("DELETE", `/api/v1/atoms/${settings.id}`, { session: admin })).toMatchObject({ status: 409, body: { error: "atom.kept" } });
     expect(kernel.byUrn("settings/sign-in")!.parent_id).toBe(settings.parent_id);
     expect((await ask("DELETE", `/api/v1/atoms/${box.body.id}`, { session: admin })).status).toBe(200);
+    // Its doc is changed in place, with a session.
+    const idle = { ...settings.doc, session: { idle_days: 21 } };
+    const edited = await ask("PATCH", `/api/v1/atoms/${settings.id}`, { session: admin, body: { doc: idle } });
+    expect(edited.status).toBe(200);
+    expect(kernel.byUrn("settings/sign-in")!.doc).toEqual(idle);
+    expect((await ask("PATCH", `/api/v1/atoms/${settings.id}`, { session: admin, body: { doc: settings.doc } })).status).toBe(200);
     // Nor switch one on that a session switched off.
     expect((await ask("PATCH", `/api/v1/atoms/${user}`, { session: admin, body: { doc: { ...doc, off: true } } })).status).toBe(200);
     expect(await ask("PATCH", `/api/v1/atoms/${user}`, { token, body: { doc } })).toMatchObject({ status: 401, body: { error: "session.unknown" } });
