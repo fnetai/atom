@@ -42,7 +42,7 @@ async function ask(method: string, path: string, options: { body?: unknown; cook
   if (options.cookie) headers.cookie = options.cookie;
   const answer = await fetch(`http://127.0.0.1:${atom.port}${path}`, { method, headers, body: options.body === undefined ? undefined : JSON.stringify(options.body) });
   const text = await answer.text();
-  return { status: answer.status, body: text === "" ? null : JSON.parse(text), cookie: answer.headers.get("set-cookie") };
+  return { status: answer.status, body: text === "" ? null : JSON.parse(text), cookie: answer.headers.getSetCookie().filter(set => !/^(__Host-)?atom-known/.test(set)).join(", ") || null };
 }
 
 /** The cookie a browser sends back: its name and value. */

@@ -227,7 +227,10 @@ recovery code. A browser sends the cookie back; a change it asks also carries th
 `X-Atom-Guard`, from Atom's own origin (W11). `GET /api/v1/me` says who is signed in, how,
 and gives the guard again. `POST /api/v1/sign-out`, with the guard, ends the session. After five failed tries
 of a name, or from an address, the next waits a second, then twice as long each time, up to
-fifteen minutes (A15); the answer says how long, as `wait` and `Retry-After`. A password
+fifteen minutes (A15); the answer says how long, as `wait` and `Retry-After`. A browser that
+signed in as a user keeps a mark of it (`atom-known-<port>`, a year), and its tries of that
+name are counted apart, so that someone guessing the name elsewhere does not hold that
+browser out (A16). A password
 check takes about 64 MiB of memory while it runs, and as many run at once as the machine
 has cores (A14): count that much memory per core for signing in.
 

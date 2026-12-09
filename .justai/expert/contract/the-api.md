@@ -183,7 +183,7 @@ false, also asks for `system.create` on its parent.
 
 | Request | Does | Rule |
 | --- | --- | --- |
-| `POST /api/v1/sign-in/password` | `{ name, password }`; a session as the cookie, and `{ user, guard, ends }`, or, for a user with a second step, `401 sign_in.step_required` with `{ handle }` and the step's cookie | A11 to A17, A21 |
+| `POST /api/v1/sign-in/password` | `{ name, password }`; a session as the cookie and the browser's mark (A16), and `{ user, guard, ends }`, or, for a user with a second step, `401 sign_in.step_required` with `{ handle }` and the step's cookie | A11 to A17, A21 |
 | `POST /api/v1/sign-in/step` | `{ handle, code }`, in the browser that has the step's cookie, within five minutes of the password: a session as signing in gives | A21, A22 |
 | `POST /api/v1/sign-in/passkey/challenge`, `POST /api/v1/sign-in/passkey` | a challenge, then a passkey's answer; a session | A18 to A20 |
 | `GET /api/v1/sign-in/provider/:id`, `GET /api/v1/sign-in/provider/:id/return` | off to a provider and back; a session | A23 to A26 |

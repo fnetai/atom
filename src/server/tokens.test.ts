@@ -41,7 +41,7 @@ async function ask(method: string, path: string, options: { body?: unknown; sess
   if (options.token !== undefined) headers.authorization = `Bearer ${options.token}`;
   const answer = await fetch(`http://127.0.0.1:${atom.port}${path}`, { method, headers, body: options.body === undefined ? undefined : JSON.stringify(options.body) });
   const text = await answer.text();
-  return { status: answer.status, body: text === "" ? null : JSON.parse(text), cookie: answer.headers.get("set-cookie") };
+  return { status: answer.status, body: text === "" ? null : JSON.parse(text), cookie: answer.headers.getSetCookie().filter(set => !/^(__Host-)?atom-known/.test(set)).join(", ") || null };
 }
 
 async function signIn(name: string, password = PASSWORD): Promise<Session> {
