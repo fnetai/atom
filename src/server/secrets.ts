@@ -46,7 +46,7 @@ export function digestOf(token: string): string {
  * A11: a password is hashed from its HMAC with the key, so that whoever holds the store
  * without the key cannot guess passwords from it. Each purpose has its own label.
  */
-export function keyed(key: Uint8Array, purpose: "password" | "request", text: string): string {
+export function keyed(key: Uint8Array, purpose: "password" | "request" | "mark", text: string): string {
   return createHmac("sha256", key).update(`atom ${purpose}\n`).update(text).digest("base64url");
 }
 

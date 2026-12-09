@@ -30,7 +30,7 @@ import {
 import { guest, type Asker } from "./asker";
 import { readable } from "./atoms";
 import { bodyOf, OTHER_BODY_LIMIT, welcome } from "./changes";
-import { digestOf, guardOf, newCode, newToken, same } from "./secrets";
+import { digestOf, guardOf, keyed, newCode, newToken, same } from "./secrets";
 import { addressOf, answer, cleared, failure, type Log, type Routes } from "./serve";
 import { isLoopback } from "./settings";
 import { addressKey, AtOnce, Counted, triesOf } from "./throttle";
@@ -68,7 +68,12 @@ interface Waiting {
   hash: string;
   /** A11: the hash made again, when it was made with other settings. */
   again: string | null;
+  /** A15, A16: what the tries of the name were counted by when the password held. */
+  byName: string;
 }
+
+/** A16: a browser's mark lasts a year from the last sign-in that gave it. */
+const MARK_DAYS = 365;
 
 /** A21: a step is taken within five minutes; at most this many wait at once. */
 const STEP_MINUTES = 5;
@@ -157,7 +162,7 @@ export function signInRoutes(gate: Gate, asking: (req: Request) => Asker = req =
   return {
     "/api/v1/sign-in/password": {
       POST: async req => {
-        // W12: a request that makes a session is Atom's own, and does not read the cookie.
+        // W12: a request that makes a session is Atom's own, and does not read the session cookie.
         fromAtom(gate, req);
         const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
         const settings = kernel.reading(() => kernel.byUrn("settings/sign-in")?.doc);
@@ -165,12 +170,13 @@ export function signInRoutes(gate: Gate, asking: (req: Request) => Asker = req =
         if ((settings?.ways as { password?: unknown } | undefined)?.password !== true || overPlainHttp(gate, req)) throw new AtomError("sign_in.way_off");
         const name = typeof body.name === "string" ? body.name : "";
         const password = typeof body.password === "string" ? body.password : "";
-        // A15: counted by the name as typed, and by the address, when the try begins.
+        // A15: counted by the name as typed, and by the address, when the try begins; A16: in a
+        // browser that signed in as that user, the tries of the name are counted apart.
         const tries = triesOf(settings);
         const byAddress = `address ${addressKey(addressOf(req))}`;
         gate.addresses.begin(byAddress, tries);
-        // A name of any length is counted by its digest, so that a count is small.
-        gate.names.begin(`name ${digestOf(name)}`, tries);
+        const byName = kernel.reading(() => nameKey(gate, req, name, userNamed(kernel, name)?.id ?? null));
+        gate.names.begin(byName, tries);
         return gate.atOnce.run(async () => {
           const found = kernel.reading(() => {
             const user = userNamed(kernel, name);
@@ -186,8 +192,8 @@ export function signInRoutes(gate: Gate, asking: (req: Request) => Asker = req =
           // A21: a user with a second step gets no session for a password alone; the count of
           // the name is cleared by the step, so that a password that is known does not open
           // more tries of the step.
-          if (kernel.reading(() => secondStepOf(kernel, found.user!.id)) !== null) return stepRequired(gate, found.user.id, found.hash!, again);
-          gate.names.clear(`name ${digestOf(name)}`);
+          if (kernel.reading(() => secondStepOf(kernel, found.user!.id)) !== null) return stepRequired(gate, found.user.id, found.hash!, again, byName);
+          gate.names.clear(byName);
           return signedIn(gate, found.user.id, "password", 200, () => {
             // A4: the user is read again where the session is made: one switched off or removed
             // while the password was checked gets none.
@@ -247,8 +253,8 @@ export function signInRoutes(gate: Gate, asking: (req: Request) => Asker = req =
         const waiting = gate.steps.get(handle);
         const browser = cookieOf(req, stepCookieOf(gate));
         if (waiting === undefined || browser === null || !same(digestOf(browser), waiting.browser) || Date.now() > waiting.until) throw new AtomError("sign_in.refused");
-        // A22, A15: a wrong code counts with the tries of signing in as that user.
-        const byName = `name ${digestOf(kernel.reading(() => kernel.get(waiting.user)?.name ?? waiting.user))}`;
+        // A22, A15: a wrong code counts with the tries of signing in as that user, as the password was counted (A16).
+        const byName = waiting.byName;
         gate.names.begin(byName, tries);
         const code = typeof body.code === "string" ? body.code : "";
         let how = "";
@@ -331,11 +337,54 @@ function signedIn(gate: Gate, user: Id | null, how: string, status: number, work
   // A9, A10: HttpOnly, Secure, SameSite=Lax, Path=/, no domain; over TLS it lasts the session's latest end.
   const cookie = new Bun.Cookie(gate.cookie, made.token, { path: "/", httpOnly: true, secure: true, sameSite: "lax", ...(https ? { maxAge: latestDays * 86400 } : {}) }).serialize();
   const digest = String(made.session.urn).slice("session/".length);
-  return answer(
-    { user: { id: made.who, name: made.name }, guard: guardOf(gate.key, digest), ends: made.session.doc.ends },
-    status,
-    { "Set-Cookie": cookie },
-  );
+  const answered = answer({ user: { id: made.who, name: made.name }, guard: guardOf(gate.key, digest), ends: made.session.doc.ends }, status, { "Set-Cookie": cookie });
+  // A16: and the browser is marked as one that signed in as this user.
+  answered.headers.append("Set-Cookie", markCookie(gate, made.who));
+  return answered;
+}
+
+/**
+ * A16: the mark of a browser that signed in as a user: the user, when it was given, a value
+ * from the system's generator, and their HMAC (markMac), so that only Atom makes one. It is
+ * not a way to sign in: it only counts the tries of that user's name apart.
+ */
+function markCookie(gate: Gate, user: Id): string {
+  const issued = String(Date.now());
+  const nonce = newToken();
+  const value = `${user}.${issued}.${nonce}.${markMac(gate, user, issued, nonce)}`;
+  return new Bun.Cookie(markCookieOf(gate), value, { path: "/", httpOnly: true, secure: true, sameSite: "lax", maxAge: MARK_DAYS * 86400 }).serialize();
+}
+
+/**
+ * A16: the HMAC of a mark binds it to its user, to when it was given, and to how the user signs
+ * in now: its password and its second step. A new password, or a second step added or removed,
+ * makes every mark given before it count as none.
+ */
+function markMac(gate: Gate, user: Id, issued: string, nonce: string): string {
+  const { kernel } = gate;
+  const now = kernel.reading(() => `${passwordOf(kernel, user) ?? ""}\n${secondStepOf(kernel, user)?.doc.at ?? ""}`);
+  return keyed(gate.key, "mark", `${user}\n${issued}\n${nonce}\n${digestOf(now)}`);
+}
+
+export function markCookieOf(gate: Pick<Gate, "cookie">): string {
+  return gate.cookie.replace("session", "known");
+}
+
+/**
+ * A15, A16: what the tries of a name are counted by: the name, as typed, by its digest so that
+ * a count is small; and, in a browser with a good mark of the user of that name, the marked
+ * count of that user, one for all its marks, so that who tries the name elsewhere does not
+ * hold those browsers out.
+ */
+export function nameKey(gate: Gate, req: Request, name: string, user: Id | null): string {
+  const byName = `name ${digestOf(name)}`;
+  const mark = user === null ? null : cookieOf(req, markCookieOf(gate));
+  // The HMAC binds the mark to its user: a mark of another user does not hold for this one.
+  const [, issued, nonce, mac] = mark?.split(".") ?? [];
+  if (issued === undefined || nonce === undefined || mac === undefined || !/^\d+$/.test(issued)) return byName;
+  if (!(Date.now() - Number(issued) < MARK_DAYS * 86_400_000) || !same(mac, markMac(gate, user!, issued, nonce))) return byName;
+  // Every mark of a user counts as one: two counts of the name, not one for each mark.
+  return `${byName} known`;
 }
 
 /** A39: the administrator named so, or the first user, made in the administrators and in `authenticated`. */
@@ -384,7 +433,7 @@ export function setupCodeFor(gate: Gate, store: string, log: Log, terminal = Boo
  * A21: the answer to a password that held for a user with a second step: `sign_in.step_required`
  * with a handle, and a cookie that binds the handle to this browser for five minutes.
  */
-function stepRequired(gate: Gate, user: Id, hash: string, again: string | null): Response {
+function stepRequired(gate: Gate, user: Id, hash: string, again: string | null, byName: string): Response {
   const now = Date.now();
   for (const [handle, waiting] of gate.steps) if (now > waiting.until) gate.steps.delete(handle);
   const theirs = [...gate.steps].filter(([, waiting]) => waiting.user === user);
@@ -392,7 +441,7 @@ function stepRequired(gate: Gate, user: Id, hash: string, again: string | null):
   while (gate.steps.size >= WAITING_AT_MOST) gate.steps.delete(gate.steps.keys().next().value!);
   const handle = newToken();
   const browser = newToken();
-  gate.steps.set(digestOf(handle), { user, browser: digestOf(browser), until: now + STEP_MINUTES * 60_000, hash, again });
+  gate.steps.set(digestOf(handle), { user, browser: digestOf(browser), until: now + STEP_MINUTES * 60_000, hash, again, byName });
   const cookie = new Bun.Cookie(stepCookieOf(gate), browser, { path: "/", httpOnly: true, secure: true, sameSite: "strict", maxAge: STEP_MINUTES * 60 }).serialize();
   return failure("sign_in.step_required", { "Set-Cookie": cookie }, { handle });
 }

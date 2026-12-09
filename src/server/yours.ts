@@ -37,9 +37,8 @@ import {
 import { may, type Asker } from "./asker";
 import { readable } from "./atoms";
 import { bodyOf, OTHER_BODY_LIMIT } from "./changes";
-import { digestOf } from "./secrets";
 import { addressOf, answer, type Routes } from "./serve";
-import { askerOf, guarded, type Gate } from "./signin";
+import { askerOf, guarded, nameKey, type Gate } from "./signin";
 import { base32, newTotpSecret, totpStep } from "./steps";
 import { addressKey, triesOf } from "./throttle";
 
@@ -284,7 +283,7 @@ async function proven(gate: Gate, req: Request, user: Id, body: JsonObject): Pro
   const tries = triesOf(kernel.reading(() => kernel.byUrn("settings/sign-in")?.doc));
   const byAddress = `address ${addressKey(addressOf(req))}`;
   // Counted with the tries of signing in as that user: guessing its password one way or the other is one count.
-  const byUser = `name ${digestOf(kernel.reading(() => kernel.get(user)?.name ?? user))}`;
+  const byUser = kernel.reading(() => nameKey(gate, req, kernel.get(user)?.name ?? user, user));
   gate.addresses.begin(byAddress, tries);
   gate.names.begin(byUser, tries);
   const hash = kernel.reading(() => passwordOf(kernel, user));
@@ -307,7 +306,7 @@ function countTry(gate: Gate, req: Request, user: Id): () => void {
   const { kernel } = gate;
   const tries = triesOf(kernel.reading(() => kernel.byUrn("settings/sign-in")?.doc));
   const byAddress = `address ${addressKey(addressOf(req))}`;
-  const byUser = `name ${digestOf(kernel.reading(() => kernel.get(user)?.name ?? user))}`;
+  const byUser = kernel.reading(() => nameKey(gate, req, kernel.get(user)?.name ?? user, user));
   gate.addresses.begin(byAddress, tries);
   gate.names.begin(byUser, tries);
   return () => {

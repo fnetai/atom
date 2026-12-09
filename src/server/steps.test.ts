@@ -7,7 +7,7 @@ import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
 import { createDecipheriv } from "node:crypto";
-import { digestOf, seal, unseal } from "./secrets";
+import { digestOf, keyed, seal, unseal } from "./secrets";
 import { base32, codeAt, newRecoveryCodes, recoveryDigest, stepOf, totpStep } from "./steps";
 
 const PASSWORD = "a long enough password";
@@ -103,7 +103,7 @@ beforeAll(async () => {
   ids.admin = setup.body.user.id;
   const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
   const people = kernel.byUrn("users")!.id;
-  for (const name of ["app@atom.test", "codes@atom.test", "lost@atom.test", "guess@atom.test", "race@atom.test", "plain@atom.test", "nobody@atom.test", "second@atom.test", "edge@atom.test", "partial@atom.test", "counted@atom.test"]) {
+  for (const name of ["app@atom.test", "codes@atom.test", "lost@atom.test", "guess@atom.test", "race@atom.test", "plain@atom.test", "nobody@atom.test", "second@atom.test", "edge@atom.test", "partial@atom.test", "counted@atom.test", "marked@atom.test"]) {
     const made = await ask("POST", "/api/v1/atoms", { session: admin, body: { parent_id: people, doc: { name, type: "atom.user" } } });
     ids[name] = made.body.id;
     expect((await ask("PUT", `/api/v1/users/${made.body.id}/password`, { session: admin, body: { password: PASSWORD, current: ADMIN_PASSWORD } })).status).toBe(200);
@@ -469,7 +469,7 @@ describe("server: the second step", () => {
     // At most ten thousand wait: past that, the one that waited longest goes.
     const steps = atom.gate.steps;
     steps.clear();
-    for (let i = 0; i < 10_000; i++) steps.set(`waiting ${i}`, { user: "nobody", browser: "", until: Date.now() + 60_000, hash: "", again: null });
+    for (let i = 0; i < 10_000; i++) steps.set(`waiting ${i}`, { user: "nobody", browser: "", until: Date.now() + 60_000, hash: "", again: null, byName: "" });
     await ask("POST", "/api/v1/sign-in/password", { body: { name: "partial@atom.test", password: PASSWORD } });
     expect(steps.size).toBe(10_000);
     expect(steps.has("waiting 0")).toBe(false);
@@ -495,5 +495,109 @@ describe("server: the second step", () => {
     const app = kernel.child(kernel.child(kernel.byUrn("sign-in")!.id, target)!.id, "totp")!.id;
     expect(await ask("DELETE", `/api/v1/users/${target}/ways/${app}`, { session: partial, body: { current: PASSWORD } })).toMatchObject({ status: 403, body: { permission: "system.edit" } });
     for (const list of lists) kernel.remove(list);
+  });
+
+  test("A16 a browser that signed in as a user is marked, and its tries of that name are counted apart", async () => {
+    const markName = `atom-known-${atom.port}`;
+    from = "127.0.35.1";
+    const signed = await ask("POST", "/api/v1/sign-in/password", { body: { name: "nobody@atom.test", password: PASSWORD } });
+    const set = signed.cookies.find(c => c.startsWith(`${markName}=`))!;
+    for (const part of ["HttpOnly", "Secure", "SameSite=Lax", "Path=/", `Max-Age=${365 * 86400}`]) expect(set).toContain(part);
+    const mark = first(signed.cookies, markName)!;
+    // Someone elsewhere holds the name out with wrong passwords.
+    forgive("nobody@atom.test");
+    for (let i = 0; i < 5; i++) {
+      from = `127.0.36.${i + 1}`;
+      await ask("POST", "/api/v1/sign-in/password", { body: { name: "nobody@atom.test", password: `wrong ${i}` } });
+    }
+    from = "127.0.36.99";
+    expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "nobody@atom.test", password: PASSWORD } })).status).toBe(429);
+    // The marked browser is not held out by it.
+    from = "127.0.35.2";
+    const again = await ask("POST", "/api/v1/sign-in/password", { body: { name: "nobody@atom.test", password: PASSWORD }, cookie: mark });
+    expect(again.status).toBe(200);
+    // Each sign-in gives a mark of its own; a mark alone signs nobody in.
+    const second = first(again.cookies, markName)!;
+    expect(second).not.toBe(mark);
+    expect((await ask("GET", "/api/v1/me", { cookie: mark })).body.guest).toBe(true);
+    // A mark that Atom did not make, made without its key, or of another user, counts as none.
+    const [user, issued, nonce] = mark.split("=")[1]!.split(".");
+    const folder = kernel.child(kernel.byUrn("sign-in")!.id, user!)!;
+    const now = digestOf(`${kernel.child(folder.id, "password")!.doc.hash}\n`);
+    const made = (key: Buffer) => `${markName}=${user}.${issued}.${nonce}.${keyed(key, "mark", `${user}\n${issued}\n${nonce}\n${now}`)}`;
+    expect(made(atom.key)).toBe(mark);
+    expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "nobody@atom.test", password: PASSWORD }, cookie: made(Buffer.alloc(32, 1)) })).status).toBe(429);
+    expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "nobody@atom.test", password: PASSWORD }, cookie: `${markName}=${user}.${issued}.${nonce}.forged` })).status).toBe(429);
+    expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "nobody@atom.test", password: PASSWORD }, cookie: `${markName}=${user}.${Number(issued) + 1}.${nonce}.${mark.split(".")[3]}` })).status).toBe(429);
+    from = "127.0.35.3";
+    const other = await ask("POST", "/api/v1/sign-in/password", { body: { name: "admin@atom.test", password: ADMIN_PASSWORD } });
+    expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "nobody@atom.test", password: PASSWORD }, cookie: first(other.cookies, markName) })).status).toBe(429);
+    // A mark is good for a year from when it was given.
+    setSystemTime(new Date(Date.now() + 366 * 86_400_000));
+    forgive("nobody@atom.test");
+    for (let i = 0; i < 5; i++) {
+      from = `127.0.39.${i + 1}`;
+      await ask("POST", "/api/v1/sign-in/password", { body: { name: "nobody@atom.test", password: `late ${i}` } });
+    }
+    from = "127.0.35.5";
+    expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "nobody@atom.test", password: PASSWORD }, cookie: mark })).status).toBe(429);
+    setSystemTime(new Date(Date.now() - 366 * 86_400_000));
+    // Every mark of a user counts as one: the wrong tries of one hold out the other.
+    from = "127.0.35.4";
+    for (let i = 0; i < 5; i++) await ask("POST", "/api/v1/sign-in/password", { body: { name: "nobody@atom.test", password: `mine ${i}` }, cookie: mark });
+    from = "127.0.35.7";
+    expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "nobody@atom.test", password: PASSWORD }, cookie: second })).status).toBe(429);
+    atom.gate.names.clear(`name ${digestOf("nobody@atom.test")} known`);
+    // A proof (A27) asked in the marked browser is counted with it too.
+    from = "127.0.35.6";
+    const session = { cookie: first(signed.cookies, `atom-session-${atom.port}`)!, guard: signed.body.guard };
+    expect((await ask("PUT", "/api/v1/me/password", { session, body: { password: PASSWORD, current: PASSWORD } })).status).toBe(429);
+    expect((await ask("PUT", "/api/v1/me/password", { session, cookie: mark, body: { password: PASSWORD, current: PASSWORD } })).status).toBe(200);
+    // A new password makes the marks given before it count as none.
+    expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "nobody@atom.test", password: PASSWORD }, cookie: second })).status).toBe(429);
+    forgive("nobody@atom.test");
+  });
+
+  test("A16 A21 with a second step, the marked browser's step is counted as its password was; a second step added makes older marks none", async () => {
+    from = "127.0.37.1";
+    const signed = await ask("POST", "/api/v1/sign-in/password", { body: { name: "second@atom.test", password: PASSWORD } });
+    const before = first(signed.cookies, `atom-known-${atom.port}`)!;
+    const { secret } = await withApp({ cookie: first(signed.cookies, `atom-session-${atom.port}`)!, guard: signed.body.guard });
+    const asked = await ask("POST", "/api/v1/sign-in/password", { body: { name: "second@atom.test", password: PASSWORD } });
+    const stepped = await ask("POST", "/api/v1/sign-in/step", { body: { handle: asked.body.handle, code: laterCode(secret) }, cookie: first(asked.cookies, `atom-step-${atom.port}`) });
+    const mark = first(stepped.cookies, `atom-known-${atom.port}`)!;
+    setSystemTime(new Date(Date.now() + 60_000));
+    forgive("second@atom.test");
+    for (let i = 0; i < 5; i++) {
+      from = `127.0.38.${i + 1}`;
+      await ask("POST", "/api/v1/sign-in/password", { body: { name: "second@atom.test", password: `wrong ${i}` } });
+    }
+    from = "127.0.37.2";
+    expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "second@atom.test", password: PASSWORD }, cookie: before })).status).toBe(429);
+    const marked = await ask("POST", "/api/v1/sign-in/password", { body: { name: "second@atom.test", password: PASSWORD }, cookie: mark });
+    expect(marked.body.error).toBe("sign_in.step_required");
+    const step = await ask("POST", "/api/v1/sign-in/step", { body: { handle: marked.body.handle, code: codeOf(secret) }, cookie: `${first(marked.cookies, `atom-step-${atom.port}`)}; ${mark}` });
+    expect(step.status).toBe(200);
+    // The step that held clears the marked count only: elsewhere, the name is still held out.
+    from = "127.0.37.3";
+    expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "second@atom.test", password: PASSWORD } })).status).toBe(429);
+  });
+
+  test("A16 A22 confirming an app in the marked browser is counted with its mark", async () => {
+    from = "127.0.40.1";
+    const signed = await ask("POST", "/api/v1/sign-in/password", { body: { name: "marked@atom.test", password: PASSWORD } });
+    const mark = first(signed.cookies, `atom-known-${atom.port}`)!;
+    const session = { cookie: first(signed.cookies, `atom-session-${atom.port}`)!, guard: signed.body.guard };
+    const added = await ask("POST", "/api/v1/me/ways/app", { session, cookie: mark, body: { current: PASSWORD } });
+    forgive("marked@atom.test");
+    for (let i = 0; i < 5; i++) {
+      from = `127.0.41.${i + 1}`;
+      await ask("POST", "/api/v1/sign-in/password", { body: { name: "marked@atom.test", password: `wrong ${i}` } });
+    }
+    from = "127.0.40.2";
+    const wrong = codeOf(added.body.secret) === "000000" ? "111111" : "000000";
+    expect((await ask("POST", "/api/v1/me/ways/app/confirm", { session, body: { code: wrong } })).status).toBe(429);
+    expect((await ask("POST", "/api/v1/me/ways/app/confirm", { session, cookie: mark, body: { code: wrong } })).status).toBe(401);
+    expect((await ask("POST", "/api/v1/me/ways/app/confirm", { session, cookie: mark, body: { code: codeOf(added.body.secret) } })).status).toBe(200);
   });
 });
