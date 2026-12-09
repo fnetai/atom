@@ -13,7 +13,7 @@ import { addressFrom, type Log } from "./serve";
 import { readSettings } from "./settings";
 import { cookieNameOf } from "./signin";
 import { start, type Started } from "./start";
-import { addressKey, AtOnce, Counted, triesOf } from "./throttle";
+import { addressKey, AtOnce, COUNTED_AT_MOST, Counted, triesOf } from "./throttle";
 
 const folder = realpathSync(mkdtempSync(join(tmpdir(), "atom-signin-")));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
@@ -33,7 +33,7 @@ interface Answer {
 }
 
 /** Each test asks from an address of its own, through the front server the tests name (A17), so that tries counted by address (A15) do not mix. */
-let from = "192.0.2.1";
+let from = "127.0.2.1";
 
 async function ask(method: string, path: string, options: { body?: unknown; cookie?: string | null; headers?: Record<string, string>; origin?: string | null } = {}): Promise<Answer> {
   const headers: Record<string, string> = { host: `localhost:${atom.port}`, "x-forwarded-for": from, ...options.headers };
@@ -67,7 +67,7 @@ afterAll(async () => {
 
 let tests = 0;
 beforeEach(() => {
-  from = `192.0.2.${++tests}`;
+  from = `127.0.2.${++tests}`;
 });
 
 describe("server: signing in", () => {
@@ -265,7 +265,7 @@ describe("server: signing in", () => {
     const verify = spyOn(Bun.password, "verify");
     try {
       for (const [name, password] of [["nobody-at-all@atom.test", PASSWORD], ["nopassword@atom.test", PASSWORD], ["off@atom.test", PASSWORD], ["first@atom.test", "not the password"]]) {
-        from = `192.0.2.${100 + verify.mock.calls.length}`;
+        from = `127.0.3.${100 + verify.mock.calls.length}`;
         const before = verify.mock.calls.length;
         expect(await ask("POST", "/api/v1/sign-in/password", { body: { name, password } })).toMatchObject({ status: 401, body: { error: "sign_in.refused" } });
         expect([name, verify.mock.calls.length - before]).toEqual([name, 1]);
@@ -338,8 +338,15 @@ describe("server: signing in", () => {
     kernel.remove(elsewhere.id);
   });
 
-  test("A14 the server checks as many passwords at once as the machine has cores", () => {
+  test("A14 the server checks as many passwords at once as the machine has cores, and a sign-in goes through that", async () => {
     expect(atom.gate.atOnce.most).toBe(availableParallelism());
+    const cores = atom.gate.atOnce;
+    atom.gate.atOnce = new AtOnce(0);
+    try {
+      expect(await ask("POST", "/api/v1/sign-in/password", { body: { name: "first@atom.test", password: PASSWORD } })).toMatchObject({ status: 429, body: { error: "sign_in.too_many" } });
+    } finally {
+      atom.gate.atOnce = cores;
+    }
   });
 
   test("A15 tries are counted by the name as typed and by the address; after five, each failure doubles the wait; a success clears the name", async () => {
@@ -374,6 +381,12 @@ describe("server: signing in", () => {
     expect(addressKey("2001:db8:1:2::9")).not.toBe(addressKey("2001:db8:1:3::9"));
     expect(addressKey("192.0.2.1")).toBe("192.0.2.1");
 
+    // At most so many counted: past that, what was tried longest ago is forgotten first.
+    const full = new Counted();
+    for (let i = 0; i < 5; i++) full.begin("name first", tries, 0);
+    expect(() => full.begin("name first", tries, 10)).toThrow("sign_in.too_many");
+    for (let i = 0; i < COUNTED_AT_MOST; i++) full.begin(`name ${i}`, tries, 20);
+    full.begin("name first", tries, 30);
     // Never longer than the longest wait.
     const capped = new Counted();
     for (let i = 0; i < 30; i++) {
@@ -384,7 +397,7 @@ describe("server: signing in", () => {
     capped.begin("name z", tries, 29 * 10_000_000 + 901_000);
 
     // A success is no failure of the address, and does not clear what failed from it.
-    from = "198.51.100.150";
+    from = "127.51.100.150";
     for (let i = 0; i < 4; i++) await ask("POST", "/api/v1/sign-in/password", { body: { name: `four-${i}@atom.test`, password: "wrong password" } });
     expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "first@atom.test", password: PASSWORD } })).status).toBe(200);
     await ask("POST", "/api/v1/sign-in/password", { body: { name: "four-9@atom.test", password: "wrong password" } });
@@ -394,23 +407,16 @@ describe("server: signing in", () => {
     expect(await ask("POST", "/api/v1/sign-in/password", { body: { name: "first@atom.test", password: PASSWORD } })).toMatchObject({ status: 429 });
     // By the name: five tries of one name from five addresses, and the sixth from a sixth waits.
     for (let i = 0; i < 5; i++) {
-      from = `198.51.100.${i + 1}`;
+      from = `127.51.100.${i + 1}`;
       await ask("POST", "/api/v1/sign-in/password", { body: { name: "first@atom.test", password: "wrong password" } });
     }
-    from = "198.51.100.99";
+    from = "127.51.100.99";
     expect(await ask("POST", "/api/v1/sign-in/password", { body: { name: "first@atom.test", password: PASSWORD } })).toMatchObject({ status: 429 });
-    from = "198.51.100.100";
+    from = "127.51.100.100";
     // Another name from the sixth address is not held.
     expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "nobody-else@atom.test", password: "wrong password" } })).status).toBe(401);
-    // An IPv6 address by its /64: five tries from five addresses of one /64, and the sixth waits.
-    for (let i = 0; i < 5; i++) {
-      from = `2001:db8:1:2::${i + 1}`;
-      await ask("POST", "/api/v1/sign-in/password", { body: { name: `six-${i}@atom.test`, password: "wrong password" } });
-    }
-    from = "2001:db8:1:2::99";
-    expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "six-9@atom.test", password: "wrong password" } })).status).toBe(429);
     // Over HTTP: five wrong passwords for a name, and the sixth try waits, even with the right one.
-    from = "198.51.100.200";
+    from = "127.51.100.200";
     await ask("POST", "/api/v1/sign-in/password", { body: { name: "first@atom.test", password: PASSWORD } }).catch(() => null);
     for (let i = 0; i < 5; i++) await ask("POST", "/api/v1/sign-in/password", { body: { name: "first@atom.test", password: `wrong-${i}-password` } });
     const held = await fetch(`http://127.0.0.1:${atom.port}/api/v1/sign-in/password`, {
@@ -424,6 +430,22 @@ describe("server: signing in", () => {
     // With how long: in the answer and as Retry-After.
     expect(told.wait).toBeGreaterThan(0);
     expect(held.headers.get("retry-after")).toBe(String(told.wait));
+  });
+
+  test("A15 over TLS from elsewhere, an IPv6 address is counted by its /64", async () => {
+    const fixtures = join(import.meta.dir, "fixtures");
+    const tls = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_FRONT: "127.0.0.1", ATOM_CERT: join(fixtures, "localhost.cert.pem"), ATOM_CERT_KEY: join(fixtures, "localhost.key.pem") }), log);
+    const attempt = (address: string, name: string) =>
+      fetch(`https://127.0.0.1:${tls.port}/api/v1/sign-in/password`, {
+        method: "POST",
+        headers: { host: `localhost:${tls.port}`, "content-type": "application/json", "x-forwarded-for": address },
+        body: JSON.stringify({ name, password: "wrong password" }),
+        tls: { rejectUnauthorized: false },
+      }).then(answer => answer.status);
+    for (let i = 0; i < 5; i++) expect(await attempt(`2001:db8:1:2::${i + 1}`, `six-${i}@atom.test`)).toBe(401);
+    expect(await attempt("2001:db8:1:2::99", "six-9@atom.test")).toBe(429);
+    expect(await attempt("2001:db8:1:3::1", "six-9@atom.test")).toBe(401);
+    await tls.stop();
   });
 
   test("A14 at most as many password checks run at once as the machine has cores; one more is refused before any work", async () => {
@@ -446,11 +468,11 @@ describe("server: signing in", () => {
     expect(addressFrom(req({ "x-forwarded-for": "192.0.2.9" }), "::ffff:127.0.0.1", ["127.0.0.1"])).toBe("192.0.2.9");
     expect(addressFrom(req({ "x-forwarded-for": "::ffff:192.0.2.9" }), "127.0.0.1", ["127.0.0.1"])).toBe("192.0.2.9");
     expect(addressFrom(req({ "x-forwarded-for": "192.0.2.9" }), "127.0.0.1", [])).toBeNull();
-    expect(addressFrom(req({ "x-forwarded-for": "192.0.2.9" }), "198.51.100.1", ["127.0.0.1"])).toBeNull();
+    expect(addressFrom(req({ "x-forwarded-for": "192.0.2.9" }), "127.51.100.1", ["127.0.0.1"])).toBeNull();
     expect(addressFrom(req({ "x-forwarded-for": "203.0.113.5, 192.0.2.9, 127.0.0.1" }), "127.0.0.1", ["127.0.0.1"])).toBe("192.0.2.9");
     // From a front server, X-Forwarded-For alone: Forwarded and X-Real-IP, which a front can leave as the client wrote them, are not read.
     expect(addressFrom(req({ forwarded: "for=192.0.2.60" }), "127.0.0.1", ["127.0.0.1"])).toBe("127.0.0.1");
-    expect(addressFrom(req({ "x-real-ip": "203.0.113.9", "x-forwarded-for": "198.51.100.1, 192.0.2.5" }), "127.0.0.1", ["127.0.0.1"])).toBe("192.0.2.5");
+    expect(addressFrom(req({ "x-real-ip": "203.0.113.9", "x-forwarded-for": "127.51.100.1, 192.0.2.5" }), "127.0.0.1", ["127.0.0.1"])).toBe("192.0.2.5");
     // From no front server, any of them is refused.
     expect(addressFrom(req({ "x-real-ip": "203.0.113.9" }), "127.0.0.1", [])).toBeNull();
     expect(addressFrom(req({ forwarded: "for=192.0.2.60" }), "127.0.0.1", [])).toBeNull();
@@ -497,10 +519,17 @@ describe("server: the setup code of a store in a file", () => {
   });
 
   test("A39 not from elsewhere, even through a front server and with a name of this machine in Host", async () => {
+    // Over TLS, where A43 does not turn the setup code off: still only from this machine.
     const env = place("elsewhere.db");
-    const atom = await start(readSettings({ ...env, ATOM_FRONT: "127.0.0.1" }), log, { terminal: false });
+    const fixtures = join(import.meta.dir, "fixtures");
+    const atom = await start(readSettings({ ...env, ATOM_FRONT: "127.0.0.1", ATOM_CERT: join(fixtures, "localhost.cert.pem"), ATOM_CERT_KEY: join(fixtures, "localhost.key.pem") }), log, { terminal: false });
     const code = readFileSync(`${env.ATOM_STORE}.setup`, "utf8").trim();
-    const answer = await post(atom.port, "/api/v1/setup", { code, name: "root", password: PASSWORD }, { "x-forwarded-for": "192.0.2.77" });
+    const answer = await fetch(`https://127.0.0.1:${atom.port}/api/v1/setup`, {
+      method: "POST",
+      headers: { host: `localhost:${atom.port}`, "content-type": "application/json", "x-forwarded-for": "192.0.2.77" },
+      body: JSON.stringify({ code, name: "root", password: PASSWORD }),
+      tls: { rejectUnauthorized: false },
+    });
     expect([answer.status, await answer.json()]).toEqual([403, { error: "setup.refused" }]);
     await atom.stop();
   });
@@ -511,6 +540,12 @@ describe("server: the setup code of a store in a file", () => {
     const code = readFileSync(`${env.ATOM_STORE}.setup`, "utf8").trim();
     expect(lines.some(line => line === `the setup code: ${code}`)).toBe(true);
     expect(Math.abs(atom.gate.setup!.until - (Date.now() + 3_600_000))).toBeLessThan(60_000);
+    // Past its hour, it is taken by nobody.
+    const until = atom.gate.setup!.until;
+    atom.gate.setup!.until = Date.now() - 1;
+    const late = await post(atom.port, "/api/v1/setup", { code, name: "root", password: PASSWORD });
+    expect([late.status, await late.json()]).toEqual([403, { error: "setup.refused" }]);
+    atom.gate.setup!.until = until;
     // A name the settings give is answered (A41), and is not a loopback name: setup refused.
     const named = await post(atom.port, "/api/v1/setup", { code, name: "root", password: PASSWORD }, { host: "atom.test" });
     expect([named.status, await named.json()]).toEqual([403, { error: "setup.refused" }]);
@@ -536,6 +571,11 @@ describe("server: the setup code of a store in a file", () => {
     expect([away.status, await away.json()]).toEqual([403, { error: "sign_in.way_off" }]);
     expect((await post(atom.port, "/api/v1/sign-in/password", { name: "root", password: PASSWORD })).status).toBe(200);
     await atom.stop();
+    // Through a front server that speaks http to its clients, the same.
+    const fronted = await start(readSettings({ ...place("plain-front.db"), ATOM_LISTEN: "0.0.0.0", ATOM_FRONT: "127.0.0.1", ATOM_ORIGIN: "http://atom.test", ATOM_HOSTS: "atom.test" }), log, { terminal: false });
+    const through = await post(fronted.port, "/api/v1/sign-in/password", { name: "root", password: PASSWORD }, { host: "atom.test", origin: "http://atom.test", "x-forwarded-for": "203.0.113.9" });
+    expect([through.status, await through.json()]).toEqual([403, { error: "sign_in.way_off" }]);
+    await fronted.stop();
   });
 
   test("A39 the setup code gives an administrator a password again", async () => {

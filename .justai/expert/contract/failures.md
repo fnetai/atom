@@ -123,7 +123,7 @@ The server's own, of how Atom starts and of what it answers about a request:
 | `token.unknown` | a bearer token; tokens are not given yet: `401` | A1, A31 |
 | `sign_in.refused` | a wrong password, a name that is no user's, a user without a password or switched off, a wrong setup code: one answer, `401` | A13, A46 |
 | `sign_in.too_many` | a try of a name or from an address that waits (A15), or a password check beyond as many as the machine has cores (A14): `429`, with how many seconds to wait as `wait` and `Retry-After` | A14, A15 |
-| `sign_in.way_off` | a way to sign in that `settings/sign-in` turns off: `403` | A44 |
+| `sign_in.way_off` | a way to sign in that `settings/sign-in` turns off, and a password or the setup code over plain `http` from elsewhere: `403` | A43, A44 |
 | `password.invalid` | a password shorter than 10 characters or longer than 1,024 bytes: `400` | A12 |
 | `setup.refused` | no setup code now, one taken already, one asked from elsewhere than this machine, or a name of a user who is not an administrator: `403` | A38, A39 |
 | `request.forged` | a request from a browser that is not Atom's own, or a change with a session without its guard: `403` | W11, W12 |

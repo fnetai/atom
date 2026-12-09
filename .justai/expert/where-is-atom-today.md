@@ -51,7 +51,7 @@ queries:
 | The oracle: the old Atom, to ask what it did | exists |
 | The kernel: atoms, hierarchy, move, the seed, permissions, on a store in the process (`src/kernel/`) | exists; all 60 rules pass on it, on macOS and on Linux, and the targets are met with a million atoms (`how-is-the-kernel-made.md`) |
 | The server: start settings, the key of the installation, where it listens and whom it answers, `/health` (`src/server/`) | exists: A37, A40, A41, A45, A47, A52, W5, W19 and W22 pass on it, and A42, A43 and W13 in part, on macOS and on Linux (`how-do-i-start-atom.md`) |
-| The requests about atoms: an atom, its children, the roots, a subtree, `can`, `/me`; create, update, move, remove (`src/server/atoms.ts`, `changes.ts`) | exist, asked by the user of a session or by the guest (`contract/the-api.md`) |
+| The requests about atoms: an atom, its children, the roots, a subtree, `can`; create, update, move, remove (`src/server/atoms.ts`, `changes.ts`) | exist, asked by the user of a session or by the guest (`contract/the-api.md`) |
 | Sign-in: setting up, passwords, sessions, signing out, forged requests (`src/server/signin.ts`) | exists (`contract/who-is-asking.md`) |
 | Sign-in: passkeys, the second step, providers, tokens, seeing and ending what is yours | designed as rules, not built |
 | Everything after | not yet |

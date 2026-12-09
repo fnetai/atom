@@ -160,7 +160,7 @@ export function sessionOf(kernel: Kernel, token: string): Found {
   const { idleDays } = sessionNumbers(kernel);
   const used = Date.parse(String(session.doc.used));
   const ends = Date.parse(String(session.doc.ends));
-  // A4: a user switched off, by any means, ends the session there and then: on again, it stays ended.
+  // A4: a session of a user found switched off is ended there and then (askerOf writes it): on again, it stays ended.
   if (owner.doc.off === true) return { state: "ended", session };
   if (!(now < ends) || !(now < used + idleDays * DAY)) return { state: "ended" };
   return { state: "on", user: owner, session, digest };

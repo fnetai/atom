@@ -269,9 +269,12 @@ export function setupCodeFor(gate: Gate, store: string, log: Log, terminal = Boo
   if (file === null || terminal) log.info(`the setup code: ${code}`);
 }
 
-/** A43: a request from elsewhere than this machine, when Atom answers plain http there. */
+/**
+ * A43: a request from elsewhere than this machine, when Atom's origin is plain http: said
+ * with plain_http, or through a front server that speaks http to its clients.
+ */
 function overPlainHttp(gate: Gate, req: Request): boolean {
-  return gate.plainHttp && !gate.origin.startsWith("https:") && !isLoopback(addressOf(req));
+  return !gate.origin.startsWith("https:") && !isLoopback(addressOf(req));
 }
 
 function cookieOf(req: Request, name: string): string | null {
