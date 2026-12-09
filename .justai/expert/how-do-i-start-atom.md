@@ -13,7 +13,8 @@ summary: |
   installation, kept beside the user's config, never in the store. It listens on port 4280
   of this machine unless told otherwise, answers only a Host it knows, and stops on SIGINT
   or SIGTERM. A store whose administrators cannot sign in has a setup code that makes the
-  first one; then users sign in with a password, and with a second step when they have one.
+  first one; then users sign in with a password, and with a second step when they have one, or with
+  a passkey.
   GET /health says whether it is up.
 
 queries:
@@ -229,7 +230,10 @@ gives that one a password again. The answer is a session, as signing in gives on
 ends }`. For a user with a second step it answers `401 sign_in.step_required` with a
 `handle` instead, and `POST /api/v1/sign-in/step` with `{ "handle", "code" }`, from the same
 browser within five minutes, gives the session; the code is one of the user's app or a
-recovery code. A browser sends the cookie back; a change it asks also carries the guard as
+recovery code. A passkey signs in without a name and without a password, where Atom's
+origin is a name (`http://localhost:<port>` on this machine): `POST /api/v1/sign-in/passkey/challenge`,
+then the answer of `navigator.credentials.get` to `POST /api/v1/sign-in/passkey`; one is added
+with `POST /api/v1/me/ways/passkey/options` and `POST /api/v1/me/ways/passkey`. A browser sends the cookie back; a change it asks also carries the guard as
 `X-Atom-Guard`, from Atom's own origin (W11). `GET /api/v1/me` says who is signed in, how,
 and gives the guard again. `POST /api/v1/sign-out`, with the guard, ends the session. After five failed tries
 of a name, or from an address, the next waits a second, then twice as long each time, up to
@@ -253,8 +257,8 @@ answers ten recovery codes, once. An administrator sees another user's
 ways and sessions at `GET /api/v1/users/:id/sign-in`, ends them with
 `DELETE /api/v1/users/:id/sessions`, and sets a password with
 `PUT /api/v1/users/:id/password`, giving their own current password (and a code of their
-own second step) as proof; `DELETE /api/v1/users/:id/ways/:way` removes another's app, for
-one who lost it.
+own second step) as proof; `DELETE /api/v1/users/:id/ways/:way` removes another's app or
+passkey, for one who lost it.
 
 ## What it answers
 
@@ -288,10 +292,11 @@ up and its store does not answer.
 | `src/server/atoms.ts` | the requests about atoms that read (W1 to W4, W7, W14) |
 | `src/server/changes.ts` | the requests about atoms that change something (W2 to W6, W8, W9, W14, W16 to W18, W21, W23) |
 | `src/server/asker.ts` | who asks a request (A1), and what a token lets it do (A33) |
-| `src/server/signin.ts` | setting up, signing in with a password and the second step, the session and its cookie, signing out, forged requests (A1, A6 to A16, A21, A38, A39, W10 to W12) |
-| `src/server/yours.ts` | what is a user's own: its sessions, tokens and ways, its second step, a new password; another's sign-in for the administrators (A16, A21, A22, A27 to A34, A54) |
+| `src/server/signin.ts` | setting up, signing in with a password, the second step and a passkey, the session and its cookie, signing out, forged requests (A1, A6 to A16, A18 to A21, A38, A39, W10 to W12) |
+| `src/server/yours.ts` | what is a user's own: its sessions, tokens and ways, its second step and passkeys, a new password; another's sign-in for the administrators (A16, A18 to A22, A27 to A34, A54) |
 | `src/server/accounts.ts` | ways to sign in, sessions and tokens, as atoms |
 | `src/server/steps.ts` | the second step: codes of an authenticator app, and recovery codes (A21, A22) |
+| `src/server/passkeys.ts`, `src/server/cbor.ts` | what a passkey's device answers, checked as WebAuthn says (A18 to A20) |
 | `src/server/throttle.ts` | how often and how many at once a sign-in is tried (A14, A15) |
 | `src/server/secrets.ts` | tokens, digests, what the key makes of a password, a session's guard and a browser's mark, and sealing (A36) |
 | `src/server/start.ts` | the order of a start, and the seed (A52) |

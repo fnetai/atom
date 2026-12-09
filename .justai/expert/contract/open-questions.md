@@ -9,10 +9,12 @@ summary: |
   What is not decided about Atom yet: what a type makes its atoms keep, whether a type can
   change, the shape of an id, a changed seed atom, who made the seed atoms, a record of
   changes, what happens to what names a removed atom, an only administrator who lost its
-  second step, search, and what Atom asks of a flow it runs.
+  second step, a passkey as proof, a flood of passkey challenges, search, and what Atom asks of a flow it runs.
 
 queries:
   # Questions
+  - "Can I prove who I am with a passkey instead of my password?"
+  - "Can a flood of passkey challenges lock people out?"
   - "What if the only administrator loses its second step?"
   - "administrator locked out"
   - "What is not decided about Atom yet?"
@@ -61,6 +63,8 @@ Not decided. Each is settled in this folder, as rules, before code is written fo
 | Can someone make another's folder hard to remove? | Who may create in a folder may move into it an atom of theirs that has a grant list of its own, which the folder's owner may not see (P4) and so may not delete: removing the folder is then refused (P22), and only who moved it in, or an administrator, can take the atom out. That is what P22 asks, and nothing is lost; whether a folder's owner should be able to see, or to refuse, what is moved in is not decided. |
 | Who may change a role? | A grant gives no more than its maker holds on the atom of its list (W16), when it is made. A role is an atom too: whoever may edit a role (which only an administrator can hand out, roles being in `system`) can add a permission to it after it was granted, and every grant of that role then gives it. Whether a role should be changed only by the administrators, or a change of a role asked of every list that names it, is not decided. |
 | What if the only administrator loses its second step? | A user who lost its app signs in with a recovery code (A22), and an administrator removes another's second step (`DELETE /api/v1/users/:id/ways/:way`). The setup code appears only while no administrator has a way that signs in alone (A38), and a password is one: an only administrator with a password, no app and no recovery code is let back in by replacing the key on purpose (A45), or by the store opened with the kernel alone; the first which makes every password, app and recovery code and the secrets of providers gone, and so brings the setup code. Whether the setup code, which only this machine can take, should rather remove an administrator's second step alone is not decided. |
+| A passkey as proof | A27 asks proof of what signs a user in; today that is its password, and a code of its second step. A passkey as proof would need a challenge given with the request it proves, as adding a passkey has; it is not built, so a user with a passkey proves with its password. |
+| Can a flood of challenges hold out passkeys? | A challenge to sign in is kept until it is answered or five minutes pass; at most ten of one address and ten thousand in all wait (A18). Many addresses asking at once push out the challenges of others, and passwords still sign in. A challenge that Atom keeps nothing of until it is answered (signed with the key, its single use kept only for what is answered) would end that; it is not decided. |
 | Search | The old API has a where-language over name, type, id and path. Nothing over the content of a doc. |
 | Who is the creator of the seed atoms? | The old tool sets `created_by` to root after loading. |
 | What does Atom ask of a flow it runs? | How it is started, how it says it is alive, how it is called inside the host, as a worker, as a process. With the Flownet side. |

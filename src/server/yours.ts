@@ -12,6 +12,9 @@ import {
   newRecovery,
   pendingApp,
   RECOVERY,
+  keepPasskey,
+  PASSKEY,
+  passkeyIdsOf,
   removeSecondStep,
   secondStepOf,
   takeStep,
@@ -38,7 +41,8 @@ import { may, type Asker } from "./asker";
 import { readable } from "./atoms";
 import { bodyOf, OTHER_BODY_LIMIT } from "./changes";
 import { addressOf, answer, type Routes } from "./serve";
-import { askerOf, guarded, nameKey, type Gate } from "./signin";
+import { ALGORITHMS, madePasskey, relyingPartyOf } from "./passkeys";
+import { askerOf, bytesOf, guarded, nameKey, newChallenge, passkeysOn, takeChallenge, type Gate } from "./signin";
 import { base32, newTotpSecret, totpStep } from "./steps";
 import { addressKey, triesOf } from "./throttle";
 
@@ -169,7 +173,7 @@ export function yourRoutes(gate: Gate): Routes {
         const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
         kernel.reading(() => appOf(kernel, asker.user, id!));
         await proven(gate, req, asker.user, body);
-        return answer({ removed: kernel.transaction(() => removeSecondStep(kernel, asker.user)) });
+        return answer({ removed: kernel.transaction(() => removeWay(kernel, asker.user, id!)) });
       },
     },
     "/api/v1/users/:id/ways/:way": {
@@ -184,7 +188,45 @@ export function yourRoutes(gate: Gate): Routes {
         });
         // A27: proof of the one who asks.
         await proven(gate, req, asker.user, body);
-        return answer({ removed: kernel.transaction(() => removeSecondStep(kernel, user)) });
+        return answer({ removed: kernel.transaction(() => removeWay(kernel, user, way!)) });
+      },
+    },
+    // A18 to A20, A27: a passkey, added with proof, for a challenge bound to the user and the session.
+    "/api/v1/me/ways/passkey/options": {
+      POST: async req => {
+        const asker = withSession(req, true);
+        const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
+        passkeysOn(gate, req);
+        await proven(gate, req, asker.user, body);
+        const challenge = newChallenge(gate, { purpose: "add", until: 0, user: asker.user, session: asker.session });
+        const { name, existing } = kernel.reading(() => ({ name: kernel.get(asker.user)!.name, existing: passkeyIdsOf(kernel, asker.user) }));
+        return answer({
+          challenge,
+          rp: { id: relyingPartyOf(gate.origin), name: "Atom" },
+          user: { id: Buffer.from(asker.user).toString("base64url"), name, displayName: name },
+          pubKeyCredParams: ALGORITHMS.map(alg => ({ type: "public-key", alg })),
+          // A18: only passkeys the device finds by itself; A19: the user verified by it.
+          authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" },
+          attestation: "none",
+          timeout: 5 * 60_000,
+          excludeCredentials: existing.map(id => ({ type: "public-key", id })),
+        });
+      },
+    },
+    "/api/v1/me/ways/passkey": {
+      POST: async req => {
+        const asker = withSession(req, true);
+        const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
+        passkeysOn(gate, req);
+        const label = body.name === undefined ? "a passkey" : body.name;
+        if (typeof label !== "string" || label.trim() === "" || [...label].length > 100) throw new AtomError("input.invalid", "name: 1 to 100 characters");
+        const response = (body.response ?? {}) as Record<string, unknown>;
+        const clientDataJSON = bytesOf(response.clientDataJSON);
+        const entry = takeChallenge(gate, clientDataJSON);
+        if (entry.user !== asker.user || entry.session !== asker.session) throw new AtomError("sign_in.refused");
+        const made = await madePasskey({ clientDataJSON, attestationObject: bytesOf(response.attestationObject) }, gate.origin);
+        const kept = kernel.transaction(() => keepPasskey(kernel, asker.user, { ...made, label }));
+        return answer({ id: kept.id, kind: "passkey", name: label }, 201);
       },
     },
     "/api/v1/me/password": {
@@ -260,16 +302,20 @@ export function yourRoutes(gate: Gate): Routes {
  * A28: a new password ends the user's other sessions, `keep` (the digest of one) kept; tokens
  * stay, and the answer lists those made since the password before.
  */
-function newPassword(kernel: Kernel, user: Id, hash: string, keep: string | null): { ended: number; tokens: { id: Id; name: unknown; made: unknown }[] } {
+function newPassword(kernel: Kernel, user: Id, hash: string, keep: string | null) {
   const before = folderOf(kernel, "sign-in", user, false);
   const was = before === null ? null : kernel.child(before.id, "password");
   const since = was === null ? -Infinity : Date.parse(String(was.doc.at));
+  // A28, A18: and the passkeys added since, which a new password does not end either.
+  const passkeys = (before === null ? [] : kernel.children(before.id, { limit: 1000 }).atoms)
+    .filter(way => way.type === PASSKEY && !(Date.parse(String(way.doc.at)) < since))
+    .map(way => ({ id: way.id, name: way.doc.label, at: way.doc.at }));
   keepPassword(kernel, user, hash);
   const ended = endAll(kernel, user, keep, "a new password");
   const tokens = tokensOf(kernel, user)
     .filter(token => !(Date.parse(String(token.made)) < since))
     .map(token => ({ id: token.id, name: token.name, made: token.made }));
-  return { ended, tokens };
+  return { ended, tokens, passkeys };
 }
 
 /**
@@ -315,13 +361,25 @@ function countTry(gate: Gate, req: Request, user: Id): () => void {
   };
 }
 
-/** A21: the authenticator app of a user, by its id: what removing a way removes; else not there, or not removed this way. */
+/** A21, A18: a way of a user that removing a way removes, by its id: its app or one of its passkeys; else not there, or not removed this way. */
 function appOf(kernel: Kernel, user: Id, id: Id): Atom {
   const folder = folderOf(kernel, "sign-in", user, false);
   const way = kernel.get(id);
   if (folder === null || way === null || way.parent_id !== folder.id || way.doc.pending === true) throw new AtomError("atom.not_found");
-  if (way.type !== TOTP) throw new AtomError("input.invalid", "only an app is removed this way: a password is set again, and recovery codes are asked for anew");
+  if (way.type !== TOTP && way.type !== PASSKEY) throw new AtomError("input.invalid", "only an app or a passkey is removed this way: a password is set again, and recovery codes are asked for anew");
   return way;
+}
+
+/** Whether the way was there: an app goes with its recovery codes (A21), a passkey alone (A18). */
+function removeWay(kernel: Kernel, user: Id, id: Id): boolean {
+  const way = kernel.get(id);
+  if (way === null) return false;
+  if (way.type === PASSKEY) {
+    appOf(kernel, user, id);
+    kernel.remove(id);
+    return true;
+  }
+  return removeSecondStep(kernel, user);
 }
 
 /** W3: the user named, as an atom the one who asks may read; else not there. */
@@ -400,8 +458,14 @@ function waysOf(kernel: Kernel, user: Id) {
     .children(folder.id, { limit: 1000 })
     .atoms.filter(way => way.doc.pending !== true)
     .map(way => {
-      const kind = way.type === PASSWORD ? "password" : way.type === TOTP ? "app" : way.type === RECOVERY ? "recovery" : way.type;
-      return { id: way.id, kind, at: way.doc.at ?? null, ...(way.type === RECOVERY ? { left: Array.isArray(way.doc.codes) ? way.doc.codes.length : 0 } : {}) };
+      const kind = way.type === PASSWORD ? "password" : way.type === TOTP ? "app" : way.type === RECOVERY ? "recovery" : way.type === PASSKEY ? "passkey" : way.type;
+      return {
+        id: way.id,
+        kind,
+        at: way.doc.at ?? null,
+        ...(way.type === RECOVERY ? { left: Array.isArray(way.doc.codes) ? way.doc.codes.length : 0 } : {}),
+        ...(way.type === PASSKEY ? { name: way.doc.label ?? null, used: way.doc.used ?? null } : {}),
+      };
     });
 }
 
