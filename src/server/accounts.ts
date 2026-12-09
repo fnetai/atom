@@ -124,13 +124,52 @@ export function sessionNumbers(kernel: Kernel): SessionNumbers {
   return { idleDays: days(session.idle_days, 14), latestDays: days(session.latest_days, 90) };
 }
 
+/** A8: an ended session is remembered this long, so that it is told from one never given. */
+const REMEMBERED_DAYS = 90;
+
+/** A53: a user has at most this many sessions on. */
+export const SESSIONS_AT_MOST = 100;
+
+/**
+ * A7: when a session ended — when it was ended, at its latest end, or when it was not used
+ * for the idle time — or null while it is on.
+ */
+export function endedAt(session: Atom, idleDays: number, now = Date.now()): number | null {
+  if (typeof session.doc.ended === "string") return Date.parse(session.doc.ended);
+  const lapsed = Math.min(Date.parse(String(session.doc.ends)), Date.parse(String(session.doc.used)) + idleDays * DAY);
+  return now < lapsed ? null : lapsed;
+}
+
 /** A6: a session, and its token, shown once; only its digest is kept, as its urn. */
 export function makeSession(kernel: Kernel, user: Id, how: string): { token: string; session: Atom } {
   const token = newToken();
   const digest = digestOf(token);
   const now = Date.now();
-  const { latestDays } = sessionNumbers(kernel);
+  const { latestDays, idleDays } = sessionNumbers(kernel);
   const folder = folderOf(kernel, "sessions", user, true)!;
+  // A8: what ended longer ago than it is remembered goes; A53: past a hundred on, the one used
+  // longest ago ends, and past a hundred ended, the one that ended longest ago goes.
+  const on: Atom[] = [];
+  const gone: { session: Atom; ended: number }[] = [];
+  let after: string | undefined;
+  do {
+    const page = kernel.children(folder.id, { limit: 1000, after });
+    for (const session of page.atoms) {
+      if (session.type !== SESSION) continue;
+      const ended = endedAt(session, idleDays, now);
+      if (ended === null) on.push(session);
+      else if (now - ended > REMEMBERED_DAYS * DAY) kernel.remove(session.id);
+      else gone.push({ session, ended });
+    }
+    after = page.next ?? undefined;
+  } while (after !== undefined);
+  on.sort((a, b) => String(a.doc.used).localeCompare(String(b.doc.used)));
+  for (const session of on.slice(0, Math.max(0, on.length - (SESSIONS_AT_MOST - 1)))) {
+    endSession(kernel, session, "too many sessions");
+    gone.push({ session, ended: now });
+  }
+  gone.sort((a, b) => a.ended - b.ended);
+  for (const { session } of gone.slice(0, Math.max(0, gone.length - SESSIONS_AT_MOST))) kernel.remove(session.id);
   const session = kernel.create({
     parent_id: folder.id,
     doc: { name: digest.slice(0, 16), type: SESSION, began: iso(now), used: iso(now), ends: iso(now + latestDays * DAY), how },
@@ -156,13 +195,9 @@ export function sessionOf(kernel: Kernel, token: string): Found {
   const owner = folder === null || folder.parent_id !== kernel.byUrn("sessions")?.id ? null : kernel.get(folder.name);
   if (owner === null || owner.type !== USER) return { state: "unknown" };
   if (typeof session.doc.ended === "string") return { state: "ended" };
-  const now = Date.now();
-  const { idleDays } = sessionNumbers(kernel);
-  const used = Date.parse(String(session.doc.used));
-  const ends = Date.parse(String(session.doc.ends));
   // A4: a session of a user found switched off is ended there and then (askerOf writes it): on again, it stays ended.
   if (owner.doc.off === true) return { state: "ended", session };
-  if (!(now < ends) || !(now < used + idleDays * DAY)) return { state: "ended" };
+  if (endedAt(session, sessionNumbers(kernel).idleDays) !== null) return { state: "ended" };
   return { state: "on", user: owner, session, digest };
 }
 
@@ -173,10 +208,17 @@ export function used(kernel: Kernel, session: Atom): void {
   kernel.update(session.id, { doc: { ...session.doc, used: iso(now) } });
 }
 
-/** A7: a session ends; it is remembered as ended (A8). */
-export function endSession(kernel: Kernel, session: Atom, why: string): void {
-  if (typeof session.doc.ended === "string") return;
-  kernel.update(session.id, { doc: { ...session.doc, ended: iso(Date.now()), why } });
+/**
+ * A7: a session ends; it is remembered as ended (A8). Whether it ended one: one that was ended
+ * is left as it is, and one that lapsed is written as ended when it lapsed, so that A8 and A53
+ * count from then, and a longer idle time set later does not bring it back.
+ */
+export function endSession(kernel: Kernel, session: Atom, why: string): boolean {
+  if (typeof session.doc.ended === "string") return false;
+  const lapsed = endedAt(session, sessionNumbers(kernel).idleDays);
+  const at = lapsed === null || Number.isNaN(lapsed) ? Date.now() : lapsed;
+  kernel.update(session.id, { doc: { ...session.doc, ended: iso(at), why } });
+  return lapsed === null;
 }
 
 /** A4: every session of a user ends, as when it is switched off. */

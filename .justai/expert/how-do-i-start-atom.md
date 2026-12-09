@@ -29,6 +29,8 @@ queries:
   - "How do I make the first administrator?"
   - "Where is the setup code?"
   - "How do I sign in to Atom?"
+  - "How do I change my password?"
+  - "How does an administrator reset a password?"
   - "Why does every atom answer 404?"
   - "Which port does Atom listen on?"
   - "How do I stop Atom?"
@@ -225,6 +227,16 @@ fifteen minutes (A15); the answer says how long, as `wait` and `Retry-After`. A 
 check takes about 64 MiB of memory while it runs, and as many run at once as the machine
 has cores (A14): count that much memory per core for signing in.
 
+## What is yours
+
+With a session, `GET /api/v1/me/sessions` lists your sessions that are on, this one marked;
+`DELETE /api/v1/me/sessions/:id` ends one, `DELETE /api/v1/me/sessions` every one but this,
+and `?everywhere=yes` every one. `PUT /api/v1/me/password` with `{ "password", "current" }`
+sets a new password and ends your other sessions. An administrator sees another user's
+ways and sessions at `GET /api/v1/users/:id/sign-in`, ends them with
+`DELETE /api/v1/users/:id/sessions`, and sets a password with
+`PUT /api/v1/users/:id/password`, giving their own current password as proof.
+
 ## What it answers
 
 Besides `/health` and signing in, the requests about atoms (`contract/the-api.md`): an atom
@@ -258,6 +270,7 @@ up and its store does not answer.
 | `src/server/changes.ts` | the requests about atoms that change something (W2 to W6, W8, W9, W14, W16 to W18, W21, W23) |
 | `src/server/asker.ts` | who asks a request (A1) |
 | `src/server/signin.ts` | setting up, signing in with a password, the session and its cookie, signing out, forged requests (A1, A6 to A15, A38, A39, W10 to W12) |
+| `src/server/yours.ts` | what is a user's own: its sessions and ways, a new password; another's sign-in for the administrators (A27 to A30) |
 | `src/server/accounts.ts` | ways to sign in and sessions, as atoms |
 | `src/server/throttle.ts` | how often and how many at once a sign-in is tried (A14, A15) |
 | `src/server/secrets.ts` | tokens, digests, and what the key makes of a password and a session's guard |

@@ -11,8 +11,9 @@ summary: |
   on every atom the operation touches; grant lists keep their names and places; an atom the
   user may not see is answered like one that is not there; a failure is answered with its
   name; every answer is JSON that no cache keeps. Rules W1 to W23: GET /health and how an
-  answer and a failure look are built, the requests about atoms, reading and changing, and
-  setting up and signing in with a password; the other ways to sign in and tokens are
+  answer and a failure look are built, the requests about atoms, reading and changing,
+  setting up and signing in with a password, one's sessions and password, and another's for
+  the administrators; the other ways to sign in and tokens are
   designed and not built yet.
 
 queries:
@@ -62,6 +63,10 @@ queries:
   - "X-Atom-Guard"
   - "POST /api/v1/sign-out"
   - "Sign out of Atom"
+  - "/api/v1/me/sessions"
+  - "Change a password over HTTP"
+  - "End another user's sessions"
+  - "401 sign_in.again"
   - "429 sign_in.too_many Retry-After"
   - "403 request.forged"
   - "401 session.ended"
@@ -110,6 +115,9 @@ Built so far, in `src/server/`:
   `ETag`, W14).
 - Setting up, signing in with a password, signing out, and who asks by a session
   (`signin.ts`): W10 to W12, W15 with a session (its `session` and its `guard`).
+- One's sessions and ways, a new password, and another user's sign-in for the
+  administrators (`yours.ts`): `/api/v1/me/sessions`, `/me/ways`, `/me/password`,
+  `/api/v1/users/:id/sign-in`, `/users/:id/sessions`, `/users/:id/password`.
 - The requests about atoms that change something (`changes.ts`): create, update, move,
   remove, each in one transaction with what it asks (W2 to W6, W8, W9, W14, W16 to W18, W21, and of
   `who-is-asking.md` A3, A5 and A48 to A50 as far as a request makes, changes or removes a
@@ -163,13 +171,13 @@ false, also asks for `system.create` on its parent.
 | `GET /api/v1/sign-in/provider/:id`, `GET /api/v1/sign-in/provider/:id/return` | off to a provider and back; a session | A23 to A26 |
 | `POST /api/v1/sign-out` | ends this session, and clears the cookie; with the guard (W11) | A7 |
 | `POST /api/v1/setup` | `{ code, name, password }`: the first user, or a password again; a session as signing in does, `201` | A38, A39 |
-| `GET /api/v1/me/sessions`, `DELETE /api/v1/me/sessions/:id`, `DELETE /api/v1/me/sessions` | one's sessions | A29, A30 |
+| `GET /api/v1/me/sessions`, `DELETE /api/v1/me/sessions/:id`, `DELETE /api/v1/me/sessions` | one's sessions on: `{ sessions: [{ id, began, used, ends, how, this }] }`; one ended, or every one but this; with `?everywhere=yes`, every one (and every token, A29); with a session, and to end one, its guard | A29, A30, A34 |
 | `GET /api/v1/me/tokens`, `POST /api/v1/me/tokens`, `DELETE /api/v1/me/tokens/:id` | one's tokens | A27, A30 to A34 |
-| `GET /api/v1/me/ways`, `POST /api/v1/me/ways/...`, `DELETE /api/v1/me/ways/:id`, `PUT /api/v1/me/password` | one's ways to sign in | A27, A28, A30 |
+| `GET /api/v1/me/ways`, `POST /api/v1/me/ways/...`, `DELETE /api/v1/me/ways/:id`, `PUT /api/v1/me/password` | one's ways to sign in: `{ ways: [{ id, kind, at }] }`; a new password, `{ password, current }`, answered with how many sessions it ended and the tokens since the password before | A27, A28, A30 |
 
 ## The requests of looking after sign-in
 
-They answer only what A35 allows, as the requests of `/me` do, and each that changes something carries proof as A27 says, of the one who asks: a session alone is not enough to let in a provider, or to change another's ways.
+They answer only what A35 allows, as the requests of `/me` do. Setting a password, and what changes another's ways, tokens or providers, carry proof as A27 says, of the one who asks, for a session alone is not enough to let in a provider or to change another's ways; ending another's sessions or tokens takes none.
 
 | Request | Does | Asks for |
 | --- | --- | --- |

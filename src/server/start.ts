@@ -7,6 +7,7 @@ import { asModel, Kernel } from "../kernel/kernel";
 import { keyOfStore, type KeyFrom } from "./key";
 import type { Asker } from "./asker";
 import { askerOf, cookieNameOf, gateOf, guarded, setupCodeFor, signInRoutes, type Gate } from "./signin";
+import { yourRoutes } from "./yours";
 import { atomRoutes } from "./atoms";
 import { changeRoutes } from "./changes";
 import { serve, type Log, type Routes, type ServeOptions, type Serving } from "./serve";
@@ -59,6 +60,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       atomRoutes(kernel, asking),
       changeRoutes(kernel, asking, (req, asker) => guarded(gate, req, asker)),
       signInRoutes(gate, asking),
+      yourRoutes(gate),
       options.routes ?? {},
     );
     const serving = serve(kernel, settings, log, { routes, cookie: () => gate.cookie });

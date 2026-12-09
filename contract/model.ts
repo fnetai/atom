@@ -166,6 +166,7 @@ export type ErrorCode =
   | "session.unknown"
   | "token.unknown"
   | "sign_in.refused"
+  | "sign_in.again"
   | "sign_in.too_many"
   | "sign_in.way_off"
   | "password.invalid"

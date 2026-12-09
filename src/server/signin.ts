@@ -142,6 +142,8 @@ export function signInRoutes(gate: Gate, asking: (req: Request) => Asker = req =
             // while the password was checked gets none.
             const now = kernel.get(found.user!.id);
             if (now === null || now.doc.off === true) throw new AtomError("sign_in.refused");
+            // A28: a password changed while this one was checked is not this one: no session, and nothing written back.
+            if (passwordOf(kernel, found.user!.id) !== found.hash) throw new AtomError("sign_in.refused");
             if (again !== null) keepPassword(kernel, found.user!.id, again);
           });
         });
