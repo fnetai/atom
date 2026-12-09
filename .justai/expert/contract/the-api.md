@@ -12,12 +12,16 @@ summary: |
   user may not see is answered like one that is not there; a failure is answered with its
   name; every answer is JSON that no cache keeps. Rules W1 to W23: GET /health and how an
   answer and a failure look are built, the requests about atoms, reading and changing,
-  setting up and signing in with a password, one's sessions and password, and another's for
-  the administrators; the other ways to sign in and tokens are
-  designed and not built yet.
+  setting up and signing in with a password, one's sessions, tokens and password, another's
+  for the administrators, and a token for programs as the one who asks; the other ways to
+  sign in are designed and not built yet.
 
 queries:
   # Questions
+  - "/api/v1/me/tokens"
+  - "POST /api/v1/me/tokens"
+  - "DELETE /api/v1/users/:id/tokens"
+  - "409 token.too_many"
   - "What is the HTTP API of Atom?"
   - "Which permission does an operation of the API need?"
   - "How does the API of Atom answer a failure?"
@@ -114,17 +118,21 @@ Built so far, in `src/server/`:
   its urn; the children, the roots and a subtree as the user; `can` (W1 to W4, W7, W8's
   `ETag`, W14).
 - Setting up, signing in with a password, signing out, and who asks by a session
-  (`signin.ts`): W10 to W12, W15 with a session (its `session` and its `guard`).
-- One's sessions and ways, a new password, and another user's sign-in for the
-  administrators (`yours.ts`): `/api/v1/me/sessions`, `/me/ways`, `/me/password`,
-  `/api/v1/users/:id/sign-in`, `/users/:id/sessions`, `/users/:id/password`.
+  (`signin.ts`): W10 to W12, W15 (with a session its `session` and its `guard`, with a token
+  its `token`).
+- One's sessions, tokens and ways, a new password, and another user's sign-in for the
+  administrators (`yours.ts`): `/api/v1/me/sessions`, `/me/tokens`, `/me/ways`,
+  `/me/password`, `/api/v1/users/:id/sign-in`, `/users/:id/sessions`, `/users/:id/tokens`,
+  `/users/:id/password`.
+- Who asks by a token (`signin.ts`, `accounts.ts`), and what it may do on every request
+  that asks a permission (`asker.ts`, A33).
 - The requests about atoms that change something (`changes.ts`): create, update, move,
   remove, each in one transaction with what it asks (W2 to W6, W8, W9, W14, W16 to W18, W21, and of
   `who-is-asking.md` A3, A5 and A48 to A50 as far as a request makes, changes or removes a
   user), W23.
 
-A request is asked by the user of its session, or by the guest, who holds what is granted
-to it or to `unauthenticated` (A2); a bearer token is always unknown until tokens are given.
+A request is asked by the user of its token, or of its session, or by the guest, who holds
+what is granted to it or to `unauthenticated` (A2).
 The tests of the requests about atoms ask as a user they choose, as a program would. A body
 over 10 mebibytes is refused by Bun itself, before Atom sees the request: `413` with nothing
 in it, whatever its `Host`; a shorter one that is too long for its request is refused by
@@ -153,7 +161,7 @@ and decides what of the answer is shown.
 | `POST /api/v1/atoms/:id/move` | `move` | `atom.delete` on the atom where it is, `atom.create` on the new parent, and `atom.share` on the atom when what governs it changes |
 | `DELETE /api/v1/atoms/:id` | `remove`: `{ "removed": id }` | `atom.delete` on the atom and on every atom below it that has a grant list of its own; with ten thousand of those or more (the atom itself among them when it has a list of its own), the remove is refused with `atom.too_many` (W23); the answer does not say how many atoms went |
 | `GET /api/v1/atoms/:id/can/:permission` | `can`, for the one who asks: `{ "permission", "held" }` | `atom.get` on the atom |
-| `GET /api/v1/me` | who is asking (W15): `{ "user": { "id", "name" }, "guest" }`, and with a session its `session { began, ends, how }` and `guard` | nothing |
+| `GET /api/v1/me` | who is asking (W15): `{ "user": { "id", "name" }, "guest" }`, and with a session its `session { began, ends, how }` and `guard`, with a token its `token { id, name, ends, permissions, atoms }` | nothing |
 | `GET /health` | whether Atom is up (W19) | nothing |
 
 For a system atom (`system: true`) the permission asked for is the `system.*` one of the
@@ -171,8 +179,8 @@ false, also asks for `system.create` on its parent.
 | `GET /api/v1/sign-in/provider/:id`, `GET /api/v1/sign-in/provider/:id/return` | off to a provider and back; a session | A23 to A26 |
 | `POST /api/v1/sign-out` | ends this session, and clears the cookie; with the guard (W11) | A7 |
 | `POST /api/v1/setup` | `{ code, name, password }`: the first user, or a password again; a session as signing in does, `201` | A38, A39 |
-| `GET /api/v1/me/sessions`, `DELETE /api/v1/me/sessions/:id`, `DELETE /api/v1/me/sessions` | one's sessions on: `{ sessions: [{ id, began, used, ends, how, this }] }`; one ended, or every one but this; with `?everywhere=yes`, every one (and every token, A29); with a session, and to end one, its guard | A29, A30, A34 |
-| `GET /api/v1/me/tokens`, `POST /api/v1/me/tokens`, `DELETE /api/v1/me/tokens/:id` | one's tokens | A27, A30 to A34 |
+| `GET /api/v1/me/sessions`, `DELETE /api/v1/me/sessions/:id`, `DELETE /api/v1/me/sessions` | one's sessions on: `{ sessions: [{ id, began, used, ends, how, this }] }`; one ended, or every one but this; with `?everywhere=yes`, every one and every token, answered `{ ended, tokens }` (A29); with a session, and to end one, its guard | A29, A30, A34 |
+| `GET /api/v1/me/tokens`, `POST /api/v1/me/tokens`, `DELETE /api/v1/me/tokens/:id` | one's tokens on: `{ tokens: [{ id, name, permissions, atoms, made, used, ends }] }`; a new one, `{ name, permissions, atoms?, days?, current }` (a name of 1 to 100 characters; permissions and atoms as lists of 1 to 100, counted as sent, a repeated one kept once; days a whole number from 1 to 365, 90 unless said), answered `201` with the token, shown once, and the rest; one ended, `{ ended }`; with a session, and to make or end one, its guard | A27, A30 to A34, A54 |
 | `GET /api/v1/me/ways`, `POST /api/v1/me/ways/...`, `DELETE /api/v1/me/ways/:id`, `PUT /api/v1/me/password` | one's ways to sign in: `{ ways: [{ id, kind, at }] }`; a new password, `{ password, current }`, answered with how many sessions it ended and the tokens since the password before | A27, A28, A30 |
 
 ## The requests of looking after sign-in
@@ -183,7 +191,7 @@ They answer only what A35 allows, as the requests of `/me` do. Setting a passwor
 | --- | --- | --- |
 | `GET`, `PUT /api/v1/sign-in/settings` | the settings of sign-in: which ways are on, and the numbers (A44); never a start setting (A47) | `system.get`, `system.edit` on `settings/sign-in` |
 | `GET`, `POST /api/v1/sign-in/providers`, `PUT`, `DELETE /api/v1/sign-in/providers/:id` | the providers | `system.get`, `system.create`, `system.edit`, `system.delete` on `idps` |
-| `GET /api/v1/users/:id/sign-in`, `DELETE /api/v1/users/:id/sessions`, `DELETE /api/v1/users/:id/tokens`, `DELETE /api/v1/users/:id/ways/:way`, `PUT /api/v1/users/:id/password` | another user's sessions, tokens and ways: seen, ended, removed, a password set | `system.get` or `system.edit` on `sign-in`, `sessions` or `tokens`; setting a password asks for proof as A27 does, of the one who asks |
+| `GET /api/v1/users/:id/sign-in`, `DELETE /api/v1/users/:id/sessions`, `DELETE /api/v1/users/:id/tokens`, `DELETE /api/v1/users/:id/ways/:way`, `PUT /api/v1/users/:id/password` | another user's sessions, tokens and ways: seen, ended, removed, a password set; with a session (A34) | seeing asks `system.get` on `sign-in`, `sessions` and `tokens`; ending sessions `system.edit` on `sessions`, ending tokens `system.edit` on `tokens`, setting a password `system.edit` on `sign-in`, with proof as A27 asks, of the one who asks |
 
 ## The rules
 
@@ -203,9 +211,9 @@ They answer only what A35 allows, as the requests of `/me` do. Setting a passwor
 | W12 | **A request that makes a session is Atom's own too.** The requests of signing in check the origin as W11 does, take only `Content-Type: application/json`, and a provider's return is taken only by the browser that left. A request that says neither `Origin` nor `Sec-Fetch-Site` is taken as a program's: this weakens the first sentence on purpose, so that a program on this machine can set up Atom, and costs nothing from a browser, which says one of them of every request it sends across sites, and which cannot send JSON across sites without asking first. |
 | W13 | **Other origins are let in by the start settings.** No other origin may read an answer unless the start settings name it (A47); `*`, `null` and Atom's own origin are never named. A named origin never gets to send the cookie. |
 | W14 | **The secret folders are out of reach.** No request about atoms names an atom at or below `sign-in`, `sessions`, `tokens` or `idps` as its atom, its parent or the place of a move, nor a grant list named for one; what is in them is reached only by the requests of signing in and of looking after it, which answer what A35 allows. |
-| W15 | **A request can ask who it is.** `GET /api/v1/me` answers the user; for a token also its name, its end, its permissions, and the atoms it is bound to, by id, and by name only where the user may read them now. For the guest it says so. |
+| W15 | **A request can ask who it is.** `GET /api/v1/me` answers the user; for a token also its id, its name, its end, its permissions, and the atoms it is bound to, by id, and by name only where the user may read them now. For the guest it says so. |
 | W16 | **A grant list keeps its name and its place.** The kernel keeps it (P16): a grant list is made only under `rbac` and a grant only in a list, a list keeps its name, neither is moved or made by a change of type. Making a grant list asks for `atom.share` on the atom it is named for; making, changing or removing a grant asks for `atom.share` on the atom of its list. Removing a grant list asks for `atom.share` on the atom it is named for. Who may read the atom of a list is answered about the list and its grants, in a change, as about that atom; reading them is asked of themselves. A grant gives no more than the one who makes or changes it holds on the atom of its list: whoever makes it, gives it another role, or points it at another user or group, is asked for every permission of that role there, and only then; so sharing an atom is not owning it. Under `rbac` there are grant lists and nothing else, made there and never moved there (`409 grant.fixed`). |
-| W17 | **The folders of the seed stay as the seed makes them.** The atoms of the seed that hold others (`system`, `users`, `groups`, `roles`, `permissions`, `rbac`, `types`, `services`, `apps`, `userdirs`, `settings`, the folders of A35) are not moved, renamed or removed by a request, nor is their urn, type or system mark changed. For `rbac`, `roles`, `groups` and `permissions` the kernel keeps it too (P17). `group/administrators`, its `members` and `role/owner` are kept the same way, and so are what A1 to A3 rest on: `user/guest`, `user/root`, `group/authenticated` and `group/unauthenticated` with their `members`. Nor is the grant list the seed gives one of them removed or renamed: it is what gives the administrators what lies below; a list the administrators make beside it later is theirs to remove. A request that would is refused with `atom.kept`. |
+| W17 | **The folders of the seed stay as the seed makes them.** The atoms of the seed that hold others (`system`, `users`, `groups`, `roles`, `permissions`, `rbac`, `types`, `services`, `apps`, `userdirs`, `settings`, the folders of A35) are not moved, renamed or removed by a request, nor is their urn, type or system mark changed. For `rbac`, `roles`, `groups` and `permissions` the kernel keeps it too (P17). `group/administrators`, its `members` and `role/owner` are kept the same way, and so are what A1 to A3 rest on: `user/guest`, `user/root`, `group/authenticated` and `group/unauthenticated` with their `members`. `settings/sign-in` is kept the same way: its doc is changed in place, with a session (A34). Nor is the grant list the seed gives one of them removed or renamed: it is what gives the administrators what lies below; a list the administrators make beside it later is theirs to remove. A request that would is refused with `atom.kept`. |
 | W18 | **Some urns are Atom's.** A request cannot give an atom a urn without a slash, or one that begins as the urns of the seed do (`type/`, `role/`, `group/`, `user/`, `permission/`, `rbac/`, `service/`, `app/`, `userdir/`, `settings/`, and `session/` and `token/`, by which Atom finds a session or a token): those name what Atom finds by them. This is asked before whether the urn is taken. Such a urn that an atom has is not taken off or changed by a request either (`409 atom.kept`). |
 | W19 | **Atom says that it is up without being asked who asks.** `GET /health` answers whether the process is up and whether its store answers, and nothing else: `200` when it does, `503` when the store does not answer. |
 | W20 | **The API answers a version of itself.** A change that would break a client of `/api/v1` is a new `/api/v2` beside it. Recorded requests and their answers hold `/api/v1`: a test that may not be changed to let a change through. |
@@ -222,7 +230,7 @@ They answer only what A35 allows, as the requests of `/me` do. Setting a passwor
 | 403 | `permission.denied`, `request.forged`, `sign_in.way_off`, `setup.refused` |
 | 404 | `atom.not_found` (and what W3 turns into it, a parent that is not there too), `path.unknown` |
 | 405 | `method.unknown`, with the methods the path takes in `Allow` |
-| 409 | `atom.name_taken`, `atom.urn_taken`, `atom.cycle`, `atom.too_deep`, `atom.too_many`, `grant.fixed`, `atom.kept` |
+| 409 | `atom.name_taken`, `atom.urn_taken`, `atom.cycle`, `atom.too_deep`, `atom.too_many`, `grant.fixed`, `atom.kept`, `token.too_many` |
 | 412 | `atom.changed` |
 | 421 | `request.misdirected`: a `Host` Atom does not answer to (A41), before anything Atom answers |
 | 413 | `atom.too_large`, `request.too_large` |

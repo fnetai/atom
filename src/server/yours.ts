@@ -1,11 +1,31 @@
 // What is a user's own, and what the administrators see of it (who-is-asking.md): a user's
-// sessions and ways, seen as A35 allows and ended (A29, A30); a new password, with proof of
-// the one who asks (A27), ending the other sessions (A28).
+// sessions, tokens and ways, seen as A35 allows and ended (A29, A30); a token for programs
+// (A31 to A33), and a new password, with proof of the one who asks (A27), ending the other
+// sessions (A28).
 
-import { AtomError, type Atom, type Id } from "../../contract/model";
+import { AtomError, type Atom, type Id, type JsonObject } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
-import { checkPassword, endedAt, endSession, folderOf, hashOf, keepPassword, passwordHolds, passwordOf, PASSWORD, SESSION, sessionNumbers } from "./accounts";
-import type { Asker } from "./asker";
+import {
+  checkPassword,
+  endedAt,
+  endSession,
+  endToken,
+  everyOne,
+  folderOf,
+  hashOf,
+  keepPassword,
+  makeToken,
+  passwordHolds,
+  passwordOf,
+  PASSWORD,
+  SESSION,
+  sessionNumbers,
+  TOKEN,
+  TOKEN_DAYS_AT_MOST,
+  tokenEndedAt,
+  type TokenSpec,
+} from "./accounts";
+import { may, type Asker } from "./asker";
 import { readable } from "./atoms";
 import { bodyOf, OTHER_BODY_LIMIT } from "./changes";
 import { digestOf } from "./secrets";
@@ -13,10 +33,13 @@ import { addressOf, answer, type Routes } from "./serve";
 import { askerOf, guarded, type Gate } from "./signin";
 import { addressKey, triesOf } from "./throttle";
 
+/** A32: a token lasts this long unless it is made to end sooner or later. */
+const TOKEN_DAYS = 90;
+
 
 export function yourRoutes(gate: Gate): Routes {
   const { kernel } = gate;
-  /** A34: what changes how one signs in, or ends sessions, needs a session; W11: and is Atom's own. */
+  /** A34: what changes how one signs in, or ends sessions or tokens, needs a session; W11: and is Atom's own. */
   const withSession = (req: Request, change: boolean): Asker => {
     const asker = askerOf(gate, req);
     if (asker.how !== "session") throw new AtomError("session.unknown");
@@ -32,22 +55,51 @@ export function yourRoutes(gate: Gate): Routes {
       },
       DELETE: req => {
         const asker = withSession(req, true);
-        // A30: every session but this one; A29: with everywhere, this one too (and the tokens, when there are any).
+        // A30: every session but this one; A29: with everywhere, this one too, and every token.
         const everywhere = new URL(req.url).searchParams.get("everywhere") === "yes";
-        const ended = kernel.transaction(() => endAll(kernel, asker.user, everywhere ? null : asker.session!, everywhere ? "ended everywhere" : "ended by its user"));
-        return answer({ ended }, 200, everywhere ? { "Set-Cookie": clearedCookie(gate) } : {});
+        const ended = kernel.transaction(() => {
+          const sessions = endAll(kernel, asker.user, everywhere ? null : asker.session!, everywhere ? "ended everywhere" : "ended by its user");
+          return everywhere ? { ended: sessions, tokens: endTokens(kernel, asker.user, "ended everywhere") } : { ended: sessions };
+        });
+        return answer(ended, 200, everywhere ? { "Set-Cookie": clearedCookie(gate) } : {});
       },
     },
     "/api/v1/me/sessions/:id": {
       DELETE: (req, { id }) => {
         const asker = withSession(req, true);
         const { count, self } = kernel.transaction(() => {
-          const session = ownSession(kernel, asker.user, id!);
+          const session = own(kernel, "sessions", SESSION, asker.user, id!);
           if (session === null) throw new AtomError("atom.not_found");
           const count = endSession(kernel, session, "ended by its user") ? 1 : 0;
           return { count, self: session.urn === `session/${asker.session}` };
         });
         return answer({ ended: count }, 200, self ? { "Set-Cookie": clearedCookie(gate) } : {});
+      },
+    },
+    "/api/v1/me/tokens": {
+      GET: req => {
+        const asker = withSession(req, false);
+        return kernel.reading(() => answer({ tokens: tokensOf(kernel, asker.user) }));
+      },
+      // A31 to A33, A27: a token, shown once, with proof of the one who asks.
+      POST: async req => {
+        const asker = withSession(req, true);
+        const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
+        kernel.reading(() => tokenSpec(kernel, asker, body));
+        await proven(gate, req, asker.user, body.current);
+        const { token, atom } = kernel.transaction(() => makeToken(kernel, asker.user, tokenSpec(kernel, asker, body)));
+        return answer({ token, ...shownToken(atom) }, 201);
+      },
+    },
+    "/api/v1/me/tokens/:id": {
+      DELETE: (req, { id }) => {
+        const asker = withSession(req, true);
+        const count = kernel.transaction(() => {
+          const token = own(kernel, "tokens", TOKEN, asker.user, id!);
+          if (token === null) throw new AtomError("atom.not_found");
+          return endToken(kernel, token, "ended by its user") ? 1 : 0;
+        });
+        return answer({ ended: count });
       },
     },
     "/api/v1/me/ways": {
@@ -63,22 +115,19 @@ export function yourRoutes(gate: Gate): Routes {
         const password = checkPassword(body.password);
         await proven(gate, req, asker.user, body.current);
         const hash = await hashOf(gate.key, password);
-        const ended = kernel.transaction(() => {
-          keepPassword(kernel, asker.user, hash);
-          // A28: a new password ends the user's other sessions; tokens stay.
-          return endAll(kernel, asker.user, asker.session!, "a new password");
-        });
-        return answer({ ended, tokens: [] });
+        return answer(kernel.transaction(() => newPassword(kernel, asker.user, hash, asker.session ?? null)));
       },
     },
     "/api/v1/users/:id/sign-in": {
       GET: (req, { id }) => {
-        const asker = askerOf(gate, req);
+        // A34: what is in the folders of signing in is seen with a session, as one's own is.
+        const asker = withSession(req, false);
         return kernel.reading(() => {
           const user = userFor(kernel, asker, id!);
-          may(kernel, asker, "system.get", "sign-in");
-          may(kernel, asker, "system.get", "sessions");
-          return answer({ ways: waysOf(kernel, user.id), sessions: sessionsOf(kernel, user.id, asker.session) });
+          mayOn(kernel, asker, "system.get", "sign-in");
+          mayOn(kernel, asker, "system.get", "sessions");
+          mayOn(kernel, asker, "system.get", "tokens");
+          return answer({ ways: waysOf(kernel, user.id), sessions: sessionsOf(kernel, user.id, asker.session), tokens: tokensOf(kernel, user.id) });
         });
       },
     },
@@ -87,8 +136,19 @@ export function yourRoutes(gate: Gate): Routes {
         const asker = withSession(req, true);
         const ended = kernel.transaction(() => {
           const user = userFor(kernel, asker, id!);
-          may(kernel, asker, "system.edit", "sessions");
+          mayOn(kernel, asker, "system.edit", "sessions");
           return endAll(kernel, user.id, user.id === asker.user ? (asker.session ?? null) : null, "ended by an administrator");
+        });
+        return answer({ ended });
+      },
+    },
+    "/api/v1/users/:id/tokens": {
+      DELETE: (req, { id }) => {
+        const asker = withSession(req, true);
+        const ended = kernel.transaction(() => {
+          const user = userFor(kernel, asker, id!);
+          mayOn(kernel, asker, "system.edit", "tokens");
+          return endTokens(kernel, user.id, "ended by an administrator");
         });
         return answer({ ended });
       },
@@ -99,23 +159,38 @@ export function yourRoutes(gate: Gate): Routes {
         const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
         kernel.reading(() => {
           userFor(kernel, asker, id!);
-          may(kernel, asker, "system.edit", "sign-in");
+          mayOn(kernel, asker, "system.edit", "sign-in");
         });
         const password = checkPassword(body.password);
         // A27: proof of the one who asks, not of the user whose password it is.
         await proven(gate, req, asker.user, body.current);
         const hash = await hashOf(gate.key, password);
-        const ended = kernel.transaction(() => {
-          const user = userFor(kernel, asker, id!);
-          may(kernel, asker, "system.edit", "sign-in");
-          keepPassword(kernel, user.id, hash);
-          // A28: and its other sessions end.
-          return endAll(kernel, user.id, user.id === asker.user ? (asker.session ?? null) : null, "a new password");
-        });
-        return answer({ ended, tokens: [] });
+        return answer(
+          kernel.transaction(() => {
+            const user = userFor(kernel, asker, id!);
+            mayOn(kernel, asker, "system.edit", "sign-in");
+            return newPassword(kernel, user.id, hash, user.id === asker.user ? (asker.session ?? null) : null);
+          }),
+        );
       },
     },
   };
+}
+
+/**
+ * A28: a new password ends the user's other sessions, `keep` (the digest of one) kept; tokens
+ * stay, and the answer lists those made since the password before.
+ */
+function newPassword(kernel: Kernel, user: Id, hash: string, keep: string | null): { ended: number; tokens: { id: Id; name: unknown; made: unknown }[] } {
+  const before = folderOf(kernel, "sign-in", user, false);
+  const was = before === null ? null : kernel.child(before.id, "password");
+  const since = was === null ? -Infinity : Date.parse(String(was.doc.at));
+  keepPassword(kernel, user, hash);
+  const ended = endAll(kernel, user, keep, "a new password");
+  const tokens = tokensOf(kernel, user)
+    .filter(token => !(Date.parse(String(token.made)) < since))
+    .map(token => ({ id: token.id, name: token.name, made: token.made }));
+  return { ended, tokens };
 }
 
 /**
@@ -145,17 +220,56 @@ function userFor(kernel: Kernel, asker: Asker, id: Id): Atom {
   return user;
 }
 
-/** W4: the permission on the folder of signing in it is asked on, or permission.denied with it. */
-function may(kernel: Kernel, asker: Asker, permission: string, urn: "sign-in" | "sessions"): void {
+/** W4, A33: the permission on the folder of signing in it is asked on, or permission.denied with it. */
+function mayOn(kernel: Kernel, asker: Asker, permission: string, urn: "sign-in" | "sessions" | "tokens"): void {
   const folder = kernel.byUrn(urn)!;
-  if (!kernel.can(asker.user, permission, folder.id)) throw new AtomError("permission.denied", permission);
+  if (!may(kernel, asker, permission, folder.id)) throw new AtomError("permission.denied", permission);
+}
+
+/** A32, A33, A35: a user's tokens that are on, as their names, what they may do, and when. */
+function tokensOf(kernel: Kernel, user: Id) {
+  const off = kernel.get(user)?.doc.off === true;
+  return everyOne(kernel, "tokens", user, TOKEN)
+    .filter(token => !off && tokenEndedAt(token) === null)
+    .map(shownToken);
+}
+
+function shownToken(token: Atom) {
+  const { label, permissions, atoms, made, used, ends } = token.doc;
+  return { id: token.id, name: label, permissions, atoms, made, used, ends };
+}
+
+/** A31 to A33: what a new token may do, as the body says it; the user has to be able to read every atom it names. */
+function tokenSpec(kernel: Kernel, asker: Asker, body: JsonObject): TokenSpec {
+  const { name, permissions, atoms, days } = body;
+  if (typeof name !== "string" || name.trim() === "" || [...name].length > 100) throw new AtomError("input.invalid", "name: 1 to 100 characters");
+  if (!Array.isArray(permissions) || permissions.length === 0 || permissions.length > 100) throw new AtomError("input.invalid", "permissions: a list of 1 to 100 names");
+  const named = [...new Set(permissions)];
+  for (const permission of named) {
+    if (typeof permission !== "string") throw new AtomError("input.invalid", "permissions: a list of names");
+    if (kernel.byUrn(`permission/${permission}`)?.type !== "atom.permission") throw new AtomError("permission.unknown", permission);
+  }
+  let bound: Id[] | null = null;
+  if (atoms !== undefined && atoms !== null) {
+    if (!Array.isArray(atoms) || atoms.length === 0 || atoms.length > 100) throw new AtomError("input.invalid", "atoms: a list of 1 to 100 ids");
+    bound = [...new Set(atoms)].map(id => {
+      if (typeof id !== "string") throw new AtomError("input.invalid", "atoms: a list of ids");
+      // W3: an atom the user may not read is not there.
+      if (readable(kernel, asker, kernel.get(id)) === null) throw new AtomError("atom.not_found");
+      return id;
+    });
+  }
+  if (days !== undefined && !(Number.isInteger(days) && (days as number) >= 1 && (days as number) <= TOKEN_DAYS_AT_MOST)) {
+    throw new AtomError("input.invalid", `days: a whole number from 1 to ${TOKEN_DAYS_AT_MOST}`);
+  }
+  return { label: name, permissions: named as string[], atoms: bound, days: (days as number | undefined) ?? TOKEN_DAYS };
 }
 
 /** A30, A35: a user's sessions that are on, as when and how; the one that asks marked. */
 function sessionsOf(kernel: Kernel, user: Id, current: string | undefined) {
   const { idleDays } = sessionNumbers(kernel);
   const off = kernel.get(user)?.doc.off === true;
-  return listOf(kernel, user, SESSION)
+  return everyOne(kernel, "sessions", user, SESSION)
     .filter(session => !off && endedAt(session, idleDays) === null)
     .map(session => ({
       id: session.id,
@@ -174,33 +288,28 @@ function waysOf(kernel: Kernel, user: Id) {
   return kernel.children(folder.id, { limit: 1000 }).atoms.map(way => ({ id: way.id, kind: way.type === PASSWORD ? "password" : way.type, at: way.doc.at ?? null }));
 }
 
-function ownSession(kernel: Kernel, user: Id, id: Id): Atom | null {
-  const folder = folderOf(kernel, "sessions", user, false);
-  const session = kernel.get(id);
-  return folder !== null && session !== null && session.parent_id === folder.id && session.type === SESSION ? session : null;
+/** A user's own session or token, by its id; else null. */
+function own(kernel: Kernel, urn: "sessions" | "tokens", type: string, user: Id, id: Id): Atom | null {
+  const folder = folderOf(kernel, urn, user, false);
+  const atom = kernel.get(id);
+  return folder !== null && atom !== null && atom.parent_id === folder.id && atom.type === type ? atom : null;
+}
+
+/** Every token of a user that is on, ended; how many. */
+function endTokens(kernel: Kernel, user: Id, why: string): number {
+  let ended = 0;
+  for (const token of everyOne(kernel, "tokens", user, TOKEN)) if (endToken(kernel, token, why)) ended++;
+  return ended;
 }
 
 /** Every session of a user that is on, but `keep` (the digest of one), ended; how many. */
 function endAll(kernel: Kernel, user: Id, keep: string | null, why: string): number {
   let ended = 0;
-  for (const session of listOf(kernel, user, SESSION)) {
+  for (const session of everyOne(kernel, "sessions", user, SESSION)) {
     if (keep !== null && session.urn === `session/${keep}`) continue;
     if (endSession(kernel, session, why)) ended++;
   }
   return ended;
-}
-
-function listOf(kernel: Kernel, user: Id, type: string): Atom[] {
-  const folder = folderOf(kernel, "sessions", user, false);
-  if (folder === null) return [];
-  const found: Atom[] = [];
-  let after: string | undefined;
-  do {
-    const page = kernel.children(folder.id, { limit: 1000, after });
-    found.push(...page.atoms.filter(atom => atom.type === type));
-    after = page.next ?? undefined;
-  } while (after !== undefined);
-  return found;
 }
 
 function clearedCookie(gate: Gate): string {

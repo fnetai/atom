@@ -137,8 +137,7 @@ Listening on an address that is not this machine's needs a certificate, a front 
 `ATOM_PLAIN_HTTP=yes`, and an origin; otherwise Atom does not start (A43). Atom answers only
 the names it knows in `Host` (below), so the name others reach it by goes in `ATOM_HOSTS`
 too, as `Host` carries it: `ATOM_ORIGIN=https://atom.example.org` and
-`ATOM_HOSTS=atom.example.org`. Over plain `http` from elsewhere only tokens will be taken,
-when tokens are given.
+`ATOM_HOSTS=atom.example.org`. Over plain `http` from elsewhere only tokens are taken.
 
 `ATOM_FRONT` decides whose forwarded address is believed (A17): only `X-Forwarded-For`
 from one of those addresses, to which the front server has to add the address it was asked
@@ -268,10 +267,10 @@ up and its store does not answer.
 | `src/server/serve.ts` | `Bun.serve` on each address, the `Host` check, how an answer and a failure look |
 | `src/server/atoms.ts` | the requests about atoms that read (W1 to W4, W7, W14) |
 | `src/server/changes.ts` | the requests about atoms that change something (W2 to W6, W8, W9, W14, W16 to W18, W21, W23) |
-| `src/server/asker.ts` | who asks a request (A1) |
+| `src/server/asker.ts` | who asks a request (A1), and what a token lets it do (A33) |
 | `src/server/signin.ts` | setting up, signing in with a password, the session and its cookie, signing out, forged requests (A1, A6 to A15, A38, A39, W10 to W12) |
-| `src/server/yours.ts` | what is a user's own: its sessions and ways, a new password; another's sign-in for the administrators (A27 to A30) |
-| `src/server/accounts.ts` | ways to sign in and sessions, as atoms |
+| `src/server/yours.ts` | what is a user's own: its sessions, tokens and ways, a new password; another's sign-in for the administrators (A27 to A34, A54) |
+| `src/server/accounts.ts` | ways to sign in, sessions and tokens, as atoms |
 | `src/server/throttle.ts` | how often and how many at once a sign-in is tried (A14, A15) |
 | `src/server/secrets.ts` | tokens, digests, and what the key makes of a password and a session's guard |
 | `src/server/start.ts` | the order of a start, and the seed (A52) |

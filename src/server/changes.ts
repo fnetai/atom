@@ -6,8 +6,8 @@
 
 import { AtomError, type Atom, type AtomChange, type Id, type JsonObject, type NewAtom } from "../../contract/model";
 import { LOOK_AT_MOST, type Kernel } from "../kernel/kernel";
-import type { Asker } from "./asker";
-import { endSessionsOf, forgetUser } from "./accounts";
+import { may, type Asker } from "./asker";
+import { endAllOf, forgetUser } from "./accounts";
 import { out, readable, shown, type AskerOf } from "./atoms";
 import { answer, failure, STATUS, type Params, type Routes } from "./serve";
 
@@ -28,12 +28,16 @@ const MEMBER = "atom.group.member";
 /** W17: the folders of the seed, and what the administrators rest on, by their urns. */
 const KEPT = [
   "system", "users", "groups", "roles", "permissions", "rbac", "types", "services", "apps", "userdirs", "settings",
+  // A34, A44: which ways are on, and the numbers of sessions: changed in place, never moved or removed.
+  "settings/sign-in",
   "sign-in", "sessions", "tokens", "idps",
   "group/administrators", "group/administrators/members", "role/owner",
   // A1 to A3 rest on these: who the guest is, who root is, and the groups of who is signed in.
   "user/guest", "user/root",
   "group/authenticated", "group/authenticated/members", "group/unauthenticated", "group/unauthenticated/members",
 ] as const;
+
+const SIGN_IN_SETTINGS = "settings/sign-in";
 
 /** W18: the urns that name what Atom finds by them. */
 const ATOMS_URNS = ["type/", "role/", "group/", "user/", "permission/", "rbac/", "service/", "app/", "userdir/", "settings/", "session/", "token/"] as const;
@@ -159,6 +163,8 @@ function update(kernel: Kernel, asker: Asker, id: Id, body: JsonObject, expectin
   const remarked = doc !== undefined && (doc.system === true) !== atom.system;
   const reurned = change.urn !== undefined && (change.urn ?? null) !== (atom.urn ?? null);
 
+  // A34: a user's name and whether it is off, and the settings of sign-in, change how someone signs in.
+  if ((atom.type === USER && doc !== undefined && (renamed || (doc.off === true) !== (atom.doc.off === true))) || atom.urn === SIGN_IN_SETTINGS) bySession(asker);
   fixedGrant(kernel, atom);
   if (renamed || retyped || remarked || reurned) {
     kept(kernel, asker, atom);
@@ -189,7 +195,7 @@ function update(kernel: Kernel, asker: Asker, id: Id, body: JsonObject, expectin
 
   const changed = kernel.update(id, change, asker.user);
   // A4: switching a user off ends its sessions at once; switching it back on brings none back.
-  if (atom.type === USER && changed.doc.off === true && atom.doc.off !== true) endSessionsOf(kernel, atom.id, "switched off");
+  if (atom.type === USER && changed.doc.off === true && atom.doc.off !== true) endAllOf(kernel, atom.id, "switched off");
   return shown(changed);
 }
 
@@ -220,6 +226,8 @@ function move(kernel: Kernel, asker: Asker, id: Id, body: JsonObject): Response 
 
 function remove(kernel: Kernel, asker: Asker, id: Id): Response {
   const atom = reach(kernel, asker, kernel.get(id));
+  // A34: removing a user ends its sessions and tokens, and removing the settings of sign-in changes them.
+  if (atom.type === USER || atom.urn === SIGN_IN_SETTINGS) bySession(asker);
   kept(kernel, asker, atom);
   keptMember(kernel, atom);
   fixedGrant(kernel, atom);
@@ -276,9 +284,14 @@ function place(kernel: Kernel, asker: Asker, parent_id: Id | null): Atom | null 
   return parent_id === null ? null : need(kernel, asker, kernel.get(parent_id));
 }
 
+/** A34: what changes how someone signs in, or ends sessions or tokens, is not asked with a token. */
+function bySession(asker: Asker): void {
+  if (asker.scope !== undefined) throw new AtomError("session.unknown");
+}
+
 /** W4: the permission, as the kernel asks it (P18: `atom.*` on a system atom is `system.*`), or permission.denied with it. */
 function mayDo(kernel: Kernel, asker: Asker, permission: string, atom: Atom): void {
-  if (kernel.can(asker.user, permission, atom.id)) return;
+  if (may(kernel, asker, permission, atom.id)) return;
   const asked = atom.system && permission.startsWith("atom.") ? `system.${permission.slice(5)}` : permission;
   throw new AtomError("permission.denied", asked);
 }

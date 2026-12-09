@@ -169,6 +169,23 @@ describe("server: what is yours", () => {
     expect((await ask("GET", "/api/v1/me", { session: one })).status).toBe(200);
   });
 
+  test("A7 a session that lapsed and that nothing ended is judged by the idle time as it is set now", async () => {
+    const user = ids["counted@atom.test"]!;
+    const settings = kernel.byUrn("settings/sign-in")!;
+    const name = (await signIn("counted@atom.test")).cookie.split("=")[0]!;
+    const { token, session } = kernel.transaction(() => makeSession(kernel, user, "password"));
+    kernel.update(session.id, { doc: { ...session.doc, used: new Date(Date.now() - 20 * 86_400_000).toISOString() } });
+    const idle = { cookie: `${name}=${token}`, guard: "" };
+    expect((await ask("GET", "/api/v1/me", { session: idle })).body).toEqual({ error: "session.ended" });
+    kernel.update(settings.id, { doc: { ...settings.doc, session: { idle_days: 30 } } });
+    try {
+      expect((await ask("GET", "/api/v1/me", { session: idle })).status).toBe(200);
+    } finally {
+      kernel.update(settings.id, { doc: settings.doc });
+    }
+    kernel.remove(session.id);
+  });
+
   test("A30 A29 every session but this one, or every session", async () => {
     const one = await signIn("user@atom.test");
     const two = await signIn("user@atom.test");

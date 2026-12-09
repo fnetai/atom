@@ -136,7 +136,7 @@ describe("server: signing in", () => {
     expect(me.body.session.how).toBe("password");
     expect(me.body.guard).toBe(signed.body.guard);
     expect((await ask("GET", "/api/v1/me")).body.guest).toBe(true);
-    // A bearer token is never the guest: tokens are not given yet, so every one is unknown.
+    // A bearer token is never the guest: one Atom never gave is unknown.
     expect(await ask("GET", "/api/v1/me", { headers: { authorization: "Bearer atom_x" } })).toMatchObject({ status: 401, body: { error: "token.unknown" } });
   });
 
@@ -560,7 +560,7 @@ describe("server: the setup code of a store in a file", () => {
     await atom.stop();
   });
 
-  test("A43 over plain http from elsewhere, passwords and the setup code are off", async () => {
+  test("A43 over plain http from elsewhere, passwords, the setup code and sessions are off; tokens are taken", async () => {
     const env = place("plain.db");
     const atom = await start(readSettings({ ...env, ATOM_LISTEN: "127.0.0.1", ATOM_PLAIN_HTTP: "yes", ATOM_FRONT: "127.0.0.1" }), log);
     const code = readFileSync(`${env.ATOM_STORE}.setup`, "utf8").trim();
@@ -569,7 +569,20 @@ describe("server: the setup code of a store in a file", () => {
     expect((await post(atom.port, "/api/v1/setup", { code, name: "root", password: PASSWORD })).status).toBe(201);
     const away = await post(atom.port, "/api/v1/sign-in/password", { name: "root", password: PASSWORD }, elsewhere);
     expect([away.status, await away.json()]).toEqual([403, { error: "sign_in.way_off" }]);
-    expect((await post(atom.port, "/api/v1/sign-in/password", { name: "root", password: PASSWORD })).status).toBe(200);
+    const here = await post(atom.port, "/api/v1/sign-in/password", { name: "root", password: PASSWORD });
+    expect(here.status).toBe(200);
+    // Only tokens are taken there: a session's cookie from elsewhere is not, and so no proof is asked there either.
+    const cookie = here.headers.get("set-cookie")!.split(";")[0]!;
+    const { guard } = (await here.json()) as { guard: string };
+    const me = (headers: Record<string, string>) => fetch(`http://127.0.0.1:${atom.port}/api/v1/me`, { headers: { host: `localhost:${atom.port}`, ...headers } });
+    const cookieAway = await me({ cookie, ...elsewhere });
+    expect([cookieAway.status, await cookieAway.json()]).toEqual([403, { error: "sign_in.way_off" }]);
+    const madeAway = await post(atom.port, "/api/v1/me/tokens", { name: "away", permissions: ["atom.get"], current: PASSWORD }, { cookie, "x-atom-guard": guard, ...elsewhere });
+    expect([madeAway.status, await madeAway.json()]).toEqual([403, { error: "sign_in.way_off" }]);
+    const made = await post(atom.port, "/api/v1/me/tokens", { name: "the build", permissions: ["atom.get"], current: PASSWORD }, { cookie, "x-atom-guard": guard });
+    expect(made.status).toBe(201);
+    const { token } = (await made.json()) as { token: string };
+    expect((await me({ authorization: `Bearer ${token}`, ...elsewhere })).status).toBe(200);
     await atom.stop();
     // Through a front server that speaks http to its clients, the same.
     const fronted = await start(readSettings({ ...place("plain-front.db"), ATOM_LISTEN: "0.0.0.0", ATOM_FRONT: "127.0.0.1", ATOM_ORIGIN: "http://atom.test", ATOM_HOSTS: "atom.test" }), log, { terminal: false });
