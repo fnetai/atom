@@ -228,7 +228,8 @@ recovery code. A browser sends the cookie back; a change it asks also carries th
 and gives the guard again. `POST /api/v1/sign-out`, with the guard, ends the session. After five failed tries
 of a name, or from an address, the next waits a second, then twice as long each time, up to
 fifteen minutes (A15); the answer says how long, as `wait` and `Retry-After`. A browser that
-signed in as a user keeps a mark of it (`atom-known-<port>`, a year), and its tries of that
+signed in as a user keeps a mark of it (`atom-known-<port>`, or `__Host-atom-known` over
+TLS, for a year), and its tries of that
 name are counted apart, so that someone guessing the name elsewhere does not hold that
 browser out (A16). A password
 check takes about 64 MiB of memory while it runs, and as many run at once as the machine
@@ -281,12 +282,12 @@ up and its store does not answer.
 | `src/server/atoms.ts` | the requests about atoms that read (W1 to W4, W7, W14) |
 | `src/server/changes.ts` | the requests about atoms that change something (W2 to W6, W8, W9, W14, W16 to W18, W21, W23) |
 | `src/server/asker.ts` | who asks a request (A1), and what a token lets it do (A33) |
-| `src/server/signin.ts` | setting up, signing in with a password and the second step, the session and its cookie, signing out, forged requests (A1, A6 to A15, A21, A38, A39, W10 to W12) |
-| `src/server/yours.ts` | what is a user's own: its sessions, tokens and ways, its second step, a new password; another's sign-in for the administrators (A21, A22, A27 to A34, A54) |
+| `src/server/signin.ts` | setting up, signing in with a password and the second step, the session and its cookie, signing out, forged requests (A1, A6 to A16, A21, A38, A39, W10 to W12) |
+| `src/server/yours.ts` | what is a user's own: its sessions, tokens and ways, its second step, a new password; another's sign-in for the administrators (A16, A21, A22, A27 to A34, A54) |
 | `src/server/accounts.ts` | ways to sign in, sessions and tokens, as atoms |
 | `src/server/steps.ts` | the second step: codes of an authenticator app, and recovery codes (A21, A22) |
 | `src/server/throttle.ts` | how often and how many at once a sign-in is tried (A14, A15) |
-| `src/server/secrets.ts` | tokens, digests, what the key makes of a password and a session's guard, and sealing (A36) |
+| `src/server/secrets.ts` | tokens, digests, what the key makes of a password, a session's guard and a browser's mark, and sealing (A36) |
 | `src/server/start.ts` | the order of a start, and the seed (A52) |
 | `src/server/main.ts` | `bun run start` |
 

@@ -20,6 +20,8 @@ summary: |
 
 queries:
   # Questions
+  - "What is the atom-known cookie?"
+  - "I get sign_in.too_many with the right password"
   - "Someone keeps locking my account by guessing my password"
   - "How do I turn on two-factor authentication in Atom?"
   - "I lost my authenticator app"
@@ -72,6 +74,8 @@ queries:
   - "OpenID Connect OIDC"
   - "TOTP second step"
   - "recovery codes"
+  - "atom-known-<port>"
+  - "__Host-atom-known"
   - "guest user"
   - "argon2id"
   - "rules A1 to A54"
@@ -138,7 +142,8 @@ passwords, and of A27 to A30 what is of passwords, sessions and tokens
 are built (`accounts.ts`, `asker.ts`, `yours.ts`): A31 to A34 and A54. The second step is
 built (`steps.ts`, `signin.ts`, `yours.ts`, `accounts.ts`, `secrets.ts`): A21 but for
 passkeys, A22, of A27 and A44 what is of the second step, and of A36 the sealing of an
-app's secret. A16 is built but for passkeys and providers (`signin.ts`). Passkeys and
+app's secret. A16 is built but for passkeys and providers (`signin.ts`,
+`yours.ts`). Passkeys and
 providers are designed, not built; of A43, what plain `http` from elsewhere
 refuses is built. How to start it is in `../how-do-i-start-atom.md`.
 
@@ -223,8 +228,8 @@ as a member of `authenticated` (A3).
 | A12 | **A password is at least 10 characters and at most 1,024 bytes.** Nothing else is asked of it; another is refused with `password.invalid`. |
 | A13 | **A sign-in that fails says one thing.** A wrong password, a name that is no user's, a user without a password and a user who is switched off are all `sign_in.refused`; the password function runs once in each of these cases. |
 | A14 | **At most as many password checks run at once as the machine has cores.** A try beyond that is answered `sign_in.too_many` before any work is done. |
-| A15 | **Trying is limited by the name and by the address.** Tries are counted by the name as it was typed, whether or not a user has it, and by the address (an IPv6 address by its /64). A try counts when it begins. After five failures the next try waits one second, and each failure after that doubles the wait, up to fifteen minutes: `sign_in.too_many`, with how long. A success clears the count of that name, not of the address. A try that succeeds is counted when it begins and then taken back: it is no failure. A name is counted by its digest, and at most a hundred thousand names, and as many addresses, are counted at once: past that, what was tried longest ago is forgotten first. |
-| A16 | **The count of a name does not hold its user out.** A browser that has signed in as a user carries a mark of that, and its tries for that name are counted apart: those of a password, of the second step, and of a proof (A27). The mark is a cookie, `atom-known-<port>` on this machine or `__Host-atom-known` over TLS, `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, for a year, given again at every sign-in: the user, a value from the system's generator, and an HMAC of both with the key of the installation, so that only Atom makes one, and one made for one user counts as none for another. It signs nobody in. Passkey and provider sign-ins are never held by the count of a name. |
+| A15 | **Trying is limited by the name and by the address.** Tries are counted by the name as it was typed, whether or not a user has it, and by the address (an IPv6 address by its /64). A try counts when it begins. After five failures the next try waits one second, and each failure after that doubles the wait, up to fifteen minutes: `sign_in.too_many`, with how long. A success clears the count of that name it was counted by (in a marked browser, that browser's, A16), not of the address. A try that succeeds is counted when it begins and then taken back: it is no failure. A name is counted by its digest, and at most a hundred thousand names, and as many addresses, are counted at once: past that, what was tried longest ago is forgotten first. |
+| A16 | **The count of a name does not hold its user out.** A browser that has signed in as a user carries a mark of that, and its tries for that name are counted apart: those of a password, of the second step and of the code that confirms an app, and of a proof (A27); the count built up elsewhere stays for every other browser. Every mark of a user counts as one, so that there are two counts of a name, not one for each mark. The mark is a cookie, `atom-known-<port>` on this machine or `__Host-atom-known` over TLS, `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, given anew at every sign-in, setting up included: the user, when it was given, a value from the system's generator, and an HMAC of these and of how the user signs in now (its password and its second step) with the key of the installation. So only Atom makes one; one made for one user counts as none for another; it counts as none a year after it was given, whatever the browser keeps; and a new password, or a second step added or removed, makes every mark given before it count as none. It signs nobody in, and Atom keeps nothing of it. Passkey and provider sign-ins are never held by the count of a name. |
 | A17 | **The address of a request is the one its connection came from.** A forwarded address is believed only when the connection came from a front server the settings name, and only from `X-Forwarded-For`, to which that server adds the address it was asked from; then it is the right-most address there that is not that server's (an IPv4 address mapped into IPv6 is the IPv4 address). No front server is named at the start. A request that carries `Forwarded`, `X-Forwarded-For` or `X-Real-IP` on a connection from no named front server is refused with `request.forwarded`, which says that the front server has to be named. |
 
 ## Passkeys

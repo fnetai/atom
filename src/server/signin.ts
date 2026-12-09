@@ -162,7 +162,7 @@ export function signInRoutes(gate: Gate, asking: (req: Request) => Asker = req =
   return {
     "/api/v1/sign-in/password": {
       POST: async req => {
-        // W12: a request that makes a session is Atom's own, and does not read the cookie.
+        // W12: a request that makes a session is Atom's own, and does not read the session cookie.
         fromAtom(gate, req);
         const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
         const settings = kernel.reading(() => kernel.byUrn("settings/sign-in")?.doc);
@@ -349,12 +349,24 @@ function signedIn(gate: Gate, user: Id | null, how: string, status: number, work
  * one. It is not a way to sign in: it only counts the tries of that user's name apart.
  */
 function markCookie(gate: Gate, user: Id): string {
+  const issued = String(Date.now());
   const nonce = newToken();
-  const value = `${user}.${nonce}.${keyed(gate.key, "mark", `${user}\n${nonce}`)}`;
+  const value = `${user}.${issued}.${nonce}.${markMac(gate, user, issued, nonce)}`;
   return new Bun.Cookie(markCookieOf(gate), value, { path: "/", httpOnly: true, secure: true, sameSite: "lax", maxAge: MARK_DAYS * 86400 }).serialize();
 }
 
-function markCookieOf(gate: Gate): string {
+/**
+ * A16: the HMAC of a mark binds it to its user, to when it was given, and to how the user signs
+ * in now: its password and its second step. A new password, or a second step added or removed,
+ * makes every mark given before it count as none.
+ */
+function markMac(gate: Gate, user: Id, issued: string, nonce: string): string {
+  const { kernel } = gate;
+  const now = kernel.reading(() => `${passwordOf(kernel, user) ?? ""}\n${secondStepOf(kernel, user)?.doc.at ?? ""}`);
+  return keyed(gate.key, "mark", `${user}\n${issued}\n${nonce}\n${digestOf(now)}`);
+}
+
+export function markCookieOf(gate: Pick<Gate, "cookie">): string {
   return gate.cookie.replace("session", "known");
 }
 
@@ -367,9 +379,11 @@ export function nameKey(gate: Gate, req: Request, name: string, user: Id | null)
   const byName = `name ${digestOf(name)}`;
   const mark = user === null ? null : cookieOf(req, markCookieOf(gate));
   // The HMAC binds the mark to its user: a mark of another user does not hold for this one.
-  const [, nonce, mac] = mark?.split(".") ?? [];
-  if (nonce === undefined || mac === undefined || !same(mac, keyed(gate.key, "mark", `${user}\n${nonce}`))) return byName;
-  return `${byName} known ${digestOf(nonce)}`;
+  const [, issued, nonce, mac] = mark?.split(".") ?? [];
+  if (issued === undefined || nonce === undefined || mac === undefined || !/^\d+$/.test(issued)) return byName;
+  if (!(Date.now() - Number(issued) < MARK_DAYS * 86_400_000) || !same(mac, markMac(gate, user!, issued, nonce))) return byName;
+  // Every mark of a user counts as one: two counts of the name, not one for each mark.
+  return `${byName} known`;
 }
 
 /** A39: the administrator named so, or the first user, made in the administrators and in `authenticated`. */

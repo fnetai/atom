@@ -11,7 +11,7 @@ import { Kernel } from "../kernel/kernel";
 import { keyed } from "./secrets";
 import { addressFrom, type Log } from "./serve";
 import { readSettings } from "./settings";
-import { cookieNameOf } from "./signin";
+import { cookieNameOf, markCookieOf } from "./signin";
 import { start, type Started } from "./start";
 import { addressKey, AtOnce, COUNTED_AT_MOST, Counted, triesOf } from "./throttle";
 
@@ -30,6 +30,8 @@ interface Answer {
   status: number;
   body: any;
   cookie: string | null;
+  /** A16: the browser's mark, when the answer gives one. */
+  mark: string | null;
 }
 
 /** Each test asks from an address of its own, through the front server the tests name (A17), so that tries counted by address (A15) do not mix. */
@@ -42,7 +44,7 @@ async function ask(method: string, path: string, options: { body?: unknown; cook
   if (options.cookie) headers.cookie = options.cookie;
   const answer = await fetch(`http://127.0.0.1:${atom.port}${path}`, { method, headers, body: options.body === undefined ? undefined : JSON.stringify(options.body) });
   const text = await answer.text();
-  return { status: answer.status, body: text === "" ? null : JSON.parse(text), cookie: answer.headers.getSetCookie().filter(set => !/^(__Host-)?atom-known/.test(set)).join(", ") || null };
+  return { status: answer.status, body: text === "" ? null : JSON.parse(text), cookie: answer.headers.getSetCookie().filter(set => !/^(__Host-)?atom-known/.test(set)).join(", ") || null, mark: answer.headers.getSetCookie().find(set => /^(__Host-)?atom-known/.test(set)) ?? null };
 }
 
 /** The cookie a browser sends back: its name and value. */
@@ -88,6 +90,8 @@ describe("server: signing in", () => {
     const taken = await ask("POST", "/api/v1/setup", { body: { code, name: "first@atom.test", password: PASSWORD } });
     expect(taken.status).toBe(201);
     expect(taken.body.user.name).toBe("first@atom.test");
+    // A16: setting up is a sign-in, and marks the browser.
+    expect(taken.mark).toStartWith(`atom-known-${atom.port}=`);
     const user = taken.body.user.id;
     expect(kernel.child(kernel.byUrn("group/administrators/members")!.id, user)).not.toBeNull();
     expect(kernel.child(kernel.byUrn("group/authenticated/members")!.id, user)).not.toBeNull();
@@ -126,6 +130,9 @@ describe("server: signing in", () => {
     expect(JSON.stringify(sessions)).not.toContain(token);
     expect(sessions.some(session => session.urn === `session/${new Bun.CryptoHasher("sha256").update(token).digest("hex")}`)).toBe(true);
     expect(cookieNameOf("https://atom.test")).toBe("__Host-atom-session");
+    // A16: and the browser's mark, named as the session is.
+    expect(markCookieOf({ cookie: cookieNameOf("https://atom.test") })).toBe("__Host-atom-known");
+    expect(signed.mark).toStartWith(`atom-known-${atom.port}=`);
   });
 
   test("A1 W10 W15 a request with a session is asked by its user; /me says how, and gives the guard", async () => {
