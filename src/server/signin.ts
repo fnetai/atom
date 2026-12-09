@@ -344,9 +344,9 @@ function signedIn(gate: Gate, user: Id | null, how: string, status: number, work
 }
 
 /**
- * A16: the mark of a browser that signed in as a user: the user, a value from the system's
- * generator, and an HMAC of both with the key of the installation, so that only Atom makes
- * one. It is not a way to sign in: it only counts the tries of that user's name apart.
+ * A16: the mark of a browser that signed in as a user: the user, when it was given, a value
+ * from the system's generator, and their HMAC (markMac), so that only Atom makes one. It is
+ * not a way to sign in: it only counts the tries of that user's name apart.
  */
 function markCookie(gate: Gate, user: Id): string {
   const issued = String(Date.now());
@@ -372,8 +372,9 @@ export function markCookieOf(gate: Pick<Gate, "cookie">): string {
 
 /**
  * A15, A16: what the tries of a name are counted by: the name, as typed, by its digest so that
- * a count is small; and, in a browser marked for the user of that name, that mark too, so that
- * who tries the name elsewhere does not hold that browser out.
+ * a count is small; and, in a browser with a good mark of the user of that name, the marked
+ * count of that user, one for all its marks, so that who tries the name elsewhere does not
+ * hold those browsers out.
  */
 export function nameKey(gate: Gate, req: Request, name: string, user: Id | null): string {
   const byName = `name ${digestOf(name)}`;
