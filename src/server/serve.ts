@@ -172,13 +172,11 @@ export function addressFrom(req: Request, given: string | null, front: string[])
   const from = connection ?? "unknown";
   if (said === null) return from;
   if (connection === null || !front.includes(connection)) return null;
-  const forwarded = req.headers.get("x-forwarded-for");
-  const chain = forwarded !== null
-    ? forwarded.split(",").map(part => part.trim())
-    : (req.headers.get("forwarded") ?? "").split(/[,;]/).map(part => /^\s*for="?\[?([^\]";]+)\]?(?::\d+)?"?\s*$/i.exec(part)?.[1] ?? "").filter(part => part !== "");
-  const real = req.headers.get("x-real-ip");
-  const named = chain.length > 0 ? chain : real !== null ? [real.trim()] : [];
-  return [...named].map(plain).reverse().find(address => !front.includes(address)) ?? from;
+  // From a front server, `X-Forwarded-For` alone, to which it adds the address it was asked
+  // from: what a client wrote there itself is to the left of that. `Forwarded` and
+  // `X-Real-IP` are not read, so that a client cannot set one the front leaves alone.
+  const named = (req.headers.get("x-forwarded-for") ?? "").split(",").map(part => plain(part.trim())).filter(part => part !== "");
+  return named.reverse().find(address => !front.includes(address)) ?? from;
 }
 
 /** An IPv4 address mapped into IPv6 is the IPv4 address it maps. */

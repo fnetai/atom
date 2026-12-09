@@ -6,7 +6,7 @@ import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { asModel, Kernel } from "../kernel/kernel";
 import { keyOfStore, type KeyFrom } from "./key";
 import type { Asker } from "./asker";
-import { askerOf, cookieNameOf, gateOf, guarded, setupCodeFor, signInRoutes } from "./signin";
+import { askerOf, cookieNameOf, gateOf, guarded, setupCodeFor, signInRoutes, type Gate } from "./signin";
 import { atomRoutes } from "./atoms";
 import { changeRoutes } from "./changes";
 import { serve, type Log, type Routes, type ServeOptions, type Serving } from "./serve";
@@ -21,6 +21,8 @@ export interface Started extends Serving {
   keyFrom: KeyFrom;
   /** The key of the installation, for what in the process needs it; never shown, never logged. */
   key: Buffer;
+  /** What signing in keeps in the process: the setup code, the counts of tries. */
+  gate: Gate;
 }
 
 /**
@@ -30,6 +32,8 @@ export interface Started extends Serving {
 export interface StartOptions extends ServeOptions {
   /** For tests: who asks a request, in place of the guest. Nothing else sets it. */
   askedBy?: (req: Request) => Asker;
+  /** A38: whether Atom's output is a terminal, where the setup code is said; its own stdout's when not said. */
+  terminal?: boolean;
 }
 
 export async function start(settings: StartSettings, log: Log, options: StartOptions = {}): Promise<Started> {
@@ -49,7 +53,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     if (key.forgotten > 0) log.info(`the key was replaced: ${key.forgotten} passwords, second steps and provider secrets are gone`);
 
     // The origin and the cookie are known once the port is: before any request is answered.
-    const gate = gateOf(kernel, key.key, "http://localhost:0");
+    const gate = gateOf(kernel, key.key, "http://localhost:0", settings.plainHttp);
     const asking = options.askedBy ?? ((req: Request) => askerOf(gate, req));
     const routes = merged(
       atomRoutes(kernel, asking),
@@ -62,12 +66,13 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     gate.cookie = cookieNameOf(serving.origin);
     // A10: on this machine over http, a browser keeps cookies apart by name, not by port.
     if (new URL(serving.origin).hostname === "localhost") log.info(`the session cookie is ${gate.cookie}: other servers on localhost receive it, and can set it`);
-    setupCodeFor(gate, settings.store, log);
+    setupCodeFor(gate, settings.store, log, options.terminal ?? Boolean(process.stdout.isTTY));
     return {
       ...serving,
       kernel,
       keyFrom: key.from,
       key: key.key,
+      gate,
       async stop() {
         await serving.stop();
         kernel.close();

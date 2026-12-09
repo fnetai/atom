@@ -60,6 +60,7 @@ queries:
   - "the session cookie is atom-session-"
   - "atom-session-<port>"
   - "Sign out of Atom"
+  - "X-Forwarded-For behind a front server"
   - "X-Atom-Guard"
 
   # Imperative/task forms
@@ -137,7 +138,9 @@ too, as `Host` carries it: `ATOM_ORIGIN=https://atom.example.org` and
 `ATOM_HOSTS=atom.example.org`. Over plain `http` from elsewhere only tokens will be taken,
 when tokens are given.
 
-`ATOM_FRONT` decides whose forwarded address is believed (A17), and `ATOM_ORIGIN` the
+`ATOM_FRONT` decides whose forwarded address is believed (A17): only `X-Forwarded-For`
+from one of those addresses, to which the front server has to add the address it was asked
+from (as `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for` does); and `ATOM_ORIGIN` the
 origin a browser's change has to come from (W11) and the name of the session cookie (A10).
 What `ATOM_ORIGINS` decides comes with other origins (W13): no answer carries
 `Access-Control-*` yet; it is read and checked, and Atom does not start when it cannot be.

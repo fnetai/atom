@@ -15,6 +15,7 @@ import {
   madeOtherwise,
   makeSession,
   nobodyCanSignIn,
+  nothingToCheck,
   passwordHolds,
   passwordOf,
   sessionNumbers,
@@ -24,7 +25,7 @@ import {
 } from "./accounts";
 import { guest, type Asker } from "./asker";
 import { bodyOf, OTHER_BODY_LIMIT, welcome } from "./changes";
-import { guardOf, newCode, same } from "./secrets";
+import { digestOf, guardOf, newCode, same } from "./secrets";
 import { addressOf, answer, cleared, type Log, type Routes } from "./serve";
 import { isLoopback } from "./settings";
 import { addressKey, AtOnce, Counted, triesOf } from "./throttle";
@@ -34,6 +35,8 @@ const SETUP_HOURS = 1;
 
 export interface Gate {
   kernel: Kernel;
+  /** A43: Atom answers plain http from other machines: there, only tokens are taken. */
+  plainHttp: boolean;
   key: Buffer;
   /** A42: Atom's own origin. */
   origin: string;
@@ -54,8 +57,9 @@ export function cookieNameOf(origin: string): string {
   return url.protocol === "https:" ? "__Host-atom-session" : `atom-session-${url.port || "80"}`;
 }
 
-export function gateOf(kernel: Kernel, key: Buffer, origin: string): Gate {
-  return { kernel, key, origin, cookie: cookieNameOf(origin), names: new Counted(), addresses: new Counted(), atOnce: new AtOnce(), setup: null };
+export function gateOf(kernel: Kernel, key: Buffer, origin: string, plainHttp = false): Gate {
+  void nothingToCheck();
+  return { kernel, plainHttp, key, origin, cookie: cookieNameOf(origin), names: new Counted(), addresses: new Counted(), atOnce: new AtOnce(), setup: null };
 }
 
 /**
@@ -64,12 +68,16 @@ export function gateOf(kernel: Kernel, key: Buffer, origin: string): Gate {
  * never as the guest.
  */
 export function askerOf(gate: Gate, req: Request): Asker {
-  if (req.headers.get("authorization") !== null) throw new AtomError("token.unknown");
+  if (/^bearer\s/i.test(req.headers.get("authorization") ?? "")) throw new AtomError("token.unknown");
   const token = cookieOf(req, gate.cookie);
   if (token === null) return guest(gate.kernel);
   const found = gate.kernel.reading(() => sessionOf(gate.kernel, token));
   if (found.state === "unknown") throw new AtomError("session.unknown");
-  if (found.state === "ended") throw new AtomError("session.ended");
+  if (found.state === "ended") {
+    const off = found.session;
+    if (off !== undefined) gate.kernel.transaction(() => endSession(gate.kernel, off, "switched off"));
+    throw new AtomError("session.ended");
+  }
   gate.kernel.transaction(() => used(gate.kernel, found.session));
   return { user: found.user.id, how: "session", session: found.digest };
 }
@@ -106,15 +114,16 @@ export function signInRoutes(gate: Gate, asking: (req: Request) => Asker = req =
         fromAtom(gate, req);
         const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
         const settings = kernel.reading(() => kernel.byUrn("settings/sign-in")?.doc);
-        // A44: a way that is off.
-        if ((settings?.ways as { password?: unknown } | undefined)?.password !== true) throw new AtomError("sign_in.way_off");
+        // A44: a way that is off. A43: over plain http from elsewhere, a password would cross the network as it is.
+        if ((settings?.ways as { password?: unknown } | undefined)?.password !== true || overPlainHttp(gate, req)) throw new AtomError("sign_in.way_off");
         const name = typeof body.name === "string" ? body.name : "";
         const password = typeof body.password === "string" ? body.password : "";
         // A15: counted by the name as typed, and by the address, when the try begins.
         const tries = triesOf(settings);
         const byAddress = `address ${addressKey(addressOf(req))}`;
         gate.addresses.begin(byAddress, tries);
-        gate.names.begin(`name ${name}`, tries);
+        // A name of any length is counted by its digest, so that a count is small.
+        gate.names.begin(`name ${digestOf(name)}`, tries);
         return gate.atOnce.run(async () => {
           const found = kernel.reading(() => {
             const user = userNamed(kernel, name);
@@ -124,11 +133,15 @@ export function signInRoutes(gate: Gate, asking: (req: Request) => Asker = req =
           // A13: one answer for every way of failing, after the password function ran once.
           if (!(await passwordHolds(gate.key, found.hash, password)) || found.user === null) throw new AtomError("sign_in.refused");
           // A15: a success clears the count of the name, and is no failure of the address.
-          gate.names.clear(`name ${name}`);
+          gate.names.clear(`name ${digestOf(name)}`);
           gate.addresses.succeeded(byAddress);
           // A11: a hash made with other settings is made again.
           const again = madeOtherwise(found.hash!) ? await hashOf(gate.key, password) : null;
           return signedIn(gate, found.user.id, "password", 200, () => {
+            // A4: the user is read again where the session is made: one switched off or removed
+            // while the password was checked gets none.
+            const now = kernel.get(found.user!.id);
+            if (now === null || now.doc.off === true) throw new AtomError("sign_in.refused");
             if (again !== null) keepPassword(kernel, found.user!.id, again);
           });
         });
@@ -137,6 +150,7 @@ export function signInRoutes(gate: Gate, asking: (req: Request) => Asker = req =
     "/api/v1/setup": {
       POST: async req => {
         fromAtom(gate, req);
+        if (overPlainHttp(gate, req)) throw new AtomError("sign_in.way_off");
         // A39: only on this machine: a loopback address, and a loopback name in Host.
         if (!isLoopback(addressOf(req)) || !/^(localhost|127\.0\.0\.1|\[::1\]):\d+$/.test(req.headers.get("host") ?? "")) {
           throw new AtomError("setup.refused");
@@ -156,9 +170,11 @@ export function signInRoutes(gate: Gate, asking: (req: Request) => Asker = req =
           if (gate.setup !== setup || !nobodyCanSignIn(kernel)) throw new AtomError("setup.refused");
           const user = setupUser(kernel, name);
           keepPassword(kernel, user, hash);
+          return user;
+        }, () => {
+          // Once the transaction holds: the code is taken, and its file goes.
           gate.setup = null;
           if (setup.file !== null) rmSync(setup.file, { force: true });
-          return user;
         });
       },
     },
@@ -196,12 +212,13 @@ export function me(gate: Gate, asker: Asker): Response {
  * A6, A9, A10: a session for the user, made in the transaction that does what signing in
  * does, answered with the cookie that carries its token and the guard of its requests.
  */
-function signedIn(gate: Gate, user: Id | null, how: string, status: number, work: () => Id | void): Response {
+function signedIn(gate: Gate, user: Id | null, how: string, status: number, work: () => Id | void, held: () => void = () => {}): Response {
   const { kernel } = gate;
   const made = kernel.transaction(() => {
     const who = work() ?? user!;
     return { who, ...makeSession(kernel, who, how), name: kernel.get(who)!.name };
   });
+  held();
   const { latestDays } = sessionNumbers(kernel);
   const https = gate.cookie.startsWith("__Host-");
   // A9, A10: HttpOnly, Secure, SameSite=Lax, Path=/, no domain; over TLS it lasts the session's latest end.
@@ -250,6 +267,11 @@ export function setupCodeFor(gate: Gate, store: string, log: Log, terminal = Boo
   gate.setup = { code, until: Date.now() + SETUP_HOURS * 3600_000, file };
   if (file !== null) log.info(`no administrator can sign in: the setup code is in ${file}, good for an hour`);
   if (file === null || terminal) log.info(`the setup code: ${code}`);
+}
+
+/** A43: a request from elsewhere than this machine, when Atom answers plain http there. */
+function overPlainHttp(gate: Gate, req: Request): boolean {
+  return gate.plainHttp && !gate.origin.startsWith("https:") && !isLoopback(addressOf(req));
 }
 
 function cookieOf(req: Request, name: string): string | null {

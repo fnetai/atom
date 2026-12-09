@@ -21,6 +21,9 @@ export function triesOf(settings: JsonObject | undefined): Tries {
   };
 }
 
+/** A15: at most this many names and addresses are counted at once. */
+export const COUNTED_AT_MOST = 100_000;
+
 interface Count {
   tries: number;
   last: number;
@@ -38,8 +41,9 @@ export class Counted {
       const left = count.last + wait - now;
       if (left > 0) throw new AtomError("sign_in.too_many", String(Math.ceil(left / 1000)));
     }
+    this.#counts.delete(key);
     this.#counts.set(key, { tries: (count?.tries ?? 0) + 1, last: now });
-    if (this.#counts.size > 100_000) this.#forget(tries, now);
+    if (this.#counts.size > COUNTED_AT_MOST) this.#forget(tries, now);
   }
 
   /** A15: a success clears the count of what it was counted by. */
@@ -53,10 +57,15 @@ export class Counted {
     if (count !== undefined && count.tries > 0) count.tries--;
   }
 
-  /** What has waited its longest is forgotten, so that the count does not grow without end. */
+  /**
+   * What has waited its longest is forgotten, so that the count does not grow without end;
+   * past as many as it keeps, what was tried longest ago goes first (a Map keeps the order).
+   */
   #forget(tries: Tries, now: number): void {
     for (const [key, count] of this.#counts) {
-      if (now - count.last > tries.longestWaitSeconds * 1000) this.#counts.delete(key);
+      if (this.#counts.size <= COUNTED_AT_MOST / 2) break;
+      if (now - count.last > tries.longestWaitSeconds * 1000 || this.#counts.size > COUNTED_AT_MOST) this.#counts.delete(key);
+      else break;
     }
   }
 }
@@ -75,6 +84,11 @@ export function addressKey(address: string): string {
 export class AtOnce {
   #running = 0;
   readonly #most: number;
+
+  /** How many at once. */
+  get most(): number {
+    return this.#most;
+  }
 
   constructor(most = availableParallelism()) {
     this.#most = most;

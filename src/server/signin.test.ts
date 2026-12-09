@@ -1,7 +1,8 @@
 // A1, A4, A6 to A15, A17, A38, A39, A44, W10 to W12, W15: signing in, as a browser and a
 // program would, with real cookies.
 
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { availableParallelism } from "node:os";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -221,19 +222,124 @@ describe("server: signing in", () => {
     kernel.update(second.id, { doc: { ...meantime.doc, off: true } });
     expect((await ask("GET", "/api/v1/me", { cookie: theirs })).body).toEqual({ error: "session.ended" });
     kernel.update(second.id, { doc: { ...meantime.doc } });
-    expect((await ask("GET", "/api/v1/me", { cookie: theirs })).body.user.id).toBe(second.id);
+    // Switched back on, it stays ended.
+    expect((await ask("GET", "/api/v1/me", { cookie: theirs })).body).toEqual({ error: "session.ended" });
+    const theirsAgain = sent((await ask("POST", "/api/v1/sign-in/password", { body: { name: "second@atom.test", password: PASSWORD } })).cookie);
+    expect((await ask("GET", "/api/v1/me", { cookie: theirsAgain })).body.user.id).toBe(second.id);
     const off = await ask("PATCH", `/api/v1/atoms/${second.id}`, { cookie, headers: guard, body: { doc: { ...kernel.get(second.id)!.doc, off: true } } });
     expect(off.status).toBe(200);
-    expect((await ask("GET", "/api/v1/me", { cookie: theirs })).body).toEqual({ error: "session.ended" });
+    // At once: ended in the store before anyone asks with it.
+    const theirSessions = kernel.children(kernel.child(kernel.byUrn("sessions")!.id, second.id)!.id, { limit: 1000 }).atoms;
+    expect(theirSessions.every(session => typeof session.doc.ended === "string")).toBe(true);
+    expect((await ask("GET", "/api/v1/me", { cookie: theirsAgain })).body).toEqual({ error: "session.ended" });
     expect(await ask("POST", "/api/v1/sign-in/password", { body: { name: "second@atom.test", password: PASSWORD } })).toMatchObject({ status: 401, body: { error: "sign_in.refused" } });
     await ask("PATCH", `/api/v1/atoms/${second.id}`, { cookie, headers: guard, body: { doc: { ...second.doc, off: false } } });
-    expect((await ask("GET", "/api/v1/me", { cookie: theirs })).body).toEqual({ error: "session.ended" });
+    expect((await ask("GET", "/api/v1/me", { cookie: theirsAgain })).body).toEqual({ error: "session.ended" });
+    // Switched off while its password is checked: no session is made.
+    const now = kernel.get(second.id)!;
+    const verify = Bun.password.verify;
+    const racing = spyOn(Bun.password, "verify").mockImplementation(async (password, hash) => {
+      kernel.update(second.id, { doc: { ...now.doc, off: true } });
+      return verify(password, hash);
+    });
+    try {
+      expect(await ask("POST", "/api/v1/sign-in/password", { body: { name: "second@atom.test", password: PASSWORD } })).toMatchObject({ status: 401, body: { error: "sign_in.refused" }, cookie: null });
+    } finally {
+      racing.mockRestore();
+      kernel.update(second.id, { doc: { ...now.doc } });
+    }
 
     const again = sent((await ask("POST", "/api/v1/sign-in/password", { body: { name: "second@atom.test", password: PASSWORD } })).cookie);
     expect((await ask("DELETE", `/api/v1/atoms/${second.id}`, { cookie, headers: guard })).status).toBe(200);
     expect((await ask("GET", "/api/v1/me", { cookie: again })).body).toEqual({ error: "session.unknown" });
     expect(kernel.child(kernel.byUrn("sign-in")!.id, second.id)).toBeNull();
     expect(kernel.child(kernel.byUrn("sessions")!.id, second.id)).toBeNull();
+  });
+
+  test("A13 the password function runs once whatever fails: no user, no password, switched off, a wrong password", async () => {
+    const people = kernel.byUrn("users")!;
+    const off = kernel.create({ parent_id: people.id, doc: { name: "off@atom.test", type: "atom.user", off: true } });
+    const { hashOf, keepPassword } = await import("./accounts");
+    const hash = await hashOf(atom.key, PASSWORD);
+    kernel.transaction(() => keepPassword(kernel, off.id, hash));
+    const verify = spyOn(Bun.password, "verify");
+    try {
+      for (const [name, password] of [["nobody-at-all@atom.test", PASSWORD], ["nopassword@atom.test", PASSWORD], ["off@atom.test", PASSWORD], ["first@atom.test", "not the password"]]) {
+        from = `192.0.2.${100 + verify.mock.calls.length}`;
+        const before = verify.mock.calls.length;
+        expect(await ask("POST", "/api/v1/sign-in/password", { body: { name, password } })).toMatchObject({ status: 401, body: { error: "sign_in.refused" } });
+        expect([name, verify.mock.calls.length - before]).toEqual([name, 1]);
+      }
+    } finally {
+      verify.mockRestore();
+    }
+  });
+
+  test("A11 the hash is of the HMAC with this installation's key, and one made otherwise is made again", async () => {
+    const user = kernel.child(kernel.byUrn("users")!.id, "first@atom.test")!;
+    const ways = kernel.child(kernel.byUrn("sign-in")!.id, user.id)!;
+    const password = kernel.child(ways.id, "password")!;
+    const hash = password.doc.hash as string;
+    expect(await Bun.password.verify(keyed(atom.key, "password", PASSWORD), hash)).toBe(true);
+    expect(await Bun.password.verify(keyed(Buffer.alloc(32), "password", PASSWORD), hash)).toBe(false);
+    // Made with other settings: made again at the next sign-in that succeeds.
+    const weaker = await Bun.password.hash(keyed(atom.key, "password", PASSWORD), { algorithm: "argon2id", memoryCost: 19456, timeCost: 2 });
+    kernel.update(password.id, { doc: { ...password.doc, hash: weaker } });
+    expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "first@atom.test", password: PASSWORD } })).status).toBe(200);
+    expect(kernel.get(password.id)!.doc.hash).toStartWith("$argon2id$v=19$m=65536,t=2,p=1$");
+  });
+
+  test("A7 the idle time and the latest end are the settings'", async () => {
+    const settings = kernel.byUrn("settings/sign-in")!;
+    kernel.update(settings.id, { doc: { ...settings.doc, session: { idle_days: 1, latest_days: 2 } } });
+    try {
+      const signed = await ask("POST", "/api/v1/sign-in/password", { body: { name: "first@atom.test", password: PASSWORD } });
+      const ends = Date.parse(signed.body.ends);
+      expect(Math.abs(ends - (Date.now() + 2 * 86_400_000))).toBeLessThan(60_000);
+      const token = sent(signed.cookie).split("=")[1]!;
+      const session = kernel.byUrn(`session/${new Bun.CryptoHasher("sha256").update(token).digest("hex")}`)!;
+      // Used a day and a half ago: idle past one day, though not past fourteen.
+      kernel.update(session.id, { doc: { ...session.doc, used: new Date(Date.now() - 1.5 * 86_400_000).toISOString() } });
+      expect((await ask("GET", "/api/v1/me", { cookie: sent(signed.cookie) })).body).toEqual({ error: "session.ended" });
+    } finally {
+      kernel.update(settings.id, { doc: settings.doc });
+    }
+  });
+
+  test("A10 on this machine, Atom says that other servers on localhost receive the cookie", () => {
+    expect(lines.some(line => line.startsWith(`the session cookie is atom-session-${atom.port}: other servers on localhost receive it`))).toBe(true);
+  });
+
+  test("W10 W18 a session that ended is not the guest for the requests about atoms either; session/ and token/ are Atom's urns", async () => {
+    const signed = await ask("POST", "/api/v1/sign-in/password", { body: { name: "first@atom.test", password: PASSWORD } });
+    const cookie = sent(signed.cookie);
+    const guard = { "x-atom-guard": signed.body.guard };
+    for (const urn of ["session/abc", "token/abc"]) {
+      expect(await ask("POST", "/api/v1/atoms", { cookie, headers: guard, body: { parent_id: null, doc: { name: urn.replace("/", "-"), type: "atom.folder" }, urn } })).toMatchObject({ status: 400, body: { error: "atom.urn_invalid" } });
+    }
+    await ask("POST", "/api/v1/sign-out", { cookie, headers: guard });
+    expect(await ask("GET", `/api/v1/atoms/${kernel.byUrn("users")!.id}`, { cookie })).toMatchObject({ status: 401, body: { error: "session.ended" } });
+    // Who asks is found before what is asked: a body that is not JSON, with an ended session, is the session's answer.
+    expect(await ask("POST", "/api/v1/atoms", { cookie, headers: { ...guard, "content-type": "text/plain" }, body: "x" })).toMatchObject({ status: 401, body: { error: "session.ended" } });
+    const unknown = await ask("GET", "/api/v1/roots", { cookie: `atom-session-${atom.port}=${"B".repeat(43)}` });
+    expect(unknown).toMatchObject({ status: 401, body: { error: "session.unknown" } });
+    expect(unknown.cookie).toContain("Max-Age=0");
+    // A1: only a bearer token is a token.
+    expect((await ask("GET", "/api/v1/me", { headers: { authorization: "Basic eDp5" } })).body.guest).toBe(true);
+  });
+
+  test("A6 a session is only what lies in a user's folder under sessions", async () => {
+    const token = "C".repeat(43);
+    const digest = new Bun.CryptoHasher("sha256").update(token).digest("hex");
+    const first = kernel.child(kernel.byUrn("users")!.id, "first@atom.test")!;
+    const elsewhere = kernel.create({ parent_id: null, doc: { name: first.id, type: "atom.folder" } });
+    kernel.create({ parent_id: elsewhere.id, doc: { name: "fake", type: "atom.user.session", began: new Date().toISOString(), used: new Date().toISOString(), ends: new Date(Date.now() + 86_400_000).toISOString(), how: "password" }, urn: `session/${digest}` });
+    expect((await ask("GET", "/api/v1/me", { cookie: `atom-session-${atom.port}=${token}` })).body).toEqual({ error: "session.unknown" });
+    kernel.remove(elsewhere.id);
+  });
+
+  test("A14 the server checks as many passwords at once as the machine has cores", () => {
+    expect(atom.gate.atOnce.most).toBe(availableParallelism());
   });
 
   test("A15 tries are counted by the name as typed and by the address; after five, each failure doubles the wait; a success clears the name", async () => {
@@ -277,6 +383,12 @@ describe("server: signing in", () => {
     }
     capped.begin("name z", tries, 29 * 10_000_000 + 901_000);
 
+    // A success is no failure of the address, and does not clear what failed from it.
+    from = "198.51.100.150";
+    for (let i = 0; i < 4; i++) await ask("POST", "/api/v1/sign-in/password", { body: { name: `four-${i}@atom.test`, password: "wrong password" } });
+    expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "first@atom.test", password: PASSWORD } })).status).toBe(200);
+    await ask("POST", "/api/v1/sign-in/password", { body: { name: "four-9@atom.test", password: "wrong password" } });
+    expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "four-10@atom.test", password: "wrong password" } })).status).toBe(429);
     // Over HTTP, by the address: five names tried wrong from one address, and the sixth try from it waits.
     for (let i = 0; i < 5; i++) await ask("POST", "/api/v1/sign-in/password", { body: { name: `someone-${i}@atom.test`, password: "wrong password" } });
     expect(await ask("POST", "/api/v1/sign-in/password", { body: { name: "first@atom.test", password: PASSWORD } })).toMatchObject({ status: 429 });
@@ -290,6 +402,13 @@ describe("server: signing in", () => {
     from = "198.51.100.100";
     // Another name from the sixth address is not held.
     expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "nobody-else@atom.test", password: "wrong password" } })).status).toBe(401);
+    // An IPv6 address by its /64: five tries from five addresses of one /64, and the sixth waits.
+    for (let i = 0; i < 5; i++) {
+      from = `2001:db8:1:2::${i + 1}`;
+      await ask("POST", "/api/v1/sign-in/password", { body: { name: `six-${i}@atom.test`, password: "wrong password" } });
+    }
+    from = "2001:db8:1:2::99";
+    expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "six-9@atom.test", password: "wrong password" } })).status).toBe(429);
     // Over HTTP: five wrong passwords for a name, and the sixth try waits, even with the right one.
     from = "198.51.100.200";
     await ask("POST", "/api/v1/sign-in/password", { body: { name: "first@atom.test", password: PASSWORD } }).catch(() => null);
@@ -329,7 +448,12 @@ describe("server: signing in", () => {
     expect(addressFrom(req({ "x-forwarded-for": "192.0.2.9" }), "127.0.0.1", [])).toBeNull();
     expect(addressFrom(req({ "x-forwarded-for": "192.0.2.9" }), "198.51.100.1", ["127.0.0.1"])).toBeNull();
     expect(addressFrom(req({ "x-forwarded-for": "203.0.113.5, 192.0.2.9, 127.0.0.1" }), "127.0.0.1", ["127.0.0.1"])).toBe("192.0.2.9");
-    expect(addressFrom(req({ forwarded: 'for=192.0.2.60;proto=http, for="[2001:db8::1]:4711"' }), "127.0.0.1", ["127.0.0.1"])).toBe("2001:db8::1");
+    // From a front server, X-Forwarded-For alone: Forwarded and X-Real-IP, which a front can leave as the client wrote them, are not read.
+    expect(addressFrom(req({ forwarded: "for=192.0.2.60" }), "127.0.0.1", ["127.0.0.1"])).toBe("127.0.0.1");
+    expect(addressFrom(req({ "x-real-ip": "203.0.113.9", "x-forwarded-for": "198.51.100.1, 192.0.2.5" }), "127.0.0.1", ["127.0.0.1"])).toBe("192.0.2.5");
+    // From no front server, any of them is refused.
+    expect(addressFrom(req({ "x-real-ip": "203.0.113.9" }), "127.0.0.1", [])).toBeNull();
+    expect(addressFrom(req({ forwarded: "for=192.0.2.60" }), "127.0.0.1", [])).toBeNull();
   });
 });
 
@@ -345,7 +469,7 @@ describe("server: the setup code of a store in a file", () => {
   test("A38 written for its owner alone, said only to a terminal, and gone once taken; a new start gives a new one; taken once by two at once", async () => {
     const env = place("setup.db");
     const file = `${env.ATOM_STORE}.setup`;
-    const first = await start(readSettings({ ...env }), log);
+    const first = await start(readSettings({ ...env }), log, { terminal: false });
     // A17: without a front server named, a forwarded address is refused.
     const forwarded = await fetch(`http://127.0.0.1:${first.port}/api/v1/me`, { headers: { host: `localhost:${first.port}`, "x-forwarded-for": "192.0.2.9" } });
     expect([forwarded.status, await forwarded.json()]).toEqual([400, { error: "request.forwarded" }]);
@@ -354,7 +478,7 @@ describe("server: the setup code of a store in a file", () => {
     expect(lines.some(line => line.includes(code))).toBe(false);
     await first.stop();
 
-    const second = await start(readSettings({ ...env }), log);
+    const second = await start(readSettings({ ...env }), log, { terminal: false });
     const code2 = readFileSync(file, "utf8").trim();
     expect(code2).not.toBe(code);
     // Two at once with the right code: one is taken, the other refused.
@@ -364,7 +488,7 @@ describe("server: the setup code of a store in a file", () => {
     await second.stop();
 
     // An administrator has a password: no setup code at the next start.
-    const third = await start(readSettings({ ...env }), log);
+    const third = await start(readSettings({ ...env }), log, { terminal: false });
     expect(existsSync(file)).toBe(false);
     const names = ["one@atom.test", "two@atom.test"];
     const statuses = await Promise.all(names.map(name => post(third.port, "/api/v1/sign-in/password", { name, password: PASSWORD }).then(answer => answer.status)));
@@ -374,16 +498,49 @@ describe("server: the setup code of a store in a file", () => {
 
   test("A39 not from elsewhere, even through a front server and with a name of this machine in Host", async () => {
     const env = place("elsewhere.db");
-    const atom = await start(readSettings({ ...env, ATOM_FRONT: "127.0.0.1" }), log);
+    const atom = await start(readSettings({ ...env, ATOM_FRONT: "127.0.0.1" }), log, { terminal: false });
     const code = readFileSync(`${env.ATOM_STORE}.setup`, "utf8").trim();
     const answer = await post(atom.port, "/api/v1/setup", { code, name: "root", password: PASSWORD }, { "x-forwarded-for": "192.0.2.77" });
     expect([answer.status, await answer.json()]).toEqual([403, { error: "setup.refused" }]);
     await atom.stop();
   });
 
+  test("A38 A39 the code is good for an hour, said to a terminal; its tries count; a loopback name in Host; not for a user who is not an administrator", async () => {
+    const env = place("rules.db");
+    const atom = await start(readSettings({ ...env, ATOM_HOSTS: "atom.test" }), log, { terminal: true });
+    const code = readFileSync(`${env.ATOM_STORE}.setup`, "utf8").trim();
+    expect(lines.some(line => line === `the setup code: ${code}`)).toBe(true);
+    expect(Math.abs(atom.gate.setup!.until - (Date.now() + 3_600_000))).toBeLessThan(60_000);
+    // A name the settings give is answered (A41), and is not a loopback name: setup refused.
+    const named = await post(atom.port, "/api/v1/setup", { code, name: "root", password: PASSWORD }, { host: "atom.test" });
+    expect([named.status, await named.json()]).toEqual([403, { error: "setup.refused" }]);
+    // A user who is not an administrator is not given a password by it.
+    atom.kernel.create({ parent_id: atom.kernel.byUrn("users")!.id, doc: { name: "plain@atom.test", type: "atom.user" } });
+    const plainUser = await post(atom.port, "/api/v1/setup", { code, name: "plain@atom.test", password: PASSWORD });
+    expect([plainUser.status, await plainUser.json()]).toEqual([403, { error: "setup.refused" }]);
+    // Wrong codes count under A15, by the address.
+    for (let i = 0; i < 4; i++) await post(atom.port, "/api/v1/setup", { code: "0".repeat(32), name: "root", password: PASSWORD });
+    const waits = await post(atom.port, "/api/v1/setup", { code, name: "root", password: PASSWORD });
+    expect(waits.status).toBe(429);
+    await atom.stop();
+  });
+
+  test("A43 over plain http from elsewhere, passwords and the setup code are off", async () => {
+    const env = place("plain.db");
+    const atom = await start(readSettings({ ...env, ATOM_LISTEN: "127.0.0.1", ATOM_PLAIN_HTTP: "yes", ATOM_FRONT: "127.0.0.1" }), log);
+    const code = readFileSync(`${env.ATOM_STORE}.setup`, "utf8").trim();
+    const elsewhere = { "x-forwarded-for": "192.0.2.50" };
+    expect([(await post(atom.port, "/api/v1/setup", { code, name: "root", password: PASSWORD }, elsewhere)).status]).toEqual([403]);
+    expect((await post(atom.port, "/api/v1/setup", { code, name: "root", password: PASSWORD })).status).toBe(201);
+    const away = await post(atom.port, "/api/v1/sign-in/password", { name: "root", password: PASSWORD }, elsewhere);
+    expect([away.status, await away.json()]).toEqual([403, { error: "sign_in.way_off" }]);
+    expect((await post(atom.port, "/api/v1/sign-in/password", { name: "root", password: PASSWORD })).status).toBe(200);
+    await atom.stop();
+  });
+
   test("A39 the setup code gives an administrator a password again", async () => {
     const env = place("root.db");
-    const atom = await start(readSettings({ ...env }), log);
+    const atom = await start(readSettings({ ...env }), log, { terminal: false });
     const code = readFileSync(`${env.ATOM_STORE}.setup`, "utf8").trim();
     expect((await post(atom.port, "/api/v1/setup", { code, name: "root", password: PASSWORD })).status).toBe(201);
     expect((await post(atom.port, "/api/v1/sign-in/password", { name: "root", password: PASSWORD })).status).toBe(200);

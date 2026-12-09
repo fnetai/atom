@@ -15,9 +15,9 @@ const DAY = 24 * 60 * 60 * 1000;
 export const HASHING = { algorithm: "argon2id", memoryCost: 65536, timeCost: 2 } as const;
 const HASHED_SO = `$argon2id$v=19$m=${HASHING.memoryCost},t=${HASHING.timeCost},p=1$`;
 
-/** A13: what a sign-in that has no password to check checks, so that it takes as long as one that has. */
+/** A13: what a sign-in that has no password to check checks, so that it takes as long as one that has. Made when the server starts. */
 let nothing: Promise<string> | null = null;
-function nothingToCheck(): Promise<string> {
+export function nothingToCheck(): Promise<string> {
   nothing ??= Bun.password.hash(newToken(), HASHING);
   return nothing;
 }
@@ -139,7 +139,7 @@ export function makeSession(kernel: Kernel, user: Id, how: string): { token: str
   return { token, session };
 }
 
-export type Found = { state: "on"; user: Atom; session: Atom; digest: string } | { state: "ended" } | { state: "unknown" };
+export type Found = { state: "on"; user: Atom; session: Atom; digest: string } | { state: "ended"; session?: Atom } | { state: "unknown" };
 
 /**
  * A7, A8: the session a token is the token of. It has ended when it was ended, when it was
@@ -151,15 +151,18 @@ export function sessionOf(kernel: Kernel, token: string): Found {
   const digest = digestOf(token);
   const session = kernel.byUrn(`session/${digest}`);
   if (session === null || session.type !== SESSION) return { state: "unknown" };
+  // Only what lies in a user's folder under `sessions` is a session.
   const folder = session.parent_id === null ? null : kernel.get(session.parent_id);
-  const owner = folder === null ? null : kernel.get(folder.name);
+  const owner = folder === null || folder.parent_id !== kernel.byUrn("sessions")?.id ? null : kernel.get(folder.name);
   if (owner === null || owner.type !== USER) return { state: "unknown" };
   if (typeof session.doc.ended === "string") return { state: "ended" };
   const now = Date.now();
   const { idleDays } = sessionNumbers(kernel);
   const used = Date.parse(String(session.doc.used));
   const ends = Date.parse(String(session.doc.ends));
-  if (owner.doc.off === true || !(now < ends) || !(now < used + idleDays * DAY)) return { state: "ended" };
+  // A4: a user switched off, by any means, ends the session there and then: on again, it stays ended.
+  if (owner.doc.off === true) return { state: "ended", session };
+  if (!(now < ends) || !(now < used + idleDays * DAY)) return { state: "ended" };
   return { state: "on", user: owner, session, digest };
 }
 
