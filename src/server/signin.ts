@@ -19,11 +19,16 @@ import {
   passwordHolds,
   passwordOf,
   sessionNumbers,
+  everyOne,
   passkeyOf,
   passkeyUsed,
+  removeSecondStep,
+  SESSION,
   secondStepOf,
   sessionOf,
   takeStep,
+  TOKEN,
+  tokenEndedAt,
   tokenOf,
   endToken,
   used,
@@ -55,8 +60,8 @@ export interface Gate {
   addresses: Counted;
   /** A14. */
   atOnce: AtOnce;
-  /** A38: the setup code while there is one. */
-  setup: { code: string; until: number; file: string | null } | null;
+  /** A38: the setup code while there is one; A55: for one administrator, when it lets that one back in. */
+  setup: { code: string; until: number; file: string | null; for?: Id } | null;
   /** A21: sign-ins waiting for their second step, by the digest of their handle. */
   steps: Map<string, Waiting>;
   /** A18: the challenges of passkeys given and not yet answered, by their digest. */
@@ -250,7 +255,19 @@ export function signInRoutes(gate: Gate, asking: (req: Request) => Asker = req =
         const hash = await hashOf(gate.key, password);
         return signedIn(gate, null, "setup", 201, () => {
           // One transaction: a second one, or one after an administrator has a way, is refused.
-          if (gate.setup !== setup || !nobodyCanSignIn(kernel)) throw new AtomError("setup.refused");
+          if (gate.setup !== setup) throw new AtomError("setup.refused");
+          if (setup.for !== undefined) {
+            // A55: the code lets one administrator back in: a new password, its second step
+            // gone with its recovery codes, its sessions ended.
+            const user = userNamed(kernel, name);
+            if (user === null || user.id !== setup.for || !administrators(kernel).includes(user.id)) throw new AtomError("setup.refused");
+            keepPassword(kernel, user.id, hash);
+            removeSecondStep(kernel, user.id);
+            // As a new password does (A28): its sessions end, its tokens stay.
+            for (const session of everyOne(kernel, "sessions", user.id, SESSION)) endSession(kernel, session, "let back in");
+            return user.id;
+          }
+          if (!nobodyCanSignIn(kernel)) throw new AtomError("setup.refused");
           const user = setupUser(kernel, name);
           keepPassword(kernel, user, hash);
           return user;
@@ -258,7 +275,7 @@ export function signInRoutes(gate: Gate, asking: (req: Request) => Asker = req =
           // Once the transaction holds: the code is taken, and its file goes.
           gate.setup = null;
           if (setup.file !== null) rmSync(setup.file, { force: true });
-        });
+        }, undefined, who => (setup.for === undefined ? {} : { stays: staysOf(kernel, who) }));
       },
     },
     // A18 to A20: a passkey signs in without a name and without a password.
@@ -391,11 +408,11 @@ export function me(gate: Gate, asker: Asker): Response {
  * A6, A9, A10: a session for the user, made in the transaction that does what signing in
  * does, answered with the cookie that carries its token and the guard of its requests.
  */
-function signedIn(gate: Gate, user: Id | null, how: string, status: number, work: () => Id | void, held: () => void = () => {}, howNow: () => string = () => how): Response {
+function signedIn(gate: Gate, user: Id | null, how: string, status: number, work: () => Id | void, held: () => void = () => {}, howNow: () => string = () => how, more: (who: Id) => object = () => ({})): Response {
   const { kernel } = gate;
   const made = kernel.transaction(() => {
     const who = work() ?? user!;
-    return { who, ...makeSession(kernel, who, howNow()), name: kernel.get(who)!.name };
+    return { who, ...makeSession(kernel, who, howNow()), name: kernel.get(who)!.name, more: more(who) };
   });
   held();
   const { latestDays } = sessionNumbers(kernel);
@@ -403,7 +420,7 @@ function signedIn(gate: Gate, user: Id | null, how: string, status: number, work
   // A9, A10: HttpOnly, Secure, SameSite=Lax, Path=/, no domain; over TLS it lasts the session's latest end.
   const cookie = new Bun.Cookie(gate.cookie, made.token, { path: "/", httpOnly: true, secure: true, sameSite: "lax", ...(https ? { maxAge: latestDays * 86400 } : {}) }).serialize();
   const digest = String(made.session.urn).slice("session/".length);
-  const answered = answer({ user: { id: made.who, name: made.name }, guard: guardOf(gate.key, digest), ends: made.session.doc.ends }, status, { "Set-Cookie": cookie });
+  const answered = answer({ user: { id: made.who, name: made.name }, guard: guardOf(gate.key, digest), ends: made.session.doc.ends, ...made.more }, status, { "Set-Cookie": cookie });
   // A16: and the browser is marked as one that signed in as this user.
   answered.headers.append("Set-Cookie", markCookie(gate, made.who));
   return answered;
@@ -468,14 +485,63 @@ function setupUser(kernel: Kernel, name: string): Id {
 }
 
 /**
+ * A55: what letting an administrator back in leaves as it was, for it to look at: its tokens
+ * on, and its passkeys, either of which whoever took its account may have made.
+ */
+function staysOf(kernel: Kernel, user: Id): { tokens: { id: Id; name: unknown; made: unknown }[]; passkeys: { id: Id; name: unknown; at: unknown }[] } {
+  const tokens = everyOne(kernel, "tokens", user, TOKEN)
+    .filter(token => tokenEndedAt(token) === null)
+    .map(token => ({ id: token.id, name: token.doc.label, made: token.doc.made }));
+  const folder = folderOf(kernel, "sign-in", user, false);
+  const passkeys = (folder === null ? [] : kernel.children(folder.id, { limit: 1000 }).atoms)
+    .filter(way => way.type === "atom.user.passkey")
+    .map(way => ({ id: way.id, name: way.doc.label, at: way.doc.at }));
+  return { tokens, passkeys };
+}
+
+/**
+ * A55: what `ATOM_RECOVER` says of the administrator it names, past its name: the first 16 hex
+ * digits of a digest of how it signs in now, so that the value is good for that state alone,
+ * and one left behind after it was taken gives nothing.
+ */
+export function recoveryStamp(kernel: Kernel, user: Id): string {
+  const now = `${user}\n${passwordOf(kernel, user) ?? ""}\n${secondStepOf(kernel, user)?.doc.at ?? ""}`;
+  return digestOf(`atom recover\n${now}`).slice(0, 16);
+}
+
+/**
  * A38: while no administrator has a way to sign in, a setup code: written to `<store>.setup`
  * for its owner alone, said in the log when Atom's output is a terminal; for a store in
  * memory, only said. A new start gives a new one.
  */
-export function setupCodeFor(gate: Gate, store: string, log: Log, terminal = Boolean(process.stdout.isTTY)): void {
-  if (!gate.kernel.reading(() => nobodyCanSignIn(gate.kernel))) return;
-  const code = newCode();
+export function setupCodeFor(gate: Gate, store: string, log: Log, terminal = Boolean(process.stdout.isTTY), recover: string | null = null): void {
+  // A55: an administrator who lost its second step is let back in from this machine, said for one
+  // start, as `<name>:<stamp>`; said by its name alone, Atom says the stamp and does not start.
+  let recovering: Atom | null = null;
+  if (recover !== null) {
+    // A name that has a colon in it is a name alone when it is a user's name as it is.
+    const whole = gate.kernel.reading(() => userNamed(gate.kernel, recover)) !== null;
+    const colon = whole ? -1 : recover.lastIndexOf(":");
+    const name = colon < 0 ? recover : recover.slice(0, colon);
+    const said = colon < 0 ? null : recover.slice(colon + 1);
+    const user = gate.kernel.reading(() => userNamed(gate.kernel, name));
+    const administrator = user !== null && gate.kernel.reading(() => administrators(gate.kernel)).includes(user.id);
+    const stamp = administrator ? gate.kernel.reading(() => recoveryStamp(gate.kernel, user!.id)) : null;
+    if (said === null) {
+      if (stamp === null) throw new AtomError("settings.invalid", "ATOM_RECOVER names no administrator");
+      throw new AtomError("settings.invalid", `ATOM_RECOVER is said with how ${name} signs in now: start once with ATOM_RECOVER=${name}:${stamp}`);
+    }
+    // One left behind, or said for a state that is no longer, gives nothing, and stops nothing.
+    if (stamp === null || !same(said, stamp)) log.info("ATOM_RECOVER is said for what the store no longer has: nothing is given");
+    else recovering = user;
+  }
   const file = store === ":memory:" ? null : `${store}.setup`;
+  if (recovering === null && !gate.kernel.reading(() => nobodyCanSignIn(gate.kernel))) {
+    // A code of a start before, not taken, is no code now: its file goes.
+    if (file !== null) rmSync(file, { force: true });
+    return;
+  }
+  const code = newCode();
   if (file !== null) {
     rmSync(file, { force: true });
     const handle = openSync(file, "wx", 0o600);
@@ -486,8 +552,9 @@ export function setupCodeFor(gate: Gate, store: string, log: Log, terminal = Boo
     }
     chmodSync(file, 0o600);
   }
-  gate.setup = { code, until: Date.now() + SETUP_HOURS * 3600_000, file };
-  if (file !== null) log.info(`no administrator can sign in: the setup code is in ${file}, good for an hour`);
+  gate.setup = { code, until: Date.now() + SETUP_HOURS * 3600_000, file, ...(recovering === null ? {} : { for: recovering.id }) };
+  const why = recovering === null ? "no administrator can sign in" : `${recovering.name} is let back in from this machine`;
+  if (file !== null) log.info(`${why}: the setup code is in ${file}, good for an hour`);
   if (file === null || terminal) log.info(`the setup code: ${code}`);
 }
 

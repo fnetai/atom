@@ -1,4 +1,4 @@
-// A1, A4, A6 to A15, A17, A38, A39, A44, W10 to W12, W15: signing in, as a browser and a
+// A1, A4, A6 to A15, A17, A38, A39, A44, A55, W10 to W12, W15: signing in, as a browser and a
 // program would, with real cookies.
 
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
@@ -11,7 +11,7 @@ import { Kernel } from "../kernel/kernel";
 import { keyed } from "./secrets";
 import { addressFrom, type Log } from "./serve";
 import { readSettings } from "./settings";
-import { cookieNameOf, markCookieOf } from "./signin";
+import { cookieNameOf, markCookieOf, recoveryStamp } from "./signin";
 import { start, type Started } from "./start";
 import { addressKey, AtOnce, COUNTED_AT_MOST, Counted, triesOf } from "./throttle";
 
@@ -607,5 +607,120 @@ describe("server: the setup code of a store in a file", () => {
     // Not to a user who is not one.
     await atom.stop();
     expect(keyed(Buffer.alloc(32), "password", "x")).not.toBe(keyed(Buffer.alloc(32, 1), "password", "x"));
+  });
+
+  test("A55 an administrator who lost its second step is let back in from this machine, said for one start", async () => {
+    const env = place("recover.db");
+    let atom = await start(readSettings({ ...env }), log, { terminal: false });
+    const code = readFileSync(`${env.ATOM_STORE}.setup`, "utf8").trim();
+    const made = await post(atom.port, "/api/v1/setup", { code, name: "root", password: PASSWORD });
+    expect(made.status).toBe(201);
+    // A second administrator, and an app as root's second step.
+    const cookie = made.headers.getSetCookie().find(set => set.startsWith("atom-session-"))!.split(";")[0]!;
+    const { guard } = (await made.json()) as { guard: string };
+    const as = { cookie, "x-atom-guard": guard };
+    const users = atom.kernel.byUrn("users")!.id;
+    const other = await post(atom.port, "/api/v1/atoms", { parent_id: users, doc: { name: "other@atom.test", type: "atom.user" } }, as);
+    const otherId = ((await other.json()) as { id: string }).id;
+    atom.kernel.create({ parent_id: atom.kernel.byUrn("group/administrators/members")!.id, doc: { name: otherId, type: "atom.group.member" } });
+    // The other administrator signs in; root makes a token for a program.
+    expect((await fetch(`http://127.0.0.1:${atom.port}/api/v1/users/${otherId}/password`, { method: "PUT", headers: { host: `localhost:${atom.port}`, "content-type": "application/json", ...as }, body: JSON.stringify({ password: PASSWORD, current: PASSWORD }) })).status).toBe(200);
+    const otherSigned = await post(atom.port, "/api/v1/sign-in/password", { name: "other@atom.test", password: PASSWORD });
+    const otherCookie = otherSigned.headers.getSetCookie().find(set => set.startsWith("atom-session-"))!.split(";")[0]!;
+    const { token } = (await (await post(atom.port, "/api/v1/me/tokens", { name: "a program", permissions: ["atom.get"], current: PASSWORD }, as)).json()) as { token: string };
+    // And one ended, which does not stay; and a passkey, which does.
+    const ended = (await (await post(atom.port, "/api/v1/me/tokens", { name: "ended", permissions: ["atom.get"], current: PASSWORD }, as)).json()) as { id: string };
+    expect((await fetch(`http://127.0.0.1:${atom.port}/api/v1/me/tokens/${ended.id}`, { method: "DELETE", headers: { host: `localhost:${atom.port}`, ...as } })).status).toBe(200);
+    const rootWays = atom.kernel.child(atom.kernel.byUrn("sign-in")!.id, atom.kernel.byUrn("user/root")!.id)!;
+    const passkey = atom.kernel.create({ parent_id: rootWays.id, doc: { name: "passkey-planted", type: "atom.user.passkey", label: "a key", at: new Date().toISOString() } });
+    // An administrator whose name has a colon in it.
+    const colon = atom.kernel.create({ parent_id: users, doc: { name: "ops:admin", type: "atom.user" } });
+    atom.kernel.create({ parent_id: atom.kernel.byUrn("group/administrators/members")!.id, doc: { name: colon.id, type: "atom.group.member" } });
+    const added = (await (await post(atom.port, "/api/v1/me/ways/app", { current: PASSWORD }, as)).json()) as { secret: string };
+    const { codeAt, stepOf } = await import("./steps");
+    const secret = Buffer.from(added.secret.split("").map(c => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0")).join("").match(/.{8}/g)!.map(b => parseInt(b, 2)));
+    expect((await post(atom.port, "/api/v1/me/ways/app/confirm", { code: codeAt(secret, stepOf(Date.now())) }, as)).status).toBe(200);
+    expect(((await (await post(atom.port, "/api/v1/sign-in/password", { name: "root", password: PASSWORD })).json()) as { error: string }).error).toBe("sign_in.step_required");
+    await atom.stop();
+    // Without it, no code: root has a way to sign in.
+    atom = await start(readSettings({ ...env }), log, { terminal: false });
+    expect(existsSync(`${env.ATOM_STORE}.setup`)).toBe(false);
+    await atom.stop();
+    // Naming no administrator, Atom does not start, and lets go of its port.
+    const free = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
+    const port = String(free.port);
+    free.stop(true);
+    for (const recover of ["nobody@atom.test", "guest"]) {
+      const refused = await start(readSettings({ ...env, ATOM_PORT: port, ATOM_RECOVER: recover }), log, { terminal: false }).catch(error => error);
+      expect(refused.code).toBe("settings.invalid");
+    }
+    const after = await start(readSettings({ ...env, ATOM_PORT: port }), log, { terminal: false });
+    expect(after.port).toBe(Number(port));
+    await after.stop();
+    // Said by its name alone, Atom says the value to start with, bound to how root signs in now, and does not start.
+    const told = await start(readSettings({ ...env, ATOM_RECOVER: "root" }), log, { terminal: false }).catch(error => error);
+    expect(told.code).toBe("settings.invalid");
+    const recover = /ATOM_RECOVER=(root:[0-9a-f]{16})/.exec(told.message)![1]!;
+    const withColon = await start(readSettings({ ...env, ATOM_RECOVER: "ops:admin" }), log, { terminal: false }).catch(error => error);
+    expect(withColon.message).toMatch(/ATOM_RECOVER=ops:admin:[0-9a-f]{16}/);
+    // A value with a stamp that names no administrator, or a stamp of nothing, gives nothing and stops nothing.
+    for (const value of ["nobody@atom.test:0123456789abcdef", "guest:0123456789abcdef", "root:", "root:0123456789abcdef"]) {
+      lines.length = 0;
+      const started = await start(readSettings({ ...env, ATOM_RECOVER: value }), log, { terminal: false });
+      expect([value, existsSync(`${env.ATOM_STORE}.setup`), lines.some(line => line.includes("nothing is given"))]).toEqual([value, false, true]);
+      await started.stop();
+    }
+    // A code said for one start and not taken is gone at the next start without it.
+    await (await start(readSettings({ ...env, ATOM_RECOVER: recover }), log, { terminal: false })).stop();
+    expect(existsSync(`${env.ATOM_STORE}.setup`)).toBe(true);
+    await (await start(readSettings({ ...env }), log, { terminal: false })).stop();
+    expect(existsSync(`${env.ATOM_STORE}.setup`)).toBe(false);
+    // Said for root: a code for root alone.
+    lines.length = 0;
+    atom = await start(readSettings({ ...env, ATOM_RECOVER: recover }), log, { terminal: false });
+    expect(lines.some(line => line.includes("root is let back in from this machine"))).toBe(true);
+    const again = readFileSync(`${env.ATOM_STORE}.setup`, "utf8").trim();
+    expect((await post(atom.port, "/api/v1/setup", { code: again, name: "other@atom.test", password: "another long password" })).status).toBe(403);
+    const back = await post(atom.port, "/api/v1/setup", { code: again, name: "root", password: "root's new password" });
+    expect(back.status).toBe(201);
+    // It is told what stays, for it to look at: its token, and its passkeys (none here).
+    const stays = ((await back.json()) as { stays: { tokens: { name: string }[]; passkeys: unknown[] } }).stays;
+    expect(stays.tokens.map(t => t.name)).toEqual(["a program"]);
+    expect(stays.passkeys).toEqual([{ id: passkey.id, name: "a key", at: passkey.doc.at }]);
+    expect(atom.kernel.get(passkey.id)).not.toBeNull();
+    // Its second step is gone with its recovery codes, its old session ended, its password the new one.
+    const folder = atom.kernel.child(atom.kernel.byUrn("sign-in")!.id, atom.kernel.byUrn("user/root")!.id)!;
+    expect(atom.kernel.children(folder.id).atoms.map(way => way.type).sort()).toEqual(["atom.user.passkey", "atom.user.password"]);
+    // The stamp is of the password and of the second step, each.
+    const root = atom.kernel.byUrn("user/root")!.id;
+    const stamp = recoveryStamp(atom.kernel, root);
+    const kept = atom.kernel.child(folder.id, "password")!;
+    atom.kernel.update(kept.id, { doc: { ...kept.doc, hash: `${kept.doc.hash}x` } });
+    expect(recoveryStamp(atom.kernel, root)).not.toBe(stamp);
+    atom.kernel.update(kept.id, { doc: kept.doc });
+    expect(recoveryStamp(atom.kernel, root)).toBe(stamp);
+    const app = atom.kernel.create({ parent_id: folder.id, doc: { name: "totp", type: "atom.user.totp", at: new Date().toISOString() } });
+    expect(recoveryStamp(atom.kernel, root)).not.toBe(stamp);
+    atom.kernel.remove(app.id);
+    // The cookie is named by the port, which a new start chose anew.
+    const me = await fetch(`http://127.0.0.1:${atom.port}/api/v1/me`, { headers: { host: `localhost:${atom.port}`, cookie: `atom-session-${atom.port}=${cookie.split("=")[1]}` } });
+    expect(((await me.json()) as { error: string }).error).toBe("session.ended");
+    expect((await post(atom.port, "/api/v1/sign-in/password", { name: "root", password: "root's new password" })).status).toBe(200);
+    // Its token stays; the other administrator's session stays.
+    const asked = (headers: Record<string, string>) => fetch(`http://127.0.0.1:${atom.port}/api/v1/me`, { headers: { host: `localhost:${atom.port}`, ...headers } });
+    expect((await asked({ authorization: `Bearer ${token}` })).status).toBe(200);
+    expect(((await (await asked({ cookie: `atom-session-${atom.port}=${otherCookie.split("=")[1]}` })).json()) as { user: { name: string } }).user.name).toBe("other@atom.test");
+    // Good once.
+    expect((await post(atom.port, "/api/v1/setup", { code: again, name: "root", password: "root's newer password" })).status).toBe(403);
+    await atom.stop();
+    // And the next start without it gives none; nor one with it left behind, which stops nothing.
+    atom = await start(readSettings({ ...env }), log, { terminal: false });
+    expect(existsSync(`${env.ATOM_STORE}.setup`)).toBe(false);
+    await atom.stop();
+    lines.length = 0;
+    atom = await start(readSettings({ ...env, ATOM_RECOVER: recover }), log, { terminal: false });
+    expect(existsSync(`${env.ATOM_STORE}.setup`)).toBe(false);
+    expect(lines.some(line => line.includes("nothing is given"))).toBe(true);
+    await atom.stop();
   });
 });

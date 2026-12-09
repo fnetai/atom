@@ -38,6 +38,8 @@ export interface StartSettings {
    * for a store that has none. A value left behind names a store that is no longer there.
    */
   keyReplaced: string | null;
+  /** A55: the administrator let back in from this machine, said for one start. */
+  recover: string | null;
   /** A43: plain `http` from other machines is answered. */
   plainHttp: boolean;
   /** A43: the addresses of the front server, the only ones whose forwarded headers count. */
@@ -108,6 +110,8 @@ export function readSettings(env: Environment = process.env): StartSettings {
   if (elsewhere.length > 0 && origin === null) throw invalid("origin", "is needed when Atom listens elsewhere than this machine");
 
   const keyReplaced = readReplaced(env.ATOM_KEY_REPLACED);
+  // A55: said for one start, in the environment only, as a replaced key is (A47).
+  const recover = env.ATOM_RECOVER === undefined || env.ATOM_RECOVER.trim() === "" ? null : env.ATOM_RECOVER.trim();
   const keyFileSaid = said("key_file");
   const keyFile = keyFileSaid !== undefined ? readPath(keyFileSaid, "key_file") : store === ":memory:" ? null : defaultKeyFile(store, env);
 
@@ -121,6 +125,7 @@ export function readSettings(env: Environment = process.env): StartSettings {
     keyFile,
     key: key === undefined || key === "" ? null : key,
     keyReplaced,
+    recover,
     plainHttp,
     front,
     origin,
