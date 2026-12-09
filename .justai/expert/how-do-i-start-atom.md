@@ -137,8 +137,7 @@ Listening on an address that is not this machine's needs a certificate, a front 
 `ATOM_PLAIN_HTTP=yes`, and an origin; otherwise Atom does not start (A43). Atom answers only
 the names it knows in `Host` (below), so the name others reach it by goes in `ATOM_HOSTS`
 too, as `Host` carries it: `ATOM_ORIGIN=https://atom.example.org` and
-`ATOM_HOSTS=atom.example.org`. Over plain `http` from elsewhere only tokens will be taken,
-when tokens are given.
+`ATOM_HOSTS=atom.example.org`. Over plain `http` from elsewhere only tokens are taken.
 
 `ATOM_FRONT` decides whose forwarded address is believed (A17): only `X-Forwarded-For`
 from one of those addresses, to which the front server has to add the address it was asked

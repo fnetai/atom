@@ -164,7 +164,9 @@ export type ErrorCode =
   // Of signing in (who-is-asking.md).
   | "session.ended"
   | "session.unknown"
+  | "token.ended"
   | "token.unknown"
+  | "token.too_many"
   | "sign_in.refused"
   | "sign_in.again"
   | "sign_in.too_many"

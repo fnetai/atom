@@ -56,7 +56,9 @@ queries:
   - "request.forged"
   - "setup.refused"
   - "session.unknown"
+  - "token.ended"
   - "token.unknown"
+  - "token.too_many"
   - "sign_in.too_many"
   - "sign_in.way_off"
   - "password.invalid"
@@ -121,7 +123,9 @@ The server's own, of how Atom starts and of what it answers about a request:
 | `request.too_large` | a body that is not about an atom, of more than 64 kibibytes: `413` | W9 |
 | `session.ended` | a session cookie of a session that was ended, idle, past its latest end, or of a user switched off: `401`, and the cookie is cleared | A7, A8 |
 | `session.unknown` | a session cookie Atom never gave, no longer remembers, or of a user removed, and, without a session, signing out, asking about one's sessions and ways, setting one's password, or ending another's sessions or setting their password: `401`, and the cookie is cleared | A8, A34 |
-| `token.unknown` | a bearer token; tokens are not given yet: `401` | A1, A31 |
+| `token.ended` | a bearer token that was ended, is past its end, or whose user is switched off: `401` | A1, A32, A4 |
+| `token.unknown` | a bearer token Atom never gave, no longer remembers, of a user removed, or whose shape or check fails: `401` | A1, A31, A32 |
+| `token.too_many` | making a token when its user has a hundred on: `409` | A54 |
 | `sign_in.refused` | a wrong password, a name that is no user's, a user without a password or switched off, a wrong setup code, a password changed while it was checked: one answer, `401` | A13, A28, A46 |
 | `sign_in.again` | a change of how one signs in (a new password, one set for another) without the proof of the one who asks, or with a wrong one: `401` | A27 |
 | `sign_in.too_many` | a try of a name or from an address that waits, a sign-in or a proof (A15, A27), or a password check beyond as many as the machine has cores (A14): `429`, with how many seconds to wait as `wait` and `Retry-After` | A14, A15 |

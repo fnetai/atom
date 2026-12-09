@@ -53,7 +53,8 @@ queries:
 | The server: start settings, the key of the installation, where it listens and whom it answers, `/health` (`src/server/`) | exists: A37, A40, A41, A45, A47, A52, W5, W19 and W22 pass on it, and A42, A43 and W13 in part, on macOS and on Linux (`how-do-i-start-atom.md`) |
 | The requests about atoms: an atom, its children, the roots, a subtree, `can`; create, update, move, remove (`src/server/atoms.ts`, `changes.ts`) | exist, asked by the user of a session or by the guest (`contract/the-api.md`) |
 | Sign-in: setting up, passwords, sessions, signing out, forged requests, seeing and ending what is yours (`src/server/signin.ts`, `yours.ts`) | exists (`contract/who-is-asking.md`) |
-| Sign-in: passkeys, the second step, providers, tokens | designed as rules, not built |
+| Tokens for programs: made with proof, seen, ended, and limited to the permissions and atoms they name (`src/server/accounts.ts`, `asker.ts`, `yours.ts`) | exists (`contract/who-is-asking.md`, A31 to A34, A54) |
+| Sign-in: passkeys, the second step, providers | designed as rules, not built |
 | Everything after | not yet |
 
 ## The order

@@ -13,10 +13,10 @@ summary: |
   else installed: by password, by passkey, by an OpenID provider, with a second step when the
   user has one, and by token for programs. Ways to sign in, sessions and tokens are atoms
   in folders no request reaches; secrets are kept as digests or sealed with a key that is
-  not in the store. Rules A1 to A53; how Atom starts and whom it answers is built (A37, A40,
+  not in the store. Rules A1 to A54; how Atom starts and whom it answers is built (A37, A40,
   A41, A45, A47, A52, and A42, A43 in part), what a request about atoms keeps of a user
-  (A3, A5, A48 to A50), setting up and signing in with a password, and sessions; passkeys,
-  the second step, providers and tokens are designed and not built yet.
+  (A3, A5, A48 to A50), setting up and signing in with a password, sessions, and tokens for
+  programs; passkeys, the second step and providers are designed and not built yet.
 
 queries:
   # Questions
@@ -27,6 +27,9 @@ queries:
   - "Does Atom support sign-in with Google, Microsoft or GitHub?"
   - "Does Atom support two-factor authentication?"
   - "How does a program or the Flownet CLI sign in to Atom?"
+  - "How do I make a token for a program in Atom?"
+  - "Can a token be limited to some atoms?"
+  - "How many tokens may a user have?"
   - "How is a password stored in Atom?"
   - "How long does a session of Atom last?"
   - "How is the first user of an Atom made?"
@@ -60,7 +63,7 @@ queries:
   - "recovery codes"
   - "guest user"
   - "argon2id"
-  - "rules A1 to A53"
+  - "rules A1 to A54"
   - "Change my password in Atom"
   - "End my other sessions"
   - "sign_in.again"
@@ -115,15 +118,14 @@ They are written against the server, not against `Model`: a test starts Atom and
 HTTP, as a browser or a program would. Built so far, and tested in `src/server/*.test.ts`:
 how Atom starts and whom it answers, A37, A40, A41, A45, A47 and A52; of A42 the origin and
 its default (the relying party of passkeys and where providers send a user back come with
-them); of A43 where Atom may listen (what plain `http` from elsewhere takes comes with
-tokens). A user made, changed or removed by a request about atoms keeps A3, A5 and A48
+them); of A43 where Atom may listen, and that plain `http` from elsewhere takes tokens. A user made, changed or removed by a request about atoms keeps A3, A5 and A48
 to A50 (`changes.ts`): its membership of `authenticated`, its directory and the grants in
 its list. Setting up and signing in with a password are built (`signin.ts`, `accounts.ts`,
-`throttle.ts`): A1 (a bearer token is always unknown, tokens are not given yet), A4, A6 to A15, A17,
-A38, A39, A53, A43 in part, A44 for passwords, and of A27 to A30 what is of passwords and
-sessions (`yours.ts`); A16, passkeys, the second step, providers and
-tokens are designed, not built; of A43, what plain `http` from elsewhere refuses is
-built. How to start it is in `../how-do-i-start-atom.md`.
+`throttle.ts`): A1, A4, A6 to A15, A17, A38, A39, A53, A43 in part, A44 for passwords, and
+of A27 to A30 what is of passwords, sessions and tokens (`yours.ts`). Tokens for programs
+are built (`accounts.ts`, `asker.ts`, `yours.ts`): A31 to A34 and A54. A16, passkeys, the
+second step and providers are designed, not built; of A43, what plain `http` from elsewhere
+refuses is built. How to start it is in `../how-do-i-start-atom.md`.
 
 ### How it is kept
 
@@ -137,6 +139,10 @@ built. How to start it is in `../how-do-i-start-atom.md`.
 - The guard of a session against forged requests (W11) is an HMAC of the session's digest
   with the key of the installation; a browser's change carries it as `X-Atom-Guard`, and
   signing in and `/api/v1/me` give it.
+- A token is an `atom.user.token` whose urn is `token/<the SHA-256 of the token, in hex>`;
+  the token itself is kept nowhere. An ended token goes once it has been remembered ninety
+  days, or once a hundred of its user's tokens ended after it (A32, A54): when its user next
+  makes one, those are removed.
 - An ended session goes once it has been remembered ninety days, or once a hundred of its
   user's sessions ended after it (A8, A53): when its user next signs in, those are removed.
 - The setup code and the counts of tries (A15) are kept in the process: a new start gives a
@@ -155,7 +161,7 @@ Atom signs users in by itself. A machine with Atom on it and nothing else is eno
 | user | an `atom.user`, named by an e-mail address | under `users` |
 | way to sign in | an atom of the type of its kind: `atom.user.password`, `atom.user.passkey`, `atom.user.idp` (the user as an OpenID provider knows them), `atom.user.totp`, `atom.user.recovery` | in the folder of the user under `sign-in` |
 | session | an `atom.user.session`: when it began, when it was last used, when it ends at the latest, how the user signed in, the digest of its token | in the folder of the user under `sessions` |
-| token | an `atom.user.token`: a name, what it may do, when it ends, the digest of the token | in the folder of the user under `tokens` |
+| token | an `atom.user.token`: a name, what it may do (permissions, and the atoms it is bound to), when it was made, last used and ends, and, once ended, when and why; the digest of the token | in the folder of the user under `tokens` |
 | provider | an `atom.idp`: an OpenID issuer, the client Atom is to it, who may come in by it | under `idps` |
 | settings of sign-in | one atom, `settings/sign-in`: which ways are on, and the numbers (the idle time and the latest end of a session, the waits of A15); what A12 and A32 fix is not a setting | under `settings`, under `system` |
 | start settings | what Atom is started with (A47): never in the store | the environment, or a file of Atom's owner |
@@ -183,11 +189,12 @@ as a member of `authenticated` (A3).
 | Rule | |
 | --- | --- |
 | A6 | **A session is known by a token that is shown once.** Signing in makes a session and answers with its token. Atom keeps the SHA-256 digest of the token and finds the session by that digest; the token itself is kept nowhere. |
-| A7 | **A session ends.** When the user signs out; when it was not used for the idle time (14 days unless set); at its latest end whatever its use (90 days unless set); when it is removed; when its user is switched off. The sessions of a user that is removed go with it (A4), and their tokens are then unknown (A8). What ends a user's sessions writes those that already lapsed as ended when they lapsed, so a longer idle time set later brings none of them back. |
+| A7 | **A session ends.** When the user signs out; when it was not used for the idle time (14 days unless set); at its latest end whatever its use (90 days unless set); when it is removed; when its user is switched off. The sessions of a user that is removed go with it (A4), and their tokens are then unknown (A8). What ends a user's sessions writes those that already lapsed as ended when they lapsed, so a longer idle time set later brings none of them back; one that lapsed and that nothing ended since is judged by the idle time as it is set now. |
 | A8 | **An ended session is told from one that never was.** A request with the token of a session that ended answers `session.ended`, one with a token Atom never gave, or no longer remembers, `session.unknown`; both clear the cookie, and neither is answered as the guest. An ended session is remembered for 90 days, or until a hundred of its user's sessions ended after it (A53). |
 | A9 | **The cookie is `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, and names no domain.** |
 | A10 | **When Atom's origin (A42) is `https`, the cookie is `__Host-atom-session`.** When it is `http://localhost`, the cookie is `atom-session-<port>`, has no `Max-Age` (it ends with the browser), and Atom says when it starts that the other servers on `localhost` receive it and can set it: a browser does not keep cookies apart by port. (Why not `__Host-` there: the measurement below.) Over TLS the cookie lasts until the session's latest end. |
 | A53 | **A user has at most a hundred sessions on.** Signing in past that ends the session used longest ago; and at most a hundred ended ones are kept, the one that ended longest ago going first, so that what one user keeps of its sessions stays small. |
+| A54 | **A user has at most a hundred tokens on.** Making one past that is refused (`409 token.too_many`): a program's token is not ended to make room for another. At most a hundred ended ones are kept, the one that ended longest ago going first. |
 
 ## Passwords
 
@@ -231,21 +238,21 @@ as a member of `authenticated` (A3).
 | --- | --- |
 | A27 | **What changes how a user signs in carries proof in the same request.** Setting a password, adding or removing a way or a second step, making a token, and linking a provider carry the current password, a passkey, or the second step; a session alone is not enough, because on this machine other servers receive the cookie (A10). Ending a session or a token takes none. Without it: `sign_in.again`. A wrong proof counts under A15 with the tries of signing in as the one who asks, and by its address. |
 | A28 | **A new password ends the user's other sessions.** Tokens stay, so that a program does not stop because a person changed a password; the answer lists the tokens made since the password before. A sign-in whose password changed while it was checked gets no session, and writes nothing back. An administrator who sets their own password keeps the session they asked with. |
-| A29 | **One request ends every session and every token of the user.** |
+| A29 | **One request ends every session and every token of the user.** It answers how many of each it ended. |
 
 ## Seeing what is yours
 
 | Rule | |
 | --- | --- |
-| A30 | **A user can see and end what is theirs.** Their sessions (this one marked), their tokens with their names, ends and last use, their ways to sign in; any one of them, or all sessions but this one. When a session or a token was last used is written at most once a minute. Ending the session one asks with clears its cookie; ending one that already ended ends none; a session that is not one's own is not there (`404`). An administrator who ends their own sessions as another's keeps the one they asked with, as all but this one does. |
+| A30 | **A user can see and end what is theirs.** Their sessions (this one marked), their tokens with their names, ends and last use, their ways to sign in; any one of them, or all sessions but this one. When a session or a token was last used is written at most once a minute. Ending the session one asks with clears its cookie; ending one that already ended ends none; a session that is not one's own is not there (`404`). An administrator who ends their own sessions as another's keeps the one they asked with, as all but this one does. A token is shown as its name, what it may do, when it was made, last used and ends; never as the token. |
 
 ## Tokens
 
 | Rule | |
 | --- | --- |
 | A31 | **A token can be told from other text.** It is `atom_`, 32 bytes from the system's generator, and a check of those; one whose check fails is `token.unknown` before anything is looked up. It is shown once, and kept as its SHA-256 digest. |
-| A32 | **A token ends.** At the time given when it is made, a year after at most; when it is removed; when its user is switched off. An ended token answers `token.ended`, one never given or no longer remembered `token.unknown`. An ended token is remembered for 90 days; the tokens of a user that is removed go with it (A4), and are then unknown. |
-| A33 | **A token is its user with less.** It names the permissions it may use and, when it names atoms, may use them only on those atoms and on what lies below them: every atom a request asks a permission on (both places of a move, the parent of a new atom) lies there. It needs no browser, and is asked no second step when it is used. |
+| A32 | **A token ends.** At the time given when it is made, in whole days: ninety unless said, a year at most; when it is removed; when its user is switched off. An ended token answers `token.ended`, one never given or no longer remembered `token.unknown`. An ended token is remembered for 90 days, or until a hundred of its user's tokens ended after it (A54); the tokens of a user that is removed go with it (A4), and are then unknown. What ends a user's tokens writes one already past its end as ended then. |
+| A33 | **A token is its user with less.** It names the permissions it may use and, when it names atoms, may use them only on those atoms and on what lies below them: every atom a request asks a permission on (both places of a move, the parent of a new atom) lies there. It needs no browser, and is asked no second step when it is used. A permission is named as the kernel asks it: on a system atom `atom.*` is `system.*` (P18), so a token that is to touch system atoms names those. In a list or a subtree, what the token may not list is not there, nor what lies below it, and what it may list and not read is its id, its name and its type (W7). A token is made with the permissions it names and the atoms its user may read; one that names a permission that does not exist is `permission.unknown`, an atom its user may not read `atom.not_found`. |
 | A34 | **A token does not change how anyone signs in.** It makes no token, changes no way, and does not end sessions or tokens: those requests need a session. |
 
 ## Secrets and the key
@@ -339,14 +346,14 @@ else: no client, no exchange, no browser. Before it does anything it can ask who
   `ATOM_KEY`, or as the key file moved with it to the name of its new folder (A37). The
   kernel opened alone still opens it.
 - `contract/model.ts` and `failures.md` gain the names of this chapter and of the API, all
-  of them here: `session.ended`, `session.unknown`, `token.ended`, `token.unknown`,
+  of them here: `session.ended`, `session.unknown`, `token.ended`, `token.unknown`, `token.too_many`,
   `sign_in.refused`, `sign_in.too_many`, `sign_in.step_required`, `sign_in.again`,
   `sign_in.way_off`, `password.invalid`, `setup.refused`, `store.key`, `request.forwarded`,
   `permission.denied`, `request.forged`, `request.too_large`, and, for how Atom starts and
   what it answers before anything else, `settings.invalid`, `request.misdirected`,
   `path.unknown`, `method.unknown` and `server.failed`. Done for `store.key`, those five,
   `permission.denied`, `request.too_large`, `session.ended`, `session.unknown`,
-  `token.unknown`, `sign_in.refused`, `sign_in.again`, `sign_in.too_many`,
+  `token.ended`, `token.unknown`, `token.too_many`, `sign_in.refused`, `sign_in.again`, `sign_in.too_many`,
   `sign_in.way_off`, `password.invalid`, `setup.refused`, `request.forged` and
   `request.forwarded`.
 

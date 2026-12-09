@@ -4,7 +4,7 @@
 
 import type { Atom, Id, PageAs, PageRequest } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
-import type { Asker } from "./asker";
+import { may, within, type Asker } from "./asker";
 import { answer, failure, type Params, type Routes } from "./serve";
 
 /** A35, W14: the folders whose content no request about atoms reaches, by their urns. */
@@ -49,7 +49,7 @@ export function shown(atom: Atom, status = 200): Response {
 export function readable(kernel: Kernel, asker: Asker, atom: Atom | null): Atom | null {
   const hidden = out(kernel);
   const asked = atom ?? kernel.byUrn("system");
-  const allowed = asked !== null && kernel.can(asker.user, "atom.get", asked.id);
+  const allowed = asked !== null && may(kernel, asker, "atom.get", asked.id);
   if (atom === null || hidden.ofReach(atom)) return null;
   return allowed ? atom : null;
 }
@@ -59,12 +59,30 @@ function one(kernel: Kernel, asker: Asker, atom: Atom | null): Response {
   return found === null ? failure("atom.not_found") : shown(found);
 }
 
-/** W7: an atom on which the one who asks holds `atom.list` and not `atom.get` is its id, its name and its type. */
-function listed(page: PageAs, kernel: Kernel): Response {
+/**
+ * W7: an atom on which the one who asks holds `atom.list` and not `atom.get` is its id, its
+ * name and its type. A33: with a token, an atom is listed only when the token may list it and
+ * every atom between it and the atom asked about (`top`, null for the roots), and shown whole
+ * only when the token may also read it.
+ */
+function listed(page: PageAs, kernel: Kernel, asker: Asker, top: Id | null): Response {
   const hidden = out(kernel);
+  const scope = asker.scope;
+  const lists = new Map<Id, boolean>();
+  const bound = new Map<Id, boolean>();
+  const listable = (atom: Atom): boolean => {
+    if (scope === undefined || atom.id === top) return true;
+    const known = lists.get(atom.id);
+    if (known !== undefined) return known;
+    const parent = atom.parent_id === null || atom.parent_id === top ? null : kernel.get(atom.parent_id);
+    const yes = within(kernel, scope, "atom.list", atom, bound) && (parent === null || listable(parent));
+    lists.set(atom.id, yes);
+    return yes;
+  };
   const atoms = page.atoms.flatMap((atom, i) => {
-    if (hidden.ofLists(atom)) return [];
-    return [page.held![i] ? atom : { id: atom.id, name: atom.name, type: atom.type }];
+    if (hidden.ofLists(atom) || !listable(atom)) return [];
+    const whole = page.held![i] && (scope === undefined || within(kernel, scope, "atom.get", atom, bound));
+    return [whole ? atom : { id: atom.id, name: atom.name, type: atom.type }];
   });
   return answer({ atoms, next: page.next });
 }
@@ -73,18 +91,18 @@ function listed(page: PageAs, kernel: Kernel): Response {
 function listable(kernel: Kernel, asker: Asker, id: Id): Response | null {
   if (readable(kernel, asker, kernel.get(id)) === null) return failure("atom.not_found");
   // W4: what may be seen and not done is refused by name.
-  if (!kernel.can(asker.user, "atom.list", id)) return failure("permission.denied", {}, { permission: "atom.list" });
+  if (!may(kernel, asker, "atom.list", id)) return failure("permission.denied", {}, { permission: "atom.list" });
   return null;
 }
 
 function children(kernel: Kernel, asker: Asker, id: Id, req: Request): Response {
   const refused = listable(kernel, asker, id);
   if (refused !== null) return refused;
-  return listed(kernel.childrenAs(asker.user, "atom.list", id, pageOf(req), "atom.get"), kernel);
+  return listed(kernel.childrenAs(asker.user, "atom.list", id, pageOf(req), "atom.get"), kernel, asker, id);
 }
 
 function roots(kernel: Kernel, asker: Asker, req: Request): Response {
-  return listed(kernel.childrenAs(asker.user, "atom.list", null, pageOf(req), "atom.get"), kernel);
+  return listed(kernel.childrenAs(asker.user, "atom.list", null, pageOf(req), "atom.get"), kernel, asker, null);
 }
 
 function subtree(kernel: Kernel, asker: Asker, id: Id, req: Request): Response {
@@ -93,13 +111,13 @@ function subtree(kernel: Kernel, asker: Asker, id: Id, req: Request): Response {
   // W7, P23: the folders of signing in are shown where they lie, closed: nothing in them is
   // read, so neither a page's length nor its time says what is there.
   const closing = SECRET_FOLDERS.map(urn => kernel.byUrn(urn)?.id).filter((folder): folder is Id => folder !== undefined);
-  return listed(kernel.subtreeAs(asker.user, "atom.list", id, pageOf(req), "atom.get", closing), kernel);
+  return listed(kernel.subtreeAs(asker.user, "atom.list", id, pageOf(req), "atom.get", closing), kernel, asker, id);
 }
 
 function can(kernel: Kernel, asker: Asker, id: Id, permission: string): Response {
   if (readable(kernel, asker, kernel.get(id)) === null) return failure("atom.not_found");
   // An unknown permission is permission.unknown, from the kernel (P8).
-  return answer({ permission, held: kernel.can(asker.user, permission, id) });
+  return answer({ permission, held: may(kernel, asker, permission, id) });
 }
 
 

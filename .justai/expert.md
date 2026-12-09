@@ -52,7 +52,7 @@ What Atom does, as rules. Each rule has an id, one sentence, and a test with the
 | `contract/permissions.md` | users, groups, roles and grants as atoms; the nearest grant list decides; what one answer costs, grant lists and the folders of permissions that stay what they are; a subtree as a user; what governs an atom (P1 to P23) |
 | `contract/the-snapshot.md` | the file format of a set of atoms, references, the seed, loading (S1 to S4) |
 | `contract/the-store-and-its-upgrades.md` | upgrades without a schema to think about; the files beside the store, who can read it, upgrading an Atom that is running, going back; SQLite and PostgreSQL (ST1 to ST18) |
-| `contract/who-is-asking.md` | how Atom starts and whom it answers, setting up, signing in with a password, sessions, built; designed, not built: passkeys, OpenID providers, a second step, tokens for programs (A1 to A53) |
+| `contract/who-is-asking.md` | how Atom starts and whom it answers, setting up, signing in with a password, sessions, tokens for programs, built; designed, not built: passkeys, OpenID providers, a second step (A1 to A54) |
 | `contract/the-api.md` | the HTTP requests, the permission each asks for, how a failure is answered (W1 to W23); built: `/health`, how an answer looks, the failures answered before anything else, the requests about atoms, setting up, signing in and out with a password, one's sessions and password, another's for the administrators |
 | `contract/the-registry.md` | packages, forms, flows and nodes with their versions (G1 to G8) |
 | `contract/failures.md` | the names of the failures |

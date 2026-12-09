@@ -136,7 +136,7 @@ describe("server: signing in", () => {
     expect(me.body.session.how).toBe("password");
     expect(me.body.guard).toBe(signed.body.guard);
     expect((await ask("GET", "/api/v1/me")).body.guest).toBe(true);
-    // A bearer token is never the guest: tokens are not given yet, so every one is unknown.
+    // A bearer token is never the guest: one Atom never gave is unknown.
     expect(await ask("GET", "/api/v1/me", { headers: { authorization: "Bearer atom_x" } })).toMatchObject({ status: 401, body: { error: "token.unknown" } });
   });
 

@@ -6,8 +6,8 @@
 
 import { AtomError, type Atom, type AtomChange, type Id, type JsonObject, type NewAtom } from "../../contract/model";
 import { LOOK_AT_MOST, type Kernel } from "../kernel/kernel";
-import type { Asker } from "./asker";
-import { endSessionsOf, forgetUser } from "./accounts";
+import { may, type Asker } from "./asker";
+import { endAllOf, forgetUser } from "./accounts";
 import { out, readable, shown, type AskerOf } from "./atoms";
 import { answer, failure, STATUS, type Params, type Routes } from "./serve";
 
@@ -189,7 +189,7 @@ function update(kernel: Kernel, asker: Asker, id: Id, body: JsonObject, expectin
 
   const changed = kernel.update(id, change, asker.user);
   // A4: switching a user off ends its sessions at once; switching it back on brings none back.
-  if (atom.type === USER && changed.doc.off === true && atom.doc.off !== true) endSessionsOf(kernel, atom.id, "switched off");
+  if (atom.type === USER && changed.doc.off === true && atom.doc.off !== true) endAllOf(kernel, atom.id, "switched off");
   return shown(changed);
 }
 
@@ -278,7 +278,7 @@ function place(kernel: Kernel, asker: Asker, parent_id: Id | null): Atom | null 
 
 /** W4: the permission, as the kernel asks it (P18: `atom.*` on a system atom is `system.*`), or permission.denied with it. */
 function mayDo(kernel: Kernel, asker: Asker, permission: string, atom: Atom): void {
-  if (kernel.can(asker.user, permission, atom.id)) return;
+  if (may(kernel, asker, permission, atom.id)) return;
   const asked = atom.system && permission.startsWith("atom.") ? `system.${permission.slice(5)}` : permission;
   throw new AtomError("permission.denied", asked);
 }

@@ -71,7 +71,7 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | [Permissions](permissions.md) | P1 to P23 | `contract/rules/permissions.ts` |
 | [The snapshot](the-snapshot.md) | S1 to S4 | `contract/rules/snapshot.ts` |
 | [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST18 | `src/kernel/store.test.ts` (all but ST8) |
-| [Who is asking](who-is-asking.md) | A1 to A53 | `src/server/*.test.ts` for A3 to A15, A17, A37 to A41, A45, A47 to A50, A52, A53, and for A1 (no tokens), A27 to A30 (passwords and sessions; no tokens), A42, A43, A44 (passwords) and A46 (the setup code) in part; the rest with passkeys, the second step, providers and tokens (designed, not built) |
+| [Who is asking](who-is-asking.md) | A1 to A54 | `src/server/*.test.ts` for A1, A3 to A15, A17, A29, A31 to A34, A37 to A41, A45, A47 to A50, A52 to A54, and for A27, A28, A30 (passwords, sessions and tokens), A42, A43, A44 (passwords) and A46 (the setup code) in part; the rest with passkeys, the second step and providers (designed, not built) |
 | [The API](the-api.md) | W1 to W23 | `src/server/*.test.ts` for W2 to W11, W14, W16 to W19, W21 to W23, W1, W12 and W15 as far as atoms and passwords go, and W13 in part; the rest with the other ways to sign in and with tokens |
 | [The registry](the-registry.md) | G1 to G8 | with the registry |
 | [Failures](failures.md) | | |
