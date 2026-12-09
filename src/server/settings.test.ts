@@ -67,6 +67,8 @@ describe("server: start settings", () => {
     // The key and a replaced key are said for a start, never kept in a file.
     expect(refused({ ATOM_SETTINGS: settingsFile("key.json", { store, key: "ab".repeat(32) }) }).code).toBe("settings.invalid");
     expect(refused({ ATOM_SETTINGS: settingsFile("replaced.json", { store, key_replaced: true }) }).code).toBe("settings.invalid");
+    // Nor an administrator let back in (A55).
+    expect(refused({ ATOM_SETTINGS: settingsFile("recover.json", { store, recover: "root" }) }).code).toBe("settings.invalid");
     expect(refused({ ATOM_SETTINGS: join(folder, "not-there.json") }).code).toBe("settings.invalid");
   });
 

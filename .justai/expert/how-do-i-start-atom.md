@@ -133,7 +133,7 @@ in the environment and as an array in the file; yes and no as `yes`/`no` (or `tr
 | `ATOM_ORIGIN` | `origin` | Atom's own origin (A42) | `http://localhost:<port>`, `https` with a certificate; needed when Atom listens elsewhere |
 | `ATOM_ORIGINS` | `origins` | the other origins that may read answers (W13); never `*` or `null` | none |
 | `ATOM_KEY` | | the key of the installation, as 64 hex digits; Atom takes it out of its environment once read | the key file |
-| `ATOM_RECOVER` | | an administrator who lost its second step is let back in, for this one start: its name; the setup code it gives sets its password and removes its second step (A55) | no |
+| `ATOM_RECOVER` | | an administrator who lost its second step is let back in, for this one start: its name, and the stamp Atom says when the name is given alone (`root:<16 hex digits>`); the setup code it gives sets its password and removes its second step (A55) | no |
 | `ATOM_KEY_REPLACED` | | the key was replaced on purpose, for this one start of this one store: the first 16 hex digits of the store's fingerprint, or `none`, as the refusal shows them (A45) | no |
 | `ATOM_SETTINGS` | | the file of settings | none |
 
@@ -226,9 +226,12 @@ A new name makes the first user, an administrator; `root`, or another administra
 gives that one a password again. The answer is a session, as signing in gives one.
 
 An administrator who lost its authenticator app and its recovery codes is let back in from
-this machine: start Atom once with `ATOM_RECOVER=<its name>`, take the setup code it gives
-as above, with that name and a new password. Its second step is gone with its recovery
-codes, and its sessions end; nothing else changes (A55).
+this machine: start Atom with `ATOM_RECOVER=<its name>`, and it stops and says the value to
+start with, `ATOM_RECOVER=<its name>:<16 hex digits>`; start once with that, and take the
+setup code it gives as above, with that name and a new password. Its second step is gone
+with its recovery codes, and its sessions end; the answer lists its tokens and passkeys,
+which stay, to look at. The value is good for how it signed in before: left behind, it
+gives nothing (A55).
 
 ## Signing in
 
