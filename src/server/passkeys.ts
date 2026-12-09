@@ -90,7 +90,9 @@ function keyOf(cose: Map<Cbor, Cbor>): PasskeyKey {
   if (alg === -257 && cose.get(1) === 3) {
     // RS256 with a modulus of 2048 bits or more and the exponent 65537: nothing weaker is kept.
     const n = cose.get(-1);
-    if (!(n instanceof Uint8Array) || (n.length > 0 && n[0] === 0 ? n.length - 1 : n.length) * 8 < 2048 || n.length > 1025 || bytes(-2) !== "AQAB") {
+    let first = 0;
+    while (n instanceof Uint8Array && first < n.length && n[first] === 0) first++;
+    if (!(n instanceof Uint8Array) || (n.length - first) * 8 < 2048 || n.length - first > 1024 || bytes(-2) !== "AQAB") {
       throw new AtomError("input.invalid", "an RS256 passkey takes a modulus of 2048 to 8192 bits and the exponent 65537");
     }
     return { alg, jwk: { kty: "RSA", n: bytes(-1), e: bytes(-2) } };

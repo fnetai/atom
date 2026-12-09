@@ -69,6 +69,8 @@ class Device {
   counts = true;
   /** A key whose point is not on its curve, as a broken device might give. */
   broken = false;
+  /** What an RS256 key says of itself, in place of what it is: its modulus or its exponent. */
+  rsa: { n?: Uint8Array; e?: Uint8Array } = {};
   pair!: CryptoKeyPair;
   user = "";
 
@@ -93,7 +95,7 @@ class Device {
     const b = (text: string) => new Uint8Array(Buffer.from(text, "base64url"));
     if (this.kind === "ES256") return new Map<Value, Value>([[1, 2], [3, -7], [-1, 1], [-2, this.broken ? new Uint8Array(32).fill(1) : b(jwk.x!)], [-3, b(jwk.y!)]]);
     if (this.kind === "EdDSA") return new Map<Value, Value>([[1, 1], [3, -8], [-1, 6], [-2, b(jwk.x!)]]);
-    return new Map<Value, Value>([[1, 3], [3, -257], [-1, b(jwk.n!)], [-2, b(jwk.e!)]]);
+    return new Map<Value, Value>([[1, 3], [3, -257], [-1, this.rsa.n ?? b(jwk.n!)], [-2, this.rsa.e ?? b(jwk.e!)]]);
   }
 
   authData(rpId: string, flags: number, attested?: Uint8Array): Uint8Array {
@@ -113,7 +115,7 @@ class Device {
   }
 
   /** What `navigator.credentials.get` answers. */
-  async get(options: any, change: { origin?: string; type?: string; rpId?: string; flags?: number; user?: string; signer?: Device; crossOrigin?: boolean } = {}): Promise<any> {
+  async get(options: any, change: { origin?: string; type?: string; rpId?: string; flags?: number; user?: string | null; signer?: Device; crossOrigin?: boolean } = {}): Promise<any> {
     this.counter++;
     const clientDataJSON = Buffer.from(JSON.stringify({ type: change.type ?? "webauthn.get", challenge: options.challenge, origin: change.origin ?? atom.origin, ...(change.crossOrigin ? { crossOrigin: true } : {}) }));
     const authenticatorData = this.authData(change.rpId ?? options.rpId, change.flags ?? 0x05);
@@ -126,7 +128,13 @@ class Device {
       id: b64(this.id),
       rawId: b64(this.id),
       type: "public-key",
-      response: { clientDataJSON: b64(clientDataJSON), authenticatorData: b64(authenticatorData), signature: b64(signature), userHandle: b64(Buffer.from(change.user ?? this.user)) },
+      response: {
+        clientDataJSON: b64(clientDataJSON),
+        authenticatorData: b64(authenticatorData),
+        signature: b64(signature),
+        // A device that names no user leaves it out.
+        ...(change.user === null ? {} : { userHandle: b64(Buffer.from(change.user ?? this.user)) }),
+      },
     };
   }
 }
@@ -302,7 +310,8 @@ describe("server: passkeys", () => {
       ["user not present", { flags: 0x04 }],
       ["another key", { signer: stranger }],
       ["another user", { user: ids["other@atom.test"]! }],
-      ["no user", { user: "" }],
+      ["no user", { user: null }],
+      ["an empty user", { user: "" }],
       ["from a frame of another origin", { crossOrigin: true }],
     ] as const) {
       from = `127.0.54.${++tests}`;
@@ -409,6 +418,17 @@ describe("server: passkeys", () => {
     const weak = await new Device("RS256", 1024).ready();
     const weakOptions = await ask("POST", "/api/v1/me/ways/passkey/options", { session, body: { current: PASSWORD } });
     expect(await ask("POST", "/api/v1/me/ways/passkey", { session, body: await weak.create(weakOptions.body) })).toMatchObject({ status: 400, body: { error: "input.invalid" } });
+    // Nor one of another exponent than 65537, nor of more than 8192 bits.
+    for (const rsa of [{ e: Uint8Array.of(3) }, { n: new Uint8Array(1025).fill(0xff) }, { n: Buffer.concat([new Uint8Array(2), new Uint8Array(255).fill(0xff)]) }]) {
+      const odd = await new Device("RS256").ready();
+      odd.rsa = rsa;
+      const asked = await ask("POST", "/api/v1/me/ways/passkey/options", { session, body: { current: PASSWORD } });
+      expect(await ask("POST", "/api/v1/me/ways/passkey", { session, body: await odd.create(asked.body) })).toMatchObject({ status: 400, body: { error: "input.invalid" } });
+    }
+    // A challenge given to add a passkey does not sign in, whatever cookie comes with it.
+    const toAdd = await ask("POST", "/api/v1/me/ways/passkey/options", { session, body: { current: PASSWORD } });
+    const signing = await ask("POST", "/api/v1/sign-in/passkey/challenge", { body: {} });
+    expect((await ask("POST", "/api/v1/sign-in/passkey", { body: await device.get({ challenge: toAdd.body.challenge, rpId: "localhost" }), cookie: first(signing.cookies, `atom-passkey-${atom.port}`) })).status).toBe(401);
     // From another origin, or for another relying party, or without the user verified: refused.
     for (const change of [{ origin: "https://elsewhere.example" }, { rpId: "elsewhere.example" }, { flags: 0x41 }]) {
       const fresh = await new Device().ready();

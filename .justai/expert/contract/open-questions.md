@@ -9,10 +9,12 @@ summary: |
   What is not decided about Atom yet: what a type makes its atoms keep, whether a type can
   change, the shape of an id, a changed seed atom, who made the seed atoms, a record of
   changes, what happens to what names a removed atom, an only administrator who lost its
-  second step, search, and what Atom asks of a flow it runs.
+  second step, a passkey as proof, a flood of passkey challenges, search, and what Atom asks of a flow it runs.
 
 queries:
   # Questions
+  - "Can I prove who I am with a passkey instead of my password?"
+  - "Can a flood of passkey challenges lock people out?"
   - "What if the only administrator loses its second step?"
   - "administrator locked out"
   - "What is not decided about Atom yet?"
