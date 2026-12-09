@@ -53,6 +53,7 @@ queries:
   - "session.ended"
   - "sign_in.refused"
   - "sign_in.again"
+  - "sign_in.step_required"
   - "request.forged"
   - "setup.refused"
   - "session.unknown"
@@ -86,7 +87,7 @@ saying which rule was broken.
 
 | Name | When | Rule |
 | --- | --- | --- |
-| `atom.not_found` | a change to an atom that is not there; over HTTP also a read of one, or of one the user may not read, or of one a token may not reach (A33), and an atom a new token names that its user may not read (`404`) | R9, W3, A33 |
+| `atom.not_found` | a change to an atom that is not there; over HTTP also a read of one, or of one the user may not read, or of one a token may not reach (A33), and an atom a new token names that its user may not read (`404`); an app to confirm when none is being added or it was added more than ten minutes ago, recovery codes of a user with no second step, and a way that is not the user's (A21, A22) | R9, W3, A21, A22, A33 |
 | `atom.parent_not_found` | a parent that is not there | H1, H10 |
 | `atom.name_taken` | a name that a sibling has | H2, H9, H13 |
 | `atom.urn_taken` | a urn that another atom has | R11 |
@@ -126,8 +127,9 @@ The server's own, of how Atom starts and of what it answers about a request:
 | `token.ended` | a bearer token that was ended, is past its end, or whose user is switched off: `401` | A1, A32, A4 |
 | `token.unknown` | a bearer token Atom never gave, no longer remembers, of a user removed, or whose shape or check fails: `401` | A1, A31, A32 |
 | `token.too_many` | making a token when its user has a hundred on: `409` | A54 |
-| `sign_in.refused` | a wrong password, a name that is no user's, a user without a password or switched off, a wrong setup code, a password changed while it was checked: one answer, `401` | A13, A28, A46 |
-| `sign_in.again` | a change of how one signs in (a new password, one set for another, a new token) without the proof of the one who asks, or with a wrong one: `401` | A27 |
+| `sign_in.refused` | a wrong password, a name that is no user's, a user without a password or switched off, a wrong setup code, a password changed while it was checked; a step with a wrong code, a handle that is not there, of another browser or late, or a password changed or a user switched off since the password; a wrong code confirming an app: one answer, `401` | A13, A21, A22, A28, A46 |
+| `sign_in.again` | a change of how one signs in (a new password, one set for another, a new token) without the proof of the one who asks, or with a wrong one, or, for a user with a second step, without a code of it: `401` | A27 |
+| `sign_in.step_required` | a password that holds, for a user with a second step: `401`, with the handle of the step | A21 |
 | `sign_in.too_many` | a try of a name or from an address that waits, a sign-in or a proof (A15, A27), or a password check beyond as many as the machine has cores (A14): `429`, with how many seconds to wait as `wait` and `Retry-After` | A14, A15 |
 | `sign_in.way_off` | a way to sign in that `settings/sign-in` turns off, and a password, the setup code or a session's cookie over plain `http` from elsewhere: `403` | A43, A44 |
 | `password.invalid` | a password shorter than 10 characters or longer than 1,024 bytes: `400` | A12 |

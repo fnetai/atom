@@ -7,6 +7,15 @@ import { AtomError, type Atom, type Id, type JsonObject } from "../../contract/m
 import type { Kernel } from "../kernel/kernel";
 import {
   checkPassword,
+  confirmApp,
+  keepPendingApp,
+  newRecovery,
+  pendingApp,
+  RECOVERY,
+  removeSecondStep,
+  secondStepOf,
+  takeStep,
+  TOTP,
   endedAt,
   endSession,
   endToken,
@@ -31,6 +40,7 @@ import { bodyOf, OTHER_BODY_LIMIT } from "./changes";
 import { digestOf } from "./secrets";
 import { addressOf, answer, type Routes } from "./serve";
 import { askerOf, guarded, type Gate } from "./signin";
+import { base32, newTotpSecret, totpStep } from "./steps";
 import { addressKey, triesOf } from "./throttle";
 
 /** A32: a token lasts this long unless it is made to end sooner or later. */
@@ -86,7 +96,7 @@ export function yourRoutes(gate: Gate): Routes {
         const asker = withSession(req, true);
         const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
         kernel.reading(() => tokenSpec(kernel, asker, body));
-        await proven(gate, req, asker.user, body.current);
+        await proven(gate, req, asker.user, body);
         const { token, atom } = kernel.transaction(() => makeToken(kernel, asker.user, tokenSpec(kernel, asker, body)));
         return answer({ token, ...shownToken(atom) }, 201);
       },
@@ -108,12 +118,79 @@ export function yourRoutes(gate: Gate): Routes {
         return kernel.reading(() => answer({ ways: waysOf(kernel, asker.user) }));
       },
     },
+    // A21, A22, A27: an authenticator app as the second step, added with proof and confirmed by a code of it.
+    "/api/v1/me/ways/app": {
+      POST: async req => {
+        const asker = withSession(req, true);
+        const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
+        // A44: the second step that is off is not added; one a user has is still asked.
+        const ways = kernel.reading(() => kernel.byUrn("settings/sign-in")?.doc.ways) as { totp?: unknown } | undefined;
+        if (ways?.totp !== true) throw new AtomError("sign_in.way_off");
+        await proven(gate, req, asker.user, body);
+        const secret = newTotpSecret();
+        kernel.transaction(() => keepPendingApp(kernel, gate.key, asker.user, secret));
+        const name = kernel.reading(() => kernel.get(asker.user)!.name);
+        const issuer = `Atom ${new URL(gate.origin).host}`;
+        const uri = `otpauth://totp/${encodeURIComponent(`${issuer}:${name}`)}?secret=${base32(secret)}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
+        return answer({ secret: base32(secret), uri }, 201);
+      },
+    },
+    "/api/v1/me/ways/app/confirm": {
+      POST: async req => {
+        const asker = withSession(req, true);
+        const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
+        const code = typeof body.code === "string" ? body.code.trim() : "";
+        const counted = countTry(gate, req, asker.user);
+        const codes = kernel.transaction(() => {
+          const secret = pendingApp(kernel, gate.key, asker.user);
+          if (secret === null) throw new AtomError("atom.not_found");
+          const step = totpStep(secret, code, 0);
+          if (step === null) throw new AtomError("sign_in.refused");
+          return confirmApp(kernel, gate.key, asker.user, secret, step);
+        });
+        counted();
+        return answer({ recovery: codes });
+      },
+    },
+    "/api/v1/me/ways/recovery": {
+      POST: async req => {
+        const asker = withSession(req, true);
+        const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
+        if (kernel.reading(() => secondStepOf(kernel, asker.user)) === null) throw new AtomError("atom.not_found");
+        await proven(gate, req, asker.user, body);
+        return answer({ recovery: kernel.transaction(() => newRecovery(kernel, asker.user)) });
+      },
+    },
+    "/api/v1/me/ways/:id": {
+      DELETE: async (req, { id }) => {
+        const asker = withSession(req, true);
+        const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
+        kernel.reading(() => appOf(kernel, asker.user, id!));
+        await proven(gate, req, asker.user, body);
+        return answer({ removed: kernel.transaction(() => removeSecondStep(kernel, asker.user)) });
+      },
+    },
+    "/api/v1/users/:id/ways/:way": {
+      DELETE: async (req, { id, way }) => {
+        const asker = withSession(req, true);
+        const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
+        const user = kernel.reading(() => {
+          const user = userFor(kernel, asker, id!);
+          mayOn(kernel, asker, "system.edit", "sign-in");
+          appOf(kernel, user.id, way!);
+          return user.id;
+        });
+        // A27: proof of the one who asks.
+        await proven(gate, req, asker.user, body);
+        return answer({ removed: kernel.transaction(() => removeSecondStep(kernel, user)) });
+      },
+    },
     "/api/v1/me/password": {
       PUT: async req => {
         const asker = withSession(req, true);
         const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
         const password = checkPassword(body.password);
-        await proven(gate, req, asker.user, body.current);
+        await proven(gate, req, asker.user, body);
         const hash = await hashOf(gate.key, password);
         return answer(kernel.transaction(() => newPassword(kernel, asker.user, hash, asker.session ?? null)));
       },
@@ -163,7 +240,7 @@ export function yourRoutes(gate: Gate): Routes {
         });
         const password = checkPassword(body.password);
         // A27: proof of the one who asks, not of the user whose password it is.
-        await proven(gate, req, asker.user, body.current);
+        await proven(gate, req, asker.user, body);
         const hash = await hashOf(gate.key, password);
         return answer(
           kernel.transaction(() => {
@@ -194,11 +271,12 @@ function newPassword(kernel: Kernel, user: Id, hash: string, keep: string | null
 }
 
 /**
- * A27: the proof that the one who asks is who it says, in the same request: its current
- * password (a passkey or the second step when they are built). Without it, `sign_in.again`;
- * a wrong one counts under A15, by the user and by the address.
+ * A27: the proof that the one who asks is who it says, in the same request: what signs it in,
+ * its current password and, when it has a second step, a code of it (`code`). Without it,
+ * `sign_in.again`; a wrong one counts under A15, by the user and by the address.
  */
-async function proven(gate: Gate, req: Request, user: Id, current: unknown): Promise<void> {
+async function proven(gate: Gate, req: Request, user: Id, body: JsonObject): Promise<void> {
+  const current = body.current;
   const { kernel } = gate;
   const tries = triesOf(kernel.reading(() => kernel.byUrn("settings/sign-in")?.doc));
   const byAddress = `address ${addressKey(addressOf(req))}`;
@@ -209,8 +287,39 @@ async function proven(gate: Gate, req: Request, user: Id, current: unknown): Pro
   const hash = kernel.reading(() => passwordOf(kernel, user));
   const held = await gate.atOnce.run(() => passwordHolds(gate.key, hash, typeof current === "string" ? current : ""));
   if (!held) throw new AtomError("sign_in.again");
+  // A27, A21: for a user with a second step, the proof is what signs it in: the step too.
+  if (kernel.reading(() => secondStepOf(kernel, user)) !== null) {
+    const code = typeof body.code === "string" ? body.code : "";
+    if (kernel.transaction(() => takeStep(kernel, gate.key, user, code)) === null) throw new AtomError("sign_in.again");
+  }
   gate.names.clear(byUser);
   gate.addresses.succeeded(byAddress);
+}
+
+/**
+ * A22, A15: a try of a code that is not a proof of A27, counted as one: by the user and by
+ * the address. What it gives clears the user's count once the try held.
+ */
+function countTry(gate: Gate, req: Request, user: Id): () => void {
+  const { kernel } = gate;
+  const tries = triesOf(kernel.reading(() => kernel.byUrn("settings/sign-in")?.doc));
+  const byAddress = `address ${addressKey(addressOf(req))}`;
+  const byUser = `name ${digestOf(kernel.reading(() => kernel.get(user)?.name ?? user))}`;
+  gate.addresses.begin(byAddress, tries);
+  gate.names.begin(byUser, tries);
+  return () => {
+    gate.names.clear(byUser);
+    gate.addresses.succeeded(byAddress);
+  };
+}
+
+/** A21: the authenticator app of a user, by its id: what removing a way removes; else not there, or not removed this way. */
+function appOf(kernel: Kernel, user: Id, id: Id): Atom {
+  const folder = folderOf(kernel, "sign-in", user, false);
+  const way = kernel.get(id);
+  if (folder === null || way === null || way.parent_id !== folder.id || way.doc.pending === true) throw new AtomError("atom.not_found");
+  if (way.type !== TOTP) throw new AtomError("input.invalid", "only the second step is removed; a password is set again");
+  return way;
 }
 
 /** W3: the user named, as an atom the one who asks may read; else not there. */
@@ -285,7 +394,13 @@ function sessionsOf(kernel: Kernel, user: Id, current: string | undefined) {
 function waysOf(kernel: Kernel, user: Id) {
   const folder = folderOf(kernel, "sign-in", user, false);
   if (folder === null) return [];
-  return kernel.children(folder.id, { limit: 1000 }).atoms.map(way => ({ id: way.id, kind: way.type === PASSWORD ? "password" : way.type, at: way.doc.at ?? null }));
+  return kernel
+    .children(folder.id, { limit: 1000 })
+    .atoms.filter(way => way.doc.pending !== true)
+    .map(way => {
+      const kind = way.type === PASSWORD ? "password" : way.type === TOTP ? "app" : way.type === RECOVERY ? "recovery" : way.type;
+      return { id: way.id, kind, at: way.doc.at ?? null, ...(way.type === RECOVERY ? { left: Array.isArray(way.doc.codes) ? way.doc.codes.length : 0 } : {}) };
+    });
 }
 
 /** A user's own session or token, by its id; else null. */

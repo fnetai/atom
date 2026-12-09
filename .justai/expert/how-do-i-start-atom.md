@@ -271,6 +271,7 @@ up and its store does not answer.
 | `src/server/signin.ts` | setting up, signing in with a password, the session and its cookie, signing out, forged requests (A1, A6 to A15, A38, A39, W10 to W12) |
 | `src/server/yours.ts` | what is a user's own: its sessions, tokens and ways, a new password; another's sign-in for the administrators (A27 to A34, A54) |
 | `src/server/accounts.ts` | ways to sign in, sessions and tokens, as atoms |
+| `src/server/steps.ts` | the second step: codes of an authenticator app, and recovery codes (A21, A22) |
 | `src/server/throttle.ts` | how often and how many at once a sign-in is tried (A14, A15) |
 | `src/server/secrets.ts` | tokens, digests, and what the key makes of a password and a session's guard |
 | `src/server/start.ts` | the order of a start, and the seed (A52) |

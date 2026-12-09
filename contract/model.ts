@@ -169,6 +169,7 @@ export type ErrorCode =
   | "token.too_many"
   | "sign_in.refused"
   | "sign_in.again"
+  | "sign_in.step_required"
   | "sign_in.too_many"
   | "sign_in.way_off"
   | "password.invalid"

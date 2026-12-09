@@ -16,7 +16,7 @@ summary: |
   not in the store. Rules A1 to A54; how Atom starts and whom it answers is built (A37, A40,
   A41, A45, A47, A52, and A42, A43 in part), what a request about atoms keeps of a user
   (A3, A5, A48 to A50), setting up and signing in with a password, sessions, and tokens for
-  programs; passkeys, the second step and providers are designed and not built yet.
+  programs, and the second step; passkeys and providers are designed and not built yet.
 
 queries:
   # Questions
@@ -67,6 +67,9 @@ queries:
   - "passkey WebAuthn"
   - "OpenID Connect OIDC"
   - "TOTP second step"
+  - "How do I turn on two-factor authentication in Atom?"
+  - "I lost my authenticator app"
+  - "sign_in.step_required"
   - "recovery codes"
   - "guest user"
   - "argon2id"
@@ -131,8 +134,9 @@ its list. Setting up and signing in with a password are built (`signin.ts`, `acc
 `throttle.ts`): A1, A4, A6 to A15, A17, A38, A39, A53, A43 in part, A44 for
 passwords, and of A27 to A30 what is of passwords, sessions and tokens
 (`yours.ts`). Tokens for programs
-are built (`accounts.ts`, `asker.ts`, `yours.ts`): A31 to A34 and A54. A16, passkeys, the
-second step and providers are designed, not built; of A43, what plain `http` from elsewhere
+are built (`accounts.ts`, `asker.ts`, `yours.ts`): A31 to A34 and A54. The second step is
+built (`steps.ts`, `signin.ts`, `yours.ts`): A21 but for passkeys, A22, and of A36 the
+sealing of an app's secret. A16, passkeys and providers are designed, not built; of A43, what plain `http` from elsewhere
 refuses is built. How to start it is in `../how-do-i-start-atom.md`.
 
 ### How it is kept
@@ -153,8 +157,13 @@ refuses is built. How to start it is in `../how-do-i-start-atom.md`.
   makes one, those are removed.
 - An ended session goes once it has been remembered ninety days, or once a hundred of its
   user's sessions ended after it (A8, A53): when its user next signs in, those are removed.
-- The setup code and the counts of tries (A15) are kept in the process: a new start gives a
-  new code and begins the counts again.
+- A user's authenticator app is the atom `totp` in its folder under `sign-in`, of type
+  `atom.user.totp`, holding its sealed secret (A36) and the last step taken (A22); one being
+  added is `totp-pending` until a code of it confirms it. Its recovery codes are the atom
+  `recovery`, of type `atom.user.recovery`, holding the digests of those not yet used.
+- The setup code, the counts of tries (A15) and the sign-ins waiting for their second step
+  (A21) are kept in the process: a new start gives a new code, begins the counts again, and
+  forgets what was waiting.
 
 The old Atom is not the reference for this chapter. It signed nobody in itself: it took a
 token from an identity server that had to be installed beside it. What is kept from it: a
@@ -227,8 +236,8 @@ as a member of `authenticated` (A3).
 
 | Rule | |
 | --- | --- |
-| A21 | **A user with a second step gets no session for a password alone.** The answer is `sign_in.step_required` and a handle bound to this browser for five minutes; the session comes after the step. A passkey sign-in is both steps at once. |
-| A22 | **A code is good once.** A code from an authenticator app is not taken twice, and a wrong one counts under A15. A user gets ten recovery codes of at least 80 bits each from the system's generator; each is good once. |
+| A21 | **A user with a second step gets no session for a password alone.** A password that holds answers `sign_in.step_required` with a handle, and a cookie that binds the handle to this browser for five minutes; the session comes after the step, and says how it began (`password+totp`, `password+recovery`). A password that holds does not clear the count of the name (A15): the step that holds does, so that a known password opens no more tries of the step. A password changed, or the user switched off, between the password and the step gives no session. A passkey sign-in is both steps at once. An authenticator app becomes a user's second step once a code of it confirms it, within ten minutes of being added. |
+| A22 | **A code is good once.** A code from an authenticator app is the six digits of RFC 6238 (HMAC-SHA-1, thirty seconds), taken for the step before now, now or after now, and only for a step after the last one taken; a wrong one counts under A15 with the tries of signing in as that user. A user gets ten recovery codes of 80 bits each from the system's generator, shown once when its app is confirmed and again when it asks for new ones, which take the place of the old; each is good once, typed with or without its dashes, in either case. |
 
 ## Providers
 
@@ -243,7 +252,7 @@ as a member of `authenticated` (A3).
 
 | Rule | |
 | --- | --- |
-| A27 | **What changes how a user signs in carries proof in the same request.** Setting a password, adding or removing a way or a second step, making a token, and linking a provider carry the current password, a passkey, or the second step; a session alone is not enough, because on this machine other servers receive the cookie (A10). Ending a session or a token takes none. Without it: `sign_in.again`. A wrong proof counts under A15 with the tries of signing in as the one who asks, and by its address. |
+| A27 | **What changes how a user signs in carries proof in the same request.** Setting a password, adding or removing a way or a second step, making a token, and linking a provider carry the current password, a passkey, or the second step; a session alone is not enough, because on this machine other servers receive the cookie (A10). Ending a session or a token takes none. Without it: `sign_in.again`. A wrong proof counts under A15 with the tries of signing in as the one who asks, and by its address. For a user with a second step, the proof is what signs it in: the password and a code of the step (`code`), which is taken as A22 says. |
 | A28 | **A new password ends the user's other sessions.** Tokens stay, so that a program does not stop because a person changed a password; the answer lists the tokens made since the password before. A sign-in whose password changed while it was checked gets no session, and writes nothing back. An administrator who sets their own password keeps the session they asked with. |
 | A29 | **One request ends every session and every token of the user.** It answers how many of each it ended. |
 
@@ -268,7 +277,7 @@ as a member of `authenticated` (A3).
 | Rule | |
 | --- | --- |
 | A35 | **Nothing secret leaves.** What is in `sign-in`, `sessions`, `tokens` and `idps` is never answered as it is, and no list or subtree shows it: a session is shown as when and how, a token as its name, what it may do, when it was made, last used and ends, a way as that it is there, a provider without its secret. No secret, and no name that was typed into a sign-in that failed, is in a log or a failure. A snapshot of all atoms (ST8) leaves out what is in those four folders. |
-| A36 | **What only has to be compared is a digest; what has to be read back is sealed.** A password, a token, a recovery code: a hash or a digest. The secret of an authenticator app and a provider's client secret: AES-256-GCM with the key of the installation, bound to the atom and the field it is for. |
+| A36 | **What only has to be compared is a digest; what has to be read back is sealed.** A password, a token, a recovery code: a hash or a digest. The secret of an authenticator app and a provider's client secret: AES-256-GCM with a key made of the key of the installation for sealing alone, bound to the atom and the field it is for, so that a sealed value copied to another atom does not open there. |
 | A37 | **The key of the installation is not in the store.** 32 bytes from the system's generator. From `ATOM_KEY` (64 hex digits), which Atom takes out of its environment once read; or from the file `<name of the store file>-<the first 16 hex digits of the SHA-256 of its folder>.key` in `$XDG_CONFIG_HOME/atom`, or `~/.config/atom` when that is not set, which only its owner can read, unless the settings name another file. A store in memory has a key in memory only. Everything Atom starts is given its environment by Atom, never the one Atom has. |
 
 ## Setting up
@@ -286,7 +295,7 @@ as a member of `authenticated` (A3).
 | A41 | **Without a certificate Atom answers this machine only.** It listens on `127.0.0.1` and `::1`, on port 4280 unless the settings say another; on a system without IPv6, which has no `::1`, on `127.0.0.1` alone. A port that is taken on either address, by another Atom too, stops it from starting. Wherever it listens, it answers only requests whose `Host` is `localhost`, `127.0.0.1` or `[::1]` with its port, or a name the settings give: a page elsewhere that points its own name at this machine gets nothing. |
 | A42 | **Atom's own origin comes from the settings.** The origin, the relying party of passkeys and the address providers send a user back to are set, never read from `Host` or `Origin`. On this machine the default is `http://localhost:<port>` (`https` with a certificate); elsewhere there is none, and Atom does not start without one. |
 | A43 | **Plain `http` from elsewhere signs nobody in.** When Atom's origin is plain `http` and a request comes from another machine (the settings say plain `http`, or a front server speaks `http` to its clients), only tokens are taken there; passwords, the setup code, passkeys, providers and a session's cookie are off (`sign_in.way_off`), because a password would cross the network as it is, and so would a session's cookie, and with it the proof of A27, and no browser keeps a `Secure` cookie there. Atom does not start on another address without a certificate unless a front server is named or this is said. |
-| A44 | **The ways that are on are data.** `settings/sign-in` says which ways can be used. A way that is off answers `sign_in.way_off`. Passwords, passkeys and the second step are on at the start; providers are off until the settings turn them on. Registering oneself is not in this step (see below). |
+| A44 | **The ways that are on are data.** `settings/sign-in` says which ways can be used. A way that is off answers `sign_in.way_off`. Passwords, passkeys and the second step are on at the start; providers are off until the settings turn them on. Registering oneself is not in this step (see below). The second step that is off is not added; one a user has is still asked, so that turning it off lets nobody in with a password alone. |
 | A45 | **A store knows its key.** The server keeps in the store a fingerprint of the key of the installation (an HMAC of a fixed text). A store that has none yet, as one made before this step, gets it at the first start of the server, with the key found then; Atom makes a key only for a store without a fingerprint that holds no ways to sign in and no sealed secrets, and for a replacement said as below. Another store without a fingerprint and without a key found is one whose key does not match. A store whose key cannot be found, or does not match, stops Atom from starting, with `store.key`, unless the start settings say for that one start and that store that the key was replaced on purpose, by the first 16 hex digits of the store's fingerprint (`none` for a store without one), which the refusal shows: then the key found, or one made when none is found, is the key; the passwords, the secrets of authenticator apps and the client secrets of providers in that store count as gone, and the store gets the new fingerprint. When the key found matches, or is found for a store that has no fingerprint, nothing is replaced, whatever is said; so a replacement left behind after it was done replaces nothing. One said for another store, or left behind when the key is lost again, names a fingerprint the store does not have, replaces nothing, and stops Atom. The kernel opened alone, without the server, does not read the key. |
 | A46 | **Every other failure of a sign-in is `sign_in.refused`.** A challenge that is wrong or old, a provider's answer whose state, nonce, issuer, audience, time or algorithm is not what A23 asks, an address of a domain that is not let in, and a setup code that is wrong. |
 | A47 | **What decides how Atom is reached is a start setting.** The certificate and its key, the file of the key of the installation, a replaced key, where Atom listens, the names it answers in `Host`, plain `http` from elsewhere, the front server, the origin and the other origins that may read answers (W13) are read when Atom starts, from its environment or a file of its owner, never from the store, and no request changes them. A file that others than its owner can write, or that names what is not a setting, is refused. A replaced key is said for one start and one store (A45), and is not kept. Where these rules say "the settings" of these things, they mean the start settings. |
