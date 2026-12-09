@@ -119,5 +119,6 @@ describe("server: other origins", () => {
     const forwarded = await fetch(`http://127.0.0.1:${atom.port}/health`, { headers: { host: `localhost:${atom.port}`, origin: NAMED, "x-forwarded-for": "192.0.2.1" } });
     expect(forwarded.status).toBe(400);
     expect(forwarded.headers.get("vary")).toContain("Origin");
+    expect(told(forwarded)).toEqual([]);
   });
 });
