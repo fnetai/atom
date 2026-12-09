@@ -1,14 +1,16 @@
 // A8, A27 to A30, A34, A35, A53: what is a user's own, and what the administrators see of it.
 
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
-import { makeSession, SESSIONS_AT_MOST } from "./accounts";
+import { hashOf, keepPassword, makeSession, passwordOf, SESSIONS_AT_MOST } from "./accounts";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
 
 const PASSWORD = "a long enough password";
+/** The administrator's own, unlike every other user's, so that whose proof is asked shows. */
+const ADMIN_PASSWORD = "the administrator's own password";
 const lines: string[] = [];
 const log: Log = { info: line => lines.push(line), error: line => lines.push(line) };
 
@@ -51,14 +53,14 @@ beforeAll(async () => {
   atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_FRONT: "127.0.0.1" }), log);
   kernel = atom.kernel;
   const code = lines.findLast(line => line.startsWith("the setup code: "))!.slice("the setup code: ".length);
-  const setup = await ask("POST", "/api/v1/setup", { body: { code, name: "admin@atom.test", password: PASSWORD } });
+  const setup = await ask("POST", "/api/v1/setup", { body: { code, name: "admin@atom.test", password: ADMIN_PASSWORD } });
   ids.admin = setup.body.user.id;
-  const admin = await signIn("admin@atom.test");
+  const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
   const people = kernel.byUrn("users")!.id;
-  for (const name of ["user@atom.test", "other@atom.test"]) {
+  for (const name of ["user@atom.test", "other@atom.test", "guessed@atom.test", "counted@atom.test"]) {
     const made = await ask("POST", "/api/v1/atoms", { session: admin, body: { parent_id: people, doc: { name, type: "atom.user" } } });
     ids[name] = made.body.id;
-    expect((await ask("PUT", `/api/v1/users/${made.body.id}/password`, { session: admin, body: { password: PASSWORD, current: PASSWORD } })).status).toBe(200);
+    expect((await ask("PUT", `/api/v1/users/${made.body.id}/password`, { session: admin, body: { password: PASSWORD, current: ADMIN_PASSWORD } })).status).toBe(200);
   }
 });
 
@@ -123,6 +125,8 @@ describe("server: what is yours", () => {
   test("A34 W11 these need a session, and a change carries its guard", async () => {
     expect(await ask("GET", "/api/v1/me/sessions")).toMatchObject({ status: 401, body: { error: "session.unknown" } });
     expect(await ask("DELETE", "/api/v1/me/sessions")).toMatchObject({ status: 401, body: { error: "session.unknown" } });
+    expect(await ask("GET", "/api/v1/me/ways")).toMatchObject({ status: 401, body: { error: "session.unknown" } });
+    expect(await ask("DELETE", `/api/v1/users/${ids["user@atom.test"]}/sessions`)).toMatchObject({ status: 401, body: { error: "session.unknown" } });
     const one = await signIn("user@atom.test");
     expect(await ask("DELETE", "/api/v1/me/sessions", { session: one, headers: { "x-atom-guard": "nope" } })).toMatchObject({ status: 403, body: { error: "request.forged" } });
     expect(await ask("PUT", "/api/v1/me/password", { session: one, headers: { "x-atom-guard": "nope" }, body: { password: "another long password", current: PASSWORD } })).toMatchObject({ status: 403, body: { error: "request.forged" } });
@@ -144,17 +148,39 @@ describe("server: what is yours", () => {
     expect(await ask("PUT", "/api/v1/me/password", { session: one, body: { password: "short", current: PASSWORD } })).toMatchObject({ status: 400, body: { error: "password.invalid" } });
     const changed = await ask("PUT", "/api/v1/me/password", { session: one, body: { password: next, current: PASSWORD } });
     expect(changed.status).toBe(200);
+    expect(changed.body.ended).toBeGreaterThanOrEqual(1);
     expect(changed.body.tokens).toEqual([]);
     expect((await ask("GET", "/api/v1/me", { session: one })).status).toBe(200);
     expect((await ask("GET", "/api/v1/me", { session: two })).body).toEqual({ error: "session.ended" });
     expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "user@atom.test", password: PASSWORD } })).status).toBe(401);
     await signIn("user@atom.test", next);
     // Back, for the tests after.
-    await ask("PUT", "/api/v1/me/password", { session: one, body: { password: PASSWORD, current: next } });
+    expect((await ask("PUT", "/api/v1/me/password", { session: one, body: { password: PASSWORD, current: next } })).status).toBe(200);
   });
 
-  test("A27 A15 a wrong proof counts, and the sixth waits", async () => {
-    const one = await signIn("other@atom.test");
+  test("A28 a sign-in whose password was changed while it was checked gets no session, and writes nothing back", async () => {
+    const user = ids["other@atom.test"]!;
+    // A hash made with other settings, so that a sign-in would make it again.
+    const weaker = await Bun.password.hash((await import("./secrets")).keyed(atom.key, "password", PASSWORD), { algorithm: "argon2id", memoryCost: 19456, timeCost: 2 });
+    kernel.transaction(() => keepPassword(kernel, user, weaker));
+    const next = await hashOf(atom.key, "changed while checked");
+    const verify = Bun.password.verify;
+    const racing = spyOn(Bun.password, "verify").mockImplementation(async (password, hash) => {
+      kernel.transaction(() => keepPassword(kernel, user, next));
+      return verify(password, hash);
+    });
+    try {
+      expect(await ask("POST", "/api/v1/sign-in/password", { body: { name: "other@atom.test", password: PASSWORD } })).toMatchObject({ status: 401, body: { error: "sign_in.refused" }, cookie: null });
+    } finally {
+      racing.mockRestore();
+    }
+    expect(passwordOf(kernel, user)).toBe(next);
+    const back = await hashOf(atom.key, PASSWORD);
+    kernel.transaction(() => keepPassword(kernel, user, back));
+  });
+
+  test("A27 A15 a wrong proof counts with the tries of signing in as that user, and the sixth waits", async () => {
+    const one = await signIn("guessed@atom.test");
     // By the user, from addresses of their own: the sixth, from yet another, waits.
     for (let i = 0; i < 5; i++) {
       from = `127.0.10.${i + 1}`;
@@ -162,10 +188,30 @@ describe("server: what is yours", () => {
     }
     from = "127.0.10.99";
     expect(await ask("PUT", "/api/v1/me/password", { session: one, body: { password: "a brand new password", current: PASSWORD } })).toMatchObject({ status: 429 });
+    // One count: signing in as that user waits too.
+    expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "guessed@atom.test", password: PASSWORD } })).status).toBe(429);
+  });
+
+  test("A27 a wrong proof counts by the address too; a right one clears the user's count", async () => {
+    const one = await signIn("counted@atom.test");
+    from = "127.0.11.1";
+    for (let i = 0; i < 5; i++) await ask("PUT", "/api/v1/me/password", { session: one, body: { password: "a brand new password", current: `wrong ${i}` } });
+    const someone = await signIn("user@atom.test").catch(() => null);
+    expect(someone).toBeNull();
+    // The user's count is cleared by a right proof: four wrong, a right one, four wrong, a right one, each from an address of its own.
+    const two = await (async () => { from = "127.0.12.250"; return signIn("user@atom.test"); })();
+    for (const round of [0, 1]) {
+      for (let i = 0; i < 4; i++) {
+        from = `127.0.12.${round * 10 + i + 1}`;
+        await ask("PUT", "/api/v1/me/password", { session: two, body: { password: PASSWORD, current: `wrong ${i}` } });
+      }
+      from = `127.0.12.${round * 10 + 9}`;
+      expect((await ask("PUT", "/api/v1/me/password", { session: two, body: { password: PASSWORD, current: PASSWORD } })).status).toBe(200);
+    }
   });
 
   test("the administrators see and end another's sessions, and set its password with proof of their own", async () => {
-    const admin = await signIn("admin@atom.test");
+    const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
     const theirs = await signIn("user@atom.test");
     const user = ids["user@atom.test"]!;
     const seen = await ask("GET", `/api/v1/users/${user}/sign-in`, { session: admin });
@@ -173,14 +219,20 @@ describe("server: what is yours", () => {
     expect(seen.body.ways.map((w: { kind: string }) => w.kind)).toEqual(["password"]);
     expect(seen.body.sessions.length).toBeGreaterThan(0);
     expect(seen.body.sessions.every((s: { this: boolean }) => !s.this)).toBe(true);
-    expect((await ask("DELETE", `/api/v1/users/${user}/sessions`, { session: admin })).status).toBe(200);
+    // W11: with its guard.
+    expect(await ask("DELETE", `/api/v1/users/${user}/sessions`, { session: admin, headers: { "x-atom-guard": "nope" } })).toMatchObject({ status: 403, body: { error: "request.forged" } });
+    const endedTheirs = await ask("DELETE", `/api/v1/users/${user}/sessions`, { session: admin });
+    expect(endedTheirs.status).toBe(200);
+    expect(endedTheirs.body.ended).toBeGreaterThanOrEqual(1);
     expect((await ask("GET", "/api/v1/me", { session: theirs })).body).toEqual({ error: "session.ended" });
     const again = await signIn("user@atom.test");
     expect(await ask("PUT", `/api/v1/users/${user}/password`, { session: admin, body: { password: "set by an administrator" } })).toMatchObject({ status: 401, body: { error: "sign_in.again" } });
-    expect((await ask("PUT", `/api/v1/users/${user}/password`, { session: admin, body: { password: "set by an administrator", current: PASSWORD } })).status).toBe(200);
+    // The proof is of the one who asks: the user's own password is none.
+    expect(await ask("PUT", `/api/v1/users/${user}/password`, { session: admin, body: { password: "set by an administrator", current: PASSWORD } })).toMatchObject({ status: 401, body: { error: "sign_in.again" } });
+    expect((await ask("PUT", `/api/v1/users/${user}/password`, { session: admin, body: { password: "set by an administrator", current: ADMIN_PASSWORD } })).status).toBe(200);
     expect((await ask("GET", "/api/v1/me", { session: again })).body).toEqual({ error: "session.ended" });
     await signIn("user@atom.test", "set by an administrator");
-    await ask("PUT", `/api/v1/users/${user}/password`, { session: admin, body: { password: PASSWORD, current: PASSWORD } });
+    expect((await ask("PUT", `/api/v1/users/${user}/password`, { session: admin, body: { password: PASSWORD, current: ADMIN_PASSWORD } })).status).toBe(200);
   });
 
   test("W3 W4 another user's sign-in is not there for whom may not read the user, and refused by name for whom may and may not see it", async () => {
@@ -210,21 +262,59 @@ describe("server: what is yours", () => {
     kernel.create({ parent_id: sessionsList.id, doc: { name: kernel.byUrn("group/administrators")!.id, type: "atom.rbac.group", role_id: kernel.byUrn("role/owner")!.id } });
     expect(await ask("GET", `/api/v1/users/${other}/sign-in`, { session: one })).toMatchObject({ status: 403, body: { permission: "system.get" } });
     kernel.remove(sessionsList.id);
+    // And seeing the ways is not seeing the sessions; editing the ways is not ending the sessions.
+    const signInFolder = kernel.byUrn("sign-in")!;
+    const both = kernel.create({ parent_id: roles2.id, doc: { name: "system-reading-editing", type: "atom.role" } });
+    for (const permission of ["system.get", "system.edit"]) kernel.create({ parent_id: both.id, doc: { name: kernel.byUrn(`permission/${permission}`)!.id, type: "atom.role.permission" } });
+    const signInList = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: signInFolder.id, type: "atom.rbac" } });
+    kernel.create({ parent_id: signInList.id, doc: { name: ids["user@atom.test"]!, type: "atom.rbac.user", role_id: both.id } });
+    kernel.create({ parent_id: signInList.id, doc: { name: kernel.byUrn("group/administrators")!.id, type: "atom.rbac.group", role_id: kernel.byUrn("role/owner")!.id } });
+    expect(await ask("GET", `/api/v1/users/${other}/sign-in`, { session: one })).toMatchObject({ status: 403, body: { permission: "system.get" } });
+    expect(await ask("DELETE", `/api/v1/users/${other}/sessions`, { session: one })).toMatchObject({ status: 403, body: { permission: "system.edit" } });
+    kernel.remove(signInList.id);
   });
 
   test("A8 A53 an ended session is remembered ninety days and then goes; a user has at most a hundred sessions on", async () => {
     const user = ids["other@atom.test"]!;
     const folder = kernel.child(kernel.byUrn("sessions")!.id, user)!;
     const old = kernel.create({ parent_id: folder.id, doc: { name: "old", type: "atom.user.session", began: "2000-01-01T00:00:00.000Z", used: "2000-01-01T00:00:00.000Z", ends: "2000-03-01T00:00:00.000Z", how: "password", ended: new Date(Date.now() - 91 * 86_400_000).toISOString() } });
+    // Ended by its latest end, not by anyone: remembered as long.
+    const lapsed = kernel.create({ parent_id: folder.id, doc: { name: "lapsed", type: "atom.user.session", began: "2000-01-01T00:00:00.000Z", used: new Date().toISOString(), ends: new Date(Date.now() - 91 * 86_400_000).toISOString(), how: "password" } });
+    const lapsing = kernel.create({ parent_id: folder.id, doc: { name: "lapsing", type: "atom.user.session", began: "2000-01-01T00:00:00.000Z", used: new Date().toISOString(), ends: new Date(Date.now() - 89 * 86_400_000).toISOString(), how: "password" } });
     const recent = kernel.create({ parent_id: folder.id, doc: { name: "recent", type: "atom.user.session", began: "2000-01-01T00:00:00.000Z", used: "2000-01-01T00:00:00.000Z", ends: "2000-03-01T00:00:00.000Z", how: "password", ended: new Date(Date.now() - 89 * 86_400_000).toISOString() } });
+    // A hundred and five on, each used a minute after the one before.
+    const made: Id[] = [];
     kernel.transaction(() => {
-      for (let i = 0; i < SESSIONS_AT_MOST + 5; i++) makeSession(kernel, user, "password");
+      for (let i = 0; i < SESSIONS_AT_MOST + 5; i++) {
+        const { session } = makeSession(kernel, user, "password");
+        kernel.update(session.id, { doc: { ...session.doc, used: new Date(Date.now() - (200 - i) * 60_000).toISOString() } });
+        made.push(session.id);
+      }
     });
     from = "127.0.9.200";
     await signIn("other@atom.test");
     expect(kernel.get(old.id)).toBeNull();
     expect(kernel.get(recent.id)).not.toBeNull();
+    expect(kernel.get(lapsed.id)).toBeNull();
+    expect(kernel.get(lapsing.id)).not.toBeNull();
     const on = kernel.children(folder.id, { limit: 1000 }).atoms.filter(s => s.type === "atom.user.session" && typeof s.doc.ended !== "string" && Date.parse(String(s.doc.ends)) > Date.now());
     expect(on.length).toBe(SESSIONS_AT_MOST);
+    // A hundred ended are kept at most: the ones that ended longest ago go first.
+    const endedNow = kernel.children(folder.id, { limit: 1000 }).atoms.filter(x => typeof x.doc.ended === "string");
+    expect(endedNow.length).toBeLessThanOrEqual(SESSIONS_AT_MOST);
+    kernel.transaction(() => {
+      for (let i = 0; i < SESSIONS_AT_MOST + 20; i++) {
+        kernel.create({ parent_id: folder.id, doc: { name: `ended-${i}`, type: "atom.user.session", began: "2026-01-01T00:00:00.000Z", used: "2026-01-01T00:00:00.000Z", ends: "2099-01-01T00:00:00.000Z", how: "password", ended: new Date(Date.now() - (i + 1) * 60_000).toISOString() } });
+      }
+    });
+    from = "127.0.9.201";
+    await signIn("other@atom.test");
+    const keptEnded = kernel.children(folder.id, { limit: 1000 }).atoms.filter(x => typeof x.doc.ended === "string");
+    expect(keptEnded.length).toBeLessThanOrEqual(SESSIONS_AT_MOST);
+    expect(kernel.child(folder.id, `ended-${SESSIONS_AT_MOST + 19}`)).toBeNull();
+    expect(kernel.child(folder.id, "ended-0")).not.toBeNull();
+    // Those used longest ago are the ones that ended.
+    expect(kernel.get(made[0]!) === null || typeof kernel.get(made[0]!)!.doc.ended === "string").toBe(true);
+    expect(typeof kernel.get(made.at(-1)!)!.doc.ended).toBe("undefined");
   });
 });

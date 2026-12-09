@@ -120,11 +120,11 @@ The server's own, of how Atom starts and of what it answers about a request:
 | `permission.denied` | a request about an atom the user may see and may not do: `403`, with the permission that was asked for | W4 |
 | `request.too_large` | a body that is not about an atom, of more than 64 kibibytes: `413` | W9 |
 | `session.ended` | a session cookie of a session that was ended, idle, past its latest end, or of a user switched off: `401`, and the cookie is cleared | A7, A8 |
-| `session.unknown` | a session cookie Atom never gave, no longer remembers, or of a user removed, and signing out without a session: `401`, and the cookie is cleared | A8 |
+| `session.unknown` | a session cookie Atom never gave, no longer remembers, or of a user removed, and signing out or asking about one's sessions and ways without a session: `401`, and the cookie is cleared | A8, A34 |
 | `token.unknown` | a bearer token; tokens are not given yet: `401` | A1, A31 |
 | `sign_in.refused` | a wrong password, a name that is no user's, a user without a password or switched off, a wrong setup code: one answer, `401` | A13, A46 |
 | `sign_in.again` | a change of how one signs in (a new password, one set for another) without the proof of the one who asks, or with a wrong one: `401` | A27 |
-| `sign_in.too_many` | a try of a name or from an address that waits (A15), or a password check beyond as many as the machine has cores (A14): `429`, with how many seconds to wait as `wait` and `Retry-After` | A14, A15 |
+| `sign_in.too_many` | a try of a name or from an address that waits, a sign-in or a proof (A15, A27), or a password check beyond as many as the machine has cores (A14): `429`, with how many seconds to wait as `wait` and `Retry-After` | A14, A15 |
 | `sign_in.way_off` | a way to sign in that `settings/sign-in` turns off, and a password or the setup code over plain `http` from elsewhere: `403` | A43, A44 |
 | `password.invalid` | a password shorter than 10 characters or longer than 1,024 bytes: `400` | A12 |
 | `setup.refused` | no setup code now, one taken already, one asked from elsewhere than this machine, or a name of a user who is not an administrator: `403` | A38, A39 |

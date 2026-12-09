@@ -42,13 +42,14 @@ export function yourRoutes(gate: Gate): Routes {
     "/api/v1/me/sessions/:id": {
       DELETE: (req, { id }) => {
         const asker = withSession(req, true);
-        const ended = kernel.transaction(() => {
+        const { count, self } = kernel.transaction(() => {
           const session = ownSession(kernel, asker.user, id!);
           if (session === null) throw new AtomError("atom.not_found");
+          const on = typeof session.doc.ended !== "string";
           endSession(kernel, session, "ended by its user");
-          return session.urn === `session/${asker.session}`;
+          return { count: on ? 1 : 0, self: session.urn === `session/${asker.session}` };
         });
-        return answer({ ended: 1 }, 200, ended ? { "Set-Cookie": clearedCookie(gate) } : {});
+        return answer({ ended: count }, 200, self ? { "Set-Cookie": clearedCookie(gate) } : {});
       },
     },
     "/api/v1/me/ways": {
@@ -85,8 +86,7 @@ export function yourRoutes(gate: Gate): Routes {
     },
     "/api/v1/users/:id/sessions": {
       DELETE: (req, { id }) => {
-        const asker = askerOf(gate, req);
-        guarded(gate, req, asker);
+        const asker = withSession(req, true);
         const ended = kernel.transaction(() => {
           const user = userFor(kernel, asker, id!);
           may(kernel, asker, "system.edit", "sessions");
@@ -97,8 +97,7 @@ export function yourRoutes(gate: Gate): Routes {
     },
     "/api/v1/users/:id/password": {
       PUT: async (req, { id }) => {
-        const asker = askerOf(gate, req);
-        guarded(gate, req, asker);
+        const asker = withSession(req, true);
         const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
         kernel.reading(() => {
           userFor(kernel, asker, id!);
@@ -130,7 +129,8 @@ async function proven(gate: Gate, req: Request, user: Id, current: unknown): Pro
   const { kernel } = gate;
   const tries = triesOf(kernel.reading(() => kernel.byUrn("settings/sign-in")?.doc));
   const byAddress = `address ${addressKey(addressOf(req))}`;
-  const byUser = `proof ${digestOf(user)}`;
+  // Counted with the tries of signing in as that user: guessing its password one way or the other is one count.
+  const byUser = `name ${digestOf(kernel.reading(() => kernel.get(user)?.name ?? user))}`;
   gate.addresses.begin(byAddress, tries);
   gate.names.begin(byUser, tries);
   const hash = kernel.reading(() => passwordOf(kernel, user));

@@ -137,8 +137,10 @@ export function makeSession(kernel: Kernel, user: Id, how: string): { token: str
   const now = Date.now();
   const { latestDays, idleDays } = sessionNumbers(kernel);
   const folder = folderOf(kernel, "sessions", user, true)!;
-  // A8: what ended longer ago than it is remembered goes; A53: past a hundred on, the one used longest ago ends.
+  // A8: what ended longer ago than it is remembered goes; A53: past a hundred on, the one used
+  // longest ago ends, and past a hundred ended, the one that ended longest ago goes.
   const on: Atom[] = [];
+  const gone: { session: Atom; ended: number }[] = [];
   let after: string | undefined;
   do {
     const page = kernel.children(folder.id, { limit: 1000, after });
@@ -147,11 +149,17 @@ export function makeSession(kernel: Kernel, user: Id, how: string): { token: str
       const ended = typeof session.doc.ended === "string" ? Date.parse(session.doc.ended) : Math.min(Date.parse(String(session.doc.ends)), Date.parse(String(session.doc.used)) + idleDays * DAY);
       if (now - ended > REMEMBERED_DAYS * DAY) kernel.remove(session.id);
       else if (typeof session.doc.ended !== "string" && ended > now) on.push(session);
+      else gone.push({ session, ended });
     }
     after = page.next ?? undefined;
   } while (after !== undefined);
   on.sort((a, b) => String(a.doc.used).localeCompare(String(b.doc.used)));
-  for (const session of on.slice(0, Math.max(0, on.length - (SESSIONS_AT_MOST - 1)))) endSession(kernel, session, "too many sessions");
+  for (const session of on.slice(0, Math.max(0, on.length - (SESSIONS_AT_MOST - 1)))) {
+    endSession(kernel, session, "too many sessions");
+    gone.push({ session, ended: now });
+  }
+  gone.sort((a, b) => a.ended - b.ended);
+  for (const { session } of gone.slice(0, Math.max(0, gone.length - SESSIONS_AT_MOST))) kernel.remove(session.id);
   const session = kernel.create({
     parent_id: folder.id,
     doc: { name: digest.slice(0, 16), type: SESSION, began: iso(now), used: iso(now), ends: iso(now + latestDays * DAY), how },
