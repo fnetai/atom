@@ -19,7 +19,9 @@ import {
   passwordHolds,
   passwordOf,
   sessionNumbers,
+  secondStepOf,
   sessionOf,
+  takeStep,
   tokenOf,
   endToken,
   used,
@@ -28,8 +30,8 @@ import {
 import { guest, type Asker } from "./asker";
 import { readable } from "./atoms";
 import { bodyOf, OTHER_BODY_LIMIT, welcome } from "./changes";
-import { digestOf, guardOf, newCode, same } from "./secrets";
-import { addressOf, answer, cleared, type Log, type Routes } from "./serve";
+import { digestOf, guardOf, newCode, newToken, same } from "./secrets";
+import { addressOf, answer, cleared, failure, type Log, type Routes } from "./serve";
 import { isLoopback } from "./settings";
 import { addressKey, AtOnce, Counted, triesOf } from "./throttle";
 
@@ -52,7 +54,27 @@ export interface Gate {
   atOnce: AtOnce;
   /** A38: the setup code while there is one. */
   setup: { code: string; until: number; file: string | null } | null;
+  /** A21: sign-ins waiting for their second step, by the digest of their handle. */
+  steps: Map<string, Waiting>;
 }
+
+/** A21: a password that held, for a user with a second step, waiting for the step in the browser that gave it. */
+interface Waiting {
+  user: Id;
+  /** The digest of the value of the step cookie of that browser. */
+  browser: string;
+  until: number;
+  /** A28: the hash the password held against; another by the time of the step is not this one. */
+  hash: string;
+  /** A11: the hash made again, when it was made with other settings. */
+  again: string | null;
+}
+
+/** A21: a step is taken within five minutes; at most this many wait at once. */
+const STEP_MINUTES = 5;
+const WAITING_AT_MOST = 10_000;
+/** A21: and at most this many of one user, so that one user does not push out another's. */
+const WAITING_OF_ONE_AT_MOST = 10;
 
 /** A10: `__Host-atom-session` over TLS; on this machine over http, one name for each port. */
 export function cookieNameOf(origin: string): string {
@@ -62,7 +84,7 @@ export function cookieNameOf(origin: string): string {
 
 export function gateOf(kernel: Kernel, key: Buffer, origin: string, plainHttp = false): Gate {
   void nothingToCheck();
-  return { kernel, plainHttp, key, origin, cookie: cookieNameOf(origin), names: new Counted(), addresses: new Counted(), atOnce: new AtOnce(), setup: null };
+  return { kernel, plainHttp, key, origin, cookie: cookieNameOf(origin), names: new Counted(), addresses: new Counted(), atOnce: new AtOnce(), setup: null, steps: new Map() };
 }
 
 /**
@@ -157,11 +179,15 @@ export function signInRoutes(gate: Gate, asking: (req: Request) => Asker = req =
           });
           // A13: one answer for every way of failing, after the password function ran once.
           if (!(await passwordHolds(gate.key, found.hash, password)) || found.user === null) throw new AtomError("sign_in.refused");
-          // A15: a success clears the count of the name, and is no failure of the address.
-          gate.names.clear(`name ${digestOf(name)}`);
+          // A15: a password that holds is no failure of the address.
           gate.addresses.succeeded(byAddress);
           // A11: a hash made with other settings is made again.
           const again = madeOtherwise(found.hash!) ? await hashOf(gate.key, password) : null;
+          // A21: a user with a second step gets no session for a password alone; the count of
+          // the name is cleared by the step, so that a password that is known does not open
+          // more tries of the step.
+          if (kernel.reading(() => secondStepOf(kernel, found.user!.id)) !== null) return stepRequired(gate, found.user.id, found.hash!, again);
+          gate.names.clear(`name ${digestOf(name)}`);
           return signedIn(gate, found.user.id, "password", 200, () => {
             // A4: the user is read again where the session is made: one switched off or removed
             // while the password was checked gets none.
@@ -203,6 +229,45 @@ export function signInRoutes(gate: Gate, asking: (req: Request) => Asker = req =
           gate.setup = null;
           if (setup.file !== null) rmSync(setup.file, { force: true });
         });
+      },
+    },
+    "/api/v1/sign-in/step": {
+      POST: async req => {
+        fromAtom(gate, req);
+        if (overPlainHttp(gate, req)) throw new AtomError("sign_in.way_off");
+        const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
+        const settings = kernel.reading(() => kernel.byUrn("settings/sign-in")?.doc);
+        // A44: the step finishes a sign-in by password, which may have been turned off since.
+        if ((settings?.ways as { password?: unknown } | undefined)?.password !== true) throw new AtomError("sign_in.way_off");
+        const tries = triesOf(settings);
+        const byAddress = `address ${addressKey(addressOf(req))}`;
+        gate.addresses.begin(byAddress, tries);
+        // A21: the handle, in the browser it was given to, within its five minutes.
+        const handle = typeof body.handle === "string" ? digestOf(body.handle) : "";
+        const waiting = gate.steps.get(handle);
+        const browser = cookieOf(req, stepCookieOf(gate));
+        if (waiting === undefined || browser === null || !same(digestOf(browser), waiting.browser) || Date.now() > waiting.until) throw new AtomError("sign_in.refused");
+        // A22, A15: a wrong code counts with the tries of signing in as that user.
+        const byName = `name ${digestOf(kernel.reading(() => kernel.get(waiting.user)?.name ?? waiting.user))}`;
+        gate.names.begin(byName, tries);
+        const code = typeof body.code === "string" ? body.code : "";
+        let how = "";
+        const answered = signedIn(gate, waiting.user, "", 200, () => {
+          const now = kernel.get(waiting.user);
+          if (now === null || now.doc.off === true) throw new AtomError("sign_in.refused");
+          // A28: a password changed since it held is not this one.
+          if (passwordOf(kernel, waiting.user) !== waiting.hash) throw new AtomError("sign_in.refused");
+          const taken = takeStep(kernel, gate.key, waiting.user, code);
+          if (taken === null) throw new AtomError("sign_in.refused");
+          how = `password+${taken}`;
+          if (waiting.again !== null) keepPassword(kernel, waiting.user, waiting.again);
+        }, () => {
+          gate.steps.delete(handle);
+          gate.names.clear(byName);
+          gate.addresses.succeeded(byAddress);
+        }, () => how);
+        answered.headers.append("Set-Cookie", cleared(stepCookieOf(gate)));
+        return answered;
       },
     },
     "/api/v1/sign-out": {
@@ -254,11 +319,11 @@ export function me(gate: Gate, asker: Asker): Response {
  * A6, A9, A10: a session for the user, made in the transaction that does what signing in
  * does, answered with the cookie that carries its token and the guard of its requests.
  */
-function signedIn(gate: Gate, user: Id | null, how: string, status: number, work: () => Id | void, held: () => void = () => {}): Response {
+function signedIn(gate: Gate, user: Id | null, how: string, status: number, work: () => Id | void, held: () => void = () => {}, howNow: () => string = () => how): Response {
   const { kernel } = gate;
   const made = kernel.transaction(() => {
     const who = work() ?? user!;
-    return { who, ...makeSession(kernel, who, how), name: kernel.get(who)!.name };
+    return { who, ...makeSession(kernel, who, howNow()), name: kernel.get(who)!.name };
   });
   held();
   const { latestDays } = sessionNumbers(kernel);
@@ -315,6 +380,28 @@ export function setupCodeFor(gate: Gate, store: string, log: Log, terminal = Boo
  * A43: a request from elsewhere than this machine, when Atom's origin is plain http: said
  * with plain_http, or through a front server that speaks http to its clients.
  */
+/**
+ * A21: the answer to a password that held for a user with a second step: `sign_in.step_required`
+ * with a handle, and a cookie that binds the handle to this browser for five minutes.
+ */
+function stepRequired(gate: Gate, user: Id, hash: string, again: string | null): Response {
+  const now = Date.now();
+  for (const [handle, waiting] of gate.steps) if (now > waiting.until) gate.steps.delete(handle);
+  const theirs = [...gate.steps].filter(([, waiting]) => waiting.user === user);
+  for (const [handle] of theirs.slice(0, Math.max(0, theirs.length - (WAITING_OF_ONE_AT_MOST - 1)))) gate.steps.delete(handle);
+  while (gate.steps.size >= WAITING_AT_MOST) gate.steps.delete(gate.steps.keys().next().value!);
+  const handle = newToken();
+  const browser = newToken();
+  gate.steps.set(digestOf(handle), { user, browser: digestOf(browser), until: now + STEP_MINUTES * 60_000, hash, again });
+  const cookie = new Bun.Cookie(stepCookieOf(gate), browser, { path: "/", httpOnly: true, secure: true, sameSite: "strict", maxAge: STEP_MINUTES * 60 }).serialize();
+  return failure("sign_in.step_required", { "Set-Cookie": cookie }, { handle });
+}
+
+/** A21: the cookie that binds a handle to its browser, named as the session's is (A10). */
+function stepCookieOf(gate: Gate): string {
+  return gate.cookie.replace("session", "step");
+}
+
 function overPlainHttp(gate: Gate, req: Request): boolean {
   return !gate.origin.startsWith("https:") && !isLoopback(addressOf(req));
 }

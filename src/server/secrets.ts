@@ -2,7 +2,7 @@
 // tokens that are shown once and kept as digests (A6, A31), what a password is hashed from
 // (A11), the token of a session against forged requests (W11). Nothing here is logged.
 
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 /** 32 bytes from the system's generator, as text a cookie or a header carries as it is. */
 export function newToken(): string {
@@ -48,6 +48,37 @@ export function digestOf(token: string): string {
  */
 export function keyed(key: Uint8Array, purpose: "password" | "request", text: string): string {
   return createHmac("sha256", key).update(`atom ${purpose}\n`).update(text).digest("base64url");
+}
+
+/**
+ * A36: what has to be read back is sealed with AES-256-GCM, by a key made of the key of the
+ * installation for sealing alone, and bound to what it is for (`bound`, the atom and the
+ * field), so that a sealed value copied elsewhere does not open there.
+ */
+export function seal(key: Uint8Array, bound: string, plain: Uint8Array): string {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", sealingKey(key), iv);
+  cipher.setAAD(Buffer.from(bound));
+  const sealed = Buffer.concat([cipher.update(plain), cipher.final()]);
+  return Buffer.concat([iv, sealed, cipher.getAuthTag()]).toString("base64url");
+}
+
+/** A36: what `seal` sealed for the same key and the same `bound`; else null. */
+export function unseal(key: Uint8Array, bound: string, text: string): Buffer | null {
+  const raw = Buffer.from(text, "base64url");
+  if (raw.length < 12 + 16) return null;
+  try {
+    const decipher = createDecipheriv("aes-256-gcm", sealingKey(key), raw.subarray(0, 12));
+    decipher.setAAD(Buffer.from(bound));
+    decipher.setAuthTag(raw.subarray(raw.length - 16));
+    return Buffer.concat([decipher.update(raw.subarray(12, raw.length - 16)), decipher.final()]);
+  } catch {
+    return null;
+  }
+}
+
+function sealingKey(key: Uint8Array): Buffer {
+  return createHmac("sha256", key).update("atom seal\n").digest();
 }
 
 /** W11: the token a session carries against forged requests, made of the key and the session. */

@@ -122,13 +122,14 @@ describe("server: the key of the installation", () => {
     sealed.close();
   });
 
-  test("A45 a key replaced on purpose makes the passwords, the second steps and the secrets of providers gone, and the store gets its fingerprint", async () => {
+  test("A45 a key replaced on purpose makes the passwords, the second steps with their recovery codes and the secrets of providers gone, and the store gets its fingerprint", async () => {
     const settings = place();
     const kernel = await seeded(settings);
     keyOfStore(kernel, settings);
 
     const password = addWay(kernel, "atom.user.password", "a-password");
     const totp = addWay(kernel, "atom.user.totp", "an-app");
+    const recovery = addWay(kernel, "atom.user.recovery", "its-recovery-codes");
     const passkey = addWay(kernel, "atom.user.passkey", "a-passkey");
     const idps = kernel.byUrn("idps")!;
     const provider = kernel.create({ parent_id: idps.id, doc: { name: "a-provider", type: "atom.idp", client_id: "the-client", client_secret: "sealed" } }).id;
@@ -143,10 +144,11 @@ describe("server: the key of the installation", () => {
 
     const replaced = { ...settings, key: replacement, keyReplaced: replacing(before) };
     const had = keyOfStore(kernel, replaced);
-    expect(had.forgotten).toBe(3);
+    expect(had.forgotten).toBe(4);
     expect(kernel.keyFingerprint()).toBe(fingerprintOf(Buffer.from(replacement, "hex")));
     expect(kernel.get(password)).toBeNull();
     expect(kernel.get(totp)).toBeNull();
+    expect(kernel.get(recovery)).toBeNull();
     // A passkey is not sealed with the key: it stays, as does the provider, without its secret.
     expect(kernel.get(passkey)).not.toBeNull();
     expect(kernel.get(provider)!.doc).toEqual({ name: "a-provider", type: "atom.idp", client_id: "the-client" });

@@ -17,7 +17,8 @@ export const FINGERPRINT_TEXT = "atom: the key of the installation";
 const SEALED_IN = ["sign-in", "idps"] as const;
 
 /** A45: the ways to sign in that a replaced key makes gone, and the field of a provider that was sealed with it (A36). */
-const GONE_WITH_THE_KEY = ["atom.user.password", "atom.user.totp"] as const;
+// A45: the recovery codes of an app go with it: they are the second step of an app that is gone.
+const GONE_WITH_THE_KEY = ["atom.user.password", "atom.user.totp", "atom.user.recovery"] as const;
 const PROVIDER = "atom.idp";
 const PROVIDER_SECRET = "client_secret";
 

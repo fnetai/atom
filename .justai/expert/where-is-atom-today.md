@@ -10,7 +10,7 @@ summary: |
   passes the contract and meets its speed targets with a million atoms. The server starts,
   keeps the key of its store, answers this machine only, says whether it is up, and answers
   the requests about atoms, reading and changing, as a user signed in with a password, as a
-  program with a token, or as the guest; passkeys, the second step and providers come next. Then types, registry, gateway and running
+  program with a token, or as the guest; passkeys and providers come next. Then types, registry, gateway and running
   flows, orchestration, interface.
 
 queries:
@@ -55,7 +55,8 @@ queries:
 | The requests about atoms: an atom, its children, the roots, a subtree, `can`; create, update, move, remove (`src/server/atoms.ts`, `changes.ts`) | exist, asked by the user of a token or of a session, or by the guest (`contract/the-api.md`) |
 | Sign-in: setting up, passwords, sessions, signing out, forged requests, seeing and ending what is yours (`src/server/signin.ts`, `yours.ts`) | exists (`contract/who-is-asking.md`) |
 | Tokens for programs: made with proof, seen, ended, and limited to the permissions and atoms they name (`src/server/accounts.ts`, `asker.ts`, `yours.ts`) | exists (`contract/who-is-asking.md`, A31 to A34, A54) |
-| Sign-in: passkeys, the second step, providers | designed as rules, not built |
+| Sign-in: the second step, an authenticator app and recovery codes (`src/server/steps.ts`, `signin.ts`, `yours.ts`) | exists (`contract/who-is-asking.md`, A21, A22) |
+| Sign-in: passkeys, providers | designed as rules, not built |
 | Everything after | not yet |
 
 ## The order
