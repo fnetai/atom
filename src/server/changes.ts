@@ -7,6 +7,7 @@
 import { AtomError, type Atom, type AtomChange, type Id, type JsonObject, type NewAtom } from "../../contract/model";
 import { LOOK_AT_MOST, type Kernel } from "../kernel/kernel";
 import type { Asker } from "./asker";
+import { endSessionsOf, forgetUser } from "./accounts";
 import { out, readable, shown, type AskerOf } from "./atoms";
 import { answer, failure, STATUS, type Params, type Routes } from "./serve";
 
@@ -35,27 +36,42 @@ const KEPT = [
 ] as const;
 
 /** W18: the urns that name what Atom finds by them. */
-const ATOMS_URNS = ["type/", "role/", "group/", "user/", "permission/", "rbac/", "service/", "app/", "userdir/", "settings/"] as const;
+const ATOMS_URNS = ["type/", "role/", "group/", "user/", "permission/", "rbac/", "service/", "app/", "userdir/", "settings/", "session/", "token/"] as const;
 
-export function changeRoutes(kernel: Kernel, askerOf: AskerOf): Routes {
+/** W11: what a change asked with a session carries against forgery; nothing to check by default. */
+export type Guard = (req: Request, asker: Asker) => void;
+
+export function changeRoutes(kernel: Kernel, askerOf: AskerOf, guard: Guard = () => {}): Routes {
+  const asking = (req: Request): Asker => {
+    const asker = askerOf(req);
+    guard(req, asker);
+    return asker;
+  };
+  // W10: who asks is found first, whatever is asked; then what the request is.
   return {
     "/api/v1/atoms": {
       POST: async req => {
+        const asker = asking(req);
         const body = await bodyOf(req, ATOM_BODY_LIMIT, "atom.too_large");
-        return changing(kernel, () => create(kernel, askerOf(req), body));
+        return changing(kernel, () => create(kernel, asker, body));
       },
     },
     "/api/v1/atoms/:id": {
       PATCH: async (req, { id }) => {
+        const asker = asking(req);
         const body = await bodyOf(req, ATOM_BODY_LIMIT, "atom.too_large");
-        return changing(kernel, () => update(kernel, askerOf(req), id!, body, expected(req)));
+        return changing(kernel, () => update(kernel, asker, id!, body, expected(req)));
       },
-      DELETE: async (req, { id }) => changing(kernel, () => remove(kernel, askerOf(req), id!)),
+      DELETE: async (req, { id }) => {
+        const asker = asking(req);
+        return changing(kernel, () => remove(kernel, asker, id!));
+      },
     },
     "/api/v1/atoms/:id/move": {
       POST: async (req, { id }) => {
+        const asker = asking(req);
         const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
-        return changing(kernel, () => move(kernel, askerOf(req), id!, body));
+        return changing(kernel, () => move(kernel, asker, id!, body));
       },
     },
   };
@@ -171,7 +187,10 @@ function update(kernel: Kernel, asker: Asker, id: Id, body: JsonObject, expectin
   }
   if (remarked) mayDo(kernel, asker, "system.create", atom.parent_id === null ? kernel.byUrn("system")! : kernel.get(atom.parent_id)!);
 
-  return shown(kernel.update(id, change, asker.user));
+  const changed = kernel.update(id, change, asker.user);
+  // A4: switching a user off ends its sessions at once; switching it back on brings none back.
+  if (atom.type === USER && changed.doc.off === true && atom.doc.off !== true) endSessionsOf(kernel, atom.id, "switched off");
+  return shown(changed);
 }
 
 function move(kernel: Kernel, asker: Asker, id: Id, body: JsonObject): Response {
@@ -222,7 +241,11 @@ function remove(kernel: Kernel, asker: Asker, id: Id): Response {
   }
 
   // A50: a removed user's grant in the list of its directory goes with it; the directory stays.
-  if (atom.type === USER) withoutDirectoryGrant(kernel, atom);
+  if (atom.type === USER) {
+    withoutDirectoryGrant(kernel, atom);
+    // A4: its ways to sign in and its sessions go with it.
+    forgetUser(kernel, atom.id);
+  }
   kernel.remove(id);
   return answer({ removed: id });
 }
@@ -357,7 +380,7 @@ function administratorsIn(kernel: Kernel, list: Atom, asker: Asker): void {
  * A3, A48: a user made by a request is in `authenticated`, and has a directory of its own
  * under `userdirs`, with a grant list in which it and the administrators are owners.
  */
-function welcome(kernel: Kernel, user: Atom, asker: Asker): void {
+export function welcome(kernel: Kernel, user: Atom, asker: Asker): void {
   const members = kernel.byUrn("group/authenticated/members")!;
   kernel.create({ parent_id: members.id, doc: { name: user.id, type: MEMBER } }, asker.user);
   const directories = kernel.byUrn("userdirs")!;
@@ -391,7 +414,7 @@ function expected(req: Request): number | undefined {
  * W9: a body is JSON (`Content-Type: application/json`), an object, and at most `limit`
  * bytes, whether or not it said its length: it is cut off when it is longer.
  */
-async function bodyOf(req: Request, limit: number, tooLarge: "atom.too_large" | "request.too_large"): Promise<JsonObject> {
+export async function bodyOf(req: Request, limit: number, tooLarge: "atom.too_large" | "request.too_large"): Promise<JsonObject> {
   const type = req.headers.get("content-type") ?? "";
   if (!/^application\/json\s*(;|$)/i.test(type)) throw new AtomError("input.invalid", "Content-Type: application/json");
   const said = req.headers.get("content-length");

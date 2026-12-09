@@ -16,9 +16,12 @@ const GRANT_LIST = "atom.rbac";
 export type AskerOf = (req: Request) => Asker;
 
 export function atomRoutes(kernel: Kernel, askerOf: AskerOf): Routes {
-  const asked = (work: (asker: Asker, params: Params, req: Request) => Response) => (req: Request, params: Params) =>
-    // One reading: what was asked and what is answered come from one state of the store.
-    kernel.reading(() => work(askerOf(req), params, req));
+  const asked = (work: (asker: Asker, params: Params, req: Request) => Response) => (req: Request, params: Params) => {
+    // W10: who asks is found first; then one reading: what was asked and what is answered
+    // come from one state of the store.
+    const asker = askerOf(req);
+    return kernel.reading(() => work(asker, params, req));
+  };
 
   return {
     "/api/v1/atoms/:id": { GET: asked((asker, { id }) => one(kernel, asker, kernel.get(id!))) },
@@ -30,7 +33,6 @@ export function atomRoutes(kernel: Kernel, askerOf: AskerOf): Routes {
     "/api/v1/roots": { GET: asked((asker, _, req) => roots(kernel, asker, req)) },
     "/api/v1/atoms/:id/subtree": { GET: asked((asker, { id }, req) => subtree(kernel, asker, id!, req)) },
     "/api/v1/atoms/:id/can/:permission": { GET: asked((asker, { id, permission }) => can(kernel, asker, id!, permission!)) },
-    "/api/v1/me": { GET: asked(asker => me(kernel, asker)) },
   };
 }
 
@@ -100,11 +102,6 @@ function can(kernel: Kernel, asker: Asker, id: Id, permission: string): Response
   return answer({ permission, held: kernel.can(asker.user, permission, id) });
 }
 
-/** W15: who asks. For the guest it says so. */
-function me(kernel: Kernel, asker: Asker): Response {
-  const user = kernel.get(asker.user);
-  return answer({ user: { id: asker.user, name: user?.name ?? null }, guest: asker.how === "guest" });
-}
 
 /** W7: `?limit=` and `?after=` are the page request of the model. What they cannot be, the kernel refuses (page.invalid). */
 function pageOf(req: Request): PageRequest {

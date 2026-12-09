@@ -12,7 +12,8 @@ summary: |
   owner named by ATOM_SETTINGS. On first start a store gets the seed and a key of the
   installation, kept beside the user's config, never in the store. It listens on port 4280
   of this machine unless told otherwise, answers only a Host it knows, and stops on SIGINT
-  or SIGTERM. GET /health says whether it is up.
+  or SIGTERM. A store whose administrators cannot sign in has a setup code that makes the
+  first one; then users sign in with a password. GET /health says whether it is up.
 
 queries:
   # Questions
@@ -25,6 +26,9 @@ queries:
   - "How do I move a store to another machine?"
   - "How do I let Atom answer from another machine?"
   - "Is Atom up?"
+  - "How do I make the first administrator?"
+  - "Where is the setup code?"
+  - "How do I sign in to Atom?"
   - "Why does every atom answer 404?"
   - "Which port does Atom listen on?"
   - "How do I stop Atom?"
@@ -44,11 +48,20 @@ queries:
   - "ATOM_FRONT ATOM_PLAIN_HTTP"
   - "~/.config/atom key file"
   - "GET /health"
+  - "setup code"
+  - "atom.db.setup"
+  - "POST /api/v1/setup"
   - "port 4280"
   - "src/server"
   - "src/server/atoms.ts"
   - "src/server/changes.ts"
-  - "who asks a request before sign-in"
+  - "who asks a request"
+  - "no administrator can sign in: the setup code is in"
+  - "the session cookie is atom-session-"
+  - "atom-session-<port>"
+  - "Sign out of Atom"
+  - "X-Forwarded-For behind a front server"
+  - "X-Atom-Guard"
 
   # Imperative/task forms
   - "Start Atom on this machine"
@@ -123,11 +136,14 @@ Listening on an address that is not this machine's needs a certificate, a front 
 the names it knows in `Host` (below), so the name others reach it by goes in `ATOM_HOSTS`
 too, as `Host` carries it: `ATOM_ORIGIN=https://atom.example.org` and
 `ATOM_HOSTS=atom.example.org`. Over plain `http` from elsewhere only tokens will be taken,
-when sign-in is built.
+when tokens are given.
 
-What `ATOM_FRONT`, `ATOM_ORIGIN` and `ATOM_ORIGINS` decide comes with sign-in; no answer carries `Access-Control-*` yet. Today they are read
-and checked, and Atom does not start when one of
-them cannot be.
+`ATOM_FRONT` decides whose forwarded address is believed (A17): only `X-Forwarded-For`
+from one of those addresses, to which the front server has to add the address it was asked
+from (as `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for` does); and `ATOM_ORIGIN` the
+origin a browser's change has to come from (W11) and the name of the session cookie (A10).
+What `ATOM_ORIGINS` decides comes with other origins (W13): no answer carries
+`Access-Control-*` yet; it is read and checked, and Atom does not start when it cannot be.
 
 ## The key of the installation
 
@@ -182,14 +198,41 @@ A path Atom has nothing at is `404 path.unknown`; a method the path does not tak
 `405 method.unknown` with `Allow`; a failure answers its name, and anything without one is
 `500 server.failed`. What it was about goes to the log, never to the answer (W5).
 
+## The first administrator
+
+A store whose administrators cannot sign in has a setup code (A38): a new store, one loaded
+from a snapshot, one whose key was replaced. Atom writes it to `<store>.setup`, readable by
+its owner alone, and says where; it says the code itself only when its output is a terminal,
+and for a store in memory. It is good for an hour, once, and only from this machine (A39):
+
+```sh
+curl -s http://localhost:4280/api/v1/setup -H 'Content-Type: application/json' \
+  -d "{\"code\":\"$(cat atom.db.setup)\",\"name\":\"me@example.org\",\"password\":\"a password of ten characters at least\"}"
+```
+
+A new name makes the first user, an administrator; `root`, or another administrator's name,
+gives that one a password again. The answer is a session, as signing in gives one.
+
+## Signing in
+
+`POST /api/v1/sign-in/password` with `{ "name", "password" }` answers the session as a cookie
+(`atom-session-<port>` on this machine, `__Host-atom-session` over TLS) and `{ user, guard,
+ends }`. A browser sends the cookie back; a change it asks also carries the guard as
+`X-Atom-Guard`, from Atom's own origin (W11). `GET /api/v1/me` says who is signed in, how,
+and gives the guard again. `POST /api/v1/sign-out`, with the guard, ends the session. After five failed tries
+of a name, or from an address, the next waits a second, then twice as long each time, up to
+fifteen minutes (A15); the answer says how long, as `wait` and `Retry-After`. A password
+check takes about 64 MiB of memory while it runs, and as many run at once as the machine
+has cores (A14): count that much memory per core for signing in.
+
 ## What it answers
 
-Besides `/health`, the requests about atoms (`contract/the-api.md`): an atom by its id, its
-urn, a child, a root, the children, the roots and a subtree in pages, `can`, `/api/v1/me`;
-and create, update, move and remove. Until sign-in is built, every request is asked by the guest, who holds only
-what is granted to `user/guest` or to the group `unauthenticated` (A2): on a store as the
-seed makes it, that is nothing: every request that names an atom is answered
-`404 atom.not_found`, and making a root `403 permission.denied` (`system.create`).
+Besides `/health` and signing in, the requests about atoms (`contract/the-api.md`): an atom
+by its id, its urn, a child, a root, the children, the roots and a subtree in pages, `can`,
+`/api/v1/me`; and create, update, move and remove. A request without a session is asked by
+the guest, who holds only what is granted to `user/guest` or to the group `unauthenticated`
+(A2): on a store as the seed makes it, that is nothing: every request that names an atom is
+answered `404 atom.not_found`, and making a root `403 permission.denied` (`system.create`).
 
 ```sh
 curl -s http://localhost:4280/api/v1/me      # {"user":{"id":"...","name":"guest"},"guest":true}
@@ -211,9 +254,13 @@ up and its store does not answer.
 | `src/server/settings.ts` | the start settings (A47) and the name of the key file (A37) |
 | `src/server/key.ts` | finding, making and checking the key (A37, A45) |
 | `src/server/serve.ts` | `Bun.serve` on each address, the `Host` check, how an answer and a failure look |
-| `src/server/atoms.ts` | the requests about atoms that read (W1 to W4, W7, W14, W15) |
+| `src/server/atoms.ts` | the requests about atoms that read (W1 to W4, W7, W14) |
 | `src/server/changes.ts` | the requests about atoms that change something (W2 to W6, W8, W9, W14, W16 to W18, W21, W23) |
-| `src/server/asker.ts` | who asks a request: the guest, until sign-in is built (A1) |
+| `src/server/asker.ts` | who asks a request (A1) |
+| `src/server/signin.ts` | setting up, signing in with a password, the session and its cookie, signing out, forged requests (A1, A6 to A15, A38, A39, W10 to W12) |
+| `src/server/accounts.ts` | ways to sign in and sessions, as atoms |
+| `src/server/throttle.ts` | how often and how many at once a sign-in is tried (A14, A15) |
+| `src/server/secrets.ts` | tokens, digests, and what the key makes of a password and a session's guard |
 | `src/server/start.ts` | the order of a start, and the seed (A52) |
 | `src/server/main.ts` | `bun run start` |
 

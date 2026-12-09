@@ -5,8 +5,10 @@ import type { Kernel } from "../kernel/kernel";
 
 export interface Asker {
   user: Id;
-  /** How the one who asks is known: the guest, a session, a token (A1). Only the guest so far. */
+  /** How the one who asks is known: the guest, a session, a token (A1). */
   how: "guest" | "session" | "token";
+  /** The digest of the session's token, for its guard (W11). */
+  session?: string;
 }
 
 /** A1, A2: the guest, `user/guest` of the seed. */

@@ -36,6 +36,16 @@ export type Routes = Record<string, Partial<Record<"GET" | "POST" | "PUT" | "PAT
 export interface ServeOptions {
   /** The routes beside `/health`: the API (start.ts), and for tests their own. */
   routes?: Routes;
+  /** A10: the name of the session cookie, cleared with an answer that says the session is gone (A8); known once the port is. */
+  cookie?: () => string;
+}
+
+/** A17: the address each request came from, as the server found it. */
+const addresses = new WeakMap<Request, string>();
+
+/** A17: the address a request came from: its connection's, or what a named front server says. */
+export function addressOf(req: Request): string {
+  return addresses.get(req) ?? "unknown";
 }
 
 /**
@@ -50,25 +60,29 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
   };
 
   let hosts = new Set<string>();
-  const guarded = (handler: Handler) => (req: Request, params: Params) => {
+  const guarded = (handler: Handler) => (req: Request, params: Params, server?: Server<undefined>) => {
     // A41: what a page elsewhere points at this machine under its own name gets nothing.
     const host = req.headers.get("host")?.toLowerCase();
     if (host === undefined || !hosts.has(host)) return failure("request.misdirected");
+    // A17: the address is the connection's; a forwarded one only from a front server the settings name.
+    const address = addressFrom(req, server?.requestIP(req)?.address ?? null, settings.front);
+    if (address === null) return failure("request.forwarded");
+    addresses.set(req, address);
     return handler(req, params);
   };
 
   // Bun gives a route the server as its second argument, and what the path names as `req.params`.
-  const bunRoutes: Record<string, Record<string, (req: Request) => Response | Promise<Response>>> = {};
+  const bunRoutes: Record<string, Record<string, (req: Request, server: Server<undefined>) => Response | Promise<Response>>> = {};
   for (const [path, methods] of Object.entries(routes)) {
     bunRoutes[path] = Object.fromEntries(
       Object.entries(methods).map(([method, handler]) => {
         const answered = guarded(handler!);
-        return [method, (req: Request) => answered(req, (req as Request & { params?: Params }).params ?? {})];
+        return [method, (req: Request, server: Server<undefined>) => answered(req, (req as Request & { params?: Params }).params ?? {}, server)];
       }),
     );
   }
 
-  const unmatched = (req: Request) => guarded(() => {
+  const unmatched = (req: Request, server: Server<undefined>) => guarded(() => {
     // The path only: the rest of `req.url` is made of the `Host` the request sent. Bun's
     // routes match the path as it was sent, `req.url` has it made plain (`/x/../health` is
     // `/health`), and a method a route does not take comes here too: what the routes did
@@ -82,7 +96,7 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     const allowed = new Set(found.flatMap(({ methods }) => Object.keys(methods)));
     if (allowed.has("GET")) allowed.add("HEAD");
     return failure("method.unknown", { Allow: [...allowed].join(", ") });
-  })(req, {});
+  })(req, {}, server);
 
   const options_ = (hostname: string, port: number) => ({
     hostname,
@@ -96,13 +110,19 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     ...(settings.tls ? { tls: { cert: Bun.file(settings.tls.cert), key: Bun.file(settings.tls.key) } } : {}),
     routes: bunRoutes,
     // Bun gives `fetch` the server as its second argument, never params.
-    fetch: (req: Request) => unmatched(req),
+    fetch: (req: Request, server: Server<undefined>) => unmatched(req, server),
     error(error: Error) {
       // W5: the name, and nothing of the store, a path or a stack. What it was is for the log,
       // when it is a failure of Atom's: what a request did wrong is its answer alone, so that
       // whoever asks cannot fill the log, nor write lines of their own into it.
       const name = error instanceof AtomError ? error.code : "server.failed";
       if ((STATUS[name as ErrorCode] ?? 500) >= 500) log.error(`a request failed: ${JSON.stringify(error instanceof AtomError ? error.message : String(error))}`, error);
+      // A15: a try that has to wait is told how long, in seconds.
+      if (name === "sign_in.too_many" && error instanceof AtomError && /^\d+$/.test(error.about ?? "")) {
+        return answer({ error: name, wait: Number(error.about) }, 429, { "Retry-After": error.about! });
+      }
+      // A8: a session that ended or is unknown clears the cookie.
+      if ((name === "session.ended" || name === "session.unknown") && options.cookie) return failure(name, { "Set-Cookie": cleared(options.cookie()) });
       return failure(name);
     },
   });
@@ -138,6 +158,36 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
       await Promise.all(servers.map(server => server.stop()));
     },
   };
+}
+
+/**
+ * A17: the address of a request. A request that carries `Forwarded`, `X-Forwarded-For` or
+ * `X-Real-IP` is believed only from a front server the settings name, and then the address
+ * is the right-most that is not that server's; from anywhere else it is refused (null).
+ */
+export function addressFrom(req: Request, given: string | null, front: string[]): string | null {
+  const said = req.headers.get("x-forwarded-for") ?? req.headers.get("forwarded") ?? req.headers.get("x-real-ip");
+  // On `::`, a client over IPv4 comes as `::ffff:a.b.c.d`: it is `a.b.c.d`.
+  const connection = given === null ? null : plain(given);
+  const from = connection ?? "unknown";
+  if (said === null) return from;
+  if (connection === null || !front.includes(connection)) return null;
+  // From a front server, `X-Forwarded-For` alone, to which it adds the address it was asked
+  // from: what a client wrote there itself is to the left of that. `Forwarded` and
+  // `X-Real-IP` are not read, so that a client cannot set one the front leaves alone.
+  const named = (req.headers.get("x-forwarded-for") ?? "").split(",").map(part => plain(part.trim())).filter(part => part !== "");
+  return named.reverse().find(address => !front.includes(address)) ?? from;
+}
+
+/** An IPv4 address mapped into IPv6 is the IPv4 address it maps. */
+export function plain(address: string): string {
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(address);
+  return mapped === null ? address : mapped[1]!;
+}
+
+/** A9: the cookie that ends one: the same name, emptied, kept for no time. */
+export function cleared(name: string): string {
+  return new Bun.Cookie(name, "", { path: "/", httpOnly: true, secure: true, sameSite: "lax", maxAge: 0 }).serialize();
 }
 
 /**
@@ -282,6 +332,16 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "atom.changed": 412,
   "atom.too_large": 413,
   "request.too_large": 413,
+  "session.ended": 401,
+  "session.unknown": 401,
+  "token.unknown": 401,
+  "sign_in.refused": 401,
+  "sign_in.too_many": 429,
+  "sign_in.way_off": 403,
+  "password.invalid": 400,
+  "setup.refused": 403,
+  "request.forged": 403,
+  "request.forwarded": 400,
   "request.misdirected": 421,
   "store.busy": 503,
   "store.too_new": 503,

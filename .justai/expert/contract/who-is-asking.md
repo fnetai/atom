@@ -14,8 +14,9 @@ summary: |
   user has one, and by token for programs. Ways to sign in, sessions and tokens are atoms
   in folders no request reaches; secrets are kept as digests or sealed with a key that is
   not in the store. Rules A1 to A52; how Atom starts and whom it answers is built (A37, A40,
-  A41, A45, A47, A52, and A42, A43 in part), and what a request about atoms keeps of a user
-  (A3, A5, A48 to A50); signing in is designed and not built yet.
+  A41, A45, A47, A52, and A42, A43 in part), what a request about atoms keeps of a user
+  (A3, A5, A48 to A50), setting up and signing in with a password, and sessions; passkeys,
+  the second step, providers and tokens are designed and not built yet.
 
 queries:
   # Questions
@@ -68,6 +69,9 @@ queries:
   - "installation key ATOM_KEY"
   - "setup code"
   - "DNS rebinding"
+  - "Where are sessions kept?"
+  - "Is the session token stored?"
+  - "session/ urn"
 
   # Imperative/task forms
   - "Sign in to Atom with a password"
@@ -107,10 +111,29 @@ HTTP, as a browser or a program would. Built so far, and tested in `src/server/*
 how Atom starts and whom it answers, A37, A40, A41, A45, A47 and A52; of A42 the origin and
 its default (the relying party of passkeys and where providers send a user back come with
 them); of A43 where Atom may listen (what plain `http` from elsewhere takes comes with
-sign-in). A user made, changed or removed by a request about atoms keeps A3, A5 and A48
+tokens). A user made, changed or removed by a request about atoms keeps A3, A5 and A48
 to A50 (`changes.ts`): its membership of `authenticated`, its directory and the grants in
-its list; what A4 and A50 say of sessions, tokens and ways comes with them. How to start it
-is in `../how-do-i-start-atom.md`. Signing in, sessions and tokens are designed, not built.
+its list. Setting up and signing in with a password are built (`signin.ts`, `accounts.ts`,
+`throttle.ts`): A1 (a bearer token is always unknown, tokens are not given yet), A4, A6, A7, A9
+to A15, A17, A38, A39, A8 and A43 in part, and A44 for passwords; A16, passkeys, the second step, providers and
+tokens are designed, not built; of A8, ended sessions are remembered and not yet forgotten
+after 90 days (`open-questions.md`); of A43, what plain `http` from elsewhere refuses is
+built. How to start it is in `../how-do-i-start-atom.md`.
+
+### How it is kept
+
+- A user's ways to sign in are in a folder named by its id under `sign-in`; its password is
+  the atom `password` there, of type `atom.user.password`, holding the hash.
+- A user's sessions are in a folder named by its id under `sessions`. A session is an
+  `atom.user.session` whose urn is `session/<the SHA-256 of its token, in hex>`, so that it
+  is found by the token without knowing whose it is; it holds when it began, was last used,
+  ends at the latest, how it began, and, once ended, when and why. The token is kept
+  nowhere.
+- The guard of a session against forged requests (W11) is an HMAC of the session's digest
+  with the key of the installation; a browser's change carries it as `X-Atom-Guard`, and
+  signing in and `/api/v1/me` give it.
+- The setup code and the counts of tries (A15) are kept in the process: a new start gives a
+  new code and begins the counts again.
 
 The old Atom is not the reference for this chapter. It signed nobody in itself: it took a
 token from an identity server that had to be installed beside it. What is kept from it: a
@@ -156,7 +179,7 @@ as a member of `authenticated` (A3).
 | A7 | **A session ends.** When the user signs out; when it was not used for the idle time (14 days unless set); at its latest end whatever its use (90 days unless set); when it is removed; when its user is switched off. The sessions of a user that is removed go with it (A4), and their tokens are then unknown (A8). |
 | A8 | **An ended session is told from one that never was.** A request with the token of a session that ended answers `session.ended`, one with a token Atom never gave, or no longer remembers, `session.unknown`; both clear the cookie, and neither is answered as the guest. An ended session is remembered for 90 days. |
 | A9 | **The cookie is `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, and names no domain.** |
-| A10 | **When Atom's origin (A42) is `https`, the cookie is `__Host-atom-session`.** When it is `http://localhost`, the cookie is `atom-session-<port>`, has no `Max-Age` (it ends with the browser), and Atom says when it starts that the other servers on `localhost` receive it and can set it: a browser does not keep cookies apart by port. (Why not `__Host-` there: the measurement below.) |
+| A10 | **When Atom's origin (A42) is `https`, the cookie is `__Host-atom-session`.** When it is `http://localhost`, the cookie is `atom-session-<port>`, has no `Max-Age` (it ends with the browser), and Atom says when it starts that the other servers on `localhost` receive it and can set it: a browser does not keep cookies apart by port. (Why not `__Host-` there: the measurement below.) Over TLS the cookie lasts until the session's latest end. |
 
 ## Passwords
 
@@ -166,9 +189,9 @@ as a member of `authenticated` (A3).
 | A12 | **A password is at least 10 characters and at most 1,024 bytes.** Nothing else is asked of it; another is refused with `password.invalid`. |
 | A13 | **A sign-in that fails says one thing.** A wrong password, a name that is no user's, a user without a password and a user who is switched off are all `sign_in.refused`; the password function runs once in each of these cases. |
 | A14 | **At most as many password checks run at once as the machine has cores.** A try beyond that is answered `sign_in.too_many` before any work is done. |
-| A15 | **Trying is limited by the name and by the address.** Tries are counted by the name as it was typed, whether or not a user has it, and by the address (an IPv6 address by its /64). A try counts when it begins. After five failures the next try waits one second, and each failure after that doubles the wait, up to fifteen minutes: `sign_in.too_many`, with how long. A success clears the count of that name, not of the address. |
+| A15 | **Trying is limited by the name and by the address.** Tries are counted by the name as it was typed, whether or not a user has it, and by the address (an IPv6 address by its /64). A try counts when it begins. After five failures the next try waits one second, and each failure after that doubles the wait, up to fifteen minutes: `sign_in.too_many`, with how long. A success clears the count of that name, not of the address. A try that succeeds is counted when it begins and then taken back: it is no failure. A name is counted by its digest, and at most a hundred thousand names, and as many addresses, are counted at once: past that, what was tried longest ago is forgotten first. |
 | A16 | **The count of a name does not hold its user out.** A browser that has signed in as a user carries a mark of that, and its tries for that name are counted apart. Passkey and provider sign-ins are never held by the count of a name. |
-| A17 | **The address of a request is the one its connection came from.** A forwarded address is believed only when the connection came from a front server the settings name, and then it is the right-most address that is not that server's. No front server is named at the start. A request that carries `Forwarded`, `X-Forwarded-For` or `X-Real-IP` on a connection from no named front server is refused with `request.forwarded`, which says that the front server has to be named. |
+| A17 | **The address of a request is the one its connection came from.** A forwarded address is believed only when the connection came from a front server the settings name, and only from `X-Forwarded-For`, to which that server adds the address it was asked from; then it is the right-most address there that is not that server's (an IPv4 address mapped into IPv6 is the IPv4 address). No front server is named at the start. A request that carries `Forwarded`, `X-Forwarded-For` or `X-Real-IP` on a connection from no named front server is refused with `request.forwarded`, which says that the front server has to be named. |
 
 ## Passkeys
 
@@ -239,7 +262,7 @@ as a member of `authenticated` (A3).
 | A40 | **Atom speaks TLS when it is given a certificate.** With a certificate and its key in the settings, Atom serves `https`. Atom cannot make a certificate for itself with what Bun brings. |
 | A41 | **Without a certificate Atom answers this machine only.** It listens on `127.0.0.1` and `::1`, on port 4280 unless the settings say another; on a system without IPv6, which has no `::1`, on `127.0.0.1` alone. A port that is taken on either address, by another Atom too, stops it from starting. Wherever it listens, it answers only requests whose `Host` is `localhost`, `127.0.0.1` or `[::1]` with its port, or a name the settings give: a page elsewhere that points its own name at this machine gets nothing. |
 | A42 | **Atom's own origin comes from the settings.** The origin, the relying party of passkeys and the address providers send a user back to are set, never read from `Host` or `Origin`. On this machine the default is `http://localhost:<port>` (`https` with a certificate); elsewhere there is none, and Atom does not start without one. |
-| A43 | **Plain `http` from elsewhere signs nobody in.** When the settings say that Atom answers plain `http` from other machines, only tokens are taken there; passwords, passkeys and providers are off, because a password would cross the network as it is and no browser keeps a `Secure` cookie there. Atom does not start on another address without a certificate unless a front server is named or this is said. |
+| A43 | **Plain `http` from elsewhere signs nobody in.** When Atom's origin is plain `http` and a request comes from another machine (the settings say plain `http`, or a front server speaks `http` to its clients), only tokens are taken there; passwords, the setup code, passkeys and providers are off (`sign_in.way_off`), because a password would cross the network as it is and no browser keeps a `Secure` cookie there. Atom does not start on another address without a certificate unless a front server is named or this is said. |
 | A44 | **The ways that are on are data.** `settings/sign-in` says which ways can be used. A way that is off answers `sign_in.way_off`. Passwords, passkeys and the second step are on at the start; providers are off until the settings turn them on. Registering oneself is not in this step (see below). |
 | A45 | **A store knows its key.** The server keeps in the store a fingerprint of the key of the installation (an HMAC of a fixed text). A store that has none yet, as one made before this step, gets it at the first start of the server, with the key found then; Atom makes a key only for a store without a fingerprint that holds no ways to sign in and no sealed secrets, and for a replacement said as below. Another store without a fingerprint and without a key found is one whose key does not match. A store whose key cannot be found, or does not match, stops Atom from starting, with `store.key`, unless the start settings say for that one start and that store that the key was replaced on purpose, by the first 16 hex digits of the store's fingerprint (`none` for a store without one), which the refusal shows: then the key found, or one made when none is found, is the key; the passwords, the secrets of authenticator apps and the client secrets of providers in that store count as gone, and the store gets the new fingerprint. When the key found matches, or is found for a store that has no fingerprint, nothing is replaced, whatever is said; so a replacement left behind after it was done replaces nothing. One said for another store, or left behind when the key is lost again, names a fingerprint the store does not have, replaces nothing, and stops Atom. The kernel opened alone, without the server, does not read the key. |
 | A46 | **Every other failure of a sign-in is `sign_in.refused`.** A challenge that is wrong or old, a provider's answer whose state, nonce, issuer, audience, time or algorithm is not what A23 asks, an address of a domain that is not let in, and a setup code that is wrong. |

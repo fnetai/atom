@@ -54,7 +54,7 @@ beforeAll(async () => {
   atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log, {
     askedBy: req => {
       const as = req.headers.get("x-test-as");
-      return as === null ? { user: guestId, how: "guest" } : { user: as, how: "session" };
+      return as === null ? { user: guestId, how: "guest" } : { user: as, how: "token" };
     },
   });
   kernel = atom.kernel;

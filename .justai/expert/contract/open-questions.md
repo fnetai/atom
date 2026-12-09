@@ -41,6 +41,8 @@ queries:
   - "Can the time of an answer tell whether an atom exists?"
   - "Why can the owner of a folder not remove it?"
   - "Who may change a role in Atom?"
+  - "When are ended sessions removed?"
+  - "How many sessions may a user have?"
 ---
 
 # Open
@@ -58,6 +60,8 @@ Not decided. Each is settled in this folder, as rules, before code is written fo
 | How much can the time of an answer tell? | A request about an atom does the same asking whether the atom is there or not (the folders of signing in are looked up, a permission is asked), so that a read the user may not do takes about as long as one of an atom that does not exist; no answer is made to take a fixed time. A subtree closes the folders of signing in (P23): nothing in them is read, so neither the length of its pages nor their time tells what is in them. A list of the children of `rbac`, or a subtree of it, still leaves out after paging the grant lists named for what is in those folders: none is there today, and when signing in makes one, it will have to be closed as the folders are. |
 | Can someone make another's folder hard to remove? | Who may create in a folder may move into it an atom of theirs that has a grant list of its own, which the folder's owner may not see (P4) and so may not delete: removing the folder is then refused (P22), and only who moved it in, or an administrator, can take the atom out. That is what P22 asks, and nothing is lost; whether a folder's owner should be able to see, or to refuse, what is moved in is not decided. |
 | Who may change a role? | A grant gives no more than its maker holds on the atom of its list (W16), when it is made. A role is an atom too: whoever may edit a role (which only an administrator can hand out, roles being in `system`) can add a permission to it after it was granted, and every grant of that role then gives it. Whether a role should be changed only by the administrators, or a change of a role asked of every list that names it, is not decided. |
+| When are ended sessions forgotten? | A8 says an ended session is remembered for 90 days, so that it is answered `session.ended`, not `session.unknown`. Nothing takes them away yet: they stay until their user is removed. A sweep of what ended longer ago than that comes with the requests that let a user see and end what is theirs (A30). |
+| How many sessions may a user have? | As many as it signs in: each is an atom, and switching the user off or removing it walks them all in one transaction. A limit, or ending the oldest past one, comes with seeing and ending what is yours (A30). |
 | Search | The old API has a where-language over name, type, id and path. Nothing over the content of a doc. |
 | Who is the creator of the seed atoms? | The old tool sets `created_by` to root after loading. |
 | What does Atom ask of a flow it runs? | How it is started, how it says it is alive, how it is called inside the host, as a worker, as a process. With the Flownet side. |
