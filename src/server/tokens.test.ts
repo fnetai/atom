@@ -442,6 +442,15 @@ describe("server: tokens for programs", () => {
     }
     expect(kernel.get(user)!.doc).toEqual(doc);
     expect(kernel.get(settings.id)!.doc).toEqual(settings.doc);
+    // Nor by moving it, and removing where it was put: it is kept where the seed puts it, for anyone (W17).
+    const box = await ask("POST", "/api/v1/atoms", { token, body: { parent_id: kernel.child(kernel.byUrn("userdirs")!.id, ids.admin!)!.id, doc: { name: "box", type: "atom.folder" } } });
+    expect(box.status).toBe(201);
+    for (const asked of [{ token }, { session: admin }]) {
+      expect(await ask("POST", `/api/v1/atoms/${settings.id}/move`, { ...asked, body: { parent_id: box.body.id } })).toMatchObject({ status: 409, body: { error: "atom.kept" } });
+    }
+    expect(await ask("DELETE", `/api/v1/atoms/${settings.id}`, { session: admin })).toMatchObject({ status: 409, body: { error: "atom.kept" } });
+    expect(kernel.byUrn("settings/sign-in")!.parent_id).toBe(settings.parent_id);
+    expect((await ask("DELETE", `/api/v1/atoms/${box.body.id}`, { session: admin })).status).toBe(200);
     // What else it may change of a user, it changes.
     const changed = await ask("PATCH", `/api/v1/atoms/${user}`, { token, body: { doc: { ...doc, note: "by the build" } } });
     expect(changed.status).toBe(200);

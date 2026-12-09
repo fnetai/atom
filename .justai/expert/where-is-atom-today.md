@@ -14,8 +14,8 @@ summary: |
   flows, orchestration, interface.
 
 queries:
-  - "Can a program use Atom yet?"
   # Questions
+  - "Can a program use Atom yet?"
   - "What exists of Atom today?"
   - "Can I install Atom?"
   - "Is there a server in the Atom repo?"

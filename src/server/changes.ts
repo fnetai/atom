@@ -28,6 +28,8 @@ const MEMBER = "atom.group.member";
 /** W17: the folders of the seed, and what the administrators rest on, by their urns. */
 const KEPT = [
   "system", "users", "groups", "roles", "permissions", "rbac", "types", "services", "apps", "userdirs", "settings",
+  // A34, A44: which ways are on, and the numbers of sessions: changed in place, never moved or removed.
+  "settings/sign-in",
   "sign-in", "sessions", "tokens", "idps",
   "group/administrators", "group/administrators/members", "role/owner",
   // A1 to A3 rest on these: who the guest is, who root is, and the groups of who is signed in.
