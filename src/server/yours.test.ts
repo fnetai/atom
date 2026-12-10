@@ -3,7 +3,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
-import { hashOf, keepPassword, makeSession, passwordOf, SESSIONS_AT_MOST } from "./accounts";
+import { hashOf, keepPassword, passwordOf } from "./store/passwords";
+import { makeSession, SESSIONS_AT_MOST } from "./store/sessions";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";

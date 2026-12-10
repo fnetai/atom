@@ -151,15 +151,15 @@ its default and the relying party of passkeys (where providers send a user back 
 them); of A43 where Atom may listen, and that plain `http` from elsewhere takes tokens and
 no session. A user made, changed or removed by a request about atoms keeps A3, A5 and A48
 to A50 (`changes.ts`): its membership of `authenticated`, its directory and the grants in
-its list. Setting up and signing in with a password are built (`signin.ts`, `accounts.ts`,
+its list. Setting up and signing in with a password are built (`signin/`, `store/`,
 `throttle.ts`): A1, A4, A6 to A15, A17, A38, A39, A53, A43 in part, A44 for
 passwords, and of A27 to A30 what is of passwords, sessions and tokens
-(`yours.ts`). Tokens for programs
-are built (`accounts.ts`, `asker.ts`, `yours.ts`): A31 to A34 and A54. The second step is
-built (`steps.ts`, `signin.ts`, `yours.ts`, `accounts.ts`, `secrets.ts`): A21 but for
+(`yours/`). Tokens for programs
+are built (`store/`, `asker.ts`, `yours/`): A31 to A34 and A54. The second step is
+built (`steps.ts`, `signin/`, `yours/`, `store/`, `secrets.ts`): A21 but for
 passkeys, A22, of A27 and A44 what is of the second step, and of A36 the sealing of an
-app's secret. A16 is built but for providers (`signin.ts`, `yours.ts`).
-Passkeys are built (`passkeys.ts`, `cbor.ts`, `signin.ts`, `yours.ts`): A18 to A20, and
+app's secret. A16 is built but for providers (`signin/`, `yours/`).
+Passkeys are built (`passkeys.ts`, `cbor.ts`, `signin/`, `yours/`): A18 to A20, and
 of A15, A16, A21, A43 and A44 what is of passkeys. Providers are designed, not built; of A43, what plain `http` from elsewhere
 refuses is built. How to start it is in `../how-do-i-start-atom.md`.
 

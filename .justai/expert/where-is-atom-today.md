@@ -55,10 +55,10 @@ queries:
 | The kernel: atoms, hierarchy, move, the seed, permissions, on a store in the process (`src/kernel/`) | exists; all 60 rules pass on it, on macOS and on Linux, and the targets are met with a million atoms (`how-is-the-kernel-made.md`) |
 | The server: start settings, the key of the installation, where it listens and whom it answers, `/health` (`src/server/`) | exists: A37, A40, A41, A45, A47, A52, W5, W13, W19 and W22 pass on it, and A42 and A43 in part, on macOS and on Linux (`how-do-i-start-atom.md`) |
 | The requests about atoms: an atom, its children, the roots, a subtree, `can`; create, update, move, remove (`src/server/atoms.ts`, `changes.ts`) | exist, asked by the user of a token or of a session, or by the guest (`contract/the-api.md`) |
-| Sign-in: setting up, passwords, sessions, signing out, forged requests, a browser's mark against a name held out, seeing and ending what is yours (`src/server/signin.ts`, `yours.ts`) | exists (`contract/who-is-asking.md`) |
-| Tokens for programs: made with proof, seen, ended, and limited to the permissions and atoms they name (`src/server/accounts.ts`, `asker.ts`, `yours.ts`) | exists (`contract/who-is-asking.md`, A31 to A34, A54) |
-| Sign-in: the second step, an authenticator app and recovery codes (`src/server/steps.ts`, `signin.ts`, `yours.ts`) | exists (`contract/who-is-asking.md`, A21, A22; an administrator who lost it is let back in from this machine, A55) |
-| Sign-in: passkeys, ES256, EdDSA and RS256, without a name and without a password (`src/server/passkeys.ts`, `cbor.ts`, `signin.ts`, `yours.ts`) | exists (`contract/who-is-asking.md`, A18 to A20) |
+| Sign-in: setting up, passwords, sessions, signing out, forged requests, a browser's mark against a name held out, seeing and ending what is yours (`src/server/signin/`, `yours/`) | exists (`contract/who-is-asking.md`) |
+| Tokens for programs: made with proof, seen, ended, and limited to the permissions and atoms they name (`src/server/store/`, `asker.ts`, `yours/`) | exists (`contract/who-is-asking.md`, A31 to A34, A54) |
+| Sign-in: the second step, an authenticator app and recovery codes (`src/server/steps.ts`, `signin/`, `yours/`) | exists (`contract/who-is-asking.md`, A21, A22; an administrator who lost it is let back in from this machine, A55) |
+| Sign-in: passkeys, ES256, EdDSA and RS256, without a name and without a password (`src/server/passkeys.ts`, `cbor.ts`, `signin/`, `yours/`) | exists (`contract/who-is-asking.md`, A18 to A20) |
 | Sign-in: providers | designed as rules, not built |
 | Everything after | not yet |
 

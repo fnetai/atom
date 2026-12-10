@@ -7,7 +7,7 @@
 import { AtomError, type Atom, type AtomChange, type Id, type JsonObject, type NewAtom } from "../../contract/model";
 import { LOOK_AT_MOST, type Kernel } from "../kernel/kernel";
 import { may, type Asker } from "./asker";
-import { endAllOf, forgetUser } from "./accounts";
+import { endAllOf, forgetUser } from "./store/users";
 import { out, readable, shown, type AskerOf } from "./atoms";
 import { answer, failure, STATUS, type Params, type Routes } from "./serve";
 

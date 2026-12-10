@@ -1,0 +1,76 @@
+// Who asks a request (A1, W10, W15): a token, a session, or the guest.
+
+import { AtomError } from "../../../contract/model";
+import { type Asker, guest } from "../asker";
+import { readable } from "../atoms";
+import { guardOf } from "../secrets";
+import { answer } from "../serve";
+import { endSession, sessionOf, used } from "../store/sessions";
+import { endToken, tokenOf } from "../store/tokens";
+import { cookieOf, type Gate, overPlainHttp } from "./gate";
+
+/**
+ * A1, W10: who asks. A bearer token first, and then the cookie is not read; else the session
+ * cookie; else the guest. A token or a session that ended or is unknown is answered so, never
+ * as the guest.
+ */
+export function askerOf(gate: Gate, req: Request): Asker {
+  const authorization = req.headers.get("authorization") ?? "";
+  if (/^bearer\s/i.test(authorization)) return bearer(gate, authorization.replace(/^bearer\s+/i, "").trim());
+  const token = cookieOf(req, gate.cookie);
+  if (token === null) return guest(gate.kernel);
+  // A43: over plain http from elsewhere only tokens are taken; a session's cookie would cross the network as it is.
+  if (overPlainHttp(gate, req)) throw new AtomError("sign_in.way_off");
+  const found = gate.kernel.reading(() => sessionOf(gate.kernel, token));
+  if (found.state === "unknown") throw new AtomError("session.unknown");
+  if (found.state === "ended") {
+    const off = found.session;
+    if (off !== undefined) gate.kernel.transaction(() => endSession(gate.kernel, off, "switched off"));
+    throw new AtomError("session.ended");
+  }
+  gate.kernel.transaction(() => used(gate.kernel, found.session));
+  return { user: found.user.id, how: "session", session: found.digest };
+}
+
+/** A31 to A33: the user of a token, with what the token may do. */
+function bearer(gate: Gate, text: string): Asker {
+  const { kernel } = gate;
+  const found = kernel.reading(() => tokenOf(kernel, text));
+  if (found.state === "unknown") throw new AtomError("token.unknown");
+  if (found.state === "ended") {
+    const off = found.token;
+    if (off !== undefined) kernel.transaction(() => endToken(kernel, off, "switched off"));
+    throw new AtomError("token.ended");
+  }
+  kernel.transaction(() => used(kernel, found.token));
+  const { permissions, atoms } = found.token.doc;
+  return {
+    user: found.user.id,
+    how: "token",
+    scope: { token: found.token.id, permissions: Array.isArray(permissions) ? permissions.map(String) : [], atoms: Array.isArray(atoms) ? atoms.map(String) : null },
+  };
+}
+
+/**
+ * W15: who asks; with a session, how it began and when it ends at the latest, and its guard
+ * (W11); with a token, its name, its end, its permissions, and the atoms it is bound to, by
+ * name only where the user may read them now.
+ */
+export function me(gate: Gate, asker: Asker): Response {
+  const { kernel } = gate;
+  const user = kernel.get(asker.user);
+  const base = { user: { id: asker.user, name: user?.name ?? null }, guest: asker.how === "guest" };
+  const scope = asker.scope;
+  if (scope !== undefined) {
+    const token = kernel.get(scope.token)!;
+    const reader: Asker = { user: asker.user, how: "session" };
+    const atoms = scope.atoms?.map(id => {
+      const atom = readable(kernel, reader, kernel.get(id));
+      return atom === null ? { id } : { id, name: atom.name };
+    }) ?? null;
+    return answer({ ...base, token: { id: token.id, name: token.doc.label, ends: token.doc.ends, permissions: scope.permissions, atoms } });
+  }
+  if (asker.how !== "session") return answer(base);
+  const session = gate.kernel.byUrn(`session/${asker.session}`);
+  return answer({ ...base, session: { began: session?.doc.began, ends: session?.doc.ends, how: session?.doc.how }, guard: guardOf(gate.key, asker.session!) });
+}
