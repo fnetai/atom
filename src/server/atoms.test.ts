@@ -324,7 +324,12 @@ describe("server: the requests about atoms that read", () => {
       const toSignedIn = kernel.create({ parent_id: list.id, doc: { name: kernel.byUrn("group/authenticated")!.id, type: "atom.rbac.group", role_id: reading } });
       expect((await json(`/api/v1/atoms/${shared.id}`)).status).toBe(404);
       kernel.remove(toSignedIn.id);
-      kernel.create({ parent_id: list.id, doc: { name: kernel.byUrn("group/unauthenticated")!.id, type: "atom.rbac.group", role_id: reading } });
+      const toUnauthenticated = kernel.create({ parent_id: list.id, doc: { name: kernel.byUrn("group/unauthenticated")!.id, type: "atom.rbac.group", role_id: reading } });
+      expect(await json(`/api/v1/atoms/${shared.id}`)).toMatchObject({ status: 200, body: { id: shared.id } });
+      // A grant to the guest itself makes it public too.
+      kernel.remove(toUnauthenticated.id);
+      expect((await json(`/api/v1/atoms/${shared.id}`)).status).toBe(404);
+      kernel.create({ parent_id: list.id, doc: { name: kernel.byUrn("user/guest")!.id, type: "atom.rbac.user", role_id: reading } });
       expect(await json(`/api/v1/atoms/${shared.id}`)).toMatchObject({ status: 200, body: { id: shared.id } });
     } finally {
       kernel.remove(list.id);

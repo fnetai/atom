@@ -573,7 +573,8 @@ describe("server: the setup code of a store in a file", () => {
     const atom = await start(readSettings({ ...env, ATOM_LISTEN: "127.0.0.1", ATOM_PLAIN_HTTP: "yes", ATOM_FRONT: "127.0.0.1" }), log);
     const code = readFileSync(`${env.ATOM_STORE}.setup`, "utf8").trim();
     const elsewhere = { "x-forwarded-for": "192.0.2.50" };
-    expect([(await post(atom.port, "/api/v1/setup", { code, name: "root", password: PASSWORD }, elsewhere)).status]).toEqual([403]);
+    const setupAway = await post(atom.port, "/api/v1/setup", { code, name: "root", password: PASSWORD }, elsewhere);
+    expect([setupAway.status, await setupAway.json()]).toEqual([403, { error: "sign_in.way_off" }]);
     expect((await post(atom.port, "/api/v1/setup", { code, name: "root", password: PASSWORD })).status).toBe(201);
     const away = await post(atom.port, "/api/v1/sign-in/password", { name: "root", password: PASSWORD }, elsewhere);
     expect([away.status, await away.json()]).toEqual([403, { error: "sign_in.way_off" }]);
@@ -723,5 +724,21 @@ describe("server: the setup code of a store in a file", () => {
     expect(existsSync(`${env.ATOM_STORE}.setup`)).toBe(false);
     expect(lines.some(line => line.includes("nothing is given"))).toBe(true);
     await atom.stop();
+  });
+
+  test("A35 no name typed into a sign-in that failed, and no password, is in a log or a failure", async () => {
+    const before = lines.length;
+    const name = "a-name-nobody-has@atom.test";
+    const password = "a password typed wrong";
+    const refused = await ask("POST", "/api/v1/sign-in/password", { body: { name, password } });
+    expect(refused.status).toBe(401);
+    expect(JSON.stringify(refused.body)).not.toContain(name);
+    expect(JSON.stringify(refused.body)).not.toContain(password);
+    const wrong = await ask("POST", "/api/v1/sign-in/password", { body: { name: "first@atom.test", password } });
+    expect(JSON.stringify(wrong.body)).not.toContain(password);
+    const logged = lines.slice(before).join("\n");
+    expect(logged).not.toContain(name);
+    expect(logged).not.toContain(password);
+    expect(logged).not.toContain("first@atom.test");
   });
 });

@@ -156,8 +156,8 @@ The rules are here first, and their tests come with the code (`how-is-a-change-m
 They are written against the server, not against `Model`: a test starts Atom and asks it by
 HTTP, as a browser or a program would. Built so far, and tested in `src/server/*.test.ts`:
 how Atom starts and whom it answers, A37, A40, A41, A45, A47, A52 and A55; of A42 the origin and
-its default, the relying party of passkeys, and where providers send a user back; of A43 where Atom may listen, and that plain `http` from elsewhere takes tokens and
-no session. A user made, changed or removed by a request about atoms keeps A3, A5 and A48
+its default, the relying party of passkeys, and where providers send a user back; A43: where Atom may listen, and that plain `http` from elsewhere takes tokens and no
+session (passwords, the setup code, the second step, passkeys and providers are off there). A user made, changed or removed by a request about atoms keeps A3, A5 and A48
 to A50 (`changes.ts`): its membership of `authenticated`, its directory and the grants in
 its list. Setting up and signing in with a password are built (`signin/`, `store/`,
 `throttle.ts`): A1, A4, A6 to A15, A17, A38, A39, A53, A44 for
