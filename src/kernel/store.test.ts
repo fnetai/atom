@@ -77,6 +77,8 @@ async function started<T>(file: string, args: string[], env: Record<string, stri
 interface Timed {
   began: number;
   ended: number;
+  /** When it had its turns, for one that goes on for a while. */
+  turned?: number | null;
 }
 
 /**
@@ -84,13 +86,27 @@ interface Timed {
  * A test of what happens at the same time says nothing unless it did happen at the same
  * time: this fails when they did not all meet. Those that write again and again rest a
  * millisecond after each write, so that each of them gets its turns however slow the
- * machine is; what a test then asks is that each had its turns (TURNS), not how many more.
+ * machine is; one that a pause of the machine kept from them goes on past its time, and the
+ * others with it, until all have had them, and each had them while all were still going. What a
+ * test then asks is that each had its turns (TURNS), not how many more.
  */
 async function together<T extends Timed[]>(file: string, ...each: string[][]): Promise<T> {
   const at = String(Date.now() + 1500);
-  const results = (await Promise.all(each.map(args => started<Timed>(file, args, { ATOM_CONTEND_AT: at, ATOM_CONTEND_REST: "1" })))) as T;
-  expect(Math.min(...results.map(one => one.ended))).toBeGreaterThan(Math.max(...results.map(one => one.began)));
-  return results;
+  const met = mkdtempSync(join(tmpdir(), "atom-met-"));
+  try {
+    const env = { ATOM_CONTEND_AT: at, ATOM_CONTEND_REST: "1", ATOM_CONTEND_TURNS: String(TURNS), ATOM_CONTEND_MET: met, ATOM_CONTEND_OF: String(each.length) };
+    const results = (await Promise.all(each.map(args => started<Timed>(file, args, env)))) as T;
+    expect(Math.min(...results.map(one => one.ended))).toBeGreaterThan(Math.max(...results.map(one => one.began)));
+    // Those that go on for a while had their turns while every other was still going.
+    const turned = results.map(one => one.turned).filter(at => at !== undefined);
+    if (turned.length > 0) {
+      expect(turned.every(at => typeof at === "number")).toBe(true);
+      expect(Math.max(...(turned as number[]))).toBeLessThanOrEqual(Math.min(...results.map(one => one.ended)));
+    }
+    return results;
+  } finally {
+    rmSync(met, { recursive: true, force: true });
+  }
 }
 
 /**
