@@ -484,19 +484,19 @@ describe("server: what is yours", () => {
       }
       // With a link to a provider there is, providers alone are enough.
       const { keepLink } = await import("./store/providers");
-      const google = kernel.create({ parent_id: kernel.byUrn("idps")!.id, doc: { name: "a-provider", type: "atom.idp", label: "A provider", issuer: "https://idp.example.org", client_id: "c", admits: "nobody" } });
-      const link = kernel.transaction(() => keepLink(kernel, ids.admin!, google, "https://idp.example.org", "admin-subject", null));
+      const idp = kernel.create({ parent_id: kernel.byUrn("idps")!.id, doc: { name: "a-provider", type: "atom.idp", label: "A provider", issuer: "https://idp.example.org", client_id: "c", admits: "nobody" } });
+      const link = kernel.transaction(() => keepLink(kernel, ids.admin!, idp, "https://idp.example.org", "admin-subject", null));
       try {
         expect((await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { password: false, passkey: false }, current: ADMIN_PASSWORD } })).body.ways).toEqual({ password: false, passkey: false, totp: true, provider: true });
         // A44: what is turned off is off at once.
         expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "user@atom.test", password: PASSWORD } })).body.error).toBe("sign_in.way_off");
         // A link to a provider that is no longer there is no way.
         expect((await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { password: true, passkey: true }, current: ADMIN_PASSWORD } })).status).toBe(200);
-        kernel.remove(google.id);
+        kernel.remove(idp.id);
         expect((await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { password: false, passkey: false }, current: ADMIN_PASSWORD } })).body.error).toBe("input.invalid");
       } finally {
         kernel.remove(link.id);
-        if (kernel.get(google.id) !== null) kernel.remove(google.id);
+        if (kernel.get(idp.id) !== null) kernel.remove(idp.id);
       }
     } finally {
       kernel.update(settings.id, { doc: before });
