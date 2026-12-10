@@ -3,6 +3,7 @@ import { hierarchyRules } from "./rules/hierarchy";
 import { permissionRules } from "./rules/permissions";
 import { recordRules } from "./rules/record";
 import { snapshotRules } from "./rules/snapshot";
+import { typeRules } from "./rules/types";
 
 export * from "./model";
 export type { Subject } from "./rule";
@@ -13,4 +14,5 @@ export function contract(subject: Subject) {
   hierarchyRules(subject);
   snapshotRules(subject);
   permissionRules(subject);
+  typeRules(subject);
 }

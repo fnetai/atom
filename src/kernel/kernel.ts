@@ -76,6 +76,13 @@ interface Place {
 /** What the roots are children of, where the store needs a value. Also what every name comes after. */
 const ROOTS = "";
 
+/** T14: how many a read of the types asks for: a whole number from 1 to 1,000, the most a count may say (T7). */
+export const TYPE_READS_AT_MOST = 1000;
+function counted(n: unknown): number {
+  if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > TYPE_READS_AT_MOST) throw new AtomError("input.invalid", `a whole number from 1 to ${TYPE_READS_AT_MOST}`);
+  return n;
+}
+
 /**
  * P11: how many children one answer of `childrenAs` or `subtreeAs` looks at before it answers with what it
  * has. A user who may see little of a large folder gets short pages, not a long wait.
@@ -161,6 +168,8 @@ export const STATEMENTS = {
   grantsOfKind: "select name from atom where coalesce(parent_id, '') = ?1 and type = ?2 order by name limit ?3",
   // P13: the child of ?1 of the type ?2 that has ?3 others of that type before it, when there are so many.
   nthOfKind: "select name from atom where coalesce(parent_id, '') = ?1 and type = ?2 order by name limit 1 offset ?3",
+  nthOfType: "select 1 as one from atom indexed by atom_ix_type where type = ?1 limit 1 offset ?2",
+  nextChildType: "select type from atom indexed by atom_ix_kind where coalesce(parent_id, '') = ?1 and type > ?2 order by coalesce(parent_id, ''), type limit 1",
   kid: "select id, type from atom where coalesce(parent_id, '') = ? and name = ?",
   has: "select 1 as yes from atom where coalesce(parent_id, '') = ? and name = ? and type = ?",
   setting: "select value from store where name = ?",
@@ -208,6 +217,8 @@ export class Kernel {
   readonly #grant: Statement<{ doc: string }, [string, string, string]>;
   readonly #grantsOfKind: Statement<{ name: string }, [string, string, number]>;
   readonly #nthOfKind: Statement<{ name: string }, [string, string, number]>;
+  readonly #nthOfType: Statement<{ one: number }, [string, number]>;
+  readonly #nextChildType: Statement<{ type: string }, [string, string]>;
   readonly #kid: Statement<{ id: string; type: string }, [string, string]>;
   readonly #has: Statement<{ yes: number }, [string, string, string]>;
 
@@ -243,6 +254,8 @@ export class Kernel {
     this.#grant = db.prepare(STATEMENTS.grant);
     this.#grantsOfKind = db.prepare(STATEMENTS.grantsOfKind);
     this.#nthOfKind = db.prepare(STATEMENTS.nthOfKind);
+    this.#nthOfType = db.prepare(STATEMENTS.nthOfType);
+    this.#nextChildType = db.prepare(STATEMENTS.nextChildType);
     this.#kid = db.prepare(STATEMENTS.kid);
     this.#has = db.prepare(STATEMENTS.has);
 
@@ -540,6 +553,27 @@ export class Kernel {
       if (!atom || !who) return [];
       const { lower, upper } = below(atom.path);
       return this.#listedBelow.all(who.lists, atom.path, lower, upper, limit).map(list => list.name);
+    });
+  }
+
+  /** T14: whether the store holds at least `n` atoms of this type, read from the index of types up to the nth. */
+  ofTypeAtLeast(type: string, n: number): boolean {
+    return this.#reading(() => this.#nthOfType.get(text(type, "type"), counted(n) - 1) !== null);
+  }
+
+  /** T14: whether the parent (null: the roots) holds at least `n` children of this type. */
+  childrenOfTypeAtLeast(parent_id: Id | null, type: string, n: number): boolean {
+    return this.#reading(() => this.#nthOfKind.get(textOrNull(parent_id, "parent_id") ?? ROOTS, text(type, "type"), counted(n) - 1) !== null);
+  }
+
+  /** T14: the types of the parent's children (null: the roots), each once, in order, at most `limit`: one search for each. */
+  typesOfChildren(parent_id: Id | null, limit: number): string[] {
+    return this.#reading(() => {
+      const parent = textOrNull(parent_id, "parent_id") ?? ROOTS;
+      const most = counted(limit);
+      const types: string[] = [];
+      for (let next = this.#nextChildType.get(parent, ""); next !== null && types.length < most; next = this.#nextChildType.get(parent, next.type)) types.push(next.type);
+      return types;
     });
   }
 
@@ -1105,6 +1139,9 @@ export function asModel(kernel: Kernel): Model {
     can: async (user_id, permission, atom_id) => kernel.can(user_id, permission, atom_id),
     governing: async atom_id => kernel.governing(atom_id),
     listedBelow: async (atom_id, limit) => kernel.listedBelow(atom_id, limit),
+    ofTypeAtLeast: async (type, n) => kernel.ofTypeAtLeast(type, n),
+    childrenOfTypeAtLeast: async (parent_id, type, n) => kernel.childrenOfTypeAtLeast(parent_id, type, n),
+    typesOfChildren: async (parent_id, limit) => kernel.typesOfChildren(parent_id, limit),
     childrenAs: async (user_id, permission, parent_id, page, also) => kernel.childrenAs(user_id, permission, parent_id, page, also),
     subtreeAs: async (user_id, permission, id, page, also, closing) => kernel.subtreeAs(user_id, permission, id, page, also, closing),
     close: async () => kernel.close(),

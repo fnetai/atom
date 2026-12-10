@@ -55,7 +55,7 @@ queries:
   - "store table mark_key"
   - "key_fingerprint keyFingerprint setKeyFingerprint"
   - "governing listedBelow"
-  - "atom_ix_sibling atom_ix_path atom_ix_urn_one atom_ix_kind"
+  - "atom_ix_sibling atom_ix_path atom_ix_urn_one atom_ix_kind atom_ix_type"
   - "src/kernel/testing/contend.ts"
   - "bench/targets.ts"
   - "durability full normal"
@@ -144,10 +144,12 @@ key of the installation (`key_fingerprint`, A45; `keyFingerprint` and `setKeyFin
 An upgrade copy keeps the fingerprint and not the mark key (ST15), so that a store put back
 from a copy still knows which key is its own.
 
-Four indexes, all derived (ST3): one name among the children of one parent
+Five indexes, all derived (ST3): one name among the children of one parent
 (`atom_ix_sibling`, which also lists children in the order of their names), the path
 (`atom_ix_path`), one atom to a urn (`atom_ix_urn_one`), and the children of one parent that
-are of one type (`atom_ix_kind`, for the grants to groups of a grant list). The kernel
+are of one type (`atom_ix_kind`, for the grants to groups of a grant list, and the types of
+a parent's children, T14), and the atoms of one type over the whole store (`atom_ix_type`,
+for the counts of the types, T7, T10, T14). The kernel
 checks the rules itself, inside the transaction that writes; the unique indexes stand
 behind those checks.
 

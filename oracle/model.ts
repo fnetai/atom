@@ -202,6 +202,27 @@ export function openOracle(url: string): Model {
       throw new Error("the old Atom does not list the atoms with a grant list below one (P22)");
     },
 
+    async ofTypeAtLeast(type, n) {
+      const rows = await sql`select 1 from atom where type = ${type} limit 1 offset ${n - 1}`;
+      return rows.length > 0;
+    },
+
+    async childrenOfTypeAtLeast(parent_id, type, n) {
+      const rows =
+        parent_id === null
+          ? await sql`select 1 from atom where parent_id is null and type = ${type} limit 1 offset ${n - 1}`
+          : await sql`select 1 from atom where parent_id = ${parent_id} and type = ${type} limit 1 offset ${n - 1}`;
+      return rows.length > 0;
+    },
+
+    async typesOfChildren(parent_id, limit) {
+      const rows: { type: string }[] =
+        parent_id === null
+          ? await sql`select distinct type collate "C" as type from atom where parent_id is null order by 1 limit ${limit}`
+          : await sql`select distinct type collate "C" as type from atom where parent_id = ${parent_id} order by 1 limit ${limit}`;
+      return rows.map(row => row.type);
+    },
+
     async subtreeAs() {
       // P20 is a rule of kind new: the old Atom has no such question.
       throw new Error("the old Atom does not list a subtree as a user (P20)");
