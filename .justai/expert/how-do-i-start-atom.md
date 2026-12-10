@@ -302,7 +302,7 @@ without its name would rename it, which Atom keeps from happening).
 
 Then, in this order:
 
-1. Register Atom as a client at the provider, with any address to send users back to for
+1. Register Atom as a client at the provider (at Google, a client of type Web application), with any address to send users back to for
    now, and take its client id and secret.
 2. `POST /api/v1/sign-in/providers` with `{ "name", "label", "issuer", "client_id",
    "client_secret", "admits", "current", "code" }` (`code` only for an administrator with a
