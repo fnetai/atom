@@ -3,7 +3,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
-import { makeToken, TOKENS_AT_MOST } from "./accounts";
+import { makeToken, TOKENS_AT_MOST } from "./store/tokens";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";

@@ -139,18 +139,18 @@ Built so far, in `src/server/`:
   its urn; the children, the roots and a subtree as the user; `can` (W1 to W4, W7, W8's
   `ETag`, W14).
 - Setting up, signing in with a password, signing out, and who asks by a session
-  (`signin.ts`): W10 to W12, W15 (with a session its `session` and its `guard`, with a token
+  (`signin/`): W10 to W12, W15 (with a session its `session` and its `guard`, with a token
   its `token`).
 - One's sessions, tokens and ways, a new password, and another user's sign-in for the
-  administrators (`yours.ts`): `/api/v1/me/sessions`, `/me/tokens`, `/me/ways`, the second
+  administrators (`yours/`): `/api/v1/me/sessions`, `/me/tokens`, `/me/ways`, the second
   step (`/me/ways/app`, `/me/ways/app/confirm`, `/me/ways/recovery`, `/me/ways/:id`) and
   passkeys (`/me/ways/passkey/options`, `/me/ways/passkey`),
   `/me/password`, `/api/v1/users/:id/sign-in`, `/users/:id/sessions`, `/users/:id/tokens`,
   `/users/:id/password`, `/users/:id/ways/:way`.
 - The second step of signing in, `/api/v1/sign-in/step`, and signing in with a passkey,
-  `/api/v1/sign-in/passkey/challenge` and `/api/v1/sign-in/passkey` (`signin.ts`,
+  `/api/v1/sign-in/passkey/challenge` and `/api/v1/sign-in/passkey` (`signin/`,
   `passkeys.ts`, A18 to A22).
-- Who asks by a token (`signin.ts`, `accounts.ts`), and what it may do on every request
+- Who asks by a token (`signin/`, `store/`), and what it may do on every request
   that asks a permission (`asker.ts`, A33).
 - The requests about atoms that change something (`changes.ts`): create, update, move,
   remove, each in one transaction with what it asks (W2 to W6, W8, W9, W14, W16 to W18, W21, and of

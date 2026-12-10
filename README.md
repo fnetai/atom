@@ -16,9 +16,9 @@ inside it. It is written for [Bun](https://bun.com), on what Bun brings and noth
 | The contract: what Atom does, as rules with tests | here: [.justai/expert/contract](.justai/expert/contract/the-contract-of-atom.md) |
 | The kernel: atoms, hierarchy, permissions, on a store in the same process | here: `src/kernel/` ([how it is made](.justai/expert/how-is-the-kernel-made.md)) |
 | The server: start settings, the key of the installation, whom it answers, `/health` | here: `src/server/` ([how to start it](.justai/expert/how-do-i-start-atom.md)) |
-| The requests about atoms, reading and changing, asked by the user of a session or by the guest | here: `src/server/atoms.ts`, `changes.ts` ([the API](.justai/expert/contract/the-api.md)) |
-| Setting up and signing in with a password, sessions, forged requests | here: `src/server/signin.ts` ([who is asking](.justai/expert/contract/who-is-asking.md)) |
-| Passkeys, the second step, providers, tokens, types, the registry, the gateway, running flows | next |
+| The requests about atoms, reading and changing, asked by the user of a session or a token, or by the guest | here: `src/server/atoms.ts`, `changes.ts` ([the API](.justai/expert/contract/the-api.md)) |
+| Signing in: setting up, passwords, sessions, the second step, passkeys, tokens for programs | here: `src/server/signin/`, `yours/`, `store/` ([who is asking](.justai/expert/contract/who-is-asking.md)) |
+| OpenID providers, types, the registry, the gateway, running flows | next |
 
 ## Working on it
 

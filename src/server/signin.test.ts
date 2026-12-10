@@ -11,7 +11,8 @@ import { Kernel } from "../kernel/kernel";
 import { keyed } from "./secrets";
 import { addressFrom, type Log } from "./serve";
 import { readSettings } from "./settings";
-import { cookieNameOf, markCookieOf, recoveryStamp } from "./signin";
+import { cookieNameOf, markCookieOf } from "./signin/gate";
+import { recoveryStamp } from "./signin/setup";
 import { start, type Started } from "./start";
 import { addressKey, AtOnce, COUNTED_AT_MOST, Counted, triesOf } from "./throttle";
 
@@ -108,7 +109,7 @@ describe("server: signing in", () => {
   });
 
   test("A12 a password is at least 10 characters and at most 1,024 bytes", async () => {
-    const { checkPassword } = await import("./accounts");
+    const { checkPassword } = await import("./store/passwords");
     expect(() => checkPassword("123456789")).toThrow("password.invalid");
     expect(() => checkPassword("é".repeat(513))).toThrow("password.invalid");
     expect(checkPassword("😀".repeat(10))).toBe("😀".repeat(10));
@@ -154,7 +155,7 @@ describe("server: signing in", () => {
     for (const answer of fresh) expect(answer).toMatchObject({ status: 401, body: { error: "sign_in.refused" }, cookie: null });
     // A hash that cannot be read, as of a damaged store, is no password that holds.
     const nopw = kernel.child(people.id, "nopassword@atom.test")!;
-    const { folderOf } = await import("./accounts");
+    const { folderOf } = await import("./store/folders");
     const ways = folderOf(kernel, "sign-in", nopw.id, true)!;
     kernel.create({ parent_id: ways.id, doc: { name: "password", type: "atom.user.password", hash: "not a hash" } });
     expect(await ask("POST", "/api/v1/sign-in/password", { body: { name: "nopassword@atom.test", password: PASSWORD } })).toMatchObject({ status: 401, body: { error: "sign_in.refused" } });
@@ -218,7 +219,7 @@ describe("server: signing in", () => {
     const made = await ask("POST", "/api/v1/atoms", { cookie, headers: guard, body: { parent_id: people.id, doc: { name: "second@atom.test", type: "atom.user" } } });
     expect(made.status).toBe(201);
     const second = made.body;
-    const { hashOf, keepPassword } = await import("./accounts");
+    const { hashOf, keepPassword } = await import("./store/passwords");
     const hash = await hashOf(atom.key, PASSWORD);
     kernel.transaction(() => keepPassword(kernel, second.id, hash));
     const theirs = sent((await ask("POST", "/api/v1/sign-in/password", { body: { name: "second@atom.test", password: PASSWORD } })).cookie);
@@ -266,7 +267,7 @@ describe("server: signing in", () => {
   test("A13 the password function runs once whatever fails: no user, no password, switched off, a wrong password", async () => {
     const people = kernel.byUrn("users")!;
     const off = kernel.create({ parent_id: people.id, doc: { name: "off@atom.test", type: "atom.user", off: true } });
-    const { hashOf, keepPassword } = await import("./accounts");
+    const { hashOf, keepPassword } = await import("./store/passwords");
     const hash = await hashOf(atom.key, PASSWORD);
     kernel.transaction(() => keepPassword(kernel, off.id, hash));
     const verify = spyOn(Bun.password, "verify");
