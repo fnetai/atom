@@ -30,6 +30,10 @@ queries:
   - "ways.provider"
   - "Change the settings of sign-in"
   - "PUT /api/v1/sign-in/settings"
+  - "How do I turn off password sign-in?"
+  - "How do I change how long a session lasts?"
+  - "How do I change how many tries before a wait?"
+  - "Turn on OpenID providers"
   - "Add a new request to the server"
   - "Where does a new request go?"
   - "Which function answers /api/v1/me/sessions?"
@@ -295,12 +299,22 @@ ways and sessions at `GET /api/v1/users/:id/sign-in`, ends them with
 own second step) as proof; `DELETE /api/v1/users/:id/ways/:way` removes another's app,
 passkey or provider's link, for one who lost it.
 
+## The settings of sign-in
+
+`GET /api/v1/sign-in/settings` shows which ways are on (`password`, `passkey`, `totp`,
+`provider`), how long a session lasts (`idle_days`, `latest_days`) and how many tries are free
+before a wait (`free`, `first_wait_seconds`, `longest_wait_seconds`). An administrator changes
+them with `PUT /api/v1/sign-in/settings`, sending only what changes and their proof
+(`current`, and `code` with a second step): `{ "session": { "idle_days": 7 }, "current": ... }`.
+A change that would leave that administrator no way of their own to sign in is refused, and
+the settings are changed this way only, not as an atom. The ranges are in
+`contract/the-api.md`; a value out of them answers `input.invalid`.
+
 ## Adding an OpenID provider
 
 Providers are off at the start. An administrator turns them on with
-`PUT /api/v1/sign-in/settings` and `{ "ways": { "provider": true }, "current": ... }` (the
-same request changes the other ways and the numbers of sessions and tries;
-`GET /api/v1/sign-in/settings` shows them).
+`PUT /api/v1/sign-in/settings` and `{ "ways": { "provider": true }, "current": ..., "code": ... }`
+(`code` only with a second step); see "The settings of sign-in" below.
 
 Then, in this order:
 
@@ -352,7 +366,7 @@ up and its store does not answer.
 | `src/server/changes.ts` | the requests about atoms that change something (W2 to W6, W8, W9, W14, W16 to W18, W21, W23) |
 | `src/server/asker.ts` | who asks a request (A1), and what a token lets it do (A33) |
 | `src/server/signin/` | signing in, one module for each way: `gate.ts` (what the process keeps for it, the names of its cookies, where a request comes from: W11, W12, A43), `who.ts` (who asks: A1, W10, W15), `password.ts` (A11 to A17), `step.ts` (A21, A22), `passkey.ts` (A18 to A20), `provider.ts` (A23 to A26), `setup.ts` (A38, A39, A55), `mark.ts` (A16), `session.ts` (a session made and ended: A6, A7, A9, A10), and `routes.ts`, which says which function answers which path |
-| `src/server/yours/` | what is a user's own, and another's for the administrators: `sessions.ts`, `tokens.ts`, `ways.ts`, `password.ts`, `administrators.ts`, `providers.ts` and `settings.ts` (the providers and the settings of sign-in, for the administrators), what they share (`shared.ts`: a session, the user named, the permission on a folder of signing in) and the proof of A27 (`proof.ts`), and `routes.ts` (A16, A18 to A34, A54) |
+| `src/server/yours/` | what is a user's own, and another's for the administrators: `sessions.ts`, `tokens.ts`, `ways.ts`, `password.ts`, `administrators.ts`, `providers.ts` and `settings.ts` (the providers and the settings of sign-in, for the administrators), what they share (`shared.ts`: a session, the user named, the permission on a folder of signing in) and the proof of A27 (`proof.ts`), and `routes.ts` (A16, A18 to A34, A44, A54) |
 | `src/server/store/` | the atoms of signing in, as they are kept: `folders.ts`, `passwords.ts`, `users.ts`, `sessions.ts`, `tokens.ts`, `second-step.ts`, `passkeys.ts`, `providers.ts`; it knows nothing of requests. `store/` is under `signin/` and `yours/`, and `signin/` is under `yours/`: nothing reaches the other way |
 | `src/server/steps.ts` | the second step: codes of an authenticator app, and recovery codes (A21, A22) |
 | `src/server/passkeys.ts`, `src/server/cbor.ts` | what a passkey's device answers, checked as WebAuthn says (A18 to A20) |

@@ -413,7 +413,7 @@ describe("server: what is yours", () => {
     expect(typeof kernel.get(made.at(-1)!)!.doc.ended).toBe("undefined");
   });
 
-  test("A44 A7 A15 A27 W4 the settings of sign-in are seen as in effect, and changed with system.edit on them and proof", async () => {
+  test("A44 A7 A15 A27 A34 A38 W4 W11 the settings of sign-in are seen as in effect, and changed with system.edit on them and proof, keeping a way of the one who changes them", async () => {
     const settings = kernel.byUrn("settings/sign-in")!;
     const before = settings.doc;
     const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
@@ -430,6 +430,7 @@ describe("server: what is yours", () => {
       expect((await ask("PUT", "/api/v1/sign-in/settings", { session: user, body: { ways: { provider: true }, current: PASSWORD } })).body).toEqual({ error: "permission.denied", permission: "system.edit" });
       const token = await ask("POST", "/api/v1/me/tokens", { session: admin, body: { name: "a token", permissions: ["system.get"], current: ADMIN_PASSWORD } });
       expect((await ask("GET", "/api/v1/sign-in/settings", { headers: { authorization: `Bearer ${token.body.token}` } })).body.error).toBe("session.unknown");
+      expect((await ask("PUT", "/api/v1/sign-in/settings", { body: { ways: { provider: true }, current: ADMIN_PASSWORD }, headers: { authorization: `Bearer ${token.body.token}` } })).body.error).toBe("session.unknown");
       // A27: with proof; W11: with the guard.
       expect((await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { provider: true } } })).body.error).toBe("sign_in.again");
       expect((await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { provider: true }, current: ADMIN_PASSWORD }, headers: { "x-atom-guard": "wrong" } })).body.error).toBe("request.forged");
@@ -451,6 +452,9 @@ describe("server: what is yours", () => {
         { session: { idle_days: 1.5 } },
         { tries: { free: -1 } },
         { tries: { first_wait_seconds: 3601 } },
+        { tries: { first_wait_seconds: 0 } },
+        { tries: { longest_wait_seconds: 0 } },
+        { tries: { free: 101 } },
         { tries: { longest_wait_seconds: 86401 } },
         { tries: { first_wait_seconds: 100, longest_wait_seconds: 10 } },
         { tries: [] },
@@ -459,10 +463,41 @@ describe("server: what is yours", () => {
         expect([bad, (await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ...bad, current: ADMIN_PASSWORD } })).body.error]).toEqual([bad, "input.invalid"]);
       }
       expect((await ask("GET", "/api/v1/sign-in/settings", { session: admin })).body).toEqual(changed.body);
-      // One way that signs in alone is enough.
-      expect((await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { password: false, passkey: false }, current: ADMIN_PASSWORD } })).body.ways).toEqual({ password: false, passkey: false, totp: true, provider: true });
-      // A44: what is turned off is off at once.
-      expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "user@atom.test", password: PASSWORD } })).body.error).toBe("sign_in.way_off");
+      const restored = await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { tries: { free: 3, first_wait_seconds: 1, longest_wait_seconds: 900 }, current: ADMIN_PASSWORD } });
+      expect(restored.status).toBe(200);
+      // The edges of the numbers are taken; and passwords alone, which the administrator has, are enough.
+      const edges = await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { passkey: false, provider: false }, session: { idle_days: 1, latest_days: 3650 }, tries: { free: 0, first_wait_seconds: 1, longest_wait_seconds: 1 }, current: ADMIN_PASSWORD } });
+      expect(edges.body).toEqual({ ways: { password: true, passkey: false, totp: true, provider: false }, session: { idle_days: 1, latest_days: 3650 }, tries: { free: 0, first_wait_seconds: 1, longest_wait_seconds: 1 } });
+      // No try is free now: the tries are set back before the next proof is counted.
+      const edged = kernel.byUrn("settings/sign-in")!;
+      kernel.update(edged.id, { doc: { ...edged.doc, tries: { free: 5, first_wait_seconds: 1, longest_wait_seconds: 900 } } });
+      expect((await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { passkey: true, provider: true }, session: { idle_days: 7, latest_days: 90 }, tries: { free: 100, first_wait_seconds: 3600, longest_wait_seconds: 86400 }, current: ADMIN_PASSWORD } })).body.tries).toEqual({ free: 100, first_wait_seconds: 3600, longest_wait_seconds: 86400 });
+      // A44: a way is on only when it is said to be.
+      const now = kernel.byUrn("settings/sign-in")!;
+      kernel.update(now.id, { doc: { ...now.doc, ways: { ...(now.doc.ways as object), passkey: "yes" }, session: { idle_days: 1.5, latest_days: 90 } } });
+      const odd = (await ask("GET", "/api/v1/sign-in/settings", { session: admin })).body;
+      expect([odd.ways.passkey, odd.session.idle_days]).toEqual([false, 14]);
+      kernel.update(now.id, { doc: now.doc });
+      // A38: the one who changes them keeps a way of its own: a switch on that it has no way for does not count.
+      for (const ways of [{ password: false, passkey: false }, { password: false, passkey: true, provider: false }]) {
+        expect([ways, (await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways, current: ADMIN_PASSWORD } })).body.error]).toEqual([ways, "input.invalid"]);
+      }
+      // With a link to a provider there is, providers alone are enough.
+      const { keepLink } = await import("./store/providers");
+      const google = kernel.create({ parent_id: kernel.byUrn("idps")!.id, doc: { name: "a-provider", type: "atom.idp", label: "A provider", issuer: "https://idp.example.org", client_id: "c", admits: "nobody" } });
+      const link = kernel.transaction(() => keepLink(kernel, ids.admin!, google, "https://idp.example.org", "admin-subject", null));
+      try {
+        expect((await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { password: false, passkey: false }, current: ADMIN_PASSWORD } })).body.ways).toEqual({ password: false, passkey: false, totp: true, provider: true });
+        // A44: what is turned off is off at once.
+        expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "user@atom.test", password: PASSWORD } })).body.error).toBe("sign_in.way_off");
+        // A link to a provider that is no longer there is no way.
+        expect((await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { password: true, passkey: true }, current: ADMIN_PASSWORD } })).status).toBe(200);
+        kernel.remove(google.id);
+        expect((await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { password: false, passkey: false }, current: ADMIN_PASSWORD } })).body.error).toBe("input.invalid");
+      } finally {
+        kernel.remove(link.id);
+        if (kernel.get(google.id) !== null) kernel.remove(google.id);
+      }
     } finally {
       kernel.update(settings.id, { doc: before });
     }
