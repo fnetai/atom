@@ -26,7 +26,6 @@ export const seeTheirSignIn = (gate: Gate): Handler => (req, { id }) => {
   });
 };
 
-
 /** A30, W4: another's sessions ended, with system.edit on sessions. */
 export const endTheirSessions = (gate: Gate): Handler => (req, { id }) => {
   const { kernel } = gate;
@@ -39,7 +38,6 @@ export const endTheirSessions = (gate: Gate): Handler => (req, { id }) => {
   return answer({ ended });
 };
 
-
 /** A30, W4: another's tokens ended, with system.edit on tokens. */
 export const endTheirTokens = (gate: Gate): Handler => (req, { id }) => {
   const { kernel } = gate;
@@ -51,7 +49,6 @@ export const endTheirTokens = (gate: Gate): Handler => (req, { id }) => {
   });
   return answer({ ended });
 };
-
 
 /** A21, A18, A27, W4: another's app or passkey removed, with system.edit on sign-in and proof. */
 export const removeTheirWay = (gate: Gate): Handler => async (req, { id, way }) => {
@@ -68,7 +65,6 @@ export const removeTheirWay = (gate: Gate): Handler => async (req, { id, way }) 
   await proven(gate, req, asker.user, body);
   return answer({ removed: kernel.transaction(() => removeWay(kernel, user, way!)) });
 };
-
 
 /** A27, A28, W4: another's password set, with system.edit on sign-in and proof of the one who asks. */
 export const setTheirPassword = (gate: Gate): Handler => async (req, { id }) => {

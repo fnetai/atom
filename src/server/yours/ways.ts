@@ -12,7 +12,7 @@ import { base32, newTotpSecret, totpStep } from "../steps";
 import { folderOf, PASSKEY, PASSWORD, RECOVERY, TOTP } from "../store/folders";
 import { keepPasskey, passkeyIdsOf } from "../store/passkeys";
 import { confirmApp, keepPendingApp, newRecovery, pendingApp, removeSecondStep, secondStepOf } from "../store/second-step";
-import { used } from "../store/sessions";
+
 import { countTry, proven } from "./proof";
 import { withSession } from "./shared";
 
@@ -63,7 +63,6 @@ export const listWays = (gate: Gate): Handler => req => {
   return kernel.reading(() => answer({ ways: waysOf(kernel, asker.user) }));
 };
 
-
 /** A21, A27, A44: an authenticator app, added with proof, to be confirmed by a code of it. */
 export const addApp = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
@@ -80,7 +79,6 @@ export const addApp = (gate: Gate): Handler => async req => {
   const uri = `otpauth://totp/${encodeURIComponent(`${issuer}:${name}`)}?secret=${base32(secret)}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
   return answer({ secret: base32(secret), uri }, 201);
 };
-
 
 /** A21, A22: the app being added confirmed by a code of it; ten recovery codes, shown once. */
 export const confirmOwnApp = (gate: Gate): Handler => async req => {
@@ -103,7 +101,6 @@ export const confirmOwnApp = (gate: Gate): Handler => async req => {
   return answer({ recovery: codes });
 };
 
-
 /** A22, A27: ten new recovery codes, with proof, in place of the old. */
 export const renewRecovery = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
@@ -114,7 +111,6 @@ export const renewRecovery = (gate: Gate): Handler => async req => {
   return answer({ recovery: kernel.transaction(() => newRecovery(kernel, asker.user)) });
 };
 
-
 /** A21, A18, A27: one's app, with its recovery codes, or a passkey, removed with proof. */
 export const removeOwnWay = (gate: Gate): Handler => async (req, { id }) => {
   const { kernel } = gate;
@@ -124,7 +120,6 @@ export const removeOwnWay = (gate: Gate): Handler => async (req, { id }) => {
   await proven(gate, req, asker.user, body);
   return answer({ removed: kernel.transaction(() => removeWay(kernel, asker.user, id!)) });
 };
-
 
 /** A18 to A20, A27: the options of a passkey to add, with proof, for a challenge bound to the user and the session. */
 export const passkeyOptions = (gate: Gate): Handler => async req => {
@@ -147,7 +142,6 @@ export const passkeyOptions = (gate: Gate): Handler => async req => {
     excludeCredentials: existing.map(id => ({ type: "public-key", id })),
   });
 };
-
 
 /** A18, A19: the device's answer to that challenge: a passkey kept. */
 export const addPasskey = (gate: Gate): Handler => async req => {

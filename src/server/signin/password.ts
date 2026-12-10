@@ -14,7 +14,6 @@ import { signedIn } from "./session";
 
 /** A21: a step is taken within five minutes; at most this many wait at once. */
 const STEP_MINUTES = 5;
-
 const WAITING_AT_MOST = 10_000;
 
 /** A21: and at most this many of one user, so that one user does not push out another's. */

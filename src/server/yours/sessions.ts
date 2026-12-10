@@ -5,7 +5,7 @@ import type { Kernel } from "../../kernel/kernel";
 import { answer, type Handler } from "../serve";
 import type { Gate } from "../signin/gate";
 import { everyOne, SESSION } from "../store/folders";
-import { endedAt, endSession, sessionNumbers, used } from "../store/sessions";
+import { endedAt, endSession, sessionNumbers } from "../store/sessions";
 import { clearedCookie, own, withSession } from "./shared";
 import { endTokens } from "./tokens";
 
@@ -42,12 +42,10 @@ export const listSessions = (gate: Gate): Handler => req => {
   return kernel.reading(() => answer({ sessions: sessionsOf(kernel, asker.user, asker.session) }));
 };
 
-
 /** A30: every session but this one; A29: with everywhere, this one too, and every token. */
 export const endSessions = (gate: Gate): Handler => req => {
   const { kernel } = gate;
   const asker = withSession(gate, req, true);
-  // A30: every session but this one; A29: with everywhere, this one too, and every token.
   const everywhere = new URL(req.url).searchParams.get("everywhere") === "yes";
   const ended = kernel.transaction(() => {
     const sessions = endAll(kernel, asker.user, everywhere ? null : asker.session!, everywhere ? "ended everywhere" : "ended by its user");
@@ -55,7 +53,6 @@ export const endSessions = (gate: Gate): Handler => req => {
   });
   return answer(ended, 200, everywhere ? { "Set-Cookie": clearedCookie(gate) } : {});
 };
-
 
 /** A30: one of one's sessions, by its id. */
 export const endOneSession = (gate: Gate): Handler => (req, { id }) => {

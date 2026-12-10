@@ -8,7 +8,7 @@ import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
 import { answer, type Handler } from "../serve";
 import type { Gate } from "../signin/gate";
 import { everyOne, TOKEN } from "../store/folders";
-import { used } from "../store/sessions";
+
 import { endToken, makeToken, TOKEN_DAYS_AT_MOST, tokenEndedAt, type TokenSpec } from "../store/tokens";
 import { proven } from "./proof";
 import { own, withSession } from "./shared";
@@ -69,7 +69,6 @@ export const listTokens = (gate: Gate): Handler => req => {
   return kernel.reading(() => answer({ tokens: tokensOf(kernel, asker.user) }));
 };
 
-
 /** A31 to A33, A27: a token, shown once, with proof of the one who asks. */
 export const makeOwnToken = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
@@ -80,7 +79,6 @@ export const makeOwnToken = (gate: Gate): Handler => async req => {
   const { token, atom } = kernel.transaction(() => makeToken(kernel, asker.user, tokenSpec(kernel, asker, body)));
   return answer({ token, ...shownToken(atom) }, 201);
 };
-
 
 /** A30, A32: one of one's tokens, by its id. */
 export const endOneToken = (gate: Gate): Handler => (req, { id }) => {

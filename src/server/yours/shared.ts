@@ -17,7 +17,6 @@ export function withSession(gate: Gate, req: Request, change: boolean): Asker {
   return asker;
 }
 
-
 /** W3: the user named, as an atom the one who asks may read; else not there. */
 export function userFor(kernel: Kernel, asker: Asker, id: Id): Atom {
   const user = readable(kernel, asker, kernel.get(id));

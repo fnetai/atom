@@ -16,9 +16,19 @@ summary: |
   first one; then users sign in with a password, and with a second step when they have one, or with
   a passkey.
   GET /health says whether it is up.
+  The server's code is in src/server: signin/, yours/ and store/ for signing in, each request
+  a function of its own and each folder's routes.ts saying which path it answers.
 
 queries:
   # Questions
+  - "Add a new request to the server"
+  - "Where does a new request go?"
+  - "Which function answers /api/v1/me/sessions?"
+  - "Where did signin.ts, yours.ts and accounts.ts go?"
+  - "src/server/signin"
+  - "src/server/yours"
+  - "src/server/store"
+  - "routes.ts"
   - "Where is the code of a request?"
   - "How is the server code laid out?"
   - "An administrator lost its second step"
@@ -305,9 +315,9 @@ up and its store does not answer.
 | `src/server/atoms.ts` | the requests about atoms that read (W1 to W4, W7, W14) |
 | `src/server/changes.ts` | the requests about atoms that change something (W2 to W6, W8, W9, W14, W16 to W18, W21, W23) |
 | `src/server/asker.ts` | who asks a request (A1), and what a token lets it do (A33) |
-| `src/server/signin/` | signing in, one module for each way: `gate.ts` (what the process keeps for it, the names of its cookies, where a request comes from: W11, W12, A43), `who.ts` (who asks: A1, W10, W15), `password.ts` (A11 to A17), `step.ts` (A21, A22), `passkey.ts` (A18 to A20), `setup.ts` (A38, A39, A55), `mark.ts` (A16), `session.ts` (a session made and ended: A6 to A10), and `routes.ts`, which says which function answers which path |
+| `src/server/signin/` | signing in, one module for each way: `gate.ts` (what the process keeps for it, the names of its cookies, where a request comes from: W11, W12, A43), `who.ts` (who asks: A1, W10, W15), `password.ts` (A11 to A17), `step.ts` (A21, A22), `passkey.ts` (A18 to A20), `setup.ts` (A38, A39, A55), `mark.ts` (A16), `session.ts` (a session made and ended: A6, A7, A9, A10), and `routes.ts`, which says which function answers which path |
 | `src/server/yours/` | what is a user's own, and another's for the administrators: `sessions.ts`, `tokens.ts`, `ways.ts`, `password.ts`, `administrators.ts`, what they share (`shared.ts`: a session, the user named, the permission on a folder of signing in) and the proof of A27 (`proof.ts`), and `routes.ts` (A16, A18 to A22, A27 to A34, A54) |
-| `src/server/store/` | the atoms of signing in, as they are kept: `folders.ts`, `passwords.ts`, `users.ts`, `sessions.ts`, `tokens.ts`, `second-step.ts`, `passkeys.ts`; it knows nothing of requests, and neither `signin/` nor `yours/` reaches into the other's way: `store/` is under both, `signin/` under `yours/` |
+| `src/server/store/` | the atoms of signing in, as they are kept: `folders.ts`, `passwords.ts`, `users.ts`, `sessions.ts`, `tokens.ts`, `second-step.ts`, `passkeys.ts`; it knows nothing of requests. `store/` is under `signin/` and `yours/`, and `signin/` is under `yours/`: nothing reaches the other way |
 | `src/server/steps.ts` | the second step: codes of an authenticator app, and recovery codes (A21, A22) |
 | `src/server/passkeys.ts`, `src/server/cbor.ts` | what a passkey's device answers, checked as WebAuthn says (A18 to A20) |
 | `src/server/throttle.ts` | how often and how many at once a sign-in is tried (A14, A15) |
@@ -315,11 +325,12 @@ up and its store does not answer.
 | `src/server/start.ts` | the order of a start, and the seed (A52) |
 | `src/server/main.ts` | `bun run start` |
 
-Each request is a function of its own, named for what it does (`signInWithPassword`,
-`endOneSession`, `addPasskey`), made of the gate it works with; the `routes.ts` of its folder
-says which path and method it answers, and nothing more. A new request goes in the module of
-what it is about, with its line in that `routes.ts`; what keeps an atom of signing in goes in
-`store/`.
+In `signin/` and `yours/`, each request is a function of its own, named for what it does
+(`signInWithPassword`, `endOneSession`, `addPasskey`, `whoAsks`), made of the gate it works
+with; the `routes.ts` of its folder says which path and method it answers, and nothing more.
+A new request there goes in the module of what it is about, with its line in that
+`routes.ts`; what keeps an atom of signing in goes in `store/`. The requests about atoms are
+in `atoms.ts` and `changes.ts`, whose route tables call a named function for each.
 
 `src/server/fixtures/` holds a certificate for `localhost` made for the tests of A40, with
 its key: it vouches for nothing and is no secret.

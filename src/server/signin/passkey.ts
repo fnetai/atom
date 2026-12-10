@@ -10,11 +10,10 @@ import { addressKey, triesOf } from "../throttle";
 import { type Challenge, cookieOf, fromAtom, type Gate, overPlainHttp, passkeyCookieOf } from "./gate";
 import { signedIn } from "./session";
 
+/** A18: a challenge is good for five minutes. */
 const CHALLENGE_MINUTES = 5;
-
-/** At most this many wait at once, and this many of one address, so that a flood pushes out no one's but its own. */
+/** At most this many wait at once, and this many of one address or user, so that a flood pushes out no one's but its own. */
 const CHALLENGES_AT_MOST = 10_000;
-
 const CHALLENGES_OF_ONE_AT_MOST = 10;
 
 /** A44, A20, A43: passkeys are on, offered where the origin is a name, and not over plain http from elsewhere. */
@@ -71,7 +70,6 @@ export const challengeForPasskey = (gate: Gate): Handler => req => {
   // A18: only passkeys the device finds by itself: none is named, so nothing says who has one.
   return answer({ challenge, rpId: relyingPartyOf(gate.origin), userVerification: "required", timeout: CHALLENGE_MINUTES * 60_000, allowCredentials: [] }, 200, { "Set-Cookie": cookie });
 };
-
 
 /** A18, A19, A21: the device's answer to the challenge: a session, both steps at once. */
 export const signInWithPasskey = (gate: Gate): Handler => async req => {

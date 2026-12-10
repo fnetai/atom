@@ -4,7 +4,7 @@ import { AtomError } from "../../../contract/model";
 import { type Asker, guest } from "../asker";
 import { readable } from "../atoms";
 import { guardOf } from "../secrets";
-import { answer } from "../serve";
+import { answer, type Handler } from "../serve";
 import { endSession, sessionOf, used } from "../store/sessions";
 import { endToken, tokenOf } from "../store/tokens";
 import { cookieOf, type Gate, overPlainHttp } from "./gate";
@@ -50,6 +50,15 @@ function bearer(gate: Gate, text: string): Asker {
     scope: { token: found.token.id, permissions: Array.isArray(permissions) ? permissions.map(String) : [], atoms: Array.isArray(atoms) ? atoms.map(String) : null },
   };
 }
+
+/** W15: `GET /api/v1/me`, asked as `asking` says: Atom's own way, or the one the tests choose. */
+export const whoAsks =
+  (gate: Gate, asking: (req: Request) => Asker): Handler =>
+  req => {
+    // Who asks is found first, and may write when a session was last used (A30); then one reading.
+    const asker = asking(req);
+    return gate.kernel.reading(() => me(gate, asker));
+  };
 
 /**
  * W15: who asks; with a session, how it began and when it ends at the latest, and its guard
