@@ -40,7 +40,7 @@ const KEPT = [
 const SIGN_IN_SETTINGS = "settings/sign-in";
 
 /** W18: the urns that name what Atom finds by them. */
-const ATOMS_URNS = ["type/", "role/", "group/", "user/", "permission/", "rbac/", "service/", "app/", "userdir/", "settings/", "session/", "token/", "passkey/"] as const;
+const ATOMS_URNS = ["type/", "role/", "group/", "user/", "permission/", "rbac/", "service/", "app/", "userdir/", "settings/", "session/", "token/", "passkey/", "idp/"] as const;
 
 /** W11: what a change asked with a session carries against forgery; nothing to check by default. */
 export type Guard = (req: Request, asker: Asker) => void;

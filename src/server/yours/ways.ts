@@ -1,5 +1,5 @@
-// One's ways to sign in (A30): seen; an authenticator app and recovery codes (A21, A22) and
-// passkeys (A18 to A20) added with proof; an app or a passkey removed with proof.
+// One's ways to sign in (A30): seen; an authenticator app and recovery codes (A21, A22),
+// passkeys (A18 to A20) and providers (A24) added with proof; an app, a passkey or a provider removed with proof.
 
 import { type Atom, AtomError, type Id } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
@@ -8,9 +8,11 @@ import { ALGORITHMS, madePasskey, relyingPartyOf } from "../passkeys";
 import { answer, type Handler } from "../serve";
 import type { Gate } from "../signin/gate";
 import { bytesOf, newChallenge, passkeysOn, takeChallenge } from "../signin/passkey";
+import { leave, providersOn } from "../signin/provider";
 import { base32, newTotpSecret, totpStep } from "../steps";
 import { folderOf, PASSKEY, PASSWORD, RECOVERY, TOTP } from "../store/folders";
 import { keepPasskey, passkeyIdsOf } from "../store/passkeys";
+import { LINK, providerOf } from "../store/providers";
 import { confirmApp, keepPendingApp, newRecovery, pendingApp, removeSecondStep, secondStepOf } from "../store/second-step";
 
 import { countTry, proven } from "./proof";
@@ -24,31 +26,32 @@ export function waysOf(kernel: Kernel, user: Id) {
     .children(folder.id, { limit: 1000 })
     .atoms.filter(way => way.doc.pending !== true)
     .map(way => {
-      const kind = way.type === PASSWORD ? "password" : way.type === TOTP ? "app" : way.type === RECOVERY ? "recovery" : way.type === PASSKEY ? "passkey" : way.type;
+      const kind = way.type === PASSWORD ? "password" : way.type === TOTP ? "app" : way.type === RECOVERY ? "recovery" : way.type === PASSKEY ? "passkey" : way.type === LINK ? "provider" : way.type;
       return {
         id: way.id,
         kind,
         at: way.doc.at ?? null,
         ...(way.type === RECOVERY ? { left: Array.isArray(way.doc.codes) ? way.doc.codes.length : 0 } : {}),
         ...(way.type === PASSKEY ? { name: way.doc.label ?? null, used: way.doc.used ?? null } : {}),
+        ...(way.type === LINK ? { name: way.doc.label ?? null, email: way.doc.email ?? null } : {}),
       };
     });
 }
 
-/** A21, A18: a way of a user that removing a way removes, by its id: its app or one of its passkeys; else not there, or not removed this way. */
+/** A21, A18, A24: a way of a user that removing a way removes, by its id: its app, one of its passkeys or providers; else not there, or not removed this way. */
 export function appOf(kernel: Kernel, user: Id, id: Id): Atom {
   const folder = folderOf(kernel, "sign-in", user, false);
   const way = kernel.get(id);
   if (folder === null || way === null || way.parent_id !== folder.id || way.doc.pending === true) throw new AtomError("atom.not_found");
-  if (way.type !== TOTP && way.type !== PASSKEY) throw new AtomError("input.invalid", "only an app or a passkey is removed this way: a password is set again, and recovery codes are asked for anew");
+  if (way.type !== TOTP && way.type !== PASSKEY && way.type !== LINK) throw new AtomError("input.invalid", "only an app, a passkey or a provider is removed this way: a password is set again, and recovery codes are asked for anew");
   return way;
 }
 
-/** Whether the way was there: an app goes with its recovery codes (A21), a passkey alone (A18). */
+/** Whether the way was there: an app goes with its recovery codes (A21), a passkey (A18) or a provider (A24) alone. */
 export function removeWay(kernel: Kernel, user: Id, id: Id): boolean {
   const way = kernel.get(id);
   if (way === null) return false;
-  if (way.type === PASSKEY) {
+  if (way.type === PASSKEY || way.type === LINK) {
     appOf(kernel, user, id);
     kernel.remove(id);
     return true;
@@ -160,3 +163,20 @@ export const addPasskey = (gate: Gate): Handler => async req => {
   return answer({ id: kept.id, kind: "passkey", name: label }, 201);
 };
 
+
+/**
+ * A24, A27: a provider linked to one's own user, from a session, with proof: off to the
+ * provider, as signing in with it goes (A23), for this user and this session; where to go is
+ * answered, for the browser to go there.
+ */
+export const linkProvider = (gate: Gate): Handler => async (req, { id }) => {
+  const { kernel } = gate;
+  const asker = withSession(gate, req, true);
+  const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
+  providersOn(gate, req);
+  const provider = kernel.reading(() => providerOf(kernel, id!));
+  if (provider === null) throw new AtomError("atom.not_found");
+  await proven(gate, req, asker.user, body);
+  const { location, cookie } = await leave(gate, req, provider, { user: asker.user, session: asker.session! });
+  return answer({ location }, 200, { "Set-Cookie": cookie });
+};

@@ -16,7 +16,7 @@ summary: |
   not in the store. Rules A1 to A55; how Atom starts and whom it answers is built (A37, A40,
   A41, A45, A47, A52, and A42, A43 in part), what a request about atoms keeps of a user
   (A3, A5, A48 to A50), setting up and signing in with a password, sessions, and tokens for
-  programs, the second step, and passkeys; providers are designed and not built yet.
+  programs, the second step, passkeys, and OpenID providers.
 
 queries:
   # Questions
@@ -119,6 +119,11 @@ queries:
   - "atom-passkey-<port>"
   - "__Host-atom-passkey"
   - "passkey/ urn"
+  - "atom-provider-<port>"
+  - "__Host-atom-provider"
+  - "idp/ urn"
+  - "provider.unreachable"
+  - "sign_in.refused after coming back from the provider"
   - "SecurityError on http://127.0.0.1"
   - "signature counter does not grow"
   - "input.invalid when adding a passkey"
@@ -147,8 +152,7 @@ The rules are here first, and their tests come with the code (`how-is-a-change-m
 They are written against the server, not against `Model`: a test starts Atom and asks it by
 HTTP, as a browser or a program would. Built so far, and tested in `src/server/*.test.ts`:
 how Atom starts and whom it answers, A37, A40, A41, A45, A47, A52 and A55; of A42 the origin and
-its default and the relying party of passkeys (where providers send a user back comes with
-them); of A43 where Atom may listen, and that plain `http` from elsewhere takes tokens and
+its default, the relying party of passkeys, and where providers send a user back; of A43 where Atom may listen, and that plain `http` from elsewhere takes tokens and
 no session. A user made, changed or removed by a request about atoms keeps A3, A5 and A48
 to A50 (`changes.ts`): its membership of `authenticated`, its directory and the grants in
 its list. Setting up and signing in with a password are built (`signin/`, `store/`,
@@ -158,10 +162,12 @@ passwords, and of A27 to A30 what is of passwords, sessions and tokens
 are built (`store/`, `asker.ts`, `yours/`): A31 to A34 and A54. The second step is
 built (`steps.ts`, `signin/`, `yours/`, `store/`, `secrets.ts`): A21 but for
 passkeys, A22, of A27 and A44 what is of the second step, and of A36 the sealing of an
-app's secret. A16 is built but for providers (`signin/`, `yours/`).
+app's secret. A16 is built (`signin/`, `yours/`).
 Passkeys are built (`passkeys.ts`, `cbor.ts`, `signin/`, `yours/`): A18 to A20, and
-of A15, A16, A21, A43 and A44 what is of passkeys. Providers are designed, not built; of A43, what plain `http` from elsewhere
-refuses is built. How to start it is in `../how-do-i-start-atom.md`.
+of A15, A16, A21, A43 and A44 what is of passkeys. Providers are built (`oidc.ts`,
+`signin/provider.ts`, `store/providers.ts`, `yours/providers.ts`, `yours/ways.ts`): A23 to
+A26, and of A15, A16, A21, A27, A35, A36, A43, A44 and A46 what is of providers. Of A43, what
+plain `http` from elsewhere refuses is built. How to start it is in `../how-do-i-start-atom.md`.
 
 ### How it is kept
 
@@ -190,8 +196,18 @@ refuses is built. How to start it is in `../how-do-i-start-atom.md`.
   and the first 16 hex digits of that digest; it holds the id itself (in base64url, so that
   a device is told which it has), its public key, its algorithm, its counter, its name, when
   it was made and last used. Nothing in it signs.
+- A provider is an `atom.idp` under `idps`, named as the administrator named it: its label,
+  its issuer, its client id, whom it lets in (`admits`), and its client secret sealed (A36)
+  when it has one. A user's link to a provider is an `atom.user.idp` in the user's folder
+  under `sign-in`, whose urn is `idp/<the SHA-256 of the issuer, a newline and the subject,
+  in hex>` and whose name is `idp-` and the first 16 hex digits of that digest; it holds the
+  provider it was made by, its label, the address the provider vouched for then, and when it
+  was made. A sign-in is found by the issuer and the subject, not by the provider's atom: a
+  provider removed and made again with the same issuer signs its users in again.
+- What a provider says of itself and the keys it publishes are kept in the process for five
+  minutes; a token that no key it keeps verifies makes it ask for the keys again, once.
 - The setup code, the counts of tries (A15), the sign-ins waiting for their second step
-  (A21) and the challenges of passkeys (A18) are kept in the process: a new start gives a new code, begins the counts again, and
+  (A21), the challenges of passkeys (A18) and the sign-ins gone to a provider (A23) are kept in the process: a new start gives a new code, begins the counts again, and
   forgets what was waiting.
 
 The old Atom is not the reference for this chapter. It signed nobody in itself: it took a
@@ -274,7 +290,7 @@ is removed with proof, by its user (`DELETE /api/v1/me/ways/:id`) or by an admin
 
 | Rule | |
 | --- | --- |
-| A21 | **A user with a second step gets no session for a password alone.** A password that holds answers `sign_in.step_required` with a handle, and a cookie that binds the handle to this browser for five minutes; the session comes after the step, and says how it began (`password+totp`, `password+recovery`). A password that holds counts as a try of the name (A15) until the step holds, which clears the count, so that a known password opens no more tries of the step. A password changed, or the user switched off, between the password and the step gives no session. A passkey sign-in is both steps at once. An authenticator app becomes a user's second step once a code of it confirms it, within ten minutes of being added. An app added takes the place of one being added before it, and once confirmed, of the app the user had and of its recovery codes. At most ten sign-ins of one user, and ten thousand in all, wait for their step at once: past that, the one that waited longest goes. |
+| A21 | **A user with a second step gets no session for a password alone.** A password that holds answers `sign_in.step_required` with a handle, and a cookie that binds the handle to this browser for five minutes; the session comes after the step, and says how it began (`password+totp`, `password+recovery`). A password that holds counts as a try of the name (A15) until the step holds, which clears the count, so that a known password opens no more tries of the step. A password changed, or the user switched off, between the password and the step gives no session. A passkey or a provider sign-in is both steps at once. An authenticator app becomes a user's second step once a code of it confirms it, within ten minutes of being added. An app added takes the place of one being added before it, and once confirmed, of the app the user had and of its recovery codes. At most ten sign-ins of one user, and ten thousand in all, wait for their step at once: past that, the one that waited longest goes. |
 | A22 | **A code is good once.** A code from an authenticator app is the six digits of RFC 6238 (HMAC-SHA-1, thirty seconds), taken for the step before now, now or after now, and only for a step after the last one taken; a wrong one counts under A15 with the tries of signing in as that user, and by its address; so does a wrong one that confirms an app. A user gets ten recovery codes of 80 bits each from the system's generator, shown once when its app is confirmed and again when it asks for new ones, which take the place of the old; each is good once, typed with or without its dashes, in either case. |
 
 A user turns its second step on with `POST /api/v1/me/ways/app` (with its password as
@@ -290,16 +306,16 @@ machine (A55).
 
 | Rule | |
 | --- | --- |
-| A23 | **An OpenID provider signs in for Atom by the authorization-code flow with PKCE.** The state and the nonce are bound to the browser that began it. The provider's token is checked against the keys the provider publishes, for its one exact issuer, for this client, at this moment within a minute; its algorithm is the key's, and `none` and HMAC are refused. |
-| A24 | **A user is known to a provider by issuer and subject.** A provider identity is linked to an existing user only from a session of that user (A27). When a provider vouches for an address that is an existing user's and there is no link for that issuer and subject, the answer is `sign_in.refused`, and nothing is linked or made. |
-| A25 | **Who may come in by a provider is said by the provider's atom.** Nobody new (the start); or anyone the provider vouches for; or only addresses of named domains. An address counts only when the provider's token says it is verified. Whoever comes in new is a user in `authenticated` and holds what that group holds (A3), and has a directory to write in (A48): letting anyone in gives that to anyone, and nothing yet limits how much a user writes. |
-| A26 | **A provider's issuer is one exact value.** Never a pattern that stands for many tenants. A provider that does not say an address is verified, such as GitHub's, can let in users it has linked (A24) and nobody new by address. |
+| A23 | **An OpenID provider signs in for Atom by the authorization-code flow with PKCE.** The state and the nonce are bound to the browser that began it. The provider's token is checked against the keys the provider publishes, for its one exact issuer, for this client, at this moment within a minute; its algorithm is the key's, and `none` and HMAC are refused. Atom asks for `openid email`, with a state, a nonce and the challenge of a PKCE verifier (S256), each from the system's generator; it keeps them for ten minutes by the digest of the state, taken once, bound by a cookie to the browser that left (`atom-provider-<port>` on this machine or `__Host-atom-provider` over TLS, `HttpOnly`, `Secure`, `SameSite=Lax` so that it comes back with the provider's link, `Path=/`). The provider sends the browser back to Atom's origin (A42); Atom gives the code, the verifier and its client secret, when it has one, in the form (`client_secret_post`). A token is taken in RS256, ES256 or EdDSA, signed by a published key of that type whose own algorithm, when it says one, is the token's, and without a header Atom does not understand (`crit`); it has to say when it was made (`iat`), and when it says from when it holds (`nbf`), that is now within a minute too; its subject is at most 255 characters. At most ten sign-ins of one address or of one user, and ten thousand in all, wait at a provider: past that, the one that waited longest goes. A start is counted by the address as a try (A15), as its return is, and is followed only from Atom's own page or an address typed: a browser that says it comes from another site is `request.forged` (W12), so that no site signs a browser in. Atom asks a provider what it is once at a time, however many wait for it; a failure is the answer for ten seconds, and is in the log once (W5). A provider that cannot be reached within ten seconds, that sends Atom elsewhere (a redirect is not followed), that answers with a failure of its own (`5xx`, and `4xx` but from its token endpoint), what is not JSON (or, for what it says of itself, not a JSON object), or more than a mebibyte (read as it comes, and given up past that), or that does not say it is its issuer, with endpoints Atom would take as an issuer and of its issuer's scheme (where they are, the provider an administrator added is trusted to say), is `provider.unreachable`; a code it refuses is `sign_in.refused`. |
+| A24 | **A user is known to a provider by issuer and subject.** A provider identity is linked to an existing user only from a session of that user (A27). When a provider vouches for an address that is an existing user's and there is no link for that issuer and subject, the answer is `sign_in.refused`, and nothing is linked or made. An address is an existing user's in any letters. A link is asked for with a session, its guard and proof; it is made when the browser comes back, only while that session is on, and an identity linked to another user is not linked again. A link is removed with proof, as a passkey is. |
+| A25 | **Who may come in by a provider is said by the provider's atom.** Nobody new (the start); or anyone the provider vouches for; or only addresses of named domains. An address counts only when the provider's token says it is verified (`email_verified` is `true`). A user who comes in new is named by the address, trimmed and in lower case, and linked to the identity in the same transaction; a domain is named whole, and one that only ends as it does is another. Whoever comes in new is a user in `authenticated` and holds what that group holds (A3), and has a directory to write in (A48): letting anyone in gives that to anyone, and nothing yet limits how much a user writes. |
+| A26 | **A provider's issuer is one exact value.** Never a pattern that stands for many tenants: an `https` address of at most 255 characters, without a query, a fragment, a user or a password, and without `{` or `}`; plain `http` only on this machine (`127.0.0.1`, `localhost`, `[::1]`), for a provider that runs beside Atom. A provider that does not say an address is verified, such as GitHub's, can let in users it has linked (A24) and nobody new by address. |
 
 ## Changing how one signs in
 
 | Rule | |
 | --- | --- |
-| A27 | **What changes how a user signs in carries proof in the same request.** Setting a password, adding or removing a way or a second step, making a token, and linking a provider carry what signs the user in: its current password, and a code of its second step when it has one; a session alone is not enough, because on this machine other servers receive the cookie (A10). Ending a session or a token takes none. Without it: `sign_in.again`. A wrong proof counts under A15 with the tries of signing in as the one who asks, and by its address. For a user with a second step, the proof is what signs it in: the password and a code of the step (`code`), which is taken as A22 says. A passkey as proof is not built yet (`open-questions.md`). To add a passkey, the proof goes with the request for its options, and binds the challenge its device answers (A18). |
+| A27 | **What changes how a user signs in carries proof in the same request.** Setting a password, adding or removing a way or a second step, making a token, and linking a provider carry what signs the user in: its current password, and a code of its second step when it has one; a session alone is not enough, because on this machine other servers receive the cookie (A10). Ending a session or a token takes none. Without it: `sign_in.again`. A wrong proof counts under A15 with the tries of signing in as the one who asks, and by its address. For a user with a second step, the proof is what signs it in: the password and a code of the step (`code`), which is taken as A22 says. A passkey as proof is not built yet, and a user who signs in only by a provider has no proof to give yet (`open-questions.md`). To add a passkey, the proof goes with the request for its options, and binds the challenge its device answers (A18). |
 | A28 | **A new password ends the user's other sessions.** Tokens stay, so that a program does not stop because a person changed a password; passkeys stay too; the answer lists the tokens made, and the passkeys added, since the password before. A sign-in whose password changed while it was checked gets no session, and writes nothing back. An administrator who sets their own password keeps the session they asked with. |
 | A29 | **One request ends every session and every token of the user.** It answers how many of each it ended. |
 
@@ -323,8 +339,8 @@ machine (A55).
 
 | Rule | |
 | --- | --- |
-| A35 | **Nothing secret leaves.** What is in `sign-in`, `sessions`, `tokens` and `idps` is never answered as it is, and no list or subtree shows it: a session is shown as when and how, a token as its name, what it may do, when it was made, last used and ends, a way as that it is there (recovery codes as how many are left, a passkey with its name and when it was last used), a provider without its secret. No secret, and no name that was typed into a sign-in that failed, is in a log or a failure, but for the handle of a second step that `sign_in.step_required` gives the browser that holds its cookie (A21), which is not logged. A snapshot of all atoms (ST8) leaves out what is in those four folders. |
-| A36 | **What only has to be compared is a digest; what has to be read back is sealed.** A password, a token, a recovery code: a hash or a digest. The secret of an authenticator app and a provider's client secret: AES-256-GCM with a key made of the key of the installation for sealing alone, bound to the atom and the field it is for, so that a sealed value copied to another atom does not open there. |
+| A35 | **Nothing secret leaves.** What is in `sign-in`, `sessions`, `tokens` and `idps` is never answered as it is, and no list or subtree shows it: a session is shown as when and how, a token as its name, what it may do, when it was made, last used and ends, a way as that it is there (recovery codes as how many are left, a passkey with its name and when it was last used, a provider's link with the provider's label and the address it vouched for), a provider without its secret, saying only whether it has one. No secret, and no name that was typed into a sign-in that failed, is in a log or a failure, but for the handle of a second step that `sign_in.step_required` gives the browser that holds its cookie (A21), which is not logged. A snapshot of all atoms (ST8) leaves out what is in those four folders. |
+| A36 | **What only has to be compared is a digest; what has to be read back is sealed.** A password, a token, a recovery code: a hash or a digest. The secret of an authenticator app and a provider's client secret: AES-256-GCM with a key made of the key of the installation for sealing alone, bound to the atom and the field it is for, so that a sealed value copied to another atom does not open there; a client secret is bound to its provider's issuer too, and a provider given a new issuer is given its secret with it (or `""` for none), so that a secret is never sent to an issuer it was not given for. |
 | A37 | **The key of the installation is not in the store.** 32 bytes from the system's generator. From `ATOM_KEY` (64 hex digits), which Atom takes out of its environment once read; or from the file `<name of the store file>-<the first 16 hex digits of the SHA-256 of its folder>.key` in `$XDG_CONFIG_HOME/atom`, or `~/.config/atom` when that is not set, which only its owner can read, unless the settings name another file. A store in memory has a key in memory only. Everything Atom starts is given its environment by Atom, never the one Atom has. |
 
 ## Setting up
@@ -413,14 +429,14 @@ else: no client, no exchange, no browser. Before it does anything it can ask who
 - `contract/model.ts` and `failures.md` gain the names of this chapter and of the API, all
   of them here: `session.ended`, `session.unknown`, `token.ended`, `token.unknown`, `token.too_many`,
   `sign_in.refused`, `sign_in.too_many`, `sign_in.step_required`, `sign_in.again`,
-  `sign_in.way_off`, `password.invalid`, `setup.refused`, `store.key`, `request.forwarded`,
+  `sign_in.way_off`, `password.invalid`, `setup.refused`, `store.key`, `request.forwarded`, `provider.unreachable`,
   `permission.denied`, `request.forged`, `request.too_large`, and, for how Atom starts and
   what it answers before anything else, `settings.invalid`, `request.misdirected`,
   `path.unknown`, `method.unknown` and `server.failed`. Done for `store.key`, those five,
   `permission.denied`, `request.too_large`, `session.ended`, `session.unknown`,
   `token.ended`, `token.unknown`, `token.too_many`, `sign_in.refused`, `sign_in.again`, `sign_in.step_required`, `sign_in.too_many`,
-  `sign_in.way_off`, `password.invalid`, `setup.refused`, `request.forged` and
-  `request.forwarded`.
+  `sign_in.way_off`, `password.invalid`, `setup.refused`, `request.forged`,
+  `request.forwarded` and `provider.unreachable`.
 
 ## Related
 
