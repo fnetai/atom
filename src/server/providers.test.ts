@@ -995,6 +995,12 @@ describe("server: OpenID providers, what the rules say of them", () => {
     } finally {
       expect((await ask("PUT", `/api/v1/sign-in/providers/${providerId}`, { session: admin, body: { ...spec, issuer: provider.issuer } })).status).toBe(200);
     }
+    // A link made before links said their issuer holds while its provider is there.
+    const { linkHolds } = await import("./store/providers");
+    const kept = kernel.get(way)!;
+    const { issuer: _, ...older } = kept.doc;
+    expect(linkHolds(kernel, { ...kept, doc: older })).toBe(true);
+    expect(linkHolds(kernel, { ...kept, doc: { ...older, provider: ids.admin! } })).toBe(false);
     // A44: a change of the settings is refused whenever it would leave no way of one's own, though none was kept before.
     const none = setWays({ password: false, passkey: false, provider: false });
     try {

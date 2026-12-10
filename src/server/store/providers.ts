@@ -80,10 +80,13 @@ function linkDigest(issuer: string, subject: string): string {
   return createHash("sha256").update(`${issuer}\n${subject}`).digest("hex");
 }
 
-/** A24: whether a link still signs in: its provider is there, with the issuer the link was made under. */
+/**
+ * A24: whether a link still signs in: its provider is there, with the issuer the link was made
+ * under; a link made before links said their issuer holds while its provider is there.
+ */
 export function linkHolds(kernel: Kernel, link: Atom): boolean {
   const provider = providerOf(kernel, String(link.doc.provider));
-  return provider !== null && typeof link.doc.issuer === "string" && link.doc.issuer === provider.doc.issuer;
+  return provider !== null && (typeof link.doc.issuer !== "string" || link.doc.issuer === provider.doc.issuer);
 }
 
 /** A24: the user a provider's identity is linked to, by issuer and subject; only a link in a user's folder under `sign-in`. */
