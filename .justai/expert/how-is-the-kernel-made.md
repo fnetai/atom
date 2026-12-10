@@ -277,7 +277,10 @@ say when they began and ended, and the test fails when they did not meet; where 
 wait for another, the order of what happened is checked, not how long it took. Those that
 write again and again rest a millisecond after each write: the store does not hand itself
 on in turns, and on a slow machine an Atom that never rests can keep the others out. What
-such a test asks is that each of them had its turns, ten at least, not how many more.
+such a test asks is that each of them had its turns, ten at least, not how many more, and
+that each had them while all the others were still going: one that a pause of the machine
+kept from its turns (a busy runner, a slow disk at its first write) goes on past its time,
+and the others with it, until all have had theirs, for at most ten seconds more.
 
 ## What is on the disk
 

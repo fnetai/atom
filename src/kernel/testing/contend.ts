@@ -5,7 +5,9 @@
 // when that is set, so that several of these begin together however long each took to
 // start; each says when it began and when it ended, and the test checks that they met.
 // One that goes on for a while does at least ATOM_CONTEND_TURNS of what it does, when that is
-// set, going on past its time for as long as that takes, up to fifteen seconds more.
+// set, and says when it had them (`turned`) with a file in ATOM_CONTEND_MET; it goes on past
+// its time until the ATOM_CONTEND_OF that began together have all had theirs, up to ten
+// seconds more.
 // One that writes again and again rests for ATOM_CONTEND_REST milliseconds after each
 // write, when that is set: the store does not hand itself on in turns, and an Atom that
 // never rests can keep the others out for as long as it goes on.
@@ -131,11 +133,26 @@ function atom(): void {
   const opening = mode === "open" || mode === "upgrade" ? begin() : 0;
   const kernel = Kernel.open(file!, { durability: "normal", plan: mode === "upgrade" ? AHEAD : undefined });
   const until = (ms: string) => Date.now() + Number(ms);
-  // A machine that stalls one of these for the whole of its time (a busy runner) would leave it
-  // without its turns: past its time it goes on until it has had ATOM_CONTEND_TURNS of them, for
-  // at most fifteen seconds more, so that a test fails for what happened, not for a pause.
+  // A machine that stalls one of these for the whole of its time (a busy runner, a slow disk at
+  // its first write) would leave it without its turns. Each says, in ATOM_CONTEND_MET, when it
+  // has had ATOM_CONTEND_TURNS of them, and all go on past their time until all ATOM_CONTEND_OF
+  // have, for at most ten seconds more: the turns of one are had while the others still have
+  // theirs, and a test fails for what happened, not for a pause.
   const turns = Number(Bun.env.ATOM_CONTEND_TURNS ?? 0);
-  const going = (end: number, done: number): boolean => Date.now() < end || (done < turns && Date.now() < end + 15_000);
+  const met = Bun.env.ATOM_CONTEND_MET;
+  const of = Number(Bun.env.ATOM_CONTEND_OF ?? 0);
+  let turned: number | null = null;
+  let timed = false;
+  const going = (end: number, done: number): boolean => {
+    timed = true;
+    if (turns > 0 && done >= turns && turned === null) {
+      turned = Date.now();
+      if (met) writeFileSync(join(met, String(process.pid)), "");
+    }
+    if (Date.now() < end) return true;
+    if (turns === 0 || Date.now() >= end + 10_000) return false;
+    return met ? readdirSync(met).length < of : done < turns;
+  };
   const pause = (): void => {
     const ms = Number(Bun.env.ATOM_CONTEND_REST ?? 0);
     if (ms > 0) Bun.sleepSync(ms);
@@ -284,7 +301,7 @@ function atom(): void {
   }
 
   kernel.close();
-  console.log(JSON.stringify(result));
+  console.log(JSON.stringify(turns > 0 && timed ? { ...result, turned } : result));
 }
 
 if (!later()) atom();
