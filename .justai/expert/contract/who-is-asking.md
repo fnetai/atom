@@ -202,7 +202,7 @@ plain `http` from elsewhere refuses is built. How to start it is in `../how-do-i
   when it has one. A user's link to a provider is an `atom.user.idp` in the user's folder
   under `sign-in`, whose urn is `idp/<the SHA-256 of the issuer, a newline and the subject,
   in hex>` and whose name is `idp-` and the first 16 hex digits of that digest; it holds the
-  provider it was made by, the issuer it was made under, its label, the address the provider
+  provider it was made by, the issuer it was made under (a link made before links said it does not), its label, the address the provider
   vouched for then, and when it was made. A sign-in is found by the issuer and the subject, not by the provider's atom: a
   provider removed and made again with the same issuer signs its users in again.
 - What a provider says of itself and the keys it publishes are kept in the process for five
