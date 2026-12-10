@@ -352,7 +352,7 @@ describe("server: the types", () => {
     expect((await makeType("g.unrelated")).status).toBe(201);
     // T8: what an atom says for itself is asked when written, not again with each change of the doc.
     const own = (await make(work, { name: "own", type: "atom.folder" }, { validations: [{ type: "type", childs: [{ name: "g.goes" }] }] })).body;
-    expect(own.error).toBeDefined();
+    expect(own).toMatchObject({ error: "type.refused", rule: "T10", field: "config.validations" });
     kernel.create({ parent_id: types.id, doc: { name: "g.goes", type: "atom.type" } });
     const keeps = (await make(work, { name: "keeps", type: "atom.folder" }, { validations: [{ type: "type", childs: [{ name: "g.goes" }] }] })).body;
     kernel.remove(kernel.child(types.id, "g.goes")!.id);
@@ -386,6 +386,14 @@ describe("server: the types", () => {
     const odd = kernel.create({ parent_id: seen.id, doc: { name: "odd", type: "g.nothing" } });
     expect((await ask("PATCH", `/api/v1/atoms/${odd.id}`, "editor", { doc: { name: "odd", type: "g.nothing", x: 1 } })).body).toEqual({ error: "permission.denied", permission: "atom.edit" });
     expect((await ask("POST", `/api/v1/atoms/${odd.id}/move`, "editor", { parent_id: work.id })).body.error).toBe("permission.denied");
+    // A move the types would refuse too (into a box that holds leaves only) answers the permission first.
+    const leafBox = (await make(work, { name: "leaf-box", type: "t6.box" })).body;
+    expect((await ask("POST", `/api/v1/atoms/${odd.id}/move`, "editor", { parent_id: leafBox.id })).body.error).toBe("permission.denied");
+    // T12: on a change too, the config is read (R13) before the types.
+    const odd2 = kernel.create({ parent_id: work.id, doc: { name: "odd2", type: "g.nothing" } });
+    expect((await ask("PATCH", `/api/v1/atoms/${odd2.id}`, "root", { config: "x" })).body.error).toBe("input.invalid");
+    // T10: an atom's own config is asked when a change writes it.
+    expect((await ask("PATCH", `/api/v1/atoms/${keeps.id}`, "root", { config: { validations: [{ type: "type", parents: [{ name: "atom.folder" }] }] } })).body).toMatchObject({ rule: "T10", field: "config.validations" });
     expect((await ask("DELETE", `/api/v1/atoms/${odd.id}`, "editor")).body.error).toBe("permission.denied");
   });
 });
