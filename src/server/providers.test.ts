@@ -1115,6 +1115,8 @@ describe("server: OpenID providers, what the rules say of them", () => {
     expect(await proveAs(fresh, { sub: "fresh-subject", auth_time: now() - 30 })).toMatch(/^[A-Za-z0-9_-]{40,}$/);
     from = "127.0.96.1";
     expect(await proveAs(fresh, { sub: "fresh-subject", auth_time: now() - 120 })).toBe("refused: sign_in.refused");
+    from = "127.0.96.5";
+    expect(await proveAs(fresh, { sub: "fresh-subject", auth_time: now() - 75 })).toBe("refused: sign_in.refused");
     // Good for five minutes: still at four minutes and fifty seconds.
     from = "127.0.96.2";
     const kept = await proveAs(fresh, { sub: "fresh-subject" });
