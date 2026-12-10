@@ -314,7 +314,7 @@ the settings are changed this way only, not as an atom. The ranges are in
 
 Providers are off at the start. An administrator turns them on with
 `PUT /api/v1/sign-in/settings` and `{ "ways": { "provider": true }, "current": ..., "code": ... }`
-(`code` only with a second step); see "The settings of sign-in" below.
+(`code` only with a second step); see "The settings of sign-in" above.
 
 Then, in this order:
 
