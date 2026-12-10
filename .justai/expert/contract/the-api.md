@@ -28,6 +28,8 @@ queries:
   - "GET /api/v1/sign-in/provider/:id"
   - "/api/v1/sign-in/provider/:id/return"
   - "/api/v1/sign-in/providers"
+  - "/api/v1/sign-in/settings"
+  - "Turn on OpenID providers"
   - "/api/v1/me/ways/provider/:id"
   - "502 provider.unreachable"
   - "WebAuthn over HTTP"
@@ -224,7 +226,7 @@ They answer only what A35 allows, as the requests of `/me` do. Setting a passwor
 
 | Request | Does | Asks for |
 | --- | --- | --- |
-| `GET`, `PUT /api/v1/sign-in/settings` | the settings of sign-in: which ways are on, and the numbers (A44); never a start setting (A47) | `system.get`, `system.edit` on `settings/sign-in` |
+| `GET`, `PUT /api/v1/sign-in/settings` | the settings of sign-in as they are in effect (a number not set is its default): `{ ways: { password, passkey, totp, provider }, session: { idle_days, latest_days }, tries: { free, first_wait_seconds, longest_wait_seconds } }`; changed by `{ ways?, session?, tries?, current, code? }`, what is said replacing and what is not staying (days whole numbers from 1 to 3650; `free` from 0 to 1000, the first wait from 0 to 3600 seconds and not longer than the longest, from 0 to 86400), one of `password`, `passkey` and `provider` staying on, and answered as seen; seeing them with a session, changing them with a session, its guard and proof (A27); never a start setting (A47) | `system.get`, `system.edit` on `settings/sign-in` |
 | `GET`, `POST /api/v1/sign-in/providers`, `PUT`, `DELETE /api/v1/sign-in/providers/:id` | the providers, `{ providers: [{ id, name, label, issuer, client_id, admits, secret }] }`, `secret` saying only whether one is kept (A35); one made, `{ name, label, issuer, client_id, client_secret?, admits?, current, code? }` (each text trimmed; a name and a label of 1 to 100 characters, a client id of 1 to 255, a client secret of at most 1000; an issuer A26 takes and that says it is that issuer; `admits` `"nobody"` unless said, `"anyone"` or `{ "domains": [1 to 100] }`, each domain of letters, digits, hyphens and dots, kept in lower case and once), answered `201`; one changed, with the same fields (a `client_secret` not said keeps the one kept, but a new issuer comes with its own, `""` for none; `""` takes it away); one removed, `{ removed }`, its users' links kept (A24); seeing them with a session, the rest with a session, its guard and proof | `system.get`, `system.create`, `system.edit`, `system.delete` on `idps` |
 | `GET /api/v1/users/:id/sign-in`, `DELETE /api/v1/users/:id/sessions`, `DELETE /api/v1/users/:id/tokens`, `DELETE /api/v1/users/:id/ways/:way`, `PUT /api/v1/users/:id/password` | another user's sessions, tokens and ways: seen, ended, removed, a password set; with a session (A34) | seeing asks `system.get` on `sign-in`, `sessions` and `tokens`; ending sessions `system.edit` on `sessions`, ending tokens `system.edit` on `tokens`, setting a password or removing another's app, passkey or provider's link `system.edit` on `sign-in`, with proof as A27 asks, of the one who asks |
 

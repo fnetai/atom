@@ -412,4 +412,59 @@ describe("server: what is yours", () => {
     expect(kernel.get(made[0]!) === null || typeof kernel.get(made[0]!)!.doc.ended === "string").toBe(true);
     expect(typeof kernel.get(made.at(-1)!)!.doc.ended).toBe("undefined");
   });
+
+  test("A44 A7 A15 A27 W4 the settings of sign-in are seen as in effect, and changed with system.edit on them and proof", async () => {
+    const settings = kernel.byUrn("settings/sign-in")!;
+    const before = settings.doc;
+    const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
+    try {
+      const seen = await ask("GET", "/api/v1/sign-in/settings", { session: admin });
+      expect(seen.body).toEqual({
+        ways: { password: true, passkey: true, totp: true, provider: false },
+        session: { idle_days: 14, latest_days: 90 },
+        tries: { free: 5, first_wait_seconds: 1, longest_wait_seconds: 900 },
+      });
+      // W4: another user holds neither; A34: a token is not enough.
+      const user = await signIn("user@atom.test");
+      expect((await ask("GET", "/api/v1/sign-in/settings", { session: user })).body).toEqual({ error: "permission.denied", permission: "system.get" });
+      expect((await ask("PUT", "/api/v1/sign-in/settings", { session: user, body: { ways: { provider: true }, current: PASSWORD } })).body).toEqual({ error: "permission.denied", permission: "system.edit" });
+      const token = await ask("POST", "/api/v1/me/tokens", { session: admin, body: { name: "a token", permissions: ["system.get"], current: ADMIN_PASSWORD } });
+      expect((await ask("GET", "/api/v1/sign-in/settings", { headers: { authorization: `Bearer ${token.body.token}` } })).body.error).toBe("session.unknown");
+      // A27: with proof; W11: with the guard.
+      expect((await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { provider: true } } })).body.error).toBe("sign_in.again");
+      expect((await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { provider: true }, current: ADMIN_PASSWORD }, headers: { "x-atom-guard": "wrong" } })).body.error).toBe("request.forged");
+      // What is said replaces, what is not stays.
+      const changed = await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { provider: true }, session: { idle_days: 7 }, tries: { free: 3 }, current: ADMIN_PASSWORD } });
+      expect(changed.body).toEqual({
+        ways: { password: true, passkey: true, totp: true, provider: true },
+        session: { idle_days: 7, latest_days: 90 },
+        tries: { free: 3, first_wait_seconds: 1, longest_wait_seconds: 900 },
+      });
+      expect(kernel.byUrn("settings/sign-in")!.doc).toMatchObject({ name: "sign-in", type: "atom.settings", system: true, ways: { provider: true }, session: { idle_days: 7 } });
+      // What cannot be is refused, and nothing is changed.
+      for (const bad of [
+        { ways: { password: false, passkey: false, provider: false } },
+        { ways: { provider: "yes" } },
+        { ways: { email: true } },
+        { session: { idle_days: 0 } },
+        { session: { latest_days: 3651 } },
+        { session: { idle_days: 1.5 } },
+        { tries: { free: -1 } },
+        { tries: { first_wait_seconds: 3601 } },
+        { tries: { longest_wait_seconds: 86401 } },
+        { tries: { first_wait_seconds: 100, longest_wait_seconds: 10 } },
+        { tries: [] },
+        { origin: "https://elsewhere.example.org" },
+      ]) {
+        expect([bad, (await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ...bad, current: ADMIN_PASSWORD } })).body.error]).toEqual([bad, "input.invalid"]);
+      }
+      expect((await ask("GET", "/api/v1/sign-in/settings", { session: admin })).body).toEqual(changed.body);
+      // One way that signs in alone is enough.
+      expect((await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { password: false, passkey: false }, current: ADMIN_PASSWORD } })).body.ways).toEqual({ password: false, passkey: false, totp: true, provider: true });
+      // A44: what is turned off is off at once.
+      expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "user@atom.test", password: PASSWORD } })).body.error).toBe("sign_in.way_off");
+    } finally {
+      kernel.update(settings.id, { doc: before });
+    }
+  });
 });
