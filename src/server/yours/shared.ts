@@ -25,7 +25,7 @@ export function userFor(kernel: Kernel, asker: Asker, id: Id): Atom {
 }
 
 /** W4, A33: the permission on the folder of signing in it is asked on, or permission.denied with it. */
-export function mayOn(kernel: Kernel, asker: Asker, permission: string, urn: "sign-in" | "sessions" | "tokens"): void {
+export function mayOn(kernel: Kernel, asker: Asker, permission: string, urn: "sign-in" | "sessions" | "tokens" | "idps"): void {
   const folder = kernel.byUrn(urn)!;
   if (!may(kernel, asker, permission, folder.id)) throw new AtomError("permission.denied", permission);
 }

@@ -1,0 +1,722 @@
+// A23 to A26, and of A4, A15, A16, A21, A24, A27, A35, A36, A43, A44, W4, W10, W12, W18, W22 what
+// is of OpenID providers: a provider made here, on this machine, as a browser would go to it and back.
+
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { createHash } from "node:crypto";
+import type { Id } from "../../contract/model";
+import type { Kernel } from "../kernel/kernel";
+import { discover, forgetKeys, issuerAllowed, verifyIdToken } from "./oidc";
+import type { Log } from "./serve";
+import { readSettings } from "./settings";
+import { start, type Started } from "./start";
+
+const PASSWORD = "a long enough password";
+const ADMIN_PASSWORD = "the administrator's own password";
+const CLIENT = "atom-client";
+const SECRET = "the client's secret";
+const lines: string[] = [];
+const log: Log = { info: line => lines.push(line), error: line => lines.push(line) };
+
+let atom: Started;
+let kernel: Kernel;
+let from = "127.0.70.1";
+let tests = 0;
+const ids: Record<string, Id> = {};
+
+const b64 = (value: string | Uint8Array) => Buffer.from(value).toString("base64url");
+const sha256 = (text: string) => createHash("sha256").update(text).digest("base64url");
+
+// ---- A provider, as one runs beside Atom ----
+
+type Alg = "ES256" | "RS256" | "EdDSA";
+
+interface Grant {
+  client_id: string;
+  redirect_uri: string;
+  nonce: string;
+  challenge: string;
+  method: string;
+  claims: Record<string, unknown>;
+}
+
+/** An OpenID provider on this machine: its discovery, its keys, its consent and its token endpoint. */
+class Provider {
+  server!: ReturnType<typeof Bun.serve>;
+  issuer = "";
+  alg: Alg = "ES256";
+  kid = "key-1";
+  pair!: CryptoKeyPair;
+  /** What the next consent vouches for. */
+  claims: Record<string, unknown> = {};
+  /** What the next token is made into before it is signed: its header and its claims. */
+  tamper: (header: Record<string, unknown>, claims: Record<string, unknown>) => void = () => {};
+  /** The token as it goes out, after it is signed. */
+  finish: (token: string) => string = token => token;
+  /** What the discovery says, over what it would. */
+  says: Record<string, unknown> = {};
+  /** What the published key says its algorithm is: its own, another, or nothing. */
+  published: string | null | undefined = undefined;
+  /** The secret the token endpoint asks of the client, when there is one. */
+  secret: string | null = SECRET;
+  codes = new Map<string, Grant>();
+  forms: URLSearchParams[] = [];
+  discoveries = 0;
+
+  async ready(): Promise<this> {
+    await this.turn("ES256");
+    this.server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: req => this.answer(req) });
+    this.issuer = `http://127.0.0.1:${this.server.port}`;
+    return this;
+  }
+
+  async turn(alg: Alg, kid = this.kid): Promise<void> {
+    this.alg = alg;
+    this.kid = kid;
+    const algorithm = alg === "ES256" ? { name: "ECDSA", namedCurve: "P-256" } : alg === "EdDSA" ? { name: "Ed25519" } : { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: Uint8Array.of(1, 0, 1), hash: "SHA-256" };
+    this.pair = (await crypto.subtle.generateKey(algorithm as never, true, ["sign", "verify"])) as CryptoKeyPair;
+  }
+
+  async jwks(): Promise<unknown> {
+    const { alg: _, ...jwk } = (await crypto.subtle.exportKey("jwk", this.pair.publicKey)) as Record<string, unknown>;
+    const alg = this.published === undefined ? { alg: this.alg } : this.published === null ? {} : { alg: this.published };
+    return { keys: [{ ...jwk, kid: this.kid, use: "sig", ...alg }] };
+  }
+
+  async sign(header: Record<string, unknown>, claims: Record<string, unknown>, pair = this.pair, alg = this.alg): Promise<string> {
+    const signed = `${b64(JSON.stringify(header))}.${b64(JSON.stringify(claims))}`;
+    const algorithm = alg === "ES256" ? { name: "ECDSA", hash: "SHA-256" } : alg === "EdDSA" ? { name: "Ed25519" } : { name: "RSASSA-PKCS1-v1_5" };
+    const signature = new Uint8Array(await crypto.subtle.sign(algorithm as never, pair.privateKey, new TextEncoder().encode(signed)));
+    return `${signed}.${b64(signature)}`;
+  }
+
+  /** An ID token for this provider, for a client and a nonce, as it would give it now. */
+  async token(claims: Record<string, unknown>, client = CLIENT, nonce = "a nonce"): Promise<string> {
+    const now = Math.floor(Date.now() / 1000);
+    const header: Record<string, unknown> = { alg: this.alg, kid: this.kid, typ: "JWT" };
+    const body: Record<string, unknown> = { iss: this.issuer, aud: client, sub: "subject-1", nonce, iat: now, exp: now + 300, ...claims };
+    this.tamper(header, body);
+    return this.finish(await this.sign(header, body));
+  }
+
+  async answer(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    if (url.pathname === "/.well-known/openid-configuration") {
+      this.discoveries++;
+      return Response.json({ issuer: this.issuer, authorization_endpoint: `${this.issuer}/authorize`, token_endpoint: `${this.issuer}/token`, jwks_uri: `${this.issuer}/jwks`, ...this.says });
+    }
+    if (url.pathname === "/jwks") return Response.json(await this.jwks());
+    if (url.pathname === "/authorize") {
+      // The person consents: the provider sends the browser back with a code, and the state it was given.
+      const query = url.searchParams;
+      const code = crypto.randomUUID();
+      this.codes.set(code, { client_id: query.get("client_id")!, redirect_uri: query.get("redirect_uri")!, nonce: query.get("nonce")!, challenge: query.get("code_challenge")!, method: query.get("code_challenge_method")!, claims: this.claims });
+      return new Response(null, { status: 302, headers: { location: `${query.get("redirect_uri")}?code=${code}&state=${encodeURIComponent(query.get("state")!)}` } });
+    }
+    if (url.pathname === "/token" && req.method === "POST") {
+      const form = new URLSearchParams(await req.text());
+      this.forms.push(form);
+      const grant = this.codes.get(form.get("code") ?? "");
+      this.codes.delete(form.get("code") ?? "");
+      const refused = () => Response.json({ error: "invalid_grant" }, { status: 400 });
+      if (grant === undefined || form.get("grant_type") !== "authorization_code" || form.get("client_id") !== grant.client_id || form.get("redirect_uri") !== grant.redirect_uri) return refused();
+      if (grant.method !== "S256" || sha256(form.get("code_verifier") ?? "") !== grant.challenge) return refused();
+      if (this.secret !== null && form.get("client_secret") !== this.secret) return Response.json({ error: "invalid_client" }, { status: 401 });
+      return Response.json({ access_token: "unused", token_type: "Bearer", id_token: await this.token(grant.claims, grant.client_id, grant.nonce) });
+    }
+    return new Response("not here", { status: 404 });
+  }
+}
+
+let provider: Provider;
+let providerId: Id;
+
+// ---- Asking Atom ----
+
+interface Answer {
+  status: number;
+  body: any;
+  cookies: string[];
+  location: string | null;
+}
+
+interface Session {
+  cookie: string;
+  guard: string;
+}
+
+async function ask(method: string, path: string, options: { body?: unknown; session?: Session; cookie?: string; headers?: Record<string, string>; origin?: string | null } = {}): Promise<Answer> {
+  const headers: Record<string, string> = { host: `localhost:${atom.port}`, "x-forwarded-for": from, ...options.headers };
+  if (options.origin !== null) headers.origin = options.origin ?? atom.origin;
+  if (options.body !== undefined) headers["content-type"] = "application/json";
+  const cookies = [options.session?.cookie, options.cookie].filter(Boolean);
+  if (cookies.length > 0) headers.cookie = cookies.join("; ");
+  if (options.session && method !== "GET" && headers["x-atom-guard"] === undefined) headers["x-atom-guard"] = options.session.guard;
+  const answer = await fetch(`http://127.0.0.1:${atom.port}${path}`, { method, headers, redirect: "manual", body: options.body === undefined ? undefined : JSON.stringify(options.body) });
+  const text = await answer.text();
+  return { status: answer.status, body: text === "" ? null : JSON.parse(text), cookies: answer.headers.getSetCookie(), location: answer.headers.get("location") };
+}
+
+const first = (cookies: string[], name: string) => cookies.find(cookie => cookie.startsWith(`${name}=`))?.split(";")[0];
+const sessionCookie = () => `atom-session-${atom.port}`;
+const providerCookie = () => `atom-provider-${atom.port}`;
+
+async function signIn(name: string, password = PASSWORD): Promise<Session> {
+  const answer = await ask("POST", "/api/v1/sign-in/password", { body: { name, password } });
+  expect([name, answer.status]).toEqual([name, 200]);
+  return { cookie: first(answer.cookies, sessionCookie())!, guard: answer.body.guard };
+}
+
+/** A browser goes to the provider: Atom's start, as a link is followed, without an origin. */
+async function leave(id: Id = providerId): Promise<{ location: string; cookie: string; started: Answer }> {
+  const started = await ask("GET", `/api/v1/sign-in/provider/${id}`, { origin: null, headers: { "sec-fetch-site": "same-origin" } });
+  return { location: started.location ?? "", cookie: first(started.cookies, providerCookie()) ?? "", started };
+}
+
+/** The person consents at the provider, which sends the browser back: the path Atom is sent back to. */
+async function consent(location: string, claims: Record<string, unknown>): Promise<string> {
+  provider.claims = claims;
+  const consented = await fetch(location, { redirect: "manual" });
+  const back = new URL(consented.headers.get("location")!);
+  return back.pathname + back.search;
+}
+
+/** Back at Atom, as the provider sends a browser: a navigation from another site. */
+function back(path: string, cookie?: string): Promise<Answer> {
+  return ask("GET", path, { origin: null, cookie, headers: { "sec-fetch-site": "cross-site" } });
+}
+
+/** Signing in with the provider, all the way, in one browser. */
+async function viaProvider(claims: Record<string, unknown>, id: Id = providerId): Promise<Answer> {
+  const { location, cookie } = await leave(id);
+  return back(await consent(location, claims), cookie);
+}
+
+/** A session made by a provider's return, as the browser holds it. */
+async function sessionOf(answer: Answer): Promise<Session> {
+  const cookie = first(answer.cookies, sessionCookie())!;
+  const me = await ask("GET", "/api/v1/me", { cookie });
+  return { cookie, guard: me.body.guard };
+}
+
+function setWays(ways: Record<string, boolean>): () => void {
+  const settings = kernel.byUrn("settings/sign-in")!;
+  kernel.update(settings.id, { doc: { ...settings.doc, ways: { ...(settings.doc.ways as object), ...ways } } });
+  return () => kernel.update(settings.id, { doc: settings.doc });
+}
+
+beforeAll(async () => {
+  provider = await new Provider().ready();
+  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_FRONT: "127.0.0.1" }), log);
+  kernel = atom.kernel;
+  const code = lines.findLast(line => line.startsWith("the setup code: "))!.slice("the setup code: ".length);
+  const setup = await ask("POST", "/api/v1/setup", { body: { code, name: "admin@atom.test", password: ADMIN_PASSWORD } });
+  ids.admin = setup.body.user.id;
+  const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
+  const people = kernel.byUrn("users")!.id;
+  for (const name of ["linked@atom.test", "taken@atom.test", "stepped@atom.test", "off@atom.test", "plain@atom.test", "Mixed@atom.test"]) {
+    const made = await ask("POST", "/api/v1/atoms", { session: admin, body: { parent_id: people, doc: { name, type: "atom.user" } } });
+    ids[name] = made.body.id;
+    expect((await ask("PUT", `/api/v1/users/${made.body.id}/password`, { session: admin, body: { password: PASSWORD, current: ADMIN_PASSWORD } })).status).toBe(200);
+  }
+  setWays({ provider: true });
+  const made = await ask("POST", "/api/v1/sign-in/providers", { session: admin, body: { name: "test", label: "The test provider", issuer: provider.issuer, client_id: CLIENT, client_secret: SECRET, admits: "nobody", current: ADMIN_PASSWORD } });
+  expect(made.status).toBe(201);
+  providerId = made.body.id;
+});
+
+afterAll(async () => {
+  await atom.stop();
+  provider.server.stop(true);
+});
+
+beforeEach(() => {
+  from = `127.0.70.${++tests}`;
+  setSystemTime(new Date());
+  provider.tamper = () => {};
+  provider.finish = token => token;
+  provider.says = {};
+  provider.secret = SECRET;
+  provider.published = undefined;
+});
+
+afterEach(() => {
+  setSystemTime();
+});
+
+/** The provider's admits, set in place. */
+function admits(value: unknown): () => void {
+  const was = kernel.get(providerId)!.doc.admits!;
+  const set = (to: unknown) => kernel.update(providerId, { doc: { ...kernel.get(providerId)!.doc, admits: to as never } });
+  set(value);
+  return () => set(was);
+}
+
+/** A provider's identity linked to a user, from a session of that user, with proof (A24). */
+async function link(session: Session, claims: Record<string, unknown>, id: Id = providerId): Promise<Answer> {
+  const asked = await ask("POST", `/api/v1/me/ways/provider/${id}`, { session, body: { current: PASSWORD } });
+  expect(asked.status).toBe(200);
+  return back(await consent(asked.body.location, claims), first(asked.cookies, providerCookie()));
+}
+
+describe("oidc: the provider and its token", () => {
+  test("A26 an issuer is one exact https address with nothing after its path; plain http only on this machine", () => {
+    for (const good of ["https://accounts.example.org", "https://login.example.org/tenant-1/v2.0", "http://127.0.0.1:8080", "http://localhost:9000", "http://[::1]:9000"]) expect([good, issuerAllowed(good)]).toEqual([good, true]);
+    for (const bad of ["http://accounts.example.org", "https://login.example.org/{tenantid}/v2.0", "https://a.example.org?x=1", "https://a.example.org#x", "https://user:pw@a.example.org", "ftp://a.example.org", "not an address", "javascript:alert(1)"]) expect([bad, issuerAllowed(bad)]).toEqual([bad, false]);
+  });
+
+  test("A26 a provider is the issuer it says, exactly, with endpoints Atom takes; else it is out of reach", async () => {
+    forgetKeys();
+    expect((await discover(provider.issuer)).token_endpoint).toBe(`${provider.issuer}/token`);
+    for (const says of [{ issuer: `${provider.issuer}/` }, { issuer: "https://another.example.org" }, { token_endpoint: "https://elsewhere.example.org/token" }, { jwks_uri: "ftp://127.0.0.1/jwks" }, { authorization_endpoint: 7 }]) {
+      forgetKeys();
+      provider.says = says;
+      let thrown: unknown;
+      await discover(provider.issuer).catch(error => (thrown = error));
+      expect([says, (thrown as { code?: string })?.code]).toEqual([says, "provider.unreachable"]);
+    }
+    provider.says = {};
+    forgetKeys();
+    // Nothing listens there.
+    let thrown: unknown;
+    await discover("http://127.0.0.1:1").catch(error => (thrown = error));
+    expect((thrown as { code?: string }).code).toBe("provider.unreachable");
+  });
+
+  test("A23 a token holds when it is signed by a published key with that key's algorithm, for the issuer, the client and the nonce, now", async () => {
+    const expect_ = () => ({ issuer: provider.issuer, clientId: CLIENT, nonce: "a nonce", jwksUri: `${provider.issuer}/jwks` });
+    const refused = async (make: () => Promise<string>, label: string) => {
+      forgetKeys();
+      let thrown: unknown;
+      await verifyIdToken(await make(), expect_()).catch(error => (thrown = error));
+      expect([label, (thrown as { code?: string })?.code]).toEqual([label, "sign_in.refused"]);
+    };
+    for (const alg of ["ES256", "RS256", "EdDSA"] as const) {
+      await provider.turn(alg);
+      forgetKeys();
+      expect((await verifyIdToken(await provider.token({ email: "a@atom.test" }), expect_())).sub).toBe("subject-1");
+    }
+    await provider.turn("ES256");
+    const now = Math.floor(Date.now() / 1000);
+    await refused(() => provider.token({ iss: `${provider.issuer}/` }), "another issuer");
+    await refused(() => provider.token({ aud: "another-client" }), "another client");
+    await refused(() => provider.token({ aud: [CLIENT, "another-client"] }), "several audiences without azp");
+    expect((await verifyIdToken(await provider.token({ aud: [CLIENT, "another-client"], azp: CLIENT }), expect_())).sub).toBe("subject-1");
+    await refused(() => provider.token({ nonce: "another nonce" }), "another nonce");
+    await refused(() => provider.token({ nonce: undefined }), "no nonce");
+    await refused(() => provider.token({ exp: now - 61 }), "ended over a minute ago");
+    expect((await verifyIdToken(await provider.token({ exp: now - 30 }), expect_())).sub).toBe("subject-1");
+    await refused(() => provider.token({ iat: now + 120 }), "made in the future");
+    await refused(() => provider.token({ exp: undefined }), "no end");
+    await refused(() => provider.token({ sub: "" }), "no subject");
+    await refused(() => provider.token({ sub: "x".repeat(256) }), "a subject too long");
+    // `none`, HMAC, a header Atom does not understand, a key of another algorithm, a key it does not publish.
+    await refused(async () => `${b64(JSON.stringify({ alg: "none" }))}.${b64(JSON.stringify({ iss: provider.issuer, aud: CLIENT, sub: "s", nonce: "a nonce", iat: now, exp: now + 300 }))}.`, "none");
+    provider.tamper = header => (header.alg = "HS256");
+    await refused(() => provider.token({}), "HS256");
+    provider.tamper = header => (header.crit = ["exp"]);
+    await refused(() => provider.token({}), "crit");
+    provider.tamper = header => (header.alg = "RS256");
+    await refused(() => provider.token({}), "an RS256 header on an ES256 key");
+    provider.tamper = header => (header.kid = "key-unknown");
+    await refused(() => provider.token({}), "a key not published");
+    provider.tamper = () => {};
+    const stranger = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"])) as CryptoKeyPair;
+    await refused(() => provider.sign({ alg: "ES256", kid: provider.kid }, { iss: provider.issuer, aud: CLIENT, sub: "s", nonce: "a nonce", iat: now, exp: now + 300 }, stranger), "signed by another key");
+    provider.finish = token => token.replace(/\.[^.]*\./, `.${b64(JSON.stringify({ iss: provider.issuer, aud: CLIENT, sub: "admin", nonce: "a nonce", iat: now, exp: now + 300 }))}.`);
+    await refused(() => provider.token({}), "claims changed after signing");
+    provider.finish = token => token;
+    await refused(async () => `${await provider.token({})}.more`, "four parts");
+    await refused(async () => (await provider.token({})).split(".").slice(0, 2).join("."), "two parts");
+    await refused(async () => "a.b", "not three parts");
+    // A key that says another algorithm than the token's is not that token's key.
+    provider.published = "ES384";
+    await refused(() => provider.token({}), "a key of ES384");
+    // A key that says none: an algorithm Atom does not take is not taken by its key's type.
+    await provider.turn("EdDSA");
+    provider.published = null;
+    forgetKeys();
+    expect((await verifyIdToken(await provider.token({}), expect_())).sub).toBe("subject-1");
+    provider.tamper = header => (header.alg = "HS256");
+    await refused(() => provider.token({}), "HS256 on a key that names no algorithm");
+    provider.tamper = header => (header.alg = "Ed448");
+    await refused(() => provider.token({}), "Ed448 on a key that names no algorithm");
+    provider.tamper = () => {};
+    provider.published = undefined;
+    await provider.turn("ES256");
+    await refused(async () => "!!.!!.!!", "not base64url");
+  });
+
+  test("A23 a key the provider has turned since Atom asked is asked for again, once", async () => {
+    forgetKeys();
+    const expect_ = { issuer: provider.issuer, clientId: CLIENT, nonce: "a nonce", jwksUri: `${provider.issuer}/jwks` };
+    expect((await verifyIdToken(await provider.token({}), expect_)).sub).toBe("subject-1");
+    await provider.turn("ES256", "key-2");
+    expect((await verifyIdToken(await provider.token({}), expect_)).sub).toBe("subject-1");
+  });
+});
+
+describe("server: OpenID providers", () => {
+  test("A23 W22 off to the provider: a 303 to its authorization endpoint, with a state, a nonce and PKCE, and a cookie for the browser that left", async () => {
+    const { started, location, cookie } = await leave();
+    expect(started.status).toBe(303);
+    const url = new URL(location);
+    expect(url.origin + url.pathname).toBe(`${provider.issuer}/authorize`);
+    const query = Object.fromEntries(url.searchParams);
+    expect(query).toMatchObject({ response_type: "code", client_id: CLIENT, redirect_uri: `${atom.origin}/api/v1/sign-in/provider/${providerId}/return`, scope: "openid email", code_challenge_method: "S256" });
+    expect(query.state).toMatch(/^[A-Za-z0-9_-]{40,}$/);
+    expect(query.nonce).toMatch(/^[A-Za-z0-9_-]{40,}$/);
+    expect(query.code_challenge).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(query.state).not.toBe(query.nonce);
+    // Lax, so that it comes back with the provider's link; for ten minutes.
+    const set = started.cookies.find(c => c.startsWith(providerCookie()))!;
+    expect(set).toContain("HttpOnly");
+    expect(set).toContain("Secure");
+    expect(set).toMatch(/SameSite=Lax/i);
+    expect(set).toContain("Max-Age=600");
+    expect(cookie).not.toBe("");
+    expect(started.cookies.some(c => c.startsWith(sessionCookie()))).toBe(false);
+    // W22: kept by nothing.
+    const asked = await fetch(`http://127.0.0.1:${atom.port}/api/v1/sign-in/provider/${providerId}`, { headers: { host: `localhost:${atom.port}`, "x-forwarded-for": from }, redirect: "manual" });
+    expect(asked.headers.get("cache-control")).toBe("no-store");
+    expect(asked.headers.get("x-content-type-options")).toBe("nosniff");
+    // A provider that is not one is not there: an atom of its type elsewhere than in idps is not one either.
+    expect((await ask("GET", `/api/v1/sign-in/provider/${ids.admin}`, { origin: null })).body.error).toBe("atom.not_found");
+    const elsewhere = kernel.create({ parent_id: null, doc: { name: "a-planted-provider", type: "atom.idp", issuer: provider.issuer, client_id: CLIENT, admits: "anyone" } });
+    try {
+      expect((await ask("GET", `/api/v1/sign-in/provider/${elsewhere.id}`, { origin: null })).body.error).toBe("atom.not_found");
+    } finally {
+      kernel.remove(elsewhere.id);
+    }
+  });
+
+  test("A23 A24 a linked identity signs in: a session made by the provider, a 303 to Atom's origin, the browser's cookie cleared", async () => {
+    const session = await signIn("linked@atom.test");
+    const linked = await link(session, { sub: "linked-subject", email: "linked@atom.test", email_verified: true });
+    expect(linked.status).toBe(303);
+    expect(linked.location).toBe(`${atom.origin}/`);
+    // Linking makes no session.
+    expect(linked.cookies.some(c => c.startsWith(sessionCookie()))).toBe(false);
+    const ways = (await ask("GET", "/api/v1/me/ways", { session })).body.ways;
+    expect(ways.find((w: { kind: string }) => w.kind === "provider")).toMatchObject({ kind: "provider", name: "The test provider", email: "linked@atom.test" });
+    const signed = await viaProvider({ sub: "linked-subject" });
+    expect(signed.status).toBe(303);
+    expect(signed.location).toBe(`${atom.origin}/`);
+    expect(signed.cookies.find(c => c.startsWith(providerCookie()))).toContain("Max-Age=0");
+    // A16: the browser is marked too.
+    expect(signed.cookies.some(c => c.startsWith(`atom-known-${atom.port}=`))).toBe(true);
+    const made = await sessionOf(signed);
+    const me = await ask("GET", "/api/v1/me", { session: made });
+    expect(me.body.user).toEqual({ id: ids["linked@atom.test"], name: "linked@atom.test" });
+    expect(me.body.session.how).toBe("provider");
+    // The client's secret went to the provider in the form (client_secret_post), with the verifier.
+    const form = provider.forms.at(-1)!;
+    expect(form.get("client_secret")).toBe(SECRET);
+    expect(form.get("code_verifier")).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  });
+
+  test("A23 the state is good once, for ten minutes, in the browser that left, for the provider it left to", async () => {
+    const session = await signIn("plain@atom.test");
+    await link(session, { sub: "plain-subject" });
+    const refused = async (answer: Promise<Answer>, label: string) => {
+      from = `127.0.71.${++tests % 250}`;
+      expect([label, (await answer).body?.error]).toEqual([label, "sign_in.refused"]);
+    };
+    // Without the browser's cookie, or with another's.
+    let { location, cookie } = await leave();
+    let path = await consent(location, { sub: "plain-subject" });
+    await refused(back(path), "no cookie");
+    ({ location, cookie } = await leave());
+    const other = (await leave()).cookie;
+    path = await consent(location, { sub: "plain-subject" });
+    await refused(back(path, other), "another browser's cookie");
+    // Once: the state is taken by its first return, whatever it was.
+    await refused(back(path, cookie), "the state again");
+    // Within ten minutes.
+    ({ location, cookie } = await leave());
+    path = await consent(location, { sub: "plain-subject" });
+    setSystemTime(new Date(Date.now() + 10 * 60_000 + 1000));
+    await refused(back(path, cookie), "after ten minutes");
+    setSystemTime(new Date());
+    // For the provider it left to.
+    ({ location, cookie } = await leave());
+    path = await consent(location, { sub: "plain-subject" });
+    await refused(back(path.replace(providerId, ids.admin!), cookie), "another provider's return");
+    // A provider that answers with an error, or without a code.
+    ({ location, cookie } = await leave());
+    const state = new URL(location).searchParams.get("state")!;
+    await refused(back(`/api/v1/sign-in/provider/${providerId}/return?error=access_denied&state=${state}`, cookie), "an error");
+    ({ location, cookie } = await leave());
+    await refused(back(`${await consent(location, { sub: "plain-subject" })}&error=access_denied`, cookie), "an error with a code");
+    ({ location, cookie } = await leave());
+    await refused(back(`/api/v1/sign-in/provider/${providerId}/return?state=${new URL(location).searchParams.get("state")}`, cookie), "no code");
+    // A code the provider does not know, or a verifier that is not the challenge's: the provider refuses it.
+    ({ location, cookie } = await leave());
+    await refused(back(`/api/v1/sign-in/provider/${providerId}/return?code=made-up&state=${new URL(location).searchParams.get("state")}`, cookie), "a code made up");
+    ({ location, cookie } = await leave());
+    const url = new URL(location);
+    url.searchParams.set("code_challenge", sha256("another verifier"));
+    await refused(back(await consent(url.toString(), { sub: "plain-subject" }), cookie), "another challenge");
+    // And still it holds, all the way.
+    from = "127.0.72.1";
+    expect((await viaProvider({ sub: "plain-subject" })).status).toBe(303);
+  });
+
+  test("A23 A46 a token the provider gives that is not for this sign-in is refused, and nothing is made", async () => {
+    const before = kernel.children(kernel.byUrn("users")!.id, { limit: 1000 }).atoms.length;
+    const restore = admits("anyone");
+    try {
+      const now = Math.floor(Date.now() / 1000);
+      for (const [label, tamper] of [
+        ["another nonce", (_: Record<string, unknown>, c: Record<string, unknown>) => (c.nonce = "another")],
+        ["another audience", (_: Record<string, unknown>, c: Record<string, unknown>) => (c.aud = "another")],
+        ["another issuer", (_: Record<string, unknown>, c: Record<string, unknown>) => (c.iss = "https://another.example.org")],
+        ["ended", (_: Record<string, unknown>, c: Record<string, unknown>) => (c.exp = now - 120)],
+        ["HS256", (h: Record<string, unknown>) => (h.alg = "HS256")],
+      ] as const) {
+        from = `127.0.73.${++tests % 250}`;
+        provider.tamper = tamper;
+        expect([label, (await viaProvider({ sub: `new-${label}`, email: `new-${label.replace(/ /g, "-")}@atom.test`, email_verified: true })).body?.error]).toEqual([label, "sign_in.refused"]);
+      }
+    } finally {
+      restore();
+      provider.tamper = () => {};
+    }
+    expect(kernel.children(kernel.byUrn("users")!.id, { limit: 1000 }).atoms.length).toBe(before);
+  });
+
+  test("A23 a provider that asks a secret Atom does not send refuses the code; one out of reach is provider.unreachable", async () => {
+    provider.secret = "another secret";
+    expect((await viaProvider({ sub: "linked-subject" })).body.error).toBe("sign_in.refused");
+    provider.secret = SECRET;
+    from = "127.0.74.1";
+    forgetKeys();
+    provider.says = { issuer: "https://another.example.org" };
+    const left = await leave();
+    expect([left.started.status, left.started.body.error]).toEqual([502, "provider.unreachable"]);
+    provider.says = {};
+    forgetKeys();
+  });
+
+  test("A24 an address the provider vouches for that is an existing user's, without a link, is refused, and nothing is linked or made", async () => {
+    const restore = admits("anyone");
+    try {
+      const refused = await viaProvider({ sub: "stranger-subject", email: "taken@atom.test", email_verified: true });
+      expect(refused.body.error).toBe("sign_in.refused");
+      // Nor in other letters.
+      from = "127.0.75.1";
+      expect((await viaProvider({ sub: "stranger-subject", email: "TAKEN@atom.test", email_verified: true })).body.error).toBe("sign_in.refused");
+      from = "127.0.75.2";
+      expect((await viaProvider({ sub: "stranger-subject-2", email: "Mixed@atom.test", email_verified: true })).body.error).toBe("sign_in.refused");
+      const ways = kernel.child(kernel.byUrn("sign-in")!.id, ids["taken@atom.test"]!)!;
+      expect(kernel.children(ways.id, { limit: 100 }).atoms.map(atom => atom.type)).toEqual(["atom.user.password"]);
+    } finally {
+      restore();
+    }
+  });
+
+  test("A24 A27 an identity is linked only from a session of that user, with proof; one identity is one user's", async () => {
+    const session = await signIn("taken@atom.test");
+    // Without proof, or with a session that is not the asker's own way.
+    expect(await ask("POST", `/api/v1/me/ways/provider/${providerId}`, { session, body: {} })).toMatchObject({ status: 401, body: { error: "sign_in.again" } });
+    expect(await ask("POST", `/api/v1/me/ways/provider/${providerId}`, { session, body: { current: PASSWORD }, headers: { "x-atom-guard": "wrong" } })).toMatchObject({ status: 403, body: { error: "request.forged" } });
+    expect((await ask("POST", `/api/v1/me/ways/provider/${ids.admin}`, { session, body: { current: PASSWORD } })).body.error).toBe("atom.not_found");
+    // An identity linked to another user is not linked to this one.
+    from = "127.0.76.1";
+    expect((await link(session, { sub: "linked-subject" })).body.error).toBe("sign_in.refused");
+    // A session ended before the browser comes back links nothing.
+    from = "127.0.76.2";
+    const asked = await ask("POST", `/api/v1/me/ways/provider/${providerId}`, { session, body: { current: PASSWORD } });
+    const path = await consent(asked.body.location, { sub: "taken-subject" });
+    expect((await ask("POST", "/api/v1/sign-out", { session })).status).toBe(200);
+    expect((await back(path, first(asked.cookies, providerCookie()))).body.error).toBe("sign_in.refused");
+    from = "127.0.76.3";
+    expect((await viaProvider({ sub: "taken-subject" })).body.error).toBe("sign_in.refused");
+    // A link is one in a user's folder under sign-in: one with its urn elsewhere links nobody.
+    const folder = kernel.create({ parent_id: null, doc: { name: ids["taken@atom.test"]!, type: "atom.folder" } });
+    kernel.create({ parent_id: folder.id, doc: { name: "idp-planted", type: "atom.user.idp", provider: providerId }, urn: `idp/${createHash("sha256").update(`${provider.issuer}\nplanted-subject`).digest("hex")}` });
+    try {
+      from = "127.0.76.5";
+      expect((await viaProvider({ sub: "planted-subject" })).body.error).toBe("sign_in.refused");
+    } finally {
+      kernel.remove(folder.id);
+    }
+    // W10: the return reads no session cookie: an unknown one does not stop a sign-in.
+    from = "127.0.76.4";
+    const { location, cookie } = await leave();
+    const signed = await back(await consent(location, { sub: "linked-subject" }), `${cookie}; ${sessionCookie()}=unknown`);
+    expect(signed.status).toBe(303);
+  });
+
+  test("A25 whom a provider lets in new: nobody at the start, anyone, or addresses of named domains, verified, in lower case", async () => {
+    // Nobody new at the start.
+    expect((await viaProvider({ sub: "new-1", email: "new-1@atom.test", email_verified: true })).body.error).toBe("sign_in.refused");
+    let restore = admits({ domains: ["welcome.test"] });
+    try {
+      from = "127.0.77.1";
+      expect((await viaProvider({ sub: "new-2", email: "new-2@atom.test", email_verified: true })).body.error).toBe("sign_in.refused");
+      from = "127.0.77.2";
+      // An address that is not verified, or verified as a text, does not count.
+      expect((await viaProvider({ sub: "new-3", email: "new-3@welcome.test" })).body.error).toBe("sign_in.refused");
+      from = "127.0.77.3";
+      expect((await viaProvider({ sub: "new-3", email: "new-3@welcome.test", email_verified: "true" })).body.error).toBe("sign_in.refused");
+      from = "127.0.77.4";
+      // A domain that ends as a named one is not it.
+      expect((await viaProvider({ sub: "new-4", email: "new-4@notwelcome.test", email_verified: true })).body.error).toBe("sign_in.refused");
+      from = "127.0.77.5";
+      const made = await viaProvider({ sub: "new-5", email: "New-5@Welcome.TEST", email_verified: true });
+      expect(made.status).toBe(303);
+      const session = await sessionOf(made);
+      const me = (await ask("GET", "/api/v1/me", { session })).body;
+      expect(me.user.name).toBe("new-5@welcome.test");
+      expect(me.session.how).toBe("provider");
+      // A3, A48: in authenticated, with a directory to write in.
+      expect(kernel.child(kernel.byUrn("group/authenticated/members")!.id, me.user.id)).not.toBeNull();
+      expect(kernel.child(kernel.byUrn("userdirs")!.id, me.user.id)).not.toBeNull();
+      // Next time, by its link, whatever address it says then.
+      from = "127.0.77.6";
+      const again = await viaProvider({ sub: "new-5" });
+      expect((await ask("GET", "/api/v1/me", { session: await sessionOf(again) })).body.user.id).toBe(me.user.id);
+    } finally {
+      restore();
+    }
+    restore = admits("anyone");
+    try {
+      from = "127.0.77.7";
+      expect((await viaProvider({ sub: "new-6", email: "new-6@anywhere.test", email_verified: true })).status).toBe(303);
+      from = "127.0.77.8";
+      // Without an address, nobody new.
+      expect((await viaProvider({ sub: "new-7" })).body.error).toBe("sign_in.refused");
+    } finally {
+      restore();
+    }
+  });
+
+  test("A21 a provider is both steps at once; A4 a user switched off gets no session", async () => {
+    const stepped = await signIn("stepped@atom.test");
+    const added = await ask("POST", "/api/v1/me/ways/app", { session: stepped, body: { current: PASSWORD } });
+    const { codeAt, stepOf } = await import("./steps");
+    const secret = Buffer.from(added.body.secret.split("").map((c: string) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0")).join("").match(/.{8}/g)!.map((b: string) => parseInt(b, 2)));
+    expect((await ask("POST", "/api/v1/me/ways/app/confirm", { session: stepped, body: { code: codeAt(secret, stepOf(Date.now())) } })).status).toBe(200);
+    const asked = await ask("POST", `/api/v1/me/ways/provider/${providerId}`, { session: stepped, body: { current: PASSWORD, code: codeAt(secret, stepOf(Date.now()) + 1) } });
+    expect(asked.status).toBe(200);
+    expect((await back(await consent(asked.body.location, { sub: "stepped-subject" }), first(asked.cookies, providerCookie()))).status).toBe(303);
+    from = "127.0.78.1";
+    expect((await viaProvider({ sub: "stepped-subject" })).status).toBe(303);
+    // A4.
+    const off = await signIn("off@atom.test");
+    from = "127.0.78.2";
+    await link(off, { sub: "off-subject" });
+    const user = kernel.get(ids["off@atom.test"]!)!;
+    kernel.update(user.id, { doc: { ...user.doc, off: true } });
+    from = "127.0.78.3";
+    expect((await viaProvider({ sub: "off-subject" })).body.error).toBe("sign_in.refused");
+    kernel.update(user.id, { doc: user.doc });
+    from = "127.0.78.4";
+    expect((await viaProvider({ sub: "off-subject" })).status).toBe(303);
+  });
+
+  test("A24 A27 a linked provider is removed with proof, and signs in no more", async () => {
+    const session = await signIn("off@atom.test");
+    const way = (await ask("GET", "/api/v1/me/ways", { session })).body.ways.find((w: { kind: string }) => w.kind === "provider").id;
+    expect(await ask("DELETE", `/api/v1/me/ways/${way}`, { session, body: {} })).toMatchObject({ status: 401, body: { error: "sign_in.again" } });
+    expect((await ask("DELETE", `/api/v1/me/ways/${way}`, { session, body: { current: PASSWORD } })).body).toEqual({ removed: true });
+    expect((await viaProvider({ sub: "off-subject" })).body.error).toBe("sign_in.refused");
+  });
+
+  test("A15 A16 a return that fails counts by the address, never by a name", async () => {
+    from = "127.0.79.1";
+    for (let i = 0; i < 5; i++) await back(`/api/v1/sign-in/provider/${providerId}/return?code=x&state=wrong-${i}`);
+    expect((await viaProvider({ sub: "linked-subject" })).status).toBe(429);
+    // From another address it holds, though the name is held out by wrong passwords.
+    for (let i = 0; i < 5; i++) {
+      from = `127.0.80.${i + 1}`;
+      await ask("POST", "/api/v1/sign-in/password", { body: { name: "linked@atom.test", password: `wrong ${i}` } });
+    }
+    from = "127.0.79.2";
+    expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "linked@atom.test", password: PASSWORD } })).status).toBe(429);
+    expect((await viaProvider({ sub: "linked-subject" })).status).toBe(303);
+  });
+
+  test("A44 A43 W18 providers that are off, or over plain http from elsewhere, are not taken; their urns are Atom's", async () => {
+    const session = await signIn("plain@atom.test");
+    const { location, cookie } = await leave();
+    const path = await consent(location, { sub: "plain-subject" });
+    const restore = setWays({ provider: false });
+    try {
+      expect((await leave()).started.body.error).toBe("sign_in.way_off");
+      expect((await back(path, cookie)).body.error).toBe("sign_in.way_off");
+      expect((await ask("POST", `/api/v1/me/ways/provider/${providerId}`, { session, body: { current: PASSWORD } })).body.error).toBe("sign_in.way_off");
+    } finally {
+      restore();
+    }
+    expect((await ask("GET", `/api/v1/sign-in/provider/${providerId}`, { origin: null, headers: { "x-forwarded-for": "192.0.2.30" } })).body.error).toBe("sign_in.way_off");
+    const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
+    expect(await ask("POST", "/api/v1/atoms", { session: admin, body: { parent_id: null, doc: { name: "planted", type: "atom.folder" }, urn: "idp/abc" } })).toMatchObject({ status: 400, body: { error: "atom.urn_invalid" } });
+  });
+
+  test("A23 at most ten sign-ins of one address wait at a provider, and ten thousand in all", async () => {
+    atom.gate.flows.clear();
+    from = "127.0.81.1";
+    const states: string[] = [];
+    for (let i = 0; i < 11; i++) states.push(new URL((await leave()).location).searchParams.get("state")!);
+    const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+    expect(atom.gate.flows.size).toBe(10);
+    expect(atom.gate.flows.has(digest(states[0]!))).toBe(false);
+    expect(atom.gate.flows.has(digest(states[10]!))).toBe(true);
+    atom.gate.flows.clear();
+    for (let i = 0; i < 10_000; i++) atom.gate.flows.set(`waiting ${i}`, { provider: providerId, verifier: "v", nonce: "n", browser: "b", until: Date.now() + 60_000, address: `elsewhere ${i}` });
+    await leave();
+    expect(atom.gate.flows.size).toBe(10_000);
+    expect(atom.gate.flows.has("waiting 0")).toBe(false);
+    atom.gate.flows.clear();
+  });
+
+  test("A35 A36 A27 W4 the providers are looked after with the permissions on idps and proof; their secret is sealed and never shown", async () => {
+    const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
+    const listed = await ask("GET", "/api/v1/sign-in/providers", { session: admin });
+    expect(listed.body.providers).toEqual([{ id: providerId, name: "test", label: "The test provider", issuer: provider.issuer, client_id: CLIENT, admits: "nobody", secret: true }]);
+    expect(JSON.stringify(listed.body)).not.toContain(SECRET);
+    // A36: sealed in the store.
+    expect(String(kernel.get(providerId)!.doc.client_secret)).not.toContain(SECRET);
+    // W4: another user holds none of it.
+    const plain = await signIn("plain@atom.test");
+    expect((await ask("GET", "/api/v1/sign-in/providers", { session: plain })).body.error).toBe("permission.denied");
+    const spec = { name: "second", label: "A second", issuer: provider.issuer, client_id: "second-client", admits: { domains: ["Welcome.test"] }, current: PASSWORD };
+    expect((await ask("POST", "/api/v1/sign-in/providers", { session: plain, body: spec })).body.error).toBe("permission.denied");
+    expect((await ask("PUT", `/api/v1/sign-in/providers/${providerId}`, { session: plain, body: spec })).body.error).toBe("permission.denied");
+    expect((await ask("DELETE", `/api/v1/sign-in/providers/${providerId}`, { session: plain, body: { current: PASSWORD } })).body.error).toBe("permission.denied");
+    // A34: a token is not enough.
+    const token = await ask("POST", "/api/v1/me/tokens", { session: admin, body: { name: "a token", permissions: ["system.get"], current: ADMIN_PASSWORD } });
+    expect(token.status).toBe(201);
+    expect((await ask("GET", "/api/v1/sign-in/providers", { origin: null, headers: { authorization: `Bearer ${token.body.token}` } })).body.error).toBe("session.unknown");
+    // A27: with proof.
+    const mine = { ...spec, current: ADMIN_PASSWORD };
+    expect((await ask("POST", "/api/v1/sign-in/providers", { session: admin, body: { ...mine, current: "wrong" } })).body.error).toBe("sign_in.again");
+    // A26: an issuer that is a pattern, or not https elsewhere; whom it lets in, as said.
+    for (const bad of [{ issuer: "https://login.example.org/{tenantid}/v2.0" }, { issuer: "http://accounts.example.org" }, { admits: { domains: [] } }, { admits: { domains: ["not a domain"] } }, { admits: "everyone" }, { label: "" }, { client_id: 7 }, { client_secret: 7 }]) {
+      expect([bad, (await ask("POST", "/api/v1/sign-in/providers", { session: admin, body: { ...mine, ...bad } })).body.error]).toEqual([bad, "input.invalid"]);
+    }
+    // An issuer that says it is another is not kept.
+    forgetKeys();
+    provider.says = { issuer: "https://another.example.org" };
+    expect((await ask("POST", "/api/v1/sign-in/providers", { session: admin, body: mine })).body.error).toBe("provider.unreachable");
+    provider.says = {};
+    forgetKeys();
+    const made = await ask("POST", "/api/v1/sign-in/providers", { session: admin, body: mine });
+    expect(made.status).toBe(201);
+    expect(made.body).toEqual({ id: made.body.id, name: "second", label: "A second", issuer: provider.issuer, client_id: "second-client", admits: { domains: ["welcome.test"] }, secret: false });
+    expect((await ask("POST", "/api/v1/sign-in/providers", { session: admin, body: mine })).body.error).toBe("atom.name_taken");
+    // Changed: a secret given is sealed, one not said is kept, "" takes it away.
+    const changed = await ask("PUT", `/api/v1/sign-in/providers/${made.body.id}`, { session: admin, body: { ...mine, client_secret: "second secret" } });
+    expect(changed.body.secret).toBe(true);
+    expect((await ask("PUT", `/api/v1/sign-in/providers/${made.body.id}`, { session: admin, body: { ...mine, label: "Renamed" } })).body).toMatchObject({ label: "Renamed", secret: true });
+    expect((await ask("PUT", `/api/v1/sign-in/providers/${made.body.id}`, { session: admin, body: { ...mine, client_secret: "" } })).body.secret).toBe(false);
+    expect((await ask("PUT", `/api/v1/sign-in/providers/${ids.admin}`, { session: admin, body: mine })).body.error).toBe("atom.not_found");
+    // W14: not reached by the requests about atoms.
+    expect((await ask("GET", `/api/v1/atoms/${made.body.id}`, { session: admin })).status).toBe(404);
+    // Removed with proof.
+    expect((await ask("DELETE", `/api/v1/sign-in/providers/${made.body.id}`, { session: admin, body: {} })).body.error).toBe("sign_in.again");
+    expect((await ask("DELETE", `/api/v1/sign-in/providers/${made.body.id}`, { session: admin, body: { current: ADMIN_PASSWORD } })).body).toEqual({ removed: true });
+    expect((await ask("GET", `/api/v1/sign-in/provider/${made.body.id}`, { origin: null })).body.error).toBe("atom.not_found");
+  });
+});

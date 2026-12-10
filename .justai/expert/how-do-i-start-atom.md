@@ -13,8 +13,8 @@ summary: |
   installation, kept beside the user's config, never in the store. It listens on port 4280
   of this machine unless told otherwise, answers only a Host it knows, and stops on SIGINT
   or SIGTERM. A store whose administrators cannot sign in has a setup code that makes the
-  first one; then users sign in with a password, and with a second step when they have one, or with
-  a passkey.
+  first one; then users sign in with a password, and with a second step when they have one, with
+  a passkey, or with an OpenID provider an administrator adds.
   GET /health says whether it is up.
   The server's code is in src/server: signin/, yours/ and store/ for signing in, each request
   a function of its own and each folder's routes.ts saying which path it answers.
@@ -257,7 +257,10 @@ recovery code. A passkey signs in without a name and without a password, where A
 origin is a name (`http://localhost:<port>` on this machine): `POST /api/v1/sign-in/passkey/challenge`,
 then the answer of `navigator.credentials.get` to `POST /api/v1/sign-in/passkey`; one is added
 with `POST /api/v1/me/ways/passkey/options` and `POST /api/v1/me/ways/passkey`. A browser sends the cookie back; a change it asks also carries the guard as
-`X-Atom-Guard`, from Atom's own origin (W11). `GET /api/v1/me` says who is signed in, how,
+`X-Atom-Guard`, from Atom's own origin (W11). An OpenID provider signs in by a link a browser
+follows to `GET /api/v1/sign-in/provider/:id`: Atom sends it on to the provider, and the
+provider sends it back to `/api/v1/sign-in/provider/:id/return`, which makes the session and
+sends the browser to Atom's origin (A23). `GET /api/v1/me` says who is signed in, how,
 and gives the guard again. `POST /api/v1/sign-out`, with the guard, ends the session. After five failed tries
 of a name, or from an address, the next waits a second, then twice as long each time, up to
 fifteen minutes (A15); the answer says how long, as `wait` and `Retry-After`. A browser that
@@ -282,6 +285,21 @@ ways and sessions at `GET /api/v1/users/:id/sign-in`, ends them with
 `PUT /api/v1/users/:id/password`, giving their own current password (and a code of their
 own second step) as proof; `DELETE /api/v1/users/:id/ways/:way` removes another's app or
 passkey, for one who lost it.
+
+## Adding an OpenID provider
+
+Providers are off at the start. An administrator turns them on by changing `ways.provider`
+to `true` in the doc of `settings/sign-in`, as any atom is changed (`PATCH /api/v1/atoms/:id`
+with a session), and adds one with `POST /api/v1/sign-in/providers`: `{ "name", "label",
+"issuer", "client_id", "client_secret", "admits", "current" }`. The issuer is the provider's
+one exact address, as its discovery document says it (Google's is `https://accounts.google.com`);
+the provider is registered with the address it sends a user back to,
+`<Atom's origin>/api/v1/sign-in/provider/<the provider's id>/return`, which is why the id
+comes first: register the client after Atom answers it, or change its address then.
+`admits` is `"nobody"` unless said, so that a provider first signs in only the users that
+linked it: a signed-in user links one with `POST /api/v1/me/ways/provider/:id` and its proof,
+and goes to the `location` it answers. `"anyone"` lets in anyone the provider vouches for, and
+`{ "domains": ["example.org"] }` only addresses of those domains, verified (A25).
 
 ## What it answers
 
@@ -315,11 +333,12 @@ up and its store does not answer.
 | `src/server/atoms.ts` | the requests about atoms that read (W1 to W4, W7, W14) |
 | `src/server/changes.ts` | the requests about atoms that change something (W2 to W6, W8, W9, W14, W16 to W18, W21, W23) |
 | `src/server/asker.ts` | who asks a request (A1), and what a token lets it do (A33) |
-| `src/server/signin/` | signing in, one module for each way: `gate.ts` (what the process keeps for it, the names of its cookies, where a request comes from: W11, W12, A43), `who.ts` (who asks: A1, W10, W15), `password.ts` (A11 to A17), `step.ts` (A21, A22), `passkey.ts` (A18 to A20), `setup.ts` (A38, A39, A55), `mark.ts` (A16), `session.ts` (a session made and ended: A6, A7, A9, A10), and `routes.ts`, which says which function answers which path |
-| `src/server/yours/` | what is a user's own, and another's for the administrators: `sessions.ts`, `tokens.ts`, `ways.ts`, `password.ts`, `administrators.ts`, what they share (`shared.ts`: a session, the user named, the permission on a folder of signing in) and the proof of A27 (`proof.ts`), and `routes.ts` (A16, A18 to A22, A27 to A34, A54) |
-| `src/server/store/` | the atoms of signing in, as they are kept: `folders.ts`, `passwords.ts`, `users.ts`, `sessions.ts`, `tokens.ts`, `second-step.ts`, `passkeys.ts`; it knows nothing of requests. `store/` is under `signin/` and `yours/`, and `signin/` is under `yours/`: nothing reaches the other way |
+| `src/server/signin/` | signing in, one module for each way: `gate.ts` (what the process keeps for it, the names of its cookies, where a request comes from: W11, W12, A43), `who.ts` (who asks: A1, W10, W15), `password.ts` (A11 to A17), `step.ts` (A21, A22), `passkey.ts` (A18 to A20), `provider.ts` (A23 to A26), `setup.ts` (A38, A39, A55), `mark.ts` (A16), `session.ts` (a session made and ended: A6, A7, A9, A10), and `routes.ts`, which says which function answers which path |
+| `src/server/yours/` | what is a user's own, and another's for the administrators: `sessions.ts`, `tokens.ts`, `ways.ts`, `password.ts`, `administrators.ts`, `providers.ts` (the providers, for the administrators), what they share (`shared.ts`: a session, the user named, the permission on a folder of signing in) and the proof of A27 (`proof.ts`), and `routes.ts` (A16, A18 to A34, A54) |
+| `src/server/store/` | the atoms of signing in, as they are kept: `folders.ts`, `passwords.ts`, `users.ts`, `sessions.ts`, `tokens.ts`, `second-step.ts`, `passkeys.ts`, `providers.ts`; it knows nothing of requests. `store/` is under `signin/` and `yours/`, and `signin/` is under `yours/`: nothing reaches the other way |
 | `src/server/steps.ts` | the second step: codes of an authenticator app, and recovery codes (A21, A22) |
 | `src/server/passkeys.ts`, `src/server/cbor.ts` | what a passkey's device answers, checked as WebAuthn says (A18 to A20) |
+| `src/server/oidc.ts` | OpenID Connect as Atom speaks it to a provider: its discovery and keys, the code with PKCE, and its ID token, checked (A23, A26) |
 | `src/server/throttle.ts` | how often and how many at once a sign-in is tried (A14, A15) |
 | `src/server/secrets.ts` | tokens, digests, what the key makes of a password, a session's guard and a browser's mark, and sealing (A36) |
 | `src/server/start.ts` | the order of a start, and the seed (A52) |

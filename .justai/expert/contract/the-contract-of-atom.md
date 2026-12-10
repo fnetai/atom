@@ -71,7 +71,7 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | [Permissions](permissions.md) | P1 to P23 | `contract/rules/permissions.ts` |
 | [The snapshot](the-snapshot.md) | S1 to S4 | `contract/rules/snapshot.ts` |
 | [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST18 | `src/kernel/store.test.ts` (all but ST8) |
-| [Who is asking](who-is-asking.md) | A1 to A55 | `src/server/*.test.ts` for A1, A3 to A15, A17 to A20, A22, A29, A31 to A34, A37 to A41, A45, A47 to A50, A52 to A55, and for A16 (but providers), A21, A27 (but a passkey as proof), A28, A30 (passwords, the second step, passkeys, sessions and tokens), A36 (an app's secret), A42, A43, A44 (passwords, the second step and passkeys) and A46 (the setup code) in part; the rest with providers (designed, not built) |
+| [Who is asking](who-is-asking.md) | A1 to A55 | `src/server/*.test.ts` for A1, A3 to A26, A28 to A41, A44 to A50, A52 to A55; for A27 but a passkey or a provider as proof; for A42 and A43 in part |
 | [The API](the-api.md) | W1 to W23 | `src/server/*.test.ts` for W2 to W11, W13, W14, W16 to W19, W21 to W23, W1, W12 and W15 as far as atoms, passwords and tokens go; the rest with the other ways to sign in |
 | [The registry](the-registry.md) | G1 to G8 | with the registry |
 | [Failures](failures.md) | | |

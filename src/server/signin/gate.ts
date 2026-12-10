@@ -31,6 +31,23 @@ export interface Gate {
   steps: Map<string, Waiting>;
   /** A18: the challenges of passkeys given and not yet answered, by their digest. */
   challenges: Map<string, Challenge>;
+  /** A23: the sign-ins gone to a provider and not yet back, by the digest of their state. */
+  flows: Map<string, Flow>;
+}
+
+/**
+ * A23: a sign-in gone to a provider: its PKCE verifier and nonce, bound to the browser that
+ * left (by the digest of its cookie), for ten minutes; to link a provider (A24), also to the
+ * user and the session that asked.
+ */
+export interface Flow {
+  provider: Id;
+  verifier: string;
+  nonce: string;
+  browser: string;
+  until: number;
+  address: string;
+  link?: { user: Id; session: string };
 }
 
 /** A21: a password that held, for a user with a second step, waiting for the step in the browser that gave it. */
@@ -69,7 +86,7 @@ export function cookieNameOf(origin: string): string {
 
 export function gateOf(kernel: Kernel, key: Buffer, origin: string, plainHttp = false): Gate {
   void nothingToCheck();
-  return { kernel, plainHttp, key, origin, cookie: cookieNameOf(origin), names: new Counted(), addresses: new Counted(), atOnce: new AtOnce(), setup: null, steps: new Map(), challenges: new Map() };
+  return { kernel, plainHttp, key, origin, cookie: cookieNameOf(origin), names: new Counted(), addresses: new Counted(), atOnce: new AtOnce(), setup: null, steps: new Map(), challenges: new Map(), flows: new Map() };
 }
 
 /**
@@ -116,6 +133,11 @@ export function stepCookieOf(gate: Gate): string {
 /** A18: the cookie that binds a challenge to its browser, named as the session's is (A10). */
 export function passkeyCookieOf(gate: Gate): string {
   return gate.cookie.replace("session", "passkey");
+}
+
+/** A23: the cookie that binds a sign-in gone to a provider to the browser that left, named as the session's is (A10). */
+export function providerCookieOf(gate: Pick<Gate, "cookie">): string {
+  return gate.cookie.replace("session", "provider");
 }
 
 export function markCookieOf(gate: Pick<Gate, "cookie">): string {

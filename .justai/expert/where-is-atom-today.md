@@ -10,12 +10,13 @@ summary: |
   passes the contract and meets its speed targets with a million atoms. The server starts,
   keeps the key of its store, answers this machine only, says whether it is up, and answers
   the requests about atoms, reading and changing, as a user signed in with a password or a
-  passkey, as a program with a token, or as the guest; providers come next. Then types, registry, gateway and running
+  passkey or an OpenID provider, as a program with a token, or as the guest. Then types, registry, gateway and running
   flows, orchestration, interface.
 
 queries:
   # Questions
   - "Can I sign in to Atom with a passkey yet?"
+  - "Can I sign in to Atom with Google yet?"
   - "Can a web app on another origin use Atom yet?"
   - "Can a program use Atom yet?"
   - "What exists of Atom today?"
@@ -59,7 +60,7 @@ queries:
 | Tokens for programs: made with proof, seen, ended, and limited to the permissions and atoms they name (`src/server/store/`, `asker.ts`, `yours/`) | exists (`contract/who-is-asking.md`, A31 to A34, A54) |
 | Sign-in: the second step, an authenticator app and recovery codes (`src/server/steps.ts`, `signin/`, `yours/`) | exists (`contract/who-is-asking.md`, A21, A22; an administrator who lost it is let back in from this machine, A55) |
 | Sign-in: passkeys, ES256, EdDSA and RS256, without a name and without a password (`src/server/passkeys.ts`, `cbor.ts`, `signin/`, `yours/`) | exists (`contract/who-is-asking.md`, A18 to A20) |
-| Sign-in: providers | designed as rules, not built |
+| Sign-in: OpenID providers, by the authorization-code flow with PKCE, looked after by the administrators, linked from a session, letting in nobody new, anyone, or named domains (`src/server/oidc.ts`, `signin/provider.ts`, `store/providers.ts`, `yours/`) | exists (`contract/who-is-asking.md`, A23 to A26); tried against a provider made in the tests, not yet against a live one |
 | Everything after | not yet |
 
 ## The order
