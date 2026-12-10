@@ -41,7 +41,11 @@ export function keptWays(gate: Gate, user: Id, ways: Ways, gone: Gone = {}): str
   return kept;
 }
 
-/** A38, A44: a change that would leave the user no way of its own to sign in alone is refused. */
+/**
+ * A38, A44: a change that takes away the user's last way of its own to sign in alone is refused:
+ * one after which it keeps none, when it kept one before. A change that takes away nothing it
+ * signs in with (an app, a provider it has no link to) is never refused for this.
+ */
 export function keepsAWay(gate: Gate, user: Id, ways: Ways, gone: Gone = {}): void {
-  if (keptWays(gate, user, ways, gone).length === 0) throw new AtomError("input.invalid", "you would keep no way of your own to sign in");
+  if (keptWays(gate, user, ways, gone).length === 0 && keptWays(gate, user, waysOn(gate.kernel)).length > 0) throw new AtomError("input.invalid", "you would keep no way of your own to sign in");
 }

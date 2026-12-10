@@ -963,12 +963,50 @@ describe("server: OpenID providers, what the rules say of them", () => {
       expect((await ask("DELETE", `/api/v1/me/ways/${way}`, { session: admin, body: { current: ADMIN_PASSWORD } })).body.error).toBe("input.invalid");
       expect((await ask("DELETE", `/api/v1/users/${ids.admin}/ways/${way}`, { session: admin, body: { current: ADMIN_PASSWORD } })).body.error).toBe("input.invalid");
       expect((await ask("DELETE", `/api/v1/sign-in/providers/${providerId}`, { session: admin, body: { current: ADMIN_PASSWORD } })).body.error).toBe("input.invalid");
+      // A24: nor is its provider given another issuer, which would make the link no one's.
+      expect((await ask("PUT", `/api/v1/sign-in/providers/${providerId}`, { session: admin, body: { name: "test", label: "The test provider", issuer: `${provider.issuer}/tenant`, client_id: CLIENT, client_secret: SECRET, admits: "nobody", current: ADMIN_PASSWORD } })).body.error).toBe("input.invalid");
+      expect(kernel.get(providerId)!.doc.issuer).toBe(provider.issuer);
       expect(kernel.get(way)).not.toBeNull();
       expect(kernel.get(providerId)).not.toBeNull();
     } finally {
       restore();
     }
+    // A provider it has no link to goes, even when it keeps no way at all: it takes nothing away.
+    const spare = kernel.create({ parent_id: kernel.byUrn("idps")!.id, doc: { name: "spare", type: "atom.idp", label: "Spare", issuer: "https://spare.example.org", client_id: "c", admits: "nobody" } });
+    const off = setWays({ password: false, passkey: false, provider: false });
+    try {
+      expect((await ask("DELETE", `/api/v1/sign-in/providers/${spare.id}`, { session: admin, body: { current: ADMIN_PASSWORD } })).body).toEqual({ removed: true });
+    } finally {
+      off();
+    }
     // With passwords on, it is one way of two, and goes.
     expect((await ask("DELETE", `/api/v1/me/ways/${way}`, { session: admin, body: { current: ADMIN_PASSWORD } })).body).toEqual({ removed: true });
+  });
+
+  test("A38 A44 A22 an app is a second step, removed whatever is kept; a refused removal takes no code", async () => {
+    const mixed = await signIn("Mixed@atom.test");
+    const added = await ask("POST", "/api/v1/me/ways/app", { session: mixed, body: { current: PASSWORD } });
+    const { codeAt, stepOf } = await import("./steps");
+    const secret = Buffer.from(added.body.secret.split("").map((c: string) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0")).join("").match(/.{8}/g)!.map((b: string) => parseInt(b, 2)));
+    const recovery: string[] = (await ask("POST", "/api/v1/me/ways/app/confirm", { session: mixed, body: { code: codeAt(secret, stepOf(Date.now())) } })).body.recovery;
+    const asked = await ask("POST", `/api/v1/me/ways/provider/${providerId}`, { session: mixed, body: { current: PASSWORD, code: recovery[0] } });
+    expect((await back(await consent(asked.body.location, { sub: "mixed-subject" }), first(asked.cookies, providerCookie()))).status).toBe(303);
+    const ways = (await ask("GET", "/api/v1/me/ways", { session: mixed })).body.ways;
+    const link = ways.find((w: { kind: string }) => w.kind === "provider").id;
+    const app = ways.find((w: { kind: string }) => w.kind === "app").id;
+    const left = () => ask("GET", "/api/v1/me/ways", { session: mixed }).then(answer => answer.body.ways.find((w: { kind: string }) => w.kind === "recovery").left);
+    expect(await left()).toBe(9);
+    const restore = setWays({ password: false, passkey: false });
+    try {
+      // The link is its last way: refused before the proof is taken, so no recovery code goes.
+      expect((await ask("DELETE", `/api/v1/me/ways/${link}`, { session: mixed, body: { current: PASSWORD, code: recovery[1] } })).body.error).toBe("input.invalid");
+      expect(await left()).toBe(9);
+      // The app goes even when nothing at all is kept: it is no way to sign in alone.
+      const settings = kernel.byUrn("settings/sign-in")!;
+      kernel.update(settings.id, { doc: { ...settings.doc, ways: { ...(settings.doc.ways as object), provider: false } } });
+      expect((await ask("DELETE", `/api/v1/me/ways/${app}`, { session: mixed, body: { current: PASSWORD, code: recovery[1] } })).body).toEqual({ removed: true });
+    } finally {
+      restore();
+    }
   });
 });

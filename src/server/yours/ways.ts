@@ -120,11 +120,15 @@ export const removeOwnWay = (gate: Gate): Handler => async (req, { id }) => {
   const { kernel } = gate;
   const asker = withSession(gate, req, true);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
-  kernel.reading(() => appOf(kernel, asker.user, id!));
-  await proven(gate, req, asker.user, body);
-  // A38, A44: not the last way of one's own that signs in alone.
-  return answer({ removed: kernel.transaction(() => {
+  // A38, A44: not the last way of one's own that signs in alone: asked before the proof, so that a refused removal takes no code, and again as it removes.
+  const keeps = () => {
+    appOf(kernel, asker.user, id!);
     keepsAWay(gate, asker.user, waysOn(kernel), { way: id! });
+  };
+  kernel.reading(keeps);
+  await proven(gate, req, asker.user, body);
+  return answer({ removed: kernel.transaction(() => {
+    keeps();
     return removeWay(kernel, asker.user, id!);
   }) });
 };

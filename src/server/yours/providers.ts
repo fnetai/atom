@@ -85,9 +85,17 @@ export const changeProvider = (gate: Gate): Handler => async (req, { id }) => {
     return provider;
   });
   const spec = specOf(body);
+  // A24, A44: a new issuer is another identity: the links to this provider no longer sign in, so not the one who asks' last way.
+  const keeps = () => {
+    if (spec.issuer !== kernel.get(id!)?.doc.issuer) keepsAWay(gate, asker.user, waysOn(kernel), { provider: id! });
+  };
+  kernel.reading(keeps);
   await proven(gate, req, asker.user, body);
   if (spec.issuer !== there.doc.issuer) await discover(spec.issuer);
-  const changed = kernel.transaction(() => keepProvider(kernel, gate.key, spec, id!));
+  const changed = kernel.transaction(() => {
+    keeps();
+    return keepProvider(kernel, gate.key, spec, id!);
+  });
   return answer(shownProvider(changed));
 };
 
@@ -99,6 +107,7 @@ export const removeProvider = (gate: Gate): Handler => async (req, { id }) => {
   kernel.reading(() => {
     mayOn(kernel, asker, "system.delete", "idps");
     if (providerOf(kernel, id!) === null) throw new AtomError("atom.not_found");
+    keepsAWay(gate, asker.user, waysOn(kernel), { provider: id! });
   });
   await proven(gate, req, asker.user, body);
   const removed = kernel.transaction(() => {
