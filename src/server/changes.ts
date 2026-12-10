@@ -210,7 +210,7 @@ function update(kernel: Kernel, asker: Asker, id: Id, body: JsonObject, expectin
   if (doc !== undefined || change.config !== undefined) {
     if (doc !== undefined) readDoc(doc);
     if (change.config !== undefined) readConfig(change.config);
-    typesOnUpdate(kernel, atom, doc ?? atom.doc, change.config !== undefined ? configOf(change.config) : atom.config);
+    typesOnUpdate(kernel, atom, doc ?? atom.doc, change.config !== undefined ? configOf(change.config) : atom.config, change.config !== undefined);
   }
 
   const changed = kernel.update(id, change, asker.user);

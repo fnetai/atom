@@ -76,9 +76,9 @@ function extendersOf(kernel: Kernel, name: string): string[] {
 }
 
 /** T7: one more atom of this chain does not pass a count of it, or of what it extends, counting the atoms of every type that extends that. */
-export function checkCount(kernel: Kernel, chain: TypeDef[]): void {
+export function checkCount(kernel: Kernel, chain: TypeDef[], was: string | null = null): void {
   for (const link of chain) {
-    if (link.count === null) continue;
+    if (link.count === null || (was !== null && isA(kernel, was, link.name))) continue;
     let held = 0;
     for (const type of [link.name, ...extendersOf(kernel, link.name)]) {
       held += countUpTo(kernel, type, Math.min(COUNT_AT_MOST, link.count - held));

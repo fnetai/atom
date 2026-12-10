@@ -321,4 +321,71 @@ describe("server: the types", () => {
     expect((await make(holder.id, { name: "leaf", type: "q.h8" })).status).toBe(201);
     expect(performance.now() - began).toBeLessThan(1000);
   });
+
+  test("T2 T7 T8 T10 T11 T12 what each sentence says, one case each", async () => {
+    // T7: a count of two takes two, not three; a type change within the counted chain adds nothing.
+    expect((await makeType("g.base", {}, { validations: [{ type: "count", count: 2, scope: "global" }] })).status).toBe(201);
+    expect((await makeType("g.more", { extends: "g.base" })).status).toBe(201);
+    const one = (await make(work, { name: "g1", type: "g.base" })).body;
+    expect((await make(work, { name: "g2", type: "g.more" })).status).toBe(201);
+    expect((await make(work, { name: "g3", type: "g.base" })).body).toMatchObject({ rule: "T7", type: "g.base" });
+    expect((await ask("PATCH", `/api/v1/atoms/${one.id}`, "root", { doc: { name: "g1", type: "g.more" } })).status).toBe(200);
+    expect((await makeType("g.three", {}, { validations: [{ type: "count", count: 3, scope: "global" }] })).status).toBe(201);
+    for (let i = 0; i < 3; i++) expect((await make(work, { name: `three${i}`, type: "g.three" })).status).toBe(201);
+    expect((await make(work, { name: "three3", type: "g.three" })).body).toMatchObject({ rule: "T7", type: "g.three" });
+    // T2: paths come through a chain of more than one `extends`; `atom`'s too, for every type.
+    expect((await makeType("g.a", { paths: [{ name: "deep", type: "string" }] })).status).toBe(201);
+    expect((await makeType("g.b", { extends: "g.a" })).status).toBe(201);
+    expect((await makeType("g.c", { extends: "g.b" })).status).toBe(201);
+    expect((await make(work, { name: "c", type: "g.c" })).body).toMatchObject({ rule: "T3", field: "deep" });
+    expect((await make(work, { name: "sys", type: "atom.folder", system: "yes" })).body).toMatchObject({ rule: "T4", field: "system" });
+    // T2: eight `extends` past an explicit `atom`, `atom` not counted.
+    let below = "atom";
+    for (let i = 0; i <= 8; i++) {
+      expect([i, (await makeType(`g.e${i}`, { extends: below })).status]).toEqual([i, 201]);
+      below = `g.e${i}`;
+    }
+    expect((await makeType("g.e9", { extends: below })).body).toMatchObject({ rule: "T2" });
+    // T2: a loop written by what T15 does not ask does not refuse a type that has nothing to do with it.
+    kernel.create({ parent_id: types.id, doc: { name: "g.loop1", type: "atom.type", extends: "g.loop2" } });
+    kernel.create({ parent_id: types.id, doc: { name: "g.loop2", type: "atom.type", extends: "g.loop1" } });
+    expect((await makeType("g.unrelated")).status).toBe(201);
+    // T8: what an atom says for itself is asked when written, not again with each change of the doc.
+    const own = (await make(work, { name: "own", type: "atom.folder" }, { validations: [{ type: "type", childs: [{ name: "g.goes" }] }] })).body;
+    expect(own.error).toBeDefined();
+    kernel.create({ parent_id: types.id, doc: { name: "g.goes", type: "atom.type" } });
+    const keeps = (await make(work, { name: "keeps", type: "atom.folder" }, { validations: [{ type: "type", childs: [{ name: "g.goes" }] }] })).body;
+    kernel.remove(kernel.child(types.id, "g.goes")!.id);
+    expect((await ask("PATCH", `/api/v1/atoms/${keeps.id}`, "root", { doc: { name: "keeps", type: "atom.folder", note: "x" } })).status).toBe(200);
+    // T8: a change of an atom's own childs does not ask its children again.
+    const holder = (await make(work, { name: "holder", type: "atom.folder" })).body;
+    expect((await make(holder.id, { name: "plain", type: "atom.folder" })).status).toBe(201);
+    expect((await ask("PATCH", `/api/v1/atoms/${holder.id}`, "root", { config: { validations: [{ type: "type", childs: [{ name: "t6.box" }] }] } })).status).toBe(200);
+    // T6: a type change asks the parent, and the children against what the new type holds.
+    const lone = (await make(work, { name: "lone", type: "atom" })).body;
+    expect((await ask("PATCH", `/api/v1/atoms/${lone.id}`, "root", { doc: { name: "lone", type: "t6.leaf" } })).body).toMatchObject({ rule: "T6", type: "t6.leaf" });
+    const parentOfFolder = (await make(work, { name: "pf", type: "atom.folder" })).body;
+    await make(parentOfFolder.id, { name: "inner", type: "atom.folder" });
+    expect((await ask("PATCH", `/api/v1/atoms/${parentOfFolder.id}`, "root", { doc: { name: "pf", type: "t6.box" } })).body).toMatchObject({ rule: "T6", type: "t6.box" });
+    // T6: a type atom's validations are about its atoms, not the type atom's own children.
+    expect((await make(kernel.child(types.id, "t6.box")!.id, { name: "a-place", type: "atom.folder" })).status).toBe(201);
+    // T10: an atom that becomes a type by changing its type is asked as one; caps of config and names.
+    const becoming = kernel.create({ parent_id: types.id, doc: { name: "g.becoming", type: "atom.folder" } });
+    expect((await ask("PATCH", `/api/v1/atoms/${becoming.id}`, "root", { doc: { name: "g.becoming", type: "atom.type", extends: "no.type" } })).body).toMatchObject({ rule: "T10" });
+    expect((await makeType("g.bigconfig", {}, { big: "x".repeat(70_000) })).body).toMatchObject({ rule: "T10" });
+    expect((await makeType("g.manynames", {}, { validations: [{ type: "type", childs: Array.from({ length: 101 }, () => ({ name: "atom" })) }] })).body).toMatchObject({ rule: "T10" });
+    // T10: a type a type names in its childs or parents stays.
+    expect((await makeType("g.held")).status).toBe(201);
+    expect((await makeType("g.holder", {}, { validations: [{ type: "type", childs: [{ name: "g.held" }] }] })).status).toBe(201);
+    expect((await ask("DELETE", `/api/v1/atoms/${kernel.child(types.id, "g.held")!.id}`, "root")).body).toMatchObject({ rule: "T10", type: "g.held" });
+    // T11: Atom's own type keeps its type.
+    const user = kernel.byUrn("type/atom.user")!;
+    expect((await ask("PATCH", `/api/v1/atoms/${user.id}`, "root", { doc: { ...user.doc, type: "atom.folder" } })).body.error).toBe("atom.kept");
+    // T12: a change, a move and a removal answer what may not be done before what the types say.
+    const seen = kernel.children(null, { limit: 1000 }).atoms.find(a => a.name === "seen-t1")!;
+    const odd = kernel.create({ parent_id: seen.id, doc: { name: "odd", type: "g.nothing" } });
+    expect((await ask("PATCH", `/api/v1/atoms/${odd.id}`, "editor", { doc: { name: "odd", type: "g.nothing", x: 1 } })).body).toEqual({ error: "permission.denied", permission: "atom.edit" });
+    expect((await ask("POST", `/api/v1/atoms/${odd.id}/move`, "editor", { parent_id: work.id })).body.error).toBe("permission.denied");
+    expect((await ask("DELETE", `/api/v1/atoms/${odd.id}`, "editor")).body.error).toBe("permission.denied");
+  });
 });

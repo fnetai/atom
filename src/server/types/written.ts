@@ -3,7 +3,7 @@
 
 import { type Atom, AtomError, type Id, type JsonObject } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
-import { allTypes, CHAIN_AT_MOST, KINDS, readPaths, readValidations, shapeOf, TYPE, TYPES_AT_MOST } from "./read";
+import { allTypes, BASE, CHAIN_AT_MOST, KINDS, readPaths, readValidations, shapeOf, TYPE, TYPES_AT_MOST } from "./read";
 import { refused } from "./refusal";
 
 /** T10: whether an atom with this parent and type is a type atom. */
@@ -36,13 +36,22 @@ export function checkWrittenType(kernel: Kernel, written: { id: Id | null; doc: 
   const there = new Set([name, ...all.map(atom => atom.name)]);
   const shape = shapeOf(written.doc, written.config, type => there.has(type));
   if (typeof shape === "string") throw refused("T10", { type: name });
-  // T2: every chain, with the type as written: none comes back on itself or is longer than eight.
+  // T2: the chain of the type as written, and of each type that extends it at any depth: none
+  // comes back on itself or has more than eight `extends`, `atom` not counted.
   const extendsOf = new Map<string, string | null>(all.map(atom => [atom.name, typeof atom.doc.extends === "string" ? atom.doc.extends : null]));
   extendsOf.set(name, shape.extends);
-  for (const start of extendsOf.keys()) {
+  const starts = new Set([name]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [type, extended] of extendsOf) if (extended !== null && starts.has(extended) && !starts.has(type)) {
+      starts.add(type);
+      grew = true;
+    }
+  }
+  for (const start of starts) {
     const seen = new Set<string>([start]);
     let length = 0;
-    for (let at = extendsOf.get(start) ?? null; at !== null && extendsOf.has(at); at = extendsOf.get(at) ?? null) {
+    for (let at = extendsOf.get(start) ?? null; at !== null && at !== BASE && extendsOf.has(at); at = extendsOf.get(at) ?? null) {
       if (seen.has(at)) throw refused("T2", { type: name });
       seen.add(at);
       if (++length > CHAIN_AT_MOST) throw refused("T2", { type: name });

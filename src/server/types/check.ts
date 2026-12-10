@@ -7,7 +7,7 @@ import type { Kernel } from "../../kernel/kernel";
 import { readDoc } from "../../kernel/rules";
 import { checkFields } from "./fields";
 import { checkChildren, checkCount, checkPlace } from "./place";
-import { chainOf, readPaths, remembering, TYPE, type TypeDef, typeNamed } from "./read";
+import { BASE, chainOf, readPaths, remembering, TYPE, type TypeDef, typeNamed } from "./read";
 import { unknown } from "./refusal";
 import { checkOwnConfig, checkTypeInUse, checkWrittenType, isTypeAtom } from "./written";
 
@@ -17,7 +17,14 @@ const DIRECTORY = "atom.user.directory";
 function chainFor(kernel: Kernel, type: string): TypeDef[] {
   const def = typeNamed(kernel, type);
   if (def === null) throw unknown(type);
-  return chainOf(kernel, def);
+  return withBase(kernel, chainOf(kernel, def));
+}
+
+/** T2: every type is an `atom`, as if it extended it: what `atom` says is asked too. */
+function withBase(kernel: Kernel, chain: TypeDef[]): TypeDef[] {
+  if (chain.some(link => link.name === BASE)) return chain;
+  const base = typeNamed(kernel, BASE);
+  return base === null ? chain : [...chain, base];
 }
 
 /** T2, T3: the paths asked of an atom: its chain's, and, for an atom that is not a type, its own. */
@@ -46,25 +53,27 @@ function typesOnCreateAsked(kernel: Kernel, parent: Atom | null, doc: JsonObject
  * T8, T9: an atom's doc or config changed: T1 and T3 to T5 of the whole doc it then has; when
  * its type changes, T6 and T7 too; a type atom as T10 says, and one in use keeps its name and type.
  */
-export function typesOnUpdate(kernel: Kernel, atom: Atom, doc: JsonObject, config: JsonObject | null): void {
-  remembering(kernel, () => typesOnUpdateAsked(kernel, atom, doc, config));
+export function typesOnUpdate(kernel: Kernel, atom: Atom, doc: JsonObject, config: JsonObject | null, configWritten: boolean): void {
+  remembering(kernel, () => typesOnUpdateAsked(kernel, atom, doc, config, configWritten));
 }
 
-function typesOnUpdateAsked(kernel: Kernel, atom: Atom, doc: JsonObject, config: JsonObject | null): void {
+function typesOnUpdateAsked(kernel: Kernel, atom: Atom, doc: JsonObject, config: JsonObject | null, configWritten: boolean): void {
   const { name, type } = readDoc(doc);
   const renamed = name !== atom.name;
   const retyped = type !== atom.type;
   if (renamed || retyped) checkTypeInUse(kernel, atom);
   const chain = chainFor(kernel, type);
   const isType = isTypeAtom(kernel, atom.parent_id, type);
-  if (!isType) checkOwnConfig(kernel, config);
+  // T10: what an atom says for itself is asked when it is written, not again with each change of the doc.
+  if (!isType && configWritten) checkOwnConfig(kernel, config);
   // A49: the administrators rename a user's directory to put it away; its name is then not asked T5.
   const spared = renamed && atom.type === DIRECTORY && atom.parent_id === kernel.byUrn("userdirs")?.id ? new Set(["name"]) : new Set<string>();
   checkFields(kernel, doc, pathsFor(chain, type, config), spared);
   if (retyped) {
     checkPlace(kernel, type, chain, atom.parent_id === null ? null : kernel.get(atom.parent_id));
     checkChildren(kernel, { id: atom.id, type, config }, chain);
-    checkCount(kernel, chain);
+    // T7: an atom already of a counted type, or of one that extends it, is counted there already.
+    checkCount(kernel, chain, atom.type);
   }
   if (isType) checkWrittenType(kernel, { id: atom.id, doc, config }, !isTypeAtom(kernel, atom.parent_id, atom.type));
 }
