@@ -67,6 +67,7 @@ queries:
 | Sign-in: passkeys, ES256, EdDSA and RS256, without a name and without a password (`src/server/passkeys.ts`, `cbor.ts`, `signin/`, `yours/`) | exists (`contract/who-is-asking.md`, A18 to A20) |
 | Sign-in: OpenID providers, by the authorization-code flow with PKCE, looked after by the administrators, linked from a session, letting in nobody new, anyone, or named domains (`src/server/oidc.ts`, `signin/provider.ts`, `store/providers.ts`, `yours/`) | exists (`contract/who-is-asking.md`, A23 to A26); tried against a provider made in the tests, and against Google on 2026-12-10: a user of a named domain came in new, to an Atom on `http://localhost`; proof by a provider (`prompt=login`, `max_age=0`, `auth_time`) only against the provider in the tests |
 | Sign-in: the settings (which ways are on, sessions, tries), a user's last way kept, and proof of who asks by a passkey or a provider in place of a password (`src/server/yours/settings.ts`, `kept.ts`, `proof.ts`, `signin/proof.ts`) | exists (`contract/who-is-asking.md`, A7, A15, A27, A38, A44) |
+| Types: what a type makes its atoms keep (`contract/the-types.md`) | designed as rules, T1 to T15; not built |
 | Everything after | not yet |
 
 ## The order

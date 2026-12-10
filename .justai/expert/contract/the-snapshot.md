@@ -66,7 +66,7 @@ A place in a doc that holds the id of another atom is a reference. The type of t
 names such places in `doc.paths` (`ref: true`), and an atom can name its own in
 `config.paths`. In the file a reference holds a local id; loading puts the id of the atom
 in the store there. A reference marked `deferred: true` is filled in after every atom exists.
-The name of a grant list cannot be such a reference: a grant list keeps its name (P16), so
+When the types are built, the places a type has by `extends` count too (T2 in `the-types.md`). The name of a grant list cannot be such a reference: a grant list keeps its name (P16), so
 the atom it names has to be loaded before it.
 
 An atom of the file is the same atom as one in the store when it has the same name under
