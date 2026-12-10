@@ -3,7 +3,7 @@
 
 import { type Atom, AtomError, type Id, type JsonObject } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
-import { allTypes, BASE, CHAIN_AT_MOST, KINDS, readPaths, readValidations, shapeOf, TYPE, TYPES_AT_MOST } from "./read";
+import { allTypes, BASE, CHAIN_AT_MOST, KINDS, typeIsThere, readPaths, readValidations, shapeOf, TYPE, TYPES_AT_MOST } from "./read";
 import { refused } from "./refusal";
 
 /** T10: whether an atom with this parent and type is a type atom. */
@@ -79,7 +79,8 @@ export function keptType(atom: Atom, change: { renamed?: boolean; retyped?: bool
 /** T10: what an atom that is not a type says for itself: its paths, and `childs` only, each a type there is. */
 export function checkOwnConfig(kernel: Kernel, config: JsonObject | null): void {
   if (config === null) return;
-  const there = new Set(allTypes(kernel).map(atom => atom.name));
+  // Each name it uses is looked for once: not every type is read for it.
+  const there = { has: (name: string) => typeIsThere(kernel, name) };
   const paths = readPaths(config.paths, rule => (rule.ref ? there.has(rule.type) : (KINDS as readonly string[]).includes(rule.type)));
   if (typeof paths === "string") throw refused("T10", { field: "config.paths" });
   const validations = readValidations(config.validations, false);

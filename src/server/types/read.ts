@@ -153,6 +153,12 @@ export function remembering<T>(kernel: Kernel, work: () => T): T {
   }
 }
 
+/** T10: whether a type of this name is under `types`, found once for a request. */
+export function typeIsThere(kernel: Kernel, name: string): boolean {
+  const types = kernel.byUrn("types");
+  return types !== null && typeThere(kernel, types, name);
+}
+
 function typeThere(kernel: Kernel, types: Atom, name: string): boolean {
   const memo = memos.get(kernel);
   const known = memo?.there.get(name);
