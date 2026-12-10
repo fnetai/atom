@@ -117,7 +117,7 @@ export interface Model {
   ofTypeAtLeast(type: string, n: number): Promise<boolean>;
   /** T14: whether the parent (null: the roots) holds at least `n` children of this type (`n` from 1 to 1,000). */
   childrenOfTypeAtLeast(parent_id: Id | null, type: string, n: number): Promise<boolean>;
-  /** T14: the types of the parent's children (null: the roots), each once, in order, at most `limit` (1 to 1,000). */
+  /** T14: the types of the parent's children (null: the roots), each once, in the order of the bytes of their text, at most `limit` (1 to 1,000). */
   typesOfChildren(parent_id: Id | null, limit: number): Promise<string[]>;
   /**
    * The children of `parent_id` on which the user holds the permission, in the order of their

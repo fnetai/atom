@@ -31,9 +31,13 @@ export function typeRules(subject: Subject) {
       // No atom stands for the roots.
       const top = `${p}.top`;
       await m.create({ parent_id: null, doc: { name: unique("t14-root"), type: top } }).then(made => c.discard(made));
+      await m.create({ parent_id: holder.id, doc: { name: "top-below", type: top } });
       expect(await m.childrenOfTypeAtLeast(null, top, 1)).toBe(true);
       expect(await m.childrenOfTypeAtLeast(null, top, 2)).toBe(false);
-      expect(await m.typesOfChildren(null, 1000)).toContain(top);
+      const roots = await m.typesOfChildren(null, 1000);
+      expect(roots).toContain(top);
+      // `kind` is only below the roots: the roots are the roots, not the whole store.
+      expect(roots).not.toContain(kind);
       // How many is asked is a whole number from 1 to 1,000.
       for (const bad of [0, 1.5, 1001]) {
         await fails(m.ofTypeAtLeast(kind, bad), "input.invalid");
