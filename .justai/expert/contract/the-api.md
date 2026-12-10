@@ -165,6 +165,14 @@ Built so far, in `src/server/`:
   `passkeys.ts`, A18 to A22).
 - Who asks by a token (`signin/`, `store/`), and what it may do on every request
   that asks a permission (`asker.ts`, A33).
+- Signing in with an OpenID provider, `/api/v1/sign-in/provider/:id` and `/return`
+  (`signin/provider.ts`, `oidc.ts`, A23 to A26); linking one, `/me/ways/provider/:id`; the
+  providers for the administrators, `/api/v1/sign-in/providers` and `/:id`
+  (`yours/providers.ts`).
+- The settings of sign-in, `GET` and `PUT /api/v1/sign-in/settings` (`yours/settings.ts`,
+  A44); one's last way kept (`yours/kept.ts`, A38, A44).
+- Proof by a passkey or a provider, `/me/proof/passkey/options`, `/me/proof/passkey` and
+  `/me/proof/provider/:id` (`yours/proof.ts`, `signin/proof.ts`, A27).
 - The requests about atoms that change something (`changes.ts`): create, update, move,
   remove, each in one transaction with what it asks (W2 to W6, W8, W9, W14, W16 to W18, W21, and of
   `who-is-asking.md` A3, A5 and A48 to A50 as far as a request makes, changes or removes a

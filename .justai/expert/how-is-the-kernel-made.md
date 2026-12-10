@@ -326,6 +326,11 @@ the table gives two numbers, they are of different runs: a write that waits for 
 0.29 and 0.46 ms on this machine. The worst of a hundred thousand answers moves from run
 to run, and so does everything when the machine is busy with something else.
 
+At the end of step 2 (2026-12-10, `bun bench/targets.ts 100 normal`, the same machine) the
+targets still hold: read an atom by id 6 µs mean and 11 µs at the 99th; list 100 children
+with the permission check 396 µs and 0.68 ms; move a subtree of 10,222 atoms 39 ms; remove
+one of 10,197 atoms 147 ms; the million made in 13.2 s.
+
 The test workflow runs the same measurement, small, on Linux and on macOS with every pull
 request. Not measured yet: many requests at once.
 
