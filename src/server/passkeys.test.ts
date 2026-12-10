@@ -628,6 +628,32 @@ describe("server: passkeys", () => {
     expect((await ask("POST", "/api/v1/me/proof/passkey", { session, body: await device.get({ challenge: toAdd.body.challenge, rpId: toAdd.body.rp.id }) })).body.error).toBe("sign_in.refused");
     // W11: with the guard.
     expect((await ask("POST", "/api/v1/me/proof/passkey/options", { session, body: {}, headers: { "x-atom-guard": "wrong" } })).body.error).toBe("request.forged");
+    expect((await ask("POST", "/api/v1/me/proof/passkey", { session, body: {}, headers: { "x-atom-guard": "wrong" } })).body.error).toBe("request.forged");
+    // The refusals above were counted for this user: the count starts again here.
+    const { Counted } = await import("./throttle");
+    atom.gate.names = new Counted();
+    from = "127.0.59.3";
+    // A19: a counter that does not grow is a copied device, and proves nothing.
+    const counted = await challenge();
+    device.counter = 0;
+    expect((await ask("POST", "/api/v1/me/proof/passkey", { session, body: await device.get(counted) })).body.error).toBe("sign_in.refused");
+    device.counter = 100;
+    expect((await ask("POST", "/api/v1/me/proof/passkey", { session, body: await device.get(await challenge()) })).status).toBe(200);
+    // A15: a wrong answer counts, by the user and the address.
+    atom.gate.names = new Counted();
+    from = "127.0.59.1";
+    for (let i = 0; i < 5; i++) await ask("POST", "/api/v1/me/proof/passkey", { session, body: { response: {} } });
+    expect((await ask("POST", "/api/v1/me/proof/passkey", { session, body: { response: {} } })).status).toBe(429);
+    // A44: not while passkeys are off.
+    from = "127.0.59.2";
+    const settings = kernel.byUrn("settings/sign-in")!;
+    kernel.update(settings.id, { doc: { ...settings.doc, ways: { ...(settings.doc.ways as object), passkey: false } } });
+    try {
+      expect((await ask("POST", "/api/v1/me/proof/passkey/options", { session, body: {} })).body.error).toBe("sign_in.way_off");
+      expect((await ask("POST", "/api/v1/me/proof/passkey", { session, body: {} })).body.error).toBe("sign_in.way_off");
+    } finally {
+      kernel.update(settings.id, { doc: settings.doc });
+    }
   });
 
   test("A27 at most ten tickets of proof of one user wait, and ten thousand in all", async () => {

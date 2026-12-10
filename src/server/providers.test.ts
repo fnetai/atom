@@ -1041,6 +1041,8 @@ describe("server: OpenID providers, what the rules say of them", () => {
 
   test("A27 A24 a provider the user is linked to proves who asks: signed in anew, now, by the user's own identity, in the session that asked; once", async () => {
     const session = await signIn("linked@atom.test");
+    // The identity linked, as an earlier test links it, when this one runs alone.
+    if (linkedUser(kernel, provider.issuer, "linked-subject") === null) expect((await link(session, { sub: "linked-subject" })).status).toBe(303);
     // Only a provider the user is linked to.
     expect((await ask("POST", `/api/v1/me/proof/provider/${ids.admin}`, { session, body: {} })).body.error).toBe("atom.not_found");
     const prove = async (claims: Record<string, unknown>, as = session) => {
@@ -1082,5 +1084,71 @@ describe("server: OpenID providers, what the rules say of them", () => {
     const late = (await prove({ sub: "linked-subject" })).location!.split("#atom-proof=")[1]!;
     setSystemTime(new Date(Date.now() + 5 * 60_000 + 1000));
     expect((await ask("POST", "/api/v1/me/tokens", { session, body: { name: "late", permissions: ["atom.get"], proof: late } })).body.error).toBe("sign_in.again");
+  });
+
+  test("A27 A21 A15 A44 W11 a provider's proof: for a user without a password, both steps for one with a second step, a minute's leeway, five minutes' use, counted, capped", async () => {
+    const proveAs = async (as: Session, claims: Record<string, unknown>): Promise<string> => {
+      const asked = await ask("POST", `/api/v1/me/proof/provider/${providerId}`, { session: as, body: {} });
+      expect(asked.status).toBe(200);
+      const came = await back(await consent(asked.body.location, claims), first(asked.cookies, providerCookie()));
+      return came.location?.split("#atom-proof=")[1] ?? `refused: ${came.body?.error}`;
+    };
+    // A user that came in new by a provider has no password, and proves by its provider.
+    const restore = admits("anyone");
+    let fresh: Session;
+    try {
+      fresh = await sessionOf(await viaProvider({ sub: "fresh-subject", email: "fresh@welcome.test", email_verified: true }));
+    } finally {
+      restore();
+    }
+    const made = await ask("POST", "/api/v1/me/tokens", { session: fresh, body: { name: "no password", permissions: ["atom.get"], proof: await proveAs(fresh, { sub: "fresh-subject" }) } });
+    expect(made.status).toBe(201);
+    // A21: with a second step added by such a proof, a proof by the provider is still both steps: no code.
+    const added = await ask("POST", "/api/v1/me/ways/app", { session: fresh, body: { proof: await proveAs(fresh, { sub: "fresh-subject" }) } });
+    expect(added.status).toBe(201);
+    const { codeAt, stepOf } = await import("./steps");
+    const secret = Buffer.from(added.body.secret.split("").map((c: string) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0")).join("").match(/.{8}/g)!.map((b: string) => parseInt(b, 2)));
+    expect((await ask("POST", "/api/v1/me/ways/app/confirm", { session: fresh, body: { code: codeAt(secret, stepOf(Date.now())) } })).status).toBe(200);
+    expect((await ask("POST", "/api/v1/me/tokens", { session: fresh, body: { name: "both steps", permissions: ["atom.get"], proof: await proveAs(fresh, { sub: "fresh-subject" }) } })).status).toBe(201);
+    // A sign-in made within a minute before the browser left counts; two minutes before does not.
+    const now = () => Math.floor(Date.now() / 1000);
+    expect(await proveAs(fresh, { sub: "fresh-subject", auth_time: now() - 30 })).toMatch(/^[A-Za-z0-9_-]{40,}$/);
+    from = "127.0.96.1";
+    expect(await proveAs(fresh, { sub: "fresh-subject", auth_time: now() - 120 })).toBe("refused: sign_in.refused");
+    // Good for five minutes: still at four minutes and fifty seconds.
+    from = "127.0.96.2";
+    const kept = await proveAs(fresh, { sub: "fresh-subject" });
+    setSystemTime(new Date(Date.now() + 4 * 60_000 + 50_000));
+    expect((await ask("POST", "/api/v1/me/tokens", { session: fresh, body: { name: "in time", permissions: ["atom.get"], proof: kept } })).status).toBe(201);
+    setSystemTime(new Date());
+    // A15: a wrong ticket counts, by the user and the address.
+    from = "127.0.96.3";
+    for (let i = 0; i < 5; i++) expect((await ask("POST", "/api/v1/me/tokens", { session: fresh, body: { name: "wrong", permissions: ["atom.get"], proof: `wrong-${i}` } })).body.error).toBe("sign_in.again");
+    expect((await ask("POST", "/api/v1/me/tokens", { session: fresh, body: { name: "wrong", permissions: ["atom.get"], proof: "wrong-5" } })).status).toBe(429);
+    // Only a provider it is linked to: not another provider there is.
+    from = "127.0.96.4";
+    const other = kernel.create({ parent_id: kernel.byUrn("idps")!.id, doc: { name: "another", type: "atom.idp", label: "Another", issuer: provider.issuer, client_id: "another", admits: "nobody" } });
+    try {
+      expect((await ask("POST", `/api/v1/me/proof/provider/${other.id}`, { session: fresh, body: {} })).body.error).toBe("atom.not_found");
+    } finally {
+      kernel.remove(other.id);
+    }
+    // W11: with the guard; A44: not while providers are off.
+    expect((await ask("POST", `/api/v1/me/proof/provider/${providerId}`, { session: fresh, body: {}, headers: { "x-atom-guard": "wrong" } })).body.error).toBe("request.forged");
+    const off = setWays({ provider: false });
+    try {
+      expect((await ask("POST", `/api/v1/me/proof/provider/${providerId}`, { session: fresh, body: {} })).body.error).toBe("sign_in.way_off");
+    } finally {
+      off();
+    }
+    // A23: at most ten flows of one user wait to prove.
+    atom.gate.flows.clear();
+    for (let i = 0; i < 11; i++) {
+      from = `127.0.97.${i + 1}`;
+      expect((await ask("POST", `/api/v1/me/proof/provider/${providerId}`, { session: fresh, body: {} })).status).toBe(200);
+    }
+    const user = (await ask("GET", "/api/v1/me", { session: fresh })).body.user.id;
+    expect([...atom.gate.flows.values()].filter(flow => flow.proof?.user === user).length).toBe(10);
+    atom.gate.flows.clear();
   });
 });
