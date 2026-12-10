@@ -63,6 +63,8 @@ queries:
   - "sign_in.too_many"
   - "sign_in.way_off"
   - "provider.unreachable"
+  - "type.unknown"
+  - "type.refused"
   - "password.invalid"
   - "request.forwarded"
 
@@ -134,6 +136,8 @@ The server's own, of how Atom starts and of what it answers about a request:
 | `sign_in.too_many` | a try of a name or from an address that waits, a sign-in, a proof, a step or the confirmation of an app (A15, A21, A22, A27), or a password check beyond as many as the machine has cores (A14): `429`, with how many seconds to wait as `wait` and `Retry-After` | A14, A15, A21, A22, A27 |
 | `sign_in.way_off` | a way to sign in that `settings/sign-in` turns off, and a password, the setup code or a session's cookie over plain `http` from elsewhere; passkeys and providers where they are off, passkeys where Atom's origin is not a name (A20), either over plain `http` from elsewhere: `403` | A20, A43, A44 |
 | `provider.unreachable` | an OpenID provider that cannot be reached within ten seconds, answers with a failure of its own (`5xx`, and `4xx` but from its token endpoint), answers what is not JSON or more than a mebibyte (read as it comes, and given up past that), sends Atom elsewhere, does not say it is its issuer exactly, or names endpoints Atom would not take as an issuer, or of another scheme than its issuer's: `502` | A23, A26 |
+| `type.unknown` | a request about atoms that makes an atom, or changes its type, to a type that is not an `atom.type` under `types` (designed, step 3): `400` | T1 |
+| `type.refused` | a request about atoms that breaks what a type says: a field it names missing or of another kind, a reference to no atom or to one of another type, a place its type or its parent's does not allow, one more than its count, or a type atom that is not well formed, or renamed or removed while atoms are of it (designed, step 3): `400` | T2 to T10 |
 | `password.invalid` | a password shorter than 10 characters or longer than 1,024 bytes: `400` | A12 |
 | `setup.refused` | no setup code now, one taken already, one asked from elsewhere than this machine, a name of a user who is not an administrator, or, for a code that lets one administrator back in, another's name: `403` | A38, A39, A55 |
 | `request.forged` | a request from a browser that is not Atom's own, a change with a session without its guard, or a provider's start a browser says comes from another site: `403` | W11, W12, A23 |
