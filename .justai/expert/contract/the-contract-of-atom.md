@@ -71,7 +71,7 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | [Permissions](permissions.md) | P1 to P23 | `contract/rules/permissions.ts` |
 | [The snapshot](the-snapshot.md) | S1 to S4 | `contract/rules/snapshot.ts` |
 | [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST18 | `src/kernel/store.test.ts` (all but ST8) |
-| [Who is asking](who-is-asking.md) | A1 to A55 | `src/server/*.test.ts` for A1, A3 to A26, A28 to A34, A36 to A41, A44 to A50, A52 to A55; for A27 but a passkey or a provider as proof; for A35 but its snapshot (ST8, not built); for A42 and A43 in part |
+| [Who is asking](who-is-asking.md) | A1 to A55 | `src/server/*.test.ts` for A1, A3 to A34, A36 to A41, A44 to A50, A52 to A55; for A35 but its snapshot (ST8, not built); for A42 and A43 in part |
 | [The API](the-api.md) | W1 to W23 | `src/server/*.test.ts` for W1 to W19, W21 to W23; W20 when a second version of the API comes |
 | [The registry](the-registry.md) | G1 to G8 | with the registry |
 | [Failures](failures.md) | | |

@@ -588,4 +588,87 @@ describe("server: passkeys", () => {
     expect(atom.gate.challenges.has("waiting 0")).toBe(false);
     atom.gate.challenges.clear();
   });
+
+  test("A27 A19 A21 a passkey of one's own proves who asks, both steps at once, in the session that asked, once; its challenge proves and does nothing else", async () => {
+    const session = await signIn("keys@atom.test");
+    const device = await new Device().ready();
+    expect((await addPasskey(session, device, "a proving key")).status).toBe(201);
+    const challenge = async (as = session) => {
+      const asked = await ask("POST", "/api/v1/me/proof/passkey/options", { session: as, body: {} });
+      expect(asked.status).toBe(200);
+      return asked.body;
+    };
+    const options = await challenge();
+    expect(options.userVerification).toBe("required");
+    expect(options.allowCredentials.length).toBeGreaterThan(0);
+    const proved = await ask("POST", "/api/v1/me/proof/passkey", { session, body: await device.get({ ...options, rpId: options.rpId }) });
+    expect(proved.status).toBe(200);
+    expect(proved.body.proof).toMatch(/^[A-Za-z0-9_-]{40,}$/);
+    expect(Date.parse(proved.body.until) - Date.now()).toBeGreaterThan(4 * 60_000);
+    const made = await ask("POST", "/api/v1/me/tokens", { session, body: { name: "by a passkey", permissions: ["atom.get"], proof: proved.body.proof } });
+    expect(made.status).toBe(201);
+    expect((await ask("POST", "/api/v1/me/tokens", { session, body: { name: "again", permissions: ["atom.get"], proof: proved.body.proof } })).body.error).toBe("sign_in.again");
+    // Not by another's passkey, not for another session's challenge, not twice.
+    const other = await signIn("other@atom.test");
+    const theirs = await new Device().ready();
+    expect((await addPasskey(other, theirs)).status).toBe(201);
+    const mine = await challenge();
+    expect((await ask("POST", "/api/v1/me/proof/passkey", { session, body: await theirs.get(mine) })).body.error).toBe("sign_in.refused");
+    const second = await signIn("keys@atom.test");
+    const forSecond = await challenge(second);
+    expect((await ask("POST", "/api/v1/me/proof/passkey", { session, body: await device.get(forSecond) })).body.error).toBe("sign_in.refused");
+    // A proof challenge neither signs in nor adds a passkey.
+    const unused = await challenge();
+    expect((await ask("POST", "/api/v1/sign-in/passkey", { body: await device.get(unused) })).body.error).toBe("sign_in.refused");
+    const another = await new Device().ready();
+    const forAdd = await challenge();
+    expect((await ask("POST", "/api/v1/me/ways/passkey", { session, body: await another.create({ challenge: forAdd.challenge, rp: { id: forAdd.rpId }, user: { id: Buffer.from(ids["keys@atom.test"]!).toString("base64url") } }) })).body.error).toBe("sign_in.refused");
+    // Nor does a challenge to add a passkey prove.
+    const toAdd = await ask("POST", "/api/v1/me/ways/passkey/options", { session, body: { current: PASSWORD } });
+    expect((await ask("POST", "/api/v1/me/proof/passkey", { session, body: await device.get({ challenge: toAdd.body.challenge, rpId: toAdd.body.rp.id }) })).body.error).toBe("sign_in.refused");
+    // W11: with the guard.
+    expect((await ask("POST", "/api/v1/me/proof/passkey/options", { session, body: {}, headers: { "x-atom-guard": "wrong" } })).body.error).toBe("request.forged");
+    expect((await ask("POST", "/api/v1/me/proof/passkey", { session, body: {}, headers: { "x-atom-guard": "wrong" } })).body.error).toBe("request.forged");
+    // The refusals above were counted for this user: the count starts again here.
+    const { Counted } = await import("./throttle");
+    atom.gate.names = new Counted();
+    from = "127.0.59.3";
+    // A19: a counter that does not grow is a copied device, and proves nothing.
+    const counted = await challenge();
+    device.counter = 0;
+    expect((await ask("POST", "/api/v1/me/proof/passkey", { session, body: await device.get(counted) })).body.error).toBe("sign_in.refused");
+    device.counter = 100;
+    expect((await ask("POST", "/api/v1/me/proof/passkey", { session, body: await device.get(await challenge()) })).status).toBe(200);
+    // A15: a wrong answer counts, by the user and the address.
+    atom.gate.names = new Counted();
+    from = "127.0.59.1";
+    for (let i = 0; i < 5; i++) await ask("POST", "/api/v1/me/proof/passkey", { session, body: { response: {} } });
+    expect((await ask("POST", "/api/v1/me/proof/passkey", { session, body: { response: {} } })).status).toBe(429);
+    // A44: not while passkeys are off.
+    from = "127.0.59.2";
+    const settings = kernel.byUrn("settings/sign-in")!;
+    kernel.update(settings.id, { doc: { ...settings.doc, ways: { ...(settings.doc.ways as object), passkey: false } } });
+    try {
+      expect((await ask("POST", "/api/v1/me/proof/passkey/options", { session, body: {} })).body.error).toBe("sign_in.way_off");
+      expect((await ask("POST", "/api/v1/me/proof/passkey", { session, body: {} })).body.error).toBe("sign_in.way_off");
+    } finally {
+      kernel.update(settings.id, { doc: settings.doc });
+    }
+  });
+
+  test("A27 at most ten tickets of proof of one user wait, and ten thousand in all", async () => {
+    const { newProof } = await import("./signin/proof");
+    atom.gate.proofs.clear();
+    const given = Array.from({ length: 11 }, () => newProof(atom.gate, ids["keys@atom.test"]!, "a session").proof);
+    expect(atom.gate.proofs.size).toBe(10);
+    const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+    expect(atom.gate.proofs.has(digest(given[0]!))).toBe(false);
+    expect(atom.gate.proofs.has(digest(given[10]!))).toBe(true);
+    atom.gate.proofs.clear();
+    for (let i = 0; i < 10_000; i++) atom.gate.proofs.set(`waiting ${i}`, { user: `user ${i}`, session: "s", until: Date.now() + 60_000 });
+    newProof(atom.gate, ids["keys@atom.test"]!, "a session");
+    expect(atom.gate.proofs.size).toBe(10_000);
+    expect(atom.gate.proofs.has("waiting 0")).toBe(false);
+    atom.gate.proofs.clear();
+  });
 });

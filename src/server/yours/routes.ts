@@ -5,6 +5,7 @@ import type { Routes } from "../serve";
 import type { Gate } from "../signin/gate";
 import { endTheirSessions, endTheirTokens, removeTheirWay, seeTheirSignIn, setTheirPassword } from "./administrators";
 import { setOwnPassword } from "./password";
+import { passkeyProofOptions, proveWithPasskey, proveWithProvider } from "./proof";
 import { changeProvider, listProviders, makeProvider, removeProvider } from "./providers";
 import { seeSignInSettings, setSignInSettings } from "./settings";
 import { endOneSession, endSessions, listSessions } from "./sessions";
@@ -26,6 +27,9 @@ export function yourRoutes(gate: Gate): Routes {
     "/api/v1/me/ways/provider/:id": { POST: linkProvider(gate) },
     "/api/v1/me/ways/:id": { DELETE: removeOwnWay(gate) },
     "/api/v1/me/password": { PUT: setOwnPassword(gate) },
+    "/api/v1/me/proof/passkey/options": { POST: passkeyProofOptions(gate) },
+    "/api/v1/me/proof/passkey": { POST: proveWithPasskey(gate) },
+    "/api/v1/me/proof/provider/:id": { POST: proveWithProvider(gate) },
     "/api/v1/users/:id/sign-in": { GET: seeTheirSignIn(gate) },
     "/api/v1/users/:id/sessions": { DELETE: endTheirSessions(gate) },
     "/api/v1/users/:id/tokens": { DELETE: endTheirTokens(gate) },

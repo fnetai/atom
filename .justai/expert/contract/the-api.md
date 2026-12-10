@@ -14,7 +14,7 @@ summary: |
   answer and a failure look are built, the requests about atoms, reading and changing,
   setting up and signing in with a password, one's sessions, tokens, password and second
   step, another's for the administrators, the second step of signing in, passkeys, OpenID
-  providers (signing in, linking one, and looking after them), other origins let in by the
+  providers (signing in, linking one, and looking after them), proof by a passkey or a provider, other origins let in by the
   start settings, and a token for programs as the one who asks.
 
 queries:
@@ -32,6 +32,9 @@ queries:
   - "PUT /api/v1/sign-in/settings input.invalid"
   - "input.invalid when removing a passkey"
   - "Why can't I remove my last way to sign in?"
+  - "/api/v1/me/proof/passkey"
+  - "/api/v1/me/proof/provider/:id"
+  - "#atom-proof"
   - "/api/v1/me/ways/provider/:id"
   - "502 provider.unreachable"
   - "WebAuthn over HTTP"
@@ -220,6 +223,7 @@ false, also asks for `system.create` on its parent.
 | `GET /api/v1/me/ways`, `PUT /api/v1/me/password` | one's ways to sign in: `{ ways: [{ id, kind, at }] }`, the kind `password`, `app`, `recovery` (with how many are `left`), `passkey` (with its `name` and when it was `used`) or `provider` (with the provider's label as its `name`, and the `email` it vouched for); a new password, `{ password, current, code? }`, answered with how many sessions it ended, and the tokens and the passkeys since the password before | A16, A27, A28, A30 |
 | `POST /api/v1/me/ways/passkey/options`, `POST /api/v1/me/ways/passkey` | a passkey: the options for `navigator.credentials.create`, with their fields in base64url (as `PublicKeyCredential.parseCreationOptionsFromJSON` takes them), with proof, `{ current, code? }`; then the device's answer, in base64url (`{ name?, response: { clientDataJSON, attestationObject } }`; the id is read from what the device signed), answered `201 { id, kind, name }`; each with a session and its guard | A18 to A20, A27, A44 |
 | `POST /api/v1/me/ways/provider/:id` | a provider linked: with proof, `{ current, code? }`, answered `{ location }`, the provider's authorization endpoint for the browser to go to, and the cookie of A23; the link is made when the browser comes back (A24); with a session and its guard | A24, A27, A44 |
+| `POST /api/v1/me/proof/passkey/options`, `POST /api/v1/me/proof/passkey`, `POST /api/v1/me/proof/provider/:id` | a proof given ahead of the request it proves (A27): a challenge for a passkey of one's own (as for signing in, with `allowCredentials` naming one's passkeys), then the device's answer, answered `{ proof, until }` (`until` the time the ticket is good to, as every time is answered); or off to a provider one is linked to, answered `{ location }`, coming back to Atom's origin with `#atom-proof=<ticket>` (so `/` of the origin is to be the interface one trusts, and it takes the ticket out of the address at once, with `history.replaceState`: a duty of that interface, which is not in this repository); the ticket goes as `proof` in the body of the request it proves, in place of `current` and `code`; each with a session and its guard | A18 to A21, A23, A24, A27 |
 | `POST /api/v1/me/ways/app`, `POST /api/v1/me/ways/app/confirm`, `POST /api/v1/me/ways/recovery`, `DELETE /api/v1/me/ways/:id` | the second step: an app added with proof, `{ current, code? }`, answered `201 { secret, uri }`; confirmed by a code of it, `{ code }`, answered `{ recovery }`, ten codes shown once; new recovery codes with proof; the app removed with proof, and its recovery codes with it, or a passkey or a provider's link alone, `{ removed }`, but not one's last way to sign in alone with the ways that are on (`input.invalid`, A44) (a password is set again, not removed: `input.invalid`); each with a session and its guard | A16, A21, A22, A27, A44 |
 
 ## The requests of looking after sign-in

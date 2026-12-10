@@ -11,7 +11,7 @@ import { type Challenge, cookieOf, fromAtom, type Gate, overPlainHttp, passkeyCo
 import { signedIn } from "./session";
 
 /** A18: a challenge is good for five minutes. */
-const CHALLENGE_MINUTES = 5;
+export const CHALLENGE_MINUTES = 5;
 /** At most this many wait at once, and this many of one address or user, so that a flood pushes out no one's but its own. */
 const CHALLENGES_AT_MOST = 10_000;
 const CHALLENGES_OF_ONE_AT_MOST = 10;
@@ -85,7 +85,7 @@ export const signInWithPasskey = (gate: Gate): Handler => async req => {
   const clientDataJSON = bytesOf(response.clientDataJSON);
   const entry = takeChallenge(gate, clientDataJSON);
   const browser = cookieOf(req, passkeyCookieOf(gate));
-  if (entry.browser === undefined || browser === null || !same(digestOf(browser), entry.browser)) throw new AtomError("sign_in.refused");
+  if (entry.purpose !== "sign-in" || entry.browser === undefined || browser === null || !same(digestOf(browser), entry.browser)) throw new AtomError("sign_in.refused");
   const found = kernel.reading(() => passkeyOf(kernel, bytesOf(body.rawId ?? body.id)));
   if (found === null) throw new AtomError("sign_in.refused");
   // A18: a passkey the device finds by itself says whose it is; it has to be the user Atom keeps it for.

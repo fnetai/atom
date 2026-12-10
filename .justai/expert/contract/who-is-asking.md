@@ -16,7 +16,7 @@ summary: |
   not in the store. Rules A1 to A55; how Atom starts and whom it answers is built (A37, A40,
   A41, A45, A47, A52, and A42, A43 in part), what a request about atoms keeps of a user
   (A3, A5, A48 to A50), setting up and signing in with a password, sessions, and tokens for
-  programs, the second step, passkeys, and OpenID providers.
+  programs, the second step, passkeys, OpenID providers, and proof by a passkey or a provider.
 
 queries:
   # Questions
@@ -120,6 +120,9 @@ queries:
   - "__Host-atom-passkey"
   - "passkey/ urn"
   - "Why can't I remove my last passkey?"
+  - "Prove who I am with a passkey instead of my password"
+  - "Prove who I am with a provider instead of my password"
+  - "A user who signed in with a provider cannot make a token"
   - "atom-provider-<port>"
   - "__Host-atom-provider"
   - "idp/ urn"
@@ -208,7 +211,7 @@ plain `http` from elsewhere refuses is built. How to start it is in `../how-do-i
 - What a provider says of itself and the keys it publishes are kept in the process for five
   minutes; a token that no key it keeps verifies makes it ask for the keys again, once.
 - The setup code, the counts of tries (A15), the sign-ins waiting for their second step
-  (A21), the challenges of passkeys (A18) and the sign-ins gone to a provider (A23) are kept in the process: a new start gives a new code, begins the counts again, and
+  (A21), the challenges of passkeys (A18), the sign-ins gone to a provider (A23) and the tickets of proof (A27) are kept in the process: a new start gives a new code, begins the counts again, and
   forgets what was waiting.
 
 The old Atom is not the reference for this chapter. It signed nobody in itself: it took a
@@ -316,7 +319,7 @@ machine (A55).
 
 | Rule | |
 | --- | --- |
-| A27 | **What changes how a user signs in carries proof in the same request.** Setting a password, adding or removing a way or a second step, making a token, linking a provider, and an administrator's changes to the providers and to the settings of sign-in carry what signs the user in: its current password, and a code of its second step when it has one; a session alone is not enough, because on this machine other servers receive the cookie (A10). Ending a session or a token takes none. Without it: `sign_in.again`. A wrong proof counts under A15 with the tries of signing in as the one who asks, and by its address. For a user with a second step, the proof is what signs it in: the password and a code of the step (`code`), which is taken as A22 says. A passkey as proof is not built yet, and a user who signs in only by a provider has no proof to give yet (`open-questions.md`). To add a passkey, the proof goes with the request for its options, and binds the challenge its device answers (A18). |
+| A27 | **What changes how a user signs in carries proof in the same request.** Setting a password, adding or removing a way or a second step, making a token, linking a provider, and an administrator's changes to the providers and to the settings of sign-in carry what signs the user in: its current password, and a code of its second step when it has one; a session alone is not enough, because on this machine other servers receive the cookie (A10). Ending a session or a token takes none. Without it: `sign_in.again`. A wrong proof counts under A15 with the tries of signing in as the one who asks, and by its address. For a user with a second step, the proof is what signs it in: the password and a code of the step (`code`), which is taken as A22 says. The proof can also be given just before, by what else signs the user in, as a ticket (`proof` in the body, in place of `current` and `code`): a passkey of its own answering a challenge bound to the user and the session (`POST /api/v1/me/proof/passkey/options`, then `POST /api/v1/me/proof/passkey`, answered `{ proof, until }`, `until` the time it is good to), or a provider it is linked to (`POST /api/v1/me/proof/provider/:id`, answered `{ location }`), which is asked to sign the person in anew (`prompt=login`, `max_age=0`) and has to say it did so after the browser left (`auth_time`, within a minute), for the user's own identity, while the session that asked is on; the browser comes back to Atom's origin with the ticket in the part of the address that stays in the browser (`#atom-proof=`). A ticket is both steps at once (A21), good once, for five minutes, for the user and the session it was given to; at most ten of one user, and ten thousand in all, wait: past that, the one that waited longest goes. A challenge to prove names the user's own passkeys. A challenge to prove does nothing else: it neither signs in nor adds a passkey, and a challenge to add one does not prove. To add a passkey, the proof goes with the request for its options, and binds the challenge its device answers (A18). |
 | A28 | **A new password ends the user's other sessions.** Tokens stay, so that a program does not stop because a person changed a password; passkeys stay too; the answer lists the tokens made, and the passkeys added, since the password before. A sign-in whose password changed while it was checked gets no session, and writes nothing back. An administrator who sets their own password keeps the session they asked with. |
 | A29 | **One request ends every session and every token of the user.** It answers how many of each it ended. |
 
