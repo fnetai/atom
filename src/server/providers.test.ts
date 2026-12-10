@@ -907,6 +907,21 @@ describe("server: OpenID providers, what the rules say of them", () => {
     }
   });
 
+  test("A24 a user named as the address in other letters is found past the first thousand users", async () => {
+    const users = kernel.byUrn("users")!.id;
+    const made = kernel.transaction(() => Array.from({ length: 1001 }, (_, i) => kernel.create({ parent_id: users, doc: { name: `AAA-${String(i).padStart(4, "0")}@atom.test`, type: "atom.user" } }).id));
+    const late = kernel.create({ parent_id: users, doc: { name: "Zed@atom.test", type: "atom.user" } }).id;
+    const restore = admits("anyone");
+    try {
+      expect((await viaProvider({ sub: "zed-subject", email: "zed@atom.test", email_verified: true })).body.error).toBe("sign_in.refused");
+    } finally {
+      restore();
+      kernel.transaction(() => {
+        for (const id of [...made, late]) kernel.remove(id);
+      });
+    }
+  });
+
   test("A36 a provider's secret opens for its own atom and issuer only", () => {
     const main = kernel.get(providerId)!;
     expect(providerSecret(atom.gate.key, main)).toBe(SECRET);
