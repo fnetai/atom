@@ -9,6 +9,7 @@ import { newPassword } from "./password";
 import { proven } from "./proof";
 import { endAll, sessionsOf } from "./sessions";
 import { mayOn, userFor, withSession } from "./shared";
+import { keepsAWay, waysOn } from "./kept";
 import { endTokens, tokensOf } from "./tokens";
 import { appOf, removeWay, waysOf } from "./ways";
 
@@ -63,7 +64,11 @@ export const removeTheirWay = (gate: Gate): Handler => async (req, { id, way }) 
   });
   // A27: proof of the one who asks.
   await proven(gate, req, asker.user, body);
-  return answer({ removed: kernel.transaction(() => removeWay(kernel, user, way!)) });
+  return answer({ removed: kernel.transaction(() => {
+    // A38, A44: an administrator acting on itself keeps a way of its own, as one acting as itself does.
+    if (user === asker.user) keepsAWay(gate, user, waysOn(kernel), { way: way! });
+    return removeWay(kernel, user, way!);
+  }) });
 };
 
 /** A27, A28, W4: another's password set, with system.edit on sign-in and proof of the one who asks. */

@@ -7,6 +7,7 @@ import { discover, issuerAllowed } from "../oidc";
 import { answer, type Handler } from "../serve";
 import type { Gate } from "../signin/gate";
 import { type Admits, keepProvider, providerOf, providersOf, type ProviderSpec, shownProvider } from "../store/providers";
+import { keepsAWay, waysOn } from "./kept";
 import { proven } from "./proof";
 import { mayOn, withSession } from "./shared";
 
@@ -100,6 +101,10 @@ export const removeProvider = (gate: Gate): Handler => async (req, { id }) => {
     if (providerOf(kernel, id!) === null) throw new AtomError("atom.not_found");
   });
   await proven(gate, req, asker.user, body);
-  const removed = kernel.transaction(() => providerOf(kernel, id!) !== null && kernel.remove(id!) > 0);
+  const removed = kernel.transaction(() => {
+    // A38, A44: not the provider of the last way of one's own that signs in alone.
+    keepsAWay(gate, asker.user, waysOn(kernel), { provider: id! });
+    return providerOf(kernel, id!) !== null && kernel.remove(id!) > 0;
+  });
   return answer({ removed });
 };

@@ -951,4 +951,24 @@ describe("server: OpenID providers, what the rules say of them", () => {
     expect((await ask("DELETE", `/api/v1/users/${ids["plain@atom.test"]}/ways/${link}`, { session: admin, body: { current: ADMIN_PASSWORD } })).body).toEqual({ removed: true });
     expect(linkedUser(kernel, spec.issuer, "third-subject")).toBeNull();
   });
+
+  test("A38 A44 one's last way to sign in alone is not removed: not a link, not its provider, not by acting on oneself", async () => {
+    const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
+    const asked = await ask("POST", `/api/v1/me/ways/provider/${providerId}`, { session: admin, body: { current: ADMIN_PASSWORD } });
+    expect((await back(await consent(asked.body.location, { sub: "admin-subject" }), first(asked.cookies, providerCookie()))).status).toBe(303);
+    const way = (await ask("GET", "/api/v1/me/ways", { session: admin })).body.ways.find((w: { kind: string }) => w.kind === "provider").id;
+    const restore = setWays({ password: false, passkey: false });
+    try {
+      // With passwords and passkeys off, the link is the administrator's only way in.
+      expect((await ask("DELETE", `/api/v1/me/ways/${way}`, { session: admin, body: { current: ADMIN_PASSWORD } })).body.error).toBe("input.invalid");
+      expect((await ask("DELETE", `/api/v1/users/${ids.admin}/ways/${way}`, { session: admin, body: { current: ADMIN_PASSWORD } })).body.error).toBe("input.invalid");
+      expect((await ask("DELETE", `/api/v1/sign-in/providers/${providerId}`, { session: admin, body: { current: ADMIN_PASSWORD } })).body.error).toBe("input.invalid");
+      expect(kernel.get(way)).not.toBeNull();
+      expect(kernel.get(providerId)).not.toBeNull();
+    } finally {
+      restore();
+    }
+    // With passwords on, it is one way of two, and goes.
+    expect((await ask("DELETE", `/api/v1/me/ways/${way}`, { session: admin, body: { current: ADMIN_PASSWORD } })).body).toEqual({ removed: true });
+  });
 });
