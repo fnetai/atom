@@ -85,7 +85,7 @@ export const signInWithPasskey = (gate: Gate): Handler => async req => {
   const clientDataJSON = bytesOf(response.clientDataJSON);
   const entry = takeChallenge(gate, clientDataJSON);
   const browser = cookieOf(req, passkeyCookieOf(gate));
-  if (entry.browser === undefined || browser === null || !same(digestOf(browser), entry.browser)) throw new AtomError("sign_in.refused");
+  if (entry.purpose !== "sign-in" || entry.browser === undefined || browser === null || !same(digestOf(browser), entry.browser)) throw new AtomError("sign_in.refused");
   const found = kernel.reading(() => passkeyOf(kernel, bytesOf(body.rawId ?? body.id)));
   if (found === null) throw new AtomError("sign_in.refused");
   // A18: a passkey the device finds by itself says whose it is; it has to be the user Atom keeps it for.
