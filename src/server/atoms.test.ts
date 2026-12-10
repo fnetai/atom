@@ -314,4 +314,21 @@ describe("server: the requests about atoms that read", () => {
     expect(answer.status).toBe(405);
     expect(answer.headers.get("allow")).toBe("GET, PATCH, DELETE, HEAD");
   });
+
+  test("A2 what the guest may do is data: a grant to unauthenticated makes an atom public, one to authenticated gives the guest nothing", async () => {
+    const shared = kernel.create({ parent_id: null, doc: { name: "shared", type: "atom.folder" } });
+    const reading = kernel.child(kernel.byUrn("roles")!.id, "reading")!.id;
+    const list = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: shared.id, type: "atom.rbac" } });
+    try {
+      expect((await json(`/api/v1/atoms/${shared.id}`)).status).toBe(404);
+      const toSignedIn = kernel.create({ parent_id: list.id, doc: { name: kernel.byUrn("group/authenticated")!.id, type: "atom.rbac.group", role_id: reading } });
+      expect((await json(`/api/v1/atoms/${shared.id}`)).status).toBe(404);
+      kernel.remove(toSignedIn.id);
+      kernel.create({ parent_id: list.id, doc: { name: kernel.byUrn("group/unauthenticated")!.id, type: "atom.rbac.group", role_id: reading } });
+      expect(await json(`/api/v1/atoms/${shared.id}`)).toMatchObject({ status: 200, body: { id: shared.id } });
+    } finally {
+      kernel.remove(list.id);
+      kernel.remove(shared.id);
+    }
+  });
 });

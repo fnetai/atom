@@ -27,6 +27,8 @@ queries:
   - "Can I sign in to Atom yet?"
   - "What is built next in Atom?"
   - "Is step 2 of Atom done?"
+  - "Is the API and sign-in of Atom finished?"
+  - "Can I change the settings of sign-in yet?"
   - "In what order is Atom built?"
   - "When does Atom run on PostgreSQL?"
   - "Is there a release of Atom?"
@@ -64,7 +66,7 @@ queries:
 | Sign-in: the second step, an authenticator app and recovery codes (`src/server/steps.ts`, `signin/`, `yours/`) | exists (`contract/who-is-asking.md`, A21, A22; an administrator who lost it is let back in from this machine, A55) |
 | Sign-in: passkeys, ES256, EdDSA and RS256, without a name and without a password (`src/server/passkeys.ts`, `cbor.ts`, `signin/`, `yours/`) | exists (`contract/who-is-asking.md`, A18 to A20) |
 | Sign-in: OpenID providers, by the authorization-code flow with PKCE, looked after by the administrators, linked from a session, letting in nobody new, anyone, or named domains (`src/server/oidc.ts`, `signin/provider.ts`, `store/providers.ts`, `yours/`) | exists (`contract/who-is-asking.md`, A23 to A26); tried against a provider made in the tests, and against Google on 2026-12-10: a user of a named domain came in new, to an Atom on `http://localhost`; proof by a provider (`prompt=login`, `max_age=0`, `auth_time`) only against the provider in the tests |
-| Sign-in: the settings (which ways are on, sessions, tries), a user's last way kept, and proof of who asks by a passkey or a provider in place of a password (`src/server/yours/settings.ts`, `kept.ts`, `proof.ts`, `signin/proof.ts`) | exists (`contract/who-is-asking.md`, A27, A38, A44) |
+| Sign-in: the settings (which ways are on, sessions, tries), a user's last way kept, and proof of who asks by a passkey or a provider in place of a password (`src/server/yours/settings.ts`, `kept.ts`, `proof.ts`, `signin/proof.ts`) | exists (`contract/who-is-asking.md`, A7, A15, A27, A38, A44) |
 | Everything after | not yet |
 
 ## The order
@@ -87,7 +89,8 @@ Beside these, with no fixed place in the order yet:
 | The PostgreSQL store | several Atoms as a cluster in a cloud | ST9 |
 | The first release | a version number | |
 
-The same measurements are taken at the end of each step (`how-is-atom-built.md`).
+The same measurements are taken at the end of each step; their numbers are in
+`how-is-the-kernel-made.md` ("How fast").
 
 ## Related
 

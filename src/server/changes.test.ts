@@ -448,6 +448,17 @@ describe("server: the requests about atoms that change something", () => {
     expect(await ask("POST", `/api/v1/atoms/${plain.id}/move`, "root", { parent_id: kernel.byUrn("rbac")!.id })).toMatchObject({ status: 409, body: { error: "grant.fixed" } });
   });
 
+  test("A51 what a user has in its directory, the administrators read, change and remove", async () => {
+    const directory = kernel.child(kernel.byUrn("userdirs")!.id, users.made!)!;
+    const made = await ask("POST", "/api/v1/atoms", "made", { parent_id: directory.id, doc: { name: "notes", type: "atom" } });
+    expect(made.status).toBe(201);
+    expect(kernel.can(users.root!, "atom.get", made.body.id)).toBe(true);
+    const changed = await ask("PATCH", `/api/v1/atoms/${made.body.id}`, "root", { doc: { ...made.body.doc, text: "seen" } });
+    expect([changed.status, changed.body.doc.text]).toEqual([200, "seen"]);
+    expect((await ask("DELETE", `/api/v1/atoms/${made.body.id}`, "root", undefined)).status).toBe(200);
+    expect(kernel.get(made.body.id)).toBeNull();
+  });
+
   test("A49 the administrators may move, rename and put away a user's directory", async () => {
     const user = users.made!;
     const directory = kernel.child(kernel.byUrn("userdirs")!.id, user)!;

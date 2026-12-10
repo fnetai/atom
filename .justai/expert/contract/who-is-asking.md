@@ -13,8 +13,8 @@ summary: |
   else installed: by password, by passkey, by an OpenID provider, with a second step when the
   user has one, and by token for programs. Ways to sign in, sessions and tokens are atoms
   in folders no request reaches; secrets are kept as digests or sealed with a key that is
-  not in the store. Rules A1 to A55; how Atom starts and whom it answers is built (A37, A40,
-  A41, A45, A47, A52, and A42, A43 in part), what a request about atoms keeps of a user
+  not in the store. Rules A1 to A55; how Atom starts and whom it answers is built (A37, A40
+  to A43, A45, A47, A52), what a request about atoms keeps of a user
   (A3, A5, A48 to A50), setting up and signing in with a password, sessions, and tokens for
   programs, the second step, passkeys, OpenID providers, and proof by a passkey or a provider.
 
@@ -160,7 +160,7 @@ its default, the relying party of passkeys, and where providers send a user back
 no session. A user made, changed or removed by a request about atoms keeps A3, A5 and A48
 to A50 (`changes.ts`): its membership of `authenticated`, its directory and the grants in
 its list. Setting up and signing in with a password are built (`signin/`, `store/`,
-`throttle.ts`): A1, A4, A6 to A15, A17, A38, A39, A53, A43 in part, A44 for
+`throttle.ts`): A1, A4, A6 to A15, A17, A38, A39, A53, A44 for
 passwords, and of A27 to A30 what is of passwords, sessions and tokens
 (`yours/`). Tokens for programs
 are built (`store/`, `asker.ts`, `yours/`): A31 to A34 and A54. The second step is
@@ -170,8 +170,10 @@ app's secret. A16 is built (`signin/`, `yours/`).
 Passkeys are built (`passkeys.ts`, `cbor.ts`, `signin/`, `yours/`): A18 to A20, and
 of A15, A16, A21, A43 and A44 what is of passkeys. Providers are built (`oidc.ts`,
 `signin/provider.ts`, `store/providers.ts`, `yours/providers.ts`, `yours/ways.ts`): A23 to
-A26, and of A15, A16, A21, A27, A35, A36, A43, A44 and A46 what is of providers. Of A43, what
-plain `http` from elsewhere refuses is built. How to start it is in `../how-do-i-start-atom.md`.
+A26, and of A15, A16, A21, A27, A35, A36, A43, A44 and A46 what is of providers. The
+settings of sign-in (A44, with the numbers of A7 and A15), a user's last way kept (A38, A44)
+and proof by a passkey or a provider (A27) are built (`yours/settings.ts`, `yours/kept.ts`,
+`yours/proof.ts`, `signin/proof.ts`). How to start it is in `../how-do-i-start-atom.md`.
 
 ### How it is kept
 
