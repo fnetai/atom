@@ -588,4 +588,44 @@ describe("server: passkeys", () => {
     expect(atom.gate.challenges.has("waiting 0")).toBe(false);
     atom.gate.challenges.clear();
   });
+
+  test("A27 A19 A21 a passkey of one's own proves who asks, both steps at once, in the session that asked, once; its challenge proves and does nothing else", async () => {
+    const session = await signIn("keys@atom.test");
+    const device = await new Device().ready();
+    expect((await addPasskey(session, device, "a proving key")).status).toBe(201);
+    const challenge = async (as = session) => {
+      const asked = await ask("POST", "/api/v1/me/proof/passkey/options", { session: as, body: {} });
+      expect(asked.status).toBe(200);
+      return asked.body;
+    };
+    const options = await challenge();
+    expect(options.userVerification).toBe("required");
+    expect(options.allowCredentials.length).toBeGreaterThan(0);
+    const proved = await ask("POST", "/api/v1/me/proof/passkey", { session, body: await device.get({ ...options, rpId: options.rpId }) });
+    expect(proved.status).toBe(200);
+    expect(proved.body.proof).toMatch(/^[A-Za-z0-9_-]{40,}$/);
+    const made = await ask("POST", "/api/v1/me/tokens", { session, body: { name: "by a passkey", permissions: ["atom.get"], proof: proved.body.proof } });
+    expect(made.status).toBe(201);
+    expect((await ask("POST", "/api/v1/me/tokens", { session, body: { name: "again", permissions: ["atom.get"], proof: proved.body.proof } })).body.error).toBe("sign_in.again");
+    // Not by another's passkey, not for another session's challenge, not twice.
+    const other = await signIn("other@atom.test");
+    const theirs = await new Device().ready();
+    expect((await addPasskey(other, theirs)).status).toBe(201);
+    const mine = await challenge();
+    expect((await ask("POST", "/api/v1/me/proof/passkey", { session, body: await theirs.get(mine) })).body.error).toBe("sign_in.refused");
+    const second = await signIn("keys@atom.test");
+    const forSecond = await challenge(second);
+    expect((await ask("POST", "/api/v1/me/proof/passkey", { session, body: await device.get(forSecond) })).body.error).toBe("sign_in.refused");
+    // A proof challenge neither signs in nor adds a passkey.
+    const unused = await challenge();
+    expect((await ask("POST", "/api/v1/sign-in/passkey", { body: await device.get(unused) })).body.error).toBe("sign_in.refused");
+    const another = await new Device().ready();
+    const forAdd = await challenge();
+    expect((await ask("POST", "/api/v1/me/ways/passkey", { session, body: await another.create({ challenge: forAdd.challenge, rp: { id: forAdd.rpId }, user: { id: Buffer.from(ids["keys@atom.test"]!).toString("base64url") } }) })).body.error).toBe("sign_in.refused");
+    // Nor does a challenge to add a passkey prove.
+    const toAdd = await ask("POST", "/api/v1/me/ways/passkey/options", { session, body: { current: PASSWORD } });
+    expect((await ask("POST", "/api/v1/me/proof/passkey", { session, body: await device.get({ challenge: toAdd.body.challenge, rpId: toAdd.body.rp.id }) })).body.error).toBe("sign_in.refused");
+    // W11: with the guard.
+    expect((await ask("POST", "/api/v1/me/proof/passkey/options", { session, body: {}, headers: { "x-atom-guard": "wrong" } })).body.error).toBe("request.forged");
+  });
 });

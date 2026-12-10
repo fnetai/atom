@@ -290,7 +290,10 @@ With a session, `GET /api/v1/me/sessions` lists your sessions that are on, this 
 `DELETE /api/v1/me/sessions/:id` ends one, `DELETE /api/v1/me/sessions` every one but this,
 and `?everywhere=yes` every one. `PUT /api/v1/me/password` with `{ "password", "current" }`
 (and `"code"`, a code of your second step, when you have one) sets a new password and ends
-your other sessions. `POST /api/v1/me/ways/app` with your proof adds an authenticator app,
+your other sessions. Your proof is your current password (and a code of your second step);
+without a password, a passkey or a provider you are linked to gives one instead: a ticket from
+`POST /api/v1/me/proof/passkey` or `POST /api/v1/me/proof/provider/:id`, sent as `"proof"`.
+`POST /api/v1/me/ways/app` with your proof adds an authenticator app,
 and `POST /api/v1/me/ways/app/confirm` with a code of it makes it your second step and
 answers ten recovery codes, once. An administrator sees another user's
 ways and sessions at `GET /api/v1/users/:id/sign-in`, ends them with

@@ -33,6 +33,15 @@ export interface Gate {
   challenges: Map<string, Challenge>;
   /** A23: the sign-ins gone to a provider and not yet back, by the digest of their state. */
   flows: Map<string, Flow>;
+  /** A27: the proofs given by a passkey or a provider and not yet used, by the digest of their ticket. */
+  proofs: Map<string, Proof>;
+}
+
+/** A27: a proof given by a passkey or a provider: good once, for five minutes, for the user and the session that gave it. */
+export interface Proof {
+  user: Id;
+  session: string;
+  until: number;
 }
 
 /**
@@ -48,6 +57,8 @@ export interface Flow {
   until: number;
   address: string;
   link?: { user: Id; session: string };
+  /** A27: to prove who asks again, for the user and the session that asked. */
+  proof?: { user: Id; session: string };
 }
 
 /** A21: a password that held, for a user with a second step, waiting for the step in the browser that gave it. */
@@ -70,7 +81,7 @@ interface Waiting {
  * session that asked for it.
  */
 export interface Challenge {
-  purpose: "sign-in" | "add";
+  purpose: "sign-in" | "add" | "proof";
   until: number;
   browser?: string;
   address?: string;
@@ -86,7 +97,7 @@ export function cookieNameOf(origin: string): string {
 
 export function gateOf(kernel: Kernel, key: Buffer, origin: string, plainHttp = false): Gate {
   void nothingToCheck();
-  return { kernel, plainHttp, key, origin, cookie: cookieNameOf(origin), names: new Counted(), addresses: new Counted(), atOnce: new AtOnce(), setup: null, steps: new Map(), challenges: new Map(), flows: new Map() };
+  return { kernel, plainHttp, key, origin, cookie: cookieNameOf(origin), names: new Counted(), addresses: new Counted(), atOnce: new AtOnce(), setup: null, steps: new Map(), challenges: new Map(), flows: new Map(), proofs: new Map() };
 }
 
 /**

@@ -166,7 +166,7 @@ export const addPasskey = (gate: Gate): Handler => async req => {
   const response = (body.response ?? {}) as Record<string, unknown>;
   const clientDataJSON = bytesOf(response.clientDataJSON);
   const entry = takeChallenge(gate, clientDataJSON);
-  if (entry.user !== asker.user || entry.session !== asker.session) throw new AtomError("sign_in.refused");
+  if (entry.purpose !== "add" || entry.user !== asker.user || entry.session !== asker.session) throw new AtomError("sign_in.refused");
   const made = await madePasskey({ clientDataJSON, attestationObject: bytesOf(response.attestationObject) }, gate.origin);
   const kept = kernel.transaction(() => keepPasskey(kernel, asker.user, { ...made, label }));
   return answer({ id: kept.id, kind: "passkey", name: label }, 201);
@@ -186,6 +186,6 @@ export const linkProvider = (gate: Gate): Handler => async (req, { id }) => {
   const provider = kernel.reading(() => providerOf(kernel, id!));
   if (provider === null) throw new AtomError("atom.not_found");
   await proven(gate, req, asker.user, body);
-  const { location, cookie } = await leave(gate, req, provider, { user: asker.user, session: asker.session! });
+  const { location, cookie } = await leave(gate, req, provider, { link: { user: asker.user, session: asker.session! } });
   return answer({ location }, 200, { "Set-Cookie": cookie });
 };

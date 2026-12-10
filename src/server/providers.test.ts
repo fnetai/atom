@@ -99,7 +99,7 @@ class Provider {
   async token(claims: Record<string, unknown>, client = CLIENT, nonce = "a nonce"): Promise<string> {
     const now = Math.floor(Date.now() / 1000);
     const header: Record<string, unknown> = { alg: this.alg, kid: this.kid, typ: "JWT" };
-    const body: Record<string, unknown> = { iss: this.issuer, aud: client, sub: "subject-1", nonce, iat: now, exp: now + 300, ...claims };
+    const body: Record<string, unknown> = { iss: this.issuer, aud: client, sub: "subject-1", nonce, iat: now, auth_time: now, exp: now + 300, ...claims };
     this.tamper(header, body);
     return this.finish(await this.sign(header, body));
   }
@@ -1037,5 +1037,50 @@ describe("server: OpenID providers, what the rules say of them", () => {
     } finally {
       restore();
     }
+  });
+
+  test("A27 A24 a provider the user is linked to proves who asks: signed in anew, now, by the user's own identity, in the session that asked; once", async () => {
+    const session = await signIn("linked@atom.test");
+    // Only a provider the user is linked to.
+    expect((await ask("POST", `/api/v1/me/proof/provider/${ids.admin}`, { session, body: {} })).body.error).toBe("atom.not_found");
+    const prove = async (claims: Record<string, unknown>, as = session) => {
+      const asked = await ask("POST", `/api/v1/me/proof/provider/${providerId}`, { session: as, body: {} });
+      expect(asked.status).toBe(200);
+      const query = new URL(asked.body.location).searchParams;
+      expect([query.get("prompt"), query.get("max_age")]).toEqual(["login", "0"]);
+      return back(await consent(asked.body.location, claims), first(asked.cookies, providerCookie()));
+    };
+    const proved = await prove({ sub: "linked-subject" });
+    expect(proved.status).toBe(303);
+    expect(proved.location).toMatch(new RegExp(`^${atom.origin}/#atom-proof=[A-Za-z0-9_-]{40,}$`));
+    expect(proved.cookies.some(c => c.startsWith(sessionCookie()))).toBe(false);
+    const proof = proved.location!.split("#atom-proof=")[1]!;
+    // The proof stands for the password: a token made with it, once.
+    const made = await ask("POST", "/api/v1/me/tokens", { session, body: { name: "by a provider", permissions: ["atom.get"], proof } });
+    expect(made.status).toBe(201);
+    expect((await ask("POST", "/api/v1/me/tokens", { session, body: { name: "again", permissions: ["atom.get"], proof } })).body.error).toBe("sign_in.again");
+    // Another identity, a sign-in the provider remembered from before, or a session that ended: no proof.
+    from = "127.0.95.1";
+    expect((await prove({ sub: "plain-subject" })).body.error).toBe("sign_in.refused");
+    from = "127.0.95.2";
+    expect((await prove({ sub: "linked-subject", auth_time: Math.floor(Date.now() / 1000) - 600 })).body.error).toBe("sign_in.refused");
+    from = "127.0.95.3";
+    expect((await prove({ sub: "linked-subject", auth_time: undefined })).body.error).toBe("sign_in.refused");
+    from = "127.0.95.4";
+    const other = await signIn("linked@atom.test");
+    const asked = await ask("POST", `/api/v1/me/proof/provider/${providerId}`, { session: other, body: {} });
+    const path = await consent(asked.body.location, { sub: "linked-subject" });
+    expect((await ask("POST", "/api/v1/sign-out", { session: other })).status).toBe(200);
+    expect((await back(path, first(asked.cookies, providerCookie()))).body.error).toBe("sign_in.refused");
+    // A proof is the session's that asked for it: not another's of the same user.
+    from = "127.0.95.5";
+    const again = (await prove({ sub: "linked-subject" })).location!.split("#atom-proof=")[1]!;
+    const elsewhere = await signIn("linked@atom.test");
+    expect((await ask("POST", "/api/v1/me/tokens", { session: elsewhere, body: { name: "elsewhere", permissions: ["atom.get"], proof: again } })).body.error).toBe("sign_in.again");
+    // Nor good after five minutes.
+    from = "127.0.95.6";
+    const late = (await prove({ sub: "linked-subject" })).location!.split("#atom-proof=")[1]!;
+    setSystemTime(new Date(Date.now() + 5 * 60_000 + 1000));
+    expect((await ask("POST", "/api/v1/me/tokens", { session, body: { name: "late", permissions: ["atom.get"], proof: late } })).body.error).toBe("sign_in.again");
   });
 });

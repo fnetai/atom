@@ -12,6 +12,7 @@ import { type Admits, keepLink, linkedUser, providerOf, providerSecret } from ".
 import { endedAt, sessionNumbers } from "../store/sessions";
 import { addressKey, triesOf } from "../throttle";
 import { cookieOf, type Gate, overPlainHttp, providerCookieOf } from "./gate";
+import { newProof } from "./proof";
 import { signedIn } from "./session";
 
 /** A23: a sign-in gone to a provider comes back within ten minutes; at most this many wait, and this many of one address or user. */
@@ -33,9 +34,11 @@ function returnOf(gate: Gate, provider: Atom): string {
 /**
  * A23: off to a provider: its authorization endpoint, with a state, a nonce and the challenge of
  * a PKCE verifier, kept by the digest of the state for the browser that leaves, which a cookie
- * binds; to link the provider (A24), for the user and the session that asked too.
+ * binds; to link the provider (A24), or to prove who asks again (A27), for the user and the
+ * session that asked too. To prove, the provider is asked to sign the person in anew, now.
  */
-export async function leave(gate: Gate, req: Request, provider: Atom, link?: { user: Id; session: string }): Promise<{ location: string; cookie: string }> {
+export async function leave(gate: Gate, req: Request, provider: Atom, why: { link?: { user: Id; session: string }; proof?: { user: Id; session: string } } = {}): Promise<{ location: string; cookie: string }> {
+  const asker = why.link ?? why.proof;
   const issuer = String(provider.doc.issuer);
   const discovery = await discover(issuer);
   const state = newToken();
@@ -45,10 +48,10 @@ export async function leave(gate: Gate, req: Request, provider: Atom, link?: { u
   const now = Date.now();
   const address = addressKey(addressOf(req));
   for (const [digest, flow] of gate.flows) if (now > flow.until) gate.flows.delete(digest);
-  const theirs = [...gate.flows].filter(([, flow]) => flow.address === address || (link !== undefined && flow.link?.user === link.user));
+  const theirs = [...gate.flows].filter(([, flow]) => flow.address === address || (asker !== undefined && (flow.link ?? flow.proof)?.user === asker.user));
   for (const [digest] of theirs.slice(0, Math.max(0, theirs.length - (FLOWS_OF_ONE_AT_MOST - 1)))) gate.flows.delete(digest);
   while (gate.flows.size >= FLOWS_AT_MOST) gate.flows.delete(gate.flows.keys().next().value!);
-  gate.flows.set(digestOf(state), { provider: provider.id, verifier, nonce, browser: digestOf(browser), until: now + FLOW_MINUTES * 60_000, address, ...(link === undefined ? {} : { link }) });
+  gate.flows.set(digestOf(state), { provider: provider.id, verifier, nonce, browser: digestOf(browser), until: now + FLOW_MINUTES * 60_000, address, ...why });
   const query = new URLSearchParams({
     response_type: "code",
     client_id: String(provider.doc.client_id),
@@ -58,6 +61,8 @@ export async function leave(gate: Gate, req: Request, provider: Atom, link?: { u
     nonce,
     code_challenge: challenge,
     code_challenge_method: "S256",
+    // A27: a proof is a sign-in made now, not one the provider remembers.
+    ...(why.proof === undefined ? {} : { prompt: "login", max_age: "0" }),
   });
   const location = `${discovery.authorization_endpoint}${discovery.authorization_endpoint.includes("?") ? "&" : "?"}${query}`;
   // Lax: the provider sends the browser back by a link from its own site, which a strict cookie would not come with.
@@ -157,6 +162,21 @@ export const backFromProvider = (gate: Gate): Handler => async (req, { id }) => 
   // A25: an address counts only when the provider's token says it is verified; it is taken in lower case.
   const email = claims.email_verified === true && typeof claims.email === "string" && claims.email.trim() !== "" ? claims.email.trim().toLowerCase() : null;
   const clear = cleared(providerCookieOf(gate));
+  const proof = flow.proof;
+  if (proof !== undefined) {
+    // A27: the identity is the user's own, linked and still holding (A24); the provider signed the
+    // person in after the browser left; the session that asked is still on. A ticket for it, in the
+    // part of the address that stays in the browser.
+    const left = (flow.until - FLOW_MINUTES * 60_000) / 1000;
+    if (typeof claims.auth_time !== "number" || claims.auth_time < left - 60) throw new AtomError("sign_in.refused");
+    kernel.reading(() => {
+      const linked = linkedUser(kernel, issuer, claims.sub);
+      if (linked === null || linked.id !== proof.user || !sessionOn(kernel, proof.user, proof.session)) throw new AtomError("sign_in.refused");
+    });
+    const given = newProof(gate, proof.user, proof.session);
+    gate.addresses.succeeded(byAddress);
+    return redirect(`${gate.origin}/#atom-proof=${given.proof}`, [clear]);
+  }
   const link = flow.link;
   if (link !== undefined) {
     // A24: linked only from a session of that user: the one that asked, still on. W10: found by

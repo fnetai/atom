@@ -11,7 +11,7 @@ import { type Challenge, cookieOf, fromAtom, type Gate, overPlainHttp, passkeyCo
 import { signedIn } from "./session";
 
 /** A18: a challenge is good for five minutes. */
-const CHALLENGE_MINUTES = 5;
+export const CHALLENGE_MINUTES = 5;
 /** At most this many wait at once, and this many of one address or user, so that a flood pushes out no one's but its own. */
 const CHALLENGES_AT_MOST = 10_000;
 const CHALLENGES_OF_ONE_AT_MOST = 10;
