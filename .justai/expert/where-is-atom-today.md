@@ -60,7 +60,7 @@ queries:
 | Tokens for programs: made with proof, seen, ended, and limited to the permissions and atoms they name (`src/server/store/`, `asker.ts`, `yours/`) | exists (`contract/who-is-asking.md`, A31 to A34, A54) |
 | Sign-in: the second step, an authenticator app and recovery codes (`src/server/steps.ts`, `signin/`, `yours/`) | exists (`contract/who-is-asking.md`, A21, A22; an administrator who lost it is let back in from this machine, A55) |
 | Sign-in: passkeys, ES256, EdDSA and RS256, without a name and without a password (`src/server/passkeys.ts`, `cbor.ts`, `signin/`, `yours/`) | exists (`contract/who-is-asking.md`, A18 to A20) |
-| Sign-in: OpenID providers, by the authorization-code flow with PKCE, looked after by the administrators, linked from a session, letting in nobody new, anyone, or named domains (`src/server/oidc.ts`, `signin/provider.ts`, `store/providers.ts`, `yours/`) | exists (`contract/who-is-asking.md`, A23 to A26); tried against a provider made in the tests, not yet against a live one |
+| Sign-in: OpenID providers, by the authorization-code flow with PKCE, looked after by the administrators, linked from a session, letting in nobody new, anyone, or named domains (`src/server/oidc.ts`, `signin/provider.ts`, `store/providers.ts`, `yours/`) | exists (`contract/who-is-asking.md`, A23 to A26); tried against a provider made in the tests, and against Google: a user of a named domain came in new, by a web client of Google's, to an Atom on `http://localhost` |
 | Everything after | not yet |
 
 ## The order
