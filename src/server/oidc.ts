@@ -104,21 +104,54 @@ async function fetched(address: string, init?: RequestInit, refuses = false): Pr
   }
 }
 
-const discovered = new Map<string, { discovery: Discovery; until: number }>();
+/** A provider that could not be asked is not asked again for this long: its failure is the answer. */
+const FAILURE_KEPT_MS = 10_000;
 
-/** A23, A26: what the provider says of itself, for the issuer it is, exactly; asked again after five minutes. */
+const discovered = new Map<string, { discovery: Discovery | AtomError; until: number }>();
+const asking = new Map<string, Promise<Discovery>>();
+
+/**
+ * A23, A26: what the provider says of itself, for the issuer it is, exactly; asked again after
+ * five minutes, or ten seconds after it failed; asked once at a time, however many wait for it.
+ */
 export async function discover(issuer: string): Promise<Discovery> {
   const kept = discovered.get(issuer);
-  if (kept !== undefined && Date.now() < kept.until) return kept.discovery;
-  const found = (await fetched(`${issuer.replace(/\/$/, "")}/.well-known/openid-configuration`)) as Partial<Discovery>;
+  if (kept !== undefined && Date.now() < kept.until) {
+    if (kept.discovery instanceof AtomError) throw kept.discovery;
+    return kept.discovery;
+  }
+  const pending = asking.get(issuer);
+  if (pending !== undefined) return pending;
+  const asked = askDiscovery(issuer).then(
+    discovery => keep(issuer, discovery, KEYS_KEPT_MS),
+    (error: unknown) => {
+      if (error instanceof AtomError) keep(issuer, error, FAILURE_KEPT_MS);
+      throw error;
+    },
+  );
+  asking.set(issuer, asked);
+  try {
+    return await asked;
+  } finally {
+    asking.delete(issuer);
+  }
+}
+
+function keep<T extends Discovery | AtomError>(issuer: string, discovery: T, ms: number): T {
+  if (discovered.size >= 1000) discovered.clear();
+  discovered.set(issuer, { discovery, until: Date.now() + ms });
+  return discovery;
+}
+
+async function askDiscovery(issuer: string): Promise<Discovery> {
+  const answer = await fetched(`${issuer.replace(/\/$/, "")}/.well-known/openid-configuration`);
+  if (typeof answer !== "object" || answer === null) throw new AtomError("provider.unreachable", "its discovery is not an object");
+  const found = answer as Partial<Discovery>;
   if (found.issuer !== issuer) throw new AtomError("provider.unreachable", "it says it is another issuer");
   for (const key of ["authorization_endpoint", "token_endpoint", "jwks_uri"] as const) {
     if (!endpointAllowed(found[key], issuer)) throw new AtomError("provider.unreachable", `its ${key} is not one Atom takes`);
   }
-  const discovery = { issuer, authorization_endpoint: found.authorization_endpoint!, token_endpoint: found.token_endpoint!, jwks_uri: found.jwks_uri! };
-  if (discovered.size >= 1000) discovered.clear();
-  discovered.set(issuer, { discovery, until: Date.now() + KEYS_KEPT_MS });
-  return discovery;
+  return { issuer, authorization_endpoint: found.authorization_endpoint!, token_endpoint: found.token_endpoint!, jwks_uri: found.jwks_uri! };
 }
 
 /** A23: PKCE: a verifier from the system's generator, and its challenge (S256). */
@@ -134,7 +167,7 @@ export async function exchange(
 ): Promise<string> {
   const form = new URLSearchParams({ grant_type: "authorization_code", code: ask.code, redirect_uri: ask.redirectUri, client_id: ask.clientId, code_verifier: ask.verifier });
   if (ask.clientSecret !== null) form.set("client_secret", ask.clientSecret);
-  const answer = (await fetched(discovery.token_endpoint, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: form }, true)) as { id_token?: unknown };
+  const answer = ((await fetched(discovery.token_endpoint, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: form }, true)) ?? {}) as { id_token?: unknown };
   if (typeof answer.id_token !== "string") throw new AtomError("sign_in.refused");
   return answer.id_token;
 }
@@ -153,7 +186,7 @@ interface Jwk {
 async function keysOf(uri: string, again: boolean): Promise<Jwk[]> {
   const kept = keys.get(uri);
   if (kept !== undefined && !again && Date.now() < kept.until) return kept.keys;
-  const found = (await fetched(uri)) as { keys?: unknown };
+  const found = ((await fetched(uri)) ?? {}) as { keys?: unknown };
   if (keys.size >= 1000) keys.clear();
   const list = Array.isArray(found.keys) ? (found.keys.filter(key => typeof key === "object" && key !== null) as Jwk[]) : [];
   keys.set(uri, { keys: list, until: Date.now() + KEYS_KEPT_MS });
@@ -180,10 +213,12 @@ function importOf(key: Jwk, alg: Algorithm): Promise<CryptoKey> {
 function part(text: string | undefined): unknown {
   if (text === undefined || !/^[A-Za-z0-9_-]*$/.test(text)) throw new AtomError("sign_in.refused");
   try {
-    return JSON.parse(Buffer.from(text, "base64url").toString("utf8"));
+    const parsed: unknown = JSON.parse(Buffer.from(text, "base64url").toString("utf8"));
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) return parsed;
   } catch {
-    throw new AtomError("sign_in.refused");
+    // Refused below.
   }
+  throw new AtomError("sign_in.refused");
 }
 
 /**

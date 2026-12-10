@@ -56,6 +56,8 @@ class Provider {
   says: Record<string, unknown> = {};
   /** What the published key says its algorithm is: its own, another, or nothing. */
   published: string | null | undefined = undefined;
+  /** Whether the discovery answers JSON null. */
+  nothing = false;
   /** The secret the token endpoint asks of the client, when there is one. */
   secret: string | null = SECRET;
   codes = new Map<string, Grant>();
@@ -100,9 +102,12 @@ class Provider {
 
   async answer(req: Request): Promise<Response> {
     const url = new URL(req.url);
-    if (url.pathname === "/.well-known/openid-configuration") {
+    if (url.pathname.endsWith("/.well-known/openid-configuration")) {
       this.discoveries++;
-      return Response.json({ issuer: this.issuer, authorization_endpoint: `${this.issuer}/authorize`, token_endpoint: `${this.issuer}/token`, jwks_uri: `${this.issuer}/jwks`, ...this.says });
+      // A tenant under the same server is an issuer of its own, with the same endpoints.
+      const tenant = url.pathname.slice(0, -"/.well-known/openid-configuration".length);
+      if (this.nothing) return Response.json(null);
+      return Response.json({ issuer: this.issuer + tenant, authorization_endpoint: `${this.issuer}/authorize`, token_endpoint: `${this.issuer}/token`, jwks_uri: `${this.issuer}/jwks`, ...this.says });
     }
     if (url.pathname === "/jwks") return Response.json(await this.jwks());
     if (url.pathname === "/authorize") {
@@ -521,8 +526,37 @@ describe("server: OpenID providers", () => {
     provider.says = { issuer: "https://another.example.org" };
     const left = await leave();
     expect([left.started.status, left.started.body.error]).toEqual([502, "provider.unreachable"]);
+    // A15: a start that fails counts by the address; and a failure is the answer for ten seconds, not asked again.
+    const asked = provider.discoveries;
+    for (let i = 0; i < 4; i++) expect((await leave()).started.body.error).toBe("provider.unreachable");
+    expect(provider.discoveries).toBe(asked);
+    expect((await leave()).started.status).toBe(429);
     provider.says = {};
+    from = "127.0.74.2";
+    expect((await leave()).started.body.error).toBe("provider.unreachable");
+    setSystemTime(new Date(Date.now() + 11_000));
+    expect((await leave()).started.status).toBe(303);
+    setSystemTime(new Date());
+    // JSON that is not an object is a provider out of reach, not Atom failing.
     forgetKeys();
+    provider.nothing = true;
+    expect((await leave()).started.body.error).toBe("provider.unreachable");
+    provider.nothing = false;
+    forgetKeys();
+    // Asked at once by many, a provider is asked once.
+    const before = provider.discoveries;
+    await Promise.all(Array.from({ length: 5 }, () => discover(provider.issuer)));
+    expect(provider.discoveries).toBe(before + 1);
+  });
+
+  test("W12 a start is followed from Atom's own page or an address typed, never from another site", async () => {
+    for (const headers of [{ "sec-fetch-site": "cross-site" }, { "sec-fetch-site": "same-site" }]) {
+      expect([headers, (await ask("GET", `/api/v1/sign-in/provider/${providerId}`, { origin: null, headers })).body?.error]).toEqual([headers, "request.forged"]);
+    }
+    expect((await ask("GET", `/api/v1/sign-in/provider/${providerId}`, { origin: "https://elsewhere.example.org" })).body.error).toBe("request.forged");
+    for (const headers of [{ "sec-fetch-site": "none" }, { "sec-fetch-site": "same-origin" }, {}] as Record<string, string>[]) {
+      expect([headers, (await ask("GET", `/api/v1/sign-in/provider/${providerId}`, { origin: null, headers })).status]).toEqual([headers, 303]);
+    }
   });
 
   test("A24 an address the provider vouches for that is an existing user's, without a link, is refused, and nothing is linked or made", async () => {
@@ -535,6 +569,10 @@ describe("server: OpenID providers", () => {
       expect((await viaProvider({ sub: "stranger-subject", email: "TAKEN@atom.test", email_verified: true })).body.error).toBe("sign_in.refused");
       from = "127.0.75.2";
       expect((await viaProvider({ sub: "stranger-subject-2", email: "Mixed@atom.test", email_verified: true })).body.error).toBe("sign_in.refused");
+      // Nor a name that is an existing user's in other letters, which would look like that user.
+      from = "127.0.75.3";
+      expect((await viaProvider({ sub: "stranger-subject-3", email: "mixed@atom.test", email_verified: true })).body.error).toBe("sign_in.refused");
+      expect(kernel.child(kernel.byUrn("users")!.id, "mixed@atom.test")).toBeNull();
       const ways = kernel.child(kernel.byUrn("sign-in")!.id, ids["taken@atom.test"]!)!;
       expect(kernel.children(ways.id, { limit: 100 }).atoms.map(atom => atom.type)).toEqual(["atom.user.password"]);
     } finally {
@@ -653,8 +691,12 @@ describe("server: OpenID providers", () => {
 
   test("A15 A16 a return that fails counts by the address, never by a name", async () => {
     from = "127.0.79.1";
+    const { location, cookie } = await leave();
+    const path = await consent(location, { sub: "linked-subject" });
     for (let i = 0; i < 5; i++) await back(`/api/v1/sign-in/provider/${providerId}/return?code=x&state=wrong-${i}`);
-    expect((await viaProvider({ sub: "linked-subject" })).status).toBe(429);
+    // The return, and a start, wait.
+    expect((await back(path, cookie)).status).toBe(429);
+    expect((await leave()).started.status).toBe(429);
     // From another address it holds, though the name is held out by wrong passwords.
     for (let i = 0; i < 5; i++) {
       from = `127.0.80.${i + 1}`;
@@ -738,6 +780,15 @@ describe("server: OpenID providers", () => {
     const changed = await ask("PUT", `/api/v1/sign-in/providers/${made.body.id}`, { session: admin, body: { ...mine, client_secret: "second secret" } });
     expect(changed.body.secret).toBe(true);
     expect((await ask("PUT", `/api/v1/sign-in/providers/${made.body.id}`, { session: admin, body: { ...mine, label: "Renamed" } })).body).toMatchObject({ label: "Renamed", secret: true });
+    // A35 A36: a secret goes only to the issuer it was given for: a new issuer comes with its own, or none.
+    const tenant = `${provider.issuer}/tenant`;
+    expect((await ask("PUT", `/api/v1/sign-in/providers/${made.body.id}`, { session: admin, body: { ...mine, issuer: tenant } })).body.error).toBe("input.invalid");
+    const { providerSecret } = await import("./store/providers");
+    const sealed = kernel.get(made.body.id)!;
+    expect(providerSecret(atom.gate.key, sealed)).toBe("second secret");
+    expect(providerSecret(atom.gate.key, { ...sealed, doc: { ...sealed.doc, issuer: tenant } })).toBeNull();
+    expect((await ask("PUT", `/api/v1/sign-in/providers/${made.body.id}`, { session: admin, body: { ...mine, issuer: tenant, client_secret: "tenant secret" } })).body).toMatchObject({ issuer: tenant, secret: true });
+    expect(providerSecret(atom.gate.key, kernel.get(made.body.id)!)).toBe("tenant secret");
     expect((await ask("PUT", `/api/v1/sign-in/providers/${made.body.id}`, { session: admin, body: { ...mine, client_secret: "" } })).body.secret).toBe(false);
     expect((await ask("PUT", `/api/v1/sign-in/providers/${ids.admin}`, { session: admin, body: mine })).body.error).toBe("atom.not_found");
     // W14: not reached by the requests about atoms.

@@ -73,6 +73,18 @@ function sessionOn(kernel: Kernel, user: Id, digest: string): boolean {
   return session !== null && folder !== null && session.parent_id === folder.id && endedAt(session, sessionNumbers(kernel).idleDays) === null && kernel.get(user)?.doc.off !== true;
 }
 
+/** A24: whether a user is named as the address is, in other letters; asked only before a user is made, which is seldom. */
+function namedAlike(kernel: Kernel, email: string): boolean {
+  const users = kernel.byUrn("users")!;
+  let after: string | undefined;
+  do {
+    const page = kernel.children(users.id, { limit: 1000, after });
+    if (page.atoms.some(user => user.type === USER && user.name.toLowerCase() === email)) return true;
+    after = page.next ?? undefined;
+  } while (after !== undefined);
+  return false;
+}
+
 /** A25: whether a provider lets in, new, the address it vouches for. */
 function admitted(admits: unknown, email: string): boolean {
   if (admits === "anyone") return true;
@@ -89,12 +101,27 @@ function redirect(location: string, cookies: string[]): Response {
   return new Response(null, { status: 303, headers });
 }
 
-/** A23: off to the provider: 303 to its authorization endpoint. */
+/**
+ * W12: a start is a link a browser follows from Atom's own page, or an address typed: one that
+ * says it comes from another site is not followed, so that no site signs a browser in.
+ */
+function leavingFromAtom(gate: Gate, req: Request): void {
+  const origin = req.headers.get("origin");
+  const site = req.headers.get("sec-fetch-site");
+  if ((origin !== null && origin !== gate.origin) || (site !== null && site !== "same-origin" && site !== "none")) throw new AtomError("request.forged");
+}
+
+/** A23: off to the provider: 303 to its authorization endpoint; A15: counted by the address, as its return is. */
 export const goToProvider = (gate: Gate): Handler => async (req, { id }) => {
+  const { kernel } = gate;
   providersOn(gate, req);
-  const provider = gate.kernel.reading(() => providerOf(gate.kernel, id!));
+  leavingFromAtom(gate, req);
+  const byAddress = `address ${addressKey(addressOf(req))}`;
+  gate.addresses.begin(byAddress, triesOf(kernel.reading(() => kernel.byUrn("settings/sign-in")?.doc)));
+  const provider = kernel.reading(() => providerOf(kernel, id!));
   if (provider === null) throw new AtomError("atom.not_found");
   const { location, cookie } = await leave(gate, req, provider);
+  gate.addresses.succeeded(byAddress);
   return redirect(location, [cookie]);
 };
 
@@ -159,6 +186,8 @@ export const backFromProvider = (gate: Gate): Handler => async (req, { id }) => 
       // A24: an address that is an existing user's, without a link, is refused: nothing is linked or made.
       if (email === null || userNamed(kernel, email) !== null || userNamed(kernel, claims.email as string) !== null) throw new AtomError("sign_in.refused");
       if (!admitted(provider.doc.admits, email)) throw new AtomError("sign_in.refused");
+      // A24: nor one that is an existing user's in other letters, which would look like that user.
+      if (namedAlike(kernel, email)) throw new AtomError("sign_in.refused");
       const users = kernel.byUrn("users")!;
       const user = kernel.create({ parent_id: users.id, doc: { name: email, type: USER } });
       welcome(kernel, user, { user: user.id, how: "session" });

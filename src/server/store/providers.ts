@@ -43,11 +43,16 @@ export function shownProvider(provider: Atom) {
   return { id: provider.id, name: provider.name, label, issuer, client_id, admits, secret: typeof client_secret === "string" };
 }
 
-/** A36: the client secret is sealed, bound to the provider's atom and to its field. */
+/** A36: what the client secret is sealed for: the provider's atom, its issuer and the field, so that it opens for no other issuer. */
+function sealedFor(id: Id, issuer: string): string {
+  return `${id}\n${issuer}\nclient_secret`;
+}
+
+/** A36: the client secret, opened for the provider's atom and its issuer as they are now. */
 export function providerSecret(key: Uint8Array, provider: Atom): string | null {
   const sealed = provider.doc.client_secret;
   if (typeof sealed !== "string") return null;
-  const opened = unseal(key, `${provider.id}\nclient_secret`, sealed);
+  const opened = unseal(key, sealedFor(provider.id, String(provider.doc.issuer)), sealed);
   return opened === null ? null : opened.toString("utf8");
 }
 
@@ -58,11 +63,15 @@ export function keepProvider(kernel: Kernel, key: Uint8Array, spec: ProviderSpec
     const idps = kernel.byUrn("idps")!;
     if (kernel.child(idps.id, spec.name) !== null) throw new AtomError("atom.name_taken", spec.name);
     const made = kernel.create({ parent_id: idps.id, doc });
-    return spec.clientSecret === null || spec.clientSecret === "" ? made : kernel.update(made.id, { doc: { ...made.doc, client_secret: seal(key, `${made.id}\nclient_secret`, Buffer.from(spec.clientSecret)) } });
+    return spec.clientSecret === null || spec.clientSecret === "" ? made : kernel.update(made.id, { doc: { ...made.doc, client_secret: seal(key, sealedFor(made.id, spec.issuer), Buffer.from(spec.clientSecret)) } });
   }
   const there = providerOf(kernel, id);
   if (there === null) throw new AtomError("atom.not_found");
-  const kept = spec.clientSecret === null ? there.doc.client_secret : spec.clientSecret === "" ? undefined : seal(key, `${id}\nclient_secret`, Buffer.from(spec.clientSecret));
+  // A35: a secret is given only to the issuer it was given for: a new issuer comes with its own, or with none.
+  if (spec.clientSecret === null && spec.issuer !== there.doc.issuer && typeof there.doc.client_secret === "string") {
+    throw new AtomError("input.invalid", 'client_secret: a new issuer comes with its client secret ("" for none)');
+  }
+  const kept = spec.clientSecret === null ? there.doc.client_secret : spec.clientSecret === "" ? undefined : seal(key, sealedFor(id, spec.issuer), Buffer.from(spec.clientSecret));
   return kernel.update(id, { doc: { ...doc, ...(typeof kept === "string" ? { client_secret: kept } : {}) } });
 }
 
