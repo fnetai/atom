@@ -7,7 +7,7 @@ import type { Kernel } from "../../kernel/kernel";
 import { readDoc } from "../../kernel/rules";
 import { checkFields } from "./fields";
 import { checkChildren, checkCount, checkPlace } from "./place";
-import { chainOf, readPaths, TYPE, type TypeDef, typeNamed } from "./read";
+import { chainOf, readPaths, remembering, TYPE, type TypeDef, typeNamed } from "./read";
 import { unknown } from "./refusal";
 import { checkOwnConfig, checkTypeInUse, checkWrittenType, isTypeAtom } from "./written";
 
@@ -28,6 +28,10 @@ function pathsFor(chain: TypeDef[], type: string, config: JsonObject | null) {
 
 /** T8: an atom made: T1 and T3 to T7, and, when it is a type, T10. */
 export function typesOnCreate(kernel: Kernel, parent: Atom | null, doc: JsonObject, config: JsonObject | null): void {
+  remembering(kernel, () => typesOnCreateAsked(kernel, parent, doc, config));
+}
+
+function typesOnCreateAsked(kernel: Kernel, parent: Atom | null, doc: JsonObject, config: JsonObject | null): void {
   const { type } = readDoc(doc);
   const chain = chainFor(kernel, type);
   const isType = isTypeAtom(kernel, parent?.id ?? null, type);
@@ -43,6 +47,10 @@ export function typesOnCreate(kernel: Kernel, parent: Atom | null, doc: JsonObje
  * its type changes, T6 and T7 too; a type atom as T10 says, and one in use keeps its name and type.
  */
 export function typesOnUpdate(kernel: Kernel, atom: Atom, doc: JsonObject, config: JsonObject | null): void {
+  remembering(kernel, () => typesOnUpdateAsked(kernel, atom, doc, config));
+}
+
+function typesOnUpdateAsked(kernel: Kernel, atom: Atom, doc: JsonObject, config: JsonObject | null): void {
   const { name, type } = readDoc(doc);
   const renamed = name !== atom.name;
   const retyped = type !== atom.type;
@@ -63,6 +71,10 @@ export function typesOnUpdate(kernel: Kernel, atom: Atom, doc: JsonObject, confi
 
 /** T8: an atom moved: T6 against its new parent; a type in use stays under `types`; an atom moved in as a type, T10. */
 export function typesOnMove(kernel: Kernel, atom: Atom, to: Atom | null): void {
+  remembering(kernel, () => typesOnMoveAsked(kernel, atom, to));
+}
+
+function typesOnMoveAsked(kernel: Kernel, atom: Atom, to: Atom | null): void {
   const types = kernel.byUrn("types");
   const leaving = atom.parent_id === types?.id && to?.id !== types?.id;
   if (leaving) checkTypeInUse(kernel, atom);
@@ -76,5 +88,9 @@ export function typesOnMove(kernel: Kernel, atom: Atom, to: Atom | null): void {
 
 /** T10: a type in use is not removed. */
 export function typesOnRemove(kernel: Kernel, atom: Atom): void {
+  remembering(kernel, () => typesOnRemoveAsked(kernel, atom));
+}
+
+function typesOnRemoveAsked(kernel: Kernel, atom: Atom): void {
   checkTypeInUse(kernel, atom);
 }

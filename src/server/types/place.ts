@@ -2,7 +2,7 @@
 
 import type { Atom, Id } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
-import { chainOf, COUNT_AT_MOST, isA, NAMES_AT_MOST, type Placing, readValidations, TYPE, type TypeDef, typeNamed } from "./read";
+import { allTypes, chainOf, COUNT_AT_MOST, isA, NAMES_AT_MOST, type Placing, readValidations, TYPE, type TypeDef, typeNamed } from "./read";
 import { refused } from "./refusal";
 
 /** T6: what an atom that is not a type says for itself of its children; nothing for a type atom, whose validations are its atoms'. */
@@ -60,9 +60,7 @@ function countUpTo(kernel: Kernel, type: string, most: number): number {
 
 /** T2: the types under `types` that extend this one, at any depth. */
 function extendersOf(kernel: Kernel, name: string): string[] {
-  const types = kernel.byUrn("types");
-  if (types === null) return [];
-  const all = kernel.children(types.id, { limit: 1000 }).atoms.filter(atom => atom.type === TYPE);
+  const all = allTypes(kernel);
   const found = new Set<string>();
   for (let grew = true; grew; ) {
     grew = false;

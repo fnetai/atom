@@ -16,6 +16,8 @@ export const NAMES_AT_MOST = 100;
 export const COUNT_AT_MOST = 1000;
 export const TYPES_AT_MOST = 1000;
 export const TYPE_BYTES_AT_MOST = 64 * 1024;
+/** T10: the entries of `validations`, of a type or of an atom for itself. */
+export const VALIDATIONS_AT_MOST = 10;
 
 export interface PathRule {
   name: string;
@@ -85,6 +87,7 @@ function names(value: unknown, what: string): string[] | string {
 export function readValidations(value: unknown, ofType: boolean): { placing: Placing[]; count: number | null; named: string[] } | string {
   if (value === undefined || value === null) return { placing: [], count: null, named: [] };
   if (!Array.isArray(value)) return "validations: a list";
+  if (value.length > VALIDATIONS_AT_MOST) return `validations: at most ${VALIDATIONS_AT_MOST}`;
   const placing: Placing[] = [];
   const named: string[] = [];
   let count: number | null = null;
@@ -122,8 +125,59 @@ export function sizeOf(value: Json | undefined): number {
  */
 export function readType(kernel: Kernel, types: Atom, atom: Atom): TypeDef | null {
   if (atom.type !== TYPE || atom.parent_id !== types.id) return null;
-  const read = shapeOf(atom.doc, atom.config, name => kernel.child(types.id, name)?.type === TYPE);
+  const read = shapeOf(atom.doc, atom.config, name => typeThere(kernel, types, name));
   return typeof read === "string" ? null : { name: atom.name, atom, ...read };
+}
+
+/**
+ * What one request has read of the types, so that each is read and parsed once however often
+ * the request asks of it: a request asks of the types in one transaction, so they do not change
+ * under it, and what it remembers goes when it ends.
+ */
+interface Memo {
+  named: Map<string, TypeDef | null>;
+  there: Map<string, boolean>;
+  chains: Map<Id, TypeDef[]>;
+  all: Atom[] | null;
+}
+const memos = new WeakMap<Kernel, Memo>();
+
+/** Asks `work` with what is read of the types remembered for its length. */
+export function remembering<T>(kernel: Kernel, work: () => T): T {
+  if (memos.has(kernel)) return work();
+  memos.set(kernel, { named: new Map(), there: new Map(), chains: new Map(), all: null });
+  try {
+    return work();
+  } finally {
+    memos.delete(kernel);
+  }
+}
+
+function typeThere(kernel: Kernel, types: Atom, name: string): boolean {
+  const memo = memos.get(kernel);
+  const known = memo?.there.get(name);
+  if (known !== undefined) return known;
+  const there = kernel.child(types.id, name)?.type === TYPE;
+  memo?.there.set(name, there);
+  return there;
+}
+
+/** T2, T7, T10: every type under `types`, read to the end of its pages (at most a thousand, T10). */
+export function allTypes(kernel: Kernel): Atom[] {
+  const memo = memos.get(kernel);
+  if (memo?.all) return memo.all;
+  const types = kernel.byUrn("types");
+  const all: Atom[] = [];
+  let after: string | undefined;
+  if (types !== null) {
+    do {
+      const page = kernel.children(types.id, { limit: TYPES_AT_MOST, after });
+      all.push(...page.atoms.filter(atom => atom.type === TYPE));
+      after = page.next ?? undefined;
+    } while (after !== undefined && all.length < TYPES_AT_MOST * 2);
+  }
+  if (memo) memo.all = all;
+  return all;
 }
 
 /** T10: what a type atom's doc and config say, or what is wrong with them; `exists` says whether a type is there. */
@@ -142,10 +196,13 @@ export function shapeOf(doc: JsonObject, config: JsonObject | null, exists: (nam
 
 /** T1: the type named, if there is one: right under `types`, well formed. */
 export function typeNamed(kernel: Kernel, name: string): TypeDef | null {
+  const memo = memos.get(kernel);
+  if (memo?.named.has(name)) return memo.named.get(name)!;
   const types = kernel.byUrn("types");
-  if (types === null) return null;
-  const atom = kernel.child(types.id, name);
-  return atom === null ? null : readType(kernel, types, atom);
+  const atom = types === null ? null : kernel.child(types.id, name);
+  const def = atom === null ? null : readType(kernel, types!, atom);
+  memo?.named.set(name, def);
+  return def;
 }
 
 /**
@@ -153,6 +210,9 @@ export function typeNamed(kernel: Kernel, name: string): TypeDef | null {
  * comes again, or past eight `extends`: what a type that is no type would add is not asked.
  */
 export function chainOf(kernel: Kernel, first: TypeDef): TypeDef[] {
+  const memo = memos.get(kernel);
+  const known = memo?.chains.get(first.atom.id);
+  if (known) return known;
   const chain = [first];
   const seen = new Set<Id>([first.atom.id]);
   for (let at = first; at.extends !== null && chain.length <= CHAIN_AT_MOST; ) {
@@ -162,6 +222,7 @@ export function chainOf(kernel: Kernel, first: TypeDef): TypeDef[] {
     seen.add(next.atom.id);
     at = next;
   }
+  memo?.chains.set(first.atom.id, chain);
   return chain;
 }
 

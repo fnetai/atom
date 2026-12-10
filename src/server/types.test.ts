@@ -282,4 +282,43 @@ describe("server: the types", () => {
     const directory = kernel.child(kernel.byUrn("userdirs")!.id, made.body.id)!;
     expect((await ask("PATCH", `/api/v1/atoms/${directory.id}`, "root", { doc: { ...directory.doc, name: "put-away" } })).status).toBe(200);
   });
+
+  test("T7 T10 every type is read, to the end of the pages of types, however large they are; T10 a list of validations has at most ten entries", async () => {
+    const big = "x".repeat(60_000);
+    for (let i = 0; i < 70; i++) kernel.create({ parent_id: types.id, doc: { name: `pg.pad${String(i).padStart(2, "0")}`, type: "atom.type", pad: big }, config: { pad: big } });
+    try {
+      // Named by a type on a later page, a type stays.
+      expect((await makeType("pg.base")).status).toBe(201);
+      expect((await makeType("zz.pg.child", { extends: "pg.base" })).status).toBe(201);
+      expect((await ask("DELETE", `/api/v1/atoms/${kernel.child(types.id, "pg.base")!.id}`, "root")).body).toMatchObject({ rule: "T10", type: "pg.base" });
+      // A count counts the atoms of a type that extends it, on a later page.
+      expect((await makeType("pg.count", {}, { validations: [{ type: "count", count: 1, scope: "global" }] })).status).toBe(201);
+      expect((await makeType("zz.pg.sub", { extends: "pg.count" })).status).toBe(201);
+      expect((await make(work, { name: "sub", type: "zz.pg.sub" })).status).toBe(201);
+      expect((await make(work, { name: "counted", type: "pg.count" })).body).toMatchObject({ rule: "T7", type: "pg.count" });
+      // An atom's own config names a type on a later page.
+      expect((await make(work, { name: "naming", type: "atom.folder" }, { validations: [{ type: "type", childs: [{ name: "zz.pg.sub" }] }] })).status).toBe(201);
+    } finally {
+      for (let i = 0; i < 70; i++) kernel.remove(kernel.child(types.id, `pg.pad${String(i).padStart(2, "0")}`)!.id);
+    }
+    const eleven = Array.from({ length: 11 }, () => ({ type: "type", childs: [{ name: "atom" }] }));
+    expect((await make(work, { name: "many", type: "atom.folder" }, { validations: eleven })).body).toMatchObject({ rule: "T10", field: "config.validations" });
+    expect((await makeType("pg.many", {}, { validations: eleven })).body).toMatchObject({ rule: "T10" });
+  });
+
+  test("T6 asking where an atom lies reads each type once: the most an atom may say is asked quickly", async () => {
+    // A chain of eight, each with a hundred references to many types, and a folder whose own ten lists name a hundred types each.
+    for (let i = 0; i < 100; i++) kernel.create({ parent_id: types.id, doc: { name: `q.t${i}`, type: "atom.type" } });
+    let below: string | null = null;
+    for (let i = 0; i <= 8; i++) {
+      const paths = Array.from({ length: 100 }, (_, j) => ({ name: `r${j}`, type: `q.t${j}`, ref: true, optional: true }));
+      kernel.create({ parent_id: types.id, doc: { name: `q.h${i}`, type: "atom.type", paths, ...(below === null ? {} : { extends: below }) } });
+      below = `q.h${i}`;
+    }
+    const lists = Array.from({ length: 10 }, () => ({ type: "type", childs: [...Array.from({ length: 99 }, (_, j) => ({ name: `q.t${j}` })), { name: "q.h8" }] }));
+    const holder = (await make(work, { name: "quick", type: "atom.folder" }, { validations: lists })).body;
+    const began = performance.now();
+    expect((await make(holder.id, { name: "leaf", type: "q.h8" })).status).toBe(201);
+    expect(performance.now() - began).toBeLessThan(1000);
+  });
 });

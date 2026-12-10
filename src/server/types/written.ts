@@ -3,7 +3,7 @@
 
 import { type Atom, AtomError, type Id, type JsonObject } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
-import { CHAIN_AT_MOST, KINDS, readPaths, readValidations, shapeOf, TYPE, TYPES_AT_MOST } from "./read";
+import { allTypes, CHAIN_AT_MOST, KINDS, readPaths, readValidations, shapeOf, TYPE, TYPES_AT_MOST } from "./read";
 import { refused } from "./refusal";
 
 /** T10: whether an atom with this parent and type is a type atom. */
@@ -11,10 +11,6 @@ export function isTypeAtom(kernel: Kernel, parent_id: Id | null, type: string): 
   return type === TYPE && parent_id !== null && parent_id === kernel.byUrn("types")?.id;
 }
 
-function typesHere(kernel: Kernel): Atom[] {
-  const types = kernel.byUrn("types");
-  return types === null ? [] : kernel.children(types.id, { limit: TYPES_AT_MOST }).atoms.filter(atom => atom.type === TYPE);
-}
 
 /** T10: the names a type says: what it extends, the types of its references, its childs and parents. */
 function namesIn(atom: Pick<Atom, "doc" | "config">): string[] {
@@ -35,7 +31,7 @@ function namesIn(atom: Pick<Atom, "doc" | "config">): string[] {
 export function checkWrittenType(kernel: Kernel, written: { id: Id | null; doc: JsonObject; config: JsonObject | null }, isNew: boolean): void {
   const types = kernel.byUrn("types")!;
   if (isNew && kernel.childrenOfTypeAtLeast(types.id, TYPE, TYPES_AT_MOST)) throw refused("T10", { type: String(written.doc.name) });
-  const all = typesHere(kernel).filter(atom => atom.id !== written.id);
+  const all = allTypes(kernel).filter(atom => atom.id !== written.id);
   const name = String(written.doc.name);
   const there = new Set([name, ...all.map(atom => atom.name)]);
   const shape = shapeOf(written.doc, written.config, type => there.has(type));
@@ -61,7 +57,7 @@ export function checkWrittenType(kernel: Kernel, written: { id: Id | null; doc: 
 export function checkTypeInUse(kernel: Kernel, type: Atom): void {
   if (type.type !== TYPE || type.parent_id !== kernel.byUrn("types")?.id) return;
   if (kernel.ofTypeAtLeast(type.name, 1)) throw refused("T10", { type: type.name });
-  if (typesHere(kernel).some(other => other.id !== type.id && namesIn(other).includes(type.name))) throw refused("T10", { type: type.name });
+  if (allTypes(kernel).some(other => other.id !== type.id && namesIn(other).includes(type.name))) throw refused("T10", { type: type.name });
 }
 
 /** T11: Atom's own types, by their urn: not renamed, moved, retyped or removed; `atom` and `atom.type` not changed at all. */
@@ -74,7 +70,7 @@ export function keptType(atom: Atom, change: { renamed?: boolean; retyped?: bool
 /** T10: what an atom that is not a type says for itself: its paths, and `childs` only, each a type there is. */
 export function checkOwnConfig(kernel: Kernel, config: JsonObject | null): void {
   if (config === null) return;
-  const there = new Set(typesHere(kernel).map(atom => atom.name));
+  const there = new Set(allTypes(kernel).map(atom => atom.name));
   const paths = readPaths(config.paths, rule => (rule.ref ? there.has(rule.type) : (KINDS as readonly string[]).includes(rule.type)));
   if (typeof paths === "string") throw refused("T10", { field: "config.paths" });
   const validations = readValidations(config.validations, false);
