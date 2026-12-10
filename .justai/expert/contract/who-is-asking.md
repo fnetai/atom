@@ -119,6 +119,11 @@ queries:
   - "atom-passkey-<port>"
   - "__Host-atom-passkey"
   - "passkey/ urn"
+  - "atom-provider-<port>"
+  - "__Host-atom-provider"
+  - "idp/ urn"
+  - "provider.unreachable"
+  - "sign_in.refused after coming back from the provider"
   - "SecurityError on http://127.0.0.1"
   - "signature counter does not grow"
   - "input.invalid when adding a passkey"
@@ -200,7 +205,7 @@ plain `http` from elsewhere refuses is built. How to start it is in `../how-do-i
   was made. A sign-in is found by the issuer and the subject, not by the provider's atom: a
   provider removed and made again with the same issuer signs its users in again.
 - What a provider says of itself and the keys it publishes are kept in the process for five
-  minutes; a token signed by a key Atom does not have makes it ask for the keys again, once.
+  minutes; a token that no key it keeps verifies makes it ask for the keys again, once.
 - The setup code, the counts of tries (A15), the sign-ins waiting for their second step
   (A21), the challenges of passkeys (A18) and the sign-ins gone to a provider (A23) are kept in the process: a new start gives a new code, begins the counts again, and
   forgets what was waiting.
@@ -424,14 +429,14 @@ else: no client, no exchange, no browser. Before it does anything it can ask who
 - `contract/model.ts` and `failures.md` gain the names of this chapter and of the API, all
   of them here: `session.ended`, `session.unknown`, `token.ended`, `token.unknown`, `token.too_many`,
   `sign_in.refused`, `sign_in.too_many`, `sign_in.step_required`, `sign_in.again`,
-  `sign_in.way_off`, `password.invalid`, `setup.refused`, `store.key`, `request.forwarded`,
+  `sign_in.way_off`, `password.invalid`, `setup.refused`, `store.key`, `request.forwarded`, `provider.unreachable`,
   `permission.denied`, `request.forged`, `request.too_large`, and, for how Atom starts and
   what it answers before anything else, `settings.invalid`, `request.misdirected`,
   `path.unknown`, `method.unknown` and `server.failed`. Done for `store.key`, those five,
   `permission.denied`, `request.too_large`, `session.ended`, `session.unknown`,
   `token.ended`, `token.unknown`, `token.too_many`, `sign_in.refused`, `sign_in.again`, `sign_in.step_required`, `sign_in.too_many`,
-  `sign_in.way_off`, `password.invalid`, `setup.refused`, `request.forged` and
-  `request.forwarded`.
+  `sign_in.way_off`, `password.invalid`, `setup.refused`, `request.forged`,
+  `request.forwarded` and `provider.unreachable`.
 
 ## Related
 

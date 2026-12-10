@@ -57,6 +57,35 @@ function endpointAllowed(address: unknown, issuer: string): address is string {
   return new URL(address).protocol === new URL(issuer).protocol;
 }
 
+/** A provider's answer, read as it comes and given up past a megabyte, so that no more than that is ever held; one that stops coming is read as nothing. */
+async function bounded(answer: Response): Promise<string> {
+  const declared = Number(answer.headers.get("content-length") ?? "0");
+  if (declared > ANSWER_AT_MOST) {
+    await answer.body?.cancel().catch(() => {});
+    throw new AtomError("provider.unreachable", "an answer too long");
+  }
+  const reader = answer.body?.getReader();
+  if (reader === undefined) return "";
+  const parts: Uint8Array[] = [];
+  let length = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > ANSWER_AT_MOST) {
+        await reader.cancel().catch(() => {});
+        throw new AtomError("provider.unreachable", "an answer too long");
+      }
+      parts.push(value);
+    }
+  } catch (error) {
+    if (error instanceof AtomError) throw error;
+    return "";
+  }
+  return Buffer.concat(parts).toString("utf8");
+}
+
 /** What a provider answers, as JSON; when `refuses` is said, an answer of 400 to 499 is the provider refusing what was sent (RFC 6749, 5.2), not a provider out of reach. */
 async function fetched(address: string, init?: RequestInit, refuses = false): Promise<unknown> {
   let answer: Response;
@@ -65,8 +94,7 @@ async function fetched(address: string, init?: RequestInit, refuses = false): Pr
   } catch {
     throw new AtomError("provider.unreachable", address);
   }
-  const text = await answer.text().catch(() => "");
-  if (text.length > ANSWER_AT_MOST) throw new AtomError("provider.unreachable", "an answer too long");
+  const text = await bounded(answer);
   if (refuses && answer.status >= 400 && answer.status < 500) throw new AtomError("sign_in.refused");
   if (!answer.ok) throw new AtomError("provider.unreachable", `${address}: ${answer.status}`);
   try {

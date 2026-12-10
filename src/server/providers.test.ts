@@ -276,6 +276,34 @@ describe("oidc: the provider and its token", () => {
     }
     provider.says = {};
     forgetKeys();
+    // An answer of more than a megabyte, said so or not, is given up as it comes.
+    const sent: number[] = [];
+    const big = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: req => {
+        const said = new URL(req.url).pathname.startsWith("/said");
+        let count = 0;
+        const chunk = new Uint8Array(64 * 1024).fill(32);
+        const body = new ReadableStream({
+          pull(controller) {
+            if (count++ >= 64) return controller.close();
+            sent.push(chunk.length);
+            controller.enqueue(chunk);
+          },
+        });
+        return new Response(body, { headers: said ? { "content-length": String(64 * chunk.length) } : {} });
+      },
+    });
+    try {
+      for (const path of ["said", "unsaid"]) {
+        let refused: unknown;
+        await discover(`http://127.0.0.1:${big.port}/${path}`).catch(error => (refused = error));
+        expect([path, (refused as { code?: string })?.code, (refused as { about?: string })?.about]).toEqual([path, "provider.unreachable", "an answer too long"]);
+      }
+    } finally {
+      big.stop(true);
+    }
     // Nothing listens there.
     let thrown: unknown;
     await discover("http://127.0.0.1:1").catch(error => (thrown = error));

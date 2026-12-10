@@ -14,6 +14,8 @@ queries:
   # Questions
   - "Can I prove who I am with a passkey instead of my password?"
   - "Can a flood of passkey challenges lock people out?"
+  - "A user who signed in with a provider cannot make a token"
+  - "sign_in.again for a user without a password"
   - "What is not decided about Atom yet?"
   - "Does Atom check an atom against its type?"
   - "What do doc.paths and config.validations of a type do?"

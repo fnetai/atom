@@ -21,6 +21,13 @@ summary: |
 
 queries:
   # Questions
+  - "How do I add an OpenID provider to Atom?"
+  - "How do I let users sign in with Google?"
+  - "What redirect URI do I register with the provider?"
+  - "Link a provider to my account"
+  - "POST /api/v1/sign-in/providers"
+  - "POST /api/v1/me/ways/provider/:id"
+  - "ways.provider"
   - "Add a new request to the server"
   - "Where does a new request go?"
   - "Which function answers /api/v1/me/sessions?"
@@ -283,19 +290,28 @@ answers ten recovery codes, once. An administrator sees another user's
 ways and sessions at `GET /api/v1/users/:id/sign-in`, ends them with
 `DELETE /api/v1/users/:id/sessions`, and sets a password with
 `PUT /api/v1/users/:id/password`, giving their own current password (and a code of their
-own second step) as proof; `DELETE /api/v1/users/:id/ways/:way` removes another's app or
-passkey, for one who lost it.
+own second step) as proof; `DELETE /api/v1/users/:id/ways/:way` removes another's app,
+passkey or provider's link, for one who lost it.
 
 ## Adding an OpenID provider
 
-Providers are off at the start. An administrator turns them on by changing `ways.provider`
-to `true` in the doc of `settings/sign-in`, as any atom is changed (`PATCH /api/v1/atoms/:id`
-with a session), and adds one with `POST /api/v1/sign-in/providers`: `{ "name", "label",
-"issuer", "client_id", "client_secret", "admits", "current" }`. The issuer is the provider's
-one exact address, as its discovery document says it (Google's is `https://accounts.google.com`);
-the provider is registered with the address it sends a user back to,
-`<Atom's origin>/api/v1/sign-in/provider/<the provider's id>/return`, which is why the id
-comes first: register the client after Atom answers it, or change its address then.
+Providers are off at the start. An administrator turns them on by setting `ways.provider` to
+`true` in the doc of `settings/sign-in`, as any atom is changed: `PATCH /api/v1/atoms/:id`
+with a session and its guard, sending the whole doc with that one value changed (a doc
+without its name would rename it, which Atom keeps from happening).
+
+Then, in this order:
+
+1. Register Atom as a client at the provider, with any address to send users back to for
+   now, and take its client id and secret.
+2. `POST /api/v1/sign-in/providers` with `{ "name", "label", "issuer", "client_id",
+   "client_secret", "admits", "current", "code" }` (`code` only for an administrator with a
+   second step). The issuer is the provider's one exact address, as its discovery document
+   says it (Google's is `https://accounts.google.com`); Atom asks the provider and keeps it
+   only when it says it is that issuer. The answer gives the provider's id.
+3. At the provider, set the address it sends users back to:
+   `<Atom's origin>/api/v1/sign-in/provider/<the provider's id>/return`.
+
 `admits` is `"nobody"` unless said, so that a provider first signs in only the users that
 linked it: a signed-in user links one with `POST /api/v1/me/ways/provider/:id` and its proof,
 and goes to the `location` it answers. `"anyone"` lets in anyone the provider vouches for, and
