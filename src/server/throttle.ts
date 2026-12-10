@@ -10,14 +10,17 @@ export interface Tries {
   longestWaitSeconds: number;
 }
 
-/** A15: the numbers of `settings/sign-in`: five free, then one second, doubling, up to fifteen minutes. */
+/** A15: what the numbers of tries may be: a wait is never none, so that the count stays a limit. */
+export const TRIES_RANGE = { free: [0, 100], first_wait_seconds: [1, 3600], longest_wait_seconds: [1, 86400] } as const satisfies Record<string, readonly [number, number]>;
+
+/** A15: the numbers of `settings/sign-in`: five free, then one second, doubling, up to fifteen minutes, unless set within the ranges. */
 export function triesOf(settings: JsonObject | undefined): Tries {
   const tries = (settings?.tries ?? {}) as JsonObject;
-  const whole = (value: unknown, otherwise: number, most: number) => (Number.isInteger(value) && (value as number) >= 0 && (value as number) <= most ? (value as number) : otherwise);
+  const whole = (value: unknown, otherwise: number, least: number, most: number) => (Number.isInteger(value) && (value as number) >= least && (value as number) <= most ? (value as number) : otherwise);
   return {
-    free: whole(tries.free, 5, 1000),
-    firstWaitSeconds: whole(tries.first_wait_seconds, 1, 3600),
-    longestWaitSeconds: whole(tries.longest_wait_seconds, 900, 86400),
+    free: whole(tries.free, 5, 0, TRIES_RANGE.free[1]),
+    firstWaitSeconds: whole(tries.first_wait_seconds, 1, ...TRIES_RANGE.first_wait_seconds),
+    longestWaitSeconds: whole(tries.longest_wait_seconds, 900, ...TRIES_RANGE.longest_wait_seconds),
   };
 }
 

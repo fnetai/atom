@@ -165,6 +165,8 @@ function update(kernel: Kernel, asker: Asker, id: Id, body: JsonObject, expectin
 
   // A34: a user's name and whether it is off, and the settings of sign-in, change how someone signs in.
   if ((atom.type === USER && doc !== undefined && (renamed || (doc.off === true) !== (atom.doc.off === true))) || atom.urn === SIGN_IN_SETTINGS) bySession(asker);
+  // W17, A44: the settings of sign-in are changed by their own request, with proof and its checks, not as an atom.
+  if (atom.urn === SIGN_IN_SETTINGS) throw new AtomError("atom.kept", "settings/sign-in: changed by PUT /api/v1/sign-in/settings");
   fixedGrant(kernel, atom);
   if (renamed || retyped || remarked || reurned) {
     kept(kernel, asker, atom);

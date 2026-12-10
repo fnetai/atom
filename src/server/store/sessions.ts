@@ -14,7 +14,7 @@ export interface SessionNumbers {
 /** A7: the numbers of `settings/sign-in`, 14 and 90 days unless set. */
 export function sessionNumbers(kernel: Kernel): SessionNumbers {
   const session = (kernel.byUrn("settings/sign-in")?.doc.session ?? {}) as JsonObject;
-  const days = (value: unknown, otherwise: number) => (typeof value === "number" && value > 0 && value <= 3650 ? value : otherwise);
+  const days = (value: unknown, otherwise: number) => (Number.isInteger(value) && (value as number) > 0 && (value as number) <= 3650 ? (value as number) : otherwise);
   return { idleDays: days(session.idle_days, 14), latestDays: days(session.latest_days, 90) };
 }
 

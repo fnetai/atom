@@ -521,8 +521,35 @@ describe("server: passkeys", () => {
     try {
       const asked = await fetch(`http://127.0.0.1:${port}/api/v1/sign-in/passkey/challenge`, { method: "POST", headers: { host: `127.0.0.1:${port}`, origin: `http://127.0.0.1:${port}`, "content-type": "application/json" }, body: "{}" });
       expect([asked.status, await asked.json()]).toEqual([403, { error: "sign_in.way_off" }]);
+      // A44: there, a passkey an administrator has is no way to keep when passwords go off.
+      const bareAsk = async (method: string, path: string, body: unknown, session?: { cookie: string; guard: string }) => {
+        const headers: Record<string, string> = { host: `127.0.0.1:${port}`, origin: `http://127.0.0.1:${port}`, "content-type": "application/json", ...(session ? { cookie: session.cookie, "x-atom-guard": session.guard } : {}) };
+        const answer = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers, body: JSON.stringify(body) });
+        return { body: (await answer.json()) as any, cookies: answer.headers.getSetCookie() };
+      };
+      const code = lines.findLast(line => line.startsWith("the setup code: "))!.slice("the setup code: ".length);
+      const made = await bareAsk("POST", "/api/v1/setup", { code, name: "admin@atom.test", password: ADMIN_PASSWORD });
+      const session = { cookie: first(made.cookies, `atom-session-${port}`)!, guard: made.body.guard };
+      const { keepPasskey } = await import("./store/passkeys");
+      bare.kernel.transaction(() => keepPasskey(bare.kernel, made.body.user.id, { id: Uint8Array.of(1, 2, 3), key: { jwk: {}, alg: -7 } as never, counter: 0, label: "a key" }));
+      expect((await bareAsk("PUT", "/api/v1/sign-in/settings", { ways: { password: false }, current: ADMIN_PASSWORD }, session)).body.error).toBe("input.invalid");
     } finally {
       await bare.stop();
+    }
+  });
+
+  test("A44 A38 an administrator who keeps a passkey of their own may turn passwords and providers off", async () => {
+    const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
+    const device = await new Device().ready();
+    const options = await ask("POST", "/api/v1/me/ways/passkey/options", { session: admin, body: { current: ADMIN_PASSWORD } });
+    expect((await ask("POST", "/api/v1/me/ways/passkey", { session: admin, body: { name: "the admin's key", ...(await device.create(options.body)) } })).status).toBe(201);
+    const settings = kernel.byUrn("settings/sign-in")!;
+    try {
+      const changed = await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { password: false, provider: false }, current: ADMIN_PASSWORD } });
+      expect(changed.body.ways).toEqual({ password: false, passkey: true, totp: true, provider: false });
+      expect((await passkeySignIn(device)).status).toBe(200);
+    } finally {
+      kernel.update(settings.id, { doc: settings.doc });
     }
   });
 

@@ -6,6 +6,7 @@ import type { Gate } from "../signin/gate";
 import { endTheirSessions, endTheirTokens, removeTheirWay, seeTheirSignIn, setTheirPassword } from "./administrators";
 import { setOwnPassword } from "./password";
 import { changeProvider, listProviders, makeProvider, removeProvider } from "./providers";
+import { seeSignInSettings, setSignInSettings } from "./settings";
 import { endOneSession, endSessions, listSessions } from "./sessions";
 import { endOneToken, listTokens, makeOwnToken } from "./tokens";
 import { addApp, addPasskey, confirmOwnApp, linkProvider, listWays, passkeyOptions, removeOwnWay, renewRecovery } from "./ways";
@@ -30,6 +31,7 @@ export function yourRoutes(gate: Gate): Routes {
     "/api/v1/users/:id/tokens": { DELETE: endTheirTokens(gate) },
     "/api/v1/users/:id/ways/:way": { DELETE: removeTheirWay(gate) },
     "/api/v1/users/:id/password": { PUT: setTheirPassword(gate) },
+    "/api/v1/sign-in/settings": { GET: seeSignInSettings(gate), PUT: setSignInSettings(gate) },
     "/api/v1/sign-in/providers": { GET: listProviders(gate), POST: makeProvider(gate) },
     "/api/v1/sign-in/providers/:id": { PUT: changeProvider(gate), DELETE: removeProvider(gate) },
   };
