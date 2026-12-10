@@ -6,8 +6,10 @@ tags:
   - design
 
 summary: |
-  What is not decided about Atom yet: the shape of an id, a changed seed atom, who made the seed atoms, a record of
-  changes, what happens to what names a removed atom, being shut out by another, a flood of passkey challenges, search, and what Atom asks of a flow it runs.
+  What is not decided about Atom yet: the shape of an id, a changed seed atom, who made the
+  seed atoms, a record of changes, what happens to what names a removed atom, what the time of
+  an answer tells, making another's folder hard to remove, who may change a role, being shut
+  out by another, a flood of passkey challenges, search, and what Atom asks of a flow it runs.
 
 queries:
   # Questions
@@ -19,9 +21,6 @@ queries:
 
   # Noun/keyword phrases
   - "open questions"
-  - "doc.paths"
-  - "config.validations"
-  - "extends"
   - "id format"
   - "history"
   - "search"
