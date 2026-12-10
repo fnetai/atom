@@ -30,7 +30,7 @@ type Algorithm = (typeof ALGORITHMS)[number];
 const LEEWAY_SECONDS = 60;
 /** What Atom reads of a provider's answer, and how long it waits for one. */
 const ANSWER_AT_MOST = 1024 * 1024;
-const WAIT_MS = 10_000;
+let WAIT_MS = 10_000;
 /** A provider's keys are asked again after this long, or when a token names one Atom does not have. */
 const KEYS_KEPT_MS = 5 * 60_000;
 
@@ -245,16 +245,22 @@ export async function verifyIdToken(token: string, expect: { issuer: string; cli
   };
   // A key the provider has turned since Atom asked: its keys are asked again, once.
   if (!(await holds(false)) && !(await holds(true))) throw new AtomError("sign_in.refused");
-  const claims = part(pieces[1]) as Claims & { iss?: unknown; aud?: unknown; azp?: unknown; exp?: unknown; iat?: unknown; nonce?: unknown };
+  const claims = part(pieces[1]) as Claims & { iss?: unknown; aud?: unknown; azp?: unknown; exp?: unknown; iat?: unknown; nbf?: unknown; nonce?: unknown };
   const seconds = now / 1000;
   const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
   if (claims.iss !== expect.issuer) throw new AtomError("sign_in.refused");
   if (!audiences.includes(expect.clientId) || (audiences.length > 1 && claims.azp !== expect.clientId)) throw new AtomError("sign_in.refused");
   if (typeof claims.exp !== "number" || !(claims.exp > seconds - LEEWAY_SECONDS)) throw new AtomError("sign_in.refused");
   if (typeof claims.iat !== "number" || claims.iat > seconds + LEEWAY_SECONDS) throw new AtomError("sign_in.refused");
+  if (claims.nbf !== undefined && (typeof claims.nbf !== "number" || claims.nbf > seconds + LEEWAY_SECONDS)) throw new AtomError("sign_in.refused");
   if (typeof claims.nonce !== "string" || !same(claims.nonce, expect.nonce)) throw new AtomError("sign_in.refused");
   if (typeof claims.sub !== "string" || claims.sub === "" || claims.sub.length > 255) throw new AtomError("sign_in.refused");
   return claims;
+}
+
+/** For the tests: how long Atom waits for a provider. */
+export function waitAtMost(ms: number): void {
+  WAIT_MS = ms;
 }
 
 /** For the tests: what Atom keeps of providers, their discovery and their keys, is forgotten. */

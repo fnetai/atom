@@ -10,7 +10,6 @@ import { folderOf, USER } from "../store/folders";
 import type { Kernel } from "../../kernel/kernel";
 import { type Admits, keepLink, linkedUser, providerOf, providerSecret } from "../store/providers";
 import { endedAt, sessionNumbers } from "../store/sessions";
-import { userNamed } from "../store/users";
 import { addressKey, triesOf } from "../throttle";
 import { cookieOf, type Gate, overPlainHttp, providerCookieOf } from "./gate";
 import { signedIn } from "./session";
@@ -73,7 +72,7 @@ function sessionOn(kernel: Kernel, user: Id, digest: string): boolean {
   return session !== null && folder !== null && session.parent_id === folder.id && endedAt(session, sessionNumbers(kernel).idleDays) === null && kernel.get(user)?.doc.off !== true;
 }
 
-/** A24: whether a user is named as the address is, in other letters; asked only before a user is made, which is seldom. */
+/** A24: whether a user is named as the address is, in any letters; asked only of an address a provider lets in, before a user is made. */
 function namedAlike(kernel: Kernel, email: string): boolean {
   const users = kernel.byUrn("users")!;
   let after: string | undefined;
@@ -183,10 +182,8 @@ export const backFromProvider = (gate: Gate): Handler => async (req, { id }) => 
         if (linked.doc.off === true) throw new AtomError("sign_in.refused");
         return linked.id;
       }
-      // A24: an address that is an existing user's, without a link, is refused: nothing is linked or made.
-      if (email === null || userNamed(kernel, email) !== null || userNamed(kernel, claims.email as string) !== null) throw new AtomError("sign_in.refused");
-      if (!admitted(provider.doc.admits, email)) throw new AtomError("sign_in.refused");
-      // A24: nor one that is an existing user's in other letters, which would look like that user.
+      if (email === null || !admitted(provider.doc.admits, email)) throw new AtomError("sign_in.refused");
+      // A24: an address that is an existing user's, in any letters, without a link, is refused: nothing is linked or made.
       if (namedAlike(kernel, email)) throw new AtomError("sign_in.refused");
       const users = kernel.byUrn("users")!;
       const user = kernel.create({ parent_id: users.id, doc: { name: email, type: USER } });
