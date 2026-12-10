@@ -10,8 +10,8 @@ summary: |
   A type is an atom under `types`, and it makes the atoms of it keep what it says: which of
   their fields have to be there and of what kind, which hold the id of another atom of which
   type, under which types they may lie and which they may hold, and how many of them there may
-  be. A request about atoms that would break it is refused. Rules T1 to T15; designed, not
-  built: step 3.
+  be. A request about atoms that would break it is refused. Rules T1 to T15, built in step 3:
+  the checks in `src/server/types/`, the kernel's reads in `src/kernel/`.
 
 queries:
   # Questions
@@ -60,8 +60,8 @@ queries:
 
 # The types
 
-Not built: today no request is checked against its type. These rules are new, designed for
-step 3 and not carried over: the old Atom kept what a type says as data (`doc.paths`,
+Built in step 3 (`src/server/types/`, and the kernel's reads of T14). These rules are new, not
+carried over: the old Atom kept what a type says as data (`doc.paths`,
 `config.validations`, `extends`) and checked none of it; only its snapshot tool read the
 references in `paths`.
 

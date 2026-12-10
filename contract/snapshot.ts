@@ -92,11 +92,22 @@ export async function loadSnapshot(model: Model, snapshot: Snapshot): Promise<Lo
   return result;
 }
 
-/** The places of a doc that hold the id of another atom: named by its type and by its own config. */
+/**
+ * The places of a doc that hold the id of another atom: named by its type, by what its type
+ * extends (S5, T2: eight at most, ending where a type is not in the file or comes again), and by
+ * its own config.
+ */
 function refPaths(atom: SnapshotAtom, types: Map<string, SnapshotAtom>): RefPath[] {
   const type = types.get(atom.doc.type as string);
   if (!type) throw new Error(`Snapshot: the type '${atom.doc.type}' of '${atom.doc.name}' is not in the snapshot`);
-  const declared = [...asPaths(type.doc.paths), ...asPaths(atom.config?.paths)];
+  const chain = [type];
+  for (let at = type; typeof at.doc.extends === "string" && chain.length <= 8; ) {
+    const next = types.get(at.doc.extends);
+    if (next === undefined || chain.includes(next)) break;
+    chain.push(next);
+    at = next;
+  }
+  const declared = [...chain.flatMap(link => asPaths(link.doc.paths)), ...asPaths(atom.config?.paths)];
   return declared.filter(p => p.ref === true).map(p => ({ name: p.name as string, deferred: p.deferred === true }));
 }
 

@@ -179,6 +179,8 @@ export type ErrorCode =
   | "sign_in.too_many"
   | "sign_in.way_off"
   | "provider.unreachable"
+  | "type.unknown"
+  | "type.refused"
   | "password.invalid"
   | "setup.refused"
   | "request.forged"

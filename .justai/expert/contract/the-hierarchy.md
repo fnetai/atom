@@ -73,7 +73,7 @@ structure. Any atom can hold others: a folder is only one type among the rest.
 | H2 | Two children of one parent cannot have the same name, whatever their types. | old |
 | H3 | The same name under two parents is two atoms. | old |
 | H4 | The path of an atom is the ids from its root down to itself. | old |
-| H5 | An atom of any type can have children. Over the API, a type may narrow which (T6 in `the-types.md`, designed, step 3). | old |
+| H5 | An atom of any type can have children. Over the API, a type may narrow which (T6 in `the-types.md`). | old |
 | H6 | `children` lists the atoms directly below, and `subtree` the atom with everything below it. | old |
 | H7 | A move changes the parent, and the path of the atom and of everything below it follows. | old |
 | H8 | A move to no parent makes the atom a root. | old |

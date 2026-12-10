@@ -11,8 +11,9 @@ summary: |
   keeps the key of its store, answers this machine only, says whether it is up, and answers
   the requests about atoms, reading and changing, as a user signed in with a password or a
   passkey or an OpenID provider, as a program with a token, or as the guest; the settings of
-  sign-in, and proof by a passkey or a provider, are built too, so step 2 is done. Next are
-  types, then registry, gateway and running flows, orchestration, interface.
+  sign-in, and proof by a passkey or a provider, are built too, so step 2 is done; and a type
+  makes its atoms keep what it says, so step 3 is done. Next are the registry, then gateway and
+  running flows, orchestration, interface.
 
 queries:
   # Questions
@@ -27,6 +28,7 @@ queries:
   - "Can I sign in to Atom yet?"
   - "What is built next in Atom?"
   - "Is step 2 of Atom done?"
+  - "Does Atom check atoms against their types yet?"
   - "Is the API and sign-in of Atom finished?"
   - "Can I change the settings of sign-in yet?"
   - "In what order is Atom built?"
@@ -55,10 +57,10 @@ queries:
 
 | | Today |
 | --- | --- |
-| The contract: record, hierarchy, permissions, snapshot, types, as rules with tests | exists: 61 rules; the 29 taken from the old Atom pass against it |
+| The contract: record, hierarchy, permissions, snapshot, types, as rules with tests | exists: 62 rules; the 29 taken from the old Atom pass against it |
 | The seed: the system atoms every Atom starts with (`seed/system.yaml`) | exists: taken from the old Atom, with what step 2 rests on (the folders and settings of signing in) |
 | The oracle: the old Atom, to ask what it did | exists |
-| The kernel: atoms, hierarchy, move, the seed, permissions, on a store in the process (`src/kernel/`) | exists; all 61 rules pass on it, on macOS and on Linux, and the targets are met with a million atoms (`how-is-the-kernel-made.md`) |
+| The kernel: atoms, hierarchy, move, the seed, permissions, on a store in the process (`src/kernel/`) | exists; all 62 rules pass on it, on macOS and on Linux, and the targets are met with a million atoms (`how-is-the-kernel-made.md`) |
 | The server: start settings, the key of the installation, where it listens and whom it answers, `/health` (`src/server/`) | exists: A37, A40, A41, A45, A47, A52, W5, W13, W19 and W22 pass on it, and A42 and A43 as far as the server alone goes (the rest in the rows of sign-in below), on macOS and on Linux (`how-do-i-start-atom.md`) |
 | The requests about atoms: an atom, its children, the roots, a subtree, `can`; create, update, move, remove (`src/server/atoms.ts`, `changes.ts`) | exist, asked by the user of a token or of a session, or by the guest (`contract/the-api.md`) |
 | Sign-in: setting up, passwords, sessions, signing out, forged requests, a browser's mark against a name held out, seeing and ending what is yours (`src/server/signin/`, `yours/`) | exists (`contract/who-is-asking.md`) |
@@ -67,7 +69,7 @@ queries:
 | Sign-in: passkeys, ES256, EdDSA and RS256, without a name and without a password (`src/server/passkeys.ts`, `cbor.ts`, `signin/`, `yours/`) | exists (`contract/who-is-asking.md`, A18 to A20) |
 | Sign-in: OpenID providers, by the authorization-code flow with PKCE, looked after by the administrators, linked from a session, letting in nobody new, anyone, or named domains (`src/server/oidc.ts`, `signin/provider.ts`, `store/providers.ts`, `yours/`) | exists (`contract/who-is-asking.md`, A23 to A26); tried against a provider made in the tests, and against Google on 2026-12-10: a user of a named domain came in new, to an Atom on `http://localhost`; proof by a provider (`prompt=login`, `max_age=0`, `auth_time`) only against the provider in the tests |
 | Sign-in: the settings (which ways are on, sessions, tries), a user's last way kept, and proof of who asks by a passkey or a provider in place of a password (`src/server/yours/settings.ts`, `kept.ts`, `proof.ts`, `signin/proof.ts`) | exists (`contract/who-is-asking.md`, A7, A15, A27, A38, A44) |
-| Types: what a type makes its atoms keep (`contract/the-types.md`) | designed as rules, T1 to T15; of them the kernel's reads (T14) are built, the rest not |
+| Types: what a type makes its atoms keep: fields, references, where they lie, how many (`src/server/types/`, and the kernel's reads in `src/kernel/`) | exists (`contract/the-types.md`, T1 to T15) |
 | Everything after | not yet |
 
 ## The order
@@ -76,7 +78,7 @@ queries:
 | --- | --- | --- |
 | 1. Kernel (done) | atoms, hierarchy, move, the seed, permissions, on a store in the process | the contract passes on it |
 | 2. API and sign-in (done) | an HTTP surface, sessions, failures with names; several ways to sign in | someone signs in and manages atoms with nothing else installed |
-| 3. Types | a type makes its atoms keep its rules | an atom that breaks them is refused |
+| 3. Types (done) | a type makes its atoms keep its rules | an atom that breaks them is refused |
 | 4. Registry | publishing and reading versions, keeping their files | the Flownet CLI publishes into Atom |
 | 5. Gateway and hosting | addresses served by atoms; flows run inside the host, as a worker or as a process; triggers | a published flow opens at an address |
 | 6. Orchestration | a run of a flow, where it waits and the signal it got, as atoms | a run goes on after a restart |

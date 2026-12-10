@@ -69,11 +69,11 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | [The record](the-record.md) | R1 to R14 | `contract/rules/record.ts` |
 | [The hierarchy](the-hierarchy.md) | H1 to H19 | `contract/rules/hierarchy.ts` |
 | [Permissions](permissions.md) | P1 to P23 | `contract/rules/permissions.ts` |
-| [The snapshot](the-snapshot.md) | S1 to S4 | `contract/rules/snapshot.ts` |
+| [The snapshot](the-snapshot.md) | S1 to S5 | `contract/rules/snapshot.ts` |
 | [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST18 | `src/kernel/store.test.ts` (all but ST8) |
 | [Who is asking](who-is-asking.md) | A1 to A55 | `src/server/*.test.ts` for A1 to A55, but A35's snapshot (ST8, not built) |
 | [The API](the-api.md) | W1 to W23 | `src/server/*.test.ts` for W1 to W19, W21 to W23; W20 when a second version of the API comes |
-| [The types](the-types.md) | T1 to T15 | `contract/rules/types.ts` for the kernel's half of T14 (its plans in `src/kernel/store.test.ts`); the rest with the types (designed; step 3) |
+| [The types](the-types.md) | T1 to T15 | `src/server/types.test.ts` for T1 to T13; `contract/rules/types.ts` for T14 (its plans in `src/kernel/store.test.ts`); T15 by every other test of the server, which writes what it does not ask |
 | [The registry](the-registry.md) | G1 to G8 | with the registry |
 | [Failures](failures.md) | | |
 | [Open](open-questions.md) | what is not decided | |

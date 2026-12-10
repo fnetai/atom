@@ -10,6 +10,9 @@ import { may, type Asker } from "./asker";
 import { endAllOf, forgetUser } from "./store/users";
 import { out, readable, shown, type AskerOf } from "./atoms";
 import { answer, failure, STATUS, type Params, type Routes } from "./serve";
+import { typesOnCreate, typesOnMove, typesOnRemove, typesOnUpdate } from "./types/check";
+import { TypeRefusal } from "./types/refusal";
+import { keptType } from "./types/written";
 
 /** W9: a body about an atom, and any other. */
 export const ATOM_BODY_LIMIT = 2.5 * 1024 * 1024;
@@ -92,6 +95,8 @@ function changing(kernel: Kernel, work: () => Response): Response {
   } catch (error) {
     if (!(error instanceof AtomError) || (STATUS[error.code] ?? 500) >= 500) throw error;
     if (error.code === "permission.denied") return failure("permission.denied", {}, { permission: error.about! });
+    // T13: a type's refusal says the rule, and the field or the type that refused.
+    if (error instanceof TypeRefusal) return failure(error.code, {}, error.said);
     return failure(error.code);
   }
 }
@@ -137,6 +142,8 @@ function create(kernel: Kernel, asker: Asker, body: JsonObject): Response {
   // A48: a user is made in `users`, and nowhere else.
   if (doc.type === USER && (at === null || at.id !== kernel.byUrn("users")?.id)) throw new AtomError("atom.kept", "a user is made in users");
   for (const [permission, on] of asks) mayDo(kernel, asker, permission, on);
+  // T12: what the types say, after the permissions.
+  typesOnCreate(kernel, into, doc, configOf(body.config));
 
   const made = kernel.create({ parent_id, doc, config: body.config as NewAtom["config"], urn: urn as string | null }, asker.user);
 
@@ -172,6 +179,8 @@ function update(kernel: Kernel, asker: Asker, id: Id, body: JsonObject, expectin
     kept(kernel, asker, atom);
     keptMember(kernel, atom);
   }
+  // T11: Atom's own types keep their name and type; `atom` and `atom.type` are not changed.
+  keptType(atom, { renamed, retyped, changed: doc !== undefined || change.config !== undefined });
   // A48: nothing becomes a user, or stops being one, by a change of its type.
   if (retyped && (atom.type === USER || doc!.type === USER)) throw new AtomError("atom.kept", "a user is made in users");
   // W18: a urn that is Atom's is not taken off or changed either: so the directory of user/root keeps its own (A49).
@@ -194,6 +203,10 @@ function update(kernel: Kernel, asker: Asker, id: Id, body: JsonObject, expectin
     mayDo(kernel, asker, "system.edit", kernel.byUrn("users")!);
   }
   if (remarked) mayDo(kernel, asker, "system.create", atom.parent_id === null ? kernel.byUrn("system")! : kernel.get(atom.parent_id)!);
+  // T8, T12: a change of the doc or the config is asked what the types say of the whole doc it then has.
+  if (doc !== undefined || change.config !== undefined) {
+    typesOnUpdate(kernel, atom, doc ?? atom.doc, change.config !== undefined ? configOf(change.config) : atom.config);
+  }
 
   const changed = kernel.update(id, change, asker.user);
   // A4: switching a user off ends its sessions at once; switching it back on brings none back.
@@ -210,6 +223,7 @@ function move(kernel: Kernel, asker: Asker, id: Id, body: JsonObject): Response 
 
   kept(kernel, asker, atom);
   keptMember(kernel, atom);
+  keptType(atom, { moved: true });
   // A3: nothing comes into `authenticated` by a move either.
   const members = kernel.byUrn("group/authenticated/members");
   if (to !== null && members !== null && to.id === members.id) throw new AtomError("atom.kept", "a member of authenticated");
@@ -222,6 +236,8 @@ function move(kernel: Kernel, asker: Asker, id: Id, body: JsonObject): Response 
   // P21: what governs the atom changes when it has no grant list of its own and its new place is governed otherwise.
   const governs = kernel.governing(atom.id);
   if (governs !== atom.id && governs !== (to === null ? null : kernel.governing(to.id))) mayDo(kernel, asker, "atom.share", atom);
+  // T8, T12: a move asks where the atom may lie.
+  typesOnMove(kernel, atom, to);
 
   return shown(kernel.move(id, parent_id, asker.user));
 }
@@ -232,6 +248,7 @@ function remove(kernel: Kernel, asker: Asker, id: Id): Response {
   if (atom.type === USER || atom.urn === SIGN_IN_SETTINGS) bySession(asker);
   kept(kernel, asker, atom);
   keptMember(kernel, atom);
+  keptType(atom, { removed: true });
   fixedGrant(kernel, atom);
 
   const list = listOf(kernel, atom);
@@ -250,6 +267,8 @@ function remove(kernel: Kernel, asker: Asker, id: Id): Response {
     }
   }
 
+  // T10: a type in use is not removed.
+  typesOnRemove(kernel, atom);
   // A50: a removed user's grant in the list of its directory goes with it; the directory stays.
   if (atom.type === USER) {
     withoutDirectoryGrant(kernel, atom);
@@ -456,6 +475,11 @@ export async function bodyOf(req: Request, limit: number, tooLarge: "atom.too_la
     throw new AtomError("input.invalid", "the body is not JSON");
   }
   return objectOf(parsed, "the body");
+}
+
+/** T8: a config as the types read it: an object, or nothing (the kernel refuses what is neither, R13). */
+function configOf(value: unknown): JsonObject | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as JsonObject) : null;
 }
 
 function objectOf(value: unknown, what: string): JsonObject {

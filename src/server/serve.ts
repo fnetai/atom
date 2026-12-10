@@ -382,6 +382,8 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "sign_in.too_many": 429,
   "sign_in.way_off": 403,
   "provider.unreachable": 502,
+  "type.unknown": 400,
+  "type.refused": 400,
   "password.invalid": 400,
   "setup.refused": 403,
   "request.forged": 403,

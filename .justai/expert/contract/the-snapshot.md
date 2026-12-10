@@ -10,7 +10,7 @@ tags:
 summary: |
   A snapshot is a set of atoms in a file that belongs to no store: ids are local to the file
   and references are rewritten when it is loaded. The seed of Atom is one. Loading is repeatable:
-  the same file loaded again changes nothing. Rules S1 to S4.
+  the same file loaded again changes nothing. Rules S1 to S5.
 
 queries:
   # Questions
@@ -31,7 +31,7 @@ queries:
   - "deferred: true"
   - "loadSnapshot"
   - "readSnapshot"
-  - "rules S1 to S4"
+  - "rules S1 to S5"
 
   # Imperative/task forms
   - "Load the seed into a store"
@@ -66,7 +66,7 @@ A place in a doc that holds the id of another atom is a reference. The type of t
 names such places in `doc.paths` (`ref: true`), and an atom can name its own in
 `config.paths`. In the file a reference holds a local id; loading puts the id of the atom
 in the store there. A reference marked `deferred: true` is filled in after every atom exists.
-When the types are built, the places a type has by `extends` count too (T2 in `the-types.md`). The name of a grant list cannot be such a reference: a grant list keeps its name (P16), so
+The places a type has by `extends` count too (S5, T2 in `the-types.md`). The name of a grant list cannot be such a reference: a grant list keeps its name (P16), so
 the atom it names has to be loaded before it.
 
 An atom of the file is the same atom as one in the store when it has the same name under
@@ -78,6 +78,7 @@ the same parent.
 | S2 | A reference in the file becomes the id of the atom it points at. | old |
 | S3 | Loading the same file again creates nothing and changes nothing. | old |
 | S4 | After the seed, root and the administrators own the system; the guest holds nothing. | old |
+| S5 | A reference a type has by what it extends is a reference too. | new |
 
 The loader is `contract/snapshot.ts`. It uses the model only, so one piece of code loads
 the seed into the old Atom and into the new one.

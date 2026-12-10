@@ -1,5 +1,6 @@
 import { expect } from "bun:test";
-import { chapter, type Subject } from "../rule";
+import type { JsonObject } from "../model";
+import { chapter, type Subject, unique } from "../rule";
 import { loadSnapshot, readSnapshot } from "../snapshot";
 
 export const seedFile = Bun.fileURLToPath(new URL("../../seed/system.yaml", import.meta.url));
@@ -54,6 +55,25 @@ export function snapshotRules(subject: Subject) {
         expect(await m.can(root.id, permission, types.id)).toBe(true);
         expect(await m.can(guest.id, permission, types.id)).toBe(false);
       }
+    });
+
+    c.rule("S5", "a reference a type has by what it extends is a reference too", "new", async m => {
+      const name = unique("s5");
+      const atom = (id: string, parent_id: string | null, doc: JsonObject, dependsOn: string[] = parent_id === null ? [] : [parent_id]) => ({ id, parent_id, doc, config: null, urn: null, dependsOn, deferredDependsOn: [] });
+      const loaded = await loadSnapshot(m, {
+        version: "1",
+        atoms: [
+          atom("top", null, { name, type: "atom.folder" }),
+          atom("folder-type", "top", { name: "atom.folder", type: "atom.type" }),
+          atom("type-type", "top", { name: "atom.type", type: "atom.type" }),
+          atom("base", "top", { name: `${name}.base`, type: "atom.type", paths: [{ ref: true, name: "to", type: "atom" }] }),
+          atom("more", "top", { name: `${name}.more`, type: "atom.type", extends: `${name}.base` }),
+          atom("target", "top", { name: "target", type: "atom.folder" }),
+          atom("pointer", "top", { name: "pointer", type: `${name}.more`, to: "target" }, ["top", "target"]),
+        ],
+      });
+      c.discard(loaded.atoms.get("top")!);
+      expect((await m.get(loaded.atoms.get("pointer")!.id))!.doc.to).toBe(loaded.atoms.get("target")!.id);
     });
   });
 }
