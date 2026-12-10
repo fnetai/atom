@@ -41,6 +41,7 @@ queries:
   - "type.refused"
   - "rules T1 to T15"
   - "type system"
+  - "src/server/types"
   - "schema validation"
   - "count validation"
   - "optional: true"
@@ -56,6 +57,7 @@ queries:
   - "a type does not stop an atom that breaks its rules"
   - "a type is not found"
   - "a move is refused with type.refused"
+  - "type.unknown for a type I made"
 ---
 
 # The types
@@ -99,13 +101,24 @@ types                       (atom.type.folder)
 
 Who may make a type is who may create under `types`: `system.create` on it, which the seed
 gives the administrators. A type is made, changed and removed by the requests about atoms
-(`the-api.md`), and is asked T10 and T11 as it is.
+(`the-api.md`), and is asked T10 and T11 as it is. For example, a note that has a title and lies
+in a folder of notes:
+
+```text
+POST /api/v1/atoms
+{ "parent_id": "<the id of types>",
+  "doc": { "name": "note", "type": "atom.type", "paths": [{ "name": "title", "type": "string" }] },
+  "config": { "validations": [{ "type": "type", "parents": [{ "name": "atom.folder" }] }] } }
+
+POST /api/v1/atoms   { "parent_id": "<a folder>", "doc": { "name": "first", "type": "note" } }
+→ 400 { "error": "type.refused", "rule": "T3", "field": "title" }
+```
 
 ## The rules
 
 | Rule | |
 | --- | --- |
-| T1 | **An atom's type is one there is.** A type is an atom of type `atom.type` right under `types`, named by the type it is, and well formed (T10), which is asked of it alone: its own entries, its chain, and each name it uses found once, not whether those are well formed in turn. A request about atoms that makes an atom, or changes the doc of one, of a type there is not, is refused: `type.unknown`. A type in the store that is not well formed, as one written by what T15 does not ask could be, is no type. |
+| T1 | **An atom's type is one there is.** A type is an atom of type `atom.type` right under `types`, named by the type it is, and well formed (T10), which is asked of it alone: its own entries, its chain, and each name it uses found once, not whether those are well formed in turn. A request about atoms that makes an atom, or changes the doc or the config of one, of a type there is not, is refused: `type.unknown`. A type in the store that is not well formed, as one written by what T15 does not ask could be, is no type. |
 | T2 | **A type may extend one other.** Every type is an `atom`, as if it extended it, so that a reference to an `atom` names any atom (a grant list is named by the atom it is for). An atom of a type that extends another is of that one too, and of what that one extends. The paths and the validations of what a type extends are its own too, and both a type's and the extended one's are asked; a count counts the atoms of the types that extend it. A chain has at most eight `extends`, `atom` not counted, and ends: one that would extend itself through others, or a type there is not, is refused when it is written: `type.refused`. What a type that is no type (T1) would add through `extends` is not asked. |
 | T3 | **A field a type names, and does not call optional, is there.** An atom without it is refused: `type.refused`. A field a type does not name is free: a type closes nothing it does not say, so that a doc keeps what it holds (the settings of sign-in, a user's `off`, the legacy fields of the seed). |
 | T4 | **A field of a kind holds a value of that kind.** `string` a text, `bool` true or false, `number` a number, `object` a JSON object, `list` a JSON array; else `type.refused`. A field is found by the parts of its `name`, each a key of a JSON object, not empty, looked for among that object's own keys; a path does not go into a list, and one that meets anything but an object, or ends at `null`, finds nothing: the field is not there. |
@@ -117,7 +130,7 @@ gives the administrators. A type is made, changed and removed by the requests ab
 | T10 | **A type is asked when it is written.** A request that makes or changes a type atom, or makes an atom one by moving it into `types` or changing its type to `atom.type`, has: `paths` a list of at most a hundred entries, each with a `name` as T4 says and, without `ref`, a kind, or, with `ref: true`, a type there is; `extends` a type there is, the chain as T2 says; `validations` of the two shapes above, each list of `childs` or `parents` of at most a hundred, every type they name there, a count as T7 says; and its doc and config each at most 64 KiB. Every type that extends it, at any depth, still has a chain as T2 says: a change that would make any type's chain longer than that is refused. At most a thousand types are under `types`; that cap refuses a new type, and does not make the types there not well formed. An atom's own `config.paths` and `config.validations` are asked the same when they are written: its paths as above, `childs` only, each a type there is. Else `type.refused`. A type that atoms are of, or that another type names (in `extends`, `paths`, `childs` or `parents`), is not renamed, moved out of `types`, given another type, or removed: `type.refused`. What an atom says for itself does not keep a type: a type an atom's own `childs` names that is gone allows nothing. |
 | T11 | **Atom's own types are kept.** A type atom with a urn of `type/` is Atom's: the server writes its own atoms of these (users, sessions, tokens, the ways to sign in, providers, the settings). A request does not rename it, move it, change its type, or remove it: `atom.kept` (as W17). The seed's types without a urn (the scopes and resources of the registry, gateway paths, storage providers) are kept only as T10 keeps any type. The types `atom` and `atom.type`, which every type rests on, are not changed by a request at all: `atom.kept`. |
 | T12 | **What a type says is asked after what the request may do.** In W2's order, the types come after the permissions (W4) and after R3, R13 and R14, in the transaction that writes the change: a doc without a name stays `atom.name_required`, and what the one who asks may not do stays `permission.denied`, whatever its type. |
-| T13 | **A refusal says what refused, and nothing more.** `400 { "error": "type.refused", "rule": "T6", "field": "<a path of the doc the request sent>", "type": "<the type of the atom the request writes>" }`, `field` and `type` when they are what refused; `type.unknown` with the `type` the request said. Nothing of an atom the request did not name, and never the doc. |
+| T13 | **A refusal says what refused, and nothing more.** `400 { "error": "type.refused", "rule": "T6", "field": "<a path of the doc the request sent>", "type": "<a type>" }`, `field` and `type` when they are what refused: the type of the atom the request writes, or, for a count (T7), the type whose count it would pass, or, for a type atom (T2, T10), the type written; `type.unknown` with the type the atom would be of. Nothing of an atom the request did not name, and never the doc. |
 | T14 | **The kernel reads what the types ask, each in a few searches of an index.** It answers whether there are at least so many atoms of a type, by an index on the type (derived, ST3, not a step of the format), whether an atom has at least so many children of a type (as it already finds the nth of a kind), and the types of an atom's children, each once, in the order of the bytes of their text, one search for each; no atom stands for the roots. How many is asked is a whole number from 1 to 1,000, else `input.invalid`; the server asks these, and finds a type atom by its name under `types` and a referenced atom by its id, each in one search. These reads are in the model, so the oracle answers them too. |
 | T15 | **Only the requests about atoms are asked.** The kernel, the seed and a snapshot being loaded are not, and neither is what the server writes of its own (sign-in, sessions, tokens): those write the types T11 keeps, and their tests are where that is kept. |
 

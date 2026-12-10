@@ -32,6 +32,7 @@ queries:
   - "loadSnapshot"
   - "readSnapshot"
   - "rules S1 to S5"
+  - "Does a snapshot follow extends?"
 
   # Imperative/task forms
   - "Load the seed into a store"

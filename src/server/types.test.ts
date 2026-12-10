@@ -68,6 +68,9 @@ describe("server: the types", () => {
     expect(await make(work, { name: "x", type: "no.such.type" })).toEqual({ status: 400, body: { error: "type.unknown", type: "no.such.type" } });
     // T12: a doc without a name is still atom.name_required, and what may not be done still permission.denied.
     expect((await make(work, { type: "no.such.type" })).body.error).toBe("atom.name_required");
+    // So is a config that is not one (R13), and one too large.
+    expect((await make(work, { name: "x", type: "no.such.type" }, "x" as never)).body.error).toBe("input.invalid");
+    expect((await make(work, { name: "x", type: "no.such.type" }, { big: "x".repeat(1_100_000) })).body.error).toBe("atom.too_large");
     expect((await make(kernel.byUrn("system")!.id, { name: "x", type: "no.such.type" }, undefined, "editor")).body.error).toBe("atom.not_found");
     const outside = kernel.create({ parent_id: null, doc: { name: "outside-t1", type: "atom.folder" } });
     expect((await make(outside, { name: "x", type: "no.such.type" }, undefined, "editor")).status).toBe(404);

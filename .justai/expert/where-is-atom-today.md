@@ -29,6 +29,7 @@ queries:
   - "What is built next in Atom?"
   - "Is step 2 of Atom done?"
   - "Does Atom check atoms against their types yet?"
+  - "Is step 3 of Atom done?"
   - "Is the API and sign-in of Atom finished?"
   - "Can I change the settings of sign-in yet?"
   - "In what order is Atom built?"

@@ -13,6 +13,7 @@ import { answer, failure, STATUS, type Params, type Routes } from "./serve";
 import { typesOnCreate, typesOnMove, typesOnRemove, typesOnUpdate } from "./types/check";
 import { TypeRefusal } from "./types/refusal";
 import { keptType } from "./types/written";
+import { readConfig, readDoc } from "../kernel/rules";
 
 /** W9: a body about an atom, and any other. */
 export const ATOM_BODY_LIMIT = 2.5 * 1024 * 1024;
@@ -142,7 +143,9 @@ function create(kernel: Kernel, asker: Asker, body: JsonObject): Response {
   // A48: a user is made in `users`, and nowhere else.
   if (doc.type === USER && (at === null || at.id !== kernel.byUrn("users")?.id)) throw new AtomError("atom.kept", "a user is made in users");
   for (const [permission, on] of asks) mayDo(kernel, asker, permission, on);
-  // T12: what the types say, after the permissions.
+  // T12: what the types say, after the permissions and after the doc and the config are what R3, R13 and R14 ask.
+  readDoc(doc);
+  readConfig(body.config);
   typesOnCreate(kernel, into, doc, configOf(body.config));
 
   const made = kernel.create({ parent_id, doc, config: body.config as NewAtom["config"], urn: urn as string | null }, asker.user);
@@ -205,6 +208,8 @@ function update(kernel: Kernel, asker: Asker, id: Id, body: JsonObject, expectin
   if (remarked) mayDo(kernel, asker, "system.create", atom.parent_id === null ? kernel.byUrn("system")! : kernel.get(atom.parent_id)!);
   // T8, T12: a change of the doc or the config is asked what the types say of the whole doc it then has.
   if (doc !== undefined || change.config !== undefined) {
+    if (doc !== undefined) readDoc(doc);
+    if (change.config !== undefined) readConfig(change.config);
     typesOnUpdate(kernel, atom, doc ?? atom.doc, change.config !== undefined ? configOf(change.config) : atom.config);
   }
 
