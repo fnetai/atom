@@ -84,11 +84,12 @@ interface Timed {
  * A test of what happens at the same time says nothing unless it did happen at the same
  * time: this fails when they did not all meet. Those that write again and again rest a
  * millisecond after each write, so that each of them gets its turns however slow the
- * machine is; what a test then asks is that each had its turns (TURNS), not how many more.
+ * machine is, and one that a pause of the machine kept from them goes on past its time until it
+ * has had them; what a test then asks is that each had its turns (TURNS), not how many more.
  */
 async function together<T extends Timed[]>(file: string, ...each: string[][]): Promise<T> {
   const at = String(Date.now() + 1500);
-  const results = (await Promise.all(each.map(args => started<Timed>(file, args, { ATOM_CONTEND_AT: at, ATOM_CONTEND_REST: "1" })))) as T;
+  const results = (await Promise.all(each.map(args => started<Timed>(file, args, { ATOM_CONTEND_AT: at, ATOM_CONTEND_REST: "1", ATOM_CONTEND_TURNS: String(TURNS) })))) as T;
   expect(Math.min(...results.map(one => one.ended))).toBeGreaterThan(Math.max(...results.map(one => one.began)));
   return results;
 }

@@ -4,6 +4,8 @@
 // What goes on for a while begins at the time in ATOM_CONTEND_AT (milliseconds since 1970),
 // when that is set, so that several of these begin together however long each took to
 // start; each says when it began and when it ended, and the test checks that they met.
+// One that goes on for a while does at least ATOM_CONTEND_TURNS of what it does, when that is
+// set, going on past its time for as long as that takes, up to fifteen seconds more.
 // One that writes again and again rests for ATOM_CONTEND_REST milliseconds after each
 // write, when that is set: the store does not hand itself on in turns, and an Atom that
 // never rests can keep the others out for as long as it goes on.
@@ -129,6 +131,11 @@ function atom(): void {
   const opening = mode === "open" || mode === "upgrade" ? begin() : 0;
   const kernel = Kernel.open(file!, { durability: "normal", plan: mode === "upgrade" ? AHEAD : undefined });
   const until = (ms: string) => Date.now() + Number(ms);
+  // A machine that stalls one of these for the whole of its time (a busy runner) would leave it
+  // without its turns: past its time it goes on until it has had ATOM_CONTEND_TURNS of them, for
+  // at most fifteen seconds more, so that a test fails for what happened, not for a pause.
+  const turns = Number(Bun.env.ATOM_CONTEND_TURNS ?? 0);
+  const going = (end: number, done: number): boolean => Date.now() < end || (done < turns && Date.now() < end + 15_000);
   const pause = (): void => {
     const ms = Number(Bun.env.ATOM_CONTEND_REST ?? 0);
     if (ms > 0) Bun.sleepSync(ms);
@@ -160,7 +167,7 @@ function atom(): void {
       const [id, a, b, ms] = rest;
       let moves = 0;
       const began = begin();
-      for (const end = until(ms!); Date.now() < end; moves++) {
+      for (const end = until(ms!); going(end, moves); moves++) {
         kernel.move(id!, moves % 2 === 0 ? b! : a!);
         pause();
       }
@@ -173,7 +180,7 @@ function atom(): void {
       let stopped: string | null = null;
       const began = begin();
       try {
-        for (const end = until(ms!); Date.now() < end; ) {
+        for (const end = until(ms!); going(end, made); ) {
           const top = kernel.create({ parent_id: parent!, doc: { name: Bun.randomUUIDv7(), type: "atom.folder" } });
           const mid = kernel.create({ parent_id: top.id, doc: { name: "mid", type: "atom.folder" } });
           kernel.create({ parent_id: mid.id, doc: { name: "leaf", type: "atom" } });
@@ -194,7 +201,7 @@ function atom(): void {
       let read = 0;
       let torn = 0;
       const began = begin();
-      for (const end = until(ms!); Date.now() < end; read++) {
+      for (const end = until(ms!); going(end, read); read++) {
         if (kernel.subtree(top!, { limit: 1000 }).atoms.length !== Number(count)) torn++;
       }
       result = { read, torn, began, ended: Date.now() };
@@ -243,7 +250,7 @@ function atom(): void {
       const [grant, roleA, roleB, held, ms] = rest;
       let swaps = 0;
       const began = begin();
-      for (const end = until(ms!); Date.now() < end; swaps++) {
+      for (const end = until(ms!); going(end, swaps); swaps++) {
         kernel.transaction(() => {
           const toB = swaps % 2 === 0;
           const doc = kernel.get(grant!)!.doc;
@@ -261,7 +268,7 @@ function atom(): void {
       let yes = 0;
       let listed = 0;
       const began = begin();
-      for (const end = until(ms!); Date.now() < end; asked++) {
+      for (const end = until(ms!); going(end, asked); asked++) {
         if (kernel.can(user!, permission!, id!)) yes++;
         if (kernel.childrenAs(user!, permission!, parent!).atoms.length > 0) listed++;
       }
