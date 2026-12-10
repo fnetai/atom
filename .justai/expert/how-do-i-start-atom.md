@@ -46,6 +46,7 @@ queries:
   - "src/server/signin"
   - "src/server/yours"
   - "src/server/store"
+  - "src/server/types"
   - "routes.ts"
   - "Where is the code of a request?"
   - "How is the server code laid out?"
@@ -375,11 +376,12 @@ up and its store does not answer.
 | `src/server/key.ts` | finding, making and checking the key (A37, A45) |
 | `src/server/serve.ts` | `Bun.serve` on each address, the `Host` check, how an answer and a failure look, and what other origins may read (W13) |
 | `src/server/atoms.ts` | the requests about atoms that read (W1 to W4, W7, W14) |
-| `src/server/changes.ts` | the requests about atoms that change something (W2 to W6, W8, W9, W14, W16 to W18, W21, W23) |
+| `src/server/changes.ts` | the requests about atoms that change something (W2 to W6, W8, W9, W14, W16 to W18, W21, W23, and the types: T11 by `types/written.ts`, the rest by `types/check.ts`, T12) |
 | `src/server/asker.ts` | who asks a request (A1), and what a token lets it do (A33) |
 | `src/server/signin/` | signing in, one module for each way: `gate.ts` (what the process keeps for it, the names of its cookies, where a request comes from: W11, W12, A43), `who.ts` (who asks: A1, W10, W15), `password.ts` (A11 to A17), `step.ts` (A21, A22), `passkey.ts` (A18 to A20), `provider.ts` (A23 to A26), `setup.ts` (A38, A39, A55), `proof.ts` (the tickets of proof: A27), `mark.ts` (A16), `session.ts` (a session made and ended: A6, A7, A9, A10), and `routes.ts`, which says which function answers which path |
 | `src/server/yours/` | what is a user's own, and another's for the administrators: `sessions.ts`, `tokens.ts`, `ways.ts`, `password.ts`, `administrators.ts`, `providers.ts` and `settings.ts` (the providers and the settings of sign-in, for the administrators), `kept.ts` (the ways a user keeps, A44), what they share (`shared.ts`: a session, the user named, the permission on a folder of signing in) and the proof of A27, with the requests that give a ticket of it (`proof.ts`), and `routes.ts` (A16, A18 to A34, A44, A54) |
 | `src/server/store/` | the atoms of signing in, as they are kept: `folders.ts`, `passwords.ts`, `users.ts`, `sessions.ts`, `tokens.ts`, `second-step.ts`, `passkeys.ts`, `providers.ts`; it knows nothing of requests. `store/` is under `signin/` and `yours/`, and `signin/` is under `yours/`: nothing reaches the other way |
+| `src/server/types/` | what a type makes its atoms keep, asked of the requests about atoms (`contract/the-types.md`): `read.ts` (a type and its chain: T1, T2, T10), `fields.ts` (T3 to T5), `place.ts` (T6, T7), `written.ts` (a type as it is written, and Atom's own: T10, T11), `refusal.ts` (T13), and `check.ts`, which `changes.ts` calls for each request (T8, T12); `changes.ts` asks T11 itself, among what Atom keeps |
 | `src/server/steps.ts` | the second step: codes of an authenticator app, and recovery codes (A21, A22) |
 | `src/server/passkeys.ts`, `src/server/cbor.ts` | what a passkey's device answers, checked as WebAuthn says (A18 to A20) |
 | `src/server/oidc.ts` | OpenID Connect as Atom speaks it to a provider: its discovery and keys, the code with PKCE, and its ID token, checked (A23, A26) |
