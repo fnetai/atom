@@ -528,8 +528,11 @@ describe("server: OpenID providers", () => {
     expect([left.started.status, left.started.body.error]).toEqual([502, "provider.unreachable"]);
     // A15: a start that fails counts by the address; and a failure is the answer for ten seconds, not asked again.
     const asked = provider.discoveries;
+    const logged = lines.length;
     for (let i = 0; i < 4; i++) expect((await leave()).started.body.error).toBe("provider.unreachable");
     expect(provider.discoveries).toBe(asked);
+    // W5: and it is in the log once, when the provider was asked, not again for each answer it gives.
+    expect(lines.length).toBe(logged);
     expect((await leave()).started.status).toBe(429);
     provider.says = {};
     from = "127.0.74.2";

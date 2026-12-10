@@ -64,9 +64,13 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
    * it was is for the log, when it is a failure of Atom's: what a request did wrong is its
    * answer alone, so that whoever asks cannot fill the log, nor write lines of their own into it.
    */
+  // One failure that is the answer to many requests, as a provider's that is kept a while (A23), is logged once.
+  const logged = new WeakSet<object>();
   const failed = (error: unknown): Response => {
     const name = error instanceof AtomError ? error.code : "server.failed";
-    if ((STATUS[name as ErrorCode] ?? 500) >= 500) log.error(`a request failed: ${JSON.stringify(error instanceof AtomError ? error.message : String(error))}`, error);
+    const again = typeof error === "object" && error !== null && logged.has(error);
+    if (typeof error === "object" && error !== null) logged.add(error);
+    if ((STATUS[name as ErrorCode] ?? 500) >= 500 && !again) log.error(`a request failed: ${JSON.stringify(error instanceof AtomError ? error.message : String(error))}`, error);
     // A15: a try that has to wait is told how long, in seconds.
     if (name === "sign_in.too_many" && error instanceof AtomError && /^\d+$/.test(error.about ?? "")) {
       return answer({ error: name, wait: Number(error.about) }, 429, { "Retry-After": error.about! });
