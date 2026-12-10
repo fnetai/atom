@@ -11,7 +11,7 @@ import { nameKey } from "../signin/mark";
 import { bytesOf, CHALLENGE_MINUTES, newChallenge, passkeysOn, takeChallenge } from "../signin/passkey";
 import { newProof, takeProof } from "../signin/proof";
 import { leave, providersOn } from "../signin/provider";
-import { folderOf } from "../store/folders";
+import { folderOf, iso } from "../store/folders";
 import { passkeyIdsOf, passkeyOf, passkeyUsed } from "../store/passkeys";
 import { passwordHolds, passwordOf } from "../store/passwords";
 import { LINK, linkHolds, providerOf } from "../store/providers";
@@ -105,7 +105,8 @@ export const proveWithPasskey = (gate: Gate): Handler => async req => {
     passkeyUsed(kernel, passkey, counter);
   });
   counted();
-  return answer(newProof(gate, asker.user, asker.session!));
+  const given = newProof(gate, asker.user, asker.session!);
+  return answer({ proof: given.proof, until: iso(given.until) });
 };
 
 /**

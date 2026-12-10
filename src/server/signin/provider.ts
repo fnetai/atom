@@ -164,7 +164,7 @@ export const backFromProvider = (gate: Gate): Handler => async (req, { id }) => 
   const clear = cleared(providerCookieOf(gate));
   const proof = flow.proof;
   if (proof !== undefined) {
-    // A27: the identity is the user's own, linked and still holding (A24); the provider signed the
+    // A27: the identity is the user's own, linked under the provider's issuer now (A24); the provider signed the
     // person in after the browser left; the session that asked is still on. A ticket for it, in the
     // part of the address that stays in the browser.
     const left = (flow.until - FLOW_MINUTES * 60_000) / 1000;

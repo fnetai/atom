@@ -34,6 +34,11 @@ queries:
   - "How do I change how long a session lasts?"
   - "How do I change how many tries before a wait?"
   - "Turn on OpenID providers"
+  - "How do I prove who I am without a password?"
+  - "sign_in.again for a user without a password"
+  - "I signed in with a provider and cannot set a password"
+  - "What do I send as proof?"
+  - "/api/v1/me/proof/passkey/options"
   - "Add a new request to the server"
   - "Where does a new request go?"
   - "Which function answers /api/v1/me/sessions?"
@@ -290,16 +295,20 @@ With a session, `GET /api/v1/me/sessions` lists your sessions that are on, this 
 `DELETE /api/v1/me/sessions/:id` ends one, `DELETE /api/v1/me/sessions` every one but this,
 and `?everywhere=yes` every one. `PUT /api/v1/me/password` with `{ "password", "current" }`
 (and `"code"`, a code of your second step, when you have one) sets a new password and ends
-your other sessions. Your proof is your current password (and a code of your second step);
-without a password, a passkey or a provider you are linked to gives one instead: a ticket from
-`POST /api/v1/me/proof/passkey` or `POST /api/v1/me/proof/provider/:id`, sent as `"proof"`.
+your other sessions. Your proof is your current password (and a code of your second step), or
+a ticket a passkey or a provider you are linked to gives, sent as `"proof"` in place of them,
+which is how a user without a password proves: `POST /api/v1/me/proof/passkey/options`, the
+device's answer to its challenge to `POST /api/v1/me/proof/passkey`, and the `proof` it
+answers; or `POST /api/v1/me/proof/provider/:id`, the browser to the `location` it answers, and
+the ticket in the address it comes back to, `#atom-proof=<ticket>`. A ticket is good once, for
+five minutes, in the session that asked for it.
 `POST /api/v1/me/ways/app` with your proof adds an authenticator app,
 and `POST /api/v1/me/ways/app/confirm` with a code of it makes it your second step and
 answers ten recovery codes, once. An administrator sees another user's
 ways and sessions at `GET /api/v1/users/:id/sign-in`, ends them with
 `DELETE /api/v1/users/:id/sessions`, and sets a password with
-`PUT /api/v1/users/:id/password`, giving their own current password (and a code of their
-own second step) as proof; `DELETE /api/v1/users/:id/ways/:way` removes another's app,
+`PUT /api/v1/users/:id/password`, giving their own proof (their current password and a code of
+their own second step, or a ticket); `DELETE /api/v1/users/:id/ways/:way` removes another's app,
 passkey or provider's link, for one who lost it.
 
 ## The settings of sign-in
@@ -368,8 +377,8 @@ up and its store does not answer.
 | `src/server/atoms.ts` | the requests about atoms that read (W1 to W4, W7, W14) |
 | `src/server/changes.ts` | the requests about atoms that change something (W2 to W6, W8, W9, W14, W16 to W18, W21, W23) |
 | `src/server/asker.ts` | who asks a request (A1), and what a token lets it do (A33) |
-| `src/server/signin/` | signing in, one module for each way: `gate.ts` (what the process keeps for it, the names of its cookies, where a request comes from: W11, W12, A43), `who.ts` (who asks: A1, W10, W15), `password.ts` (A11 to A17), `step.ts` (A21, A22), `passkey.ts` (A18 to A20), `provider.ts` (A23 to A26), `setup.ts` (A38, A39, A55), `mark.ts` (A16), `session.ts` (a session made and ended: A6, A7, A9, A10), and `routes.ts`, which says which function answers which path |
-| `src/server/yours/` | what is a user's own, and another's for the administrators: `sessions.ts`, `tokens.ts`, `ways.ts`, `password.ts`, `administrators.ts`, `providers.ts` and `settings.ts` (the providers and the settings of sign-in, for the administrators), `kept.ts` (the ways a user keeps, A44), what they share (`shared.ts`: a session, the user named, the permission on a folder of signing in) and the proof of A27 (`proof.ts`), and `routes.ts` (A16, A18 to A34, A44, A54) |
+| `src/server/signin/` | signing in, one module for each way: `gate.ts` (what the process keeps for it, the names of its cookies, where a request comes from: W11, W12, A43), `who.ts` (who asks: A1, W10, W15), `password.ts` (A11 to A17), `step.ts` (A21, A22), `passkey.ts` (A18 to A20), `provider.ts` (A23 to A26), `setup.ts` (A38, A39, A55), `proof.ts` (the tickets of proof: A27), `mark.ts` (A16), `session.ts` (a session made and ended: A6, A7, A9, A10), and `routes.ts`, which says which function answers which path |
+| `src/server/yours/` | what is a user's own, and another's for the administrators: `sessions.ts`, `tokens.ts`, `ways.ts`, `password.ts`, `administrators.ts`, `providers.ts` and `settings.ts` (the providers and the settings of sign-in, for the administrators), `kept.ts` (the ways a user keeps, A44), what they share (`shared.ts`: a session, the user named, the permission on a folder of signing in) and the proof of A27, with the requests that give a ticket of it (`proof.ts`), and `routes.ts` (A16, A18 to A34, A44, A54) |
 | `src/server/store/` | the atoms of signing in, as they are kept: `folders.ts`, `passwords.ts`, `users.ts`, `sessions.ts`, `tokens.ts`, `second-step.ts`, `passkeys.ts`, `providers.ts`; it knows nothing of requests. `store/` is under `signin/` and `yours/`, and `signin/` is under `yours/`: nothing reaches the other way |
 | `src/server/steps.ts` | the second step: codes of an authenticator app, and recovery codes (A21, A22) |
 | `src/server/passkeys.ts`, `src/server/cbor.ts` | what a passkey's device answers, checked as WebAuthn says (A18 to A20) |
