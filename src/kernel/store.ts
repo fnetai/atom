@@ -64,6 +64,8 @@ const DERIVED: Record<string, string> = {
   atom_ix_urn_one: `create unique index atom_ix_urn_one on atom (urn) where urn is not null`,
   // P3, P13: the children of one parent that are of one type, such as the grants to groups in a grant list.
   atom_ix_kind: `create index atom_ix_kind on atom (coalesce(parent_id, ''), type, name)`,
+  // T7, T10, T14: the atoms of one type, over the whole store.
+  atom_ix_type: `create index atom_ix_type on atom (type)`,
 };
 
 /**

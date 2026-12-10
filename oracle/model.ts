@@ -41,6 +41,11 @@ interface Row {
 const UNIQUE = "23505";
 const FOREIGN_KEY = "23503";
 
+
+/** T14: how many a read of the types asks for: a whole number from 1 to 1,000, as the kernel asks. */
+function counted(n: unknown): void {
+  if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > 1000) throw new AtomError("input.invalid", "a whole number from 1 to 1000");
+}
 export function openOracle(url: string): Model {
   const sql = new SQL(url);
 
@@ -200,6 +205,31 @@ export function openOracle(url: string): Model {
     async listedBelow() {
       // P22 is a rule of kind new.
       throw new Error("the old Atom does not list the atoms with a grant list below one (P22)");
+    },
+
+    async ofTypeAtLeast(type, n) {
+      counted(n);
+      const rows = await sql`select 1 from atom where type = ${type} limit 1 offset ${n - 1}`;
+      return rows.length > 0;
+    },
+
+    async childrenOfTypeAtLeast(parent_id, type, n) {
+      counted(n);
+      const rows =
+        parent_id === null
+          ? await sql`select 1 from atom where parent_id is null and type = ${type} limit 1 offset ${n - 1}`
+          : await sql`select 1 from atom where parent_id = ${parent_id} and type = ${type} limit 1 offset ${n - 1}`;
+      return rows.length > 0;
+    },
+
+    async typesOfChildren(parent_id, limit) {
+      counted(limit);
+      const rows: { type: string }[] =
+        parent_id === null
+          ? await sql`select distinct type collate "C" as type from atom where parent_id is null order by 1 limit ${limit}`
+          : await sql`select distinct type collate "C" as type from atom where parent_id = ${parent_id} order by 1 limit ${limit}`;
+      // The old Atom allows an atom without a type; it is read as the empty text, as elsewhere here.
+      return rows.map(row => row.type ?? "");
     },
 
     async subtreeAs() {
