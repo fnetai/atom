@@ -7,6 +7,7 @@ import { discover, issuerAllowed } from "../oidc";
 import { answer, type Handler } from "../serve";
 import type { Gate } from "../signin/gate";
 import { type Admits, keepProvider, providerOf, providersOf, type ProviderSpec, shownProvider } from "../store/providers";
+import { keepsAWay, waysOn } from "./kept";
 import { proven } from "./proof";
 import { mayOn, withSession } from "./shared";
 
@@ -84,9 +85,17 @@ export const changeProvider = (gate: Gate): Handler => async (req, { id }) => {
     return provider;
   });
   const spec = specOf(body);
+  // A24, A44: a new issuer is another identity: the links to this provider no longer sign in, so not the one who asks' last way.
+  const keeps = () => {
+    if (spec.issuer !== kernel.get(id!)?.doc.issuer) keepsAWay(gate, asker.user, waysOn(kernel), { provider: id! });
+  };
+  kernel.reading(keeps);
   await proven(gate, req, asker.user, body);
   if (spec.issuer !== there.doc.issuer) await discover(spec.issuer);
-  const changed = kernel.transaction(() => keepProvider(kernel, gate.key, spec, id!));
+  const changed = kernel.transaction(() => {
+    keeps();
+    return keepProvider(kernel, gate.key, spec, id!);
+  });
   return answer(shownProvider(changed));
 };
 
@@ -98,8 +107,13 @@ export const removeProvider = (gate: Gate): Handler => async (req, { id }) => {
   kernel.reading(() => {
     mayOn(kernel, asker, "system.delete", "idps");
     if (providerOf(kernel, id!) === null) throw new AtomError("atom.not_found");
+    keepsAWay(gate, asker.user, waysOn(kernel), { provider: id! });
   });
   await proven(gate, req, asker.user, body);
-  const removed = kernel.transaction(() => providerOf(kernel, id!) !== null && kernel.remove(id!) > 0);
+  const removed = kernel.transaction(() => {
+    // A38, A44: not the provider of the last way of one's own that signs in alone.
+    keepsAWay(gate, asker.user, waysOn(kernel), { provider: id! });
+    return providerOf(kernel, id!) !== null && kernel.remove(id!) > 0;
+  });
   return answer({ removed });
 };

@@ -538,7 +538,7 @@ describe("server: passkeys", () => {
     }
   });
 
-  test("A44 A38 an administrator who keeps a passkey of their own may turn passwords and providers off", async () => {
+  test("A44 A38 an administrator who keeps a passkey of their own may turn passwords and providers off, and keeps it", async () => {
     const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
     const device = await new Device().ready();
     const options = await ask("POST", "/api/v1/me/ways/passkey/options", { session: admin, body: { current: ADMIN_PASSWORD } });
@@ -547,6 +547,10 @@ describe("server: passkeys", () => {
     try {
       const changed = await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { password: false, provider: false }, current: ADMIN_PASSWORD } });
       expect(changed.body.ways).toEqual({ password: false, passkey: true, totp: true, provider: false });
+      expect((await passkeySignIn(device)).status).toBe(200);
+      // A38: and that passkey, now its only way in, is not removed.
+      const key = (await ask("GET", "/api/v1/me/ways", { session: admin })).body.ways.find((w: { kind: string }) => w.kind === "passkey").id;
+      expect((await ask("DELETE", `/api/v1/me/ways/${key}`, { session: admin, body: { current: ADMIN_PASSWORD } })).body.error).toBe("input.invalid");
       expect((await passkeySignIn(device)).status).toBe(200);
     } finally {
       kernel.update(settings.id, { doc: settings.doc });

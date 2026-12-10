@@ -15,6 +15,7 @@ import { keepPasskey, passkeyIdsOf } from "../store/passkeys";
 import { LINK, providerOf } from "../store/providers";
 import { confirmApp, keepPendingApp, newRecovery, pendingApp, removeSecondStep, secondStepOf } from "../store/second-step";
 
+import { keepsAWay, waysOn } from "./kept";
 import { countTry, proven } from "./proof";
 import { withSession } from "./shared";
 
@@ -119,9 +120,17 @@ export const removeOwnWay = (gate: Gate): Handler => async (req, { id }) => {
   const { kernel } = gate;
   const asker = withSession(gate, req, true);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
-  kernel.reading(() => appOf(kernel, asker.user, id!));
+  // A38, A44: not the last way of one's own that signs in alone: asked before the proof, so that a refused removal takes no code, and again as it removes.
+  const keeps = () => keepsAWay(gate, asker.user, waysOn(kernel), { way: id! });
+  kernel.reading(() => {
+    appOf(kernel, asker.user, id!);
+    keeps();
+  });
   await proven(gate, req, asker.user, body);
-  return answer({ removed: kernel.transaction(() => removeWay(kernel, asker.user, id!)) });
+  return answer({ removed: kernel.transaction(() => {
+    keeps();
+    return removeWay(kernel, asker.user, id!);
+  }) });
 };
 
 /** A18 to A20, A27: the options of a passkey to add, with proof, for a challenge bound to the user and the session. */
