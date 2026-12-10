@@ -169,7 +169,7 @@ export const STATEMENTS = {
   // P13: the child of ?1 of the type ?2 that has ?3 others of that type before it, when there are so many.
   nthOfKind: "select name from atom where coalesce(parent_id, '') = ?1 and type = ?2 order by name limit 1 offset ?3",
   nthOfType: "select 1 as one from atom indexed by atom_ix_type where type = ?1 limit 1 offset ?2",
-  nextChildType: "select type from atom indexed by atom_ix_kind where coalesce(parent_id, '') = ?1 and type > ?2 order by coalesce(parent_id, ''), type limit 1",
+  nextChildType: "select type from atom indexed by atom_ix_kind where coalesce(parent_id, '') = ?1 and type > ?2 order by type limit 1",
   kid: "select id, type from atom where coalesce(parent_id, '') = ? and name = ?",
   has: "select 1 as yes from atom where coalesce(parent_id, '') = ? and name = ? and type = ?",
   setting: "select value from store where name = ?",

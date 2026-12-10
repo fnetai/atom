@@ -282,6 +282,8 @@ describe("kernel: store", () => {
     const plan = (sql: string) => (db.query(`explain query plan ${sql}`).all() as { detail: string }[]).map(step => step.detail).join(" ");
     expect(plan(STATEMENTS.nthOfType)).toContain("USING COVERING INDEX atom_ix_type (type=?)");
     expect(plan(STATEMENTS.nextChildType)).toContain("USING COVERING INDEX atom_ix_kind (<expr>=? AND type>?)");
+    // One search each: nothing sorted on the way (a sort reads every child above the type asked).
+    for (const sql of [STATEMENTS.nthOfType, STATEMENTS.nextChildType]) expect(plan(sql)).not.toContain("TEMP B-TREE");
     db.close(true);
   });
 
