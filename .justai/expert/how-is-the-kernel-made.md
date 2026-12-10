@@ -149,7 +149,7 @@ Five indexes, all derived (ST3): one name among the children of one parent
 (`atom_ix_path`), one atom to a urn (`atom_ix_urn_one`), and the children of one parent that
 are of one type (`atom_ix_kind`, for the grants to groups of a grant list, and the types of
 a parent's children, T14), and the atoms of one type over the whole store (`atom_ix_type`,
-for the counts of the types, T7, T10, T14). The kernel
+for the counts of the types, T7, T14). The kernel
 checks the rules itself, inside the transaction that writes; the unique indexes stand
 behind those checks.
 

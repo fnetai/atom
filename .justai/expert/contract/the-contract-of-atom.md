@@ -73,7 +73,7 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST18 | `src/kernel/store.test.ts` (all but ST8) |
 | [Who is asking](who-is-asking.md) | A1 to A55 | `src/server/*.test.ts` for A1 to A55, but A35's snapshot (ST8, not built) |
 | [The API](the-api.md) | W1 to W23 | `src/server/*.test.ts` for W1 to W19, W21 to W23; W20 when a second version of the API comes |
-| [The types](the-types.md) | T1 to T15 | `contract/rules/types.ts` for T14; the rest with the types (designed; step 3) |
+| [The types](the-types.md) | T1 to T15 | `contract/rules/types.ts` for the kernel's half of T14 (its plans in `src/kernel/store.test.ts`); the rest with the types (designed; step 3) |
 | [The registry](the-registry.md) | G1 to G8 | with the registry |
 | [Failures](failures.md) | | |
 | [Open](open-questions.md) | what is not decided | |

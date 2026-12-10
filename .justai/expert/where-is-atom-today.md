@@ -55,10 +55,10 @@ queries:
 
 | | Today |
 | --- | --- |
-| The contract: record, hierarchy, permissions, snapshot, as rules with tests | exists: 60 rules; the 29 taken from the old Atom pass against it |
+| The contract: record, hierarchy, permissions, snapshot, types, as rules with tests | exists: 61 rules; the 29 taken from the old Atom pass against it |
 | The seed: the system atoms every Atom starts with (`seed/system.yaml`) | exists: taken from the old Atom, with what step 2 rests on (the folders and settings of signing in) |
 | The oracle: the old Atom, to ask what it did | exists |
-| The kernel: atoms, hierarchy, move, the seed, permissions, on a store in the process (`src/kernel/`) | exists; all 60 rules pass on it, on macOS and on Linux, and the targets are met with a million atoms (`how-is-the-kernel-made.md`) |
+| The kernel: atoms, hierarchy, move, the seed, permissions, on a store in the process (`src/kernel/`) | exists; all 61 rules pass on it, on macOS and on Linux, and the targets are met with a million atoms (`how-is-the-kernel-made.md`) |
 | The server: start settings, the key of the installation, where it listens and whom it answers, `/health` (`src/server/`) | exists: A37, A40, A41, A45, A47, A52, W5, W13, W19 and W22 pass on it, and A42 and A43 as far as the server alone goes (the rest in the rows of sign-in below), on macOS and on Linux (`how-do-i-start-atom.md`) |
 | The requests about atoms: an atom, its children, the roots, a subtree, `can`; create, update, move, remove (`src/server/atoms.ts`, `changes.ts`) | exist, asked by the user of a token or of a session, or by the guest (`contract/the-api.md`) |
 | Sign-in: setting up, passwords, sessions, signing out, forged requests, a browser's mark against a name held out, seeing and ending what is yours (`src/server/signin/`, `yours/`) | exists (`contract/who-is-asking.md`) |
@@ -67,7 +67,7 @@ queries:
 | Sign-in: passkeys, ES256, EdDSA and RS256, without a name and without a password (`src/server/passkeys.ts`, `cbor.ts`, `signin/`, `yours/`) | exists (`contract/who-is-asking.md`, A18 to A20) |
 | Sign-in: OpenID providers, by the authorization-code flow with PKCE, looked after by the administrators, linked from a session, letting in nobody new, anyone, or named domains (`src/server/oidc.ts`, `signin/provider.ts`, `store/providers.ts`, `yours/`) | exists (`contract/who-is-asking.md`, A23 to A26); tried against a provider made in the tests, and against Google on 2026-12-10: a user of a named domain came in new, to an Atom on `http://localhost`; proof by a provider (`prompt=login`, `max_age=0`, `auth_time`) only against the provider in the tests |
 | Sign-in: the settings (which ways are on, sessions, tries), a user's last way kept, and proof of who asks by a passkey or a provider in place of a password (`src/server/yours/settings.ts`, `kept.ts`, `proof.ts`, `signin/proof.ts`) | exists (`contract/who-is-asking.md`, A7, A15, A27, A38, A44) |
-| Types: what a type makes its atoms keep (`contract/the-types.md`) | designed as rules, T1 to T15; not built |
+| Types: what a type makes its atoms keep (`contract/the-types.md`) | designed as rules, T1 to T15; of them the kernel's reads (T14) are built, the rest not |
 | Everything after | not yet |
 
 ## The order
