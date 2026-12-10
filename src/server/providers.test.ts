@@ -966,6 +966,14 @@ describe("server: OpenID providers, what the rules say of them", () => {
       // A24: nor is its provider given another issuer, which would make the link no one's.
       expect((await ask("PUT", `/api/v1/sign-in/providers/${providerId}`, { session: admin, body: { name: "test", label: "The test provider", issuer: `${provider.issuer}/tenant`, client_id: CLIENT, client_secret: SECRET, admits: "nobody", current: ADMIN_PASSWORD } })).body.error).toBe("input.invalid");
       expect(kernel.get(providerId)!.doc.issuer).toBe(provider.issuer);
+      // Each is refused before the proof: a wrong password is told the same, and counts no try.
+      expect((await ask("DELETE", `/api/v1/users/${ids.admin}/ways/${way}`, { session: admin, body: { current: "wrong" } })).body.error).toBe("input.invalid");
+      expect((await ask("DELETE", `/api/v1/sign-in/providers/${providerId}`, { session: admin, body: { current: "wrong" } })).body.error).toBe("input.invalid");
+      expect((await ask("PUT", `/api/v1/sign-in/providers/${providerId}`, { session: admin, body: { name: "test", label: "The test provider", issuer: `${provider.issuer}/tenant`, client_id: CLIENT, client_secret: SECRET, admits: "nobody", current: "wrong" } })).body.error).toBe("input.invalid");
+      expect((await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { provider: false }, current: "wrong" } })).body.error).toBe("input.invalid");
+      // What takes nothing away goes: a new label for the provider of its last link.
+      expect((await ask("PUT", `/api/v1/sign-in/providers/${providerId}`, { session: admin, body: { name: "test", label: "The test provider, renamed", issuer: provider.issuer, client_id: CLIENT, admits: "nobody", current: ADMIN_PASSWORD } })).body.label).toBe("The test provider, renamed");
+      expect((await ask("PUT", `/api/v1/sign-in/providers/${providerId}`, { session: admin, body: { name: "test", label: "The test provider", issuer: provider.issuer, client_id: CLIENT, admits: "nobody", current: ADMIN_PASSWORD } })).status).toBe(200);
       expect(kernel.get(way)).not.toBeNull();
       expect(kernel.get(providerId)).not.toBeNull();
     } finally {
@@ -978,6 +986,21 @@ describe("server: OpenID providers, what the rules say of them", () => {
       expect((await ask("DELETE", `/api/v1/sign-in/providers/${spare.id}`, { session: admin, body: { current: ADMIN_PASSWORD } })).body).toEqual({ removed: true });
     } finally {
       off();
+    }
+    // A24: a link made under another issuer than its provider's now signs in no more, and is no way kept.
+    const spec = { name: "test", label: "The test provider", client_id: CLIENT, client_secret: SECRET, admits: "nobody", current: ADMIN_PASSWORD };
+    expect((await ask("PUT", `/api/v1/sign-in/providers/${providerId}`, { session: admin, body: { ...spec, issuer: `${provider.issuer}/tenant` } })).status).toBe(200);
+    try {
+      expect((await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { password: false, passkey: false }, current: ADMIN_PASSWORD } })).body.error).toBe("input.invalid");
+    } finally {
+      expect((await ask("PUT", `/api/v1/sign-in/providers/${providerId}`, { session: admin, body: { ...spec, issuer: provider.issuer } })).status).toBe(200);
+    }
+    // A44: a change of the settings is refused whenever it would leave no way of one's own, though none was kept before.
+    const none = setWays({ password: false, passkey: false, provider: false });
+    try {
+      expect((await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { totp: false }, current: ADMIN_PASSWORD } })).body.error).toBe("input.invalid");
+    } finally {
+      none();
     }
     // With passwords on, it is one way of two, and goes.
     expect((await ask("DELETE", `/api/v1/me/ways/${way}`, { session: admin, body: { current: ADMIN_PASSWORD } })).body).toEqual({ removed: true });

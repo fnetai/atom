@@ -75,14 +75,20 @@ export const setSignInSettings = (gate: Gate): Handler => async req => {
     const [least, most] = TRIES_RANGE[field as keyof typeof TRIES_RANGE];
     return whole("tries", least, most)(field, value);
   });
+  // A38: the one who changes them keeps a way of its own that signs in alone, so that a change shuts nobody out who could set it back;
+  // asked before the proof, so that a refused change takes no code, and again as it changes.
+  const checked = () => {
+    const now = settingsOf(kernel);
+    const next = { ways: { ...now.ways, ...ways }, session: { ...now.session, ...session }, tries: { ...now.tries, ...tries } };
+    keepsAWay(gate, asker.user, next.ways, {}, true);
+    if (next.tries.first_wait_seconds > next.tries.longest_wait_seconds) throw new AtomError("input.invalid", "tries: the first wait is not longer than the longest");
+    return next;
+  };
+  kernel.reading(checked);
   await proven(gate, req, asker.user, body);
   const changed = kernel.transaction(() => {
     const atom = kernel.byUrn("settings/sign-in")!;
-    const now = settingsOf(kernel);
-    const next = { ways: { ...now.ways, ...ways }, session: { ...now.session, ...session }, tries: { ...now.tries, ...tries } };
-    // A38: the one who changes them keeps a way of its own that signs in alone, so that a change shuts nobody out who could set it back.
-    keepsAWay(gate, asker.user, next.ways);
-    if (next.tries.first_wait_seconds > next.tries.longest_wait_seconds) throw new AtomError("input.invalid", "tries: the first wait is not longer than the longest");
+    const next = checked();
     kernel.update(atom.id, { doc: { ...atom.doc, ...next } });
     return settingsOf(kernel);
   });

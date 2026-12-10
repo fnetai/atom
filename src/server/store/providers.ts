@@ -80,6 +80,12 @@ function linkDigest(issuer: string, subject: string): string {
   return createHash("sha256").update(`${issuer}\n${subject}`).digest("hex");
 }
 
+/** A24: whether a link still signs in: its provider is there, with the issuer the link was made under. */
+export function linkHolds(kernel: Kernel, link: Atom): boolean {
+  const provider = providerOf(kernel, String(link.doc.provider));
+  return provider !== null && typeof link.doc.issuer === "string" && link.doc.issuer === provider.doc.issuer;
+}
+
 /** A24: the user a provider's identity is linked to, by issuer and subject; only a link in a user's folder under `sign-in`. */
 export function linkedUser(kernel: Kernel, issuer: string, subject: string): Atom | null {
   const link = kernel.byUrn(`idp/${linkDigest(issuer, subject)}`);
@@ -96,7 +102,7 @@ export function keepLink(kernel: Kernel, user: Id, provider: Atom, issuer: strin
   const folder = folderOf(kernel, "sign-in", user, true)!;
   return kernel.create({
     parent_id: folder.id,
-    doc: { name: `idp-${digest.slice(0, 16)}`, type: LINK, provider: provider.id, label: provider.doc.label ?? provider.name, email, at: iso(Date.now()) },
+    doc: { name: `idp-${digest.slice(0, 16)}`, type: LINK, provider: provider.id, issuer, label: provider.doc.label ?? provider.name, email, at: iso(Date.now()) },
     urn: `idp/${digest}`,
   });
 }
