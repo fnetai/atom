@@ -705,6 +705,20 @@ describe("server: the registry", () => {
     // Its number is never published again: the same publish is answered with the withdrawn version, another is refused.
     expect((await publish("@g15/back", "1.1.0", "alice", {})).body.version.withdrawn).toBe(true);
     expect((await publish("@g15/back", "1.1.0", "alice", { doc: { fixed: true } })).body).toEqual({ error: "version.exists" });
+    // A token reaches the entry: one bound to the version alone reaches no request of the registry, which all ask the entry (G11).
+    const alone = { permissions: ["atom.get", "atom.edit", "atom.delete"], atoms: [versionOf("@g15", "back", "1.0.0")!.id] };
+    expect((await ask("GET", `/api/v1/atoms/${alone.atoms[0]}`, "root", undefined, alone)).status).toBe(200);
+    expect((await read("@g15/back", "1.0.0", "root", alone)).body).toEqual({ error: "atom.not_found" });
+    expect((await ask("PUT", `${R}/@g15/back/1.0.0/yanked`, "root", { yanked: true }, alone)).body).toEqual({ error: "atom.not_found" });
+    expect((await ask("PUT", `${R}/@g15/back/1.0.0/withdrawn`, "root", { withdrawn: true }, alone)).body).toEqual({ error: "atom.not_found" });
+    // A mark says who made it and when, as every atom does, to who may list the entry's children; the registry's answers say only that it is there.
+    const children = (await ask("GET", `/api/v1/atoms/${entryOf("@g15", "back")!.id}/children`, "alice")).body.atoms;
+    expect(children.map((child: Atom) => [child.name, child.type, child.created_by])).toEqual([
+      ["1.0.0", "fnet.flow.version", users.alice!],
+      ["1.1.0", "fnet.flow.version", users.alice!],
+      ["withdrawn:1.1.0", "registry.mark", users.root!],
+    ]);
+    expect(Object.keys((await read("@g15/back", "1.1.0", "alice")).body.version).sort()).toEqual(["doc", "files", "id", "published_at", "published_by", "version", "withdrawn", "yanked"]);
     // A session of an administrator withdraws too.
     expect((await ask("PUT", `${R}/@g15/back/1.0.0/withdrawn`, "root", { withdrawn: true })).body.version.withdrawn).toBe(true);
     expect((await read("@g15/back", "*", "alice")).status).toBe(404);
