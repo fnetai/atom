@@ -1,12 +1,14 @@
-// What the registry's requests share: who asks, and what a request names.
+// What the registry's requests share: who asks, what a request names, and where a publish
+// would make its first atom.
 
-import { AtomError, type JsonObject } from "../../../contract/model";
+import { AtomError, type Atom, type JsonObject } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
 import type { Asker } from "../asker";
-import type { AskerOf } from "../atoms";
+import { readable, type AskerOf } from "../atoms";
 import type { Guard } from "../changes";
 import type { Params } from "../serve";
 import { readName, readScope } from "./names";
+import type { Place } from "./places";
 import { readVersion } from "./versions";
 
 /** What a request of the registry is answered with: the store, who asks, and the guard of a change (W11). */
@@ -35,7 +37,7 @@ export function versionBy(params: Params): string {
   return text;
 }
 
-/** G8: only one who is signed in, or a token, publishes; the guest does not, whatever it is granted. */
+/** G8: only one who is signed in, or a token, changes the registry; the guest does not, whatever it is granted. */
 export function signedIn(asker: Asker, permission = "atom.create"): void {
   if (asker.how === "guest") throw new AtomError("permission.denied", permission);
 }
@@ -48,4 +50,29 @@ export function objectOr(value: unknown, what: string): JsonObject {
 /** A body that holds these keys and no other. */
 export function onlyKeys(body: JsonObject, keys: readonly string[]): void {
   for (const key of Object.keys(body)) if (!keys.includes(key)) throw new AtomError("input.invalid", `the body: ${keys.join(", ")}`);
+}
+
+/**
+ * G7, G8: where a publish, or the making of a scope, makes its first atom, as the one who
+ * asks may know it. An entry or a scope that is there and may not be got is, for them, not
+ * there: what is asked is asked of the atom above it, as of a name that is new, and only who
+ * may create there is told, last, that the name is taken (W6).
+ */
+export interface Into {
+  /** The atom the first new one is made in: `registry`, the scope, or the entry. */
+  into: Atom;
+  /** The scope and the entry, when the one who asks may get them. */
+  scope: Atom | null;
+  entry: Atom | null;
+  /** A scope or an entry of that name is there, and may not be got. */
+  taken: boolean;
+}
+
+export function intoOf(kernel: Kernel, asker: Asker, place: Place): Into {
+  const entry = place.entry === null ? null : readable(kernel, asker, place.entry);
+  // An entry may be got though its scope may not: it has a grant list of its own.
+  if (entry !== null) return { into: entry, scope: place.scope, entry, taken: false };
+  const scope = place.scope === null ? null : readable(kernel, asker, place.scope);
+  if (scope !== null) return { into: scope, scope, entry: null, taken: place.entry !== null };
+  return { into: place.registry, scope: null, entry: null, taken: place.scope !== null };
 }

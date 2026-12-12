@@ -1,13 +1,14 @@
-// G11 to G14: reading asks `atom.get`. An entry answers its versions, the highest first; a
-// version is read by its number, or as the highest that satisfies a range.
+// G11 to G14: reading asks `atom.get` on the entry: its versions are got with it (G9). An
+// entry answers its versions, the highest first; a version is read by its number, or as the
+// highest that satisfies a range.
 
 import { AtomError, PAGE_BYTES, type Atom, type JsonObject } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
 import type { Asker } from "../asker";
 import { readable } from "../atoms";
-import { answer, type Handler } from "../serve";
+import { answer, type Handler, type Params } from "../serve";
 import { namedBy, type Registry } from "./asked";
-import { placeOf, versionsOf } from "./places";
+import { heldBy, placeOf } from "./places";
 import { readRange, satisfies } from "./ranges";
 import { shownEntry, shownScope, shownVersion, shownWhole } from "./shown";
 import { order, readVersion } from "./versions";
@@ -15,12 +16,6 @@ import { order, readVersion } from "./versions";
 /** G13: a page of versions has 20 unless said, and at most 100. */
 export const VERSIONS_PAGE = 20;
 export const VERSIONS_PAGE_LIMIT = 100;
-/** G13: how many versions one answer looks at before it answers with what it has, as a list of atoms does (P11). */
-export const VERSIONS_LOOK = 1000;
-
-function notFound(): AtomError {
-  return new AtomError("atom.not_found");
-}
 
 /** G13: `?limit=` and `?after=`. */
 function pageOf(req: Request): { limit: number; after: ReturnType<typeof readVersion> } {
@@ -33,88 +28,84 @@ function pageOf(req: Request): { limit: number; after: ReturnType<typeof readVer
   return { limit: limit === null ? VERSIONS_PAGE : Number(limit), after: below };
 }
 
+/**
+ * G11, W3: the entry a request names, which the one who asks may get, with its scope. One
+ * that is not there costs the asking that one that is there costs.
+ */
+function entryOf(kernel: Kernel, asker: Asker, params: Params): { scope: Atom; entry: Atom } {
+  const { scope, name } = namedBy(params);
+  const place = placeOf(kernel, scope, name);
+  const entry = readable(kernel, asker, place.entry);
+  if (entry === null) throw new AtomError("atom.not_found");
+  return { scope: place.scope!, entry };
+}
+
 /** H19: what a version adds to a page: the bytes of its doc. */
 function weight(version: Atom): number {
   return Buffer.byteLength(JSON.stringify(version.doc));
 }
 
-/** G13: the versions of an entry that the one who asks may get, the highest first, a page at a time. */
+/** G13: the versions of an entry, the highest first, a page at a time: only those of the page are read. */
 function listed(kernel: Kernel, asker: Asker, scope: Atom, entry: Atom, page: ReturnType<typeof pageOf>): Response {
+  const held = heldBy(kernel, entry.id);
   const versions: JsonObject[] = [];
   let next: string | null = null;
   let bytes = 0;
-  let looked = 0;
-  let last: string | null = null;
-  for (const { name, version } of versionsOf(kernel, entry.id)) {
+  for (const { name, version } of held.versions) {
     if (page.after !== null && order(version, page.after) >= 0) continue;
-    // P11: who may see little of a long list gets a short page, and where to go on.
-    if (looked === VERSIONS_LOOK) {
-      next = last;
+    const atom = kernel.child(entry.id, name);
+    if (atom === null) continue;
+    // The page is full, and this one shows there is more below it.
+    if (versions.length === page.limit || (versions.length > 0 && bytes + weight(atom) > PAGE_BYTES)) {
+      next = versions.at(-1)!.version as string;
       break;
     }
-    looked++;
-    const atom = readable(kernel, asker, kernel.child(entry.id, name));
-    if (atom !== null) {
-      // The page is full, and this one shows there is more below it.
-      if (versions.length === page.limit || (versions.length > 0 && bytes + weight(atom) > PAGE_BYTES)) {
-        next = last;
-        break;
-      }
-      bytes += weight(atom);
-      versions.push(shownVersion(atom));
-    }
-    last = name;
+    bytes += weight(atom);
+    versions.push(shownVersion(atom, { yanked: held.yanked.has(name), withdrawn: held.withdrawn.has(name) }));
   }
-  return answer({ scope: shownScope(kernel, asker, scope), entry: shownEntry(kernel, asker, entry), versions, next });
+  return answer({ scope: shownScope(kernel, asker, scope), entry: shownEntry(entry), versions, next });
 }
 
 /** `GET /api/v1/registry/@scope/name`: `{ scope, entry, versions, next }`. */
 export function seeEntry(at: Registry): Handler {
   return (req, params) => {
     const asker = at.askerOf(req);
-    const { scope, name } = namedBy(params);
+    namedBy(params);
     const page = pageOf(req);
     return at.kernel.reading(() => {
-      const place = placeOf(at.kernel, scope, name);
-      const entry = readable(at.kernel, asker, place.entry);
-      if (entry === null) throw notFound();
-      return listed(at.kernel, asker, place.scope!, entry, page);
+      const { scope, entry } = entryOf(at.kernel, asker, params);
+      return listed(at.kernel, asker, scope, entry, page);
     });
   };
 }
 
-/** G14: the version a number names, taken back or withdrawn or not; or the highest a range gives that is neither. */
-function found(kernel: Kernel, asker: Asker, entry: Atom, what: string): Atom {
-  if (readVersion(what) !== null) {
-    const exact = readable(kernel, asker, kernel.child(entry.id, what));
-    if (exact === null) throw notFound();
-    return exact;
+/**
+ * G14: the version a number names, taken back or withdrawn or not; or the highest a range
+ * gives that is neither. Which versions there are, and which are taken back or withdrawn,
+ * is read from names alone: one version is read, the one that is answered.
+ */
+function found(kernel: Kernel, entry: Atom, what: string): Atom {
+  let name: string | undefined = what;
+  if (readVersion(what) === null) {
+    const range = readRange(what)!;
+    const held = heldBy(kernel, entry.id);
+    name = held.versions.find(({ name, version }) => satisfies(version, range) && !held.yanked.has(name) && !held.withdrawn.has(name))?.name;
   }
-  const range = readRange(what)!;
-  for (const { name, version } of versionsOf(kernel, entry.id)) {
-    if (!satisfies(version, range)) continue;
-    // G11: a version that may not be got is not there: a range does not give it.
-    const atom = readable(kernel, asker, kernel.child(entry.id, name));
-    if (atom !== null && atom.doc.yanked !== true && atom.doc.withdrawn !== true) return atom;
-  }
-  throw notFound();
+  const version = name === undefined ? null : kernel.child(entry.id, name);
+  if (version === null) throw new AtomError("atom.not_found");
+  return version;
 }
 
 /** `GET /api/v1/registry/@scope/name/<version or range>`: `{ scope, entry, version }`. */
 export function seeVersion(at: Registry): Handler {
   return (req, params) => {
     const asker = at.askerOf(req);
-    const { scope, name } = namedBy(params);
+    namedBy(params);
     const what = params.what!;
     if (readVersion(what) === null && readRange(what) === null) throw new AtomError("input.invalid", "a version or a range");
     return at.kernel.reading(() => {
-      const place = placeOf(at.kernel, scope, name);
-      // W3: a name that is not there costs the asking one that is there costs.
-      if (place.entry === null) {
-        readable(at.kernel, asker, null);
-        throw notFound();
-      }
-      return answer(shownWhole(at.kernel, asker, place.scope!, place.entry, found(at.kernel, asker, place.entry, what)));
+      const { scope, entry } = entryOf(at.kernel, asker, params);
+      return answer(shownWhole(at.kernel, asker, scope, entry, found(at.kernel, entry, what)));
     });
   };
 }

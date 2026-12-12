@@ -27,7 +27,7 @@ inside it. It is written for [Bun](https://bun.com), on what Bun brings and noth
 ```sh
 bun install    # types for the editor and the type check; Atom itself has no dependencies
 ATOM_STORE=./atom.db bun run start   # Atom on http://localhost:4280
-bun try/local.ts ./try    # an Atom to try things against: an administrator and a token in ./try
+bun try/local.ts ~/atom-try   # an Atom to try things against: an administrator and a token in that folder
 bun test                  # the contract, against the kernel and the server
 bun run typecheck
 bun bench/targets.ts      # the kernel against its speed targets, with a million atoms

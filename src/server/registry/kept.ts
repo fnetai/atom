@@ -6,13 +6,22 @@ import { AtomError, type Atom } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
 import type { Asker } from "../asker";
 import { isAdministrator } from "../store/users";
-import { inRegistry, REGISTRY, SCOPE } from "./places";
+import { belowAnEntry, inRegistry, REGISTRY, SCOPE } from "./places";
 
 const GRANT_TO_USER = "atom.rbac.user";
 
 /** G22: a request about atoms makes, changes, moves and removes nothing at or below `registry`. */
 export function keptInRegistry(kernel: Kernel, atom: Atom | null): void {
   if (inRegistry(kernel, atom)) throw new AtomError("atom.kept", "the registry: what is there is what was published");
+}
+
+/**
+ * G9: a version has no grant list of its own, and neither has a mark beside it: who may get
+ * an entry may get its versions, so that what an entry holds is known from the entry alone.
+ * `governed` is the atom a new grant list is named for.
+ */
+export function keptList(kernel: Kernel, governed: Atom): void {
+  if (belowAnEntry(kernel, governed)) throw new AtomError("grant.fixed", "a version of the registry has no grant list of its own");
 }
 
 /**

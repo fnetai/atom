@@ -4,46 +4,43 @@ import type { Atom, JsonObject } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
 import type { Asker } from "../asker";
 import { readable } from "../atoms";
+import { marked } from "./places";
 
-/** G4: what Atom sets in a version's doc, and a `doc` may not hold. */
-export const SET_BY_ATOM = ["name", "type", "files", "yanked", "withdrawn"] as const;
-/** G4: nor may it mark the version as a system atom. */
-export const RESERVED = [...SET_BY_ATOM, "system"] as const;
+/** G4: what Atom sets in a version's doc. */
+export const SET_BY_ATOM = ["name", "type", "files"] as const;
+/** G4: what a `doc` may not hold: what Atom sets, what it answers of a version beside its doc (G12), and the mark of a system atom. */
+export const RESERVED = [...SET_BY_ATOM, "yanked", "withdrawn", "system"] as const;
 
-/** Of a scope or an entry that the one who asks may not get, its name and nothing else. */
-function seen(kernel: Kernel, asker: Asker, atom: Atom): boolean {
-  return readable(kernel, asker, atom) !== null;
-}
-
+/** Of a scope that the one who asks may not get, its name and nothing else. */
 export function shownScope(kernel: Kernel, asker: Asker, scope: Atom): JsonObject {
-  return seen(kernel, asker, scope) ? { id: scope.id, name: scope.name } : { name: scope.name };
+  return readable(kernel, asker, scope) !== null ? { id: scope.id, name: scope.name } : { name: scope.name };
 }
 
-export function shownEntry(kernel: Kernel, asker: Asker, entry: Atom): JsonObject {
-  return seen(kernel, asker, entry) ? { id: entry.id, name: entry.name, kind: entry.type } : { name: entry.name };
+export function shownEntry(entry: Atom): JsonObject {
+  return { id: entry.id, name: entry.name, kind: entry.type };
 }
 
 /** A version's `doc` as it was published: without what Atom set. */
 export function publishedDoc(version: Atom): JsonObject {
-  const doc: JsonObject = {};
-  for (const [key, value] of Object.entries(version.doc)) if (!(SET_BY_ATOM as readonly string[]).includes(key)) doc[key] = value;
-  return doc;
+  // Made of its entries, not set key by key: a key named `__proto__` is a key as any other.
+  return Object.fromEntries(Object.entries(version.doc).filter(([key]) => !(SET_BY_ATOM as readonly string[]).includes(key)));
 }
 
-export function shownVersion(version: Atom): JsonObject {
+export function shownVersion(version: Atom, marks: { yanked: boolean; withdrawn: boolean }): JsonObject {
   return {
     id: version.id,
     version: version.name,
     doc: publishedDoc(version),
     files: (version.doc.files ?? {}) as JsonObject,
-    yanked: version.doc.yanked === true,
-    withdrawn: version.doc.withdrawn === true,
+    yanked: marks.yanked,
+    withdrawn: marks.withdrawn,
     published_at: version.created_at,
     published_by: version.created_by,
   };
 }
 
-/** G4, G6, G14, G15: a version with its scope and its entry. */
+/** G4, G6, G14, G15: a version with its scope and its entry, and its marks as they are now. */
 export function shownWhole(kernel: Kernel, asker: Asker, scope: Atom, entry: Atom, version: Atom): JsonObject {
-  return { scope: shownScope(kernel, asker, scope), entry: shownEntry(kernel, asker, entry), version: shownVersion(version) };
+  const marks = { yanked: marked(kernel, entry.id, "yanked", version.name), withdrawn: marked(kernel, entry.id, "withdrawn", version.name) };
+  return { scope: shownScope(kernel, asker, scope), entry: shownEntry(entry), version: shownVersion(version, marks) };
 }

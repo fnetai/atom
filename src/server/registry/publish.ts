@@ -4,14 +4,12 @@
 
 import { AtomError, type Atom, type JsonObject } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
-import { readDoc } from "../../kernel/rules";
 import type { Asker } from "../asker";
-import { readable } from "../atoms";
 import { ATOM_BODY_LIMIT, bodyOf, changing, mayDo, need } from "../changes";
 import { answer, type Handler, type Params } from "../serve";
 import { typesOnPublish } from "../types/check";
-import { changedBy, namedBy, objectOr, onlyKeys, signedIn, versionBy, type Registry } from "./asked";
-import { heldBy, isKind, placeOf, VERSIONS_AT_MOST, type Place } from "./places";
+import { changedBy, intoOf, namedBy, objectOr, onlyKeys, signedIn, versionBy, type Into, type Registry } from "./asked";
+import { heldBy, isKind, placeOf, VERSIONS_AT_MOST } from "./places";
 import { alikeTaken, newScope } from "./scope";
 import { publishedDoc, RESERVED, shownWhole } from "./shown";
 
@@ -51,45 +49,46 @@ function samePublish(entry: Atom, version: Atom, said: Publish): boolean {
 }
 
 /** G5: the kind a version is published as: the entry's, or the one said for a new entry; a kind that is one (G2). */
-function kindOf(kernel: Kernel, place: Place, said: Publish): string {
+function kindOf(kernel: Kernel, entry: Atom | null, said: Publish): string {
   if (said.kind !== null && !isKind(kernel, said.kind)) throw new AtomError("registry.kind_unknown");
-  if (place.entry === null) {
+  if (entry === null) {
     if (said.kind === null) throw new AtomError("input.invalid", "kind: the first version of a name says its kind");
     return said.kind;
   }
-  if (said.kind !== null && said.kind !== place.entry.type) throw new AtomError("registry.kind_mismatch");
+  if (said.kind !== null && said.kind !== entry.type) throw new AtomError("registry.kind_mismatch");
   // G23: a kind whose type stopped being one has nothing new published of it.
-  if (!isKind(kernel, place.entry.type)) throw new AtomError("registry.kind_unknown");
-  return place.entry.type;
+  if (!isKind(kernel, entry.type)) throw new AtomError("registry.kind_unknown");
+  return entry.type;
 }
 
 /** G7: what is asked of a publish, in its order; then the atoms are made. */
 function published(kernel: Kernel, asker: Asker, said: Publish): Response {
-  const place = placeOf(kernel, said.scope, said.name, said.version);
+  const place = placeOf(kernel, said.scope, said.name);
   // W3, W4, G8: who may publish is who may get, and create in, the atom the first new one is
-  // made in: `registry` for a new scope, the scope for a new entry, the entry for a new version.
-  const into = need(kernel, asker, place.entry ?? place.scope ?? place.registry);
+  // made in: `registry` for a new scope, the scope for a new entry, the entry for a new
+  // version. What is there and may not be got is asked as what is not there.
+  const at: Into = intoOf(kernel, asker, place);
+  need(kernel, asker, at.into);
   signedIn(asker);
-  mayDo(kernel, asker, "atom.create", into);
-  // G6: the same publish again, by one who may get the version; anyone else goes on to `version.exists`.
-  if (place.version !== null && readable(kernel, asker, place.version) !== null && samePublish(place.entry!, place.version, said)) {
-    return answer(shownWhole(kernel, asker, place.scope!, place.entry!, place.version));
-  }
-  const kind = kindOf(kernel, place, said);
+  mayDo(kernel, asker, "atom.create", at.into);
+  // G6: the same publish again: who may publish into an entry may get its versions (G9).
+  const version = at.entry === null ? null : kernel.child(at.entry.id, said.version);
+  if (version !== null && samePublish(at.entry!, version, said)) return answer(shownWhole(kernel, asker, at.scope!, at.entry!, version));
+  const kind = kindOf(kernel, at.entry, said);
   // G17: a digest names an archive the same user sent for this name; none can be sent yet.
   if (Object.keys(said.files).length > 0) throw new AtomError("files.unknown");
-  const doc: JsonObject = { ...said.doc, name: said.version, type: `${kind}.version`, files: {}, yanked: false, withdrawn: false };
-  readDoc(doc);
+  const doc: JsonObject = { ...said.doc, name: said.version, type: `${kind}.version`, files: {} };
+  // G2, R13: what the kind's type says of the doc, and what a doc of an atom may be.
   typesOnPublish(kernel, doc);
-  // What is there, last.
-  if (place.scope === null && alikeTaken(kernel, said.scope)) throw new AtomError("atom.name_taken");
-  if (place.version !== null) throw new AtomError("version.exists");
-  if (place.entry !== null && heldBy(kernel, place.entry.id, VERSIONS_AT_MOST) >= VERSIONS_AT_MOST) throw new AtomError("atom.too_many");
+  // What is there, last: a scope or an entry that may not be got, a look-alike scope, the version, a full entry.
+  if (at.taken || (place.scope === null && alikeTaken(kernel, said.scope))) throw new AtomError("atom.name_taken");
+  if (version !== null) throw new AtomError("version.exists");
+  if (at.entry !== null && heldBy(kernel, at.entry.id).versions.length >= VERSIONS_AT_MOST) throw new AtomError("atom.too_many");
 
-  const scope = place.scope ?? newScope(kernel, asker, place.registry, said.scope);
-  const entry = place.entry ?? kernel.create({ parent_id: scope.id, doc: { name: said.name, type: kind } }, asker.user);
-  const version = kernel.create({ parent_id: entry.id, doc }, asker.user);
-  return answer(shownWhole(kernel, asker, scope, entry, version), 201);
+  const scope = at.scope ?? newScope(kernel, asker, place.registry, said.scope);
+  const entry = at.entry ?? kernel.create({ parent_id: scope.id, doc: { name: said.name, type: kind } }, asker.user);
+  const made = kernel.create({ parent_id: entry.id, doc }, asker.user);
+  return answer(shownWhole(kernel, asker, scope, entry, made), 201);
 }
 
 /** `PUT /api/v1/registry/@scope/name/<version>` with `{ kind?, doc?, files? }`. */

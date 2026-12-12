@@ -62,7 +62,7 @@ queries:
 | | Today |
 | --- | --- |
 | The contract: record, hierarchy, permissions, snapshot, types, as rules with tests | exists: 63 rules; the 29 taken from the old Atom pass against it |
-| The seed: the system atoms every Atom starts with (`seed/system.yaml`) | exists: taken from the old Atom, with what step 2 rests on (the folders and settings of signing in) |
+| The seed: the atoms every Atom starts with (`seed/system.yaml`) | exists: taken from the old Atom, with what step 2 rests on (the folders and settings of signing in) and what step 4 does (the root of the registry, its types, `role/publisher`), and without the old layout of the registry |
 | The oracle: the old Atom, to ask what it did | exists |
 | The kernel: atoms, hierarchy, move, the seed, permissions, on a store in the process (`src/kernel/`) | exists; all 63 rules pass on it, on macOS and on Linux, and the targets are met with a million atoms (`how-is-the-kernel-made.md`) |
 | The server: start settings, the key of the installation, where it listens and whom it answers, `/health` (`src/server/`) | exists: A37, A40, A41, A45, A47, A52, W5, W13, W19 and W22 pass on it, and A42 and A43 as far as the server alone goes (the rest in the rows of sign-in below), on macOS and on Linux (`how-do-i-start-atom.md`) |

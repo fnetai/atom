@@ -35,6 +35,10 @@ queries:
   - "Is the registry built?"
   - "Can I publish to Atom yet?"
   - "Can a version have files yet?"
+  - "Why is my registry request a 500?"
+  - "store.failed: the store has no registry"
+  - "What is role/publisher?"
+  - "How do I let someone else make scopes?"
   - "Why tgz and not zip?"
 
   # Noun/keyword phrases
@@ -92,6 +96,7 @@ registry                    (registry)             urn registry
     login                   (fnet.flow)            a kind: a type that extends registry.entry
       1.2.3                 (fnet.flow.version)    extends registry.version; files: { build: sha256-… }
       1.3.0-rc.1            (fnet.flow.version)
+      yanked:1.2.3          (registry.mark)        1.2.3 was taken back: said beside it, the version as it was
 ```
 
 Three things make it what it is:
@@ -106,7 +111,7 @@ Three things make it what it is:
   kind of thing to publish is two type atoms an administrator makes, and what a version of it
   has to say is what its type says. The registry's code knows no kind by name.
 - **A version is whole or not there.** It is made in one request, with its files already in
-  Atom, and never changed after. Its files are named by what they are, a SHA-256, so the same
+  Atom, and never changed after: that it was taken back is a mark beside it. Its files are named by what they are, a SHA-256, so the same
   bytes are the same name everywhere and what was published can be checked by anyone.
 
 ## What a client does
@@ -114,13 +119,13 @@ Three things make it what it is:
 ```text
 GET  /api/v1/me                                            whose token this is (W15)
 GET  /api/v1/registry/@acme/login/can                      { publish: true }: may it publish here
-PUT  /api/v1/registry/@acme/login/files/sha256-<hex>       the archive, as it is        → { digest, size, count }
+PUT  /api/v1/registry/@acme/login/files/sha256-<hex>       the archive, as it is        → { digest, size, count }   (not built)
 PUT  /api/v1/registry/@acme/login/1.2.3                    { kind, doc, files: { build: "sha256-<hex>" } }
                                                                                         → 201 { scope, entry, version }
 
 GET  /api/v1/registry/@acme/login                          the entry and its versions, highest first
 GET  /api/v1/registry/@acme/login/%5E1.2                   the highest version in a range (^1.2)
-GET  /api/v1/registry/@acme/login/1.2.3/files/build        the archive
+GET  /api/v1/registry/@acme/login/1.2.3/files/build        the archive                                              (not built)
 ```
 
 With `Authorization: Bearer atom_…` and nothing else: no login, no session to keep, no path
@@ -141,28 +146,28 @@ with the version that is there (G6).
 
 | Rule | |
 | --- | --- |
-| G4 | **Publishing is one request, and whole.** `PUT /api/v1/registry/@scope/name/<version>` with a JSON body of at most 2.5 MiB, `{ kind?, doc?, files? }` and nothing else, makes the scope when it is not there, the entry when it is not there, and the version, in one transaction: refused, it leaves nothing. `doc` is an object, what the version says of itself; `files` is `{ build: "sha256-<hex>" }`, an archive sent before (G16). The version's atom is named by the version, of the type `<kind>.version`, and its doc is `doc` with `name`, `type`, `files` (G12), `yanked: false` and `withdrawn: false` that Atom sets: a `doc` that holds one of those, or `system`, is `input.invalid`. It answers `201` with `{ scope, entry, version }` (G12). A scope alone is made by `PUT /api/v1/registry/@scope`, answered `201 { scope }`, or `200` when it is there and may be got. |
+| G4 | **Publishing is one request, and whole.** `PUT /api/v1/registry/@scope/name/<version>` with a JSON body of at most 2.5 MiB, `{ kind?, doc?, files? }` and nothing else, makes the scope when it is not there, the entry when it is not there, and the version, in one transaction: refused, it leaves nothing. `doc` is an object, what the version says of itself; `files` is `{ build: "sha256-<hex>" }`, an archive sent before (G16). The version's atom is named by the version, of the type `<kind>.version`, and its doc is `doc` with `name`, `type` and `files` (G12) that Atom sets; it is never changed after (G15). A `doc` that holds one of those, or `yanked`, `withdrawn` or `system`, is `input.invalid`. It answers `201` with `{ scope, entry, version }` (G12). A scope alone is made by `PUT /api/v1/registry/@scope`, which has no body (one that is sent is not read), answered `201 { scope }`, or `200` when it is there and may be got. |
 | G5 | **An entry keeps its kind, and has at most ten thousand versions.** The first version says the kind and makes the entry of it: without `kind` it is `input.invalid`. A later one may leave `kind` out, and one that says another is `409 registry.kind_mismatch`. One version more than ten thousand is `atom.too_many`. |
-| G6 | **A version is published once, and the same publish may be sent again.** Publishing a version that is there, by one who may get it, with the same kind or none, a `doc` equal as JSON values (the keys of an object in any order, a list in its order) and the same `files`, answers `200` with `{ scope, entry, version }` as they are now, and changes nothing: a client that lost the answer asks again, an hour later too, as the archives a version holds need not be waiting (G17). This is asked after who may and before anything else of what is there (G7). Publishing it with anything else, or by one who may not get it, is `409 version.exists`, in its place in G7's order. A version's doc, files, name and place never change after, but for being taken back or withdrawn (G15). |
-| G7 | **What a registry request is, is asked first; what is there, last.** In W2's order: a name, a version, a range or a body that is not one (`input.invalid`), and a body or an archive too long (W9, G19), first; then what may be seen (`404`, W3), and the permissions (`403`, W4); then, of an upload, whether it may come now (`files.busy`, `files.no_space`); then the same publish sent again (G6); then the kind (`registry.kind_unknown`, `registry.kind_mismatch`), the archive (`files.unknown`) and what the kind's type says (`type.refused`); and what is there last: a scope that is another's look-alike (`atom.name_taken`, G1), a version that is there (`version.exists`), an entry that is full (`atom.too_many`, G5). So no refusal tells one who may not see an entry that it, its kind or a version of it is there. Who may publish into an entry learns from `version.exists` that a number is taken, also by a version they may not see, as W6 accepts of names. |
+| G6 | **A version is published once, and the same publish may be sent again.** Publishing a version that is there with the same kind or none, a `doc` equal as JSON values (the keys of an object in any order, a list in its order) and the same `files`, answers `200` with `{ scope, entry, version }` as they are now, and changes nothing: a client that lost the answer asks again, an hour later too, as the archives a version holds need not be waiting (G17). This is asked after who may and before anything else of what is there (G7). Publishing it with anything else is `409 version.exists`, in its place in G7's order: what comes before it there is answered first, so another kind is `registry.kind_mismatch` and files that are not waiting `files.unknown`. A version's atom, its doc, files, name and place, never changes after: that it was taken back or withdrawn is said beside it (G15). |
+| G7 | **What a registry request is, is asked first; what is there, last.** In W2's order: a name, a version, a range or a body that is not one (`input.invalid`), and a body or an archive too long (W9, G19), first; then what may be seen (`404`, W3), and the permissions (`403`, W4); then, of an upload, whether it may come now (`files.busy`, `files.no_space`); then the same publish sent again (G6); then the kind (`registry.kind_unknown`, `registry.kind_mismatch`, and a first version that says none: `input.invalid` here and not first, as whether a name is there is not said to who may not see it), the archive (`files.unknown`), and what the kind's type says (`type.refused`) with what a doc of an atom may be (R13: `atom.too_large` for one of more than a mebibyte or nested too deep); and what is there last: a scope or an entry of that name that the one who asks may not get, and a scope that is another's look-alike (`atom.name_taken`, G1), a version that is there (`version.exists`), an entry that is full (`atom.too_many`, G5). A scope or an entry that is there and may not be got is asked as one that is not there: what may be seen and the permissions are asked of the atom above it, as of a new name, so one who may not create there is answered what a new name would answer, and only who may is told, last, that the name is taken, as W6 accepts of names. So no refusal tells one who may not see an entry that it, its kind or a version of it is there. |
 
 ### Who may
 
 | Rule | |
 | --- | --- |
-| G8 | **Who may publish is who may create there.** A new scope asks `atom.create` on `registry`; a new entry, on its scope; a new version, on its entry; each with `atom.get` there too (W3). `registry` is no system atom, and neither is what the registry makes, so these are asked as they are named (P18). The seed gives `registry` to the administrators alone, and has a role that holds `atom.create` and `atom.get` and nothing else (`role/publisher`): who else may make a scope is a grant of that role on `registry`, which is data, and gives neither sharing `registry` nor anything in a scope another made. Only one who is signed in, or a token, publishes or sends an archive: the guest does not, whatever it is granted. Who may make scopes learns, by trying, which scope names are taken, as names are not secrets (W6). |
-| G9 | **Whoever makes a scope owns it.** The owner is the user who asks: the user of the session, or of the token. The scope gets a grant list with that user as owner, and the administrators as owners (W21), in the transaction that makes it. Its entries and versions are governed by that list (P21) until one is given a list of its own. A scope's grant list stays while the scope does: removing it is `grant.fixed`, so that a scope never falls back to what `registry` grants. The grant of the user who made the scope, in the scope's list, is changed or removed only by a member of the administrators (`grant.fixed` to anyone else): whom an owner lets share a scope does not take the owner's grant out of the scope's list. A list made for an entry or a version below it decides for that one alone (P4), and need not name the owner. |
+| G8 | **Who may publish is who may create there.** A new scope asks `atom.create` on `registry`; a new entry, on its scope; a new version, on its entry; each with `atom.get` there too (W3), and of that one atom alone: what lies above it need not be seen, so one granted on an entry publishes into it. `registry` is no system atom, and neither is what the registry makes, so these are asked as they are named (P18). The seed gives `registry` to the administrators alone, and has a role that holds `atom.create` and `atom.get` and nothing else (`role/publisher`): who else may make a scope is a grant of that role on `registry`, which is data, and gives neither sharing `registry` nor anything in a scope another made. Only one who is signed in, or a token, publishes or sends an archive: the guest does not, whatever it is granted. Who may make scopes learns, by trying, which scope names are taken, as names are not secrets (W6). |
+| G9 | **Whoever makes a scope owns it.** The owner is the user who asks: the user of the session, or of the token. The scope gets a grant list with that user as owner, and the administrators as owners (W21), in the transaction that makes it. Its entries and their versions are governed by that list (P21) until an entry is given a list of its own. A version has none of its own, and neither has a mark beside it (G15): making one is `grant.fixed`. So who may get an entry may get its versions, all of them, and what an entry holds is known from the entry alone. A scope's grant list stays while the scope does: removing it is `grant.fixed`, so that a scope never falls back to what `registry` grants. The grant of the user who made the scope, in the scope's list, is changed or removed only by a member of the administrators (`grant.fixed` to anyone else): whom an owner lets share a scope does not take the owner's grant out of the scope's list. A list made for an entry below it decides for that entry alone (P4), and need not name the owner. |
 | G10 | **A program publishes with a token bound to its scope.** A token bound to a scope, with `atom.create` and `atom.get`, publishes into that scope; outside it, it reaches nothing (`404 atom.not_found`, A33), and so makes no scope. A scope is made by a person, or by a token bound to `registry` or to nothing, which is as much as its user is there. |
-| G11 | **Reading asks `atom.get`.** A version that may not be got is not there (`404 atom.not_found`, W3): no list holds it, no range gives it or counts it. A package is public when `unauthenticated` is granted on it (A2). `GET /api/v1/registry/@scope/name/can` answers `{ publish }`: whether the one who asks could publish a new version of that name now, the scope and the entry made on the way when they are not there. It asks no permission, and is refused neither as unseen (W3) nor as not allowed (W4): the guest is answered `{ publish: false }`. It tells what trying to publish would tell (G7, G8), and nothing more. |
+| G11 | **Reading asks `atom.get` on the entry.** An entry that may not be got is not there, and neither is any version of it (`404 atom.not_found`, W3), answered at the cost of one that is not there, however many versions it has. A package is public when `unauthenticated` is granted on it (A2). `GET /api/v1/registry/@scope/name/can` answers `{ publish }`: whether the one who asks could publish a new version of that name now, the scope and the entry made on the way when they are not there. It asks no permission, and is refused neither as unseen (W3) nor as not allowed (W4): the guest is answered `{ publish: false }`. It tells what trying to publish would tell (G7, G8), and nothing more. |
 
 ### Reading
 
 | Rule | |
 | --- | --- |
-| G12 | **What is answered of a scope, an entry and a version.** A scope is `{ id, name }`; an entry `{ id, name, kind }`; a version `{ id, version, doc, files, yanked, withdrawn, published_at, published_by }`: `doc` as it was published, `files` as `{ build: { digest, size, count } }` or `{}`, when it was made and the id of who made it. Who published is shown to whoever may read the version, the guest too when the package is public, as an atom says who made it (R1). Of a scope or an entry that the one who asks may not get, its `name` and nothing else. |
-| G13 | **An entry answers its versions, highest first.** `GET /api/v1/registry/@scope/name` answers `{ scope, entry, versions, next }`: its versions in the order of precedence of semantic versions, the highest first, each as G12 says. It asks `atom.get` on the entry. `?limit=` is 1 to 100, 20 unless said, and anything else `input.invalid`; a page holds at most what a page of atoms does (H19), and an answer looks at a thousand versions at most before it answers with what it has, as a list of atoms does (P11); `?after=<version>` begins below that version, whether or not it is there, and one that is no version (G3) is `input.invalid`; `next` is the version to ask after, which need not be one that was given, or null. |
-| G14 | **A range gives the highest version that satisfies it.** `GET /api/v1/registry/@scope/name/<what>` answers `{ scope, entry, version }`. `<what>` is one part of the path, percent-encoded (`%3E%3D1.2.0%20%3C2.0.0` for `>=1.2.0 <2.0.0`); it is never `files` or `can`, which are requests of their own. A `<what>` that is a version (G3) reads that version, taken back or withdrawn or not. Any other is a range, of at most 256 bytes: at most 16 sets joined by `\|\|`, which may have one space on each side; a set is one or more comparisons with one space between two; a comparison is a version, whole or partial (`1.2.3`, `1.2`, `1`, with `x` or `*` for a part left open), after nothing or one of `=`, `<`, `<=`, `>`, `>=`, `^`, `~`, with no space between them, read as npm reads them. No other space, no `v`, no build part, no `-` between two versions, no `~>`. A prerelease is given only by a range that names a prerelease of the same `x.y.z`. A range gives no version that is taken back or withdrawn. Text that is neither a version nor such a range is `input.invalid`: Atom reads and judges a range itself, as the platform's reader takes what it cannot read for a range that everything satisfies. No version that satisfies: `404 atom.not_found`. |
-| G15 | **A version is taken back, or withdrawn; never removed.** `PUT /api/v1/registry/@scope/name/<version>/yanked` with `{ yanked: true }` or `false`, asking `atom.edit` on the version, changes `yanked` alone and answers `{ scope, entry, version }`; said again, it changes nothing. A version taken back is still read by its number, so what was built with it still builds. `PUT …/<version>/withdrawn` with `{ withdrawn: true }` is for what should never have been published. It is asked of a member of the administrators and of nobody else, whatever is granted: in a session, or by a token of such a member that names `atom.delete` and reaches the version (A33). Anyone else who may get the version is `403 permission.denied`. The version stays, `withdrawn`, and still says what it held; its archives are its no more, and go as G21 says: bytes that another version names too stay for that version, until it is withdrawn too. Reading its files is `410 files.withdrawn`, and its number is never published again. It is not undone: `{ withdrawn: false }` is `input.invalid`; said again, it changes nothing and answers the version. |
+| G12 | **What is answered of a scope, an entry and a version.** A scope is `{ id, name }`; an entry `{ id, name, kind }`; a version `{ id, version, doc, files, yanked, withdrawn, published_at, published_by }`: `doc` as it was published, `files` as `{ build: { digest, size, count } }` or `{}`, when it was made and the id of who made it. Who published is shown to whoever may read the version, the guest too when the package is public, as an atom says who made it (R1). Of a scope that the one who asks may not get (an entry is got by a grant list of its own), its `name` and nothing else. |
+| G13 | **An entry answers its versions, highest first.** `GET /api/v1/registry/@scope/name` answers `{ scope, entry, versions, next }`: its versions in the order of precedence of semantic versions, the highest first, each as G12 says. It asks `atom.get` on the entry. `?limit=` is 1 to 100, 20 unless said, and anything else `input.invalid`; a page holds at most what a page of atoms does (H19), and only the versions of the page are read; `?after=<version>` begins below that version, whether or not it is there, and one that is no version (G3) is `input.invalid`; `next` is the last version given when more follow, or null. |
+| G14 | **A range gives the highest version that satisfies it.** `GET /api/v1/registry/@scope/name/<what>` answers `{ scope, entry, version }`. `<what>` is one part of the path, percent-encoded (`%3E%3D1.2.0%20%3C2.0.0` for `>=1.2.0 <2.0.0`); it is never `files` or `can`, which are requests of their own. A `<what>` that is a version (G3) reads that version, taken back or withdrawn or not. Any other is a range, of at most 256 bytes: at most 16 sets joined by `\|\|`, which may have one space on each side; a set is one or more comparisons with one space between two; a comparison is a version, whole or partial (`1.2.3`, `1.2`, `1`, with `x` or `*` for a part left open), after nothing or one of `=`, `<`, `<=`, `>`, `>=`, `^`, `~`, with no space between them, read as npm reads them, but for two things: a range of several sets is what its sets give together, also when one of them is `*` (npm reads the whole as `*` then, and gives fewer prereleases than its sets do), and the numbers of a prerelease are ordered exactly however long (npm takes two past 2^53 for equal). No other space, no `v`, no build part, no `-` between two versions, no `~>`. A prerelease is given only by a range that names a prerelease of the same `x.y.z`. A range gives no version that is taken back or withdrawn. Text that is neither a version nor such a range is `input.invalid`: Atom reads and judges a range itself, as the platform's reader takes what it cannot read for a range that everything satisfies. No version that satisfies: `404 atom.not_found`. Which versions there are, and which are taken back or withdrawn, is read from the names of the entry's children alone (H20, G15): a range read reads one version, the one it answers, however many the entry has. |
+| G15 | **A version is taken back, or withdrawn; never removed, and never changed.** Each is a mark beside the version: an atom of the type `registry.mark` under the entry, named `yanked:<version>` or `withdrawn:<version>`, made by who did it; the version's own atom stays as it was published. `PUT /api/v1/registry/@scope/name/<version>/yanked` with `{ yanked: true }` or `false`, asking `atom.edit` on the version, of one who is not the guest (G8), makes the mark or removes it and answers `{ scope, entry, version }`; said again, it changes nothing. A version taken back is still read by its number, so what was built with it still builds. `PUT …/<version>/withdrawn` with `{ withdrawn: true }` is for what should never have been published. It is asked of a member of the administrators and of nobody else, whatever is granted: in a session, or by a token of such a member that names `atom.delete` and reaches the version (A33). Anyone else who may get the entry is `403 permission.denied`. The version stays, and still says what it held; its archives are its no more, and go as G21 says: bytes that another version names too stay for that version, until it is withdrawn too. Reading its files is `410 files.withdrawn`, and its number is never published again. It answers `{ scope, entry, version }`, and is not undone: its mark is never removed, and `{ withdrawn: false }` is `input.invalid`; said again, it changes nothing and answers the same. |
 
 ### Files
 
@@ -179,7 +184,7 @@ with the version that is there (G6).
 
 | Rule | |
 | --- | --- |
-| G22 | **The registry's atoms are read as any atoms, and changed only by the registry.** A scope, an entry and a version are read by the requests about atoms, listed and shared as any atom is, a grant list for one made as W16 says. A request about atoms that would make, change or remove an atom at or below `registry`, or move one from there or to there, is `409 atom.kept`: what is there is what was published. |
+| G22 | **The registry's atoms are read as any atoms, and changed only by the registry.** A scope, an entry, a version and a mark are read by the requests about atoms and listed as any atom is; a scope and an entry are shared as any atom is, a grant list for one made as W16 says (a version and a mark are got with their entry, G9). A request about atoms that would make, change or remove an atom at or below `registry`, or move one from there or to there, is `409 atom.kept`: what is there is what was published. |
 | G23 | **The registry's types are Atom's own.** `registry`, `registry.scope`, `registry.entry`, `registry.version`, and the seed's kinds with their version types, have urns of `type/` and are kept as T11 says. A kind whose type stops extending `registry.entry` is no kind any more (G2): nothing new is published of it, and what was published is still read. |
 
 ## The failures it adds
@@ -188,7 +193,7 @@ with the version that is there (G6).
 
 | Name | When | Status |
 | --- | --- | --- |
-| `version.exists` | publishing a version that is there with another kind, doc or files (G6) | 409 |
+| `version.exists` | publishing a version that is there, when it is not the same publish and nothing before it in G7's order refuses: with another doc, or with other files that are waiting (G6). Another kind is `registry.kind_mismatch`, and files that are not waiting `files.unknown`, which come before it | 409 |
 | `registry.kind_unknown` | a kind that is no kind (G2) | 400 |
 | `registry.kind_mismatch` | another kind than the entry is of (G5) | 409 |
 | `files.unknown` | a new version naming a digest the same user did not send for the same name within the hour (G17) | 400 |
@@ -200,8 +205,9 @@ with the version that is there (G6).
 | `files.no_space` | an upload when the disk of the archives has less room left than the start settings say (G21) | 507 |
 
 And of the names there are: `input.invalid` (G1, G3, G4, G5, G13, G14, G15), `atom.not_found` (G10, G11,
-G14), `atom.name_taken` (G1), `atom.too_many` (G5), `atom.kept` (G22), `grant.fixed` (G9),
-`permission.denied` (G8, G15), `server.failed` (G20), `type.unknown` and `type.refused` (G2).
+G14), `atom.name_taken` (G1, G7), `atom.too_many` (G5), `atom.kept` (G22), `grant.fixed` (G9),
+`permission.denied` (G8, G15), `server.failed` (G20), `type.unknown` and `type.refused` (G2),
+`atom.too_large` (G4, G7) and `store.failed` (a store without `registry`, below).
 
 ## What a version says of itself
 
@@ -226,10 +232,13 @@ which is why `files` is an object.
 
 With what is built, and in their own chapters now:
 
+- W1: a request is also one of the registry's, answered as its chapter says.
 - W2: where the registry's failures come in its order (G7); what Atom keeps gains G9 and G22;
   `can` asks nothing of who asks (G11).
-- W16, W21: removing a scope's grant list, and changing or removing the grant of the user who
+- W16: removing a scope's grant list, and changing or removing the grant of the user who
   made the scope, are `grant.fixed` (G9).
+- W17: `registry` is one of the atoms of the seed that stay, with the grant list the seed
+  gives it.
 - W18: the urns that are Atom's gain `registry` and `registry/`, by which a scope is found
   without its `-`, `.` and `_` (G1).
 - T15: the registry's publish asks the types of a version's doc (G2).
@@ -252,12 +261,14 @@ With the archives, when they are built:
 ## What the seed has for it
 
 - A root `registry` (urn `registry`, type `registry`, one in the store by T7, no system atom),
-  with a grant list that the administrators own.
+  with a grant list that the administrators own, which stays as the seed's other lists do
+  (W17): grants are made and removed in it, and the list itself is not removed.
 - A role `role/publisher` that holds `atom.create` and `atom.get` and nothing else (G8). Of
-  the seed's roles today only `role/owner` holds a permission, and granting that on
+  the seed's other roles only `role/owner` holds a permission, and granting that on
   `registry` would give sharing it too.
 - The types `registry`, `registry.scope` (holds `registry.entry`), `registry.entry` (holds
-  `registry.version`, lies under `registry.scope`) and `registry.version`.
+  `registry.version` and `registry.mark`, lies under `registry.scope`), `registry.version`
+  and `registry.mark` (G15).
 - The five kinds and their version types, as they are named today, extending those, and
   saying nothing of their own of where they lie.
 - The old layout goes from the seed: one service and one scope type for each kind under
@@ -267,7 +278,7 @@ With the archives, when they are built:
 
 The seed is loaded into a store once, when a server first starts on it (A52). A store that
 was started before the seed had the registry keeps the old layout, which nothing reads, and
-has no `registry`: its registry requests are `500 server.failed`, and say so in the log,
+has no `registry`: its registry requests are `500 store.failed`, and the log says the store has no registry,
 until the seed is loaded into it again, for which there is no command yet
 (`open-questions.md`, a newer seed).
 
@@ -279,7 +290,8 @@ until the seed is loaded into it again, for which there is no command yet
 | Removing a version, an entry or a scope | A version taken back still builds what was built with it, and one withdrawn keeps its number from being used again (G15). Removing an entry or a scope whole needs a rule for what its name leaves behind. |
 | Scope names that are kept for Atom | At the start only the administrators make scopes (G8). A list of names nobody may take comes before making scopes is granted to everyone. |
 | How much a scope may keep | The start settings bound one archive (G19), what waits (G17) and the room left on the disk (G21). A bound on all a scope has published comes with the first installation that needs one. |
-| Keeping a scope's owner in the lists below it | An entry or a version given a grant list of its own is governed by that list alone (P4), which need not name the scope's owner; the administrators are in it (W21). G9 keeps the owner in the scope's own list. More comes with being shut out (`open-questions.md`). |
+| A version that some may get and others not | Who may get an entry may get its versions (G9). What an entry holds, and which of its versions a range gives, is then known from the entry and the names of its children, whoever asks and however many there are: a version with a grant list of its own would have to be read to learn who may see it. A version for a few, a private prerelease, is another entry or another scope. |
+| Keeping a scope's owner in the lists below it | An entry given a grant list of its own is governed by that list alone (P4), which need not name the scope's owner; the administrators are in it (W21). G9 keeps the owner in the scope's own list. More comes with being shut out (`open-questions.md`). |
 | What a version needs of other versions | A flow that calls a node names it and a range in its doc; reading them is the client's. Atom can check them when the gateway resolves them (step 5). |
 | A version whose files are served from elsewhere | The old package publish recorded a public address in place of files. A version's doc can say so; nothing reads it yet. |
 | Signing what is published | The digest says the bytes are the bytes; who published is the atom's maker. A signature of the publisher comes when something outside Atom has to trust a version. |

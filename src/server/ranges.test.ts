@@ -8,7 +8,7 @@ import { order, readVersion, writeVersion } from "./registry/versions";
 
 const VERSIONS = [
   "0.0.0", "0.0.1", "0.0.2", "0.1.0", "0.1.5", "0.2.0", "0.2.3", "0.2.4", "0.3.0", "0.9.9", "1.0.0", "1.0.1", "1.1.0", "1.2.0", "1.2.3", "1.2.4", "1.3.0", "1.9.0", "1.10.0", "2.0.0", "2.0.1", "2.1.0", "3.0.0", "10.0.0",
-  "0.0.0-0", "0.0.1-alpha", "0.2.3-beta.2", "0.2.4-0", "0.3.0-0", "1.0.0-0", "1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1",
+  "0.0.0-0", "0.0.0-alpha", "0.0.0-beta.2", "0.0.1-alpha", "0.2.3-beta.2", "0.2.4-0", "0.3.0-0", "1.0.0-0", "1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1",
   "1.2.3-0", "1.2.3-alpha", "1.2.3-beta.2", "1.2.3-rc.1", "1.2.4-0", "1.3.0-0", "1.3.0-rc.1", "2.0.0-0", "2.0.0-alpha", "2.0.0-rc.1", "2.1.0-beta.1", "3.0.0-0",
 ];
 
@@ -20,6 +20,8 @@ const SETS = [
   "^1.2.3 ^1.2.4", ">=2.1.0-beta.1 <3", "^0.0.1-alpha <0.0.2",
   // What a partial version or a caret ends before is the first prerelease of the next: no prerelease of 2.0.0 is below it.
   "<2 >=2.0.0-0", "^1 >=2.0.0-0", "1.x >=2.0.0-0", "~1.2 >=1.3.0-0", "<=1.2 >=1.3.0-0", "^0.2.3 >=0.3.0-0",
+  // "At least 0.0.0" asks nothing: beside a comparator that names a prerelease of 0.0.0 it does not keep it out.
+  ">=0.0.0-alpha *", "^0 0.0.0-beta.2", "<0.0.0-gamma >=0.0", ">=0.0.0-0 x", "0.x >=0.0.0-alpha", "^0.0.0 >=0.0.0-0", ">=0 <0.0.1-0 >=0.0.0-alpha", "~0 >=0.0.0-beta", ">=0.0.0 0.0.0-alpha",
 ];
 const RANGES = [...COMPARISONS, ...SETS, "^1 || ^3", "<1.0.0 || >=2.0.0", "1.2.3||2.0.0", "^0.2.3 || ~1.2.0 || 3", "1.2.3-beta.2 || ^2.0.0-0", "<0.1 || >=1.0.0-alpha <1.0.0 || 10"];
 
@@ -85,6 +87,13 @@ describe("the registry: versions and ranges", () => {
     expect(gives("1.2.3-rc.1")).toEqual(["1.2.3-rc.1"]);
     expect(gives(">=1.0.0 || >=1.3.0-0 <1.3.0")).toContain("1.3.0-rc.1");
     expect(gives(">=1.0.0 || >=1.3.0-0 <1.3.0")).not.toContain("2.0.0-alpha");
+    // Where Atom does not read as npm does. A range of several sets is what its sets give together, also when one is `*`:
+    // npm reads the whole as `*` then, and would not give this prerelease, which the first set alone gives.
+    expect(gives(">=1.3.0-rc.1 <1.3.0 || *")).toContain("1.3.0-rc.1");
+    expect(gives(">=1.3.0-rc.1 <1.3.0")).toEqual(["1.3.0-rc.1"]);
+    // And the numbers of a prerelease are ordered exactly however long: npm takes these two for equal.
+    expect(satisfies(readVersion("1.0.0-9007199254740993")!, readRange("1.0.0-9007199254740992")!)).toBe(false);
+    expect(satisfies(readVersion("1.0.0-9007199254740993")!, readRange(">1.0.0-9007199254740992")!)).toBe(true);
   });
 
   test("G14 a text is a range exactly when Atom reads it", () => {

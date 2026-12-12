@@ -15,7 +15,7 @@ import { readSettings } from "../src/server/settings";
 import { start } from "../src/server/start";
 
 const NAME = "dev@atom.test";
-/** What publishing into the registry and looking after it asks for (G8, G11, G15). */
+/** What publishing into the registry, reading it and taking a version back ask for (G8, G11, G15); withdrawing asks for more. */
 const PERMISSIONS = ["atom.get", "atom.list", "atom.create", "atom.edit"];
 
 const [folderSaid, portSaid = "4280"] = process.argv.slice(2);
@@ -24,6 +24,12 @@ if (folderSaid === undefined || !/^\d{1,5}$/.test(portSaid)) {
   process.exit(2);
 }
 const folder = resolve(folderSaid);
+// The folder holds a key, a password and a token: never one inside the repository, where a commit could take them.
+const repository = resolve(import.meta.dir, "..");
+if (folder === repository || folder.startsWith(`${repository}/`)) {
+  console.error(`atom: ${folder} is inside the repository: give a folder elsewhere, as ~/atom-try`);
+  process.exit(2);
+}
 mkdirSync(folder, { recursive: true, mode: 0o700 });
 const files = { store: join(folder, "atom.db"), key: join(folder, "atom.key"), password: join(folder, "password"), token: join(folder, "token") };
 
@@ -61,11 +67,16 @@ async function setUp(origin: string): Promise<void> {
 
 try {
   const atom = await start(readSettings({ ATOM_STORE: files.store, ATOM_KEY_FILE: files.key, ATOM_PORT: portSaid }), log, { terminal: false });
-  if (!existsSync(files.token)) await setUp(atom.origin);
+  // A store that is set up gives no setup code: without its token file, a token is made by signing in.
+  if (!existsSync(files.token) && existsSync(`${files.store}.setup`)) await setUp(atom.origin);
   console.log(`atom: ${atom.origin}`);
   console.log(`atom: the administrator is ${NAME}; its password is in ${files.password}`);
-  console.log(`atom: a token for programs is in ${files.token}`);
-  console.log(`atom: try it: curl -s -H "Authorization: Bearer $(cat ${files.token})" ${atom.origin}/api/v1/me`);
+  if (existsSync(files.token)) {
+    console.log(`atom: a token for programs is in ${files.token}`);
+    console.log(`atom: try it: curl -s -H "Authorization: Bearer $(cat ${files.token})" ${atom.origin}/api/v1/me`);
+  } else {
+    console.log(`atom: ${files.token} is gone: sign in as the administrator and make a token (POST /api/v1/me/tokens), or start on a new folder`);
+  }
 
   let stopping = false;
   const stop = async () => {

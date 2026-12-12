@@ -9,11 +9,12 @@
 # snapshot loader, and the rules as tests (contract/). A question about a rule can then be
 # answered with the test that checks it.
 #
-# So is the seed (seed/): the system atoms every Atom starts with. A question about a type,
+# So is the seed (seed/): the atoms every Atom starts with. A question about a type,
 # a role or a permission of Atom is answered from the atom that defines it.
 #
-# So are the kernel and the server (src/) and the measurement (bench/): a question about how Atom
-# does something is answered from the code that does it.
+# So are the kernel and the server (src/), the measurement (bench/) and the Atom to try things
+# against (try/): a question about how Atom does something is answered from the code that
+# does it.
 #
 # So are the roles that read a change before it reaches main (.claude/agents/): what each
 # of them looks for is what Atom holds itself to.
@@ -25,6 +26,8 @@ sources:
   - dir: src
     patterns: ["*.ts"]
   - dir: bench
+    patterns: ["*.ts"]
+  - dir: try
     patterns: ["*.ts"]
   - dir: .claude/agents
     patterns: ["*.md"]

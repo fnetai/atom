@@ -1525,6 +1525,7 @@ atoms:
         - type: type
           childs:
             - name: registry.version
+            - name: registry.mark
           parents:
             - name: registry.scope
     urn: type/registry.entry
@@ -1615,4 +1616,19 @@ atoms:
     dependsOn:
       - '141'
       - '14'
+    deferredDependsOn: []
+  - id: '144'
+    parent_id: '2'
+    doc:
+      name: registry.mark
+      type: atom.type
+      system: true
+    config:
+      validations:
+        - type: type
+          parents:
+            - name: registry.entry
+    urn: type/registry.mark
+    dependsOn:
+      - '2'
     deferredDependsOn: []

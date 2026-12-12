@@ -1,6 +1,10 @@
 // G14: a range of versions, read and judged by Atom itself. The platform's reader takes text
 // it cannot read for a range that every version satisfies, so nothing here is left to it: a
-// text is a range exactly when this reads it, and a version satisfies it exactly as npm says.
+// text is a range exactly when this reads it, and a version satisfies it as npm says, but for
+// two things npm does that no reading of a range asks for: a range of several sets is here
+// what its sets give together, also when one of them is `*` (npm then reads the whole as
+// `*`, and gives fewer prereleases than its sets do); and the numbers of a prerelease are
+// ordered exactly however long they are (npm takes two past 2^53 for equal).
 //
 //   range       sets joined by `||`, which may have one space on each side; at most 16
 //   set         one or more comparisons, one space between two
@@ -96,9 +100,16 @@ export function readRange(text: string): Range | null {
       if (read === null) return null;
       comparators.push(...read);
     }
-    range.push(comparators);
+    // As npm reads it: "at least 0.0.0" asks nothing, so it is no comparator: beside a
+    // comparator that names a prerelease of 0.0.0, it does not keep that prerelease out.
+    range.push(comparators.filter(comparator => !asksNothing(comparator)));
   }
   return range;
+}
+
+function asksNothing(comparator: Comparator): boolean {
+  const { major, minor, patch, pre } = comparator.version;
+  return comparator.operator === ">=" && major === 0 && minor === 0 && patch === 0 && pre.length === 0;
 }
 
 function holds(version: Version, comparator: Comparator): boolean {

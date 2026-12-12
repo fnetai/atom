@@ -1,6 +1,8 @@
-// G15: a version is taken back, or withdrawn; never removed. Taken back, it is still read by
-// its number and given by no range; withdrawn, by the administrators alone, it keeps its
-// number from being published again.
+// G15: a version is taken back, or withdrawn; never removed, and never changed: each is a
+// mark beside it, an atom of its own under the entry, named `yanked:<version>` or
+// `withdrawn:<version>`. Who made the mark, and when, is who took the version back. Taken
+// back, a version is still read by its number and given by no range; withdrawn, by the
+// administrators alone, it keeps its number from being published again.
 
 import { AtomError, type Atom, type JsonObject } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
@@ -8,21 +10,24 @@ import { within, type Asker } from "../asker";
 import { bodyOf, changing, mayDo, need, OTHER_BODY_LIMIT } from "../changes";
 import { answer, type Handler, type Params } from "../serve";
 import { isAdministrator } from "../store/users";
-import { changedBy, namedBy, onlyKeys, versionBy, type Registry } from "./asked";
-import { placeOf } from "./places";
+import { changedBy, namedBy, onlyKeys, signedIn, versionBy, type Registry } from "./asked";
+import { MARK, markName, placeOf, type Mark } from "./places";
 import { shownWhole } from "./shown";
 
-/** W3: the version a request names, which the one who asks may get, with its scope and its entry. */
+/** W3: the version a request names, whose entry the one who asks may get, with its scope and its entry. */
 function named(kernel: Kernel, asker: Asker, params: Params): { scope: Atom; entry: Atom; version: Atom } {
   const { scope, name } = namedBy(params);
   const place = placeOf(kernel, scope, name, versionBy(params));
-  return { scope: place.scope!, entry: place.entry!, version: need(kernel, asker, place.version) };
+  const entry = need(kernel, asker, place.entry);
+  if (place.version === null) throw new AtomError("atom.not_found");
+  return { scope: place.scope!, entry, version: place.version };
 }
 
-/** The version with one of its marks set, when it was not; who did it is who changed the atom. */
-function marked(kernel: Kernel, asker: Asker, version: Atom, mark: "yanked" | "withdrawn", value: boolean): Atom {
-  if ((version.doc[mark] === true) === value) return version;
-  return kernel.update(version.id, { doc: { ...version.doc, [mark]: value } }, asker.user);
+/** The mark made, or taken off, when it is not as wanted already. */
+function mark(kernel: Kernel, asker: Asker, entry: Atom, version: Atom, which: Mark, wanted: boolean): void {
+  const there = kernel.child(entry.id, markName(which, version.name));
+  if (wanted && there === null) kernel.create({ parent_id: entry.id, doc: { name: markName(which, version.name), type: MARK } }, asker.user);
+  if (!wanted && there !== null) kernel.remove(there.id);
 }
 
 /** `PUT …/<version>/yanked` with `{ yanked: true | false }`, asking `atom.edit` on the version. */
@@ -36,8 +41,10 @@ export function yank(at: Registry): Handler {
     if (typeof body.yanked !== "boolean") throw new AtomError("input.invalid", "yanked: true or false");
     return changing(at.kernel, () => {
       const { scope, entry, version } = named(at.kernel, asker, params);
+      signedIn(asker, "atom.edit");
       mayDo(at.kernel, asker, "atom.edit", version);
-      return answer(shownWhole(at.kernel, asker, scope, entry, marked(at.kernel, asker, version, "yanked", body.yanked as boolean)));
+      mark(at.kernel, asker, entry, version, "yanked", body.yanked as boolean);
+      return answer(shownWhole(at.kernel, asker, scope, entry, version));
     });
   };
 }
@@ -59,7 +66,8 @@ export function withdraw(at: Registry): Handler {
       const { scope, entry, version } = named(at.kernel, asker, params);
       const may = asker.how !== "guest" && isAdministrator(at.kernel, asker.user) && (asker.scope === undefined || within(at.kernel, asker.scope, "atom.delete", version));
       if (!may) throw new AtomError("permission.denied", "atom.delete");
-      return answer(shownWhole(at.kernel, asker, scope, entry, marked(at.kernel, asker, version, "withdrawn", true)));
+      mark(at.kernel, asker, entry, version, "withdrawn", true);
+      return answer(shownWhole(at.kernel, asker, scope, entry, version));
     });
   };
 }

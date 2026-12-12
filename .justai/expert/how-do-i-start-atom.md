@@ -15,7 +15,9 @@ summary: |
   or SIGTERM. A store whose administrators cannot sign in has a setup code that makes the
   first one; then users sign in with a password, and with a second step when they have one, with
   a passkey, or with an OpenID provider an administrator adds.
-  GET /health says whether it is up.
+  GET /health says whether it is up. `bun try/local.ts <folder>` starts an Atom to try things
+  against, with an administrator and a token kept in files of that folder; with a token, a
+  version is published into the registry by one PUT.
   The server's code is in src/server: signin/, yours/ and store/ for signing in, each request
   a function of its own and each folder's routes.ts saying which path it answers.
 
@@ -357,8 +359,12 @@ and goes to the `location` it answers. `"anyone"` lets in anyone the provider vo
 given: the store, its key, and, made at the first start, an administrator (`dev@atom.test`)
 with a password and a token for programs. The password and the token are written to the
 files `password` and `token` there, which only their owner can read, and are not shown.
-Started again on the same folder, it goes on with what is there. It is for trying things
-against, not how Atom is installed.
+Started again on the same folder, it goes on with what is there. The token may read, list,
+create and edit (`atom.get`, `atom.list`, `atom.create`, `atom.edit`) wherever the
+administrator may, which is what publishing and taking back ask; withdrawing a version asks
+for a token that names `atom.delete` too, or the administrator's session. The folder holds a
+key and a token: it is not one inside the repository, which the script refuses. It is for
+trying things against, not how Atom is installed.
 
 ```sh
 bun try/local.ts ~/atom-try 4280
@@ -383,10 +389,15 @@ curl -s -X PUT -H "$H" -H "$J" $A/@acme/login/1.2.3/yanked -d '{"yanked":true}'
 ```
 
 The first publish of a name makes its scope and its entry, and whoever makes a scope owns
-it (G9). The same publish sent again answers `200` with the version; anything else under
+it (G9). The same publish sent again answers `200` with the version; another doc under
 that number is `409 version.exists` (G6). A range is one part of the path, percent-encoded.
-Who else may make scopes is a grant of `role/publisher` on `registry`; a program that
-publishes into one scope gets a token bound to that scope (G10).
+Who else may make scopes is a grant of `role/publisher` on `registry`: a grant in the grant
+list of `registry` (`GET /api/v1/urn/registry` gives its id, and the list is the child of
+`rbac` named by that id), made by an administrator as any grant is (W16), with the role's id
+as `role_id`. A program that publishes into one scope gets a token bound to that scope
+(G10): its owner signs in and makes it with `POST /api/v1/me/tokens`, `{ "name",
+"permissions": ["atom.create", "atom.get"], "atoms": ["<the scope's id>"], "current": "<the
+password>" }` (A31), and the scope's id is in the answer that made the scope.
 
 ## What it answers
 
@@ -425,7 +436,7 @@ up and its store does not answer.
 | `src/server/yours/` | what is a user's own, and another's for the administrators: `sessions.ts`, `tokens.ts`, `ways.ts`, `password.ts`, `administrators.ts`, `providers.ts` and `settings.ts` (the providers and the settings of sign-in, for the administrators), `kept.ts` (the ways a user keeps, A44), what they share (`shared.ts`: a session, the user named, the permission on a folder of signing in) and the proof of A27, with the requests that give a ticket of it (`proof.ts`), and `routes.ts` (A16, A18 to A34, A44, A54) |
 | `src/server/store/` | the atoms of signing in, as they are kept: `folders.ts`, `passwords.ts`, `users.ts`, `sessions.ts`, `tokens.ts`, `second-step.ts`, `passkeys.ts`, `providers.ts`; it knows nothing of requests. `store/` is under `signin/` and `yours/`, and `signin/` is under `yours/`: nothing reaches the other way |
 | `src/server/types/` | what a type makes its atoms keep, asked of the requests about atoms (`contract/the-types.md`): `read.ts` (a type and its chain: T1, T2, T10), `fields.ts` (T3 to T5), `place.ts` (T6, T7), `written.ts` (a type as it is written, and Atom's own: T10, T11), `refusal.ts` (T13), and `check.ts`, which `changes.ts` calls for each request (T8, T12); `changes.ts` asks T11 itself, among what Atom keeps |
-| `src/server/registry/` | the registry (`contract/the-registry.md`), one module for each thing: `names.ts` (G1), `versions.ts` (G3) and `ranges.ts` (G14), which read and judge text and know nothing of the store; `places.ts` (where a scope, an entry and a version lie, what a kind is: G2, G5), `shown.ts` (G12), `scope.ts` (G8, G9), `publish.ts` (G4 to G7), `can.ts` (G11), `read.ts` (G13, G14), `taken.ts` (G15), `kept.ts` (what `changes.ts` keeps for it: G9, G22), what they share (`asked.ts`), and `routes.ts`, which says which function answers which path |
+| `src/server/registry/` | the registry (`contract/the-registry.md`), one module for each thing: `names.ts` (G1), `versions.ts` (G3) and `ranges.ts` (G14), which read and judge text and know nothing of the store; `places.ts` (where a scope, an entry, a version and the marks beside it lie, what a kind is: G2, G5, G15), `shown.ts` (G12), `scope.ts` (G8, G9), `publish.ts` (G4 to G7), `can.ts` (G11), `read.ts` (G13, G14), `taken.ts` (G15), `kept.ts` (what `changes.ts` keeps for it: G9, G22, and that a version has no grant list of its own), what they share (`asked.ts`: who asks, what a path names, and where a publish makes its first atom, G7), and `routes.ts`, which says which function answers which path |
 | `try/local.ts` | an Atom to try things against on this machine, with an administrator and a token in files (above) |
 | `src/server/steps.ts` | the second step: codes of an authenticator app, and recovery codes (A21, A22) |
 | `src/server/passkeys.ts`, `src/server/cbor.ts` | what a passkey's device answers, checked as WebAuthn says (A18 to A20) |

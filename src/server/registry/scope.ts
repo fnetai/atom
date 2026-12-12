@@ -5,7 +5,7 @@ import type { Kernel } from "../../kernel/kernel";
 import type { Asker } from "../asker";
 import { administratorsIn, changing, mayDo, need } from "../changes";
 import { answer, type Handler } from "../serve";
-import { changedBy, signedIn, type Registry } from "./asked";
+import { changedBy, intoOf, signedIn, type Registry } from "./asked";
 import { alikeUrn, readScope } from "./names";
 import { placeOf, SCOPE } from "./places";
 import { shownScope } from "./shown";
@@ -38,11 +38,13 @@ export function makeScope(at: Registry): Handler {
     return changing(at.kernel, () => {
       const { kernel } = at;
       const place = placeOf(kernel, name);
-      if (place.scope !== null) return answer({ scope: shownScope(kernel, asker, need(kernel, asker, place.scope)) });
+      const { scope, taken } = intoOf(kernel, asker, place);
+      if (scope !== null) return answer({ scope: shownScope(kernel, asker, scope) });
+      // One that is there and may not be got is asked as one that is not there (G7).
       need(kernel, asker, place.registry);
       signedIn(asker);
       mayDo(kernel, asker, "atom.create", place.registry);
-      if (alikeTaken(kernel, name)) throw new AtomError("atom.name_taken");
+      if (taken || alikeTaken(kernel, name)) throw new AtomError("atom.name_taken");
       return answer({ scope: shownScope(kernel, asker, newScope(kernel, asker, place.registry, name)) }, 201);
     });
   };

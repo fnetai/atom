@@ -13,7 +13,7 @@ import { answer, failure, STATUS, type Params, type Routes } from "./serve";
 import { typesOnCreate, typesOnMove, typesOnRemove, typesOnUpdate } from "./types/check";
 import { TypeRefusal } from "./types/refusal";
 import { keptType } from "./types/written";
-import { keptGrant, keptInRegistry } from "./registry/kept";
+import { keptGrant, keptInRegistry, keptList } from "./registry/kept";
 import { readConfig, readDoc } from "../kernel/rules";
 
 /** W9: a body about an atom, and any other. */
@@ -40,6 +40,8 @@ const KEPT = [
   // A1 to A3 rest on these: who the guest is, who root is, and the groups of who is signed in.
   "user/guest", "user/root",
   "group/authenticated", "group/authenticated/members", "group/unauthenticated", "group/unauthenticated/members",
+  // G22 keeps the registry's root; listed here, the grant list the seed gives it stays too.
+  "registry",
 ] as const;
 
 const SIGN_IN_SETTINGS = "settings/sign-in";
@@ -125,6 +127,8 @@ function create(kernel: Kernel, asker: Asker, body: JsonObject): Response {
     at = into;
     const governed = need(kernel, asker, kernel.get(String(doc.name)));
     if (doc.type !== GRANT_LIST) throw new AtomError("grant.fixed", "under rbac, grant lists only");
+    // G9: a version of the registry is got with its entry: it has no grant list of its own.
+    keptList(kernel, governed);
     asks.push(["atom.share", governed]);
   } else if (grants) {
     // W16: a grant is made on the atom of its list, and gives no more than its maker holds there.

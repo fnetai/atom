@@ -6,7 +6,6 @@ import type { Atom, Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import type { Scope } from "./asker";
 import { VERSIONS_AT_MOST } from "./registry/places";
-import { VERSIONS_LOOK } from "./registry/read";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
@@ -72,11 +71,11 @@ beforeAll(async () => {
   guestId = kernel.byUrn("user/guest")!.id;
   users.root = kernel.byUrn("user/root")!.id;
   registry = kernel.byUrn("registry")!;
-  for (const name of ["alice", "bob", "carol", "dave"]) users[name] = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: `${name}@atom.test`, type: "atom.user" } }).id;
+  for (const name of ["alice", "bob", "carol", "dave", "erin", "frank"]) users[name] = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: `${name}@atom.test`, type: "atom.user" } }).id;
   roles.owner = kernel.byUrn("role/owner")!.id;
   roles.publisher = kernel.byUrn("role/publisher")!.id;
   // The seed's other roles hold nothing: a role that reads, and one that reads and edits.
-  for (const [role, permissions] of [["reader", ["atom.get"]], ["editor", ["atom.get", "atom.edit"]]] as const) {
+  for (const [role, permissions] of [["reader", ["atom.get"]], ["editor", ["atom.get", "atom.edit"]], ["creator", ["atom.create"]]] as const) {
     const made = kernel.create({ parent_id: kernel.byUrn("roles")!.id, doc: { name: `registry-test-${role}`, type: "atom.role" } });
     for (const permission of permissions) kernel.create({ parent_id: made.id, doc: { name: kernel.byUrn(`permission/${permission}`)!.id, type: "atom.role.permission" } });
     roles[role] = made.id;
@@ -102,7 +101,7 @@ describe("server: the registry", () => {
       expect(kernel.byUrn(`type/${kind}`)!.name).toBe(kind);
       expect(kernel.byUrn(`type/${kind}.version`)!.name).toBe(`${kind}.version`);
     }
-    for (const type of ["registry", "registry.scope", "registry.entry", "registry.version"]) expect(kernel.byUrn(`type/${type}`)!.name).toBe(type);
+    for (const type of ["registry", "registry.scope", "registry.entry", "registry.version", "registry.mark"]) expect(kernel.byUrn(`type/${type}`)!.name).toBe(type);
     // The old layout is gone: no service and no scope type for each kind.
     expect(kernel.child(types.id, "fnet.flow.service")).toBeNull();
     expect(kernel.child(types.id, "fnet.flow.scope")).toBeNull();
@@ -174,9 +173,16 @@ describe("server: the registry", () => {
       version: { id: version.id, version: "1.2.3", doc: { runtime: "bun", entries: { library: { esm: "dist/index.js" } }, list: [1, "two", null] }, files: {}, yanked: false, withdrawn: false, published_at: version.created_at, published_by: users.alice },
     });
     // The version's atom: named by the version, of the type <kind>.version, its doc what was said and what Atom sets.
-    expect(version.doc).toEqual({ runtime: "bun", entries: { library: { esm: "dist/index.js" } }, list: [1, "two", null], name: "1.2.3", type: "fnet.flow.version", files: {}, yanked: false, withdrawn: false });
+    expect(version.doc).toEqual({ runtime: "bun", entries: { library: { esm: "dist/index.js" } }, list: [1, "two", null], name: "1.2.3", type: "fnet.flow.version", files: {} });
     expect({ scope: scope.created_by, entry: entry.created_by, version: version.created_by }).toEqual({ scope: users.alice!, entry: users.alice!, version: users.alice! });
     expect(kernel.children(registry.id, { limit: 1000 }).atoms.length).toBe(before + 1);
+    // A key of any name is a key: `__proto__` is kept, answered, and the same when sent again (G6).
+    const odd = JSON.parse('{"doc":{"__proto__":{"x":1},"constructor":"c","k":2}}');
+    expect((await publish("@g4/login", "1.2.5", "alice", odd)).status).toBe(201);
+    const oddRead = await fetch(`http://127.0.0.1:${atom.port}${R}/@g4/login/1.2.5`, { headers: { host: `localhost:${atom.port}`, "x-test-as": users.alice! } });
+    expect(await oddRead.text()).toContain('"doc":{"__proto__":{"x":1},"constructor":"c","k":2}');
+    expect((await publish("@g4/login", "1.2.5", "alice", odd)).status).toBe(200);
+    expect((await publish("@g4/login", "1.2.5", "alice", { doc: { constructor: "c", k: 2 } })).body).toEqual({ error: "version.exists" });
     // Without a doc, a version says nothing of itself.
     expect((await publish("@g4/login", "1.2.4", "alice", {})).body.version.doc).toEqual({});
     // What Atom sets, and `system`, a doc may not hold; nor is a body anything but kind, doc and files.
@@ -200,9 +206,10 @@ describe("server: the registry", () => {
     const alone = await ask("PUT", `${R}/@g4-alone`, "alice");
     expect(alone).toEqual({ status: 201, body: { scope: { id: scopeOf("@g4-alone")!.id, name: "@g4-alone" } } });
     expect(await ask("PUT", `${R}/@g4-alone`, "alice")).toEqual({ status: 200, body: alone.body });
-    // One that is there and may not be got is not there (W3), as for a publish.
-    expect((await ask("PUT", `${R}/@g4-alone`, "carol")).status).toBe(404);
+    // One that is there and may not be got is asked as one that is not there (G7): who may make scopes is told, last, that the name is taken; who may not, what they would be told of a new name.
+    expect(await ask("PUT", `${R}/@g4-alone`, "carol")).toEqual({ status: 409, body: { error: "atom.name_taken" } });
     expect((await ask("PUT", `${R}/@g4-alone`, "bob")).status).toBe(404);
+    expect((await ask("PUT", `${R}/@g4-never-made`, "bob")).status).toBe(404);
   });
 
   test("G5 an entry keeps its kind, and has at most ten thousand versions", async () => {
@@ -221,11 +228,13 @@ describe("server: the registry", () => {
     // One version more than ten thousand.
     const entry = entryOf("@g5", "keeps")!;
     kernel.transaction(() => {
-      for (let i = 3; i < VERSIONS_AT_MOST - 1; i++) kernel.create({ parent_id: entry.id, doc: { name: `0.0.${i}`, type: "fnet.node.version", files: {}, yanked: false, withdrawn: false } });
+      for (let i = 3; i < VERSIONS_AT_MOST - 1; i++) kernel.create({ parent_id: entry.id, doc: { name: `0.0.${i}`, type: "fnet.node.version", files: {} } });
     });
     expect((await can("@g5/keeps", "alice")).publish).toBe(true);
     expect((await publish("@g5/keeps", "9.0.0", "alice", {})).status).toBe(201);
     expect(await publish("@g5/keeps", "9.0.1", "alice", {})).toEqual({ status: 409, body: { error: "atom.too_many" } });
+    // G7: a version that is there is said before an entry that is full.
+    expect(await publish("@g5/keeps", "9.0.0", "alice", { doc: { other: true } })).toEqual({ status: 409, body: { error: "version.exists" } });
     expect((await can("@g5/keeps", "alice")).publish).toBe(false);
     // The same publish of one that is there is still answered (G6), and a range still reads the highest.
     expect((await publish("@g5/keeps", "9.0.0", "alice", {})).status).toBe(200);
@@ -248,16 +257,24 @@ describe("server: the registry", () => {
     }
     expect((await publish("@g6/once", "1.0.0", "alice", { kind: "fnet.node", doc })).body).toEqual({ error: "registry.kind_mismatch" });
     expect(versionOf("@g6", "once", "1.0.0")!.doc.runtime).toBe("bun");
+    // The same files: a version that holds an archive (made here as the registry will make one) is the same publish only with its digest.
+    const held = `sha256-${"c".repeat(64)}`;
+    kernel.create({ parent_id: entryOf("@g6", "once")!.id, doc: { name: "1.1.0", type: "fnet.flow.version", files: { build: { digest: held, size: 10, count: 1 } } } }, users.alice!);
+    const withFiles = await publish("@g6/once", "1.1.0", "alice", { files: { build: held } });
+    expect(withFiles.status).toBe(200);
+    expect(withFiles.body.version.files).toEqual({ build: { digest: held, size: 10, count: 1 } });
+    expect((await publish("@g6/once", "1.1.0", "alice", {})).body).toEqual({ error: "version.exists" });
+    expect((await publish("@g6/once", "1.1.0", "alice", { files: {} })).body).toEqual({ error: "version.exists" });
+    // Other files, which are not waiting, are refused before it is said that the version is there (G7).
+    expect((await publish("@g6/once", "1.1.0", "alice", { files: { build: `sha256-${"d".repeat(64)}` } })).body).toEqual({ error: "files.unknown" });
+    expect((await publish("@g6/once", "1.0.0", "alice", { doc, files: { build: held } })).body).toEqual({ error: "files.unknown" });
     // It is answered with the version as it is now: taken back since.
     expect((await ask("PUT", `${R}/@g6/once/1.0.0/yanked`, "alice", { yanked: true })).status).toBe(200);
     expect((await publish("@g6/once", "1.0.0", "alice", { doc })).body.version.yanked).toBe(true);
-    // Only to one who may get it: who may create in the entry but not get the version learns nothing from an equal guess.
+    // Who may publish into an entry may get its versions (G9): another owner who sends the same publish is answered the same.
     grant(scopeOf("@g6")!, users.carol!, "owner");
-    grant(versionOf("@g6", "once", "1.0.0")!, users.alice!, "owner");
-    expect((await read("@g6/once", "1.0.0", "carol")).status).toBe(404);
-    expect(await publish("@g6/once", "1.0.0", "carol", { doc })).toEqual({ status: 409, body: { error: "version.exists" } });
+    expect((await publish("@g6/once", "1.0.0", "carol", { doc })).status).toBe(200);
     expect(await publish("@g6/once", "1.0.0", "carol", { doc: { guess: "wrong" } })).toEqual({ status: 409, body: { error: "version.exists" } });
-    expect((await publish("@g6/once", "1.0.0", "alice", { doc })).status).toBe(200);
   });
 
   test("G7 what a registry request is, is asked first; what is there, last", async () => {
@@ -265,6 +282,9 @@ describe("server: the registry", () => {
     const needy = kernel.create({ parent_id: kernel.byUrn("types")!.id, doc: { name: "g7.kind", type: "atom.type", extends: "registry.entry" } });
     kernel.create({ parent_id: needy.parent_id, doc: { name: "g7.kind.version", type: "atom.type", extends: "registry.version", paths: [{ name: "title", type: "string" }] } });
     const digest = `sha256-${"b".repeat(64)}`;
+    // A first version that says no kind is refused where the kind is asked, not first: who sees nothing, or may not create, is not told that the name is new.
+    expect((await publish("@g7/new-name", "1.0.0", "bob", {})).body).toEqual({ error: "atom.not_found" });
+    expect((await publish("@g7/new-name", "1.0.0", "alice", {})).body).toEqual({ error: "input.invalid" });
     // What the request is comes before what may be seen: bob, who sees nothing of it, is told his version is none.
     expect((await publish("@g7/order", "1.0", "bob")).body).toEqual({ error: "input.invalid" });
     expect((await publish("@g7/order", "1.0.0", "bob", { doc: { name: "x" } })).body).toEqual({ error: "input.invalid" });
@@ -277,6 +297,14 @@ describe("server: the registry", () => {
     grant(scopeOf("@g7")!, users.dave!, "reader");
     expect((await publish("@g7/order", "1.0.0", "dave", { kind: "no.kind", files: { build: digest } })).body).toEqual({ error: "permission.denied", permission: "atom.create" });
     expect((await publish("@g7/new", "1.0.0", "dave", { kind: "no.kind" })).body).toEqual({ error: "permission.denied", permission: "atom.create" });
+    expect((await publish("@g7/new", "1.0.0", "dave", {})).body).toEqual({ error: "permission.denied", permission: "atom.create" });
+    // What a doc of an atom may be (R13) is asked with the type: after sight and permissions, the kind and the archive.
+    const large = { doc: { big: "x".repeat(1_200_000) } };
+    expect((await publish("@g7/order", "1.0.1", "bob", large)).body).toEqual({ error: "atom.not_found" });
+    expect((await publish("@g7/order", "1.0.1", "dave", large)).body).toEqual({ error: "permission.denied", permission: "atom.create" });
+    expect((await publish("@g7/order", "1.0.1", "alice", { kind: "no.kind", ...large })).body).toEqual({ error: "registry.kind_unknown" });
+    expect((await publish("@g7/order", "1.0.1", "alice", { files: { build: digest }, ...large })).body).toEqual({ error: "files.unknown" });
+    expect(await publish("@g7/order", "1.0.1", "alice", large)).toEqual({ status: 413, body: { error: "atom.too_large" } });
     // Then the kind, before the archive; the archive, before what the kind's type says.
     expect((await publish("@g7/order", "1.0.0", "alice", { kind: "no.kind", files: { build: digest } })).body).toEqual({ error: "registry.kind_unknown" });
     expect((await publish("@g7/order", "1.0.0", "alice", { kind: "fnet.node", files: { build: digest } })).body).toEqual({ error: "registry.kind_mismatch" });
@@ -288,6 +316,36 @@ describe("server: the registry", () => {
     expect((await publish("@g7/typed", "1.0.0", "alice", { kind: "g7.kind", doc: { title: "t" } })).status).toBe(201);
     expect((await publish("@g7/typed", "1.0.0", "alice", { doc: { title: 5 } })).body).toEqual({ error: "type.refused", rule: "T4", field: "title" });
     expect((await publish("@g7/typed", "1.0.0", "alice", { doc: { title: "another" } })).body).toEqual({ error: "version.exists" });
+    // An entry that is there and may not be got is asked as one that is not there: erin, who may read the scope and
+    // not publish into it, and the guest of a public scope, are answered the same for a hidden entry and for a new name.
+    expect((await publish("@g7pub/hidden", "1.0.0", "alice")).status).toBe(201);
+    grant(scopeOf("@g7pub")!, users.erin!, "reader");
+    grant(scopeOf("@g7pub")!, kernel.byUrn("group/unauthenticated")!.id, "reader", "group");
+    grant(entryOf("@g7pub", "hidden")!, users.alice!, "owner");
+    for (const as of ["erin", undefined]) {
+      for (const name of ["@g7pub/hidden", "@g7pub/no-such"]) {
+        expect({ as, name, ...(await publish(name, "9.9.9", as, {})) }).toEqual({ as, name, status: 403, body: { error: "permission.denied", permission: "atom.create" } });
+        expect({ as, name, ...(await publish(name, "1.0.0", as)) }).toEqual({ as, name, status: 403, body: { error: "permission.denied", permission: "atom.create" } });
+        expect({ as, name, can: await can(name, as) }).toEqual({ as, name, can: { publish: false } });
+        expect({ as, name, status: (await read(name, "1.0.0", as)).status }).toEqual({ as, name, status: 404 });
+      }
+    }
+    // Who may create in the scope is told, last, that the name is taken (W6): after the kind, the archive and the type.
+    grant(scopeOf("@g7pub")!, users.carol!, "publisher");
+    expect((await publish("@g7pub/hidden", "9.9.9", "carol", {})).body).toEqual({ error: "input.invalid" });
+    expect((await publish("@g7pub/hidden", "9.9.9", "carol", { kind: "no.kind" })).body).toEqual({ error: "registry.kind_unknown" });
+    expect((await publish("@g7pub/hidden", "9.9.9", "carol", { kind: "g7.kind" })).body).toEqual({ error: "type.refused", rule: "T3", field: "title" });
+    expect(await publish("@g7pub/hidden", "9.9.9", "carol")).toEqual({ status: 409, body: { error: "atom.name_taken" } });
+    expect(await publish("@g7pub/hidden", "1.0.0", "carol")).toEqual({ status: 409, body: { error: "atom.name_taken" } });
+    expect(await can("@g7pub/hidden", "carol")).toEqual({ publish: false });
+    expect(await can("@g7pub/no-such", "carol")).toEqual({ publish: true });
+    expect((await publish("@g7pub/no-such", "1.0.0", "carol")).status).toBe(201);
+    // The same of a scope: erin may read `registry` and make no scope; a scope she may not get is, for her, a new name.
+    grant(registry, users.erin!, "reader");
+    for (const name of ["@g7", "@g7-no-such-scope"]) {
+      expect({ name, ...(await ask("PUT", `${R}/${name}`, "erin")) }).toEqual({ name, status: 403, body: { error: "permission.denied", permission: "atom.create" } });
+      expect({ name, ...(await publish(`${name}/x`, "1.0.0", "erin")) }).toEqual({ name, status: 403, body: { error: "permission.denied", permission: "atom.create" } });
+    }
     // No refusal tells one who may not see an entry that it, or a version of it, is there: the same answer for what is and what is not.
     for (const name of ["@g7/order", "@g7/not-there", "@g7-not-there/x"]) {
       expect({ name, body: (await publish(name, "1.0.0", "bob")).body }).toEqual({ name, body: { error: "atom.not_found" } });
@@ -304,8 +362,10 @@ describe("server: the registry", () => {
     expect((await publish("@g8/first", "1.0.0", "dave")).body).toEqual({ error: "permission.denied", permission: "atom.create" });
     expect((await publish("@g8/first", "1.0.0", "alice")).status).toBe(201);
     // role/publisher on `registry` gives nothing in a scope another made: carol makes scopes, and sees nothing of alice's.
-    expect((await publish("@g8/first", "1.0.1", "carol")).body).toEqual({ error: "atom.not_found" });
-    expect((await publish("@g8/second", "1.0.0", "carol")).body).toEqual({ error: "atom.not_found" });
+    expect((await publish("@g8/first", "1.0.1", "carol")).body).toEqual({ error: "atom.name_taken" });
+    expect((await publish("@g8/second", "1.0.0", "carol")).body).toEqual({ error: "atom.name_taken" });
+    expect(scopeOf("@g8")!.created_by).toBe(users.alice!);
+    expect(entryOf("@g8", "second")).toBeNull();
     expect((await read("@g8/first", "1.0.0", "carol")).status).toBe(404);
     expect(kernel.can(users.carol!, "atom.share", registry.id)).toBe(false);
     // A new entry asks atom.create on its scope; a new version, on its entry.
@@ -315,6 +375,13 @@ describe("server: the registry", () => {
     grant(entryOf("@g8", "first")!, users.bob!, "publisher");
     expect((await publish("@g8/first", "1.0.1", "bob")).status).toBe(201);
     expect((await publish("@g8/second", "1.0.0", "bob")).body).toEqual({ error: "atom.not_found" });
+    // With atom.get there too (W3): who may create in `registry` and not get it makes no scope, and `can` says so.
+    grant(registry, users.frank!, "creator");
+    expect(kernel.can(users.frank!, "atom.create", registry.id)).toBe(true);
+    expect((await ask("PUT", `${R}/@g8-unseen`, "frank")).body).toEqual({ error: "atom.not_found" });
+    expect((await publish("@g8-unseen/x", "1.0.0", "frank")).body).toEqual({ error: "atom.not_found" });
+    expect(await can("@g8-unseen/x", "frank")).toEqual({ publish: false });
+    expect(scopeOf("@g8-unseen")).toBeNull();
     // The guest publishes nothing and makes no scope, though it is granted all an owner is.
     grant(registry, kernel.byUrn("group/unauthenticated")!.id, "owner", "group");
     expect((await ask("GET", `/api/v1/atoms/${registry.id}`)).status).toBe(200);
@@ -354,9 +421,17 @@ describe("server: the registry", () => {
     expect((await ask("DELETE", `/api/v1/atoms/${carols.id}`, "alice")).status).toBe(200);
     expect((await ask("PATCH", `/api/v1/atoms/${makers.id}`, "root", { doc: { ...makers.doc, role_id: roles.editor } })).status).toBe(200);
     expect((await ask("DELETE", `/api/v1/atoms/${makers.id}`, "root")).status).toBe(200);
+    // A version has no grant list of its own, and neither has a mark beside it: who may get an entry may get its versions.
+    expect((await ask("PUT", `${R}/@g9/owned/1.0.0/yanked`, "root", { yanked: true })).status).toBe(200);
+    for (const below of [versionOf("@g9", "owned", "1.0.0")!, kernel.child(entryOf("@g9", "owned")!.id, "yanked:1.0.0")!]) {
+      expect({ below: below.name, ...(await ask("POST", "/api/v1/atoms", "root", { parent_id: kernel.byUrn("rbac")!.id, doc: { name: below.id, type: "atom.rbac" } })) }).toEqual({ below: below.name, status: 409, body: { error: "grant.fixed" } });
+      expect(kernel.child(kernel.byUrn("rbac")!.id, below.id)).toBeNull();
+    }
     // A list made for an entry below decides for that one alone (P4): it need not name the owner.
     expect((await publish("@g9b/owned", "1.0.0", "alice")).status).toBe(201);
     const entry = entryOf("@g9b", "owned")!;
+    // The owner of the scope makes none for a version either.
+    expect((await ask("POST", "/api/v1/atoms", "alice", { parent_id: kernel.byUrn("rbac")!.id, doc: { name: versionOf("@g9b", "owned", "1.0.0")!.id, type: "atom.rbac" } })).body).toEqual({ error: "grant.fixed" });
     const below = await ask("POST", "/api/v1/atoms", "alice", { parent_id: kernel.byUrn("rbac")!.id, doc: { name: entry.id, type: "atom.rbac" } });
     expect(below.status).toBe(201);
     expect(kernel.can(users.alice!, "atom.get", entry.id)).toBe(false);
@@ -387,7 +462,7 @@ describe("server: the registry", () => {
     expect(kernel.can(users.alice!, "atom.share", scopeOf("@g10-by-token")!.id)).toBe(true);
   });
 
-  test("G11 reading asks atom.get; a package is public by a grant; can says whether one could publish", async () => {
+  test("G11 reading asks atom.get on the entry; a package is public by a grant; can says whether one could publish", async () => {
     expect((await publish("@g11/seen", "1.0.0", "alice")).status).toBe(201);
     expect((await publish("@g11/seen", "1.1.0", "alice")).status).toBe(201);
     // A version that may not be got is not there: by its number, by a range, in a list.
@@ -401,15 +476,10 @@ describe("server: the registry", () => {
     grant(entryOf("@g11", "seen")!, users.alice!, "owner");
     expect((await read("@g11/seen", "^1.0.0")).body.version.version).toBe("1.1.0");
     expect((await ask("GET", `${R}/@g11/seen`)).body.versions.map((version: any) => version.version)).toEqual(["1.1.0", "1.0.0"]);
+    // G12: who published is shown to whoever may read the version, the guest too.
+    expect((await read("@g11/seen", "1.0.0")).body.version.published_by).toBe(users.alice!);
+    expect((await ask("GET", `${R}/@g11/seen`)).body.versions.map((version: any) => version.published_by)).toEqual([users.alice!, users.alice!]);
     expect((await publish("@g11/seen", "1.2.0", undefined)).body).toEqual({ error: "permission.denied", permission: "atom.create" });
-    // One version with a grant list of its own, without the guest: the range gives the next it may get, and the list leaves it out.
-    grant(versionOf("@g11", "seen", "1.1.0")!, users.alice!, "owner");
-    expect((await read("@g11/seen", "^1.0.0")).body.version.version).toBe("1.0.0");
-    expect((await read("@g11/seen", "1.1.0")).status).toBe(404);
-    expect((await read("@g11/seen", ">=1.1.0")).status).toBe(404);
-    expect((await ask("GET", `${R}/@g11/seen`)).body.versions.map((version: any) => version.version)).toEqual(["1.0.0"]);
-    expect((await read("@g11/seen", "^1.0.0", "alice")).body.version.version).toBe("1.1.0");
-
     // can: whether the one who asks could publish a new version of that name now.
     expect(await can("@g11/seen", "alice")).toEqual({ publish: true });
     expect(await can("@g11/new-entry", "alice")).toEqual({ publish: true });
@@ -429,24 +499,26 @@ describe("server: the registry", () => {
     expect(await can("@g11/new-entry", "dave")).toEqual({ publish: false });
   });
 
-  test("G12 of a scope or an entry that may not be got, its name and nothing else", async () => {
+  test("G12 what is answered of a scope, an entry and a version; of a scope that may not be got, its name and nothing else", async () => {
     expect((await publish("@g12/part", "1.0.0", "alice", { kind: "fnet.form", doc: { description: "a form" } })).status).toBe(201);
+    const scope = scopeOf("@g12")!;
+    const entry = entryOf("@g12", "part")!;
     const version = versionOf("@g12", "part", "1.0.0")!;
-    grant(version, users.bob!, "reader");
-    grant(version, users.alice!, "owner");
-    expect((await read("@g12/part", "1.0.0", "bob")).body).toEqual({
-      scope: { name: "@g12" },
-      entry: { name: "part" },
+    const whole = {
+      scope: { id: scope.id, name: "@g12" },
+      entry: { id: entry.id, name: "part", kind: "fnet.form" },
       version: { id: version.id, version: "1.0.0", doc: { description: "a form" }, files: {}, yanked: false, withdrawn: false, published_at: version.created_at, published_by: users.alice },
-    });
-    expect((await read("@g12/part", "^1", "bob")).body.entry).toEqual({ name: "part" });
-    // The entry itself bob may not get: its list of versions is not there for him.
-    expect((await ask("GET", `${R}/@g12/part`, "bob")).status).toBe(404);
-    // With the entry and not the scope: the entry whole, the scope by its name.
-    grant(entryOf("@g12", "part")!, users.bob!, "reader");
-    grant(entryOf("@g12", "part")!, users.alice!, "owner");
+    };
+    expect((await read("@g12/part", "1.0.0", "alice")).body).toEqual(whole);
+    // bob may get the entry, by a grant list of its own, and not its scope: the entry and its versions whole, the scope by its name.
+    expect((await read("@g12/part", "1.0.0", "bob")).status).toBe(404);
+    grant(entry, users.bob!, "reader");
+    grant(entry, users.alice!, "owner");
+    expect((await read("@g12/part", "1.0.0", "bob")).body).toEqual({ ...whole, scope: { name: "@g12" } });
+    expect((await read("@g12/part", "^1", "bob")).body).toEqual({ ...whole, scope: { name: "@g12" } });
     const listed = (await ask("GET", `${R}/@g12/part`, "bob")).body;
-    expect({ scope: listed.scope, entry: listed.entry }).toEqual({ scope: { name: "@g12" }, entry: { id: entryOf("@g12", "part")!.id, name: "part", kind: "fnet.form" } });
+    expect(listed).toEqual({ scope: { name: "@g12" }, entry: whole.entry, versions: [whole.version], next: null });
+    expect((await ask("GET", `/api/v1/atoms/${scope.id}`, "bob")).status).toBe(404);
   });
 
   test("G13 an entry answers its versions, highest first, a page at a time", async () => {
@@ -487,7 +559,7 @@ describe("server: the registry", () => {
     expect((await ask("GET", `${R}/@g13/many?limit=100`, "alice")).status).toBe(200);
     const entry = entryOf("@g13", "many")!;
     kernel.transaction(() => {
-      for (let i = 0; i < 25; i++) kernel.create({ parent_id: entry.id, doc: { name: `0.1.${i}`, type: "fnet.flow.version", files: {}, yanked: false, withdrawn: false } });
+      for (let i = 0; i < 25; i++) kernel.create({ parent_id: entry.id, doc: { name: `0.1.${i}`, type: "fnet.flow.version", files: {} } });
     });
     const unsaid = (await ask("GET", `${R}/@g13/many`, "alice")).body;
     expect({ length: unsaid.versions.length, next: unsaid.next }).toEqual({ length: 20, next: "0.1.15" });
@@ -498,7 +570,7 @@ describe("server: the registry", () => {
     expect((await ask("GET", `${R}/@g13/many?limit=2`, "alice")).body.versions.map((version: any) => [version.version, version.yanked])).toEqual([["2.0.0-0", false], ["1.10.0", true]]);
   });
 
-  test("G13 a page holds at most what a page of atoms does (H19), and who may see little gets short pages (P11)", async () => {
+  test("G13 a page holds at most what a page of atoms does (H19)", async () => {
     expect((await publish("@g13b/large", "1.0.0", "alice")).status).toBe(201);
     const entry = entryOf("@g13b", "large")!;
     const big = "x".repeat(1_000_000);
@@ -511,30 +583,6 @@ describe("server: the registry", () => {
     const second = (await ask("GET", `${R}/@g13b/large?limit=100&after=${first.next}`, "alice")).body;
     expect({ versions: second.versions.map((version: any) => version.version), next: second.next }).toEqual({ versions: ["2.0.4", "2.0.3", "2.0.2", "2.0.1", "1.0.0"], next: null });
 
-    // dave may get the entry and two of its versions, the lowest and one in the middle; every other has a list of its own without him.
-    expect((await publish("@g13c/hidden", "0.0.0", "alice")).status).toBe(201);
-    const hidden = entryOf("@g13c", "hidden")!;
-    const lists = kernel.byUrn("rbac")!;
-    const total = VERSIONS_LOOK * 2 + 10;
-    kernel.transaction(() => {
-      grant(hidden, users.dave!, "reader");
-      for (let i = 1; i <= total; i++) {
-        const version = kernel.create({ parent_id: hidden.id, doc: { name: `1.0.${i}`, type: "fnet.flow.version", files: {}, yanked: false, withdrawn: false } });
-        if (i !== 1500) kernel.create({ parent_id: lists.id, doc: { name: version.id, type: "atom.rbac" } });
-      }
-    });
-    const seen: string[] = [];
-    const nexts: (string | null)[] = [];
-    let after: string | null = null;
-    do {
-      const page: Answer = await ask("GET", `${R}/@g13c/hidden?limit=5${after === null ? "" : `&after=${after}`}`, "dave");
-      seen.push(...page.body.versions.map((version: any) => version.version));
-      after = page.body.next;
-      nexts.push(after);
-    } while (after !== null);
-    // Each answer looked at a thousand versions at most, said where to go on, and nothing was left out or given twice.
-    expect(seen).toEqual(["1.0.1500", "0.0.0"]);
-    expect(nexts).toEqual([`1.0.${total - VERSIONS_LOOK + 1}`, `1.0.${total - 2 * VERSIONS_LOOK + 1}`, null]);
   }, 60_000);
 
   test("G14 a range gives the highest version that satisfies it", async () => {
@@ -601,17 +649,29 @@ describe("server: the registry", () => {
     const revision = kernel.get(id)!.revision;
     expect((await ask("PUT", `${path}/yanked`, "alice", { yanked: true })).body).toEqual(yanked.body);
     expect(kernel.get(id)!.revision).toBe(revision);
-    expect(kernel.get(id)!.doc).toEqual({ name: "1.1.0", type: "fnet.flow.version", files: {}, yanked: true, withdrawn: false });
+    // The version's own atom never changes: the mark is an atom beside it, made by who took it back.
+    expect(kernel.get(id)!.doc).toEqual({ name: "1.1.0", type: "fnet.flow.version", files: {} });
+    const mark = kernel.child(entryOf("@g15", "back")!.id, "yanked:1.1.0")!;
+    expect({ type: mark.type, by: mark.created_by, doc: mark.doc }).toEqual({ type: "registry.mark", by: users.alice!, doc: { name: "yanked:1.1.0", type: "registry.mark" } });
     // Still read by its number; no range gives it; it is put back.
     expect((await read("@g15/back", "1.1.0", "alice")).body.version.yanked).toBe(true);
     expect((await read("@g15/back", "^1", "alice")).body.version.version).toBe("1.0.0");
     expect((await ask("PUT", `${path}/yanked`, "alice", { yanked: false })).body.version.yanked).toBe(false);
+    expect(kernel.child(entryOf("@g15", "back")!.id, "yanked:1.1.0")).toBeNull();
+    expect((await ask("PUT", `${path}/yanked`, "alice", { yanked: false })).body.version.yanked).toBe(false);
+    expect(kernel.get(id)!.revision).toBe(revision);
     expect((await read("@g15/back", "^1", "alice")).body.version.version).toBe("1.1.0");
     // It asks atom.edit on the version; what may not be seen is not there.
     grant(scopeOf("@g15")!, users.dave!, "reader");
     expect((await ask("PUT", `${path}/yanked`, "dave", { yanked: true })).body).toEqual({ error: "permission.denied", permission: "atom.edit" });
     expect((await ask("PUT", `${path}/yanked`, "bob", { yanked: true })).body).toEqual({ error: "atom.not_found" });
     expect((await ask("PUT", `${R}/@g15/back/9.9.9/yanked`, "alice", { yanked: true })).body).toEqual({ error: "atom.not_found" });
+    // The guest takes nothing back, whatever it is granted (G8).
+    grant(scopeOf("@g15")!, kernel.byUrn("group/unauthenticated")!.id, "editor", "group");
+    expect((await read("@g15/back", "1.1.0")).status).toBe(200);
+    expect((await ask("PUT", `${path}/yanked`, undefined, { yanked: true })).body).toEqual({ error: "permission.denied", permission: "atom.edit" });
+    expect((await ask("PUT", `${path}/withdrawn`, undefined, { withdrawn: true })).body).toEqual({ error: "permission.denied", permission: "atom.delete" });
+    kernel.remove(kernel.child(kernel.child(kernel.byUrn("rbac")!.id, scopeOf("@g15")!.id)!.id, kernel.byUrn("group/unauthenticated")!.id)!.id);
     for (const body of [{}, { yanked: "yes" }, { yanked: 1 }, { yanked: true, more: 1 }, { withdrawn: true }]) {
       expect({ body, answer: (await ask("PUT", `${path}/yanked`, "alice", body)).body }).toEqual({ body, answer: { error: "input.invalid" } } as never);
     }
@@ -629,14 +689,15 @@ describe("server: the registry", () => {
     // By a token of an administrator: one that names atom.delete and reaches the version (A33).
     expect((await ask("PUT", `${path}/withdrawn`, "root", { withdrawn: true }, { permissions: ["atom.get"] })).body).toEqual({ error: "permission.denied", permission: "atom.delete" });
     expect((await ask("PUT", `${path}/withdrawn`, "root", { withdrawn: true }, { permissions: ["atom.get", "atom.delete"], atoms: [scopeOf("@g13")!.id] })).body).toEqual({ error: "atom.not_found" });
-    expect(kernel.get(id)!.doc.withdrawn).toBe(false);
+    expect(kernel.child(entryOf("@g15", "back")!.id, "withdrawn:1.1.0")).toBeNull();
     const withdrawn = await ask("PUT", `${path}/withdrawn`, "root", { withdrawn: true }, { permissions: ["atom.get", "atom.delete"], atoms: [scopeOf("@g15")!.id] });
     expect(withdrawn.status).toBe(200);
     expect(withdrawn.body.version).toMatchObject({ id, withdrawn: true, yanked: false });
-    // Who published, and when, is who made the version: not who took it back or withdrew it.
-    expect(kernel.get(id)!.updated_by).toBe(users.root!);
+    // Who published, and when, is who made the version; who withdrew it is who made the mark. The version is as it was published.
     expect(withdrawn.body.version).toMatchObject({ published_by: users.alice, published_at: kernel.get(id)!.created_at });
-    expect(kernel.get(id)!.updated_at >= kernel.get(id)!.created_at).toBe(true);
+    expect(kernel.child(entryOf("@g15", "back")!.id, "withdrawn:1.1.0")!.created_by).toBe(users.root!);
+    expect(kernel.get(id)!.revision).toBe(revision);
+    expect(kernel.get(id)!.doc).toEqual({ name: "1.1.0", type: "fnet.flow.version", files: {} });
     // The version stays, withdrawn, and still says what it held; said again, it changes nothing and answers the version.
     expect((await ask("PUT", `${path}/withdrawn`, "root", { withdrawn: true })).body).toEqual(withdrawn.body);
     expect((await read("@g15/back", "1.1.0", "alice")).body.version).toMatchObject({ withdrawn: true, doc: {} });
@@ -647,7 +708,26 @@ describe("server: the registry", () => {
     // A session of an administrator withdraws too.
     expect((await ask("PUT", `${R}/@g15/back/1.0.0/withdrawn`, "root", { withdrawn: true })).body.version.withdrawn).toBe(true);
     expect((await read("@g15/back", "*", "alice")).status).toBe(404);
-  });
+    // Which versions are taken back is known from names alone, however many: an entry whose two thousand highest are, answers the next.
+    expect((await publish("@g15/many", "1.0.0", "alice")).status).toBe(201);
+    const many = entryOf("@g15", "many")!;
+    kernel.transaction(() => {
+      for (let i = 1; i <= 2000; i++) {
+        kernel.create({ parent_id: many.id, doc: { name: `2.0.${i}`, type: "fnet.flow.version", files: {} } });
+        kernel.create({ parent_id: many.id, doc: { name: `${i % 2 === 0 ? "yanked" : "withdrawn"}:2.0.${i}`, type: "registry.mark" } });
+      }
+    });
+    expect((await read("@g15/many", "*", "alice")).body.version.version).toBe("1.0.0");
+    expect((await read("@g15/many", "^2", "alice")).status).toBe(404);
+    expect((await read("@g15/many", "2.0.2000", "alice")).body.version).toMatchObject({ yanked: true, withdrawn: false });
+    expect((await read("@g15/many", "2.0.1999", "alice")).body.version).toMatchObject({ yanked: false, withdrawn: true });
+    expect((await ask("GET", `${R}/@g15/many?limit=3`, "alice")).body.versions.map((version: any) => [version.version, version.yanked, version.withdrawn])).toEqual([["2.0.2000", true, false], ["2.0.1999", false, true], ["2.0.1998", true, false]]);
+    expect((await ask("PUT", `${R}/@g15/many/2.0.2000/yanked`, "alice", { yanked: false })).status).toBe(200);
+    expect((await read("@g15/many", "*", "alice")).body.version.version).toBe("2.0.2000");
+    // The marks are not versions: they are not counted as such (G5), listed or read as one.
+    expect((await ask("GET", `${R}/@g15/many?limit=100&after=1.0.1`, "alice")).body.versions.map((version: any) => version.version)).toEqual(["1.0.0"]);
+    expect((await ask("GET", `${R}/@g15/many/${encodeURIComponent("yanked:2.0.2")}`, "alice")).status).toBe(400);
+  }, 60_000);
 
   test("G2 a kind is a type: a new kind is two type atoms, and what a version says is what its type asks", async () => {
     const types = kernel.byUrn("types")!;
@@ -719,9 +799,18 @@ describe("server: the registry", () => {
     expect(kernel.get(version.id)!.revision).toBe(version.revision);
     // Read by the requests about atoms, listed, and shared as any atom is (W16).
     expect((await ask("GET", `/api/v1/atoms/${version.id}`, "alice")).body.doc).toEqual(version.doc);
-    expect((await ask("GET", `/api/v1/atoms/${entry.id}/children`, "alice")).body.atoms.map((atom: Atom) => atom.name)).toEqual(["1.0.0"]);
+    expect((await ask("GET", `/api/v1/atoms/${entry.id}/children`, "root")).body.atoms.map((atom: Atom) => atom.name)).toEqual(["1.0.0"]);
     expect((await ask("GET", `/api/v1/atoms/${version.id}`, "bob")).status).toBe(404);
-    const list = await ask("POST", "/api/v1/atoms", "alice", { parent_id: kernel.byUrn("rbac")!.id, doc: { name: version.id, type: "atom.rbac" } });
+    // A mark is kept as the version is.
+    expect((await ask("PUT", `${R}/@g22/kept/1.0.0/yanked`, "alice", { yanked: true })).status).toBe(200);
+    const mark = kernel.child(entry.id, "yanked:1.0.0")!;
+    for (const as of ["alice", "root"]) {
+      expect({ as, ...(await ask("DELETE", `/api/v1/atoms/${mark.id}`, as)) }).toEqual({ as, ...kept });
+      expect({ as, ...(await ask("PATCH", `/api/v1/atoms/${mark.id}`, as, { doc: { name: "yanked:9.9.9", type: "registry.mark" } })) }).toEqual({ as, ...kept });
+      expect({ as, ...(await ask("POST", "/api/v1/atoms", as, { parent_id: entry.id, doc: { name: "withdrawn:1.0.0", type: "registry.mark" } })) }).toEqual({ as, ...kept });
+    }
+    expect((await ask("PUT", `${R}/@g22/kept/1.0.0/yanked`, "alice", { yanked: false })).status).toBe(200);
+    const list = await ask("POST", "/api/v1/atoms", "alice", { parent_id: kernel.byUrn("rbac")!.id, doc: { name: entry.id, type: "atom.rbac" } });
     expect(list.status).toBe(201);
     // The list decides alone from then on (P4), and names the administrators (W21): they grant in it.
     expect((await ask("POST", "/api/v1/atoms", "alice", { parent_id: list.body.id, doc: { name: users.bob, type: "atom.rbac.user", role_id: roles.reader } })).status).toBe(404);
@@ -759,6 +848,33 @@ describe("server: the registry", () => {
     expect((await ask("PUT", `${R}/@g23/was/1.0.0/yanked`, "alice", { yanked: true })).status).toBe(200);
   });
 
+  test("W17 the registry and the grant list the seed gives it stay; a store without the registry says so", async () => {
+    const list = kernel.byUrn("rbac/registry")!;
+    expect(list.name).toBe(registry.id);
+    // Grants are made and removed in it (G8); the list itself, and the administrators' grant in it (W21), are not.
+    expect(await ask("DELETE", `/api/v1/atoms/${list.id}`, "root")).toEqual({ status: 409, body: { error: "atom.kept" } });
+    expect((await ask("DELETE", `/api/v1/atoms/${kernel.child(list.id, kernel.byUrn("group/administrators")!.id)!.id}`, "root")).body).toEqual({ error: "grant.fixed" });
+    const granted = await ask("POST", "/api/v1/atoms", "root", { parent_id: list.id, doc: { name: users.bob, type: "atom.rbac.user", role_id: roles.publisher } });
+    expect(granted.status).toBe(201);
+    expect((await can("@w17-bobs/x", "bob")).publish).toBe(true);
+    expect((await ask("DELETE", `/api/v1/atoms/${granted.body.id}`, "root")).status).toBe(200);
+    expect((await can("@w17-bobs/x", "bob")).publish).toBe(false);
+    for (const [method, path, body] of [["DELETE", "", undefined], ["PATCH", "", { doc: { ...registry.doc, name: "renamed" } }], ["PATCH", "", { urn: null }], ["POST", "/move", { parent_id: null }]] as const) {
+      expect({ method, ...(await ask(method, `/api/v1/atoms/${registry.id}${path}`, "root", body)) }).toEqual({ method, status: 409, body: { error: "atom.kept" } });
+    }
+    // A store that was started before the seed had the registry has none: its registry requests say so, as a fault of the store.
+    kernel.update(registry.id, { urn: null });
+    try {
+      for (const answer of [await can("@w17/x", "root"), (await publish("@w17/x", "1.0.0", "root")).body, (await read("@w17/x", "1.0.0", "root")).body, (await ask("PUT", `${R}/@w17`, "root")).body]) {
+        expect(answer).toEqual({ error: "store.failed" });
+      }
+      expect((await publish("@w17/x", "1.0.0", "root")).status).toBe(500);
+    } finally {
+      kernel.update(registry.id, { urn: "registry" });
+    }
+    expect((await can("@w17/x", "root")).publish).toBe(true);
+  });
+
   test("W10, W11 who asks is found first; a method a path does not take is refused by its name", async () => {
     expect((await ask("POST", `${R}/@w/x/1.0.0`, "alice", {})).status).toBe(405);
     expect((await ask("DELETE", `${R}/@w/x/1.0.0`, "alice")).status).toBe(405);
@@ -778,7 +894,7 @@ describe("server: the registry", () => {
       expect({ path, ...(await session("PUT", `${R}/${path}`, body)) }).toEqual({ path, status: 403, body: { error: "request.forged" } });
     }
     expect(scopeOf("@w-forged")).toBeNull();
-    expect(versionOf("@w", "guarded", "1.0.0")!.doc).toMatchObject({ yanked: false, withdrawn: false });
+    expect(kernel.namesOfChildren(entryOf("@w", "guarded")!.id, 10)).toEqual(["1.0.0"]);
     // Reading changes nothing, and carries none.
     expect((await session("GET", `${R}/@w/guarded/can`)).body).toEqual({ publish: true });
     expect((await session("GET", `${R}/@w/guarded/1.0.0`)).status).toBe(200);
