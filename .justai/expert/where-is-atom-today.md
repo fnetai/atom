@@ -12,9 +12,9 @@ summary: |
   the requests about atoms, reading and changing, as a user signed in with a password or a
   passkey or an OpenID provider, as a program with a token, or as the guest; the settings of
   sign-in, and proof by a passkey or a provider, are built too, so step 2 is done; and a type
-  makes its atoms keep what it says, so step 3 is done. The registry, step 4, is built:
-  scopes, publishing, reading, ranges, and the archives of a version; the step is done when the
-  Flownet CLI publishes into it. Next are gateway and running flows, orchestration, interface.
+  makes its atoms keep what it says, so step 3 is done. The registry is built, scopes,
+  publishing, reading, ranges and the archives of a version, and the Flownet CLI publishes
+  into it, so step 4 is done. Next are gateway and running flows, orchestration, interface.
 
 queries:
   # Questions
@@ -31,6 +31,8 @@ queries:
   - "Is step 2 of Atom done?"
   - "Can I publish a version to Atom yet?"
   - "Is the registry of Atom built?"
+  - "Is step 4 of Atom done?"
+  - "Does the Flownet CLI publish into Atom?"
   - "Does Atom check atoms against their types yet?"
   - "Is step 3 of Atom done?"
   - "Is the API and sign-in of Atom finished?"
@@ -76,6 +78,7 @@ queries:
 | Types: what a type makes its atoms keep: fields, references, where they lie, how many (`src/server/types/`, and the kernel's reads in `src/kernel/`) | exists (`contract/the-types.md`, T1 to T15) |
 | The registry: scopes, publishing a version whole and once, reading by a number or a range, taking back and withdrawing (`src/server/registry/`) | exists (`contract/the-registry.md`, G1 to G15, G22, G23) |
 | The registry: the files of a version, one archive by its digest, sent before it, read as it comes, kept beside the store, read back as it was sent (`src/server/registry/upload.ts`, `download.ts`, `files/`) | exists (`contract/the-registry.md`, G16 to G21) |
+| The registry, tried: the Flownet CLI 1.37.0 (`type: atom`) publishing a flow project and a node project into a local Atom, each read back | done on 2026-12-12 (`contract/the-registry.md`, "Tried with the Flownet CLI") |
 | Everything after | not yet |
 
 ## The order
@@ -85,7 +88,7 @@ queries:
 | 1. Kernel (done) | atoms, hierarchy, move, the seed, permissions, on a store in the process | the contract passes on it |
 | 2. API and sign-in (done) | an HTTP surface, sessions, failures with names; several ways to sign in | someone signs in and manages atoms with nothing else installed |
 | 3. Types (done) | a type makes its atoms keep its rules | an atom that breaks them is refused |
-| 4. Registry (built; done when the CLI publishes) | publishing and reading versions, keeping their files | the Flownet CLI publishes into Atom |
+| 4. Registry (done) | publishing and reading versions, keeping their files | the Flownet CLI publishes into Atom |
 | 5. Gateway and hosting | addresses served by atoms; flows run inside the host, as a worker or as a process; triggers | a published flow opens at an address |
 | 6. Orchestration | a run of a flow, where it waits and the signal it got, as atoms | a run goes on after a restart |
 | 7. Interface | a shell; the rest is small applications made with Flownet | |

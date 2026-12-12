@@ -16,6 +16,8 @@ summary: |
 queries:
   # Questions
   - "How is the kernel of Atom made?"
+  - "How fast is a range read in the registry?"
+  - "How fast are the names of an atom's children read?"
   - "How does Atom store an atom?"
   - "Which tables does Atom have?"
   - "Why are the operations of the kernel synchronous?"
@@ -333,6 +335,17 @@ At the end of step 2 (2026-12-10, `bun bench/targets.ts 100 normal`, the same ma
 targets still hold: read an atom by id 6 µs mean and 11 µs at the 99th; list 100 children
 with the permission check 396 µs and 0.68 ms; move a subtree of 10,222 atoms 39 ms; remove
 one of 10,197 atoms 147 ms; the million made in 13.2 s.
+
+At the end of step 4 (2026-12-12, the same command, the same machine, busy with other work)
+they hold too: read an atom by id 8 µs mean and 15 µs at the 99th; list 100 children with
+the permission check 462 µs and 0.79 ms; move a subtree of 10,205 atoms 50 ms; remove one
+of 10,214 atoms 211 ms; the million made in 16.0 s.
+
+What the registry asks of the kernel is not in that command. It was measured once each, when
+it was made (2026-12-12, the same machine): the names of ten thousand children whose docs
+are 20 KB each are read in about a millisecond (H20), where reading the atoms took 53 ms;
+and a request for a range was answered in 3 to 5 ms by an entry with 9,999 versions taken
+back above the one it gives (G14).
 
 The test workflow runs the same measurement, small, on Linux and on macOS with every pull
 request. Not measured yet: many requests at once.
