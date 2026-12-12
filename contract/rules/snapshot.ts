@@ -17,7 +17,8 @@ export function snapshotRules(subject: Subject) {
         const stored = await m.get(loaded.atoms.get(atom.id)!.id);
         expect(stored).not.toBeNull();
         expect(stored!.type).toBe(atom.doc.type as string);
-        expect(stored!.system).toBe(true);
+        // A system atom where the file says so: every atom of the seed but one, which the registry's tests name (G8).
+        expect(stored!.system).toBe(atom.doc.system === true);
         expect(stored!.parent_id).toBe(atom.parent_id === null ? null : loaded.atoms.get(atom.parent_id)!.id);
         expect(stored!.urn).toBe(atom.urn ?? null);
       }

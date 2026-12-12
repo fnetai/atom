@@ -49,7 +49,7 @@ queries:
 # The snapshot
 
 A snapshot is a set of atoms written so that it belongs to no store. The seed of Atom
-(`seed/system.yaml`: types, permissions, roles, groups, the first users, the directory of `user/root`, and the folders and settings of signing in) is one.
+(`seed/system.yaml`: types, permissions, roles, groups, the first users, the directory of `user/root`, the folders and settings of signing in, and the root of the registry, the one atom of it that is no system atom) is one.
 
 ```yaml
 version: 0.1.1

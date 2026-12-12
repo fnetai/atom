@@ -22,6 +22,12 @@ export function hasWay(kernel: Kernel, user: Id): boolean {
   return kernel.children(folder.id, { limit: 1000 }).atoms.some(way => way.type === PASSWORD || way.type === "atom.user.passkey" || way.type === "atom.user.idp");
 }
 
+/** Whether a user is one of the administrators. */
+export function isAdministrator(kernel: Kernel, user: Id): boolean {
+  const members = kernel.byUrn("group/administrators/members");
+  return members !== null && kernel.child(members.id, user) !== null;
+}
+
 /** The administrators, by the members of `group/administrators`. */
 export function administrators(kernel: Kernel): Id[] {
   const members = kernel.byUrn("group/administrators/members");

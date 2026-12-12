@@ -7,12 +7,13 @@
 import { AtomError, type Atom, type AtomChange, type Id, type JsonObject, type NewAtom } from "../../contract/model";
 import { LOOK_AT_MOST, type Kernel } from "../kernel/kernel";
 import { may, type Asker } from "./asker";
-import { endAllOf, forgetUser } from "./store/users";
+import { endAllOf, forgetUser, isAdministrator } from "./store/users";
 import { out, readable, shown, type AskerOf } from "./atoms";
 import { answer, failure, STATUS, type Params, type Routes } from "./serve";
 import { typesOnCreate, typesOnMove, typesOnRemove, typesOnUpdate } from "./types/check";
 import { TypeRefusal } from "./types/refusal";
 import { keptType } from "./types/written";
+import { keptGrant, keptInRegistry, keptList } from "./registry/kept";
 import { readConfig, readDoc } from "../kernel/rules";
 
 /** W9: a body about an atom, and any other. */
@@ -39,12 +40,14 @@ const KEPT = [
   // A1 to A3 rest on these: who the guest is, who root is, and the groups of who is signed in.
   "user/guest", "user/root",
   "group/authenticated", "group/authenticated/members", "group/unauthenticated", "group/unauthenticated/members",
+  // G22 keeps the registry's root; listed here, the grant list the seed gives it stays too.
+  "registry",
 ] as const;
 
 const SIGN_IN_SETTINGS = "settings/sign-in";
 
 /** W18: the urns that name what Atom finds by them. */
-const ATOMS_URNS = ["type/", "role/", "group/", "user/", "permission/", "rbac/", "service/", "app/", "userdir/", "settings/", "session/", "token/", "passkey/", "idp/"] as const;
+const ATOMS_URNS = ["type/", "role/", "group/", "user/", "permission/", "rbac/", "service/", "app/", "userdir/", "settings/", "session/", "token/", "passkey/", "idp/", "registry/"] as const;
 
 /** W11: what a change asked with a session carries against forgery; nothing to check by default. */
 export type Guard = (req: Request, asker: Asker) => void;
@@ -90,7 +93,7 @@ export function changeRoutes(kernel: Kernel, askerOf: AskerOf, guard: Guard = ()
  * leaves nothing changed. W4: `permission.denied` says the permission; W5: no other failure
  * says more than its name. A failure of Atom's own goes on to be logged.
  */
-function changing(kernel: Kernel, work: () => Response): Response {
+export function changing(kernel: Kernel, work: () => Response): Response {
   try {
     return kernel.transaction(work);
   } catch (error) {
@@ -124,6 +127,8 @@ function create(kernel: Kernel, asker: Asker, body: JsonObject): Response {
     at = into;
     const governed = need(kernel, asker, kernel.get(String(doc.name)));
     if (doc.type !== GRANT_LIST) throw new AtomError("grant.fixed", "under rbac, grant lists only");
+    // G9: a version of the registry is got with its entry: it has no grant list of its own.
+    keptList(kernel, governed);
     asks.push(["atom.share", governed]);
   } else if (grants) {
     // W16: a grant is made on the atom of its list, and gives no more than its maker holds there.
@@ -140,6 +145,8 @@ function create(kernel: Kernel, asker: Asker, body: JsonObject): Response {
   // A new atom marked as a system atom asks for system.create on its parent too.
   if (doc.system === true) asks.push(["system.create", at ?? kernel.byUrn("system")!]);
   if (at !== null) keepsMembers(kernel, at, doc);
+  // G22: what is at or below `registry` is made by the registry's own requests.
+  keptInRegistry(kernel, into);
   // A48: a user is made in `users`, and nowhere else.
   if (doc.type === USER && (at === null || at.id !== kernel.byUrn("users")?.id)) throw new AtomError("atom.kept", "a user is made in users");
   for (const [permission, on] of asks) mayDo(kernel, asker, permission, on);
@@ -177,6 +184,9 @@ function update(kernel: Kernel, asker: Asker, id: Id, body: JsonObject, expectin
   if ((atom.type === USER && doc !== undefined && (renamed || (doc.off === true) !== (atom.doc.off === true))) || atom.urn === SIGN_IN_SETTINGS) bySession(asker);
   // W17, A44: the settings of sign-in are changed by their own request, with proof and its checks, not as an atom.
   if (atom.urn === SIGN_IN_SETTINGS) throw new AtomError("atom.kept", "settings/sign-in: changed by PUT /api/v1/sign-in/settings");
+  // G22: what was published is changed by the registry's own requests. G9: a scope's maker keeps its grant.
+  keptInRegistry(kernel, atom);
+  keptGrant(kernel, asker, atom, listOf(kernel, atom), false);
   fixedGrant(kernel, atom);
   if (renamed || retyped || remarked || reurned) {
     kept(kernel, asker, atom);
@@ -229,6 +239,9 @@ function move(kernel: Kernel, asker: Asker, id: Id, body: JsonObject): Response 
   kept(kernel, asker, atom);
   keptMember(kernel, atom);
   keptType(atom, { moved: true });
+  // G22: nothing is moved from the registry, or to it.
+  keptInRegistry(kernel, atom);
+  keptInRegistry(kernel, to);
   // A3: nothing comes into `authenticated` by a move either.
   const members = kernel.byUrn("group/authenticated/members");
   if (to !== null && members !== null && to.id === members.id) throw new AtomError("atom.kept", "a member of authenticated");
@@ -254,6 +267,9 @@ function remove(kernel: Kernel, asker: Asker, id: Id): Response {
   kept(kernel, asker, atom);
   keptMember(kernel, atom);
   keptType(atom, { removed: true });
+  // G22: what was published is not removed. G9: a scope keeps its grant list, and its maker's grant in it.
+  keptInRegistry(kernel, atom);
+  keptGrant(kernel, asker, atom, listOf(kernel, atom), true);
   fixedGrant(kernel, atom);
 
   const list = listOf(kernel, atom);
@@ -287,7 +303,7 @@ function remove(kernel: Kernel, asker: Asker, id: Id): Response {
 // ---- What the requests share ----
 
 /** W3, W14: an atom the user may read, or atom.not_found. */
-function need(kernel: Kernel, asker: Asker, atom: Atom | null): Atom {
+export function need(kernel: Kernel, asker: Asker, atom: Atom | null): Atom {
   const found = readable(kernel, asker, atom);
   if (found === null) throw new AtomError("atom.not_found");
   return found;
@@ -316,7 +332,7 @@ function bySession(asker: Asker): void {
 }
 
 /** W4: the permission, as the kernel asks it (P18: `atom.*` on a system atom is `system.*`), or permission.denied with it. */
-function mayDo(kernel: Kernel, asker: Asker, permission: string, atom: Atom): void {
+export function mayDo(kernel: Kernel, asker: Asker, permission: string, atom: Atom): void {
   if (may(kernel, asker, permission, atom.id)) return;
   const asked = atom.system && permission.startsWith("atom.") ? `system.${permission.slice(5)}` : permission;
   throw new AtomError("permission.denied", asked);
@@ -370,7 +386,7 @@ function fixedGrant(kernel: Kernel, atom: Atom): void {
 }
 
 /** The grant list an atom is, or is in, under `rbac`; else null. */
-function listOf(kernel: Kernel, atom: Atom): Atom | null {
+export function listOf(kernel: Kernel, atom: Atom): Atom | null {
   const lists = kernel.byUrn("rbac");
   if (lists === null) return null;
   if (atom.type === GRANT_LIST && atom.parent_id === lists.id) return atom;
@@ -403,12 +419,11 @@ function rolesOf(kernel: Kernel, role_id: unknown): string[] {
 
 /** Whether a user is one of the administrators. */
 function administrator(kernel: Kernel, user: Id): boolean {
-  const members = kernel.byUrn("group/administrators/members");
-  return members !== null && kernel.child(members.id, user) !== null;
+  return isAdministrator(kernel, user);
 }
 
 /** W21: a grant list that a request makes holds a grant to the administrators, as owners, from the start. */
-function administratorsIn(kernel: Kernel, list: Atom, asker: Asker): void {
+export function administratorsIn(kernel: Kernel, list: Atom, asker: Asker): void {
   const administrators = kernel.byUrn("group/administrators")!;
   const owner = kernel.byUrn("role/owner")!;
   if (kernel.child(list.id, administrators.id) !== null) return;

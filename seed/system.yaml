@@ -235,17 +235,6 @@ atoms:
     dependsOn:
       - '2'
     deferredDependsOn: []
-  - id: '21'
-    parent_id: '2'
-    doc:
-      name: fnet.node.scope
-      type: atom.type
-      system: true
-    config: null
-    urn: null
-    dependsOn:
-      - '2'
-    deferredDependsOn: []
   - id: '22'
     parent_id: '2'
     doc:
@@ -254,23 +243,6 @@ atoms:
       system: true
     config: null
     urn: type/atom.permission
-    dependsOn:
-      - '2'
-    deferredDependsOn: []
-  - id: '23'
-    parent_id: '2'
-    doc:
-      name: fnet.form.scope
-      type: atom.type
-      system: true
-    config:
-      validations:
-        - type: type
-          childs:
-            - name: fnet.form
-          parents:
-            - name: fnet.form.service
-    urn: null
     dependsOn:
       - '2'
     deferredDependsOn: []
@@ -315,24 +287,6 @@ atoms:
     dependsOn:
       - '2'
     deferredDependsOn: []
-  - id: '27'
-    parent_id: '2'
-    doc:
-      name: fnet.flow.service
-      type: atom.type
-      system: true
-      extends: atom.service
-    config:
-      validations:
-        - type: type
-          childs:
-            - name: fnet.flow.scope
-          parents:
-            - name: atom.service.folder
-    urn: type/fnet.flow.service
-    dependsOn:
-      - '2'
-    deferredDependsOn: []
   - id: '28'
     parent_id: '2'
     doc:
@@ -344,34 +298,14 @@ atoms:
     dependsOn:
       - '2'
     deferredDependsOn: []
-  - id: '29'
-    parent_id: '2'
-    doc:
-      name: fnet.package.scope
-      type: atom.type
-      system: true
-    config:
-      validations:
-        - type: type
-          childs:
-            - name: fnet.package
-          parents:
-            - name: fnet.package.service
-    urn: null
-    dependsOn:
-      - '2'
-    deferredDependsOn: []
   - id: '30'
     parent_id: '2'
     doc:
       name: fnet.package.version
       type: atom.type
       system: true
-    config:
-      validations:
-        - type: type
-          parents:
-            - name: fnet.package
+      extends: registry.version
+    config: null
     urn: type/fnet.package.version
     dependsOn:
       - '2'
@@ -393,6 +327,7 @@ atoms:
       name: fnet.node
       type: atom.type
       system: true
+      extends: registry.entry
     config: null
     urn: type/fnet.node
     dependsOn:
@@ -419,11 +354,8 @@ atoms:
       name: fnet.node.version
       type: atom.type
       system: true
-    config:
-      validations:
-        - type: type
-          parents:
-            - name: fnet.node
+      extends: registry.version
+    config: null
     urn: type/fnet.node.version
     dependsOn:
       - '2'
@@ -460,11 +392,8 @@ atoms:
       name: fnet.flow.version
       type: atom.type
       system: true
-    config:
-      validations:
-        - type: type
-          parents:
-            - name: fnet.flow
+      extends: registry.version
+    config: null
     urn: type/fnet.flow.version
     dependsOn:
       - '2'
@@ -475,11 +404,8 @@ atoms:
       name: fnet.form.version
       type: atom.type
       system: true
-    config:
-      validations:
-        - type: type
-          parents:
-            - name: fnet.form
+      extends: registry.version
+    config: null
     urn: type/fnet.form.version
     dependsOn:
       - '2'
@@ -501,6 +427,7 @@ atoms:
       name: fnet.form
       type: atom.type
       system: true
+      extends: registry.entry
     config: null
     urn: type/fnet.form
     dependsOn:
@@ -545,6 +472,7 @@ atoms:
       name: fnet.flow
       type: atom.type
       system: true
+      extends: registry.entry
     config: null
     urn: type/fnet.flow
     dependsOn:
@@ -679,24 +607,6 @@ atoms:
     dependsOn:
       - '2'
     deferredDependsOn: []
-  - id: '55'
-    parent_id: '2'
-    doc:
-      name: fnet.node.service
-      type: atom.type
-      system: true
-      extends: atom.service
-    config:
-      validations:
-        - type: type
-          childs:
-            - name: fnet.node.scope
-          parents:
-            - name: atom.service.folder
-    urn: type/fnet.node.service
-    dependsOn:
-      - '2'
-    deferredDependsOn: []
   - id: '56'
     parent_id: '2'
     doc:
@@ -705,35 +615,6 @@ atoms:
       system: true
     config: null
     urn: type/atom.group.member.folder
-    dependsOn:
-      - '2'
-    deferredDependsOn: []
-  - id: '57'
-    parent_id: '2'
-    doc:
-      name: fnet.flow.scope
-      type: atom.type
-      system: true
-    config: null
-    urn: null
-    dependsOn:
-      - '2'
-    deferredDependsOn: []
-  - id: '58'
-    parent_id: '2'
-    doc:
-      name: fnet.form.service
-      type: atom.type
-      system: true
-      extends: atom.service
-    config:
-      validations:
-        - type: type
-          childs:
-            - name: fnet.form.scope
-          parents:
-            - name: atom.service.folder
-    urn: type/fnet.form.service
     dependsOn:
       - '2'
     deferredDependsOn: []
@@ -772,32 +653,9 @@ atoms:
       name: fnet.package
       type: atom.type
       system: true
-    config:
-      validations:
-        - type: type
-          childs:
-            - name: fnet.package.version
-          parents:
-            - name: fnet.package.scope
+      extends: registry.entry
+    config: null
     urn: type/fnet.package
-    dependsOn:
-      - '2'
-    deferredDependsOn: []
-  - id: '62'
-    parent_id: '2'
-    doc:
-      name: fnet.package.service
-      type: atom.type
-      system: true
-      extends: atom.service
-    config:
-      validations:
-        - type: type
-          childs:
-            - name: fnet.package.scope
-          parents:
-            - name: atom.service.folder
-    urn: type/fnet.package.service
     dependsOn:
       - '2'
     deferredDependsOn: []
@@ -881,50 +739,6 @@ atoms:
     deferredDependsOn:
       - '113'
       - '112'
-  - id: '69'
-    parent_id: '6'
-    doc:
-      name: fnet.package
-      type: fnet.package.service
-      system: true
-    config: null
-    urn: service/fnet.package
-    dependsOn:
-      - '6'
-    deferredDependsOn: []
-  - id: '70'
-    parent_id: '6'
-    doc:
-      name: fnet.form
-      type: fnet.form.service
-      system: true
-    config: null
-    urn: service/fnet.form
-    dependsOn:
-      - '6'
-    deferredDependsOn: []
-  - id: '71'
-    parent_id: '6'
-    doc:
-      name: fnet.node
-      type: fnet.node.service
-      system: true
-    config: null
-    urn: service/fnet.node
-    dependsOn:
-      - '6'
-    deferredDependsOn: []
-  - id: '72'
-    parent_id: '6'
-    doc:
-      name: fnet.flow
-      type: fnet.flow.service
-      system: true
-    config: null
-    urn: service/fnet.flow
-    dependsOn:
-      - '6'
-    deferredDependsOn: []
   - id: '73'
     parent_id: '3'
     doc:
@@ -993,29 +807,6 @@ atoms:
     dependsOn:
       - '8'
     deferredDependsOn: []
-  - id: '79'
-    parent_id: '2'
-    doc:
-      name: atom.storage.provider
-      type: atom.type
-      system: true
-    config: null
-    urn: null
-    dependsOn:
-      - '2'
-    deferredDependsOn: []
-  - id: '80'
-    parent_id: '2'
-    doc:
-      name: fnet.resource.service
-      type: atom.type
-      system: true
-      extends: atom.service
-    config: null
-    urn: null
-    dependsOn:
-      - '2'
-    deferredDependsOn: []
   - id: '81'
     parent_id: '4'
     doc:
@@ -1038,38 +829,17 @@ atoms:
     dependsOn:
       - '2'
     deferredDependsOn: []
-  - id: '83'
-    parent_id: '2'
-    doc:
-      name: fnet.resource.scope
-      type: atom.type
-      system: true
-    config: null
-    urn: null
-    dependsOn:
-      - '2'
-    deferredDependsOn: []
   - id: '84'
     parent_id: '2'
     doc:
       name: fnet.resource
       type: atom.type
       system: true
+      extends: registry.entry
     config: null
-    urn: null
+    urn: type/fnet.resource
     dependsOn:
       - '2'
-    deferredDependsOn: []
-  - id: '85'
-    parent_id: '6'
-    doc:
-      name: fnet.resource
-      type: fnet.resource.service
-      system: true
-    config: null
-    urn: null
-    dependsOn:
-      - '6'
     deferredDependsOn: []
   - id: '86'
     parent_id: '2'
@@ -1077,8 +847,9 @@ atoms:
       name: fnet.resource.version
       type: atom.type
       system: true
+      extends: registry.version
     config: null
-    urn: null
+    urn: type/fnet.resource.version
     dependsOn:
       - '2'
     deferredDependsOn: []
@@ -1423,14 +1194,14 @@ atoms:
               updated_at: desc
         columns:
           atom:
-            - as: /entity/atom?where[parent_id]={id}
+            - as: '/entity/atom?where[parent_id]={id}'
               href: /entity/atom
               icon: subright
               type: link
               field: action.atom.view
               title: Atoms
-            - as: /entity/atom/{id}
-              href: /entity/atom/[id]
+            - as: '/entity/atom/{id}'
+              href: '/entity/atom/[id]'
               type: link
               field: id
               title: Id
@@ -1439,13 +1210,13 @@ atoms:
               title: Name
             - field: doc.type
               title: Type
-            - as: /entity/atom/create?parent_id={id}
+            - as: '/entity/atom/create?parent_id={id}'
               href: /entity/atom/create
               icon: add
               type: link
               field: action.atom
               title: Add Atom
-            - as: /entity/atom?where[id]={parent_id}
+            - as: '/entity/atom?where[id]={parent_id}'
               href: /entity/atom
               type: link
               field: parent_id
@@ -1707,4 +1478,157 @@ atoms:
       - '131'
       - '75'
       - '18'
+    deferredDependsOn: []
+  - id: '134'
+    parent_id: '2'
+    doc:
+      name: registry
+      type: atom.type
+      system: true
+    config:
+      validations:
+        - type: type
+          childs:
+            - name: registry.scope
+        - type: count
+          count: 1
+          scope: global
+    urn: type/registry
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '135'
+    parent_id: '2'
+    doc:
+      name: registry.scope
+      type: atom.type
+      system: true
+    config:
+      validations:
+        - type: type
+          childs:
+            - name: registry.entry
+          parents:
+            - name: registry
+    urn: type/registry.scope
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '136'
+    parent_id: '2'
+    doc:
+      name: registry.entry
+      type: atom.type
+      system: true
+    config:
+      validations:
+        - type: type
+          childs:
+            - name: registry.version
+            - name: registry.mark
+          parents:
+            - name: registry.scope
+    urn: type/registry.entry
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '137'
+    parent_id: '2'
+    doc:
+      name: registry.version
+      type: atom.type
+      system: true
+    config:
+      validations:
+        - type: type
+          parents:
+            - name: registry.entry
+    urn: type/registry.version
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '138'
+    parent_id: null
+    doc:
+      name: registry
+      type: registry
+    config: null
+    urn: registry
+    dependsOn: []
+    deferredDependsOn: []
+  - id: '139'
+    parent_id: '3'
+    doc:
+      name: '138'
+      type: atom.rbac
+      system: true
+    config: null
+    urn: rbac/registry
+    dependsOn:
+      - '3'
+      - '138'
+    deferredDependsOn: []
+  - id: '140'
+    parent_id: '139'
+    doc:
+      name: '75'
+      type: atom.rbac.group
+      system: true
+      role_id: '18'
+    config: null
+    urn: null
+    dependsOn:
+      - '139'
+      - '75'
+      - '18'
+    deferredDependsOn: []
+  - id: '141'
+    parent_id: '5'
+    doc:
+      name: publisher
+      type: atom.role
+      system: true
+    config: null
+    urn: role/publisher
+    dependsOn:
+      - '5'
+    deferredDependsOn: []
+  - id: '142'
+    parent_id: '141'
+    doc:
+      name: '90'
+      type: atom.role.permission
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '141'
+      - '90'
+    deferredDependsOn: []
+  - id: '143'
+    parent_id: '141'
+    doc:
+      name: '14'
+      type: atom.role.permission
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '141'
+      - '14'
+    deferredDependsOn: []
+  - id: '144'
+    parent_id: '2'
+    doc:
+      name: registry.mark
+      type: atom.type
+      system: true
+    config:
+      validations:
+        - type: type
+          parents:
+            - name: registry.entry
+    urn: type/registry.mark
+    dependsOn:
+      - '2'
     deferredDependsOn: []

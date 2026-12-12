@@ -19,13 +19,15 @@ inside it. It is written for [Bun](https://bun.com), on what Bun brings and noth
 | The requests about atoms, reading and changing, asked by the user of a session or a token, or by the guest | here: `src/server/atoms.ts`, `changes.ts` ([the API](.justai/expert/contract/the-api.md)) |
 | Signing in: setting up, passwords, sessions, the second step, passkeys, OpenID providers, tokens for programs, the settings of sign-in, proof without a password | here: `src/server/signin/`, `yours/`, `store/` ([who is asking](.justai/expert/contract/who-is-asking.md)) |
 | Types: what a type makes its atoms keep | here: `src/server/types/` ([the types](.justai/expert/contract/the-types.md)) |
-| The registry, the gateway, running flows | next |
+| The registry: scopes, publishing a version whole and once, reading by a number or a range; the files of a version are not built | here: `src/server/registry/` ([the registry](.justai/expert/contract/the-registry.md)) |
+| The files of a version, the gateway, running flows | next |
 
 ## Working on it
 
 ```sh
 bun install    # types for the editor and the type check; Atom itself has no dependencies
 ATOM_STORE=./atom.db bun run start   # Atom on http://localhost:4280
+bun try/local.ts ~/atom-try   # an Atom to try things against: an administrator and a token in that folder
 bun test                  # the contract, against the kernel and the server
 bun run typecheck
 bun bench/targets.ts      # the kernel against its speed targets, with a million atoms

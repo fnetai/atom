@@ -11,6 +11,7 @@ import { signInRoutes } from "./signin/routes";
 import { setupCodeFor } from "./signin/setup";
 import { askerOf } from "./signin/who";
 import { yourRoutes } from "./yours/routes";
+import { registryRoutes } from "./registry/routes";
 import { atomRoutes } from "./atoms";
 import { changeRoutes } from "./changes";
 import { serve, type Log, type Routes, type ServeOptions, type Serving } from "./serve";
@@ -64,6 +65,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       changeRoutes(kernel, asking, (req, asker) => guarded(gate, req, asker)),
       signInRoutes(gate, asking),
       yourRoutes(gate),
+      registryRoutes(kernel, asking, (req, asker) => guarded(gate, req, asker)),
       options.routes ?? {},
     );
     const serving = serve(kernel, settings, log, { routes, cookie: () => gate.cookie });
