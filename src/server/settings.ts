@@ -152,7 +152,7 @@ export function readSettings(env: Environment = process.env): StartSettings {
     origin,
     origins,
     files,
-    filesLimit: mebibytes(said("files_limit"), "files_limit", FILES_LIMIT_MIB, 1, 4096),
+    filesLimit: mebibytes(said("files_limit"), "files_limit", FILES_LIMIT_MIB, 1, 1024),
     filesUnpackedLimit: mebibytes(said("files_unpacked_limit"), "files_unpacked_limit", FILES_UNPACKED_LIMIT_MIB, 1, 65_536),
     filesFree: mebibytes(said("files_free"), "files_free", FILES_FREE_MIB, 0, 1_048_576),
   };
@@ -229,8 +229,7 @@ function readPort(value: unknown): number {
   return Number(text);
 }
 
-/** An address is written as an address, never as a name: a name could mean another machine tomorrow. */
-/** A size, said in whole mebibytes. */
+/** G18, G19, G21: a size, said in whole mebibytes. */
 function mebibytes(value: unknown, name: string, unsaid: number, least: number, most: number): number {
   if (value === undefined) return unsaid * MIB;
   const text = typeof value === "number" ? String(value) : value;
@@ -238,6 +237,7 @@ function mebibytes(value: unknown, name: string, unsaid: number, least: number, 
   return Number(text) * MIB;
 }
 
+/** An address is written as an address, never as a name: a name could mean another machine tomorrow. */
 function readAddress(value: string, name: string): string {
   if (isIP(value) === 0) throw invalid(name, `${JSON.stringify(value)} is not an IP address`);
   return value;

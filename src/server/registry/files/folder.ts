@@ -2,7 +2,8 @@
 // under its digest's name; or, for a store in memory, in memory. Nothing here knows of the
 // store: which archives there should be is said by the atoms (waiting.ts).
 
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, statfsSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, statfsSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { AtomError } from "../../../../contract/model";
 import { join } from "node:path";
 
 /** An archive as it is being sent: written as it comes, under a name of its own. */
@@ -25,16 +26,21 @@ export interface Files {
   body(digest: string): Blob | Uint8Array;
   /** G21: how much room the disk of the archives has left, in bytes; nothing to say for a store in memory. */
   room(): number | null;
-  /** The digests of the archives that are kept, and what was left of uploads that never ended, which goes. */
-  kept(): string[];
+  /** The digests of the archives that are kept. What an upload left behind that was begun before `stale` goes: one begun since may be another Atom's, on its way. */
+  kept(stale: number): string[];
 }
 
 const DIGEST = /^sha256-[0-9a-f]{64}$/;
 const BEGUN = "incoming-";
 
 function onDisk(folder: string): Files {
-  // G21, ST14: made when Atom starts if it is not there, for its owner alone to open.
+  // G21, ST14: made when Atom starts if it is not there, for its owner alone to open. One that is there
+  // and that others can open or write is refused: who can write there can put a link in an archive's place.
   mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const is = statSync(folder);
+  if (!is.isDirectory()) throw new AtomError("settings.invalid", `files: ${folder} is not a folder`);
+  if (process.getuid && is.uid !== process.getuid()) throw new AtomError("settings.invalid", `files: ${folder} belongs to another user`);
+  if ((is.mode & 0o077) !== 0) throw new AtomError("settings.invalid", `files: ${folder} can be opened or written by others than its owner`);
   const sync = () => {
     const at = openSync(folder, "r");
     try {
@@ -75,7 +81,14 @@ function onDisk(folder: string): Files {
       renameSync(paths.get(incoming)!, join(folder, digest));
       sync();
     },
-    has: digest => existsSync(join(folder, digest)),
+    // A file, itself: what stands in an archive's place and is a link, or anything else, is no archive.
+    has(digest) {
+      try {
+        return lstatSync(join(folder, digest)).isFile();
+      } catch {
+        return false;
+      }
+    },
     remove(digest) {
       try {
         unlinkSync(join(folder, digest));
@@ -89,11 +102,11 @@ function onDisk(folder: string): Files {
       const disk = statfsSync(folder);
       return disk.bavail * disk.bsize;
     },
-    kept() {
+    kept(stale) {
       const digests: string[] = [];
       for (const name of readdirSync(folder)) {
         if (DIGEST.test(name)) digests.push(name);
-        else if (name.startsWith(BEGUN)) unlinkSync(join(folder, name));
+        else if (name.startsWith(BEGUN) && lstatSync(join(folder, name)).mtimeMs < stale) unlinkSync(join(folder, name));
       }
       return digests;
     },

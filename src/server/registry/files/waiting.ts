@@ -49,26 +49,45 @@ function write(kernel: Kernel, user: Id, atom: Atom | null, waiting: Waiting[]):
   else kernel.update(atom.id, { doc });
 }
 
-/** The archive's atom changed by one waiting upload or one version more or fewer; with none left of either, it goes, and its bytes with it. */
-function named(kernel: Kernel, files: Files, digest: string, change: { waiting?: number; held?: number }): void {
+/**
+ * The digests whose atoms went in a transaction of this store. Their bytes go after it, when
+ * it has held: `gone` takes them, in a transaction of its own, each only if no atom names it
+ * then. So bytes are never removed by a transaction that is undone, and never under an
+ * upload of another Atom that names them again.
+ */
+const going = new WeakMap<Kernel, Set<string>>();
+
+/** G21: the bytes of the archives no atom names any more are removed. After every transaction that may have let one go. */
+export function gone(kernel: Kernel, files: Files): void {
+  const digests = going.get(kernel);
+  if (digests === undefined || digests.size === 0) return;
+  going.delete(kernel);
+  kernel.transaction(() => {
+    const archives = folder(kernel, "archives");
+    for (const digest of digests) if (kernel.child(archives.id, digest) === null) files.remove(digest);
+  });
+}
+
+/** The archive's atom changed by one waiting upload or one version more or fewer; with none left of either, it goes, and its bytes after it (`gone`). */
+function named(kernel: Kernel, digest: string, change: { waiting?: number; held?: number }): void {
   const archive = kernel.child(folder(kernel, "archives").id, digest);
   if (archive === null) return;
   const waiting = (archive.doc.waiting as number) + (change.waiting ?? 0);
   const held = (archive.doc.held as number) + (change.held ?? 0);
   if (waiting <= 0 && held <= 0) {
     kernel.remove(archive.id);
-    files.remove(digest);
+    going.set(kernel, (going.get(kernel) ?? new Set()).add(digest));
   } else {
     kernel.update(archive.id, { doc: { ...archive.doc, waiting, held } });
   }
 }
 
 /** G17: what of a user's uploads still waits; what does not is forgotten, and its archive with it when nothing else names it. */
-function still(kernel: Kernel, files: Files, user: Id, now: number): { atom: Atom | null; waiting: Waiting[] } {
+function still(kernel: Kernel, user: Id, now: number): { atom: Atom | null; waiting: Waiting[] } {
   const { atom, waiting } = waitingOf(kernel, user);
   const kept = waiting.filter(one => one.until > now);
   if (kept.length !== waiting.length) {
-    for (const gone of waiting) if (gone.until <= now) named(kernel, files, gone.digest, { waiting: -1 });
+    for (const gone of waiting) if (gone.until <= now) named(kernel, gone.digest, { waiting: -1 });
     write(kernel, user, atom, kept);
   }
   return { atom: kernel.child(folder(kernel, "uploads").id, user), waiting: kept };
@@ -80,7 +99,7 @@ function still(kernel: Kernel, files: Files, user: Id, now: number): { atom: Ato
  * takes the place of the one that waited longest.
  */
 export function wait(kernel: Kernel, files: Files, user: Id, name: string, incoming: Incoming, held: Held, now: number): boolean {
-  const { atom, waiting } = still(kernel, files, user, now);
+  const { atom, waiting } = still(kernel, user, now);
   const until = now + WAITING_MS;
   const there = waiting.find(one => one.digest === held.digest && one.for === name);
   // The bytes get their digest's name here, in the transaction: placing and removing are one after the other, whoever does them.
@@ -93,12 +112,12 @@ export function wait(kernel: Kernel, files: Files, user: Id, name: string, incom
     return true;
   }
   if (archive === null) kernel.create({ parent_id: archives.id, doc: { name: held.digest, type: ARCHIVE, size: held.size, count: held.count, waiting: 1, held: 0 } });
-  else named(kernel, files, held.digest, { waiting: 1 });
+  else named(kernel, held.digest, { waiting: 1 });
   waiting.push({ digest: held.digest, for: name, until });
   while (waiting.length > WAITING_AT_MOST) {
     const longest = waiting.reduce((a, b) => (b.until < a.until ? b : a));
     waiting.splice(waiting.indexOf(longest), 1);
-    named(kernel, files, longest.digest, { waiting: -1 });
+    named(kernel, longest.digest, { waiting: -1 });
   }
   write(kernel, user, atom, waiting);
   return false;
@@ -117,31 +136,33 @@ export function sent(kernel: Kernel, user: Id, name: string, digest: string, now
 }
 
 /** G21: a version names the archive from now on. */
-export function hold(kernel: Kernel, files: Files, digest: string): void {
-  named(kernel, files, digest, { held: 1 });
+export function hold(kernel: Kernel, digest: string): void {
+  named(kernel, digest, { held: 1 });
 }
 
 /** G15, G21: a version names it no more: it was withdrawn. */
-export function release(kernel: Kernel, files: Files, digest: string): void {
-  named(kernel, files, digest, { held: -1 });
+export function release(kernel: Kernel, digest: string): void {
+  named(kernel, digest, { held: -1 });
 }
 
 /**
  * When Atom starts: uploads that stopped waiting are forgotten, and what lies in the folder
  * that no atom names goes: the bytes of an upload that was cut off before the store knew it.
  */
-export function tidy(kernel: Kernel, files: Files, now: number): void {
+export function tidy(kernel: Kernel, files: Files, now: number, uploadMs: number): void {
+  const uploads = kernel.byUrn("uploads");
+  const archives = kernel.byUrn("archives");
+  if (uploads === null || archives === null) return;
   kernel.transaction(() => {
-    const uploads = kernel.byUrn("uploads");
-    const archives = kernel.byUrn("archives");
-    if (uploads === null || archives === null) return;
     let after: string | undefined;
     for (;;) {
       const users = kernel.namesOfChildren(uploads.id, 1000, after);
-      for (const user of users) still(kernel, files, user, now);
+      for (const user of users) still(kernel, user, now);
       if (users.length < 1000) break;
       after = users.at(-1);
     }
-    for (const digest of files.kept()) if (kernel.child(archives.id, digest) === null) files.remove(digest);
+    // What an upload left behind goes when it was begun longer ago than an upload may take, twice over: one begun since may be on its way to another Atom.
+    for (const digest of files.kept(now - 2 * uploadMs)) if (kernel.child(archives.id, digest) === null) files.remove(digest);
   });
+  gone(kernel, files);
 }

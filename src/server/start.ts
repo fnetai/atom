@@ -78,7 +78,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       uploading: new Map(),
       now: () => Date.now(),
     };
-    tidy(kernel, archives.files, archives.now());
+    tidy(kernel, archives.files, archives.now(), archives.uploadMs);
     const routes = merged(
       atomRoutes(kernel, asking),
       changeRoutes(kernel, asking, (req, asker) => guarded(gate, req, asker)),

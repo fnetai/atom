@@ -93,7 +93,7 @@ function published(kernel: Kernel, archives: Archives, asker: Asker, said: Publi
   const entry = at.entry ?? kernel.create({ parent_id: scope.id, doc: { name: said.name, type: kind } }, asker.user);
   const made = kernel.create({ parent_id: entry.id, doc }, asker.user);
   // G21: the version names its archives from now on.
-  for (const held of Object.values(files)) hold(kernel, archives.files, held.digest);
+  for (const held of Object.values(files)) hold(kernel, held.digest);
   return answer(shownWhole(kernel, asker, scope, entry, made), 201);
 }
 

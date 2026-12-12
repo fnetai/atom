@@ -202,7 +202,7 @@ An atom can be asked to be closed (P23): it is shown as it would be, and nothing
 read at all. Each look stops at the next closed atom (its path is the last it may read) and
 the next look begins after everything below it; a page that ends with it has its mark at
 the end of its range. So neither the length of a page nor the time it takes depends on what
-is in a closed atom. The server closes the folders of signing in in every subtree.
+is in a closed atom. The server closes the folders of signing in, and those where the registry keeps what it knows of uploads and archives, in every subtree.
 
 These are steps in code on purpose. Written as one statement with joins, the store planned
 the same rule as a read of the whole index, and a question took longer the larger the store

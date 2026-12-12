@@ -12,7 +12,7 @@ import { answer, failure, STATUS, type Handler } from "../serve";
 import { changedBy, DIGEST, intoOf, namedBy, signedIn, type Archives, type Registry } from "./asked";
 import type { Incoming } from "./files/folder";
 import { TarReader, type Read } from "./files/tar";
-import { wait, WAITING_AT_MOST } from "./files/waiting";
+import { gone, wait, WAITING_AT_MOST } from "./files/waiting";
 import { placeOf } from "./places";
 
 /** G8, G16: who may send an archive for a name is who could publish that name: asked before the body is read. */
@@ -89,6 +89,8 @@ async function received(req: Request, archives: Archives, incoming: Incoming): P
 function refused(error: unknown): Response {
   // A fault of Atom's own goes on to be logged; that the disk runs short is an answer, as any refusal is.
   if (!(error instanceof AtomError) || ((STATUS[error.code] ?? 500) >= 500 && error.code !== "files.no_space")) throw error;
+  // A8: a session that ended or is unknown is answered where its cookie is cleared.
+  if (error.code === "session.ended" || error.code === "session.unknown") throw error;
   const closing = { Connection: "close" };
   if (error.code === "permission.denied") return failure(error.code, closing, { permission: error.about! });
   return failure(error.code as ErrorCode, closing);
@@ -97,11 +99,11 @@ function refused(error: unknown): Response {
 /** `PUT /api/v1/registry/@scope/name/files/sha256-<hex>`: the archive, as it is: `201` or `200` with `{ digest, size, count }`. */
 export function upload(at: Registry): Handler {
   return async (req, params) => {
-    const asker = changedBy(at, req);
     const { kernel, archives } = at;
     let ended: (() => void) | null = null;
     let incoming: Incoming | null = null;
     try {
+      const asker = changedBy(at, req);
       const { scope, name } = namedBy(params);
       const digest = params.digest!;
       if (!DIGEST.test(digest)) throw new AtomError("input.invalid", "a digest: sha256-<64 hex, lower case>");
@@ -120,6 +122,8 @@ export function upload(at: Registry): Handler {
         maySend(kernel, asker, scope, name);
         return wait(kernel, archives.files, asker.user, `${scope}/${name}`, kept, { digest, size: got.size, count: got.read.count }, archives.now());
       });
+      // An archive this one took the place of, or one that waited no more, goes once the transaction has held.
+      gone(kernel, archives.files);
       return answer({ digest, size: got.size, count: got.read.count }, again ? 200 : 201);
     } catch (error) {
       return refused(error);

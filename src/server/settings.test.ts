@@ -72,6 +72,35 @@ describe("server: start settings", () => {
     expect(refused({ ATOM_SETTINGS: join(folder, "not-there.json") }).code).toBe("settings.invalid");
   });
 
+  test("A47, G18, G19, G21 where the registry keeps its archives, and what they are held to", () => {
+    const MIB = 1024 * 1024;
+    // Nothing said: beside the store, by its name; 10 MiB, 128 MiB, 1 GiB. A store in memory keeps them in memory.
+    expect(readSettings({ ATOM_STORE: store })).toMatchObject({ files: `${store}.files`, filesLimit: 10 * MIB, filesUnpackedLimit: 128 * MIB, filesFree: 1024 * MIB });
+    expect(readSettings({ ATOM_STORE: ":memory:" }).files).toBeNull();
+    expect(readSettings({ ATOM_STORE: ":memory:", ATOM_FILES: join(folder, "kept") }).files).toBe(join(folder, "kept"));
+    // Said in the environment, in whole mebibytes; or in the file, where the environment wins.
+    expect(readSettings({ ATOM_STORE: store, ATOM_FILES: join(folder, "archives"), ATOM_FILES_LIMIT: "50", ATOM_FILES_UNPACKED_LIMIT: "512", ATOM_FILES_FREE: "0" })).toMatchObject({
+      files: join(folder, "archives"),
+      filesLimit: 50 * MIB,
+      filesUnpackedLimit: 512 * MIB,
+      filesFree: 0,
+    });
+    const file = settingsFile("files.json", { store, files: join(folder, "from-file"), files_limit: 20, files_unpacked_limit: "256", files_free: 2048 });
+    expect(readSettings({ ATOM_SETTINGS: file })).toMatchObject({ files: join(folder, "from-file"), filesLimit: 20 * MIB, filesUnpackedLimit: 256 * MIB, filesFree: 2048 * MIB });
+    expect(readSettings({ ATOM_SETTINGS: file, ATOM_FILES_LIMIT: "30" }).filesLimit).toBe(30 * MIB);
+    // Each has its range: an archive of 1 to 1,024 MiB, unpacking to 1 to 65,536, with 0 to 1,048,576 left.
+    const range = { ATOM_FILES_LIMIT: [1, 1024], ATOM_FILES_UNPACKED_LIMIT: [1, 65_536], ATOM_FILES_FREE: [0, 1_048_576] } as const;
+    for (const [name, [least, most]] of Object.entries(range)) {
+      for (const good of [least, most]) expect(() => readSettings({ ATOM_STORE: store, [name]: String(good) })).not.toThrow();
+      for (const bad of [String(least - 1), String(most + 1), "1.5", "ten", "-1", " 5", "5MB", "0x10"]) {
+        if (bad === "0" && least === 0) continue;
+        expect({ name, bad, code: refused({ ATOM_STORE: store, [name]: bad }).code }).toEqual({ name, bad, code: "settings.invalid" });
+      }
+    }
+    expect(refused({ ATOM_STORE: store, ATOM_FILES_LIMIT: "0" }).message).toContain("files_limit");
+    expect(refused({ ATOM_STORE: store, ATOM_FILES: "" + "\0" }).code).toBe("settings.invalid");
+  });
+
   test("A47 a setting that cannot be is refused by name", () => {
     for (const env of [
       { ATOM_PORT: "65536" },

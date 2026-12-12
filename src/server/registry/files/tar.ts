@@ -10,6 +10,18 @@ import { folded, partsOf } from "./paths";
 export const ENTRIES_AT_MOST = 10_000;
 /** G18: a pax header is at most this long. */
 export const PAX_BYTES = 64 * 1024;
+/** G18: the paths of an archive, and of the folders they lie in, are at most this much text together. */
+export const PATHS_BYTES = 4 * 1024 * 1024;
+
+/**
+ * G18: the keys a pax header may hold. `path` is taken and `size` is held to the entry's own;
+ * the others say when, whose and in which letters, and are passed over. Every other key is
+ * refused: some readers take an entry's name, its content or what it is from keys of their
+ * own (`GNU.sparse.name`, `SCHILY.xattr.*`), and what is checked here has to be what is unpacked.
+ */
+const PAX_KEYS = new Set(["path", "size", "mtime", "atime", "ctime", "uid", "gid", "uname", "gname", "comment", "charset", "hdrcharset", "SCHILY.dev", "SCHILY.ino", "SCHILY.nlink"]);
+/** The header of POSIX: `ustar`, a NUL, and the version `00`. In no other is the field before a name a part of its path for every reader. */
+const USTAR = "ustar\u000000";
 
 const BLOCK = 512;
 
@@ -17,7 +29,8 @@ function invalid(what: string): AtomError {
   return new AtomError("files.invalid", what);
 }
 
-const text = new TextDecoder("utf-8", { fatal: true });
+// A mark of byte order is a character of the text as any other: it is not taken off, so that a path is what was written.
+const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 function utf8(bytes: Uint8Array, what: string): string {
   try {
@@ -56,8 +69,10 @@ function paxRecords(bytes: Uint8Array): Map<string, string> {
     const equals = record.indexOf(0x3d);
     if (equals <= 0) throw invalid("a pax header: a record without a key");
     const key = utf8(record.subarray(0, equals), "a pax header");
-    // What a key says is read only when it is one that is taken or refused: a value of another key may be any bytes.
-    if (key === "path" || key === "size" || key === "linkpath") records.set(key, utf8(record.subarray(equals + 1), `a pax header: ${key}`));
+    if (key === "linkpath") throw invalid("a pax header that names a link");
+    if (!PAX_KEYS.has(key)) throw invalid("a pax header with a key that is not taken");
+    // What a key says is read only when it is taken: a value of another key may be any bytes.
+    if (key === "path" || key === "size") records.set(key, utf8(record.subarray(equals + 1), `a pax header: ${key}`));
     at = end;
   }
   return records;
@@ -96,6 +111,8 @@ export class TarReader {
   readonly #filePaths = new Set<string>();
   readonly #namedFolders = new Set<string>();
   readonly #folders = new Set<string>();
+  /** How much text those hold. */
+  #kept = 0;
 
   constructor(mostBytes: number) {
     this.#most = mostBytes;
@@ -158,7 +175,7 @@ export class TarReader {
     let sum = 0;
     for (let i = 0; i < BLOCK; i++) sum += i >= 148 && i < 156 ? 0x20 : block[i]!;
     if (octal(block, 148, 8, "a header's checksum") !== sum) throw invalid("a header whose checksum is another");
-    if (utf8(block.subarray(257, 262), "a header") !== "ustar") throw invalid("a tar that is not ustar or pax");
+    if (utf8(block.subarray(257, 265), "a header") !== USTAR) throw invalid("a tar that is not ustar or pax");
     const size = octal(block, 124, 12, "a header's size");
     const kind = String.fromCharCode(block[156]!);
     const padded = Math.ceil(size / BLOCK) * BLOCK;
@@ -191,7 +208,6 @@ export class TarReader {
     const pax = this.#pax!;
     this.#pax = null;
     const records = paxRecords(Buffer.concat(pax.parts));
-    if (records.has("linkpath")) throw invalid("a pax header that names a link");
     // A global header is passed over; what it would say of a path or a size, it would say of every entry.
     if (pax.global) {
       if (records.has("path") || records.has("size")) throw invalid("a global pax header that names a path or a size");
@@ -207,16 +223,25 @@ export class TarReader {
     // No two paths are one, and no file is a folder of another path.
     if (this.#filePaths.has(whole) || this.#namedFolders.has(whole)) throw invalid("two paths that are one");
     if (!folder && this.#folders.has(whole)) throw invalid("a file that is a folder of another path");
-    for (let i = 1; i < parts.length; i++) {
+    // From the folder it lies in upwards, to the first that is known: what is above a known folder is known too.
+    for (let i = parts.length - 1; i >= 1; i--) {
       const above = folded(parts.slice(0, i).join("/"));
       if (this.#filePaths.has(above)) throw invalid("a file that is a folder of another path");
-      this.#folders.add(above);
+      if (this.#folders.has(above)) break;
+      this.#keep(this.#folders, above);
     }
     if (folder) {
       this.#namedFolders.add(whole);
-      this.#folders.add(whole);
+      if (!this.#folders.has(whole)) this.#keep(this.#folders, whole);
     } else {
-      this.#filePaths.add(whole);
+      this.#keep(this.#filePaths, whole);
     }
+  }
+
+  /** G18: a path is kept to hold the next ones against; of so many, so long and so deep that they are too much to keep, the archive is refused. */
+  #keep(paths: Set<string>, path: string): void {
+    this.#kept += path.length;
+    if (this.#kept > PATHS_BYTES) throw new AtomError("files.too_many", "an archive whose paths are too much together");
+    paths.add(path);
   }
 }

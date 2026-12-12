@@ -6,6 +6,7 @@ import { connect } from "node:net";
 import type { Atom, Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import type { Log } from "./serve";
+import { SECRET_FOLDERS } from "./atoms";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
 
@@ -397,7 +398,7 @@ describe("server: the requests about atoms that change something", () => {
   });
 
   test("W14 nothing at or below the folders of signing in is changed by a request about atoms", async () => {
-    for (const urn of ["sign-in", "sessions", "tokens", "idps"]) {
+    for (const urn of SECRET_FOLDERS) {
       const secret = kernel.byUrn(urn)!;
       expect(await ask("POST", "/api/v1/atoms", "root", { parent_id: secret.id, doc: { name: "x", type: "atom" } })).toMatchObject({ status: 404 });
       expect(await ask("POST", "/api/v1/atoms", "root", { parent_id: kernel.byUrn("rbac")!.id, doc: { name: secret.id, type: "atom.rbac" } })).toMatchObject({ status: 404 });

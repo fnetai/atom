@@ -11,7 +11,7 @@ import { bodyOf, changing, mayDo, need, OTHER_BODY_LIMIT } from "../changes";
 import { answer, type Handler, type Params } from "../serve";
 import { isAdministrator } from "../store/users";
 import { changedBy, namedBy, onlyKeys, signedIn, versionBy, type Registry } from "./asked";
-import { release } from "./files/waiting";
+import { gone, release } from "./files/waiting";
 import { MARK, markName, placeOf, type Mark } from "./places";
 import { shownWhole } from "./shown";
 
@@ -64,15 +64,18 @@ export function withdraw(at: Registry): Handler {
     const body: JsonObject = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
     onlyKeys(body, ["withdrawn"]);
     if (body.withdrawn !== true) throw new AtomError("input.invalid", "withdrawn: true");
-    return changing(at.kernel, () => {
+    const answered = changing(at.kernel, () => {
       const { scope, entry, version } = named(at.kernel, asker, params);
       const may = asker.how !== "guest" && isAdministrator(at.kernel, asker.user) && (asker.scope === undefined || within(at.kernel, asker.scope, "atom.delete", version));
       if (!may) throw new AtomError("permission.denied", "atom.delete");
       // G15, G21: its archives are its no more, once: they go when no other version and no waiting upload names them.
       if (mark(at.kernel, asker, entry, version, "withdrawn", true)) {
-        for (const held of Object.values((version.doc.files ?? {}) as Record<string, { digest: string }>)) release(at.kernel, at.archives.files, held.digest);
+        for (const held of Object.values((version.doc.files ?? {}) as Record<string, { digest: string }>)) release(at.kernel, held.digest);
       }
       return answer(shownWhole(at.kernel, asker, scope, entry, version));
     });
+    // G21: the bytes of an archive nothing names any more go, once the transaction has held.
+    gone(at.kernel, at.archives.files);
+    return answered;
   };
 }

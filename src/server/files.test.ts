@@ -3,11 +3,11 @@
 // archive may hold is asked of the reader itself in tar.test.ts.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { connect } from "node:net";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Atom, Id } from "../../contract/model";
+import { AtomError, type Atom, type Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import { archive, named, pax, tar, type TarEntry } from "./registry/files/testing";
 import { WAITING_AT_MOST, WAITING_MS } from "./registry/files/waiting";
@@ -46,11 +46,22 @@ async function ask(method: string, path: string, as?: string, body?: unknown, he
   return { status: answer.status, body: text === "" ? new Uint8Array(await answer.arrayBuffer()) : JSON.parse(text), headers: answer.headers };
 }
 
-/** The head of a request and nothing of its body, as it is written, and what is answered while the body is still owed. */
-function head(lines: string[], on: Started = atom): Promise<string> {
+/** A connection on which the head of a request was sent and its body is still owed: held open until it is ended. */
+function owing(lines: string[], on: Started = atom): Promise<Socket> {
+  return new Promise(resolve => {
+    const socket = connect(on.port, "127.0.0.1", () => socket.write(`${lines.join("\r\n")}\r\nHost: localhost:${on.port}\r\n\r\n`, () => resolve(socket)));
+    socket.on("error", () => {});
+  });
+}
+
+/** The head of a request and `some` of its body, as it is written, and what is answered while the rest is still owed. */
+function head(lines: string[], on: Started = atom, some: Uint8Array = new Uint8Array(0)): Promise<string> {
   return new Promise(resolve => {
     let said = "";
-    const socket = connect(on.port, "127.0.0.1", () => socket.write(`${lines.join("\r\n")}\r\nHost: localhost:${on.port}\r\n\r\n`));
+    const socket = connect(on.port, "127.0.0.1", () => {
+      socket.write(`${lines.join("\r\n")}\r\nHost: localhost:${on.port}\r\n\r\n`);
+      if (some.length > 0) socket.write(some);
+    });
     const done = () => {
       socket.destroy();
       resolve(said);
@@ -217,32 +228,50 @@ describe("server: the files of a version", () => {
   test("G17 a user has at most eight archives waiting or on their way", async () => {
     const sent = Array.from({ length: WAITING_AT_MOST + 1 }, (_, i) => pack(`g17b-${i}`));
     for (const [i, one] of sent.entries()) {
+      // The first is sent again before the ninth comes: its hour begins again, and the second is then the one that waited longest.
+      if (i === WAITING_AT_MOST) {
+        clock += 1000;
+        expect((await send("@g17b/p0", sent[0]!, "alice")).status).toBe(200);
+      }
       clock += 1000;
       expect((await send(`@g17b/p${i}`, one, "alice")).status).toBe(201);
     }
     // A ninth took the place of the one that waited longest, whose bytes went, as nothing else named them.
     const waiting = waitingOf("alice").filter(one => one.for.startsWith("@g17b/"));
-    expect(waiting.map(one => one.for)).toEqual(Array.from({ length: WAITING_AT_MOST }, (_, i) => `@g17b/p${i + 1}`));
+    expect(waiting.map(one => one.for).sort()).toEqual(["@g17b/p0", ...Array.from({ length: WAITING_AT_MOST - 1 }, (_, i) => `@g17b/p${i + 2}`)]);
     expect(waitingOf("alice")).toHaveLength(WAITING_AT_MOST);
-    expect(atom.archives.files.has(sent[0]!.digest)).toBe(false);
-    expect(archiveOf(sent[0]!.digest)).toBeNull();
-    expect((await publish("@g17b/p0", "1.0.0", "alice", { kind: "fnet.flow", files: { build: sent[0]!.digest } })).body).toEqual({ error: "files.unknown" });
-    expect((await publish("@g17b/p1", "1.0.0", "alice", { kind: "fnet.flow", files: { build: sent[1]!.digest } })).status).toBe(201);
+    expect(atom.archives.files.has(sent[1]!.digest)).toBe(false);
+    expect(archiveOf(sent[1]!.digest)).toBeNull();
+    expect(atom.archives.files.has(sent[0]!.digest)).toBe(true);
+    expect((await publish("@g17b/p1", "1.0.0", "alice", { kind: "fnet.flow", files: { build: sent[1]!.digest } })).body).toEqual({ error: "files.unknown" });
+    expect((await publish("@g17b/p2", "1.0.0", "alice", { kind: "fnet.flow", files: { build: sent[2]!.digest } })).status).toBe(201);
+    // Eight uploads on their way, each with its body still owed: they are counted as they begin, and a ninth is refused before it is read.
+    const put = (name: string) => [`PUT ${R}/@g17b/${name}/files/${sent[0]!.digest} HTTP/1.1`, `x-test-as: ${users.alice}`, "Content-Length: 1000"];
+    const open = await Promise.all(Array.from({ length: WAITING_AT_MOST }, (_, i) => owing(put(`open${i}`))));
+    await Bun.sleep(100);
+    expect(atom.archives.uploading.get(users.alice!)).toBe(WAITING_AT_MOST);
+    expect(await head(put("ninth"))).toContain('{"error":"files.busy"}');
+    // Another user's are counted apart; and when they end, cut off as these are, none is left on its way.
+    expect(await head([`PUT ${R}/@g17b/ninth/files/${sent[0]!.digest} HTTP/1.1`, `x-test-as: ${users.carol}`, "Content-Length: 1000"])).toBe("");
+    for (const socket of open) socket.destroy();
+    await Bun.sleep(100);
+    expect([...atom.archives.uploading.entries()]).toEqual([]);
     // While eight are on their way, one more is refused, before it is read.
     atom.archives.uploading.set(users.alice!, WAITING_AT_MOST);
     expect(await send("@g17b/p0", sent[0]!, "alice").then(answer => ({ status: answer.status, body: answer.body }))).toEqual({ status: 429, body: { error: "files.busy" } });
     atom.archives.uploading.set(users.alice!, WAITING_AT_MOST - 1);
-    expect((await send("@g17b/p0", sent[0]!, "alice")).status).toBe(201);
+    expect((await send("@g17b/p0", sent[0]!, "alice")).status).toBe(200);
     expect(atom.archives.uploading.get(users.alice!)).toBe(WAITING_AT_MOST - 1);
     atom.archives.uploading.delete(users.alice!);
-    // An upload that has not ended in time is closed: nothing of it is kept.
+    // An upload that has not ended in time is closed, as an archive that did not come whole: ten minutes, unless a test says less.
+    expect(atom.archives.uploadMs).toBe(10 * 60_000);
     atom.archives.uploadMs = 100;
     const slow = pack("g17b-slow");
-    const stalled = new ReadableStream<Uint8Array>({ start: controller => controller.enqueue(slow.bytes.subarray(0, 20)) });
-    const late = await ask("PUT", `${R}/@g17b/slow/files/${slow.digest}`, "alice", stalled).catch(error => ({ status: 0, body: String(error) }));
-    atom.archives.uploadMs = 600_000;
-    expect([0, 400]).toContain(late.status);
-    if (late.status === 400) expect(late.body).toEqual({ error: "files.invalid" });
+    const late = await head([`PUT ${R}/@g17b/slow/files/${slow.digest} HTTP/1.1`, `x-test-as: ${users.alice}`, `Content-Length: ${slow.bytes.length}`], atom, slow.bytes.subarray(0, 20));
+    atom.archives.uploadMs = 10 * 60_000;
+    expect(late).toStartWith("HTTP/1.1 400");
+    expect(late).toContain('{"error":"files.invalid"}');
+    expect(late.toLowerCase()).toContain("connection: close");
     expect(atom.archives.files.has(slow.digest)).toBe(false);
     expect([...atom.archives.uploading.entries()]).toEqual([]);
   });
@@ -256,7 +285,7 @@ describe("server: the files of a version", () => {
       atom.archives.limit = sent.bytes.length - 1;
       // Longer than an archive may be: refused when its length is said, before it is read, and when it is not, as soon as it is known.
       const told = await send("@g19/pkg", sent, "alice");
-      expect({ status: told.status, body: told.body }).toEqual({ status: 413, body: { error: "files.too_large" } });
+      expect({ status: told.status, body: told.body, connection: told.headers.get("connection") }).toEqual({ status: 413, body: { error: "files.too_large" }, connection: "close" });
       const pieces = new ReadableStream<Uint8Array>({
         start(controller) {
           for (let at = 0; at < sent.bytes.length; at += 500) controller.enqueue(sent.bytes.subarray(at, at + 500));
@@ -373,6 +402,21 @@ describe("server: the files of a version", () => {
     expect((await send("@g21/pkg", sent, "alice")).status).toBe(201);
     expect((await publish("@g21/pkg", "1.0.0", "alice", { files: { build: sent.digest } })).status).toBe(200);
     expect((await fetched("@g21/pkg", "1.0.0", "alice")).status).toBe(410);
+    // A52: a store that was started before the seed had these folders has none: sending an archive, and naming one, say so; the rest of the registry goes on.
+    const folders = { uploads: kernel.byUrn("uploads")!, archives: kernel.byUrn("archives")! };
+    for (const urn of ["uploads", "archives"] as const) {
+      kernel.update(folders[urn].id, { urn: null });
+      try {
+        lines.length = 0;
+        const refused = await send("@g21/none", pack("g21-none"), "alice");
+        expect({ urn, status: refused.status, body: refused.body }).toEqual({ urn, status: 500, body: { error: "store.failed" } });
+        expect(lines.join("\n")).toContain(`the store has no ${urn}`);
+        expect((await publish("@g21/none", "1.0.0", "alice", { kind: "fnet.flow", files: { build: sent.digest } })).status).toBe(urn === "uploads" ? 500 : 400);
+        expect((await publish("@g21/plain", `1.0.${urn.length}`, "alice", { kind: "fnet.flow" })).status).toBe(201);
+      } finally {
+        kernel.update(folders[urn].id, { urn });
+      }
+    }
     // W14: who sent what, and what is kept, is Atom's own: no request about atoms reaches it, of the administrators either.
     for (const urn of ["uploads", "archives"]) {
       const folder = kernel.byUrn(urn)!;
@@ -405,17 +449,77 @@ describe("server: the files of a version", () => {
       // An upload is refused before it is read when the disk has less room left than the start settings say.
       expect(disk.archives.free).toBe(1024 * 1024 * 1024);
       disk.archives.free = Number.MAX_SAFE_INTEGER;
+      lines.length = 0;
       const short = await send("@disk/pkg", pack("no-room"), "diskRoot", disk);
       expect({ status: short.status, body: short.body, connection: short.headers.get("connection") }).toEqual({ status: 507, body: { error: "files.no_space" }, connection: "close" });
+      // An answer, as any refusal is: not a fault of Atom's own, and not logged.
+      expect(lines).toEqual([]);
+      disk.archives.free = 1024 * 1024 * 1024;
       // Read back from the disk, with a part of it when a part is asked for.
       expect(Buffer.from((await fetched("@disk/pkg", "1.0.0", "diskRoot", undefined, disk)).body).equals(Buffer.from(sent.bytes))).toBe(true);
-      // Started again: what the store names is there; what it does not name, and what was cut off on its way, goes.
+      // What stands in an archive's place and is no file of its own, a link here, is no archive: never followed.
+      const linked = pack("g21-linked");
+      expect((await send("@disk/pkg", linked, "diskRoot", disk)).status).toBe(201);
+      expect((await publish("@disk/pkg", "1.0.1", "diskRoot", { files: { build: linked.digest } }, disk)).status).toBe(201);
+      unlinkSync(join(files, linked.digest));
+      symlinkSync(join(folder, "atom.key"), join(files, linked.digest));
+      expect(disk.archives.files.has(linked.digest)).toBe(false);
+      expect((await fetched("@disk/pkg", "1.0.1", "diskRoot", undefined, disk)).body).toEqual({ error: "server.failed" });
+      unlinkSync(join(files, linked.digest));
+      // Two Atoms on one store: a second one starting leaves alone what is on its way to the first.
+      const waiting = pack("g21-two");
+      expect((await send("@disk/two", waiting, "diskRoot", disk)).status).toBe(201);
+      const open = await owing([`PUT ${R}/@disk/two/files/${waiting.digest} HTTP/1.1`, `x-test-as: ${users.diskRoot}`, `Content-Length: ${waiting.bytes.length}`], disk);
+      open.write(waiting.bytes.subarray(0, 10));
+      await Bun.sleep(100);
+      const begun = readdirSync(files).filter(name => name.startsWith("incoming-"));
+      expect(begun).toHaveLength(1);
+      const other = await start(settings(), log, { askedBy });
+      try {
+        expect(readdirSync(files)).toContain(begun[0]!);
+        // What the first one keeps, the second reads.
+        expect(Buffer.from((await fetched("@disk/pkg", "1.0.0", "diskRoot", undefined, other)).body).equals(Buffer.from(sent.bytes))).toBe(true);
+      } finally {
+        await other.stop();
+      }
+      const ended = new Promise<string>(resolve => {
+        let said = "";
+        open.on("data", data => {
+          said += data;
+          if (said.includes("}")) resolve(said);
+        });
+      });
+      open.write(waiting.bytes.subarray(10));
+      expect(await ended).toStartWith("HTTP/1.1 200");
+      open.destroy();
+      expect(readdirSync(files).filter(name => name.startsWith("incoming-"))).toEqual([]);
+      // Started again: what the store names is there. What it does not name goes, and what an upload left behind
+      // longer ago than an upload may take; an upload that waits no more is forgotten, and its archive with it.
+      const uploads = disk.kernel.child(disk.kernel.byUrn("uploads")!.id, users.diskRoot!)!;
+      expect((uploads.doc.waiting as unknown[]).length).toBe(3);
+      disk.kernel.update(uploads.id, { doc: { ...uploads.doc, waiting: (uploads.doc.waiting as { for: string }[]).map(one => ({ ...one, until: 1 })) as never } });
       await disk.stop();
       writeFileSync(join(files, `sha256-${"f".repeat(64)}`), "bytes no atom names");
+      writeFileSync(join(files, "incoming-just-begun"), "half an upload, of another Atom perhaps");
       writeFileSync(join(files, "incoming-left-behind"), "half an upload");
+      const hourAgo = new Date(Date.now() - 3600_000);
+      utimesSync(join(files, "incoming-left-behind"), hourAgo, hourAgo);
       disk = await start(settings(), log, { askedBy });
-      expect(readdirSync(files)).toEqual([sent.digest]);
+      expect(readdirSync(files).sort()).toEqual(["incoming-just-begun", sent.digest].sort());
+      expect(disk.kernel.child(disk.kernel.byUrn("uploads")!.id, users.diskRoot!)!.doc.waiting).toEqual([]);
+      expect(disk.kernel.child(disk.kernel.byUrn("archives")!.id, waiting.digest)).toBeNull();
+      expect(disk.kernel.child(disk.kernel.byUrn("archives")!.id, sent.digest)!.doc).toMatchObject({ waiting: 0, held: 1 });
       expect(Buffer.from((await fetched("@disk/pkg", "1.0.0", "diskRoot", undefined, disk)).body).equals(Buffer.from(sent.bytes))).toBe(true);
+      // A folder of archives that others can open or write is not started on: who can write there can put a link in an archive's place.
+      await disk.stop();
+      chmodSync(files, 0o755);
+      const open755 = await start(settings(), log, { askedBy }).then(started => started.stop().then(() => "started"), error => (error instanceof AtomError ? error.code : String(error)));
+      expect(open755).toBe("settings.invalid");
+      chmodSync(files, 0o700);
+      mkdirSync(join(folder, "elsewhere"), { mode: 0o700 });
+      disk = await start(readSettings({ ATOM_STORE: join(folder, "atom.db"), ATOM_KEY_FILE: join(folder, "atom.key"), ATOM_PORT: "0", ATOM_FILES: join(folder, "elsewhere") }), log, { askedBy });
+      // The folder the start settings name is the one that is asked: the archive this store names is not in it.
+      expect((await fetched("@disk/pkg", "1.0.0", "diskRoot", undefined, disk)).body).toEqual({ error: "server.failed" });
     } finally {
       await disk.stop();
       rmSync(folder, { recursive: true, force: true });

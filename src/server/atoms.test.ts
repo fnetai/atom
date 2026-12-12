@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Atom, Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import type { Log } from "./serve";
+import { SECRET_FOLDERS } from "./atoms";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
 
@@ -196,7 +197,7 @@ describe("server: the requests about atoms that read", () => {
   });
 
   test("W14 nothing at or below the folders of signing in is reached by a request about atoms, whoever asks", async () => {
-    for (const urn of ["sign-in", "sessions", "tokens", "idps"]) {
+    for (const urn of SECRET_FOLDERS) {
       const folder = kernel.byUrn(urn)!;
       const inside = kernel.create({ parent_id: folder.id, doc: { name: "something", type: "atom.folder" } });
       // root holds everything, and still:
@@ -252,7 +253,7 @@ describe("server: the requests about atoms that read", () => {
   });
 
   test("W7 P23 what is in the folders of signing in makes no page short: a subtree does not look below them", async () => {
-    const made = ["sign-in", "sessions", "tokens", "idps"].flatMap(urn =>
+    const made = SECRET_FOLDERS.flatMap(urn =>
       Array.from({ length: 5 }, (_, i) => kernel.create({ parent_id: kernel.byUrn(urn)!.id, doc: { name: `s${i}`, type: "atom" } })),
     );
     try {

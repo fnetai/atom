@@ -12,8 +12,9 @@ export interface TarEntry {
   sizeText?: string;
   /** The prefix field of ustar, for a path longer than a name. */
   prefix?: string;
-  /** What the magic field holds, in place of `ustar`. */
+  /** What the magic field holds, in place of `ustar` and a NUL; and the version after it, in place of `00`. */
   magic?: string;
+  version?: string;
   /** A checksum that is wrong. */
   badSum?: boolean;
 }
@@ -32,8 +33,8 @@ function header(entry: TarEntry, size: number): Uint8Array {
   put("00000000000\0", 136, 12);
   put("        ", 148, 8);
   put(entry.kind ?? "0", 156, 1);
-  put(`${entry.magic ?? "ustar"}\0`, 257, 6);
-  put("00", 263, 2);
+  put(entry.magic ?? "ustar\0", 257, 6);
+  put(entry.version ?? "00", 263, 2);
   if (entry.prefix !== undefined) put(entry.prefix, 345, 155);
   let sum = 0;
   for (const byte of block) sum += byte;
