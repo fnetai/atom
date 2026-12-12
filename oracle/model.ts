@@ -232,6 +232,16 @@ export function openOracle(url: string): Model {
       return rows.map(row => row.type ?? "");
     },
 
+    async namesOfChildren(parent_id, limit, after) {
+      counted(limit);
+      const from = after ?? "";
+      const rows: { name: string }[] =
+        parent_id === null
+          ? await sql`select name from atom where parent_id is null and name collate "C" > ${from} order by name collate "C" limit ${limit}`
+          : await sql`select name from atom where parent_id = ${parent_id} and name collate "C" > ${from} order by name collate "C" limit ${limit}`;
+      return rows.map(row => row.name);
+    },
+
     async subtreeAs() {
       // P20 is a rule of kind new: the old Atom has no such question.
       throw new Error("the old Atom does not list a subtree as a user (P20)");

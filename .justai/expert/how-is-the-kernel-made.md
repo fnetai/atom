@@ -145,7 +145,8 @@ An upgrade copy keeps the fingerprint and not the mark key (ST15), so that a sto
 from a copy still knows which key is its own.
 
 Five indexes, all derived (ST3): one name among the children of one parent
-(`atom_ix_sibling`, which also lists children in the order of their names), the path
+(`atom_ix_sibling`, which also lists children in the order of their names, and gives
+their names alone without reading a doc, H20), the path
 (`atom_ix_path`), one atom to a urn (`atom_ix_urn_one`), and the children of one parent that
 are of one type (`atom_ix_kind`, for the grants to groups of a grant list, and the types of
 a parent's children, T14), and the atoms of one type over the whole store (`atom_ix_type`,

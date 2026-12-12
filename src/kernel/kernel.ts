@@ -170,6 +170,8 @@ export const STATEMENTS = {
   nthOfKind: "select name from atom where coalesce(parent_id, '') = ?1 and type = ?2 order by name limit 1 offset ?3",
   nthOfType: "select 1 as one from atom indexed by atom_ix_type where type = ?1 limit 1 offset ?2",
   nextChildType: "select type from atom indexed by atom_ix_kind where coalesce(parent_id, '') = ?1 and type > ?2 order by type limit 1",
+  // H20: the names of the children of ?1 after ?2, in their order, read from the index of names alone.
+  names: "select name from atom indexed by atom_ix_sibling where coalesce(parent_id, '') = ?1 and name > ?2 order by name limit ?3",
   kid: "select id, type from atom where coalesce(parent_id, '') = ? and name = ?",
   has: "select 1 as yes from atom where coalesce(parent_id, '') = ? and name = ? and type = ?",
   setting: "select value from store where name = ?",
@@ -219,6 +221,7 @@ export class Kernel {
   readonly #nthOfKind: Statement<{ name: string }, [string, string, number]>;
   readonly #nthOfType: Statement<{ one: number }, [string, number]>;
   readonly #nextChildType: Statement<{ type: string }, [string, string]>;
+  readonly #names: Statement<{ name: string }, [string, string, number]>;
   readonly #kid: Statement<{ id: string; type: string }, [string, string]>;
   readonly #has: Statement<{ yes: number }, [string, string, string]>;
 
@@ -256,6 +259,7 @@ export class Kernel {
     this.#nthOfKind = db.prepare(STATEMENTS.nthOfKind);
     this.#nthOfType = db.prepare(STATEMENTS.nthOfType);
     this.#nextChildType = db.prepare(STATEMENTS.nextChildType);
+    this.#names = db.prepare(STATEMENTS.names);
     this.#kid = db.prepare(STATEMENTS.kid);
     this.#has = db.prepare(STATEMENTS.has);
 
@@ -574,6 +578,19 @@ export class Kernel {
       const types: string[] = [];
       for (let next = this.#nextChildType.get(parent, ""); next !== null && types.length < most; next = this.#nextChildType.get(parent, next.type)) types.push(next.type);
       return types;
+    });
+  }
+
+  /**
+   * H20: the names of the parent's children (null: the roots) alone, in the order of their
+   * names, those after `after`, at most `limit`: read from the index of names, whatever the
+   * children hold.
+   */
+  namesOfChildren(parent_id: Id | null, limit: number, after?: string): string[] {
+    return this.#reading(() => {
+      const parent = textOrNull(parent_id, "parent_id") ?? ROOTS;
+      const from = after === undefined ? "" : text(after, "after");
+      return this.#names.all(parent, from, counted(limit)).map(row => row.name);
     });
   }
 
@@ -1142,6 +1159,7 @@ export function asModel(kernel: Kernel): Model {
     ofTypeAtLeast: async (type, n) => kernel.ofTypeAtLeast(type, n),
     childrenOfTypeAtLeast: async (parent_id, type, n) => kernel.childrenOfTypeAtLeast(parent_id, type, n),
     typesOfChildren: async (parent_id, limit) => kernel.typesOfChildren(parent_id, limit),
+    namesOfChildren: async (parent_id, limit, after) => kernel.namesOfChildren(parent_id, limit, after),
     childrenAs: async (user_id, permission, parent_id, page, also) => kernel.childrenAs(user_id, permission, parent_id, page, also),
     subtreeAs: async (user_id, permission, id, page, also, closing) => kernel.subtreeAs(user_id, permission, id, page, also, closing),
     close: async () => kernel.close(),

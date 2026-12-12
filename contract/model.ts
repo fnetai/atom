@@ -120,6 +120,11 @@ export interface Model {
   /** T14: the types of the parent's children (null: the roots), each once, in the order of the bytes of their text, at most `limit` (1 to 1,000). */
   typesOfChildren(parent_id: Id | null, limit: number): Promise<string[]>;
   /**
+   * H20: the names of the parent's children (null: the roots) alone, in the order of their
+   * names, those after `after` when it is given, at most `limit` (1 to 1,000).
+   */
+  namesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<string[]>;
+  /**
    * The children of `parent_id` on which the user holds the permission, in the order of their
    * names; with `also`, whether the user holds that permission too, on each of them.
    */

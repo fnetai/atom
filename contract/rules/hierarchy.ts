@@ -281,5 +281,36 @@ export function hierarchyRules(subject: Subject) {
       // one atom is never too much for a page
       expect((await m.children(root.id, { limit: 1 })).atoms).toHaveLength(1);
     }, 60_000);
+
+    c.rule("H20", "the names of an atom's children are read alone: in their order, after a name, at most a thousand at a time", "new", async m => {
+      const root = await c.root();
+      const holder = await m.create({ parent_id: root.id, doc: { name: "holder", type: "atom.folder" } });
+      // Made out of order, and of names that an order folding case, or reading digits as numbers, would put otherwise.
+      const made = ["b", "10.0.0", "B", "9.0.0", "a", "1.0.0-rc.1", "1.0.0"];
+      for (const name of made) await m.create({ parent_id: holder.id, doc: { name, type: "atom", text: "x".repeat(1000) } });
+      const below = await m.create({ parent_id: holder.id, doc: { name: "c", type: "atom.folder" } });
+      await m.create({ parent_id: below.id, doc: { name: "deeper", type: "atom" } });
+      const ordered = ["1.0.0", "1.0.0-rc.1", "10.0.0", "9.0.0", "B", "a", "b", "c"];
+      // The order of the names, as the children come (H14): the bytes of their text. Only the children, not what is below them.
+      expect(await m.namesOfChildren(holder.id, 1000)).toEqual(ordered);
+      expect((await all(page => m.children(holder.id, page), 3)).map(atom => atom.name)).toEqual(ordered);
+      // As many as asked, and those after a name: a name that is there, or one that is not.
+      expect(await m.namesOfChildren(holder.id, 3)).toEqual(ordered.slice(0, 3));
+      expect(await m.namesOfChildren(holder.id, 3, "10.0.0")).toEqual(["9.0.0", "B", "a"]);
+      expect(await m.namesOfChildren(holder.id, 1000, "A")).toEqual(["B", "a", "b", "c"]);
+      expect(await m.namesOfChildren(holder.id, 1000, "c")).toEqual([]);
+      // An atom without children, and one that is not there, have none.
+      expect(await m.namesOfChildren(below.id, 1000, "deeper")).toEqual([]);
+      expect(await m.namesOfChildren(unique("h20-nobody"), 1000)).toEqual([]);
+      // No atom stands for the roots: their names are the roots', not the store's.
+      const top = unique("h20-root");
+      await m.create({ parent_id: null, doc: { name: top, type: "atom.folder" } }).then(atom => c.discard(atom));
+      const roots = await m.namesOfChildren(null, 1000);
+      expect(roots).toContain(top);
+      expect(roots).not.toContain("holder");
+      expect(await m.namesOfChildren(null, 1, top.slice(0, -1))).toEqual([top]);
+      // How many is asked is a whole number from 1 to 1,000.
+      for (const bad of [0, 1.5, 1001]) await fails(m.namesOfChildren(holder.id, bad), "input.invalid");
+    });
   });
 }

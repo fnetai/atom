@@ -67,7 +67,7 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | Chapter | Rules | Tests |
 | --- | --- | --- |
 | [The record](the-record.md) | R1 to R14 | `contract/rules/record.ts` |
-| [The hierarchy](the-hierarchy.md) | H1 to H19 | `contract/rules/hierarchy.ts` |
+| [The hierarchy](the-hierarchy.md) | H1 to H20 | `contract/rules/hierarchy.ts` |
 | [Permissions](permissions.md) | P1 to P23 | `contract/rules/permissions.ts` |
 | [The snapshot](the-snapshot.md) | S1 to S5 | `contract/rules/snapshot.ts` |
 | [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST18 | `src/kernel/store.test.ts` (all but ST8) |

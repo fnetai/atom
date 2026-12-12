@@ -10,7 +10,7 @@ tags:
 summary: |
   Atoms form trees that the user builds. Any atom can hold others, names are unique among the
   children of one parent, the path of an atom is the ids from its root down to itself, a move
-  carries everything below with it, and a remove takes everything below with it. Rules H1 to H19.
+  carries everything below with it, and a remove takes everything below with it. Rules H1 to H20.
 
 queries:
   # Questions
@@ -41,7 +41,9 @@ queries:
   - "DEPTH_LIMIT"
   - "mark of a page"
   - "PAGE_BYTES"
-  - "rules H1 to H19"
+  - "rules H1 to H20"
+  - "namesOfChildren"
+  - "How do I read only the names of the children of an atom?"
 
   # Imperative/task forms
   - "Move an atom to another parent"
@@ -88,6 +90,7 @@ structure. Any atom can hold others: a folder is only one type among the rest.
 | H17 | An atom is at most 64 levels deep; a create or a move that would go deeper is refused. | new |
 | H18 | A mark is good for the list it was given for and for no other. | new |
 | H19 | A page holds at most eight mebibytes of docs and configs: a page of large atoms is shorter, and says where the next begins. | new |
+| H20 | The names of an atom's children are read alone: in their order, those after a name when one is given, at most a thousand at a time; how many is asked is a whole number from 1 to 1,000 (`input.invalid`). | new |
 
 ## Lists come in pages
 
@@ -103,6 +106,12 @@ test is with P10).
 The order of names is by the bytes of the name in UTF-8. It is the one order every store
 can give, so a folder lists the same way wherever it is kept. It is not the order of a
 dictionary: `Zulu` comes before `alpha`, and `10` before `9`.
+
+The names of an atom's children can be read without the atoms (H20): `namesOfChildren` gives
+up to a thousand of them in that order, those after a name when one is given, from the index
+of names alone, so a folder of large atoms costs what its names cost. It gives no mark: the
+last name it gave is where the next reading begins. It asks no permission, as nothing of the
+kernel's own reads does; what a request may see of them is the server's to ask.
 
 A mark is made by Atom and means something to Atom only. It is good for the list it was
 given for (the children of that parent, as that user, with that permission; the subtree of
