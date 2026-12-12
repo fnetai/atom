@@ -48,12 +48,26 @@ export interface StartSettings {
   origin: string | null;
   /** W13: the other origins that may read answers. */
   origins: string[];
+  /** G21: the folder of the registry's archives; null for a store in memory, which keeps them in memory. */
+  files: string | null;
+  /** G19: the longest archive, in bytes. */
+  filesLimit: number;
+  /** G18: the most an archive unpacks to, in bytes. */
+  filesUnpackedLimit: number;
+  /** G21: the room the disk of the archives has to have left for an upload to be taken, in bytes. */
+  filesFree: number;
 }
+
+/** G19, G18, G21: what the archives are held to when nothing is said, in mebibytes. */
+export const FILES_LIMIT_MIB = 10;
+export const FILES_UNPACKED_LIMIT_MIB = 128;
+export const FILES_FREE_MIB = 1024;
+const MIB = 1024 * 1024;
 
 type Environment = Record<string, string | undefined>;
 
 /** What the file of settings may name, and how. The key itself and a replaced key are not kept in a file (A47). */
-const IN_FILE = ["store", "port", "listen", "hosts", "cert", "cert_key", "key_file", "plain_http", "front", "origin", "origins"] as const;
+const IN_FILE = ["store", "port", "listen", "hosts", "cert", "cert_key", "key_file", "plain_http", "front", "origin", "origins", "files", "files_limit", "files_unpacked_limit", "files_free"] as const;
 type InFile = (typeof IN_FILE)[number];
 
 /** The environment's name for each setting a file may hold too. */
@@ -69,6 +83,10 @@ const IN_ENVIRONMENT: Record<InFile, string> = {
   front: "ATOM_FRONT",
   origin: "ATOM_ORIGIN",
   origins: "ATOM_ORIGINS",
+  files: "ATOM_FILES",
+  files_limit: "ATOM_FILES_LIMIT",
+  files_unpacked_limit: "ATOM_FILES_UNPACKED_LIMIT",
+  files_free: "ATOM_FILES_FREE",
 };
 
 /**
@@ -114,6 +132,9 @@ export function readSettings(env: Environment = process.env): StartSettings {
   const recover = env.ATOM_RECOVER === undefined || env.ATOM_RECOVER.trim() === "" ? null : env.ATOM_RECOVER.trim();
   const keyFileSaid = said("key_file");
   const keyFile = keyFileSaid !== undefined ? readPath(keyFileSaid, "key_file") : store === ":memory:" ? null : defaultKeyFile(store, env);
+  // G21: beside the store, by its name; a store in memory keeps its archives in memory unless a folder is said.
+  const filesSaid = said("files");
+  const files = filesSaid !== undefined ? readPath(filesSaid, "files") : store === ":memory:" ? null : `${store}.files`;
 
   return {
     store,
@@ -130,6 +151,10 @@ export function readSettings(env: Environment = process.env): StartSettings {
     front,
     origin,
     origins,
+    files,
+    filesLimit: mebibytes(said("files_limit"), "files_limit", FILES_LIMIT_MIB, 1, 4096),
+    filesUnpackedLimit: mebibytes(said("files_unpacked_limit"), "files_unpacked_limit", FILES_UNPACKED_LIMIT_MIB, 1, 65_536),
+    filesFree: mebibytes(said("files_free"), "files_free", FILES_FREE_MIB, 0, 1_048_576),
   };
 }
 
@@ -205,6 +230,14 @@ function readPort(value: unknown): number {
 }
 
 /** An address is written as an address, never as a name: a name could mean another machine tomorrow. */
+/** A size, said in whole mebibytes. */
+function mebibytes(value: unknown, name: string, unsaid: number, least: number, most: number): number {
+  if (value === undefined) return unsaid * MIB;
+  const text = typeof value === "number" ? String(value) : value;
+  if (typeof text !== "string" || !/^\d{1,7}$/.test(text) || Number(text) < least || Number(text) > most) throw invalid(name, `is not a size: a whole number of mebibytes from ${least} to ${most}`);
+  return Number(text) * MIB;
+}
+
 function readAddress(value: string, name: string): string {
   if (isIP(value) === 0) throw invalid(name, `${JSON.stringify(value)} is not an IP address`);
   return value;

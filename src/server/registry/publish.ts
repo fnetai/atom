@@ -8,13 +8,12 @@ import type { Asker } from "../asker";
 import { ATOM_BODY_LIMIT, bodyOf, changing, mayDo, need } from "../changes";
 import { answer, type Handler, type Params } from "../serve";
 import { typesOnPublish } from "../types/check";
-import { changedBy, intoOf, namedBy, objectOr, onlyKeys, signedIn, versionBy, type Into, type Registry } from "./asked";
+import { changedBy, DIGEST, intoOf, namedBy, objectOr, onlyKeys, signedIn, versionBy, type Archives, type Into, type Registry } from "./asked";
+import { hold, sent, type Held } from "./files/waiting";
 import { heldBy, isKind, placeOf, VERSIONS_AT_MOST } from "./places";
 import { alikeTaken, newScope } from "./scope";
 import { publishedDoc, RESERVED, shownWhole } from "./shown";
 
-/** G16: an archive is named by its digest. */
-const DIGEST = /^sha256-[0-9a-f]{64}$/;
 /** G4: the files a version may name. */
 const FILES = ["build"] as const;
 
@@ -62,7 +61,7 @@ function kindOf(kernel: Kernel, entry: Atom | null, said: Publish): string {
 }
 
 /** G7: what is asked of a publish, in its order; then the atoms are made. */
-function published(kernel: Kernel, asker: Asker, said: Publish): Response {
+function published(kernel: Kernel, archives: Archives, asker: Asker, said: Publish): Response {
   const place = placeOf(kernel, said.scope, said.name);
   // W3, W4, G8: who may publish is who may get, and create in, the atom the first new one is
   // made in: `registry` for a new scope, the scope for a new entry, the entry for a new
@@ -75,9 +74,14 @@ function published(kernel: Kernel, asker: Asker, said: Publish): Response {
   const version = at.entry === null ? null : kernel.child(at.entry.id, said.version);
   if (version !== null && samePublish(at.entry!, version, said)) return answer(shownWhole(kernel, asker, at.scope!, at.entry!, version));
   const kind = kindOf(kernel, at.entry, said);
-  // G17: a digest names an archive the same user sent for this name; none can be sent yet.
-  if (Object.keys(said.files).length > 0) throw new AtomError("files.unknown");
-  const doc: JsonObject = { ...said.doc, name: said.version, type: `${kind}.version`, files: {} };
+  // G17: a digest names an archive the same user sent for this name within the hour, and no other.
+  const files: Record<string, Held> = {};
+  for (const [name, digest] of Object.entries(said.files)) {
+    const held = sent(kernel, asker.user, `${said.scope}/${said.name}`, digest, archives.now());
+    if (held === null) throw new AtomError("files.unknown");
+    files[name] = held;
+  }
+  const doc: JsonObject = { ...said.doc, name: said.version, type: `${kind}.version`, files: files as unknown as JsonObject };
   // G2, R13: what the kind's type says of the doc, and what a doc of an atom may be.
   typesOnPublish(kernel, doc);
   // What is there, last: a scope or an entry that may not be got, a look-alike scope, the version, a full entry.
@@ -88,6 +92,8 @@ function published(kernel: Kernel, asker: Asker, said: Publish): Response {
   const scope = at.scope ?? newScope(kernel, asker, place.registry, said.scope);
   const entry = at.entry ?? kernel.create({ parent_id: scope.id, doc: { name: said.name, type: kind } }, asker.user);
   const made = kernel.create({ parent_id: entry.id, doc }, asker.user);
+  // G21: the version names its archives from now on.
+  for (const held of Object.values(files)) hold(kernel, archives.files, held.digest);
   return answer(shownWhole(kernel, asker, scope, entry, made), 201);
 }
 
@@ -98,6 +104,6 @@ export function publish(at: Registry): Handler {
     namedBy(params);
     versionBy(params);
     const said = readPublish(params, await bodyOf(req, ATOM_BODY_LIMIT, "atom.too_large"));
-    return changing(at.kernel, () => published(at.kernel, asker, said));
+    return changing(at.kernel, () => published(at.kernel, at.archives, asker, said));
   };
 }

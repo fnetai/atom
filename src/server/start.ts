@@ -11,11 +11,17 @@ import { signInRoutes } from "./signin/routes";
 import { setupCodeFor } from "./signin/setup";
 import { askerOf } from "./signin/who";
 import { yourRoutes } from "./yours/routes";
+import type { Archives } from "./registry/asked";
+import { openFiles } from "./registry/files/folder";
+import { tidy } from "./registry/files/waiting";
 import { registryRoutes } from "./registry/routes";
 import { atomRoutes } from "./atoms";
 import { changeRoutes } from "./changes";
 import { serve, type Log, type Routes, type ServeOptions, type Serving } from "./serve";
 import type { StartSettings } from "./settings";
+
+/** G17: an upload that has not ended after this many minutes is closed. */
+export const UPLOAD_MINUTES = 10;
 
 /** The seed, beside the code that loads it. */
 export const SEED = new URL("../../seed/system.yaml", import.meta.url).pathname;
@@ -28,6 +34,8 @@ export interface Started extends Serving {
   key: Buffer;
   /** What signing in keeps in the process: the setup code, the counts of tries. */
   gate: Gate;
+  /** G16 to G21: where the registry's archives are kept, and what they are held to. */
+  archives: Archives;
 }
 
 /**
@@ -60,12 +68,23 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     // The origin and the cookie are known once the port is: before any request is answered.
     const gate = gateOf(kernel, key.key, "http://localhost:0", settings.plainHttp);
     const asking = options.askedBy ?? ((req: Request) => askerOf(gate, req));
+    // G21: the folder of the archives, made if it is not there; what was left in it of uploads that never ended goes.
+    const archives: Archives = {
+      files: openFiles(settings.files),
+      limit: settings.filesLimit,
+      unpackedLimit: settings.filesUnpackedLimit,
+      free: settings.filesFree,
+      uploadMs: UPLOAD_MINUTES * 60_000,
+      uploading: new Map(),
+      now: () => Date.now(),
+    };
+    tidy(kernel, archives.files, archives.now());
     const routes = merged(
       atomRoutes(kernel, asking),
       changeRoutes(kernel, asking, (req, asker) => guarded(gate, req, asker)),
       signInRoutes(gate, asking),
       yourRoutes(gate),
-      registryRoutes(kernel, asking, (req, asker) => guarded(gate, req, asker)),
+      registryRoutes(kernel, asking, archives, (req, asker) => guarded(gate, req, asker)),
       options.routes ?? {},
     );
     const serving = serve(kernel, settings, log, { routes, cookie: () => gate.cookie });
@@ -85,6 +104,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       keyFrom: key.from,
       key: key.key,
       gate,
+      archives,
       async stop() {
         await serving.stop();
         kernel.close();

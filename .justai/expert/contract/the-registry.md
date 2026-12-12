@@ -12,8 +12,8 @@ summary: |
   resources, each one entry under a scope, with versions. A version is published once, whole,
   in one request, under an exact number, and read by a number or a range; its files are one
   archive named by its digest. A kind of entry is a type, so a new kind is data and no code.
-  Rules G1 to G23, step 4. Built: scopes, publishing without files, reading, ranges, taking
-  back and withdrawing (G1 to G15, G22, G23). Designed, not built: the archives (G16 to G21).
+  Rules G1 to G23, step 4, built: scopes, publishing, reading, ranges, taking back and
+  withdrawing, and the archives of a version, sent, read as they come, kept and read back.
 
 queries:
   # Questions
@@ -35,6 +35,10 @@ queries:
   - "Is the registry built?"
   - "Can I publish to Atom yet?"
   - "Can a version have files yet?"
+  - "How do I send the files of a version?"
+  - "How do I download the files of a version?"
+  - "Where are uploads kept before a version names them?"
+  - "When is an archive removed?"
   - "Why is my registry request a 500?"
   - "store.failed: the store has no registry"
   - "What is role/publisher?"
@@ -78,11 +82,11 @@ queries:
 
 # The registry
 
-Step 4, built in part. A scope is made, a version is published and read by its number or a
-range, taken back and withdrawn, and `can` says who could publish (G1 to G15, G22, G23:
-`src/server/registry/`). The archives are designed and not built (G16 to G21): there is no
-request that sends or reads one yet, so a version has no files, and a publish that names
-some is `400 files.unknown`. The step is done when the Flownet CLI publishes into Atom.
+Step 4, built (`src/server/registry/`). A scope is made, a version is published and read by
+its number or a range, taken back and withdrawn, and `can` says who could publish (G1 to
+G15, G22, G23); the files of a version are an archive that is sent before it, read as it
+comes, kept beside the store and read back as it was sent (G16 to G21). The step is done
+when the Flownet CLI publishes into Atom.
 
 Where what Flownet builds is kept: flows, nodes, forms, packages, resources, each with its
 versions. It is not carried over. The old API split one publish over a password login, a
@@ -119,13 +123,13 @@ Three things make it what it is:
 ```text
 GET  /api/v1/me                                            whose token this is (W15)
 GET  /api/v1/registry/@acme/login/can                      { publish: true }: may it publish here
-PUT  /api/v1/registry/@acme/login/files/sha256-<hex>       the archive, as it is        → { digest, size, count }   (not built)
+PUT  /api/v1/registry/@acme/login/files/sha256-<hex>       the archive, as it is        → { digest, size, count }
 PUT  /api/v1/registry/@acme/login/1.2.3                    { kind, doc, files: { build: "sha256-<hex>" } }
                                                                                         → 201 { scope, entry, version }
 
 GET  /api/v1/registry/@acme/login                          the entry and its versions, highest first
 GET  /api/v1/registry/@acme/login/%5E1.2                   the highest version in a range (^1.2)
-GET  /api/v1/registry/@acme/login/1.2.3/files/build        the archive                                              (not built)
+GET  /api/v1/registry/@acme/login/1.2.3/files/build        the archive                                           
 ```
 
 With `Authorization: Bearer atom_…` and nothing else: no login, no session to keep, no path
@@ -173,12 +177,12 @@ with the version that is there (G6).
 
 | Rule | |
 | --- | --- |
-| G16 | **The files of a version are an archive, named by its digest, sent before it.** `PUT /api/v1/registry/@scope/name/files/sha256-<64 hex, lower case>`, the body the bytes as they are, of any `Content-Type`. Who may send one is who could publish that name (G8, as G11's `can` answers), asked before the body is read. The bytes are written to a file as they come, never held whole, and their SHA-256 taken on the way; an archive that is not the digest it was sent under is `files.invalid`. It is read as G18 says when it is sent, before anything is kept. It answers `{ digest, size, count }`: `201`, or `200` when it was already waiting for that name and that user, whose hour then begins again. |
-| G17 | **A digest never stands for bytes the publisher did not send.** Publishing a new version with `files` names an archive that the same user sent for the same name within the hour; any other digest, one that another version holds too, is `400 files.unknown`. It may be named by more than one version of that name within its hour. Atom keeps equal bytes once, and that is its own business: what it keeps is not what a request may claim. A user has at most eight archives waiting or on their way: a ninth takes the place of the one that waited longest, and while all eight are on their way it is `429 files.busy`. An upload that has not ended after ten minutes is closed. |
+| G16 | **The files of a version are an archive, named by its digest, sent before it.** `PUT /api/v1/registry/@scope/name/files/sha256-<64 hex, lower case>`, the body the bytes as they are, of any `Content-Type`. Who may send one is who could publish that name (G8, as G11's `can` answers), asked before the body is read. The bytes are written to a file as they come, never held whole, and their SHA-256 taken on the way; an archive that is not the digest it was sent under is `files.invalid`. It is read as G18 says when it is sent, before anything is kept. It answers `{ digest, size, count }`: `201`, or `200` when it was already waiting for that name and that user, whose hour then begins again; sent again, it is read again, as who sends a digest has to have its bytes. |
+| G17 | **A digest never stands for bytes the publisher did not send.** Publishing a new version with `files` names an archive that the same user sent for the same name within the hour; any other digest, one that another version holds too, is `400 files.unknown`. It may be named by more than one version of that name within its hour. Atom keeps equal bytes once, and that is its own business: what it keeps is not what a request may claim. A user has at most eight archives waiting: a ninth takes the place of the one that waited longest. And at most eight on their way at once, counted by each Atom for itself: one more is `429 files.busy`, before it is read. An upload that has not ended after ten minutes is closed, as `400 files.invalid`. An archive that waits no more is forgotten when its user next sends one, or when Atom starts. |
 | G18 | **An archive is read as it comes, and what it may hold is little.** What is sent is gzip, and what it unpacks to is one tar (ustar or pax) with nothing after the tar's end but zeros. Atom reads what unpacks to its very end: a second gzip stream after the first, which the reader joins to it, is held to the same. An entry is a file or a folder. Before one may stand a pax header (`x`) of at most 64 KiB: its `path` names the entry; a `size` in it is taken when it is the size the entry's own header says, as `npm pack` writes it, and is `files.invalid` when it is another; a `linkpath` is `files.invalid`; and its other keys (times, owners, `hdrcharset`) are passed over. A global pax header (`g`), as `git archive` writes, is held to the same size and passed over, and one that holds `path`, `size` or `linkpath` is `files.invalid`: what it says would be said of every entry. Anything else (a link, a device, a pipe, a long name as GNU tar writes it, any other kind) is `files.invalid`. A path is UTF-8 in NFC, at most 1,024 bytes and 32 folders deep; a folder's may end with one `/`. Each part is 1 to 255 bytes, none `.` or `..`, none ending in a space or a `.`, and none a device name of Windows (`con`, `prn`, `aux`, `nul`, `com1` to `com9`, `lpt1` to `lpt9`, with an extension or without). A path does not begin with `/` and has no `\`, `:` or control character; no two paths are the same once each is put in NFKC, made upper case, then lower case (by Unicode's own mappings, of no language), and put in NFKC again, so that what a file system that folds letters takes for one path (`s` and `ſ`, `ss` and `ß`) is one here too, and a little more is; and no file is a folder of another path. Entries and bytes are counted as they are read, headers among the entries, and the reading stops at once past ten thousand entries (`400 files.too_many`) or 128 MiB unpacked (`413 files.too_large`; the start settings may say otherwise, `ATOM_FILES_UNPACKED_LIMIT`). A file in an archive is bytes: an archive inside one is never unpacked. Modes, owners and times are not kept. `count` is how many files it holds. When every path lies in one first folder, as the `package/` of `npm pack`, the paths the registry speaks of are those inside it. |
 | G19 | **An archive is at most 10 MiB, unless the start settings say otherwise** (`ATOM_FILES_LIMIT`). More is `413 files.too_large`, answered as soon as it is known. The longest body the server takes at all (W9) is four times this, or what W9 says where that is more, so that the limit is Atom's to answer: an archive longer than that is refused by Bun itself, `413` with nothing in it, as W9 says of any body. Every other request still cuts its own body at its own limit. An answer to an upload that is given before its body was read to the end (too long, who may not, G17's ten minutes, G21's room) closes the connection, so that the rest is not read. |
-| G20 | **The files are read as the archive, and as nothing a browser shows.** `GET /api/v1/registry/@scope/name/<version>/files/build` answers the bytes that were sent, to who may get the version: `application/gzip`, no `Content-Encoding`, `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `Cache-Control: private, no-cache`, and the digest as its `ETag` (`"sha256-<hex>"`); a request whose `If-None-Match` is that is answered `304`, after it is asked who may. A version without files is `404`; a withdrawn one, `410 files.withdrawn`. A version whose archive is not in the folder though it names it (G21) is a fault of Atom's own: `500 server.failed`, and logged, never a `404`. One file out of an archive is the gateway's to serve (step 5), never from an address that is sent Atom's cookie; what is unpacked for that is derived, and made again from the archive when it is missing. |
-| G21 | **Archives are kept beside the store, by their digest.** In a folder the start settings name (`ATOM_FILES`), by default the store file's name with `.files`, the store's own to read (ST14), which Atom makes when it starts if it is not there, for its owner alone to open; a store in memory keeps them in memory. An archive is written under a name of its own in that folder, synced, given its digest's name, and the folder synced, before the version that names it is made; and it goes only when no version that is not withdrawn and no waiting upload names it, decided in the transaction that would remove it. Who sent which archive for which name, and when, is kept in the store, so that two Atoms on one store agree. An upload is refused before it is read when the folder's disk has less room left than the start settings say (`507 files.no_space`; `ATOM_FILES_FREE`, 1 GiB unless said), so that archives do not fill the disk the store writes to. On macOS an archive is synced as far as the system's own sync goes, which is not past the drive's cache as the store's is (ST10): after a loss of power there, a version just published may name an archive that is gone (G20). Archives are not sealed: who reads the folder reads them. |
+| G20 | **The files are read as the archive, and as nothing a browser shows.** `GET /api/v1/registry/@scope/name/<version>/files/build` answers the bytes that were sent, to who may get the version: `application/gzip`, no `Content-Encoding`, `Content-Disposition: attachment` with a name made of the entry's, the version and the file (`login-1.2.3-build.tgz`), `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `Cache-Control: private, no-cache`, and the digest as its `ETag` (`"sha256-<hex>"`); a request whose `If-None-Match` is that is answered `304`, without a body or a type, after it is asked who may. The file is `build`: another is `input.invalid`. A version without files is `404`; a withdrawn one, `410 files.withdrawn`. A version whose archive is not in the folder though it names it (G21) is a fault of Atom's own: `500 server.failed`, and logged, never a `404`. One file out of an archive is the gateway's to serve (step 5), never from an address that is sent Atom's cookie; what is unpacked for that is derived, and made again from the archive when it is missing. |
+| G21 | **Archives are kept beside the store, by their digest.** In a folder the start settings name (`ATOM_FILES`), by default the store file's name with `.files`, the store's own to read (ST14), which Atom makes when it starts if it is not there, for its owner alone to open; a store in memory keeps them in memory. An archive is written under a name of its own in that folder, synced, given its digest's name, and the folder synced, before the version that names it is made; and it goes only when no version that is not withdrawn and no waiting upload names it. It is given its name, and removed, inside the transaction that records it, so that two Atoms on one store do one after the other. Who sent which archive for which name, and until when it waits, is kept in the store under `uploads`, and which archives are kept, with how many uploads and versions name each, under `archives`: Atom's own, which no request about atoms reaches (W14). When Atom starts, what lies in the folder that the store does not name goes: the bytes of an upload that was cut off. An upload is refused before it is read when the folder's disk has less room left than the start settings say (`507 files.no_space`; `ATOM_FILES_FREE`, 1 GiB unless said), so that archives do not fill the disk the store writes to; it is an answer, and not logged. A store in memory has no disk to ask. On macOS an archive is synced as far as the system's own sync goes, which is not past the drive's cache as the store's is (ST10): after a loss of power there, a version just published may name an archive that is gone (G20). Archives are not sealed: who reads the folder reads them. |
 
 ### What it is
 
@@ -189,7 +193,7 @@ with the version that is there (G6).
 
 ## The failures it adds
 
-`version.exists`, `registry.kind_unknown`, `registry.kind_mismatch` and `files.unknown` are answered today and are in `failures.md`; the others go there with the archives, as every name does when it is built.
+They are in `failures.md`, as every name is.
 
 | Name | When | Status |
 | --- | --- | --- |
@@ -197,11 +201,11 @@ with the version that is there (G6).
 | `registry.kind_unknown` | a kind that is no kind (G2) | 400 |
 | `registry.kind_mismatch` | another kind than the entry is of (G5) | 409 |
 | `files.unknown` | a new version naming a digest the same user did not send for the same name within the hour (G17) | 400 |
-| `files.invalid` | an archive that is not its digest (G16), not gzip of one tar, or holds what G18 does not allow | 400 |
+| `files.invalid` | an archive that is not its digest (G16), not gzip of one tar, or holds what G18 does not allow; an upload that did not end in time (G17) | 400 |
 | `files.too_many` | an archive of more than ten thousand entries (G18) | 400 |
 | `files.too_large` | an archive longer than G19 allows, or larger unpacked than G18 allows | 413 |
 | `files.withdrawn` | the files of a withdrawn version (G15) | 410 |
-| `files.busy` | one more upload while eight of the same user are on their way (G17) | 429 |
+| `files.busy` | one more upload while eight of the same user are on their way to the same Atom (G17) | 429 |
 | `files.no_space` | an upload when the disk of the archives has less room left than the start settings say (G21) | 507 |
 
 And of the names there are: `input.invalid` (G1, G3, G4, G5, G13, G14, G15), `atom.not_found` (G10, G11,
@@ -230,7 +234,7 @@ which is why `files` is an object.
 
 ## What other rules gain
 
-With what is built, and in their own chapters now:
+In their own chapters:
 
 - W1: a request is also one of the registry's, answered as its chapter says.
 - W2: where the registry's failures come in its order (G7); what Atom keeps gains G9 and G22;
@@ -243,20 +247,19 @@ With what is built, and in their own chapters now:
   without its `-`, `.` and `_` (G1).
 - T15: the registry's publish asks the types of a version's doc (G2).
 - T11: the registry's types have urns of `type/` (G23).
-
-With the archives, when they are built:
-
 - W1, W9: every body and every answer is JSON, but for the archives of the registry (G16,
   G20); the longest body the server takes is G19's.
+- W14, W17: `uploads` and `archives` are out of reach of the requests about atoms, and stay.
 - W22: an archive is answered with G20's headers, `private, no-cache` and not `no-store`,
   and a `304` has no body and no type.
 - A47: the start settings gain `ATOM_FILES` (the folder), `ATOM_FILES_LIMIT` (the longest
   archive), `ATOM_FILES_UNPACKED_LIMIT` (the most one unpacks to) and `ATOM_FILES_FREE` (the
-  room that has to be left).
-- ST8: a snapshot of atoms holds the versions without their archives; the folder goes with
-  the store.
-- ST10: what an operation answered is on the disk; on macOS an archive is so only as far as
-  the system's sync goes (G21).
+  room that has to be left), the three sizes in whole mebibytes.
+- ST10, ST14: what an operation answered is on the disk; on macOS an archive is so only as
+  far as the system's sync goes (G21). The folder of archives is the store's owner's alone.
+
+Not built, with ST8: a snapshot of atoms holds the versions without their archives; the
+folder goes with the store.
 
 ## What the seed has for it
 
@@ -269,6 +272,8 @@ With the archives, when they are built:
 - The types `registry`, `registry.scope` (holds `registry.entry`), `registry.entry` (holds
   `registry.version` and `registry.mark`, lies under `registry.scope`), `registry.version`
   and `registry.mark` (G15).
+- Under `system`, the folders `uploads` and `archives` (G17, G21), with the types
+  `registry.uploads` and `registry.archive` of what Atom keeps in them.
 - The five kinds and their version types, as they are named today, extending those, and
   saying nothing of their own of where they lie.
 - The old layout goes from the seed: one service and one scope type for each kind under
@@ -278,7 +283,7 @@ With the archives, when they are built:
 
 The seed is loaded into a store once, when a server first starts on it (A52). So a store
 that was started before the seed had the registry keeps the old layout, which nothing reads,
-and has no `registry`: its registry requests are `500 store.failed`, and the log says the store has no registry,
+and has no `registry`, nor `uploads` and `archives`: its registry requests are `500 store.failed`, and the log says what the store has not,
 until the seed is loaded into it again, for which there is no command yet
 (`open-questions.md`, a newer seed).
 

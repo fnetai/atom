@@ -46,6 +46,13 @@ queries:
   - "registry.kind_unknown"
   - "registry.kind_mismatch"
   - "files.unknown"
+  - "files.invalid"
+  - "files.too_many"
+  - "files.too_large"
+  - "files.withdrawn"
+  - "files.busy"
+  - "files.no_space"
+  - "my archive is refused"
   - "the store has no registry"
   - "store.key"
   - "settings.invalid"
@@ -117,7 +124,7 @@ saying which rule was broken.
 | `store.too_new` | a store written by a newer Atom, also when it became newer while this Atom had it open | ST4, ST12 |
 | `store.busy` | another Atom is writing to the same store and did not finish in the time this one waits, or has the store for itself alone when it is opened | ST11, ST4 |
 | `store.closed` | an operation on an Atom that was closed | ST13 |
-| `store.failed` | the store, or the system about one of its files, could not do what it was asked: a file that is not a store, a folder that is not there, a full disk, an upgrade step that failed, a copy that could not be written, an older store that holds what this Atom does not allow, a path the system cannot take; over HTTP also a store without what the seed gives it: a registry request on a store that was started before the seed had `registry` (`500`). What it said is in the failure | ST4, ST5, ST16, ST17, A52 |
+| `store.failed` | the store, or the system about one of its files, could not do what it was asked: a file that is not a store, a folder that is not there, a full disk, an upgrade step that failed, a copy that could not be written, an older store that holds what this Atom does not allow, a path the system cannot take; over HTTP also a store without what the seed gives it: a registry request on a store that was started before the seed had `registry`, `uploads` and `archives` (`500`). What it said is in the failure | ST4, ST5, ST16, ST17, A52 |
 
 The server's own, of how Atom starts and of what it answers about a request:
 
@@ -144,7 +151,13 @@ The server's own, of how Atom starts and of what it answers about a request:
 | `version.exists` | publishing a version of the registry that is there, when it is not the same publish (G6) and nothing before it in G7's order refuses: with another doc, or with other files that are waiting: `409`. Another kind is `registry.kind_mismatch`, and files that are not waiting `files.unknown` | G6, G7 |
 | `registry.kind_unknown` | publishing as a kind that is none: no type that extends `registry.entry` with a `<kind>.version` that extends `registry.version`; or into an entry whose kind is none any more: `400` | G2, G5, G23 |
 | `registry.kind_mismatch` | publishing into an entry as another kind than it is of: `409` | G5 |
-| `files.unknown` | publishing a new version that names an archive the same user did not send for that name within the hour; until the archives are built, any that names one: `400` | G17 |
+| `files.unknown` | publishing a new version that names an archive the same user did not send for that name within the hour: `400` | G17 |
+| `files.invalid` | an archive sent under a digest it is not; one that is not gzip of one tar, or that holds what an archive may not (a link, a device, a path out of it, two paths that are one, a pax header that names a link or another size, something after the tar's end); an upload that did not end within ten minutes: `400` | G16, G17, G18 |
+| `files.too_many` | an archive of more than ten thousand entries, headers among them: `400` | G18 |
+| `files.too_large` | an archive longer than the start settings allow (10 MiB unless said), or that unpacks to more than they allow (128 MiB unless said): `413` | G18, G19 |
+| `files.withdrawn` | reading the files of a withdrawn version: `410` | G15, G20 |
+| `files.busy` | sending an archive while eight of the same user are on their way to the same Atom: `429` | G17 |
+| `files.no_space` | sending an archive when the disk of the archives has less room left than the start settings say (1 GiB unless said): `507`, not logged | G21 |
 | `type.unknown` | a request about atoms that makes an atom, or changes the doc or the config of one, of a type that is not a well-formed `atom.type` right under `types`: `400`, with the type the atom would be of | T1, T13 |
 | `type.refused` | a request about atoms, or a publish into the registry (of the fields of the version's doc, G2), that breaks what a type says: a field it names missing or of another kind, a reference to no atom or to one of another type, a place its type or its parent does not allow, one more than its count, a type change of an atom with children of more than a hundred types, or a type atom, or an atom's own `config.paths` or `config.validations`, that is not well formed, a change that would make a type's chain longer than eight `extends`, or a type atom renamed, moved, given another type or removed while atoms are of it or another type names it: `400`, with the `rule`, and the `field` or the `type` when they are what refused | T2 to T7, T10, T13, G2 |
 | `password.invalid` | a password shorter than 10 characters or longer than 1,024 bytes: `400` | A12 |

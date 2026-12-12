@@ -11,6 +11,7 @@ import { bodyOf, changing, mayDo, need, OTHER_BODY_LIMIT } from "../changes";
 import { answer, type Handler, type Params } from "../serve";
 import { isAdministrator } from "../store/users";
 import { changedBy, namedBy, onlyKeys, signedIn, versionBy, type Registry } from "./asked";
+import { release } from "./files/waiting";
 import { MARK, markName, placeOf, type Mark } from "./places";
 import { shownWhole } from "./shown";
 
@@ -23,11 +24,12 @@ function named(kernel: Kernel, asker: Asker, params: Params): { scope: Atom; ent
   return { scope: place.scope!, entry, version: place.version };
 }
 
-/** The mark made, or taken off, when it is not as wanted already. */
-function mark(kernel: Kernel, asker: Asker, entry: Atom, version: Atom, which: Mark, wanted: boolean): void {
+/** The mark made, or taken off, when it is not as wanted already; whether anything changed. */
+function mark(kernel: Kernel, asker: Asker, entry: Atom, version: Atom, which: Mark, wanted: boolean): boolean {
   const there = kernel.child(entry.id, markName(which, version.name));
   if (wanted && there === null) kernel.create({ parent_id: entry.id, doc: { name: markName(which, version.name), type: MARK } }, asker.user);
   if (!wanted && there !== null) kernel.remove(there.id);
+  return wanted === (there === null);
 }
 
 /** `PUT …/<version>/yanked` with `{ yanked: true | false }`, asking `atom.edit` on the version. */
@@ -66,7 +68,10 @@ export function withdraw(at: Registry): Handler {
       const { scope, entry, version } = named(at.kernel, asker, params);
       const may = asker.how !== "guest" && isAdministrator(at.kernel, asker.user) && (asker.scope === undefined || within(at.kernel, asker.scope, "atom.delete", version));
       if (!may) throw new AtomError("permission.denied", "atom.delete");
-      mark(at.kernel, asker, entry, version, "withdrawn", true);
+      // G15, G21: its archives are its no more, once: they go when no other version and no waiting upload names them.
+      if (mark(at.kernel, asker, entry, version, "withdrawn", true)) {
+        for (const held of Object.values((version.doc.files ?? {}) as Record<string, { digest: string }>)) release(at.kernel, at.archives.files, held.digest);
+      }
       return answer(shownWhole(at.kernel, asker, scope, entry, version));
     });
   };

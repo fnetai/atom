@@ -170,6 +170,10 @@ in the environment and as an array in the file; yes and no as `yes`/`no` (or `tr
 | `ATOM_FRONT` | `front` | the addresses of the front server whose forwarded headers count (A43) | none |
 | `ATOM_ORIGIN` | `origin` | Atom's own origin (A42) | `http://localhost:<port>`, `https` with a certificate; needed when Atom listens elsewhere |
 | `ATOM_ORIGINS` | `origins` | the other origins that may read answers (W13); never `*` or `null` | none |
+| `ATOM_FILES` | `files` | the folder of the registry's archives (G21) | the store file's name with `.files`; in memory for a store in memory |
+| `ATOM_FILES_LIMIT` | `files_limit` | the longest archive, in whole mebibytes, 1 to 4096 (G19) | `10` |
+| `ATOM_FILES_UNPACKED_LIMIT` | `files_unpacked_limit` | the most an archive unpacks to, in whole mebibytes (G18) | `128` |
+| `ATOM_FILES_FREE` | `files_free` | the room the disk of the archives has to have left for an upload to be taken, in whole mebibytes (G21) | `1024` |
 | `ATOM_KEY` | | the key of the installation, as 64 hex digits; Atom takes it out of its environment once read | the key file |
 | `ATOM_RECOVER` | | an administrator who lost its second step is let back in, for this one start: its name, and the stamp Atom says when the name is given alone (`root:<16 hex digits>`); the setup code it gives sets its password and removes its second step (A55) | no |
 | `ATOM_KEY_REPLACED` | | the key was replaced on purpose, for this one start of this one store: the first 16 hex digits of the store's fingerprint, or `none`, as the refusal shows them (A45) | no |
@@ -242,7 +246,7 @@ gets nothing.
 Every answer Atom gives is JSON, with `Cache-Control: no-store` and
 `X-Content-Type-Options: nosniff` (W22). Bun answers two things itself, before Atom sees the
 request and whatever its `Host`, with an empty body: `400` for a request it cannot read, and
-`413` for a body over 10 mebibytes. A shorter body that is too long for its request is
+`413` for a body over 40 mebibytes (four times the longest archive). A shorter body that is too long for its request is
 refused by name (`atom.too_large`, `request.too_large`).
 A path Atom has nothing at is `404 path.unknown`; a method the path does not take is
 `405 method.unknown` with `Allow`; a failure answers its name, and anything without one is
@@ -373,7 +377,7 @@ curl -s -H "Authorization: Bearer $(cat ~/atom-try/token)" http://localhost:4280
 
 ## Publishing into the registry
 
-With a token (`contract/the-registry.md`; a version cannot have files yet):
+With a token (`contract/the-registry.md`):
 
 ```sh
 A=http://localhost:4280/api/v1/registry
@@ -387,6 +391,21 @@ curl -s -H "$H" $A/@acme/login                                       # its versi
 curl -s -H "$H" $A/@acme/login/%5E1.2                                # the highest that satisfies ^1.2
 curl -s -X PUT -H "$H" -H "$J" $A/@acme/login/1.2.3/yanked -d '{"yanked":true}'
 ```
+
+The files of a version are one archive, a `.tgz` as `npm pack` or `bun pm pack` makes it,
+sent before the version under its SHA-256 and then named by it (G16, G17):
+
+```sh
+D="sha256-$(shasum -a 256 login-1.3.0.tgz | cut -d' ' -f1)"
+curl -s -X PUT -H "$H" --data-binary @login-1.3.0.tgz $A/@acme/login/files/$D   # 201 { digest, size, count }
+curl -s -X PUT -H "$H" -H "$J" $A/@acme/login/1.3.0 -d "{\"files\":{\"build\":\"$D\"}}"
+curl -s -H "$H" -o back.tgz $A/@acme/login/1.3.0/files/build                    # the bytes that were sent
+```
+
+An archive waits an hour for a version of that name by the user who sent it; it is read as
+it comes, and one that holds a link, a path out of it, or two paths that are one, is refused
+(`files.invalid`, G18). It is at most 10 MiB, and unpacks to at most 128 MiB, unless the
+start settings say otherwise.
 
 The first publish of a name makes its scope and its entry, and whoever makes a scope owns
 it (G9). The same publish sent again answers `200` with the version; another doc under
@@ -436,7 +455,7 @@ up and its store does not answer.
 | `src/server/yours/` | what is a user's own, and another's for the administrators: `sessions.ts`, `tokens.ts`, `ways.ts`, `password.ts`, `administrators.ts`, `providers.ts` and `settings.ts` (the providers and the settings of sign-in, for the administrators), `kept.ts` (the ways a user keeps, A44), what they share (`shared.ts`: a session, the user named, the permission on a folder of signing in) and the proof of A27, with the requests that give a ticket of it (`proof.ts`), and `routes.ts` (A16, A18 to A34, A44, A54) |
 | `src/server/store/` | the atoms of signing in, as they are kept: `folders.ts`, `passwords.ts`, `users.ts`, `sessions.ts`, `tokens.ts`, `second-step.ts`, `passkeys.ts`, `providers.ts`; it knows nothing of requests. `store/` is under `signin/` and `yours/`, and `signin/` is under `yours/`: nothing reaches the other way |
 | `src/server/types/` | what a type makes its atoms keep, asked of the requests about atoms (`contract/the-types.md`): `read.ts` (a type and its chain: T1, T2, T10), `fields.ts` (T3 to T5), `place.ts` (T6, T7), `written.ts` (a type as it is written, and Atom's own: T10, T11), `refusal.ts` (T13), and `check.ts`, which `changes.ts` calls for each request (T8, T12); `changes.ts` asks T11 itself, among what Atom keeps |
-| `src/server/registry/` | the registry (`contract/the-registry.md`), one module for each thing: `names.ts` (G1), `versions.ts` (G3) and `ranges.ts` (G14), which read and judge text and know nothing of the store; `places.ts` (where a scope, an entry, a version and the marks beside it lie, what a kind is: G2, G5, G15), `shown.ts` (G12), `scope.ts` (G8, G9), `publish.ts` (G4 to G7), `can.ts` (G11), `read.ts` (G13, G14), `taken.ts` (G15), `kept.ts` (what `changes.ts` keeps for it: G9, G22, and that a version has no grant list of its own), what they share (`asked.ts`: who asks, what a path names, and where a publish makes its first atom, G7), and `routes.ts`, which says which function answers which path |
+| `src/server/registry/` | the registry (`contract/the-registry.md`), one module for each thing: `names.ts` (G1), `versions.ts` (G3) and `ranges.ts` (G14), which read and judge text and know nothing of the store; `places.ts` (where a scope, an entry, a version and the marks beside it lie, what a kind is: G2, G5, G15), `shown.ts` (G12), `scope.ts` (G8, G9), `publish.ts` (G4 to G7), `can.ts` (G11), `read.ts` (G13, G14), `taken.ts` (G15), `upload.ts` (G16, G17, G19) and `download.ts` (G20), and under `files/` what an archive is and where it lies: `paths.ts` and `tar.ts` (G18, which read and write nothing), `folder.ts` (the folder beside the store, or memory: G21), `waiting.ts` (what the store keeps of uploads and archives: G17, G21), `testing.ts` (a tar written by hand, for the tests), `kept.ts` (what `changes.ts` keeps for it: G9, G22, and that a version has no grant list of its own), what they share (`asked.ts`: who asks, what a path names, and where a publish makes its first atom, G7), and `routes.ts`, which says which function answers which path |
 | `try/local.ts` | an Atom to try things against on this machine, with an administrator and a token in files (above) |
 | `src/server/steps.ts` | the second step: codes of an authenticator app, and recovery codes (A21, A22) |
 | `src/server/passkeys.ts`, `src/server/cbor.ts` | what a passkey's device answers, checked as WebAuthn says (A18 to A20) |
