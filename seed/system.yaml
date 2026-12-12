@@ -1632,3 +1632,47 @@ atoms:
     dependsOn:
       - '2'
     deferredDependsOn: []
+  - id: '145'
+    parent_id: '1'
+    doc:
+      name: uploads
+      type: atom.folder
+      system: true
+    config: null
+    urn: uploads
+    dependsOn:
+      - '1'
+    deferredDependsOn: []
+  - id: '146'
+    parent_id: '1'
+    doc:
+      name: archives
+      type: atom.folder
+      system: true
+    config: null
+    urn: archives
+    dependsOn:
+      - '1'
+    deferredDependsOn: []
+  - id: '147'
+    parent_id: '2'
+    doc:
+      name: registry.uploads
+      type: atom.type
+      system: true
+    config: null
+    urn: type/registry.uploads
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '148'
+    parent_id: '2'
+    doc:
+      name: registry.archive
+      type: atom.type
+      system: true
+    config: null
+    urn: type/registry.archive
+    dependsOn:
+      - '2'
+    deferredDependsOn: []

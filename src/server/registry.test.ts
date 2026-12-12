@@ -1,5 +1,5 @@
 // G1 to G15, G22 and G23 (the-registry.md): what the registry's requests answer, asked by
-// users the test chooses. What a version's files are (G16 to G21) comes with the archives.
+// users the test chooses. What a version's files are (G16 to G21) is asked in files.test.ts.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Atom, Id } from "../../contract/model";

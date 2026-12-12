@@ -151,7 +151,8 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     // second Atom would take half of the requests. Said, the second is refused.
     reusePort: false,
     development: false,
-    maxRequestBodySize: BODY_LIMIT,
+    // G19: four times the longest archive, where that is more: so that an archive too long is Atom's to refuse by name.
+    maxRequestBodySize: Math.max(BODY_LIMIT, 4 * settings.filesLimit),
     ...(settings.tls ? { tls: { cert: Bun.file(settings.tls.cert), key: Bun.file(settings.tls.key) } } : {}),
     routes: bunRoutes,
     // Bun gives `fetch` the server as its second argument, never params.
@@ -388,6 +389,12 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "registry.kind_unknown": 400,
   "registry.kind_mismatch": 409,
   "files.unknown": 400,
+  "files.invalid": 400,
+  "files.too_many": 400,
+  "files.too_large": 413,
+  "files.withdrawn": 410,
+  "files.busy": 429,
+  "files.no_space": 507,
   "password.invalid": 400,
   "setup.refused": 403,
   "request.forged": 403,

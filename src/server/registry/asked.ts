@@ -4,6 +4,7 @@
 import { AtomError, type Atom, type JsonObject } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
 import type { Asker } from "../asker";
+import type { Files } from "./files/folder";
 import { readable, type AskerOf } from "../atoms";
 import type { Guard } from "../changes";
 import type { Params } from "../serve";
@@ -16,6 +17,24 @@ export interface Registry {
   kernel: Kernel;
   askerOf: AskerOf;
   guard: Guard;
+  archives: Archives;
+}
+
+/** G16 to G21: where the archives are kept, and what they are held to. */
+export interface Archives {
+  files: Files;
+  /** G19: the longest archive, in bytes. */
+  limit: number;
+  /** G18: the most an archive unpacks to, in bytes. */
+  unpackedLimit: number;
+  /** G21: the room that has to be left on the disk of the archives, in bytes. */
+  free: number;
+  /** G17: how long an upload may take, in milliseconds. */
+  uploadMs: number;
+  /** G17: how many uploads of each user are on their way, in this process. */
+  uploading: Map<string, number>;
+  /** The time, for tests to move. */
+  now: () => number;
 }
 
 /** W10, W11: who asks a change, found before anything of the request is read. */
@@ -29,6 +48,9 @@ export function changedBy(at: Registry, req: Request): Asker {
 export function namedBy(params: Params): { scope: string; name: string } {
   return { scope: readScope(params.scope!), name: readName(params.name!) };
 }
+
+/** G16: an archive is named by its digest. */
+export const DIGEST = /^sha256-[0-9a-f]{64}$/;
 
 /** G3: the version a path names, as it is written. */
 export function versionBy(params: Params): string {
