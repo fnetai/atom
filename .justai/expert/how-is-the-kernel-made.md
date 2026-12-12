@@ -16,6 +16,8 @@ summary: |
 queries:
   # Questions
   - "How is the kernel of Atom made?"
+  - "How fast is a range read in the registry?"
+  - "How fast are the names of an atom's children read?"
   - "How does Atom store an atom?"
   - "Which tables does Atom have?"
   - "Why are the operations of the kernel synchronous?"
