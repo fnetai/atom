@@ -121,7 +121,8 @@ export interface Model {
   typesOfChildren(parent_id: Id | null, limit: number): Promise<string[]>;
   /**
    * H20: the names of the parent's children (null: the roots) alone, in the order of their
-   * names, those after `after` when it is given, at most `limit` (1 to 1,000).
+   * names, those after `after` when it is given (text a name could be; it need not be a
+   * child's), as many as `limit` (1 to 1,000) while there are so many. Fewer, or none, is the end.
    */
   namesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<string[]>;
   /**

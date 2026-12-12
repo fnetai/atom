@@ -90,7 +90,7 @@ structure. Any atom can hold others: a folder is only one type among the rest.
 | H17 | An atom is at most 64 levels deep; a create or a move that would go deeper is refused. | new |
 | H18 | A mark is good for the list it was given for and for no other. | new |
 | H19 | A page holds at most eight mebibytes of docs and configs: a page of large atoms is shorter, and says where the next begins. | new |
-| H20 | The names of an atom's children are read alone: in their order, those after a name when one is given, at most a thousand at a time; how many is asked is a whole number from 1 to 1,000 (`input.invalid`). | new |
+| H20 | The names of the children of an atom, or of the roots, are read alone: in their order, those after a name when one is given, as many as are asked while there are so many, and never more than 1,000; how many that is not a whole number from 1 to 1,000, or a name to go on after that no name could be, is refused with `input.invalid`. | new |
 
 ## Lists come in pages
 
@@ -107,11 +107,17 @@ The order of names is by the bytes of the name in UTF-8. It is the one order eve
 can give, so a folder lists the same way wherever it is kept. It is not the order of a
 dictionary: `Zulu` comes before `alpha`, and `10` before `9`.
 
-The names of an atom's children can be read without the atoms (H20): `namesOfChildren` gives
-up to a thousand of them in that order, those after a name when one is given, from the index
-of names alone, so a folder of large atoms costs what its names cost. It gives no mark: the
-last name it gave is where the next reading begins. It asks no permission, as nothing of the
-kernel's own reads does; what a request may see of them is the server's to ask.
+The names of the children of an atom, or of the roots, can be read without the atoms (H20):
+`namesOfChildren` gives as many as are asked, up to a thousand, in that order, from the
+index of names alone, so a folder of large atoms costs what its names cost. It is no page:
+it has no size of its own, no mark and no bound in bytes (a thousand names are a quarter of
+a mebibyte at most), and what it refuses it refuses with `input.invalid`. The last name it
+gave is where the next reading begins, given as it is; fewer names than were asked for, or
+none, is the end. A name to go on after is text a name could be (R13): not empty, well
+formed, at most 255 bytes; it need not be the name of a child. An atom without children, and
+one that is not there, have no names. It asks no permission, as nothing of the kernel's own
+reads does; what a request may see of them is the server's to ask. The types of an atom's
+children (T14) are read the same way.
 
 A mark is made by Atom and means something to Atom only. It is good for the list it was
 given for (the children of that parent, as that user, with that permission; the subtree of

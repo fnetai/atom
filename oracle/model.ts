@@ -10,6 +10,7 @@
 import { SQL } from "bun";
 import {
   AtomError,
+  NAME_LIMIT,
   PAGE,
   PAGE_LIMIT,
   type Atom,
@@ -234,6 +235,9 @@ export function openOracle(url: string): Model {
 
     async namesOfChildren(parent_id, limit, after) {
       counted(limit);
+      if (after !== undefined && (typeof after !== "string" || after === "" || Buffer.byteLength(after) > NAME_LIMIT)) {
+        throw new AtomError("input.invalid", "after: text a name could be");
+      }
       const from = after ?? "";
       const rows: { name: string }[] =
         parent_id === null
