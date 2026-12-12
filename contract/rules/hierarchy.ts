@@ -325,8 +325,8 @@ export function hierarchyRules(subject: Subject) {
       expect(await m.namesOfChildren(null, 1, top.slice(0, -1))).toEqual([top]);
       // How many is asked is a whole number from 1 to 1,000.
       for (const bad of [0, 1.5, 1001]) await fails(m.namesOfChildren(holder.id, bad), "input.invalid");
-      // The name to go on after is one a name could be: not empty, and no longer than a name (R13).
-      for (const bad of ["", "n".repeat(256)]) await fails(m.namesOfChildren(holder.id, 10, bad), "input.invalid");
+      // The name to go on after is one a name could be: not empty, well formed, and no longer than a name (R13).
+      for (const bad of ["", "n".repeat(256), "\ud800"]) await fails(m.namesOfChildren(holder.id, 10, bad), "input.invalid");
       expect(await m.namesOfChildren(holder.id, 10, "n".repeat(255))).toEqual(["\uffff", "\u{10000}"]);
     });
   });

@@ -235,7 +235,7 @@ export function openOracle(url: string): Model {
 
     async namesOfChildren(parent_id, limit, after) {
       counted(limit);
-      if (after !== undefined && (typeof after !== "string" || after === "" || Buffer.byteLength(after) > NAME_LIMIT)) {
+      if (after !== undefined && (typeof after !== "string" || after === "" || !after.isWellFormed() || Buffer.byteLength(after) > NAME_LIMIT)) {
         throw new AtomError("input.invalid", "after: text a name could be");
       }
       const from = after ?? "";
