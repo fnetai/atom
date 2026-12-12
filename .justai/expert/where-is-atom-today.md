@@ -12,8 +12,9 @@ summary: |
   the requests about atoms, reading and changing, as a user signed in with a password or a
   passkey or an OpenID provider, as a program with a token, or as the guest; the settings of
   sign-in, and proof by a passkey or a provider, are built too, so step 2 is done; and a type
-  makes its atoms keep what it says, so step 3 is done. Next are the registry, then gateway and
-  running flows, orchestration, interface.
+  makes its atoms keep what it says, so step 3 is done. Of the registry, step 4, scopes,
+  publishing without files, reading and ranges are built; the archives of a version are next,
+  then gateway and running flows, orchestration, interface.
 
 queries:
   # Questions
@@ -28,6 +29,8 @@ queries:
   - "Can I sign in to Atom yet?"
   - "What is built next in Atom?"
   - "Is step 2 of Atom done?"
+  - "Can I publish a version to Atom yet?"
+  - "Is the registry of Atom built?"
   - "Does Atom check atoms against their types yet?"
   - "Is step 3 of Atom done?"
   - "Is the API and sign-in of Atom finished?"
@@ -71,7 +74,8 @@ queries:
 | Sign-in: OpenID providers, by the authorization-code flow with PKCE, looked after by the administrators, linked from a session, letting in nobody new, anyone, or named domains (`src/server/oidc.ts`, `signin/provider.ts`, `store/providers.ts`, `yours/`) | exists (`contract/who-is-asking.md`, A23 to A26); tried against a provider made in the tests, and against Google on 2026-12-10: a user of a named domain came in new, to an Atom on `http://localhost`; proof by a provider (`prompt=login`, `max_age=0`, `auth_time`) only against the provider in the tests |
 | Sign-in: the settings (which ways are on, sessions, tries), a user's last way kept, and proof of who asks by a passkey or a provider in place of a password (`src/server/yours/settings.ts`, `kept.ts`, `proof.ts`, `signin/proof.ts`) | exists (`contract/who-is-asking.md`, A7, A15, A27, A38, A44) |
 | Types: what a type makes its atoms keep: fields, references, where they lie, how many (`src/server/types/`, and the kernel's reads in `src/kernel/`) | exists (`contract/the-types.md`, T1 to T15) |
-| The registry: publishing and reading versions, their files (`contract/the-registry.md`) | designed as rules, G1 to G23; not built |
+| The registry: scopes, publishing a version whole and once, reading by a number or a range, taking back and withdrawing (`src/server/registry/`) | exists (`contract/the-registry.md`, G1 to G15, G22, G23) |
+| The registry: the files of a version, one archive by its digest | designed as rules, G16 to G21; not built: a version has no files yet |
 | Everything after | not yet |
 
 ## The order
@@ -81,7 +85,7 @@ queries:
 | 1. Kernel (done) | atoms, hierarchy, move, the seed, permissions, on a store in the process | the contract passes on it |
 | 2. API and sign-in (done) | an HTTP surface, sessions, failures with names; several ways to sign in | someone signs in and manages atoms with nothing else installed |
 | 3. Types (done) | a type makes its atoms keep its rules | an atom that breaks them is refused |
-| 4. Registry | publishing and reading versions, keeping their files | the Flownet CLI publishes into Atom |
+| 4. Registry (publishing and reading done; the files next) | publishing and reading versions, keeping their files | the Flownet CLI publishes into Atom |
 | 5. Gateway and hosting | addresses served by atoms; flows run inside the host, as a worker or as a process; triggers | a published flow opens at an address |
 | 6. Orchestration | a run of a flow, where it waits and the signal it got, as atoms | a run goes on after a restart |
 | 7. Interface | a shell; the rest is small applications made with Flownet | |

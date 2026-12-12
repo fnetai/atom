@@ -17,7 +17,9 @@ export function snapshotRules(subject: Subject) {
         const stored = await m.get(loaded.atoms.get(atom.id)!.id);
         expect(stored).not.toBeNull();
         expect(stored!.type).toBe(atom.doc.type as string);
-        expect(stored!.system).toBe(true);
+        // Every atom of the seed is a system atom but `registry`, on which permissions are asked as they are named (G8).
+        expect(stored!.system).toBe(atom.doc.system === true);
+        expect(atom.doc.system === true).toBe(atom.urn !== "registry");
         expect(stored!.parent_id).toBe(atom.parent_id === null ? null : loaded.atoms.get(atom.parent_id)!.id);
         expect(stored!.urn).toBe(atom.urn ?? null);
       }

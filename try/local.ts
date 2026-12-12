@@ -1,0 +1,82 @@
+// `bun try/local.ts <folder> [port]`: an Atom to try things against, on this machine alone.
+//
+// It keeps everything in the folder it is given: the store, its key, and, made at the first
+// start, an administrator with a password and a token for programs. The password and the
+// token are written to files only their owner can read, and never shown: a program reads the
+// token from its file. Started again on the same folder, it goes on with what is there.
+//
+// Not how Atom is installed: see .justai/expert/how-do-i-start-atom.md.
+
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { AtomError } from "../contract/model";
+import type { Log } from "../src/server/serve";
+import { readSettings } from "../src/server/settings";
+import { start } from "../src/server/start";
+
+const NAME = "dev@atom.test";
+/** What publishing into the registry and looking after it asks for (G8, G11, G15). */
+const PERMISSIONS = ["atom.get", "atom.list", "atom.create", "atom.edit"];
+
+const [folderSaid, portSaid = "4280"] = process.argv.slice(2);
+if (folderSaid === undefined || !/^\d{1,5}$/.test(portSaid)) {
+  console.error("usage: bun try/local.ts <folder> [port]");
+  process.exit(2);
+}
+const folder = resolve(folderSaid);
+mkdirSync(folder, { recursive: true, mode: 0o700 });
+const files = { store: join(folder, "atom.db"), key: join(folder, "atom.key"), password: join(folder, "password"), token: join(folder, "token") };
+
+const log: Log = {
+  // The setup code is used here and is of no use after: it is not repeated.
+  info: line => {
+    if (!line.startsWith("the setup code: ")) console.log(`atom: ${line}`);
+  },
+  error: (line, error) => console.error(`atom: ${line}${error instanceof Error ? ` ${JSON.stringify(error.stack ?? error.message)}` : ""}`),
+};
+
+/** A file only its owner can read. */
+function keep(file: string, value: string): void {
+  writeFileSync(file, `${value}\n`, { mode: 0o600 });
+  chmodSync(file, 0o600);
+}
+
+async function ask(origin: string, path: string, body: unknown, headers: Record<string, string> = {}): Promise<Response> {
+  const answer = await fetch(`${origin}${path}`, { method: "POST", headers: { "content-type": "application/json", origin, ...headers }, body: JSON.stringify(body) });
+  if (!answer.ok) throw new Error(`${path}: ${answer.status} ${await answer.text()}`);
+  return answer;
+}
+
+/** A38, A39: the first administrator, by the setup code; then a token of its own (A31). */
+async function setUp(origin: string): Promise<void> {
+  const code = readFileSync(`${files.store}.setup`, "utf8").trim();
+  const password = Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString("base64url");
+  keep(files.password, password);
+  const session = await ask(origin, "/api/v1/setup", { code, name: NAME, password });
+  const cookie = session.headers.getSetCookie().map(set => set.split(";")[0]!).join("; ");
+  const { guard } = (await session.json()) as { guard: string };
+  const made = await ask(origin, "/api/v1/me/tokens", { name: "try", permissions: PERMISSIONS, current: password }, { cookie, "x-atom-guard": guard });
+  keep(files.token, ((await made.json()) as { token: string }).token);
+}
+
+try {
+  const atom = await start(readSettings({ ATOM_STORE: files.store, ATOM_KEY_FILE: files.key, ATOM_PORT: portSaid }), log, { terminal: false });
+  if (!existsSync(files.token)) await setUp(atom.origin);
+  console.log(`atom: ${atom.origin}`);
+  console.log(`atom: the administrator is ${NAME}; its password is in ${files.password}`);
+  console.log(`atom: a token for programs is in ${files.token}`);
+  console.log(`atom: try it: curl -s -H "Authorization: Bearer $(cat ${files.token})" ${atom.origin}/api/v1/me`);
+
+  let stopping = false;
+  const stop = async () => {
+    if (stopping) return;
+    stopping = true;
+    await atom.stop();
+    process.exit(0);
+  };
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+} catch (error) {
+  console.error(`atom: ${error instanceof AtomError ? error.message : String(error)}`);
+  process.exit(1);
+}

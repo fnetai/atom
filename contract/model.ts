@@ -187,6 +187,11 @@ export type ErrorCode =
   | "provider.unreachable"
   | "type.unknown"
   | "type.refused"
+  // Of the registry (the-registry.md).
+  | "version.exists"
+  | "registry.kind_unknown"
+  | "registry.kind_mismatch"
+  | "files.unknown"
   | "password.invalid"
   | "setup.refused"
   | "request.forged"

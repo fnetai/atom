@@ -50,6 +50,17 @@ function typesOnCreateAsked(kernel: Kernel, parent: Atom | null, doc: JsonObject
 }
 
 /**
+ * G2: a version the registry publishes: T1 and T3 to T5 of its doc. Where it lies is the
+ * registry's to say, not T6's, and it has no config of its own.
+ */
+export function typesOnPublish(kernel: Kernel, doc: JsonObject): void {
+  remembering(kernel, () => {
+    const { type } = readDoc(doc);
+    checkFields(kernel, doc, pathsFor(chainFor(kernel, type), type, null));
+  });
+}
+
+/**
  * T8, T9: an atom's doc or config changed: T1 and T3 to T5 of the whole doc it then has; when
  * its type changes, T6 and T7 too; a type atom as T10 says, and one in use keeps its name and type.
  */

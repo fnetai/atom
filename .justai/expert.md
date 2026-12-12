@@ -55,7 +55,7 @@ What Atom does, as rules. Each rule has an id, one sentence, and a test with the
 | `contract/who-is-asking.md` | how Atom starts and whom it answers, setting up, signing in with a password, sessions, tokens for programs, a second step, passkeys, OpenID providers, proof by a passkey or a provider (A1 to A55) |
 | `contract/the-api.md` | the HTTP requests, the permission each asks for, how a failure is answered (W1 to W23); built: `/health`, how an answer looks, the failures answered before anything else, the requests about atoms, setting up, signing in and out with a password, one's sessions, tokens, password and second step, another's for the administrators, the second step of signing in, passkeys, OpenID providers (signing in, linking, looking after them), the settings of sign-in, proof by a passkey or a provider, a token for programs as the one who asks, other origins (CORS) |
 | `contract/the-types.md` | what a type makes its atoms keep: fields, references, where they lie, how many (T1 to T15) |
-| `contract/the-registry.md` | flows, nodes, forms, packages and resources with their versions: names, kinds as types, publishing whole and once, ranges, files as one archive by its digest (G1 to G23); designed, not built: step 4 |
+| `contract/the-registry.md` | flows, nodes, forms, packages and resources with their versions: names, kinds as types, publishing whole and once, ranges, files as one archive by its digest (G1 to G23); built but for the archives (G16 to G21); designed, not built: step 4 |
 | `contract/failures.md` | the names of the failures |
 | `contract/open-questions.md` | what is not decided |
 

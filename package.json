@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "start": "bun src/server/main.ts",
+    "try": "bun try/local.ts",
     "test": "bun test",
     "typecheck": "bun check",
     "oracle:up": "sh oracle/up.sh",

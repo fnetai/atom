@@ -14,5 +14,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["contract", "oracle", "src", "bench"]
+  "include": ["contract", "oracle", "src", "bench", "try"]
 }
