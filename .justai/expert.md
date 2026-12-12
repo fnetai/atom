@@ -48,7 +48,7 @@ What Atom does, as rules. Each rule has an id, one sentence, and a test with the
 | --- | --- |
 | `contract/the-contract-of-atom.md` | how the rules are kept and run; old and new; where the old Atom differs |
 | `contract/the-record.md` | the atom: its fields, name and type in the doc, the urn, the count of its changes (R1 to R14) |
-| `contract/the-hierarchy.md` | parents, names, the path, move and remove, lists in pages, how deep (H1 to H19) |
+| `contract/the-hierarchy.md` | parents, names, the path, move and remove, lists in pages, how deep (H1 to H20) |
 | `contract/permissions.md` | users, groups, roles and grants as atoms; the nearest grant list decides; what one answer costs, grant lists and the folders of permissions that stay what they are; a subtree as a user; what governs an atom (P1 to P23) |
 | `contract/the-snapshot.md` | the file format of a set of atoms, references, the seed, loading (S1 to S5) |
 | `contract/the-store-and-its-upgrades.md` | upgrades without a schema to think about; the files beside the store, who can read it, upgrading an Atom that is running, going back; SQLite and PostgreSQL (ST1 to ST18) |

@@ -10,6 +10,7 @@
 import { SQL } from "bun";
 import {
   AtomError,
+  NAME_LIMIT,
   PAGE,
   PAGE_LIMIT,
   type Atom,
@@ -230,6 +231,19 @@ export function openOracle(url: string): Model {
           : await sql`select distinct type collate "C" as type from atom where parent_id = ${parent_id} order by 1 limit ${limit}`;
       // The old Atom allows an atom without a type; it is read as the empty text, as elsewhere here.
       return rows.map(row => row.type ?? "");
+    },
+
+    async namesOfChildren(parent_id, limit, after) {
+      counted(limit);
+      if (after !== undefined && (typeof after !== "string" || after === "" || !after.isWellFormed() || Buffer.byteLength(after) > NAME_LIMIT)) {
+        throw new AtomError("input.invalid", "after: text a name could be");
+      }
+      const from = after ?? "";
+      const rows: { name: string }[] =
+        parent_id === null
+          ? await sql`select name from atom where parent_id is null and name collate "C" > ${from} order by name collate "C" limit ${limit}`
+          : await sql`select name from atom where parent_id = ${parent_id} and name collate "C" > ${from} order by name collate "C" limit ${limit}`;
+      return rows.map(row => row.name);
     },
 
     async subtreeAs() {
