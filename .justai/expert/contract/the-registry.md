@@ -14,7 +14,7 @@ summary: |
   archive named by its digest. A kind of entry is a type, so a new kind is data and no code.
   Rules G1 to G23, step 4, done: scopes, publishing, reading, ranges, taking back and
   withdrawing, and the archives of a version, sent, read as they come, kept and read back.
-  The Flownet CLI publishes into it (`type: atom`, CLI 1.37.0).
+  The Flownet CLI publishes into it (`type: atom`, from CLI 1.37.0 on).
 
 queries:
   # Questions
@@ -32,11 +32,11 @@ queries:
   - "Who may withdraw a version?"
   - "What happens when the disk of the archives is full?"
   - "What does a version say of itself?"
-  - "Does the Flownet CLI publish to Atom?"
   - "Is the registry built?"
-  - "Is step 4 of Atom done?"
-  - "Has the Flownet CLI published into Atom?"
+  - "What did the Flownet CLI publish into Atom?"
   - "fnet deploy type: atom"
+  - "fnode deploy"
+  - "@fnet/atom-registry"
   - "Why does my second deploy say version.exists?"
   - "Can I publish to Atom yet?"
   - "Can a version have files yet?"
@@ -95,7 +95,7 @@ queries:
 
 # The registry
 
-Step 4, built (`src/server/registry/`). A scope is made, a version is published and read by
+Step 4, done (`src/server/registry/`). A scope is made, a version is published and read by
 its number or a range, taken back and withdrawn, and `can` says who could publish (G1 to
 G15, G22, G23); the files of a version are an archive that is sent before it, read as it
 comes, kept beside the store and read back as it was sent (G16 to G21). The step was done
@@ -250,13 +250,15 @@ which is why `files` is an object.
 
 On 2026-12-12 the Flownet CLI 1.37.0 published into an Atom on the same machine, started
 with `try/local.ts` on this repository's main, and read back what it published. Its deploy
-target is `type: atom`; the requests are made by the flow project `@fnet/atom-registry`
-(npm, and the repository of that name beside this one). It was run by the CLI's own
-session, which told what follows.
+target is `type: atom` (fnetai/cli#151); the requests are made by the flow project
+`@fnet/atom-registry` (the repository fnetai/atom-registry; 0.1.1 on npm). It was run and
+reported from the CLI's side, and not repeated here. How a target is set up, the address
+and the token it takes, is in the CLI's own document (`publish-a-project-into-an-atom.md`
+in fnetai/cli).
 
 | | A flow project (`fnet deploy`) | A node project (`fnode deploy`) |
 | --- | --- | --- |
-| Name | `@fnet/atom-registry`, the client itself | `@probe/hello`, made with `fnode create` |
+| Name | `@fnet/atom-registry`, the client itself, as it was built then | `@probe/hello`, made with `fnode create` |
 | Kind | `fnet.flow` | `fnet.node` |
 | Version | 0.1.3 | 0.1.5 |
 | Archive, packed with `bun pm pack` | 104,481 bytes, 33 files | 4,040 bytes, 8 files |
@@ -271,9 +273,9 @@ is taken.
 The build of a flow project is not the same bytes twice (each build writes new ids of its
 own), so a deploy that lost its answer and builds again sends another archive and gets
 `409 version.exists`, as G6 says of another publish under one number; the CLI then reads
-the version and says when and by whom it was published. The same bytes sent again are
-answered `200`, as the client does when asked twice with one file. A python node, and the
-kinds `fnet.package` and `fnet.resource`, are not published by the CLI yet.
+the version and says when and by whom it was published. The same archive with the same doc
+under that number is answered `200`. The CLI refuses a python node, and no kind of project
+is published as `fnet.package` or `fnet.resource` unless its target says that kind.
 
 ## What other rules gain
 
