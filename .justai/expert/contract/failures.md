@@ -65,12 +65,6 @@ queries:
   - "provider.unreachable"
   - "type.unknown"
   - "type.refused"
-  - "version.exists"
-  - "registry.kind_unknown"
-  - "registry.kind_mismatch"
-  - "files.unknown"
-  - "files.invalid"
-  - "files.too_large"
   - "password.invalid"
   - "request.forwarded"
 
@@ -144,12 +138,6 @@ The server's own, of how Atom starts and of what it answers about a request:
 | `provider.unreachable` | an OpenID provider that cannot be reached within ten seconds, answers with a failure of its own (`5xx`, and `4xx` but from its token endpoint), answers what is not JSON or more than a mebibyte (read as it comes, and given up past that), sends Atom elsewhere, does not say it is its issuer exactly, or names endpoints Atom would not take as an issuer, or of another scheme than its issuer's: `502` | A23, A26 |
 | `type.unknown` | a request about atoms that makes an atom, or changes the doc or the config of one, of a type that is not a well-formed `atom.type` right under `types`: `400`, with the type the atom would be of | T1, T13 |
 | `type.refused` | a request about atoms that breaks what a type says: a field it names missing or of another kind, a reference to no atom or to one of another type, a place its type or its parent does not allow, one more than its count, a type change of an atom with children of more than a hundred types, or a type atom, or an atom's own `config.paths` or `config.validations`, that is not well formed, a change that would make a type's chain longer than eight `extends`, or a type atom renamed, moved, given another type or removed while atoms are of it or another type names it: `400`, with the `rule`, and the `field` or the `type` when they are what refused | T2 to T7, T10, T13 |
-| `version.exists` | publishing a version that is there, whatever it brings (designed, step 4): `409` | G5 |
-| `registry.kind_unknown` | publishing with a kind that is no type extending `registry.entry` with a `<kind>.version` type extending `registry.version` (designed, step 4): `400` | G2 |
-| `registry.kind_mismatch` | publishing into an entry with another kind than the entry is of (designed, step 4): `409` | G6 |
-| `files.unknown` | publishing with a digest of an archive the same user did not send for the same name within the hour (designed, step 4): `400` | G15 |
-| `files.invalid` | an archive that is not the digest it was sent under, is not tar and gzip, holds too much, or holds a path that leaves it, a link or a device (designed, step 4): `400` | G14, G16 |
-| `files.too_large` | an archive of more than the start settings allow, 64 MiB unless said (designed, step 4): `413` | G17 |
 | `password.invalid` | a password shorter than 10 characters or longer than 1,024 bytes: `400` | A12 |
 | `setup.refused` | no setup code now, one taken already, one asked from elsewhere than this machine, a name of a user who is not an administrator, or, for a code that lets one administrator back in, another's name: `403` | A38, A39, A55 |
 | `request.forged` | a request from a browser that is not Atom's own, a change with a session without its guard, or a provider's start a browser says comes from another site: `403` | W11, W12, A23 |
