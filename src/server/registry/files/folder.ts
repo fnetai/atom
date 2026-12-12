@@ -36,7 +36,11 @@ const BEGUN = "incoming-";
 function onDisk(folder: string): Files {
   // G21, ST14: made when Atom starts if it is not there, for its owner alone to open. One that is there
   // and that others can open or write is refused: who can write there can put a link in an archive's place.
-  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  try {
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+  } catch (error) {
+    throw new AtomError("settings.invalid", `files: ${folder} is not a folder that can be made`, error);
+  }
   const is = statSync(folder);
   if (!is.isDirectory()) throw new AtomError("settings.invalid", `files: ${folder} is not a folder`);
   if (process.getuid && is.uid !== process.getuid()) throw new AtomError("settings.invalid", `files: ${folder} belongs to another user`);
@@ -106,7 +110,14 @@ function onDisk(folder: string): Files {
       const digests: string[] = [];
       for (const name of readdirSync(folder)) {
         if (DIGEST.test(name)) digests.push(name);
-        else if (name.startsWith(BEGUN) && lstatSync(join(folder, name)).mtimeMs < stale) unlinkSync(join(folder, name));
+        else if (name.startsWith(BEGUN)) {
+          // One that went while this was looked at was another Atom's, which took it away itself.
+          try {
+            if (lstatSync(join(folder, name)).mtimeMs < stale) unlinkSync(join(folder, name));
+          } catch {
+            // Gone already.
+          }
+        }
       }
       return digests;
     },

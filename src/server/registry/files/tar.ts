@@ -19,7 +19,7 @@ export const PATHS_BYTES = 4 * 1024 * 1024;
  * refused: some readers take an entry's name, its content or what it is from keys of their
  * own (`GNU.sparse.name`, `SCHILY.xattr.*`), and what is checked here has to be what is unpacked.
  */
-const PAX_KEYS = new Set(["path", "size", "mtime", "atime", "ctime", "uid", "gid", "uname", "gname", "comment", "charset", "hdrcharset", "SCHILY.dev", "SCHILY.ino", "SCHILY.nlink"]);
+const PAX_KEYS = new Set(["path", "size", "mtime", "atime", "ctime", "uid", "gid", "uname", "gname", "comment", "charset", "hdrcharset"]);
 /** The header of POSIX: `ustar`, a NUL, and the version `00`. In no other is the field before a name a part of its path for every reader. */
 const USTAR = "ustar\u000000";
 
@@ -240,7 +240,7 @@ export class TarReader {
 
   /** G18: a path is kept to hold the next ones against; of so many, so long and so deep that they are too much to keep, the archive is refused. */
   #keep(paths: Set<string>, path: string): void {
-    this.#kept += path.length;
+    this.#kept += Buffer.byteLength(path);
     if (this.#kept > PATHS_BYTES) throw new AtomError("files.too_many", "an archive whose paths are too much together");
     paths.add(path);
   }

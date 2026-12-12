@@ -100,9 +100,9 @@ describe("the registry: an archive as it is read", () => {
     // As bun writes it (the path), as npm writes it (path, mtime, and the size of the entry), as macOS tar writes it (times and no path).
     expect(of([{ path: "PaxHeader/x", kind: "x", content: pax({ path }) }, { path: "package/short", content: "abc" }])).toMatchObject({ count: 1 });
     expect(of([{ path: "PaxHeader/x", kind: "x", content: pax({ path, mtime: "1700000000.5", size: "3" }) }, { path: "package/short", content: "abc" }])).toMatchObject({ count: 1 });
-    expect(of([{ path: "PaxHeader/x", kind: "x", content: pax({ mtime: "1700000000", atime: "1700000000", ctime: "1700000000", uid: "501", gid: "20", uname: "u", gname: "g", comment: "c", charset: "x", hdrcharset: "ISO-IR 10646 2000 UTF-8", "SCHILY.dev": "1", "SCHILY.ino": "2", "SCHILY.nlink": "1" }) }, { path: "a", content: "abc" }])).toMatchObject({ count: 1 });
+    expect(of([{ path: "PaxHeader/x", kind: "x", content: pax({ mtime: "1700000000", atime: "1700000000", ctime: "1700000000", uid: "501", gid: "20", uname: "u", gname: "g", comment: "c", charset: "x", hdrcharset: "ISO-IR 10646 2000 UTF-8" }) }, { path: "a", content: "abc" }])).toMatchObject({ count: 1 });
     // Any other key is refused: some readers take an entry's name, or what it is, from keys of their own.
-    for (const key of ["GNU.sparse.name", "GNU.sparse.realsize", "GNU.sparse.map", "SCHILY.xattr.user.x", "SCHILY.acl.access", "SCHILY.fflags", "LIBARCHIVE.xattr.com.apple.provenance", "LIBARCHIVE.creationtime", "RHT.security.selinux", "realtime.any", "security.any", "Path", "PATH", "name", "unknown"]) {
+    for (const key of ["GNU.sparse.name", "GNU.sparse.realsize", "GNU.sparse.map", "SCHILY.dev", "SCHILY.ino", "SCHILY.nlink", "SCHILY.xattr.user.x", "SCHILY.acl.access", "SCHILY.fflags", "LIBARCHIVE.xattr.com.apple.provenance", "LIBARCHIVE.creationtime", "RHT.security.selinux", "realtime.any", "security.any", "Path", "PATH", "name", "unknown"]) {
       expect({ key, read: of([{ path: "x", kind: "x", content: pax({ [key]: "../../.bashrc" }) }, { path: "package/readme.txt", content: "abc" }]) }).toEqual({ key, read: "files.invalid" });
       expect({ key, read: of([{ path: "g", kind: "g", content: pax({ [key]: "v" }) }, { path: "a", content: "abc" }]) }).toEqual({ key, read: "files.invalid" });
     }

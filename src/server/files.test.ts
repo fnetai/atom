@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { AtomError, type Atom, type Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import { archive, named, pax, tar, type TarEntry } from "./registry/files/testing";
-import { WAITING_AT_MOST, WAITING_MS } from "./registry/files/waiting";
+import { gone, release, WAITING_AT_MOST, WAITING_MS } from "./registry/files/waiting";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
@@ -32,6 +32,9 @@ type Answer = { status: number; body: any; headers: Headers };
 
 const askedBy = (req: Request) => {
   const as = req.headers.get("x-test-as");
+  // W10: a token, and a session, that Atom does not know.
+  if (as === "no-token") throw new AtomError("token.unknown");
+  if (as === "no-session") throw new AtomError("session.unknown");
   return as === null ? ({ user: guestId, how: "guest" } as const) : ({ user: as, how: "token" } as const);
 };
 
@@ -167,6 +170,12 @@ describe("server: the files of a version", () => {
     expect((await send("@g16/pkg", zeros, "alice")).status).toBe(201);
     const second = named(Buffer.concat([whole, Bun.gzipSync(tar([{ path: "hidden.sh", content: "second" }]) as Uint8Array<ArrayBuffer>)]));
     expect((await send("@g16/pkg", second, "alice")).body).toEqual({ error: "files.invalid" });
+    // What is sent is gzip to its last byte: what follows the gzip and begins with a NUL, which the unpacker does not read, is refused, whatever it is.
+    for (const after of [Uint8Array.of(0), new Uint8Array(1024), Buffer.concat([Uint8Array.of(0), new TextEncoder().encode("anything at all")]), Buffer.concat([Uint8Array.of(0), second.bytes.subarray(whole.length)])]) {
+      const padded = named(Buffer.concat([whole, after]));
+      expect({ after: after.length, body: (await send("@g16/pkg", padded, "alice")).body }).toEqual({ after: after.length, body: { error: "files.invalid" } });
+      expect(atom.archives.files.has(padded.digest)).toBe(false);
+    }
     // As npm packs a long path: a pax header with the path, a time, and the size of the entry.
     const long = `package/${"a".repeat(120)}/${"b".repeat(136)}.txt`;
     expect(Buffer.byteLength(long)).toBe(269);
@@ -185,7 +194,17 @@ describe("server: the files of a version", () => {
     expect(await owed("alice", 11 * 1024 * 1024)).toContain('{"error":"files.too_large"}');
     atom.archives.uploading.set(users.alice!, WAITING_AT_MOST);
     expect(await owed("alice", 1000)).toContain('{"error":"files.busy"}');
+    // G7: its length is asked only of who may send one, and after whether it may come now.
+    expect(await owed("bob", 11 * 1024 * 1024)).toContain('{"error":"atom.not_found"}');
+    expect(await owed("dave", 11 * 1024 * 1024)).toContain('"error":"permission.denied"');
+    expect(await owed("alice", 11 * 1024 * 1024)).toContain('{"error":"files.busy"}');
     atom.archives.uploading.delete(users.alice!);
+    // G19: a token that is unknown closes the connection too; a session that is unknown is answered as for any request.
+    const unknown = async (as: string) => (await head([`PUT ${R}/@g16/pkg/files/${sent.digest} HTTP/1.1`, `x-test-as: ${as}`, "Content-Length: 1000"])).toLowerCase();
+    expect(await unknown("no-token")).toContain('{"error":"token.unknown"}');
+    expect(await unknown("no-token")).toContain("connection: close");
+    expect(await unknown("no-session")).toContain('{"error":"session.unknown"}');
+    expect(await unknown("no-session")).not.toContain("connection: close");
     expect(await owed("alice", 1000)).toBe("");
     // Nothing is left on its way, whatever was refused.
     await Bun.sleep(50);
@@ -387,6 +406,25 @@ describe("server: the files of a version", () => {
     expect((await ask("PUT", `${R}/@g21/pkg/1.0.1/withdrawn`, "root", { withdrawn: true })).status).toBe(200);
     expect(atom.archives.files.has(sent.digest)).toBe(false);
     expect(archiveOf(sent.digest)).toBeNull();
+    // The bytes go after the transaction that let the archive go has held, and only if nothing names them then:
+    // a transaction that is undone removes none.
+    const undone = pack("g21-undone");
+    expect((await send("@g21/undone", undone, "alice")).status).toBe(201);
+    expect((await publish("@g21/undone", "1.0.0", "alice", { kind: "fnet.package", files: { build: undone.digest } })).status).toBe(201);
+    clock += WAITING_MS + 1;
+    expect((await send("@g21/sweep", pack("g21-sweep-2"), "alice")).status).toBe(201);
+    expect(archiveOf(undone.digest)!.doc).toMatchObject({ waiting: 0, held: 1 });
+    expect(() =>
+      kernel.transaction(() => {
+        release(kernel, undone.digest);
+        expect(archiveOf(undone.digest)).toBeNull();
+        throw new Error("undone");
+      }),
+    ).toThrow("undone");
+    gone(kernel, atom.archives.files);
+    expect(archiveOf(undone.digest)!.doc).toMatchObject({ waiting: 0, held: 1 });
+    expect(atom.archives.files.has(undone.digest)).toBe(true);
+    expect((await fetched("@g21/undone", "1.0.0", "alice")).status).toBe(200);
     // A waiting upload keeps an archive too: withdrawn while it waits, the bytes stay until its hour ends.
     const kept = pack("g21-kept");
     expect((await send("@g21/kept", kept, "alice")).status).toBe(201);
@@ -455,8 +493,24 @@ describe("server: the files of a version", () => {
       // An answer, as any refusal is: not a fault of Atom's own, and not logged.
       expect(lines).toEqual([]);
       disk.archives.free = 1024 * 1024 * 1024;
-      // Read back from the disk, with a part of it when a part is asked for.
+      // Read back from the disk; a part of it when a part is asked for, which is not promised: a store in memory answers the whole.
       expect(Buffer.from((await fetched("@disk/pkg", "1.0.0", "diskRoot", undefined, disk)).body).equals(Buffer.from(sent.bytes))).toBe(true);
+      const part = await fetched("@disk/pkg", "1.0.0", "diskRoot", { range: "bytes=0-9" }, disk);
+      expect({ status: part.status, bytes: Buffer.from(part.body).equals(Buffer.from(sent.bytes.subarray(0, 10))), etag: part.headers.get("etag"), cache: part.headers.get("cache-control") }).toEqual({ status: 206, bytes: true, etag: `"${sent.digest}"`, cache: "private, no-cache" });
+      // A disk that fills while an archive is written says so by its name; any other fault of the disk is Atom's own, and logged.
+      const begin = disk.archives.files.begin.bind(disk.archives.files);
+      for (const [code, answer] of [["ENOSPC", { status: 507, body: { error: "files.no_space" } }], ["EIO", { status: 500, body: { error: "store.failed" } }]] as const) {
+        disk.archives.files.begin = () => {
+          const incoming = begin();
+          return { ...incoming, write: () => { throw Object.assign(new Error(code), { code }); } };
+        };
+        lines.length = 0;
+        const failed = await send("@disk/pkg", pack(`disk-${code}`), "diskRoot", disk);
+        disk.archives.files.begin = begin;
+        expect({ code, status: failed.status, body: failed.body }).toEqual({ code, ...answer });
+        expect({ code, logged: lines.length > 0 }).toEqual({ code, logged: code === "EIO" });
+        expect(readdirSync(files)).toEqual([sent.digest]);
+      }
       // What stands in an archive's place and is no file of its own, a link here, is no archive: never followed.
       const linked = pack("g21-linked");
       expect((await send("@disk/pkg", linked, "diskRoot", disk)).status).toBe(201);
@@ -516,6 +570,10 @@ describe("server: the files of a version", () => {
       const open755 = await start(settings(), log, { askedBy }).then(started => started.stop().then(() => "started"), error => (error instanceof AtomError ? error.code : String(error)));
       expect(open755).toBe("settings.invalid");
       chmodSync(files, 0o700);
+      // Nor on what is no folder.
+      writeFileSync(join(folder, "a-file"), "");
+      const onFile = await start(readSettings({ ATOM_STORE: join(folder, "atom.db"), ATOM_KEY_FILE: join(folder, "atom.key"), ATOM_PORT: "0", ATOM_FILES: join(folder, "a-file") }), log, { askedBy }).then(started => started.stop().then(() => "started"), error => (error instanceof AtomError ? error.code : String(error)));
+      expect(onFile).toBe("settings.invalid");
       mkdirSync(join(folder, "elsewhere"), { mode: 0o700 });
       disk = await start(readSettings({ ATOM_STORE: join(folder, "atom.db"), ATOM_KEY_FILE: join(folder, "atom.key"), ATOM_PORT: "0", ATOM_FILES: join(folder, "elsewhere") }), log, { askedBy });
       // The folder the start settings name is the one that is asked: the archive this store names is not in it.

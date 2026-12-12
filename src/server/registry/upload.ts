@@ -66,14 +66,17 @@ async function received(req: Request, archives: Archives, incoming: Incoming): P
       size += next.value.byteLength;
       if (size > archives.limit) throw new AtomError("files.too_large");
       hasher.update(next.value);
-      incoming.write(next.value);
+      kept(incoming, next.value);
       // The unpacking keeps step with what is sent: a piece is not taken before the one before it was read.
       const written = new Promise<void>((done, failed) => gunzip.write(next.value, error => (error ? failed(error) : done())));
       await Promise.race([written, unpacked.then(() => {})]);
     }
     if (late) throw new AtomError("files.invalid", "an archive that did not come in time");
     gunzip.end();
-    return { digest: `sha256-${hasher.digest("hex")}`, size, read: await unpacked };
+    const read = await unpacked;
+    // G18: gzip to its last byte. What follows the gzip and begins with a NUL is not read by the unpacker, and so by nobody here.
+    if (gunzip.bytesWritten !== size) throw new AtomError("files.invalid", "something after the gzip that is no gzip");
+    return { digest: `sha256-${hasher.digest("hex")}`, size, read };
   } catch (error) {
     await body?.cancel().catch(() => {});
     gunzip.destroy();
@@ -82,6 +85,17 @@ async function received(req: Request, archives: Archives, incoming: Incoming): P
     throw new AtomError("files.invalid", "an archive that is not gzip");
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/** G21: a piece is written; a disk that is full says so by its name, and any other fault of the disk is Atom's own, not the archive's. */
+function kept(incoming: Incoming, piece: Uint8Array): void {
+  try {
+    incoming.write(piece);
+  } catch (error) {
+    const code = (error as { code?: unknown }).code;
+    if (code === "ENOSPC" || code === "EDQUOT") throw new AtomError("files.no_space", "the disk of the archives is full", error);
+    throw new AtomError("store.failed", "an archive could not be written", error);
   }
 }
 
