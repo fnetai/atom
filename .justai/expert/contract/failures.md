@@ -117,7 +117,7 @@ saying which rule was broken.
 | `store.too_new` | a store written by a newer Atom, also when it became newer while this Atom had it open | ST4, ST12 |
 | `store.busy` | another Atom is writing to the same store and did not finish in the time this one waits, or has the store for itself alone when it is opened | ST11, ST4 |
 | `store.closed` | an operation on an Atom that was closed | ST13 |
-| `store.failed` | the store, or the system about one of its files, could not do what it was asked: a file that is not a store, a folder that is not there, a full disk, an upgrade step that failed, a copy that could not be written, an older store that holds what this Atom does not allow, a path the system cannot take; over HTTP also a store without what the seed gives it: a registry request on a store that was started before the seed had `registry` (`500`). What it said is in the failure | ST4, ST5, ST16, ST17, G8 |
+| `store.failed` | the store, or the system about one of its files, could not do what it was asked: a file that is not a store, a folder that is not there, a full disk, an upgrade step that failed, a copy that could not be written, an older store that holds what this Atom does not allow, a path the system cannot take; over HTTP also a store without what the seed gives it: a registry request on a store that was started before the seed had `registry` (`500`). What it said is in the failure | ST4, ST5, ST16, ST17, A52 |
 
 The server's own, of how Atom starts and of what it answers about a request:
 

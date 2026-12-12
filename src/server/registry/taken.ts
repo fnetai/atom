@@ -52,7 +52,7 @@ export function yank(at: Registry): Handler {
 /**
  * `PUT …/<version>/withdrawn` with `{ withdrawn: true }`: asked of a member of the
  * administrators and of nobody else, whatever is granted; with a token, one of such a
- * member that names `atom.delete` and reaches the version (A33). It is not undone.
+ * member that names `atom.delete` and reaches the entry (A33). It is not undone.
  */
 export function withdraw(at: Registry): Handler {
   return async (req, params) => {

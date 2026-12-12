@@ -230,7 +230,7 @@ archive (G16 to G21) are not built.
 | `GET /api/v1/registry/@scope/name` | `{ scope, entry, versions, next }`, the highest first; `?limit=`, `?after=` | `atom.get` on the entry |
 | `GET /api/v1/registry/@scope/name/<version or range>` | `{ scope, entry, version }`: that version, or the highest a range gives | `atom.get` on the entry |
 | `PUT /api/v1/registry/@scope/name/<version>/yanked` | takes a version back, or puts it back, as `{ yanked }` says: `{ scope, entry, version }` | `atom.get` on the entry and `atom.edit` on the version, of one who is not the guest |
-| `PUT /api/v1/registry/@scope/name/<version>/withdrawn` | withdraws a version, for good, with `{ withdrawn: true }`: `{ scope, entry, version }` | a member of the administrators; with a token, one that names `atom.delete` and reaches the version |
+| `PUT /api/v1/registry/@scope/name/<version>/withdrawn` | withdraws a version, for good, with `{ withdrawn: true }`: `{ scope, entry, version }` | a member of the administrators; with a token, one that names `atom.delete` and reaches the entry |
 
 ## The requests of signing in
 

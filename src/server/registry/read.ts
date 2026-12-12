@@ -53,10 +53,15 @@ function listed(kernel: Kernel, asker: Asker, scope: Atom, entry: Atom, page: Re
   let bytes = 0;
   for (const { name, version } of held.versions) {
     if (page.after !== null && order(version, page.after) >= 0) continue;
+    // The page has as many as were asked for, and this one, unread, shows there is more below it.
+    if (versions.length === page.limit) {
+      next = versions.at(-1)!.version as string;
+      break;
+    }
     const atom = kernel.child(entry.id, name);
     if (atom === null) continue;
-    // The page is full, and this one shows there is more below it.
-    if (versions.length === page.limit || (versions.length > 0 && bytes + weight(atom) > PAGE_BYTES)) {
+    // H19: it would not fit the page: it is the one version read that is not given.
+    if (versions.length > 0 && bytes + weight(atom) > PAGE_BYTES) {
       next = versions.at(-1)!.version as string;
       break;
     }

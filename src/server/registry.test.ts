@@ -686,7 +686,7 @@ describe("server: the registry", () => {
     for (const body of [{ withdrawn: false }, {}, { withdrawn: "yes" }, { withdrawn: true, more: 1 }, { yanked: true }]) {
       expect({ body, answer: (await ask("PUT", `${path}/withdrawn`, "root", body)).body }).toEqual({ body, answer: { error: "input.invalid" } } as never);
     }
-    // By a token of an administrator: one that names atom.delete and reaches the version (A33).
+    // By a token of an administrator: one that names atom.delete and reaches the entry (A33).
     expect((await ask("PUT", `${path}/withdrawn`, "root", { withdrawn: true }, { permissions: ["atom.get"] })).body).toEqual({ error: "permission.denied", permission: "atom.delete" });
     expect((await ask("PUT", `${path}/withdrawn`, "root", { withdrawn: true }, { permissions: ["atom.get", "atom.delete"], atoms: [scopeOf("@g13")!.id] })).body).toEqual({ error: "atom.not_found" });
     expect(kernel.child(entryOf("@g15", "back")!.id, "withdrawn:1.1.0")).toBeNull();
@@ -727,6 +727,60 @@ describe("server: the registry", () => {
     // The marks are not versions: they are not counted as such (G5), listed or read as one.
     expect((await ask("GET", `${R}/@g15/many?limit=100&after=1.0.1`, "alice")).body.versions.map((version: any) => version.version)).toEqual(["1.0.0"]);
     expect((await ask("GET", `${R}/@g15/many/${encodeURIComponent("yanked:2.0.2")}`, "alice")).status).toBe(400);
+  }, 60_000);
+
+  test("G11, G13, G14 what is read: one version for a range, the versions of a page, none of an entry that may not be got", async () => {
+    // An entry of 1,501 versions, the 1,000 highest taken back.
+    expect((await publish("@read/counted", "1.0.0", "alice")).status).toBe(201);
+    const entry = entryOf("@read", "counted")!;
+    kernel.transaction(() => {
+      for (let i = 1; i <= 1500; i++) {
+        kernel.create({ parent_id: entry.id, doc: { name: `1.0.${i}`, type: "fnet.flow.version", files: {} } });
+        if (i > 500) kernel.create({ parent_id: entry.id, doc: { name: `yanked:1.0.${i}`, type: "registry.mark" } });
+      }
+    });
+    // The versions of that entry that the kernel is asked for, by a request: each is one whole doc read.
+    const child = kernel.child.bind(kernel);
+    const get = kernel.get.bind(kernel);
+    let read: string[] = [];
+    kernel.child = (parent_id, name) => {
+      if (parent_id === entry.id && /^[0-9]/.test(name)) read.push(name);
+      return child(parent_id, name);
+    };
+    kernel.get = id => {
+      const atom = get(id);
+      if (atom !== null && atom.parent_id === entry.id) read.push(atom.name);
+      return atom;
+    };
+    const reads = async (work: () => Promise<Answer>): Promise<{ status: number; read: string[] }> => {
+      read = [];
+      const answer = await work();
+      return { status: answer.status, read };
+    };
+    try {
+      // G14: a range read reads one version, the one it answers, however many are above it; and none when none satisfies.
+      expect(await reads(() => ask("GET", `${R}/@read/counted/%2A`, "alice"))).toEqual({ status: 200, read: ["1.0.500"] });
+      expect(await reads(() => ask("GET", `${R}/@read/counted/${encodeURIComponent(">=1.0.400 <1.0.450")}`, "alice"))).toEqual({ status: 200, read: ["1.0.449"] });
+      expect(await reads(() => ask("GET", `${R}/@read/counted/%5E2`, "alice"))).toEqual({ status: 404, read: [] });
+      expect(await reads(() => ask("GET", `${R}/@read/counted/1.0.1500`, "alice"))).toEqual({ status: 200, read: ["1.0.1500"] });
+      // G13: a page reads the versions it gives: not those above `after`, not the one that shows more follow.
+      expect(await reads(() => ask("GET", `${R}/@read/counted?limit=3`, "alice"))).toEqual({ status: 200, read: ["1.0.1500", "1.0.1499", "1.0.1498"] });
+      expect(await reads(() => ask("GET", `${R}/@read/counted?limit=2&after=1.0.3`, "alice"))).toEqual({ status: 200, read: ["1.0.2", "1.0.1"] });
+      expect(await reads(() => ask("GET", `${R}/@read/counted?limit=5&after=1.0.2`, "alice"))).toEqual({ status: 200, read: ["1.0.1", "1.0.0"] });
+      // G11: an entry that may not be got costs what one that is not there costs: nothing of it is read.
+      for (const as of ["bob", undefined]) {
+        expect(await reads(() => ask("GET", `${R}/@read/counted/%2A`, as))).toEqual({ status: 404, read: [] });
+        expect(await reads(() => ask("GET", `${R}/@read/counted/1.0.0`, as))).toEqual({ status: 404, read: [] });
+        expect(await reads(() => ask("GET", `${R}/@read/counted`, as))).toEqual({ status: 404, read: [] });
+      }
+      // G15: taking back reads the one version it marks; `can` reads none.
+      expect(await reads(() => ask("PUT", `${R}/@read/counted/1.0.500/yanked`, "alice", { yanked: true }))).toEqual({ status: 200, read: ["1.0.500"] });
+      expect(await reads(() => ask("GET", `${R}/@read/counted/can`, "alice"))).toEqual({ status: 200, read: [] });
+      expect(await reads(() => ask("GET", `${R}/@read/counted/%2A`, "alice"))).toEqual({ status: 200, read: ["1.0.499"] });
+    } finally {
+      kernel.child = child;
+      kernel.get = get;
+    }
   }, 60_000);
 
   test("G2 a kind is a type: a new kind is two type atoms, and what a version says is what its type asks", async () => {
@@ -824,7 +878,7 @@ describe("server: the registry", () => {
   test("G23 the registry's types are Atom's own; a kind whose type stops being one has nothing new published of it", async () => {
     const types = kernel.byUrn("types")!;
     // T11: kept as Atom's own types are: not renamed, moved, retyped or removed.
-    for (const name of ["registry", "registry.scope", "registry.entry", "registry.version", "fnet.flow", "fnet.flow.version", "fnet.resource", "fnet.resource.version"]) {
+    for (const name of ["registry", "registry.scope", "registry.entry", "registry.version", "registry.mark", "fnet.flow", "fnet.flow.version", "fnet.resource", "fnet.resource.version"]) {
       const type = kernel.child(types.id, name)!;
       expect({ name, urn: type.urn }).toEqual({ name, urn: `type/${name}` });
       expect({ name, ...(await ask("DELETE", `/api/v1/atoms/${type.id}`, "root")) }).toEqual({ name, status: 409, body: { error: "atom.kept" } });
@@ -848,7 +902,7 @@ describe("server: the registry", () => {
     expect((await ask("PUT", `${R}/@g23/was/1.0.0/yanked`, "alice", { yanked: true })).status).toBe(200);
   });
 
-  test("W17 the registry and the grant list the seed gives it stay; a store without the registry says so", async () => {
+  test("W17 the registry and the grant list the seed gives it stay; A52 a store without the registry says so", async () => {
     const list = kernel.byUrn("rbac/registry")!;
     expect(list.name).toBe(registry.id);
     // Grants are made and removed in it (G8); the list itself, and the administrators' grant in it (W21), are not.
