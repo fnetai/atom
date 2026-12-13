@@ -707,16 +707,34 @@ describe("server: the gateway serves files", () => {
       expect((await first.of(large, "@acme")).size).toBe(opened.size);
       expect({ reads, there: existsSync(its) }).toEqual({ reads: 1, there: true });
       archives.body = body;
+      // When an Atom starts, of what is there the ones made longest ago past the limit go: what earlier runs unpacked does not gather.
+      const older = put(new Uint8Array(4096).fill(3));
+      await first.of(older, "@acme");
+      const olderName = readdirSync(unpacked).find(name => name.startsWith(older))!;
+      const ago = new Date(Date.now() - 60_000);
+      utimesSync(join(unpacked, olderName), ago, ago);
+      openUnpacked(archives, folder, { ...limits, all: opened.size + 6000 });
+      expect(readdirSync(unpacked).sort()).toEqual(["making-on-its-way", olderName, its.split("/").at(-1)!].sort());
+      openUnpacked(archives, folder, { ...limits, all: opened.size + 100 });
+      expect(readdirSync(unpacked).sort()).toEqual(["making-on-its-way", its.split("/").at(-1)!].sort());
+      // It goes with its archive, also where an Atom has not read it: a third, which knows nothing of it, lets it go.
+      expect(existsSync(its)).toBe(true);
+      const third = openUnpacked(archives, folder, limits);
+      expect(third.has(large)).toBe(false);
+      third.drop(large);
+      expect(existsSync(its)).toBe(false);
+      expect(readdirSync(unpacked)).toEqual(["making-on-its-way"]);
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }
   });
 
   test("GW12 all that is unpacked is held to a limit, and no more is unpacked than can be kept", async () => {
-    // The settings: at most 1,048,576 MiB, and never less than one archive may unpack to.
+    // The settings: at most 1,048,576 MiB, and never less than four times what one archive may unpack to, so that a quarter of it holds any one archive.
     expect(readSettings({ ATOM_STORE: ":memory:" }).gatewayUnpackedLimit).toBe(1024 * 1024 * 1024);
     expect(readSettings({ ATOM_STORE: ":memory:", ATOM_GATEWAY_UNPACKED_LIMIT: "2048" }).gatewayUnpackedLimit).toBe(2048 * 1024 * 1024);
-    expect(readSettings({ ATOM_STORE: ":memory:", ATOM_FILES_UNPACKED_LIMIT: "4096" }).gatewayUnpackedLimit).toBe(4096 * 1024 * 1024);
+    expect(readSettings({ ATOM_STORE: ":memory:", ATOM_FILES_UNPACKED_LIMIT: "256" }).gatewayUnpackedLimit).toBe(1024 * 1024 * 1024);
+    expect(readSettings({ ATOM_STORE: ":memory:", ATOM_FILES_UNPACKED_LIMIT: "4096" }).gatewayUnpackedLimit).toBe(4 * 4096 * 1024 * 1024);
     const invalid = (env: Record<string, string>) => {
       try {
         readSettings({ ATOM_STORE: ":memory:", ...env });
@@ -725,9 +743,10 @@ describe("server: the gateway serves files", () => {
         return (error as { code?: string }).code;
       }
     };
-    const wrong: Record<string, string>[] = [{ ATOM_GATEWAY_UNPACKED_LIMIT: "0" }, { ATOM_GATEWAY_UNPACKED_LIMIT: "1048577" }, { ATOM_GATEWAY_UNPACKED_LIMIT: "x" }, { ATOM_GATEWAY_UNPACKED_LIMIT: "100" }, { ATOM_GATEWAY_UNPACKED_LIMIT: "64", ATOM_FILES_UNPACKED_LIMIT: "65" }];
+    const wrong: Record<string, string>[] = [{ ATOM_GATEWAY_UNPACKED_LIMIT: "0" }, { ATOM_GATEWAY_UNPACKED_LIMIT: "1048577" }, { ATOM_GATEWAY_UNPACKED_LIMIT: "x" }, { ATOM_GATEWAY_UNPACKED_LIMIT: "511" }, { ATOM_GATEWAY_UNPACKED_LIMIT: "64", ATOM_FILES_UNPACKED_LIMIT: "64" }, { ATOM_GATEWAY_UNPACKED_LIMIT: "255", ATOM_FILES_UNPACKED_LIMIT: "64" }];
     for (const env of wrong) expect({ env, is: invalid(env) }).toEqual({ env, is: "settings.invalid" });
-    expect(invalid({ ATOM_GATEWAY_UNPACKED_LIMIT: "64", ATOM_FILES_UNPACKED_LIMIT: "64" })).toBe("started");
+    expect(invalid({ ATOM_GATEWAY_UNPACKED_LIMIT: "256", ATOM_FILES_UNPACKED_LIMIT: "64" })).toBe("started");
+    expect(invalid({ ATOM_GATEWAY_UNPACKED_LIMIT: "512" })).toBe("started");
 
     // The keeping itself, with a clock of the test's: archives of one file of 10 KiB each (each unpacks to 11,776 bytes: a header, the file, the end), and room for four.
     const archives = openFiles(null);
@@ -857,6 +876,22 @@ describe("server: the gateway serves files", () => {
     expect(waited).toBe(`files.busy ${(madeAt[c]! + limits.keepMs - now) / 1000}`);
     expect(madeAt[b]!).toBeLessThan(madeAt[c]!);
 
+    // A scope's newest are kept, up to the first that would pass its quarter, and nothing it made before that: an older one that would still fit is not kept.
+    const i = put("i");
+    const quarter = openUnpacked(archives, null, { ...limits, all: 120_000 });
+    // `@one`: a small one, then the big one, then a small one: the newest is kept (11,776 of 30,000), the big one would pass (33,792), and so the oldest is not kept either.
+    for (const [digest, owner] of [[a, "@one"], [big, "@one"], [b, "@one"], [c, "@two"], [d, "@two"], [e, "@two"], [f, "@three"], [g, "@three"], [h, "@three"]] as const) {
+      now += 1000;
+      await quarter.of(digest, owner);
+    }
+    expect(quarter.bytes()).toBe(8 * size + 22_016);
+    now += 1000;
+    await quarter.of(big, "@one");
+    now += 1000;
+    // One more does not fit beside them: of what is not kept, the one read longest ago goes, which is `@one`'s oldest; the big one, read since, stays.
+    await quarter.of(i, "@four");
+    expect({ oldest: quarter.has(a), big: quarter.has(big), newest: quarter.has(b), bytes: quarter.bytes() }).toEqual({ oldest: false, big: true, newest: true, bytes: 8 * size + 22_016 });
+
     // At most two archives are being unpacked at once; a third is told to ask again in a second, and the same one is made once.
     const slow = openUnpacked(archives, null, { ...limits, all: 1024 * 1024 });
     const both = [slow.of(a, "@one"), slow.of(b, "@one"), slow.of(a, "@one")];
@@ -874,19 +909,19 @@ describe("server: the gateway serves files", () => {
     expect(await tight.of(a, "@one").then(() => "unpacked", error => (error instanceof Error ? error.message : String(error)))).toBe(`the archive ${a} could not be unpacked`);
     // A disk that fills while one is made is an answer, as it is of an upload, and nothing of it is left.
     let dropped = 0;
-    const full = openUnpacked(archives, { found: () => null, begin: () => ({ write: () => { throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" }); }, done: () => { throw new Error("never whole"); }, drop: () => void dropped++ }) }, limits);
+    const full = openUnpacked(archives, { found: () => null, remove() {}, begin: () => ({ write: () => { throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" }); }, done: () => { throw new Error("never whole"); }, drop: () => void dropped++ }) }, limits);
     expect(await full.of(a, "@one").then(() => "unpacked", error => error.code)).toBe("files.no_space");
     expect({ dropped, has: full.has(a), bytes: full.bytes() }).toEqual({ dropped: 1, has: false, bytes: 0 });
 
     // Over HTTP: no more can be unpacked now is 429, with how long to wait, and not a fault that is logged.
     const lines: string[] = [];
-    const small = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_FILES_UNPACKED_LIMIT: "1", ATOM_GATEWAY_UNPACKED_LIMIT: "1" }), { info: () => {}, error: line => void lines.push(line) }, { askedBy: tested(() => small.kernel), askedOnHost: tested(() => small.kernel) });
+    const small = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_FILES_UNPACKED_LIMIT: "1", ATOM_GATEWAY_UNPACKED_LIMIT: "4" }), { info: () => {}, error: line => void lines.push(line) }, { askedBy: tested(() => small.kernel), askedOnHost: tested(() => small.kernel) });
     try {
       users.smallRoot = small.kernel.byUrn("user/root")!.id;
       // Five scopes, each with an archive that unpacks to a little less than a quarter of the limit.
       const names = ["one", "two", "three", "four", "five"];
       for (const name of names) {
-        await published(`@${name}/site`, "1.0.0", { "site/index.html": name, "site/fill.bin": new Uint8Array(250_000) }, "smallRoot", small);
+        await published(`@${name}/site`, "1.0.0", { "site/index.html": name, "site/fill.bin": new Uint8Array(990_000) }, "smallRoot", small);
         made(small.kernel.byUrn("gateway")!, { name: `${name}.localhost`, type: "gateway.host", serves: files(`@${name}/site`) }, users.smallRoot, small.kernel);
       }
       for (const name of names.slice(0, 4)) expect((await ask(`${name}.localhost`, "/", { on: small })).text).toBe(name);

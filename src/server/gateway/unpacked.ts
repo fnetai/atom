@@ -90,6 +90,8 @@ export interface Store {
   begin(digest: string): Sink;
   /** One that is there already, made by an earlier run or by another Atom on the same store: its bytes, to be read again, and the sum its name says they have. */
   found(digest: string): { pieces: AsyncIterable<Uint8Array>; holder: Holder; sum: string } | null;
+  /** Whatever is there under an archive's digest goes, read by this Atom or not. */
+  remove(digest: string): void;
 }
 
 interface Kept {
@@ -106,7 +108,7 @@ interface Kept {
  * their own.
  */
 export function openUnpacked(archives: Files, store: string | null | Store, limits: Limits): Unpacked {
-  const at = store === null ? inMemory() : typeof store === "string" ? onDisk(join(store, "unpacked"), archives) : store;
+  const at = store === null ? inMemory() : typeof store === "string" ? onDisk(join(store, "unpacked"), archives, limits.all) : store;
   const kept = new Map<string, Kept>();
   const sizes = new Map<string, number>();
   const making = new Map<string, Promise<Opened>>();
@@ -129,9 +131,15 @@ export function openUnpacked(archives: Files, store: string | null | Store, limi
     const share = limits.all / SHARES;
     const has = new Map<string, number>();
     const holding = new Set<Kept>();
+    const past = new Set<string>();
     for (const one of young) {
+      if (past.has(one.owner)) continue;
       const sum = (has.get(one.owner) ?? 0) + one.opened.size;
-      if (sum > share) continue;
+      // The newest first, and no further than the first that would pass the share: what an owner made before that is not kept.
+      if (sum > share) {
+        past.add(one.owner);
+        continue;
+      }
       has.set(one.owner, sum);
       holding.add(one);
     }
@@ -289,14 +297,18 @@ export function openUnpacked(archives: Files, store: string | null | Store, limi
       making.set(digest, made);
       return made;
     },
-    drop: forget,
+    // It goes with its archive: what this Atom has of it, and what lies there of it that it has not read.
+    drop(digest) {
+      forget(digest);
+      at.remove(digest);
+    },
     has: digest => kept.has(digest),
     peek: digest => kept.get(digest)?.opened ?? null,
     bytes: () => total,
   };
 }
 
-function onDisk(folder: string, archives: Files): Store {
+function onDisk(folder: string, archives: Files, all: number): Store {
   // What stands there and is no folder of its own, a link among them, is not followed.
   const there = (): boolean => {
     let is;
@@ -328,21 +340,39 @@ function onDisk(folder: string, archives: Files): Store {
     },
     remove: () => unlink(path),
   });
-  // GW12: when Atom starts, one whose archive is gone is removed, and what a making left behind long ago; anything else is left.
+  // GW12: when Atom starts, one whose archive is gone is removed, and what a making left behind long ago; and of those
+  // that are left, the ones made longest ago past the limit, so that what earlier runs unpacked does not gather there.
   if (there()) {
     const stale = Date.now() - MAKING_MS;
+    const left: { path: string; size: number; made: number }[] = [];
     for (const name of readdirSync(folder)) {
+      const path = join(folder, name);
       const digest = UNPACKED.exec(name)?.[1];
-      if (digest !== undefined && !archives.has(digest)) unlink(join(folder, name));
-      else if (name.startsWith(MAKING)) {
-        try {
-          if (lstatSync(join(folder, name)).mtimeMs < stale) unlink(join(folder, name));
-        } catch {
-          // Gone already: another Atom's, which took it away itself.
-        }
+      try {
+        const is = lstatSync(path);
+        if (digest !== undefined && !archives.has(digest)) unlink(path);
+        else if (digest !== undefined && is.isFile()) left.push({ path, size: is.size, made: is.mtimeMs });
+        else if (name.startsWith(MAKING) && is.mtimeMs < stale) unlink(path);
+      } catch {
+        // Gone already: another Atom's, which took it away itself.
       }
     }
+    let sum = 0;
+    for (const one of left.sort((a, b) => b.made - a.made)) {
+      sum += one.size;
+      if (sum > all) unlink(one.path);
+    }
   }
+  /** What lies there under an archive's digest. */
+  const under = (digest: string): { path: string; sum: string }[] => {
+    if (!there()) return [];
+    const found: { path: string; sum: string }[] = [];
+    for (const name of readdirSync(folder)) {
+      const named = UNPACKED.exec(name);
+      if (named !== null && named[1] === digest) found.push({ path: join(folder, name), sum: named[2]! });
+    }
+    return found;
+  };
   return {
     begin(digest) {
       // Made when the first archive is unpacked, its owner's alone, as the folder of the archives it lies in (G21).
@@ -371,19 +401,18 @@ function onDisk(folder: string, archives: Files): Store {
       };
     },
     found(digest) {
-      if (!there()) return null;
-      for (const name of readdirSync(folder)) {
-        const named = UNPACKED.exec(name);
-        if (named === null || named[1] !== digest) continue;
-        const path = join(folder, name);
+      for (const { path, sum } of under(digest)) {
         try {
           if (!lstatSync(path).isFile()) continue;
         } catch {
           continue;
         }
-        return { pieces: Bun.file(path).stream() as unknown as AsyncIterable<Uint8Array>, holder: holderOf(path), sum: named[2]! };
+        return { pieces: Bun.file(path).stream() as unknown as AsyncIterable<Uint8Array>, holder: holderOf(path), sum };
       }
       return null;
+    },
+    remove(digest) {
+      for (const { path } of under(digest)) unlink(path);
     },
   };
 }
@@ -403,5 +432,6 @@ function inMemory(): Store {
       };
     },
     found: () => null,
+    remove() {},
   };
 }

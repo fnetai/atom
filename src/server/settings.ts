@@ -143,10 +143,10 @@ export function readSettings(env: Environment = process.env): StartSettings {
   const taken = gatewayHosts.find(name => own.includes(name));
   if (taken !== undefined) throw invalid("gateway_hosts", `${JSON.stringify(taken)} is one of Atom's own names, or of an origin that may read its answers`);
 
-  // GW12: all that is unpacked together holds at least what one archive may unpack to.
+  // GW12: all that is unpacked together holds at least four times what one archive may unpack to: a quarter of it, a scope's share, holds any one archive.
   const filesUnpackedLimit = mebibytes(said("files_unpacked_limit"), "files_unpacked_limit", FILES_UNPACKED_LIMIT_MIB, 1, 65_536);
-  const gatewayUnpackedLimit = mebibytes(said("gateway_unpacked_limit"), "gateway_unpacked_limit", Math.max(GATEWAY_UNPACKED_LIMIT_MIB, filesUnpackedLimit / MIB), 1, 1_048_576);
-  if (gatewayUnpackedLimit < filesUnpackedLimit) throw invalid("gateway_unpacked_limit", "is less than one archive may unpack to (files_unpacked_limit)");
+  const gatewayUnpackedLimit = mebibytes(said("gateway_unpacked_limit"), "gateway_unpacked_limit", Math.max(GATEWAY_UNPACKED_LIMIT_MIB, (4 * filesUnpackedLimit) / MIB), 1, 1_048_576);
+  if (gatewayUnpackedLimit < 4 * filesUnpackedLimit) throw invalid("gateway_unpacked_limit", "is less than four times what one archive may unpack to (files_unpacked_limit)");
 
   const keyReplaced = readReplaced(env.ATOM_KEY_REPLACED);
   // A55: said for one start, in the environment only, as a replaced key is (A47).

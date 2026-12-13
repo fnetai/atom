@@ -191,7 +191,7 @@ in the environment and as an array in the file; yes and no as `yes`/`no` (or `tr
 | `ATOM_FILES_UNPACKED_LIMIT` | `files_unpacked_limit` | the most an archive unpacks to, in whole mebibytes, 1 to 65536 (G18) | `128` |
 | `ATOM_FILES_FREE` | `files_free` | the room the disk of the archives has to have left for an upload to be taken, in whole mebibytes, 0 to 1048576 (G21) | `1024` |
 | `ATOM_GATEWAY_HOSTS` | `gateway_hosts` | the names a host of the gateway may have (GW2): names, and `*.<name>` for every name that is one label more, in lower case and without a port; never one of Atom's own names, of its origin or of `ATOM_ORIGINS` | `*.localhost` where Atom listens on this machine only and has no certificate; elsewhere none; `"gateway_hosts": []` in the file lets none on this machine either |
-| `ATOM_GATEWAY_UNPACKED_LIMIT` | `gateway_unpacked_limit` | all that the gateway keeps unpacked of the archives it serves files from, in whole mebibytes, up to 1048576 and never less than `ATOM_FILES_UNPACKED_LIMIT` (GW12) | `1024`, or `ATOM_FILES_UNPACKED_LIMIT` where that is more |
+| `ATOM_GATEWAY_UNPACKED_LIMIT` | `gateway_unpacked_limit` | all that the gateway keeps unpacked of the archives it serves files from, in whole mebibytes, up to 1048576 and never less than four times `ATOM_FILES_UNPACKED_LIMIT` (GW12) | `1024`, or four times `ATOM_FILES_UNPACKED_LIMIT` where that is more |
 | `ATOM_KEY` | | the key of the installation, as 64 hex digits; Atom takes it out of its environment once read | the key file |
 | `ATOM_RECOVER` | | an administrator who lost its second step is let back in, for this one start: its name, and the stamp Atom says when the name is given alone (`root:<16 hex digits>`); the setup code it gives sets its password and removes its second step (A55) | no |
 | `ATOM_KEY_REPLACED` | | the key was replaced on purpose, for this one start of this one store: the first 16 hex digits of the store's fingerprint, or `none`, as the refusal shows them (A45) | no |
@@ -486,7 +486,8 @@ answers the files below that folder of the archive, the newest version the range
 archive packed for npm has its files below `package/`. `GET
 $ATOM/api/v1/gateway/served?at=hello.localhost/` says which version an address gives, or why
 it gives nothing; when every path is `404` and it names a version, the `folder` is none of
-the archive (`tar tzf <archive>.tgz` shows its paths). What Atom unpacks for it lies in
+the archive, and it says so, `"nothing":"folder"`, once a path was asked (`tar tzf
+<archive>.tgz` shows the archive's paths). What Atom unpacks for it lies in
 `unpacked/` in the folder of the archives, one file for an archive, named by the archive's
 digest and the sum of its own bytes; it can be removed at any time, and is made again when a
 file is next asked for. A page that answers `429`
