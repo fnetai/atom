@@ -311,6 +311,11 @@ describe("triggers: a type that extends a trigger's (T2)", () => {
       const due = await passes(one);
       expect(noted(to).map(note => note.trigger)).toEqual([{ id: made.body.id, name: "of-another-type", due: iso(due) }]);
       expect((await firing(one, made.body.id)).body.last).toMatchObject({ due: iso(due), came: "returned" });
+      // The type is changed so that it extends a trigger's no more: its atoms stay (T8), are triggers no more, and fire nothing, though none of them was written.
+      const kind = one.kernel.byUrn("type/trigger.nightly") ?? one.kernel.child(one.kernel.byUrn("types")!.id, "trigger.nightly")!;
+      expect((await ask(one, "PATCH", `${A}/${kind.id}`, { as: one.root, body: { doc: { name: "trigger.nightly", type: "atom.type" } } })).status).toBe(200);
+      await passes(one);
+      expect([noted(to).length, (await firing(one, made.body.id)).status]).toEqual([1, 404]);
     } finally {
       await one.atom.stop();
     }
@@ -898,11 +903,14 @@ describe("triggers: firing stops as Atom does, the request, and the seed (TR10, 
       expect(noted(to)).toEqual([]);
       // The record is as the claim left it: asked of another Atom on the store, the run is on its way for as long as one may take, and lost after.
       expect((await firing(second, id)).body.last).toMatchObject({ due: iso(due), came: "running", took: null });
-      ahead += 10_000;
+      // For as long as a firing may take on any Atom of the store: the ten seconds a file has to load, the four minutes a run may be let, and fifteen seconds.
+      ahead += 264_000;
+      expect((await firing(second, id)).body.last).toMatchObject({ due: iso(due), came: "running", took: null });
+      ahead += 2000;
       expect((await firing(second, id)).body.last).toMatchObject({ due: iso(due), came: "lost", took: null });
       // Its next time is fired by the Atom that is there.
-      await passes(second);
-      expect((await firing(second, id)).body.last).toMatchObject({ due: iso(due + 60_000), came: "returned" });
+      const next = await passes(second);
+      expect((await firing(second, id)).body.last).toMatchObject({ due: iso(next), came: "returned" });
     } finally {
       await second.atom.stop();
       rmSync(store, { recursive: true, force: true });
@@ -990,6 +998,40 @@ describe("triggers: firing stops as Atom does, the request, and the seed (TR10, 
     } finally {
       await one.atom.stop();
       rmSync(store, { recursive: true, force: true });
+    }
+  });
+
+  test("TR13 a failure of the store in reading the triggers is said once for as long as it lasts, whatever looks hold meanwhile, and again when it comes back", async () => {
+    const one = await served();
+    try {
+      const to = notes();
+      await made(one, "tr13-reads", to);
+      const names = one.kernel.namesOfChildren.bind(one.kernel);
+      const failingRead = () => {
+        one.kernel.namesOfChildren = (parent, limit, after) => {
+          if (parent === one.firings) throw new AtomError("store.failed", "the store could not be read");
+          return names(parent, limit, after);
+        };
+      };
+      const said = (from: number) => lines.slice(from).filter(line => line.includes("firing a trigger failed")).length;
+      const logged = lines.length;
+      failingRead();
+      // Six reads fail the same way, with a look that holds between each two.
+      for (let i = 0; i < 6; i++) {
+        one.atom.fires.read();
+        await passes(one);
+      }
+      expect([said(logged), noted(to).length]).toEqual([1, 6]);
+      // It clears; when it comes back, it is said again.
+      one.kernel.namesOfChildren = names;
+      one.atom.fires.read();
+      failingRead();
+      one.atom.fires.read();
+      one.atom.fires.read();
+      expect(said(logged)).toBe(2);
+      one.kernel.namesOfChildren = names;
+    } finally {
+      await one.atom.stop();
     }
   });
 

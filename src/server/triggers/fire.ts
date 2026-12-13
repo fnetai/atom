@@ -60,8 +60,8 @@ export function openFires(at: FiringAt): Fires {
   /** What was said in the log, so that it is said once (TR5, TR6, TR13). */
   const said = new Set<string>();
   let stopped = false;
-  /** TR13: the failure that lasts, of the store and of starting a run: each said once until it clears. */
-  const failing: { store: string | null; run: string | null } = { store: null, run: null };
+  /** TR13: the failure that lasts, of reading the triggers, of a look's claims and of starting a run: each said once until what failed holds again. */
+  const failing: { read: string | null; look: string | null; run: string | null } = { read: null, look: null, run: null };
 
   const once = (what: string, line: string): void => {
     if (said.has(what)) return;
@@ -70,7 +70,7 @@ export function openFires(at: FiringAt): Fires {
   };
 
   /** TR13: a failure of Atom's own in firing is logged once for as long as it lasts. */
-  function failed(error: unknown, of: "store" | "run" = "store"): void {
+  function failed(error: unknown, of: "read" | "look" | "run"): void {
     // A store this Atom may not write ends it.
     if (error instanceof AtomError && error.code === "store.too_new") {
       // Said once: nothing is read or claimed after it.
@@ -161,7 +161,7 @@ export function openFires(at: FiringAt): Fires {
     try {
       kernel.update(claimed.record.id, { doc: docOf(claimed.trigger.id, firing), expecting: claimed.record.revision });
     } catch (error) {
-      if (!isRefused(error)) failed(error);
+      if (!isRefused(error)) failed(error, "run");
     }
   }
 
@@ -222,8 +222,9 @@ export function openFires(at: FiringAt): Fires {
         read = next;
         for (const id of seen.keys()) if (!next.has(id)) seen.delete(id);
         tidy(firings);
+        failing.read = null;
       } catch (error) {
-        failed(error);
+        failed(error, "read");
       }
     },
     async look() {
@@ -243,14 +244,14 @@ export function openFires(at: FiringAt): Fires {
           const held = new Map<Id, Held>();
           return due.map(id => claim(firings, root, id, now, held)).filter(claimed => claimed !== null);
         });
-        // TR13: what failed of the store before did not fail now: it is said anew if it comes back.
-        failing.store = null;
+        // TR13: what failed of a look's claims before did not fail now: it is said anew if it comes back.
+        failing.look = null;
         // TR8: started one after another, none waiting for another's run.
         await Promise.all(claims.map(claimed => fire(claimed)));
       } catch (error) {
         // What the store did not take was not seen to: it is tried at the next look.
         if (claims.length === 0) for (const id of due) before.has(id) ? seen.set(id, before.get(id)!) : seen.delete(id);
-        failed(error);
+        failed(error, "look");
       }
     },
     stop() {

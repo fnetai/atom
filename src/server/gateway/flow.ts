@@ -65,7 +65,8 @@ export function ranBy(kernel: Kernel, atom: Atom, serves: Says, held?: Map<Id, H
     const has = held?.get(entry.id) ?? heldBy(kernel, entry.id);
     held?.set(entry.id, has);
     for (const { name, version } of has.versions) {
-      if (!satisfies(version, range) || !has.runs.has(name) || has.withdrawn.has(name)) continue;
+      // What is let run is few among the versions: asked first, before the range is read against each.
+      if (!has.runs.has(name) || has.withdrawn.has(name) || !satisfies(version, range)) continue;
       const runs = letRun(kernel, entry.id, name);
       if (runs === null) continue;
       found = { name, runs, yanked: has.yanked.has(name) };
