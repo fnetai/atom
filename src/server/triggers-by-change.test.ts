@@ -790,6 +790,34 @@ describe("triggers by a change: a firing (TR19 to TR22)", () => {
     }
   });
 
+  test("TR21 TR20 a trigger that is owed missed for what was forgotten keeps the record it has: what is read for it without a match is not written", async () => {
+    // An Atom that has not followed yet: more is written than the record keeps before its first look, so the trigger's own last change is forgotten.
+    const one = await served(null, true, { changesKept: 60 });
+    try {
+      const to = notes();
+      const id = await made(one, "tr21-owed", to, { types: ["invoice"] });
+      for (let n = 0; n < 100; n++) order(one, one.elsewhere);
+      await looks(one);
+      // more than half of what the record keeps is read for it, and none matches: nothing is written, as its record is what says what was read
+      for (let round = 0; round < 3; round++) {
+        for (let n = 0; n < 20; n++) order(one, one.elsewhere);
+        await looks(one);
+      }
+      expect(record(one, id)).toBeNull();
+      const invoice = order(one, one.orders, "invoice");
+      await looks(one);
+      expect(noted(to).map(run => [run.trigger.missed, run.trigger.changes.map((change: Change) => change.id)])).toEqual([[true, [invoice.id]]]);
+      // told, and that run returned: now what is read without a match is written on as for any
+      for (let round = 0; round < 4; round++) {
+        for (let n = 0; n < 20; n++) order(one, one.elsewhere);
+        await looks(one);
+      }
+      expect(record(one, id)!.doc.after as number).toBeGreaterThan(newest(one) - 60);
+    } finally {
+      await one.atom.stop();
+    }
+  });
+
   test("TR19 TR20 the record of a trigger whose firing is on its way is not written on for what was read without a match, of whichever writing the firing is", async () => {
     const one = await served(null, true, { changesKept: 60, settings: { ATOM_FLOW_SECONDS: "10" } });
     try {

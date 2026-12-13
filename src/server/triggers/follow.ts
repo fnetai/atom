@@ -303,6 +303,8 @@ export function openFollows(at: Following): Follows {
   function keepQuiet(firings: Atom): void {
     for (const one of known.values()) {
       if (one.begins === null || one.pending.length > 0 || one.through - written(one) <= (at.kept ?? CHANGES_KEPT) / 2) continue;
+      // TR21: a trigger that is owed `missed` for what was forgotten keeps the record it has: that is what says so, to this Atom again and to any other.
+      if (one.forgot) continue;
       // TR19: a firing that is on its way, or began within the second, is the record's to say still, whichever writing it was of:
       // it writes what it came to itself, expecting its record as its claim left it.
       const last = one.record?.taking?.firing ?? null;
