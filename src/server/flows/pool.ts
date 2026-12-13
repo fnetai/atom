@@ -43,9 +43,10 @@ export type Outcome =
   | { kind: "unloadable" }
   | { kind: "busy" }
   | { kind: "timeout" }
-  /** GW12: the archive cannot be unpacked now, or went. */
+  /** GW12: the archive cannot be unpacked now. */
   | { kind: "files.busy"; retry: string }
   | { kind: "files.no_space" }
+  /** F4: the version may run no more. */
   | { kind: "gone" };
 
 /** What is to run: the archive and its file (F4), whose it is counted as (GW12), and the version that said so. */
@@ -214,8 +215,7 @@ export function openFlows(at: Keeping): Flows {
       one.process?.end();
       return;
     }
-    // An answer to no run that is on its way is thrown away.
-    if (!one.runs.has(answer.id)) return;
+    // An answer to no run that is on its way is thrown away; one to a run whose time passed has nobody to tell.
     const settle = one.runs.get(answer.id);
     one.runs.delete(answer.id);
     settle?.(answer.outcome);
@@ -236,7 +236,7 @@ export function openFlows(at: Keeping): Flows {
       one.ended = true;
       if (error instanceof AtomError && error.code === "files.busy") return { kind: "files.busy", retry: error.about ?? "1" };
       if (error instanceof AtomError && error.code === "files.no_space") return { kind: "files.no_space" };
-      if (error instanceof AtomError && error.code === "address.unknown") return { kind: "gone" };
+      // An archive that went meanwhile is `address.unknown` as it is thrown: the address gives nothing.
       throw error;
     }
     // Ended while its file was read (Atom stops, its version runs no more): nothing is started.

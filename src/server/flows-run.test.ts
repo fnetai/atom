@@ -66,7 +66,8 @@ export default class Engine {
       cycle: async () => { const a = {}; a.a = a; return a; },
       fn: async () => () => 1,
       long: async params => "x".repeat(params.length),
-      wait: async params => { await sleep(params.ms); return "waited"; },
+      wait: async params => { await sleep(params.ms ?? Number(context.request.query.ms)); return "waited"; },
+      load: async params => { await import(params.name); return "loaded"; },
       heed: async () => new Promise(resolve => context.signal.addEventListener("abort", () => resolve("stopped"))),
       spin: async () => { for (;;) {} },
       exit: async () => process.exit(3),
@@ -80,7 +81,7 @@ export default class Engine {
   }
 }
 `;
-const FLOWS = ["echo", "nothing", "nil", "count", "where", "refuse", "fail", "text", "bigint", "cycle", "fn", "long", "wait", "heed", "spin", "exit", "child", "say", "print", "proto", "missing", "norun", "none"];
+const FLOWS = ["echo", "nothing", "nil", "count", "where", "refuse", "fail", "text", "bigint", "cycle", "fn", "long", "wait", "load", "heed", "spin", "exit", "child", "say", "print", "proto", "missing", "norun", "none"];
 
 /** Other files of the same archive: each a process of its own, or none. */
 const FILES: Record<string, string> = {
@@ -391,6 +392,48 @@ describe("flows: the process (F5, F6)", () => {
     expect([where.argv, where.input]).toEqual([3, ""]);
     expect((await run(main, "/print")).body).toBe("printed");
     expect(alive(where.pid)).toBe(true);
+    // Nothing is fetched or installed: a package the file names only as it runs, and that is not there, is not found, though it is one a registry has.
+    const began = Date.now();
+    expect(await run(main, "/load", { body: { name: "left-pad" } }).then(a => [a.status, a.body])).toEqual([502, { error: "flow.failed" }]);
+    expect(Date.now() - began).toBeLessThan(900);
+    expect((await run(main, "/load", { body: { name: "node:fs" } })).body).toBe("loaded");
+  });
+
+  test("F6 a process whose Atom is gone ends itself when it next has nothing on its way; one in the middle of a run goes on to its end", async () => {
+    // Atom's caller, started as Atom starts it, by a parent that lets go of it as an Atom that is gone does.
+    const folder = mkdtempSync(join(tmpdir(), "atom-caller-test-"));
+    try {
+      writeFileSync(join(folder, "caller.mjs"), await Bun.file(join(import.meta.dir, "flows", "caller.mjs")).text());
+      writeFileSync(join(folder, "flow.js"), "export default class Engine { flow() { return { run: async params => { await new Promise(resolve => setTimeout(resolve, params.ms)); return params.ms; } }; } }\n");
+      const started = () => {
+        const heard: unknown[] = [];
+        const child = Bun.spawn([process.execPath, "--no-install", "--no-env-file", join(folder, "caller.mjs"), join(folder, "flow.js")], { cwd: folder, env: {}, stdin: "ignore", stdout: "ignore", stderr: "ignore", serialization: "json", ipc: message => void heard.push(message) });
+        return { child, heard };
+      };
+      // With nothing on its way, it ends at once.
+      const idle = started();
+      expect(await until(() => idle.heard.length === 1)).toBe(true);
+      expect(idle.heard).toEqual([{ ready: true }]);
+      idle.child.disconnect();
+      expect(await Promise.race([idle.child.exited, Bun.sleep(2000).then(() => "still there")])).toBe(0);
+      // In the middle of a run, it goes on to that run's end, and ends then.
+      const busy = started();
+      expect(await until(() => busy.heard.length === 1)).toBe(true);
+      busy.child.send({ id: 1, flow: "any", params: { ms: 600 }, request: { method: "POST", path: [], query: {} } });
+      await Bun.sleep(100);
+      const let_go = Date.now();
+      busy.child.disconnect();
+      expect(await Promise.race([busy.child.exited, Bun.sleep(3000).then(() => "still there")])).toBe(0);
+      expect(Date.now() - let_go).toBeGreaterThanOrEqual(400);
+      // While its Atom is there, it stays: it does not end for having nothing to do.
+      const kept = started();
+      expect(await until(() => kept.heard.length === 1)).toBe(true);
+      expect(await Promise.race([kept.child.exited, Bun.sleep(400).then(() => "still there")])).toBe("still there");
+      kept.child.kill("SIGKILL");
+      await kept.child.exited;
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 
   test("F6 no run asked of it for five minutes ends it, with its folder; a run asked in time keeps it", async () => {
@@ -670,11 +713,12 @@ describe("flows: a run has a time (F10)", () => {
     expect((await run(main, "/count")).body.count).toBe(1);
   }, 30_000);
 
-  test("F10 Atom keeps the connection for the time of a run, past the ten seconds the server gives a request", async () => {
+  test("F10 Atom keeps the connection for the time of a run, past the ten seconds the server gives a request without a body", async () => {
     const long = await served({ ATOM_FLOW_SECONDS: "20" });
     try {
       await address(long, "wait", "wait");
-      const answer = await run(long, "/wait", { body: { ms: 10_800 } });
+      // The server ends a request that has no body, and that it was told nothing of, between ten and twelve seconds after it came.
+      const answer = await run(long, "/wait?ms=13000", { method: "GET" });
       expect([answer.status, answer.body]).toEqual([200, "waited"]);
     } finally {
       await long.atom.stop();

@@ -14,7 +14,7 @@ export function answerTo(outcome: Outcome): Response {
       return new Response(outcome.text, { status: 200, headers: { "Content-Type": "application/json", ...KEPT_BY_NOBODY } });
     case "nothing":
       return new Response(null, { status: 204, headers: KEPT_BY_NOBODY });
-    // F9: a failure of the flow that says a status of its own: that status, and the failure's name.
+    // F9: a failure of the flow that says a status of its own: that status, and the failure's name. `flow.refused` has no status of its own, and is written here alone.
     case "refused":
       return new Response(JSON.stringify(outcome.name === undefined ? { error: "flow.refused" } : { error: "flow.refused", name: outcome.name }), { status: outcome.status, headers: { "Content-Type": "application/json", ...KEPT_BY_NOBODY } });
     case "failed":
@@ -33,7 +33,7 @@ export function answerTo(outcome: Outcome): Response {
       return failure("files.busy", { "Retry-After": outcome.retry });
     case "files.no_space":
       return failure("files.no_space");
-    // The archive went meanwhile: its version runs no more, and the address gives nothing.
+    // F4, F6: its version may run no more: the address gives nothing.
     case "gone":
       return failure("address.unknown");
   }

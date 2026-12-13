@@ -109,7 +109,7 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     if (hosting !== null) {
       // GW3: nothing of the API is there: no route, no other origin answered about (W13).
       try {
-        // F10: the server ends a request that takes more than ten seconds unless it is told how long this one may take.
+        // F10: the server ends a request without a body (a `GET`, a `DELETE`) that is not answered within ten seconds or so, unless it is told how long this one may take.
         return await hosting.answer(req, under!, seconds => server?.timeout(req, seconds));
       } catch (error) {
         return failed(error);
@@ -430,8 +430,6 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "flow.unfit": 400,
   "flow.unloadable": 502,
   "flow.failed": 502,
-  // F9: answered with the status the flow's failure says, one of six; this is the one of the name alone.
-  "flow.refused": 422,
   "flow.timeout": 504,
   "flow.busy": 429,
   "store.busy": 503,

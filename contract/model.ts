@@ -204,7 +204,6 @@ export type ErrorCode =
   | "flow.unfit"
   | "flow.unloadable"
   | "flow.failed"
-  | "flow.refused"
   | "flow.timeout"
   | "flow.busy"
   | "password.invalid"
