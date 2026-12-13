@@ -9,7 +9,7 @@ import type { Asker } from "./asker";
 import { cookieNameOf, gateOf, guarded, type Gate } from "./signin/gate";
 import { signInRoutes } from "./signin/routes";
 import { setupCodeFor } from "./signin/setup";
-import { askerOf } from "./signin/who";
+import { askerOf, askerOnHost } from "./signin/who";
 import { yourRoutes } from "./yours/routes";
 import type { Archives } from "./registry/asked";
 import { openFiles } from "./registry/files/folder";
@@ -21,6 +21,7 @@ import { serve, type Log, type Routes, type ServeOptions, type Serving } from ".
 import { ownNames, type StartSettings } from "./settings";
 import { namesOf } from "./gateway/names";
 import type { Gateway } from "./gateway/written";
+import { hostingOf } from "./gateway/answers";
 
 /** G17: an upload that has not ended after this many minutes is closed. */
 export const UPLOAD_MINUTES = 10;
@@ -47,6 +48,8 @@ export interface Started extends Serving {
 export interface StartOptions extends ServeOptions {
   /** For tests: who asks a request, in place of the guest. Nothing else sets it. */
   askedBy?: (req: Request) => Asker;
+  /** For tests: who asks a request under a host of the gateway, in place of its token or the guest. Nothing else sets it. */
+  askedOnHost?: (req: Request) => Asker;
   /** A38: whether Atom's output is a terminal, where the setup code is said; its own stdout's when not said. */
   terminal?: boolean;
 }
@@ -91,7 +94,9 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       registryRoutes(kernel, asking, archives, (req, asker) => guarded(gate, req, asker)),
       options.routes ?? {},
     );
-    const serving = serve(kernel, settings, log, { routes, cookie: () => gate.cookie });
+    // GW3, GW7: a request under a host of the gateway is asked by its token or by the guest: its cookie is not read.
+    const hosting = hostingOf({ kernel, names: gateway.names, asking: options.askedOnHost ?? ((req: Request) => askerOnHost(gate, req)) });
+    const serving = serve(kernel, settings, log, { routes, cookie: () => gate.cookie, gateway: hosting });
     gate.origin = serving.origin;
     gate.cookie = cookieNameOf(serving.origin);
     // A10: on this machine over http, a browser keeps cookies apart by name, not by port.

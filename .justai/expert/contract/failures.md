@@ -53,6 +53,7 @@ queries:
   - "files.busy"
   - "files.no_space"
   - "address.refused"
+  - "address.unknown"
   - "my archive is refused"
   - "the store has no registry"
   - "the store has no uploads"
@@ -134,7 +135,7 @@ The server's own, of how Atom starts and of what it answers about a request:
 | --- | --- | --- |
 | `settings.invalid` | a start setting that cannot be: no store, a port that is not one or is taken on an address, an address that is not an IP address, a host not as `Host` carries it, an origin that is not one or is `*`, `null` or Atom's own among the others, a certificate without its key, a replaced key not said as A45 says, a file of settings that others can write or that names what is not a setting; another address than this machine's without a certificate, a front server or plain `http` said, or without an origin. `ATOM_RECOVER` said by a name alone, of an administrator (the refusal says the value to start with) or of none; Atom does not start; a folder of archives that is not a folder, is another user's, or that others can open or write (G21) | A40 to A43, A45, A47, W13, A55, G21 |
 | `store.key` | the key of the installation cannot be found or read, is not 64 hex digits, can be read by others than its owner, or is not the key of the store; a replacement that names a fingerprint the store does not have: said for another store, or left behind when the key is lost again. Atom does not start | A37, A45 |
-| `request.misdirected` | a request whose `Host` is not one Atom answers to: `421` | A41 |
+| `request.misdirected` | a request whose `Host` is not one Atom answers to, nor a name the start settings let the gateway answer: `421` | A41, GW3 |
 | `path.unknown` | a path Atom has nothing at: `404` | W5 |
 | `method.unknown` | a method the path does not take: `405` | W5 |
 | `permission.denied` | a request about an atom the user may see and may not do: `403`, with the permission that was asked for; in the registry also the guest publishing or making a scope, whatever it is granted (`atom.create`), and anyone but a member of the administrators withdrawing a version (`atom.delete`) | W4, G8, G15 |
@@ -160,6 +161,7 @@ The server's own, of how Atom starts and of what it answers about a request:
 | `files.withdrawn` | reading the files of a withdrawn version: `410` | G15, G20 |
 | `files.busy` | sending an archive while eight of the same user are on their way to the same Atom: `429` | G17 |
 | `files.no_space` | sending an archive when the disk of the archives has less room left than the start settings say (1 GiB unless said), or when it fills while the archive is written: `507`, not logged | G21 |
+| `address.unknown` | a request under a host of the gateway where no address serves that the one who asks may open, a name without a host among them; a redirect that what is left of the path would lead away from where it names; and, until the files of a version are answered, an address that serves files: `404` | GW4, GW7, GW13 |
 | `address.refused` | a request about atoms that leaves a host of the gateway with a name that is no name, or one the start settings do not let; an address with a name that is no part of a path; either with a `serves` that is not one; or serving the files of an entry that is not there or that the one who asks may not get: `400`, with the `field` that is wrong: `name`, `serves`, or a path below `serves` (`serves.files`, `serves.files.of`, `.version`, `.folder`, `.index`, `.fallback`; `serves.redirect`, `serves.redirect.to`, `.status`, `.rest`) | GW2, GW5, GW6, GW9, GW10, GW13 |
 | `type.unknown` | a request about atoms that makes an atom, or changes the doc or the config of one, of a type that is not a well-formed `atom.type` right under `types`: `400`, with the type the atom would be of | T1, T13 |
 | `type.refused` | a request about atoms, or a publish into the registry (of the fields of the version's doc, G2), that breaks what a type says: a field it names missing or of another kind, a reference to no atom or to one of another type, a place its type or its parent does not allow, one more than its count, a type change of an atom with children of more than a hundred types, or a type atom, or an atom's own `config.paths` or `config.validations`, that is not well formed, a change that would make a type's chain longer than eight `extends`, or a type atom renamed, moved, given another type or removed while atoms are of it or another type names it: `400`, with the `rule`, and the `field` or the `type` when they are what refused | T2 to T7, T10, T13, G2 |

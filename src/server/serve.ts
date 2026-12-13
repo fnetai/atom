@@ -5,6 +5,7 @@ import type { Server } from "bun";
 import { AtomError, type ErrorCode } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import { LOOPBACK, originOf, type StartSettings } from "./settings";
+import { nameUnder } from "./gateway/names";
 
 /**
  * W9: the longest body Bun takes at all, before Atom sees the request: four times the
@@ -38,6 +39,16 @@ export interface ServeOptions {
   routes?: Routes;
   /** A10: the name of the session cookie, cleared with an answer that says the session is gone (A8); known once the port is. */
   cookie?: () => string;
+  /** GW3: the gateway: the names that are its own, and what answers a request that comes under one. */
+  gateway?: Hosting;
+}
+
+/** GW3: what answers the requests that come under a name which is not Atom's own. */
+export interface Hosting {
+  /** GW2: whether the start settings let the gateway answer under this name. */
+  lets(name: string): boolean;
+  /** The answer to a request under `name`; a failure it throws is answered by its name (W5). */
+  answer(req: Request, name: string): Response | Promise<Response>;
 }
 
 /** A17: the address each request came from, as the server found it. */
@@ -86,11 +97,22 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
   const guarded = (handler: Handler) => async (req: Request, params: Params, server?: Server<undefined>) => {
     // A41: what a page elsewhere points at this machine under its own name gets nothing.
     const host = req.headers.get("host")?.toLowerCase();
-    if (host === undefined || !hosts.has(host)) return failure("request.misdirected", { Vary: "Origin" });
+    // GW3: a name that is not Atom's own and that the settings let is the gateway's, whatever path a route matched.
+    const under = host === undefined || hosts.has(host) || options.gateway === undefined ? null : nameUnder(host);
+    const hosting = under !== null && options.gateway!.lets(under) ? options.gateway! : null;
+    if (host === undefined || (!hosts.has(host) && hosting === null)) return failure("request.misdirected", { Vary: "Origin" });
     // A17: the address is the connection's; a forwarded one only from a front server the settings name.
     const address = addressFrom(req, server?.requestIP(req)?.address ?? null, settings.front);
     if (address === null) return failure("request.forwarded", { Vary: "Origin" });
     addresses.set(req, address);
+    if (hosting !== null) {
+      // GW3: nothing of the API is there: no route, no other origin answered about (W13).
+      try {
+        return await hosting.answer(req, under!);
+      } catch (error) {
+        return failed(error);
+      }
+    }
     let answered: Response;
     try {
       answered = await handler(req, params);
@@ -401,6 +423,7 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "request.forwarded": 400,
   "request.misdirected": 421,
   "address.refused": 400,
+  "address.unknown": 404,
   "store.busy": 503,
   "store.too_new": 503,
   "store.closed": 503,

@@ -32,6 +32,16 @@ export function askerOf(gate: Gate, req: Request): Asker {
   return { user: found.user.id, how: "session", session: found.digest };
 }
 
+/**
+ * GW3, GW7: who asks on a host of the gateway: the user of a bearer token, else the guest.
+ * The cookie is not read. A token that ended or is unknown is answered so (W10).
+ */
+export function askerOnHost(gate: Gate, req: Request): Asker {
+  const authorization = req.headers.get("authorization") ?? "";
+  if (/^bearer\s/i.test(authorization)) return bearer(gate, authorization.replace(/^bearer\s+/i, "").trim());
+  return guest(gate.kernel);
+}
+
 /** A31 to A33: the user of a token, with what the token may do. */
 function bearer(gate: Gate, text: string): Asker {
   const { kernel } = gate;

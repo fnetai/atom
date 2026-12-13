@@ -16,9 +16,11 @@ summary: |
   and serves no more than who last wrote it may get. Rules GW1 to GW16, the first of the
   three parts of step 5. Built: the atoms (the seed, hosts and addresses as the requests
   about atoms leave them, GW1, GW2, GW5, GW6, GW8, GW16 and what GW9, GW10 and GW13 ask of a
-  write). Not built: anything that answers a request on a host (GW3, GW4, GW7, GW10 to GW15),
-  so nothing is served yet. Running a flow at an address and triggers are the two parts after it, not
-  designed.
+  write), and the answering of a request on a host as far as a redirect goes (GW3, GW4, GW7,
+  GW13, and GW15's order to there). Not built: the files of a version (GW10 to GW12, and
+  what GW9 asks at a request) and `served` (GW14): an address that serves files answers
+  `404` until then. Running a flow at an address and triggers are the two parts after it,
+  not designed.
 
 queries:
   # Questions
@@ -87,8 +89,10 @@ queries:
 
 The registry keeps what Flownet builds (`the-registry.md`). The gateway opens it: a request
 that comes under a name which is not Atom's own is answered by what an atom says is served
-there. The atoms are built and the answering is not: a host and an address can be made, are
-held to the rules below when they are written, and nothing is served at them yet.
+there. The atoms are built, and so is the answering as far as a redirect: a host and an
+address can be made, are held to the rules below when they are written, and a request under
+a host finds the address that serves it and is redirected where that says. The files of a
+version are not answered yet: an address that serves files gives `404 address.unknown`.
 
 ```text
 gateway                         the root, one in a store
@@ -99,9 +103,9 @@ gateway                         the root, one in a store
     old                         (serves a redirect to /docs/)
 ```
 
-Once the answering is built, `http://hello.localhost:4280/` will open the page of the newest
-`1.x` of `@acme/hello`, `/docs/guide.html` a file of another entry, and `/old` will go to
-`/docs/`.
+`/old` goes to `/docs/` today. Once the files of a version are answered,
+`http://hello.localhost:4280/` will open the page of the newest `1.x` of `@acme/hello`, and
+`/docs/guide.html` a file of another entry.
 
 In this document a host is a name requests come under, and the atom that stands for it; the
 process that serves it is called Atom.
@@ -115,7 +119,7 @@ trigger; what is decided of them so far is at the
 
 ## What one will do
 
-Once the answering is built; the first two requests work today. Someone who published `@acme/hello` (`the-registry.md`), with the address
+Once the files of a version are answered; the first two requests work today. Someone who published `@acme/hello` (`the-registry.md`), with the address
 of an Atom in `ATOM` and in `TOKEN` a token of a user who may create under `gateway` and get
 the entry (a token bound to atoms has to reach both, A33):
 
@@ -128,7 +132,7 @@ curl -X POST "$ATOM/api/v1/atoms" -H "Authorization: Bearer $TOKEN" -H 'Content-
   -d '{"parent_id":"<id>","doc":{"name":"hello.localhost","type":"gateway.host",
        "serves":{"files":{"of":"@acme/hello","version":"^1.0.0","folder":"package/dist/app/esm"}}}}'
 
-# and it is open (not yet: today this is 421)
+# and it is open (not yet: today this is 404 address.unknown)
 curl -H 'Host: hello.localhost:4280' http://127.0.0.1:4280/
 ```
 
@@ -214,7 +218,7 @@ the rules above are made to stand on it:
 
 ## The failures it adds
 
-`address.refused` is in `failures.md`; the other two go there with the part that answers.
+`address.refused` and `address.unknown` are in `failures.md`; `range.unsatisfiable` goes there with the files of a version.
 
 | Name | When | Status |
 | --- | --- | --- |
@@ -241,19 +245,21 @@ Said in their own chapters, with the atoms:
 - A47: the start settings have `ATOM_GATEWAY_HOSTS` (GW2).
 - `permissions.md`: `address.open` is one more permission there is (P8).
 
-To come, with the part that answers:
+Said in their own chapters, with the answering:
 
 - A1: on a host a request is asked by its token or by the guest; its cookie is not read (GW3).
 - A41: the names Atom answers gain those of the gateway, which a start setting bounds and
-  atoms say (GW2, GW3). A47: the start settings gain `ATOM_GATEWAY_UNPACKED_LIMIT` (GW12).
-- A33: a token names `address.open` to open an address (GW7).
-- W1, W22: an answer on a host is a file, a redirect or a failure, with GW11's headers; the
-  API's own answers stay JSON that nothing keeps. `GET /api/v1/gateway/served` is one more
-  request of the API, in its table (GW14).
-- W13: on a host no origin is answered about; what W13 says of every answer is the API's.
+  atoms say (GW2, GW3).
+- W1, W13, W22: a request under a host is none of the API's; its answer is a redirect or a
+  failure, and no origin is answered about there.
 - W16: `role/owner` holds `address.open`, so that an owner can grant it; who grants
-  `role/owner` has to hold it too, as a grant gives no more than its maker holds. This holds
-  already, as the seed has it; W16's chapter says it when opening is built.
+  `role/owner` has to hold it too, as a grant gives no more than its maker holds.
+
+To come, with the files of a version:
+
+- A47: the start settings gain `ATOM_GATEWAY_UNPACKED_LIMIT` (GW12).
+- W1, W22: an answer on a host is also a file, with GW11's headers.
+  `GET /api/v1/gateway/served` is one more request of the API, in its table (GW14).
 - G17: `files.busy` is also the answer to a visitor when no more can be unpacked now (GW12).
 - G20, G21: what G20 left to the gateway is GW12; what is unpacked goes with its archive.
 

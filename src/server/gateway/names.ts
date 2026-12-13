@@ -33,6 +33,17 @@ export function withoutPort(host: string): string {
   return colon === -1 ? host : host.slice(0, colon);
 }
 
+/**
+ * GW3: the name a request comes under, read from its `Host` header and from nothing else:
+ * in lower case, a port after a `:` left off (1 to 65535, written without a zero before
+ * it). What is no such name, two names or a dot at its end among them, is null.
+ */
+export function nameUnder(host: string): string | null {
+  const read = /^([^:]*)(?::([1-9][0-9]{0,4}))?$/.exec(host.toLowerCase());
+  if (read === null || (read[2] !== undefined && Number(read[2]) > 65535)) return null;
+  return isHostName(read[1]!) ? read[1]! : null;
+}
+
 /** GW2: the names the gateway may answer. */
 export interface Names {
   /** Whether a host may have this name: a name, one the settings let, and none of Atom's own. */
