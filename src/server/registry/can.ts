@@ -1,8 +1,10 @@
 // G11: `GET /api/v1/registry/@scope/name/can` says whether the one who asks could publish a
-// new version of that name now. It asks no permission and tells what trying to publish would.
+// new version of that name now, and whether it could let a version of it run (F2). It asks no
+// permission and tells what trying would.
 
 import type { Kernel } from "../../kernel/kernel";
-import { may, type Asker } from "../asker";
+import { may, within, type Asker } from "../asker";
+import { isAdministrator } from "../store/users";
 import { readable } from "../atoms";
 import { answer, type Handler } from "../serve";
 import { intoOf, namedBy, type Registry } from "./asked";
@@ -21,10 +23,23 @@ function couldPublish(kernel: Kernel, asker: Asker, scope: string, name: string)
   return isKind(kernel, at.entry.type) && heldBy(kernel, at.entry.id).versions.length < VERSIONS_AT_MOST;
 }
 
+/**
+ * F2: whether a version of that name, there now or published later, could be let run by the one who asks: a member of the
+ * administrators, and with a token one that names `flow.run` and `atom.get` and reaches where the version lies or would (the entry, or the
+ * scope or the registry it would be made in). What it may get decides where that is, as a publish finds it (G7).
+ */
+function couldLetRun(kernel: Kernel, asker: Asker, scope: string, name: string): boolean {
+  if (asker.how === "guest" || !isAdministrator(kernel, asker.user)) return false;
+  if (asker.scope === undefined) return true;
+  // A token that may not get the version is answered as not there when it lets it run: it has to name `atom.get` too.
+  const into = intoOf(kernel, asker, placeOf(kernel, scope, name)).into;
+  return within(kernel, asker.scope, "flow.run", into) && within(kernel, asker.scope, "atom.get", into);
+}
+
 export function canPublish(at: Registry): Handler {
   return (req, params) => {
     const asker = at.askerOf(req);
     const { scope, name } = namedBy(params);
-    return at.kernel.reading(() => answer({ publish: couldPublish(at.kernel, asker, scope, name) }));
+    return at.kernel.reading(() => answer({ publish: couldPublish(at.kernel, asker, scope, name), runs: couldLetRun(at.kernel, asker, scope, name) }));
   };
 }

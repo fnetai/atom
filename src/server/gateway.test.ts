@@ -4,7 +4,7 @@
 // GW15) comes with the part that serves.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import type { Atom, Id } from "../../contract/model";
+import { AtomError, type Atom, type Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import type { Scope } from "./asker";
 import { isHostName, isPart, isPattern, namesOf, withoutPort } from "./gateway/names";
@@ -29,6 +29,7 @@ async function started(env: Record<string, string> = {}): Promise<Started> {
   let guestId: Id;
   const made = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ...env }), log, {
     askedBy: req => {
+      if (req.headers.get("x-test-ended") !== null) throw new AtomError("token.ended");
       const as = req.headers.get("x-test-as");
       if (as === null) return { user: guestId, how: "guest" };
       const token = req.headers.get("x-test-token");
@@ -279,6 +280,26 @@ describe("server: the gateway's atoms", () => {
       const made = (name: string) => ask("POST", A, root, { parent_id: under, doc: { name, type: "gateway.host" } }, undefined, other);
       expect((await made("shop.example.com")).status).toBe(201);
       for (const name of ["atom.example.com", "app.example.com", "hello.localhost"]) expect({ name, ...(await made(name)) }).toEqual({ name, ...refused("name") });
+    } finally {
+      await other.stop();
+    }
+  });
+
+  test("GW17 whether the gateway may answer a name is asked of anyone, as a request under it would tell", async () => {
+    const other = await started({ ATOM_GATEWAY_HOSTS: "*.example.com, www.other.com", ATOM_HOSTS: "atom.example.com:8443" });
+    try {
+      const lets = (name: string, as?: string, token?: Partial<Scope>) => ask("GET", `/api/v1/gateway/lets?name=${encodeURIComponent(name)}`, as, undefined, token, other);
+      const root = other.kernel.byUrn("user/root")!.id;
+      for (const [name, is] of [["shop.example.com", true], ["www.other.com", true], ["a.b.example.com", false], ["example.com", false], ["atom.example.com", false], ["shop.other.com", false]] as const) {
+        expect({ name, ...(await lets(name)) }).toEqual({ name, status: 200, body: { name, lets: is } });
+      }
+      expect((await lets("shop.example.com", root, { permissions: [] })).body).toEqual({ name: "shop.example.com", lets: true });
+      // W10: who asks is found first: a token that ended is answered so, before the name is read.
+      const ended = await fetch(`http://127.0.0.1:${other.port}/api/v1/gateway/lets?name=shop.example.com`, { headers: { host: `localhost:${other.port}`, "x-test-ended": "yes" } });
+      expect([ended.status, await ended.json()]).toEqual([401, { error: "token.ended" }]);
+      // What is no name as GW2 says one: upper case, a port, an address of a machine, nothing.
+      for (const name of ["Shop.example.com", "shop.example.com:80", "127.0.0.1", "localhost", ""]) expect({ name, status: (await lets(name)).status }).toEqual({ name, status: 400 });
+      expect((await ask("GET", "/api/v1/gateway/lets", undefined, undefined, undefined, other)).body).toEqual({ error: "input.invalid" });
     } finally {
       await other.stop();
     }

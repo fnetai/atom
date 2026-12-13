@@ -326,7 +326,7 @@ describe("server: the registry", () => {
       for (const name of ["@g7pub/hidden", "@g7pub/no-such"]) {
         expect({ as, name, ...(await publish(name, "9.9.9", as, {})) }).toEqual({ as, name, status: 403, body: { error: "permission.denied", permission: "atom.create" } });
         expect({ as, name, ...(await publish(name, "1.0.0", as)) }).toEqual({ as, name, status: 403, body: { error: "permission.denied", permission: "atom.create" } });
-        expect({ as, name, can: await can(name, as) }).toEqual({ as, name, can: { publish: false } });
+        expect({ as, name, can: await can(name, as) }).toEqual({ as, name, can: { publish: false, runs: false } });
         expect({ as, name, status: (await read(name, "1.0.0", as)).status }).toEqual({ as, name, status: 404 });
       }
     }
@@ -337,8 +337,8 @@ describe("server: the registry", () => {
     expect((await publish("@g7pub/hidden", "9.9.9", "carol", { kind: "g7.kind" })).body).toEqual({ error: "type.refused", rule: "T3", field: "title" });
     expect(await publish("@g7pub/hidden", "9.9.9", "carol")).toEqual({ status: 409, body: { error: "atom.name_taken" } });
     expect(await publish("@g7pub/hidden", "1.0.0", "carol")).toEqual({ status: 409, body: { error: "atom.name_taken" } });
-    expect(await can("@g7pub/hidden", "carol")).toEqual({ publish: false });
-    expect(await can("@g7pub/no-such", "carol")).toEqual({ publish: true });
+    expect(await can("@g7pub/hidden", "carol")).toEqual({ publish: false, runs: false });
+    expect(await can("@g7pub/no-such", "carol")).toEqual({ publish: true, runs: false });
     expect((await publish("@g7pub/no-such", "1.0.0", "carol")).status).toBe(201);
     // The same of a scope: erin may read `registry` and make no scope; a scope she may not get is, for her, a new name.
     grant(registry, users.erin!, "reader");
@@ -380,7 +380,7 @@ describe("server: the registry", () => {
     expect(kernel.can(users.frank!, "atom.create", registry.id)).toBe(true);
     expect((await ask("PUT", `${R}/@g8-unseen`, "frank")).body).toEqual({ error: "atom.not_found" });
     expect((await publish("@g8-unseen/x", "1.0.0", "frank")).body).toEqual({ error: "atom.not_found" });
-    expect(await can("@g8-unseen/x", "frank")).toEqual({ publish: false });
+    expect(await can("@g8-unseen/x", "frank")).toEqual({ publish: false, runs: false });
     expect(scopeOf("@g8-unseen")).toBeNull();
     // The guest publishes nothing and makes no scope, though it is granted all an owner is.
     grant(registry, kernel.byUrn("group/unauthenticated")!.id, "owner", "group");
@@ -446,12 +446,12 @@ describe("server: the registry", () => {
     expect((await publish("@g10/built", "1.0.1", "alice", {}, bound)).status).toBe(201);
     expect((await publish("@g10/another", "1.0.0", "alice", { kind: "fnet.node" }, bound)).status).toBe(201);
     expect((await read("@g10/built", "^1", "alice", bound)).body.version.version).toBe("1.0.1");
-    expect(await can("@g10/built", "alice", bound)).toEqual({ publish: true });
+    expect(await can("@g10/built", "alice", bound)).toEqual({ publish: true, runs: false });
     // Outside it, it reaches nothing: another scope of the same user, and `registry`, so it makes no scope.
     expect((await publish("@g10-other/x", "1.0.0", "alice", { kind: "fnet.flow" }, bound)).body).toEqual({ error: "atom.not_found" });
     expect((await publish("@g10-new/x", "1.0.0", "alice", { kind: "fnet.flow" }, bound)).body).toEqual({ error: "atom.not_found" });
     expect((await ask("PUT", `${R}/@g10-new`, "alice", undefined, bound)).body).toEqual({ error: "atom.not_found" });
-    expect(await can("@g10-new/x", "alice", bound)).toEqual({ publish: false });
+    expect(await can("@g10-new/x", "alice", bound)).toEqual({ publish: false, runs: false });
     expect(scopeOf("@g10-new")).toBeNull();
     // A token that names no permission to create publishes nothing where its user may.
     expect((await publish("@g10/built", "1.0.2", "alice", {}, { permissions: ["atom.get"], atoms: [scopeOf("@g10")!.id] })).body).toEqual({ error: "permission.denied", permission: "atom.create" });
@@ -481,22 +481,37 @@ describe("server: the registry", () => {
     expect((await ask("GET", `${R}/@g11/seen`)).body.versions.map((version: any) => version.published_by)).toEqual([users.alice!, users.alice!]);
     expect((await publish("@g11/seen", "1.2.0", undefined)).body).toEqual({ error: "permission.denied", permission: "atom.create" });
     // can: whether the one who asks could publish a new version of that name now.
-    expect(await can("@g11/seen", "alice")).toEqual({ publish: true });
-    expect(await can("@g11/new-entry", "alice")).toEqual({ publish: true });
-    expect(await can("@g11-new-scope/x", "alice")).toEqual({ publish: true });
+    expect(await can("@g11/seen", "alice")).toEqual({ publish: true, runs: false });
+    expect(await can("@g11/new-entry", "alice")).toEqual({ publish: true, runs: false });
+    expect(await can("@g11-new-scope/x", "alice")).toEqual({ publish: true, runs: false });
     expect(scopeOf("@g11-new-scope")).toBeNull();
     // It asks no permission and refuses nobody: the guest and who sees nothing are answered no, for what is there and what is not.
     for (const name of ["@g11/seen", "@g11/new-entry", "@g11-new-scope/x"]) {
-      expect({ name, ...(await ask("GET", `${R}/${name}/can`)) }).toEqual({ name, status: 200, body: { publish: false } });
-      expect({ name, ...(await ask("GET", `${R}/${name}/can`, "bob")) }).toEqual({ name, status: 200, body: { publish: false } });
+      expect({ name, ...(await ask("GET", `${R}/${name}/can`)) }).toEqual({ name, status: 200, body: { publish: false, runs: false } });
+      expect({ name, ...(await ask("GET", `${R}/${name}/can`, "bob")) }).toEqual({ name, status: 200, body: { publish: false, runs: false } });
     }
     // It tells what trying would: carol, who makes scopes, learns that alice's is taken, and a look-alike too.
-    expect(await can("@g11/x", "carol")).toEqual({ publish: false });
-    expect(await can("@g-1.1/x", "carol")).toEqual({ publish: false });
-    expect(await can("@g11-carols/x", "carol")).toEqual({ publish: true });
+    expect(await can("@g11/x", "carol")).toEqual({ publish: false, runs: false });
+    expect(await can("@g-1.1/x", "carol")).toEqual({ publish: false, runs: false });
+    expect(await can("@g11-carols/x", "carol")).toEqual({ publish: true, runs: false });
     // Who may read and not create could not.
     grant(scopeOf("@g11")!, users.dave!, "reader");
-    expect(await can("@g11/new-entry", "dave")).toEqual({ publish: false });
+    expect(await can("@g11/new-entry", "dave")).toEqual({ publish: false, runs: false });
+    // F2: whether a version of that name could be let run: a member of the administrators; with a token, one that names
+    // `flow.run` and reaches where the version lies or would.
+    for (const name of ["@g11/seen", "@g11/new-entry", "@g11-new-scope/x"]) {
+      expect({ name, runs: (await can(name, "root")).runs }).toEqual({ name, runs: true });
+      expect({ name, runs: (await can(name, "root", { permissions: ["atom.get", "atom.create"] })).runs }).toEqual({ name, runs: false });
+      expect({ name, runs: (await can(name, "root", { permissions: ["flow.run"] })).runs }).toEqual({ name, runs: false });
+      expect({ name, runs: (await can(name, "root", { permissions: ["flow.run", "atom.get"] })).runs }).toEqual({ name, runs: true });
+    }
+    const entry = entryOf("@g11", "seen")!.id;
+    expect((await can("@g11/seen", "root", { permissions: ["flow.run", "atom.get"], atoms: [entry] })).runs).toBe(true);
+    expect((await can("@g11/seen", "root", { permissions: ["flow.run", "atom.get"], atoms: [scopeOf("@g11")!.id] })).runs).toBe(true);
+    expect((await can("@g11/new-entry", "root", { permissions: ["flow.run", "atom.get"], atoms: [entry] })).runs).toBe(false);
+    expect((await can("@g11/new-entry", "root", { permissions: ["flow.run", "atom.get"], atoms: [scopeOf("@g11")!.id] })).runs).toBe(true);
+    // Who is no administrator could not, whatever it may publish: alice owns the entry.
+    expect(await can("@g11/seen", "alice", { permissions: ["flow.run", "atom.create", "atom.get"] })).toEqual({ publish: true, runs: false });
   });
 
   test("G12 what is answered of a scope, an entry and a version; of a scope that may not be got, its name and nothing else", async () => {
@@ -619,7 +634,7 @@ describe("server: the registry", () => {
     expect(await given(`>=1.0.0 ${"<999999999999999.0.0 ".repeat(11)}<9.0.0`)).toBe("2.0.0");
     expect(await given(`>=1.0.0 ${"<999999999999999.0.0 ".repeat(12)}<9.0.0`)).toBe("input.invalid");
     // `can` and `files` are requests of their own, never a range or a version.
-    expect((await ask("GET", `${R}/@g14/ranged/can`, "alice")).body).toEqual({ publish: true });
+    expect((await ask("GET", `${R}/@g14/ranged/can`, "alice")).body).toEqual({ publish: true, runs: false });
     expect((await ask("GET", `${R}/@g14/ranged/files`, "alice")).body).toEqual({ error: "input.invalid" });
     // A version read by its number is read taken back or not; a range gives none that is taken back or withdrawn.
     expect((await ask("PUT", `${R}/@g14/ranged/2.0.0/yanked`, "alice", { yanked: true })).status).toBe(200);
@@ -907,7 +922,7 @@ describe("server: the registry", () => {
     expect((await publish("@g23/was", "1.0.1", "alice", {})).body).toEqual({ error: "registry.kind_unknown" });
     expect((await publish("@g23/was", "1.0.1", "alice", { kind: "g23.kind" })).body).toEqual({ error: "registry.kind_unknown" });
     expect((await publish("@g23/new", "1.0.0", "alice", { kind: "g23.kind" })).body).toEqual({ error: "registry.kind_unknown" });
-    expect(await can("@g23/was", "alice")).toEqual({ publish: false });
+    expect(await can("@g23/was", "alice")).toEqual({ publish: false, runs: false });
     // What was published is still read, listed, and taken back.
     expect((await read("@g23/was", "1.0.0", "alice")).body.version.doc).toEqual({ runtime: "bun" });
     expect((await read("@g23/was", "*", "alice")).body.entry.kind).toBe("g23.kind");
@@ -964,7 +979,7 @@ describe("server: the registry", () => {
     expect(scopeOf("@w-forged")).toBeNull();
     expect(kernel.namesOfChildren(entryOf("@w", "guarded")!.id, 10)).toEqual(["1.0.0"]);
     // Reading changes nothing, and carries none.
-    expect((await session("GET", `${R}/@w/guarded/can`)).body).toEqual({ publish: true });
+    expect((await session("GET", `${R}/@w/guarded/can`)).body).toEqual({ publish: true, runs: true });
     expect((await session("GET", `${R}/@w/guarded/1.0.0`)).status).toBe(200);
   });
 });
