@@ -189,8 +189,8 @@ the two types what they say of any: where a trigger lies, its count, that they a
 | --- | --- |
 | A flow run by a change of an atom | Not in this document: a trigger that says a place in the place of a time (`the-triggers-by-a-change.md`, TR15 to TR24). |
 | A time said as a calendar says it: a day of a week or a month, a time zone, cron | A number of seconds from the epoch is the same for every Atom and every reader. A calendar's time comes when one is asked for that seconds do not say: the first of a month, a local hour through a change of clocks. |
-| Every firing kept, and what each returned | The last of each is kept, to see whether a trigger works. A run as an atom, with what it was given and what it returned, is step 6. |
-| A firing tried again | A firing that found no place, or whose flow failed, is over: the next is the next time that is due. Trying again is the flow's own to ask for, with what step 6 brings. |
+| Every firing kept, and what each returned | The last of each is kept, to see whether a trigger works. A run that waits will be kept as an atom, with what it came to (`the-runs-that-wait.md`, designed and not built); a firing that does not wait keeps only its record (TR9). |
+| A firing tried again | A firing that found no place, or whose flow failed, is over: the next is the next time that is due. Trying again is the flow's own: with the runs that wait it will wait for a time and go on (`the-runs-that-wait.md`, RN12: designed, not built). |
 | A trigger by a time that fires more often than once a minute | A flow that is to run all the time is a process of its own, which Atom does not keep: what it starts lives as long as a run is asked of it (F6). A trigger by a change fires as often as once a second, when what it watches changes (TR24). |
 | Triggers written by others than the administrators | As an address that runs a flow (F1): it comes with the wall. |
 | A trigger that fires though clocks disagree | TR5 and TR6: it waits, and says so. One clock for all that write a store comes with a store that has one. |
