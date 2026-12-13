@@ -16,6 +16,8 @@ import { keptType } from "./types/written";
 import { keptGrant, keptInRegistry, keptList } from "./registry/kept";
 import { AddressRefusal } from "./gateway/refusal";
 import { addressAsLeft, type Gateway } from "./gateway/written";
+import { TriggerRefusal } from "./triggers/refusal";
+import { triggerAsLeft } from "./triggers/written";
 import { readConfig, readDoc } from "../kernel/rules";
 
 /** W9: a body about an atom, and any other. */
@@ -46,6 +48,8 @@ const KEPT = [
   "registry",
   // GW16: and the gateway's, with its list.
   "gateway",
+  // TR1, TR14: the root of the triggers, with its list, and what Atom keeps of their firings.
+  "triggers", "firings",
 ] as const;
 
 const SIGN_IN_SETTINGS = "settings/sign-in";
@@ -107,6 +111,8 @@ export function changing(kernel: Kernel, work: () => Response): Response {
     if (error instanceof TypeRefusal) return failure(error.code, {}, error.said);
     // GW6: and the gateway's, the field of a host or an address that is wrong.
     if (error instanceof AddressRefusal) return failure(error.code, {}, error.said);
+    // TR2, TR3: and a trigger's.
+    if (error instanceof TriggerRefusal) return failure(error.code, {}, error.said);
     return failure(error.code);
   }
 }
@@ -162,6 +168,8 @@ function create(kernel: Kernel, asker: Asker, gateway: Gateway, body: JsonObject
   typesOnCreate(kernel, into, doc, configOf(body.config));
   // GW6: a host or an address is asked what the gateway asks of it, with the types.
   addressAsLeft(kernel, asker, gateway, String(doc.type), doc);
+  // TR4: and a trigger what TR2 to TR4 ask of it.
+  triggerAsLeft(kernel, asker, String(doc.type), doc);
 
   const made = kernel.create({ parent_id, doc, config: body.config as NewAtom["config"], urn: urn as string | null }, asker.user);
 
@@ -232,6 +240,7 @@ function update(kernel: Kernel, asker: Asker, gateway: Gateway, id: Id, body: Js
   }
   // GW6, GW9: whoever changes a host or an address, in any part, answers for the whole of it from then on.
   addressAsLeft(kernel, asker, gateway, String((doc ?? atom.doc).type), doc ?? atom.doc);
+  triggerAsLeft(kernel, asker, String((doc ?? atom.doc).type), doc ?? atom.doc);
 
   const changed = kernel.update(id, change, asker.user);
   // A4: switching a user off ends its sessions at once; switching it back on brings none back.
@@ -268,6 +277,7 @@ function move(kernel: Kernel, asker: Asker, gateway: Gateway, id: Id, body: Json
   typesOnMove(kernel, atom, to);
   // GW6, GW9: a move is asked as a write: the mover is who the atom says wrote it last (R10).
   addressAsLeft(kernel, asker, gateway, atom.type, atom.doc);
+  triggerAsLeft(kernel, asker, atom.type, atom.doc);
 
   return shown(kernel.move(id, parent_id, asker.user));
 }

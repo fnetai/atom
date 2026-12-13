@@ -83,7 +83,7 @@ export function servesOf(doc: JsonObject): Serves | null {
 }
 
 /** GW10: `of` and `version`: a name, and a version or a range, `*` when it is not said. */
-function readOf(value: JsonObject, at: string): { scope: string; name: string; version: string; range: Range | null } | Wrong {
+export function readOf(value: JsonObject, at: string): { scope: string; name: string; version: string; range: Range | null } | Wrong {
   const named = typeof value.of === "string" ? NAME.exec(value.of) : null;
   if (named === null) return wrong(`${at}.of`);
   const version = value.version === undefined ? "*" : value.version;

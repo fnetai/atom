@@ -58,13 +58,13 @@ function failed(id, error) {
   }
 }
 
-/** F7: one `new Engine(context)` and one `flow(name).run(params)`. */
-async function run({ id, flow, params, request }) {
+/** F7, TR8: one `new Engine(context)` and one `flow(name).run(params)`; `context` holds what the run was asked by, a request or a trigger, and the signal. */
+async function run({ id, flow, params, request, trigger }) {
   const stopping = new AbortController();
   runs.set(id, stopping);
   let answer;
   try {
-    const engine = new Engine({ request, signal: stopping.signal });
+    const engine = new Engine(trigger === undefined ? { request, signal: stopping.signal } : { trigger, signal: stopping.signal });
     let asked;
     try {
       asked = engine.flow(flow);

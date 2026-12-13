@@ -13,6 +13,9 @@ import type { Flow } from "./serves";
 
 const USER = "atom.user";
 
+/** What says a flow of a version: an address that runs one (F1), and a trigger (TR2). */
+export type Says = Pick<Flow, "scope" | "name" | "version" | "range" | "flow">;
+
 /** Why an address that runs a flow runs nothing now (F13). */
 export type Nothing = "writer" | "version" | "flow";
 
@@ -44,7 +47,7 @@ function letRun(kernel: Kernel, entry: Id, version: string): Runs | null {
  * version said by its number is that version. Where the version so found is taken back,
  * nothing is run: the range does not go on to the one before it.
  */
-export function ranBy(kernel: Kernel, atom: Atom, serves: Flow): Ran | { nothing: Nothing } {
+export function ranBy(kernel: Kernel, atom: Atom, serves: Says): Ran | { nothing: Nothing } {
   const writer = administers(kernel, atom.updated_by);
   const registry = kernel.byUrn(REGISTRY);
   const scope = registry === null ? null : kernel.child(registry.id, serves.scope);
