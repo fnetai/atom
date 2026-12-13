@@ -21,7 +21,7 @@ the index; `where-is-atom-today.md` says what exists and what is next.
 ```sh
 bun install          # types only; Atom has no runtime dependency
 bun test             # the contract and the store rules, against the kernel
-bun run typecheck    # bun check
+bun run typecheck    # bun check, and the shell: bun check -p src/shell
 bun bench/targets.ts # the speed targets, with a million atoms (add a number for fewer)
 ```
 

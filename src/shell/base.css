@@ -1,0 +1,15 @@
+/* The shell's ground: its colours and type, and what every view shares (a button, a field). */
+:root{--ground:#F5F5F7;--pane:#FFFFFF;--side:#ECECEF;--line:#E5E5EA;--ink:#1D1D1F;--soft:#6E6E73;--mid:#48484A;--blue:#0071E3;--sel:#E3E3E8;--warm:#FFF4E5;--warmline:#F5D3A6;--warmink:#7C2D12;font-family:-apple-system,BlinkMacSystemFont,"Inter",system-ui,sans-serif;color:var(--ink);font-size:13px;letter-spacing:-0.005em}
+*{box-sizing:border-box}
+body{margin:0;background:var(--ground)}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+a{color:#0066CC}
+.quiet{border:0;background:transparent;color:var(--soft);font-size:12px}
+.button{height:30px;padding:0 14px;border:0;border-radius:8px;background:var(--blue);color:#fff;font-weight:500}
+.button.plain{border:1px solid #D2D2D7;background:#fff;color:var(--ink)}
+.button.dark{background:var(--ink)}
+.field{display:flex;flex-direction:column;gap:5px}
+.field span{font-size:12px;font-weight:500;color:var(--mid)}
+.field input{height:34px;padding:0 11px;border:1px solid #D2D2D7;border-radius:8px;background:#fff}
+.empty{color:var(--soft);padding:24px}

@@ -80,8 +80,8 @@ describe("SH21 Atom as one program", () => {
     const page = await fetch(`${origin}/`);
     expect(page.status).toBe(200);
     const html = await page.text();
-    const files = [...html.matchAll(/\/shell\/[a-z0-9-]+\.[0-9a-f]{16}\.[a-z]+/g)].map(found => found[0]);
-    expect(files.length).toBeGreaterThan(0);
+    const files = [...html.matchAll(/(?:href|src)="(\/[a-z0-9-]+-[a-z0-9]{8}\.[a-z0-9]+)"/g)].map(found => found[1]!);
+    expect(files.length).toBeGreaterThanOrEqual(5);
     for (const file of new Set(files)) {
       const answer = await fetch(`${origin}${file}`);
       expect(answer.status).toBe(200);
