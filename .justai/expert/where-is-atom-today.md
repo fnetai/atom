@@ -21,8 +21,9 @@ summary: |
   runs the flow in a process of its file. The third, triggers
   (`contract/the-triggers.md`: a flow run by a time), is built too: step 5 is done. Step 6,
   orchestration, has begun, in three parts: the store keeping what changed
-  (`contract/the-record-of-changes.md`, built), a flow run by a change, and a run that waits
-  and goes on after a restart (neither designed yet); then the interface.
+  (`contract/the-record-of-changes.md`, built), a flow run by a change
+  (`contract/the-triggers.md`, TR15 to TR24: designed, not built), and a run that waits and
+  goes on after a restart (not designed yet); then the interface.
 
 queries:
   # Questions
@@ -109,7 +110,8 @@ queries:
 | Triggers, tried: the Flownet CLI 1.40.0 publishing a flow project whose flow writes down what it was run with, five triggers for every minute, and what `firing` said of each | done on 2026-12-13, from the CLI's side (`contract/the-triggers.md`, "Tried with the Flownet CLI") |
 | Atom built as one program (`bun build --compile`) | not yet: such a program does not start, as the seed is read from a file beside the code (`seed/system.yaml`); tried on 2026-12-13 with Bun 1.4.5. What a flow's process needs of it is there: the caller is inside the program, and `bun`'s own flags reach it (F5) |
 | The record of changes: one change for each operation that makes, changes, moves or removes an atom, numbered by the store, with who asked, the last hundred thousand kept, read by the administrators; format 3 of the store (`src/kernel/`, `src/server/record/`; the permission `changes.read` in the seed) | exists (`contract/the-record-of-changes.md`, C1 to C9); tried by hand on this machine on 2026-12-13, with the commands of "Trying the record of changes" in `how-do-i-start-atom.md` |
-| A flow run by a change; a run of a flow that waits and goes on after a restart | not designed yet |
+| A trigger by a change: a flow run when atoms of a place change, given the changes, each once, a hundred at a time and one run at a time, and told when it may have missed some | designed (`contract/the-triggers.md`, TR15 to TR24); not built |
+| A run of a flow that waits and goes on after a restart | not designed yet |
 | Everything after | not yet |
 
 ## The order
@@ -121,7 +123,7 @@ queries:
 | 3. Types (done) | a type makes its atoms keep its rules | an atom that breaks them is refused |
 | 4. Registry (done) | publishing and reading versions, keeping their files | the Flownet CLI publishes into Atom |
 | 5. Gateway and hosting (done) | addresses served by atoms; flows run by Atom, each file in a process of its own; triggers. In three parts: the gateway (hosts, addresses, the files of a version, redirects: built, `contract/the-gateway.md`), running a flow at an address (built, `contract/the-flows-atom-runs.md`), triggers (a flow run by a time: built, `contract/the-triggers.md`) | a published flow opens at an address |
-| 6. Orchestration (begun) | a run of a flow, where it waits and the signal it got, as atoms; what changed, kept by the store, and with it a flow run by a change. In three parts: the record of changes (built, `contract/the-record-of-changes.md`), a flow run by a change, a run that waits (neither designed yet) | a run goes on after a restart |
+| 6. Orchestration (begun) | a run of a flow, where it waits and the signal it got, as atoms; what changed, kept by the store, and with it a flow run by a change. In three parts: the record of changes (built, `contract/the-record-of-changes.md`), a flow run by a change (designed, `contract/the-triggers.md`, TR15 to TR24), a run that waits (not designed yet) | a run goes on after a restart |
 | 7. Interface | a shell; the rest is small applications made with Flownet | |
 
 Beside these, with no fixed place in the order yet:
