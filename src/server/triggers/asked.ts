@@ -13,8 +13,8 @@ import { nextAfter, saidOf } from "./said";
 
 const iso = (ms: number): string => new Date(ms).toISOString();
 
-/** `GET /api/v1/triggers/<id>/firing`: `{ trigger: { id }, off, next, last }`. */
-export function firing(kernel: Kernel, askerOf: AskerOf, now: () => number): Handler {
+/** `GET /api/v1/triggers/<id>/firing`: `{ trigger: { id }, off, next, last }`. `longest` is how long a firing may take at most, in milliseconds. */
+export function firing(kernel: Kernel, askerOf: AskerOf, now: () => number, longest: number): Handler {
   return (req, params) => {
     const asker = askerOf(req);
     return kernel.reading(() => {
@@ -45,7 +45,8 @@ export function firing(kernel: Kernel, askerOf: AskerOf, now: () => number): Han
                 due: iso(last.due),
                 began: iso(last.began),
                 took: last.took,
-                came: last.came,
+                // TR10: a run that began longer ago than one may take is on its way no more: the Atom that began it stopped, or could not write what it came to.
+                came: last.came === "running" && now() - last.began > longest ? "lost" : last.came,
                 ...(last.came === "refused" && gets && last.status !== undefined ? { status: last.status } : {}),
                 ...(last.came === "refused" && gets && last.name !== undefined ? { name: last.name } : {}),
                 ...(last.came === "nothing" ? { why: gets || last.why === "trigger" ? last.why : "entry" } : {}),

@@ -132,7 +132,8 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       yourRoutes(gate),
       registryRoutes(kernel, asking, archives, (req, asker) => guarded(gate, req, asker)),
       gatewayRoutes(kernel, asking, unpacked, flows),
-      triggerRoutes(kernel, asking, options.flows?.now ?? (() => Date.now())),
+      // TR10: a firing takes at most what loading a file and a run take (F6, F10), and a little.
+      triggerRoutes(kernel, asking, options.flows?.now ?? (() => Date.now()), (options.flows?.readyMs ?? READY_MS) + settings.flowSeconds * 1000 + 5000),
       flowRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
       options.routes ?? {},
     );

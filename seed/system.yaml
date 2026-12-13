@@ -1847,6 +1847,7 @@ atoms:
     config:
       validations:
         - type: type
+          childs: []
           parents:
             - name: triggers
         - type: count

@@ -5,8 +5,8 @@ import type { AskerOf } from "../atoms";
 import type { Routes } from "../serve";
 import { firing } from "./asked";
 
-export function triggerRoutes(kernel: Kernel, askerOf: AskerOf, now: () => number): Routes {
+export function triggerRoutes(kernel: Kernel, askerOf: AskerOf, now: () => number, longest: number): Routes {
   return {
-    "/api/v1/triggers/:id/firing": { GET: firing(kernel, askerOf, now) },
+    "/api/v1/triggers/:id/firing": { GET: firing(kernel, askerOf, now, longest) },
   };
 }

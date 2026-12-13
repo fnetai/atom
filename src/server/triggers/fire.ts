@@ -8,6 +8,7 @@ import { AtomError, type Atom, type Id } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
 import type { Flows } from "../flows/pool";
 import { ranBy, type Ran } from "../gateway/flow";
+import type { Held } from "../registry/places";
 import type { Log } from "../serve";
 import { firingsOf, isTrigger, TRIGGERS_AT_MOST, triggersOf } from "./places";
 import { cameOf, docOf, firingOf, recordOf, type Firing, type Why } from "./record";
@@ -59,7 +60,8 @@ export function openFires(at: FiringAt): Fires {
   /** What was said in the log, so that it is said once (TR5, TR6, TR13). */
   const said = new Set<string>();
   let stopped = false;
-  let failing: string | null = null;
+  /** TR13: the failure that lasts, of the store and of starting a run: each said once until it clears. */
+  const failing: { store: string | null; run: string | null } = { store: null, run: null };
 
   const once = (what: string, line: string): void => {
     if (said.has(what)) return;
@@ -68,7 +70,7 @@ export function openFires(at: FiringAt): Fires {
   };
 
   /** TR13: a failure of Atom's own in firing is logged once for as long as it lasts. */
-  function failed(error: unknown): void {
+  function failed(error: unknown, of: "store" | "run" = "store"): void {
     // A store this Atom may not write ends it.
     if (error instanceof AtomError && error.code === "store.too_new") {
       stopped = true;
@@ -78,8 +80,8 @@ export function openFires(at: FiringAt): Fires {
     // TR5: a claim the store could not take in time is tried at the next look.
     if (error instanceof AtomError && error.code === "store.busy") return;
     const line = error instanceof AtomError ? error.message : String(error);
-    if (failing === line) return;
-    failing = line;
+    if (failing[of] === line) return;
+    failing[of] = line;
     at.log.error(`firing a trigger failed: ${JSON.stringify(line)}`, error);
   }
 
@@ -112,7 +114,7 @@ export function openFires(at: FiringAt): Fires {
    * and the time is claimed by writing the record as a change that expects the one before
    * (R12): refused, another Atom fired it.
    */
-  function claim(firings: Atom, root: Atom, id: Id, now: number): Claimed | null {
+  function claim(firings: Atom, root: Atom, id: Id, now: number, held: Map<Id, Held>): Claimed | null {
     const trigger = kernel.get(id);
     if (trigger === null || trigger.parent_id !== root.id || !isTrigger(kernel, trigger.type)) return null;
     const says = saidOf(trigger.doc);
@@ -134,8 +136,12 @@ export function openFires(at: FiringAt): Fires {
       if (last.due > now + period) once(`ahead ${id}`, `the trigger ${id} was fired for a time that is more than its period after now: another clock's; it fires nothing here until this clock has passed that time`);
       return null;
     }
-    const ran = ranBy(kernel, trigger, says);
+    // TR12: an entry that several of the triggers of this look name is read once.
+    const ran = ranBy(kernel, trigger, says, held);
     const nothing = "nothing" in ran ? ran.nothing : null;
+    // TR5, TR6: it fires by this clock again: what was said of its waiting may be said anew.
+    said.delete(`written ${id}`);
+    said.delete(`ahead ${id}`);
     const firing: Firing = nothing === null ? { due, began: now, took: null, came: "running" } : { due, began: now, took: 0, came: "nothing", why: nothing };
     let kept: Atom;
     try {
@@ -183,10 +189,10 @@ export function openFires(at: FiringAt): Fires {
     try {
       const outcome = await at.flows.run({ digest: ran.digest, file: ran.file, scope: says.scope, entry: ran.entry, version: ran.version, still }, { flow: ran.flow, params: says.params, trigger: { id: trigger.id, name: trigger.name, due: iso(due) } });
       firing = { due, began: claimed.began, took: at.now() - claimed.began, ...cameOf(outcome), ...(outcome.kind === "gone" ? { why } : {}) };
-      failing = null;
+      failing.run = null;
     } catch (error) {
       // F14, TR13: a process that cannot be started at all is a failure of Atom's own: logged, and the firing it struck failed.
-      failed(error);
+      failed(error, "run");
       firing = { due, began: claimed.began, took: at.now() - claimed.began, came: "failed" };
     }
     ended(claimed, firing);
@@ -204,11 +210,14 @@ export function openFires(at: FiringAt): Fires {
           return;
         }
         const next = new Map<Id, Pick<Said, "every" | "at">>();
-        // TR11: the first 1,000 in the order of their names.
-        for (const atom of kernel.reading(() => kernel.children(root.id, { limit: TRIGGERS_AT_MOST }).atoms)) {
-          const says = isTrigger(kernel, atom.type) ? saidOf(atom.doc) : null;
-          if (says !== null) next.set(atom.id, { every: says.every, at: says.at });
-        }
+        // TR11: the first 1,000 in the order of their names, each read by its name: a page of atoms ends where it is long (H19), and a trigger's params may be.
+        kernel.reading(() => {
+          for (const name of kernel.namesOfChildren(root.id, TRIGGERS_AT_MOST)) {
+            const atom = kernel.child(root.id, name);
+            const says = atom !== null && isTrigger(kernel, atom.type) ? saidOf(atom.doc) : null;
+            if (atom !== null && says !== null) next.set(atom.id, { every: says.every, at: says.at });
+          }
+        });
         read = next;
         for (const id of seen.keys()) if (!next.has(id)) seen.delete(id);
         tidy(firings);
@@ -229,7 +238,12 @@ export function openFires(at: FiringAt): Fires {
         const firings = firingsOf(kernel);
         if (root === null || firings === null) return;
         // One transaction for all that is due at this look: committed before anything is run.
-        claims = kernel.transaction(() => due.map(id => claim(firings, root, id, now)).filter(claimed => claimed !== null));
+        claims = kernel.transaction(() => {
+          const held = new Map<Id, Held>();
+          return due.map(id => claim(firings, root, id, now, held)).filter(claimed => claimed !== null);
+        });
+        // TR13: what failed of the store before did not fail now: it is said anew if it comes back.
+        failing.store = null;
         // TR8: started one after another, none waiting for another's run.
         await Promise.all(claims.map(claimed => fire(claimed)));
       } catch (error) {
