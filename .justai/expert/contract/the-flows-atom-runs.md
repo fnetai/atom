@@ -9,46 +9,61 @@ tags:
 
 summary: |
   The second of the three parts of step 5: an address of the gateway can run a flow. A
-  request there runs one flow of a published version, with what the request says as its
-  params, and is answered with what the flow returns. The flow runs in a process of its own,
-  started by Atom from one file of the version's archive that imports nothing but what the
-  platform has; Atom installs nothing. Code that Atom runs can do what Atom's own user can,
-  so running is a permission of its own (`flow.run`), asked of who wrote the address and of
-  who published the version. Rules F1 to F13: designed, not built, and nothing of it is in
-  the seed or the code. Triggers, the third part, are not designed.
+  request there runs one flow of a published version, with the request's body as its params,
+  and is answered with what the flow returns. The flow runs in a process of its own, started
+  by Atom from one file of the version's archive that imports nothing but what Bun has; Atom
+  installs nothing. Such a process is not confined: it can do what the account Atom runs as
+  can. So a version is run only when an administrator said so, of that version, its file and
+  its flows: publishing runs nothing. Rules F1 to F14: designed, not built, and nothing of it
+  is in the seed or the code. Triggers, the third part, are not designed.
 
 queries:
   # Questions
   - "Can Atom run a flow?"
+  - "Can I run code on Atom?"
   - "How does a request run a flow in Atom?"
+  - "How do I make an API endpoint from a flow?"
   - "Does Atom run a flow as a worker or as a process?"
   - "Is the code Atom runs sandboxed?"
+  - "Can a flow read Atom's store or its key?"
   - "Who may make Atom run code?"
+  - "Does publishing a version run it?"
+  - "How does an administrator let a version run?"
   - "Does Atom install the packages a flow needs?"
+  - "How do I build a flow so that Atom can run it?"
   - "What does Atom ask of a flow it runs?"
   - "What is a flow given when Atom runs it?"
+  - "How does a flow get a secret or an environment variable?"
+  - "Can a flow return a page, or only JSON?"
   - "How long may a flow run?"
   - "What happens when a flow fails or never ends?"
-  - "Does publishing a new version change what an address runs?"
+  - "How long does the first request to a flow take?"
+  - "Can a page on another site call a flow address?"
   - "Is the running of flows built?"
 
   # Noun/keyword phrases
   - "serves flow"
-  - "flow.run role/runner"
-  - "entries.host one file bundle"
-  - "flow.failed flow.timeout flow.busy flow.unloadable"
+  - "runs mark of a version"
+  - "PUT /api/v1/registry/@scope/name/<version>/runs"
+  - "flow.run"
+  - "entries.host one file bundle bun build --target=bun"
+  - "flow.unfit flow.unloadable flow.failed flow.refused flow.timeout flow.busy"
   - "ATOM_FLOWS ATOM_FLOW_SECONDS"
-  - "Bun.spawn ipc process per version"
+  - "serverless function"
   - "webhook endpoint"
+  - "cold start"
 
   # Imperative/task forms
   - "Run a published flow at an address"
-  - "Give a team the right to run its flows in Atom"
+  - "Let a version of a flow be run by Atom"
 
   # Symptoms
   - "504 flow.timeout"
   - "429 flow.busy"
   - "502 flow.failed"
+  - "502 flow.unloadable"
+  - "403 request.forged on a flow address"
+  - "my new version is published and the address still runs the one before"
 ---
 
 # The flows Atom runs
@@ -58,99 +73,163 @@ This part adds a third thing an address serves: a flow, run by Atom. Nothing of 
 the rules below are what will be.
 
 ```text
+registry
+  @acme
+    shop                        an entry of the registry
+      1.0.2                     a version
+      runs:1.0.2                an administrator said: its file package/dist/host/esm/index.js
+                                may be run, and of it the flows quote and pay
 gateway
   api.localhost
-    quote                       an address: gateway.address
-      (serves the flow "quote" of @acme/shop, ^1.0.0, entry package/dist/host/esm/index.js)
+    quote                       an address (serves the flow "quote" of @acme/shop, ^1.0.0)
 ```
 
 `POST http://api.localhost:4280/quote` with `{"items":["tea"]}` runs the flow `quote` of the
-newest `1.x` of `@acme/shop` with those params, and is answered with what the flow returns,
-as JSON.
+newest `1.x` of `@acme/shop` that an administrator let run, with that object as its params,
+and is answered with what the flow returns, as JSON.
+
+The words: an **entry** is an entry of the registry (`@acme/shop`); the **file** is the one
+file of a version's archive that is run; a **flow** is one of the flows that file holds (a
+Flownet build's file has a default export, `Engine`, of which `new Engine(context)` is made
+for each run and `flow(name).run(params)` runs one flow; a node project's file exports one
+function, its only flow, `main`). **Atom's caller** is a small program of Atom's own that
+runs inside the process: it loads the file, and calls a flow each time Atom asks. **Bun** is
+the platform Atom runs on, and `bun` its executable. **The account** is the system's user
+that Atom's process runs as (not an `atom.user`).
 
 ## What is decided, and why
 
 | | Why |
 | --- | --- |
-| **A flow runs in a process of its own**, started by Atom, not in Atom's process and not as a worker in it. | Tried on Bun 1.4.5 (2026-12-13, macOS): such a process is ready 5 ms after it is started, a call into one that is running costs about 9 µs, and one that never returns is gone a millisecond after it is killed. It is given none of Atom's environment, its memory is not Atom's, and what it does to itself (`process.exit`, running out of memory) ends it alone. A worker in Atom's process is no faster to call, shares Atom's memory and environment, and the platform's own document says ending one is still experimental. |
-| **Code that Atom runs is trusted as Atom is.** | A process of the same user can read what Atom's user can read, the store and the key of the installation among it, and reach what the machine reaches. Nothing Bun brings confines it. So running is not for whoever may publish: it is a permission of its own, which the seed gives to the administrators alone (F3). |
-| **Atom installs nothing.** | What is run is one file out of the archive, which imports nothing but what the platform has. Fetching packages when a request comes would make Atom run what nobody published into it, from wherever a name resolves to. The Flownet side tried such a file (`bun build --target=bun`, 118 KB for a project of nine flows) and builds it when this rule is written. |
+| **A flow runs in a process of its own**, started by Atom, not in Atom's process and not as a worker in it. | Measured with `bench/flow-in-a-process.ts` (its answers are beside it; 2026-12-13, Bun 1.4.5, macOS): a process is ready 6.5 ms after it is started with a small file (the time grows with the file: about 35 ms for one of 3 MB, measured when this was read, on macOS and Linux), a call into one that is running takes 8 µs there and back, and one that never returns is gone a millisecond after it is killed. It sees none of Atom's environment, where a worker sees all of it; its memory is not Atom's; and Bun's own document says ending a worker is still experimental. A worker is ready 5 ms sooner, once for a version. |
+| **Code that Atom runs is trusted as Atom is.** | A process of the same account can read what Atom can read: the store, the file of the installation's key, and the key itself where it was given in the environment Atom was started with, which the system still shows to that account. It can write where Atom writes, the archives among it, and reach what the machine reaches. Nothing Bun brings confines it on macOS, and on Linux only what an installation sets up for it (below). |
+| **So an administrator says of each version that it may run.** | Publishing asks for creating in an entry, which a scope's maker and a build's token hold; neither is the trust above. What is trusted is one act of a member of the administrators about one version, whose bytes never change after (G15): this file of it, these flows of it. |
+| **Atom installs nothing.** | What is run is one file out of the archive, which imports nothing but what Bun has. Started as it is, `bun` fetches a package a file names and does not find, from the network, while a request waits: Atom starts it so that it does not (F5), and looks at what the file imports before it lets it run (F3). The Flownet side tried such a file (`bun build --target=bun`: 118 KB for a project of nine flows, by its report) and builds it when these rules are merged. |
 
 ## The rules
 
+### What may run
+
 | Rule | |
 | --- | --- |
-| F1 | **An address can serve a flow.** `serves: { flow: { of, version?, entry, flow? } }` and nothing else in it, the third thing a `serves` may be (GW6). `of` and `version` are as GW10 says them: a name, and a version or a range, `*` when not said, found again at each request. `entry` is the path in the archive of the file that is run (`package/dist/host/esm/index.js`), as G18 says a path is. `flow` is the name of the flow to run, 1 to 128 bytes without a control character, `main` when it is not said. Anything else is `400 address.refused` with its `field` (`serves.flow.entry`), asked when the address is written, as GW6 says. |
-| F2 | **What is run is one file, as it was published.** The file `entry` names is read out of the archive (GW12) and written, alone and under a name of Atom's own, into a folder of its own that only Atom's user can open; the process is started there. Nothing else of the archive is beside it, and no package: a file that imports what is neither the platform's own nor itself does not load, and the address gives `502 flow.unloadable`. Its default export is what Flownet builds: for a flow project a class, of which `new Engine(context).flow(name).run(params)` runs a flow; for a node project one function, which is its only flow, `main`. A file whose default export is neither, and a flow it has none of by that name, is `502 flow.unloadable` too. |
-| F3 | **Running is a permission of its own, asked of who wrote the address and of who published the version.** `flow.run` is asked on the entry of the registry. A request about atoms that leaves an address serving a flow is asked it, with `atom.get`, as GW9 asks for files: without either, or where the entry is not there, `400 address.refused` with `field: "serves.flow.of"`. At every request it is asked again of the user who wrote the address last, and of the user who published the version that would run, each as that user is then: where either is no user that is on and holds `flow.run` on the entry, the address serves nothing (`404 address.unknown`). So publishing into an entry does not by itself run code in Atom, and neither does writing an address. The seed gives `flow.run` to the administrators, by `role/owner`, and has a role that holds it with `atom.get` and nothing else (`role/runner`): who else may run an entry's code is a grant of that role on the entry or its scope, which is data. |
-| F4 | **A version has one process, started when it is first asked for.** A process is of an archive and an entry: the addresses that serve flows of it share it, and another version has another. It is started with the platform's own executable, Atom's runner and the file of F2, in its own folder, with no environment of Atom's (none at all but what the platform sets itself), nothing to read as its input, and what it writes to its output thrown away. It says when it has loaded the file; one that has not said so after ten seconds is ended, and the address gives `502 flow.unloadable`. It is ended when no run was asked of it for five minutes, when its archive goes (GW12), when the version is withdrawn, and when Atom stops; and there are at most eight of them (`ATOM_FLOWS`, 1 to 256): a ninth takes the place of the one asked longest ago that has no run on its way, and where each has, the request is `429 flow.busy`. |
-| F5 | **A request runs the flow once.** `POST` with a JSON object as its body, at most 64 KiB (W9), runs it with that object as its params; `GET` runs it with the query as its params, each name once with the value said last, as text. Any other method is `405 method.unknown`; a body that is no JSON object is `400 input.invalid`. What is left of the path after the address has to be nothing (or one `/`): else `404 address.unknown`. Each run is one `new Engine(context)` and one `run`, so nothing one run set is there for the next but what the file keeps for itself. `context` holds `signal`, which F7 uses, and nothing of who asks. |
-| F6 | **The answer is what the flow returned.** `200` with the value as JSON (`application/json`), `204` without a body when it returned nothing; with `Cache-Control: no-store` and `nosniff`, as the API answers (W22), and without `Access-Control-*` (GW3). A value that is not JSON, or is longer than 1 MiB as JSON, is `502 flow.failed`. A failure the flow gives a name and a status of 400 to 499 (as Flownet's failures have them) is answered so: that status with `{ "error": "<name>" }`, the name at most 64 bytes of `a` to `z`, digits, `.`, `_` and `-`; any other failure is `502 flow.failed`, with nothing of what it said. |
-| F7 | **A run has a time.** Thirty seconds, unless the start settings say otherwise (`ATOM_FLOW_SECONDS`, 1 to 3,600). Past it the run is told to stop (`context.signal`), which a flow heeds between two steps; a process whose run has not ended a second after that is ended, with every run that was on its way in it. The run past its time is `504 flow.timeout`; the others that ended with the process are `502 flow.failed`, and the next request starts a process anew. |
-| F8 | **A process has so many runs on their way.** Sixteen at once; one more is `429 flow.busy` with `Retry-After: 1`. A process that ends by itself (it exits, it is killed, it runs out of memory) fails the runs on their way in it (`502 flow.failed`); one that has ended so three times within a minute is not started again for that minute (`502 flow.unloadable`), so that a file that cannot run does not keep Atom starting it. |
-| F9 | **What a run costs Atom is bounded, and what it does is not.** Atom holds its body (64 KiB), its answer (1 MiB) and a place in sixteen; it waits for it thirty seconds; and it keeps eight processes. What the process does in that time, to the disk, the network and the machine's memory, is not Atom's to bound with what Bun brings: that is why F3 is asked. |
-| F10 | **The order.** After the address that serves and may be opened is found (GW15): the method (`405`); what is left of the path (`404`); who answers for it and what it gives now, as F3 and GW10 say (`404`); the body (`400`, `413`); a process for it (`429`, `502 flow.unloadable`); the run (`200`, `204`, the flow's own `4xx`, `502`, `504`). |
-| F11 | **`served` says what runs.** For an address that serves a flow, `GET /api/v1/gateway/served` (GW14) answers `serves: "flow"`, with the `version` and the `flow` to who may get the entry, or `nothing`: `writer` or `publisher` (F3), `version`, `archive` (GW10), `entry` (the archive holds no such file, known once it is unpacked), `unloadable` (F2, F8, known once it was tried). It starts nothing. |
-| F12 | **What is not answered is not logged, and what Atom did wrong is.** A flow's failure, a time that passed and a process that ended are answers, as a `files.busy` is: a visitor who asks often does not fill the log. A process that cannot be started at all (the platform's executable is not there, the folder cannot be made) is a failure of Atom's own: `500 server.failed`, logged. |
-| F13 | **The seed and the settings.** The permission `flow.run`; `role/runner`, which holds `flow.run` and `atom.get`; `role/owner` holding `flow.run` too. `ATOM_FLOWS` and `ATOM_FLOW_SECONDS` are start settings (A47). The folder of the processes is `running` in the folder of the archives (G21), emptied when Atom starts: nothing in it is kept. |
+| F1 | **An address can serve a flow.** `serves: { flow: { of, version?, flow? } }` and nothing else in it, the third thing a `serves` may be (GW6). `of` and `version` are as GW10 says them: a name, and a version or a range, `*` when not said. `flow` is the name of the flow to run: 1 to 128 bytes without a control character, `main` when it is not said. Anything else is `400 address.refused` with its `field` (`serves.flow.flow`), asked when the address is written, as GW6 says. Who writes it is asked what GW9 asks for files, at the write and at every request: `atom.get` on the entry, of the user who wrote the address last. |
+| F2 | **A version runs only when an administrator said so.** `PUT /api/v1/registry/@scope/name/<version>/runs` with `{ runs: true, file, flows }` says it, and with `{ runs: false }` takes it back; each answers `{ scope, entry, version }` as G12 says, and said again as it is, changes nothing. `file` is a path in the version's archive (G18); `flows` is a list of 1 to 64 names, each as F1 says a flow's name is. It is asked of a member of the administrators and of nobody else, whatever is granted: in a session, or by a token of such a member that names `flow.run` and reaches the entry (A33); anyone else who may get the entry is `403 permission.denied`, as of a withdrawal (G15). What it says is kept beside the version, as its being taken back is: an atom of the type `registry.mark` under the entry, named `runs:<version>`, whose doc holds `file` and `flows`; the version's own atom stays as it was published. A version answers it as `runs: { file, flows }` or `runs: false` (G12). A version that is withdrawn, or has no archive, is not let run: `409 files.withdrawn`, `400 files.unknown`. |
+| F3 | **What is let run is looked at first.** Saying `runs: true` reads `file` out of the archive (GW12): it has to be a file of it, of at most 16 MiB, and import nothing but Bun's own modules (`node:fs`, `bun`, `bun:sqlite`), as far as it says what it imports by a name written out; else `400 flow.unfit`, with `field`: `file`, or `imports` with the first name that is not Bun's. A name that is made when the file runs cannot be seen then: where it is found when it runs is said in F5. Whether the file holds the flows that `flows` names is not asked here, as that takes running it: a flow it has none of is found at a request (F9). |
+| F4 | **An address runs the highest version that may run.** A range gives the highest version that satisfies it, is neither taken back nor withdrawn (G14), and has `runs`; a version said by its number is run when it has `runs`, taken back or not. The flow the address names has to be one of the `flows` that version's `runs` says. Where there is no such version, or no such flow of it, the address gives nothing (`404 address.unknown`), as where the writer may not get the entry (F1). So a version published into an entry is not run by an address until an administrator says so, and what ran before it goes on running. |
+
+### The process
+
+| Rule | |
+| --- | --- |
+| F5 | **A file that may run has one process, started when it is first asked for.** A process is of an archive and its `file`: the addresses that run flows of it share it, with what the file keeps for itself between runs. It is started with `bun`, Atom's caller and the file, so that nothing is fetched or installed (`--no-install`) and no file of settings is read from where it starts (`--no-env-file`, an empty `bunfig`); in a folder of its own that only the account can open, which holds the file under a name of Atom's own, and an empty `package.json` and `tsconfig.json` so that those of the folders above say nothing of it; with none of Atom's environment (nothing but what `bun` needs to start as itself); with nothing to read as its input and its output thrown away; and as the head of a group of processes of its own. The folder is in `running`, in the folder of the archives (G21), or in the system's folder for such things for a store in memory; it goes when the process ends, and what a crash left there for more than an hour goes when Atom starts. A name the file imports only as it runs is looked for by `bun` as it looks for any: not on the network, and in `node_modules` of the folders above that one, which are the installation's own to keep empty. |
+| F6 | **A process is ended whole, and when it is not needed.** Ending one ends its group, so what it started itself goes with it. It is ended when it has not said within ten seconds that it loaded the file (`502 flow.unloadable`); when no run was asked of it for five minutes; when its version's `runs` is taken back, its version is withdrawn or its archive goes (G21); and when Atom stops. A process whose Atom is gone ends itself when it next has nothing on its way; one that is in the middle of a run then goes on to that run's end. There are at most eight processes (`ATOM_FLOWS`, 1 to 256): a ninth takes the place of the one asked longest ago that has no run on its way, and where each has one, the request is `429 flow.busy` with `Retry-After: 1`. |
+
+### A run
+
+| Rule | |
+| --- | --- |
+| F7 | **A request runs the flow once.** The methods are `GET`, `POST`, `PUT`, `PATCH` and `DELETE`; another is `405 method.unknown`, with `Allow`. A `POST`, `PUT` or `PATCH` has a JSON object as its body, at most 64 KiB (`413 request.too_large`, W9), said as `Content-Type: application/json`: that object is the flow's params; anything else is `400 input.invalid`. A `GET` and a `DELETE` have no body that is read, and the params are `{}`. What is left of the path after the address, at most 32 parts, each a part as GW5 says, and the query, at most 64 names, each once with the value said last, are told to the flow with the method: `context.request` is `{ method, path, query }`, `path` a list of the parts as they read, `query` an object of texts; a part that is none, or a query of more names, is `404 address.unknown` and `400 input.invalid`. Each run is one `new Engine(context)` and one `flow(name).run(params)`; `context` holds `request` and `signal` (F10), and nothing of who asks. |
+| F8 | **A browser's request from another site is refused.** A request to an address that runs a flow which says where it comes from (`Sec-Fetch-Site`) and says anything but `same-origin` or `none` is `403 request.forged`, before anything is run: a page on another origin, a host beside this one among them, does not make Atom run a flow, with any method. A request that says nothing of it is a program's, as a browser says it of every request (W11). No answer says `Access-Control-*` (GW3), so a page elsewhere reads no answer either. |
+| F9 | **The answer is what the flow returned.** `200` with the value as JSON writes it (`application/json`), `204` without a body when it returned nothing (`undefined`); with `Cache-Control: no-store` and `nosniff`, as the API answers (W22). A value JSON cannot write (one that holds itself, a `BigInt`), or that is longer than 1 MiB written, is `502 flow.failed`. A failure of the flow that says a `status` of 400, 403, 404, 409, 410 or 422 is answered with that status and `{ "error": "flow.refused", "name" }`, `name` being the failure's own `name` when that is 1 to 64 bytes of `a` to `z`, digits, `.`, `_` and `-`, and left out when it is not: so no name of Atom's own is said by a flow. Any other failure is `502 flow.failed`, with nothing of what it said. A file that does not load, has no default export that is a function, or has no flow of the name asked, is `502 flow.unloadable`. |
+| F10 | **A run has a time.** Thirty seconds, unless the start settings say otherwise (`ATOM_FLOW_SECONDS`, 1 to 3,600); Atom keeps the connection that long. At its end the request is answered `504 flow.timeout`, whatever the run returns after, and the run is told to stop (`context.signal`), which a flow heeds between two steps. A process whose run has not ended a second after it was told to is ended (F6), with every run that was on its way in it: those are `502 flow.failed`, and the next request starts a process anew. |
+| F11 | **A process has so many runs on their way, and is not started without end.** Sixteen at once; one more is `429 flow.busy` with `Retry-After: 1`. A process that ends by itself (it exits, it runs out of memory, something else ends it) fails the runs on their way in it (`502 flow.failed`). One that has ended so three times within a minute, or did not load (F6), is not started again until a minute after the last of those: until then its addresses are `502 flow.unloadable`. A process Atom ended itself (F6, F10) is not counted. |
+| F12 | **What a run costs Atom is bounded as far as Atom's caller keeps it, and what the process does is not.** Atom holds a run's body (64 KiB) and its place among sixteen, waits for it as long as F10 says, and keeps as many processes as F6 says. The length of an answer is kept by Atom's caller inside the process, before it is sent: what goes around the caller there is the code F2 let in, and can make Atom hold what it sends. What the process does in its time, to the disk, the network and the machine's memory, is not Atom's to bound with what Bun brings: that is why F2 is asked. |
+
+### Asking, and the order
+
+| Rule | |
+| --- | --- |
+| F13 | **The order, and what `served` says.** After the address that serves and may be opened is found (GW15): where the request comes from (`403`, F8); the method (`405`); what is left of the path (`404`); who answers for the address, and the version that may run (`404`, F1, F4); the body and the query (`400`, `413`); a process for it (`429`, `502 flow.unloadable`; and what unpacking answers, `429 files.busy`, `507 files.no_space`, GW12); the run (`200`, `204`, the flow's own refusal, `502`, `504`). For such an address `GET /api/v1/gateway/served` (GW14) answers `serves: "flow"`, with the `version` and the `flow` to who may get the entry, or `nothing`: `writer` (F1), `version` (none that satisfies may run), `flow` (the version that may run does not say that flow), `unloadable` (F11, for as long as it holds). It starts nothing. |
+| F14 | **What is an answer is not logged; the seed and the settings.** A flow's failure, a time that passed, a process that ended and one that is not started again are answers, as `files.busy` is: asking often does not fill the log. A process that cannot be started at all (`bun` is not there, the folder cannot be made) is a failure of Atom's own: `500 server.failed`, logged. The seed has the permission `flow.run`, which no role holds: it is what a token names (F2). `ATOM_FLOWS` and `ATOM_FLOW_SECONDS` are start settings (A47), in whole numbers; out of their range, Atom does not start (`settings.invalid`). |
 
 ## What it asks of the Flownet side
 
-One thing, and it is asked when these rules are merged:
+Asked when these rules are merged:
 
 - A build output that is **one file**: ESM, for the `bun` target, with the project's code, its
-  flows and every package they use inside it, and no import left but the platform's own
-  modules (`node:fs`, `bun`); its default export the `Engine` of a flow project, or the
-  function of a node project. Where a project cannot be built so (a package with a native
-  add-on, one that reads its own files by a path), the build of that output fails and the
-  version has none: such a version is published and is not run.
+  flows and every package they use inside it, and no import left but Bun's own modules
+  (`node:fs`, `bun`); its default export the `Engine` of a flow project, or the function of a
+  node project. Where a project cannot be built so (a package with a native add-on, one that
+  reads its own files by a path), that output is not built, and such a version is published
+  and cannot be let run (F3).
 - The archive carries it (`dist/host/esm/index.js`), and the version's doc names it
-  (`entries.host`), so that whoever writes the address knows the `entry` to say. Atom reads
-  neither: the address says the path (F1).
+  (`entries.host`) with the flows it holds, so that an administrator knows what to say in
+  `runs`. Atom reads neither: `runs` says the file and the flows (F2).
+- A deploy can say `runs` itself, with the file and the flows of the build, when its token is
+  a member of the administrators' and names `flow.run`; with any other token it publishes,
+  and the version waits to be let run.
+
+What a page of a Flownet build asks of an API beside it was seen when the gateway was tried
+(`the-gateway.md`, "Tried with the Flownet CLI"): JSON sent with `POST` to a path at the
+root of its host, and a file's bytes sent with `PUT` to a path below it. The first is F7;
+the second is not here (below).
 
 ## The failures it adds
 
 | Name | When | Status |
 | --- | --- | --- |
-| `flow.unloadable` | an address that serves a flow whose file does not load, has no such flow, or whose process ended three times within a minute (F2, F4, F8) | 502 |
-| `flow.failed` | a run that failed without a name and a status of its own, returned what is not JSON or too long, or ended with its process (F6, F7, F8) | 502 |
-| `flow.timeout` | a run that had not ended in its time (F7) | 504 |
-| `flow.busy` | one more run than a process has places, or one more process than Atom keeps while each has a run on its way (F4, F8) | 429 |
+| `flow.unfit` | saying that a version may run, of a `file` that is none of its archive, is too long, or imports what is not Bun's own (F3); answered with `field` | 400 |
+| `flow.unloadable` | a request to a flow whose file does not load, has no such flow, did not say in time that it loaded, or whose process is not started again yet (F6, F9, F11) | 502 |
+| `flow.failed` | a run that failed without a status of its own that F9 takes, returned what JSON cannot write or what is too long, or ended with its process (F9, F10, F11) | 502 |
+| `flow.refused` | a run that failed with a status of 400, 403, 404, 409, 410 or 422: answered with that status, and the failure's `name` (F9) | as the flow says |
+| `flow.timeout` | a run that had not ended in its time (F10) | 504 |
+| `flow.busy` | one more run than a process has places, or one more process than Atom keeps while each has a run on its way (F6, F11) | 429 |
 
-And of the names there are: `address.refused` (F1, F3), `address.unknown` (F3, F5),
-`method.unknown` and `input.invalid` (F5), `request.too_large` (F5, W9), `server.failed`
-(F12).
+And of the names there are: `address.refused` (F1), `address.unknown` (F1, F4, F7),
+`permission.denied`, `files.withdrawn`, `files.unknown` (F2), `request.forged` (F8),
+`method.unknown`, `input.invalid`, `request.too_large` (F7), `files.busy`, `files.no_space`
+(F13), `settings.invalid`, `server.failed` (F14).
 
 ## What other rules gain
 
 With the part that builds it:
 
-- GW6: `serves` has a third key, `flow`. GW9: what it says of files, it says of a flow too,
-  with `flow.run` (F3). GW14: `served` (F11). GW15: the order goes on as F10 says.
-- W22: a flow's answer is JSON that nothing keeps, as the API's.
+- GW6: `serves` has a third key, `flow`. GW9: what it asks for files, it asks for a flow.
+  GW14 and GW15: as F13 says.
+- G4, G12, G14, G15: the registry has one more request (`…/<version>/runs`) and one more mark
+  beside a version (`runs:<version>`); a version answers `runs`; which version a range gives
+  an address that runs is F4's.
+- W1, W22: an answer under a host is also a flow's value, as JSON that nothing keeps.
+- W5: what goes to the log is a failure of Atom's own (`server.failed`, `store.failed`), not
+  every status of 500 or more: `files.no_space` is none already (G21), and the `502`s and
+  the `504` of a flow are none.
+- W11: `request.forged` is also the answer to a browser's request from another site to an
+  address that runs a flow (F8).
+- A37: the key given in the environment Atom was started with can still be read from the
+  system by a process of the same account, a flow's among them.
 - A47: the start settings gain `ATOM_FLOWS` and `ATOM_FLOW_SECONDS`.
-- P8, A33: `flow.run` is one more permission there is; a token writes an address that runs
-  only when it names it.
+- P8, A33: `flow.run` is one more permission there is, which a token names; no role holds it.
 - G21: the folder `running` among the archives is the gateway's, as `unpacked` is.
-- `open-questions.md`: "What does Atom ask of a flow it runs?" is answered here.
+- `how-is-atom-built.md`: Atom is one process and those of the flows it runs; a flow is
+  called without leaving Atom's process only where that costs nothing, and today it does.
+
+## A store started before this
+
+The permission `flow.run` comes with the seed, which is loaded into a store once (A52). A
+store that a server started before the seed had it has none: an administrator lets a version
+run there in a session, and a token cannot, as it cannot name a permission there is not
+(`400 input.invalid` when such a token is made). Everything else of this part asks nothing of
+the seed but what the registry and the gateway need.
 
 ## What is not here
 
 | | Why not |
 | --- | --- |
-| A wall around the process | Bun brings none on macOS. On Linux a process can be started inside a control group (`cgroup` of `Bun.spawn`), which bounds its memory and its processes, where Atom's user was given a part of the tree: it comes as a start setting when an installation asks for it. Until then the bound is whom F3 lets. |
+| A wall around the process | Bun brings none on macOS. On Linux a process can be started inside a control group (`cgroup` of `Bun.spawn`), which bounds its memory and how many processes it makes and ends them all at once, where the account was given a part of the tree to manage: it comes as a start setting when an installation asks for it. Until then the bound is whom F2 lets. |
+| Letting others than the administrators say that a version runs, and letting a range run what is published without that | Both give the trust of "What is decided" to who holds a permission. They come with the wall, which makes that trust smaller. |
 | Running in Atom's own process, as a worker | It buys five milliseconds, once for a version, and costs what "What is decided" says. |
 | Who asks, told to the flow | A flow is run with what the request says and nothing of who sent it: the visitor of a host is the guest or a token's user (GW7), and what a flow may do in that user's name is a question of its own. It comes with signing in on a host (step 7). |
-| An answer that is no JSON (a page, a file, a stream), and headers of the flow's own | A flow returns a value. Pages are files (GW10). |
-| Secrets and settings for a flow | A flow that needs a key reads it from where it was put, as Atom's user can. Handing an address what its flow may know, from atoms that are sealed, comes with it being asked for. |
+| A body that is no JSON object (a file's bytes), an answer that is no JSON (a page, a file, a stream), and headers of the flow's own | A flow takes params and returns a value. Pages are files (GW10). What a page sends that is no JSON comes when a flow can be handed a body as it comes. |
+| Secrets and settings for a flow | A flow that needs a key reads it from where it was put, as the account can; nothing is handed to it. Handing an address what its flow may know, from atoms that are sealed, comes with it being asked for. |
 | What a run printed | Thrown away. A place to read the output of a run comes with the runs as atoms (step 6). |
 | A flow that goes on after its answer, or waits | A run is as long as its request. Runs that wait and go on after a restart are step 6. |
-| Triggers | The third part of step 5: a flow run by a time or by a change. A webhook is an address that serves a flow: it is here. |
+| A limit on how often one visitor asks | As for the gateway and the API. Sixteen requests that do not end hold an address for the time of F10; a public address that runs a flow is as open to that as it is public. |
+| A process for each address | Addresses that run flows of one file share its process, and so what the file keeps between runs, public ones and private ones alike. What is not to be shared is not kept by the file. |
+| Triggers | The third part of step 5: a flow run by a time or by a change. A webhook is an address that runs a flow: it is here. |
 
 ## Related
 
 - `the-gateway.md`: addresses, who may open them, who answers for them (GW4, GW7, GW9), what is unpacked (GW12)
-- `the-registry.md`: versions and their archives
-- `permissions.md`: grants
-- `who-is-asking.md`: the start settings (A47), tokens (A33)
+- `the-registry.md`: versions, their archives, the marks beside them (G15)
+- `who-is-asking.md`: the administrators, tokens (A33), the start settings (A47), a browser's change (W11 in `the-api.md`)
 - `open-questions.md`: what is not decided

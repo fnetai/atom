@@ -1,0 +1,2 @@
+{"measured":"2026-12-13","system":"macOS","bun":"1.4.5","way":"a process of its own","readyAfterMs":6.47,"perCallMicroseconds":8,"namesInItsEnvironment":0,"namesInAtoms":74,"aRunThatNeverReturns":"no answer","endedAfterMs":1.04,"exitInsideIt":"ended it alone (7)"}
+{"measured":"2026-12-13","system":"macOS","bun":"1.4.5","way":"a worker in this process","readyAfterMs":1.72,"perCallMicroseconds":9,"namesInItsEnvironment":74,"namesInAtoms":74,"aRunThatNeverReturns":"no answer","endedAfterMs":1.87,"exitInsideIt":"ended it alone (7)"}

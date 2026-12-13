@@ -15,8 +15,8 @@ summary: |
   own, never sent Atom's cookie; an address opens to who holds `address.open` on its atom,
   and serves no more than who last wrote it may get. Rules GW1 to GW16, the first of the
   three parts of step 5, built: a page packed for npm, published into the registry, opens in
-  a browser at an address. Running a flow at an address and triggers are the two parts after
-  it, not designed.
+  a browser at an address. Of the two parts after it, running a flow at an address is designed
+  (`the-flows-atom-runs.md`) and triggers are not.
 
 queries:
   # Questions
@@ -59,6 +59,9 @@ queries:
   - "What happened to atom.gateway.path?"
   - "Which Content-Type does a served file get?"
   - "Does Atom need a certificate for each host?"
+  - "Does the page of a Flownet build open when Atom serves it?"
+  - "Does Atom send a Content-Security-Policy for a served page?"
+  - "Why does my page ask for /favicon.ico and get 404?"
 
   # Noun/keyword phrases
   - "gateway"
@@ -153,8 +156,30 @@ path was asked. `tar tzf <archive>.tgz` shows the paths an archive holds.
 Tried on 2026-12-13 on macOS: a package with a page in `dist/app/esm/` (an `index.html`
 that loads `./index.js` as a module), packed with `bun pm pack`, sent and published into an
 Atom started with `try/local.ts`, served by a host made as above, and opened by name in
-Chrome 159 without a window: the page's script ran. It was not a project built by the
-Flownet CLI; that trial is the CLI side's to make.
+Chrome 159 without a window: the page's script ran.
+
+## Tried with the Flownet CLI
+
+On 2026-12-13 the Flownet CLI 1.38.1 published four flow projects into an Atom on the same
+machine, started with `try/local.ts` on this repository's main (cef31ec), and their pages
+were opened by name under hosts made as above, in Chrome 159 without a window, with every
+request, console line and exception recorded. It was run and reported from the CLI's side,
+and not repeated here.
+
+| | |
+| --- | --- |
+| What was published | a flow with three form steps, built with the bun runtime and with the node runtime; a project of twelve screens with nine published forms (fnetai/damage-report); a form that imports a picture, a drawing, a JSON file and a style sheet and loads a part of itself late. Each as `fnet.flow`, with `entries.app` `dist/app/esm/index.html`. |
+| What happened | Every page opened and ran, at the root of a host and below an address: the forms were walked to their end. No exception. |
+| What a build's page folder holds | `index.html`, `index.js` (everything in it), a source map with the bun runtime, and, when the project imports files, pieces and pictures named by what is in them, and a style sheet. Each was answered with its type from GW11's table; nothing the CLI writes there is missing from it. |
+| Addresses in a build | all relative (`./index.js`, `./chunk-<hash>.js`): no origin, no absolute path. So the `308` to a folder's `/` (GW10) is what lets a page below an address find what lies beside it. A Flownet page keeps its address when it moves on, so it needs no `fallback`. |
+| The next deploy | was served with nothing sent to the gateway: the request after it gave the new page, and `served` said the new version. |
+| What did not answer `200` | `GET /favicon.ico`, which a browser asks of a host by itself (`404 address.unknown`); and, from the large project's page, `POST /api/claims` to an API it expects beside it on the same host (`405 method.unknown`: the page took it as a server that is down). That is what running a flow at an address is for (`the-flows-atom-runs.md`). |
+| Not tried | Firefox, Safari, a window, TLS, a private address. |
+
+A page of a Flownet build has one inline module script, a `<style>` element and `style=`
+attributes, and may show a picture from a `data:` address: Atom sends no
+`Content-Security-Policy` on a host, and a policy that allowed scripts of the host alone
+would stop such a page at its first line.
 
 ## The rules
 
@@ -326,7 +351,7 @@ decided here, because this part is shaped by it:
 
 | Part | Decided so far |
 | --- | --- |
-| Running a flow at an address | A third thing an address serves (`serves: { flow }`, GW6): a request there runs a flow of a version and is answered with what it returns. Code that Atom runs is Atom: a worker is no wall, and neither is a process of the same user. So who may make an address run code is asked a permission of its own, which the seed gives to the administrators alone, and GW9 is asked of it too. Atom installs nothing to run it: what it runs is one file of the archive that imports nothing but what the platform has, which the library of a build is not today (it imports packages by name); the Flownet side has tried such a file and will build it when the rule is written. What Atom asks of a flow it runs is in `open-questions.md`. |
+| Running a flow at an address | A third thing an address serves (`serves: { flow }`, GW6): a request there runs a flow of a version and is answered with what it returns. Code that Atom runs is Atom: a worker is no wall, and neither is a process of the same account. What followed from it is in `the-flows-atom-runs.md`: a version runs only when an administrator said so, and what is run is one file of the archive that imports nothing but what Bun has, as Atom installs nothing. |
 | Triggers | A flow run by a time or by a change, said by atoms; a webhook is an address that runs a flow. |
 
 ## What is not here
@@ -352,4 +377,4 @@ decided here, because this part is shaped by it:
 - `the-api.md`: other origins (W13), how a failure looks (W5)
 - `permissions.md`: the nearest grant list decides (P4)
 - `the-types.md`: where an atom may lie (T6)
-- `open-questions.md`: what Atom asks of a flow it runs
+- `the-flows-atom-runs.md`: an address that runs a flow, and what Atom asks of a flow it runs

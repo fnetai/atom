@@ -9,7 +9,8 @@ summary: |
   What is not decided about Atom yet: the shape of an id, a changed seed atom, who made the
   seed atoms, a record of changes, what happens to what names a removed atom, what the time of
   an answer tells, making another's folder hard to remove, who may change a role, being shut
-  out by another, a flood of passkey challenges, search, and what Atom asks of a flow it runs.
+  out by another, a flood of passkey challenges, and search. What Atom asks of a flow it runs
+  is designed (`the-flows-atom-runs.md`); what is still open of it is said there.
 
 queries:
   # Questions
@@ -54,4 +55,4 @@ Not decided. Each is settled in this folder, as rules, before code is written fo
 | Can a flood of challenges hold out passkeys? | A challenge to sign in is kept until it is answered or five minutes pass; at most ten of one address and ten thousand in all wait (A18). Many addresses asking at once push out the challenges of others, and passwords still sign in. A challenge that Atom keeps nothing of until it is answered (signed with the key, its single use kept only for what is answered) would end that; it is not decided. |
 | Search | The old API has a where-language over name, type, id and path. Nothing over the content of a doc. |
 | Who is the creator of the seed atoms? | The old tool sets `created_by` to root after loading. |
-| What does Atom ask of a flow it runs? | Designed, not built (`the-flows-atom-runs.md`): one file that imports nothing but the platform, run in a process of its own, called with params and answered with what it returns. Still open there: a wall around the process, what a flow is told of who asks, secrets for a flow. |
+| What does Atom ask of a flow it runs? | Designed, not built (`the-flows-atom-runs.md`): one file that imports nothing but what Bun has, run in a process of its own when an administrator said that version may run, called with params and answered with what it returns. Still open there: a wall around the process, others than the administrators letting a version run, what a flow is told of who asks, secrets for a flow, a body that is no JSON. |
