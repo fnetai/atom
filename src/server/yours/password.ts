@@ -2,6 +2,7 @@
 
 import type { Id } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
+import { writingAs } from "../asker";
 import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
 import { answer, type Handler } from "../serve";
 import type { Gate } from "../signin/gate";
@@ -40,6 +41,6 @@ export const setOwnPassword = (gate: Gate): Handler => async req => {
   const password = checkPassword(body.password);
   await proven(gate, req, asker.user, body);
   const hash = await hashOf(gate.key, password);
-  return answer(kernel.transaction(() => newPassword(kernel, asker.user, hash, asker.session ?? null)));
+  return answer(writingAs(kernel, asker, () => newPassword(kernel, asker.user, hash, asker.session ?? null)));
 };
 

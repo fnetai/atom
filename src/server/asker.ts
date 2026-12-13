@@ -21,6 +21,14 @@ export interface Asker {
   scope?: Scope;
 }
 
+/**
+ * C3 of the-record-of-changes.md: what a request writes for what was asked, as one, in the
+ * name of the one who asks: every operation in it that says no user is by that one.
+ */
+export function writingAs<T>(kernel: Kernel, asker: Asker, work: () => T): T {
+  return kernel.transaction(work, asker.user);
+}
+
 /** A1, A2: the guest, `user/guest` of the seed. */
 export function guest(kernel: Kernel): Asker {
   const user = kernel.byUrn("user/guest");

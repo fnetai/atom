@@ -28,6 +28,7 @@ import { FLOW_SECONDS_AT_MOST } from "./settings";
 import { flowRoutes } from "./flows/routes";
 import { stillRuns } from "./gateway/flow";
 import { openFires, type Fires } from "./triggers/fire";
+import { recordRoutes } from "./record/routes";
 import { triggerRoutes } from "./triggers/routes";
 import { proven } from "./yours/proof";
 import { AT_ONCE, KEEP_MINUTES, openUnpacked, type Unpacked } from "./gateway/unpacked";
@@ -135,6 +136,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       gatewayRoutes(kernel, asking, unpacked, flows),
       // TR10: the longest a firing may take on any Atom of the store: unpacking and loading its file, and the longest run the settings let (F6, F10, F14).
       triggerRoutes(kernel, asking, options.flows?.now ?? (() => Date.now()), READY_MS + FLOW_SECONDS_AT_MOST * 1000 + 15_000),
+      recordRoutes(kernel, asking),
       flowRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
       options.routes ?? {},
     );

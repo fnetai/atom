@@ -1,6 +1,7 @@
 // Another user's sign-in, for the administrators (W4, A27 to A30): seen, its sessions and tokens
 // ended, its app or passkey removed, its password set, with proof of the one who asks.
 
+import { writingAs } from "../asker";
 import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
 import { answer, type Handler } from "../serve";
 import type { Gate } from "../signin/gate";
@@ -31,7 +32,7 @@ export const seeTheirSignIn = (gate: Gate): Handler => (req, { id }) => {
 export const endTheirSessions = (gate: Gate): Handler => (req, { id }) => {
   const { kernel } = gate;
   const asker = withSession(gate, req, true);
-  const ended = kernel.transaction(() => {
+  const ended = writingAs(kernel, asker, () => {
     const user = userFor(kernel, asker, id!);
     mayOn(kernel, asker, "system.edit", "sessions");
     return endAll(kernel, user.id, user.id === asker.user ? (asker.session ?? null) : null, "ended by an administrator");
@@ -43,7 +44,7 @@ export const endTheirSessions = (gate: Gate): Handler => (req, { id }) => {
 export const endTheirTokens = (gate: Gate): Handler => (req, { id }) => {
   const { kernel } = gate;
   const asker = withSession(gate, req, true);
-  const ended = kernel.transaction(() => {
+  const ended = writingAs(kernel, asker, () => {
     const user = userFor(kernel, asker, id!);
     mayOn(kernel, asker, "system.edit", "tokens");
     return endTokens(kernel, user.id, "ended by an administrator");
@@ -69,7 +70,7 @@ export const removeTheirWay = (gate: Gate): Handler => async (req, { id, way }) 
   });
   // A27: proof of the one who asks.
   await proven(gate, req, asker.user, body);
-  return answer({ removed: kernel.transaction(() => {
+  return answer({ removed: writingAs(kernel, asker, () => {
     keeps(user);
     return removeWay(kernel, user, way!);
   }) });
@@ -89,7 +90,7 @@ export const setTheirPassword = (gate: Gate): Handler => async (req, { id }) => 
   await proven(gate, req, asker.user, body);
   const hash = await hashOf(gate.key, password);
   return answer(
-    kernel.transaction(() => {
+    writingAs(kernel, asker, () => {
       const user = userFor(kernel, asker, id!);
       mayOn(kernel, asker, "system.edit", "sign-in");
       return newPassword(kernel, user.id, hash, user.id === asker.user ? (asker.session ?? null) : null);

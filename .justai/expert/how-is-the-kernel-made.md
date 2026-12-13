@@ -20,6 +20,8 @@ queries:
   - "How fast are the names of an atom's children read?"
   - "How does Atom store an atom?"
   - "Which tables does Atom have?"
+  - "How does the kernel write the record of changes?"
+  - "What does a write cost with the record of changes?"
   - "Why are the operations of the kernel synchronous?"
   - "How does Atom find everything below an atom?"
   - "How does Atom move a subtree?"
@@ -55,6 +57,9 @@ queries:
   - "FORMAT STEPS DERIVED RETIRED PLAN"
   - "atom table"
   - "store table mark_key"
+  - "change table number kind from_path was_name atoms"
+  - "kernel.changes"
+  - "kernel.transaction(work, by)"
   - "key_fingerprint keyFingerprint setKeyFingerprint"
   - "governing listedBelow"
   - "atom_ix_sibling atom_ix_path atom_ix_urn_one atom_ix_kind atom_ix_type"
@@ -118,6 +123,10 @@ holding another Atom from writing: the server reads what a request asks and whet
 user may, in one. It is for reads only: a write inside it is refused with `input.invalid`
 (ST18). `kernel.transaction(() => { ... })` runs several operations as one; one inside
 another is whole in itself, so when it fails and the outer one goes on, nothing of it stays.
+Given a user (`kernel.transaction(work, by)`), the operations in it that say no user are by
+that one, in the atom and in the record of changes (C3 in
+`contract/the-record-of-changes.md`): that is how the server writes all that a request
+asked for in the name of the one who asks.
 `kernel.close()` lets go of the store: whatever is asked of that kernel afterwards fails
 with `store.closed`, and closing inside `kernel.transaction` is refused (ST13).
 
@@ -130,7 +139,7 @@ the caller's: it undoes the transaction and leaves as it came, whatever it is.
 `asModel(kernel)` gives the same kernel the promise shape of `Model`, which the contract is
 written against and which a store that is not in the process will need.
 
-## Two tables
+## Three tables
 
 `atom` holds the atoms:
 
@@ -145,6 +154,28 @@ are sealed with (`mark_key`), and, once a server has given it one, the fingerpri
 key of the installation (`key_fingerprint`, A45; `keyFingerprint` and `setKeyFingerprint`).
 An upgrade copy keeps the fingerprint and not the mark key (ST15), so that a store put back
 from a copy still knows which key is its own.
+
+`change` holds the record of what changed (`contract/the-record-of-changes.md`), since
+format 3: one row for each operation that held, written in the transaction of the
+operation.
+
+| Column | |
+| --- | --- |
+| `number` | the key of the table: the first change of a store is 1, each one more than the one before. It is the store's own order of the rows, which a pack of the store (`VACUUM`) keeps |
+| `kind` | `created`, `updated`, `moved` or `removed` |
+| `id`, `parent_id`, `path`, `name`, `type`, `revision` | the atom as the change left it; as it last was, of one that was removed |
+| `at`, `by` | the atom's `updated_at` as the change left it (the clock, of one that was removed), and the user the operation was by, or nothing |
+| `from_parent`, `from_path` | of a `moved`: where it lay before |
+| `was_name`, `was_type` | of an `updated` that left another name or another type: those it had |
+| `atoms` | of a `removed`: how many atoms went |
+
+Each operation writes its row with one statement, and with one more takes away the row
+that it puts out of the last hundred thousand (`CHANGES_KEPT`): the record is bounded, and
+so is what a write does for it. It has no index but its key: `kernel.changes(after, limit)`
+reads the rows after a number in their order, and the newest number, each a search in the
+key. `changes` is one of the reads of a `kernel.reading`, and is refused inside
+`kernel.transaction` (`input.invalid`): there it would give numbers that are not there when
+the transaction is undone.
 
 Five indexes, all derived (ST3): one name among the children of one parent
 (`atom_ix_sibling`, which also lists children in the order of their names, and gives
@@ -244,7 +275,8 @@ To change what is stored: add an entry to `STEPS` and raise `FORMAT`. (A format 
 changes what a mark holds also gives the store a new `mark_key` in its steps.) Never edit a step
 that is on `main`; a test keeps the fingerprint of each. Then write a store with the Atom
 of the format before, put it in `src/kernel/fixtures/`, and add the format to the lists in
-`store.test.ts` and `kernel.test.ts`. To change an index: put it in `DERIVED` under a new
+`store.test.ts` and `kernel.test.ts`. The formats so far: 1 the table of atoms; 2 the count
+of an atom's changes, one atom to a urn, and the table `store`; 3 the table `change`. To change an index: put it in `DERIVED` under a new
 name and its old name in `RETIRED`; that is not a format.
 
 Opening a store goes in this order:

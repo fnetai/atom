@@ -3,6 +3,7 @@
 
 import { type Atom, AtomError, type Id } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
+import { writingAs } from "../asker";
 import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
 import { ALGORITHMS, madePasskey, relyingPartyOf } from "../passkeys";
 import { answer, type Handler } from "../serve";
@@ -77,7 +78,7 @@ export const addApp = (gate: Gate): Handler => async req => {
   if (ways?.totp !== true) throw new AtomError("sign_in.way_off");
   await proven(gate, req, asker.user, body);
   const secret = newTotpSecret();
-  kernel.transaction(() => keepPendingApp(kernel, gate.key, asker.user, secret));
+  writingAs(kernel, asker, () => keepPendingApp(kernel, gate.key, asker.user, secret));
   const name = kernel.reading(() => kernel.get(asker.user)!.name);
   const issuer = `Atom ${new URL(gate.origin).host}`;
   const uri = `otpauth://totp/${encodeURIComponent(`${issuer}:${name}`)}?secret=${base32(secret)}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
@@ -94,7 +95,7 @@ export const confirmOwnApp = (gate: Gate): Handler => async req => {
   const ways = kernel.reading(() => kernel.byUrn("settings/sign-in")?.doc.ways) as { totp?: unknown } | undefined;
   if (ways?.totp !== true) throw new AtomError("sign_in.way_off");
   const counted = countTry(gate, req, asker.user);
-  const codes = kernel.transaction(() => {
+  const codes = writingAs(kernel, asker, () => {
     const secret = pendingApp(kernel, gate.key, asker.user);
     if (secret === null) throw new AtomError("atom.not_found");
     const step = totpStep(secret, code, 0);
@@ -112,7 +113,7 @@ export const renewRecovery = (gate: Gate): Handler => async req => {
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
   if (kernel.reading(() => secondStepOf(kernel, asker.user)) === null) throw new AtomError("atom.not_found");
   await proven(gate, req, asker.user, body);
-  return answer({ recovery: kernel.transaction(() => newRecovery(kernel, asker.user)) });
+  return answer({ recovery: writingAs(kernel, asker, () => newRecovery(kernel, asker.user)) });
 };
 
 /** A21, A18, A27: one's app, with its recovery codes, or a passkey, removed with proof. */
@@ -127,7 +128,7 @@ export const removeOwnWay = (gate: Gate): Handler => async (req, { id }) => {
     keeps();
   });
   await proven(gate, req, asker.user, body);
-  return answer({ removed: kernel.transaction(() => {
+  return answer({ removed: writingAs(kernel, asker, () => {
     keeps();
     return removeWay(kernel, asker.user, id!);
   }) });
@@ -168,7 +169,7 @@ export const addPasskey = (gate: Gate): Handler => async req => {
   const entry = takeChallenge(gate, clientDataJSON);
   if (entry.purpose !== "add" || entry.user !== asker.user || entry.session !== asker.session) throw new AtomError("sign_in.refused");
   const made = await madePasskey({ clientDataJSON, attestationObject: bytesOf(response.attestationObject) }, gate.origin);
-  const kept = kernel.transaction(() => keepPasskey(kernel, asker.user, { ...made, label }));
+  const kept = writingAs(kernel, asker, () => keepPasskey(kernel, asker.user, { ...made, label }));
   return answer({ id: kept.id, kind: "passkey", name: label }, 201);
 };
 

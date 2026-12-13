@@ -2,7 +2,7 @@
 
 import { type Atom, AtomError, type Id, type JsonObject } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
-import type { Asker } from "../asker";
+import { writingAs, type Asker } from "../asker";
 import { readable } from "../atoms";
 import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
 import { answer, type Handler } from "../serve";
@@ -76,7 +76,7 @@ export const makeOwnToken = (gate: Gate): Handler => async req => {
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
   kernel.reading(() => tokenSpec(kernel, asker, body));
   await proven(gate, req, asker.user, body);
-  const { token, atom } = kernel.transaction(() => makeToken(kernel, asker.user, tokenSpec(kernel, asker, body)));
+  const { token, atom } = writingAs(kernel, asker, () => makeToken(kernel, asker.user, tokenSpec(kernel, asker, body)));
   return answer({ token, ...shownToken(atom) }, 201);
 };
 
@@ -84,7 +84,7 @@ export const makeOwnToken = (gate: Gate): Handler => async req => {
 export const endOneToken = (gate: Gate): Handler => (req, { id }) => {
   const { kernel } = gate;
   const asker = withSession(gate, req, true);
-  const count = kernel.transaction(() => {
+  const count = writingAs(kernel, asker, () => {
     const token = own(kernel, "tokens", TOKEN, asker.user, id!);
     if (token === null) throw new AtomError("atom.not_found");
     return endToken(kernel, token, "ended by its user") ? 1 : 0;

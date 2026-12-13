@@ -38,7 +38,7 @@ a hierarchy the user builds, and types, permissions and the system itself kept a
 | `what-is-atom.md` | the short definition, and the idea it is built on |
 | `how-is-atom-built.md` | Bun on its built-in modules, one repository, one process (and those of the flows it runs); where Flownet meets Atom; the old repositories as the reference |
 | `where-is-atom-today.md` | what exists, what does not, and the order it is built in |
-| `how-is-the-kernel-made.md` | the kernel: synchronous operations that are whole, two tables, a subtree as a range, permissions in a few searches, sealed marks, the format and how it changes, the measurements |
+| `how-is-the-kernel-made.md` | the kernel: synchronous operations that are whole, three tables, a subtree as a range, permissions in a few searches, sealed marks, the format and how it changes, the measurements |
 
 ## The contract
 
@@ -59,7 +59,7 @@ What Atom does, as rules. Each rule has an id, one sentence, and a test with the
 | `contract/the-gateway.md` | addresses as atoms: hosts, a path as the place of an atom, serving the files of a version out of its archive, redirects, who may open and who answers for an address (GW1 to GW16); the first part of step 5, built |
 | `contract/the-flows-atom-runs.md` | an address that runs a flow: one file of a version, in a process of its own; a version runs only when an administrator said so (F1 to F14); the second part of step 5, built |
 | `contract/the-triggers.md` | a trigger: an atom that says when Atom runs a flow by itself, every so many seconds, once whichever Atom sees it (TR1 to TR14); the third part of step 5, built |
-| `contract/the-record-of-changes.md` | what changed, kept by the store: one change for each operation, numbered, without what the atom holds, the last hundred thousand, read by the administrators (C1 to C9); the first part of step 6, designed and not built |
+| `contract/the-record-of-changes.md` | what changed, kept by the store: one change for each operation, numbered, with who asked and without what the atom holds, the last hundred thousand, read by the administrators (C1 to C9); the first part of step 6, built |
 | `contract/failures.md` | the names of the failures |
 | `contract/open-questions.md` | what is not decided |
 

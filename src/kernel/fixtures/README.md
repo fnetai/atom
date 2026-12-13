@@ -6,9 +6,11 @@ by the Atom of that time, and `../store.test.ts` opens a copy of each with the A
 | File | Format | Written by | Holds |
 | --- | --- | --- | --- |
 | `format-1.sqlite` | 1 | commit `1784132` | 121 atoms: the seed (116), and a root folder `notes` that holds the atoms `first` and `second` and the folder `inner` with the atom `leaf`. `first` and `second` both carry the urn `note/first`, which format 1 allowed |
+| `format-2.sqlite` | 2 | commit `05f2aec` | 153 atoms: the seed (150), and a root folder `notes` that holds the atoms `first` (changed once, with the urn `note/first`) and `leaf` (moved there out of a folder `inner`, which was then removed). It has the fingerprint of a key that never was (`a-fingerprint-of-no-key`), and the key of its own marks, which seals nothing but the marks of this file's pages. It has no record of changes: that came with format 3 |
 
 A fixture is never written again. A new format gets a new file, made by the Atom that
-writes that format, with a script like this one (run in a checkout of that commit):
+writes that format, with a script like this one (run in a checkout of that commit; the one
+of format 2 also moved `leaf`, removed `inner` and gave the store a fingerprint):
 
 ```ts
 // Run with the kernel of the commit that wrote format 1 (1784132): it makes the fixture

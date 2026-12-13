@@ -48,7 +48,7 @@ export async function proven(gate: Gate, req: Request, user: Id, body: JsonObjec
   // A27, A21: for a user with a second step, the proof is what signs it in: the step too.
   if (kernel.reading(() => secondStepOf(kernel, user)) !== null) {
     const code = typeof body.code === "string" ? body.code : "";
-    if (kernel.transaction(() => takeStep(kernel, gate.key, user, code)) === null) throw new AtomError("sign_in.again");
+    if (kernel.transaction(() => takeStep(kernel, gate.key, user, code), user) === null) throw new AtomError("sign_in.again");
   }
   gate.names.clear(byUser);
   gate.addresses.succeeded(byAddress);
@@ -103,7 +103,7 @@ export const proveWithPasskey = (gate: Gate): Handler => async req => {
     const passkey = kernel.get(found.passkey.id);
     if (passkey === null || passkey.parent_id !== found.passkey.parent_id) throw new AtomError("sign_in.refused");
     passkeyUsed(kernel, passkey, counter);
-  });
+  }, asker.user);
   counted();
   const given = newProof(gate, asker.user, asker.session!);
   return answer({ proof: given.proof, until: iso(given.until) });

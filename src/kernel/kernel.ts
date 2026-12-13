@@ -205,6 +205,8 @@ export class Kernel {
   #readings = 0;
   /** How deep in operations that write, and in transactions, the kernel is: `changes` there is refused. C7. */
   #writings = 0;
+  /** C3: the user the transaction that is on its way was said to be by, for the operations in it that say none. */
+  #by: string | null = null;
   /** C6: how many changes the record keeps. */
   readonly #remembers: number;
 
@@ -307,18 +309,25 @@ export class Kernel {
   /**
    * Runs several operations as one: either all of them hold or none. One inside another
    * is whole in itself: when it fails and the outer one goes on, nothing of it stays.
+   * C3: with `by`, the operations in it that say no user are by that one, those of a
+   * transaction inside it too, unless it says another.
    */
-  transaction<T>(work: () => T): T {
+  transaction<T>(work: () => T, by?: Id): T {
     // What the work itself throws is the caller's, and leaves as it came. The failures
     // of the operations inside it have their names already.
     let theirs: { error: unknown } | null = null;
     try {
       return this.#writing(() => {
+        const said = textOrNothing(by, "by");
+        const before = this.#by;
+        if (said !== null) this.#by = said;
         try {
           return work();
         } catch (error) {
           if (!(error instanceof AtomError)) theirs = { error };
           throw error;
+        } finally {
+          this.#by = before;
         }
       });
     } catch (error) {
@@ -355,7 +364,7 @@ export class Kernel {
       const said = readDoc(atom.doc);
       const config = readConfig(atom.config);
       const urn = readUrn(atom.urn);
-      const maker = textOrNothing(by, "by");
+      const maker = textOrNothing(by, "by") ?? this.#by;
 
       let parent: Place | null = null;
       if (parent_id !== null) {
@@ -457,7 +466,7 @@ export class Kernel {
       const given: { doc?: unknown; config?: unknown; urn?: unknown; expecting?: unknown } = change;
       const { doc, config: newConfig, urn: newUrn } = given;
       const expecting = readExpecting(given.expecting);
-      const maker = textOrNothing(by, "by");
+      const maker = textOrNothing(by, "by") ?? this.#by;
       const row = this.#existing(text(id, "id"));
       if (expecting !== null && expecting !== row.revision) throw new AtomError("atom.changed", id);
 
@@ -502,7 +511,7 @@ export class Kernel {
   move(id: Id, parent_id: Id | null, by?: Id): Atom {
     return this.#writing(() => {
       const to = textOrNull(parent_id, "parent_id");
-      const maker = textOrNothing(by, "by");
+      const maker = textOrNothing(by, "by") ?? this.#by;
       const row = this.#existing(text(id, "id"));
       const { lower, upper } = below(row.path);
 
@@ -541,7 +550,7 @@ export class Kernel {
 
   remove(id: Id, by?: Id): number {
     return this.#writing(() => {
-      const maker = textOrNothing(by, "by");
+      const maker = textOrNothing(by, "by") ?? this.#by;
       const row = this.#existing(text(id, "id"));
       const { lower, upper } = below(row.path);
       // P17: what a permission is read from does not go, nor anything it lies in.

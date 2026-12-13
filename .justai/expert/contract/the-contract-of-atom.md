@@ -78,7 +78,7 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | [The gateway](the-gateway.md) | GW1 to GW16 | `src/server/gateway.test.ts` for GW1, GW2, GW5, GW6, GW8, GW16, what GW9, GW10 and GW13 ask of a write, and the seed of GW7; `src/server/gateway-answers.test.ts` for GW3, GW4, GW7, GW13 and GW15's order as far as a redirect; `src/server/gateway-files.test.ts` for what GW9 asks at a request, GW10 to GW12, GW14, the rest of GW15 and what a covered path means for files (GW4) |
 | [The flows Atom runs](the-flows-atom-runs.md) | F1 to F14 | `src/server/flows.test.ts` for F1 to F4, what F13 says of `served` and the permission of F14; `src/server/flows-run.test.ts` for F5 to F12, the order of F13 and the settings of F14 |
 | [The triggers](the-triggers.md) | TR1 to TR14 | `src/server/triggers.test.ts` |
-| [The record of changes](the-record-of-changes.md) | C1 to C9 | designed, not built: no test yet |
+| [The record of changes](the-record-of-changes.md) | C1 to C9 | `contract/rules/changes.ts` for C2, C4, and what the `Model` shows of C1, C3, C5 and C7; `src/kernel/store.test.ts` for a transaction (C1, C3, C7), several Atoms (C5), a record that has forgotten (C6, C7) and the format (C9); `src/server/changes-read.test.ts` for C8 and who the server's writes are by (C3) |
 | [Failures](failures.md) | | |
 | [Open](open-questions.md) | what is not decided | |
 

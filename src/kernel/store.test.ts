@@ -1281,6 +1281,51 @@ describe("kernel: store", () => {
     kernel.close();
   });
 
+  test("C3 a transaction says who the operations in it are by, where they say none", () => {
+    const kernel = Kernel.open();
+    const by = () => kernel.changes().changes.map(change => [change.name, change.kind, change.by]);
+
+    const a = kernel.transaction(() => {
+      const made = atomNamed(kernel, "a");
+      // one that says a user is by that one
+      kernel.update(made.id, { config: { n: 1 } }, "another");
+      // a transaction inside it is by the same, unless it says another; and after that one, by the same again
+      kernel.transaction(() => kernel.update(made.id, { config: { n: 2 } }));
+      kernel.transaction(() => kernel.update(made.id, { config: { n: 3 } }), "a-third");
+      kernel.move(made.id, null);
+      return made;
+    }, "the-asker");
+    // R10: and the atom names who wrote it, as its change does
+    expect([a.created_by, kernel.get(a.id)!.updated_by]).toEqual(["the-asker", "the-asker"]);
+    // after it, an operation that says none is by nobody; so is one in a transaction that says none
+    atomNamed(kernel, "b");
+    kernel.transaction(() => kernel.remove(a.id));
+    // one that was undone leaves nobody behind either
+    expect(() =>
+      kernel.transaction(() => {
+        throw new Error("undone");
+      }, "the-undone"),
+    ).toThrow("undone");
+    atomNamed(kernel, "c");
+    kernel.transaction(() => kernel.remove(kernel.child(null, "c")!.id), "the-asker");
+
+    expect(by()).toEqual([
+      ["a", "created", "the-asker"],
+      ["a", "updated", "another"],
+      ["a", "updated", "the-asker"],
+      ["a", "updated", "a-third"],
+      ["a", "moved", "the-asker"],
+      ["b", "created", null],
+      ["a", "removed", null],
+      ["c", "created", null],
+      ["c", "removed", "the-asker"],
+    ]);
+    // who it is by is text, as the user of an operation is
+    expect(codeOf(() => kernel.transaction(() => undefined, "" as string))).toBe("input.invalid");
+    expect(codeOf(() => kernel.transaction(() => undefined, 7 as unknown as string))).toBe("input.invalid");
+    kernel.close();
+  });
+
   test("C5 with several Atoms writing one store, the numbers follow one another and no change appears behind a reader", async () => {
     const file = newFile();
     const kernel = Kernel.open(file);

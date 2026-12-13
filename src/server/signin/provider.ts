@@ -186,7 +186,8 @@ export const backFromProvider = (gate: Gate): Handler => async (req, { id }) => 
       const linked = linkedUser(kernel, issuer, claims.sub);
       if (linked !== null && linked.id !== link.user) throw new AtomError("sign_in.refused");
       if (linked === null) keepLink(kernel, link.user, provider, issuer, claims.sub, email);
-    });
+      // C3: the link is by the user who asked for it in a session, though this request reads none.
+    }, link.user);
     gate.addresses.succeeded(byAddress);
     return redirect(`${gate.origin}/`, [clear]);
   }

@@ -21,8 +21,8 @@ summary: |
   runs the flow in a process of its file. The third, triggers
   (`contract/the-triggers.md`: a flow run by a time), is built too: step 5 is done. Step 6,
   orchestration, has begun, in three parts: the store keeping what changed
-  (`contract/the-record-of-changes.md`, designed and not built), a flow run by a change, and
-  a run that waits and goes on after a restart (neither designed yet); then the interface.
+  (`contract/the-record-of-changes.md`, built), a flow run by a change, and a run that waits
+  and goes on after a restart (neither designed yet); then the interface.
 
 queries:
   # Questions
@@ -41,6 +41,7 @@ queries:
   - "Can a flow run when an atom changes?"
   - "Has step 6 of Atom begun?"
   - "Does Atom keep a record of what changed yet?"
+  - "Is the record of changes built?"
   - "Can a run of a flow wait for a signal yet?"
   - "Is step 2 of Atom done?"
   - "Can I publish a version to Atom yet?"
@@ -82,7 +83,7 @@ queries:
 | | Today |
 | --- | --- |
 | The contract: record, hierarchy, permissions, snapshot, types, as rules with tests | exists: 63 rules; the 29 taken from the old Atom pass against it |
-| The seed: the atoms every Atom starts with (`seed/system.yaml`) | exists: taken from the old Atom, with what step 2 rests on (the folders and settings of signing in) and what step 4 does (the root of the registry, its types, `role/publisher`, the folders of uploads and archives) and what step 5 begins with (the root of the gateway, its types, `address.open` and `role/visitor`), and without the old layouts of the registry and of the gateway |
+| The seed: the atoms every Atom starts with (`seed/system.yaml`) | exists: taken from the old Atom, with what step 2 rests on (the folders and settings of signing in) and what step 4 does (the root of the registry, its types, `role/publisher`, the folders of uploads and archives) and what step 5 begins with (the root of the gateway, its types, `address.open` and `role/visitor`) and what step 6 begins with (the permission `changes.read`), and without the old layouts of the registry and of the gateway |
 | The oracle: the old Atom, to ask what it did | exists |
 | The kernel: atoms, hierarchy, move, the seed, permissions, on a store in the process (`src/kernel/`) | exists; all 63 rules pass on it, on macOS and on Linux, and the targets are met with a million atoms (`how-is-the-kernel-made.md`) |
 | The server: start settings, the key of the installation, where it listens and whom it answers, `/health` (`src/server/`) | exists: A37, A40, A41, A45, A47, A52, W5, W13, W19 and W22 pass on it, and A42 and A43 as far as the server alone goes (the rest in the rows of sign-in below), on macOS and on Linux (`how-do-i-start-atom.md`) |
@@ -107,7 +108,7 @@ queries:
 | Running a flow, tried: the Flownet CLI 1.39.0 publishing four projects with the one file it builds for Atom, let run and asked at their addresses, one from its own page in Chrome | done on 2026-12-13, from the CLI's side (`contract/the-flows-atom-runs.md`, "Tried with the Flownet CLI") |
 | Triggers, tried: the Flownet CLI 1.40.0 publishing a flow project whose flow writes down what it was run with, five triggers for every minute, and what `firing` said of each | done on 2026-12-13, from the CLI's side (`contract/the-triggers.md`, "Tried with the Flownet CLI") |
 | Atom built as one program (`bun build --compile`) | not yet: such a program does not start, as the seed is read from a file beside the code (`seed/system.yaml`); tried on 2026-12-13 with Bun 1.4.5. What a flow's process needs of it is there: the caller is inside the program, and `bun`'s own flags reach it (F5) |
-| The record of changes: one change for each operation that makes, changes, moves or removes an atom, numbered by the store, the last hundred thousand kept, read by the administrators | designed (`contract/the-record-of-changes.md`, C1 to C9); not built |
+| The record of changes: one change for each operation that makes, changes, moves or removes an atom, numbered by the store, with who asked, the last hundred thousand kept, read by the administrators; format 3 of the store (`src/kernel/`, `src/server/record/`; the permission `changes.read` in the seed) | exists (`contract/the-record-of-changes.md`, C1 to C9); tried by hand on this machine on 2026-12-13, with the commands of "Trying the record of changes" in `how-do-i-start-atom.md` |
 | A flow run by a change; a run of a flow that waits and goes on after a restart | not designed yet |
 | Everything after | not yet |
 
@@ -120,7 +121,7 @@ queries:
 | 3. Types (done) | a type makes its atoms keep its rules | an atom that breaks them is refused |
 | 4. Registry (done) | publishing and reading versions, keeping their files | the Flownet CLI publishes into Atom |
 | 5. Gateway and hosting (done) | addresses served by atoms; flows run by Atom, each file in a process of its own; triggers. In three parts: the gateway (hosts, addresses, the files of a version, redirects: built, `contract/the-gateway.md`), running a flow at an address (built, `contract/the-flows-atom-runs.md`), triggers (a flow run by a time: built, `contract/the-triggers.md`) | a published flow opens at an address |
-| 6. Orchestration (begun) | a run of a flow, where it waits and the signal it got, as atoms; what changed, kept by the store, and with it a flow run by a change. In three parts: the record of changes (designed, `contract/the-record-of-changes.md`), a flow run by a change, a run that waits (neither designed yet) | a run goes on after a restart |
+| 6. Orchestration (begun) | a run of a flow, where it waits and the signal it got, as atoms; what changed, kept by the store, and with it a flow run by a change. In three parts: the record of changes (built, `contract/the-record-of-changes.md`), a flow run by a change, a run that waits (neither designed yet) | a run goes on after a restart |
 | 7. Interface | a shell; the rest is small applications made with Flownet | |
 
 Beside these, with no fixed place in the order yet:

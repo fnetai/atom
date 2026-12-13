@@ -39,7 +39,7 @@ export const signOut = (gate: Gate): Handler => async req => {
   kernel.transaction(() => {
     const session = kernel.byUrn(`session/${asker.session}`);
     if (session !== null) endSession(kernel, session, "signed out");
-  });
+  }, asker.user);
   return answer({ signed_out: true }, 200, { "Set-Cookie": cleared(gate.cookie) });
 };
 

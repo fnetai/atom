@@ -436,8 +436,12 @@ describe("server: OpenID providers", () => {
 
   test("A23 A24 a linked identity signs in: a session made by the provider, a 303 to Atom's origin, the browser's cookie cleared", async () => {
     const session = await signIn("linked@atom.test");
+    const before = kernel.changes(Number.MAX_SAFE_INTEGER).last;
     const linked = await link(session, { sub: "linked-subject", email: "linked@atom.test", email_verified: true });
     expect(linked.status).toBe(303);
+    // C3 (the-record-of-changes.md): the link says the user who asked for it in a session, though it is written at the provider's return, which reads none.
+    const link_ = kernel.changes(before, 1000).changes.filter(change => change.kind === "created" && change.name.startsWith("idp-"));
+    expect(link_.map(change => change.by)).toEqual([ids["linked@atom.test"]!]);
     expect(linked.location).toBe(`${atom.origin}/`);
     // Linking makes no session.
     expect(linked.cookies.some(c => c.startsWith(sessionCookie()))).toBe(false);
