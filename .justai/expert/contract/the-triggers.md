@@ -1,0 +1,191 @@
+---
+tags:
+  - atom
+  - contract
+  - triggers
+  - flows
+  - hosting
+  - flownet
+
+summary: |
+  The third of the three parts of step 5: a trigger is an atom that says when Atom runs a
+  flow by itself, without a request. It says what runs as an address does (a flow of a
+  version an administrator let run) and when: every so many seconds, counted from the epoch.
+  It fires once for each time that is due, whichever Atom on the store sees it, decided in
+  the store at that moment; what was missed while no Atom ran is not made up; and what the
+  last firing of each trigger came to is kept and can be asked. Written by an administrator
+  alone, as an address that runs a flow is. Rules TR1 to TR14: designed, not built. A flow
+  run by a change of an atom is not here: it comes when the store keeps what changed, with
+  step 6.
+
+queries:
+  # Questions
+  - "Can Atom run a flow on a schedule?"
+  - "How do I run a flow every hour?"
+  - "How do I run a flow every night?"
+  - "Does Atom have cron?"
+  - "Does a trigger run twice when two Atoms share a store?"
+  - "What happens to a schedule while Atom is down?"
+  - "How do I see whether a scheduled flow ran, and what it came to?"
+  - "Can a flow be run when an atom changes?"
+  - "Who may make a trigger?"
+  - "What is a flow given when a trigger runs it?"
+  - "How do I stop a trigger without removing it?"
+  - "Are triggers built?"
+  - "Can a trigger run at 3 am local time?"
+  - "Why did my trigger fire early, or twice?"
+  - "Does a failed scheduled flow run again?"
+  - "Can I run a trigger now, by hand?"
+  - "Is what I put in a trigger's params secret?"
+  - "What happens to what a token wrote when the token is ended?"
+
+  # Noun/keyword phrases
+  - "trigger atom every at"
+  - "triggers root"
+  - "GET /api/v1/triggers/<id>/firing"
+  - "firings folder"
+  - "time zone"
+  - "retry"
+  - "trigger.refused"
+  - "context.trigger"
+  - "scheduled job"
+  - "cron job"
+  - "timer"
+
+  # Imperative/task forms
+  - "Run a flow every five minutes"
+  - "Run a flow daily at three in the morning"
+
+  # Symptoms
+  - "my trigger did not fire"
+  - "my scheduled job did not run"
+  - "400 trigger.refused"
+  - "my scheduled flow ran late after a restart"
+---
+
+# The triggers
+
+An address runs a flow when a request comes (`the-flows-atom-runs.md`). A trigger runs one
+when a time comes. Nothing of it is built: the rules below are what will be.
+
+```text
+registry
+  @acme
+    shop
+      1.0.2
+      runs:1.0.2                an administrator said: of this version, the flows quote and reindex
+triggers
+  nightly                       a trigger an administrator wrote:
+                                the flow "reindex" of @acme/shop, ^1.0.0, every 86400 seconds at 10800
+```
+
+`nightly` runs the flow `reindex` of the newest `1.x` of `@acme/shop` that may run, once a
+day at 03:00 UTC, with the params its doc says, whichever Atom on the store is there to see
+that time come.
+
+The words are those of `the-flows-atom-runs.md`: an **entry**, a **file**, a **flow**, a
+**run**, the **process** of a file. A **trigger** is an atom of the type `trigger`, or of one
+that extends it (T2). A time is **due** when it is one of the trigger's times (TR3) and has
+come. A **firing** is what Atom does for one time that is due: it **claims** the time in the
+store, and then runs the flow, or finds that nothing may run. The trigger's **record** is
+what Atom keeps of its last firing (TR9). An Atom **reads** the triggers (every ten
+seconds) and **looks** whether one of them is due (every second). The **epoch** is
+1970-01-01T00:00:00Z.
+
+## What is decided, and why
+
+| | Why |
+| --- | --- |
+| **A trigger says what runs as an address says it.** | One way to say a flow of a version, one way to find the version that may run (F4), one process for a file whoever asks for it (F5). What an administrator let run is run by a request or by a time; nothing else is trusted for either. |
+| **When is a number of seconds, counted from the epoch.** | The times a trigger is due are then the same for every Atom that reads it, with nothing kept to know them: `at + k × every`. No time zone, no day of a month, no cron: each is a way to be wrong twice a year, and comes when it is asked for (below). |
+| **A firing is claimed in the store, and decided there.** | Several Atoms may run on one store (`the-store-and-its-upgrades.md`). The store is the one thing they share: the one that writes first that a time was fired, fires it. And what is fired is decided from the trigger as the store has it in that moment, not from what an Atom read of it some seconds before: tried with two Atoms that had read two versions of one trigger, each undid what the other kept of it at every look, and nothing fired. |
+| **Clocks that disagree stop a trigger; they never make it fire more.** | A time is an Atom's own clock's. Letting an Atom fire past a record that another clock wrote was tried, with two clocks two minutes apart: each wrote over the other at every look, and the trigger fired every second. So a record is never moved back, and what waits for a clock to catch up says so. A store that is a server of its own has a clock of its own, which claims and writes will take then. |
+| **What was missed is not made up.** | A trigger that should have run every minute for an hour that no Atom was there is not run sixty times when one comes back: that is a flood of what nobody waits for. It is run once, for the time that was due last. |
+| **A trigger begins when it is written.** | Its times are fired from the one after it was last written. Nothing has to be kept to know when a trigger is new or was changed: the atom says when it was written (R10), and Atom itself never writes it. |
+| **A run by a change of an atom is not here.** | Atom keeps what an atom is, not what happened to it: an atom that is removed leaves nothing to say so, and another Atom on the same store hears of no change at all. Running a flow for a change takes the store keeping what changed, which a run that waits for a signal takes too: step 6. A webhook is an address that runs a flow: it is there (F7). |
+
+## The rules
+
+### What a trigger is
+
+| Rule | |
+| --- | --- |
+| TR1 | **A trigger is an atom under `triggers`.** The root `triggers` (urn `triggers`, of the type `triggers`) holds triggers and nothing else; a trigger lies nowhere else (T6), and holds nothing. The root is the seed's, kept as `gateway` is (GW16, W17): not removed, moved, renamed or given another type. A trigger's doc says what runs (`runs`, TR2) and when (`every`, `at`, TR3), and may say `off: true`, which keeps it and fires nothing; what else it says is its writer's own and means nothing to Atom. The type `trigger` says that there are at most 1,000 of it (T7): one more is `400 type.refused`, as T7 answers. |
+| TR2 | **What it runs is said as an address says it.** `runs: { of, version?, flow?, params? }` and nothing else in it. `of`, `version` and `flow` are as F1 says them: a name, a version or a range (`*` when not said), and the name of a flow (`main` when not said). `params` is a JSON object, `{}` when it is not said, of at most 64 KiB as JSON writes it (the bytes of `JSON.stringify` of it, in UTF-8): it is what the flow is run with, each time. It is no secret: whoever may get the trigger reads it, and a snapshot carries it. Anything else is `400 trigger.refused` with its `field` (`runs`, `runs.of`, `runs.version`, `runs.flow`, `runs.params`). |
+| TR3 | **When is every so many seconds, counted from the epoch.** `every` is a whole number of seconds from 60 to 604,800 (a week). `at` is a whole number of seconds from 0 to less than `every`, 0 when it is not said. The trigger's times are `at + k × every` seconds after the epoch, for every whole `k`: `every: 3600` is on the hour; `every: 86400, at: 10800` is each day at 03:00 UTC. `off` is `true` or `false`. Anything else is `400 trigger.refused` with `field` (`every`, `at`, `off`). The times are the same for every Atom that reads the trigger, and move with nothing: not with when it was written, nor with when it last ran. |
+| TR4 | **An administrator writes it.** A request about atoms that leaves a trigger (making it, changing any part of it, `off` too, changing its type into a trigger's, moving or renaming it) is asked TR2 and TR3 of the atom as the request leaves it, where GW6 is asked of an address: after the permissions on the atom and what the types ask (W2, T12). Then it is asked of a member of the administrators and of nobody else, whatever is granted: in a session, or by a token of such a member that names `flow.run`; anyone else is `403 permission.denied`, asked before anything of the entry, as F1 asks it. Last it is asked what GW9 asks: `atom.get` on the entry, else `400 trigger.refused` with `field: "runs.of"`, an entry that is not there and one that may not be got alike. Removing a trigger is asked as removing any atom is (`atom.delete`): it stops a firing and starts none. Atom itself never writes a trigger: who wrote it last (R10) is always the administrator who did. |
+
+### A firing
+
+| Rule | |
+| --- | --- |
+| TR5 | **A trigger fires once for each time that is due, whichever Atom sees it.** Each Atom reads the triggers every ten seconds, and looks every second whether one of those it read may be due. What is fired is decided in the store, in one transaction for all that an Atom finds due at one look: the trigger is read again as the store has it then, and its time is claimed by writing its record, before anything is run. The record is written as R12 says a change is that expects the one before it: where another Atom wrote it meanwhile, or made it first, the write is refused, alone among the claims of that look, and that is no failure: the other Atom fired the time. So of several Atoms on one store one fires a time. A claim the store could not take in time (`store.busy`) is tried at the next look, while that time is still the one to fire. A time is claimed by an Atom's own clock, and a record is never moved back: where the record says a time after an Atom's own now, that Atom fires nothing for that trigger until its clock has passed it, and where that time is more than one of the trigger's periods (`every`) ahead it says so in the log, once for that trigger. So clocks that disagree stop a trigger and say so; they never make it fire more. While the store is a file, the Atoms on it are on one machine and read one clock. |
+| TR6 | **The time that is fired is the latest that is due, after the trigger was last written.** At a look, a trigger's time is the latest of its times that is not after now. It is fired where the trigger is not `off`, was last written before that time (`updated_at`, R10, to the millisecond: one written in the very moment of its time is not before it), and its record says no later or equal time. So what was missed is not made up: where no Atom ran, or none saw a time, the latest is fired when one sees it, late, once, and the times before it are passed over. And a trigger begins when it is written: making one, changing any part of it, renaming it, or switching it on again fires nothing for a time that had come before; its first firing is the next of its times. A trigger that says it was written after an Atom's own now was written by another clock, or by many writes in one moment (R10 moves that time forward at each): it fires nothing until that Atom's clock has passed it, which is said in the log once where it is more than a period ahead; removing it and making it anew begins it by the clock of the Atom that is asked. |
+| TR7 | **At each firing it is asked again what may run.** In the transaction that claims the time, as F1 and F4 ask it of an address at each request: the user who wrote the trigger last (R10) is a member of the administrators still, on, and may get the entry (`writer`); the version is the one F4 gives: the highest that satisfies and may run, and nothing where that one is taken back (`version`); the flow is one its `runs` says (`flow`). Where it is not so, the time is claimed and nothing is run; the record says which (TR9). And as F6 says of a request, all of it is asked again before a process is started and once the file loaded, and of the trigger too: where the trigger is no more there, is `off`, or was changed since the claim (it counts its changes, R12), nothing is run (`trigger`); where one of the three above is no more so, that one is said. |
+| TR8 | **A firing is a run, as a request's is.** In the process of the version's file (F5), which addresses that run flows of it share; one `new Engine(context)` and one `flow(name).run(params)`, with the `params` the trigger said when its time was claimed. `context` holds `trigger`: `{ id, name, due }`, `due` the time that was claimed, as text (`2026-12-13T03:00:00.000Z`), by which a flow can tell a firing it has seen; and `signal` (F10); and no `request`. The run has the time of F10 and its place among the sixteen of F11. The firings of one look are started one after another, none waiting for another's run. Where the process has no place for it, is not started again yet, or its file cannot be unpacked now, the firing runs nothing, and is not tried again: the next is the next time that is due. What the run returns is thrown away. |
+| TR9 | **A trigger has one record: what its last firing came to.** It lies in the folder `firings`, Atom's own, which no request about atoms reaches (W14): one atom for each trigger that fired, named by the trigger's id. It says `due`, the time that was claimed; `began`, when; `took`, how many milliseconds the firing took, or `null` while its run is on its way; and `came`, what it came to: `running`; `returned` (a value, or nothing: F9's `200` and `204`); `refused`, then with the `status` and the `name` the flow's failure said (F9); `failed`; `timeout`; `unloadable` (the file does not load, its process is not started again yet, or it has no flow of that name: F9, F11); `busy` (no place in the process or among the processes, or its file could not be unpacked then: F6, F11, GW12); or `nothing`, then with `why`: `writer`, `version`, `flow` or `trigger` (TR7). It is written when the time is claimed and again when the run ended, the second time as a change that expects the record as the claim left it (R12): a run that outlasted the next time, or whose record is gone, writes nothing. The firings before the last are not kept. A record whose trigger is no more there is removed by whichever Atom next reads the triggers, each in a transaction that asks again that its trigger is not there. |
+| TR10 | **What the last firing came to can be asked.** `GET /api/v1/triggers/<id>/firing` is a request of the API (W1), asked as any is: it answers `{ trigger: { id }, off, next, last }` to who may get the trigger (`atom.get`); an id that names no trigger, and a trigger that may not be got, are `404 atom.not_found` alike (W3). `next` is the next of its times after now, as text, or `null` where it will not fire: it is `off`, says what Atom cannot read, or is past the first 1,000 (TR11). `last` is the record as TR9 says it (`due`, `began`, `took`, `came`, and `status` and `name`, or `why`), the times as text, or `null` where it has none. To who may not get the entry, `last` says of a `refused` no `status` and no `name`, and of a `nothing` the `why` `entry` in the place of `writer`, `version` or `flow`: those tell of the entry's versions (as `served` does, F13). It fires nothing. |
+
+### What bounds it, and what it adds
+
+| Rule | |
+| --- | --- |
+| TR11 | **What Atom cannot read fires nothing, and what came another way fires as it says.** A trigger that reached the store past the requests about atoms (the kernel, a snapshot) and says a `runs`, an `every`, an `at` or an `off` that TR2 and TR3 do not take fires nothing, as an address that says a `serves` Atom cannot read serves nothing (GW6). One that can be read is fired as any other, answered for by whoever it says wrote it last: TR4 was not asked of it, and TR7 is. One that names nobody, as a trigger a snapshot made does, has no writer to answer for it and runs nothing (`writer`) until an administrator writes it. Where more than 1,000 triggers lie under `triggers`, the first 1,000 in the order of their names are read, and the others fire nothing. |
+| TR12 | **What a trigger costs is bounded by what bounds a run.** A firing takes a place as a request's run does: at most sixteen runs in a process (F11), at most as many processes as the settings say (F6); a firing that finds none is `busy`. Reading the triggers reads at most 1,000 atoms every ten seconds; a look claims what is due in one transaction, in which an entry that several of those triggers name is read once; a trigger fires at most once a minute (TR3), and writes its record twice for it. What firings cost the addresses beside them is their writer's to weigh: a flow that never returns is ended with its process after the time of F10, and with it the runs that addresses had on their way in it; triggers that are due at one time take the places of a process that addresses share; and after Atom was stopped for long, every trigger that missed a time fires at once when it starts. |
+| TR13 | **Firing has no request behind it, and stops as Atom does.** It is the one thing Atom writes of its own accord. It begins when Atom has started, and ends before the store is closed: no claim is begun after Atom was told to stop, and a run that ends after it writes no record. Where the store has no `triggers` or no `firings`, nothing fires, and nothing is said of it. A store this Atom may not write (`store.too_new`, ST12) ends it, said once. A failure of Atom's own in it (`store.failed`; a process that cannot be started at all, F14) is logged once for as long as it lasts, not at every look, and the firing it struck is `failed`; what a flow came to is in the record and in no log (F14). |
+| TR14 | **The seed, the failure, and a store started before this.** The seed has the root `triggers`, the types `triggers` and `trigger` (which says 1,000, TR1), a grant list for the root that grants the administrators `role/owner` and nobody else anything, and the folder `firings`, kept and out of reach as `uploads` and `archives` are (W14, W17): no request about atoms reads or changes what is in it, and none gives it a grant list. The failure it adds is `trigger.refused` (`400`, with `field`). A store that a server started before the seed had these has no root and no such types: writing a trigger there is `400 type.unknown`, the request of TR10 is `404 atom.not_found`, and nothing fires. |
+
+## The failures it adds
+
+| Name | When | Status |
+| --- | --- | --- |
+| `trigger.refused` | a request about atoms that leaves a trigger with a `runs`, an `every`, an `at` or an `off` that is none, or that runs a flow of an entry that is not there or that the one who asks may not get; answered with `field` | 400 |
+
+And of the names there are: `permission.denied` (TR4), `type.refused` (one more trigger than
+1,000, TR1), `atom.kept` (the root and `firings`, TR1, TR14), `atom.not_found` (TR10),
+`type.unknown` (TR14).
+
+## What other rules gain
+
+With the part that builds it:
+
+- F7, F8, F9: a run by a trigger has no request: nothing of F7's path, query and body, of
+  F8, or of F9's answer is asked of it. `context` holds `trigger` in the place of `request`:
+  F7 says what `context` holds for a request, TR8 for a firing.
+- F6: a firing is a run asked of a process, and keeps it from being ended as idle.
+- F14, W5: a process that cannot be started for a firing is logged as one for a request is;
+  there is no request to answer `500`.
+- W1, W2: the API has one more request (`…/firing`); what is asked of a trigger as a request
+  about atoms leaves it has its place where GW6's is.
+- W14, W17: `firings` is one more folder no request about atoms reaches; `triggers` and
+  `firings` are kept.
+- T6, T7, T11: a trigger lies under `triggers` alone; its type says a count; the two types
+  are Atom's own.
+- A33, P8: `flow.run` is also what a token names to write a trigger.
+- `how-is-atom-built.md`: a trigger is fired by Atom itself, in each Atom's own process,
+  with no service beside it.
+
+## What is not here
+
+| | Why not |
+| --- | --- |
+| A flow run by a change of an atom | Atom keeps what an atom is, not what happened to it (above). It comes with the store keeping what changed: step 6, which needs it for a run that waits. |
+| A time said as a calendar says it: a day of a week or a month, a time zone, cron | A number of seconds from the epoch is the same for every Atom and every reader. A calendar's time comes when one is asked for that seconds do not say: the first of a month, a local hour through a change of clocks. |
+| Every firing kept, and what each returned | The last of each is kept, to see whether a trigger works. A run as an atom, with what it was given and what it returned, is step 6. |
+| A firing tried again | A firing that found no place, or whose flow failed, is over: the next is the next time that is due. Trying again is the flow's own to ask for, with what step 6 brings. |
+| Firing more often than once a minute | A flow that is to run all the time is a process of its own, which Atom does not keep: what it starts lives as long as a run is asked of it (F6). |
+| Triggers written by others than the administrators | As an address that runs a flow (F1): it comes with the wall. |
+| A trigger that fires though clocks disagree | TR5 and TR6: it waits, and says so. One clock for all that write a store comes with a store that has one. |
+| What a token wrote, taken back with the token | A trigger, an address that runs a flow and a `runs` are their writer's: the user is asked again each time (TR7, F1, F4), and not the token it wrote them with. Ending a token that was lost ends nothing it wrote: that is found by who wrote it and when (R10), and taken back by hand, or all at once by switching the user off. Saying which token wrote an atom comes with the record of what changed (step 6). |
+| A secret for a trigger | `params` is read by whoever may get the trigger (TR2). As for an address: handing a flow what it may know from atoms that are sealed comes with it being asked for. |
+| A limit on how many firings begin at one time | The places of a process and the number of processes bound it (TR12); a firing that finds none is `busy`, and is over. Spreading what is due at one time comes when many triggers are written for the same second and that hurts. |
+| A trigger for each user, run as that user | A flow is run with nothing of who asks (F7); a trigger has nobody who asks. |
+| A trigger fired by hand | Asking an address that runs the same flow does that (F7). |
+
+## Related
+
+- `the-flows-atom-runs.md`: what may run (F1 to F4), the process and a run (F5 to F12)
+- `the-gateway.md`: addresses, which are how a request runs a flow; a webhook is one
+- `the-registry.md`: versions and the marks beside them (G15)
+- `the-store-and-its-upgrades.md`: several Atoms on one store
+- `open-questions.md`: what is not decided

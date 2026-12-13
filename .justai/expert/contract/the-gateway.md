@@ -16,7 +16,7 @@ summary: |
   and serves no more than who last wrote it may get. Rules GW1 to GW16, the first of the
   three parts of step 5, built: a page packed for npm, published into the registry, opens in
   a browser at an address. Of the two parts after it, running a flow at an address
-  (`the-flows-atom-runs.md`) is built too, and triggers are not designed.
+  (`the-flows-atom-runs.md`) is built too, and triggers are designed (`the-triggers.md`).
 
 queries:
   # Questions
@@ -119,8 +119,8 @@ process that serves it is called Atom.
 Step 5 has three parts. This document is the first, the gateway: hosts, addresses, the files
 of a version and redirects. It is what "a published flow opens at an address" needs: a
 version's doc names the page of its build (`entries.app`, `the-registry.md`), which is files
-with nothing to install. The second part runs a flow at an address, the third fires one by a
-trigger; what is decided of them so far is at the
+with nothing to install. The second part runs a flow at an address (`the-flows-atom-runs.md`), the third fires one by a
+trigger (`the-triggers.md`); what was decided of them here is at the
 [end](#the-two-parts-of-step-5-after-this-one).
 
 ## What one does
@@ -346,13 +346,13 @@ store (`open-questions.md`): a host cannot be made there (its type is not there,
 
 ## The two parts of step 5 after this one
 
-Running a flow is in `the-flows-atom-runs.md`, and built; triggers are not designed. What was
+Running a flow is in `the-flows-atom-runs.md`, and built; triggers are in `the-triggers.md`, designed and not built. What was
 decided here, because this part is shaped by it:
 
 | Part | Decided so far |
 | --- | --- |
 | Running a flow at an address | A third thing an address serves (`serves: { flow }`, GW6): a request there runs a flow of a version and is answered with what it returns. Code that Atom runs is Atom: a worker is no wall, and neither is a process of the same account. What followed from it is in `the-flows-atom-runs.md`: a version runs only when an administrator said so, and what is run is one file of the archive that imports nothing but what Bun has, as Atom installs nothing. |
-| Triggers | A flow run by a time or by a change, said by atoms; a webhook is an address that runs a flow. |
+| Triggers | A flow run by a time, said by an atom (`the-triggers.md`); a webhook is an address that runs a flow. A flow run by a change of an atom is not in step 5: it takes the store keeping what changed, which comes with step 6. |
 
 ## What is not here
 
