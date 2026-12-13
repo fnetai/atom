@@ -23,7 +23,7 @@ inside it. It is written for [Bun](https://bun.com), on what Bun brings and noth
 | The gateway: hosts and addresses as atoms, answered under their own names with the files of a published version or a redirect | here: `src/server/gateway/` ([the gateway](.justai/expert/contract/the-gateway.md)) |
 | Running a flow at an address: a version let run by an administrator, the address that runs it, and a request as a run in a process of the version's file | here: `src/server/flows/` ([the flows Atom runs](.justai/expert/contract/the-flows-atom-runs.md)) |
 | Triggers: a flow run by a time, every so many seconds, once whichever Atom on the store sees it | here: `src/server/triggers/` ([the triggers](.justai/expert/contract/the-triggers.md)) |
-| Orchestration: a run that waits, what changed, a flow run by a change | next |
+| Orchestration: what changed, a flow run by a change, a run that waits | begun: the record of changes is designed ([the record of changes](.justai/expert/contract/the-record-of-changes.md)), nothing of it built |
 
 ## Working on it
 
