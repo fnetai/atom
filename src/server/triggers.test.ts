@@ -12,6 +12,7 @@ import { AtomError, type Atom, type Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import type { Asker, Scope } from "./asker";
 import { archive } from "./registry/files/testing";
+import { newest, since } from "./record/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
@@ -353,9 +354,15 @@ describe("triggers: a firing (TR5 to TR9)", () => {
     // Before it ever fired.
     const fresh = (await firing(main, id)).body;
     expect(fresh).toEqual({ trigger: { id }, off: false, next: iso(nextAfter({ every: 60, at: 0 }, now())), last: null });
+    const before = newest(main.kernel);
     const due = await passes(main);
     const kept = record(main, id)!;
     expect([kept.type, kept.parent_id, kept.name]).toEqual(["trigger.firing", main.firings, id]);
+    // C3 (the-record-of-changes.md): what Atom keeps of a firing is its own write: made at the claim and written again at the end, by nobody.
+    expect(since(main.kernel, before).filter(change => change.id === kept.id).map(change => [change.kind, change.by])).toEqual([
+      ["created", null],
+      ["updated", null],
+    ]);
     const asked = (await firing(main, id)).body;
     expect(Object.keys(asked.last).sort()).toEqual(["began", "came", "due", "took"]);
     expect({ ...asked, last: { ...asked.last, began: "then", took: typeof asked.last.took } }).toEqual({ trigger: { id }, off: false, next: iso(due + 60_000), last: { due: iso(due), began: "then", took: "number", came: "returned" } });

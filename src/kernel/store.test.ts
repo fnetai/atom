@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { AtomError, GROUP_GRANTS_LIMIT, type ErrorCode } from "../../contract/model";
+import { AtomError, CHANGES_KEPT, GROUP_GRANTS_LIMIT, type ErrorCode } from "../../contract/model";
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { ASK_AT_MOST, asModel, Kernel, STATEMENTS } from "./kernel";
 import { FORMAT, NEEDS, PLAN, STEPS, type Plan } from "./store";
@@ -287,6 +287,10 @@ describe("kernel: store", () => {
     // H20: the names of a parent's children come from the index of names alone, in its order: no doc is read, nothing sorted.
     expect(plan(STATEMENTS.names)).toContain("USING COVERING INDEX atom_ix_sibling (<expr>=? AND name>?)");
     expect(plan(STATEMENTS.names)).not.toContain("TEMP B-TREE");
+    // C6, C7: what the record forgets and what a reader is given are found by the number, which is the key of the table.
+    expect(plan(STATEMENTS.changesAfter)).toContain("USING INTEGER PRIMARY KEY (rowid>?)");
+    expect(plan(STATEMENTS.changesAfter)).not.toContain("TEMP B-TREE");
+    expect(plan(STATEMENTS.forget)).toContain("USING INTEGER PRIMARY KEY (rowid<?)");
     db.close(true);
   });
 
@@ -416,7 +420,8 @@ describe("kernel: store", () => {
       .get() as { n: number };
     db.close(true);
 
-    expect(tables).toEqual(["atom", "store"]);
+    // C9: beside the atoms, the record of what changed; and the little the store knows of itself
+    expect(tables).toEqual(["atom", "change", "store"]);
     expect(columns).toEqual(
       ["config", "created_at", "created_by", "doc", "id", "name", "parent_id", "path", "revision", "system", "type", "updated_at", "updated_by", "urn"].sort(),
     );
@@ -733,6 +738,7 @@ describe("kernel: store", () => {
     const onMain: Record<number, string> = {
       1: "4dc7017af0c80be3c918fe10fb349b7b6185ee91b7387bc9d89059529ccb2d0d",
       2: "101f2b8e9619bae26de6faff2897c556f6f225312cf512453f4f6e4388e74aaa",
+      3: "fdb31ce4008f077cc3212c550047de294c6549e38976b2a8f970a51996e070fc",
     };
     const now = Object.fromEntries(Object.entries(STEPS).map(([format, steps]) => [format, createHash("sha256").update(JSON.stringify(steps)).digest("hex")]));
     expect(now).toEqual(onMain);
@@ -1223,5 +1229,277 @@ describe("kernel: store", () => {
     const db = new Database(file);
     expect((db.query("select name from store order by name").all() as { name: string }[]).map(row => row.name)).toEqual(["key_fingerprint", "mark_key"]);
     db.close(true);
+  });
+
+  /** What the store holds of the record, by its numbers. */
+  const numbersIn = (file: string): number[] => {
+    const db = new Database(file);
+    try {
+      return (db.query("select number from change order by number").all() as { number: number }[]).map(row => row.number);
+    } finally {
+      db.close(true);
+    }
+  };
+  const atomNamed = (kernel: Kernel, name: string) => kernel.create({ parent_id: null, doc: { name, type: "atom" } });
+
+  test("C1 a change holds or goes with the transaction its operation is part of, and one that went took no number", () => {
+    const kernel = Kernel.open();
+    const a = atomNamed(kernel, "a");
+    class Undone extends Error {}
+
+    // a transaction that is undone leaves none
+    expect(() =>
+      kernel.transaction(() => {
+        atomNamed(kernel, "undone");
+        kernel.update(a.id, { config: { undone: true } });
+        throw new Undone();
+      }),
+    ).toThrow(Undone);
+    expect(kernel.changes().last).toBe(1);
+
+    // a part that is undone leaves none, and what holds around it has its own
+    kernel.transaction(() => {
+      atomNamed(kernel, "b");
+      expect(() =>
+        kernel.transaction(() => {
+          atomNamed(kernel, "undone");
+          throw new Undone();
+        }),
+      ).toThrow(Undone);
+      kernel.update(a.id, { config: { held: true } });
+    });
+    // C5: the numbers of what was undone were given again: each is one more than the one before
+    expect(kernel.changes().changes.map(change => [change.number, change.kind, change.name])).toEqual([
+      [1, "created", "a"],
+      [2, "created", "b"],
+      [3, "updated", "a"],
+    ]);
+
+    // what a store keeps beside its atoms is no atom, and writing it is no change
+    kernel.setKeyFingerprint("a-fingerprint");
+    expect(kernel.changes().last).toBe(3);
+    kernel.close();
+  });
+
+  test("C3 a transaction says who the operations in it are by, where they say none", () => {
+    const kernel = Kernel.open();
+    const by = () => kernel.changes().changes.map(change => [change.name, change.kind, change.by]);
+
+    const a = kernel.transaction(() => {
+      const made = atomNamed(kernel, "a");
+      // one that says a user is by that one
+      kernel.update(made.id, { config: { n: 1 } }, "another");
+      // a transaction inside it is by the same, unless it says another; and after that one, by the same again
+      kernel.transaction(() => kernel.update(made.id, { config: { n: 2 } }));
+      kernel.transaction(() => kernel.update(made.id, { config: { n: 3 } }), "a-third");
+      kernel.move(made.id, null);
+      return made;
+    }, "the-asker");
+    // R10: and the atom names who wrote it, as its change does
+    expect([a.created_by, kernel.get(a.id)!.updated_by]).toEqual(["the-asker", "the-asker"]);
+    // after it, an operation that says none is by nobody; so is one in a transaction that says none
+    atomNamed(kernel, "b");
+    kernel.transaction(() => kernel.remove(a.id));
+    // one that was undone leaves nobody behind either
+    expect(() =>
+      kernel.transaction(() => {
+        throw new Error("undone");
+      }, "the-undone"),
+    ).toThrow("undone");
+    atomNamed(kernel, "c");
+    kernel.transaction(() => kernel.remove(kernel.child(null, "c")!.id), "the-asker");
+
+    expect(by()).toEqual([
+      ["a", "created", "the-asker"],
+      ["a", "updated", "another"],
+      ["a", "updated", "the-asker"],
+      ["a", "updated", "a-third"],
+      ["a", "moved", "the-asker"],
+      ["b", "created", null],
+      ["a", "removed", null],
+      ["c", "created", null],
+      ["c", "removed", "the-asker"],
+    ]);
+    // who it is by is text, as the user of an operation is
+    expect(codeOf(() => kernel.transaction(() => undefined, "" as string))).toBe("input.invalid");
+    expect(codeOf(() => kernel.transaction(() => undefined, 7 as unknown as string))).toBe("input.invalid");
+    kernel.close();
+  });
+
+  test("C5 with several Atoms writing one store, the numbers follow one another and no change appears behind a reader", async () => {
+    const file = newFile();
+    const kernel = Kernel.open(file);
+    const root = kernel.create({ parent_id: null, doc: { name: "root", type: "atom.folder" } });
+    kernel.close();
+
+    type Wrote = Timed & { held: number };
+    type Read = Timed & { read: number; astray: number; after: number };
+    const [one, two, three, reader] = await together<[Wrote, Wrote, Wrote, Read]>(
+      file,
+      ["scribble", root.id, "600"],
+      ["scribble", root.id, "600"],
+      ["scribble", root.id, "600"],
+      ["follow", "0", "600"],
+    );
+    // the reader was at it while they wrote, and was given each change after the one before it, none twice, none left out
+    expect(reader.astray).toBe(0);
+    expect(reader.read).toBeGreaterThan(1);
+
+    // every change that held is there once, under the next number; what was undone took none
+    const held = 1 + one.held + two.held + three.held;
+    expect(numbersIn(file)).toEqual(Array.from({ length: held }, (_, n) => n + 1));
+    const after = Kernel.open(file);
+    expect(after.changes(held).last).toBe(held);
+    after.close();
+  });
+
+  test("C6 the record keeps the last so many changes, and the numbers go on where it forgot", () => {
+    const file = newFile();
+    const kept = 5;
+    const kernel = Kernel.open(file, { plan: { ...PLAN, kept } });
+    for (let n = 1; n <= kept; n++) atomNamed(kernel, `n-${n}`);
+    expect(numbersIn(file)).toEqual([1, 2, 3, 4, 5]);
+    // the change that puts one out of the last five takes it away, in its own transaction
+    atomNamed(kernel, "n-6");
+    expect(numbersIn(file)).toEqual([2, 3, 4, 5, 6]);
+    for (let n = 7; n <= 12; n++) atomNamed(kernel, `n-${n}`);
+    expect(numbersIn(file)).toEqual([8, 9, 10, 11, 12]);
+
+    // C7: a reader whose number is the last that was forgotten missed nothing; one before it did, and is given none
+    expect(kernel.changes(7)).toMatchObject({ last: 12, missed: false });
+    expect(kernel.changes(7).changes.map(change => change.number)).toEqual([8, 9, 10, 11, 12]);
+    expect(kernel.changes(6)).toEqual({ changes: [], last: 12, missed: true });
+    expect(kernel.changes(0)).toEqual({ changes: [], last: 12, missed: true });
+    expect(kernel.changes(12)).toEqual({ changes: [], last: 12, missed: false });
+    expect(kernel.changes(13)).toEqual({ changes: [], last: 12, missed: true });
+
+    // one that is undone forgets nothing
+    expect(() =>
+      kernel.transaction(() => {
+        atomNamed(kernel, "undone");
+        throw new Error("undone");
+      }),
+    ).toThrow("undone");
+    expect(numbersIn(file)).toEqual([8, 9, 10, 11, 12]);
+    kernel.close();
+
+    // C5: the numbers are the store's own, and stay when it is packed and opened again
+    const db = new Database(file);
+    db.run("VACUUM");
+    db.close(true);
+    expect(numbersIn(file)).toEqual([8, 9, 10, 11, 12]);
+    const again = Kernel.open(file, { plan: { ...PLAN, kept } });
+    atomNamed(again, "n-13");
+    expect(again.changes(12).changes.map(change => [change.number, change.name])).toEqual([[13, "n-13"]]);
+    again.close();
+    expect(numbersIn(file)).toEqual([9, 10, 11, 12, 13]);
+
+    // how many it keeps is a whole number, one or more
+    expect(codeOf(() => Kernel.open(newFile(), { plan: { ...PLAN, kept: 0 } }))).toBe("input.invalid");
+    expect(codeOf(() => Kernel.open(newFile(), { plan: { ...PLAN, kept: 1.5 } }))).toBe("input.invalid");
+  });
+
+  test("C6 the record of a store keeps a hundred thousand changes unless a test says fewer", () => {
+    expect(CHANGES_KEPT).toBe(100_000);
+    const kernel = Kernel.open();
+    for (let n = 1; n <= 7; n++) atomNamed(kernel, `n-${n}`);
+    // nothing of so few is forgotten: a reader from the first is given all, and missed none
+    expect(kernel.changes(0, 1000)).toMatchObject({ last: 7, missed: false });
+    expect(kernel.changes(0, 1000).changes).toHaveLength(7);
+    kernel.close();
+  });
+
+  test("C5 C7 a store that was put back as it was earlier gives again the numbers after the last it holds; a reader ahead of it is told that it missed", () => {
+    const file = newFile();
+    const kernel = Kernel.open(file);
+    for (const name of ["a", "b", "c"]) atomNamed(kernel, name);
+    kernel.close();
+    const earlier = `${file}.earlier`;
+    copyFileSync(file, earlier);
+
+    const on = Kernel.open(file);
+    for (const name of ["d", "e"]) atomNamed(on, name);
+    expect(on.changes(3).changes.map(change => [change.number, change.name])).toEqual([[4, "d"], [5, "e"]]);
+    on.close();
+
+    // put back: the store as it was after three changes
+    for (const beside of ["-wal", "-shm"]) rmSync(`${file}${beside}`, { force: true });
+    copyFileSync(earlier, file);
+    const back = Kernel.open(file);
+    // a reader that had read up to 5 is ahead of this record
+    expect(back.changes(5)).toEqual({ changes: [], last: 3, missed: true });
+    atomNamed(back, "f");
+    atomNamed(back, "g");
+    // the numbers 4 and 5 are given again, to other changes; once the store has passed the reader's number, the reader is not told (C7)
+    expect(back.changes(3).changes.map(change => [change.number, change.name])).toEqual([[4, "f"], [5, "g"]]);
+    expect(back.changes(5)).toEqual({ changes: [], last: 5, missed: false });
+    back.close();
+  });
+
+  test("C7 changes is one of the reads of a reading, and is refused inside a transaction", () => {
+    const file = newFile();
+    const reader = Kernel.open(file);
+    const writer = Kernel.open(file);
+    const a = atomNamed(writer, "a");
+
+    // in a reading, what changed and the atoms it names are read from one state
+    reader.reading(() => {
+      const before = reader.changes();
+      atomNamed(writer, "b");
+      writer.update(a.id, { config: { later: true } });
+      expect(reader.changes()).toEqual(before);
+      expect(reader.get(before.changes[0]!.id)!.revision).toBe(before.changes[0]!.revision);
+    });
+    expect(reader.changes().last).toBe(3);
+
+    // inside a transaction it would tell of changes, and give numbers, that are not there when it is undone
+    expect(codeOf(() => writer.transaction(() => writer.changes()))).toBe("input.invalid");
+    expect(
+      codeOf(() =>
+        writer.transaction(() => {
+          atomNamed(writer, "c");
+          writer.reading(() => writer.changes());
+        }),
+      ),
+    ).toBe("input.invalid");
+    // that refusal undid the transaction it was in; and outside one it is answered again
+    expect(writer.changes().last).toBe(3);
+    reader.close();
+    writer.close();
+    expect(codeOf(() => writer.changes())).toBe("store.closed");
+  });
+
+  test("C9 a store of format 2, written by the Atom of that time, is brought to format 3 with an empty record", () => {
+    const file = newFile();
+    copyFileSync(Bun.fileURLToPath(new URL("./fixtures/format-2.sqlite", import.meta.url)), file);
+    expect(formatOf(file)).toBe(2);
+
+    const kernel = Kernel.open(file);
+    expect(kernel.pragma("user_version")).toBe(FORMAT);
+    // ST6: the copy is the store as it was: of format 2, and without a record
+    expect(kernel.copy).toBe(`${file}.format-2.copy`);
+    expect(formatOf(kernel.copy!)).toBe(2);
+    const copy = new Database(kernel.copy!, { readonly: true });
+    expect((copy.query("select name from sqlite_master where type = 'table' order by name").all() as { name: string }[]).map(row => row.name)).toEqual(["atom", "store"]);
+    copy.close(true);
+
+    // what was in it is there: the seed, and what was made, changed, moved and removed after it
+    const notes = kernel.child(null, "notes")!;
+    expect(kernel.children(notes.id).atoms.map(atom => [atom.name, atom.revision])).toEqual([
+      ["first", 2],
+      ["leaf", 2],
+    ]);
+    expect(kernel.child(notes.id, "first")!.doc).toEqual({ name: "first", type: "atom", text: "changed once" });
+    expect(kernel.byUrn("note/first")!.name).toBe("first");
+    expect(kernel.keyFingerprint()).toBe("a-fingerprint-of-no-key");
+    expect(kernel.can(kernel.byUrn("user/root")!.id, "atom.get", kernel.byUrn("types")!.id)).toBe(true);
+
+    // what happened before is not in the record: it is empty, and its first change is 1
+    expect(kernel.changes()).toEqual({ changes: [], last: 0, missed: false });
+    const made = kernel.create({ parent_id: notes.id, doc: { name: "after", type: "atom" } }, kernel.byUrn("user/root")!.id);
+    expect(kernel.changes().changes).toEqual([
+      { number: 1, kind: "created", id: made.id, parent_id: notes.id, path: made.path, name: "after", type: "atom", revision: 1, at: made.created_at, by: kernel.byUrn("user/root")!.id },
+    ]);
+    kernel.close();
   });
 });

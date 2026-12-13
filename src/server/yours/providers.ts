@@ -2,6 +2,7 @@
 // secrets, made, changed and removed with the permission on `idps` and proof of the one who asks.
 
 import { AtomError, type JsonObject } from "../../../contract/model";
+import { writingAs } from "../asker";
 import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
 import { discover, issuerAllowed } from "../oidc";
 import { answer, type Handler } from "../serve";
@@ -69,7 +70,7 @@ export const makeProvider = (gate: Gate): Handler => async req => {
   await proven(gate, req, asker.user, body);
   // A26: the issuer is asked what it is before it is kept: it has to say it is that issuer, exactly.
   await discover(spec.issuer);
-  const made = kernel.transaction(() => keepProvider(kernel, gate.key, spec, null));
+  const made = writingAs(kernel, asker, () => keepProvider(kernel, gate.key, spec, null));
   return answer(shownProvider(made), 201);
 };
 
@@ -92,7 +93,7 @@ export const changeProvider = (gate: Gate): Handler => async (req, { id }) => {
   kernel.reading(keeps);
   await proven(gate, req, asker.user, body);
   if (spec.issuer !== there.doc.issuer) await discover(spec.issuer);
-  const changed = kernel.transaction(() => {
+  const changed = writingAs(kernel, asker, () => {
     keeps();
     return keepProvider(kernel, gate.key, spec, id!);
   });
@@ -110,7 +111,7 @@ export const removeProvider = (gate: Gate): Handler => async (req, { id }) => {
     keepsAWay(gate, asker.user, waysOn(kernel), { provider: id! });
   });
   await proven(gate, req, asker.user, body);
-  const removed = kernel.transaction(() => {
+  const removed = writingAs(kernel, asker, () => {
     // A38, A44: not the provider of the last way of one's own that signs in alone.
     keepsAWay(gate, asker.user, waysOn(kernel), { provider: id! });
     return providerOf(kernel, id!) !== null && kernel.remove(id!) > 0;

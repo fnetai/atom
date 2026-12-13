@@ -3,6 +3,7 @@
 
 import { AtomError, type JsonObject } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
+import { writingAs } from "../asker";
 import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
 import { answer, type Handler } from "../serve";
 import type { Gate } from "../signin/gate";
@@ -86,7 +87,7 @@ export const setSignInSettings = (gate: Gate): Handler => async req => {
   };
   kernel.reading(checked);
   await proven(gate, req, asker.user, body);
-  const changed = kernel.transaction(() => {
+  const changed = writingAs(kernel, asker, () => {
     const atom = kernel.byUrn("settings/sign-in")!;
     const next = checked();
     kernel.update(atom.id, { doc: { ...atom.doc, ...next } });

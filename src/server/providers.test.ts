@@ -8,6 +8,7 @@ import type { Kernel } from "../kernel/kernel";
 import { discover, forgetKeys, issuerAllowed, verifyIdToken, waitAtMost } from "./oidc";
 import { providerCookieOf } from "./signin/gate";
 import { keepLink, linkedUser, providerSecret } from "./store/providers";
+import { newest, since, writers } from "./record/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
@@ -436,8 +437,12 @@ describe("server: OpenID providers", () => {
 
   test("A23 A24 a linked identity signs in: a session made by the provider, a 303 to Atom's origin, the browser's cookie cleared", async () => {
     const session = await signIn("linked@atom.test");
+    const before = kernel.changes(Number.MAX_SAFE_INTEGER).last;
     const linked = await link(session, { sub: "linked-subject", email: "linked@atom.test", email_verified: true });
     expect(linked.status).toBe(303);
+    // C3 (the-record-of-changes.md): the link says the user who asked for it in a session, though it is written at the provider's return, which reads none.
+    const link_ = kernel.changes(before, 1000).changes.filter(change => change.kind === "created" && change.name.startsWith("idp-"));
+    expect(link_.map(change => change.by)).toEqual([ids["linked@atom.test"]!]);
     expect(linked.location).toBe(`${atom.origin}/`);
     // Linking makes no session.
     expect(linked.cookies.some(c => c.startsWith(sessionCookie()))).toBe(false);
@@ -646,10 +651,19 @@ describe("server: OpenID providers", () => {
       // A domain that ends as a named one is not it.
       expect((await viaProvider({ sub: "new-4", email: "new-4@notwelcome.test", email_verified: true })).body.error).toBe("sign_in.refused");
       from = "127.0.77.5";
+      const letIn = newest(kernel);
       const made = await viaProvider({ sub: "new-5", email: "New-5@Welcome.TEST", email_verified: true });
       expect(made.status).toBe(303);
       const session = await sessionOf(made);
       const me = (await ask("GET", "/api/v1/me", { session })).body;
+      // C3 (the-record-of-changes.md): a stranger a provider lets in. What is made for it (A3, A48: its membership, its directory, the list and its two grants) is by it;
+      // the user, its link, its folder of signing in and its session are by nobody: nobody who is signed in asked.
+      const wrote = since(kernel, letIn);
+      const forIt = (change: { path: string[] }) => ["group/authenticated/members", "userdirs", "rbac"].some(urn => change.path.includes(kernel.byUrn(urn)!.id));
+      expect(wrote.filter(forIt).map(change => change.by)).toEqual(Array(5).fill(me.user.id));
+      const rest = wrote.filter(change => !forIt(change));
+      expect(rest.every(change => change.by === null)).toBe(true);
+      expect(rest.filter(change => change.kind === "created").map(change => (change.id === me.user.id ? "user" : change.type))).toEqual(expect.arrayContaining(["user", "atom.user.idp", "atom.user.session"]));
       expect(me.user.name).toBe("new-5@welcome.test");
       expect(me.session.how).toBe("provider");
       // A3, A48: in authenticated, with a directory to write in.
@@ -806,13 +820,19 @@ describe("server: OpenID providers", () => {
     expect(providerSecret(atom.gate.key, { ...sealed, doc: { ...sealed.doc, issuer: tenant } })).toBeNull();
     expect((await ask("PUT", `/api/v1/sign-in/providers/${made.body.id}`, { session: admin, body: { ...mine, issuer: tenant, client_secret: "tenant secret" } })).body).toMatchObject({ issuer: tenant, secret: true });
     expect(providerSecret(atom.gate.key, kernel.get(made.body.id)!)).toBe("tenant secret");
+    const changing = newest(kernel);
     expect((await ask("PUT", `/api/v1/sign-in/providers/${made.body.id}`, { session: admin, body: { ...mine, client_secret: "" } })).body.secret).toBe(false);
+    // C3 (the-record-of-changes.md): a provider is made, changed and removed in the name of the administrator who asked.
+    expect(since(kernel, changing).map(change => [change.kind, change.id, change.by])).toEqual([["updated", made.body.id, ids.admin!]]);
+    expect(since(kernel, 0).filter(change => change.id === made.body.id && change.kind === "created").map(change => change.by)).toEqual([ids.admin!]);
     expect((await ask("PUT", `/api/v1/sign-in/providers/${ids.admin}`, { session: admin, body: mine })).body.error).toBe("atom.not_found");
     // W14: not reached by the requests about atoms.
     expect((await ask("GET", `/api/v1/atoms/${made.body.id}`, { session: admin })).status).toBe(404);
     // Removed with proof.
     expect((await ask("DELETE", `/api/v1/sign-in/providers/${made.body.id}`, { session: admin, body: {} })).body.error).toBe("sign_in.again");
+    const removing = newest(kernel);
     expect((await ask("DELETE", `/api/v1/sign-in/providers/${made.body.id}`, { session: admin, body: { current: ADMIN_PASSWORD } })).body).toEqual({ removed: true });
+    expect(since(kernel, removing).map(change => [change.kind, change.id, change.by])).toEqual([["removed", made.body.id, ids.admin!]]);
     expect((await ask("GET", `/api/v1/sign-in/provider/${made.body.id}`, { origin: null })).body.error).toBe("atom.not_found");
   });
 });

@@ -3,6 +3,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import type { Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
+import { newest, since, writers } from "./record/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
@@ -76,11 +77,14 @@ function fromBase32(text: string): Buffer {
 
 /** A user gets an app as its second step; its secret and its recovery codes. */
 async function withApp(session: Session, password = PASSWORD): Promise<{ secret: string; recovery: string[] }> {
+  const before = newest(kernel);
   const added = await ask("POST", "/api/v1/me/ways/app", { session, body: { current: password } });
   expect(added.status).toBe(201);
   const confirmed = await ask("POST", "/api/v1/me/ways/app/confirm", { session, body: { code: codeOf(added.body.secret) } });
   expect(confirmed.status).toBe(200);
   const me = (await ask("GET", "/api/v1/me", { session })).body.user.name;
+  // C3 (the-record-of-changes.md): the app being added, the app, and its recovery codes are written in the name of the user who asked.
+  expect([me, writers(kernel, before)]).toEqual([me, [ids[me]!]]);
   secrets[me] = added.body.secret;
   return { secret: added.body.secret, recovery: confirmed.body.recovery };
 }
@@ -297,8 +301,11 @@ describe("server: the second step", () => {
     expect((await ask("GET", "/api/v1/me/ways", { session })).body.ways.find((w: { kind: string }) => w.kind === "recovery").left).toBe(9);
     // New ones, with proof of both steps, in place of the old.
     expect(await ask("POST", "/api/v1/me/ways/recovery", { session, body: { current: PASSWORD } })).toMatchObject({ status: 401, body: { error: "sign_in.again" } });
+    const renewing = newest(kernel);
     const renewed = await ask("POST", "/api/v1/me/ways/recovery", { session, body: { current: PASSWORD, code: recovery[1] } });
     expect(renewed.body.recovery.length).toBe(10);
+    // C3 (the-record-of-changes.md): the code the proof took, and the codes made anew, are written in the name of the user who asked: three writes.
+    expect(since(kernel, renewing).map(change => change.by)).toEqual(Array(3).fill(ids["lost@atom.test"]!));
     expect((await (await step())(recovery[2]!)).status).toBe(401);
     expect((await (await step())(renewed.body.recovery[0])).status).toBe(200);
   });

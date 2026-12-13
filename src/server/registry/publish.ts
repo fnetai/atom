@@ -104,6 +104,6 @@ export function publish(at: Registry): Handler {
     namedBy(params);
     versionBy(params);
     const said = readPublish(params, await bodyOf(req, ATOM_BODY_LIMIT, "atom.too_large"));
-    return changing(at.kernel, () => published(at.kernel, at.archives, asker, said));
+    return changing(at.kernel, asker, () => published(at.kernel, at.archives, asker, said));
   };
 }

@@ -7,6 +7,7 @@ import type { Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import { decode, decodeAll } from "./cbor";
 import { passkeysOffered, rawOf, relyingPartyOf } from "./passkeys";
+import { newest, writers } from "./record/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
@@ -248,8 +249,11 @@ describe("server: passkeys", () => {
     const session = await signIn("keys@atom.test");
     for (const kind of ["ES256", "EdDSA", "RS256"] as const) {
       const device = await new Device(kind).ready();
+      const before = newest(kernel);
       const added = await addPasskey(session, device, `a ${kind} key`);
       expect([kind, added.status]).toEqual([kind, 201]);
+      // C3 (the-record-of-changes.md): a passkey is written in the name of the user who added it.
+      expect([kind, writers(kernel, before)]).toEqual([kind, [ids["keys@atom.test"]!]]);
       expect(added.body).toMatchObject({ kind: "passkey", name: `a ${kind} key` });
       const signed = await passkeySignIn(device);
       expect([kind, signed.status]).toEqual([kind, 200]);
@@ -601,8 +605,11 @@ describe("server: passkeys", () => {
     const options = await challenge();
     expect(options.userVerification).toBe("required");
     expect(options.allowCredentials.length).toBeGreaterThan(0);
+    const proving = newest(kernel);
     const proved = await ask("POST", "/api/v1/me/proof/passkey", { session, body: await device.get({ ...options, rpId: options.rpId }) });
     expect(proved.status).toBe(200);
+    // C3 (the-record-of-changes.md): what a proof keeps of the passkey it was given by is written in the name of the user who proved.
+    expect(writers(kernel, proving)).toEqual([ids["keys@atom.test"]!]);
     expect(proved.body.proof).toMatch(/^[A-Za-z0-9_-]{40,}$/);
     expect(Date.parse(proved.body.until) - Date.now()).toBeGreaterThan(4 * 60_000);
     const made = await ask("POST", "/api/v1/me/tokens", { session, body: { name: "by a passkey", permissions: ["atom.get"], proof: proved.body.proof } });

@@ -37,6 +37,11 @@ queries:
   - "How do I try a flow on my machine?"
   - "How do I try a trigger on my machine?"
   - "token-that-runs"
+  - "token-that-reads"
+  - "How do I read the record of changes on my machine?"
+  - "no token that reads what changed was made"
+  - "the store was brought to format 3"
+  - "Where is the copy of my store from before the upgrade?"
   - "429 files.busy when I open a page"
   - "Where does Atom unpack an archive?"
   - "How do I turn the gateway off?"
@@ -160,8 +165,12 @@ and `SIGTERM`, after the requests it is answering.
 
 1. The start settings are read (A47). One that cannot be stops Atom with
    `settings.invalid` and what was wrong.
-2. The store is opened. One that no server has started yet, which has no fingerprint of a
-   key, is given the seed (`seed/system.yaml`, A52).
+2. The store is opened. One of an earlier format is brought to this one first, with a copy
+   of it as it was written beside it (`<file>.format-<n>.copy`), which the log names: "the
+   store was brought to format 3; as it was before, it is in …" (ST5, ST6 in
+   `contract/the-store-and-its-upgrades.md`, which says how to go back). One that no server
+   has started yet, which has no fingerprint of a key, is given the seed
+   (`seed/system.yaml`, A52).
 3. The key of the installation is found (A37), or made for a store that holds nothing
    sealed with one, and checked against the store's fingerprint (A45). A key that cannot be
    found or does not match stops Atom with `store.key`.
@@ -391,9 +400,14 @@ and goes to the `location` it answers. `"anyone"` lets in anyone the provider vo
 
 `bun try/local.ts <folder> [port]` starts an Atom that keeps everything in the folder it is
 given: the store, its key, and, made at the first start, an administrator (`dev@atom.test`)
-with a password and two tokens for programs. The password and the tokens are written to the
-files `password`, `token` and `token-that-runs` there, which only their owner can read, and
-are not shown. The second token names what the first does and `flow.run` too: with it a
+with a password and three tokens for programs. The password and the tokens are written to the
+files `password`, `token`, `token-that-runs` and `token-that-reads` there, which only their
+owner can read, and are not shown. The third names `changes.read` and nothing else: with it
+a program reads the record of changes ("Trying the record of changes"). A folder that was
+set up before this token was made does not get it: its store was started before the seed
+had that permission, and keeps the seed it has (A52), so no token can name it. The start
+says so ("no token that reads what changed was made"), and the record is read there in the
+administrator's session. The second token names what the first does and `flow.run` too: with it a
 program lets a version run and writes an address that runs a flow ("Trying a flow"), so
 whoever holds it can have this Atom run what they publish, as the account it was started as.
 It is kept apart so that the token to publish with is no more than that; a folder that was
@@ -592,11 +606,51 @@ process of its file, with the params the trigger says and `context.trigger` (`id
 on the hour, and `every: 86400` with `at: 10800` each day at 03:00 UTC. `off: true` in its
 doc keeps a trigger and fires nothing.
 
+## Trying the record of changes
+
+The store keeps what changed (`contract/the-record-of-changes.md`): one change for each
+operation that made, changed, moved or removed an atom. An administrator reads it; the try
+Atom keeps a token for that in `token-that-reads`, which names `changes.read` and nothing
+else. With the try Atom on port 4280, its folder in `$ATOM`, and `@acme/notes` not
+published yet:
+
+```sh
+O=http://localhost:4280
+T="Authorization: Bearer $(cat $ATOM/token)"
+TC="Authorization: Bearer $(cat $ATOM/token-that-reads)"
+J='content-type: application/json'
+
+# Where the record is now: asked with a number no change has yet, it says `missed` and `last`.
+N=$(curl -s -H "$TC" "$O/api/v1/changes?after=9007199254740991" | sed 's/.*"last":\([0-9]*\).*/\1/')
+
+# Publish a version, take it back, and give it again.
+curl -s -X PUT -H "$T" -H "$J" -d '{"kind":"fnet.flow","doc":{"runtime":"bun"}}' $O/api/v1/registry/@acme/notes/1.0.0
+curl -s -X PUT -H "$T" -H "$J" -d '{"yanked":true}' $O/api/v1/registry/@acme/notes/1.0.0/yanked
+curl -s -X PUT -H "$T" -H "$J" -d '{"yanked":false}' $O/api/v1/registry/@acme/notes/1.0.0/yanked
+
+# What changed since.
+curl -s -H "$TC" "$O/api/v1/changes?after=$N"
+```
+
+The last request answers `{"changes":[…],"read":…,"last":…,"missed":false}` with eight
+changes, in the order they held: the scope `@acme` was made (`"kind":"created"`,
+`"type":"registry.scope"`), its grant list and the two grants in it, the entry `notes`, the
+version `1.0.0`, the mark `yanked:1.0.0`, and last that mark was removed
+(`"kind":"removed"`, with `"atoms":1`). Each says the atom's `id`, `parent_id`, `path`,
+`name`, `type` and `revision`, a time (`at`), and `by`: the id of the administrator, whose
+token asked. Nothing of what a version holds is in it. Where a token's last use was written
+in between (at most once a minute), a number is missing among them: that is a change of a
+folder that is left out of the answer. `read` is the number to ask `after` next. The first
+token does not read the record (`403 permission.denied`, with `changes.read`), nor does a
+request without one.
+
 ## What it answers
 
 Besides `/health` and signing in, the requests about atoms (`contract/the-api.md`): an atom
 by its id, its urn, a child, a root, the children, the roots and a subtree in pages, `can`,
-`/api/v1/me`; and create, update, move and remove; and the requests of the registry, above.
+`/api/v1/me`; and create, update, move and remove; the requests of the registry, above; what
+an address of the gateway serves, what a trigger's last firing came to, and, to an
+administrator, what changed (`GET /api/v1/changes`, above).
 A request without a session is asked by
 the guest, who holds only what is granted to `user/guest` or to the group `unauthenticated`
 (A2): on a store as the seed makes it, that is nothing: every request that names an atom is
@@ -625,15 +679,16 @@ up and its store does not answer.
 | `src/server/gateway/` | the gateway: `names.ts` the names of hosts and addresses (GW2, GW5), `serves.ts` what an address serves (GW6), `written.ts` what is asked when one is written (GW9), `answers.ts` a request under a host (GW3, GW15), `walk.ts` which address serves it (GW4, GW7), `redirect.ts` (GW13), `files.ts` which archive and which file of it (GW9, GW10), `flow.ts` which version an address that runs a flow runs now (F1, F4), `sent.ts` and `media.ts` how a file is answered (GW11), `unpacked.ts` what is unpacked (GW12), `served.ts` (GW14, F13) |
 | `src/server/flows/` | the flows Atom runs (`contract/the-flows-atom-runs.md`): `let.ts` the request that lets a version run (F2), `fit.ts` the look at its file (F3), `routes.ts`; `caller.mjs` Atom's caller, the program inside a flow's process (F7, F9, F10), `process.ts` how one process is started and ended (F5, F6), `pool.ts` the processes Atom keeps and what bounds them (F6, F10 to F12), `request.ts` what a request says to a flow (F7), `origin.ts` where it may come from (F8), `answer.ts` what it is answered (F9) |
 | `src/server/triggers/` | the triggers (`contract/the-triggers.md`): `said.ts` what a trigger says and when it is due (TR2, TR3), `written.ts` what is asked when one is written (TR4), `fire.ts` the reading, the look, the claim and the run (TR5 to TR8, TR11 to TR13), `record.ts` what a firing came to (TR9), `asked.ts` and `routes.ts` the request (TR10), `places.ts` |
+| `src/server/record/` | the record of changes as it is read over HTTP (`contract/the-record-of-changes.md`): `read.ts` the request (C8), `routes.ts`. The record is written by the kernel; who a request's writes are by is said by `writingAs` (`asker.ts`) and `changing` (`changes.ts`) (C3) |
 | `src/server/atoms.ts` | the requests about atoms that read (W1 to W4, W7, W14) |
 | `src/server/changes.ts` | the requests about atoms that change something (W2 to W6, W8, W9, W14, W16 to W18, W21, W23, and the types: T11 by `types/written.ts`, the rest by `types/check.ts`, T12) |
-| `src/server/asker.ts` | who asks a request (A1), and what a token lets it do (A33) |
+| `src/server/asker.ts` | who asks a request (A1), what a token lets it do (A33), and `writingAs`: a transaction in the name of the one who asks (C3 in `contract/the-record-of-changes.md`) |
 | `src/server/signin/` | signing in, one module for each way: `gate.ts` (what the process keeps for it, the names of its cookies, where a request comes from: W11, W12, A43), `who.ts` (who asks: A1, W10, W15), `password.ts` (A11 to A17), `step.ts` (A21, A22), `passkey.ts` (A18 to A20), `provider.ts` (A23 to A26), `setup.ts` (A38, A39, A55), `proof.ts` (the tickets of proof: A27), `mark.ts` (A16), `session.ts` (a session made and ended: A6, A7, A9, A10), and `routes.ts`, which says which function answers which path |
 | `src/server/yours/` | what is a user's own, and another's for the administrators: `sessions.ts`, `tokens.ts`, `ways.ts`, `password.ts`, `administrators.ts`, `providers.ts` and `settings.ts` (the providers and the settings of sign-in, for the administrators), `kept.ts` (the ways a user keeps, A44), what they share (`shared.ts`: a session, the user named, the permission on a folder of signing in) and the proof of A27, with the requests that give a ticket of it (`proof.ts`), and `routes.ts` (A16, A18 to A34, A44, A54) |
 | `src/server/store/` | the atoms of signing in, as they are kept: `folders.ts`, `passwords.ts`, `users.ts`, `sessions.ts`, `tokens.ts`, `second-step.ts`, `passkeys.ts`, `providers.ts`; it knows nothing of requests. `store/` is under `signin/` and `yours/`, and `signin/` is under `yours/`: nothing reaches the other way |
 | `src/server/types/` | what a type makes its atoms keep, asked of the requests about atoms (`contract/the-types.md`): `read.ts` (a type and its chain: T1, T2, T10), `fields.ts` (T3 to T5), `place.ts` (T6, T7), `written.ts` (a type as it is written, and Atom's own: T10, T11), `refusal.ts` (T13), and `check.ts`, which `changes.ts` calls for each request (T8, T12); `changes.ts` asks T11 itself, among what Atom keeps |
 | `src/server/registry/` | the registry (`contract/the-registry.md`), one module for each thing: `names.ts` (G1), `versions.ts` (G3) and `ranges.ts` (G14), which read and judge text and know nothing of the store; `places.ts` (where a scope, an entry, a version and the marks beside it lie, what a kind is: G2, G5, G15), `shown.ts` (G12), `scope.ts` (G8, G9), `publish.ts` (G4 to G7), `can.ts` (G11), `read.ts` (G13, G14), `taken.ts` (G15), `upload.ts` (G16, G17, G19) and `download.ts` (G20), `kept.ts` (what `changes.ts` keeps for it: G9, G22, and that a version has no grant list of its own), what they share (`asked.ts`: who asks, what a path names, and where a publish makes its first atom, G7), and `routes.ts`, which says which function answers which path; and under `files/` what an archive is and where it lies: `paths.ts` and `tar.ts` (G18, which read and write nothing), `folder.ts` (the folder beside the store, or memory: G21), `waiting.ts` (what the store keeps of uploads and archives: G17, G21), `testing.ts` (a tar written by hand, for the tests); and `runs.ts`, the mark that says a version may run (F2) |
-| `try/local.ts` | an Atom to try things against on this machine, with an administrator and a token in files (above) |
+| `try/local.ts` | an Atom to try things against on this machine, with an administrator and three tokens in files (above) |
 | `src/server/steps.ts` | the second step: codes of an authenticator app, and recovery codes (A21, A22) |
 | `src/server/passkeys.ts`, `src/server/cbor.ts` | what a passkey's device answers, checked as WebAuthn says (A18 to A20) |
 | `src/server/oidc.ts` | OpenID Connect as Atom speaks it to a provider: its discovery and keys, the code with PKCE, and its ID token, checked (A23, A26) |

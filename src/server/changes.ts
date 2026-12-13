@@ -72,25 +72,25 @@ export function changeRoutes(kernel: Kernel, askerOf: AskerOf, gateway: Gateway,
       POST: async req => {
         const asker = asking(req);
         const body = await bodyOf(req, ATOM_BODY_LIMIT, "atom.too_large");
-        return changing(kernel, () => create(kernel, asker, gateway, body));
+        return changing(kernel, asker, () => create(kernel, asker, gateway, body));
       },
     },
     "/api/v1/atoms/:id": {
       PATCH: async (req, { id }) => {
         const asker = asking(req);
         const body = await bodyOf(req, ATOM_BODY_LIMIT, "atom.too_large");
-        return changing(kernel, () => update(kernel, asker, gateway, id!, body, expected(req)));
+        return changing(kernel, asker, () => update(kernel, asker, gateway, id!, body, expected(req)));
       },
       DELETE: async (req, { id }) => {
         const asker = asking(req);
-        return changing(kernel, () => remove(kernel, asker, id!));
+        return changing(kernel, asker, () => remove(kernel, asker, id!));
       },
     },
     "/api/v1/atoms/:id/move": {
       POST: async (req, { id }) => {
         const asker = asking(req);
         const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
-        return changing(kernel, () => move(kernel, asker, gateway, id!, body));
+        return changing(kernel, asker, () => move(kernel, asker, gateway, id!, body));
       },
     },
   };
@@ -101,9 +101,10 @@ export function changeRoutes(kernel: Kernel, askerOf: AskerOf, gateway: Gateway,
  * leaves nothing changed. W4: `permission.denied` says the permission; W5: no other failure
  * says more than its name. A failure of Atom's own goes on to be logged.
  */
-export function changing(kernel: Kernel, work: () => Response): Response {
+export function changing(kernel: Kernel, asker: Asker, work: () => Response): Response {
   try {
-    return kernel.transaction(work);
+    // C3: what the request writes is by the one who asks.
+    return kernel.transaction(work, asker.user);
   } catch (error) {
     if (!(error instanceof AtomError) || (STATUS[error.code] ?? 500) >= 500) throw error;
     if (error.code === "permission.denied") return failure("permission.denied", {}, { permission: error.about! });

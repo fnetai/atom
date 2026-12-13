@@ -35,7 +35,7 @@ export function makeScope(at: Registry): Handler {
   return (req, params) => {
     const asker = changedBy(at, req);
     const name = readScope(params.scope!);
-    return changing(at.kernel, () => {
+    return changing(at.kernel, asker, () => {
       const { kernel } = at;
       const place = placeOf(kernel, name);
       const { scope, taken } = intoOf(kernel, asker, place);

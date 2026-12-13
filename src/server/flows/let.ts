@@ -136,7 +136,7 @@ export function letRun(at: Letting): Handler {
         throw new AtomError("server.failed", "an archive that a version names is not there");
       });
       if (refused !== null) return refused;
-      return changing(at.kernel, () => {
+      return changing(at.kernel, asker, () => {
         // Asked again where it is written: the store was not held while the file was read. The archive is the one that was read: a version never changes (G15).
         const { scope, entry, version } = asked(at.kernel, asker, params);
         standing(at.kernel, entry, version);
@@ -144,7 +144,7 @@ export function letRun(at: Letting): Handler {
         return answer(shownWhole(at.kernel, asker, scope, entry, version));
       });
     }
-    return changing(at.kernel, () => {
+    return changing(at.kernel, asker, () => {
       const { scope, entry, version } = asked(at.kernel, asker, params);
       mark(at.kernel, asker, entry, version, null);
       return answer(shownWhole(at.kernel, asker, scope, entry, version));

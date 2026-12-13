@@ -2,6 +2,7 @@
 
 import { AtomError, type Id } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
+import { writingAs } from "../asker";
 import { answer, type Handler } from "../serve";
 import type { Gate } from "../signin/gate";
 import { everyOne, SESSION } from "../store/folders";
@@ -47,7 +48,7 @@ export const endSessions = (gate: Gate): Handler => req => {
   const { kernel } = gate;
   const asker = withSession(gate, req, true);
   const everywhere = new URL(req.url).searchParams.get("everywhere") === "yes";
-  const ended = kernel.transaction(() => {
+  const ended = writingAs(kernel, asker, () => {
     const sessions = endAll(kernel, asker.user, everywhere ? null : asker.session!, everywhere ? "ended everywhere" : "ended by its user");
     return everywhere ? { ended: sessions, tokens: endTokens(kernel, asker.user, "ended everywhere") } : { ended: sessions };
   });
@@ -58,7 +59,7 @@ export const endSessions = (gate: Gate): Handler => req => {
 export const endOneSession = (gate: Gate): Handler => (req, { id }) => {
   const { kernel } = gate;
   const asker = withSession(gate, req, true);
-  const { count, self } = kernel.transaction(() => {
+  const { count, self } = writingAs(kernel, asker, () => {
     const session = own(kernel, "sessions", SESSION, asker.user, id!);
     if (session === null) throw new AtomError("atom.not_found");
     const count = endSession(kernel, session, "ended by its user") ? 1 : 0;

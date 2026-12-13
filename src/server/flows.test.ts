@@ -11,6 +11,7 @@ import { ranBy } from "./gateway/flow";
 import { readServes, servesOf, type Flow } from "./gateway/serves";
 import type { Opened } from "./gateway/unpacked";
 import { archive } from "./registry/files/testing";
+import { newest, since } from "./record/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
@@ -241,8 +242,14 @@ describe("flows: a version is let run (F2)", () => {
     expect(mark("1.1.0")).toBeNull();
     // The right proof clears what was counted of the first administrator.
     from = "127.0.31.2";
+    const before = newest(kernel);
     expect((await runs("1.1.0", { ...say, current: ADMIN_PASSWORD })).status).toBe(200);
     expect((await runs("1.1.0", { runs: false })).status).toBe(200);
+    // C3 (the-record-of-changes.md): the mark that lets a version run is made, and taken away, in the name of the administrator who asked.
+    expect(since(kernel, before).map(change => [change.kind, change.name, change.by])).toEqual([
+      ["created", "runs:1.1.0", ids.admin!],
+      ["removed", "runs:1.1.0", ids.admin!],
+    ]);
   });
 
   test("F2 nobody the 403 refuses is asked for proof or counted", async () => {

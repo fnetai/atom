@@ -1,4 +1,5 @@
-// Who asks a request (A1), and what they may do with how they ask (A33).
+// Who asks a request (A1), what they may do with how they ask (A33), and in whose name a
+// request writes (C3 of the-record-of-changes.md).
 
 import { AtomError, type Atom, type Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
@@ -19,6 +20,14 @@ export interface Asker {
   session?: string;
   /** A33: with a token, what it may do. */
   scope?: Scope;
+}
+
+/**
+ * C3 of the-record-of-changes.md: what a request writes for what was asked, as one, in the
+ * name of the one who asks: every operation in it that says no user is by that one.
+ */
+export function writingAs<T>(kernel: Kernel, asker: Asker, work: () => T): T {
+  return kernel.transaction(work, asker.user);
 }
 
 /** A1, A2: the guest, `user/guest` of the seed. */

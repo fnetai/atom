@@ -41,7 +41,7 @@ export function yank(at: Registry): Handler {
     const body: JsonObject = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
     onlyKeys(body, ["yanked"]);
     if (typeof body.yanked !== "boolean") throw new AtomError("input.invalid", "yanked: true or false");
-    return changing(at.kernel, () => {
+    return changing(at.kernel, asker, () => {
       const { scope, entry, version } = named(at.kernel, asker, params);
       signedIn(asker, "atom.edit");
       mayDo(at.kernel, asker, "atom.edit", version);
@@ -64,7 +64,7 @@ export function withdraw(at: Registry): Handler {
     const body: JsonObject = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
     onlyKeys(body, ["withdrawn"]);
     if (body.withdrawn !== true) throw new AtomError("input.invalid", "withdrawn: true");
-    const answered = changing(at.kernel, () => {
+    const answered = changing(at.kernel, asker, () => {
       const { scope, entry, version } = named(at.kernel, asker, params);
       const may = asker.how !== "guest" && isAdministrator(at.kernel, asker.user) && (asker.scope === undefined || within(at.kernel, asker.scope, "atom.delete", version));
       if (!may) throw new AtomError("permission.denied", "atom.delete");

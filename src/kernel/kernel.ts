@@ -1,4 +1,5 @@
-// The kernel: atoms, the hierarchy and permissions on a store in the same process.
+// The kernel: atoms, the hierarchy, permissions and the record of what changed, on a store
+// in the same process.
 //
 // Its operations are synchronous. An operation that writes is one transaction, and an
 // operation that asks more than one thing of the store reads all of it from one state, so
@@ -8,6 +9,7 @@
 import type { Database, Statement } from "bun:sqlite";
 import {
   AtomError,
+  CHANGES_KEPT,
   DEPTH_LIMIT,
   GRANT_LIMIT,
   GROUP_GRANTS_LIMIT,
@@ -16,6 +18,8 @@ import {
   PAGE_LIMIT,
   type Atom,
   type AtomChange,
+  type Change,
+  type Changes,
   type Id,
   type JsonObject,
   type Model,
@@ -178,6 +182,14 @@ export const STATEMENTS = {
   // ST2: the fingerprint of the key of the installation, which a server keeps here (A45).
   fingerprint: "select value from store where name = 'key_fingerprint'",
   setFingerprint: "insert into store (name, value) values ('key_fingerprint', ?1) on conflict (name) do update set value = excluded.value",
+  // C1, C2: what the record says of one operation that held.
+  record: `insert into change (kind, id, parent_id, path, name, type, revision, at, by, from_parent, from_path, was_name, was_type, atoms)
+           values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)`,
+  // C6: the changes whose number is at or below ?1 are not kept.
+  forget: "delete from change where number <= ?1",
+  // C7: the changes after ?1, in the order of their numbers.
+  changesAfter: "select * from change where number > ?1 order by number limit ?2",
+  lastChange: "select max(number) as n from change",
   // P22: the atoms of a subtree that have a grant list of their own: the names of the lists under ?1, at most ?5.
   listedBelow: `select name from atom where coalesce(parent_id, '') = ?1 and type = 'atom.rbac' and name in (select id from atom where ${inSubtree(2)}) order by name limit ?5`,
 } as const;
@@ -192,6 +204,12 @@ export class Kernel {
   #closed = false;
   /** How deep in `reading` the kernel is: a write there is refused. */
   #readings = 0;
+  /** How deep in operations that write, and in transactions, the kernel is: `changes` there is refused. C7. */
+  #writings = 0;
+  /** C3: the user the transaction that is on its way was said to be by, for the operations in it that say none. */
+  #by: string | null = null;
+  /** C6: how many changes the record keeps. */
+  readonly #remembers: number;
 
   readonly #formatNow: Statement<{ user_version: number }, []>;
   readonly #get: Statement<Row, [string]>;
@@ -224,10 +242,16 @@ export class Kernel {
   readonly #names: Statement<{ name: string }, [string, string, number]>;
   readonly #kid: Statement<{ id: string; type: string }, [string, string]>;
   readonly #has: Statement<{ yes: number }, [string, string, string]>;
+  readonly #record: Statement<unknown, Recorded>;
+  readonly #forget: Statement<unknown, [number]>;
+  readonly #changesAfter: Statement<ChangeRow, [number, number]>;
+  readonly #lastChange: Statement<{ n: number | null }, []>;
 
-  constructor(db: Database, format: number, copy: string | null = null) {
+  constructor(db: Database, format: number, copy: string | null = null, kept: number = CHANGES_KEPT) {
+    if (!Number.isInteger(kept) || kept < 1) throw new AtomError("input.invalid", "kept: a whole number, 1 or more");
     this.#db = db;
     this.#format = format;
+    this.#remembers = kept;
     this.copy = copy;
     this.#inOne = db.transaction((work: () => unknown) => work());
 
@@ -262,6 +286,10 @@ export class Kernel {
     this.#names = db.prepare(STATEMENTS.names);
     this.#kid = db.prepare(STATEMENTS.kid);
     this.#has = db.prepare(STATEMENTS.has);
+    this.#record = db.prepare(STATEMENTS.record);
+    this.#forget = db.prepare(STATEMENTS.forget);
+    this.#changesAfter = db.prepare(STATEMENTS.changesAfter);
+    this.#lastChange = db.prepare(STATEMENTS.lastChange);
 
     const key = db.prepare<{ value: string }, [string]>(STATEMENTS.setting).get("mark_key");
     if (!key) throw new AtomError("store.failed", "the store has no key for its marks");
@@ -272,7 +300,7 @@ export class Kernel {
   static open(file = ":memory:", options?: StoreOptions): Kernel {
     const { db, format, copy } = openStore(file, options);
     try {
-      return new Kernel(db, format, copy);
+      return new Kernel(db, format, copy, options?.plan?.kept);
     } catch (error) {
       db.close(true);
       throw unopened(error, file);
@@ -282,18 +310,26 @@ export class Kernel {
   /**
    * Runs several operations as one: either all of them hold or none. One inside another
    * is whole in itself: when it fails and the outer one goes on, nothing of it stays.
+   * C3: with `by`, the operations in it that say no user are by that one, those of a
+   * transaction inside it too, unless it says another. An operation in it cannot say that
+   * it is by nobody: what is to be by nobody is written outside it.
    */
-  transaction<T>(work: () => T): T {
+  transaction<T>(work: () => T, by?: Id): T {
     // What the work itself throws is the caller's, and leaves as it came. The failures
     // of the operations inside it have their names already.
     let theirs: { error: unknown } | null = null;
     try {
       return this.#writing(() => {
+        const said = textOrNothing(by, "by");
+        const before = this.#by;
+        if (said !== null) this.#by = said;
         try {
           return work();
         } catch (error) {
           if (!(error instanceof AtomError)) theirs = { error };
           throw error;
+        } finally {
+          this.#by = before;
         }
       });
     } catch (error) {
@@ -330,7 +366,7 @@ export class Kernel {
       const said = readDoc(atom.doc);
       const config = readConfig(atom.config);
       const urn = readUrn(atom.urn);
-      const maker = textOrNothing(by, "by");
+      const maker = textOrNothing(by, "by") ?? this.#by;
 
       let parent: Place | null = null;
       if (parent_id !== null) {
@@ -363,6 +399,7 @@ export class Kernel {
         updated_by: maker,
       };
       this.#insert.run(row);
+      this.#changed("created", row, maker);
       return toAtom(row);
     });
   }
@@ -431,7 +468,7 @@ export class Kernel {
       const given: { doc?: unknown; config?: unknown; urn?: unknown; expecting?: unknown } = change;
       const { doc, config: newConfig, urn: newUrn } = given;
       const expecting = readExpecting(given.expecting);
-      const maker = textOrNothing(by, "by");
+      const maker = textOrNothing(by, "by") ?? this.#by;
       const row = this.#existing(text(id, "id"));
       if (expecting !== null && expecting !== row.revision) throw new AtomError("atom.changed", id);
 
@@ -466,6 +503,9 @@ export class Kernel {
         updated_by: maker ?? row.updated_by,
       };
       this.#write.run(updated.name, updated.type, updated.system, updated.doc, config, urn, updated.revision, updated.updated_at, updated.updated_by, id);
+      // C2: what it was, where its name or its type is another now.
+      const was = updated.name !== row.name || updated.type !== row.type ? { name: row.name, type: row.type } : undefined;
+      this.#changed("updated", updated, maker, { was });
       return toAtom(updated);
     });
   }
@@ -473,7 +513,7 @@ export class Kernel {
   move(id: Id, parent_id: Id | null, by?: Id): Atom {
     return this.#writing(() => {
       const to = textOrNull(parent_id, "parent_id");
-      const maker = textOrNothing(by, "by");
+      const maker = textOrNothing(by, "by") ?? this.#by;
       const row = this.#existing(text(id, "id"));
       const { lower, upper } = below(row.path);
 
@@ -504,12 +544,15 @@ export class Kernel {
       const updated_at = later(row.updated_at);
       const updated_by = maker ?? row.updated_by;
       this.#reparent.run(to, revision, updated_at, updated_by, id);
-      return toAtom({ ...row, parent_id: to, path, revision, updated_at, updated_by });
+      const moved: Row = { ...row, parent_id: to, path, revision, updated_at, updated_by };
+      this.#changed("moved", moved, maker, { from: { parent_id: row.parent_id, path: row.path } });
+      return toAtom(moved);
     });
   }
 
-  remove(id: Id): number {
+  remove(id: Id, by?: Id): number {
     return this.#writing(() => {
+      const maker = textOrNothing(by, "by") ?? this.#by;
       const row = this.#existing(text(id, "id"));
       const { lower, upper } = below(row.path);
       // P17: what a permission is read from does not go, nor anything it lies in.
@@ -527,7 +570,29 @@ export class Kernel {
       }
 
       this.#delete.run(row.path, lower, upper);
+      // C2, C4: one change for all that went. Its time is the clock's, and after the atom's last, as any change's is (R10).
+      this.#changed("removed", { ...row, updated_at: later(row.updated_at) }, maker, { atoms: removed });
       return removed;
+    });
+  }
+
+  /**
+   * C7. The changes after `after`, in the order of their numbers, at most `limit`; the
+   * number of the newest; and whether the record cannot have given this reader all there
+   * was, in which case it is given none.
+   */
+  changes(after?: number, limit?: number): Changes {
+    return this.#asking(() => {
+      // There it would tell of changes, and give numbers, that are not there when the transaction is undone.
+      if (this.#writings > 0) throw new AtomError("input.invalid", "changes: not inside a transaction");
+      const from = whole(after, 0, 0, Number.MAX_SAFE_INTEGER, "after");
+      const most = whole(limit, PAGE, 1, PAGE_LIMIT, "limit");
+      return this.#reading(() => {
+        const last = this.#lastChange.get()!.n ?? 0;
+        // What came after `after` was forgotten (C6), or it was not this record that gave it.
+        if (from > last || from < last - this.#remembers) return { changes: [], last, missed: true };
+        return { changes: this.#changesAfter.all(from, most).map(toChange), last, missed: false };
+      });
     });
   }
 
@@ -805,11 +870,43 @@ export class Kernel {
     return this.#asking(() => {
       if (this.#readings > 0) throw new AtomError("input.invalid", "a write inside a reading");
       const inside = this.#db.inTransaction;
-      return this.#inOne.immediate(() => {
-        if (!inside) this.#current();
-        return work();
-      }) as T;
+      this.#writings++;
+      try {
+        return this.#inOne.immediate(() => {
+          if (!inside) this.#current();
+          return work();
+        }) as T;
+      } finally {
+        this.#writings--;
+      }
     });
+  }
+
+  /**
+   * C1, C2, C6. Writes what the record says of the operation this is called in, in its
+   * transaction: it holds or goes with it. `row` is the atom as the operation left it (as
+   * it last was, of one that was removed, with the time it went). The change that the
+   * newest puts out of those the record remembers goes with it.
+   */
+  #changed(kind: Change["kind"], row: Row, by: string | null, more: { from?: { parent_id: string | null; path: string }; was?: { name: string; type: string }; atoms?: number } = {}): void {
+    const written = this.#record.run(
+      kind,
+      row.id,
+      row.parent_id,
+      row.path,
+      row.name,
+      row.type,
+      row.revision,
+      row.updated_at,
+      by,
+      more.from?.parent_id ?? null,
+      more.from?.path ?? null,
+      more.was?.name ?? null,
+      more.was?.type ?? null,
+      more.atoms ?? null,
+    );
+    const number = Number(written.lastInsertRowid);
+    if (number > this.#remembers) this.#forget.run(number - this.#remembers);
   }
 
   #current(): void {
@@ -1115,6 +1212,72 @@ function tooMany(): AtomError {
   return new AtomError("atom.too_many", `a grant list holds at most ${GROUP_GRANTS_LIMIT} grants to groups`);
 }
 
+/** A change as it is stored. */
+type ChangeRow = {
+  number: number;
+  kind: Change["kind"];
+  id: string;
+  parent_id: string | null;
+  path: string;
+  name: string;
+  type: string;
+  revision: number;
+  at: string;
+  by: string | null;
+  from_parent: string | null;
+  from_path: string | null;
+  was_name: string | null;
+  was_type: string | null;
+  atoms: number | null;
+};
+
+/** What `record` is given, in the order of its places. */
+type Recorded = [
+  kind: string,
+  id: string,
+  parent_id: string | null,
+  path: string,
+  name: string,
+  type: string,
+  revision: number,
+  at: string,
+  by: string | null,
+  from_parent: string | null,
+  from_path: string | null,
+  was_name: string | null,
+  was_type: string | null,
+  atoms: number | null,
+];
+
+/** C2. */
+function toChange(row: ChangeRow): Change {
+  const change: Change = {
+    number: row.number,
+    kind: row.kind,
+    id: row.id,
+    parent_id: row.parent_id,
+    path: row.path.split(SEPARATOR),
+    name: row.name,
+    type: row.type,
+    revision: row.revision,
+    at: row.at,
+    by: row.by,
+  };
+  if (row.from_path !== null) change.from = { parent_id: row.from_parent, path: row.from_path.split(SEPARATOR) };
+  if (row.was_name !== null && row.was_type !== null) change.was = { name: row.was_name, type: row.was_type };
+  if (row.atoms !== null) change.atoms = row.atoms;
+  return change;
+}
+
+/** C7: a whole number from `least` to `most`, `unless` when nothing is said. */
+function whole(value: unknown, unless: number, least: number, most: number, what: string): number {
+  if (value === undefined) return unless;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < least || value > most) {
+    throw new AtomError("input.invalid", `${what}: a whole number from ${least} to ${most}`);
+  }
+  return value;
+}
+
 function toAtom(row: Row): Atom {
   return {
     id: row.id,
@@ -1152,7 +1315,8 @@ export function asModel(kernel: Kernel): Model {
     byUrn: async urn => kernel.byUrn(urn),
     update: async (id, change, by) => kernel.update(id, change, by),
     move: async (id, parent_id, by) => kernel.move(id, parent_id, by),
-    remove: async id => kernel.remove(id),
+    remove: async (id, by) => kernel.remove(id, by),
+    changes: async (after, limit) => kernel.changes(after, limit),
     can: async (user_id, permission, atom_id) => kernel.can(user_id, permission, atom_id),
     governing: async atom_id => kernel.governing(atom_id),
     listedBelow: async (atom_id, limit) => kernel.listedBelow(atom_id, limit),

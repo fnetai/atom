@@ -135,7 +135,7 @@ export function upload(at: Registry): Handler {
         // Who may is asked again, in the transaction that keeps it: the body took its time.
         maySend(kernel, asker, scope, name);
         return wait(kernel, archives.files, asker.user, `${scope}/${name}`, kept, { digest, size: got.size, count: got.read.count }, archives.now());
-      });
+      }, asker.user);
       // An archive this one took the place of, or one that waited no more, goes once the transaction has held.
       gone(kernel, archives.files);
       return answer({ digest, size: got.size, count: got.read.count }, again ? 200 : 201);

@@ -27,6 +27,10 @@
 //                                                            count how often it was not the <count> atoms it is
 //   bun contend.ts <store> watch <atom> <flag>               read the atom until the store is newer than this Atom; count
 //                                                            how often what it read was already of the newer format
+//   bun contend.ts <store> scribble <parent> <ms>            write for a while, alone and in transactions, parts of which are
+//                                                            undone; say how many of its changes held
+//   bun contend.ts <store> follow <after> <ms>               read the record from a number on, as often as the time allows; count
+//                                                            what it was given that was not the change after the one before
 //   bun contend.ts <store> open                              open the store and close it
 //   bun contend.ts <store> upgrade                           open the store with a plan one format ahead, whose step can be counted
 //
@@ -290,6 +294,58 @@ function atom(): void {
         if (kernel.childrenAs(user!, permission!, parent!).atoms.length > 0) listed++;
       }
       result = { asked, yes, listed, began, ended: Date.now() };
+      break;
+    }
+    case "scribble": {
+      const [parent, ms] = rest;
+      class Undone extends Error {}
+      const undone = (work: () => void): void => {
+        try {
+          kernel.transaction(() => {
+            work();
+            throw new Undone();
+          });
+        } catch (error) {
+          if (!(error instanceof Undone)) throw error;
+        }
+      };
+      const one = () => kernel.create({ parent_id: parent!, doc: { name: Bun.randomUUIDv7(), type: "atom" } });
+      let held = 0;
+      const began = begin();
+      for (const end = until(ms!); going(end, held); ) {
+        // One that holds; one in a transaction that is undone; and two in a transaction a part of which is undone.
+        one();
+        undone(one);
+        kernel.transaction(() => {
+          const made = one();
+          undone(() => kernel.update(made.id, { config: { undone: true } }));
+          kernel.update(made.id, { config: { held: true } });
+        });
+        held += 3;
+        pause();
+      }
+      result = { held, began, ended: Date.now() };
+      break;
+    }
+    case "follow": {
+      const [from, ms] = rest;
+      let after = Number(from);
+      let read = 0;
+      let astray = 0;
+      const began = begin();
+      for (const end = until(ms!); going(end, read); ) {
+        const page = kernel.changes(after, 1000);
+        // C5, C7: each is the one after the one before; nothing is missed; and the newest is of the same state of the
+        // store as the changes: where fewer than were asked for are given, the last of them is the newest, and none is past it.
+        const given = page.changes.at(-1)?.number ?? after;
+        if (page.missed || given > page.last || (page.changes.length < 1000 && given !== page.last)) astray++;
+        for (const change of page.changes) {
+          if (change.number !== after + 1) astray++;
+          after = change.number;
+          read++;
+        }
+      }
+      result = { read, astray, after, began, ended: Date.now() };
       break;
     }
     case "open":

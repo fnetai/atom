@@ -6,9 +6,11 @@ by the Atom of that time, and `../store.test.ts` opens a copy of each with the A
 | File | Format | Written by | Holds |
 | --- | --- | --- | --- |
 | `format-1.sqlite` | 1 | commit `1784132` | 121 atoms: the seed (116), and a root folder `notes` that holds the atoms `first` and `second` and the folder `inner` with the atom `leaf`. `first` and `second` both carry the urn `note/first`, which format 1 allowed |
+| `format-2.sqlite` | 2 | commit `05f2aec` | 153 atoms: the seed (150), and a root folder `notes` that holds the atoms `first` (changed once, with the urn `note/first`) and `leaf` (moved there out of a folder `inner`, which was then removed). It has the fingerprint of a key that never was (`a-fingerprint-of-no-key`), and the key of its own marks, which seals nothing but the marks of this file's pages. It has no record of changes: that came with format 3 |
 
 A fixture is never written again. A new format gets a new file, made by the Atom that
-writes that format, with a script like this one (run in a checkout of that commit):
+writes that format, with a script like these (run in a checkout of that commit). The store of
+format 1 was made by this one:
 
 ```ts
 // Run with the kernel of the commit that wrote format 1 (1784132): it makes the fixture
@@ -30,5 +32,28 @@ kernel.close();
 const db = new Database(file);
 db.run("PRAGMA wal_checkpoint(TRUNCATE)");
 console.log(db.query("select count(*) n, (select count(*) from atom where urn = 'note/first') same_urn from atom").get(), db.query("PRAGMA user_version").get());
+db.close(true);
+```
+
+The store of format 2 was made by this one, with the kernel of 05f2aec:
+
+```ts
+import { Database } from "bun:sqlite";
+import { loadSnapshot, readSnapshot } from "./contract/snapshot";
+import { asModel, Kernel } from "./src/kernel/kernel";
+const file = process.argv[2]!;
+const kernel = Kernel.open(file);
+await loadSnapshot(asModel(kernel), await readSnapshot("./seed/system.yaml"));
+const root = kernel.create({ parent_id: null, doc: { name: "notes", type: "atom.folder" } }, kernel.byUrn("user/root")!.id);
+const first = kernel.create({ parent_id: root.id, doc: { name: "first", type: "atom", text: "what an atom holds" }, urn: "note/first" });
+const inner = kernel.create({ parent_id: root.id, doc: { name: "inner", type: "atom.folder" } });
+const leaf = kernel.create({ parent_id: inner.id, doc: { name: "leaf", type: "atom", list: [1, "two", null] }, config: { k: 1 } });
+kernel.update(first.id, { doc: { name: "first", type: "atom", text: "changed once" } });
+kernel.move(leaf.id, root.id);
+kernel.remove(inner.id);
+kernel.setKeyFingerprint("a-fingerprint-of-no-key");
+kernel.close();
+const db = new Database(file);
+db.run("PRAGMA wal_checkpoint(TRUNCATE)");
 db.close(true);
 ```

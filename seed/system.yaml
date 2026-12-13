@@ -1914,3 +1914,14 @@ atoms:
       - '75'
       - '18'
     deferredDependsOn: []
+  - id: '169'
+    parent_id: '8'
+    doc:
+      name: changes.read
+      type: atom.permission
+      system: true
+    config: null
+    urn: permission/changes.read
+    dependsOn:
+      - '8'
+    deferredDependsOn: []
