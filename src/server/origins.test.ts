@@ -44,7 +44,8 @@ describe("server: other origins", () => {
   test("W13 an origin the settings do not name, and a request that names none, are told nothing", async () => {
     for (const headers of [{ origin: "https://elsewhere.example" }, { origin: "null" }, {}] as Record<string, string>[]) {
       const answered = await ask("GET", "/health", headers);
-      expect(answered.status).toBe(200);
+      // SH14: a page of no origin is refused before anything else, unless it carries an app's token.
+      expect(answered.status).toBe(headers.origin === "null" ? 403 : 200);
       expect(told(answered)).toEqual([]);
       expect(answered.headers.get("vary")).toContain("Origin");
     }

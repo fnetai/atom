@@ -27,6 +27,10 @@ import { gatewayRoutes } from "./gateway/routes";
 import { LOOK_MS, openFlows, READY_MS, type Flows } from "./flows/pool";
 import { FLOW_SECONDS_AT_MOST } from "./settings";
 import { flowRoutes } from "./flows/routes";
+import { appRoutes } from "./apps/routes";
+import { framed } from "./apps/frames";
+import { answerOfShell, shellOf } from "./shell/files";
+import { byApp } from "./apps/tokens";
 import { stillRuns } from "./gateway/flow";
 import { openFires, type Fires } from "./triggers/fire";
 import { openFollows, type Follows } from "./triggers/follow";
@@ -158,11 +162,23 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       recordRoutes(kernel, asking),
       runRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), runs, now: clock }),
       flowRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
+      appRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
       options.routes ?? {},
     );
     // GW3, GW7: a request under a host of the gateway is asked by its token or by the guest: its cookie is not read.
     const hosting = hostingOf({ kernel, names: gateway.names, asking: options.askedOnHost ?? ((req: Request) => askerOnHost(gate, req)), unpacked, flows, runs, flowSeconds: settings.flowSeconds, tls: settings.tls !== null });
-    const serving = serve(kernel, settings, log, { routes, cookie: () => gate.cookie, gateway: hosting });
+    // SH1: the shell, made once, its files under their digests.
+    const shell = await shellOf();
+    const serving = serve(kernel, settings, log, {
+      routes,
+      cookie: () => gate.cookie,
+      gateway: hosting,
+      // SH8, SH9: what lies under an app's frame; SH14: whether a request of no origin carries an app's token.
+      frames: (req, path) => framed({ kernel, unpacked, origin: () => gate.origin }, req, path),
+      byApp: req => byApp(kernel, req),
+      // SH1: what is not the API at Atom's own names is the shell.
+      shell: (req, path) => answerOfShell(shell, req, path),
+    });
     gate.origin = serving.origin;
     gate.cookie = cookieNameOf(serving.origin);
     // A10: on this machine over http, a browser keeps cookies apart by name, not by port.

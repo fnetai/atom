@@ -39,6 +39,8 @@ export function makeToken(kernel: Kernel, user: Id, spec: TokenSpec): { token: s
   let on = 0;
   const gone: { token: Atom; ended: number }[] = [];
   for (const token of everyOne(kernel, "tokens", user, TOKEN)) {
+    // SH10: an app's tokens are counted apart, and kept apart (apps/tokens.ts).
+    if (typeof token.doc.app === "string") continue;
     const ended = tokenEndedAt(token, now);
     if (ended === null) on++;
     else if (now - ended > REMEMBERED_DAYS * DAY || Number.isNaN(ended)) kernel.remove(token.id);

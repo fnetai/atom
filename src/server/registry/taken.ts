@@ -4,6 +4,7 @@
 // back, a version is still read by its number and given by no range; withdrawn, by the
 // administrators alone, it keeps its number from being published again.
 
+import { forgetApp } from "../apps/consent";
 import { AtomError, type Atom, type JsonObject } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
 import { within, type Asker } from "../asker";
@@ -28,6 +29,9 @@ export function named(kernel: Kernel, asker: Asker, params: Params): { scope: At
 function mark(kernel: Kernel, asker: Asker, entry: Atom, version: Atom, which: Mark, wanted: boolean): boolean {
   const there = kernel.child(entry.id, markName(which, version.name));
   if (wanted && there === null) kernel.create({ parent_id: entry.id, doc: { name: markName(which, version.name), type: MARK } }, asker.user);
+  // SH16: a version taken back or withdrawn is no app: every user's choices of it and consents to it go.
+  const app = wanted ? kernel.child(entry.id, markName("app", version.name)) : null;
+  if (app !== null) forgetApp(kernel, app.id);
   if (!wanted && there !== null) kernel.remove(there.id);
   return wanted === (there === null);
 }

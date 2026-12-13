@@ -70,6 +70,8 @@ queries:
   - "409 run.not_waiting"
   - "run.too_many"
   - "507 run.too_many"
+  - "app.refused"
+  - "403 app.unconsented"
   - "400 address.refused serves.flow.of"
   - "410 files.withdrawn when letting a version run"
   - "429 files.busy when letting a version run"
@@ -192,6 +194,8 @@ The server's own, of how Atom starts and of what it answers about a request:
 | `flow.busy` | one more run than a process has places (sixteen), or one more process than Atom keeps (`ATOM_FLOWS`) while each has a run on its way, with `Retry-After: 1`: `429` | F6, F11 |
 | `run.not_waiting` | a message for a run that does not wait for its name: it waits for others or for a time alone, its time has come, a leg of it is owed or on its way, or it is over: `409`. The message is not kept for later | RN6 |
 | `run.too_many` | a first leg that waits where as many runs are kept as may be (`ATOM_RUNS`, and a tenth of it for one address or trigger) and none that is over makes room: `507`, without `Retry-After`, not logged. The leg ran: asking again runs it again | RN5, RN14 |
+| `app.refused` | a version's `doc.app`, a mark that lets it open atoms, or a user's choice of it, that is not as it may be: `400`, with the `field` (`app`, `app.entry`, `app.opens`, `app.asks`, `app.icon`, `opens`, `grants`, `defaults`, `default_for`) | SH5, SH6, SH15 |
+| `app.unconsented` | opening an atom in an app that needs the user's consent, which none covers and the request does not give: `403`, and no token is made | SH13 |
 | `type.unknown` | a request about atoms that makes an atom, or changes the doc or the config of one, of a type that is not a well-formed `atom.type` right under `types`: `400`, with the type the atom would be of | T1, T13 |
 | `type.refused` | a request about atoms, or a publish into the registry (of the fields of the version's doc, G2), that breaks what a type says: a field it names missing or of another kind, a reference to no atom or to one of another type, a place its type or its parent does not allow, one more than its count, a type change of an atom with children of more than a hundred types, or a type atom, or an atom's own `config.paths` or `config.validations`, that is not well formed, a change that would make a type's chain longer than eight `extends`, or a type atom renamed, moved, given another type or removed while atoms are of it or another type names it: `400`, with the `rule`, and the `field` or the `type` when they are what refused | T2 to T7, T10, T13, G2 |
 | `password.invalid` | a password shorter than 10 characters or longer than 1,024 bytes: `400` | A12 |

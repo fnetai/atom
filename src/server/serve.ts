@@ -41,7 +41,16 @@ export interface ServeOptions {
   cookie?: () => string;
   /** GW3: the gateway: the names that are its own, and what answers a request that comes under one. */
   gateway?: Hosting;
+  /** SH8, SH9: what a path under an app's frame answers; null for a path that is none of a frame's. */
+  frames?: (req: Request, path: string) => Promise<Response | null>;
+  /** SH14: whether a request carries an app's token that is on: a request of no origin is answered for one alone. */
+  byApp?: (req: Request) => boolean;
+  /** SH1: what a path at Atom's own names answers of the shell; null where it is the API's. */
+  shell?: (req: Request, path: string) => Response | null;
 }
+
+/** SH8, SH11: the paths under an app's frame, and the frame page's own script, which a page of no origin reaches without a token. */
+const FRAME_PATH = /^\/api\/v1\/apps\/([^/]+\/frames\/|frame\.js$)/;
 
 /** GW3: what answers the requests that come under a name which is not Atom's own. */
 export interface Hosting {
@@ -115,13 +124,19 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
         return failed(error);
       }
     }
+    // SH14: a request of no origin is refused before anything else, whatever its method, unless it carries an app's token;
+    // a browser's question before one, which carries none, is answered; the frame's files are reached by their key alone.
+    const fromNowhere = req.headers.get("origin") === "null";
+    const framePath = fromNowhere && FRAME_PATH.test(new URL(req.url).pathname);
+    const byApp = fromNowhere && !framePath && req.method !== "OPTIONS" && (options.byApp?.(req) ?? false);
+    if (fromNowhere && !framePath && req.method !== "OPTIONS" && !byApp) return failure("request.forged", { Vary: "Origin" });
     let answered: Response;
     try {
       answered = await handler(req, params);
     } catch (error) {
       answered = failed(error);
     }
-    return readableBy(req, answered, settings.origins);
+    return readableBy(req, answered, settings.origins, byApp || (fromNowhere && !framePath && req.method === "OPTIONS"));
   };
 
   // Bun gives a route the server as its second argument, and what the path names as `req.params`.
@@ -135,17 +150,24 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     );
   }
 
-  const unmatched = (req: Request, server: Server<undefined>) => guarded(() => {
+  const unmatched = (req: Request, server: Server<undefined>) => guarded(async () => {
     // The path only: the rest of `req.url` is made of the `Host` the request sent. Bun's
     // routes match the path as it was sent, `req.url` has it made plain (`/x/../health` is
     // `/health`), and a method a route does not take comes here too: what the routes did
     // not answer is matched here again, by the plain path.
-    const found = matching(routes, new URL(req.url).pathname);
-    if (found.length === 0) return failure("path.unknown");
+    const path = new URL(req.url).pathname;
+    // SH8, SH9: what lies under an app's frame, whatever its depth.
+    const framedAnswer = (await options.frames?.(req, path)) ?? null;
+    if (framedAnswer !== null) return framedAnswer;
+    const found = matching(routes, path);
+    // SH1: a path that no route takes, and is not the API's, is the shell's.
+    if (found.length === 0) return options.shell?.(req, path) ?? failure("path.unknown");
     // W13: a browser asks first whether another origin may send this request; one the start
     // settings name is told which methods and headers it may send, and the cookie is not one.
     const allowedHere = new Set(found.flatMap(({ methods }) => Object.keys(methods)));
-    if (req.method === "OPTIONS" && settings.origins.includes(req.headers.get("origin") ?? "")) {
+    const asking = req.headers.get("origin") ?? "";
+    // SH14: a page of no origin is told it may send a token, which the request itself is then asked for.
+    if (req.method === "OPTIONS" && (settings.origins.includes(asking) || asking === "null")) {
       return new Response(null, {
         status: 204,
         headers: {
@@ -435,6 +457,8 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "flow.busy": 429,
   "run.not_waiting": 409,
   "run.too_many": 507,
+  "app.refused": 400,
+  "app.unconsented": 403,
   "store.busy": 503,
   "store.too_new": 503,
   "store.closed": 503,
@@ -454,9 +478,15 @@ export function failure(name: ErrorCode, headers: Record<string, string> = {}, w
  * may send the cookie (no `Access-Control-Allow-Credentials`), so a browser sends none and
  * reads no answer to one. Every answer says that it differs by `Origin`.
  */
-function readableBy(req: Request, answered: Response, origins: readonly string[]): Response {
+function readableBy(req: Request, answered: Response, origins: readonly string[], fromNowhere = false): Response {
   const origin = req.headers.get("origin");
   answered.headers.append("Vary", "Origin");
+  // SH14: a page of no origin, for an app's token alone, and never with the cookie.
+  if (fromNowhere) {
+    answered.headers.set("Access-Control-Allow-Origin", "null");
+    answered.headers.set("Access-Control-Expose-Headers", "ETag, Retry-After");
+    return answered;
+  }
   if (origin === null || !origins.includes(origin)) return answered;
   answered.headers.set("Access-Control-Allow-Origin", origin);
   answered.headers.set("Access-Control-Expose-Headers", "ETag, Retry-After");

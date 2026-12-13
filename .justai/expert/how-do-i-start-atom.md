@@ -36,6 +36,8 @@ queries:
   - "ATOM_FLOWS ATOM_FLOW_SECONDS"
   - "ATOM_RUNS ATOM_RUN_DAYS"
   - "How do I try a run that waits?"
+  - "How do I open Atom in a browser?"
+  - "How do I try an app in Atom?"
   - "How do I try a flow on my machine?"
   - "How do I try a trigger on my machine?"
   - "How do I try a trigger by a change on my machine?"
@@ -709,6 +711,51 @@ whoever began the run can send the message; a flow that waits for another party'
 hands the key to that party in the place of it. A run that waits when Atom is stopped says
 `waiting` when it is started again, takes its message, and returns with what it kept. The
 address `quote` goes on answering, now from `1.1.0`. Tried so on 2026-12-13, the restart too.
+
+## Trying the shell
+
+Open the try Atom's address in a browser (`http://localhost:4280/`): the shell asks you to
+sign in; the name is `dev@atom.test` and the password is in the file `password` of the try
+folder. Home shows the apps there are; Files walks the tree in columns, and the inspector
+shows the atom chosen, its fields and its source. An atom of a type an app opens has "Open
+in" there (`contract/the-shell-and-its-apps.md`).
+
+An app is a version whose doc says `app`, let open atoms by an administrator. After "Trying
+a flow", with its variables set (`$O`, `$T`, `$J`, and `$ATOM` the try folder), a small app
+that opens folders:
+
+```sh
+mkdir -p app/package/dist/app/esm && cd app
+cat > package/dist/app/esm/index.js <<'EOF'
+export function createApp({ container }) {
+  return async ({ atom, token, api }) => {
+    const read = await (await fetch(`${api}/api/v1/atoms/${atom.id}`, { headers: { authorization: `Bearer ${token}` } })).json();
+    container.textContent = `Opened: ${read.name}`;
+  };
+}
+EOF
+echo '{"name":"@acme/folders","version":"1.0.0"}' > package/package.json
+COPYFILE_DISABLE=1 tar czf app.tgz package
+D="sha256-$(shasum -a 256 app.tgz | cut -d' ' -f1)"
+curl -s -X PUT -H "$T" --data-binary @app.tgz $O/api/v1/registry/@acme/folders/files/$D
+curl -s -X PUT -H "$T" -H "$J" -d "{\"kind\":\"fnet.flow\",\"doc\":{\"app\":{\"entry\":\"dist/app/esm/index.js\",\"opens\":[\"atom.folder\"],\"asks\":[\"atom.get\"]}},\"files\":{\"build\":\"$D\"}}" $O/api/v1/registry/@acme/folders/1.0.0
+
+# Let it open folders: an administrator's session, its guard, and the password as proof.
+P=$(cat $ATOM/password)
+curl -s -D h.txt -o s.json -X POST -H "$J" -H "origin: $O" -d "{\"name\":\"dev@atom.test\",\"password\":\"$P\"}" $O/api/v1/sign-in/password
+C=$(grep -i '^set-cookie:' h.txt | sed 's/^[^:]*: \([^;]*\).*/\1/' | paste -sd';' -)
+GU=$(sed -n 's/.*"guard":"\([^"]*\)".*/\1/p' s.json)
+curl -s -X PUT -H "$J" -H "cookie: $C" -H "x-atom-guard: $GU" -H "origin: $O" \
+  -d "{\"app\":true,\"opens\":[\"atom.folder\"],\"grants\":[\"atom.get\"],\"current\":\"$P\"}" \
+  $O/api/v1/registry/@acme/folders/1.0.0/app
+rm h.txt s.json
+```
+
+`GET /api/v1/apps` then lists it. In the shell, an empty folder chosen in Files has "Open in
+folders": it opens in a frame of its own, with a band above it naming the app, and `run` is
+given `{ atom, token, api }`; the token reads that folder with `Authorization: Bearer`, and
+nothing else. A folder that holds atoms asks first whether the app may read what lies below
+it. Tried so on 2026-12-13, in a browser with no window.
 
 ## Trying the record of changes
 
