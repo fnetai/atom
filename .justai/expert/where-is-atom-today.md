@@ -107,7 +107,7 @@ queries:
 | Running a flow, tried: the Flownet CLI 1.39.0 publishing four projects with the one file it builds for Atom, let run and asked at their addresses, one from its own page in Chrome | done on 2026-12-13, from the CLI's side (`contract/the-flows-atom-runs.md`, "Tried with the Flownet CLI") |
 | Triggers, tried: the Flownet CLI 1.40.0 publishing a flow project whose flow writes down what it was run with, five triggers for every minute, and what `firing` said of each | done on 2026-12-13, from the CLI's side (`contract/the-triggers.md`, "Tried with the Flownet CLI") |
 | Atom built as one program (`bun build --compile`) | not yet: such a program does not start, as the seed is read from a file beside the code (`seed/system.yaml`); tried on 2026-12-13 with Bun 1.4.5. What a flow's process needs of it is there: the caller is inside the program, and `bun`'s own flags reach it (F5) |
-| The record of changes: one change for each operation that makes, changes, moves or removes an atom, numbered by the store, the last hundred thousand kept, read by the administrators | designed (`contract/the-record-of-changes.md`, C1 to C8); not built |
+| The record of changes: one change for each operation that makes, changes, moves or removes an atom, numbered by the store, the last hundred thousand kept, read by the administrators | designed (`contract/the-record-of-changes.md`, C1 to C9); not built |
 | A flow run by a change; a run of a flow that waits and goes on after a restart | not designed yet |
 | Everything after | not yet |
 
