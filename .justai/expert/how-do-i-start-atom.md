@@ -50,7 +50,9 @@ queries:
   - "token-that-reads"
   - "How do I read the record of changes on my machine?"
   - "no token that reads what changed was made"
-  - "the store was brought to format 4"
+  - "the store was brought to format 5"
+  - "Which systems does Atom run on?"
+  - "Atom runs on macOS 15 (Sequoia) or later"
   - "Where is the copy of my store from before the upgrade?"
   - "429 files.busy when I open a page"
   - "Where does Atom unpack an archive?"
@@ -178,6 +180,11 @@ bun run build                           # bun build --compile, reading nothing o
 ATOM_STORE=./atom.db ./atom
 ```
 
+Atom runs on Linux and on macOS 15 (Sequoia) or later: on an older macOS it does not start,
+saying so (`atom: Atom runs on macOS 15 (Sequoia) or later`), as the SQLite of that macOS lacks
+what the index of names needs (SC13). The floor follows the oldest macOS Apple still gives
+security updates to.
+
 `atom` is one file, about 90 MB, for the system and processor it was built on (Bun's
 `--target` builds it for another). It needs nothing of the repository and no Bun installed:
 the seed and the shell are inside it, and it starts the processes of flows as itself
@@ -202,7 +209,7 @@ program, one for each system and processor; so what Atom reads when it runs is i
    `settings.invalid` and what was wrong.
 2. The store is opened. One of an earlier format is brought to this one first, with a copy
    of it as it was written beside it (`<file>.format-<n>.copy`), which the log names: "the
-   store was brought to format 4; as it was before, it is in …" (ST5, ST6 in
+   store was brought to format 5; as it was before, it is in …" (ST5, ST6 in
    `contract/the-store-and-its-upgrades.md`, which says how to go back). One that no server
    has started yet, which has no fingerprint of a key, is given the seed
    (`seed/system.yaml`, A52).

@@ -10,7 +10,7 @@ import { newKey } from "./mark";
 import { readConfig, readDoc } from "./rules";
 
 /** The format of the store this Atom writes. ST4. */
-export const FORMAT = 4;
+export const FORMAT = 5;
 
 /**
  * ST5, ST7. The steps from one format to the next, by the format they lead to. A step is
@@ -96,6 +96,16 @@ export const STEPS: Record<number, string[]> = {
        row  integer not null
      ) strict, without rowid`,
   ],
+  5: [
+    // SC12, SC13: the full-text table keeps no copy of the names, and a row goes without its
+    // name read back (contentless_delete, SQLite 3.43: macOS 15 and Bun's own on Linux). The
+    // atom of a row is found by name_row. It is built anew when the store is opened: name_index
+    // goes, and the kernel builds the index again from the names.
+    `drop table name_text`,
+    `create virtual table name_text using fts5(name, content = '', contentless_delete = 1, tokenize = 'trigram')`,
+    `delete from name_row`,
+    `delete from store where name = 'name_index'`,
+  ],
 };
 
 /**
@@ -115,6 +125,8 @@ const DERIVED: Record<string, string> = {
   atom_ix_kind: `create index atom_ix_kind on atom (coalesce(parent_id, ''), type, name)`,
   // T7, T10, T14: the atoms of one type, over the whole store.
   atom_ix_type: `create index atom_ix_type on atom (type)`,
+  // SC9: the atom of a row of the full-text table, which keeps none of its own.
+  atom_ix_name_row: `create index atom_ix_name_row on name_row (row, id)`,
 };
 
 /**
@@ -290,8 +302,8 @@ export function openStore(file: string, options: StoreOptions = {}): Opened {
 }
 
 /**
- * SC13. A SQLite without FTS5, or older than 3.34 and so without its trigram tokenizer, cannot
- * hold the index of names: asked once in a process, in a store of its own in memory.
+ * SC13. A SQLite without FTS5, or older than 3.43 and so without its trigram tokenizer or a
+ * table that deletes without its content, cannot hold the index of names: asked once in a process, in a store of its own in memory.
  */
 let fts: boolean | null = null;
 /** For the tests alone: what the probe is taken to have found (null: ask it again). */
@@ -302,7 +314,7 @@ function supported(): void {
   if (fts === null) {
     const probe = new Database(":memory:");
     try {
-      probe.run("create virtual table probe using fts5(name, tokenize = 'trigram')");
+      probe.run("create virtual table probe using fts5(name, content = '', contentless_delete = 1, tokenize = 'trigram')");
       fts = true;
     } catch {
       fts = false;
@@ -310,7 +322,7 @@ function supported(): void {
       probe.close();
     }
   }
-  if (!fts) throw new AtomError("store.unsupported", "this SQLite has no full-text index with trigrams (FTS5, SQLite 3.34 or later)");
+  if (!fts) throw new AtomError("store.unsupported", "this SQLite has no full-text index with trigrams that deletes without its content (FTS5, SQLite 3.43 or later)");
 }
 
 /** ST12: the format of the store as it is now. */
