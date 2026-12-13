@@ -141,14 +141,13 @@ export function letRun(at: Letting): Handler {
         const { scope, entry, version } = asked(at.kernel, asker, params);
         standing(at.kernel, entry, version);
         mark(at.kernel, asker, entry, version, said);
-        // Who says it is told what the version runs, as the request left it.
-        return answer(shownWhole(at.kernel, asker, scope, entry, version, true));
+        return answer(shownWhole(at.kernel, asker, scope, entry, version));
       });
     }
     return changing(at.kernel, () => {
       const { scope, entry, version } = asked(at.kernel, asker, params);
       mark(at.kernel, asker, entry, version, null);
-      return answer(shownWhole(at.kernel, asker, scope, entry, version, true));
+      return answer(shownWhole(at.kernel, asker, scope, entry, version));
     });
   };
 }

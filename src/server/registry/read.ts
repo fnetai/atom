@@ -11,7 +11,7 @@ import { namedBy, type Registry } from "./asked";
 import { heldBy, placeOf } from "./places";
 import { readRange, satisfies } from "./ranges";
 import { runsOf } from "./runs";
-import { shownEntry, shownScope, shownVersion, shownWhole, toldRuns } from "./shown";
+import { shownEntry, shownScope, shownVersion, shownWhole } from "./shown";
 import { order, readVersion } from "./versions";
 
 /** G13: a page of versions has 20 unless said, and at most 100. */
@@ -49,8 +49,6 @@ function weight(version: Atom): number {
 /** G13: the versions of an entry, the highest first, a page at a time: only those of the page are read. */
 function listed(kernel: Kernel, asker: Asker, scope: Atom, entry: Atom, page: ReturnType<typeof pageOf>): Response {
   const held = heldBy(kernel, entry.id);
-  // F2: asked once, of the entry.
-  const told = toldRuns(kernel, asker, entry);
   const versions: JsonObject[] = [];
   let next: string | null = null;
   let bytes = 0;
@@ -69,7 +67,7 @@ function listed(kernel: Kernel, asker: Asker, scope: Atom, entry: Atom, page: Re
       break;
     }
     bytes += weight(atom);
-    versions.push(shownVersion(atom, { yanked: held.yanked.has(name), withdrawn: held.withdrawn.has(name), ...(told ? { runs: held.runs.has(name) ? (runsOf(kernel, entry.id, name)?.runs ?? null) : null } : {}) }));
+    versions.push(shownVersion(atom, { yanked: held.yanked.has(name), withdrawn: held.withdrawn.has(name), runs: held.runs.has(name) ? (runsOf(kernel, entry.id, name)?.runs ?? null) : null }));
   }
   return answer({ scope: shownScope(kernel, asker, scope), entry: shownEntry(entry), versions, next });
 }

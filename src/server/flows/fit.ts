@@ -37,7 +37,8 @@ export function notBuns(code: string): string | null {
   let imports;
   try {
     // A first line that says what runs the file (`#!`) is none of the module: `bun` passes over it, and a build keeps it.
-    imports = new Bun.Transpiler({ loader: "js" }).scanImports(code.startsWith("#!") ? code.slice(code.search(/\n|$/)) : code);
+    // Read as a comment, it ends where `bun` ends it: at any end of a line the language knows, not at `\n` alone.
+    imports = new Bun.Transpiler({ loader: "js" }).scanImports(code.startsWith("#!") ? `//${code.slice(2)}` : code);
   } catch {
     throw new Unfit("file");
   }

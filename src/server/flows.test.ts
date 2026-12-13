@@ -193,19 +193,13 @@ describe("flows: a version is let run (F2)", () => {
     expect((await ask("GET", `${R}/${SHOP}/1.0.0`, { session: maker })).body.version.runs).toEqual({ file: HOST_FILE, flows: ["main", "quote"] });
     const listed = (await ask("GET", `${R}/${SHOP}`, { session: maker })).body.versions as { version: string; runs: unknown }[];
     expect(Object.fromEntries(listed.map(version => [version.version, version.runs]))).toEqual({ "3.0.0": false, "2.0.0": false, "1.2.0": false, "1.1.0": false, "1.0.0": { file: HOST_FILE, flows: ["main", "quote"] } });
-    // It is told to who may edit the entry: who published, and the administrators. Who only reads it is not told what this Atom runs.
+    // G22: the mark is an atom read as any, so whoever reads the version reads what it was let run: the registry answers no less.
     granted(ids.entry!, ids.other!, "publisher");
     const reader = await signIn("other@atom.test");
-    const read = await ask("GET", `${R}/${SHOP}/1.0.0`, { session: reader });
-    expect([read.status, "runs" in read.body.version, read.body.version.yanked]).toEqual([200, false, false]);
-    const readList = (await ask("GET", `${R}/${SHOP}`, { session: reader })).body.versions as Record<string, unknown>[];
-    expect(readList.map(version => "runs" in version)).toEqual([false, false, false, false, false]);
-    expect((await ask("GET", `${R}/${SHOP}/1.0.0`, { session: admin })).body.version.runs).toEqual({ file: HOST_FILE, flows: ["main", "quote"] });
+    expect((await ask("GET", `${R}/${SHOP}/1.0.0`, { session: reader })).body.version.runs).toEqual({ file: HOST_FILE, flows: ["main", "quote"] });
+    const asAtom = await ask("GET", `${A}/${ids.entry!}/child/runs:1.0.0`, { session: reader });
+    expect([asAtom.status, asAtom.body.doc]).toEqual([200, kept.doc]);
     kernel.remove(kernel.child(kernel.byUrn("rbac")!.id, ids.entry!)!.id);
-    // A token of the maker's that may read and not edit is told as little.
-    const reads = await tokenFor(maker, { permissions: ["atom.get", "atom.list"] }, PASSWORD);
-    const byToken = await ask("GET", `${R}/${SHOP}/1.0.0`, { token: reads });
-    expect([byToken.status, "runs" in byToken.body.version]).toEqual([200, false]);
   });
 
   test("F2 it is asked of a member of the administrators and of nobody else; what may not be seen is not there", async () => {
@@ -384,6 +378,15 @@ describe("flows: what is let run is looked at first (F3)", () => {
     // A first line that says what runs the file is passed over, as `bun` passes over it; what follows it is read.
     expect((await runs("1.2.0", { runs: true, file: "package/fine/hashbang.js", flows: ["main"], current: ADMIN_PASSWORD })).status).toBe(200);
     expect(await unfit("1.2.0", "package/bad/hashbang.js")).toEqual([400, { error: "flow.unfit", field: "imports", import: "left-pad" }]);
+    // That line ends where `bun` ends it, at any end of a line the language knows: an import after one of them is read.
+    for (const end of ["\n", "\r\n", "\r", "\u2028", "\u2029"]) expect([JSON.stringify(end), notBuns(`#!/usr/bin/env bun${end}import pad from "left-pad";`)]).toEqual([JSON.stringify(end), "left-pad"]);
+    // A mark of the byte order before it goes when the file is decoded, and the line after it is read the same.
+    const marked = new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode('#!/x\rimport pad from "left-pad";')]);
+    const withMark: Opened = { size: marked.length, files: new Map([["a.js", { at: 0, size: marked.length }]]), folders: new Set(), part: () => marked };
+    expect(await fit(withMark, "a.js").then(() => null, error => (error as Unfit).said)).toEqual({ field: "imports", import: "left-pad" });
+    // What is on that line is none of the module, to `bun` neither.
+    expect(notBuns('#!/x import pad from "left-pad";')).toBeNull();
+    expect(notBuns("#!")).toBeNull();
     // The packages Bun carries itself are Bun's own.
     expect((await runs("1.2.0", { runs: true, file: "package/fine/carried.js", flows: ["main"], current: ADMIN_PASSWORD })).status).toBe(200);
     // Refused, it leaves what was said before as it was.
