@@ -71,7 +71,7 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | [Permissions](permissions.md) | P1 to P23 | `contract/rules/permissions.ts` |
 | [The snapshot](the-snapshot.md) | S1 to S5 | `contract/rules/snapshot.ts` |
 | [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST18 | `src/kernel/store.test.ts` (all but ST8) |
-| [Who is asking](who-is-asking.md) | A1 to A55 | `src/server/*.test.ts` for A1 to A55, but A35's snapshot (ST8, not built) |
+| [Who is asking](who-is-asking.md) | A1 to A56 | `src/server/*.test.ts` for A1 to A56 (A56 in `src/server/system.test.ts`), but A35's snapshot (ST8, not built) |
 | [The API](the-api.md) | W1 to W23 | `src/server/*.test.ts` for W1 to W19, W21 to W23; W20 when a second version of the API comes |
 | [The types](the-types.md) | T1 to T15 | `src/server/types.test.ts` for T1 to T13; `contract/rules/types.ts` for T14 (its plans in `src/kernel/store.test.ts`); T15 has no test of its own: the server's own writes go to the kernel, not through the checks |
 | [The registry](the-registry.md) | G1 to G23 | `src/server/registry.test.ts` for G1 to G15, G22 and G23, with `src/server/ranges.test.ts` for the versions and ranges of G3 and G14; `src/server/files.test.ts` for G16 to G21, with `src/server/tar.test.ts` for what an archive may hold (G18) |

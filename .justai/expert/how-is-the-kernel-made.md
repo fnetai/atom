@@ -349,12 +349,12 @@ an answer comes back without the way through a promise that `Bun.SQL` takes for 
 statement. `Bun.SQL` is where a store shared by several kernels over a network (PostgreSQL)
 will come from, behind the same contract (ST9).
 
-On macOS Bun uses Apple's SQLite, elsewhere its own. The kernel needs SQLite 3.38 or newer:
+On macOS Bun uses Apple's SQLite, elsewhere its own. The kernel needs SQLite 3.43 or newer:
 `strict` tables (3.37), the JSON function `json_each` built in (3.38), `VACUUM INTO` (3.27),
 indexes on an expression and partial indexes (older), and the full-text index FTS5 with its
 `trigram` tokenizer (3.34) and a table that deletes without its content (`contentless_delete`,
-3.43), without which no store is opened (`store.unsupported`, SC13). So Atom runs on macOS 15
-(Sequoia, SQLite 3.43.2) or later, and refuses to start on an older one (`src/server/system.ts`). The tests pass on Apple's 3.54 and on
+3.43), without which no store is opened (`store.unsupported`, SC13). Atom runs on macOS 15
+(Sequoia, SQLite 3.43.2) or later and on Linux, and refuses to start elsewhere (A56, `src/server/system.ts`). The tests pass on Apple's 3.54 and on
 the 3.54 Bun brings.
 
 ## How fast

@@ -180,10 +180,11 @@ bun run build                           # bun build --compile, reading nothing o
 ATOM_STORE=./atom.db ./atom
 ```
 
-Atom runs on Linux and on macOS 15 (Sequoia) or later: on an older macOS it does not start,
-saying so (`atom: Atom runs on macOS 15 (Sequoia) or later`), as the SQLite of that macOS lacks
-what the index of names needs (SC13). The floor follows the oldest macOS Apple still gives
-security updates to.
+Atom runs on Linux and on macOS 15 (Sequoia) or later (A56): elsewhere it does not start, and
+says why (`atom: system.unsupported: Atom runs on macOS 15 (Sequoia) or later; this is Darwin …`).
+The floor is the oldest macOS Apple still updates, decided on 2026-12-14: an old system is not let
+hold Atom back. macOS 13 could not hold the index of names in any case (its SQLite is 3.39;
+SC13 needs 3.43, which macOS 14 and 15 have).
 
 `atom` is one file, about 90 MB, for the system and processor it was built on (Bun's
 `--target` builds it for another). It needs nothing of the repository and no Bun installed:

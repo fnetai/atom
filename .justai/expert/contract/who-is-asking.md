@@ -13,7 +13,7 @@ summary: |
   else installed: by password, by passkey, by an OpenID provider, with a second step when the
   user has one, and by token for programs. Ways to sign in, sessions and tokens are atoms
   in folders no request reaches; secrets are kept as digests or sealed with a key that is
-  not in the store. Rules A1 to A55; how Atom starts and whom it answers is built (A37, A40
+  not in the store. Rules A1 to A56; how Atom starts and whom it answers is built (A37, A40
   to A43, A45, A47, A52), what a request about atoms keeps of a user
   (A3, A5, A48 to A50), setting up and signing in with a password, sessions, and tokens for
   programs, the second step, passkeys, OpenID providers, and proof by a passkey or a provider.
@@ -88,7 +88,8 @@ queries:
   - "__Host-atom-known"
   - "guest user"
   - "argon2id"
-  - "rules A1 to A55"
+  - "rules A1 to A56"
+  - "Which systems does Atom run on?"
   - "Change my password in Atom"
   - "End my other sessions"
   - "sign_in.again"
@@ -356,6 +357,7 @@ machine (A55).
 | A38 | **While no administrator has a way to sign in, there is a setup code.** A way to sign in, here, is one that signs in alone: a password, a passkey, a provider link; recovery codes and authenticator apps are second steps. 128 bits from the system's generator, written to `<store>.setup` (for a store in memory, printed only), which only its owner can read, and printed only when Atom's output is a terminal. It is good for an hour and once; a new start gives a new one. A store just made, one loaded from a snapshot, and one whose key was replaced (A45) while its administrators had only passwords are such stores. At a start that gives no code, the file of one a start before gave, not taken, is removed. |
 | A39 | **The setup code is taken only on this machine.** From a request that came from a loopback address with a loopback name in its `Host`; its tries count under A15. Taking it makes the first user, in the administrators and in `authenticated`, or gives an administrator a password again; it is one transaction, a second one fails with `setup.refused`, and the file is removed. |
 | A55 | **An administrator who lost its second step is let back in from this machine.** The start setting `ATOM_RECOVER`, said in the environment for one start and never kept, names an administrator and how it signs in now: `<name>:<the first 16 hex digits of a digest of its password and its second step>`. Said by the name alone (a name that has a colon in it is taken whole when it is a user's), Atom does not start and says the whole value to start with (`settings.invalid`), as it does for a key replaced (A45); a name alone that names no administrator does not start it either. Said whole, it gives a setup code for that administrator alone, as A38 gives one, though administrators can sign in. Taking it (A39) sets that administrator's password, removes its second step with its recovery codes (and an app being added), and ends its sessions, as a new password does (A28); its tokens and passkeys stay, and the answer lists them as `stays` (its tokens that are on, and its passkeys), for it to look at; nothing of another user changes. Until its code is taken, each start with the value gives a new code; once it is taken, the value left behind, one said for how the administrator signed in before, or one with a stamp that names no administrator (as one left behind for an administrator removed since), gives nothing and stops nothing: Atom says so and starts. Who can start Atom owns its store and its key: that is the proof asked here, as the systems that run on a machine of their own ask it. |
+| A56 | **Atom runs on Linux, and on macOS 15 (Sequoia) or later.** Elsewhere, an older macOS among it, Atom started from its code or as one program (SH21) does not start: before it reads its settings or opens its store it says `system.unsupported` and why, and stops. The floor is the oldest macOS Apple still updates, raised as Apple stops one; the SQLite of an older macOS may lack what the store needs, which it refuses by itself (`store.unsupported`, SC13). |
 
 ## On this machine, and from elsewhere
 

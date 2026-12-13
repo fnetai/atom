@@ -1273,7 +1273,8 @@ export class Kernel {
         if (same(now, next)) return;
         this.#db.prepare(STATEMENTS.setNameIndex).run(JSON.stringify(next));
         this.#db.run("delete from name_key");
-        this.#db.run("delete from name_text");
+        // The whole table at once: a row at a time, a million take seconds.
+        this.#db.run("insert into name_text (name_text) values ('delete-all')");
         this.#db.run("delete from name_row");
         for (const row of this.#db.query<{ id: string; path: string; name: string; urn: string | null }, []>("select id, path, name, urn from atom").iterate()) {
           if (this.#indexed(row.path, row.urn)) this.#index(row.id, row.name);
