@@ -14,11 +14,9 @@ summary: |
   It fires once for each time that is due, whichever Atom on the store sees it, decided in
   the store at that moment; what was missed while no Atom ran is not made up; and what the
   last firing of each trigger came to is kept and can be asked. Written by an administrator
-  alone, as an address that runs a flow is. Rules TR1 to TR14, built. A trigger by a
-  change, which runs a flow when atoms of a place change, is designed and not built (TR15
-  to TR24): it reads the record of changes (`the-record-of-changes.md`), takes each change
-  once, a hundred at a time and one run at a time, and tells a run when it may have missed
-  some. It is the second part of step 6.
+  alone, as an address that runs a flow is. Rules TR1 to TR14, built. A flow
+  run by a change of an atom is not here: a trigger by a change is designed in a document
+  of its own (`the-triggers-by-a-change.md`, TR15 to TR24), and not built.
 
 queries:
   # Questions
@@ -29,16 +27,6 @@ queries:
   - "Does a trigger run twice when two Atoms share a store?"
   - "What happens to a schedule while Atom is down?"
   - "How do I see whether a scheduled flow ran, and what it came to?"
-  - "Can a flow be run when an atom changes?"
-  - "How do I run a flow when an atom is created?"
-  - "Is a trigger by a change built?"
-  - "What is on.under in a trigger?"
-  - "What does missed mean in a trigger's run?"
-  - "Does a trigger by a change run twice for one change?"
-  - "Does Atom retry a flow that failed for a change?"
-  - "What is a flow given when an atom changes?"
-  - "Can a trigger watch every atom?"
-  - "Why did my trigger not fire when the folder above it was removed?"
   - "Who may make a trigger?"
   - "What is a flow given when a trigger runs it?"
   - "How do I stop a trigger without removing it?"
@@ -60,11 +48,6 @@ queries:
 
   # Noun/keyword phrases
   - "trigger atom every at"
-  - "trigger on under kinds types"
-  - "context.trigger.changes"
-  - "event trigger"
-  - "webhook on change"
-  - "why: place"
   - "triggers root"
   - "GET /api/v1/triggers/<id>/firing"
   - "firings folder"
@@ -127,7 +110,7 @@ seconds) and **looks** whether one of them is due (every second). The **epoch** 
 | **Clocks that disagree stop a trigger; they never make it fire more.** | A time is an Atom's own clock's. Letting an Atom fire past a record that another clock wrote was tried, with two clocks two minutes apart: each wrote over the other at every look, and the trigger fired every second. So a record is never moved back, and what waits for a clock to catch up says so. A store that is a server of its own has a clock of its own, which claims and writes will take then. |
 | **What was missed is not made up.** | A trigger that should have run every minute for an hour that no Atom was there is not run sixty times when one comes back: that is a flood of what nobody waits for. It is run once, for the time that was due last. |
 | **A trigger begins when it is written.** | Its times are fired from the one after it was last written. Nothing has to be kept to know when a trigger is new or was changed: the atom says when it was written (R10), and Atom itself never writes it. |
-| **A run by a change of an atom came after.** | When the triggers were made, Atom kept what an atom is and not what happened to it: an atom that was removed left nothing to say so, and another Atom on the same store heard of no change at all. Running a flow for a change takes the store keeping what changed, which a run that waits takes too. The store keeps it now (`the-record-of-changes.md`, the first part of step 6); a trigger that fires by it is designed below ("A trigger by a change", TR15 to TR24) and not built. A webhook is an address that runs a flow: it is there (F7). |
+| **A run by a change of an atom is not here.** | When the triggers were made, Atom kept what an atom is and not what happened to it: an atom that was removed left nothing to say so, and another Atom on the same store heard of no change at all. Running a flow for a change takes the store keeping what changed, which a run that waits takes too. The store keeps it now (`the-record-of-changes.md`, the first part of step 6); a trigger that fires by it is designed (`the-triggers-by-a-change.md`), and not built. A webhook is an address that runs a flow: it is there (F7). |
 
 ## The rules
 
@@ -160,76 +143,10 @@ seconds) and **looks** whether one of them is due (every second). The **epoch** 
 | TR13 | **Firing has no request behind it, and stops as Atom does.** It is the one thing Atom writes of its own accord. It begins when Atom has started, and ends before the store is closed: no claim is begun after Atom was told to stop, and a run that ends after it writes no record: the record stays as the claim wrote it (`running`), as it does where Atom ended without stopping, and is answered `lost` once a run could be on its way no more (TR10). Where the store has no `triggers` or no `firings`, nothing fires, and nothing is said of it. A store this Atom may not write (`store.too_new`, ST12) ends it, said once. A failure of Atom's own in it is logged once for as long as it lasts, not at every look: one of reading the triggers until a reading holds again, one of a look's claims until a look's claims hold again (`store.failed`), one of starting a run (a process that cannot be started at all, F14) until a run returns; and the firing it struck is `failed`; what a flow came to is in the record and in no log (F14). |
 | TR14 | **The seed, the failure, and a store started before this.** The seed has the root `triggers`, the types `triggers`, `trigger` (which says 1,000 and that it holds nothing, TR1) and `trigger.firing` (a record's, TR9), a grant list for the root that grants the administrators `role/owner` and nobody else anything, and the folder `firings`, kept and out of reach as `uploads` and `archives` are (W14, W17): no request about atoms reads or changes what is in it or the folder itself (`404`), and none gives it a grant list. The failure it adds is `trigger.refused` (`400`, with `field`). A store that a server started before the seed had these has no root and no such types: writing a trigger there is `400 type.unknown`, the request of TR10 is `404 atom.not_found`, and nothing fires. |
 
-## A trigger by a change
-
-**Designed, not built.** TR15 to TR24 say what will be built; nothing of it is in the code
-yet: a trigger that says `on` is refused today, as one that says no `every` (TR3). It is the
-second of the three parts of step 6 (`../where-is-atom-today.md`), and it reads the record
-of changes, the first (`the-record-of-changes.md`, C1 to C9).
-
-```text
-orders                          a folder
-  1042                          an order
-triggers
-  ordered                       a trigger an administrator wrote:
-                                the flow "confirm" of @acme/shop, ^1.0.0,
-                                on what is created under orders, of the type order
-```
-
-`ordered` runs the flow `confirm` when an atom of the type `order` is made at or below
-`orders`, with the changes that came since its last firing, a hundred at most, whichever
-Atom on the store sees them first.
-
-More words: a trigger **by a time** says `every` (TR3); a trigger **by a change** says `on`.
-Its **place** is the atom `on.under` names. A change **matches** a trigger as TR17 says. A
-trigger's `after` is the number of the record (C5) up to which its changes are **taken**:
-given to a firing, or passed over. An Atom **follows** the record: it reads the changes it
-has not read yet.
-
-### What is decided of it, and why
-
-| | Why |
-| --- | --- |
-| **The record is the queue.** | Nothing is copied for a trigger when an atom changes: a trigger keeps one number, up to which its changes were taken, and reads the record from there. A write costs what it cost (C1), however many triggers watch. What a trigger can fall behind is what the record keeps (C6); past that it is told so. |
-| **A change is given to at most one run, and a run that did not return is not run again.** | As a firing by a time is over when it ran (TR8). Atom cannot know what a run did before it failed, so it cannot give the same changes again without the flow being written for that. |
-| **`missed` makes up for it.** | Either a run returned for a change, or a later run is told that it may have missed some. A flow that keeps something in step with atoms looks at the atoms then. Every such flow needs that anyway: whoever may write can make the record forget (C6). |
-| **One run of a trigger at a time, a hundred changes at a time.** | The changes of a place come to its flow in their order. And who writes much into a watched place gets fewer, fuller runs for it, not more runs: what a trigger by a change takes of a process is one place. |
-| **By where, what happened and the type; not by what an atom holds.** | A change does not say what the atom holds (C2). A flow that needs it asks for the atom, when a flow can (`the-flows-atom-runs.md`: a flow is given nothing to ask Atom with yet). |
-| **What Atom keeps for itself fires nothing.** | What a firing came to is written into `firings`, and that is a change: a trigger that it matched would fire itself for ever. No change of the secret folders matches (W14), which is also where the sessions and the tokens are. |
-| **An administrator writes it, and may get the place.** | As a trigger by a time (TR4): what runs is code that an administrator let run. And the changes tell of what lies in the place: its writer has to be one who may read it, asked again at each firing. |
-
-### The rules
-
-| Rule | |
-| --- | --- |
-| TR15 | **A trigger says a time or a place.** `every` (TR3) or `on`, and one of them: one that says both is `400 trigger.refused` with `field: "on"`, one that says neither with `field: "every"`, as before; `at` is said with `every` alone (`field: "at"`). `on` is `{ under, kinds?, types? }` and nothing else. `under` is the id of an atom: text, as an id is. `kinds` is a list of one to four of `created`, `updated`, `moved` and `removed`, each once; all four where it is not said. `types` is a list of one to sixteen names of types (text of 1 to 255 bytes), each once; any type where it is not said. Anything else is `400 trigger.refused` with `field`: `on`, `on.under`, `on.kinds`, `on.types`. What `runs` and `off` say is as TR2 and TR3. A trigger by a change is a trigger in all that TR1 says: it lies under `triggers`, holds nothing, and is counted among the 1,000. |
-| TR16 | **Its place is an atom its writer may get.** When a trigger by a change is written, TR4 is asked of it as of any trigger, and after the entry the place: `under` names an atom that the requests about atoms reach (W14) and on which the one who asks holds `atom.get`; else `400 trigger.refused` with `field: "on.under"`, an atom that is not there and one that may not be got alike. At each firing it is asked again, with what TR7 asks and of the same user, who wrote the trigger last: where the place is no more there, or that user may not get it, nothing is run, and the record says `why: "place"`. The place is named by its id: moved, it is the place still. |
-| TR17 | **A change matches by where its atom lies, what happened to it, and its type.** A change (C2) matches where its atom lies, or lay, at or below the place: its `path`, or the path of its `from`, holds `under`, the place itself among them; its `kind` is one of `kinds`; and, where `types` is said, its `type`, or the type of its `was`, is one of them. So what was moved into the place, out of it or within it matches a `moved`, and an atom that became or stopped being of a type matches an `updated`. A change of what lies, or lay, in one of the secret folders (W14) matches no trigger, whatever its place. A change of an atom the place lies in matches nothing: that the place went with what it lay in, or was moved with it, is not told (the place's own removal is, as it lies at the place). |
-| TR18 | **A trigger by a change begins when it is written.** As TR6 says of a time: a change whose number (C5) is at or below that of the trigger's own last change matches nothing for it. So making it, changing any part of it, renaming it, or switching it on again begins it anew, and what changed while it was `off` is not taken later. Where the record has forgotten the trigger's own last change (C6) and nothing was taken for the trigger as it is now, it begins with the oldest change the record keeps, and its first run is told `missed` (TR21). |
-| TR19 | **Every Atom follows the record, and a firing takes the earliest changes that match, a hundred at most.** At each look (every second, TR5) an Atom reads the changes it has not read, up to the newest (C7), 10,000 at most at a look; when it starts, from the oldest the record keeps. A trigger is read anew when a change of it is met there, so that what it says is what it said at that number. For a trigger that has a change that matches and is not taken, and no firing on its way (TR20), the Atom reads the record from the trigger's `after`, 10,000 changes at most, and takes the changes that match in the order of their numbers, the first hundred. |
-| TR20 | **A trigger by a change has one firing on its way, and each change is taken once.** The claim is one transaction, as TR5's: the trigger is read again as the store has it then, and its record (TR9). Where the record says a firing that is `running` and may still be (not `lost`, TR10), nothing is claimed: the next begins when that one ended. Else the record is written as a change that expects the one before it (R12), with the new `after`: the number of the last change taken, or, where fewer than a hundred matched, the number up to which the record was read for it. Where another Atom wrote the record meanwhile, the write is refused and nothing is run: that Atom took them. So of several Atoms on one store, one is given a change, and a trigger's changes come to its flow in their order. What may run is asked in the claim as TR7 asks it, and the place (TR16); where nothing may run, the changes are taken all the same, and the firing is `nothing`. A firing that ran nothing, or whose run did not return, is over as one by a time is (TR8): its changes are not given again. Whether a firing that is `running` may still be is judged by an Atom's own clock against the time the claim wrote: while the store is a file, the Atoms on it read one clock (TR5). |
-| TR21 | **Either a run returned for a change, or a later run is told `missed`.** A run is told `missed: true` where changes that matched, or may have, were given to no run of the trigger that returned: the firing before it came to anything but `returned` (`refused`, `failed`, `timeout`, `unloadable`, `busy`, `nothing`, or lost); or the record had forgotten changes after the trigger's `after` before an Atom read them for it (C6; and C7 of a store that was put back). It says that some may have been missed, not that any were. It is told to each run until one returned: the record keeps that it is owed. Else `missed` is `false`. |
-| TR22 | **The run is given the changes.** A firing by a change is a run as TR8 says one is, with the `params` the trigger says. `context` holds `trigger`: `{ id, name, changes, missed }`, and `signal`, and no `request`; there is no `due`. `changes` is the changes that were taken for it, one to a hundred, in the order of their numbers, each as C2 says a change: `number`, `kind`, `id`, `parent_id`, `path`, `name`, `type`, `revision`, `at`, `by`, and `from`, `was` or `atoms` where it has one. The trigger's `id` and the `number` of a change name what a run was given. What the run returns is thrown away. |
-| TR23 | **Its record says what was taken.** In the place of `due`, the record of a trigger by a change says `after` (TR20); `taken`: `{ from, to, count }`, the number of the first change that was given, that of the last, and how many; `missed`, what the run was told (TR21); and `began`, `took` and `came` as TR9 says them, with `why: "place"` among what a `nothing` says. `GET /api/v1/triggers/<id>/firing` (TR10) answers of such a trigger `next: null`, as it has no time, and `last` with `taken` and `missed` in the place of `due`; the rest as TR10 says it, `lost` too. |
-| TR24 | **What a trigger by a change costs is bounded.** It has one run on its way, which takes one place of its process (F11); a firing is given a hundred changes at most; a trigger fires once at a look at most. Following reads 10,000 changes at a look at most, and asks each of them of each trigger that Atom read (1,000 at most, TR11), in memory; a claim reads 10,000 changes at most. A firing writes its record twice, and those writes are changes (C1), of `firings`, which match nothing: a thousand triggers that each fire every second write two thousand changes a second, and so make the record forget within a minute what it would have kept for longer (C6). Who may write in a watched place makes its trigger fire as often as once a second, for as long as its runs are short: what that takes of the process that addresses and other triggers share is its writer's to weigh (TR12), with `kinds` and `types` to narrow it. |
-
-### What a trigger by a change is not
-
-| | Why not |
-| --- | --- |
-| A change given again | A run that failed, or found no place, took its changes with it (TR20); the next run is told `missed` (TR21). Giving them again until a run returned asks of every flow that it can be run twice for one change, and of Atom when to stop trying: it comes with a run that waits, the third part of step 6. |
-| Every change, whatever is written | The record forgets (C6). A trigger that fell further behind than the record keeps is told `missed`, and goes on with what is there. |
-| What an atom held, or holds | A change says which atom and what happened (C2). |
-| A place that is everything | `under` is one atom. Each root is a place; so is a folder that holds all that matters. |
-| The removal of what the place lies in | TR17: only what lies, or lay, at or below the place matches. |
-| A firing held back until the writing has settled | A firing takes what matched when an Atom looked; what comes a moment later is the next firing's. A flow that wants a quiet moment waits for it itself, with what the third part brings. |
-| A trigger written by others than the administrators, or run as who changed the atom | As a trigger by a time (below). |
-| One order over several triggers | Each trigger takes its changes in their order. Two triggers that match one change are fired in no order. |
-
 ## Tried with the Flownet CLI
 
 On 2026-12-13 the Flownet CLI 1.40.0 was tried against Atom's main as it stood after these
-rules were built (8bd0b36), on macOS with Bun 1.4.5: run and reported from the CLI's side,
+rules (TR1 to TR14) were built (8bd0b36), on macOS with Bun 1.4.5: run and reported from the CLI's side,
 and not repeated here. A flow project was published with the released `fnet deploy` and let
 run; one of its flows writes down what it was run with, as what a firing returns is thrown
 away. Five triggers were written with the token that names `flow.run`, each for every
@@ -268,7 +185,7 @@ the two types what they say of any: where a trigger lies, its count, that they a
 
 | | Why not |
 | --- | --- |
-| A flow run by a change of an atom | Designed above ("A trigger by a change", TR15 to TR24), not built. |
+| A flow run by a change of an atom | Designed, not built: a trigger that says a place in the place of a time (`the-triggers-by-a-change.md`, TR15 to TR24). A trigger that says `on` beside `every` fires by its time today, and its `on` means nothing to Atom (TR1). |
 | A time said as a calendar says it: a day of a week or a month, a time zone, cron | A number of seconds from the epoch is the same for every Atom and every reader. A calendar's time comes when one is asked for that seconds do not say: the first of a month, a local hour through a change of clocks. |
 | Every firing kept, and what each returned | The last of each is kept, to see whether a trigger works. A run as an atom, with what it was given and what it returned, is step 6. |
 | A firing tried again | A firing that found no place, or whose flow failed, is over: the next is the next time that is due. Trying again is the flow's own to ask for, with what step 6 brings. |
@@ -283,6 +200,8 @@ the two types what they say of any: where a trigger lies, its count, that they a
 
 ## Related
 
+- `the-triggers-by-a-change.md`: a trigger that says a place, and runs its flow when atoms
+  there change (TR15 to TR24, designed)
 - `the-flows-atom-runs.md`: what may run (F1 to F4), the process and a run (F5 to F12)
 - `the-gateway.md`: addresses, which are how a request runs a flow; a webhook is one
 - `the-registry.md`: versions and the marks beside them (G15)

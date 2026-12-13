@@ -352,7 +352,7 @@ decided here, because this part is shaped by it:
 | Part | Decided so far |
 | --- | --- |
 | Running a flow at an address | A third thing an address serves (`serves: { flow }`, GW6): a request there runs a flow of a version and is answered with what it returns. Code that Atom runs is Atom: a worker is no wall, and neither is a process of the same account. What followed from it is in `the-flows-atom-runs.md`: a version runs only when an administrator said so, and what is run is one file of the archive that imports nothing but what Bun has, as Atom installs nothing. |
-| Triggers | A flow run by a time, said by an atom (`the-triggers.md`); a webhook is an address that runs a flow. A flow run by a change of an atom is not in step 5: it takes the store keeping what changed, which it does since step 6 began (`the-record-of-changes.md`); the trigger that fires by it is not designed yet. |
+| Triggers | A flow run by a time, said by an atom (`the-triggers.md`); a webhook is an address that runs a flow. A flow run by a change of an atom is not in step 5: it takes the store keeping what changed, which it does since step 6 began (`the-record-of-changes.md`); the trigger that fires by it is designed (`the-triggers-by-a-change.md`), and not built. |
 
 ## What is not here
 

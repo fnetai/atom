@@ -88,7 +88,7 @@ store would hear of no change at all. The record says it. Step 6
 | Part | |
 | --- | --- |
 | The record of changes | this document: built |
-| A flow run by a change | a trigger that fires when an atom changes; it will read the record. Designed, not built: `the-triggers.md`, TR15 to TR24 |
+| A flow run by a change | a trigger that fires when an atom changes; it will read the record. Designed, not built: `the-triggers-by-a-change.md`, TR15 to TR24 |
 | A run that waits | a run of a flow kept as an atom, which waits for a message or a time and goes on after a restart; Atoms will hear of each other's runs by the record. Not designed yet |
 
 ```text
@@ -171,7 +171,7 @@ A51 says that Atom keeps nothing from its administrators; this is one more thing
 | What a user may see of it | It is the administrators' alone (C8). Answering each user the changes of what it may read needs an answer for what is gone; it comes when something asks for it. |
 | Which token wrote | A change says the user (`by`). Saying the token too, for as long as what it wrote is there, is a field of the atom and not of a record that forgets: open. |
 | A push | A reader asks again, with the number it has (C7, C8). Nothing is sent to a browser that waits. |
-| A flow run by a change | The next part of step 6, which reads this record: designed in `the-triggers.md` (TR15 to TR24), not built. It has to decide what this part leaves to it, and each is a rule there: a follower that reads to `last` at each look; where a follower keeps its number, so that keeping it is not itself a change it then reads; that what Atom writes for itself of a firing fires nothing; what a trigger does that was told `missed`, as it cannot fire for changes it was not given; and that who may write in a place that is watched makes its trigger fire as often as it writes, which the places of a flow's process bound (F11) and nothing else does, so that it can crowd out the firings of others. A run that waits for a change has the same to decide: after `missed` it looks at the atoms again. |
+| A flow run by a change | The next part of step 6, which reads this record: designed in `the-triggers-by-a-change.md` (TR15 to TR24), not built. It has to decide what this part leaves to it, and each is said there: a follower that reads to `last` at each look; where a follower keeps its number, so that keeping it is not itself a change it then reads; that what Atom writes for itself of a firing fires nothing; what a trigger does that was told `missed`, as it cannot fire for changes it was not given; and that who may write in a place that is watched makes its trigger fire as often as it writes, which the places of a flow's process bound (F11) and nothing else does, so that it can crowd out the firings of others. A run that waits for a change has the same to decide: after `missed` it looks at the atoms again. |
 | A grant list named for what is in a secret folder | It would lie under `rbac`, and C8 would tell of it by its path. None is there: no request makes one (W14) and Atom makes none. What makes the first has to leave its changes out as it closes its lists (`open-questions.md`, on the time of an answer). |
 | The second kind of store | C5 asks of a store that several Atoms write at once what a file that one Atom writes at a time gives by itself: numbers in the order the changes held, none left out and none behind a reader. The PostgreSQL store (ST9) has to give it by what it offers; a counter alone does not. |
 
@@ -234,6 +234,7 @@ one request), A33 (`changes.read` among the permissions that are not about atoms
 - `the-store-and-its-upgrades.md`: the formats of a store, upgrades, several Atoms on one
   store, going back
 - `the-record.md`: what an atom says of itself (R10, R12)
-- `the-triggers.md`: a flow run by a time; a flow run by a change will follow this record
+- `the-triggers.md`: a flow run by a time
+- `the-triggers-by-a-change.md`: a flow run by a change, which will follow this record (designed)
 - `open-questions.md`: a history of an atom
 - `../where-is-atom-today.md`: the parts of step 6
