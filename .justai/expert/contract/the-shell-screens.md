@@ -123,7 +123,7 @@ https://atom.example.com/sites/<host id>      Sites, that host open
 
 | Rule | |
 | --- | --- |
-| SC12 | **The store keeps an index of names, in the transaction that writes them.** The kernel keeps, for every atom that is not at or below an atom whose urn is among those the store keeps for this (the secret folders, W14), as the store has them when the atom is written, its folded name (SC9) and each word of it, in an order that a prefix reads from, and its name in an FTS5 table with the `trigram` tokenizer (which keeps its own copy of the name, so that SQLite 3.34 and later can hold it), found by the atom's id; written in the transaction that makes or renames the atom, removed in the one that removes it and what is below it. A move writes nothing to it; a move into or out of such a folder is refused (`input.invalid`), whoever asks it, so that what the index holds never rests on what the server does. The urns are kept in the store, beside its format (ST2): an Atom that opens it saying other urns writes them and builds the index anew, holding the store, as it makes what is derived (ST3). The index holds a name, its folded forms and an id: no path, and nothing of a doc. |
+| SC12 | **The store keeps an index of names, in the transaction that writes them.** The kernel keeps, for every atom that is not at or below an atom whose urn is among those the store keeps for this (the secret folders, W14), as the store has them when the atom is written, its folded name (SC9) and each word of it, in an order that a prefix reads from, and its name in an FTS5 table with the `trigram` tokenizer (which keeps its own copy of the name, so that SQLite 3.34 and later can hold it), found by the atom's id; written in the transaction that makes or renames the atom, removed in the one that removes it and what is below it. A move writes nothing to it; a move into or out of such a folder is refused (`input.invalid`), whoever asks it, so that what the index holds never rests on what the server does. An atom that comes to name such a folder, or stops naming one, takes what is below it out of the index or into it, in the same transaction, as a remove takes it out. The urns are kept in the store, beside its format (ST2): an Atom that opens it saying other urns writes them and builds the index anew, holding the store, as it makes what is derived (ST3). The index holds a name, its folded forms and an id: no path, and nothing of a doc. |
 | SC13 | **The index is format 4 of the store.** A store of format 3 is brought to it at start, with its copy kept (ST5, ST6), the index built from the names it holds (about a second and a half for a million names, and about a third more of the store's size); its fixture is kept (ST7). An Atom of format 3 that has the store open stops (ST12), as it would write names without the index. Before anything else, Atom makes such a table in a store of its own in memory: where it cannot (a SQLite without FTS5, or older than 3.34, without the trigram tokenizer), the store does not start: `store.unsupported`, said as `store.too_new` is (ST4), and nothing is written to it. The kernel's `findAs(user_id, permission, text, limit)` answers SC9 to SC11; the old Atom has nothing like it, so it is tested against the kernel alone. |
 
 ## What it is not
@@ -164,7 +164,20 @@ it; `contract/model.ts` gains `findAs`. Measured as the kernel is
 (`how-is-the-kernel-made.md`): a search on a million atoms, of which the one who asks may
 see one in ten.
 
-## Where it is to be tested
+## Where it is tested, as far as it is built
+
+The kernel's part (SC9 to SC13) is built; the request, the shell's addresses, Sites and ⌘K
+are to come.
+
+| Rule | The test shows |
+| --- | --- |
+| SC9 | `src/kernel/fold.test.ts`: the kernel's folding is SQLite's, character for character, over the Basic Multilingual Plane, on the SQLite the test runs with; a name folded as written. `src/kernel/find.test.ts`: the tiers in their order and the shorter first; one or two characters find what begins with them; `I` folds to `i`, not `ı`; quotes in what is looked for |
+| SC10 | only what the user may get with all above it; nothing of a folder kept out of the index, for the root either; `src/server/names.test.ts`: on a new store, each secret folder and what is written into it later found by no search, the same name elsewhere found |
+| SC8, SC11 | `limit` and `more`; 1 to 100 characters; a thousand hidden names read first keep a visible one from being found, and `more` says the search stopped |
+| SC12 | a rename, a move and a remove followed, the three tables emptied of what went; a move into or out of a folder kept out refused; a urn that names such a folder taking what is below it out of the index and back |
+| SC13 | the store of format 3 (`fixtures/format-3.sqlite`) brought to format 4 with its copy, its index built without what lies in `sessions`, and built anew for another list; opened without a list, the store's own; `store.unsupported` with the probe made to fail, no file made |
+
+## Where the rest is to be tested
 
 `src/server/search.test.ts` (SC8 to SC11, with a user who may see some of a store and not
 the rest, the guest and an app's token refused, and a new store's sessions, tokens and runs

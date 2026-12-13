@@ -132,8 +132,25 @@ describe("finding atoms by their names (SC8 to SC12)", () => {
     expect(names(root, "under the lone")).toEqual([]);
     expect(kernel.remove(inner.id)).toBe(2);
     expect(names(root, "forecast")).toEqual([]);
+    // what went is gone from the index, all three tables of it: not left to spend what a search may read
+    const left = (ids: string[]) => {
+      const db = new Database(join(folder, "store.sqlite"), { readonly: true });
+      try {
+        const json = JSON.stringify(ids);
+        return [
+          (db.query("select count(*) as n from name_key where id in (select value from json_each(?))").get(json) as { n: number }).n,
+          (db.query("select count(*) as n from name_row where id in (select value from json_each(?))").get(json) as { n: number }).n,
+          (db.query("select count(*) as n from name_text where id in (select value from json_each(?))").get(json) as { n: number }).n,
+        ];
+      } finally {
+        db.close();
+      }
+    };
+    expect(left([inner.id, atom.id])).toEqual([0, 0, 0]);
+    kernel.update(lone.id, { urn: null });
+    expect(left([lone.id, under.id]).every(n => n > 0)).toBe(true);
     kernel.remove(lone.id);
-    expect(codeOf(() => kernel.get(under.id))).toBe("nothing");
+    expect(left([lone.id, under.id])).toEqual([0, 0, 0]);
   });
 
   test("SC11 SC10 at most 1,000 names read, best first: hidden names read first keep a visible one from being found, and the search says it stopped", () => {

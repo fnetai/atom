@@ -39,6 +39,7 @@ queries:
   - "input.invalid"
   - "page.invalid"
   - "store.too_new"
+  - "store.unsupported"
   - "store.busy"
   - "store.closed"
   - "store.failed"
@@ -146,6 +147,7 @@ saying which rule was broken.
 | `page.invalid` | a page size that is not a whole number from 1 to 1,000, or a mark that Atom did not give for that list | H15, H18 |
 | `permission.unknown` | a permission that does not exist; over HTTP also one a new token names (A33) | P8, A33 |
 | `store.too_new` | a store written by a newer Atom, also when it became newer while this Atom had it open | ST4, ST12 |
+| `store.unsupported` | a SQLite without the full-text index by trigrams (FTS5, SQLite 3.34 or later), which the index of names needs: no store is opened or made; over HTTP, 503 | SC13, ST4 |
 | `store.busy` | another Atom is writing to the same store and did not finish in the time this one waits, or has the store for itself alone when it is opened | ST11, ST4 |
 | `store.closed` | an operation on an Atom that was closed | ST13 |
 | `store.failed` | the store, or the system about one of its files, could not do what it was asked: a file that is not a store, a folder that is not there, a full disk, an upgrade step that failed, a copy that could not be written, an older store that holds what this Atom does not allow, a path the system cannot take; over HTTP also a store without what the seed gives it: a registry request on a store that was started before the seed had `registry`, and an archive sent or named on one started before it had `uploads` and `archives` (`500`), and an archive that the disk would not take as it was written, for another reason than being full. What it said is in the failure | ST4, ST5, ST16, ST17, A52 |
