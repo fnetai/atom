@@ -1,4 +1,5 @@
 import type { Subject } from "./rule";
+import { changeRules } from "./rules/changes";
 import { hierarchyRules } from "./rules/hierarchy";
 import { permissionRules } from "./rules/permissions";
 import { recordRules } from "./rules/record";
@@ -15,4 +16,5 @@ export function contract(subject: Subject) {
   snapshotRules(subject);
   permissionRules(subject);
   typeRules(subject);
+  changeRules(subject);
 }

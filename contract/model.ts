@@ -84,6 +84,42 @@ export const GROUP_GRANTS_LIMIT = 1000;
 /** The largest doc of a grant, in bytes of its JSON: a grant says a name, a type and a role. */
 export const GRANT_LIMIT = 1024;
 
+/** How many changes the record keeps: the newest, and those before it. C6. */
+export const CHANGES_KEPT = 100_000;
+
+/** What the record says of one operation that held. C2. */
+export interface Change {
+  /** Its place in the record: the first change of a store is 1, each one more than the one before. C5. */
+  number: number;
+  kind: "created" | "updated" | "moved" | "removed";
+  /** The atom as the change left it; as it last was, of one that was removed. */
+  id: Id;
+  parent_id: Id | null;
+  path: Id[];
+  name: string;
+  type: string;
+  revision: number;
+  /** A time of the clock of the Atom that wrote it. It orders nothing. */
+  at: string;
+  /** The user who asked, or null where no user did. C3. */
+  by: Id | null;
+  /** Of a `moved`: where it lay before. */
+  from?: { parent_id: Id | null; path: Id[] };
+  /** Of an `updated` that left the atom with another name or another type: those it had. */
+  was?: { name: string; type: string };
+  /** Of a `removed`: how many atoms went, itself and everything below it. */
+  atoms?: number;
+}
+
+/** What a reader of the record is answered. C7. */
+export interface Changes {
+  changes: Change[];
+  /** The number of the newest change of the store; 0 where it has none. */
+  last: number;
+  /** Whether the record cannot have given this reader all there was. No changes are answered then. */
+  missed: boolean;
+}
+
 /** A page of what a user may see. */
 export interface PageAs extends Page {
   /** When a second permission was asked: for each atom of the page, whether the user holds that too. */
@@ -105,7 +141,12 @@ export interface Model {
   update(id: Id, change: AtomChange, by?: Id): Promise<Atom>;
   move(id: Id, parent_id: Id | null, by?: Id): Promise<Atom>;
   /** Removes the atom and everything below it. Returns how many atoms went. */
-  remove(id: Id): Promise<number>;
+  remove(id: Id, by?: Id): Promise<number>;
+  /**
+   * C7: the changes whose number is greater than `after` (0 when not given), in their order,
+   * at most `limit` (1 to 1,000; 100 when not given).
+   */
+  changes(after?: number, limit?: number): Promise<Changes>;
 
   /** Whether the user holds the permission (by name, such as `atom.get`) on the atom. */
   can(user_id: Id, permission: string, atom_id: Id): Promise<boolean>;

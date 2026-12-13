@@ -174,6 +174,11 @@ export function openOracle(url: string): Model {
       return counted[0]!.n;
     },
 
+    async changes() {
+      // C1 to C9 are rules of kind new.
+      throw new Error("the old Atom keeps no record of changes (C1)");
+    },
+
     async can(user_id, permission, atom_id) {
       const permission_id = await permissionId(permission);
       const rows: { permitted: boolean }[] = await sql`select hasAtomPermission(${user_id}, ${permission_id}, ${atom_id}) as permitted`;

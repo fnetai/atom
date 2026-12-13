@@ -10,7 +10,7 @@ import { newKey } from "./mark";
 import { readConfig, readDoc } from "./rules";
 
 /** The format of the store this Atom writes. ST4. */
-export const FORMAT = 2;
+export const FORMAT = 3;
 
 /**
  * ST5, ST7. The steps from one format to the next, by the format they lead to. A step is
@@ -46,6 +46,29 @@ export const STEPS: Record<number, string[]> = {
      where urn is not null and rowid not in (select min(rowid) from atom where urn is not null group by urn)`,
     // What the store has to know about itself. Not atoms: nothing here is anybody's content.
     `create table store (name text primary key, value text not null) strict`,
+  ],
+  3: [
+    // C1, C9: what changed. One row for each operation that held, written by the kernel in
+    // the transaction of the operation. Its number is the key of the table, so that it is
+    // the store's own order of the rows and stays when the store is packed (C5). What an
+    // atom holds is not here (C2). A store that is brought here begins with none.
+    `create table change (
+       number       integer primary key,
+       kind         text not null,
+       id           text not null,
+       parent_id    text,
+       path         text not null,
+       name         text not null,
+       type         text not null,
+       revision     integer not null,
+       at           text not null,
+       by           text,
+       from_parent  text,
+       from_path    text,
+       was_name     text,
+       was_type     text,
+       atoms        integer
+     ) strict`,
   ],
 };
 
@@ -147,6 +170,8 @@ function unfit(db: Database): { id: string; what: string } | null {
 export interface Plan {
   format: number;
   steps: Record<number, string[]>;
+  /** C6: how many changes the record keeps. For the tests alone: every Atom on a store keeps as many. */
+  kept?: number;
 }
 
 export const PLAN: Plan = { format: FORMAT, steps: STEPS };
