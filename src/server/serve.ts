@@ -426,6 +426,7 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "address.refused": 400,
   "address.unknown": 404,
   "range.unsatisfiable": 416,
+  "flow.unfit": 400,
   "store.busy": 503,
   "store.too_new": 503,
   "store.closed": 503,

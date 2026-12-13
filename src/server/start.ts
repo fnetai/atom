@@ -23,6 +23,8 @@ import { namesOf } from "./gateway/names";
 import type { Gateway } from "./gateway/written";
 import { hostingOf } from "./gateway/answers";
 import { gatewayRoutes } from "./gateway/routes";
+import { flowRoutes } from "./flows/routes";
+import { proven } from "./yours/proof";
 import { AT_ONCE, KEEP_MINUTES, openUnpacked, type Unpacked } from "./gateway/unpacked";
 
 /** G17: an upload that has not ended after this many minutes is closed. */
@@ -106,6 +108,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       yourRoutes(gate),
       registryRoutes(kernel, asking, archives, (req, asker) => guarded(gate, req, asker)),
       gatewayRoutes(kernel, asking, unpacked),
+      flowRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
       options.routes ?? {},
     );
     // GW3, GW7: a request under a host of the gateway is asked by its token or by the guest: its cookie is not read.

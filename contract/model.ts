@@ -201,6 +201,7 @@ export type ErrorCode =
   | "address.refused"
   | "address.unknown"
   | "range.unsatisfiable"
+  | "flow.unfit"
   | "password.invalid"
   | "setup.refused"
   | "request.forged"

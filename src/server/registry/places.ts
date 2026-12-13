@@ -1,5 +1,5 @@
 // Where the registry's atoms lie (the-registry.md): `registry` > `@scope` > `name` > `1.2.3`,
-// and beside a version the marks that say it was taken back or withdrawn (G15). A scope, an
+// and beside a version the marks that say it was taken back or withdrawn (G15), or let run (F2). A scope, an
 // entry and a version are found by their names, whoever asks; who may see them is asked by
 // the request that names them.
 
@@ -17,8 +17,8 @@ export const MARK = "registry.mark";
 /** G5: an entry has at most this many versions. */
 export const VERSIONS_AT_MOST = 10_000;
 
-/** G15: the two marks a version may have. No version is named so: a version begins with a digit. */
-export type Mark = "yanked" | "withdrawn";
+/** G15, F2: the marks a version may have. No version is named so: a version begins with a digit. */
+export type Mark = "yanked" | "withdrawn" | "runs";
 export const markName = (mark: Mark, version: string): string => `${mark}:${version}`;
 
 /** The root of the registry, which the seed makes. */
@@ -68,9 +68,10 @@ export function placeOf(kernel: Kernel, scope: string, name?: string, version?: 
 export interface Held {
   /** Its versions, the highest first. */
   versions: { name: string; version: Version }[];
-  /** The versions that are taken back, and those that are withdrawn, as they are named. */
+  /** The versions that are taken back, those that are withdrawn, and those that were let run (F2), as they are named. */
   yanked: Set<string>;
   withdrawn: Set<string>;
+  runs: Set<string>;
 }
 
 /**
@@ -79,7 +80,7 @@ export interface Held {
  * ordered, or to learn whether a range may give it.
  */
 export function heldBy(kernel: Kernel, entry: Id): Held {
-  const held: Held = { versions: [], yanked: new Set(), withdrawn: new Set() };
+  const held: Held = { versions: [], yanked: new Set(), withdrawn: new Set(), runs: new Set() };
   let after: string | undefined;
   for (;;) {
     const names = kernel.namesOfChildren(entry, 1000, after);
@@ -88,6 +89,7 @@ export function heldBy(kernel: Kernel, entry: Id): Held {
       if (version !== null) held.versions.push({ name, version });
       else if (name.startsWith("yanked:")) held.yanked.add(name.slice("yanked:".length));
       else if (name.startsWith("withdrawn:")) held.withdrawn.add(name.slice("withdrawn:".length));
+      else if (name.startsWith("runs:")) held.runs.add(name.slice("runs:".length));
     }
     if (names.length < 1000) break;
     after = names.at(-1);

@@ -170,7 +170,7 @@ describe("server: the registry", () => {
     expect(made.body).toEqual({
       scope: { id: scope.id, name: "@g4" },
       entry: { id: entry.id, name: "login", kind: "fnet.flow" },
-      version: { id: version.id, version: "1.2.3", doc: { runtime: "bun", entries: { library: { esm: "dist/index.js" } }, list: [1, "two", null] }, files: {}, yanked: false, withdrawn: false, published_at: version.created_at, published_by: users.alice },
+      version: { id: version.id, version: "1.2.3", doc: { runtime: "bun", entries: { library: { esm: "dist/index.js" } }, list: [1, "two", null] }, files: {}, yanked: false, withdrawn: false, runs: false, published_at: version.created_at, published_by: users.alice },
     });
     // The version's atom: named by the version, of the type <kind>.version, its doc what was said and what Atom sets.
     expect(version.doc).toEqual({ runtime: "bun", entries: { library: { esm: "dist/index.js" } }, list: [1, "two", null], name: "1.2.3", type: "fnet.flow.version", files: {} });
@@ -186,7 +186,7 @@ describe("server: the registry", () => {
     // Without a doc, a version says nothing of itself.
     expect((await publish("@g4/login", "1.2.4", "alice", {})).body.version.doc).toEqual({});
     // What Atom sets, and `system`, a doc may not hold; nor is a body anything but kind, doc and files.
-    for (const key of ["name", "type", "files", "yanked", "withdrawn", "system"]) {
+    for (const key of ["name", "type", "files", "yanked", "withdrawn", "runs", "system"]) {
       expect({ key, ...(await publish("@g4/login", "2.0.0", "alice", { doc: { [key]: "x" } })) }).toEqual({ key, status: 400, body: { error: "input.invalid" } });
     }
     for (const body of [{ doc: [] }, { doc: "x" }, { doc: null }, { kind: 5 }, { kind: "" }, { kind: null }, { files: [] }, { files: { build: "sha256-ABC" } }, { files: { source: `sha256-${"a".repeat(64)}` } }, { contains: ["build"] }]) {
@@ -507,7 +507,7 @@ describe("server: the registry", () => {
     const whole = {
       scope: { id: scope.id, name: "@g12" },
       entry: { id: entry.id, name: "part", kind: "fnet.form" },
-      version: { id: version.id, version: "1.0.0", doc: { description: "a form" }, files: {}, yanked: false, withdrawn: false, published_at: version.created_at, published_by: users.alice },
+      version: { id: version.id, version: "1.0.0", doc: { description: "a form" }, files: {}, yanked: false, withdrawn: false, runs: false, published_at: version.created_at, published_by: users.alice },
     };
     expect((await read("@g12/part", "1.0.0", "alice")).body).toEqual(whole);
     // bob may get the entry, by a grant list of its own, and not its scope: the entry and its versions whole, the scope by its name.
@@ -532,7 +532,7 @@ describe("server: the registry", () => {
     expect(all.body.next).toBeNull();
     expect({ scope: all.body.scope.name, entry: all.body.entry }).toEqual({ scope: "@g13", entry: { id: entryOf("@g13", "many")!.id, name: "many", kind: "fnet.flow" } });
     // Each as G12 says.
-    expect(Object.keys(all.body.versions[0]).sort()).toEqual(["doc", "files", "id", "published_at", "published_by", "version", "withdrawn", "yanked"]);
+    expect(Object.keys(all.body.versions[0]).sort()).toEqual(["doc", "files", "id", "published_at", "published_by", "runs", "version", "withdrawn", "yanked"]);
     // A page at a time: `next` is the version to ask after, and null at the end.
     const read: string[] = [];
     let after: string | null = null;
@@ -718,7 +718,7 @@ describe("server: the registry", () => {
       ["1.1.0", "fnet.flow.version", users.alice!],
       ["withdrawn:1.1.0", "registry.mark", users.root!],
     ]);
-    expect(Object.keys((await read("@g15/back", "1.1.0", "alice")).body.version).sort()).toEqual(["doc", "files", "id", "published_at", "published_by", "version", "withdrawn", "yanked"]);
+    expect(Object.keys((await read("@g15/back", "1.1.0", "alice")).body.version).sort()).toEqual(["doc", "files", "id", "published_at", "published_by", "runs", "version", "withdrawn", "yanked"]);
     // A session of an administrator withdraws too.
     expect((await ask("PUT", `${R}/@g15/back/1.0.0/withdrawn`, "root", { withdrawn: true })).body.version.withdrawn).toBe(true);
     expect((await read("@g15/back", "*", "alice")).status).toBe(404);

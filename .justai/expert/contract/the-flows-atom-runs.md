@@ -15,8 +15,11 @@ summary: |
   nothing but what Bun has; Atom installs nothing. Such a process is not confined: it can do
   what the account Atom runs as can. So a version is run only when an administrator said so,
   with proof, of that version, its file and its flows, and at an address an administrator
-  wrote last: publishing runs nothing. Rules F1 to F14: designed, not built, and nothing of it is
-  in the seed or the code. Triggers, the third part, are not designed.
+  wrote last: publishing runs nothing. Rules F1 to F14. What may run is built (F1 to F4, and
+  what `served` says of such an address): the request that lets a version run, the look at
+  its file, the address and which version it runs. The process and a run (F5 to F12) are
+  designed and not built: until they are, a request to such an address answers nothing.
+  Triggers, the third part, are not designed.
 
 queries:
   # Questions
@@ -47,6 +50,7 @@ queries:
   - "Who may write an address that runs a flow?"
   - "Does a taken back (yanked) version still run?"
   - "Is the running of flows built?"
+  - "Why does my flow address answer 404 address.unknown?"
 
   # Noun/keyword phrases
   - "serves flow"
@@ -84,8 +88,11 @@ queries:
 # The flows Atom runs
 
 The gateway (`the-gateway.md`) answers a request under a host with a file or a redirect.
-This part adds a third thing an address serves: a flow, run by Atom. Nothing of it is built:
-the rules below are what will be.
+This part adds a third thing an address serves: a flow, run by Atom. It is built as far as
+what may run: a version is let run (F2, F3), an address that runs a flow is written (F1),
+and `served` says which version it runs now or why none (F4, F13). The process and a run
+(F5 to F12, the rest of F13, F14's settings) are what will be: until they are built, a
+request to such an address is answered `404 address.unknown`, with any method.
 
 ```text
 registry
@@ -130,7 +137,7 @@ that Atom's process runs as (not an `atom.user`).
 | --- | --- |
 | F1 | **An address can serve a flow, and an administrator writes it.** `serves: { flow: { of, version?, flow?, methods? } }` and nothing else in it, the third thing a `serves` may be (GW6). `of` and `version` are as GW10 says them: a name, and a version or a range, `*` when not said. `flow` is the name of the flow to run: 1 to 128 bytes without a control character, `main` when it is not said. `methods` is a list of one to five of `GET`, `POST`, `PUT`, `PATCH` and `DELETE`, each once: `["POST"]` when it is not said. Anything else is `400 address.refused` with its `field` (`serves.flow.methods`), asked when the address is written and of whoever writes it, as GW6 says and where GW6 is asked: after the permissions on the atom and what the types ask (W2, T12), and after the address's name (GW5). Then a request about atoms that leaves an address serving a flow (GW6: making it, changing any part of it, changing its type, moving or renaming it) is asked of a member of the administrators and of nobody else, whatever is granted: in a session, or by a token of such a member that names `flow.run`. Anyone else is `403 permission.denied`, asked before anything of the entry is, so that it tells nothing of the entry. Last it is asked what GW9 asks for files: `atom.get` on the entry, else `400 address.refused` with `field: "serves.flow.of"`. At every request all of it is asked again of the user who wrote the address last (R10), as that user is then: a member of the administrators, on, and one who may get the entry; else the address gives nothing (`404 address.unknown`). So that a flow is reached at an address, and with which methods, is an administrator's to say. Who may open the address is GW8's, as of any address, and what lies above it is renamed and moved by who may change that (GW9): an address that is not for everyone is put where the administrators alone share. An address made below it serves its own paths, as GW4 says of any. |
 | F2 | **A version runs only when an administrator said so, with proof.** `PUT /api/v1/registry/@scope/name/<version>/runs` with `{ runs: true, file, flows }` says it, and with `{ runs: false }` takes it back, each with nothing else in it but the proof below (`400 input.invalid`); each answers `{ scope, entry, version }` as G12 says. `file` is a path in the version's archive (G18); `flows` is a list of 1 to 64 names, each once and as F1 says a flow's name is. It is asked of a member of the administrators and of nobody else, whatever is granted; anyone else who may get the entry is `403 permission.denied`, as of a withdrawal (G15). In a session, saying `runs: true` carries in the same request what signs that user in, as A27 says and in A27's fields (`current` and `code`, or `proof`), asked of an administrator only and counted as A27 counts it: without it or with a wrong one, `sign_in.again`, and after too many, `429 sign_in.too_many` (A15). A session alone is not enough: on this machine other servers receive its cookie (A10), and what is let in here runs as Atom. By a token, saying it or taking it back, it is one of such a member that names `flow.run` and reaches the entry (A33); making it took that proof. Whoever holds such a token can have the account Atom runs as run what they publish: what the token is bound to bounds what it publishes and lets run, and nothing of what that code then does. Taking it back (`runs: false`) carries no proof, and one that is sent with it is refused as any other key is. What is said is kept beside the version, as its being taken back is: an atom of the type `registry.mark` under the entry, named `runs:<version>`, whose doc holds `file` and `flows`, and which says who said it last (R10); the version's own atom stays as it was published. Said again as it is by the user who said it last, it changes nothing; said by another administrator, or with another `file` or other `flows`, the mark says what was said then, by who said it: so a mark whose maker is no administrator any more (F4) is taken over by saying it again. A version answers it as `runs: { file, flows }` or `runs: false` (G12). A withdrawn version is not let run (`410 files.withdrawn`); a mark it had before lets nothing run (F4). In order, as G7 orders a request of the registry: what is said (`400 input.invalid`, `413`); the version, to who may get its entry (`404`); who asks (`403`); then the proof, asked of nobody the `403` refused (`sign_in.again`, `429`); a withdrawn version (`410`); and, of `runs: true`, the file (F3). |
-| F3 | **What is let run is looked at first.** Saying `runs: true` reads `file` out of the archive, unpacked as GW12 says and answered as GW12 answers where it cannot be now (`429 files.busy`, `507 files.no_space`). It has to be a file of the version's archive (a version without an archive has none), of at most 16 MiB, and import nothing but Bun's own modules (`node:fs`, `bun`, `bun:sqlite`), as far as it says what it imports by a name written out; else `400 flow.unfit`, with `field`: `file`, or `imports`, and then with `import`, the first name that is not Bun's, cut to 256 bytes. A name that is made when the file runs cannot be seen then: where it is found when it runs is said in F5. Whether the file holds the flows that `flows` names is not asked here, as that takes running it: a flow it has none of is found at a request (F9). |
+| F3 | **What is let run is looked at first.** Saying `runs: true` reads `file` out of the archive, unpacked as GW12 says and answered as GW12 answers where it cannot be now (`429 files.busy`, `507 files.no_space`). It has to be a file of the version's archive (a version without an archive has none), of at most 16 MiB, be read as a module, and import nothing but Bun's own modules (`node:fs`, `bun`, `bun:sqlite`; one that Node has is named with `node:` or without), as far as it says what it imports by a name written out, in an `import`, an `export` from another, a `require` or an `import()`; else `400 flow.unfit`, with `field`: `file`, or `imports`, and then with `import`, the first name that is not Bun's, cut to 256 bytes. A file beside it (`./chunk.js`) is no module of Bun's: what is let run is one file. A name that is made when the file runs cannot be seen then: where it is found when it runs is said in F5. Whether the file holds the flows that `flows` names is not asked here, as that takes running it: a flow it has none of is found at a request (F9). |
 | F4 | **An address runs the highest version that may run, and taking one back stops it.** A version may run when it has `runs`, said last by a user who is still a member of the administrators and on, and is not withdrawn (G15). A range gives the highest such version that satisfies it, and a version said by its number is that version. Where the version so found is taken back (G15), nothing is run: unlike its files (GW10), a version taken back is not run by its number, and unlike a range of the registry (G14), the range does not go on to the one before it. So taking a version back, which who may edit it can do, stops what it runs and moves no address to other code; an address goes to another version only by what an administrator does (`runs` said or taken back, a version withdrawn). The flow the address names has to be one of the `flows` that version's `runs` says. Where there is no such version, it is taken back, or it has no such flow, the address gives nothing (`404 address.unknown`), as where its writer does not answer for it (F1). All of it is asked again at each request. So a version published into an entry is not run by an address until an administrator says so, and what ran before it goes on running. |
 
 ### The process
@@ -156,7 +163,7 @@ that Atom's process runs as (not an `atom.user`).
 | Rule | |
 | --- | --- |
 | F13 | **The order, and what `served` says.** After the address that serves and may be opened is found (GW15): where the request comes from (`403`, F8); the method (`405`); what is left of the path (`404`); who answers for the address, and the version that may run (`404`, F1, F4); the body and the query (`400`, `413`); a process for it (`429`, `502 flow.unloadable`; and what unpacking answers, `429 files.busy`, `507 files.no_space`, GW12); the run (`200`, `204`, the flow's own refusal, `502`, `504`). For such an address `GET /api/v1/gateway/served` (GW14) answers `serves: "flow"`, with the `version` and the `flow` to who may get the entry, or `nothing`: `writer` (who wrote the address does not answer for it, F1), `version` (none that satisfies may run, or the one that does is taken back, F4), `flow` (the version that may run does not say that flow), `unloadable` (F11, for as long as it holds). It starts nothing. |
-| F14 | **What is an answer is not logged; the seed and the settings.** A flow's failure, a time that passed, a process that ended and one that is not started again are answers, as `files.busy` is: asking often does not fill the log. A process that cannot be started at all (`bun` is not there, the folder cannot be made) is a failure of Atom's own: `500 server.failed`, logged. The seed has the permission `flow.run`, which no role holds: it is what a token names (F1, F2). `ATOM_FLOWS` and `ATOM_FLOW_SECONDS` are start settings (A47), in whole numbers; out of their range, Atom does not start (`settings.invalid`). |
+| F14 | **What is an answer is not logged; the seed and the settings.** A flow's failure, a time that passed, a process that ended and one that is not started again are answers, as `files.busy` is: asking often does not fill the log. A process that cannot be started at all (`bun` is not there, the folder cannot be made) is a failure of Atom's own: `500 server.failed`, logged. The seed has the permission `flow.run`, which no role holds: it is what a token names (F1, F2), and is built with them. `ATOM_FLOWS` and `ATOM_FLOW_SECONDS` are start settings (A47), in whole numbers; out of their range, Atom does not start (`settings.invalid`). |
 
 ## What it asks of the Flownet side
 
@@ -201,7 +208,9 @@ answer to letting a withdrawn version run, with the status it has (`410`).
 
 ## What other rules gain
 
-With the part that builds it:
+With the part that builds it. What F1 to F4 give is said in those documents already: GW6,
+GW9 and GW14, G4, G12 and G15, A27 and A33, the permission in `permissions.md`, the
+failure in `failures.md`. The rest comes with the process:
 
 - GW6: `serves` has a third key, `flow`. GW9: what it asks for files, it asks for a flow, of
   which F1 asks more. W2, GW8: who may write an address is who may write its atom, and of one
@@ -232,8 +241,9 @@ With the part that builds it:
 The permission `flow.run` comes with the seed, which is loaded into a store once (A52). A
 store that a server started before the seed had it has none: an administrator lets a version
 run and writes its address there in a session, and a token does neither, as it cannot name a
-permission there is not (`400 permission.unknown` when such a token is made, A33). Everything else of this part asks nothing of
-the seed but what the registry and the gateway need.
+permission there is not (`400 permission.unknown` when such a token is made, A33).
+Everything else of this part asks nothing of the seed but what the registry and the gateway
+need.
 
 ## What is not here
 

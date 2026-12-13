@@ -10,6 +10,7 @@ import { answer, type Handler, type Params } from "../serve";
 import { namedBy, type Registry } from "./asked";
 import { heldBy, placeOf } from "./places";
 import { readRange, satisfies } from "./ranges";
+import { runsOf } from "./runs";
 import { shownEntry, shownScope, shownVersion, shownWhole } from "./shown";
 import { order, readVersion } from "./versions";
 
@@ -66,7 +67,7 @@ function listed(kernel: Kernel, asker: Asker, scope: Atom, entry: Atom, page: Re
       break;
     }
     bytes += weight(atom);
-    versions.push(shownVersion(atom, { yanked: held.yanked.has(name), withdrawn: held.withdrawn.has(name) }));
+    versions.push(shownVersion(atom, { yanked: held.yanked.has(name), withdrawn: held.withdrawn.has(name), runs: held.runs.has(name) ? (runsOf(kernel, entry.id, name)?.runs ?? null) : null }));
   }
   return answer({ scope: shownScope(kernel, asker, scope), entry: shownEntry(entry), versions, next });
 }

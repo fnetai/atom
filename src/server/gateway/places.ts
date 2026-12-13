@@ -10,6 +10,8 @@ export const HOST = "gateway.host";
 export const ADDRESS = "gateway.address";
 /** GW7: the permission that opens an address. */
 export const OPEN = "address.open";
+/** F1, F2: the permission a token names to make Atom run code; no role holds it. */
+export const RUN = "flow.run";
 
 /** The root, by its urn; a store that a server started before the seed had it has none. */
 export function gatewayOf(kernel: Kernel): Atom | null {

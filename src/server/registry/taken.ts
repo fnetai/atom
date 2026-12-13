@@ -16,7 +16,7 @@ import { MARK, markName, placeOf, type Mark } from "./places";
 import { shownWhole } from "./shown";
 
 /** W3: the version a request names, whose entry the one who asks may get, with its scope and its entry. */
-function named(kernel: Kernel, asker: Asker, params: Params): { scope: Atom; entry: Atom; version: Atom } {
+export function named(kernel: Kernel, asker: Asker, params: Params): { scope: Atom; entry: Atom; version: Atom } {
   const { scope, name } = namedBy(params);
   const place = placeOf(kernel, scope, name, versionBy(params));
   const entry = need(kernel, asker, place.entry);
