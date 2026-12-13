@@ -23,7 +23,7 @@ summary: |
   orchestration, is done, in three parts: the store keeping what changed
   (`contract/the-record-of-changes.md`), a flow run by a change
   (`contract/the-triggers-by-a-change.md`), and a run that waits and goes on after a
-  restart (`contract/the-runs-that-wait.md`). The interface, step 7, is next.
+  restart (`contract/the-runs-that-wait.md`). The interface, step 7, has begun: the shell and its apps are designed (`contract/the-shell-and-its-apps.md`), not built.
 
 queries:
   # Questions
@@ -115,6 +115,7 @@ queries:
 | The record of changes: one change for each operation that makes, changes, moves or removes an atom, numbered by the store, with who asked, the last hundred thousand kept, read by the administrators; format 3 of the store (`src/kernel/`, `src/server/record/`; the permission `changes.read` in the seed) | exists (`contract/the-record-of-changes.md`, C1 to C9); tried by hand on this machine on 2026-12-13, with the commands of "Trying the record of changes" in `how-do-i-start-atom.md` |
 | A trigger by a change: a flow run when atoms of a place change, given the changes, each once, a hundred at a time and one run at a time, and told when it may have missed some | exists (`contract/the-triggers-by-a-change.md`, TR15 to TR24; `src/server/triggers/follow.ts`); tried by hand on this machine on 2026-12-13, with the commands of "Trying a trigger by a change" in `how-do-i-start-atom.md`: a trigger written at 14:46:27.842 on what is published under an entry fired at 14:46:28.857 for two versions made in between, in one run of 10 ms |
 | A run of a flow that waits, for a message or a time, kept as an atom between its legs, and goes on after a restart in whichever Atom is there: `context.run` and `context.wait` for every flow, `POST /api/v1/runs/<id>/message`, `GET /api/v1/runs/<id>` | exists (`contract/the-runs-that-wait.md`, RN1 to RN19; `src/server/runs/`); tried by hand on this machine on 2026-12-13: a run that waited was stopped with its Atom, and went on with the message that came after the restart |
+| The shell and its apps: Atom's own page at its origin, and Flownet apps that open atoms of their types, each in a frame of no origin with a token for one atom | designed (`contract/the-shell-and-its-apps.md`, SH1 to SH18); not built |
 | Everything after | not yet |
 
 ## The order
@@ -127,7 +128,7 @@ queries:
 | 4. Registry (done) | publishing and reading versions, keeping their files | the Flownet CLI publishes into Atom |
 | 5. Gateway and hosting (done) | addresses served by atoms; flows run by Atom, each file in a process of its own; triggers. In three parts: the gateway (hosts, addresses, the files of a version, redirects: built, `contract/the-gateway.md`), running a flow at an address (built, `contract/the-flows-atom-runs.md`), triggers (a flow run by a time: built, `contract/the-triggers.md`) | a published flow opens at an address |
 | 6. Orchestration (done) | a run of a flow, where it waits and the message it got, as atoms; what changed, kept by the store, and with it a flow run by a change. In three parts: the record of changes (`contract/the-record-of-changes.md`), a flow run by a change (`contract/the-triggers-by-a-change.md`), a run that waits (`contract/the-runs-that-wait.md`) | a run goes on after a restart |
-| 7. Interface | a shell; the rest is small applications made with Flownet | |
+| 7. Interface (begun) | Atom as a home cloud: the shell, Atom's own page at its origin (Home, Files, what waits), and apps, Flownet apps let open atoms of their types, each in a frame of no origin with a token for the atom it opened. In parts: the shell and its apps (designed, `contract/the-shell-and-its-apps.md`); the screens of the shell; the first start as one program; the shell kept up to date by the record of changes | a person opens Atom, finds what they keep, and opens an atom in the app of its type |
 
 Beside these, with no fixed place in the order yet:
 
