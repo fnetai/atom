@@ -14,7 +14,9 @@ summary: |
   sign-in, and proof by a passkey or a provider, are built too, so step 2 is done; and a type
   makes its atoms keep what it says, so step 3 is done. The registry is built, scopes,
   publishing, reading, ranges and the archives of a version, and the Flownet CLI publishes
-  into it, so step 4 is done. Next are gateway and running flows, orchestration, interface.
+  into it, so step 4 is done. Step 5 has begun: its first part, the gateway, is designed
+  (`contract/the-gateway.md`) and not built. After it: running flows, triggers, orchestration,
+  interface.
 
 queries:
   # Questions
@@ -33,6 +35,9 @@ queries:
   - "Is the registry of Atom built?"
   - "Is step 4 of Atom done?"
   - "Does the Flownet CLI publish into Atom?"
+  - "Is the gateway of Atom built?"
+  - "Has step 5 of Atom begun?"
+  - "Can Atom serve a page at an address yet?"
   - "Does Atom check atoms against their types yet?"
   - "Is step 3 of Atom done?"
   - "Is the API and sign-in of Atom finished?"
@@ -79,6 +84,7 @@ queries:
 | The registry: scopes, publishing a version whole and once, reading by a number or a range, taking back and withdrawing (`src/server/registry/`) | exists (`contract/the-registry.md`, G1 to G15, G22, G23) |
 | The registry: the files of a version, one archive by its digest, sent before it, read as it comes, kept beside the store, read back as it was sent (`src/server/registry/upload.ts`, `download.ts`, `files/`) | exists (`contract/the-registry.md`, G16 to G21) |
 | The registry, tried: the Flownet CLI 1.37.0 (`type: atom`) publishing a flow project and a node project into a local Atom, each read back | done on 2026-12-12 (`contract/the-registry.md`, "Tried with the Flownet CLI") |
+| The gateway: hosts and addresses as atoms, serving the files of a version and redirects | designed, not built (`contract/the-gateway.md`, GW1 to GW16) |
 | Everything after | not yet |
 
 ## The order
@@ -89,7 +95,7 @@ queries:
 | 2. API and sign-in (done) | an HTTP surface, sessions, failures with names; several ways to sign in | someone signs in and manages atoms with nothing else installed |
 | 3. Types (done) | a type makes its atoms keep its rules | an atom that breaks them is refused |
 | 4. Registry (done) | publishing and reading versions, keeping their files | the Flownet CLI publishes into Atom |
-| 5. Gateway and hosting | addresses served by atoms; flows run inside the host, as a worker or as a process; triggers | a published flow opens at an address |
+| 5. Gateway and hosting (begun) | addresses served by atoms; flows run inside the host, as a worker or as a process; triggers. In three parts: the gateway (hosts, addresses, the files of a version, redirects: designed, `contract/the-gateway.md`), running a flow at an address, triggers | a published flow opens at an address |
 | 6. Orchestration | a run of a flow, where it waits and the signal it got, as atoms | a run goes on after a restart |
 | 7. Interface | a shell; the rest is small applications made with Flownet | |
 
