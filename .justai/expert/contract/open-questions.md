@@ -9,7 +9,8 @@ summary: |
   What is not decided about Atom yet: the shape of an id, a changed seed atom, who made the
   seed atoms, a history of an atom, what happens to what names a removed atom, what the time of
   an answer tells, making another's folder hard to remove, who may change a role, being shut
-  out by another, a flood of passkey challenges, and search. What Atom asks of a flow it runs
+  out by another, a flood of passkey challenges, and search over what atoms hold (search by
+  name is designed in `the-shell-screens.md`). What Atom asks of a flow it runs
   is built (`the-flows-atom-runs.md`); what is still open of it is said there.
 
 queries:
@@ -53,6 +54,6 @@ Not decided. Each is settled in this folder, as rules, before code is written fo
 | Who may change a role? | A grant gives no more than its maker holds on the atom of its list (W16), when it is made. A role is an atom too: whoever may edit a role (which only an administrator can hand out, roles being in `system`) can add a permission to it after it was granted, and every grant of that role then gives it. Whether a role should be changed only by the administrators, or a change of a role asked of every list that names it, is not decided. |
 | Shut out by another | A44 keeps a user from removing its own last way to sign in alone, and an administrator from changing the settings or removing a provider so that it keeps none. Another administrator can still do it to them: remove their last passkey or link, or the provider of it, while that is the only way on. Then only `ATOM_RECOVER` (A55), from the machine, lets one back in, as A38 asks whether administrators have ways, not whether those ways are on. A38 asking which ways are on would close it; it is not built. A38 also counts every link, while A44 counts only a link that still holds (A24). |
 | Can a flood of challenges hold out passkeys? | A challenge to sign in is kept until it is answered or five minutes pass; at most ten of one address and ten thousand in all wait (A18). Many addresses asking at once push out the challenges of others, and passwords still sign in. A challenge that Atom keeps nothing of until it is answered (signed with the key, its single use kept only for what is answered) would end that; it is not decided. |
-| Search | The old API has a where-language over name, type, id and path. Nothing over the content of a doc. |
+| Search | By name: designed in `the-shell-screens.md` (SC8 to SC13). Over what atoms hold (their docs): open. The old API had a where-language over name, type, id and path, and nothing over the content of a doc. |
 | Who is the creator of the seed atoms? | The old tool sets `created_by` to root after loading. |
 | What does Atom ask of a flow it runs? | Built (`the-flows-atom-runs.md`, F1 to F14): one file that imports nothing but what Bun has, run in a process of its own when an administrator said that version may run, called with params and answered with what it returns. Still open there: a wall around the process, others than the administrators letting a version run, what a flow is told of who asks, secrets for a flow, a body that is no JSON. |
