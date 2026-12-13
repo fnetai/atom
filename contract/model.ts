@@ -199,6 +199,7 @@ export type ErrorCode =
   | "files.busy"
   | "files.no_space"
   | "address.refused"
+  | "address.unknown"
   | "password.invalid"
   | "setup.refused"
   | "request.forged"

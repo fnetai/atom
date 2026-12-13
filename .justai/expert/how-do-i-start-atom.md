@@ -33,6 +33,11 @@ queries:
   - "ATOM_FILES ATOM_FILES_LIMIT ATOM_FILES_UNPACKED_LIMIT ATOM_FILES_FREE"
   - "ATOM_GATEWAY_HOSTS"
   - "How do I turn the gateway off?"
+  - "How do I try the gateway on my machine?"
+  - "curl -H Host hello.localhost"
+  - "Why does my token get 404 on a public address?"
+  - "Where is the code that answers a host?"
+  - "404 address.unknown under a name of localhost"
   - "GET /api/v1/urn/gateway answers 404 on my old store"
   - "413 on upload"
   - "my old try folder answers 500 store.failed"
@@ -246,14 +251,19 @@ The store keeps the key's fingerprint, an HMAC of a fixed text (A45). So:
 
 ## Whom Atom answers
 
-Atom answers a request only when its `Host` is `localhost`, `127.0.0.1` or `[::1]` with
-Atom's port, or one of `ATOM_HOSTS` exactly (A41), with a certificate or without, wherever it
-listens. Anything else, also a request without `Host`, gets `421`
+Atom answers a request as itself, with the API, only when its `Host` is `localhost`,
+`127.0.0.1` or `[::1]` with Atom's port, or one of `ATOM_HOSTS` exactly (A41), with a
+certificate or without, wherever it listens. A request under a name the start settings let
+the gateway answer (`ATOM_GATEWAY_HOSTS`: on this machine, unless said, every name that is
+one label under `localhost`, as `hello.localhost`) is the gateway's, on any port it says: it
+is answered by what an atom says is served under that name, a redirect today, and by
+`404` `{"error":"address.unknown"}` where nothing is (see "Trying the gateway" below, and
+`contract/the-gateway.md`). Anything else, also a request without `Host`, gets `421`
 `{"error":"request.misdirected"}`: a page elsewhere that points its own name at this machine
 gets nothing.
 
-Every answer Atom gives is JSON, with `Cache-Control: no-store` and
-`X-Content-Type-Options: nosniff` (W22). Bun answers two things itself, before Atom sees the
+Every answer Atom gives of the API is JSON, with `Cache-Control: no-store` and
+`X-Content-Type-Options: nosniff` (W22); a redirect of the gateway has no body. Bun answers two things itself, before Atom sees the
 request and whatever its `Host`, with an empty body: `400` for a request it cannot read, and
 `413` for a body over 40 mebibytes (four times the longest archive, and never less than 10). A shorter body that is too long for its request is
 refused by name (`atom.too_large`, `request.too_large`).
@@ -374,7 +384,10 @@ with a password and a token for programs. The password and the token are written
 files `password` and `token` there, which only their owner can read, and are not shown.
 Started again on the same folder, it goes on with what is there. The token may read, list,
 create and edit (`atom.get`, `atom.list`, `atom.create`, `atom.edit`) wherever the
-administrator may, which is what publishing and taking back ask, and what making a host or an address of the gateway asks (`contract/the-gateway.md`); withdrawing a version asks
+administrator may, which is what publishing and taking back ask, and what making a host or
+an address of the gateway asks; and it may open an address of the gateway (`address.open`,
+which a token made by this script before 2026-12-13 does not name: such a token opens
+nothing there, a public address neither, as GW7 says of any token). Withdrawing a version asks
 for a token that names `atom.delete` too, or the administrator's session. The folder holds a
 key and a token: it is not one inside the repository, which the script refuses. It is for
 trying things against, not how Atom is installed.
@@ -436,6 +449,41 @@ as `role_id`. A program that publishes into one scope gets a token bound to that
 "permissions": ["atom.create", "atom.get"], "atoms": ["<the scope's id>"], "current": "<the
 password>" }` (A31), and the scope's id is in the answer that made the scope.
 
+## Trying the gateway
+
+The gateway answers under names that are not Atom's own; on this machine, unless
+`ATOM_GATEWAY_HOSTS` says otherwise, under every name that is one label under `localhost`.
+A host and an address are atoms, made by the requests about atoms
+(`contract/the-gateway.md`). Today an address can redirect; the files of a version are not
+served yet (such an address answers `404`). With the Atom of "Trying it on this machine":
+
+```sh
+ATOM=http://localhost:4280
+TOKEN=$(cat ~/atom-try/token)
+curl -s "$ATOM/api/v1/urn/gateway" -H "Authorization: Bearer $TOKEN"     # {"id":"<id of gateway>", ...}
+
+# a host that goes elsewhere, and below it an address that moves a path with all that is below it
+curl -s -X POST "$ATOM/api/v1/atoms" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"parent_id":"<id of gateway>","doc":{"name":"hello.localhost","type":"gateway.host","serves":{"redirect":{"to":"https://example.org/"}}}}'
+curl -s -X POST "$ATOM/api/v1/atoms" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"parent_id":"<id of the host>","doc":{"name":"old","type":"gateway.address","serves":{"redirect":{"to":"/docs/","status":308,"rest":true}}}}'
+
+# asked as a visitor asks: no token
+curl -si -H 'Host: hello.localhost:4280' "http://127.0.0.1:4280/"              # 302, Location: https://example.org/
+curl -si -H 'Host: hello.localhost:4280' "http://127.0.0.1:4280/old/a/b?q=1"   # 308, Location: /docs/a/b?q=1
+curl -si -H 'Host: nobody.localhost:4280' "http://127.0.0.1:4280/"             # 404 {"error":"address.unknown"}
+```
+
+A browser on this machine, and `curl` on macOS, open `http://hello.localhost:4280/`
+themselves. What is under `gateway` is public unless a grant list says otherwise. An address
+is made private by a grant list of its own (an `atom.rbac` named by the address's id, under
+`rbac`: `contract/permissions.md`), which asks `atom.share` on the address and finding
+`rbac`, a system atom: so the administrator's session, or a token that names `atom.share`
+and `system.get` with what the try token names; it is then opened only with a token that names
+`address.open` and whose user the list grants it (`POST /api/v1/me/tokens`, "What is
+yours"). A token that does not name `address.open` opens nothing under a host, a public
+address neither: ask as a visitor does, without one.
+
 ## What it answers
 
 Besides `/health` and signing in, the requests about atoms (`contract/the-api.md`): an atom
@@ -466,6 +514,7 @@ up and its store does not answer.
 | `src/server/settings.ts` | the start settings (A47) and the name of the key file (A37) |
 | `src/server/key.ts` | finding, making and checking the key (A37, A45) |
 | `src/server/serve.ts` | `Bun.serve` on each address, the `Host` check, how an answer and a failure look, and what other origins may read (W13) |
+| `src/server/gateway/` | the gateway: `names.ts` the names of hosts and addresses (GW2, GW5), `serves.ts` what an address serves (GW6), `written.ts` what is asked when one is written (GW9), `answers.ts` a request under a host (GW3, GW15), `walk.ts` which address serves it (GW4, GW7), `redirect.ts` (GW13) |
 | `src/server/atoms.ts` | the requests about atoms that read (W1 to W4, W7, W14) |
 | `src/server/changes.ts` | the requests about atoms that change something (W2 to W6, W8, W9, W14, W16 to W18, W21, W23, and the types: T11 by `types/written.ts`, the rest by `types/check.ts`, T12) |
 | `src/server/asker.ts` | who asks a request (A1), and what a token lets it do (A33) |
