@@ -773,14 +773,16 @@ describe("triggers by a change: what is kept, asked, and what bounds it (TR23, T
     try {
       const to = notes();
       const ids: Id[] = [];
-      for (let n = 0; n <= BY_CHANGE_AT_ONCE; n++) ids.push(await made(one, `tr24-${n}`, to, {}, {}, { flow: "wait", params: { to, ms: 700 } }));
+      // eight, by its number: half of the sixteen places a process has (F11)
+      expect(BY_CHANGE_AT_ONCE).toBe(8);
+      for (let n = 0; n < 9; n++) ids.push(await made(one, `tr24-${n}`, to, {}, {}, { flow: "wait", params: { to, ms: 700 } }));
       await looks(one);
       order(one);
       // nine triggers match one change: nine firings at one look, each a run in the process of the one file
       await looks(one);
       const came = ids.map(id => record(one, id)!.doc.came).sort();
-      expect(came).toEqual([...Array(BY_CHANGE_AT_ONCE).fill("returned"), "busy"].sort());
-      expect(noted(to)).toHaveLength(BY_CHANGE_AT_ONCE);
+      expect(came).toEqual(["busy", "returned", "returned", "returned", "returned", "returned", "returned", "returned", "returned"]);
+      expect(noted(to)).toHaveLength(8);
     } finally {
       await one.atom.stop();
     }
@@ -862,6 +864,30 @@ describe("triggers by a change: what is kept, asked, and what bounds it (TR23, T
     expect([narrow.came, narrow.why, "count" in narrow]).toEqual(["nothing", "place", false]);
     main.kernel.remove(list.id);
     main.kernel.remove(someone.id);
+  });
+
+  test("TR16 TR7 the place is asked again before the run is started and once the file loaded: lost in between, nothing is run", async () => {
+    // A server of its own: the process of the file is not started yet, so that its loading takes a moment.
+    const one = await served();
+    try {
+      const to = notes();
+      const place = one.kernel.create({ parent_id: one.orders, doc: { name: "a-place-to-lose", type: "atom.folder" } }, one.root);
+      const id = await made(one, "tr16-still", to, { under: place.id });
+      await looks(one);
+      order(one, place.id);
+      // The look claims the change and asks for the run; while the file loads, the place gets a grant list that grants the writer nothing.
+      ahead += APART_MS;
+      const looking = one.atom.follows.look();
+      expect(record(one, id)!.doc.came).toBe("running");
+      const someone = one.kernel.create({ parent_id: one.kernel.byUrn("users")!.id, doc: { name: "another@atom.test", type: "atom.user" } });
+      const list = one.kernel.create({ parent_id: one.kernel.byUrn("rbac")!.id, doc: { name: place.id, type: "atom.rbac" } });
+      one.kernel.create({ parent_id: list.id, doc: { name: someone.id, type: "atom.rbac.user", role_id: one.kernel.byUrn("role/owner")!.id } });
+      await looking;
+      expect(noted(to)).toEqual([]);
+      expect(record(one, id)!.doc).toMatchObject({ came: "nothing", why: "place" });
+    } finally {
+      await one.atom.stop();
+    }
   });
 
   test("TR23 TR10 what a flow's failure said is told to who may get the entry, of a firing by a change as of one by a time", async () => {
