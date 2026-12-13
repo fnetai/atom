@@ -37,8 +37,12 @@ export interface Answering {
   tls: boolean;
 }
 
-/** F13: how long a connection is kept for a run: its time, and what unpacking the file and loading it may take before. */
-const BEFORE_A_RUN_SECONDS = 30;
+/**
+ * F10: how long a connection is kept for a run: its time, and what unpacking the file and
+ * loading it may take before (ten seconds to load, F6). Together never more than the 255
+ * seconds the server keeps one for at most: a run's time is at most 240 (F14).
+ */
+const BEFORE_A_RUN_SECONDS = 15;
 
 /** The flow an address runs now, found in one reading of the store; it is run after it. */
 interface Running {

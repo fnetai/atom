@@ -603,7 +603,9 @@ describe("flows: the process (F5, F6)", () => {
     const root = join(where.cwd, "..");
     expect([alive(where.pid), alive(made.child), existsSync(root)]).toEqual([true, true, true]);
     await one.atom.stop();
-    expect([alive(where.pid), alive(made.child), existsSync(root)]).toEqual([false, false, false]);
+    // What a process started itself is ended with it; the system takes a moment to take it away.
+    expect(await until(() => !alive(where.pid) && !alive(made.child))).toBe(true);
+    expect(existsSync(root)).toBe(false);
   });
 
   test("F5 G21 with a folder of archives, the processes' folders lie in its running; what a crash left there for more than an hour goes at a start", async () => {
@@ -903,8 +905,8 @@ describe("flows: the settings (F14)", () => {
     const read = (more: Record<string, string>) => readSettings({ ATOM_STORE: ":memory:", ...more });
     expect([read({}).flows, read({}).flowSeconds]).toEqual([8, 30]);
     expect([read({ ATOM_FLOWS: "1" }).flows, read({ ATOM_FLOWS: "256" }).flows]).toEqual([1, 256]);
-    expect([read({ ATOM_FLOW_SECONDS: "1" }).flowSeconds, read({ ATOM_FLOW_SECONDS: "3600" }).flowSeconds]).toEqual([1, 3600]);
-    for (const [name, value] of [["ATOM_FLOWS", "0"], ["ATOM_FLOWS", "257"], ["ATOM_FLOWS", "1.5"], ["ATOM_FLOWS", "eight"], ["ATOM_FLOWS", "-1"], ["ATOM_FLOW_SECONDS", "0"], ["ATOM_FLOW_SECONDS", "3601"], ["ATOM_FLOW_SECONDS", "30s"], ["ATOM_FLOW_SECONDS", " 30"]] as const) {
+    expect([read({ ATOM_FLOW_SECONDS: "1" }).flowSeconds, read({ ATOM_FLOW_SECONDS: "240" }).flowSeconds]).toEqual([1, 240]);
+    for (const [name, value] of [["ATOM_FLOWS", "0"], ["ATOM_FLOWS", "257"], ["ATOM_FLOWS", "1.5"], ["ATOM_FLOWS", "eight"], ["ATOM_FLOWS", "-1"], ["ATOM_FLOW_SECONDS", "0"], ["ATOM_FLOW_SECONDS", "241"], ["ATOM_FLOW_SECONDS", "3600"], ["ATOM_FLOW_SECONDS", "30s"], ["ATOM_FLOW_SECONDS", " 30"]] as const) {
       let thrown: unknown;
       try {
         read({ [name]: value });

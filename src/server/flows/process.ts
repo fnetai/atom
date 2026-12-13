@@ -43,6 +43,7 @@ function laid(folder: string, code: Uint8Array): void {
 export function startProcess(folder: string, code: Uint8Array, on: { message(message: unknown): void; exit(): void }): Process {
   laid(folder, code);
   let gone: () => void = () => {};
+  let exited = false;
   const ended = new Promise<void>(resolve => (gone = resolve));
   const child = Bun.spawn([process.execPath, "--no-install", "--no-env-file", `--config=${join(folder, SETTINGS)}`, join(folder, CALLER), join(folder, FILE)], {
     cwd: folder,
@@ -55,6 +56,7 @@ export function startProcess(folder: string, code: Uint8Array, on: { message(mes
     detached: true,
     ipc: message => on.message(message),
     onExit: () => {
+      exited = true;
       rmSync(folder, { recursive: true, force: true });
       on.exit();
       gone();
@@ -71,6 +73,8 @@ export function startProcess(folder: string, code: Uint8Array, on: { message(mes
       }
     },
     end() {
+      // Once it is gone, its number may be another process's: nothing is ended by it then.
+      if (exited) return;
       try {
         // The whole group: the process is its head.
         process.kill(-child.pid, "SIGKILL");

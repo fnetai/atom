@@ -76,6 +76,8 @@ export const GATEWAY_UNPACKED_LIMIT_MIB = 1024;
 /** F6, F10: the processes of flows Atom keeps, and the seconds a run may take, when nothing is said. */
 export const FLOWS = 8;
 export const FLOW_SECONDS = 30;
+/** F10: the longest a run may be let take: four minutes. The server keeps a connection for 255 seconds at most, and what comes before a run takes some of them. */
+export const FLOW_SECONDS_AT_MOST = 240;
 const MIB = 1024 * 1024;
 
 type Environment = Record<string, string | undefined>;
@@ -188,7 +190,7 @@ export function readSettings(env: Environment = process.env): StartSettings {
     gatewayHosts,
     gatewayUnpackedLimit,
     flows: whole(said("flows"), "flows", FLOWS, 1, 256),
-    flowSeconds: whole(said("flow_seconds"), "flow_seconds", FLOW_SECONDS, 1, 3600),
+    flowSeconds: whole(said("flow_seconds"), "flow_seconds", FLOW_SECONDS, 1, FLOW_SECONDS_AT_MOST),
   };
 }
 
