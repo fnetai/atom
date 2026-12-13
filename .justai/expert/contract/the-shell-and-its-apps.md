@@ -35,7 +35,6 @@ queries:
 
   # Noun/keyword phrases
   - "the shell"
-  - "home cloud"
   - "app mark"
   - "doc.app entry opens asks icon"
   - "PUT /api/v1/registry/@scope/name/<version>/app"

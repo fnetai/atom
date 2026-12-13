@@ -5,7 +5,7 @@
 **Atom is a small home cloud OS.** It runs on top of the system you already have, keeps
 everything you own as atoms in one tree, runs the flows that work on them, and serves your
 sites, on your own machine or wherever you put it. The apps that open your atoms, each by
-their type, come with its interface, which is being built.
+their type, come with its interface, which is designed and not built yet.
 
 At its core it is a small content management system that asks one thing: what do you want
 to keep, and where. The schema and the hierarchy are not your problem.

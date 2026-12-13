@@ -51,7 +51,7 @@ everything one owns as atoms in one tree, runs the flows that work on them, and 
 sites, on one's own machine or wherever one puts it. An OS in the way a layer on top of
 another is one (an overlay OS): its own files (atoms), its own programs (flows, and the apps
 that open atoms by their type, `contract/the-shell-and-its-apps.md`, designed), its own
-processes, which it starts and ends. Small, because it is one program, not a system one
+processes, which it starts and ends. Small, because it is one process on Bun, not a system one
 installs a machine with. Its home first: on one's own machine, as one's own cloud; anywhere
 else as well.
 
