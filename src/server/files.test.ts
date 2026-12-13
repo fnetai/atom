@@ -11,6 +11,7 @@ import { AtomError, type Atom, type Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import { archive, named, pax, tar, type TarEntry } from "./registry/files/testing";
 import { gone, release, WAITING_AT_MOST, WAITING_MS } from "./registry/files/waiting";
+import { newest, writers } from "./record/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
@@ -124,8 +125,11 @@ describe("server: the files of a version", () => {
   test("G16 an archive is sent before its version, named by its digest, and kept only when it is what it was sent as", async () => {
     const sent = pack("g16");
     // Sent for a name that is not there yet, by who could publish it: 201, with what it holds.
+    const before = newest(kernel);
     const first = await send("@g16/pkg", sent, "alice");
     expect({ status: first.status, body: first.body }).toEqual({ status: 201, body: { digest: sent.digest, size: sent.bytes.length, count: 2 } });
+    // C3 (the-record-of-changes.md): what Atom keeps of an archive that was sent is written in the name of who sent it.
+    expect(writers(kernel, before)).toEqual([users.alice!]);
     expect(atom.archives.files.has(sent.digest)).toBe(true);
     expect(kernel.child(registry.id, "@g16")).toBeNull();
     // Sent again while it waits for that name and that user: 200, and its hour begins again.

@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { AtomError, GROUP_GRANTS_LIMIT, type ErrorCode } from "../../contract/model";
+import { AtomError, CHANGES_KEPT, GROUP_GRANTS_LIMIT, type ErrorCode } from "../../contract/model";
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { ASK_AT_MOST, asModel, Kernel, STATEMENTS } from "./kernel";
 import { FORMAT, NEEDS, PLAN, STEPS, type Plan } from "./store";
@@ -1397,6 +1397,43 @@ describe("kernel: store", () => {
     // how many it keeps is a whole number, one or more
     expect(codeOf(() => Kernel.open(newFile(), { plan: { ...PLAN, kept: 0 } }))).toBe("input.invalid");
     expect(codeOf(() => Kernel.open(newFile(), { plan: { ...PLAN, kept: 1.5 } }))).toBe("input.invalid");
+  });
+
+  test("C6 the record of a store keeps a hundred thousand changes unless a test says fewer", () => {
+    expect(CHANGES_KEPT).toBe(100_000);
+    const kernel = Kernel.open();
+    for (let n = 1; n <= 7; n++) atomNamed(kernel, `n-${n}`);
+    // nothing of so few is forgotten: a reader from the first is given all, and missed none
+    expect(kernel.changes(0, 1000)).toMatchObject({ last: 7, missed: false });
+    expect(kernel.changes(0, 1000).changes).toHaveLength(7);
+    kernel.close();
+  });
+
+  test("C5 C7 a store that was put back as it was earlier gives again the numbers after the last it holds; a reader ahead of it is told that it missed", () => {
+    const file = newFile();
+    const kernel = Kernel.open(file);
+    for (const name of ["a", "b", "c"]) atomNamed(kernel, name);
+    kernel.close();
+    const earlier = `${file}.earlier`;
+    copyFileSync(file, earlier);
+
+    const on = Kernel.open(file);
+    for (const name of ["d", "e"]) atomNamed(on, name);
+    expect(on.changes(3).changes.map(change => [change.number, change.name])).toEqual([[4, "d"], [5, "e"]]);
+    on.close();
+
+    // put back: the store as it was after three changes
+    for (const beside of ["-wal", "-shm"]) rmSync(`${file}${beside}`, { force: true });
+    copyFileSync(earlier, file);
+    const back = Kernel.open(file);
+    // a reader that had read up to 5 is ahead of this record
+    expect(back.changes(5)).toEqual({ changes: [], last: 3, missed: true });
+    atomNamed(back, "f");
+    atomNamed(back, "g");
+    // the numbers 4 and 5 are given again, to other changes; once the store has passed the reader's number, the reader is not told (C7)
+    expect(back.changes(3).changes.map(change => [change.number, change.name])).toEqual([[4, "f"], [5, "g"]]);
+    expect(back.changes(5)).toEqual({ changes: [], last: 5, missed: false });
+    back.close();
   });
 
   test("C7 changes is one of the reads of a reading, and is refused inside a transaction", () => {

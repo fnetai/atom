@@ -57,7 +57,7 @@ export function changeRules(subject: Subject) {
       expect(await last(m)).toBe(now);
     });
 
-    c.rule("C2", "a change says which atom, what happened to it and where it lies, and nothing of what it holds", "new", async m => {
+    c.rule("C2", "a change says which atom, what happened, where and who, and nothing of what the atom holds", "new", async m => {
       const root = await c.root();
       const from = await last(m);
 
@@ -99,7 +99,7 @@ export function changeRules(subject: Subject) {
       expect([...fields].sort()).toEqual(["at", "atoms", "by", "from", "id", "kind", "name", "number", "parent_id", "path", "revision", "type", "was"]);
     });
 
-    c.rule("C3", "a change says the user an operation was said to be by, and null where none was said", "new", async m => {
+    c.rule("C3", "by is the user who asked: every operation takes it, remove too, and it is null where none is said", "new", async m => {
       const root = await c.root();
       const from = await last(m);
       const [ada, bo] = ["user-a", "user-b"];
@@ -159,7 +159,7 @@ export function changeRules(subject: Subject) {
       expect(await m.get(grant.id)).toBeNull();
     });
 
-    c.rule("C5", "the changes of a store are numbered one after another, in the order they held", "new", async m => {
+    c.rule("C5", "the number orders the changes of a store: each one more than the one before, in the order they held", "new", async m => {
       const root = await c.root();
       const from = await last(m);
       const made = [];

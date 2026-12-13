@@ -268,7 +268,7 @@ copy gets its name.
 
 `src/kernel/store.ts` has all of it: `FORMAT` (the number this Atom writes), `STEPS` (the
 statements from each format to the next), `DERIVED` (the indexes), `RETIRED` (the names of
-indexes of earlier Atoms, to drop), `PLAN` (format and steps together, which a test
+indexes of earlier Atoms, to drop), `PLAN` (format and steps together, and for the tests alone how many changes the record keeps, `kept`, a whole number of 1 or more; a test
 replaces with one that is a format ahead).
 
 To change what is stored: add an entry to `STEPS` and raise `FORMAT`. (A format that

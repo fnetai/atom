@@ -10,6 +10,7 @@ import { join } from "node:path";
 import type { Change, Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import { SECRET_FOLDERS } from "./atoms";
+import { newest, since as read } from "./record/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
@@ -65,18 +66,10 @@ async function tokenFor(session: Session, spec: Record<string, unknown>, current
 }
 
 /** The newest number of the record. */
-const last = (of: Kernel = kernel): number => of.changes(Number.MAX_SAFE_INTEGER).last;
+const last = (of: Kernel = kernel): number => newest(of);
 
 /** The changes after a number, read to the end, as the kernel says them. */
-function since(after: number, of: Kernel = kernel): Change[] {
-  const read: Change[] = [];
-  for (;;) {
-    const page = of.changes(read.at(-1)?.number ?? after, 1000);
-    expect(page.missed).toBe(false);
-    if (page.changes.length === 0) return read;
-    read.push(...page.changes);
-  }
-}
+const since = (after: number, of: Kernel = kernel): Change[] => read(of, after);
 
 /** The ids of the secret folders that are there. */
 const secret = (of: Kernel = kernel): Id[] => SECRET_FOLDERS.map(urn => of.byUrn(urn)?.id).filter((id): id is Id => id !== undefined);
@@ -219,6 +212,110 @@ describe("server: who a write is by", () => {
     expect((await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { tries: { free: 6 }, current: ADMIN_PASSWORD } })).status).toBe(200);
     expect(since(setting).map(change => [change.kind, change.id, change.by])).toEqual([["updated", settings.id, ids.admin!]]);
     expect(kernel.get(settings.id)!.updated_by).toEqual(ids.admin!);
+  });
+
+  test("C3 a token writes in the name of its user: a version published, taken back and given again", async () => {
+    const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
+    const token = await tokenFor(admin, { name: "publishes", permissions: ["atom.get", "atom.list", "atom.create", "atom.edit"] }, ADMIN_PASSWORD);
+    const before = last();
+    const R = "/api/v1/registry/@acme/notes/1.0.0";
+    expect((await ask("PUT", R, { token, body: { kind: "fnet.flow", doc: { runtime: "bun" } } })).status).toBe(201);
+    expect((await ask("PUT", `${R}/yanked`, { token, body: { yanked: true } })).status).toBe(200);
+    expect((await ask("PUT", `${R}/yanked`, { token, body: { yanked: false } })).status).toBe(200);
+    // the scope, its list and the two grants of it, the entry, the version, the mark, and the mark taken away
+    // (beside them, by nobody: when the token was last used, which Atom keeps for itself)
+    const written = since(before);
+    expect(written.filter(change => inSecret(change)).map(change => [change.type, change.by])).toEqual([["atom.user.token", null]]);
+    expect(written.filter(change => !inSecret(change)).map(change => [change.kind, change.type, change.by])).toEqual([
+      ["created", "registry.scope", ids.admin!],
+      ["created", "atom.rbac", ids.admin!],
+      ["created", "atom.rbac.user", ids.admin!],
+      ["created", "atom.rbac.group", ids.admin!],
+      ["created", "fnet.flow", ids.admin!],
+      ["created", "fnet.flow.version", ids.admin!],
+      ["created", "registry.mark", ids.admin!],
+      ["removed", "registry.mark", ids.admin!],
+    ]);
+
+    // a version withdrawn, which only a session of an administrator does: its mark is made in that name too
+    const withdrawing = last();
+    expect((await ask("PUT", `${R}/withdrawn`, { session: admin, body: { withdrawn: true } })).status).toBe(200);
+    const withdrawn = since(withdrawing);
+    expect(withdrawn.length).toBeGreaterThan(0);
+    expect(withdrawn.map(change => change.by)).toEqual(Array(withdrawn.length).fill(ids.admin!));
+    expect(withdrawn.map(change => change.name)).toContain("withdrawn:1.0.0");
+  });
+
+  test("C3 the guest writes in the guest's name, where it may write", async () => {
+    const guest = kernel.byUrn("user/guest")!.id;
+    // The guest is made an owner of a folder of its own, as an administrator can.
+    const open = kernel.create({ parent_id: ids.directory!, doc: { name: "open to all", type: "atom.folder" } });
+    const list = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: open.id, type: "atom.rbac" } });
+    kernel.create({ parent_id: list.id, doc: { name: guest, type: "atom.rbac.user", role_id: kernel.byUrn("role/owner")!.id } });
+    const before = last();
+    const made = await ask("POST", "/api/v1/atoms", { body: { parent_id: open.id, doc: { name: "left by a guest", type: "atom" } } });
+    expect(made.status).toBe(201);
+    expect((await ask("DELETE", `/api/v1/atoms/${made.body.id}`)).status).toBe(200);
+    expect(since(before).map(change => [change.kind, change.by])).toEqual([
+      ["created", guest],
+      ["removed", guest],
+    ]);
+  });
+
+  test("C3 a session is ended in the name of who ended it: its user, by one request or by signing out, and an administrator", async () => {
+    const who = ids["other@atom.test"]!;
+    const one = await signIn("other@atom.test");
+    await signIn("other@atom.test");
+    await signIn("other@atom.test");
+    const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
+    const ended = (after: number) => since(after).map(change => [change.kind, change.type, change.by]);
+
+    // one of its own, by its id
+    const sessions = (await ask("GET", "/api/v1/me/sessions", { session: one })).body.sessions as { id: Id; this: boolean }[];
+    const another = sessions.find(session => !session.this)!.id;
+    let before = last();
+    expect((await ask("DELETE", `/api/v1/me/sessions/${another}`, { session: one })).body).toEqual({ ended: 1 });
+    expect(since(before).map(change => [change.kind, change.id, change.by])).toEqual([["updated", another, who]]);
+
+    // the others, by an administrator
+    before = last();
+    const byAdmin = await ask("DELETE", `/api/v1/users/${who}/sessions`, { session: admin });
+    expect(byAdmin.status).toBe(200);
+    expect(byAdmin.body.ended).toBeGreaterThanOrEqual(2);
+    expect(ended(before)).toEqual(Array(byAdmin.body.ended).fill(["updated", "atom.user.session", ids.admin!]));
+
+    // and the one it signs out of
+    const again = await signIn("other@atom.test");
+    before = last();
+    expect((await ask("POST", "/api/v1/sign-out", { session: again })).status).toBe(200);
+    expect(ended(before)).toEqual([["updated", "atom.user.session", who]]);
+  });
+
+  test("C3 switching a user off ends its sessions and tokens in the administrator's name; one that Atom finds ended while it finds who asks is by nobody", async () => {
+    const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
+    const who = ids["other@atom.test"]!;
+    const theirs = await signIn("other@atom.test");
+    const token = await tokenFor(theirs, { name: "a program", permissions: ["atom.get"] });
+    const doc = kernel.get(who)!.doc;
+
+    const before = last();
+    expect((await ask("PATCH", `/api/v1/atoms/${who}`, { session: admin, body: { doc: { ...doc, off: true } } })).status).toBe(200);
+    const written = since(before);
+    // the user, then each session and token of it that was not yet written as ended: all in the name of who asked
+    expect(written[0]).toMatchObject({ kind: "updated", id: who, by: ids.admin });
+    expect(written.slice(1).map(change => change.type).sort()).toEqual(expect.arrayContaining(["atom.user.session", "atom.user.token"]));
+    expect(written.every(change => change.by === ids.admin)).toBe(true);
+    expect((await ask("GET", "/api/v1/me", { session: theirs })).status).toBe(401);
+    expect((await ask("GET", "/api/v1/me", { token })).status).toBe(401);
+    expect((await ask("PATCH", `/api/v1/atoms/${who}`, { session: admin, body: { doc } })).status).toBe(200);
+
+    // A user switched off without its sessions being ended (written past the request that ends them): the next request with one ends it, and nobody asked for that.
+    const late = await signIn("other@atom.test");
+    kernel.update(who, { doc: { ...doc, off: true } });
+    const found = last();
+    expect((await ask("GET", "/api/v1/me", { session: late })).status).toBe(401);
+    expect(since(found).map(change => [change.kind, change.type, change.by])).toEqual([["updated", "atom.user.session", null]]);
+    kernel.update(who, { doc });
   });
 
   test("C3 what Atom keeps while it finds who asks is by nobody: when a session was last used", async () => {
@@ -375,6 +472,20 @@ describe("server: the record of changes, read", () => {
       after = page.read;
     }
     expect(seen).toEqual([one, two]);
+
+    // C8: between which other changes the hidden writes lie can be told: a user switched off is one change that is answered, and the numbers after it are missing
+    const who = ids["other@atom.test"]!;
+    const theirs = await signIn("other@atom.test");
+    const doc = kernel.get(who)!.doc;
+    const off = last();
+    expect((await ask("PATCH", `/api/v1/atoms/${who}`, { session: admin, body: { doc: { ...doc, off: true } } })).status).toBe(200);
+    const after = last();
+    expect(after - off).toBeGreaterThanOrEqual(2);
+    const seenOff = (await ask("GET", `${C}?after=${off}&limit=1000`, { session: admin })).body;
+    expect(seenOff.changes.map((change: Change) => [change.number, change.id])).toEqual([[off + 1, who]]);
+    expect(seenOff.read).toBe(after);
+    expect((await ask("GET", "/api/v1/me", { session: theirs })).status).toBe(401);
+    expect((await ask("PATCH", `/api/v1/atoms/${who}`, { session: admin, body: { doc } })).status).toBe(200);
 
     // each of the secret folders, and what moved into one or out of one: by the path, or by where it lay
     const from = last();
