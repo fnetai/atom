@@ -7,13 +7,13 @@ tags:
   - apps
 
 summary: |
-  Designed, not built: the first part of step 7, the interface. Atom is a home cloud, a small
-  OS of its own: what a person sees when they open it is the shell, Atom's own page at its
-  origin, where they find what they keep (Files), what waits for them, and their apps. An
-  app is a Flownet app published to the registry and let open atoms by an administrator, for
-  the types it says: an atom opens in the app of its type, as a file opens in its app. An app
-  runs in a frame of no origin of its own, with no cookie, and is handed a token that reaches
-  the place it opened and does what it was granted, on the user's consent. Rules SH1 to SH20.
+  The first part of step 7, the interface, built. Atom is a home cloud, a small OS of its
+  own: what a person sees when they open it is the shell, Atom's own page at its origin,
+  where they sign in, find what they keep (Home, Files) and open it. An app is a Flownet app
+  published to the registry and let open atoms by an administrator, for the types it says:
+  an atom opens in the app of its type, as a file opens in its app. An app runs in a frame of
+  no origin, with no cookie, and is handed a token that reaches the place it opened and does
+  what it was granted, on the user's consent. Rules SH1 to SH20.
 
 queries:
   # Questions
@@ -58,19 +58,14 @@ queries:
 
 # The shell and its apps
 
-**Designed, not built.** Nothing of this is in the code: Atom answers its API and the gateway
-today, and `GET /` at its own origin is `404`. The rules below say what will be built; "is",
-"answers" and "opens" in them are the design's.
-
 It is the first part of step 7 (`../where-is-atom-today.md`). What comes after it: the
-screens of the shell (Home, Files and the inspector) drawn to the design of the owner's first
-idea; the first start, as one program (`bun build --compile`, which does not start yet); and
-the shell kept up to date as the store changes, by the record of changes
+screens of the shell drawn whole to the design of the owner's first idea (what waits, the
+sites, search); the first start, as one program (`bun build --compile`, which does not
+start yet); the shell kept up to date as the store changes, by the record of changes
 (`the-record-of-changes.md`); and Activity, what macOS's Activity Monitor is for what Atom
 runs: the processes of the flows, the runs on their way and those that wait, the triggers
 and what they last came to, with a way to end what has to stop.
 
-As it will be (designed):
 
 ```text
 https://atom.example.com/                 the shell: Home, Files, what waits, the apps
@@ -94,7 +89,7 @@ own origin. An **app** is a version that an administrator let open atoms (SH6). 
 **grant** is what the administrator says an app may do; to **consent** is what a user says
 before an app does it for them, for a **place**: an atom and what lies below it.
 
-## What is decided, and why (designed)
+## What is decided, and why
 
 | | Why |
 | --- | --- |
@@ -107,18 +102,18 @@ before an app does it for them, for a **place**: an atom and what lies below it.
 | **A user says yes before an app reaches more than what they opened.** | The first time an app would change something, or read what lies below the atom, the shell says what and where, and asks: as a phone asks before an app reads the photos. Once is enough for that app and that place, until the user takes it back; and no app can say yes for them, because the consents lie where no token reaches. |
 | **An atom opens in the app of its type.** | As a file opens in its app. Many apps may open one type: the user's choice, else the administrator's, else the one let first; "Open with" shows the others, from the marks alone. A type that no app opens opens in the shell's inspector, which every atom has. |
 
-## The rules (designed)
+## The rules
 
-### The shell (designed)
+### The shell
 
 | Rule | |
 | --- | --- |
 | SH1 | **The shell is Atom's own page at its origin.** At Atom's own names, a path that is `/api` or begins `/api/`, and `/health`, are the API's, as before (W10). Under `/shell/` are the shell's files, under names that hold their digest, answered with `Cache-Control: public, max-age=31536000, immutable`; a name there that is none of them is `404 path.unknown`. Any other path answers a `GET` or a `HEAD` with the shell's page (`text/html`, `Cache-Control: no-cache`), whatever `Accept` says, and another method with `405 method.unknown` (`Allow: GET, HEAD`). The page and its files are in Atom, as its caller is (F5): built when Atom is, not read from the store or the registry. Nothing of it is answered under a host of the gateway (GW3). |
 | SH2 | **The shell is a client of the API.** It asks Atom only what any program may, with the session of who signed in (W10, W11) and the guard a change carries; the requests it alone makes are those of SH10 and SH15, which are the API's too. Who has not signed in sees the shell's way to sign in (A1 to A28), and nothing else. |
 | SH3 | **The shell keeps to itself.** Its page says `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`, with `nosniff` and `Referrer-Policy: no-referrer`: it runs no script but its own files, is framed by nobody, and frames only Atom's own addresses (SH8). What an app says of itself (its name, its words) is shown as text, and its icon as an `<img>` alone. |
-| SH4 | **What the shell costs is bounded.** Its page and the files it needs to show Home are at most 150 KiB as they are sent; it asks Atom at most four requests before Home is shown; a list it shows is read a page at a time (H15). How fast it is shown is measured as the kernel is (`how-is-the-kernel-made.md`) and said there. |
+| SH4 | **What the shell costs is bounded.** Its page and the files it needs to show Home are at most 150 KiB as they are sent; it asks Atom at most four requests before Home is shown; a list it shows is read a page at a time (H15). How fast it is shown is to be measured as the kernel is (`how-is-the-kernel-made.md`); it is not yet. |
 
-### An app (designed)
+### An app
 
 | Rule | |
 | --- | --- |
@@ -126,16 +121,16 @@ before an app does it for them, for a **place**: an atom and what lies below it.
 | SH6 | **An administrator lets a version open atoms, with proof.** `PUT /api/v1/registry/@scope/name/<version>/app` with `{ app: true, opens, grants, defaults? }` says it, and with `{ app: false }` takes it back, as F2 says `runs`: asked of a member of the administrators alone (a token: one that names `app.grant` and reaches the version), in a session with what signs that user in (A27), in F2's order of answers. `opens` is types that are there (T1), each among what the version's `doc.app.opens` names; `grants` permissions, each among its `asks`; `defaults` types among `opens` for which it is the administrator's choice (SH12), taken from any other app that was it, in the same transaction. The archive is read then, as F3 reads it: `entry` a file of it, `icon` a picture of at most 256 KiB. Anything else is `400 app.refused` with its `field`. The mark is `app:<version>` beside the version, and says who said it. A version taken back or withdrawn (G15), or whose mark was said by who is no administrator any more, is no app. |
 | SH7 | **The apps can be listed.** `GET /api/v1/apps` answers, to who has signed in, the apps whose entry the one who asks may get (`atom.get`), each `{ id, name, scope, version, opens, grants, icon }`, `id` being the id of its mark and `icon` an address under `/api/v1/apps/<id>/icon`, answered with the picture's type, `nosniff` and `Content-Security-Policy: sandbox`. `GET /api/v1/apps?for=<atom id>` answers those that open that atom's type or a type it extends (T2), in SH12's order, to who may get the atom (`404` alike else, W3, W14). |
 
-### Opening an atom in an app (designed)
+### Opening an atom in an app
 
 | Rule | |
 | --- | --- |
 | SH8 | **An app runs in a frame of no origin.** The shell frames `/api/v1/apps/<id>/frames/<key>/` in an `<iframe sandbox="allow-scripts allow-downloads">`: no `allow-same-origin`, no forms, no popups, no `allow-top-navigation`. The browser gives it no origin, sends no cookie with what it asks after its first page, and lets it touch nothing of the shell. Every answer under that address says `Content-Security-Policy: sandbox allow-scripts allow-downloads; default-src 'none'; script-src <the frame's address>; style-src <the frame's address> 'unsafe-inline'; img-src <the frame's address> blob: data:; connect-src <Atom's origin>; form-action 'none'; base-uri 'none'; frame-ancestors <Atom's origin>`, `Referrer-Policy: no-referrer` and `Access-Control-Allow-Origin: *` without credentials (a module is fetched across origins, even from its own frame), so that the frame is sandboxed whoever opens it, framed by Atom alone, and loads its own files. What the frame sends elsewhere by navigating itself no policy stops: an app may send away what it reads and its token (SH14). |
 | SH9 | **The frame's address is a key, and serves the app's archive.** `POST /api/v1/apps/<id>/open` makes a key of 22 characters by chance (as RN1), kept as its digest with the session that asked for it, for as long as that session and at most twelve hours; under `/api/v1/apps/<id>/frames/<key>/` the app's archive is answered as the gateway answers the files of a version (GW10, GW11: their types, `nosniff`, no listing), `package/` before the path, and the frame page at the address itself. A key that is not known, has ended, or is of an app that is no app any more, is `404 address.unknown`. The frame's requests after its first page carry no cookie: the key alone answers them, so whoever holds it reads the app's archive while it lasts, and a front server that logs paths logs it. |
 | SH10 | **Opening hands the app a token for the place.** `POST /api/v1/apps/<id>/open` with `{ atom, consent? }` (`consent` the id of the atom or of its parent, which the one who asks may get, SH13), in a session with its guard (W11) and nothing more (an exception to A27: the token gives no more than the session, ends with it, and is made at every opening), answers `{ frame, token, ends }`: `token` a token of the one who asks (A31), naming the atom alone (A33) and the permissions SH13 says, ending with the session or in twelve hours, whichever is first, its atom saying that it is the app's, by the app's mark, and the place; `frame` the address of SH9. It is refused, `404` alike, where the one who asks may not get the atom (W14 too: an atom of a secret folder is no atom to open), where the app opens neither its type nor one it extends, or is no app (SH6). An app's tokens are not counted among the user's hundred (A54): a user holds at most a hundred of them, opening the same app on the same atom ends the one before, and one more ends the one made longest ago; an app's token that ended is removed, and none is kept ended. They are listed among the user's (A30) as the app's, and end when the user ends them, signs out, or the mark is taken back. A token reaches what lies below its atom when it is used (A33): atoms made below the place after an opening are reached by it while it lasts. |
-| SH11 | **The frame page gives the app what it opened, once.** Atom's frame page makes a `MessageChannel`, and sends one message to `window.parent` with one of its ports. The shell takes it only where `event.source` is the frame's window and `event.origin` is `"null"`, sends the props once over that port, closes it, and acts on no other message of the frame; it posts nothing to the frame itself. The frame page takes them only on its own port; a page that the frame navigates to never holds that port. It then imports `entry` from the frame's address, calls `createApp({ container })` (its default export, or its export `createApp`) with an element of its own, and `run(props)`, with `props` = `{ atom: { id, type }, token, api }`, `api` being Atom's origin. Where `run` gives back `dispose`, closing the app calls it before the frame goes. |
+| SH11 | **The frame page gives the app what it opened, once.** Atom's frame page, its own script after the element the app draws in (`/api/v1/apps/frame.js`, the same for every app, reached from no origin as the frame's files are), makes a `MessageChannel`, and sends one message to `window.parent` with one of its ports. The shell takes it only where `event.source` is the frame's window and `event.origin` is `"null"`, sends the props once over that port, closes it when the frame page says it took them (closed at once, a browser may drop what was sent on it), and acts on no other message of the frame; it posts nothing to the frame itself. The frame page takes them only on its own port; a page that the frame navigates to never holds that port. It then imports `entry` from the frame's address, calls `createApp({ container })` (its export `createApp`, or its default export) with an element of its own, and `run(props)` (what `createApp` gave back, or its `run`), with `props` = `{ atom: { id, type }, token, api }`, `api` being Atom's origin. Where `run` gives back `dispose`, closing the app calls it before the frame goes. |
 
-### What an app may do (designed)
+### What an app may do
 
 | Rule | |
 | --- | --- |
@@ -143,9 +138,9 @@ before an app does it for them, for a **place**: an atom and what lies below it.
 | SH13 | **A user consents before an app reaches more than the atom they opened, or does more than read.** An opening needs consent where the app was granted more than `atom.get` and `atom.list`, or where the atom has atoms below it. The shell then asks, naming the app (its scope, name and version), the place (the atom's path) and what it may do, in words; the user consents for the atom, or for its parent, and `open` carries that place's id as `consent`. A consent covers its place and what lies below it, for that user, that app and the permissions it was given for: an opening that would name more (the mark said again with more `grants`) asks again. Where consent is needed and none covers the atom, and `open` carries none, `open` is refused, `403 app.unconsented`, and no token is made; where none is needed (an app granted reading, on an atom with nothing below it), the token names, of `atom.get` and `atom.list`, those the app was granted. |
 | SH14 | **An app does what its token lets, and no more.** Each request it makes is a request of the API with a token (W10): its user's grants, the permissions it names and the place it reaches (A33). What it writes is in that user's name (C3). It reads no session, sets no cookie, and asks nothing of signing in (A34). A request whose `Origin` is `null` is refused, before anything else is asked or done and whatever its method, unless it is asked with an app's token (SH10): `403 request.forged`, as F8 and W11 refuse, so that no page elsewhere, of whatever origin, makes the guest or anyone write through a visitor's browser. A browser's question before such a request (W13), which carries no token, is answered saying `Authorization` and `Content-Type`; the answer to the request itself says `Access-Control-Allow-Origin: null` and `Vary: Origin`, never with credentials. A program's token sent from `null` is refused with the rest. |
 | SH15 | **What the user chose and consented to lies where no app reaches.** In the user's folder of signing in (`sign-in`, W14, A35), under an atom `apps` of its own: one atom of the type `app.choice` for each type the user chose an app for, named by the type, `{ app }`; one of the type `app.consent` for each consent, named `<app id>:<place id>`, `{ app, place, grants, at }`. `open` writes a consent; `PUT /api/v1/me/apps/<id>` with `{ default_for: [types] }` makes that app the user's choice for those types, each one the app opens (else `400 app.refused`, `field: "default_for"`); `DELETE /api/v1/me/apps/<id>` takes back that app's choices and consents; an app that is no app is `404 atom.not_found`. Each is asked in a session with its guard and nothing else: no token, an app's least of all, writes them (A34). `GET /api/v1/me/apps` lists them to their user, a consent whose place is gone with `place: null`: it covers nothing, and stays until it is taken back. |
-| SH16 | **Taking an app back ends what it holds.** Taking the mark back (`app: false`), withdrawing or taking back its version, or its marker no longer being an administrator, ends its keys (SH9) and its tokens (SH10) at once, and removes every user's choices of it and consents to it (SH15), so that a mark said again is asked for again; an app that is open sees its next request refused (`401 token.ended`), and the shell closes it. |
+| SH16 | **Taking an app back ends what it holds.** Taking the mark back (`app: false`), withdrawing or taking back its version, or its marker no longer being an administrator, ends its keys (SH9) and its tokens (SH10), each refused from its next use, and removes every user's choices of it and consents to it (SH15), so that a mark said again is asked for again (its marker no longer being an administrator ends its keys and tokens alike, and leaves the consents: they cover nothing while it is no app); an app that is open sees its next request refused (`401 token.ended`), and the shell closes it. |
 
-### The shell around an app, the seed, the failures (designed)
+### The shell around an app, the seed, the failures
 
 | Rule | |
 | --- | --- |
@@ -154,7 +149,7 @@ before an app does it for them, for a **place**: an atom and what lies below it.
 | SH19 | **The seed and the failures.** The seed has the permission `app.grant`, which no role holds: it is what a token names to let an app open atoms. The types `app.choice` and `app.consent` are Atom's own (T11), lying only under a user's `apps` in `sign-in` (T6). The failures are `app.refused` (`400`, with `field`) and `app.unconsented` (`403`). |
 | SH20 | **A store started before this has no app.** Where the seed has no `app.grant`, no version can be let open atoms, `GET /api/v1/apps` answers none, and every atom opens in the inspector. |
 
-## What an app has to know (designed)
+## What an app has to know
 
 | | |
 | --- | --- |
@@ -175,27 +170,52 @@ before an app does it for them, for a **place**: an atom and what lies below it.
 | Apps for some users and not others | Every app is the installation's, as every flow is. Which apps a person sees comes when it is asked for. |
 | What one Atom says to another | A home cloud of many Atoms, sharing and messages between them, is its own step. |
 
-## What other rules will say (when this is built)
+## What other rules gained
 
-Until then they say what is built, and are right.
-
-| Rule | Will say |
+| Rule | Gained |
 | --- | --- |
-| W1, `the-api.md` | the requests of SH6, SH7, SH9, SH10 and SH15 |
-| W10 | that at Atom's names a path outside `/api` and `/health` is the shell's (SH1), not `404 path.unknown` |
-| W13 | that a page of no origin is answered for an app's token alone (SH14), and the frame's files for anyone who holds the key (SH8) |
-| W22 | the shell's page and files, the frame's, and an app's icon, which are not JSON |
-| A27 | that opening an app makes its token without proof (SH10), and why |
-| A30, A32, A33, A54 | an app's token: listed as the app's, ending with the session or in twelve hours (not whole days), naming one atom, not counted among the hundred |
-| A34, A35, W14 | that a user's choices of apps and consents lie in their folder of signing in, written by a session alone |
-| G2, G4, G7 | that a version's doc may say `app`, asked after the kind and the type |
-| G12, G15, G22 | the `app` mark beside a version, and that taking a version back ends its app |
-| F2 | that its order of answers is the `app` mark's too |
-| GW3 | that the shell is not answered under a host |
-| `permissions.md` | the seed's `app.grant` |
-| T6, T11 | the types `app.choice` and `app.consent`, Atom's own, and where they lie |
-| F8, W11 | that a request of no origin without an app's token is `request.forged` (SH14) |
+| W1, W10, W13, W22 | the requests of the apps and of the user's own apps; that a path outside the API, which no route takes, is the shell's; that a page of no origin is answered for an app's token alone, and the frame's files and script for anyone; the shell's page and files, the frame's and an icon, which are not JSON |
+| A27, A30, A32, A33, A54 | an app's token: made without proof, ending with the session or in twelve hours, naming one atom, listed with the user's tokens, counted apart |
+| A34, A35, W14 | a user's choices of apps and consents, in their folder of signing in, written by a session alone |
+| G2, G4, G7, G12, G15 | `doc.app` asked at publishing; the `app` mark beside a version; a version taken back or withdrawn ends its app |
+| F2 | its order of answers is the `app` mark's too |
+| GW3 | the shell is not answered under a host |
+| T6, T11, `permissions.md` | the types `app.choice`, `app.consent`, `atom.user.frame`, Atom's own, and the seed's `app.grant` |
 | `failures.md` | `app.refused` and its fields, `app.unconsented` |
+
+## How it is done
+
+`src/server/apps/`: `said.ts` (`doc.app`), `marks.ts` (the marks, read by scanning each
+entry for the names that begin `app:`: a home cloud has few entries), `mark.ts` (letting),
+`list.ts` (the list, the order, the icon), `open.ts` (opening), `tokens.ts` (an app's token,
+kept as a token of the user that says `app`, `place` and `session`, and its frame's key, an
+atom `frame/<digest>` beside it), `consent.ts` and `mine.ts` (consents and choices),
+`frames.ts` and `frame-script.ts` (the frame page, its script and the app's files).
+`src/server/shell/files.ts` and `src/shell/` (the page, its stylesheet, its script, taken
+into Atom when it is built). `serve.ts` answers a page of no origin, the frame's paths and
+the shell's.
+
+## Where it is tested
+
+`src/server/apps.test.ts` and `src/server/shell.test.ts`.
+
+| Rule | The test shows |
+| --- | --- |
+| SH1, SH3, SH4 | the page for any path that is not the API's, whatever `Accept` says, with its policy; the API's paths `404`; `405` for another method; the files under their digests, kept for good; what Home needs at most 150 KiB |
+| SH5, SH6, SH19 | each shape `doc.app` refuses, by field; letting by an administrator, with `app.grant` on a token; what is let among what the version says; a version that says no app; an archive without the entry; the mark, and taking it back |
+| SH7, SH12 | the list to who signed in; the nearest type first, the administrator's choice, the one let first; a choice taken from another app; a version taken back; an atom not got, or secret, `404`; the icon as a picture alone |
+| SH8, SH9, SH11 | the frame page and its policy, the script after the element, the module to a page of no origin with `ACAO: *`, an unknown key and file `404`, the frame script from no origin |
+| SH10, SH13 | a session with its guard; a reader on a leaf without consent, its token reaching that atom alone; consent needed for more than reading or for a folder; for the atom or its parent and nothing else; a consent covering what is made below after |
+| SH14 | an app's token answered from no origin with `ACAO: null`; the guest, a change and a program's token refused; the question before a request answered |
+| SH15, SH16 | the same app on the same atom ends the token before; the user's choice first; its refusals; taking the app back ends its token, its frame, and every choice and consent |
+
+Tried in a browser on 2026-12-13 (a Chrome with no window, driven over its debugging
+protocol, against a try Atom): signed in through the shell, went through Files to a folder,
+opened it in an app published for it; the app read the folder with its token (`200`), and
+its request without the token was refused by the browser. That found two faults the tests
+did not: the frame script ran before the element it draws in, and a page of no origin was
+refused the frame script itself. Not shown by a test: SH17's band (shown in the browser);
+the consent sheet in a browser; the shell's speed, which is not yet measured.
 
 ## Related
 

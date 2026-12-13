@@ -36,6 +36,8 @@ queries:
   - "ATOM_FLOWS ATOM_FLOW_SECONDS"
   - "ATOM_RUNS ATOM_RUN_DAYS"
   - "How do I try a run that waits?"
+  - "How do I open Atom in a browser?"
+  - "How do I try an app in Atom?"
   - "How do I try a flow on my machine?"
   - "How do I try a trigger on my machine?"
   - "How do I try a trigger by a change on my machine?"
@@ -709,6 +711,23 @@ whoever began the run can send the message; a flow that waits for another party'
 hands the key to that party in the place of it. A run that waits when Atom is stopped says
 `waiting` when it is started again, takes its message, and returns with what it kept. The
 address `quote` goes on answering, now from `1.1.0`. Tried so on 2026-12-13, the restart too.
+
+## Trying the shell
+
+Open the try Atom's address in a browser (`http://localhost:4280/`): the shell asks you to
+sign in; the name is `dev@atom.test` and the password is in the file `password` of the try
+folder. Home shows the apps there are; Files walks the tree in columns, and the inspector
+shows the atom chosen, its fields and its source. An atom of a type an app opens has "Open
+in" there (`contract/the-shell-and-its-apps.md`).
+
+An app is a version whose doc says `app`, let open atoms by an administrator: publish a
+version whose archive holds `package/dist/app/esm/index.js` exporting `createApp({ container })`
+that gives back `run(props)`, with `"doc":{"app":{"entry":"dist/app/esm/index.js","opens":["atom.folder"],"asks":["atom.get"]}}`;
+then, in the administrator's session, `PUT /api/v1/registry/@scope/name/<version>/app` with
+`{"app":true,"opens":["atom.folder"],"grants":["atom.get"],"current":"<the password>"}` and
+the session's guard. An empty folder then opens in it, in a frame of its own, and `run` is
+given `{ atom, token, api }`: the token reads that folder with `Authorization: Bearer`, and
+nothing else. Tried so on 2026-12-13, in a browser with no window.
 
 ## Trying the record of changes
 
