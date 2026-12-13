@@ -17,8 +17,8 @@ summary: |
   with proof, of that version, its file and its flows, and at an address an administrator
   wrote last: publishing runs nothing. Rules F1 to F14, built: the request that lets a
   version run and the look at its file, the address and which version it runs, the process,
-  and a request as a run with its time and its bounds. Triggers, the third part, are not
-  designed.
+  and a request as a run with its time and its bounds. Triggers, the third part, are
+  designed in `the-triggers.md`.
 
 queries:
   # Questions
@@ -258,7 +258,7 @@ need.
 | A process for each address | Addresses that run flows of one file share its process, and so what the file keeps between runs, public ones and private ones alike: also what a run changed there that it should not have (a prototype it wrote into), until the process ends. What is not to be shared is not kept by the file. |
 | Proof in the request that writes an address which runs a flow | A request about atoms carries none: a session of an administrator writes such an address, as it withdraws a version. What a session that is another's reaches so is a flow an administrator let run already, at one more address; never code of its own, which F2 asks proof for. |
 | Refusing to run flows where the key came in Atom's environment, or where a `node_modules` lies above | The file of the key is as open to the same account as the environment is, and code that F2 let in can import by any path. Either would look like a bound and be none. |
-| Triggers | The third part of step 5: a flow run by a time or by a change. A webhook is an address that runs a flow: it is here. |
+| Triggers | The third part of step 5: a flow run by a time (`the-triggers.md`, designed). A webhook is an address that runs a flow: it is here. |
 
 ## Related
 
