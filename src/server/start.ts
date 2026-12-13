@@ -169,7 +169,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     );
     // GW3, GW7: a request under a host of the gateway is asked by its token or by the guest: its cookie is not read.
     const hosting = hostingOf({ kernel, names: gateway.names, asking: options.askedOnHost ?? ((req: Request) => askerOnHost(gate, req)), unpacked, flows, runs, flowSeconds: settings.flowSeconds, tls: settings.tls !== null });
-    // SH1: the shell, made once, its files under their digests.
+    // SH1: the shell, made once in a process: its files under the names the bundler gave them.
     const shell = await shellOf();
     const serving = serve(kernel, settings, log, {
       routes,

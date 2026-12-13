@@ -64,7 +64,7 @@ describe("the shell (SH1, SH3, SH4)", () => {
       expect(file.headers.get("content-security-policy")).toBe(file.headers.get("content-type")!.startsWith("image/") ? "sandbox; default-src 'none'; style-src 'unsafe-inline'" : null);
       const body = new Uint8Array(await file.arrayBuffer());
       expect(body.byteLength).toBeGreaterThan(0);
-      if (name.endsWith(".js")) expect(file.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+      if (name.endsWith(".js")) expect(file.headers.get("content-type")).toBe("text/javascript;charset=utf-8");
       if (name.endsWith(".js") || name.endsWith(".css")) sent += body.byteLength;
     }
     expect(sent).toBeLessThanOrEqual(150 * 1024);
@@ -76,7 +76,7 @@ describe("the shell (SH1, SH3, SH4)", () => {
     expect((await get(`/x/${names[0]}`)).headers.get("content-type")).toBe("text/html; charset=utf-8");
   });
 
-  test("SH1 a file's name changes with what it holds, and only then: what is kept for good is never stale", async () => {
+  test("SH1 a file's name changes with what it holds, and is the same for the same content built in one place: what is kept for good is never stale", async () => {
     const folder = mkdtempSync(join(tmpdir(), "atom-shell-"));
     try {
       writeFileSync(join(folder, "index.html"), '<!doctype html><link rel="stylesheet" href="./a.css"><script type="module" src="./a.ts"></script>');

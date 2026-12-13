@@ -6,7 +6,7 @@
 // digest of what they hold, and the page with Atom's own headers. Bun.serve's own routes for
 // a page are not used: they answer whatever the `Host`, and Atom answers by the name asked (GW3).
 
-import { join } from "node:path";
+import type { HTMLBundle } from "bun";
 import page from "../../shell/index.html";
 
 export interface ShellFile {
@@ -24,35 +24,16 @@ export interface Shell {
   files: Map<string, ShellFile>;
 }
 
-/** What the import is in a program Bun built: the files it made, where they lie inside it. */
-interface Built {
-  index: string;
-  files: { path: string; loader: string; headers: Record<string, string> }[];
-}
-
-/** What a file is sent as, by the name the bundler gave it. */
-const TYPES: Record<string, string> = {
-  html: "text/html; charset=utf-8",
-  js: "text/javascript; charset=utf-8",
-  css: "text/css; charset=utf-8",
-  svg: "image/svg+xml",
-  png: "image/png",
-  ico: "image/x-icon",
-  woff2: "font/woff2",
-  wasm: "application/wasm",
-};
-
-const typeOf = (name: string): string => TYPES[name.slice(name.lastIndexOf(".") + 1)] ?? "application/octet-stream";
 const baseOf = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
 
-/** The files of a program Bun built, read from inside it. */
-async function filesBuilt(built: Built): Promise<{ page: Uint8Array; files: ShellFile[] }> {
+/** The files of a program Bun built, read from inside it: what the import lists (Bun's `HTMLBundle.files`), each with its type. */
+async function filesBuilt(built: Required<HTMLBundle>): Promise<{ page: Uint8Array; files: ShellFile[] }> {
   const files: ShellFile[] = [];
   let index: Uint8Array | null = null;
   for (const file of built.files) {
     const body = await Bun.file(file.path).bytes();
     if (file.path === built.index) index = body;
-    else files.push({ name: baseOf(file.path), type: typeOf(file.path), body });
+    else files.push({ name: baseOf(file.path), type: file.headers["content-type"], body });
   }
   if (index === null) throw new Error("The shell's page is not among what Bun built of it");
   return { page: index, files };
@@ -60,19 +41,21 @@ async function filesBuilt(built: Built): Promise<{ page: Uint8Array; files: Shel
 
 /**
  * SH1: how Bun builds the page when Atom runs from its code: names of the form a program's
- * have, each with a digest of what the file holds, so that a file whose content changed is
- * asked anew. A program's names are its bundler's own, and may differ: the page names them.
+ * have, each with a digest, which changes when what the file holds does, so that a changed
+ * file is asked anew. The names are not the same as a program's (it minifies otherwise), nor
+ * from one folder Atom is started in to another: the page names the files it has.
  */
 export const SHELL_BUILD = {
   target: "browser",
   minify: true,
   publicPath: "/",
   naming: { entry: "[name].[ext]", chunk: "chunk-[hash].[ext]", asset: "[name]-[hash].[ext]" },
+  throw: false,
 } as const;
 
 /** The files Bun builds of the page when Atom runs from its code. */
-async function filesNow(): Promise<{ page: Uint8Array; files: ShellFile[] }> {
-  const made = await Bun.build({ entrypoints: [join(import.meta.dir, "..", "..", "shell", "index.html")], ...SHELL_BUILD });
+async function filesNow(entry: string): Promise<{ page: Uint8Array; files: ShellFile[] }> {
+  const made = await Bun.build({ entrypoints: [entry], ...SHELL_BUILD });
   if (!made.success) throw new Error(`The shell did not build: ${made.logs.map(String).join("\n")}`);
   const files: ShellFile[] = [];
   let index: Uint8Array | null = null;
@@ -80,7 +63,7 @@ async function filesNow(): Promise<{ page: Uint8Array; files: ShellFile[] }> {
     const body = new Uint8Array(await output.arrayBuffer());
     const name = baseOf(output.path);
     if (output.kind === "entry-point" && name.endsWith(".html")) index = body;
-    else files.push({ name, type: typeOf(name), body });
+    else files.push({ name, type: output.type, body });
   }
   if (index === null) throw new Error("The shell's page is not among what Bun built of it");
   return { page: index, files };
@@ -91,8 +74,8 @@ let made: Promise<Shell> | null = null;
 /** The shell, made once in a process: its files by their names, and the page that names them. */
 export function shellOf(): Promise<Shell> {
   made ??= (async () => {
-    const built = page as unknown as Partial<Built>;
-    const { page: index, files } = Array.isArray(built.files) ? await filesBuilt(built as Built) : await filesNow();
+    // Built as one program, the import lists the files; run from its code, it names the page alone.
+    const { page: index, files } = page.files !== undefined ? await filesBuilt(page as Required<HTMLBundle>) : await filesNow(page.index);
     return { page: index, files: new Map(files.map(file => [file.name, file])) };
   })();
   return made;
