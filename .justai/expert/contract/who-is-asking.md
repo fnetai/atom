@@ -415,7 +415,7 @@ else: no client, no exchange, no browser. Before it does anything it can ask who
 | Atom as the OpenID provider of the applications it serves | Applications served by Atom on its own origin use Atom's session, and so are trusted like Atom itself. What the gateway serves is given less than that: it is on a host of its own, another origin, and is not sent the session (`the-gateway.md`). Signing in on such a host with Atom comes with the interface (step 7), the first to need it. |
 | Registering oneself | Users are named by an e-mail address, and Atom cannot send mail yet to see that an address is the registering person's. Without that, anyone could take another's address, who could then never come in by a provider (A24). It comes with mail, which is not there yet (the row above). Until then an administrator makes users. |
 | SAML, LDAP | A provider that speaks OpenID covers them (most identity servers do). |
-| A record of who signed in when | With the record of changes (see [Open](open-questions.md)). Until then, sign-ins are in the log of the process, without the names typed. |
+| A record of who signed in when | Not decided. The record of changes, as it is designed (`the-record-of-changes.md`), is not it: it will leave out the folders of signing in when it is read (C8), and it forgets (C6). Sign-ins are in the log of the process, without the names typed. |
 
 ## What changes on main with this step
 
