@@ -122,13 +122,13 @@ export interface Changes {
   missed: boolean;
 }
 
-/** A page of what a user may see. */
 /** SC8: the atoms a search found, best first, and whether there may be more. */
 export interface Found {
   atoms: Atom[];
   more: boolean;
 }
 
+/** A page of what a user may see. */
 export interface PageAs extends Page {
   /** When a second permission was asked: for each atom of the page, whether the user holds that too. */
   held?: boolean[];

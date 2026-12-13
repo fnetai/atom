@@ -207,17 +207,13 @@ export const STATEMENTS = {
   // P22: the atoms of a subtree that have a grant list of their own: the names of the lists under ?1, at most ?5.
   listedBelow: `select name from atom where coalesce(parent_id, '') = ?1 and type = 'atom.rbac' and name in (select id from atom where ${inSubtree(2)}) order by name limit ?5`,
   // SC12: what finds an atom by its name, written with the name, removed with the atom.
-  nameKeyPut: "insert into name_key (key, id, word) values (?1, ?2, ?3)",
+  nameKeyPut: "insert or ignore into name_key (word, key, id) values (?1, ?2, ?3)",
   nameTextPut: "insert into name_text (name, id) values (?1, ?2)",
   nameRowPut: "insert into name_row (id, row) values (?1, ?2)",
   nameRowOf: "select row from name_row where id = ?1",
-  nameKeyDrop: "delete from name_key where id = ?1",
+  nameKeyDrop: "delete from name_key where word = ?1 and key = ?2 and id = ?3",
   nameTextDrop: "delete from name_text where rowid = ?1",
   nameRowDrop: "delete from name_row where id = ?1",
-  // The same, for an atom and everything below it.
-  nameKeyDropBelow: `delete from name_key where id in (select id from atom where ${inSubtree(1)})`,
-  nameTextDropBelow: `delete from name_text where rowid in (select row from name_row where id in (select id from atom where ${inSubtree(1)}))`,
-  nameRowDropBelow: `delete from name_row where id in (select id from atom where ${inSubtree(1)})`,
   // SC9, SC11: the tiers, each in the order of its index, at most ?n read. A name that is ?1;
   // one that begins with ?1 (after ?1, before ?2); one with a word that does; one that holds ?1.
   findEqual: "select id from name_key where word = 0 and key = ?1 limit ?2",
@@ -225,6 +221,12 @@ export const STATEMENTS = {
   findWords: "select id from name_key where word = 1 and key >= ?1 and key < ?2 order by key limit ?3",
   findHolds: "select id from name_text where name_text match ?1 limit ?2",
   nameIndex: "select value from store where name = 'name_index'",
+  // SC12: the ids below an atom whose names are in the full-text table, to take them out of it.
+  textedBelow: `select id from name_row where id in (select id from atom where ${inSubtree(1)})`,
+  // SC12: what the full-text table is written from, for one atom.
+  nameOf: "select id, path, name, urn from atom where id = ?1",
+  // SC9, SC10: what a search looks at of an atom it read: no doc.
+  seen: "select id, parent_id, path, name, type, system, updated_at from atom where id = ?1",
   // SC12: the names of an atom and of what is below it, to put them into the index.
   subtreeNames: `select id, path, name, urn from atom where ${inSubtree(1)}`,
   setNameIndex: "insert into store (name, value) values ('name_index', ?1) on conflict (name) do update set value = excluded.value",
@@ -283,20 +285,25 @@ export class Kernel {
   readonly #changesAfter: Statement<ChangeRow, [number, number]>;
   readonly #lastChange: Statement<{ n: number | null }, []>;
   readonly #firstChange: Statement<{ n: number | null }, []>;
-  readonly #nameKeyPut: Statement<unknown, [string, string, number]>;
+  readonly #nameKeyPut: Statement<unknown, [number, string, string]>;
   readonly #nameTextPut: Statement<unknown, [string, string]>;
   readonly #nameRowPut: Statement<unknown, [string, number]>;
   readonly #nameRowOf: Statement<{ row: number }, [string]>;
-  readonly #nameKeyDrop: Statement<unknown, [string]>;
+  readonly #nameKeyDrop: Statement<unknown, [number, string, string]>;
   readonly #nameTextDrop: Statement<unknown, [number]>;
   readonly #nameRowDrop: Statement<unknown, [string]>;
-  readonly #nameKeyDropBelow: Statement<unknown, [string, string, string]>;
-  readonly #nameTextDropBelow: Statement<unknown, [string, string, string]>;
-  readonly #nameRowDropBelow: Statement<unknown, [string, string, string]>;
   readonly #findEqual: Statement<{ id: string }, [string, number]>;
   readonly #findBegins: Statement<{ id: string }, [string, string, number]>;
   readonly #findWords: Statement<{ id: string }, [string, string, number]>;
   readonly #findHolds: Statement<{ id: string }, [string, number]>;
+  readonly #nameIndexNow: Statement<{ value: string }, []>;
+  readonly #textedBelow: Statement<{ id: string }, [string, string, string]>;
+  readonly #nameOf: Statement<{ id: string; path: string; name: string; urn: string | null }, [string]>;
+  readonly #seen: Statement<Place & { updated_at: string }, [string]>;
+  /** SC12: the atoms whose row in the full-text table is to be written anew when the outermost transaction ends. */
+  readonly #texts = new Set<Id>();
+  /** SC12: the list of folders kept out of the index of names as the store has it, and the text it was read from. */
+  #listRead: { text: string | null; list: readonly string[] } = { text: null, list: [] };
   readonly #subtreeNames: Statement<{ id: string; path: string; name: string; urn: string | null }, [string, string, string]>;
   /** SC12: the urns of the folders whose atoms are not in the index of names, as the store keeps them. */
   #unindexed: readonly string[] = [];
@@ -352,14 +359,15 @@ export class Kernel {
     this.#nameKeyDrop = db.prepare(STATEMENTS.nameKeyDrop);
     this.#nameTextDrop = db.prepare(STATEMENTS.nameTextDrop);
     this.#nameRowDrop = db.prepare(STATEMENTS.nameRowDrop);
-    this.#nameKeyDropBelow = db.prepare(STATEMENTS.nameKeyDropBelow);
-    this.#nameTextDropBelow = db.prepare(STATEMENTS.nameTextDropBelow);
-    this.#nameRowDropBelow = db.prepare(STATEMENTS.nameRowDropBelow);
     this.#findEqual = db.prepare(STATEMENTS.findEqual);
     this.#findBegins = db.prepare(STATEMENTS.findBegins);
     this.#findWords = db.prepare(STATEMENTS.findWords);
     this.#findHolds = db.prepare(STATEMENTS.findHolds);
     this.#subtreeNames = db.prepare(STATEMENTS.subtreeNames);
+    this.#textedBelow = db.prepare(STATEMENTS.textedBelow);
+    this.#nameIndexNow = db.prepare(STATEMENTS.nameIndex);
+    this.#nameOf = db.prepare(STATEMENTS.nameOf);
+    this.#seen = db.prepare(STATEMENTS.seen);
 
     const key = db.prepare<{ value: string }, [string]>(STATEMENTS.setting).get("mark_key");
     if (!key) throw new AtomError("store.failed", "the store has no key for its marks");
@@ -587,7 +595,7 @@ export class Kernel {
         this.#unindexBelow(row.path, under, over);
         for (const atom of this.#subtreeNames.iterate(row.path, under, over)) if (this.#indexed(atom.path, atom.urn)) this.#index(atom.id, atom.name);
       } else {
-        if (wasIndexed && (!isIndexed || renamed)) this.#unindex(id);
+        if (wasIndexed && (!isIndexed || renamed)) this.#unindex(id, row.name);
         if (isIndexed && (!wasIndexed || renamed)) this.#index(id, updated.name);
       }
       // C2: what it was, where its name or its type is another now.
@@ -794,11 +802,15 @@ export class Kernel {
       const said = sought.trim();
       const length = [...said].length;
       if (length < 1 || length > FIND_TEXT_MOST) throw new AtomError("input.invalid", `text: 1 to ${FIND_TEXT_MOST} characters`);
+      // A control character is in no name a person types, and SQLite's full-text query ends at a NUL.
+      if (/[\u0000-\u001f\u007f]/.test(said)) throw new AtomError("input.invalid", "text: no control characters");
       const most = whole(limit, FIND_LIMIT, 1, FIND_LIMIT_MOST, "limit");
       const ask = this.#asker(permission);
       const who = this.#who();
       if (!who) return { atoms: [], more: false };
 
+      // Inside a transaction, what it wrote is in the full-text table before it is read.
+      if (this.#texts.size > 0 && this.#db.inTransaction && this.#writings > 0) this.#writeTexts();
       const q = fold(said);
       const end = q + "\u{10FFFF}";
       // The phrase as one, its quotes doubled: nothing of it is an operator of the index.
@@ -835,7 +847,7 @@ export class Kernel {
         return holds;
       };
 
-      const found: Atom[] = [];
+      const found: (Place & { updated_at: string })[] = [];
       const taken = new Set<Id>();
       let left = FIND_READS;
       let stopped = false;
@@ -847,19 +859,21 @@ export class Kernel {
           read.length = left;
         }
         left -= read.length;
-        const these: Row[] = [];
+        const these: (Place & { updated_at: string })[] = [];
         for (const { id } of read) {
           if (taken.has(id)) continue;
           taken.add(id);
-          const row = this.#get.get(id);
+          // What is looked at has no doc: only the atoms answered are read whole.
+          const row = this.#seen.get(id);
           if (row && visible(row)) these.push(row);
         }
         // SC9: within a tier, the shorter name, then the one changed last, then by id.
         these.sort((a, b) => [...a.name].length - [...b.name].length || (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0) || (a.id < b.id ? -1 : 1));
-        found.push(...these.map(toAtom));
+        found.push(...these);
         if (found.length > most || stopped) break;
       }
-      return { atoms: found.slice(0, most), more: found.length > most || stopped };
+      const atoms = found.slice(0, most).map(place => toAtom(this.#get.get(place.id)!));
+      return { atoms, more: found.length > most || stopped };
     });
   }
 
@@ -1051,10 +1065,13 @@ export class Kernel {
       try {
         return this.#inOne.immediate(() => {
           if (!inside) this.#current();
-          return work();
+          const done = work();
+          if (!inside) this.#writeTexts();
+          return done;
         }) as T;
       } finally {
         this.#writings--;
+        if (!inside) this.#texts.clear();
       }
     });
   }
@@ -1148,42 +1165,78 @@ export class Kernel {
    * atom as `system.<x>`; where there is no `system.<x>`, nothing is asked, and nobody
    * holds it there. Each is found once, when it is first needed.
    */
+  /**
+   * SC12: the folders kept out of the index of names, as the store has them now: read at each
+   * write, so that an Atom that opened the store with another list writes by the store's.
+   */
+  #listed(): readonly string[] {
+    const row = this.#nameIndexNow.get();
+    const text = row ? row.value : null;
+    if (text !== this.#listRead.text) this.#listRead = { text, list: text === null ? this.#unindexed : (JSON.parse(text) as string[]) };
+    return this.#listRead.list;
+  }
+
   /** SC12: whether an atom at `path` with `urn` is in the index of names: at or below none of the folders kept out of it. */
   #indexed(path: string, urn: string | null): boolean {
-    if (this.#unindexed.length === 0) return true;
-    if (urn !== null && this.#unindexed.includes(urn)) return false;
-    for (const folder of this.#unindexed) {
+    const listed = this.#listed();
+    if (listed.length === 0) return true;
+    if (urn !== null && listed.includes(urn)) return false;
+    for (const folder of listed) {
       const place = this.#placeByUrn.get(folder);
       if (place && isAtOrUnder(path, place.path)) return false;
     }
     return true;
   }
 
-  /** SC12: the name of an atom into the index: folded, each word of it folded, and in the full-text table. */
-  #index(id: Id, name: string): void {
+  /** SC9: the keys of a name: folded whole (word 0), and folded from each start of a word in it (word 1). */
+  #keysOf(name: string): [number, string][] {
     const key = fold(name);
-    this.#nameKeyPut.run(key, id, 0);
+    const keys: [number, string][] = [[0, key]];
     const chars = [...key];
     for (let i = 1; i < chars.length; i++) {
-      if (WORD_BREAKS.has(chars[i - 1]!) && !WORD_BREAKS.has(chars[i]!)) this.#nameKeyPut.run(chars.slice(i).join(""), id, 1);
+      if (WORD_BREAKS.has(chars[i - 1]!) && !WORD_BREAKS.has(chars[i]!)) keys.push([1, chars.slice(i).join("")]);
     }
-    const put = this.#nameTextPut.run(name, id) as { lastInsertRowid: number | bigint };
-    this.#nameRowPut.run(id, Number(put.lastInsertRowid));
+    return keys;
+  }
+
+  /** SC12: the name of an atom into the index: its keys, and its row in the full-text table. */
+  #index(id: Id, name: string): void {
+    for (const [word, key] of this.#keysOf(name)) this.#nameKeyPut.run(word, key, id);
+    // Its row in the full-text table is written when the outermost transaction ends: SQLite's
+    // full-text table writes what it holds at every savepoint, which each operation is.
+    this.#texts.add(id);
   }
 
   /** SC12: the name of an atom out of the index. */
-  #unindex(id: Id): void {
-    const found = this.#nameRowOf.get(id);
-    if (found) this.#nameTextDrop.run(found.row);
-    this.#nameRowDrop.run(id);
-    this.#nameKeyDrop.run(id);
+  #unindex(id: Id, name: string): void {
+    for (const [word, key] of this.#keysOf(name)) this.#nameKeyDrop.run(word, key, id);
+    this.#texts.add(id);
   }
 
   /** SC12: the names of an atom and of everything below it out of the index, before they go. */
   #unindexBelow(path: string, lower: string, upper: string): void {
-    this.#nameTextDropBelow.run(path, lower, upper);
-    this.#nameRowDropBelow.run(path, lower, upper);
-    this.#nameKeyDropBelow.run(path, lower, upper);
+    for (const { id } of this.#textedBelow.iterate(path, lower, upper)) this.#texts.add(id);
+    for (const atom of this.#subtreeNames.iterate(path, lower, upper)) for (const [word, key] of this.#keysOf(atom.name)) this.#nameKeyDrop.run(word, key, atom.id);
+  }
+
+  /**
+   * SC12: the rows of the full-text table of the atoms marked, written as the store has them
+   * now, at the end of the outermost transaction: what was undone inside it is not written.
+   */
+  #writeTexts(): void {
+    for (const id of this.#texts) {
+      const found = this.#nameRowOf.get(id);
+      if (found) {
+        this.#nameTextDrop.run(found.row);
+        this.#nameRowDrop.run(id);
+      }
+      const atom = this.#nameOf.get(id);
+      if (atom && this.#indexed(atom.path, atom.urn)) {
+        const put = this.#nameTextPut.run(atom.name, id) as { lastInsertRowid: number | bigint };
+        this.#nameRowPut.run(id, Number(put.lastInsertRowid));
+      }
+    }
+    this.#texts.clear();
   }
 
   /**
@@ -1205,13 +1258,14 @@ export class Kernel {
         const now = stored();
         this.#unindexed = want(now);
         if (now !== null && JSON.stringify(now) === JSON.stringify(this.#unindexed)) return;
+        this.#db.prepare(STATEMENTS.setNameIndex).run(JSON.stringify(this.#unindexed));
         this.#db.run("delete from name_key");
         this.#db.run("delete from name_text");
         this.#db.run("delete from name_row");
         for (const row of this.#db.query<{ id: string; path: string; name: string; urn: string | null }, []>("select id, path, name, urn from atom").iterate()) {
           if (this.#indexed(row.path, row.urn)) this.#index(row.id, row.name);
         }
-        this.#db.prepare(STATEMENTS.setNameIndex).run(JSON.stringify(this.#unindexed));
+        this.#writeTexts();
       })
       .immediate();
   }

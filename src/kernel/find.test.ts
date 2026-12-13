@@ -58,7 +58,7 @@ beforeAll(async () => {
   // someone may see what is in `work`, and nothing of `private`; root sees both
   viewer(work, someone, root);
   viewer(hidden, root);
-  for (const name of ["Quarterly Report", "report", "rz", "My report.txt", "Çağrı Notları", 'say "hi"']) kernel.create({ parent_id: work.id, doc: { name, type: "atom" } });
+  for (const name of ["Quarterly Report", "report", "rz", "My report.txt", "Işık Ölçümleri", 'say "hi"']) kernel.create({ parent_id: work.id, doc: { name, type: "atom" } });
   kernel.create({ parent_id: hidden.id, doc: { name: "report secret", type: "atom" } });
   kernel.create({ parent_id: kernel.byUrn("sessions")!.id, doc: { name: "report-session", type: "atom" } });
 });
@@ -75,15 +75,20 @@ describe("finding atoms by their names (SC8 to SC12)", () => {
   });
 
   test("SC9 folded as SQLite's full-text index folds, each character alone", () => {
-    expect(names(someone, "ÇAĞR")).toEqual(["Çağrı Notları"]);
+    expect(names(someone, "ÖLÇÜ")).toEqual(["Işık Ölçümleri"]);
     // I folds to i, as Unicode's simple folding says, not to the Turkish ı
-    expect(names(someone, "ÇAĞRI")).toEqual([]);
+    // so the name "Işık" is kept as "işık": found by that, and by neither "ışık" nor "IŞIK" ("işik")
+    expect(names(someone, "işık")).toEqual(["Işık Ölçümleri"]);
+    expect(names(someone, "ışık")).toEqual([]);
+    expect(names(someone, "IŞIK")).toEqual([]);
     expect(names(someone, "QUARTERLY report")).toEqual(["Quarterly Report"]);
     // ı is not i
-    expect(names(someone, "notlari")).toEqual([]);
+    expect(names(someone, "isik")).toEqual([]);
     // what is looked for is a phrase of the index, its quotes and all
     expect(names(someone, '"hi"')).toEqual(['say "hi"']);
     expect(names(someone, 'y "h')).toEqual(['say "hi"']);
+    // the index's own operators, and halves of a pair, are text like any other
+    for (const text of ['"""', "NEAR(x)", "re*", "^name:", "\ud800abc", "abc\udfff"]) expect(names(someone, text)).toEqual([]);
   });
 
   test("SC10 only what the user may get, with all above it; what lies in a folder kept out of the index is found by nobody", () => {
@@ -100,7 +105,7 @@ describe("finding atoms by their names (SC8 to SC12)", () => {
     expect(kernel.findAs(someone.id, "atom.get", "r", 1)).toMatchObject({ more: true });
     expect(names(someone, "r", 1)).toEqual(["rz"]);
     expect(kernel.findAs(someone.id, "atom.get", "r", 4).more).toBe(false);
-    for (const text of ["", "   ", "x".repeat(101)]) expect(codeOf(() => kernel.findAs(someone.id, "atom.get", text))).toBe("input.invalid");
+    for (const text of ["", "   ", "x".repeat(101), "\u0000ab", "a\nb", "ab\u007f"]) expect(codeOf(() => kernel.findAs(someone.id, "atom.get", text))).toBe("input.invalid");
     expect(names(someone, `  report  `)).toEqual(["report", "My report.txt", "Quarterly Report"]);
     for (const limit of [0, 51, 1.5]) expect(codeOf(() => kernel.findAs(someone.id, "atom.get", "r", limit))).toBe("input.invalid");
   });
@@ -178,7 +183,7 @@ describe("the index of names in the store (SC12, SC13)", () => {
     grant(upgraded, upgraded.child(null, "notes")!, admin);
     const find = (k: Kernel, text: string) => k.findAs(admin.id, "atom.get", text).atoms.map(atom => atom.name);
     expect(find(upgraded, "quart")).toEqual(["Quarterly Report"]);
-    expect(find(upgraded, "çağrı")).toEqual(["Çağrı notları"]);
+    expect(find(upgraded, "AĞAÇ")).toEqual(["Ağaç çizimleri"]);
     expect(find(upgraded, "0123456789")).toEqual([]);
     upgraded.close();
     // opened without a list: the store's own; with another: built anew
@@ -203,6 +208,50 @@ describe("the index of names in the store (SC12, SC13)", () => {
       expect(existsSync(file)).toBe(false);
     } finally {
       fullTextFound(null);
+    }
+  });
+
+  test("SC12 an Atom that opened the store with another list writes by the store's: a secret name never gets in", () => {
+    const file = join(folder, "two.sqlite");
+    const first = Kernel.open(file, { unindexed: ["sessions"] });
+    const folderOf = first.create({ parent_id: null, doc: { name: "tokens-like", type: "atom.folder" }, urn: "later-secret" });
+    const second = Kernel.open(file, { unindexed: ["later-secret", "sessions"] });
+    // the first still holds its own list in memory; what it writes follows the store's
+    const made = first.create({ parent_id: folderOf.id, doc: { name: "secret-token-name", type: "atom" } });
+    first.close();
+    second.close();
+    const db = new Database(file, { readonly: true });
+    try {
+      expect(db.query("select count(*) as n from name_key where id = ?").get(made.id)).toEqual({ n: 0 });
+      expect(db.query("select count(*) as n from name_row where id = ?").get(made.id)).toEqual({ n: 0 });
+    } finally {
+      db.close();
+    }
+  });
+
+  test("SC12 what is undone inside a transaction leaves nothing in the index; a search inside one finds what it wrote", () => {
+    const k = Kernel.open(join(folder, "undone.sqlite"));
+    const top = k.create({ parent_id: null, doc: { name: "top", type: "atom.folder" } });
+    k.transaction(() => {
+      k.create({ parent_id: top.id, doc: { name: "kept name", type: "atom" } });
+      try {
+        k.transaction(() => {
+          k.create({ parent_id: top.id, doc: { name: "undone name", type: "atom" } });
+          throw new Error("undo this part");
+        });
+      } catch {
+        // the part is undone, the rest goes on
+      }
+    });
+    k.close();
+    const db = new Database(join(folder, "undone.sqlite"), { readonly: true });
+    try {
+      const texts = (db.query("select name from name_text order by name").all() as { name: string }[]).map(row => row.name);
+      expect(texts).toEqual(["kept name", "top"]);
+      expect(db.query("select count(*) as n from name_key where key like 'undone%'").get()).toEqual({ n: 0 });
+      expect(db.query("select count(*) as n from name_row").get()).toEqual({ n: 2 });
+    } finally {
+      db.close();
     }
   });
 });

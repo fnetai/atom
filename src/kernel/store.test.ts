@@ -446,7 +446,7 @@ describe("kernel: store", () => {
     expect(() => kernel.create({ parent_id: null, doc: { name: "kept", type: "atom" } })).toThrow("atom.name_taken");
     expect(kernel.get(id)?.name).toBe("kept");
     kernel.close();
-    expect(indexesOf(file)).toEqual(["atom_ix_kind", "atom_ix_name_key", "atom_ix_name_key_id", "atom_ix_of_a_newer_atom", "atom_ix_path", "atom_ix_sibling", "atom_ix_type", "atom_ix_urn_one"]);
+    expect(indexesOf(file)).toEqual(["atom_ix_kind", "atom_ix_of_a_newer_atom", "atom_ix_path", "atom_ix_sibling", "atom_ix_type", "atom_ix_urn_one"]);
   });
 
   test("ST4 a store that is newer than this Atom is refused by name and left as it is", () => {
@@ -733,7 +733,7 @@ describe("kernel: store", () => {
     expect(kernel.update(first.id, { doc: { ...first.doc, text: "changed twice" }, expecting: 1 }).revision).toBe(2);
     kernel.close();
     // what format 1 made and this Atom has no use for is gone
-    expect(indexesOf(file)).toEqual(["atom_ix_kind", "atom_ix_name_key", "atom_ix_name_key_id", "atom_ix_path", "atom_ix_sibling", "atom_ix_type", "atom_ix_urn_one"]);
+    expect(indexesOf(file)).toEqual(["atom_ix_kind", "atom_ix_path", "atom_ix_sibling", "atom_ix_type", "atom_ix_urn_one"]);
   });
 
   test("ST7 the steps of a format that is on main are what they were", () => {
@@ -744,7 +744,7 @@ describe("kernel: store", () => {
       1: "4dc7017af0c80be3c918fe10fb349b7b6185ee91b7387bc9d89059529ccb2d0d",
       2: "101f2b8e9619bae26de6faff2897c556f6f225312cf512453f4f6e4388e74aaa",
       3: "fdb31ce4008f077cc3212c550047de294c6549e38976b2a8f970a51996e070fc",
-      4: "f5d85a7e68621d7b4dc015ddb40c736a31da1881f7461aa2ba95bc145fa04e90",
+      4: "a92bc2d9e06fef207012f6344b9e18ed7caaffcdaa00226f6d458c650ff874b7",
     };
     const now = Object.fromEntries(Object.entries(STEPS).map(([format, steps]) => [format, createHash("sha256").update(JSON.stringify(steps)).digest("hex")]));
     expect(now).toEqual(onMain);

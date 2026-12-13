@@ -1,13 +1,13 @@
 # Stores of the formats that were on main
 
 ST7: every format that was on `main` stays openable. A store of each is kept here, written
-by the Atom of that time, and `../store.test.ts` opens a copy of each with the Atom of today.
+by the Atom of that time, and `../store.test.ts` and `../kernel.test.ts` open a copy of each with the Atom of today, the latter putting it under the contract; `../find.test.ts` builds the index of names of the store of format 3.
 
 | File | Format | Written by | Holds |
 | --- | --- | --- | --- |
 | `format-1.sqlite` | 1 | commit `1784132` | 121 atoms: the seed (116), and a root folder `notes` that holds the atoms `first` and `second` and the folder `inner` with the atom `leaf`. `first` and `second` both carry the urn `note/first`, which format 1 allowed |
 | `format-2.sqlite` | 2 | commit `05f2aec` | 153 atoms: the seed (150), and a root folder `notes` that holds the atoms `first` (changed once, with the urn `note/first`) and `leaf` (moved there out of a folder `inner`, which was then removed). It has the fingerprint of a key that never was (`a-fingerprint-of-no-key`), and the key of its own marks, which seals nothing but the marks of this file's pages. It has no record of changes: that came with format 3 |
-| `format-3.sqlite` | 3 | commit `9271151` | 165 atoms: the seed (159), and a root folder `notes` that holds `first` (changed once, with the urn `note/first`), `Quarterly Report`, `Çağrı notları` and `leaf` (moved there out of `inner`, which was then removed); an atom `0123456789abcdef` in the secret folder `sessions`. The fingerprint of a key that never was, and its record of changes (170). It has no index of names: that came with format 4, and is built when it is opened, without the atom in `sessions` |
+| `format-3.sqlite` | 3 | commit `9271151` | 165 atoms: the seed (159), and a root folder `notes` that holds `first` (changed once, with the urn `note/first`), `Quarterly Report`, `Ağaç çizimleri` and `leaf` (moved there out of `inner`, which was then removed); an atom `0123456789abcdef` in the secret folder `sessions`. The fingerprint of a key that never was, and its record of changes (170). It has no index of names: that came with format 4, and is built when it is opened, without the atom in `sessions` |
 
 A fixture is never written again. A new format gets a new file, made by the Atom that
 writes that format, with a script like these (run in a checkout of that commit). The store of
@@ -71,7 +71,7 @@ await loadSnapshot(asModel(kernel), await readSnapshot("./seed/system.yaml"));
 const root = kernel.create({ parent_id: null, doc: { name: "notes", type: "atom.folder" } }, kernel.byUrn("user/root")!.id);
 const first = kernel.create({ parent_id: root.id, doc: { name: "first", type: "atom", text: "what an atom holds" }, urn: "note/first" });
 kernel.create({ parent_id: root.id, doc: { name: "Quarterly Report", type: "atom" } });
-kernel.create({ parent_id: root.id, doc: { name: "Çağrı notları", type: "atom" } });
+kernel.create({ parent_id: root.id, doc: { name: "Ağaç çizimleri", type: "atom" } });
 const inner = kernel.create({ parent_id: root.id, doc: { name: "inner", type: "atom.folder" } });
 const leaf = kernel.create({ parent_id: inner.id, doc: { name: "leaf", type: "atom", list: [1, "two", null] }, config: { k: 1 } });
 kernel.update(first.id, { doc: { name: "first", type: "atom", text: "changed once" } });

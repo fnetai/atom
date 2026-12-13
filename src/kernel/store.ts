@@ -80,11 +80,13 @@ export const STEPS: Record<number, string[]> = {
     //
     // The folded name (word 0), and what follows each start of a word in it (word 1), in an
     // order a prefix is read from.
+    // One tree: what a prefix is read from is its key; a row is found again from the name it was made of.
     `create table name_key (
+       word  integer not null,
        key   text not null,
        id    text not null,
-       word  integer not null
-     ) strict`,
+       primary key (word, key, id)
+     ) strict, without rowid`,
     // The name in SQLite's full-text index, by trigrams: what holds three characters anywhere.
     // It keeps its own copy of the name, so that SQLite 3.34 and later can hold it.
     `create virtual table name_text using fts5(name, id unindexed, tokenize = 'trigram')`,
@@ -92,7 +94,7 @@ export const STEPS: Record<number, string[]> = {
     `create table name_row (
        id   text primary key,
        row  integer not null
-     ) strict`,
+     ) strict, without rowid`,
   ],
 };
 
@@ -113,10 +115,6 @@ const DERIVED: Record<string, string> = {
   atom_ix_kind: `create index atom_ix_kind on atom (coalesce(parent_id, ''), type, name)`,
   // T7, T10, T14: the atoms of one type, over the whole store.
   atom_ix_type: `create index atom_ix_type on atom (type)`,
-  // SC9, SC11: the folded names and words, in the order a prefix is read from, by tier.
-  atom_ix_name_key: `create index atom_ix_name_key on name_key (word, key)`,
-  // SC12: the rows of an atom, to remove them.
-  atom_ix_name_key_id: `create index atom_ix_name_key_id on name_key (id)`,
 };
 
 /**
