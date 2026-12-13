@@ -433,6 +433,8 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "flow.failed": 502,
   "flow.timeout": 504,
   "flow.busy": 429,
+  "run.not_waiting": 409,
+  "run.too_many": 507,
   "store.busy": 503,
   "store.too_new": 503,
   "store.closed": 503,

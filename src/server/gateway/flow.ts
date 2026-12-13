@@ -80,6 +80,23 @@ export function ranBy(kernel: Kernel, atom: Atom, serves: Says, held?: Map<Id, H
   return { digest, version: found.name, file: found.runs.file, flow: serves.flow, entry: entry.id };
 }
 
+/**
+ * RN10: what a run that waits runs now: the version by its number, for the user who answered
+ * for what began the run. As F4 asks a version said by its number: let run by an
+ * administrator, neither withdrawn nor taken back, and saying the flow.
+ */
+export function ranAs(kernel: Kernel, by: Id | null, entry: Id, version: string, flow: string): Ran | { nothing: Nothing } {
+  const writer = administers(kernel, by);
+  const at = kernel.get(entry);
+  if (writer === null || at === null || !kernel.can(writer.id, "atom.get", at.id)) return { nothing: "writer" };
+  const runs = marked(kernel, at.id, "withdrawn", version) ? null : letRun(kernel, at.id, version);
+  if (runs === null || marked(kernel, at.id, "yanked", version)) return { nothing: "version" };
+  if (!runs.flows.includes(flow)) return { nothing: "flow" };
+  const digest = archiveOf(kernel, at.id, version);
+  if (digest === null) return { nothing: "version" };
+  return { digest, version, file: runs.file, flow, entry: at.id };
+}
+
 /** The archive of a version, when it has one. */
 function archiveOf(kernel: Kernel, entry: Id, version: string): string | null {
   const atom = kernel.child(entry, version);

@@ -65,6 +65,10 @@ export interface StartSettings {
   flows: number;
   /** F10: how long a run may take, in seconds. */
   flowSeconds: number;
+  /** RN14: how many runs that wait are kept at most. */
+  runs: number;
+  /** RN13: how many days a run lives at most. */
+  runDays: number;
 }
 
 /** G19, G18, G21: what the archives are held to when nothing is said, in mebibytes. */
@@ -78,12 +82,15 @@ export const FLOWS = 8;
 export const FLOW_SECONDS = 30;
 /** F10: the longest a run may be let take: four minutes. The server keeps a connection for 255 seconds at most, and what comes before a run takes some of them. */
 export const FLOW_SECONDS_AT_MOST = 240;
+/** RN13, RN14: the runs that wait Atom keeps, and the days one lives, when nothing is said. */
+export const RUNS = 10_000;
+export const RUN_DAYS = 30;
 const MIB = 1024 * 1024;
 
 type Environment = Record<string, string | undefined>;
 
 /** What the file of settings may name, and how. The key itself and a replaced key are not kept in a file (A47). */
-const IN_FILE = ["store", "port", "listen", "hosts", "cert", "cert_key", "key_file", "plain_http", "front", "origin", "origins", "files", "files_limit", "files_unpacked_limit", "files_free", "gateway_hosts", "gateway_unpacked_limit", "flows", "flow_seconds"] as const;
+const IN_FILE = ["store", "port", "listen", "hosts", "cert", "cert_key", "key_file", "plain_http", "front", "origin", "origins", "files", "files_limit", "files_unpacked_limit", "files_free", "gateway_hosts", "gateway_unpacked_limit", "flows", "flow_seconds", "runs", "run_days"] as const;
 type InFile = (typeof IN_FILE)[number];
 
 /** The environment's name for each setting a file may hold too. */
@@ -107,6 +114,8 @@ const IN_ENVIRONMENT: Record<InFile, string> = {
   gateway_unpacked_limit: "ATOM_GATEWAY_UNPACKED_LIMIT",
   flows: "ATOM_FLOWS",
   flow_seconds: "ATOM_FLOW_SECONDS",
+  runs: "ATOM_RUNS",
+  run_days: "ATOM_RUN_DAYS",
 };
 
 /**
@@ -191,6 +200,8 @@ export function readSettings(env: Environment = process.env): StartSettings {
     gatewayUnpackedLimit,
     flows: whole(said("flows"), "flows", FLOWS, 1, 256),
     flowSeconds: whole(said("flow_seconds"), "flow_seconds", FLOW_SECONDS, 1, FLOW_SECONDS_AT_MOST),
+    runs: whole(said("runs"), "runs", RUNS, 1, 100_000),
+    runDays: whole(said("run_days"), "run_days", RUN_DAYS, 1, 365),
   };
 }
 
@@ -287,7 +298,7 @@ function mebibytes(value: unknown, name: string, unsaid: number, least: number, 
 function whole(value: unknown, name: string, unsaid: number, least: number, most: number): number {
   if (value === undefined) return unsaid;
   const text = typeof value === "number" ? String(value) : value;
-  if (typeof text !== "string" || !/^\d{1,5}$/.test(text) || Number(text) < least || Number(text) > most) throw invalid(name, `is not a whole number from ${least} to ${most}`);
+  if (typeof text !== "string" || !/^\d{1,6}$/.test(text) || Number(text) < least || Number(text) > most) throw invalid(name, `is not a whole number from ${least} to ${most}`);
   return Number(text);
 }
 

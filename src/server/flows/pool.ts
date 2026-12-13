@@ -32,10 +32,25 @@ export const LONGEST = 1024 * 1024;
 /** F9: the statuses a flow's failure may say for itself, and the names it may have. */
 export const REFUSED = [400, 403, 404, 409, 410, 422] as const;
 const NAME = /^[a-z0-9._-]{1,64}$/;
+/** RN2: a time as `toISOString` writes one; the longest `keep` and the longest `tell`, as JSON writes them, in bytes; and as many names as a wait says at most. */
+const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+export const KEEP_BYTES = 256 * 1024;
+export const TELL_BYTES = 64 * 1024;
+export const NAMES_AT_MOST = 8;
+
+/** RN2: what a leg that waits said: the names that end the wait, the time that does, and what is kept and told, each as JSON wrote it. */
+export interface Waits {
+  for?: string[];
+  until?: string;
+  keep?: string;
+  tell?: string;
+}
 
 /** What a run came to. */
 export type Outcome =
   | { kind: "value"; text: string }
+  /** RN2: the leg returned what `wait` gave it. */
+  | ({ kind: "wait" } & Waits)
   | { kind: "nothing" }
   | { kind: "refused"; status: number; name?: string }
   | { kind: "failed" }
@@ -62,12 +77,31 @@ export interface Asked {
   still(): boolean;
 }
 
-/** F7, TR8, TR22: one run: the flow, its params, and what asked for it: what a request said, or the trigger and its time, or the trigger and the changes it was fired for. */
+/** RN1: the run a leg is of, as the leg is given it. */
+export interface Leg {
+  id: string;
+  key: string;
+  leg: number;
+  again: number;
+  kept?: unknown;
+  message?: { name: string; data?: unknown };
+}
+
+/** F7, TR8, TR22, RN1: one run: the flow, its params, what asked for it (what a request said, or the trigger and its time, or the trigger and the changes it was fired for), the run this leg is of, and when that run ends. */
 export interface Call {
   flow: string;
   params: JsonObject;
   request?: { method: string; path: string[]; query: Record<string, string> };
   trigger?: { id: Id; name: string; due: string } | { id: Id; name: string; changes: Change[]; missed: boolean };
+  run: Leg;
+  /** RN2, RN13: no `until` is after this, in milliseconds. */
+  ends: number;
+}
+
+/** RN9: a place in the process of a file, taken before anything is written: the run is asked of it, or it is given back. */
+export interface Taken {
+  run(call: Call): Promise<Outcome>;
+  back(): void;
 }
 
 export interface Keeping {
@@ -88,6 +122,8 @@ export interface Keeping {
 export interface Flows {
   /** F7: runs a flow once, in the process of its file, started when there is none. */
   run(asked: Asked, call: Call): Promise<Outcome>;
+  /** RN9: takes a place in the process of the file, started when there is none; or says why there is none (`gone`, `unloadable`, `busy`). */
+  take(asked: Asked, byChange?: boolean): Taken | Outcome;
   /** F11: whether the process of this file is not started again yet. */
   held(asked: Pick<Asked, "digest" | "file">): boolean;
   /** F6: a look at the processes: those not asked for long, and those no version says any more, are ended. */
@@ -133,11 +169,48 @@ export function answerOf(message: unknown): { id: number; outcome: Outcome } | n
   const id = message.id as number;
   const keys = Object.keys(message).sort().join(" ");
   if (message.kind === "nothing" || message.kind === "failed" || message.kind === "unknown") return keys === "id kind" ? { id, outcome: { kind: message.kind } } : null;
+ if (message.kind === "wait") return waitOf(id, message);
   if (message.kind === "value") return keys === "id kind text" && typeof message.text === "string" && Buffer.byteLength(message.text) <= LONGEST ? { id, outcome: { kind: "value", text: message.text } } : null;
   if (message.kind !== "refused" || !(REFUSED as readonly unknown[]).includes(message.status)) return null;
   const status = message.status as number;
   if (keys === "id kind status") return { id, outcome: { kind: "refused", status } };
   return keys === "id kind name status" && typeof message.name === "string" && NAME.test(message.name) ? { id, outcome: { kind: "refused", status, name: message.name } } : null;
+}
+
+/** JSON as the caller wrote it, of at most so many bytes: what a text is where it is that. */
+const isKept = (text: unknown, most: number): text is string => {
+  if (typeof text !== "string" || Buffer.byteLength(text) > most) return false;
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** F12, RN2: a wait as the caller writes one, held to RN2's lengths again as it comes: anything else is no message of the caller's. */
+function waitOf(id: number, message: Record<string, unknown>): { id: number; outcome: Outcome } | null {
+  const said = Object.keys(message).filter(key => key !== "id" && key !== "kind");
+  if (!said.every(key => key === "for" || key === "until" || key === "keep" || key === "tell")) return null;
+  const waits: Waits = {};
+  if (message.for !== undefined) {
+    const names = message.for;
+    if (!Array.isArray(names) || names.length < 1 || names.length > NAMES_AT_MOST || !names.every(name => typeof name === "string" && NAME.test(name)) || new Set(names).size !== names.length) return null;
+    waits.for = names as string[];
+  }
+  if (message.until !== undefined) {
+    const at = typeof message.until === "string" && TIME.test(message.until) ? Date.parse(message.until) : NaN;
+    if (Number.isNaN(at) || new Date(at).toISOString() !== message.until) return null;
+    waits.until = message.until as string;
+  }
+  if (waits.for === undefined && waits.until === undefined) return null;
+  for (const key of ["keep", "tell"] as const) {
+    if (message[key] === undefined) continue;
+    const text = message[key];
+    if (!isKept(text, key === "keep" ? KEEP_BYTES : TELL_BYTES)) return null;
+    waits[key] = text;
+  }
+  return { id, outcome: { kind: "wait", ...waits } };
 }
 
 /** F5: `running` is a folder of its own: what stands in its place and is none, a link among them, is not followed, and Atom does not start. */
@@ -310,53 +383,73 @@ export function openFlows(at: Keeping): Flows {
         clearTimeout(late);
         resolve(outcome);
       });
-      one.process!.send({ id, flow: call.flow, params: call.params, ...(call.trigger === undefined ? { request: call.request } : { trigger: call.trigger }) });
+      one.process!.send({ id, flow: call.flow, params: call.params, ...(call.trigger === undefined ? { request: call.request } : { trigger: call.trigger }), run: call.run, ends: call.ends });
     });
+  }
+
+  /** F6, F11, RN9: a place in the process of the file, one started for it where there is none: counted from here on, as a request that waits for its file to load is. */
+  function take(asked: Asked, byChange: boolean): Taken | Outcome {
+    const key = keyOf(asked);
+    // F4, F6: asked again here, as the request's body was read since the address and its version were found: what may run no more starts nothing.
+    if (!asked.still()) return { kind: "gone" };
+    if ((heldUntil.get(key) ?? 0) > at.now()) return { kind: "unloadable" };
+    let one = kept.get(key);
+    if (one === undefined) {
+      if (kept.size >= at.most) {
+        // F6: one more takes the place of the one asked longest ago that has no run on its way.
+        const idle = [...kept.values()].filter(other => other.runs.size === 0 && other.waiting === 0).sort((a, b) => a.asked - b.asked)[0];
+        if (idle === undefined) return { kind: "busy" };
+        end(idle);
+      }
+      one = begin(asked);
+    }
+    // F11: sixteen at once, those that wait for it to load among them.
+    if (one.runs.size + one.waiting >= RUNS_AT_ONCE) return { kind: "busy" };
+    // TR24: and of those, eight firings by a change at most.
+    if (byChange && one.byChange >= BY_CHANGE_AT_ONCE) return { kind: "busy" };
+    const process = one;
+    if (byChange) process.byChange++;
+    process.asked = at.now();
+    process.sources.set(`${asked.entry} ${asked.version}`, { entry: asked.entry, version: asked.version });
+    process.waiting++;
+    /** Whether the place was given back, or its run asked. */
+    let used = false;
+    return {
+      back() {
+        if (used) return;
+        used = true;
+        process.waiting--;
+        if (byChange) process.byChange--;
+      },
+      async run(call) {
+        if (used) return { kind: "failed" };
+        used = true;
+        try {
+          let loaded: "ready" | Outcome;
+          try {
+            loaded = await process.loaded;
+          } finally {
+            process.waiting--;
+          }
+          if (loaded !== "ready") return loaded;
+          // And again once it loaded, which may have taken ten seconds: no run is sent for what may run no more.
+          if (!asked.still()) return { kind: "gone" };
+          // It ended between its loading and this run (it was ended, or ended by itself).
+          if (process.ended) return { kind: "failed" };
+          return await sent(process, call);
+        } finally {
+          if (byChange) process.byChange--;
+        }
+      },
+    };
   }
 
   return {
     async run(asked, call) {
-      const key = keyOf(asked);
-      // F4, F6: asked again here, as the request's body was read since the address and its version were found: what may run no more starts nothing.
-      if (!asked.still()) return { kind: "gone" };
-      if ((heldUntil.get(key) ?? 0) > at.now()) return { kind: "unloadable" };
-      let one = kept.get(key);
-      if (one === undefined) {
-        if (kept.size >= at.most) {
-          // F6: one more takes the place of the one asked longest ago that has no run on its way.
-          const idle = [...kept.values()].filter(other => other.runs.size === 0 && other.waiting === 0).sort((a, b) => a.asked - b.asked)[0];
-          if (idle === undefined) return { kind: "busy" };
-          end(idle);
-        }
-        one = begin(asked);
-      }
-      // F11: sixteen at once, those that wait for it to load among them.
-      if (one.runs.size + one.waiting >= RUNS_AT_ONCE) return { kind: "busy" };
-      // TR24: and of those, eight firings by a change at most.
-      const byChange = call.trigger !== undefined && "changes" in call.trigger;
-      if (byChange && one.byChange >= BY_CHANGE_AT_ONCE) return { kind: "busy" };
-      const process = one;
-      if (byChange) process.byChange++;
-      try {
-        process.asked = at.now();
-        process.sources.set(`${asked.entry} ${asked.version}`, { entry: asked.entry, version: asked.version });
-        process.waiting++;
-        let loaded: "ready" | Outcome;
-        try {
-          loaded = await process.loaded;
-        } finally {
-          process.waiting--;
-        }
-        if (loaded !== "ready") return loaded;
-        // And again once it loaded, which may have taken ten seconds: no run is sent for what may run no more.
-        if (!asked.still()) return { kind: "gone" };
-        // It ended between its loading and this run (it was ended, or ended by itself).
-        if (process.ended) return { kind: "failed" };
-        return await sent(process, call);
-      } finally {
-        if (byChange) process.byChange--;
-      }
+      const taken = take(asked, call.trigger !== undefined && "changes" in call.trigger);
+      return "kind" in taken ? taken : taken.run(call);
     },
+    take: (asked, byChange = false) => take(asked, byChange),
     held: asked => (heldUntil.get(keyOf(asked)) ?? 0) > at.now(),
     look() {
       const now = at.now();

@@ -9,6 +9,7 @@ import type { Kernel } from "../../kernel/kernel";
 import type { Flows } from "../flows/pool";
 import { ranBy, type Ran } from "../gateway/flow";
 import type { Held } from "../registry/places";
+import type { Runs, Unkept } from "../runs/open";
 import type { Log } from "../serve";
 import { firingsOf, isTrigger, TRIGGERS_AT_MOST, triggersOf } from "./places";
 import { cameOf, docOf, firingOf, recordOf, type Firing, type Why } from "./record";
@@ -21,6 +22,8 @@ export const LOOK_MS = 1000;
 export interface FiringAt {
   kernel: Kernel;
   flows: Flows;
+  /** RN3: the runs that wait: a firing whose leg waits is kept as one. */
+  runs: Runs;
   log: Log;
   now(): number;
   /** For tests: other times than TR5's. */
@@ -156,11 +159,13 @@ export function openFires(at: FiringAt): Fires {
     return { trigger, said: says, due, began: now, ran: nothing === null ? (ran as Ran) : null, record: kept };
   }
 
-  /** TR9: what the run came to is written where the record is still as the claim left it; else it is another firing's, or gone. */
-  function ended(claimed: Claimed, firing: Firing): void {
+  /** TR9: what the run came to is written where the record is still as the claim left it; else it is another firing's, or gone. RN4: of a leg that waits, `within` the transaction that makes its run. */
+  function ended(claimed: Claimed, firing: Firing, within?: (write: () => void) => void): void {
     if (stopped) return;
+    const write = (): void => void kernel.update(claimed.record.id, { doc: docOf(claimed.trigger.id, firing), expecting: claimed.record.revision });
     try {
-      kernel.update(claimed.record.id, { doc: docOf(claimed.trigger.id, firing), expecting: claimed.record.revision });
+      if (within === undefined) write();
+      else within(write);
     } catch (error) {
       if (!isRefused(error)) failed(error, "run");
     }
@@ -189,9 +194,20 @@ export function openFires(at: FiringAt): Fires {
       });
     let firing: Firing;
     try {
-      const outcome = await at.flows.run({ digest: ran.digest, file: ran.file, scope: says.scope, entry: ran.entry, version: ran.version, still }, { flow: ran.flow, params: says.params, trigger: { id: trigger.id, name: trigger.name, due: iso(due) } });
+      // RN1: a firing is the first leg of a run.
+      const first = at.runs.first();
+      const given = { id: trigger.id, name: trigger.name, due: iso(due) };
+      const outcome = await at.flows.run({ digest: ran.digest, file: ran.file, scope: says.scope, entry: ran.entry, version: ran.version, still }, { flow: ran.flow, params: says.params, trigger: given, run: first.run, ends: first.ends });
       firing = { due, began: claimed.began, took: at.now() - claimed.began, ...cameOf(outcome), ...(outcome.kind === "gone" ? { why } : {}) };
       failing.run = null;
+      if (outcome.kind === "wait") {
+        // RN3, RN4: the run and the trigger's record are written in one transaction, by nobody; where the run cannot be kept, the firing has failed (RN5).
+        let unkept: Unkept | null = null;
+        ended(claimed, { ...firing, came: "waiting", run: first.run.id }, write => {
+          unkept = at.runs.keep({ first, source: trigger.id, how: "trigger", ran, scope: says.scope, params: says.params, trigger: given, by: null, still, also: write }, outcome);
+        });
+        if (unkept === null) return;
+      }
     } catch (error) {
       // F14, TR13: a process that cannot be started at all is a failure of Atom's own: logged, and the firing it struck failed.
       failed(error, "run");

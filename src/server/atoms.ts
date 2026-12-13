@@ -10,7 +10,7 @@ import { answer, failure, type Params, type Routes } from "./serve";
 /** A35, W14: the folders whose content no request about atoms reaches, by their urns. */
 /** G17, G21: and the registry's own record of uploads and archives. */
 /** TR9: and what Atom keeps of each trigger's last firing. */
-export const SECRET_FOLDERS = ["sign-in", "sessions", "tokens", "idps", "uploads", "archives", "firings"] as const;
+export const SECRET_FOLDERS = ["sign-in", "sessions", "tokens", "idps", "uploads", "archives", "firings", "runs"] as const;
 
 const GRANT_LIST = "atom.rbac";
 

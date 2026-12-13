@@ -8,7 +8,7 @@ import type { Outcome } from "../flows/pool";
 import { FIRING } from "./places";
 
 /** What a firing came to. */
-export type Came = "running" | "returned" | "refused" | "failed" | "timeout" | "unloadable" | "busy" | "nothing";
+export type Came = "running" | "returned" | "waiting" | "refused" | "failed" | "timeout" | "unloadable" | "busy" | "nothing";
 /** TR7, TR16: why a firing ran nothing. */
 export type Why = "writer" | "version" | "flow" | "trigger" | "place";
 
@@ -23,6 +23,8 @@ export interface Firing {
   name?: string;
   /** TR7: of a `nothing`, why. */
   why?: Why;
+  /** RN4: of a `waiting`, the id of the run that is kept. */
+  run?: string;
 }
 
 const iso = (ms: number): string => new Date(ms).toISOString();
@@ -39,13 +41,14 @@ export function docOf(trigger: Id, firing: Firing): JsonObject {
     ...(firing.status === undefined ? {} : { status: firing.status }),
     ...(firing.name === undefined ? {} : { said: firing.name }),
     ...(firing.why === undefined ? {} : { why: firing.why }),
+    ...(firing.run === undefined ? {} : { run: firing.run }),
   };
 }
 
 /** What a record says, where it says it as Atom writes one. */
 export function firingOf(record: Atom | null): Firing | null {
   if (record === null) return null;
-  const { due, began, took, came, status, said, why } = record.doc;
+  const { due, began, took, came, status, said, why, run } = record.doc;
   const dueAt = typeof due === "string" ? Date.parse(due) : NaN;
   const beganAt = typeof began === "string" ? Date.parse(began) : NaN;
   if (Number.isNaN(dueAt) || Number.isNaN(beganAt) || typeof came !== "string") return null;
@@ -57,6 +60,7 @@ export function firingOf(record: Atom | null): Firing | null {
     ...(typeof status === "number" ? { status } : {}),
     ...(typeof said === "string" ? { name: said } : {}),
     ...(typeof why === "string" ? { why: why as Why } : {}),
+    ...(typeof run === "string" ? { run } : {}),
   };
 }
 
@@ -97,6 +101,7 @@ export function takingDoc(trigger: Id, taking: Taking): JsonObject {
           ...(firing.status === undefined ? {} : { status: firing.status }),
           ...(firing.name === undefined ? {} : { said: firing.name }),
           ...(firing.why === undefined ? {} : { why: firing.why }),
+          ...(firing.run === undefined ? {} : { run: firing.run }),
         }),
   };
 }
@@ -106,7 +111,7 @@ const isNumber = (value: unknown): value is number => typeof value === "number" 
 /** What the record of a trigger by a change says, where it says it as Atom writes one. */
 export function takingOf(record: Atom | null): Taking | null {
   if (record === null) return null;
-  const { of, after, taken, missed, began, took, came, status, said, why } = record.doc;
+  const { of, after, taken, missed, began, took, came, status, said, why, run } = record.doc;
   if (!isNumber(of) || !isNumber(after)) return null;
   const beganAt = typeof began === "string" ? Date.parse(began) : NaN;
   const counted = typeof taken === "object" && taken !== null && !Array.isArray(taken) ? taken : null;
@@ -123,6 +128,7 @@ export function takingOf(record: Atom | null): Taking | null {
       ...(typeof status === "number" ? { status } : {}),
       ...(typeof said === "string" ? { name: said } : {}),
       ...(typeof why === "string" ? { why: why as Why } : {}),
+      ...(typeof run === "string" ? { run } : {}),
     },
   };
 }
@@ -141,6 +147,8 @@ export function cameOf(outcome: Outcome): Pick<Firing, "came" | "status" | "name
       return { came: "returned" };
     case "refused":
       return { came: "refused", status: outcome.status, ...(outcome.name === undefined ? {} : { name: outcome.name }) };
+    // RN4: the leg waits: the firing says so once its run is kept (`fire.ts`, `follow.ts`); a wait that could not be kept has failed (RN5).
+    case "wait":
     case "failed":
       return { came: "failed" };
     case "timeout":

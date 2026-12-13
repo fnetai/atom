@@ -31,6 +31,8 @@ import { stillRuns } from "./gateway/flow";
 import { openFires, type Fires } from "./triggers/fire";
 import { openFollows, type Follows } from "./triggers/follow";
 import { recordRoutes } from "./record/routes";
+import { openRuns, type Runs } from "./runs/open";
+import { runRoutes } from "./runs/routes";
 import { triggerRoutes } from "./triggers/routes";
 import { proven } from "./yours/proof";
 import { AT_ONCE, KEEP_MINUTES, openUnpacked, type Unpacked } from "./gateway/unpacked";
@@ -59,6 +61,8 @@ export interface Started extends Serving {
   fires: Fires;
   /** TR19: the Atom's following of the record of changes, for the triggers by a change. */
   follows: Follows;
+  /** RN16: the runs that wait, as this Atom looks after them. */
+  runs: Runs;
 }
 
 /**
@@ -136,6 +140,10 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     });
     const looking = setInterval(() => flows.look(), options.flows?.lookMs ?? LOOK_MS);
     looking.unref();
+    // RN16: the runs that wait: made when a first leg waits, and looked after from when Atom has started. They hear of each other by the following of the record of changes, which is opened after them.
+    let follows: Follows | null = null;
+    const clock = options.flows?.now ?? (() => Date.now());
+    const runs = openRuns({ kernel, flows, log, now: clock, most: settings.runs, days: settings.runDays, longest: LONGEST_FIRING_MS, follow: () => follows?.read(), lookMs: options.fires?.lookMs });
     // GW2: the names the gateway may answer, and never one of Atom's own.
     const gateway: Gateway = { names: namesOf(settings.gatewayHosts, ownNames(settings)) };
     const routes = merged(
@@ -148,11 +156,12 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       // TR10: the longest a firing may take on any Atom of the store: unpacking and loading its file, and the longest run the settings let (F6, F10, F14).
       triggerRoutes(kernel, asking, options.flows?.now ?? (() => Date.now()), LONGEST_FIRING_MS),
       recordRoutes(kernel, asking),
+      runRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), runs, now: clock }),
       flowRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
       options.routes ?? {},
     );
     // GW3, GW7: a request under a host of the gateway is asked by its token or by the guest: its cookie is not read.
-    const hosting = hostingOf({ kernel, names: gateway.names, asking: options.askedOnHost ?? ((req: Request) => askerOnHost(gate, req)), unpacked, flows, flowSeconds: settings.flowSeconds, tls: settings.tls !== null });
+    const hosting = hostingOf({ kernel, names: gateway.names, asking: options.askedOnHost ?? ((req: Request) => askerOnHost(gate, req)), unpacked, flows, runs, flowSeconds: settings.flowSeconds, tls: settings.tls !== null });
     const serving = serve(kernel, settings, log, { routes, cookie: () => gate.cookie, gateway: hosting });
     gate.origin = serving.origin;
     gate.cookie = cookieNameOf(serving.origin);
@@ -163,12 +172,13 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     } catch (error) {
       await serving.stop();
       clearInterval(looking);
+      runs.stop();
       throw error;
     }
     // TR13: firing begins when Atom has started; it has no request behind it.
-    const fires = openFires({ kernel, flows, log, now: options.flows?.now ?? (() => Date.now()), readMs: options.fires?.readMs, lookMs: options.fires?.lookMs });
+    const fires = openFires({ kernel, flows, runs, log, now: clock, readMs: options.fires?.readMs, lookMs: options.fires?.lookMs });
     // TR19: and so does following the record of changes, for the triggers by a change.
-    const follows = openFollows({ kernel, flows, log, now: options.flows?.now ?? (() => Date.now()), longest: LONGEST_FIRING_MS, lookMs: options.fires?.lookMs, kept: options.changesKept });
+    const following = (follows = openFollows({ kernel, flows, runs, log, now: clock, longest: LONGEST_FIRING_MS, lookMs: options.fires?.lookMs, kept: options.changesKept }));
     return {
       ...serving,
       kernel,
@@ -179,11 +189,13 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       unpacked,
       flows,
       fires,
-      follows,
+      follows: following,
+      runs,
       async stop() {
-        // TR13: no claim is begun after Atom was told to stop, and the store is closed after.
+        // TR13, RN18: no claim is begun after Atom was told to stop, and the store is closed after.
         fires.stop();
-        follows.stop();
+        following.stop();
+        runs.stop();
         await serving.stop();
         // F6: when Atom stops, every process is ended.
         clearInterval(looking);

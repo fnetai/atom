@@ -82,10 +82,12 @@ const ROOTS = "";
 
 /** T14: how many a read of the types asks for: a whole number from 1 to 1,000, the most a count may say (T7). */
 export const TYPE_READS_AT_MOST = 1000;
-function counted(n: unknown): number {
-  if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > TYPE_READS_AT_MOST) throw new AtomError("input.invalid", `a whole number from 1 to ${TYPE_READS_AT_MOST}`);
+function counted(n: unknown, most: number = TYPE_READS_AT_MOST): number {
+  if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > most) throw new AtomError("input.invalid", `a whole number from 1 to ${most}`);
   return n;
 }
+/** T14: how many the two counts (`ofTypeAtLeast`, `childrenOfTypeAtLeast`) may be asked for: as many runs as an Atom keeps at most (RN14). */
+export const COUNTED_AT_MOST = 100_000;
 
 /**
  * P11: how many children one answer of `childrenAs` or `subtreeAs` looks at before it answers with what it
@@ -633,12 +635,12 @@ export class Kernel {
 
   /** T14: whether the store holds at least `n` atoms of this type, read from the index of types up to the nth. */
   ofTypeAtLeast(type: string, n: number): boolean {
-    return this.#reading(() => this.#nthOfType.get(text(type, "type"), counted(n) - 1) !== null);
+    return this.#reading(() => this.#nthOfType.get(text(type, "type"), counted(n, COUNTED_AT_MOST) - 1) !== null);
   }
 
   /** T14: whether the parent (null: the roots) holds at least `n` children of this type. */
   childrenOfTypeAtLeast(parent_id: Id | null, type: string, n: number): boolean {
-    return this.#reading(() => this.#nthOfKind.get(textOrNull(parent_id, "parent_id") ?? ROOTS, text(type, "type"), counted(n) - 1) !== null);
+    return this.#reading(() => this.#nthOfKind.get(textOrNull(parent_id, "parent_id") ?? ROOTS, text(type, "type"), counted(n, COUNTED_AT_MOST) - 1) !== null);
   }
 
   /** T14: the types of the parent's children (null: the roots), each once, in order, at most `limit`: one search for each. */

@@ -1,0 +1,43 @@
+// RN3: where the runs that wait are kept. `runs` is Atom's own, one of the secret folders;
+// in it lies one folder for each address or trigger that began a run that is kept, named by
+// that atom's id; and in that the run, named by its own id and found by its urn.
+
+import type { Atom, Id } from "../../../contract/model";
+import type { Kernel } from "../../kernel/kernel";
+
+export const RUNS = "runs";
+export const SOURCE = "run.source";
+export const RUN = "run";
+/** RN1: an id of a run, and a key of a leg: 22 characters of `A-Z a-z 0-9 _ -`. */
+export const ID = /^[A-Za-z0-9_-]{22}$/;
+
+/** The folder of the runs, where the seed has made it (RN19). */
+export function runsOf(kernel: Kernel): Atom | null {
+  const folder = kernel.byUrn(RUNS);
+  return folder !== null && folder.type === RUNS ? folder : null;
+}
+
+/** The folder of what began runs, by that atom's id. */
+export function sourceOf(kernel: Kernel, runs: Id, began: Id): Atom | null {
+  const folder = kernel.child(runs, began);
+  return folder !== null && folder.type === SOURCE ? folder : null;
+}
+
+/** RN3: an atom is a run only where it is of the type `run` and lies in a folder of what began it, under `runs`. */
+export function runOf(kernel: Kernel, id: string): { run: Atom; source: Atom } | null {
+  if (!ID.test(id)) return null;
+  const run = kernel.byUrn(`run/${id}`);
+  const source = run === null || run.type !== RUN || run.parent_id === null ? null : kernel.get(run.parent_id);
+  const runs = source === null || source.type !== SOURCE || source.parent_id === null ? null : runsOf(kernel);
+  return run !== null && source !== null && runs !== null && source.parent_id === runs.id ? { run, source } : null;
+}
+
+/** RN1: 22 characters made by chance: 128 bits from the system's generator. */
+export function chance(): string {
+  return Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("base64url");
+}
+
+/** RN7: a key is kept as its SHA-256 digest, as a token is (A31). */
+export function digestOf(key: string): string {
+  return new Bun.CryptoHasher("sha256").update(key).digest("hex");
+}

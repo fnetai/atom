@@ -189,7 +189,7 @@ describe("flows: a request runs the flow once (F7)", () => {
   test("F7 F9 the body's JSON object is the params, and the answer is what the flow returned, as JSON that nothing keeps", async () => {
     const answer = await run(main, "/echo", { body: { items: ["tea"], n: 1, deep: { a: [null] } } });
     expect(answer.status).toBe(200);
-    expect(answer.body).toEqual({ params: { items: ["tea"], n: 1, deep: { a: [null] } }, request: { method: "POST", path: [], query: {} }, keys: ["request", "signal"], signal: true });
+    expect(answer.body).toEqual({ params: { items: ["tea"], n: 1, deep: { a: [null] } }, request: { method: "POST", path: [], query: {} }, keys: ["request", "run", "signal", "wait"], signal: true });
     expect([answer.headers.get("content-type"), answer.headers.get("cache-control"), answer.headers.get("x-content-type-options")]).toEqual(["application/json", "no-store", "nosniff"]);
     // GW3: no answer under a host says what other origins may read.
     expect([...answer.headers.keys()].filter(name => name.startsWith("access-control"))).toEqual([]);
@@ -384,7 +384,7 @@ describe("flows: the process (F5, F6)", () => {
   test("F5 it is started in a folder of its own, with none of Atom's environment, nothing to read, and its output thrown away", async () => {
     const where = (await run(main, "/where")).body;
     // That folder is its home and where it starts; only the account can open it.
-    expect(where.env).toEqual(["BUN_BE_BUN", "HOME"]);
+    expect(where.env).toEqual(["BUN_BE_BUN", "BUN_RUNTIME_TRANSPILER_CACHE_PATH", "HOME"]);
     expect([where.home, where.mode]).toEqual([where.cwd, 0o700]);
     expect(where.files).toEqual(["bunfig.toml", "caller.mjs", "flow.js", "package.json", "tsconfig.json"]);
     for (const name of where.files) expect([name, statSync(join(where.cwd, name)).mode & 0o777]).toEqual([name, 0o600]);

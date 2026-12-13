@@ -57,6 +57,8 @@ export function firing(kernel: Kernel, askerOf: AskerOf, now: () => number, long
                 ...(last.came === "refused" && gets && last.status !== undefined ? { status: last.status } : {}),
                 ...(last.came === "refused" && gets && last.name !== undefined ? { name: last.name } : {}),
                 ...(last.came === "nothing" ? { why: gets || last.why === "trigger" || last.why === "place" ? last.why : "entry" } : {}),
+                // RN4: of a firing whose leg waits, the run that is kept: what it came to is asked of the run (RN15).
+                ...(last.came === "waiting" && last.run !== undefined ? { run: last.run } : {}),
               },
       });
     });

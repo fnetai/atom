@@ -156,9 +156,9 @@ export interface Model {
   governing(atom_id: Id): Promise<Id | null>;
   /** The atoms at or below this one that have a grant list of their own: at most `limit`. */
   listedBelow(atom_id: Id, limit: number): Promise<Id[]>;
-  /** T14: whether the store holds at least `n` atoms of this type (`n` from 1 to 1,000). */
+  /** T14: whether the store holds at least `n` atoms of this type (`n` from 1 to 100,000). */
   ofTypeAtLeast(type: string, n: number): Promise<boolean>;
-  /** T14: whether the parent (null: the roots) holds at least `n` children of this type (`n` from 1 to 1,000). */
+  /** T14: whether the parent (null: the roots) holds at least `n` children of this type (`n` from 1 to 100,000). */
   childrenOfTypeAtLeast(parent_id: Id | null, type: string, n: number): Promise<boolean>;
   /** T14: the types of the parent's children (null: the roots), each once, in the order of the bytes of their text, at most `limit` (1 to 1,000). */
   typesOfChildren(parent_id: Id | null, limit: number): Promise<string[]>;
@@ -250,6 +250,8 @@ export type ErrorCode =
   | "flow.failed"
   | "flow.timeout"
   | "flow.busy"
+  | "run.not_waiting"
+  | "run.too_many"
   | "password.invalid"
   | "setup.refused"
   | "request.forged"
