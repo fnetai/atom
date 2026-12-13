@@ -396,7 +396,9 @@ are not shown. The second token names what the first does and `flow.run` too: wi
 program lets a version run and writes an address that runs a flow ("Trying a flow"), so
 whoever holds it can have this Atom run what they publish, as the account it was started as.
 It is kept apart so that the token to publish with is no more than that; a folder that was
-set up before this token was made gets it at the next start.
+set up before this token was made gets it at the next start. It gives nothing that the
+folder does not hold already: the administrator's password lies beside it, and whoever
+reads that folder is this Atom's administrator.
 Started again on the same folder, it goes on with what is there. The token may read, list,
 create and edit (`atom.get`, `atom.list`, `atom.create`, `atom.edit`) wherever the
 administrator may, which is what publishing and taking back ask, and what making a host or

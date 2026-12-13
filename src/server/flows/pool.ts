@@ -3,7 +3,7 @@
 // process is ended whole, and when it is not needed; it has so many runs on their way, and
 // is not started without end; and of a process Atom takes only what its caller writes.
 
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, utimesSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AtomError, type Id, type JsonObject } from "../../../contract/model";
@@ -112,6 +112,8 @@ interface Kept {
   /** Atom ended it itself (F6, F10): not counted (F11). */
   byAtom: boolean;
   ended: boolean;
+  /** The number of the run sent last: its own, so that a file learns nothing of the runs of others. */
+  ids: number;
 }
 
 const keyOf = (asked: Pick<Asked, "digest" | "file">): string => `${asked.digest} ${asked.file}`;
@@ -130,17 +132,25 @@ export function answerOf(message: unknown): { id: number; outcome: Outcome } | n
   return keys === "id kind name status" && typeof message.name === "string" && NAME.test(message.name) ? { id, outcome: { kind: "refused", status, name: message.name } } : null;
 }
 
+/** F5: `running` is a folder of its own: what stands in its place and is none, a link among them, is not followed, and Atom does not start. */
+function folderAt(running: string): boolean {
+  let is;
+  try {
+    is = lstatSync(running);
+  } catch {
+    return false;
+  }
+  if (!is.isDirectory()) throw new AtomError("settings.invalid", `files: ${running} is not a folder`);
+  return true;
+}
+
 /** F5: what a crash left in `running` for more than an hour goes; a folder a process lives in is touched at every look. */
 function swept(running: string, now: number): void {
-  let names: string[];
-  try {
-    names = readdirSync(running);
-  } catch {
-    return;
-  }
-  for (const name of names) {
+  if (!folderAt(running)) return;
+  for (const name of readdirSync(running)) {
     try {
-      if (now - statSync(join(running, name)).mtimeMs > LEFT_MS) rmSync(join(running, name), { recursive: true, force: true });
+      // As it stands there itself: a link is not followed to see how old what it names is.
+      if (now - lstatSync(join(running, name)).mtimeMs > LEFT_MS) rmSync(join(running, name), { recursive: true, force: true });
     } catch {
       // Another Atom on the same store took it away meanwhile.
     }
@@ -152,7 +162,6 @@ export function openFlows(at: Keeping): Flows {
   /** F11: until when a file's process is not started again, and when its processes ended by themselves. */
   const heldUntil = new Map<string, number>();
   const ends = new Map<string, number[]>();
-  let ids = 0;
   let root: string | null = null;
   let made: string | null = null;
   if (at.folder !== null) swept(join(at.folder, "running"), at.now());
@@ -162,7 +171,7 @@ export function openFlows(at: Keeping): Flows {
     if (root !== null) return root;
     if (at.folder === null) root = made = realpathSync(mkdtempSync(join(tmpdir(), "atom-running-")));
     else {
-      mkdirSync(join(at.folder, "running"), { recursive: true, mode: 0o700 });
+      if (!folderAt(join(at.folder, "running"))) mkdirSync(join(at.folder, "running"), { mode: 0o700 });
       // As it is named when all that links to it is followed: a process says where it is so. Only the account opens it, whoever made it.
       root = realpathSync(join(at.folder, "running"));
       chmodSync(root, 0o700);
@@ -267,7 +276,7 @@ export function openFlows(at: Keeping): Flows {
   }
 
   function begin(asked: Asked): Kept {
-    const one: Kept = { key: keyOf(asked), digest: asked.digest, file: asked.file, process: null, loaded: Promise.resolve("ready"), said: false, waiting: 0, runs: new Map(), asked: at.now(), sources: new Map(), byAtom: false, ended: false };
+    const one: Kept = { key: keyOf(asked), digest: asked.digest, file: asked.file, process: null, loaded: Promise.resolve("ready"), said: false, waiting: 0, runs: new Map(), asked: at.now(), sources: new Map(), byAtom: false, ended: false, ids: 0 };
     kept.set(one.key, one);
     one.loaded = load(one, asked);
     // Who waits for it hears what came of it; nobody waiting is no failure left unheard.
@@ -277,7 +286,7 @@ export function openFlows(at: Keeping): Flows {
 
   /** F10: the run is sent, and has its time. */
   function sent(one: Kept, call: Call): Promise<Outcome> {
-    const id = ++ids;
+    const id = ++one.ids;
     return new Promise<Outcome>(resolve => {
       const late = setTimeout(() => {
         if (!one.runs.has(id)) return;
@@ -301,6 +310,9 @@ export function openFlows(at: Keeping): Flows {
   return {
     async run(asked, call) {
       const key = keyOf(asked);
+      // F4, F6: asked again here, as the request's body was read since the version was found: what may run no more starts nothing.
+      const still = () => at.still(asked.entry, asked.version, asked.digest, asked.file);
+      if (!still()) return { kind: "gone" };
       if ((heldUntil.get(key) ?? 0) > at.now()) return { kind: "unloadable" };
       let one = kept.get(key);
       if (one === undefined) {
@@ -324,6 +336,8 @@ export function openFlows(at: Keeping): Flows {
         one.waiting--;
       }
       if (loaded !== "ready") return loaded;
+      // And again once it loaded, which may have taken ten seconds: no run is sent for what may run no more.
+      if (!still()) return { kind: "gone" };
       // It ended between its loading and this run (it was ended, or ended by itself).
       if (one.ended) return { kind: "failed" };
       return sent(one, call);

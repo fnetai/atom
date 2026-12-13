@@ -3,7 +3,8 @@
 // what it is answered, its time, and what bounds it. What may run is `flows.test.ts`.
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, utimesSync } from "node:fs";
+import { chmodSync, existsSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AtomError, type Atom, type Id } from "../../contract/model";
@@ -465,6 +466,51 @@ describe("flows: the process (F5, F6)", () => {
     }
   });
 
+  test("F4 F6 what may run no more starts nothing: it is asked again after the request's body was read, and once the file loaded", async () => {
+    const one = await served({ ATOM_FLOW_SECONDS: "5" });
+    try {
+      await address(one, "count", "count");
+      const taken = (runs: boolean) => ask(one, "PUT", `${R}/${SHOP}/1.0.0/runs`, { as: one.root, body: runs ? { runs: true, file: FILE, flows: FLOWS } : { runs: false } });
+      // A request whose body comes slowly: the version may run when it is asked, and no more when its body is whole.
+      const answer = new Promise<string>((resolve, reject) => {
+        const socket = connect(one.atom.port, "127.0.0.1");
+        let got = "";
+        socket.on("connect", async () => {
+          socket.write(`POST /count HTTP/1.1\r\nHost: api.localhost:${one.atom.port}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{`);
+          await Bun.sleep(300);
+          expect((await taken(false)).status).toBe(200);
+          socket.write("}");
+        });
+        socket.on("data", piece => (got += piece.toString("latin1")));
+        socket.on("error", reject);
+        socket.on("close", () => resolve(got));
+      });
+      const got = await answer;
+      expect([got.split(" ")[1], got.includes('{"error":"address.unknown"}')]).toEqual(["404", true]);
+      // Nothing was started for it.
+      expect(one.atom.flows.size()).toBe(0);
+      // Taken back while its file is unpacked and loaded: the process that was started is sent no run, and the next look ends it.
+      expect((await taken(true)).status).toBe(200);
+      const of = one.atom.unpacked.of;
+      one.atom.unpacked.of = async (digest, owner) => {
+        expect((await taken(false)).status).toBe(200);
+        return of(digest, owner);
+      };
+      try {
+        expect(await run(one, "/count").then(a => [a.status, a.body])).toEqual([404, { error: "address.unknown" }]);
+      } finally {
+        one.atom.unpacked.of = of;
+      }
+      one.atom.flows.look();
+      expect(await until(() => one.atom.flows.size() === 0)).toBe(true);
+      // Let run again, it runs.
+      expect((await taken(true)).status).toBe(200);
+      expect((await run(one, "/count")).body.count).toBe(1);
+    } finally {
+      await one.atom.stop();
+    }
+  });
+
   test("F6 there are at most as many processes as the settings say: one more takes the place of the one asked longest ago that has no run on its way", async () => {
     const two = await served({ ATOM_FLOWS: "2", ATOM_FLOW_SECONDS: "5" });
     try {
@@ -561,6 +607,31 @@ describe("flows: the process (F5, F6)", () => {
         await one.atom.stop();
       }
       expect(readdirSync(running)).toEqual(["left-just-now"]);
+      // A link left there long ago goes itself: what it names is not looked at, and stays.
+      const elsewhere = mkdtempSync(join(tmpdir(), "atom-flows-elsewhere-"));
+      try {
+        writeFileSync(join(elsewhere, "kept"), "not Atom's");
+        utimesSync(elsewhere, long, long);
+        symlinkSync(elsewhere, join(running, "a-link"));
+        lutimesSync(join(running, "a-link"), long, long);
+        const again = await served({}, files);
+        await again.atom.stop();
+        expect([readdirSync(running), readdirSync(elsewhere)]).toEqual([["left-just-now"], ["kept"]]);
+        // And where `running` itself is a link, or anything but a folder, Atom does not start: it is not followed.
+        rmSync(running, { recursive: true, force: true });
+        for (const stands of ["a link", "a file"]) {
+          if (stands === "a link") symlinkSync(elsewhere, running);
+          else writeFileSync(running, "");
+          const started = await served({}, files).then(
+            async on => (await on.atom.stop(), "started"),
+            error => (error as AtomError).code,
+          );
+          expect([stands, started, readdirSync(elsewhere)]).toEqual([stands, "settings.invalid", ["kept"]]);
+          rmSync(running, { force: true });
+        }
+      } finally {
+        rmSync(elsewhere, { recursive: true, force: true });
+      }
     } finally {
       rmSync(files, { recursive: true, force: true });
     }
