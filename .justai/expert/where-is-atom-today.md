@@ -95,7 +95,7 @@ queries:
 | 2. API and sign-in (done) | an HTTP surface, sessions, failures with names; several ways to sign in | someone signs in and manages atoms with nothing else installed |
 | 3. Types (done) | a type makes its atoms keep its rules | an atom that breaks them is refused |
 | 4. Registry (done) | publishing and reading versions, keeping their files | the Flownet CLI publishes into Atom |
-| 5. Gateway and hosting (begun) | addresses served by atoms; flows run inside the host, as a worker or as a process; triggers. In three parts: the gateway (hosts, addresses, the files of a version, redirects: designed, `contract/the-gateway.md`), running a flow at an address, triggers | a published flow opens at an address |
+| 5. Gateway and hosting (begun) | addresses served by atoms; flows run inside Atom, as a worker or as a process; triggers. In three parts: the gateway (hosts, addresses, the files of a version, redirects: designed, `contract/the-gateway.md`), running a flow at an address, triggers | a published flow opens at an address |
 | 6. Orchestration | a run of a flow, where it waits and the signal it got, as atoms | a run goes on after a restart |
 | 7. Interface | a shell; the rest is small applications made with Flownet | |
 
