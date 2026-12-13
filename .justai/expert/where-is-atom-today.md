@@ -46,6 +46,9 @@ queries:
   - "Is the record of changes built?"
   - "Can a run of a flow wait for a signal yet?"
   - "Is a run that waits built?"
+  - "Where is Atom going?"
+  - "Will Atoms talk to each other?"
+  - "Is Atom decentralized?"
   - "Is step 6 of Atom done?"
   - "Is step 2 of Atom done?"
   - "Can I publish a version to Atom yet?"
@@ -118,6 +121,15 @@ queries:
 | The shell and its apps: Atom's own page at its origin, and Flownet apps that open atoms of their types, each in a frame of no origin with a token for one atom | designed (`contract/the-shell-and-its-apps.md`, SH1 to SH20); not built |
 | Everything after | not yet |
 
+## Where it goes
+
+Atom is to be a small home cloud OS (`what-is-atom.md`): on top of the system one already has,
+the one place where what a person keeps, the programs that work on it, the apps that open
+it and the sites they serve live, on their own machine first, and anywhere else as well.
+The steps below build it one layer at a time: the store, who asks, types, the registry,
+hosting, orchestration, then the interface that makes it a place a person opens. After
+that, Atoms that speak to each other: a home cloud of many, with no one in the middle.
+
 ## The order
 
 | Step | Gives | Done when |
@@ -129,6 +141,7 @@ queries:
 | 5. Gateway and hosting (done) | addresses served by atoms; flows run by Atom, each file in a process of its own; triggers. In three parts: the gateway (hosts, addresses, the files of a version, redirects: built, `contract/the-gateway.md`), running a flow at an address (built, `contract/the-flows-atom-runs.md`), triggers (a flow run by a time: built, `contract/the-triggers.md`) | a published flow opens at an address |
 | 6. Orchestration (done) | a run of a flow, where it waits and the message it got, as atoms; what changed, kept by the store, and with it a flow run by a change. In three parts: the record of changes (`contract/the-record-of-changes.md`), a flow run by a change (`contract/the-triggers-by-a-change.md`), a run that waits (`contract/the-runs-that-wait.md`) | a run goes on after a restart |
 | 7. Interface (begun) | Atom as a home cloud: the shell, Atom's own page at its origin (Home, Files, what waits), and apps, Flownet apps let open atoms of their types, each in a frame of no origin with a token for the atom it opened. In parts: the shell and its apps (designed, `contract/the-shell-and-its-apps.md`); the screens of the shell; the first start as one program; the shell kept up to date by the record of changes | a person opens Atom, finds what they keep, and opens an atom in the app of its type |
+| 8. Atoms together (not designed) | one Atom speaking to another: sharing a place with someone else's Atom, a message to a run on another Atom, knowing who is who without anyone in the middle; the decentralized home cloud. Infrastructure for identity (decentralized identifiers, as the IOTA Foundation's) is to be looked at when it is designed | two people, each with their own Atom, share a folder |
 
 Beside these, with no fixed place in the order yet:
 
