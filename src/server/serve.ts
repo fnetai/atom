@@ -47,8 +47,8 @@ export interface ServeOptions {
 export interface Hosting {
   /** GW2: whether the start settings let the gateway answer under this name. */
   lets(name: string): boolean;
-  /** The answer to a request under `name`; a failure it throws is answered by its name (W5). */
-  answer(req: Request, name: string): Response | Promise<Response>;
+  /** The answer to a request under `name`; a failure it throws is answered by its name (W5). `hold` keeps the connection for so many seconds while it is made. */
+  answer(req: Request, name: string, hold: (seconds: number) => void): Response | Promise<Response>;
 }
 
 /** A17: the address each request came from, as the server found it. */
@@ -109,7 +109,8 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     if (hosting !== null) {
       // GW3: nothing of the API is there: no route, no other origin answered about (W13).
       try {
-        return await hosting.answer(req, under!);
+        // F10: the server ends a request that takes more than ten seconds unless it is told how long this one may take.
+        return await hosting.answer(req, under!, seconds => server?.timeout(req, seconds));
       } catch (error) {
         return failed(error);
       }
@@ -427,6 +428,12 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "address.unknown": 404,
   "range.unsatisfiable": 416,
   "flow.unfit": 400,
+  "flow.unloadable": 502,
+  "flow.failed": 502,
+  // F9: answered with the status the flow's failure says, one of six; this is the one of the name alone.
+  "flow.refused": 422,
+  "flow.timeout": 504,
+  "flow.busy": 429,
   "store.busy": 503,
   "store.too_new": 503,
   "store.closed": 503,

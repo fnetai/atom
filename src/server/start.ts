@@ -23,7 +23,9 @@ import { namesOf } from "./gateway/names";
 import type { Gateway } from "./gateway/written";
 import { hostingOf } from "./gateway/answers";
 import { gatewayRoutes } from "./gateway/routes";
+import { LOOK_MS, openFlows, READY_MS, type Flows } from "./flows/pool";
 import { flowRoutes } from "./flows/routes";
+import { stillRuns } from "./gateway/flow";
 import { proven } from "./yours/proof";
 import { AT_ONCE, KEEP_MINUTES, openUnpacked, type Unpacked } from "./gateway/unpacked";
 
@@ -45,6 +47,8 @@ export interface Started extends Serving {
   archives: Archives;
   /** GW12: what the gateway has unpacked of them. */
   unpacked: Unpacked;
+  /** F5: the processes of the flows Atom runs, for tests to look at. */
+  flows: Flows;
 }
 
 /**
@@ -56,6 +60,8 @@ export interface StartOptions extends ServeOptions {
   askedBy?: (req: Request) => Asker;
   /** For tests: who asks a request under a host of the gateway, in place of its token or the guest. Nothing else sets it. */
   askedOnHost?: (req: Request) => Asker;
+  /** For tests: the time as the flows' processes are held to it (F6, F11), and how long one has to load (F6). */
+  flows?: { now?: () => number; readyMs?: number };
   /** A38: whether Atom's output is a terminal, where the setup code is said; its own stdout's when not said. */
   terminal?: boolean;
 }
@@ -99,6 +105,18 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       now: () => Date.now(),
     };
     tidy(kernel, archives.files, archives.now(), archives.uploadMs);
+    // F5, F6: the processes of the flows Atom runs: in `running`, beside what is unpacked; looked at every ten seconds.
+    const flows = openFlows({
+      most: settings.flows,
+      seconds: settings.flowSeconds,
+      folder: settings.files,
+      unpacked,
+      still: (entry, version, digest, file) => kernel.reading(() => stillRuns(kernel, entry, version, digest, file)),
+      readyMs: options.flows?.readyMs ?? READY_MS,
+      now: options.flows?.now ?? (() => Date.now()),
+    });
+    const looking = setInterval(() => flows.look(), LOOK_MS);
+    looking.unref();
     // GW2: the names the gateway may answer, and never one of Atom's own.
     const gateway: Gateway = { names: namesOf(settings.gatewayHosts, ownNames(settings)) };
     const routes = merged(
@@ -107,12 +125,12 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       signInRoutes(gate, asking),
       yourRoutes(gate),
       registryRoutes(kernel, asking, archives, (req, asker) => guarded(gate, req, asker)),
-      gatewayRoutes(kernel, asking, unpacked),
+      gatewayRoutes(kernel, asking, unpacked, flows),
       flowRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
       options.routes ?? {},
     );
     // GW3, GW7: a request under a host of the gateway is asked by its token or by the guest: its cookie is not read.
-    const hosting = hostingOf({ kernel, names: gateway.names, asking: options.askedOnHost ?? ((req: Request) => askerOnHost(gate, req)), unpacked });
+    const hosting = hostingOf({ kernel, names: gateway.names, asking: options.askedOnHost ?? ((req: Request) => askerOnHost(gate, req)), unpacked, flows, flowSeconds: settings.flowSeconds, tls: settings.tls !== null });
     const serving = serve(kernel, settings, log, { routes, cookie: () => gate.cookie, gateway: hosting });
     gate.origin = serving.origin;
     gate.cookie = cookieNameOf(serving.origin);
@@ -122,6 +140,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       setupCodeFor(gate, settings.store, log, options.terminal ?? Boolean(process.stdout.isTTY), settings.recover);
     } catch (error) {
       await serving.stop();
+      clearInterval(looking);
       throw error;
     }
     return {
@@ -132,8 +151,12 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       gate,
       archives,
       unpacked,
+      flows,
       async stop() {
         await serving.stop();
+        // F6: when Atom stops, every process is ended.
+        clearInterval(looking);
+        await flows.stop();
         kernel.close();
       },
     };

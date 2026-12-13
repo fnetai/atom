@@ -1,0 +1,363 @@
+// F5, F6, F10 to F12: the processes of flows Atom keeps. A file that may run has one process,
+// started when it is first asked for and shared by the addresses that run flows of it. A
+// process is ended whole, and when it is not needed; it has so many runs on their way, and
+// is not started without end; and of a process Atom takes only what its caller writes.
+
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, utimesSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AtomError, type Id, type JsonObject } from "../../../contract/model";
+import type { Unpacked } from "../gateway/unpacked";
+import { startProcess, type Process } from "./process";
+
+/** F11: the runs a process has on their way at once. */
+export const RUNS_AT_ONCE = 16;
+/** F6: how long a process has to say that it loaded the file. */
+export const READY_MS = 10_000;
+/** F6: a process that no run was asked of for so long is ended. */
+export const IDLE_MS = 5 * 60_000;
+/** F10: how long after it was told to stop a run has to have ended. */
+export const STOP_MS = 1000;
+/** F11: so many ends of its own within so long, and a process is not started again for as long. */
+export const ENDS = 3;
+export const ENDS_MS = 60_000;
+/** F5: what a crash left in `running` for so long goes when Atom starts. */
+export const LEFT_MS = 60 * 60_000;
+/** F6: how often Atom looks at its processes. */
+export const LOOK_MS = 10_000;
+/** F9: the longest value, as JSON writes it, in bytes. */
+export const LONGEST = 1024 * 1024;
+/** F9: the statuses a flow's failure may say for itself, and the names it may have. */
+export const REFUSED = [400, 403, 404, 409, 410, 422] as const;
+const NAME = /^[a-z0-9._-]{1,64}$/;
+
+/** What a run came to. */
+export type Outcome =
+  | { kind: "value"; text: string }
+  | { kind: "nothing" }
+  | { kind: "refused"; status: number; name?: string }
+  | { kind: "failed" }
+  /** The file has no flow of the name asked. */
+  | { kind: "unknown" }
+  /** The file did not load, or its process is not started again yet. */
+  | { kind: "unloadable" }
+  | { kind: "busy" }
+  | { kind: "timeout" }
+  /** GW12: the archive cannot be unpacked now, or went. */
+  | { kind: "files.busy"; retry: string }
+  | { kind: "files.no_space" }
+  | { kind: "gone" };
+
+/** What is to run: the archive and its file (F4), whose it is counted as (GW12), and the version that said so. */
+export interface Asked {
+  digest: string;
+  file: string;
+  scope: string;
+  entry: Id;
+  version: string;
+}
+
+/** F7: one run: the flow, its params, and what the request said. */
+export interface Call {
+  flow: string;
+  params: JsonObject;
+  request: { method: string; path: string[]; query: Record<string, string> };
+}
+
+export interface Keeping {
+  /** F6: how many processes are kept. */
+  most: number;
+  /** F6: how long a process has to say that it loaded the file, in milliseconds. */
+  readyMs: number;
+  /** F10: how long a run may take, in seconds. */
+  seconds: number;
+  /** F5: the folder of the archives, in which `running` lies; none for a store in memory. */
+  folder: string | null;
+  unpacked: Unpacked;
+  /** F6: whether a version that may run still says this archive and this file. */
+  still(entry: Id, version: string, digest: string, file: string): boolean;
+  now(): number;
+}
+
+export interface Flows {
+  /** F7: runs a flow once, in the process of its file, started when there is none. */
+  run(asked: Asked, call: Call): Promise<Outcome>;
+  /** F11: whether the process of this file is not started again yet. */
+  held(asked: Pick<Asked, "digest" | "file">): boolean;
+  /** F6: a look at the processes: those not asked for long, and those no version says any more, are ended. */
+  look(): void;
+  /** How many processes there are. */
+  size(): number;
+  /** F6: Atom stops: every process is ended. */
+  stop(): Promise<void>;
+}
+
+interface Kept {
+  key: string;
+  digest: string;
+  file: string;
+  process: Process | null;
+  /** Whether it loaded the file, or what came of unpacking it. */
+  loaded: Promise<"ready" | Outcome>;
+  /** Whether it said that it loaded. */
+  said: boolean;
+  /** The requests that wait for it to load. */
+  waiting: number;
+  /** The runs on their way: how each is answered, or nothing when its time passed (F10). */
+  runs: Map<number, ((outcome: Outcome) => void) | null>;
+  /** When a run was last asked of it. */
+  asked: number;
+  /** The versions whose `runs` it was started and asked for. */
+  sources: Map<string, { entry: Id; version: string }>;
+  /** Atom ended it itself (F6, F10): not counted (F11). */
+  byAtom: boolean;
+  ended: boolean;
+}
+
+const keyOf = (asked: Pick<Asked, "digest" | "file">): string => `${asked.digest} ${asked.file}`;
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** F12: a message as Atom's caller writes one of a run: its id and what it came to; anything else is none. */
+export function answerOf(message: unknown): { id: number; outcome: Outcome } | null {
+  if (!isObject(message) || !Number.isSafeInteger(message.id)) return null;
+  const id = message.id as number;
+  const keys = Object.keys(message).sort().join(" ");
+  if (message.kind === "nothing" || message.kind === "failed" || message.kind === "unknown") return keys === "id kind" ? { id, outcome: { kind: message.kind } } : null;
+  if (message.kind === "value") return keys === "id kind text" && typeof message.text === "string" && Buffer.byteLength(message.text) <= LONGEST ? { id, outcome: { kind: "value", text: message.text } } : null;
+  if (message.kind !== "refused" || !(REFUSED as readonly unknown[]).includes(message.status)) return null;
+  const status = message.status as number;
+  if (keys === "id kind status") return { id, outcome: { kind: "refused", status } };
+  return keys === "id kind name status" && typeof message.name === "string" && NAME.test(message.name) ? { id, outcome: { kind: "refused", status, name: message.name } } : null;
+}
+
+/** F5: what a crash left in `running` for more than an hour goes; a folder a process lives in is touched at every look. */
+function swept(running: string, now: number): void {
+  let names: string[];
+  try {
+    names = readdirSync(running);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    try {
+      if (now - statSync(join(running, name)).mtimeMs > LEFT_MS) rmSync(join(running, name), { recursive: true, force: true });
+    } catch {
+      // Another Atom on the same store took it away meanwhile.
+    }
+  }
+}
+
+export function openFlows(at: Keeping): Flows {
+  const kept = new Map<string, Kept>();
+  /** F11: until when a file's process is not started again, and when its processes ended by themselves. */
+  const heldUntil = new Map<string, number>();
+  const ends = new Map<string, number[]>();
+  let ids = 0;
+  let root: string | null = null;
+  let made: string | null = null;
+  if (at.folder !== null) swept(join(at.folder, "running"), at.now());
+
+  /** F5: `running`, in the folder of the archives; for a store in memory, a folder of the system's own for such things. */
+  function rootOf(): string {
+    if (root !== null) return root;
+    if (at.folder === null) root = made = realpathSync(mkdtempSync(join(tmpdir(), "atom-running-")));
+    else {
+      mkdirSync(join(at.folder, "running"), { recursive: true, mode: 0o700 });
+      // As it is named when all that links to it is followed: a process says where it is so. Only the account opens it, whoever made it.
+      root = realpathSync(join(at.folder, "running"));
+      chmodSync(root, 0o700);
+    }
+    return root;
+  }
+
+  const forget = (one: Kept): void => {
+    if (kept.get(one.key) === one) kept.delete(one.key);
+  };
+
+  /** F6: ended by Atom itself: its group, and its place given up at once. */
+  function end(one: Kept): void {
+    one.byAtom = true;
+    one.ended = true;
+    forget(one);
+    one.process?.end();
+  }
+
+  /** F11: it ended: the runs on their way in it failed, and an end of its own is counted. */
+  function exited(one: Kept): void {
+    one.ended = true;
+    forget(one);
+    for (const answer of one.runs.values()) answer?.({ kind: "failed" });
+    one.runs.clear();
+    // A process Atom ended itself is not counted; one that never loaded is held by what found that (F6).
+    if (one.byAtom || !one.said) return;
+    const now = at.now();
+    const recent = [...(ends.get(one.key) ?? []), now].filter(when => now - when < ENDS_MS);
+    ends.set(one.key, recent);
+    if (recent.length >= ENDS) heldUntil.set(one.key, now + ENDS_MS);
+  }
+
+  /** F12: what is no message of the caller's ends the process, counted as one that ended by itself. */
+  function heard(one: Kept, message: unknown): void {
+    const answer = answerOf(message);
+    if (answer === null) {
+      one.ended = true;
+      forget(one);
+      one.process?.end();
+      return;
+    }
+    // An answer to no run that is on its way is thrown away.
+    if (!one.runs.has(answer.id)) return;
+    const settle = one.runs.get(answer.id);
+    one.runs.delete(answer.id);
+    settle?.(answer.outcome);
+  }
+
+  /** F5, F6: the file out of its archive (GW12), a process started with it, and its word that it loaded, within ten seconds. */
+  async function load(one: Kept, asked: Asked): Promise<"ready" | Outcome> {
+    let code: Uint8Array;
+    try {
+      const opened = await at.unpacked.of(asked.digest, asked.scope);
+      const place = opened.files.get(asked.file);
+      // F3 saw the file when it was let run: an archive that has it no more is no file to load.
+      if (place === undefined) throw new AtomError("address.unknown");
+      const part = opened.part(place);
+      code = part instanceof Uint8Array ? part : new Uint8Array(await part.arrayBuffer());
+    } catch (error) {
+      forget(one);
+      one.ended = true;
+      if (error instanceof AtomError && error.code === "files.busy") return { kind: "files.busy", retry: error.about ?? "1" };
+      if (error instanceof AtomError && error.code === "files.no_space") return { kind: "files.no_space" };
+      if (error instanceof AtomError && error.code === "address.unknown") return { kind: "gone" };
+      throw error;
+    }
+    // Ended while its file was read (Atom stops, its version runs no more): nothing is started.
+    if (one.ended) return { kind: "failed" };
+    let say: (loaded: boolean) => void = () => {};
+    const loaded = new Promise<boolean>(resolve => (say = resolve));
+    try {
+      one.process = startProcess(join(rootOf(), crypto.randomUUID()), code, {
+        message(message) {
+          // What it says after it was ended is heard no more: its word that it loaded neither.
+          if (one.ended) return;
+          if (one.said) heard(one, message);
+          else if (isObject(message) && message.ready === true && Object.keys(message).length === 1) {
+            one.said = true;
+            say(true);
+          } else heard(one, null);
+        },
+        exit() {
+          say(false);
+          exited(one);
+        },
+      });
+    } catch (error) {
+      // F14: a process that cannot be started at all is a failure of Atom's own.
+      forget(one);
+      one.ended = true;
+      throw error;
+    }
+    const late = setTimeout(() => say(false), at.readyMs);
+    const ready = await loaded;
+    clearTimeout(late);
+    if (ready) return "ready";
+    // F6, F11: it did not say in time that it loaded, or ended first: not started again for a minute.
+    heldUntil.set(one.key, at.now() + ENDS_MS);
+    end(one);
+    return { kind: "unloadable" };
+  }
+
+  function begin(asked: Asked): Kept {
+    const one: Kept = { key: keyOf(asked), digest: asked.digest, file: asked.file, process: null, loaded: Promise.resolve("ready"), said: false, waiting: 0, runs: new Map(), asked: at.now(), sources: new Map(), byAtom: false, ended: false };
+    kept.set(one.key, one);
+    one.loaded = load(one, asked);
+    // Who waits for it hears what came of it; nobody waiting is no failure left unheard.
+    one.loaded.catch(() => {});
+    return one;
+  }
+
+  /** F10: the run is sent, and has its time. */
+  function sent(one: Kept, call: Call): Promise<Outcome> {
+    const id = ++ids;
+    return new Promise<Outcome>(resolve => {
+      const late = setTimeout(() => {
+        if (!one.runs.has(id)) return;
+        // Its time is over: the request is answered, whatever the run returns after, and the run is told to stop.
+        one.runs.set(id, null);
+        resolve({ kind: "timeout" });
+        one.process!.send({ stop: id });
+        // A second later a run that has not ended ends with its process, and with every run on its way in it.
+        setTimeout(() => {
+          if (one.runs.has(id)) end(one);
+        }, STOP_MS);
+      }, at.seconds * 1000);
+      one.runs.set(id, outcome => {
+        clearTimeout(late);
+        resolve(outcome);
+      });
+      one.process!.send({ id, flow: call.flow, params: call.params, request: call.request });
+    });
+  }
+
+  return {
+    async run(asked, call) {
+      const key = keyOf(asked);
+      if ((heldUntil.get(key) ?? 0) > at.now()) return { kind: "unloadable" };
+      let one = kept.get(key);
+      if (one === undefined) {
+        if (kept.size >= at.most) {
+          // F6: one more takes the place of the one asked longest ago that has no run on its way.
+          const idle = [...kept.values()].filter(other => other.runs.size === 0 && other.waiting === 0).sort((a, b) => a.asked - b.asked)[0];
+          if (idle === undefined) return { kind: "busy" };
+          end(idle);
+        }
+        one = begin(asked);
+      }
+      // F11: sixteen at once, those that wait for it to load among them.
+      if (one.runs.size + one.waiting >= RUNS_AT_ONCE) return { kind: "busy" };
+      one.asked = at.now();
+      one.sources.set(`${asked.entry} ${asked.version}`, { entry: asked.entry, version: asked.version });
+      one.waiting++;
+      let loaded: "ready" | Outcome;
+      try {
+        loaded = await one.loaded;
+      } finally {
+        one.waiting--;
+      }
+      if (loaded !== "ready") return loaded;
+      // It ended between its loading and this run (it was ended, or ended by itself).
+      if (one.ended) return { kind: "failed" };
+      return sent(one, call);
+    },
+    held: asked => (heldUntil.get(keyOf(asked)) ?? 0) > at.now(),
+    look() {
+      const now = at.now();
+      for (const one of [...kept.values()]) {
+        if (one.process === null) continue;
+        if (one.runs.size === 0 && one.waiting === 0 && now - one.asked >= IDLE_MS) {
+          end(one);
+          continue;
+        }
+        // F6: no version that may run says its archive and its file any more.
+        for (const [name, source] of one.sources) if (!at.still(source.entry, source.version, one.digest, one.file)) one.sources.delete(name);
+        if (one.sources.size === 0) {
+          end(one);
+          continue;
+        }
+        // F5: a folder a process lives in is no leftover of a crash.
+        try {
+          utimesSync(one.process.folder, new Date(now), new Date(now));
+        } catch {
+          // It went with its process meanwhile.
+        }
+      }
+    },
+    size: () => kept.size,
+    async stop() {
+      const all = [...kept.values()];
+      for (const one of all) end(one);
+      await Promise.all(all.map(one => one.process?.ended));
+      if (made !== null) rmSync(made, { recursive: true, force: true });
+      root = made = null;
+    },
+  };
+}

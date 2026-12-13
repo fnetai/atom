@@ -12,6 +12,7 @@ import { ranBy } from "./flow";
 import { isHostName } from "./names";
 import { gatewayOf, OPEN } from "./places";
 import { servesOf } from "./serves";
+import type { Flows } from "../flows/pool";
 import type { Unpacked } from "./unpacked";
 import { deepest, hostNamed, partsOf } from "./walk";
 
@@ -27,11 +28,11 @@ function placeOf(at: string | null): { name: string; parts: string[] } {
 }
 
 /** `GET /api/v1/gateway/served?at=<host and path>`. */
-export function served(kernel: Kernel, askerOf: AskerOf, unpacked: Unpacked): Handler {
+export function served(kernel: Kernel, askerOf: AskerOf, unpacked: Unpacked, flows: Flows): Handler {
   return req => {
     const asker = askerOf(req);
     const place = placeOf(new URL(req.url).searchParams.get("at"));
-    return kernel.reading(() => answer(saidOf(kernel, asker, unpacked, place)));
+    return kernel.reading(() => answer(saidOf(kernel, asker, unpacked, flows, place)));
   };
 }
 
@@ -40,7 +41,7 @@ export function served(kernel: Kernel, askerOf: AskerOf, unpacked: Unpacked): Ha
  * may not be got is passed over as if it were not there. As many are asked as of a request
  * under a host (GW4), and as much of what is not there as of what may not be got.
  */
-function saidOf(kernel: Kernel, asker: Asker, unpacked: Unpacked, place: { name: string; parts: string[] }): Record<string, unknown> {
+function saidOf(kernel: Kernel, asker: Asker, unpacked: Unpacked, flows: Flows, place: { name: string; parts: string[] }): Record<string, unknown> {
   const got = (atom: Atom): boolean => readable(kernel, asker, atom) !== null;
   const gateway = gatewayOf(kernel);
   const found = gateway === null ? null : deepest(kernel, gateway, hostNamed(kernel, place.name), place.parts, got);
@@ -58,6 +59,8 @@ function saidOf(kernel: Kernel, asker: Asker, unpacked: Unpacked, place: { name:
     const ran = ranBy(kernel, atom, serves);
     // Why is said to who may get the entry: it tells of the entry's versions and of what was let run of them.
     if ("nothing" in ran) return { ...said, nothing: gets ? ran.nothing : "entry" };
+    // F11: a file whose process is not started again yet, for as long as that holds.
+    if (flows.held(ran)) return { ...said, nothing: gets ? "unloadable" : "entry" };
     return gets ? { ...said, version: ran.version, flow: ran.flow } : said;
   }
   const given = givenBy(kernel, atom, serves);
