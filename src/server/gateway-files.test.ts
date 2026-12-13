@@ -713,7 +713,8 @@ describe("server: the gateway serves files", () => {
       const olderName = readdirSync(unpacked).find(name => name.startsWith(older))!;
       const ago = new Date(Date.now() - 60_000);
       utimesSync(join(unpacked, olderName), ago, ago);
-      openUnpacked(archives, folder, { ...limits, all: opened.size + 6000 });
+      // What comes to the limit exactly is kept: 5,632 bytes is what the older one unpacks to.
+      openUnpacked(archives, folder, { ...limits, all: opened.size + 5632 });
       expect(readdirSync(unpacked).sort()).toEqual(["making-on-its-way", olderName, its.split("/").at(-1)!].sort());
       openUnpacked(archives, folder, { ...limits, all: opened.size + 100 });
       expect(readdirSync(unpacked).sort()).toEqual(["making-on-its-way", its.split("/").at(-1)!].sort());
