@@ -19,6 +19,11 @@ summary: |
 queries:
   # Questions
   - "How is Atom built as one program?"
+  - "How is the shell built?"
+  - "Where do I add a view to the shell?"
+  - "JSX in Atom"
+  - "src/shell/views"
+  - "bun check -p src/shell"
   - "What is Atom's interface?"
   - "What is the shell of Atom?"
   - "Is Atom's interface built?"
@@ -94,7 +99,7 @@ before an app does it for them, for a **place**: an atom and what lies below it.
 | | Why |
 | --- | --- |
 | **Atom is a home cloud, and the shell is its face.** | What a person keeps, what waits for them, the sites they serve and the apps that open their atoms are one place, theirs, on their own machine or wherever they put it. The shell is that place, served by Atom itself: Atom works with no app at all, and an app is what Atom opens, not what Atom is. |
-| **The shell is Atom's own, small and fast.** | It is a few files in Atom (Bun's own bundler at release, no framework, nothing fetched from elsewhere): what a person meets first is not slowed by what they never use, and nothing of it depends on a package that may change. It speaks the API every program speaks: it is a client of Atom, with no door of its own. |
+| **The shell is Atom's own, small and fast.** | It is a few files in Atom, built by Bun's own bundler from modules of TypeScript and JSX, one for each view with its stylesheet beside it, on a JSX of Atom's own of some thirty lines of code (no framework, nothing fetched from elsewhere): what a person meets first is not slowed by what they never use, and nothing of it depends on a package that may change. It speaks the API every program speaks: it is a client of Atom, with no door of its own. |
 | **An app is a Flownet app, as the CLI builds one.** | The Flownet CLI builds a project's page as a module (`dist/app/esm/index.js`) whose `createApp({ container })` gives a `run(props)`; what it opened, and how it may reach Atom, come in `props` as the params of its flow. Atom takes that shape and adds nothing to the flow language. |
 | **What a version asks and what an administrator grants are two things.** | The version says which types it can open and what it would do (`doc.app`); an administrator says which of those it does here, as `runs` is said beside what the version holds (F2). What a publisher writes means nothing by itself: code the registry holds is not run with anyone's power until an administrator says so, with proof. |
 | **An app runs with no origin, and holds a token, not a session.** | An app is code of someone else's. In a frame that the browser gives no origin (`sandbox` without `allow-same-origin`), it reads no cookie of Atom's, no storage of the shell's, and nothing of the page around it; what it asks of Atom it asks with a token, which reaches the place it opened and does no more than it was granted and the user may do (A33). The API answers a page of no origin for such a token alone: never for the guest, so that no page elsewhere reads, through a visitor's browser, what an Atom on their home network shows the guest. |
@@ -108,7 +113,7 @@ before an app does it for them, for a **place**: an atom and what lies below it.
 
 | Rule | |
 | --- | --- |
-| SH1 | **The shell is Atom's own page at its origin.** At Atom's own names, a path that is `/api` or begins `/api/`, and `/health`, are the API's, as before (W10). Under `/shell/` are the shell's files, under names that hold their digest, answered with `Cache-Control: public, max-age=31536000, immutable`; a name there that is none of them is `404 path.unknown`. Any other path answers a `GET` or a `HEAD` with the shell's page (`text/html`, `Cache-Control: no-cache`), whatever `Accept` says, and another method with `405 method.unknown` (`Allow: GET, HEAD`). The page and its files are in Atom, as its caller is (F5): built when Atom is, not read from the store or the registry. Nothing of it is answered under a host of the gateway (GW3). |
+| SH1 | **The shell is Atom's own page at its origin.** At Atom's own names, a path that is `/api` or begins `/api/`, and `/health`, are the API's, as before (W10). The shell's files, its script, its stylesheet and its pictures, are at Atom's root under the names Bun's bundler gave them, each of which holds a digest of what it holds (`/chunk-<digest>.js`, `/atom-mark-<digest>.svg`), so that a file whose content changed has another name, answered to a `GET` or a `HEAD` with `Cache-Control: public, max-age=31536000, immutable` and no policy of their own (SH3 is the page's) but for a picture, which, opened by itself, is answered as an app's icon is, `sandbox; default-src 'none'; style-src 'unsafe-inline'` (SH7). Run from its code and built as one program, Atom may name them differently, and run from its code, from one folder it is started in to another: the page names the files it has. Any other path answers a `GET` or a `HEAD` with the shell's page (`text/html`, `Cache-Control: no-cache`), whatever `Accept` says, and every path of the shell answers another method with `405 method.unknown` (`Allow: GET, HEAD`). The page and its files are in Atom, as its caller is (F5): built by Bun's bundler from `src/shell/` when Atom is built as one program (SH21), or when Atom starts from its code, and not read from the store or the registry. Nothing of it is answered under a host of the gateway (GW3). |
 | SH2 | **The shell is a client of the API.** It asks Atom only what any program may, with the session of who signed in (W10, W11) and the guard a change carries; the requests it alone makes are those of SH10 and SH15, which are the API's too. Who has not signed in sees the shell's way to sign in (A1 to A28), and nothing else. |
 | SH3 | **The shell keeps to itself.** Its page says `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`, with `nosniff` and `Referrer-Policy: no-referrer`: it runs no script but its own files, is framed by nobody, and frames only Atom's own addresses (SH8). What an app says of itself (its name, its words) is shown as text, and its icon as an `<img>` alone. |
 | SH4 | **What the shell costs is bounded.** Its page and the files it needs to show Home are at most 150 KiB as they are sent; it asks Atom at most four requests before Home is shown; a list it shows is read a page at a time (H15). How fast it is shown is to be measured as the kernel is (`how-is-the-kernel-made.md`); it is not yet. |
@@ -196,8 +201,16 @@ entry for the names that begin `app:`: a home cloud has few entries), `mark.ts` 
 kept as a token of the user that says `app`, `place` and `session`, and its frame's key, an
 atom `frame/<digest>` beside it), `consent.ts` and `mine.ts` (consents and choices),
 `frames.ts` and `frame-script.ts` (the frame page, its script and the app's files).
-`src/server/shell/files.ts` and `src/shell/` (the page, its stylesheet, its script, taken
-into Atom when it is built). The seed is taken in the same way, as text (`start.ts`,
+`src/shell/`: the page (`index.html`), `main.tsx` (which view is drawn), `jsx.ts` (Atom's
+JSX: an element of the DOM for each tag, text always as text), `api.ts` (the API, with the
+guard), `state.ts`, and a module for each view under `views/` with its stylesheet beside it
+(`sign-in`, `places`, `home`, `files`, `inspector`, `open`, `app-view`): a new view is a
+module there, with its stylesheet imported by it, drawn where `main.tsx` chooses it; its own
+`tsconfig.json` says the DOM and the JSX, and `bun run typecheck` checks it as a project of
+its own. `src/server/shell/files.ts` imports the page: built as one program, the import is
+the list of what Bun's bundler made of it, inside the program; run from its code, Atom has
+Bun build the page once when it starts (a few milliseconds), as `SHELL_BUILD` says. Atom answers those files
+itself, rather than by Bun.serve's routes for a page, which answer whatever the `Host`. The seed is taken in as text (`start.ts`,
 `snapshotOf` in `contract/snapshot.ts`), so that one program holds all it reads. `serve.ts` answers a page of no origin, the frame's paths and
 the shell's. A version taken back, withdrawn or no longer let open atoms forgets its
 consents by reading every user's `apps` in the transaction that marks it: as many reads as
@@ -209,7 +222,7 @@ users have signed in, which a home cloud keeps few.
 
 | Rule | The test shows |
 | --- | --- |
-| SH1, SH3, SH4 | the page for any path that is not the API's, whatever `Accept` says, with its policy; the API's paths `404`; `405` for another method; the files under their digests, kept for good; what Home needs at most 150 KiB |
+| SH1, SH3, SH4 | the page for any path that is not the API's, whatever `Accept` says, with its policy; the API's paths `404`; `405` for another method; the script, the stylesheet and the icons under the bundler's names, kept for good, with no policy of their own but a picture's sandbox; a file's name the same for the same content built in one place and another when it changes (a page built twice); a name that is none of them, or one below Atom's root, the page; what Home needs at most 150 KiB |
 | SH5, SH6, SH19 | each shape `doc.app` refuses, by field; letting by an administrator, with `app.grant` on a token; what is let among what the version says; a version that says no app; an archive without the entry; the mark, and taking it back |
 | SH7, SH12 | the list to who signed in; the nearest type first, the administrator's choice, the one let first; a choice taken from another app; a version taken back; an atom not got, or secret, `404`; the icon as a picture alone |
 | SH8, SH9, SH11 | the frame page and its policy, the script after the element, the module to a page of no origin with `ACAO: *`, an unknown key and file `404`, the frame script from no origin |
@@ -220,6 +233,8 @@ users have signed in, which a home cloud keeps few.
 | SH13 | consent asked again when the mark is said again with more |
 | SH15, SH16 | the user's choice first; its refusals; the user's own taking back; a consent whose place is gone; taking the app back, or its version, ends its token and its frame and forgets every choice and consent; the user's ways show none of it; `frame/` refused as a urn |
 | SH21 | the program built, started in a folder that holds only a `.env` that would stop it and a `bunfig.toml` that would run a file of the folder before it, with nothing of the repository's environment, no `bun` on its path among it: neither read; the seed loaded, `/health`, the shell and each of its files answered; the program started as a flow's process is, as `bun`, running a file it is given; a version published to it, let run and given an address, asked as a visitor asks: its flow answers from a process that is the program |
+
+Tried again on 2026-12-13 after the shell was rebuilt as modules on Bun's bundler, the same way, from its code and as one program: signing in, Home, Files, the inspector, and the folder opened in the app, which read it with its token.
 
 Tried in a browser on 2026-12-13 (a Chrome with no window, driven over its debugging
 protocol, against a try Atom): signed in through the shell, went through Files to a folder,

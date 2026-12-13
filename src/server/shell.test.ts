@@ -1,10 +1,13 @@
 // SH1, SH3, SH4 (the-shell-and-its-apps.md): the shell is Atom's own page at its origin, its
-// files under names that hold their digest, keeping to itself, and small.
+// files under the names Bun's bundler gave them, keeping to itself, and small.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
-import { SHELL_POLICY } from "./shell/files";
+import { SHELL_BUILD, SHELL_POLICY } from "./shell/files";
 import { start, type Started } from "./start";
 
 const log: Log = { info: () => {}, error: () => {} };
@@ -46,21 +49,53 @@ describe("the shell (SH1, SH3, SH4)", () => {
     expect([head.status, await head.text(), head.headers.get("content-length")]).toEqual([200, "", String(Buffer.byteLength(await (await get("/")).text()))]);
   });
 
-  test("SH1 SH4 the shell's files are under their digests, kept for good, and what Home needs is at most 150 KiB", async () => {
+  test("SH1 SH4 the shell's files are under the names the bundler gave them, kept for good, and what Home needs is at most 150 KiB", async () => {
     const page = await (await get("/")).text();
-    const names = [...page.matchAll(/\/shell\/([a-z0-9-]+\.[0-9a-f]{16}\.[a-z]+)/g)].map(found => found[1]!);
-    expect(names.length).toBeGreaterThanOrEqual(4);
+    const names = [...page.matchAll(/(?:href|src)="\/([a-z0-9-]+-[a-z0-9]{8}\.[a-z0-9]+)"/g)].map(found => found[1]!);
+    // The script, the stylesheet and the icons.
+    expect(names.filter(name => name.endsWith(".js")).length).toBe(1);
+    expect(names.filter(name => name.endsWith(".css")).length).toBe(1);
+    expect(names.length).toBeGreaterThanOrEqual(5);
     let sent = Buffer.byteLength(page);
     for (const name of new Set(names)) {
-      const file = await get(`/shell/${name}`);
+      const file = await get(`/${name}`);
       expect([name, file.status, file.headers.get("cache-control"), file.headers.get("x-content-type-options")]).toEqual([name, 200, "public, max-age=31536000, immutable", "nosniff"]);
+      // A script or a stylesheet has no policy of its own; a picture opened by itself runs nothing.
+      expect(file.headers.get("content-security-policy")).toBe(file.headers.get("content-type")!.startsWith("image/") ? "sandbox; default-src 'none'; style-src 'unsafe-inline'" : null);
       const body = new Uint8Array(await file.arrayBuffer());
-      // The name holds the digest of what is answered under it.
-      expect(name).toContain(`.${new Bun.CryptoHasher("sha256").update(body).digest("hex").slice(0, 16)}.`);
-      if (name.endsWith(".mjs") || name.endsWith(".css")) sent += body.byteLength;
+      expect(body.byteLength).toBeGreaterThan(0);
+      if (name.endsWith(".js")) expect(file.headers.get("content-type")).toBe("text/javascript;charset=utf-8");
+      if (name.endsWith(".js") || name.endsWith(".css")) sent += body.byteLength;
     }
     expect(sent).toBeLessThanOrEqual(150 * 1024);
-    expect((await get("/shell/nothing.0000000000000000.mjs")).status).toBe(404);
-    expect((await get(`/shell/${names[0]}`, "POST")).status).toBe(405);
+    // A name that is none of them is a path like any other: the page. A file asked by another method: 405.
+    const none = await get("/chunk-00000000.js");
+    expect([none.status, none.headers.get("content-type"), none.headers.get("cache-control")]).toEqual([200, "text/html; charset=utf-8", "no-cache"]);
+    expect((await get(`/${names[0]}`, "POST")).status).toBe(405);
+    // Under a file's name, a path below it is the page too: a file is only at Atom's root.
+    expect((await get(`/x/${names[0]}`)).headers.get("content-type")).toBe("text/html; charset=utf-8");
+  });
+
+  test("SH1 a file's name changes with what it holds, and is the same for the same content built in one place: what is kept for good is never stale", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "atom-shell-"));
+    try {
+      writeFileSync(join(folder, "index.html"), '<!doctype html><link rel="stylesheet" href="./a.css"><script type="module" src="./a.ts"></script>');
+      const names = async (css: string, script: string) => {
+        writeFileSync(join(folder, "a.css"), css);
+        writeFileSync(join(folder, "a.ts"), script);
+        const made = await Bun.build({ entrypoints: [join(folder, "index.html")], ...SHELL_BUILD });
+        expect(made.success).toBe(true);
+        return made.outputs.map(output => output.path.slice(output.path.lastIndexOf("/") + 1)).filter(name => !name.endsWith(".html")).sort();
+      };
+      const first = await names("body{color:red}", "document.title = 'one';");
+      expect(first.length).toBe(2);
+      expect(await names("body{color:red}", "document.title = 'one';")).toEqual(first);
+      const css = await names("body{color:blue}", "document.title = 'one';");
+      const script = await names("body{color:red}", "document.title = 'two';");
+      expect(css.find(name => name.endsWith(".css"))).not.toBe(first.find(name => name.endsWith(".css")));
+      expect(script.find(name => name.endsWith(".js"))).not.toBe(first.find(name => name.endsWith(".js")));
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 });

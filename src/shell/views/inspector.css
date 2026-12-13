@@ -1,0 +1,10 @@
+.inspector{flex:1 1 340px;max-width:400px;min-width:300px;padding:22px 22px 28px;background:#FBFBFD;border-left:1px solid var(--line);display:flex;flex-direction:column;gap:16px}
+.inspector h1{margin:0;font-size:20px;font-weight:600;letter-spacing:-.015em;word-break:break-word}
+.chip{padding:2px 7px;border-radius:5px;background:#EDEDF0;color:#3A3A3C;font-weight:500;font-size:12px}
+.meta{display:flex;flex-wrap:wrap;gap:6px;align-items:center;color:var(--soft);font-size:12px}
+.tabs{display:flex;padding:2px;border-radius:9px;background:#E8E8ED}
+.tabs button{flex:1;height:28px;border:0;border-radius:7px;background:transparent}
+.tabs button[aria-selected="true"]{background:#fff;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.12)}
+pre.source{margin:0;padding:14px;border-radius:10px;background:var(--ink);color:#F5F5F7;font:12px/1.6 ui-monospace,monospace;white-space:pre-wrap;word-break:break-word}
+.open{display:flex;gap:8px}
+.open .button{flex:1;height:34px}

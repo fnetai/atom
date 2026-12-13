@@ -82,7 +82,7 @@ and on macOS. To run what it runs:
 
 ```sh
 bun install --frozen-lockfile
-bun run typecheck          # bun check
+bun run typecheck          # bun check, then bun check -p src/shell
 bun test
 bun bench/targets.ts 3     # the measurement on a small store: 30,000 atoms
 ```

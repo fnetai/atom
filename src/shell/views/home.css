@@ -1,0 +1,8 @@
+.home{max-width:1080px;margin:0 auto;padding:40px 24px 56px;display:flex;flex-direction:column;gap:32px;width:100%}
+.home h1{margin:0;font-size:30px;font-weight:700;letter-spacing:-.025em}
+.apps{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:18px}
+.app{display:flex;flex-direction:column;align-items:center;gap:8px;border:0;background:transparent}
+.app img,.app .tile{width:64px;height:64px;border-radius:16px;background:var(--blue)}
+.app span{font-size:13px;font-weight:500}
+.card{padding:18px;border-radius:16px;background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.05)}
+.card h2{margin:0 0 8px;font-size:15px}

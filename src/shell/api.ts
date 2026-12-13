@@ -1,0 +1,31 @@
+// SH2: the shell is a client of the API, as any program is: the session's cookie, and the
+// guard on a change (W11).
+
+export interface Answer<T = any> {
+  ok: boolean;
+  status: number;
+  data: T | null;
+}
+
+let guard: string | null = null;
+
+/** The guard of the session, which each change carries; null when nobody signed in. */
+export function keepGuard(value: string | null): void {
+  guard = value;
+}
+
+/** A request of the API: JSON in, JSON out; what is no JSON is null. */
+export async function api<T = any>(path: string, { method = "GET", body }: { method?: string; body?: unknown } = {}): Promise<Answer<T>> {
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers["content-type"] = "application/json";
+  if (method !== "GET" && guard !== null) headers["x-atom-guard"] = guard;
+  const answer = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: "same-origin" });
+  const text = await answer.text();
+  let data: T | null = null;
+  try {
+    data = text === "" ? null : (JSON.parse(text) as T);
+  } catch {
+    data = null;
+  }
+  return { ok: answer.ok, status: answer.status, data };
+}
