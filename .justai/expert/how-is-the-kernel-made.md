@@ -373,6 +373,16 @@ they hold too: read an atom by id 8 µs mean and 15 µs at the 99th; list 100 ch
 the permission check 462 µs and 0.79 ms; move a subtree of 10,205 atoms 50 ms; remove one
 of 10,214 atoms 211 ms; the million made in 16.0 s.
 
+With the record of changes written (2026-12-13, format 3, the same command, the same
+machine, busy with other work) they hold: read an atom by id 6 µs mean and 12 µs at the
+99th; list 100 children with the permission check 395 µs and 0.69 ms; move a subtree of
+10,193 atoms 38 ms (one change, whatever the subtree holds); remove one of 10,199 atoms
+143 ms (one change); the million made in 16.7 s, each with its change and, past the first
+hundred thousand, the taking away of an older one. Creating an atom as a transaction of its
+own took 182 µs in the mean (durability normal; 143 µs in the table above, without the
+record, on a quiet machine). The store is 420 MB, 28 MB more than it was without the
+record; what the hundred thousand changes it keeps take of that was not measured.
+
 What the registry asks of the kernel is not in that command. It was measured once each, when
 it was made (2026-12-12, the same machine): the names of ten thousand children whose docs
 are 20 KB each are read in about a millisecond (H20), where reading the atoms took 53 ms;
