@@ -755,6 +755,72 @@ describe("triggers by a change: a firing (TR19 to TR22)", () => {
     }
   });
 
+  test("TR21 what was forgotten is told though another Atom wrote the trigger's record in between: by what the record says was read", async () => {
+    const one = await served(null, true, { changesKept: 60 });
+    try {
+      const to = notes();
+      const id = await made(one, "tr21-forgot-still", to);
+      await looks(one);
+      order(one);
+      await looks(one);
+      // No look for a while: more than the record keeps, an order early in it that is forgotten and one late that is kept.
+      const early = order(one);
+      for (let n = 0; n < 100; n++) order(one, one.elsewhere);
+      const late = order(one);
+      // Another Atom writes the trigger's record just after this one read the changes, as the end of a run of its own would: the same `after`.
+      const reading = one.kernel.reading.bind(one.kernel);
+      const between = spyOn(one.kernel, "reading").mockImplementationOnce(((work: () => unknown) => {
+        const read = reading(work);
+        const kept = record(one, id)!;
+        one.kernel.update(kept.id, { doc: { ...kept.doc, took: 7 } });
+        return read;
+      }) as never);
+      const runs = noted(to).length;
+      await looks(one);
+      between.mockRestore();
+      // its claim found the record another than it had read: nothing taken at that look
+      expect(noted(to)).toHaveLength(runs);
+      await looks(one);
+      // and at the next it is still told: what the record says was read lies before what the record of changes keeps
+      const run = noted(to).at(-1);
+      expect([run.trigger.missed, run.trigger.changes.map((change: Change) => change.id)]).toEqual([true, [late.id]]);
+      expect(JSON.stringify(noted(to))).not.toContain(early.id);
+    } finally {
+      await one.atom.stop();
+    }
+  });
+
+  test("TR19 TR20 the record of a trigger whose firing is on its way is not written on for what was read without a match, of whichever writing the firing is", async () => {
+    const one = await served(null, true, { changesKept: 60, settings: { ATOM_FLOW_SECONDS: "10" } });
+    try {
+      const to = notes();
+      const waits = { flow: "wait", params: { to, ms: 900 } };
+      const id = await made(one, "tr19-quiet", to, {}, {}, waits);
+      await looks(one);
+      order(one);
+      ahead += APART_MS;
+      const first = one.atom.follows.look();
+      await Bun.sleep(150);
+      expect(record(one, id)!.doc.came).toBe("running");
+      // written again while it runs; then more than half of what the record keeps is read for the new writing, and none matches
+      expect((await ask(one, "PATCH", `${A}/${id}`, { as: one.root, body: { doc: doc(one, "tr19-quiet", to, { kinds: ["created"] }, {}, waits) } })).status).toBe(200);
+      for (let n = 0; n < 40; n++) order(one, one.elsewhere);
+      await looks(one, 2 * APART_MS);
+      // the firing is the record's to say still
+      expect(record(one, id)!.doc).toMatchObject({ came: "running", of: 1 });
+      order(one);
+      await looks(one, 2 * APART_MS);
+      // one firing on its way: the new writing's waits for it
+      expect(noted(to)).toHaveLength(1);
+      await first;
+      expect(record(one, id)!.doc.came).toBe("returned");
+      await looks(one, 0);
+      expect(noted(to).map(run => run.trigger.changes.length)).toEqual([1, 1]);
+    } finally {
+      await one.atom.stop();
+    }
+  }, 20_000);
+
   test("TR20 TR23 what was read for a quiet trigger without a match is written to its record before it is forgotten: it is not told missed for it", async () => {
     const one = await served(null, true, { changesKept: 60 });
     try {

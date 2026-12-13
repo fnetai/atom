@@ -125,10 +125,10 @@ export function openFollows(at: Following): Follows {
     if (taking === null || taking.of !== one.revision) return;
     if (one.begins === null) one.begins = taking.after;
     one.pending = one.pending.filter(change => change.number > taking.after);
-    one.through = Math.max(one.through, taking.after);
-    // TR21: what was taken last lies before what the record of changes still had when this Atom began to follow; else nothing after it was forgotten.
-    one.forgot = one.through < started;
-    if (one.forgot) one.through = started;
+    // TR21: by what the trigger's record says, each time it is read: what it says was read lies before what the record of changes
+    // still had when this Atom began to follow, so changes after it were forgotten; else none after it were.
+    one.forgot = taking.after < started;
+    one.through = Math.max(one.through, taking.after, started);
     one.inStep = one.pending.length < TAKEN_AT_MOST && one.through >= (position ?? started);
   }
 
@@ -223,12 +223,15 @@ export function openFollows(at: Following): Follows {
     for (const one of known.values()) if (one.inStep) one.through = Math.max(one.through, position);
     // TR18: read to the newest, in one state with the triggers, without meeting a trigger's own last change.
     if (position !== page.last) return;
+    // What was followed before a trigger was known (it came among the first 1,000, or its type came to be a trigger's) was not
+    // asked of it: its own last change may lie there. Looked for once, for all such triggers together.
+    const late = [...known.values()].filter(one => one.begins === null && one.since > started);
+    const own = late.length === 0 ? new Map<Id, number>() : ownLastChanges(late, page.first - 1);
     for (const one of known.values()) {
       if (one.begins !== null) continue;
-      // What was followed before the trigger was known (it came among the first 1,000, or its type came to be a trigger's) was not asked of it: its own last change may lie there.
-      const own = one.since > started ? ownLastChange(one, page.first - 1, one.since) : null;
-      if (own !== null) {
-        begin(one, own);
+      const at = own.get(one.id);
+      if (at !== undefined) {
+        begin(one, at);
         one.inStep = one.through >= position;
         continue;
       }
@@ -240,18 +243,25 @@ export function openFollows(at: Following): Follows {
     }
   }
 
-  /** TR18: the number of a trigger's own last change, the change of it whose revision is the trigger's, among the changes after `after` up to `upTo`; none where it is not there. */
-  function ownLastChange(one: Known, after: number, upTo: number): number | null {
+  /**
+   * TR18, TR24: the numbers of the own last changes of these triggers (the change of each whose revision is the trigger's), among
+   * the changes after `after` that were followed before each was known. One reading of what the record of changes keeps, however many they are.
+   */
+  function ownLastChanges(late: Known[], after: number): Map<Id, number> {
+    const found = new Map<Id, number>();
+    const wanted = new Map(late.map(one => [one.id, one] as const));
+    const upTo = Math.max(...late.map(one => one.since));
     for (let from = after; from < upTo; ) {
       const page = kernel.changes(from, PAGE);
       for (const change of page.changes) {
-        if (change.number > upTo) return null;
-        if (change.id === one.id && change.kind !== "removed" && change.revision === one.revision) return change.number;
+        if (change.number > upTo) return found;
+        const one = wanted.get(change.id);
+        if (one !== undefined && change.number <= one.since && change.kind !== "removed" && change.revision === one.revision) found.set(one.id, change.number);
       }
-      if (page.changes.length < PAGE) return null;
+      if (page.changes.length < PAGE) break;
       from = page.changes.at(-1)!.number;
     }
-    return null;
+    return found;
   }
 
   /** TR24: for the triggers that are behind what was followed, those furthest behind first, the changes from where each was read to. */
@@ -293,9 +303,12 @@ export function openFollows(at: Following): Follows {
   function keepQuiet(firings: Atom): void {
     for (const one of known.values()) {
       if (one.begins === null || one.pending.length > 0 || one.through - written(one) <= (at.kept ?? CHANGES_KEPT) / 2) continue;
+      // TR19: a firing that is on its way, or began within the second, is the record's to say still, whichever writing it was of:
+      // it writes what it came to itself, expecting its record as its claim left it.
+      const last = one.record?.taking?.firing ?? null;
+      const now = at.now();
+      if (last !== null && ((last.came === "running" && now - last.began <= at.longest) || now - last.began < APART_MS)) continue;
       const before = one.record?.taking?.of === one.revision ? one.record.taking.firing : null;
-      // A firing on its way writes what it came to itself, expecting its record as its claim left it.
-      if (before !== null && before.came === "running") continue;
       const doc = takingDoc(one.id, { of: one.revision, after: one.through, firing: before });
       try {
         const kept = kernel.transaction(() => {
