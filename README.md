@@ -1,4 +1,4 @@
-<img src="assets/atom-mark.svg" alt="" width="96" height="96">
+<img src="assets/atom-mark.svg" alt="Atom" width="96" height="96">
 
 # Atom
 

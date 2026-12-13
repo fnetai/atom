@@ -6,4 +6,4 @@
 
 Two rings around a cream core: on each side a cool and a warm arc, the outer ring blue on the
 left and red on the right, the inner amber on the left and green on the right. It is one of a
-family of marks, Flownet's among them, drawn with one bar and one carve.
+family of marks, Flownet's among them.
