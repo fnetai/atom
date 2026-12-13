@@ -57,7 +57,7 @@ What Atom does, as rules. Each rule has an id, one sentence, and a test with the
 | `contract/the-types.md` | what a type makes its atoms keep: fields, references, where they lie, how many (T1 to T15) |
 | `contract/the-registry.md` | flows, nodes, forms, packages and resources with their versions: names, kinds as types, publishing whole and once, ranges, files as one archive by its digest (G1 to G23); step 4, done: the Flownet CLI publishes into it |
 | `contract/the-gateway.md` | addresses as atoms: hosts, a path as the place of an atom, serving the files of a version out of its archive, redirects, who may open and who answers for an address (GW1 to GW16); the first part of step 5, built |
-| `contract/the-flows-atom-runs.md` | an address that runs a flow: one file of a version, in a process of its own; a version runs only when an administrator said so (F1 to F14); the second part of step 5, designed, not built |
+| `contract/the-flows-atom-runs.md` | an address that runs a flow: one file of a version, in a process of its own; a version runs only when an administrator said so (F1 to F14); the second part of step 5: what may run is built (F1 to F4), the process that runs it is designed, not built |
 | `contract/failures.md` | the names of the failures |
 | `contract/open-questions.md` | what is not decided |
 

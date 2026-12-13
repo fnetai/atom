@@ -21,7 +21,8 @@ inside it. It is written for [Bun](https://bun.com), on what Bun brings and noth
 | Types: what a type makes its atoms keep | here: `src/server/types/` ([the types](.justai/expert/contract/the-types.md)) |
 | The registry: scopes, publishing a version whole and once, reading by a number or a range, the files of a version as one archive | here: `src/server/registry/` ([the registry](.justai/expert/contract/the-registry.md)) |
 | The gateway: hosts and addresses as atoms, answered under their own names with the files of a published version or a redirect | here: `src/server/gateway/` ([the gateway](.justai/expert/contract/the-gateway.md)) |
-| Running flows, triggers | next |
+| Running a flow at an address: what may run (a version let run by an administrator, the address that runs it) | here: `src/server/flows/` ([the flows Atom runs](.justai/expert/contract/the-flows-atom-runs.md)) |
+| The process that runs a flow, triggers | next |
 
 ## Working on it
 

@@ -232,13 +232,14 @@ carries the guard when it is asked with a session (W11).
 | `GET /api/v1/registry/@scope/name/<version or range>` | `{ scope, entry, version }`: that version, or the highest a range gives | `atom.get` on the entry |
 | `PUT /api/v1/registry/@scope/name/<version>/yanked` | takes a version back, or puts it back, as `{ yanked }` says: `{ scope, entry, version }` | `atom.get` on the entry and `atom.edit` on the version, of one who is not the guest |
 | `PUT /api/v1/registry/@scope/name/<version>/withdrawn` | withdraws a version, for good, with `{ withdrawn: true }`: `{ scope, entry, version }` | a member of the administrators; with a token, one that names `atom.delete` and reaches the entry |
+| `PUT /api/v1/registry/@scope/name/<version>/runs` | lets a version be run by Atom, with `{ runs: true, file, flows }`, or takes that back with `{ runs: false }`: `{ scope, entry, version }` (F2 in `the-flows-atom-runs.md`) | a member of the administrators: in a session with the proof A27 asks (to let it run), or with a token that names `flow.run` and reaches the entry |
 
 The gateway (`the-gateway.md`) has one request of the API; what comes under a host is no
 request of it (GW3):
 
 | Request | Does | Asks for |
 | --- | --- | --- |
-| `GET /api/v1/gateway/served?at=<host and path>` | what an address of the gateway serves now, or why it gives nothing (GW14 in `the-gateway.md`): `{ address, serves, open }` with `to` and `status`, or `version`, or `nothing` | `atom.get` on the address that serves; the version is said to who may get its entry |
+| `GET /api/v1/gateway/served?at=<host and path>` | what an address of the gateway serves now, or why it gives nothing (GW14 in `the-gateway.md`): `{ address, serves, open }` with `to` and `status`, or `version` (and of a flow, `flow`), or `nothing` | `atom.get` on the address that serves; the version, the flow and why a flow gives nothing are said to who may get its entry |
 
 ## The requests of signing in
 

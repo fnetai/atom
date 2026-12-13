@@ -65,6 +65,8 @@ function answered(kernel: Kernel, asker: Asker, req: Request, name: string, url:
     if (location === null) throw unknown();
     return redirected(serves, location);
   }
+  // F1: an address that runs a flow is written and asked about (`served`); running it is not built yet, and it answers nothing.
+  if (serves.kind === "flow") throw unknown();
   // GW10: files are answered to `GET` and `HEAD`, asked after who may: a method tells nothing of an address that may not be opened.
   if (req.method !== "GET" && req.method !== "HEAD") return failure("method.unknown", { Allow: "GET, HEAD" });
   // GW9, GW10: what it gives now.

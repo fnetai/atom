@@ -1809,3 +1809,14 @@ atoms:
       - '81'
       - '154'
     deferredDependsOn: []
+  - id: '161'
+    parent_id: '8'
+    doc:
+      name: flow.run
+      type: atom.permission
+      system: true
+    config: null
+    urn: permission/flow.run
+    dependsOn:
+      - '8'
+    deferredDependsOn: []

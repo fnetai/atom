@@ -1,0 +1,74 @@
+// F1, F4: which version an address that runs a flow runs now. Read from the store at every
+// request: who last wrote the address has to be an administrator still and able to get the
+// entry, the version has to be one an administrator let run (F2), and a version that is
+// taken back stops what it runs.
+
+import type { Atom, Id } from "../../../contract/model";
+import type { Kernel } from "../../kernel/kernel";
+import { heldBy, marked, REGISTRY } from "../registry/places";
+import { satisfies } from "../registry/ranges";
+import { runsOf, type Runs } from "../registry/runs";
+import { isAdministrator } from "../store/users";
+import type { Flow } from "./serves";
+
+const USER = "atom.user";
+
+/** Why an address that runs a flow runs nothing now (F13). */
+export type Nothing = "writer" | "version" | "flow";
+
+/** What an address runs now: the archive, its file, and the flow of it. */
+export interface Ran {
+  digest: string;
+  version: string;
+  file: string;
+  flow: string;
+}
+
+/** F1, F4: a user that is there, is on, and is a member of the administrators. */
+function administers(kernel: Kernel, id: Id | null): Atom | null {
+  const user = id === null ? null : kernel.get(id);
+  return user !== null && user.type === USER && user.doc.off !== true && isAdministrator(kernel, user.id) ? user : null;
+}
+
+/** F4: what was let run of a version, when who said it last is an administrator still. */
+function letRun(kernel: Kernel, entry: Id, version: string): Runs | null {
+  const said = runsOf(kernel, entry, version);
+  return said !== null && administers(kernel, said.mark.updated_by) !== null ? said.runs : null;
+}
+
+/**
+ * F1: the user the atom says wrote it last, as that user is now: an administrator who may
+ * get the entry. F4: a version may run when it has `runs`, said last by an administrator,
+ * and is not withdrawn; a range gives the highest such version that satisfies it, and a
+ * version said by its number is that version. Where the version so found is taken back,
+ * nothing is run: the range does not go on to the one before it.
+ */
+export function ranBy(kernel: Kernel, atom: Atom, serves: Flow): Ran | { nothing: Nothing } {
+  const writer = administers(kernel, atom.updated_by);
+  const registry = kernel.byUrn(REGISTRY);
+  const scope = registry === null ? null : kernel.child(registry.id, serves.scope);
+  const entry = scope === null ? null : kernel.child(scope.id, serves.name);
+  if (writer === null || entry === null || !kernel.can(writer.id, "atom.get", entry.id)) return { nothing: "writer" };
+  let found: { name: string; runs: Runs; yanked: boolean } | null = null;
+  if (serves.range === null) {
+    const runs = marked(kernel, entry.id, "withdrawn", serves.version) ? null : letRun(kernel, entry.id, serves.version);
+    if (runs !== null) found = { name: serves.version, runs, yanked: marked(kernel, entry.id, "yanked", serves.version) };
+  } else {
+    const range = serves.range;
+    // By the names of the entry's children alone (H20); a mark is read only of a version that satisfies and has one.
+    const held = heldBy(kernel, entry.id);
+    for (const { name, version } of held.versions) {
+      if (!satisfies(version, range) || !held.runs.has(name) || held.withdrawn.has(name)) continue;
+      const runs = letRun(kernel, entry.id, name);
+      if (runs === null) continue;
+      found = { name, runs, yanked: held.yanked.has(name) };
+      break;
+    }
+  }
+  if (found === null || found.yanked) return { nothing: "version" };
+  if (!found.runs.flows.includes(serves.flow)) return { nothing: "flow" };
+  const version = kernel.child(entry.id, found.name);
+  const digest = version === null ? undefined : ((version.doc.files ?? {}) as Record<string, { digest?: unknown }>).build?.digest;
+  if (typeof digest !== "string") return { nothing: "version" };
+  return { digest, version: found.name, file: found.runs.file, flow: serves.flow };
+}

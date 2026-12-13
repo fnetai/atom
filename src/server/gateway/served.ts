@@ -8,6 +8,7 @@ import { guest, may, type Asker } from "../asker";
 import { readable, type AskerOf } from "../atoms";
 import { answer, type Handler } from "../serve";
 import { givenBy } from "./files";
+import { ranBy } from "./flow";
 import { isHostName } from "./names";
 import { gatewayOf, OPEN } from "./places";
 import { servesOf } from "./serves";
@@ -47,13 +48,21 @@ function saidOf(kernel: Kernel, asker: Asker, unpacked: Unpacked, place: { name:
   const { atom, serves } = found;
   const said = { address: { id: atom.id }, serves: serves.kind, open: { guest: kernel.can(guest(kernel).user, OPEN, atom.id) } };
   if (serves.kind === "redirect") return { ...said, to: serves.to, status: serves.status };
-  const given = givenBy(kernel, atom, serves);
-  if ("nothing" in given) return { ...said, nothing: given.nothing };
   // The version it gives is said to who may get the entry (G11).
   const registry = kernel.byUrn("registry");
   const scope = registry === null ? null : kernel.child(registry.id, serves.scope);
   const entry = scope === null ? null : kernel.child(scope.id, serves.name);
-  if (entry === null || !may(kernel, asker, "atom.get", entry.id)) return said;
+  const gets = entry !== null && may(kernel, asker, "atom.get", entry.id);
+  if (serves.kind === "flow") {
+    // F13: the version that runs now and the flow, or why nothing runs; it starts nothing.
+    const ran = ranBy(kernel, atom, serves);
+    // Why is said to who may get the entry: it tells of the entry's versions and of what was let run of them.
+    if ("nothing" in ran) return { ...said, nothing: gets ? ran.nothing : "entry" };
+    return gets ? { ...said, version: ran.version, flow: ran.flow } : said;
+  }
+  const given = givenBy(kernel, atom, serves);
+  if ("nothing" in given) return { ...said, nothing: given.nothing };
+  if (!gets) return said;
   // A folder that is none of the archive: known where the archive is unpacked now, as it is once a file of it was asked for.
   const opened = unpacked.peek(given.digest);
   const missing = opened !== null && serves.folder.length > 0 && !opened.folders.has(serves.folder.join("/"));
