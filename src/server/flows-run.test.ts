@@ -405,12 +405,15 @@ describe("flows: the process (F5, F6)", () => {
   test("F6 a process whose Atom is gone ends itself when it next has nothing on its way; one in the middle of a run goes on to its end", async () => {
     // Atom's caller, started as Atom starts it, by a parent that lets go of it as an Atom that is gone does.
     const folder = mkdtempSync(join(tmpdir(), "atom-caller-test-"));
+    const all: { kill(signal: "SIGKILL"): void }[] = [];
     try {
       writeFileSync(join(folder, "caller.mjs"), await Bun.file(join(import.meta.dir, "flows", "caller.mjs")).text());
-      writeFileSync(join(folder, "flow.js"), "export default class Engine { flow() { return { run: async params => { await new Promise(resolve => setTimeout(resolve, params.ms)); return params.ms; } }; } }\n");
+      // A file that keeps something going by itself, as one that listens or counts time does: it would not end for having nothing left to do.
+      writeFileSync(join(folder, "flow.js"), "setInterval(() => {}, 1000);\nexport default class Engine { flow() { return { run: async params => { await new Promise(resolve => setTimeout(resolve, params.ms)); return params.ms; } }; } }\n");
       const started = () => {
         const heard: unknown[] = [];
         const child = Bun.spawn([process.execPath, "--no-install", "--no-env-file", join(folder, "caller.mjs"), join(folder, "flow.js")], { cwd: folder, env: {}, stdin: "ignore", stdout: "ignore", stderr: "ignore", serialization: "json", ipc: message => void heard.push(message) });
+        all.push(child);
         return { child, heard };
       };
       // With nothing on its way, it ends at once.
@@ -432,9 +435,9 @@ describe("flows: the process (F5, F6)", () => {
       const kept = started();
       expect(await until(() => kept.heard.length === 1)).toBe(true);
       expect(await Promise.race([kept.child.exited, Bun.sleep(400).then(() => "still there")])).toBe("still there");
-      kept.child.kill("SIGKILL");
-      await kept.child.exited;
     } finally {
+      // Whatever this test started is ended with it, where it failed too.
+      for (const child of all) child.kill("SIGKILL");
       rmSync(folder, { recursive: true, force: true });
     }
   });
