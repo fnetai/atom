@@ -100,7 +100,8 @@ question about a permission is answered from them.
 
 The words in the last column are urns: `permissions`, `roles`, `users`, `groups`, `rbac`.
 The permissions of the seed are `atom.get`, `atom.list`, `atom.create`, `atom.edit`,
-`atom.delete`, `atom.share`, and the same six as `system.*`.
+`atom.delete`, `atom.share`, the same six as `system.*`, and `address.open`, which opens an
+address of the gateway (GW7 in `the-gateway.md`) and is asked as it is named.
 
 ## The rule
 

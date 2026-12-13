@@ -14,8 +14,11 @@ summary: |
   the registry, read out of its archive, or a redirect. A host is another origin than Atom's
   own, never sent Atom's cookie; an address opens to who holds `address.open` on its atom,
   and serves no more than who last wrote it may get. Rules GW1 to GW16, the first of the
-  three parts of step 5: designed, not built, and nothing of it is in the seed or the code
-  yet. Running a flow at an address and triggers are the two parts after it, not designed.
+  three parts of step 5. Built: the atoms (the seed, hosts and addresses as the requests
+  about atoms leave them, GW1, GW2, GW5, GW6, GW8, GW16 and what GW9 asks of a write). Not
+  built: anything that answers a request on a host (GW3, GW4, GW7, GW10 to GW15), so nothing
+  is served yet. Running a flow at an address and triggers are the two parts after it, not
+  designed.
 
 queries:
   # Questions
@@ -38,6 +41,9 @@ queries:
   - "Can Atom proxy an address to another server?"
   - "Does the gateway run flows?"
   - "Is the gateway built?"
+  - "Can I make a host or an address in Atom yet?"
+  - "Which names may a host have?"
+  - "Why is my host address.refused?"
   - "What are the three parts of step 5 of Atom?"
   - "What happened to atom.gateway.path?"
   - "Which Content-Type does a served file get?"
@@ -77,8 +83,8 @@ queries:
 
 The registry keeps what Flownet builds (`the-registry.md`). The gateway opens it: a request
 that comes under a name which is not Atom's own is answered by what an atom says is served
-there. Nothing of this is built: the rules below are what will be, and the seed and the code
-have none of it today.
+there. The atoms are built and the answering is not: a host and an address can be made, are
+held to the rules below when they are written, and nothing is served at them yet.
 
 ```text
 gateway                         the root, one in a store
@@ -104,7 +110,7 @@ trigger; what is decided of them so far is at the
 
 ## What one will do
 
-Once it is built. Someone who published `@acme/hello` (`the-registry.md`), with the address
+Once the answering is built; the first two requests work today. Someone who published `@acme/hello` (`the-registry.md`), with the address
 of an Atom in `ATOM` and in `TOKEN` a token of a user who may create under `gateway` and get
 the entry (a token bound to atoms has to reach both, A33):
 
@@ -117,7 +123,7 @@ curl -X POST "$ATOM/api/v1/atoms" -H "Authorization: Bearer $TOKEN" -H 'Content-
   -d '{"parent_id":"<id>","doc":{"name":"hello.localhost","type":"gateway.host",
        "serves":{"files":{"of":"@acme/hello","version":"^1.0.0","folder":"package/dist/app/esm"}}}}'
 
-# and it is open
+# and it is open (not yet: today this is 421)
 curl -H 'Host: hello.localhost:4280' http://127.0.0.1:4280/
 ```
 
@@ -203,7 +209,7 @@ the rules above are made to stand on it:
 
 ## The failures it adds
 
-They go into `failures.md` with the part that builds them.
+`address.refused` is in `failures.md`; the other two go there with the part that answers.
 
 | Name | When | Status |
 | --- | --- | --- |
@@ -217,7 +223,8 @@ logged, as G21 says of the first), `settings.invalid` (GW2), `input.invalid` (GW
 
 ## What other rules gain
 
-In their own chapters, with the part that builds this one:
+Said in their own chapters already: R10, W2 and T8, W17 and W18, T11, A47's
+`ATOM_GATEWAY_HOSTS`, W16 and P8. The others come with the part that answers:
 
 - A1: on a host a request is asked by its token or by the guest; its cookie is not read (GW3).
 - A41, A47: the names Atom answers gain those of the gateway, which a start setting bounds
@@ -243,9 +250,7 @@ In their own chapters, with the part that builds this one:
 - G17: `files.busy` is also the answer to a visitor when no more can be unpacked now (GW12).
 - G20, G21: what G20 left to the gateway is GW12; what is unpacked goes with its archive.
 
-## What the seed will gain
-
-None of it is in `seed/system.yaml` today.
+## What the seed has for it
 
 - A root `gateway` (urn `gateway`, type `gateway`, one in the store by T7, no system atom),
   with a grant list: the administrators as owners, `unauthenticated` and `authenticated`
@@ -253,14 +258,15 @@ None of it is in `seed/system.yaml` today.
 - The permission `address.open`, a role `role/visitor` that holds it alone, and
   `role/owner` holding it too.
 - The types `gateway`, `gateway.host` and `gateway.address` (GW16).
-- The old layout goes: the application `atom-gateway`, its folder `paths` and the type
-  `atom.gateway.path`, which are in the seed only because it was taken from the old Atom.
+- The old layout is gone: the application `atom-gateway`, its folder `paths` and the type
+  `atom.gateway.path`, which were in the seed only because it was taken from the old Atom.
   `role/public`, which the seed has without a permission and nothing grants, stays as it is.
 
 The seed is loaded into a store once, when a server first starts on it (A52), and no request
 makes a urn that is Atom's (W18). So a store that a server started before the seed had these
-has no `gateway`, and cannot get one: every name but Atom's own is `421` or `404` there,
-until there is a way to load a newer seed into a store (`open-questions.md`).
+has no `gateway`, and cannot get one, until there is a way to load a newer seed into a
+store (`open-questions.md`): a host cannot be made there (its type is not there,
+`type.unknown`), and every name but Atom's own will be `421` or `404`.
 
 ## The two parts of step 5 after this one
 

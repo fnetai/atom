@@ -9,9 +9,9 @@ export const PART_BYTES = 255;
 /** The device names of Windows, which name no file there, with an extension or without; asked of a part in NFKC, so that `com¹` is `com1`. */
 const DEVICE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$)(\.|$)/i;
 /** What is written and not seen, which some file systems leave out of a name. */
-const UNSEEN = /\p{Default_Ignorable_Code_Point}/u;
+export const UNSEEN = /\p{Default_Ignorable_Code_Point}/u;
 /** The control characters, C0 and C1, and DEL. */
-const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+export const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 
 /** G18: the parts of a path that an archive may hold, or null. A folder's path may end with one `/`. */
 export function partsOf(path: string, folder: boolean): string[] | null {

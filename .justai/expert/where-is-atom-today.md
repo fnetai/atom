@@ -14,8 +14,8 @@ summary: |
   sign-in, and proof by a passkey or a provider, are built too, so step 2 is done; and a type
   makes its atoms keep what it says, so step 3 is done. The registry is built, scopes,
   publishing, reading, ranges and the archives of a version, and the Flownet CLI publishes
-  into it, so step 4 is done. Step 5 has begun: its first part, the gateway, is designed
-  (`contract/the-gateway.md`) and not built. After it: running flows, triggers, orchestration,
+  into it, so step 4 is done. Step 5 has begun: of its first part, the gateway
+  (`contract/the-gateway.md`), the atoms are built and the answering is not. After it: running flows, triggers, orchestration,
   interface.
 
 queries:
@@ -69,7 +69,7 @@ queries:
 | | Today |
 | --- | --- |
 | The contract: record, hierarchy, permissions, snapshot, types, as rules with tests | exists: 63 rules; the 29 taken from the old Atom pass against it |
-| The seed: the atoms every Atom starts with (`seed/system.yaml`) | exists: taken from the old Atom, with what step 2 rests on (the folders and settings of signing in) and what step 4 does (the root of the registry, its types, `role/publisher`, the folders of uploads and archives), and without the old layout of the registry |
+| The seed: the atoms every Atom starts with (`seed/system.yaml`) | exists: taken from the old Atom, with what step 2 rests on (the folders and settings of signing in) and what step 4 does (the root of the registry, its types, `role/publisher`, the folders of uploads and archives) and what step 5 begins with (the root of the gateway, its types, `address.open` and `role/visitor`), and without the old layouts of the registry and of the gateway |
 | The oracle: the old Atom, to ask what it did | exists |
 | The kernel: atoms, hierarchy, move, the seed, permissions, on a store in the process (`src/kernel/`) | exists; all 63 rules pass on it, on macOS and on Linux, and the targets are met with a million atoms (`how-is-the-kernel-made.md`) |
 | The server: start settings, the key of the installation, where it listens and whom it answers, `/health` (`src/server/`) | exists: A37, A40, A41, A45, A47, A52, W5, W13, W19 and W22 pass on it, and A42 and A43 as far as the server alone goes (the rest in the rows of sign-in below), on macOS and on Linux (`how-do-i-start-atom.md`) |
@@ -84,7 +84,8 @@ queries:
 | The registry: scopes, publishing a version whole and once, reading by a number or a range, taking back and withdrawing (`src/server/registry/`) | exists (`contract/the-registry.md`, G1 to G15, G22, G23) |
 | The registry: the files of a version, one archive by its digest, sent before it, read as it comes, kept beside the store, read back as it was sent (`src/server/registry/upload.ts`, `download.ts`, `files/`) | exists (`contract/the-registry.md`, G16 to G21) |
 | The registry, tried: the Flownet CLI 1.37.0 (`type: atom`) publishing a flow project and a node project into a local Atom, each read back | done on 2026-12-12 (`contract/the-registry.md`, "Tried with the Flownet CLI") |
-| The gateway: hosts and addresses as atoms, serving the files of a version and redirects | designed, not built: nothing of it is in the seed or the code (`contract/the-gateway.md`, GW1 to GW16) |
+| The gateway, its atoms: the root, hosts and addresses in the seed and as the requests about atoms leave them; the names the start settings let; what an address serves, read and refused by its field; files only of an entry the writer may get (`src/server/gateway/`) | exists (`contract/the-gateway.md`, GW1, GW2, GW5, GW6, GW8, GW16, and what GW9 asks of a write) |
+| The gateway, answering: a request on a host, the files of a version out of its archive, redirects, `served` | designed, not built (GW3, GW4, GW7, GW10 to GW15) |
 | Everything after | not yet |
 
 ## The order
@@ -95,7 +96,7 @@ queries:
 | 2. API and sign-in (done) | an HTTP surface, sessions, failures with names; several ways to sign in | someone signs in and manages atoms with nothing else installed |
 | 3. Types (done) | a type makes its atoms keep its rules | an atom that breaks them is refused |
 | 4. Registry (done) | publishing and reading versions, keeping their files | the Flownet CLI publishes into Atom |
-| 5. Gateway and hosting (begun) | addresses served by atoms; flows run inside Atom, as a worker or as a process; triggers. In three parts: the gateway (hosts, addresses, the files of a version, redirects: designed, `contract/the-gateway.md`), running a flow at an address, triggers | a published flow opens at an address |
+| 5. Gateway and hosting (begun) | addresses served by atoms; flows run inside Atom, as a worker or as a process; triggers. In three parts: the gateway (hosts, addresses, the files of a version, redirects: its atoms built, its answering not, `contract/the-gateway.md`), running a flow at an address, triggers | a published flow opens at an address |
 | 6. Orchestration | a run of a flow, where it waits and the signal it got, as atoms | a run goes on after a restart |
 | 7. Interface | a shell; the rest is small applications made with Flownet | |
 

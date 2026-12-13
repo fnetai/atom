@@ -31,6 +31,7 @@ queries:
   - "How do I upload the files of a version?"
   - "How do I raise the archive size limit?"
   - "ATOM_FILES ATOM_FILES_LIMIT ATOM_FILES_UNPACKED_LIMIT ATOM_FILES_FREE"
+  - "ATOM_GATEWAY_HOSTS"
   - "413 on upload"
   - "my old try folder answers 500 store.failed"
   - "How do I add an OpenID provider to Atom?"
@@ -179,6 +180,7 @@ in the environment and as an array in the file; yes and no as `yes`/`no` (or `tr
 | `ATOM_FILES_LIMIT` | `files_limit` | the longest archive, in whole mebibytes, 1 to 1024 (G19) | `10` |
 | `ATOM_FILES_UNPACKED_LIMIT` | `files_unpacked_limit` | the most an archive unpacks to, in whole mebibytes, 1 to 65536 (G18) | `128` |
 | `ATOM_FILES_FREE` | `files_free` | the room the disk of the archives has to have left for an upload to be taken, in whole mebibytes, 0 to 1048576 (G21) | `1024` |
+| `ATOM_GATEWAY_HOSTS` | `gateway_hosts` | the names a host of the gateway may have (GW2): names, and `*.<name>` for every name that is one label more, in lower case and without a port; never one of Atom's own names, of its origin or of `ATOM_ORIGINS` | `*.localhost` where Atom listens on this machine only and has no certificate; elsewhere none |
 | `ATOM_KEY` | | the key of the installation, as 64 hex digits; Atom takes it out of its environment once read | the key file |
 | `ATOM_RECOVER` | | an administrator who lost its second step is let back in, for this one start: its name, and the stamp Atom says when the name is given alone (`root:<16 hex digits>`); the setup code it gives sets its password and removes its second step (A55) | no |
 | `ATOM_KEY_REPLACED` | | the key was replaced on purpose, for this one start of this one store: the first 16 hex digits of the store's fingerprint, or `none`, as the refusal shows them (A45) | no |

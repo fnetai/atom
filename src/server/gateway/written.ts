@@ -1,0 +1,38 @@
+// GW2, GW5, GW6, GW9: what is asked of a host or an address as a request about atoms leaves
+// it: when it is made, when any part of it changes, when its type changes, when it is moved.
+// Asked with what the types ask (T12), after the permissions.
+
+import type { JsonObject } from "../../../contract/model";
+import type { Kernel } from "../../kernel/kernel";
+import { may, type Asker } from "../asker";
+import { placeOf } from "../registry/places";
+import { isPart, type Names } from "./names";
+import { kindOf } from "./places";
+import { AddressRefusal } from "./refusal";
+import { readServes } from "./serves";
+
+/** What the gateway is held to by the start settings. */
+export interface Gateway {
+  /** GW2: the names a host may have. */
+  names: Names;
+}
+
+/**
+ * `type` and `doc` are the atom's as the request leaves it. A host is named by a name the
+ * settings let (GW2) and an address by one part of a path (GW5); a `serves` is one (GW6);
+ * and files are of an entry the one who asks may get, as the request is asked, a token
+ * within what it names (GW9): an entry that is not there and one that may not be got are
+ * refused alike.
+ */
+export function addressAsLeft(kernel: Kernel, asker: Asker, gateway: Gateway, type: string, doc: JsonObject): void {
+  const kind = kindOf(kernel, type);
+  if (kind === null) return;
+  const name = String(doc.name);
+  if (kind === "host" ? !gateway.names.lets(name) : !isPart(name)) throw new AddressRefusal("name");
+  if (doc.serves === undefined) return;
+  const serves = readServes(doc.serves);
+  if ("wrong" in serves) throw new AddressRefusal(serves.wrong);
+  if (serves.kind !== "files") return;
+  const entry = placeOf(kernel, serves.scope, serves.name).entry;
+  if (entry === null || !may(kernel, asker, "atom.get", entry.id)) throw new AddressRefusal("serves.files.of");
+}

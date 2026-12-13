@@ -478,17 +478,6 @@ atoms:
     dependsOn:
       - '2'
     deferredDependsOn: []
-  - id: '44'
-    parent_id: '9'
-    doc:
-      name: atom-gateway
-      type: atom.application
-      system: true
-    config: null
-    urn: null
-    dependsOn:
-      - '9'
-    deferredDependsOn: []
   - id: '45'
     parent_id: '2'
     doc:
@@ -700,17 +689,6 @@ atoms:
       system: true
     config: null
     urn: type/atom.group
-    dependsOn:
-      - '2'
-    deferredDependsOn: []
-  - id: '67'
-    parent_id: '2'
-    doc:
-      name: atom.gateway.path
-      type: atom.type
-      system: true
-    config: null
-    urn: null
     dependsOn:
       - '2'
     deferredDependsOn: []
@@ -1048,21 +1026,6 @@ atoms:
       - '73'
       - '75'
       - '18'
-    deferredDependsOn: []
-  - id: '103'
-    parent_id: '44'
-    doc:
-      name: paths
-      type: atom.folder
-      system: true
-    config:
-      validations:
-        - type: type
-          childs:
-            - name: atom.gateway.path
-    urn: null
-    dependsOn:
-      - '44'
     deferredDependsOn: []
   - id: '104'
     parent_id: '81'
@@ -1675,4 +1638,174 @@ atoms:
     urn: type/registry.archive
     dependsOn:
       - '2'
+    deferredDependsOn: []
+  - id: '149'
+    parent_id: '2'
+    doc:
+      name: gateway
+      type: atom.type
+      system: true
+    config:
+      validations:
+        - type: type
+          childs:
+            - name: gateway.host
+        - type: count
+          count: 1
+          scope: global
+    urn: type/gateway
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '150'
+    parent_id: '2'
+    doc:
+      name: gateway.host
+      type: atom.type
+      paths:
+        - name: serves
+          type: object
+          optional: true
+      system: true
+    config:
+      validations:
+        - type: type
+          childs:
+            - name: gateway.address
+          parents:
+            - name: gateway
+    urn: type/gateway.host
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '151'
+    parent_id: '2'
+    doc:
+      name: gateway.address
+      type: atom.type
+      paths:
+        - name: serves
+          type: object
+          optional: true
+      system: true
+    config:
+      validations:
+        - type: type
+          childs:
+            - name: gateway.address
+          parents:
+            - name: gateway.host
+            - name: gateway.address
+    urn: type/gateway.address
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '152'
+    parent_id: null
+    doc:
+      name: gateway
+      type: gateway
+    config: null
+    urn: gateway
+    dependsOn: []
+    deferredDependsOn: []
+  - id: '153'
+    parent_id: '8'
+    doc:
+      name: address.open
+      type: atom.permission
+      system: true
+    config: null
+    urn: permission/address.open
+    dependsOn:
+      - '8'
+    deferredDependsOn: []
+  - id: '154'
+    parent_id: '5'
+    doc:
+      name: visitor
+      type: atom.role
+      system: true
+    config: null
+    urn: role/visitor
+    dependsOn:
+      - '5'
+    deferredDependsOn: []
+  - id: '155'
+    parent_id: '154'
+    doc:
+      name: '153'
+      type: atom.role.permission
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '154'
+      - '153'
+    deferredDependsOn: []
+  - id: '156'
+    parent_id: '18'
+    doc:
+      name: '153'
+      type: atom.role.permission
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '18'
+      - '153'
+    deferredDependsOn: []
+  - id: '157'
+    parent_id: '3'
+    doc:
+      name: '152'
+      type: atom.rbac
+      system: true
+    config: null
+    urn: rbac/gateway
+    dependsOn:
+      - '3'
+      - '152'
+    deferredDependsOn: []
+  - id: '158'
+    parent_id: '157'
+    doc:
+      name: '75'
+      type: atom.rbac.group
+      system: true
+      role_id: '18'
+    config: null
+    urn: null
+    dependsOn:
+      - '157'
+      - '75'
+      - '18'
+    deferredDependsOn: []
+  - id: '159'
+    parent_id: '157'
+    doc:
+      name: '76'
+      type: atom.rbac.group
+      system: true
+      role_id: '154'
+    config: null
+    urn: null
+    dependsOn:
+      - '157'
+      - '76'
+      - '154'
+    deferredDependsOn: []
+  - id: '160'
+    parent_id: '157'
+    doc:
+      name: '81'
+      type: atom.rbac.group
+      system: true
+      role_id: '154'
+    config: null
+    urn: null
+    dependsOn:
+      - '157'
+      - '81'
+      - '154'
     deferredDependsOn: []

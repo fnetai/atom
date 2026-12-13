@@ -312,8 +312,9 @@ folder goes with the store.
   with a grant list that the administrators own, which stays as the seed's other lists do
   (W17): grants are made and removed in it, and the list itself is not removed.
 - A role `role/publisher` that holds `atom.create` and `atom.get` and nothing else (G8). Of
-  the seed's other roles only `role/owner` holds a permission, and granting that on
-  `registry` would give sharing it too.
+  the seed's other roles `role/owner` holds every permission, and granting that on
+  `registry` would give sharing it too; `role/visitor` holds `address.open` alone, for the
+  gateway.
 - The types `registry`, `registry.scope` (holds `registry.entry`), `registry.entry` (holds
   `registry.version` and `registry.mark`, lies under `registry.scope`), `registry.version`
   and `registry.mark` (G15).

@@ -400,6 +400,7 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "request.forged": 403,
   "request.forwarded": 400,
   "request.misdirected": 421,
+  "address.refused": 400,
   "store.busy": 503,
   "store.too_new": 503,
   "store.closed": 503,

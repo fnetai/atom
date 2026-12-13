@@ -94,7 +94,7 @@ find and order atoms without reading docs; `how-is-the-kernel-made.md`.)
 | R7 | An update replaces the doc, the config or the urn as a whole and leaves the parts it does not name. | old |
 | R8 | An atom is found by its urn. | old |
 | R9 | What is not there is `null` to a read and `atom.not_found` to a change. | new |
-| R10 | An update moves `updated_at` forward and records who made it. | new |
+| R10 | An update moves `updated_at` forward and records who made it; a move records who made it too, of the atom moved alone. | new |
 | R11 | A urn names one atom: a second atom cannot take a urn that is in use. | new |
 | R12 | An atom counts its changes, and an update that says which one it expects is refused when there has been another. | new |
 | R13 | A name, a type and a urn are well-formed text of at most 255 bytes; a doc or a config is at most a mebibyte, nested at most 64 levels. | new |
