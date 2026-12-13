@@ -64,7 +64,9 @@ It is the first part of step 7 (`../where-is-atom-today.md`). What comes after i
 screens of the shell (Home, Files and the inspector) drawn to the design of the owner's first
 idea; the first start, as one program (`bun build --compile`, which does not start yet); and
 the shell kept up to date as the store changes, by the record of changes
-(`the-record-of-changes.md`).
+(`the-record-of-changes.md`); and Activity, what macOS's Activity Monitor is for what Atom
+runs: the processes of the flows, the runs on their way and those that wait, the triggers
+and what they last came to, with a way to end what has to stop.
 
 As it will be (designed):
 
