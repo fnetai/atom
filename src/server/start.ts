@@ -60,8 +60,8 @@ export interface StartOptions extends ServeOptions {
   askedBy?: (req: Request) => Asker;
   /** For tests: who asks a request under a host of the gateway, in place of its token or the guest. Nothing else sets it. */
   askedOnHost?: (req: Request) => Asker;
-  /** For tests: the time as the flows' processes are held to it (F6, F11), and how long one has to load (F6). */
-  flows?: { now?: () => number; readyMs?: number };
+  /** For tests: the time as the flows' processes are held to it (F6, F11), how long one has to load, and how often Atom looks at them (F6). */
+  flows?: { now?: () => number; readyMs?: number; lookMs?: number };
   /** A38: whether Atom's output is a terminal, where the setup code is said; its own stdout's when not said. */
   terminal?: boolean;
 }
@@ -115,7 +115,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       readyMs: options.flows?.readyMs ?? READY_MS,
       now: options.flows?.now ?? (() => Date.now()),
     });
-    const looking = setInterval(() => flows.look(), LOOK_MS);
+    const looking = setInterval(() => flows.look(), options.flows?.lookMs ?? LOOK_MS);
     looking.unref();
     // GW2: the names the gateway may answer, and never one of Atom's own.
     const gateway: Gateway = { names: namesOf(settings.gatewayHosts, ownNames(settings)) };

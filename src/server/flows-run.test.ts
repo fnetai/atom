@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { AtomError, type Atom, type Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import type { Asker } from "./asker";
-import { answerOf, ENDS_MS, IDLE_MS, LEFT_MS, LONGEST, RUNS_AT_ONCE } from "./flows/pool";
+import { answerOf, ENDS_MS, IDLE_MS, LEFT_MS, LONGEST, LOOK_MS, RUNS_AT_ONCE } from "./flows/pool";
 import { fromElsewhere } from "./flows/origin";
 import { pathOf, queryOf } from "./flows/request";
 import { archive } from "./registry/files/testing";
@@ -120,9 +120,9 @@ async function ask(on: Server, method: string, path: string, more: { name?: stri
 }
 
 /** A server of its own, with a version published and let run, and a host. */
-async function served(settings: Record<string, string> = {}, files: string | null = null): Promise<Server> {
+async function served(settings: Record<string, string> = {}, files: string | null = null, lookMs?: number): Promise<Server> {
   let kernel!: Kernel;
-  const atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_FLOW_SECONDS: "1", ...(files === null ? {} : { ATOM_FILES: files }), ...settings }), log, { askedBy: tested(() => kernel), askedOnHost: tested(() => kernel), flows: { now, readyMs: 1500 } });
+  const atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_FLOW_SECONDS: "1", ...(files === null ? {} : { ATOM_FILES: files }), ...settings }), log, { askedBy: tested(() => kernel), askedOnHost: tested(() => kernel), flows: { now, readyMs: 1500, lookMs } });
   kernel = atom.kernel;
   const root = kernel.byUrn("user/root")!.id;
   const on: Server = { atom, kernel, root, entry: "", host: "" };
@@ -340,7 +340,10 @@ describe("flows: what a run is answered (F9)", () => {
     // As JSON writes it: a text of n characters is n + 2 bytes.
     const most = await run(main, "/long", { body: { length: LONGEST - 2 } });
     expect([most.status, most.text.length]).toEqual([200, LONGEST]);
+    const pid = (await run(main, "/count")).body.pid;
     expect(await run(main, "/long", { body: { length: LONGEST - 1 } }).then(a => [a.status, a.body])).toEqual(failed);
+    // F12: its length is kept by Atom's caller, inside the process: the value never came to Atom, and the process goes on.
+    expect((await run(main, "/count")).body.pid).toBe(pid);
   });
 
   test("F9 a failure that says one of six statuses is answered with it and its name; any other is 502 flow.failed, with nothing of what it said", async () => {
@@ -504,6 +507,22 @@ describe("flows: the process (F5, F6)", () => {
       await said("1.0.0", { withdrawn: true }, "withdrawn");
       expect(await ended(pid)).toBe(true);
       expect((await run(one, "/count")).status).toBe(404);
+    } finally {
+      await one.atom.stop();
+    }
+  });
+
+  test("F6 Atom looks at its processes by itself, every ten seconds: nobody has to ask", async () => {
+    expect(LOOK_MS).toBe(10_000);
+    // The same look, taken ten times a second for this test.
+    const one = await served({}, null, 100);
+    try {
+      await address(one, "count", "count");
+      const pid = (await run(one, "/count")).body.pid;
+      await Bun.sleep(400);
+      expect(alive(pid)).toBe(true);
+      expect((await ask(one, "PUT", `${R}/${SHOP}/1.0.0/runs`, { as: one.root, body: { runs: false } })).status).toBe(200);
+      expect(await until(() => !alive(pid) && one.atom.flows.size() === 0, 2000)).toBe(true);
     } finally {
       await one.atom.stop();
     }
