@@ -1988,3 +1988,14 @@ atoms:
       - '1'
       - '170'
     deferredDependsOn: []
+  - id: '174'
+    parent_id: '8'
+    doc:
+      name: app.grant
+      type: atom.permission
+      system: true
+    config: null
+    urn: permission/app.grant
+    dependsOn:
+      - '8'
+    deferredDependsOn: []

@@ -8,6 +8,7 @@ import type { Asker } from "../asker";
 import { ATOM_BODY_LIMIT, bodyOf, changing, mayDo, need } from "../changes";
 import { answer, type Handler, type Params } from "../serve";
 import { typesOnPublish } from "../types/check";
+import { appSaid } from "../apps/said";
 import { changedBy, DIGEST, intoOf, namedBy, objectOr, onlyKeys, signedIn, versionBy, type Archives, type Into, type Registry } from "./asked";
 import { hold, sent, type Held } from "./files/waiting";
 import { heldBy, isKind, placeOf, VERSIONS_AT_MOST } from "./places";
@@ -84,6 +85,8 @@ function published(kernel: Kernel, archives: Archives, asker: Asker, said: Publi
   const doc: JsonObject = { ...said.doc, name: said.version, type: `${kind}.version`, files: files as unknown as JsonObject };
   // G2, R13: what the kind's type says of the doc, and what a doc of an atom may be.
   typesOnPublish(kernel, doc);
+  // SH5: what it says it would be as an app, its shape alone.
+  appSaid(doc);
   // What is there, last: a scope or an entry that may not be got, a look-alike scope, the version, a full entry.
   if (at.taken || (place.scope === null && alikeTaken(kernel, said.scope))) throw new AtomError("atom.name_taken");
   if (version !== null) throw new AtomError("version.exists");

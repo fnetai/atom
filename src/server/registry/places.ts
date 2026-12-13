@@ -18,7 +18,7 @@ export const MARK = "registry.mark";
 export const VERSIONS_AT_MOST = 10_000;
 
 /** G15, F2: the marks a version may have. No version is named so: a version begins with a digit. */
-export type Mark = "yanked" | "withdrawn" | "runs";
+export type Mark = "yanked" | "withdrawn" | "runs" | "app";
 export const markName = (mark: Mark, version: string): string => `${mark}:${version}`;
 
 /** The root of the registry, which the seed makes. */

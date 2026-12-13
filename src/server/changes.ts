@@ -16,6 +16,7 @@ import { keptType } from "./types/written";
 import { keptGrant, keptInRegistry, keptList } from "./registry/kept";
 import { AddressRefusal } from "./gateway/refusal";
 import { addressAsLeft, type Gateway } from "./gateway/written";
+import { AppRefusal } from "./apps/refusal";
 import { TriggerRefusal } from "./triggers/refusal";
 import { triggerAsLeft } from "./triggers/written";
 import { readConfig, readDoc } from "../kernel/rules";
@@ -116,6 +117,8 @@ export function changing(kernel: Kernel, asker: Asker, work: () => Response): Re
     if (error instanceof AddressRefusal) return failure(error.code, {}, error.said);
     // TR2, TR3: and a trigger's.
     if (error instanceof TriggerRefusal) return failure(error.code, {}, error.said);
+    // SH5, SH6: and an app's.
+    if (error instanceof AppRefusal) return failure(error.code, {}, error.said);
     return failure(error.code);
   }
 }

@@ -252,6 +252,8 @@ export type ErrorCode =
   | "flow.busy"
   | "run.not_waiting"
   | "run.too_many"
+  | "app.refused"
+  | "app.unconsented"
   | "password.invalid"
   | "setup.refused"
   | "request.forged"

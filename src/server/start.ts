@@ -27,6 +27,7 @@ import { gatewayRoutes } from "./gateway/routes";
 import { LOOK_MS, openFlows, READY_MS, type Flows } from "./flows/pool";
 import { FLOW_SECONDS_AT_MOST } from "./settings";
 import { flowRoutes } from "./flows/routes";
+import { appRoutes } from "./apps/routes";
 import { stillRuns } from "./gateway/flow";
 import { openFires, type Fires } from "./triggers/fire";
 import { openFollows, type Follows } from "./triggers/follow";
@@ -158,6 +159,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       recordRoutes(kernel, asking),
       runRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), runs, now: clock }),
       flowRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
+      appRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
       options.routes ?? {},
     );
     // GW3, GW7: a request under a host of the gateway is asked by its token or by the guest: its cookie is not read.
