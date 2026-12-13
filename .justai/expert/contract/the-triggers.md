@@ -32,6 +32,8 @@ queries:
   - "What is a flow given when a trigger runs it?"
   - "How do I stop a trigger without removing it?"
   - "Are triggers built?"
+  - "Did the Flownet CLI try triggers?"
+  - "fnet deploy with a trigger"
   - "How do I try a trigger on my machine?"
   - "Can a trigger run at 3 am local time?"
   - "Why did my trigger fire early, or twice?"
@@ -149,15 +151,16 @@ rules were built (8bd0b36), on macOS with Bun 1.4.5: run and reported from the C
 and not repeated here. A flow project was published with the released `fnet deploy` and let
 run; one of its flows writes down what it was run with, as what a firing returns is thrown
 away. Five triggers were written with the token that names `flow.run`, each for every
-minute.
+minute: two that run that flow, one whose flow fails saying a status, one whose flow fails
+saying none, and one that is `off`.
 
 | | What was seen |
 | --- | --- |
 | Writing | The publishing token was refused (`403`). Right after each was written, `firing` said the next whole minute as `next` and `last: null`: nothing ran at the write. |
 | A firing | At the minute, 0.3 s after it, the flow was run with `trigger` (`id`, `name`, `due`: that minute as text), a signal, the trigger's params, and no request; a minute later again, with the next minute as `due`. The same flow asked at an address before was given the request and no trigger. |
-| Two triggers due at one second | Each was fired, a millisecond apart, with the same `due` and its own `id`: the two together name a firing. |
-| What `firing` said | `returned` for a flow that ended, in 6 and 7 ms; `refused` with `status: 409` and the name the flow's failure said; `failed`, and nothing more, for a failure that says no status. A trigger that is `off` said `next: null` and never fired. |
-| Not tried | `at`, an `every` other than a minute, changing a trigger, a version taken back under one, a firing while the process is busy or gone, `lost`, a second Atom on the store, a node project under a trigger. |
+| Two triggers due at one second | The two that run the same flow were each fired, a millisecond apart, with the same `due` and each its own `id`: `due` and `id` together name a firing. |
+| What `firing` said | Of the two: `returned`, in 6 and 7 ms. Of the third: `refused` with `status: 409` and the name the flow's failure said. Of the fourth: `failed`, and nothing more. Of the fifth, which is `off`: `next: null`, and it never fired. |
+| Not tried | `at`, an `every` other than a minute, changing a trigger, a version taken back under one (`nothing` and its `why`, and `entry` for who may not get the entry), a run past its time (`timeout`), a file that does not load (`unloadable`), a firing while the process is busy or gone (`busy`, `lost`), more triggers than 1,000, a second Atom on the store, a node project under a trigger. |
 
 ## The failures it adds
 
