@@ -1,4 +1,4 @@
-// TR5 to TR9, TR11 to TR13: firing. Each Atom reads the triggers every ten seconds and looks
+// TR5 to TR9, TR11 to TR13: firing by a time. Each Atom reads the triggers every ten seconds and looks
 // every second whether one of them is due. What is fired is decided in the store, in one
 // transaction for all that is due at one look: the trigger is read again as the store has it
 // then, and its time is claimed by writing its record, before anything is run. Firing has no
@@ -12,7 +12,7 @@ import type { Held } from "../registry/places";
 import type { Log } from "../serve";
 import { firingsOf, isTrigger, TRIGGERS_AT_MOST, triggersOf } from "./places";
 import { cameOf, docOf, firingOf, recordOf, type Firing, type Why } from "./record";
-import { dueBy, saidOf, type Said } from "./said";
+import { dueBy, saidOf, type ByTime } from "./said";
 
 /** TR5: how often an Atom reads the triggers, and how often it looks whether one is due. */
 export const READ_MS = 10_000;
@@ -40,7 +40,7 @@ export interface Fires {
 /** A time that was claimed, and what is to run for it; or that nothing may. */
 interface Claimed {
   trigger: Atom;
-  said: Said;
+  said: ByTime;
   due: number;
   began: number;
   ran: Ran | null;
@@ -54,7 +54,7 @@ const isRefused = (error: unknown): boolean => error instanceof AtomError && (er
 export function openFires(at: FiringAt): Fires {
   const { kernel } = at;
   /** The triggers as they were read: by their ids, with when each is due. */
-  let read = new Map<Id, Pick<Said, "every" | "at">>();
+  let read = new Map<Id, Pick<ByTime, "every" | "at">>();
   /** The time of each trigger that this Atom has seen to: claimed, or found to be none of its own to fire. */
   const seen = new Map<Id, number>();
   /** What was said in the log, so that it is said once (TR5, TR6, TR13). */
@@ -119,7 +119,8 @@ export function openFires(at: FiringAt): Fires {
     const trigger = kernel.get(id);
     if (trigger === null || trigger.parent_id !== root.id || !isTrigger(kernel, trigger.type)) return null;
     const says = saidOf(trigger.doc);
-    if (says === null) return null;
+    // TR15: one that says a place is fired by what changes there (`follow.ts`), not by a time.
+    if (says === null || says.on !== undefined) return null;
     const due = dueBy(says, now);
     seen.set(id, due);
     if (says.off) return null;
@@ -210,13 +211,13 @@ export function openFires(at: FiringAt): Fires {
           read = new Map();
           return;
         }
-        const next = new Map<Id, Pick<Said, "every" | "at">>();
+        const next = new Map<Id, Pick<ByTime, "every" | "at">>();
         // TR11: the first 1,000 in the order of their names, each read by its name: a page of atoms ends where it is long (H19), and a trigger's params may be.
         kernel.reading(() => {
           for (const name of kernel.namesOfChildren(root.id, TRIGGERS_AT_MOST)) {
             const atom = kernel.child(root.id, name);
             const says = atom !== null && isTrigger(kernel, atom.type) ? saidOf(atom.doc) : null;
-            if (atom !== null && says !== null) next.set(atom.id, { every: says.every, at: says.at });
+            if (atom !== null && says !== null && says.on === undefined) next.set(atom.id, { every: says.every, at: says.at });
           }
         });
         read = next;

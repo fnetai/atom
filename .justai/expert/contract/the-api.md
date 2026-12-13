@@ -240,7 +240,7 @@ request of it (GW3):
 | Request | Does | Asks for |
 | --- | --- | --- |
 | `GET /api/v1/gateway/served?at=<host and path>` | what an address of the gateway serves now, or why it gives nothing (GW14 in `the-gateway.md`): `{ address, serves, open }` with `to` and `status`, or `version` (and of a flow, `flow`), or `nothing` | `atom.get` on the address that serves; the version, the flow and why a flow gives nothing are said to who may get its entry |
-| `GET /api/v1/triggers/<id>/firing` | when a trigger is due next, and what its last firing came to (TR10 in `the-triggers.md`): `{ trigger, off, next, last }` | `atom.get` on the trigger; why nothing ran, and what a flow's failure said, are told to who may get its entry |
+| `GET /api/v1/triggers/<id>/firing` | when a trigger is due next, and what its last firing came to (TR10 in `the-triggers.md`): `{ trigger, off, next, last }`; of a trigger by a change, `next: null`, and in `last` how many changes the firing was given (`count`) and whether it was told `missed` (TR23 in `the-triggers-by-a-change.md`) | `atom.get` on the trigger; why nothing ran, and what a flow's failure said, are told to who may get its entry |
 | `GET /api/v1/changes?after=<number>&limit=<number>` | what changed, from the record the store keeps (C8 in `the-record-of-changes.md`): `{ changes, read, last, missed }`, without the changes of what lies in the secret folders | a member of the administrators, whatever is granted; with a token, one that names `changes.read` and no atoms |
 
 ## The requests of signing in

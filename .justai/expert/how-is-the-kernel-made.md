@@ -172,8 +172,8 @@ operation.
 Each operation writes its row with one statement, and with one more takes away the row
 that it puts out of the last hundred thousand (`CHANGES_KEPT`): the record is bounded, and
 so is what a write does for it. It has no index but its key: `kernel.changes(after, limit)`
-reads the rows after a number in their order, and the newest number, each a search in the
-key. `changes` is one of the reads of a `kernel.reading`, and is refused inside
+reads the rows after a number in their order, and the numbers of the oldest row kept and
+of the newest (`first`, `last`), each a search in the key. `changes` is one of the reads of a `kernel.reading`, and is refused inside
 `kernel.transaction` (`input.invalid`): there it would give numbers that are not there when
 the transaction is undone.
 

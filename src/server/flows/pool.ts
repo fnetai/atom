@@ -6,12 +6,14 @@
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AtomError, type Id, type JsonObject } from "../../../contract/model";
+import { AtomError, type Change, type Id, type JsonObject } from "../../../contract/model";
 import type { Unpacked } from "../gateway/unpacked";
 import { startProcess, type Process } from "./process";
 
 /** F11: the runs a process has on their way at once. */
 export const RUNS_AT_ONCE = 16;
+/** TR24: of those, as many as firings by a change take at most: what users write does not take every place from the addresses. */
+export const BY_CHANGE_AT_ONCE = 8;
 /** F6: how long a process has to say that it loaded the file. */
 export const READY_MS = 10_000;
 /** F6: a process that no run was asked of for so long is ended. */
@@ -60,12 +62,12 @@ export interface Asked {
   still(): boolean;
 }
 
-/** F7, TR8: one run: the flow, its params, and what asked for it: what a request said, or the trigger and its time. */
+/** F7, TR8, TR22: one run: the flow, its params, and what asked for it: what a request said, or the trigger and its time, or the trigger and the changes it was fired for. */
 export interface Call {
   flow: string;
   params: JsonObject;
   request?: { method: string; path: string[]; query: Record<string, string> };
-  trigger?: { id: Id; name: string; due: string };
+  trigger?: { id: Id; name: string; due: string } | { id: Id; name: string; changes: Change[]; missed: boolean };
 }
 
 export interface Keeping {
@@ -118,6 +120,8 @@ interface Kept {
   ended: boolean;
   /** The number of the run sent last: its own, so that a file learns nothing of the runs of others. */
   ids: number;
+  /** TR24: the firings by a change that have a place in it, those that wait for it to load among them. */
+  byChange: number;
 }
 
 const keyOf = (asked: Pick<Asked, "digest" | "file">): string => `${asked.digest} ${asked.file}`;
@@ -279,7 +283,7 @@ export function openFlows(at: Keeping): Flows {
   }
 
   function begin(asked: Asked): Kept {
-    const one: Kept = { key: keyOf(asked), digest: asked.digest, file: asked.file, process: null, loaded: Promise.resolve("ready"), said: false, waiting: 0, runs: new Map(), asked: at.now(), sources: new Map(), byAtom: false, ended: false, ids: 0 };
+    const one: Kept = { key: keyOf(asked), digest: asked.digest, file: asked.file, process: null, loaded: Promise.resolve("ready"), said: false, waiting: 0, runs: new Map(), asked: at.now(), sources: new Map(), byAtom: false, ended: false, ids: 0, byChange: 0 };
     kept.set(one.key, one);
     one.loaded = load(one, asked);
     // Who waits for it hears what came of it; nobody waiting is no failure left unheard.
@@ -328,21 +332,30 @@ export function openFlows(at: Keeping): Flows {
       }
       // F11: sixteen at once, those that wait for it to load among them.
       if (one.runs.size + one.waiting >= RUNS_AT_ONCE) return { kind: "busy" };
-      one.asked = at.now();
-      one.sources.set(`${asked.entry} ${asked.version}`, { entry: asked.entry, version: asked.version });
-      one.waiting++;
-      let loaded: "ready" | Outcome;
+      // TR24: and of those, eight firings by a change at most.
+      const byChange = call.trigger !== undefined && "changes" in call.trigger;
+      if (byChange && one.byChange >= BY_CHANGE_AT_ONCE) return { kind: "busy" };
+      const process = one;
+      if (byChange) process.byChange++;
       try {
-        loaded = await one.loaded;
+        process.asked = at.now();
+        process.sources.set(`${asked.entry} ${asked.version}`, { entry: asked.entry, version: asked.version });
+        process.waiting++;
+        let loaded: "ready" | Outcome;
+        try {
+          loaded = await process.loaded;
+        } finally {
+          process.waiting--;
+        }
+        if (loaded !== "ready") return loaded;
+        // And again once it loaded, which may have taken ten seconds: no run is sent for what may run no more.
+        if (!asked.still()) return { kind: "gone" };
+        // It ended between its loading and this run (it was ended, or ended by itself).
+        if (process.ended) return { kind: "failed" };
+        return await sent(process, call);
       } finally {
-        one.waiting--;
+        if (byChange) process.byChange--;
       }
-      if (loaded !== "ready") return loaded;
-      // And again once it loaded, which may have taken ten seconds: no run is sent for what may run no more.
-      if (!asked.still()) return { kind: "gone" };
-      // It ended between its loading and this run (it was ended, or ended by itself).
-      if (one.ended) return { kind: "failed" };
-      return sent(one, call);
     },
     held: asked => (heldUntil.get(keyOf(asked)) ?? 0) > at.now(),
     look() {

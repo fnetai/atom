@@ -4,7 +4,7 @@
 
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { asModel, Kernel } from "../kernel/kernel";
-import { FORMAT } from "../kernel/store";
+import { FORMAT, PLAN } from "../kernel/store";
 import { keyOfStore, type KeyFrom } from "./key";
 import type { Asker } from "./asker";
 import { cookieNameOf, gateOf, guarded, type Gate } from "./signin/gate";
@@ -29,6 +29,7 @@ import { FLOW_SECONDS_AT_MOST } from "./settings";
 import { flowRoutes } from "./flows/routes";
 import { stillRuns } from "./gateway/flow";
 import { openFires, type Fires } from "./triggers/fire";
+import { openFollows, type Follows } from "./triggers/follow";
 import { recordRoutes } from "./record/routes";
 import { triggerRoutes } from "./triggers/routes";
 import { proven } from "./yours/proof";
@@ -56,6 +57,8 @@ export interface Started extends Serving {
   flows: Flows;
   /** TR5: the firing of triggers, for tests to read and to look with. */
   fires: Fires;
+  /** TR19: the Atom's following of the record of changes, for the triggers by a change. */
+  follows: Follows;
 }
 
 /**
@@ -71,12 +74,17 @@ export interface StartOptions extends ServeOptions {
   flows?: { now?: () => number; readyMs?: number; lookMs?: number };
   /** For tests: how often the triggers are read and looked at (TR5); none: by hand. */
   fires?: { readMs?: number; lookMs?: number };
+  /** For tests: how many changes the record of changes keeps (C6), in place of a hundred thousand. Nothing else sets it. */
+  changesKept?: number;
   /** A38: whether Atom's output is a terminal, where the setup code is said; its own stdout's when not said. */
   terminal?: boolean;
 }
 
+/** TR10: the longest a firing may take on any Atom of the store: unpacking and loading its file, and the longest run the settings let (F6, F10, F14). */
+const LONGEST_FIRING_MS = READY_MS + FLOW_SECONDS_AT_MOST * 1000 + 15_000;
+
 export async function start(settings: StartSettings, log: Log, options: StartOptions = {}): Promise<Started> {
-  const kernel = Kernel.open(settings.store);
+  const kernel = Kernel.open(settings.store, options.changesKept === undefined ? undefined : { plan: { ...PLAN, kept: options.changesKept } });
   try {
     // ST6: a store of an earlier format was brought to this one, and a copy of it as it was lies beside it: Atom says where.
     if (kernel.copy !== null) log.info(`the store was brought to format ${FORMAT}; as it was before, it is in ${kernel.copy}: keep it as carefully as the store, and remove it when nobody will go back to it`);
@@ -138,7 +146,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       registryRoutes(kernel, asking, archives, (req, asker) => guarded(gate, req, asker)),
       gatewayRoutes(kernel, asking, unpacked, flows),
       // TR10: the longest a firing may take on any Atom of the store: unpacking and loading its file, and the longest run the settings let (F6, F10, F14).
-      triggerRoutes(kernel, asking, options.flows?.now ?? (() => Date.now()), READY_MS + FLOW_SECONDS_AT_MOST * 1000 + 15_000),
+      triggerRoutes(kernel, asking, options.flows?.now ?? (() => Date.now()), LONGEST_FIRING_MS),
       recordRoutes(kernel, asking),
       flowRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
       options.routes ?? {},
@@ -159,6 +167,8 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     }
     // TR13: firing begins when Atom has started; it has no request behind it.
     const fires = openFires({ kernel, flows, log, now: options.flows?.now ?? (() => Date.now()), readMs: options.fires?.readMs, lookMs: options.fires?.lookMs });
+    // TR19: and so does following the record of changes, for the triggers by a change.
+    const follows = openFollows({ kernel, flows, log, now: options.flows?.now ?? (() => Date.now()), longest: LONGEST_FIRING_MS, lookMs: options.fires?.lookMs, kept: options.changesKept });
     return {
       ...serving,
       kernel,
@@ -169,9 +179,11 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       unpacked,
       flows,
       fires,
+      follows,
       async stop() {
         // TR13: no claim is begun after Atom was told to stop, and the store is closed after.
         fires.stop();
+        follows.stop();
         await serving.stop();
         // F6: when Atom stops, every process is ended.
         clearInterval(looking);
