@@ -328,7 +328,7 @@ describe("server: the gateway answers", () => {
 
     // What is above is told that its path is covered: it has nothing of its own there (files answer no file, GW10).
     const way = (path: string, user: Id) => {
-      const serving = servingOf(kernel, { user, how: "token" }, h, path.slice(1).split("/"));
+      const serving = servingOf(kernel, { user, how: "token" }, gateway, h, path.slice(1).split("/"));
       return serving === null ? null : { at: serving.atom.name, covered: serving.covered, left: serving.left };
     };
     expect(way("/private/x", users.guest!)).toEqual({ at: "gw7.localhost", covered: true, left: ["private", "x"] });
@@ -359,6 +359,17 @@ describe("server: the gateway answers", () => {
     expect(await asked("gw7.localhost", "/private")).toBe(await asked("gw7.localhost", "/nobody-made-this"));
     expect(await asked("gw7.localhost", "/private/inner")).toBe(await asked("gw7.localhost", "/private/nobody-made-this"));
     expect(await asked("gw7.localhost", "/private")).toBeGreaterThan(await asked("gw7.localhost", "/"));
+    // How many are asked is said by the path alone: one for the host and one for each part that could name an address, four at most.
+    for (const [name, path, count] of [
+      ["gw7.localhost", "/", 1], ["nobody7.localhost", "/", 1], ["closed7.localhost", "/", 1],
+      ["gw7.localhost", "/private", 2], ["gw7.localhost", "/nobody-made-this", 2], ["nobody7.localhost", "/x", 2],
+      ["gw7.localhost", "/private/x", 3], ["gw7.localhost", "/nobody-made-this/x", 3], ["gw7.localhost", "/private/inner", 3], ["gw7.localhost", "/private/shared", 3],
+      ["gw7.localhost", "/private/shared/x", 4], ["gw7.localhost", "/a/b/c/d/e/f/g", 4], ["nobody7.localhost", "/a/b/c/d/e/f/g", 4],
+      // What is no part of a path ends the count as it ends the way.
+      ["gw7.localhost", "/private/", 2], ["gw7.localhost", "/private//x", 2], ["gw7.localhost", "/private/%2F/x", 2],
+    ] as const) {
+      expect({ name, path, asked: await asked(name, path) }).toEqual({ name, path, asked: count });
+    }
     // An address that is there and says no `serves` is asked as a name nobody made.
     const silent = host("silent.localhost", to("/silent"));
     address(silent, "plain");
@@ -394,6 +405,11 @@ describe("server: the gateway answers", () => {
     };
     expect(await missing(2)).toBe("/level-0");
     expect(await missing(3)).toBe(404);
+    // And so is an address that is there and says no `serves`.
+    address(levels[1]!, "plain");
+    address(levels[2]!, "plain");
+    expect((await ask("tower.localhost", "/l/l/plain")).headers.get("location")).toBe("/level-0");
+    expect((await ask("tower.localhost", "/l/l/l/plain")).status).toBe(404);
     for (const path of ["/l".repeat(6), `${"/l".repeat(6)}/x`, `${"/l".repeat(3)}/x`, "/l".repeat(4)]) expect({ path, asked: await asked("tower.localhost", path) }).toEqual({ path, asked: ASKED_AT_MOST });
     expect(await asked("tower.localhost", "/l/l/x")).toBe(ASKED_AT_MOST);
     expect(await asked("tower.localhost", "/l/x")).toBe(3);

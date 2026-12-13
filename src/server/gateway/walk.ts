@@ -65,34 +65,59 @@ export function wayOf(kernel: Kernel, host: Atom, parts: readonly string[]): { w
 /**
  * GW4, GW7: the deepest atom on the way that says `serves` and that the one who asks may
  * open. One that says none hides nothing; one that says it and may not be opened covers
- * its path: what is above is asked as if it had nothing of its own there.
+ * its path: what is above is asked as if it had nothing of its own there. `host` is null
+ * where no host has the name.
  */
-export function servingOf(kernel: Kernel, asker: Asker, host: Atom, parts: readonly string[]): Serving | null {
+export function servingOf(kernel: Kernel, asker: Asker, gateway: Atom, host: Atom | null, parts: readonly string[]): Serving | null {
+  return deepest(kernel, gateway, host, parts, atom => may(kernel, asker, OPEN, atom.id));
+}
+
+/** How many permissions a path is asked: one for the host and one for each part that could name an address, `ASKED_AT_MOST` at most. */
+export function askedOf(parts: readonly string[]): number {
+  let names = 0;
+  for (const part of parts.slice(0, PARTS_DEEP)) {
+    const name = read(part);
+    if (name === null || !isPart(name)) break;
+    names++;
+  }
+  return Math.min(ASKED_AT_MOST, names + 1);
+}
+
+/**
+ * The deepest atom on the way that says `serves` and that `allows`: who may open it, for a
+ * request under a host (GW4); who may get it, for `served` (GW14). How many are asked is
+ * said by the path alone (`askedOf`): the deepest that say `serves` first; where the way
+ * ends at what serves nothing, a name nobody made or an atom that says no `serves`, one is
+ * asked of the atom it ended at, as it would be of an address that is not allowed; and what
+ * is then left of that number is asked of the host, or of `gateway` where there is no host.
+ * So neither how many are asked, nor where they end, tells what is there from what is not.
+ */
+export function deepest(kernel: Kernel, gateway: Atom, host: Atom | null, parts: readonly string[], allows: (atom: Atom) => boolean): Serving | null {
+  const most = askedOf(parts);
+  let asked = 0;
+  const found = host === null ? null : among(kernel, host, parts, most, atom => (asked++, allows(atom)));
+  for (; asked < most; asked++) allows(host ?? gateway);
+  return found;
+}
+
+function among(kernel: Kernel, host: Atom, parts: readonly string[], most: number, allows: (atom: Atom) => boolean): Serving | null {
   const { way, missed } = wayOf(kernel, host, parts);
   let covered = false;
   let asked = 0;
-  // Where the way ends at what serves nothing, a name nobody made or an atom that says no `serves`, a permission
-  // is asked of the atom it ended at, and counted, as it is of an address that may not be opened: neither the
-  // number asked nor where the bound falls tells them apart.
   const last = way.at(-1)!;
   if (missed || servesOf(last.doc) === null) {
-    unopened(kernel, asker, last);
+    allows(last);
     asked++;
   }
   for (let depth = way.length - 1; depth >= 0; depth--) {
     const atom = way[depth]!;
     const serves = servesOf(atom.doc);
     if (serves === null) continue;
-    // What one request makes Atom ask is bounded: past the deepest few that may not be opened, nothing serves.
-    if (asked >= ASKED_AT_MOST) return null;
+    // What one request makes Atom ask is bounded: past the deepest few that are not allowed, nothing serves.
+    if (asked >= most) return null;
     asked++;
-    if (may(kernel, asker, OPEN, atom.id)) return { atom, serves, left: parts.slice(depth), covered };
+    if (allows(atom)) return { atom, serves, left: parts.slice(depth), covered };
     covered = true;
   }
   return null;
-}
-
-/** GW4: what is not there costs what may not be opened costs: a permission asked, whose answer is not used. */
-export function unopened(kernel: Kernel, asker: Asker, above: Atom): void {
-  may(kernel, asker, OPEN, above.id);
 }

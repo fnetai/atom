@@ -14,10 +14,10 @@ summary: |
   sign-in, and proof by a passkey or a provider, are built too, so step 2 is done; and a type
   makes its atoms keep what it says, so step 3 is done. The registry is built, scopes,
   publishing, reading, ranges and the archives of a version, and the Flownet CLI publishes
-  into it, so step 4 is done. Step 5 has begun: of its first part, the gateway
-  (`contract/the-gateway.md`), is built: a published page opens at an address. The two parts after it, running a
-  flow at an address and triggers, are not designed. After it: running flows, triggers, orchestration,
-  interface.
+  into it, so step 4 is done. Step 5 has begun: its first part, the gateway
+  (`contract/the-gateway.md`), is built: a published page opens at an address. Its two other
+  parts, running a flow at an address and triggers, are not designed. After step 5:
+  orchestration, interface.
 
 queries:
   # Questions

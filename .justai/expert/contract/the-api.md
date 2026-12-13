@@ -228,11 +228,17 @@ carries the guard when it is asked with a session (W11).
 | `PUT /api/v1/registry/@scope/name/files/sha256-<hex>` | sends an archive, the body its bytes: `201 { digest, size, count }`, or `200` when it was waiting already (G16) | what publishing that name asks, before the body is read |
 | `GET /api/v1/registry/@scope/name/<version>/files/build` | the archive of a version, as it was sent (G20) | `atom.get` on the entry |
 | `GET /api/v1/registry/@scope/name/can` | `{ publish }`: whether the one who asks could publish there now | nothing |
-| `GET /api/v1/gateway/served?at=<host and path>` | what an address of the gateway serves now, or why it gives nothing (GW14 in `the-gateway.md`): `{ address, serves, open }` with `to` and `status`, or `version`, or `nothing` | `atom.get` on the address that serves; the version is said to who may get its entry |
 | `GET /api/v1/registry/@scope/name` | `{ scope, entry, versions, next }`, the highest first; `?limit=`, `?after=` | `atom.get` on the entry |
 | `GET /api/v1/registry/@scope/name/<version or range>` | `{ scope, entry, version }`: that version, or the highest a range gives | `atom.get` on the entry |
 | `PUT /api/v1/registry/@scope/name/<version>/yanked` | takes a version back, or puts it back, as `{ yanked }` says: `{ scope, entry, version }` | `atom.get` on the entry and `atom.edit` on the version, of one who is not the guest |
 | `PUT /api/v1/registry/@scope/name/<version>/withdrawn` | withdraws a version, for good, with `{ withdrawn: true }`: `{ scope, entry, version }` | a member of the administrators; with a token, one that names `atom.delete` and reaches the entry |
+
+The gateway (`the-gateway.md`) has one request of the API; what comes under a host is no
+request of it (GW3):
+
+| Request | Does | Asks for |
+| --- | --- | --- |
+| `GET /api/v1/gateway/served?at=<host and path>` | what an address of the gateway serves now, or why it gives nothing (GW14 in `the-gateway.md`): `{ address, serves, open }` with `to` and `status`, or `version`, or `nothing` | `atom.get` on the address that serves; the version is said to who may get its entry |
 
 ## The requests of signing in
 
@@ -266,7 +272,7 @@ They answer only what A35 allows, as the requests of `/me` do. Setting a passwor
 
 | Rule | |
 | --- | --- |
-| W1 | **Each request is one operation.** Of the model, of signing in, or of the registry (`the-registry.md`, which says what its requests answer); a request that comes under a host of the gateway is none of these, whatever its path, and is answered as `the-gateway.md` says (GW3): a file, a redirect or a failure. JSON in, JSON out, under `/api/v1`, but for an archive of the registry, which is sent and answered as the bytes it is (G16, G20). A path is taken as a browser makes it plain: `/x/../health` is `/health`. A create answers `201` with the atom; a remove answers `{ "removed": id }`; any other change answers the atom. |
+| W1 | **Each request is one operation.** Of the model, of signing in, of the registry (`the-registry.md`, which says what its requests answer), or the gateway's one (`served`, GW14); a request that comes under a host of the gateway is none of these, whatever its path, and is answered as `the-gateway.md` says (GW3): a file, a redirect or a failure. JSON in, JSON out, under `/api/v1`, but for an archive of the registry, which is sent and answered as the bytes it is (G16, G20). A path is taken as a browser makes it plain: `/x/../health` is `/health`. A create answers `201` with the atom; a remove answers `{ "removed": id }`; any other change answers the atom. |
 | W2 | **The API asks before it calls.** Each request asks the kernel whether the user holds the permission the tables name, on every atom they name, and calls the operation only when all of them are held. What it asks and what it answers come from one state of the store. What a request is (its body as JSON and an object, `If-Match`, the shape of its doc, its urn and its parent) is asked first; then whether what it names can be seen (W3); then what Atom keeps (W16 to W18, W21, A3, A49, T11, G9, G22); then the permissions (W4); then a doc's name and type (R3, R13, R14) and what the types say (T12 in `the-types.md`), then what the gateway asks of a host or an address (GW6 in `the-gateway.md`: `address.refused`), which is asked of a move too; what the kernel asks of an atom (the rest of the model's rules) comes last, as it makes or changes it. The registry's requests ask in this order too, with their own failures placed as G7 says; its `can` asks no permission (G11). |
 | W3 | **What the user may not see is not there.** A request about an atom on which the user does not hold `atom.get` (as its atom, the parent of a new atom or the place of a move; a child is asked about as the atom found; in a change, a grant list and a grant are asked about as the atom of the list, W16) is answered like one about an atom that does not exist: `404 atom.not_found`. |
 | W4 | **What the user may see and may not do is refused by name.** `403 permission.denied`, with the permission that was asked for. |

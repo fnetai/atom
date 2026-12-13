@@ -105,7 +105,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       signInRoutes(gate, asking),
       yourRoutes(gate),
       registryRoutes(kernel, asking, archives, (req, asker) => guarded(gate, req, asker)),
-      gatewayRoutes(kernel, asking),
+      gatewayRoutes(kernel, asking, unpacked),
       options.routes ?? {},
     );
     // GW3, GW7: a request under a host of the gateway is asked by its token or by the guest: its cookie is not read.

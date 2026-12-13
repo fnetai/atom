@@ -13,7 +13,7 @@ import { goesTo, redirected } from "./redirect";
 import { sent } from "./sent";
 import type { Files } from "./serves";
 import type { Unpacked } from "./unpacked";
-import { hostNamed, partsOf, servingOf, unopened } from "./walk";
+import { hostNamed, partsOf, servingOf } from "./walk";
 
 export interface Answering {
   kernel: Kernel;
@@ -55,11 +55,9 @@ export function hostingOf(at: Answering): Hosting {
 
 /** GW15: the address that serves for the one who asks; a redirect is answered there, and of files, which archive they are of now. */
 function answered(kernel: Kernel, asker: Asker, req: Request, name: string, url: URL): Response | Giving {
-  const host = hostNamed(kernel, name);
-  // A name without a host is asked as a host that may not be opened: one permission, of `gateway`.
+  // A name without a host is asked as much as a host that may not be opened.
   const gateway = gatewayOf(kernel);
-  if (host === null && gateway !== null) unopened(kernel, asker, gateway);
-  const serving = host === null ? null : servingOf(kernel, asker, host, partsOf(url.pathname));
+  const serving = gateway === null ? null : servingOf(kernel, asker, gateway, hostNamed(kernel, name), partsOf(url.pathname));
   if (serving === null) throw unknown();
   const { atom, serves, left, covered } = serving;
   if (serves.kind === "redirect") {
@@ -79,7 +77,7 @@ function answered(kernel: Kernel, asker: Asker, req: Request, name: string, url:
 async function file(at: Answering, asker: Asker, req: Request, url: URL, giving: Giving): Promise<Response> {
   let opened;
   try {
-    opened = await at.unpacked.of(giving.given.digest);
+    opened = await at.unpacked.of(giving.given.digest, giving.serves.scope);
   } catch (error) {
     // GW12: no more can be unpacked now, or the disk has not the room: each an answer, and not a fault of Atom's to log.
     if (error instanceof AtomError && error.code === "files.busy") return failure("files.busy", { "Retry-After": error.about ?? "1" });
@@ -90,5 +88,5 @@ async function file(at: Answering, asker: Asker, req: Request, url: URL, giving:
   if (named === null) throw unknown();
   // A folder asked without its `/`: the same path with it, so that what a page names beside itself is found.
   if ("slash" in named) return new Response(null, { status: 308, headers: { Location: `${url.pathname}/${url.search}`, "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff" } });
-  return sent(req, asker, giving.atom, giving.given.digest, opened, named.file);
+  return sent(req, asker, giving.atom, giving.given, opened, named.file);
 }

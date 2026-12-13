@@ -485,8 +485,14 @@ is `{"files":{"of":"@acme/login","version":"^1.0.0","folder":"package/dist/app/e
 answers the files below that folder of the archive, the newest version the range gives; an
 archive packed for npm has its files below `package/`. `GET
 $ATOM/api/v1/gateway/served?at=hello.localhost/` says which version an address gives, or why
-it gives nothing. What Atom unpacks for it lies in `unpacked/` in the folder of the archives,
-one file for an archive, and is made again at each start.
+it gives nothing; when every path is `404` and it names a version, the `folder` is none of
+the archive (`tar tzf <archive>.tgz` shows its paths). What Atom unpacks for it lies in
+`unpacked/` in the folder of the archives, one file for an archive, named by the archive's
+digest and the sum of its own bytes; it can be removed at any time, and is made again when a
+file is next asked for. A page that answers `429`
+`{"error":"files.busy"}` is of an archive that cannot be unpacked now: too much was unpacked
+within the last ten minutes for the limit (`ATOM_GATEWAY_UNPACKED_LIMIT`), or two archives are
+being unpacked; `Retry-After` says when to ask again.
 
 What is under `gateway` is public unless a grant list says otherwise. An address
 is made private by a grant list of its own (an `atom.rbac` named by the address's id, under

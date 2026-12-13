@@ -5,12 +5,13 @@
 import type { Atom } from "../../../contract/model";
 import type { Asker } from "../asker";
 import { failure } from "../serve";
+import type { Given } from "./files";
 import { typeOf } from "./media";
 import type { Opened, Place } from "./unpacked";
 
-/** Another when the address was changed, when another archive is served, and for another file. */
-export function etagOf(atom: Atom, digest: string, path: string): string {
-  const of = new Bun.CryptoHasher("sha256").update(`${atom.id}\n${atom.revision}\n${digest}\n${path}`).digest("base64url");
+/** Another when the address was changed, when another version or another archive is served, and for another file. */
+export function etagOf(atom: Atom, given: Given, path: string): string {
+  const of = new Bun.CryptoHasher("sha256").update(`${atom.id}\n${atom.revision}\n${given.version}\n${given.digest}\n${path}`).digest("base64url");
   return `"${of.slice(0, 27)}"`;
 }
 
@@ -42,10 +43,10 @@ export function rangeOf(said: string | null, size: number): { from: number; to: 
 }
 
 /** GW11: the answer to a `GET` or a `HEAD` of a file of an unpacked archive. */
-export function sent(req: Request, asker: Asker, atom: Atom, digest: string, opened: Opened, path: string): Response {
+export function sent(req: Request, asker: Asker, atom: Atom, given: Given, opened: Opened, path: string): Response {
   const place: Place = opened.files.get(path)!;
   const type = typeOf(path);
-  const etag = etagOf(atom, digest, path);
+  const etag = etagOf(atom, given, path);
   const kept: Record<string, string> = {
     ETag: etag,
     // It may be kept, and is asked again each time; what a token opened is its asker's alone to keep.

@@ -3,7 +3,7 @@
 // what an address says it serves.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { connect } from "node:net";
 import { join } from "node:path";
@@ -12,7 +12,7 @@ import type { Kernel } from "../kernel/kernel";
 import type { Asker, Scope } from "./asker";
 import { typeOf } from "./gateway/media";
 import { matches, rangeOf } from "./gateway/sent";
-import { openUnpacked, type Limits } from "./gateway/unpacked";
+import { openUnpacked, SHARES, SIZES_AT_MOST, type Limits } from "./gateway/unpacked";
 import { openFiles } from "./registry/files/folder";
 import { archive, type TarEntry } from "./registry/files/testing";
 import type { Log } from "./serve";
@@ -33,6 +33,8 @@ type Answer = { status: number; headers: Headers; bytes: Uint8Array; text: strin
 const tested = (of: () => Kernel) => (req: Request): Asker => {
   const as = req.headers.get("x-test-as");
   if (as === null) return { user: of().byUrn("user/guest")!.id, how: "guest" };
+  // A session, to ask what is asked with one.
+  if (req.headers.get("x-test-session") !== null) return { user: as, how: "session", session: "a-session" };
   const token = req.headers.get("x-test-token");
   if (token === null) return { user: as, how: "token" };
   const said = JSON.parse(token) as Partial<Scope>;
@@ -315,6 +317,15 @@ describe("server: the gateway serves files", () => {
     expect(await at("pinned.localhost")).toBe("one point one");
     expect((await ask("app.localhost", "/")).headers.get("etag")).not.toBe(before);
     expect((await ask("app.localhost", "/", { headers: { "if-none-match": before! } })).status).toBe(200);
+    // Two versions of one archive: another version is another ETag, though the bytes are the same.
+    const same = packed({ "site/index.html": "the same bytes" });
+    expect((await ask(null, `${R}/@acme/twice/files/${same.digest}`, { method: "PUT", as: "alice", body: same.bytes })).status).toBe(201);
+    for (const version of ["1.0.0", "1.0.1"]) expect((await ask(null, `${R}/@acme/twice/${version}`, { method: "PUT", as: "alice", body: { kind: "fnet.flow", files: { build: same.digest } } })).status).toBe(201);
+    host("twice.localhost", files("@acme/twice", { version: "~1.0.0" }));
+    const newest = (await ask("twice.localhost", "/")).headers.get("etag")!;
+    expect((await ask(null, `${R}/@acme/twice/1.0.1/yanked`, { method: "PUT", as: "alice", body: { yanked: true } })).status).toBe(200);
+    const older = await ask("twice.localhost", "/", { headers: { "if-none-match": newest } });
+    expect({ status: older.status, text: older.text, other: older.headers.get("etag") !== newest }).toEqual({ status: 200, text: "the same bytes", other: true });
     // A prerelease is given only by a range that names one.
     await published("@acme/app", "1.2.0-rc.1", { "site/index.html": "a release candidate" });
     expect(await at("app.localhost")).toBe("one point one");
@@ -448,16 +459,59 @@ describe("server: the gateway serves files", () => {
     expect(await said("said.localhost/", "bob")).toEqual({ status: 404, error: "address.unknown" });
     expect(await said("said.localhost/")).toEqual({ status: 404, error: "address.unknown" });
     expect(await said("nobody.localhost/", "root")).toEqual({ status: 404, error: "address.unknown" });
+    // A folder that is none of the archive is said once the archive is unpacked, as it is when a file of it was asked for; to who may get the entry.
+    const wrong = address(h, "wrong-folder", { files: { of: "@acme/app", version: "1.0.0", folder: "dist/app/esm" } });
+    const right = address(h, "right-folder", { files: { of: "@acme/app", version: "1.0.0", folder: "package/site" } });
+    const atRoot = address(h, "no-folder", { files: { of: "@acme/app", version: "1.0.0" } });
+    listed(wrong, [users.bob!, "owner"]);
+    expect((await ask("said.localhost", "/wrong-folder/", { as: "root" })).status).toBe(404);
+    expect(await said("said.localhost/wrong-folder", "root")).toEqual({ address: { id: wrong.id }, serves: "files", open: { guest: false }, version: "1.0.0", nothing: "folder" });
+    expect(await said("said.localhost/wrong-folder", "bob")).toEqual({ address: { id: wrong.id }, serves: "files", open: { guest: false } });
+    expect(await said("said.localhost/right-folder", "root")).toEqual({ address: { id: right.id }, serves: "files", open: { guest: true }, version: "1.0.0" });
+    expect(await said("said.localhost/no-folder", "root")).toEqual({ address: { id: atRoot.id }, serves: "files", open: { guest: true }, version: "1.0.0" });
+    // As many permissions are asked of what is not there as of what may not be got, and no more than of a request under a host.
+    const asked = async (at: string) => {
+      let count = 0;
+      const can = kernel.can.bind(kernel);
+      kernel.can = (...args: Parameters<typeof can>) => (count++, can(...args));
+      try {
+        expect(await said(at)).toEqual({ status: 404, error: "address.unknown" });
+      } finally {
+        kernel.can = can;
+      }
+      return count;
+    };
+    expect(await asked("said.localhost/hidden")).toBe(await asked("said.localhost/nobody-made-this"));
+    expect(await asked("said.localhost/")).toBe(await asked("nobody.localhost/"));
+    // How many is said by the path alone: one for the host and one for each part, four at most.
+    for (const [at, count] of [["said.localhost/", 1], ["said.localhost/hidden", 2], ["said.localhost/hidden/a", 3], ["said.localhost/nobody/a", 3], ["said.localhost/hidden/a/b/c/d/e/f", 4], ["nobody.localhost/a/b/c/d/e/f", 4]] as const) {
+      expect({ at, asked: await asked(at) }).toEqual({ at, asked: count });
+    }
     // It is of the API: asked under Atom's own name, with a session too; under a host it is a path as any other.
     expect((await ask("said.localhost", "/api/v1/gateway/served?at=said.localhost/")).status).toBe(404);
+    // With a session too.
+    expect((await ask(null, "/api/v1/gateway/served?at=said.localhost/moved", { as: "root", headers: { "x-test-session": "1" } })).body).toMatchObject({ address: { id: moved.id }, serves: "redirect" });
+    // Why files give nothing, each said by its name: an entry that is not there is the writer's; a withdrawn version has no archive.
+    const noEntry = address(h, "no-entry", files("@acme/nothing-there"), users.root!);
+    const withdrawn = address(h, "withdrawn", files("@acme/app", { version: "1.1.0" }), users.root!);
+    expect(await said("said.localhost/no-entry", "root")).toMatchObject({ address: { id: noEntry.id }, nothing: "writer" });
+    expect(await said("said.localhost/withdrawn", "root")).toMatchObject({ address: { id: withdrawn.id }, nothing: "archive" });
+    // The path is read as a request's is: `.` and `..` taken out, a `\` a `/`, each part's percent-encoding off once.
+    for (const at of ["said.localhost/x/../moved/y", "said.localhost/./moved", "said.localhost/x\\..\\moved\\y", "said.localhost/%6Doved", "said.localhost//moved/../moved", "said.localhost/moved?q#f"]) {
+      expect({ at, ...(await said(at, "root")) }).toMatchObject({ at, address: { id: at.includes("//") ? h.id : moved.id } });
+    }
+    expect(await said("said.localhost//moved", "root")).toMatchObject({ address: { id: h.id } });
     // An `at` that is no name with a path.
-    for (const at of ["", "localhost", "Said.localhost/", "said.localhost:4280/", "http://said.localhost/", "/x", "said.localhost?x", "127.0.0.1/"]) expect({ at, ...(await said(at, "root")) }).toEqual({ at, status: 400, error: "input.invalid" });
+    for (const at of ["", "localhost", "Said.localhost/", "said.localhost:4280/", "http://said.localhost/", "/x", "said.localhost?x", "127.0.0.1/", "u@said.localhost/"]) expect({ at, ...(await said(at, "root")) }).toEqual({ at, status: 400, error: "input.invalid" });
     expect((await ask(null, "/api/v1/gateway/served", { as: "root" })).status).toBe(400);
     // It changes nothing and unpacks nothing.
     expect(atom.unpacked.bytes()).toBe(before);
     const unserved = await published("@acme/unserved", "1.0.0", { "site/index.html": "never asked for" });
     address(h, "unserved", files("@acme/unserved"));
+    address(h, "unserved-wrong", { files: { of: "@acme/unserved", folder: "nowhere" } });
     expect(await said("said.localhost/unserved", "alice")).toMatchObject({ serves: "files", version: "1.0.0" });
+    // What is not unpacked is not unpacked to say it: a wrong folder of it is not known yet.
+    expect(await said("said.localhost/unserved-wrong", "alice")).toEqual({ address: { id: expect.any(String) }, serves: "files", open: { guest: true }, version: "1.0.0" });
     expect(atom.unpacked.has(unserved)).toBe(false);
     expect(atom.unpacked.bytes()).toBe(before);
   });
@@ -467,7 +521,7 @@ describe("server: the gateway serves files", () => {
     host("once.localhost", files("@acme/once"));
     // Made once though many ask at once: what is kept of it is what it unpacks to, once.
     const before = atom.unpacked.bytes();
-    const size = (await openUnpacked(atom.archives.files, null, { all: 1e9, one: 1e9, free: 0, keepMs: 0, atOnce: 1, now: () => 0 }).of(digest)).size;
+    const size = (await openUnpacked(atom.archives.files, null, { all: 1e9, one: 1e9, free: 0, keepMs: 0, atOnce: 1, now: () => 0 }).of(digest, "@acme")).size;
     expect(atom.unpacked.has(digest)).toBe(false);
     const many = await Promise.all(Array.from({ length: 20 }, (_, i) => ask("once.localhost", i % 2 === 0 ? "/" : "/a.txt")));
     expect(many.map(one => one.text)).toEqual(Array.from({ length: 20 }, (_, i) => (i % 2 === 0 ? "once" : "a")));
@@ -485,7 +539,7 @@ describe("server: the gateway serves files", () => {
     expect(atom.unpacked.bytes()).toBeLessThan(bytes);
   });
 
-  test("GW12 on disk: one file for an archive, no name of it a name on disk, made again when it is missing, kept for one run", async () => {
+  test("GW12 on disk: one file for an archive, no name of it a name on disk, made again when it is missing, read again when it is there", async () => {
     const folder = mkdtempSync(join(tmpdir(), "atom-gateway-"));
     const settings = (more: Record<string, string> = {}) => readSettings({ ATOM_STORE: join(folder, "atom.db"), ATOM_KEY_FILE: join(folder, "atom.key"), ATOM_PORT: "0", ...more });
     let disk = await start(settings(), log, { askedBy: tested(() => disk.kernel), askedOnHost: tested(() => disk.kernel) });
@@ -496,63 +550,164 @@ describe("server: the gateway serves files", () => {
       const digest = await published("@disk/site", "1.0.0", { "site/index.html": "on disk", "site/Odd Dir/évil name.txt": "a name no disk is given" }, "diskRoot", disk);
       const other = await published("@disk/other", "1.0.0", { "site/index.html": "another" }, "diskRoot", disk);
       for (const [name, of] of [["disk.localhost", "@disk/site"], ["other.localhost", "@disk/other"]] as const) made(k.byUrn("gateway")!, { name, type: "gateway.host", serves: files(of) }, users.diskRoot, k);
-      // Nothing is unpacked until a file is asked for.
+      // Nothing is unpacked, and no folder made for it, until a file is asked for.
       expect(existsSync(unpacked)).toBe(false);
       expect((await ask("disk.localhost", "/", { on: disk })).text).toBe("on disk");
       expect((await ask("disk.localhost", "/Odd%20Dir/%C3%A9vil%20name.txt", { on: disk })).text).toBe("a name no disk is given");
-      // One file, of no name the archive holds, in a folder of its owner alone.
-      const names = readdirSync(unpacked);
-      expect(names).toEqual([expect.stringMatching(/^[0-9a-f-]{36}\.tar$/)]);
+      // One file, named by its archive's digest and the sum of its own bytes, and by nothing the archive holds, in a folder of its owner alone.
+      const named = (of: string) => expect.stringMatching(new RegExp(`^${of}\\.[0-9a-f]{64}\\.tar$`));
+      expect(readdirSync(unpacked)).toEqual([named(digest)]);
+      const one = join(unpacked, readdirSync(unpacked)[0]!);
+      expect(new Bun.CryptoHasher("sha256").update(readFileSync(one)).digest("hex")).toBe(one.split(".").at(-2)!);
       expect(statSync(unpacked).mode & 0o777).toBe(0o700);
-      expect(statSync(join(unpacked, names[0]!)).mode & 0o777).toBe(0o600);
-      expect(statSync(join(unpacked, names[0]!)).size % 512).toBe(0);
+      expect(statSync(one).mode & 0o777).toBe(0o600);
+      expect(statSync(one).size % 512).toBe(0);
       expect(readdirSync(join(folder, "atom.db.files")).sort()).toEqual([digest, other, "unpacked"].sort());
       // Missing, or not as long as it was made: made again before a file is answered from it.
-      unlinkSync(join(unpacked, names[0]!));
+      unlinkSync(one);
       expect((await ask("disk.localhost", "/", { on: disk })).text).toBe("on disk");
-      const again = readdirSync(unpacked);
-      expect(again.length).toBe(1);
-      writeFileSync(join(unpacked, again[0]!), "short");
+      expect(existsSync(one)).toBe(true);
+      const whole = statSync(one).size;
+      writeFileSync(one, "short");
       expect((await ask("disk.localhost", "/", { on: disk })).text).toBe("on disk");
-      expect(readdirSync(unpacked).length).toBe(1);
+      expect(statSync(one).size).toBe(whole);
       expect((await ask("other.localhost", "/", { on: disk })).text).toBe("another");
       expect(readdirSync(unpacked).length).toBe(2);
+      expect(readdirSync(unpacked)).toEqual(expect.arrayContaining([named(digest), named(other)]));
+      // The whole of a file is a 200 that says nothing of where it lies in that one file.
+      const all = await ask("disk.localhost", "/index.html", { on: disk });
+      expect({ status: all.status, text: all.text, said: all.headers.get("content-range"), length: all.headers.get("content-length"), disposition: all.headers.get("content-disposition") }).toEqual({ status: 200, text: "on disk", said: null, length: "7", disposition: null });
+      const none = await ask("disk.localhost", "/index.html", { on: disk, method: "HEAD" });
+      expect({ status: none.status, said: none.headers.get("content-range"), length: none.headers.get("content-length") }).toEqual({ status: 200, said: null, length: "7" });
       // A part of a file, from its place in that one file.
       const part = await ask("disk.localhost", "/index.html", { on: disk, headers: { range: "bytes=3-6" } });
       expect({ status: part.status, text: part.text, said: part.headers.get("content-range") }).toEqual({ status: 206, text: "disk", said: "bytes 3-6/7" });
       // It goes with its archive.
       disk.archives.files.remove(other);
-      expect(readdirSync(unpacked).length).toBe(1);
+      expect(readdirSync(unpacked)).toEqual([named(digest)]);
       expect(readdirSync(join(folder, "atom.db.files")).sort()).toEqual([digest, "unpacked"].sort());
 
-      // Kept for one run: what an earlier run left is removed when Atom starts, and made again when asked for.
-      writeFileSync(join(unpacked, "making-left-behind"), "x");
+      // When Atom starts: one whose archive is gone is removed, and what a making left behind long ago; anything else is left.
+      const gone = `sha256-${"0".repeat(64)}.${"0".repeat(64)}.tar`;
+      for (const name of [gone, "making-long-ago", "making-just-now", "a-stranger"]) writeFileSync(join(unpacked, name), "x");
+      const longAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      utimesSync(join(unpacked, "making-long-ago"), longAgo, longAgo);
+      const before = statSync(one);
       await disk.stop();
       disk = await start(settings(), log, { askedBy: tested(() => disk.kernel), askedOnHost: tested(() => disk.kernel) });
-      expect(readdirSync(unpacked)).toEqual([]);
+      expect(readdirSync(unpacked).sort()).toEqual(["a-stranger", "making-just-now", one.split("/").at(-1)!]);
+      // One that is there is read again where it lies: nothing is unpacked for it, and it is the file it was.
+      expect(disk.unpacked.has(digest)).toBe(false);
       expect((await ask("disk.localhost", "/", { on: disk })).text).toBe("on disk");
-      expect(readdirSync(unpacked).length).toBe(1);
+      expect(disk.unpacked.has(digest)).toBe(true);
+      expect({ ino: statSync(one).ino, mtime: statSync(one).mtimeMs }).toEqual({ ino: before.ino, mtime: before.mtimeMs });
+      // One whose bytes are not the bytes its name says is not taken, though it reads as a tar (zeros do) and is as long: it is made again.
+      for (const lost of [new Uint8Array(whole), new Uint8Array(whole - 512), readFileSync(one).fill(0x58, 600, 601)]) {
+        await disk.stop();
+        writeFileSync(one, lost);
+        disk = await start(settings(), log, { askedBy: tested(() => disk.kernel), askedOnHost: tested(() => disk.kernel) });
+        expect((await ask("disk.localhost", "/Odd%20Dir/%C3%A9vil%20name.txt", { on: disk })).text).toBe("a name no disk is given");
+        expect((await ask("disk.localhost", "/", { on: disk })).text).toBe("on disk");
+        expect(new Bun.CryptoHasher("sha256").update(readFileSync(one)).digest("hex")).toBe(one.split(".").at(-2)!);
+      }
 
-      // Without the room the start settings ask of the disk: 507, an answer and not a fault.
+      // Without the room the start settings ask of the disk, none is made: 507, an answer and not a fault; one that is there is still read.
       await disk.stop();
       const lines: string[] = [];
       disk = await start(settings({ ATOM_FILES_FREE: "1048576" }), { info: () => {}, error: line => void lines.push(line) }, { askedBy: tested(() => disk.kernel), askedOnHost: tested(() => disk.kernel) });
+      expect((await ask("disk.localhost", "/", { on: disk })).text).toBe("on disk");
+      disk.unpacked.drop(digest);
+      expect(existsSync(one)).toBe(false);
       const full = await ask("disk.localhost", "/", { on: disk });
       expect({ status: full.status, body: full.body, logged: lines }).toEqual({ status: 507, body: { error: "files.no_space" }, logged: [] });
-      expect(readdirSync(unpacked)).toEqual([]);
-      // What stands in the folder's place and is no folder is not followed: Atom does not start.
+      expect(existsSync(one)).toBe(false);
+      // What stands in the folder's place and is no folder of its own is not followed: Atom does not start, and what it points at is left.
       await disk.stop();
+      const refusal = async () => {
+        try {
+          disk = await start(settings(), log);
+          return "started";
+        } catch (error) {
+          return (error as { code?: string }).code ?? "";
+        }
+      };
       rmSync(unpacked, { recursive: true });
       writeFileSync(unpacked, "not a folder");
-      let refused = "";
-      try {
-        disk = await start(settings(), log);
-      } catch (error) {
-        refused = (error as { code?: string }).code ?? "";
-      }
-      expect(refused).toBe("settings.invalid");
+      expect(await refusal()).toBe("settings.invalid");
+      rmSync(unpacked);
+      const elsewhere = join(folder, "elsewhere");
+      mkdirSync(elsewhere);
+      writeFileSync(join(elsewhere, gone), "another's");
+      symlinkSync(elsewhere, unpacked);
+      expect(await refusal()).toBe("settings.invalid");
+      expect(readdirSync(elsewhere)).toEqual([gone]);
     } finally {
       await disk.stop().catch(() => {});
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  test("GW12 one is made under another name and given its own when it is whole; two Atoms on one store read each other's", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "atom-unpacked-"));
+    try {
+      const archives = openFiles(folder);
+      const put = (content: Uint8Array): string => {
+        const sent = archive([{ path: "a.bin", content }]);
+        const incoming = archives.begin();
+        incoming.write(sent.bytes);
+        incoming.finish();
+        archives.keep(incoming, sent.digest);
+        return sent.digest;
+      };
+      // Bytes that do not pack: the unpacking takes more than one turn.
+      const large = put(crypto.getRandomValues(new Uint8Array(65_536)).reduce((all, _, i, part) => (all.set(part, (i % 64) * 65_536), all), new Uint8Array(64 * 65_536)).fill(7, 0, 1));
+      const limits: Limits = { all: 1e9, one: 1e9, free: 0, keepMs: 600_000, atOnce: 2, now: () => Date.now() };
+      const first = openUnpacked(archives, folder, limits);
+      const unpacked = join(folder, "unpacked");
+      const making = first.of(large, "@acme");
+      const seen = new Set<string>();
+      const watching = setInterval(() => {
+        if (existsSync(unpacked)) for (const name of readdirSync(unpacked)) seen.add(name.startsWith("making-") ? "making-" : name);
+      }, 0);
+      const opened = await making;
+      clearInterval(watching);
+      // While it was made it had a name of its own; whole, it has its digest's, and nothing else is left.
+      expect(seen.has("making-")).toBe(true);
+      expect(readdirSync(unpacked)).toEqual([expect.stringMatching(new RegExp(`^${large}\\.[0-9a-f]{64}\\.tar$`))]);
+      const its = join(unpacked, readdirSync(unpacked)[0]!);
+      expect(statSync(its).size).toBe(opened.size);
+
+      // One whose archive goes while it is made goes too, and nothing of it is left.
+      const leaving = put(crypto.getRandomValues(new Uint8Array(65_536)).reduce((all, _, i, part) => (all.set(part, (i % 64) * 65_536), all), new Uint8Array(64 * 65_536)).fill(9, 0, 1));
+      const left = first.of(leaving, "@acme");
+      setTimeout(() => archives.remove(leaving), 0);
+      expect(await left.then(() => "unpacked", error => error.code)).toBe("address.unknown");
+      expect({ has: first.has(leaving), names: readdirSync(unpacked) }).toEqual({ has: false, names: [its.split("/").at(-1)!] });
+      // What stands under an archive's digest and is not what its name says is removed, and the archive unpacked.
+      const planted = join(unpacked, `${large}.${"f".repeat(64)}.tar`);
+      first.drop(large);
+      writeFileSync(planted, new Uint8Array(1024));
+      expect((await first.of(large, "@acme")).files.get("a.bin")!.size).toBe(64 * 65_536);
+      expect({ planted: existsSync(planted), its: existsSync(its) }).toEqual({ planted: false, its: true });
+
+      // Another Atom that starts on the same store leaves what the first one has, and a making on its way.
+      writeFileSync(join(unpacked, "making-on-its-way"), "x");
+      let reads = 0;
+      const body = archives.body;
+      archives.body = digest => (reads++, body(digest));
+      const second = openUnpacked(archives, folder, limits);
+      expect(readdirSync(unpacked).sort()).toEqual(["making-on-its-way", its.split("/").at(-1)!]);
+      // It reads what is there, and unpacks nothing for it.
+      const theirs = await second.of(large, "@acme");
+      expect({ reads, size: theirs.size, place: theirs.files.get("a.bin") }).toEqual({ reads: 0, size: opened.size, place: opened.files.get("a.bin") });
+      expect(second.bytes()).toBe(opened.size);
+      // When one of them removes it, the other makes it again when it is next asked for.
+      second.drop(large);
+      expect(existsSync(its)).toBe(false);
+      expect((await first.of(large, "@acme")).size).toBe(opened.size);
+      expect({ reads, there: existsSync(its) }).toEqual({ reads: 1, there: true });
+      archives.body = body;
+    } finally {
       rmSync(folder, { recursive: true, force: true });
     }
   });
@@ -574,7 +729,7 @@ describe("server: the gateway serves files", () => {
     for (const env of wrong) expect({ env, is: invalid(env) }).toEqual({ env, is: "settings.invalid" });
     expect(invalid({ ATOM_GATEWAY_UNPACKED_LIMIT: "64", ATOM_FILES_UNPACKED_LIMIT: "64" })).toBe("started");
 
-    // The keeping itself, with a clock of the test's: archives of one file of 10 KiB each (each unpacks to 11,776 bytes: a header, the file, the end), and room for two.
+    // The keeping itself, with a clock of the test's: archives of one file of 10 KiB each (each unpacks to 11,776 bytes: a header, the file, the end), and room for four.
     const archives = openFiles(null);
     const put = (label: string): string => {
       const sent = archive([{ path: "a.bin", content: new Uint8Array(10_240).fill(label.charCodeAt(0)) }]);
@@ -584,85 +739,161 @@ describe("server: the gateway serves files", () => {
       archives.keep(incoming, sent.digest);
       return sent.digest;
     };
-    const [a, b, c, d] = ["a", "b", "c", "d"].map(put) as [string, string, string, string];
+    const [a, b, c, d, e, f, g, h] = ["a", "b", "c", "d", "e", "f", "g", "h"].map(put) as [string, string, string, string, string, string, string, string];
+    const size = 11_776;
     let now = 1_000_000;
-    const limits: Limits = { all: 26_000, one: 1024 * 1024, free: 0, keepMs: 600_000, atOnce: 2, now: () => now };
+    // Of the limit, a quarter is one scope's to keep from going: here, one archive.
+    expect(SHARES).toBe(4);
+    const limits: Limits = { all: 4 * size + 100, one: 1024 * 1024, free: 0, keepMs: 600_000, atOnce: 2, now: () => now };
     const kept = openUnpacked(archives, null, limits);
-    const failed = async (digest: string) => {
+    const failed = async (digest: string, owner: string) => {
       try {
-        await kept.of(digest);
+        await kept.of(digest, owner);
         return "unpacked";
       } catch (error) {
         return `${(error as { code?: string }).code} ${(error as { about?: string }).about ?? ""}`.trim();
       }
     };
-    const size = (await kept.of(a)).size;
-    expect(size).toBe(11_776);
-    now += 1000;
-    expect((await kept.of(b)).files.get("a.bin")).toEqual({ at: 512, size: 10_240 });
-    expect(kept.bytes()).toBe(2 * size);
-    // A third is unpacked to learn that it cannot be kept: what was made within ten minutes is not removed for room.
+    const has = () => [a, b, c, d, e, f, g].map((digest, i) => (kept.has(digest) ? "abcdefg"[i] : "")).join("");
     let reads = 0;
     const body = archives.body;
     archives.body = digest => (reads++, body(digest));
-    expect(await failed(c)).toBe("files.busy 599");
-    expect({ reads, bytes: kept.bytes(), has: kept.has(c) }).toEqual({ reads: 1, bytes: 2 * size, has: false });
-    // Asked again, it is not unpacked to learn it again; and the wait is until the one made longest ago may go.
-    now += 99_000;
-    expect(await failed(c)).toBe("files.busy 500");
-    expect(reads).toBe(1);
-    // What is there is still answered, and reading it is what keeps it from going first.
-    now += 499_000;
-    expect(await failed(c)).toBe("files.busy 1");
-    now += 1000;
-    await kept.of(a);
-    // Ten minutes after `a` was made it may go: but `b` was read longer ago... `b` was made a second later, so only `a` may go yet.
-    expect(await failed(c)).toBe("unpacked");
-    expect({ a: kept.has(a), b: kept.has(b), c: kept.has(c), bytes: kept.bytes() }).toEqual({ a: false, b: true, c: true, bytes: 2 * size });
-    // Past the limit, of those that may go, the one read longest ago goes first.
-    now += 700_000;
-    await kept.of(b);
-    now += 1;
-    await kept.of(c);
-    now += 1;
-    await kept.of(b);
-    expect(await failed(a)).toBe("unpacked");
-    expect({ a: kept.has(a), b: kept.has(b), c: kept.has(c) }).toEqual({ a: true, b: true, c: false });
-    // It goes with its archive: dropped, it is no more counted.
-    kept.drop(a);
-    expect({ has: kept.has(a), bytes: kept.bytes() }).toEqual({ has: false, bytes: size });
-    kept.drop(a);
-    expect(kept.bytes()).toBe(size);
 
-    // At most two archives are being unpacked at once; a third is told to ask again, and the same one is made once.
+    // One scope unpacks four, a second apart: all that the limit holds.
+    expect((await kept.of(a, "@one")).size).toBe(size);
+    expect((await kept.of(a, "@one")).files.get("a.bin")).toEqual({ at: 512, size: 10_240 });
+    for (const digest of [b, c, d]) {
+      now += 1000;
+      await kept.of(digest, "@one");
+    }
+    expect({ has: has(), bytes: kept.bytes(), reads }).toEqual({ has: "abcd", bytes: 4 * size, reads: 4 });
+    // Another scope's is unpacked all the same: of what one scope made within ten minutes only a quarter of the limit, its newest, is kept from going;
+    // of the rest the one read longest ago goes first.
+    now += 1000;
+    expect(await failed(e, "@two")).toBe("unpacked");
+    expect(has()).toBe("bcde");
+    // Reading one is what keeps it from going first.
+    now += 1000;
+    await kept.of(b, "@one");
+    now += 1000;
+    expect(await failed(f, "@three")).toBe("unpacked");
+    expect(has()).toBe("bdef");
+    now += 1000;
+    expect(await failed(g, "@four")).toBe("unpacked");
+    expect(has()).toBe("defg");
+    // Now each of four scopes has its quarter, made within ten minutes: a fifth scope's does not fit. It is unpacked once, to learn that, and nothing of it is kept.
+    reads = 0;
+    now += 1000;
+    expect(await failed(h, "@five")).toBe("files.busy 595");
+    expect({ reads, has: has(), bytes: kept.bytes() }).toEqual({ reads: 1, has: "defg", bytes: 4 * size });
+    // Asked again, it is not unpacked to learn it again, whoever asks; and the wait is until the one made longest ago that is kept may go.
+    expect(SIZES_AT_MOST).toBe(10_000);
+    now += 97_000;
+    expect(await failed(h, "@five")).toBe("files.busy 498");
+    expect(await failed(h, "@one")).toBe("files.busy 498");
+    expect(reads).toBe(1);
+    // What is there is still answered.
+    expect((await kept.of(d, "@one")).size).toBe(size);
+    now += 497_000;
+    expect(await failed(h, "@five")).toBe("files.busy 1");
+    // Ten minutes after `d` was made it may go, and it does, though it was read since: counted from when it was made, not from when it was read.
+    now += 1000;
+    expect(await failed(h, "@five")).toBe("unpacked");
+    expect({ has: has(), h: kept.has(h), reads }).toEqual({ has: "efg", h: true, reads: 2 });
+    // It goes with its archive: dropped, it is no more counted.
+    kept.drop(h);
+    expect({ has: has(), h: kept.has(h), bytes: kept.bytes() }).toEqual({ has: "efg", h: false, bytes: 3 * size });
+    kept.drop(h);
+    expect(kept.bytes()).toBe(3 * size);
+    // What one scope has past its quarter is not kept, however lately it was made: asking for its own in turn puts out its own, and nobody else's.
+    now += 700_000;
+    for (const digest of [a, b, c, d]) {
+      now += 1000;
+      expect(await failed(digest, "@one")).toBe("unpacked");
+    }
+    now += 1000;
+    expect(await failed(e, "@two")).toBe("unpacked");
+    for (const digest of [a, b, c, d, a, b]) {
+      now += 1000;
+      expect(await failed(digest, "@one")).toBe("unpacked");
+      expect(kept.has(e)).toBe(true);
+    }
+    archives.body = body;
+
+    // A quarter of the limit, and no more, is one scope's to keep: with room for six, three scopes that made two each keep one each, and a fourth scope's is unpacked.
+    const six = openUnpacked(archives, null, { ...limits, all: 6 * size + 100 });
+    for (const [digest, owner] of [[a, "@one"], [b, "@one"], [c, "@two"], [d, "@two"], [e, "@three"], [f, "@three"]] as const) {
+      now += 1000;
+      await six.of(digest, owner);
+    }
+    now += 1000;
+    expect(await six.of(g, "@four").then(() => "unpacked", error => `${error.code} ${error.about}`)).toBe("unpacked");
+    expect([a, b, c, d, e, f, g].map(digest => six.has(digest))).toEqual([false, true, true, true, true, true, true]);
+    // The wait is until the one made longest ago that is kept from going may go: what is not kept may go now, and is not waited for.
+    const big = (() => {
+      const sent = archive([{ path: "big.bin", content: new Uint8Array(20_480) }]);
+      const incoming = archives.begin();
+      incoming.write(sent.bytes);
+      incoming.finish();
+      archives.keep(incoming, sent.digest);
+      return sent.digest;
+    })();
+    const four = openUnpacked(archives, null, limits);
+    const madeAt: Record<string, number> = {};
+    for (const [digest, owner] of [[a, "@one"], [b, "@one"], [c, "@two"], [d, "@three"]] as const) {
+      now += 1000;
+      madeAt[digest] = now;
+      await four.of(digest, owner);
+    }
+    // The big one does not fit: unpacked once to learn it, and what may go went for it in vain.
+    now += 1000;
+    expect(await four.of(big, "@four").then(() => "unpacked", error => error.code)).toBe("files.busy");
+    expect([a, b, c, d].map(digest => four.has(digest))).toEqual([false, true, true, true]);
+    // `@one` makes its older one again: that is its newest now, and the one it made before is kept no more, though it is the oldest there.
+    now += 1000;
+    await four.of(a, "@one");
+    now += 1000;
+    const waited = await four.of(big, "@four").then(() => "unpacked", error => `${error.code} ${error.about}`);
+    expect(waited).toBe(`files.busy ${(madeAt[c]! + limits.keepMs - now) / 1000}`);
+    expect(madeAt[b]!).toBeLessThan(madeAt[c]!);
+
+    // At most two archives are being unpacked at once; a third is told to ask again in a second, and the same one is made once.
     const slow = openUnpacked(archives, null, { ...limits, all: 1024 * 1024 });
-    const both = [slow.of(a), slow.of(b), slow.of(a)];
-    expect(await slow.of(c).then(() => "unpacked", error => `${error.code} ${error.about}`)).toBe("files.busy 1");
+    const both = [slow.of(a, "@one"), slow.of(b, "@one"), slow.of(a, "@one")];
+    expect(await slow.of(c, "@one").then(() => "unpacked", error => `${error.code} ${error.about}`)).toBe("files.busy 1");
     const opened = await Promise.all(both);
     expect(opened[0]).toBe(opened[2]!);
-    expect((await slow.of(c)).size).toBe(size);
-    // An archive that went while it was being made goes too.
-    const going = slow.of(d);
+    expect((await slow.of(c, "@one")).size).toBe(size);
+    // An archive that went before it was made gives nothing.
+    const going = slow.of(d, "@one");
     archives.remove(d);
     expect(await going.then(() => "unpacked", error => error.code)).toBe("address.unknown");
     expect(slow.has(d)).toBe(false);
     // One archive unpacks to no more than G18 allows; one that cannot be read now is a fault of Atom's own.
     const tight = openUnpacked(archives, null, { ...limits, one: 11_000 });
-    expect(await tight.of(a).then(() => "unpacked", error => (error instanceof Error ? error.message : String(error)))).toBe(`the archive ${a} could not be unpacked`);
-    archives.body = body;
+    expect(await tight.of(a, "@one").then(() => "unpacked", error => (error instanceof Error ? error.message : String(error)))).toBe(`the archive ${a} could not be unpacked`);
+    // A disk that fills while one is made is an answer, as it is of an upload, and nothing of it is left.
+    let dropped = 0;
+    const full = openUnpacked(archives, { found: () => null, begin: () => ({ write: () => { throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" }); }, done: () => { throw new Error("never whole"); }, drop: () => void dropped++ }) }, limits);
+    expect(await full.of(a, "@one").then(() => "unpacked", error => error.code)).toBe("files.no_space");
+    expect({ dropped, has: full.has(a), bytes: full.bytes() }).toEqual({ dropped: 1, has: false, bytes: 0 });
 
     // Over HTTP: no more can be unpacked now is 429, with how long to wait, and not a fault that is logged.
     const lines: string[] = [];
     const small = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_FILES_UNPACKED_LIMIT: "1", ATOM_GATEWAY_UNPACKED_LIMIT: "1" }), { info: () => {}, error: line => void lines.push(line) }, { askedBy: tested(() => small.kernel), askedOnHost: tested(() => small.kernel) });
     try {
       users.smallRoot = small.kernel.byUrn("user/root")!.id;
-      for (const name of ["one", "two"]) {
-        await published(`@small/${name}`, "1.0.0", { "site/index.html": name, "site/fill.bin": new Uint8Array(600_000) }, "smallRoot", small);
-        made(small.kernel.byUrn("gateway")!, { name: `${name}.localhost`, type: "gateway.host", serves: files(`@small/${name}`) }, users.smallRoot, small.kernel);
+      // Five scopes, each with an archive that unpacks to a little less than a quarter of the limit.
+      const names = ["one", "two", "three", "four", "five"];
+      for (const name of names) {
+        await published(`@${name}/site`, "1.0.0", { "site/index.html": name, "site/fill.bin": new Uint8Array(250_000) }, "smallRoot", small);
+        made(small.kernel.byUrn("gateway")!, { name: `${name}.localhost`, type: "gateway.host", serves: files(`@${name}/site`) }, users.smallRoot, small.kernel);
       }
-      expect((await ask("one.localhost", "/", { on: small })).text).toBe("one");
-      const busy = await ask("two.localhost", "/", { on: small });
+      for (const name of names.slice(0, 4)) expect((await ask(`${name}.localhost`, "/", { on: small })).text).toBe(name);
+      const busy = await ask("five.localhost", "/", { on: small });
       expect({ status: busy.status, body: busy.body, wait: Number(busy.headers.get("retry-after")) > 590, cache: busy.headers.get("cache-control") }).toEqual({ status: 429, body: { error: "files.busy" }, wait: true, cache: "no-store" });
+      // A path that names no file of it is answered the same: whether it does is known from what is unpacked (GW15).
+      expect((await ask("five.localhost", "/nothing", { on: small })).status).toBe(429);
       expect((await ask("one.localhost", "/", { on: small })).text).toBe("one");
       expect(lines).toEqual([]);
     } finally {
