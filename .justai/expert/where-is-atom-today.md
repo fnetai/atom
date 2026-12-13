@@ -20,7 +20,8 @@ summary: |
   let run by an administrator, an address that runs a flow is written, and a request there
   runs the flow in a process of its file. The third, triggers, is designed
   (`contract/the-triggers.md`: a flow run by a time) and not built. After step 5:
-  orchestration, interface.
+  orchestration, which also brings the store keeping what changed, and with it a flow run
+  by a change; then the interface.
 
 queries:
   # Questions
@@ -34,6 +35,8 @@ queries:
   - "Is there a server in the Atom repo?"
   - "Can I sign in to Atom yet?"
   - "What is built next in Atom?"
+  - "Can Atom run a flow on a schedule yet?"
+  - "Can a flow run when an atom changes?"
   - "Is step 2 of Atom done?"
   - "Can I publish a version to Atom yet?"
   - "Is the registry of Atom built?"
@@ -94,7 +97,7 @@ queries:
 | The gateway, the files of a version: which archive an address gives now, a file read out of it where it lies, its type, `ETag` and ranges; what is unpacked, and its limit; `served` (`src/server/gateway/files.ts`, `sent.ts`, `media.ts`, `unpacked.ts`, `served.ts`) | exists (GW9 at a request, GW10 to GW12, GW14, GW15) |
 | Running a flow at an address, what may run: the request that lets a version run with proof and looks at its file, the mark beside the version, the address an administrator writes, which version it runs now, `served` (`src/server/flows/`, `src/server/gateway/flow.ts`, `src/server/registry/runs.ts`; the permission `flow.run` in the seed) | exists (F1 to F4, and what F13 says of `served`) |
 | Running a flow at an address, the process and a run: one file of a version in a process of its own, started with `bun` and none of Atom's environment and ended whole; a request as a run, where it may come from, what it is answered, its time and its bounds; the two settings (`src/server/flows/`: `caller.mjs`, `process.ts`, `pool.ts`, `request.ts`, `origin.ts`, `answer.ts`) | exists (F5 to F14); tried on this machine with a packed archive and `curl` on 2026-12-13: the first request, which starts the process, took 7 ms, the next half a millisecond |
-| Triggers: a flow run by a time, every so many seconds, once whichever Atom sees it; the last firing kept | designed, not built: nothing of it is in the seed or the code (`contract/the-triggers.md`, TR1 to TR12) |
+| Triggers: a flow run by a time, every so many seconds, once whichever Atom sees it; the last firing kept | designed, not built: nothing of it is in the seed or the code (`contract/the-triggers.md`, TR1 to TR14) |
 | The gateway, tried: the Flownet CLI 1.38.1 publishing four flow projects into a local Atom, their pages opened by name in Chrome under hosts of the gateway | done on 2026-12-13, from the CLI's side (`contract/the-gateway.md`, "Tried with the Flownet CLI") |
 | Running a flow, tried: the Flownet CLI 1.39.0 publishing four projects with the one file it builds for Atom, let run and asked at their addresses, one from its own page in Chrome | done on 2026-12-13, from the CLI's side (`contract/the-flows-atom-runs.md`, "Tried with the Flownet CLI") |
 | Atom built as one program (`bun build --compile`) | not yet: such a program does not start, as the seed is read from a file beside the code (`seed/system.yaml`); tried on 2026-12-13 with Bun 1.4.5. What a flow's process needs of it is there: the caller is inside the program, and `bun`'s own flags reach it (F5) |
