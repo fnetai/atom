@@ -35,7 +35,7 @@ queries:
   - "Is the registry of Atom built?"
   - "Is step 4 of Atom done?"
   - "Does the Flownet CLI publish into Atom?"
-  - "Is the gateway of Atom built?"
+  - "Can I host a website on Atom yet?"
   - "Has step 5 of Atom begun?"
   - "Can Atom serve a page at an address yet?"
   - "Does Atom check atoms against their types yet?"
@@ -84,7 +84,7 @@ queries:
 | The registry: scopes, publishing a version whole and once, reading by a number or a range, taking back and withdrawing (`src/server/registry/`) | exists (`contract/the-registry.md`, G1 to G15, G22, G23) |
 | The registry: the files of a version, one archive by its digest, sent before it, read as it comes, kept beside the store, read back as it was sent (`src/server/registry/upload.ts`, `download.ts`, `files/`) | exists (`contract/the-registry.md`, G16 to G21) |
 | The registry, tried: the Flownet CLI 1.37.0 (`type: atom`) publishing a flow project and a node project into a local Atom, each read back | done on 2026-12-12 (`contract/the-registry.md`, "Tried with the Flownet CLI") |
-| The gateway: hosts and addresses as atoms, serving the files of a version and redirects | designed, not built (`contract/the-gateway.md`, GW1 to GW16) |
+| The gateway: hosts and addresses as atoms, serving the files of a version and redirects | designed, not built: nothing of it is in the seed or the code (`contract/the-gateway.md`, GW1 to GW16) |
 | Everything after | not yet |
 
 ## The order
