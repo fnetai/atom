@@ -99,7 +99,7 @@ export interface Change {
   name: string;
   type: string;
   revision: number;
-  /** The atom's `updated_at` as the change left it; of a `removed`, the clock of the Atom that removed it. It orders nothing. */
+  /** The atom's `updated_at` as the change left it; of a `removed`, the time it went: the clock's, and after the atom's last. It orders nothing. */
   at: string;
   /** The user who asked, or null where no user did. C3. */
   by: Id | null;

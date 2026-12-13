@@ -124,7 +124,7 @@ user may, in one. It is for reads only: a write inside it is refused with `input
 (ST18). `kernel.transaction(() => { ... })` runs several operations as one; one inside
 another is whole in itself, so when it fails and the outer one goes on, nothing of it stays.
 Given a user (`kernel.transaction(work, by)`), the operations in it that say no user are by
-that one, in the atom and in the record of changes (C3 in
+that one, and none in it can say that it is by nobody, in the atom and in the record of changes (C3 in
 `contract/the-record-of-changes.md`): that is how the server writes all that a request
 asked for in the name of the one who asks.
 `kernel.close()` lets go of the store: whatever is asked of that kernel afterwards fails
@@ -164,7 +164,7 @@ operation.
 | `number` | the key of the table: the first change of a store is 1, each one more than the one before. It is the store's own order of the rows, which a pack of the store (`VACUUM`) keeps |
 | `kind` | `created`, `updated`, `moved` or `removed` |
 | `id`, `parent_id`, `path`, `name`, `type`, `revision` | the atom as the change left it; as it last was, of one that was removed |
-| `at`, `by` | the atom's `updated_at` as the change left it (the clock, of one that was removed), and the user the operation was by, or nothing |
+| `at`, `by` | the atom's `updated_at` as the change left it (of one that was removed, the time it went, which is after its last as any change's is), and the user the operation was by, or nothing |
 | `from_parent`, `from_path` | of a `moved`: where it lay before |
 | `was_name`, `was_type` | of an `updated` that left another name or another type: those it had |
 | `atoms` | of a `removed`: how many atoms went |

@@ -335,8 +335,10 @@ function atom(): void {
       const began = begin();
       for (const end = until(ms!); going(end, read); ) {
         const page = kernel.changes(after, 1000);
-        // C5, C7: each is the one after the one before; nothing is missed; and where none is given, none is there.
-        if (page.missed || (page.changes.length === 0 && page.last !== after)) astray++;
+        // C5, C7: each is the one after the one before; nothing is missed; and the newest is of the same state of the
+        // store as the changes: where fewer than were asked for are given, the last of them is the newest, and none is past it.
+        const given = page.changes.at(-1)?.number ?? after;
+        if (page.missed || given > page.last || (page.changes.length < 1000 && given !== page.last)) astray++;
         for (const change of page.changes) {
           if (change.number !== after + 1) astray++;
           after = change.number;

@@ -88,9 +88,25 @@ export function changeRules(subject: Subject) {
       const { at, ...removed } = c8!;
       const { at: _, ...asItWas } = of(folder);
       expect(removed).toEqual({ number: from + 8, kind: "removed", ...asItWas, atoms: 2 });
-      expect(Date.parse(at)).toBeGreaterThanOrEqual(before);
-      expect(Date.parse(at)).toBeLessThanOrEqual(after);
+      // the time it went: the clock's, and after the atom's last (a millisecond after it, where the clock has not passed it)
+      const lastOfIt = Date.parse(folder.updated_at);
+      expect(Date.parse(at)).toBeGreaterThanOrEqual(Math.max(before, lastOfIt + 1));
+      expect(Date.parse(at)).toBeLessThanOrEqual(Math.max(after, lastOfIt + 1));
       expect(new Date(at).toISOString()).toBe(at);
+
+      // `was` where the type alone is another, and where the name alone is
+      const other = await m.create({ parent_id: root.id, doc: { name: "other", type: "atom" } });
+      await m.update(other.id, { doc: { name: "other", type: "atom.folder" } });
+      const again = await m.update(other.id, { doc: { name: "other still", type: "atom.folder" } });
+      await m.remove(other.id);
+      const [, retyped, renamedOnly, went] = await since(m, from + 8);
+      expect([retyped!.was, renamedOnly!.was]).toEqual([
+        { name: "other", type: "atom" },
+        { name: "other", type: "atom.folder" },
+      ]);
+      // written in one moment, a removal is still after the atom's last change: its time is the clock's, and past the atom's own (R10)
+      expect(went!.at > again.updated_at).toBe(true);
+      expect(Date.parse(went!.at) - Date.parse(again.updated_at)).toBeLessThan(1000);
 
       // nothing of the doc, the config or the urn, before or after
       const said = JSON.stringify([c1, c2, c3, c4, c5, c6, c7, c8]);

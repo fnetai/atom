@@ -311,7 +311,8 @@ export class Kernel {
    * Runs several operations as one: either all of them hold or none. One inside another
    * is whole in itself: when it fails and the outer one goes on, nothing of it stays.
    * C3: with `by`, the operations in it that say no user are by that one, those of a
-   * transaction inside it too, unless it says another.
+   * transaction inside it too, unless it says another. An operation in it cannot say that
+   * it is by nobody: what is to be by nobody is written outside it.
    */
   transaction<T>(work: () => T, by?: Id): T {
     // What the work itself throws is the caller's, and leaves as it came. The failures
@@ -569,8 +570,8 @@ export class Kernel {
       }
 
       this.#delete.run(row.path, lower, upper);
-      // C2, C4: one change for all that went; the time is this Atom's clock, as the atom has none any more.
-      this.#changed("removed", { ...row, updated_at: new Date().toISOString() }, maker, { atoms: removed });
+      // C2, C4: one change for all that went. Its time is the clock's, and after the atom's last, as any change's is (R10).
+      this.#changed("removed", { ...row, updated_at: later(row.updated_at) }, maker, { atoms: removed });
       return removed;
     });
   }
