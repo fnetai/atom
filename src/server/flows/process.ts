@@ -1,0 +1,93 @@
+// F5, F6: one process of a file that may run. Started with `bun`, Atom's caller and the
+// file, in a folder of its own, so that nothing is fetched or installed and no file of
+// settings is read from where it starts; with none of Atom's environment; with nothing to
+// read and its output thrown away; and as the head of a group of processes of its own, so
+// that ending it ends what it started.
+
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import caller from "./caller.mjs" with { type: "text" };
+
+/** The names of what lies in a process's folder. */
+export const FILE = "flow.js";
+const CALLER = "caller.mjs";
+const SETTINGS = "bunfig.toml";
+
+export interface Process {
+  pid: number;
+  folder: string;
+  /** A message for Atom's caller. */
+  send(message: unknown): void;
+  /** F6: ends the process whole: its group, and so what it started itself. */
+  end(): void;
+  /** When it is gone, and its folder with it. */
+  ended: Promise<void>;
+}
+
+/**
+ * F5: the folder, which only the account can open: the file under a name of Atom's own,
+ * Atom's caller, an empty `bunfig`, and an empty `package.json` and `tsconfig.json` so that
+ * those of the folders above say nothing of it.
+ */
+function laid(folder: string, code: Uint8Array): void {
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  // The mode a folder is made with is cut by the process's mask: said again, it is as it is to be.
+  chmodSync(folder, 0o700);
+  for (const [name, content] of [[FILE, code], [CALLER, caller], [SETTINGS, ""], ["package.json", "{}"], ["tsconfig.json", "{}"]] as const) writeFileSync(join(folder, name), content, { mode: 0o600 });
+}
+
+/**
+ * Starts it. `message` is called with each message of the process, and `exit` once, when it
+ * is gone, however it went.
+ */
+export function startProcess(folder: string, code: Uint8Array, on: { message(message: unknown): void; exit(): void }): Process {
+  laid(folder, code);
+  let gone: () => void = () => {};
+  let exited = false;
+  const ended = new Promise<void>(resolve => (gone = resolve));
+  const child = Bun.spawn([process.execPath, "--no-install", "--no-env-file", `--config=${join(folder, SETTINGS)}`, join(folder, CALLER), join(folder, FILE)], {
+    cwd: folder,
+    // None of Atom's environment: that folder as its home, and what makes a compiled Atom start as `bun` itself.
+    env: { HOME: folder, BUN_BE_BUN: "1" },
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: "ignore",
+    serialization: "json",
+    detached: true,
+    ipc: message => on.message(message),
+    onExit: () => {
+      // F6: ended whole, however it ended: what it started itself goes with it. Its group keeps its number while one of it lives, so this ends no other's.
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {
+        // Nothing of it was left.
+      }
+      exited = true;
+      rmSync(folder, { recursive: true, force: true });
+      on.exit();
+      gone();
+    },
+  });
+  return {
+    pid: child.pid,
+    folder,
+    send(message) {
+      try {
+        child.send(message);
+      } catch {
+        // It went meanwhile: its exit says so.
+      }
+    },
+    end() {
+      // Once it is gone, its number may be another process's: nothing is ended by it then.
+      if (exited) return;
+      try {
+        // The whole group: the process is its head.
+        process.kill(-child.pid, "SIGKILL");
+      } catch {
+        child.kill("SIGKILL");
+      }
+    },
+    ended,
+  };
+}

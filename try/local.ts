@@ -1,9 +1,11 @@
 // `bun try/local.ts <folder> [port]`: an Atom to try things against, on this machine alone.
 //
 // It keeps everything in the folder it is given: the store, its key, and, made at the first
-// start, an administrator with a password and a token for programs. The password and the
-// token are written to files only their owner can read, and never shown: a program reads the
-// token from its file. Started again on the same folder, it goes on with what is there.
+// start, an administrator with a password and two tokens for programs: one to publish and to
+// write addresses with, and one that also lets Atom run what was published (`flow.run`). The
+// password and the tokens are written to files only their owner can read, and never shown: a
+// program reads a token from its file. Started again on the same folder, it goes on with
+// what is there.
 //
 // Not how Atom is installed: see .justai/expert/how-do-i-start-atom.md.
 
@@ -21,6 +23,13 @@ const NAME = "dev@atom.test";
  * gateway asks; and what opening an address asks (GW7).
  */
 const PERMISSIONS = ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open"];
+/**
+ * What letting a version run and writing an address that runs a flow ask of an
+ * administrator's token (F1, F2): whoever holds it can have this Atom run what they publish,
+ * as the account it was started as. It is kept apart, so that the token to publish with is
+ * no more than that.
+ */
+const RUNS = [...PERMISSIONS, "flow.run"];
 
 const [folderSaid, portSaid = "4280"] = process.argv.slice(2);
 if (folderSaid === undefined || !/^\d{1,5}$/.test(portSaid)) {
@@ -35,7 +44,7 @@ if (folder === repository || folder.startsWith(`${repository}/`)) {
   process.exit(2);
 }
 mkdirSync(folder, { recursive: true, mode: 0o700 });
-const files = { store: join(folder, "atom.db"), key: join(folder, "atom.key"), password: join(folder, "password"), token: join(folder, "token") };
+const files = { store: join(folder, "atom.db"), key: join(folder, "atom.key"), password: join(folder, "password"), token: join(folder, "token"), runs: join(folder, "token-that-runs") };
 
 const log: Log = {
   // The setup code is used here and is of no use after: it is not repeated.
@@ -69,15 +78,34 @@ async function setUp(origin: string): Promise<void> {
   keep(files.token, ((await made.json()) as { token: string }).token);
 }
 
+/** F1, F2: a second token of the administrator, which also names `flow.run`; made by signing in with the password kept here. */
+async function letRuns(origin: string): Promise<void> {
+  const password = readFileSync(files.password, "utf8").trim();
+  const session = await ask(origin, "/api/v1/sign-in/password", { name: NAME, password });
+  const cookie = session.headers.getSetCookie().map(set => set.split(";")[0]!).join("; ");
+  const { guard } = (await session.json()) as { guard: string };
+  const made = await ask(origin, "/api/v1/me/tokens", { name: "try, and run", permissions: RUNS, current: password }, { cookie, "x-atom-guard": guard });
+  keep(files.runs, ((await made.json()) as { token: string }).token);
+}
+
 try {
   const atom = await start(readSettings({ ATOM_STORE: files.store, ATOM_KEY_FILE: files.key, ATOM_PORT: portSaid }), log, { terminal: false });
   // A store that is set up gives no setup code: without its token file, a token is made by signing in.
   if (!existsSync(files.token) && existsSync(`${files.store}.setup`)) await setUp(atom.origin);
+  // A folder that was set up before this token was made gets it now, where the password is still kept.
+  if (!existsSync(files.runs) && existsSync(files.password)) {
+    try {
+      await letRuns(atom.origin);
+    } catch (error) {
+      console.error(`atom: no token that runs was made: ${String(error instanceof Error ? error.message : error)}`);
+    }
+  }
   console.log(`atom: ${atom.origin}`);
   console.log(`atom: the administrator is ${NAME}; its password is in ${files.password}`);
   if (existsSync(files.token)) {
     console.log(`atom: a token for programs is in ${files.token}`);
     console.log(`atom: try it: curl -s -H "Authorization: Bearer $(cat ${files.token})" ${atom.origin}/api/v1/me`);
+    if (existsSync(files.runs)) console.log(`atom: a token that also lets a version run (flow.run) is in ${files.runs}: what it lets in runs as this account`);
   } else {
     console.log(`atom: ${files.token} is gone: sign in as the administrator and make a token (POST /api/v1/me/tokens), or start on a new folder`);
   }

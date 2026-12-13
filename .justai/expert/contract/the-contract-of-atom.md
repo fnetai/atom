@@ -76,7 +76,7 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | [The types](the-types.md) | T1 to T15 | `src/server/types.test.ts` for T1 to T13; `contract/rules/types.ts` for T14 (its plans in `src/kernel/store.test.ts`); T15 has no test of its own: the server's own writes go to the kernel, not through the checks |
 | [The registry](the-registry.md) | G1 to G23 | `src/server/registry.test.ts` for G1 to G15, G22 and G23, with `src/server/ranges.test.ts` for the versions and ranges of G3 and G14; `src/server/files.test.ts` for G16 to G21, with `src/server/tar.test.ts` for what an archive may hold (G18) |
 | [The gateway](the-gateway.md) | GW1 to GW16 | `src/server/gateway.test.ts` for GW1, GW2, GW5, GW6, GW8, GW16, what GW9, GW10 and GW13 ask of a write, and the seed of GW7; `src/server/gateway-answers.test.ts` for GW3, GW4, GW7, GW13 and GW15's order as far as a redirect; `src/server/gateway-files.test.ts` for what GW9 asks at a request, GW10 to GW12, GW14, the rest of GW15 and what a covered path means for files (GW4) |
-| [The flows Atom runs](the-flows-atom-runs.md) | F1 to F14 | `src/server/flows.test.ts` for F1 to F4, what F13 says of `served` but for `unloadable`, and the permission of F14; F5 to F12 and the rest of F13 and F14 are designed, not built, and have none yet |
+| [The flows Atom runs](the-flows-atom-runs.md) | F1 to F14 | `src/server/flows.test.ts` for F1 to F4, what F13 says of `served` and the permission of F14; `src/server/flows-run.test.ts` for F5 to F12, the order of F13 and the settings of F14 |
 | [Failures](failures.md) | | |
 | [Open](open-questions.md) | what is not decided | |
 

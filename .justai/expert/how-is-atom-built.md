@@ -59,8 +59,8 @@ queries:
 | **The kernel defines every rule; the store may help to keep it.** | Two kinds of store have to obey the same rules, and a rule should be changed by changing code. Where several kernels share one store, the store backs the rules that are about more than one row (`contract/the-store-and-its-upgrades.md`). |
 | **The kernel is not a Flownet project.** | Atom is the most critical piece and should not be bent to the shape of a build tool. Neither needs the other. |
 | **Flownet makes what Atom hosts.** Viewers, editors, forms, flows and services are built by Flownet, published into Atom's registry and attached to types and addresses. | Each does what it is for. |
-| **The gateway and the running of flows are parts of Atom**, not services beside it. | What an address serves is said by atoms; a flow that Atom runs is started, called and ended by Atom itself. It is designed to run in a process of its own and not inside Atom's: calling into it costs microseconds, and it shares neither Atom's memory nor its environment (`contract/the-flows-atom-runs.md`, "What is decided, and why"). |
-| **Isolation is the job of the container**, not of the kernel. | Atom does not sandbox what it runs. As the running of flows is designed, a flow's process can do what the account Atom runs as can, which is why a version runs only when an administrator said so (F2 in `contract/the-flows-atom-runs.md`). |
+| **The gateway and the running of flows are parts of Atom**, not services beside it. | What an address serves is said by atoms; a flow that Atom runs is started, called and ended by Atom itself. It runs in a process of its own and not inside Atom's: calling into it costs microseconds, and it shares neither Atom's memory nor its environment (`contract/the-flows-atom-runs.md`, "What is decided, and why"). |
+| **Isolation is the job of the container**, not of the kernel. | Atom does not sandbox what it runs. A flow's process can do what the account Atom runs as can, which is why a version runs only when an administrator said so (F2 in `contract/the-flows-atom-runs.md`). |
 
 ## The earlier Atom
 

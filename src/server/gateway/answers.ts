@@ -1,17 +1,23 @@
-// GW3, GW15: what a request that comes under a host of the gateway is answered, in order:
-// who asks (GW7), the address that serves for the one who asks (GW4), and what it serves: a
-// redirect (GW13), or a file of a version, read out of its archive (GW9 to GW12).
+// GW3, GW15, F13: what a request that comes under a host of the gateway is answered, in
+// order: who asks (GW7), the address that serves for the one who asks (GW4), and what it
+// serves: a redirect (GW13), a file of a version, read out of its archive (GW9 to GW12), or
+// a flow of a version, run in the process of its file (F7 to F12).
 
-import { AtomError, type Atom } from "../../../contract/model";
+import { AtomError, type Atom, type Id } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
 import type { Asker } from "../asker";
+import { answerTo } from "../flows/answer";
+import { fromElsewhere } from "../flows/origin";
+import type { Flows } from "../flows/pool";
+import { paramsOf, pathOf, queryOf } from "../flows/request";
 import { failure, type Hosting } from "../serve";
 import { givenBy, namedBy, type Given } from "./files";
+import { ranBy, type Ran } from "./flow";
 import type { Names } from "./names";
 import { gatewayOf } from "./places";
 import { goesTo, redirected } from "./redirect";
 import { sent } from "./sent";
-import type { Files } from "./serves";
+import type { Files, Flow } from "./serves";
 import type { Unpacked } from "./unpacked";
 import { hostNamed, partsOf, servingOf } from "./walk";
 
@@ -23,6 +29,29 @@ export interface Answering {
   asking: (req: Request) => Asker;
   /** GW12: the archives, unpacked. */
   unpacked: Unpacked;
+  /** F5: the processes of the flows Atom runs. */
+  flows: Flows;
+  /** F10: how long a run may take, in seconds. */
+  flowSeconds: number;
+  /** F8: whether Atom holds a certificate itself (A40). */
+  tls: boolean;
+}
+
+/**
+ * F10: how long a connection is kept for a run: its time, and what unpacking the file and
+ * loading it may take before (ten seconds to load, F6). Together never more than the 255
+ * seconds the server keeps one for at most: a run's time is at most 240 (F14).
+ */
+const BEFORE_A_RUN_SECONDS = 15;
+
+/** The flow an address runs now, found in one reading of the store; it is run after it. */
+interface Running {
+  /** The address that serves it. */
+  atom: Id;
+  serves: Flow;
+  ran: Ran;
+  /** What is left of the path, as it reads. */
+  path: string[];
 }
 
 /** The files an address gives now, found in one reading of the store; the file itself is read after it. */
@@ -40,21 +69,33 @@ const unknown = () => new AtomError("address.unknown");
 export function hostingOf(at: Answering): Hosting {
   return {
     lets: name => at.names.lets(name),
-    answer(req, name) {
+    answer(req, name, hold) {
       // GW7, W10: who asks is found first; a token that ended or is unknown is answered so.
       const asker = at.asking(req);
       if (!URL.canParse(req.url)) throw unknown();
       // The path only: the rest of `req.url` is made of the `Host` the request sent.
       const url = new URL(req.url);
-      const found = at.kernel.reading(() => answered(at.kernel, asker, req, name, url));
-      // GW12: an archive is unpacked while the store is not held.
-      return found instanceof Response ? found : file(at, asker, req, url, found);
+      const found = at.kernel.reading(() => answered(at, asker, req, name, url));
+      if (found instanceof Response) return found;
+      // GW12: an archive is unpacked, and a flow run, while the store is not held.
+      if (!("ran" in found)) return file(at, asker, req, url, found);
+      // F4, F6: asked again as it was asked at first, of the store as it is then: the same address serving the same flow of the same version, for the one who asks.
+      const still = (): boolean => {
+        try {
+          const again = at.kernel.reading(() => answered(at, asker, req, name, url));
+          return !(again instanceof Response) && "ran" in again && again.atom === found.atom && (["digest", "file", "flow", "version", "entry"] as const).every(key => again.ran[key] === found.ran[key]);
+        } catch {
+          return false;
+        }
+      };
+      return run(at, req, url, found, hold, still);
     },
   };
 }
 
 /** GW15: the address that serves for the one who asks; a redirect is answered there, and of files, which archive they are of now. */
-function answered(kernel: Kernel, asker: Asker, req: Request, name: string, url: URL): Response | Giving {
+function answered(at: Answering, asker: Asker, req: Request, name: string, url: URL): Response | Giving | Running {
+  const kernel: Kernel = at.kernel;
   // A name without a host is asked as much as a host that may not be opened.
   const gateway = gatewayOf(kernel);
   const serving = gateway === null ? null : servingOf(kernel, asker, gateway, hostNamed(kernel, name), partsOf(url.pathname));
@@ -65,14 +106,35 @@ function answered(kernel: Kernel, asker: Asker, req: Request, name: string, url:
     if (location === null) throw unknown();
     return redirected(serves, location);
   }
-  // F1: an address that runs a flow is written and asked about (`served`); running it is not built yet, and it answers nothing.
-  if (serves.kind === "flow") throw unknown();
+  if (serves.kind === "flow") {
+    // F13: where the request comes from, before anything is run; then the method.
+    if (fromElsewhere(req, at.tls)) return failure("request.forged");
+    if (!(serves.methods as readonly string[]).includes(req.method)) return failure("method.unknown", { Allow: serves.methods.join(", ") });
+    // What is left of the path: parts as GW5 says them, and none that an address below covers.
+    const path = covered ? null : pathOf(left);
+    if (path === null) throw unknown();
+    // F1, F4: who answers for the address, and the version that may run.
+    const ran = ranBy(kernel, atom, serves);
+    if ("nothing" in ran) throw unknown();
+    return { atom: atom.id, serves, ran, path };
+  }
   // GW10: files are answered to `GET` and `HEAD`, asked after who may: a method tells nothing of an address that may not be opened.
   if (req.method !== "GET" && req.method !== "HEAD") return failure("method.unknown", { Allow: "GET, HEAD" });
   // GW9, GW10: what it gives now.
   const given = givenBy(kernel, atom, serves);
   if ("nothing" in given) throw unknown();
   return { atom, serves, given, left, covered };
+}
+
+/** F7, F13: the query and the body, then a process for it, and the run: answered with what the flow returned. */
+async function run(at: Answering, req: Request, url: URL, running: Running, hold: (seconds: number) => void, still: () => boolean): Promise<Response> {
+  const { serves, ran, path } = running;
+  // F10: Atom keeps the connection for the time of a run.
+  hold(at.flowSeconds + BEFORE_A_RUN_SECONDS);
+  const query = queryOf(url.search);
+  const params = await paramsOf(req);
+  const outcome = await at.flows.run({ digest: ran.digest, file: ran.file, scope: serves.scope, entry: ran.entry, version: ran.version, still }, { flow: ran.flow, params, request: { method: req.method, path, query } });
+  return answerTo(outcome);
 }
 
 /** GW10 to GW12: the file a path names in the archive, answered from where it lies. */

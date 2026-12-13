@@ -1,7 +1,7 @@
 // F1 to F4 and what F13 says of `served` (the-flows-atom-runs.md): what may run. A version is
 // let run by an administrator, with proof, after its file was looked at; an address that
-// runs a flow is written by an administrator; and which version an address runs now. Running
-// it, in a process of its own, is not built: a request to such an address answers nothing.
+// runs a flow is written by an administrator; and which version an address runs now. A run,
+// in a process of its own, is `flows-run.test.ts`.
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { AtomError, type Atom, type Id } from "../../contract/model";
@@ -692,7 +692,7 @@ describe("flows: which version an address runs (F4, F13)", () => {
     kernel.remove(id);
   });
 
-  test("F13 GW14 served says the version and the flow to who may get the entry, and starts nothing; a request to the address is not answered yet", async () => {
+  test("F13 GW14 served says the version and the flow to who may get the entry, and starts nothing", async () => {
     // Someone who may get the address and not the entry is told what it serves, and no more.
     // `role/publisher` holds `atom.get`: on the address alone, that is to get it and nothing of the registry.
     granted(ids.quote!, ids.other!, "publisher");
@@ -704,16 +704,14 @@ describe("flows: which version an address runs (F4, F13)", () => {
     expect((await served(at, other)).body.nothing).toBe("entry");
     expect((await served(at)).body.nothing).toBe("flow");
     await letRun("1.1.0");
-    // Running is not built: an address that runs a flow answers `404 address.unknown` to who may open it, with any method.
+    // Asking what an address serves starts nothing.
     expect((await address(ids["api.localhost"]!, "open", flow({ flow: "quote", methods: ["GET", "POST"] }))).status).toBe(201);
     expect((await served("api.localhost/open")).body).toMatchObject({ serves: "flow", version: "1.1.0", flow: "quote", open: { guest: true } });
-    for (const method of ["GET", "HEAD", "POST", "PUT", "DELETE"]) {
-      const answer = await ask(method, "/open", { host: "api.localhost", body: ["GET", "HEAD", "DELETE"].includes(method) ? undefined : { items: ["tea"] } });
-      expect([method, answer.status, answer.body]).toEqual([method, 404, method === "HEAD" ? null : { error: "address.unknown" }]);
-    }
-    // Files beside it are served, to the same guest.
-    expect((await address(ids["api.localhost"]!, "files", { files: { of: SHOP, version: "1.1.0", folder: "package" } })).status).toBe(201);
-    expect((await ask("GET", "/files/VERSION", { host: "api.localhost" })).body).toBe("1.1.0");
+    expect(atom.flows.size()).toBe(0);
+    // A request to it runs the flow (F7: `flows-run.test.ts`), of the file an administrator let run.
+    const answer = await ask("POST", "/open", { host: "api.localhost", body: { items: ["tea"] } });
+    expect([answer.status, answer.body.name, answer.body.params]).toEqual([200, "quote", { items: ["tea"] }]);
+    expect(atom.flows.size()).toBe(1);
   });
 });
 

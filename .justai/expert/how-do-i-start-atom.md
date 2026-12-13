@@ -33,6 +33,9 @@ queries:
   - "ATOM_FILES ATOM_FILES_LIMIT ATOM_FILES_UNPACKED_LIMIT ATOM_FILES_FREE"
   - "ATOM_GATEWAY_HOSTS"
   - "ATOM_GATEWAY_UNPACKED_LIMIT"
+  - "ATOM_FLOWS ATOM_FLOW_SECONDS"
+  - "How do I try a flow on my machine?"
+  - "token-that-runs"
   - "429 files.busy when I open a page"
   - "Where does Atom unpack an archive?"
   - "How do I turn the gateway off?"
@@ -192,6 +195,8 @@ in the environment and as an array in the file; yes and no as `yes`/`no` (or `tr
 | `ATOM_FILES_FREE` | `files_free` | the room the disk of the archives has to have left for an upload to be taken, in whole mebibytes, 0 to 1048576 (G21) | `1024` |
 | `ATOM_GATEWAY_HOSTS` | `gateway_hosts` | the names a host of the gateway may have (GW2): names, and `*.<name>` for every name that is one label more, in lower case and without a port; never one of Atom's own names, of its origin or of `ATOM_ORIGINS` | `*.localhost` where Atom listens on this machine only and has no certificate; elsewhere none; `"gateway_hosts": []` in the file lets none on this machine either |
 | `ATOM_GATEWAY_UNPACKED_LIMIT` | `gateway_unpacked_limit` | all that the gateway keeps unpacked of the archives it serves files from, in whole mebibytes, up to 1048576 and never less than four times `ATOM_FILES_UNPACKED_LIMIT` (GW12) | `1024`, or four times `ATOM_FILES_UNPACKED_LIMIT` where that is more |
+| `ATOM_FLOWS` | `flows` | how many processes of flows Atom keeps at once, a whole number from 1 to 256: one more takes the place of the one asked longest ago that has no run on its way (F6 in `contract/the-flows-atom-runs.md`). An idle process of a small file was measured at some 5 MiB of memory of its own on Linux, and 30 MiB with what it shares with the others | `8` |
+| `ATOM_FLOW_SECONDS` | `flow_seconds` | how long a run of a flow may take, in whole seconds from 1 to 240; at its end the request is `504 flow.timeout` (F10) | `30` |
 | `ATOM_KEY` | | the key of the installation, as 64 hex digits; Atom takes it out of its environment once read | the key file |
 | `ATOM_RECOVER` | | an administrator who lost its second step is let back in, for this one start: its name, and the stamp Atom says when the name is given alone (`root:<16 hex digits>`); the setup code it gives sets its password and removes its second step (A55) | no |
 | `ATOM_KEY_REPLACED` | | the key was replaced on purpose, for this one start of this one store: the first 16 hex digits of the store's fingerprint, or `none`, as the refusal shows them (A45) | no |
@@ -385,8 +390,15 @@ and goes to the `location` it answers. `"anyone"` lets in anyone the provider vo
 
 `bun try/local.ts <folder> [port]` starts an Atom that keeps everything in the folder it is
 given: the store, its key, and, made at the first start, an administrator (`dev@atom.test`)
-with a password and a token for programs. The password and the token are written to the
-files `password` and `token` there, which only their owner can read, and are not shown.
+with a password and two tokens for programs. The password and the tokens are written to the
+files `password`, `token` and `token-that-runs` there, which only their owner can read, and
+are not shown. The second token names what the first does and `flow.run` too: with it a
+program lets a version run and writes an address that runs a flow ("Trying a flow"), so
+whoever holds it can have this Atom run what they publish, as the account it was started as.
+It is kept apart so that the token to publish with is no more than that; a folder that was
+set up before this token was made gets it at the next start. It gives nothing that the
+folder does not hold already: the administrator's password lies beside it, and whoever
+reads that folder is this Atom's administrator.
 Started again on the same folder, it goes on with what is there. The token may read, list,
 create and edit (`atom.get`, `atom.list`, `atom.create`, `atom.edit`) wherever the
 administrator may, which is what publishing and taking back ask, and what making a host or
@@ -504,6 +516,59 @@ and `system.get` with what the try token names; it is then opened only with a to
 yours"). A token that does not name `address.open` opens nothing under a host, a public
 address neither: ask as a visitor does, without one.
 
+## Trying a flow
+
+An address can run a flow of a published version, in a process of its own
+(`contract/the-flows-atom-runs.md`). What is run is one file of the version's archive whose
+default export is an `Engine` (`new Engine(context)`, then `flow(name).run(params)`), which
+the Flownet CLI builds as `dist/host/esm/index.js` (`features: host: true`); here one is
+written by hand. With the try Atom on port 4280, its folder in `$ATOM`, and `@acme/shop`
+not published yet:
+
+```sh
+mkdir -p package/dist/host/esm
+cat > package/dist/host/esm/index.js <<'EOF'
+export default class Engine {
+  constructor(context) { this.context = context; }
+  flow(name) {
+    if (name !== "quote") throw new Error("No flow named " + name);
+    return { run: async params => ({ total: (params.items ?? []).length * 3, asked: this.context.request }) };
+  }
+}
+EOF
+echo '{"name":"@acme/shop","version":"1.0.0"}' > package/package.json
+tar czf shop.tgz package
+D="sha256-$(shasum -a 256 shop.tgz | cut -d' ' -f1)"
+O=http://localhost:4280
+T="Authorization: Bearer $(cat $ATOM/token)"
+TR="Authorization: Bearer $(cat $ATOM/token-that-runs)"
+J='content-type: application/json'
+
+# Publish it, as any version is published.
+curl -s -X PUT -H "$T" --data-binary @shop.tgz $O/api/v1/registry/@acme/shop/files/$D
+curl -s -X PUT -H "$T" -H "$J" -d "{\"kind\":\"fnet.flow\",\"files\":{\"build\":\"$D\"}}" $O/api/v1/registry/@acme/shop/1.0.0
+
+# Let it run: an administrator's act, with the token that names flow.run. The first token is refused: 403.
+curl -s -X PUT -H "$TR" -H "$J" -d '{"runs":true,"file":"package/dist/host/esm/index.js","flows":["quote"]}' $O/api/v1/registry/@acme/shop/1.0.0/runs
+
+# A host, and under it an address that runs the flow: written with the same token.
+G=$(curl -s -H "$T" $O/api/v1/urn/gateway | sed 's/.*"id":"\([^"]*\)".*/\1/')
+H=$(curl -s -X POST -H "$T" -H "$J" -d "{\"parent_id\":\"$G\",\"doc\":{\"name\":\"api.localhost\",\"type\":\"gateway.host\"}}" $O/api/v1/atoms | sed 's/.*"id":"\([^"]*\)".*/\1/')
+curl -s -X POST -H "$TR" -H "$J" -d "{\"parent_id\":\"$H\",\"doc\":{\"name\":\"quote\",\"type\":\"gateway.address\",\"serves\":{\"flow\":{\"of\":\"@acme/shop\",\"version\":\"^1.0.0\",\"flow\":\"quote\"}}}}" $O/api/v1/atoms
+
+# Ask it, as a visitor does: without a token.
+curl -s -X POST -H "$J" -d '{"items":["tea","cake"]}' 'http://api.localhost:4280/quote/orders/7?rush=1'
+```
+
+The last answers `{"total":6,"asked":{"method":"POST","path":["orders","7"],"query":{"rush":"1"}}}`.
+The first request starts the process (some milliseconds for a small file); the next ones find
+it running, until no run was asked of it for five minutes. A `GET` there is
+`405 method.unknown` with `Allow: POST`: an address takes `POST` alone unless its `methods`
+say more. A request that says it comes from another site (`Origin`) is `403 request.forged`.
+`GET /api/v1/gateway/served?at=api.localhost/quote` with the first token says which version
+the address runs now, or why none. A version published after it does not run until it is
+let run too: the address goes on with the one before.
+
 ## What it answers
 
 Besides `/health` and signing in, the requests about atoms (`contract/the-api.md`): an atom
@@ -535,7 +600,7 @@ up and its store does not answer.
 | `src/server/key.ts` | finding, making and checking the key (A37, A45) |
 | `src/server/serve.ts` | `Bun.serve` on each address, the `Host` check, how an answer and a failure look, and what other origins may read (W13) |
 | `src/server/gateway/` | the gateway: `names.ts` the names of hosts and addresses (GW2, GW5), `serves.ts` what an address serves (GW6), `written.ts` what is asked when one is written (GW9), `answers.ts` a request under a host (GW3, GW15), `walk.ts` which address serves it (GW4, GW7), `redirect.ts` (GW13), `files.ts` which archive and which file of it (GW9, GW10), `flow.ts` which version an address that runs a flow runs now (F1, F4), `sent.ts` and `media.ts` how a file is answered (GW11), `unpacked.ts` what is unpacked (GW12), `served.ts` (GW14, F13) |
-| `src/server/flows/` | the flows Atom runs (`contract/the-flows-atom-runs.md`), as far as what may run: `let.ts` the request that lets a version run (F2), `fit.ts` the look at its file (F3), `routes.ts` |
+| `src/server/flows/` | the flows Atom runs (`contract/the-flows-atom-runs.md`): `let.ts` the request that lets a version run (F2), `fit.ts` the look at its file (F3), `routes.ts`; `caller.mjs` Atom's caller, the program inside a flow's process (F7, F9, F10), `process.ts` how one process is started and ended (F5, F6), `pool.ts` the processes Atom keeps and what bounds them (F6, F10 to F12), `request.ts` what a request says to a flow (F7), `origin.ts` where it may come from (F8), `answer.ts` what it is answered (F9) |
 | `src/server/atoms.ts` | the requests about atoms that read (W1 to W4, W7, W14) |
 | `src/server/changes.ts` | the requests about atoms that change something (W2 to W6, W8, W9, W14, W16 to W18, W21, W23, and the types: T11 by `types/written.ts`, the rest by `types/check.ts`, T12) |
 | `src/server/asker.ts` | who asks a request (A1), and what a token lets it do (A33) |

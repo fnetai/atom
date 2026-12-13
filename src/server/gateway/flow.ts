@@ -16,12 +16,13 @@ const USER = "atom.user";
 /** Why an address that runs a flow runs nothing now (F13). */
 export type Nothing = "writer" | "version" | "flow";
 
-/** What an address runs now: the archive, its file, and the flow of it. */
+/** What an address runs now: the archive, its file, and the flow of it; and the entry whose version says so. */
 export interface Ran {
   digest: string;
   version: string;
   file: string;
   flow: string;
+  entry: Id;
 }
 
 /** F1, F4: a user that is there, is on, and is a member of the administrators. */
@@ -67,8 +68,24 @@ export function ranBy(kernel: Kernel, atom: Atom, serves: Flow): Ran | { nothing
   }
   if (found === null || found.yanked) return { nothing: "version" };
   if (!found.runs.flows.includes(serves.flow)) return { nothing: "flow" };
-  const version = kernel.child(entry.id, found.name);
-  const digest = version === null ? undefined : ((version.doc.files ?? {}) as Record<string, { digest?: unknown }>).build?.digest;
-  if (typeof digest !== "string") return { nothing: "version" };
-  return { digest, version: found.name, file: found.runs.file, flow: serves.flow };
+  const digest = archiveOf(kernel, entry.id, found.name);
+  if (digest === null) return { nothing: "version" };
+  return { digest, version: found.name, file: found.runs.file, flow: serves.flow, entry: entry.id };
+}
+
+/** The archive of a version, when it has one. */
+function archiveOf(kernel: Kernel, entry: Id, version: string): string | null {
+  const atom = kernel.child(entry, version);
+  const digest = atom === null ? undefined : ((atom.doc.files ?? {}) as Record<string, { digest?: unknown }>).build?.digest;
+  return typeof digest === "string" ? digest : null;
+}
+
+/**
+ * F6: whether a version still may run and still says this archive and this file: its `runs`
+ * not taken back or said of another file, the one who said it an administrator still, the
+ * version neither taken back nor withdrawn, its archive the same.
+ */
+export function stillRuns(kernel: Kernel, entry: Id, version: string, digest: string, file: string): boolean {
+  if (marked(kernel, entry, "withdrawn", version) || marked(kernel, entry, "yanked", version)) return false;
+  return letRun(kernel, entry, version)?.file === file && archiveOf(kernel, entry, version) === digest;
 }
