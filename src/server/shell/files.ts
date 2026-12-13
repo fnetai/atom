@@ -58,15 +58,21 @@ async function filesBuilt(built: Built): Promise<{ page: Uint8Array; files: Shel
   return { page: index, files };
 }
 
-/** The files Bun builds of the page when Atom runs from its code: the same names as a program's, minified as it is. */
+/**
+ * SH1: how Bun builds the page when Atom runs from its code: names of the form a program's
+ * have, each with a digest of what the file holds, so that a file whose content changed is
+ * asked anew. A program's names are its bundler's own, and may differ: the page names them.
+ */
+export const SHELL_BUILD = {
+  target: "browser",
+  minify: true,
+  publicPath: "/",
+  naming: { entry: "[name].[ext]", chunk: "chunk-[hash].[ext]", asset: "[name]-[hash].[ext]" },
+} as const;
+
+/** The files Bun builds of the page when Atom runs from its code. */
 async function filesNow(): Promise<{ page: Uint8Array; files: ShellFile[] }> {
-  const made = await Bun.build({
-    entrypoints: [join(import.meta.dir, "..", "..", "shell", "index.html")],
-    target: "browser",
-    minify: true,
-    publicPath: "/",
-    naming: { entry: "[name].[ext]", chunk: "chunk-[hash].[ext]", asset: "[name]-[hash].[ext]" },
-  });
+  const made = await Bun.build({ entrypoints: [join(import.meta.dir, "..", "..", "shell", "index.html")], ...SHELL_BUILD });
   if (!made.success) throw new Error(`The shell did not build: ${made.logs.map(String).join("\n")}`);
   const files: ShellFile[] = [];
   let index: Uint8Array | null = null;
@@ -99,6 +105,8 @@ export function answerOfShell(shell: Shell, req: Request, path: string): Respons
   if (req.method !== "GET" && req.method !== "HEAD") return Response.json({ error: "method.unknown" }, { status: 405, headers: { ...kept, Allow: "GET, HEAD", "Cache-Control": "no-store" } });
   const file = path.lastIndexOf("/") === 0 ? shell.files.get(path.slice(1)) : undefined;
   // Bun drops the body of a `HEAD` itself, and keeps its length.
-  if (file !== undefined) return new Response(file.body, { headers: { ...kept, "Content-Type": file.type, "Cache-Control": "public, max-age=31536000, immutable" } });
+  // A picture opened by itself is a document of Atom's origin: as an app's icon (SH7), it runs nothing.
+  const picture = file?.type.startsWith("image/") ? { "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'" } : {};
+  if (file !== undefined) return new Response(file.body, { headers: { ...kept, ...picture, "Content-Type": file.type, "Cache-Control": "public, max-age=31536000, immutable" } });
   return new Response(shell.page, { headers: { ...kept, "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache", "Content-Security-Policy": SHELL_POLICY } });
 }

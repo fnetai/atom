@@ -2,9 +2,12 @@
 // files under the names Bun's bundler gave them, keeping to itself, and small.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
-import { SHELL_POLICY } from "./shell/files";
+import { SHELL_BUILD, SHELL_POLICY } from "./shell/files";
 import { start, type Started } from "./start";
 
 const log: Log = { info: () => {}, error: () => {} };
@@ -57,7 +60,8 @@ describe("the shell (SH1, SH3, SH4)", () => {
     for (const name of new Set(names)) {
       const file = await get(`/${name}`);
       expect([name, file.status, file.headers.get("cache-control"), file.headers.get("x-content-type-options")]).toEqual([name, 200, "public, max-age=31536000, immutable", "nosniff"]);
-      expect(file.headers.get("content-security-policy")).toBeNull();
+      // A script or a stylesheet has no policy of its own; a picture opened by itself runs nothing.
+      expect(file.headers.get("content-security-policy")).toBe(file.headers.get("content-type")!.startsWith("image/") ? "sandbox; default-src 'none'; style-src 'unsafe-inline'" : null);
       const body = new Uint8Array(await file.arrayBuffer());
       expect(body.byteLength).toBeGreaterThan(0);
       if (name.endsWith(".js")) expect(file.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
@@ -70,5 +74,28 @@ describe("the shell (SH1, SH3, SH4)", () => {
     expect((await get(`/${names[0]}`, "POST")).status).toBe(405);
     // Under a file's name, a path below it is the page too: a file is only at Atom's root.
     expect((await get(`/x/${names[0]}`)).headers.get("content-type")).toBe("text/html; charset=utf-8");
+  });
+
+  test("SH1 a file's name changes with what it holds, and only then: what is kept for good is never stale", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "atom-shell-"));
+    try {
+      writeFileSync(join(folder, "index.html"), '<!doctype html><link rel="stylesheet" href="./a.css"><script type="module" src="./a.ts"></script>');
+      const names = async (css: string, script: string) => {
+        writeFileSync(join(folder, "a.css"), css);
+        writeFileSync(join(folder, "a.ts"), script);
+        const made = await Bun.build({ entrypoints: [join(folder, "index.html")], ...SHELL_BUILD });
+        expect(made.success).toBe(true);
+        return made.outputs.map(output => output.path.slice(output.path.lastIndexOf("/") + 1)).filter(name => !name.endsWith(".html")).sort();
+      };
+      const first = await names("body{color:red}", "document.title = 'one';");
+      expect(first.length).toBe(2);
+      expect(await names("body{color:red}", "document.title = 'one';")).toEqual(first);
+      const css = await names("body{color:blue}", "document.title = 'one';");
+      const script = await names("body{color:red}", "document.title = 'two';");
+      expect(css.find(name => name.endsWith(".css"))).not.toBe(first.find(name => name.endsWith(".css")));
+      expect(script.find(name => name.endsWith(".js"))).not.toBe(first.find(name => name.endsWith(".js")));
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 });

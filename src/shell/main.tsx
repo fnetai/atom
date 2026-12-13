@@ -4,7 +4,7 @@
 
 import { api, keepGuard } from "./api";
 import { h } from "./jsx";
-import { drawWith, state } from "./state";
+import { drawWith, forget, redraw, state } from "./state";
 import { AppView } from "./views/app-view";
 import { Files } from "./views/files";
 import { Home } from "./views/home";
@@ -17,14 +17,16 @@ const root = document.getElementById("atom")!;
 async function start(): Promise<void> {
   const me = await api("/api/v1/me");
   if (!me.ok || me.data.guest) return show(<SignIn signedIn={start} />);
+  // Another user than the one drawn for: nothing of the one before is kept.
+  if (state.me !== null && state.me.id !== me.data.user.id) forget();
   state.me = me.data.user;
   keepGuard(me.data.guard ?? null);
-  draw();
+  redraw();
 }
 
 async function signOut(): Promise<void> {
   await api("/api/v1/sign-out", { method: "POST" });
-  state.me = null;
+  forget();
   keepGuard(null);
   show(<SignIn signedIn={start} />);
 }

@@ -2,7 +2,7 @@
 // the props go once, over the frame page's own port.
 
 import { h } from "../jsx";
-import { redraw, state, type Opened } from "../state";
+import { onLeave, redraw, state, type Opened } from "../state";
 import "./app-view.css";
 
 export function AppView({ opened }: { opened: Opened }): Node {
@@ -17,6 +17,8 @@ export function AppView({ opened }: { opened: Opened }): Node {
     port!.postMessage({ atom: { id: atom.id, type: atom.type }, token, api: location.origin });
   };
   window.addEventListener("message", ready);
+  // Left by Close, by a place, or by signing out: the listener goes with the view.
+  onLeave(() => window.removeEventListener("message", ready));
   return (
     <div className="appview">
       <div className="band">
@@ -26,7 +28,6 @@ export function AppView({ opened }: { opened: Opened }): Node {
         <button
           className="button plain"
           onClick={() => {
-            window.removeEventListener("message", ready);
             state.open = null;
             redraw();
           }}
