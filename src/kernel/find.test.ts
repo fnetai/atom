@@ -194,7 +194,7 @@ describe("the index of names in the store (SC12, SC13)", () => {
     expect(find(other, "0123456789")).toEqual(["0123456789abcdef"]);
     other.close();
     const db = new Database(file);
-    expect(db.query("select value from store where name = 'name_index'").get()).toEqual({ value: "[]" });
+    expect(JSON.parse((db.query("select value from store where name = 'name_index'").get() as { value: string }).value).folders).toEqual([]);
     db.close(true);
   });
 
@@ -252,6 +252,53 @@ describe("the index of names in the store (SC12, SC13)", () => {
       expect(db.query("select count(*) as n from name_row").get()).toEqual({ n: 2 });
     } finally {
       db.close();
+    }
+  });
+
+  test("SC12 a search inside a part that is undone takes nothing from what the rest of the transaction wrote", () => {
+    const file = join(folder, "searched.sqlite");
+    const k = Kernel.open(file);
+    const top = k.create({ parent_id: null, doc: { name: "top", type: "atom.folder" } });
+    k.transaction(() => {
+      k.create({ parent_id: top.id, doc: { name: "bravo made before", type: "atom" } });
+      try {
+        k.transaction(() => {
+          k.findAs("nobody", "atom.get", "bravo");
+          throw new Error("undo this part");
+        });
+      } catch {
+        // the part is undone, the rest goes on
+      }
+    });
+    k.close();
+    const db = new Database(file, { readonly: true });
+    try {
+      expect(db.query("select count(*) as n from name_text where name = 'bravo made before'").get()).toEqual({ n: 1 });
+    } finally {
+      db.close();
+    }
+  });
+
+  test("SC12 the store keeps the folding its keys were made with: another folding builds the index anew", () => {
+    const file = join(folder, "folding.sqlite");
+    const k = Kernel.open(file, { unindexed: ["sessions"] });
+    const made = k.create({ parent_id: null, doc: { name: "Folded Once", type: "atom" } });
+    k.close();
+    const db = new Database(file);
+    const kept = JSON.parse((db.query("select value from store where name = 'name_index'").get() as { value: string }).value);
+    expect(kept.folders).toEqual(["sessions"]);
+    expect(kept.fold).toMatch(/^[0-9a-f]{16}$/);
+    // As an Atom with another folding would have left it: a key that this folding would not make.
+    db.run("update store set value = ? where name = 'name_index'", [JSON.stringify({ folders: ["sessions"], fold: "0000000000000000" })]);
+    db.run("insert into name_key (word, key, id) values (0, 'stale key', ?)", [made.id]);
+    db.close();
+    Kernel.open(file).close();
+    const after = new Database(file, { readonly: true });
+    try {
+      expect(after.query("select key from name_key where id = ? order by word, key").all(made.id)).toEqual([{ key: "folded once" }, { key: "once" }]);
+      expect(JSON.parse((after.query("select value from store where name = 'name_index'").get() as { value: string }).value)).toEqual(kept);
+    } finally {
+      after.close();
     }
   });
 });

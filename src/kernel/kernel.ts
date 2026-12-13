@@ -30,7 +30,7 @@ import {
   type PageRequest,
 } from "../../contract/model";
 import { nameOf, unopened } from "./failures";
-import { fold } from "./fold";
+import { fold, FOLDING } from "./fold";
 import { Marks } from "./mark";
 import {
   asked,
@@ -123,6 +123,12 @@ const SYSTEM = "system";
 const FIXED = new Set([GRANT_LIST, GRANT_TO_USER, "atom.rbac.group"]);
 
 const GRANT_TO_GROUP = "atom.rbac.group";
+
+/** SC12: what `store` keeps of the index of names: the folders kept out of it, and the folding its keys were made with. */
+interface NameIndex {
+  folders: string[];
+  fold: string;
+}
 
 /** SC8, SC11: what a search looks for, how many it answers, and how many names it reads at most. */
 const FIND_TEXT_MOST = 100;
@@ -809,8 +815,9 @@ export class Kernel {
       const who = this.#who();
       if (!who) return { atoms: [], more: false };
 
-      // Inside a transaction, what it wrote is in the full-text table before it is read.
-      if (this.#texts.size > 0 && this.#db.inTransaction && this.#writings > 0) this.#writeTexts();
+      // Inside a transaction, what it wrote is in the full-text table before it is read. The
+      // marks stay: a part that is undone takes these rows with it, and they are written again at the end.
+      if (this.#texts.size > 0 && this.#db.inTransaction && this.#writings > 0) this.#writeTexts(false);
       const q = fold(said);
       const end = q + "\u{10FFFF}";
       // The phrase as one, its quotes doubled: nothing of it is an operator of the index.
@@ -1172,7 +1179,7 @@ export class Kernel {
   #listed(): readonly string[] {
     const row = this.#nameIndexNow.get();
     const text = row ? row.value : null;
-    if (text !== this.#listRead.text) this.#listRead = { text, list: text === null ? this.#unindexed : (JSON.parse(text) as string[]) };
+    if (text !== this.#listRead.text) this.#listRead = { text, list: text === null ? this.#unindexed : (JSON.parse(text) as NameIndex).folders };
     return this.#listRead.list;
   }
 
@@ -1226,7 +1233,7 @@ export class Kernel {
    * transaction around the kernel's operations, which nothing in Atom opens, would leave them
    * for the next write.
    */
-  #writeTexts(): void {
+  #writeTexts(clear = true): void {
     for (const id of this.#texts) {
       const found = this.#nameRowOf.get(id);
       if (found) {
@@ -1239,7 +1246,7 @@ export class Kernel {
         this.#nameRowPut.run(id, Number(put.lastInsertRowid));
       }
     }
-    this.#texts.clear();
+    if (clear) this.#texts.clear();
   }
 
   /**
@@ -1248,20 +1255,23 @@ export class Kernel {
    * built for other folders than those said now.
    */
   #settleNames(said: readonly string[] | undefined): void {
-    const stored = (): string[] | null => {
+    const stored = (): NameIndex | null => {
       const row = this.#db.prepare<{ value: string }, []>(STATEMENTS.nameIndex).get();
-      return row ? (JSON.parse(row.value) as string[]) : null;
+      return row ? (JSON.parse(row.value) as NameIndex) : null;
     };
-    const want = (list: string[] | null) => (said === undefined ? (list ?? []) : [...new Set(said)].sort());
+    // The folders said, or the store's; and the folding of this Atom, which wrote and finds the keys.
+    const want = (now: NameIndex | null): NameIndex => ({ folders: said === undefined ? (now?.folders ?? []) : [...new Set(said)].sort(), fold: FOLDING });
+    const same = (a: NameIndex | null, b: NameIndex) => a !== null && JSON.stringify(a.folders) === JSON.stringify(b.folders) && a.fold === b.fold;
     const before = stored();
-    this.#unindexed = want(before);
-    if (before !== null && JSON.stringify(before) === JSON.stringify(this.#unindexed)) return;
+    this.#unindexed = want(before).folders;
+    if (same(before, want(before))) return;
     this.#db
       .transaction(() => {
         const now = stored();
-        this.#unindexed = want(now);
-        if (now !== null && JSON.stringify(now) === JSON.stringify(this.#unindexed)) return;
-        this.#db.prepare(STATEMENTS.setNameIndex).run(JSON.stringify(this.#unindexed));
+        const next = want(now);
+        this.#unindexed = next.folders;
+        if (same(now, next)) return;
+        this.#db.prepare(STATEMENTS.setNameIndex).run(JSON.stringify(next));
         this.#db.run("delete from name_key");
         this.#db.run("delete from name_text");
         this.#db.run("delete from name_row");
@@ -1272,6 +1282,7 @@ export class Kernel {
       })
       .immediate();
   }
+
 
   #asker(name: string): (place: Place) => Id | null {
     const wanted = text(name, "permission");

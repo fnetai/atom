@@ -23,3 +23,15 @@ export function fold(text: string): string {
   for (const c of text) out += foldChar(c);
   return out;
 }
+
+/**
+ * SC12: a fingerprint of this folding over the Basic Multilingual Plane. The store keeps the
+ * one its keys were made with: an Atom whose folding is another (a newer Unicode in its
+ * JavaScript, a table changed) builds the index anew, so that a key is always found again
+ * from the name it was made of.
+ */
+export const FOLDING: string = (() => {
+  let all = "";
+  for (let cp = 0x20; cp <= 0xffff; cp++) if (cp < 0xd800 || cp > 0xdfff) all += foldChar(String.fromCodePoint(cp));
+  return new Bun.CryptoHasher("sha256").update(all).digest("hex").slice(0, 16);
+})();

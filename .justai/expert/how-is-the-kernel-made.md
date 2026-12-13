@@ -189,7 +189,7 @@ The kernel writes `name_key` in the operation that writes the name, and marks th
 the end of the outermost transaction it writes the marked atoms' rows of `name_text` as the
 store has them then (SQLite's full-text table writes what it holds at every savepoint, which
 each operation is). The folders whose atoms are kept out are the server's secret folders,
-by their urns, read from `store` (`name_index`) at each write. A move writes nothing to it.
+by their urns, read from `store` (`name_index`) at each write; `name_index` also keeps a fingerprint of the folding the keys were made with (`FOLDING`), and an Atom whose folding is another builds the index anew. A move writes nothing to it.
 
 Five indexes, all derived (ST3): one name among the children of one parent
 (`atom_ix_sibling`, which also lists children in the order of their names, and gives
