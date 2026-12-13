@@ -271,7 +271,9 @@ describe("kernel: store", () => {
     for (const [name, sql] of Object.entries(STATEMENTS)) {
       if (sql.startsWith("PRAGMA")) continue;
       const plan = (db.query(`explain query plan ${sql}`).all() as { detail: string }[]).map(step => step.detail);
-      const reads = plan.filter(step => step.startsWith("SCAN") && !step.includes("json_each"));
+      // SC12: the full-text table is read by its own index, which the plan shows as a scan of it:
+      // by a row's number (`=`) or by MATCH (`M`), never by LIKE or whole.
+      const reads = plan.filter(step => step.startsWith("SCAN") && !step.includes("json_each") && !/VIRTUAL TABLE INDEX \d+:(=|M)/.test(step));
       expect({ statement: name, reads }).toEqual({ statement: name, reads: [] });
     }
     // P15: a grant is found by its type, in the index, so that the doc that is read is a grant's
@@ -422,8 +424,9 @@ describe("kernel: store", () => {
       .get() as { n: number };
     db.close(true);
 
-    // C9: beside the atoms, the record of what changed; and the little the store knows of itself
-    expect(tables).toEqual(["atom", "change", "store"]);
+    // C9: beside the atoms, the record of what changed; and the little the store knows of itself;
+    // SC12: and what finds an atom by its name (the full-text table and the tables it keeps)
+    expect(tables).toEqual(["atom", "change", "name_key", "name_row", "name_text", "name_text_config", "name_text_content", "name_text_data", "name_text_docsize", "name_text_idx", "store"]);
     expect(columns).toEqual(
       ["config", "created_at", "created_by", "doc", "id", "name", "parent_id", "path", "revision", "system", "type", "updated_at", "updated_by", "urn"].sort(),
     );
@@ -741,6 +744,7 @@ describe("kernel: store", () => {
       1: "4dc7017af0c80be3c918fe10fb349b7b6185ee91b7387bc9d89059529ccb2d0d",
       2: "101f2b8e9619bae26de6faff2897c556f6f225312cf512453f4f6e4388e74aaa",
       3: "fdb31ce4008f077cc3212c550047de294c6549e38976b2a8f970a51996e070fc",
+      4: "a92bc2d9e06fef207012f6344b9e18ed7caaffcdaa00226f6d458c650ff874b7",
     };
     const now = Object.fromEntries(Object.entries(STEPS).map(([format, steps]) => [format, createHash("sha256").update(JSON.stringify(steps)).digest("hex")]));
     expect(now).toEqual(onMain);
@@ -1229,7 +1233,7 @@ describe("kernel: store", () => {
     again.close();
     // it is kept in the table of what the store knows of itself, beside the key of its marks
     const db = new Database(file);
-    expect((db.query("select name from store order by name").all() as { name: string }[]).map(row => row.name)).toEqual(["key_fingerprint", "mark_key"]);
+    expect((db.query("select name from store order by name").all() as { name: string }[]).map(row => row.name)).toEqual(["key_fingerprint", "mark_key", "name_index"]);
     db.close(true);
   });
 

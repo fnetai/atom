@@ -31,6 +31,7 @@ import { flowRoutes } from "./flows/routes";
 import { appRoutes } from "./apps/routes";
 import { framed } from "./apps/frames";
 import { answerOfShell, shellOf } from "./shell/files";
+import { SECRET_FOLDERS } from "./atoms";
 import { byApp } from "./apps/tokens";
 import { stillRuns } from "./gateway/flow";
 import { openFires, type Fires } from "./triggers/fire";
@@ -94,7 +95,8 @@ export interface StartOptions extends ServeOptions {
 const LONGEST_FIRING_MS = READY_MS + FLOW_SECONDS_AT_MOST * 1000 + 15_000;
 
 export async function start(settings: StartSettings, log: Log, options: StartOptions = {}): Promise<Started> {
-  const kernel = Kernel.open(settings.store, options.changesKept === undefined ? undefined : { plan: { ...PLAN, kept: options.changesKept } });
+  // SC12: the secret folders are kept out of the index of names: no search answers them, nor spends anything on them.
+  const kernel = Kernel.open(settings.store, { unindexed: SECRET_FOLDERS, ...(options.changesKept === undefined ? {} : { plan: { ...PLAN, kept: options.changesKept } }) });
   try {
     // ST6: a store of an earlier format was brought to this one, and a copy of it as it was lies beside it: Atom says where.
     if (kernel.copy !== null) log.info(`the store was brought to format ${FORMAT}; as it was before, it is in ${kernel.copy}: keep it as carefully as the store, and remove it when nobody will go back to it`);

@@ -10,7 +10,7 @@ import { newKey } from "./mark";
 import { readConfig, readDoc } from "./rules";
 
 /** The format of the store this Atom writes. ST4. */
-export const FORMAT = 3;
+export const FORMAT = 4;
 
 /**
  * ST5, ST7. The steps from one format to the next, by the format they lead to. A step is
@@ -69,6 +69,32 @@ export const STEPS: Record<number, string[]> = {
        was_type     text,
        atoms        integer
      ) strict`,
+  ],
+  4: [
+    // SC12: what finds an atom by its name. The kernel writes it, in the transaction that
+    // writes the name, from the name folded as SC9 says; an Atom of format 3 would write names
+    // without it, and so this is a format and not something made at open (ST3, ST12). Nothing
+    // here is a path or a doc: a move writes nothing to it. A store brought here has it empty,
+    // and the kernel builds it when it opens the store (`name_index` in `store` says for which
+    // folders it was built, and is not there until it is).
+    //
+    // The folded name (word 0), and what follows each start of a word in it (word 1), in an
+    // order a prefix is read from.
+    // One tree: what a prefix is read from is its key; a row is found again from the name it was made of.
+    `create table name_key (
+       word  integer not null,
+       key   text not null,
+       id    text not null,
+       primary key (word, key, id)
+     ) strict, without rowid`,
+    // The name in SQLite's full-text index, by trigrams: what holds three characters anywhere.
+    // It keeps its own copy of the name, so that SQLite 3.34 and later can hold it.
+    `create virtual table name_text using fts5(name, id unindexed, tokenize = 'trigram')`,
+    // The row of an atom's name in name_text: the atom table has no number of its own that lasts.
+    `create table name_row (
+       id   text primary key,
+       row  integer not null
+     ) strict, without rowid`,
   ],
 };
 
@@ -189,6 +215,12 @@ export interface StoreOptions {
    * to the same store. 5,000 when nothing is said; `Infinity` to wait as long as it takes.
    */
   wait?: number;
+  /**
+   * SC12, for the kernel: the urns of the folders whose atoms are kept out of the index of
+   * names (a server's secret folders). The store keeps the list it was built for; an Atom that
+   * says another builds it anew. Not said: the list the store has, or none for a new store.
+   */
+  unindexed?: readonly string[];
 }
 
 export interface Opened {
@@ -211,6 +243,8 @@ export function openStore(file: string, options: StoreOptions = {}): Opened {
   const plan = options.plan ?? PLAN;
   const wait = waitOf(options.wait);
   const inMemory = file === ":memory:";
+  // SC13: what the index of names is made of is there, before anything of the store is looked at or written.
+  supported();
 
   if (!inMemory) {
     try {
@@ -253,6 +287,30 @@ export function openStore(file: string, options: StoreOptions = {}): Opened {
     db.close(true);
     throw unopened(error, file);
   }
+}
+
+/**
+ * SC13. A SQLite without FTS5, or older than 3.34 and so without its trigram tokenizer, cannot
+ * hold the index of names: asked once in a process, in a store of its own in memory.
+ */
+let fts: boolean | null = null;
+/** For the tests alone: what the probe is taken to have found (null: ask it again). */
+export function fullTextFound(found: boolean | null): void {
+  fts = found;
+}
+function supported(): void {
+  if (fts === null) {
+    const probe = new Database(":memory:");
+    try {
+      probe.run("create virtual table probe using fts5(name, tokenize = 'trigram')");
+      fts = true;
+    } catch {
+      fts = false;
+    } finally {
+      probe.close();
+    }
+  }
+  if (!fts) throw new AtomError("store.unsupported", "this SQLite has no full-text index with trigrams (FTS5, SQLite 3.34 or later)");
 }
 
 /** ST12: the format of the store as it is now. */
