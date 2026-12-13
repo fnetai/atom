@@ -7,7 +7,8 @@ tags:
   - operations
 
 summary: |
-  `bun run start` starts Atom as a server. Its start settings come from the environment
+  `bun run start` starts Atom as a server; `bun run build` makes it one program, `atom`, that
+  starts with nothing beside it and no Bun installed. Its start settings come from the environment
   (ATOM_STORE, ATOM_PORT, ATOM_LISTEN, ATOM_HOSTS, ATOM_CERT, ...) or a JSON file of its
   owner named by ATOM_SETTINGS. On first start a store gets the seed and a key of the
   installation, kept beside the user's config, never in the store. It listens on port 4280
@@ -23,6 +24,9 @@ summary: |
 
 queries:
   # Questions
+  - "How do I build Atom as one program?"
+  - "bun build --compile atom executable"
+  - "Can Atom run without Bun installed?"
   - "How do I publish a version into Atom?"
   - "How do I try Atom on my machine with a token?"
   - "bun try/local.ts"
@@ -165,6 +169,20 @@ ATOM_STORE=./atom.db bun run start      # bun src/server/main.ts
 Atom says where it listens and which address to open (`http://localhost:4280`). A store in
 memory is `ATOM_STORE=:memory:`; it and its key go when Atom stops. Atom stops on `SIGINT`
 and `SIGTERM`, after the requests it is answering.
+
+## Atom as one program
+
+```sh
+bun run build                           # bun build --compile src/server/main.ts --outfile atom
+ATOM_STORE=./atom.db ./atom
+```
+
+`atom` is one file, about 90 MB, for the system and processor it was built on (Bun's
+`--target` builds it for another). It needs nothing of the repository and no Bun installed:
+the seed and the shell are inside it, and it starts the processes of flows as itself
+(SH21 in `contract/the-shell-and-its-apps.md`). It is set as `bun run start` is. The file
+is not kept in the repository (`.gitignore`). A release of Atom is given as this program, one for each
+system and processor; so what Atom reads when it runs is inside it, never beside its code.
 
 ## What happens when it starts
 

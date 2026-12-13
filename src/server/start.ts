@@ -2,7 +2,8 @@
 // when it has never been started as a server (A52), its key is found (A45), and then it
 // answers (A40, A41). Nothing is answered before the store and its key are known.
 
-import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
+import { loadSnapshot, snapshotOf } from "../../contract/snapshot";
+import seedText from "../../seed/system.yaml" with { type: "text" };
 import { asModel, Kernel } from "../kernel/kernel";
 import { FORMAT, PLAN } from "../kernel/store";
 import { keyOfStore, type KeyFrom } from "./key";
@@ -44,8 +45,9 @@ import { AT_ONCE, KEEP_MINUTES, openUnpacked, type Unpacked } from "./gateway/un
 /** G17: an upload that has not ended after this many minutes is closed. */
 export const UPLOAD_MINUTES = 10;
 
-/** The seed, beside the code that loads it. */
+/** The seed, beside the code that loads it: a path for the tests, and its text, taken into Atom when it is built, so that Atom built as one program has it. */
 export const SEED = new URL("../../seed/system.yaml", import.meta.url).pathname;
+const SEED_TEXT = seedText as unknown as string;
 
 export interface Started extends Serving {
   kernel: Kernel;
@@ -100,7 +102,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     // again creates only what is missing (S3), so a start stopped half way is finished
     // by the next one; once the store has a fingerprint, the seed is not loaded again.
     if (kernel.keyFingerprint() === null) {
-      const loaded = await loadSnapshot(asModel(kernel), await readSnapshot(SEED));
+      const loaded = await loadSnapshot(asModel(kernel), snapshotOf(SEED_TEXT, "seed/system.yaml"));
       if (loaded.created + loaded.updated > 0) log.info(`the seed: ${loaded.created} atoms made, ${loaded.updated} changed`);
     }
 

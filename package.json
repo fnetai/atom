@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "start": "bun src/server/main.ts",
+    "build": "bun build --compile src/server/main.ts --outfile atom",
     "try": "bun try/local.ts",
     "test": "bun test",
     "typecheck": "bun check",
