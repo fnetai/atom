@@ -284,6 +284,23 @@ describe("server: the gateway's atoms", () => {
     }
   });
 
+  test("GW17 whether the gateway may answer a name is asked of anyone, as a request under it would tell", async () => {
+    const other = await started({ ATOM_GATEWAY_HOSTS: "*.example.com, www.other.com", ATOM_HOSTS: "atom.example.com:8443" });
+    try {
+      const lets = (name: string, as?: string, token?: Partial<Scope>) => ask("GET", `/api/v1/gateway/lets?name=${encodeURIComponent(name)}`, as, undefined, token, other);
+      const root = other.kernel.byUrn("user/root")!.id;
+      for (const [name, is] of [["shop.example.com", true], ["www.other.com", true], ["a.b.example.com", false], ["example.com", false], ["atom.example.com", false], ["shop.other.com", false]] as const) {
+        expect({ name, ...(await lets(name)) }).toEqual({ name, status: 200, body: { name, lets: is } });
+      }
+      expect((await lets("shop.example.com", root, { permissions: [] })).body).toEqual({ name: "shop.example.com", lets: true });
+      // What is no name as GW2 says one: upper case, a port, an address of a machine, nothing.
+      for (const name of ["Shop.example.com", "shop.example.com:80", "127.0.0.1", "localhost", ""]) expect({ name, status: (await lets(name)).status }).toEqual({ name, status: 400 });
+      expect((await ask("GET", "/api/v1/gateway/lets", undefined, undefined, undefined, other)).body).toEqual({ error: "input.invalid" });
+    } finally {
+      await other.stop();
+    }
+  });
+
   test("GW5 an address is named by one part of a path", async () => {
     const h = (await host("gw5.localhost")).body.id as Id;
     const names = ["guide", "Guide", "a b", "index.html", "üñí", "@acme", "a:b", "%2F", "a".repeat(255), "...", "-", "~user"];

@@ -152,7 +152,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       signInRoutes(gate, asking),
       yourRoutes(gate),
       registryRoutes(kernel, asking, archives, (req, asker) => guarded(gate, req, asker)),
-      gatewayRoutes(kernel, asking, unpacked, flows),
+      gatewayRoutes(kernel, asking, unpacked, flows, gateway.names),
       // TR10: the longest a firing may take on any Atom of the store: unpacking and loading its file, and the longest run the settings let (F6, F10, F14).
       triggerRoutes(kernel, asking, options.flows?.now ?? (() => Date.now()), LONGEST_FIRING_MS),
       recordRoutes(kernel, asking),
