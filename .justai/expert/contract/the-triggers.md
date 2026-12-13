@@ -142,6 +142,23 @@ seconds) and **looks** whether one of them is due (every second). The **epoch** 
 | TR13 | **Firing has no request behind it, and stops as Atom does.** It is the one thing Atom writes of its own accord. It begins when Atom has started, and ends before the store is closed: no claim is begun after Atom was told to stop, and a run that ends after it writes no record: the record stays as the claim wrote it (`running`), as it does where Atom ended without stopping, and is answered `lost` once a run could be on its way no more (TR10). Where the store has no `triggers` or no `firings`, nothing fires, and nothing is said of it. A store this Atom may not write (`store.too_new`, ST12) ends it, said once. A failure of Atom's own in it is logged once for as long as it lasts, not at every look: one of reading the triggers until a reading holds again, one of a look's claims until a look's claims hold again (`store.failed`), one of starting a run (a process that cannot be started at all, F14) until a run returns; and the firing it struck is `failed`; what a flow came to is in the record and in no log (F14). |
 | TR14 | **The seed, the failure, and a store started before this.** The seed has the root `triggers`, the types `triggers`, `trigger` (which says 1,000 and that it holds nothing, TR1) and `trigger.firing` (a record's, TR9), a grant list for the root that grants the administrators `role/owner` and nobody else anything, and the folder `firings`, kept and out of reach as `uploads` and `archives` are (W14, W17): no request about atoms reads or changes what is in it or the folder itself (`404`), and none gives it a grant list. The failure it adds is `trigger.refused` (`400`, with `field`). A store that a server started before the seed had these has no root and no such types: writing a trigger there is `400 type.unknown`, the request of TR10 is `404 atom.not_found`, and nothing fires. |
 
+## Tried with the Flownet CLI
+
+On 2026-12-13 the Flownet CLI 1.40.0 was tried against Atom's main as it stood after these
+rules were built (8bd0b36), on macOS with Bun 1.4.5: run and reported from the CLI's side,
+and not repeated here. A flow project was published with the released `fnet deploy` and let
+run; one of its flows writes down what it was run with, as what a firing returns is thrown
+away. Five triggers were written with the token that names `flow.run`, each for every
+minute.
+
+| | What was seen |
+| --- | --- |
+| Writing | The publishing token was refused (`403`). Right after each was written, `firing` said the next whole minute as `next` and `last: null`: nothing ran at the write. |
+| A firing | At the minute, 0.3 s after it, the flow was run with `trigger` (`id`, `name`, `due`: that minute as text), a signal, the trigger's params, and no request; a minute later again, with the next minute as `due`. The same flow asked at an address before was given the request and no trigger. |
+| Two triggers due at one second | Each was fired, a millisecond apart, with the same `due` and its own `id`: the two together name a firing. |
+| What `firing` said | `returned` for a flow that ended, in 6 and 7 ms; `refused` with `status: 409` and the name the flow's failure said; `failed`, and nothing more, for a failure that says no status. A trigger that is `off` said `next: null` and never fired. |
+| Not tried | `at`, an `every` other than a minute, changing a trigger, a version taken back under one, a firing while the process is busy or gone, `lost`, a second Atom on the store, a node project under a trigger. |
+
 ## The failures it adds
 
 | Name | When | Status |
