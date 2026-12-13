@@ -38,12 +38,14 @@ export function typeRules(subject: Subject) {
       expect(roots).toContain(top);
       // `kind` is only below the roots: the roots are the roots, not the whole store.
       expect(roots).not.toContain(kind);
-      // How many is asked is a whole number from 1 to 1,000.
-      for (const bad of [0, 1.5, 1001]) {
+      // How many is asked is a whole number: from 1 to 100,000 of the two counts (RN14 asks as many runs as an Atom keeps), from 1 to 1,000 of the types.
+      for (const bad of [0, 1.5, 100_001]) {
         await fails(m.ofTypeAtLeast(kind, bad), "input.invalid");
         await fails(m.childrenOfTypeAtLeast(holder.id, kind, bad), "input.invalid");
-        await fails(m.typesOfChildren(holder.id, bad), "input.invalid");
       }
+      expect(await m.ofTypeAtLeast(kind, 100_000)).toBe(false);
+      expect(await m.childrenOfTypeAtLeast(holder.id, kind, 100_000)).toBe(false);
+      for (const bad of [0, 1.5, 1001]) await fails(m.typesOfChildren(holder.id, bad), "input.invalid");
     });
   });
 }

@@ -12,6 +12,7 @@ import { SECRET_FOLDERS } from "../atoms";
 import { BY_CHANGE_AT_ONCE, type Flows } from "../flows/pool";
 import { ranBy, type Ran } from "../gateway/flow";
 import type { Held } from "../registry/places";
+import type { Runs, Unkept } from "../runs/open";
 import type { Log } from "../serve";
 import { LOOK_MS } from "./fire";
 import { firingsOf, isTrigger, TRIGGERS_AT_MOST, triggersOf } from "./places";
@@ -32,6 +33,8 @@ const PAGE = 1000;
 export interface Following {
   kernel: Kernel;
   flows: Flows;
+  /** RN3, RN16: the runs that wait: a firing whose leg waits is kept as one, and what the following meets under `runs` is theirs to hear. */
+  runs: Runs;
   log: Log;
   now(): number;
   /** TR10: how long a firing may take at most, in milliseconds: a `running` older than that is lost. */
@@ -44,6 +47,8 @@ export interface Following {
 export interface Follows {
   /** TR19: the changes not read yet are read, and what matches is claimed and fired; resolves when what this look fired has ended. */
   look(): Promise<void>;
+  /** RN16: the changes not read yet are read, and nothing is fired: for the runs, which hear of each other by them. */
+  read(): void;
   /** TR13: no claim is begun after this, and a run that ends after it writes no record. */
   stop(): void;
 }
@@ -207,6 +212,8 @@ export function openFollows(at: Following): Follows {
       known = new Map();
       position = page.first - 1;
       started = position;
+      // RN16: the runs are read anew too, in this state of the store.
+      at.runs.heard.anew();
       readTriggers(root, firings);
       fresh.triggers = true;
       page = kernel.changes(position, PAGE);
@@ -214,6 +221,8 @@ export function openFollows(at: Following): Follows {
     for (let read = 0; ; ) {
       for (const change of page.changes) {
         met(change, root, firings, fresh);
+        // RN16: each change is read once: one under `runs` matches no trigger (TR17), and is heard by the runs.
+        at.runs.heard.change(change);
         position = change.number;
       }
       read += page.changes.length;
@@ -359,7 +368,8 @@ export function openFollows(at: Following): Follows {
     const last = taking !== null && taking.of === one.revision ? taking.firing : null;
     const changes = one.pending.slice(0, TAKEN_AT_MOST);
     // TR21: told until a run returned; and where changes were forgotten before they were read for it.
-    const missed = one.forgot || (last !== null && last.came !== "returned");
+    // RN4: a firing whose leg waits returned, for what is owed: its run is kept, and goes on by itself.
+    const missed = one.forgot || (last !== null && last.came !== "returned" && last.came !== "waiting");
     const ran = ranBy(kernel, trigger, one.says, entries);
     const nothing: Why | null = "nothing" in ran ? ran.nothing : placed(trigger, one.says.on.under) ? null : "place";
     if (!("nothing" in ran) && nothing === null) {
@@ -392,15 +402,21 @@ export function openFollows(at: Following): Follows {
     one.forgot = false;
   }
 
-  /** TR9, TR23: what the run came to is written where the record is still as the claim left it; else it is another firing's, or gone. */
-  function ended(claimed: Claimed, firing: Took): void {
+  /** TR9, TR23: what the run came to is written where the record is still as the claim left it; else it is another firing's, or gone. RN4: of a leg that waits, `within` the transaction that makes its run. */
+  function ended(claimed: Claimed, firing: Took, within?: (write: () => void) => void): void {
     if (stopped) return;
     const { one } = claimed;
+    let kept: Atom | null = null;
+    const write = (): void => void (kept = kernel.update(claimed.record.id, { doc: takingDoc(one.id, { of: one.revision, after: firing.taken.to, firing }), expecting: claimed.record.revision }));
     try {
-      const kept = kernel.update(claimed.record.id, { doc: takingDoc(one.id, { of: one.revision, after: firing.taken.to, firing }), expecting: claimed.record.revision });
+      if (within === undefined) write();
+      else within(write);
+      const written = kept as Atom | null;
+      // Not written: the run could not be kept (RN5), and what the firing came to is said after.
+      if (written === null) return;
       // What this Atom knows of the record goes on from it: also for the trigger as it was written since (TR19).
       const now = known.get(one.id);
-      if (now !== undefined && now.record?.revision === claimed.record.revision) now.record = { revision: kept.revision, taking: takingOf(kept) };
+      if (now !== undefined && now.record?.revision === claimed.record.revision) now.record = { revision: written.revision, taking: takingOf(written) };
     } catch (error) {
       if (!isRefused(error)) failed(error);
     }
@@ -429,11 +445,19 @@ export function openFollows(at: Following): Follows {
       });
     let firing: Took;
     try {
-      const outcome = await at.flows.run(
-        { digest: ran.digest, file: ran.file, scope: one.says.scope, entry: ran.entry, version: ran.version, still },
-        { flow: ran.flow, params: one.says.params, trigger: { id: trigger.id, name: trigger.name, changes, missed: claimedAs.missed } },
-      );
+      // RN1: a firing is the first leg of a run.
+      const first = at.runs.first();
+      const given = { id: trigger.id, name: trigger.name, changes, missed: claimedAs.missed };
+      const outcome = await at.flows.run({ digest: ran.digest, file: ran.file, scope: one.says.scope, entry: ran.entry, version: ran.version, still }, { flow: ran.flow, params: one.says.params, trigger: given, run: first.run, ends: first.ends });
       firing = { ...claimedAs, took: at.now() - claimedAs.began, ...cameOf(outcome), ...(outcome.kind === "gone" ? { why } : {}) };
+      if (outcome.kind === "wait") {
+        // RN3, RN4: the run and the trigger's record are written in one transaction, by nobody: a firing that returned, for what is owed (TR21). Where the run cannot be kept, the firing has failed (RN5).
+        let unkept: Unkept | null = null;
+        ended(claimed, { ...firing, came: "waiting", run: first.run.id }, write => {
+          unkept = at.runs.keep({ first, source: trigger.id, how: "trigger", ran, scope: one.says.scope, params: one.says.params, trigger: given, by: null, still, also: write }, outcome);
+        });
+        if (unkept === null) return;
+      }
     } catch (error) {
       // F14, TR13: a process that cannot be started at all is a failure of Atom's own: logged, and the firing it struck failed.
       failed(error);
@@ -485,6 +509,17 @@ export function openFollows(at: Following): Follows {
       }
       // TR8: started one after another, none waiting for another's run.
       await Promise.all(claims.map(claimed => fire(claimed)));
+    },
+    read() {
+      if (stopped) return;
+      try {
+        const root = triggersOf(kernel);
+        const firings = firingsOf(kernel);
+        if (root === null || firings === null) return;
+        kernel.reading(() => follow(root, firings));
+      } catch (error) {
+        failed(error);
+      }
     },
     stop() {
       stopped = true;

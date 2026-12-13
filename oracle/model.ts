@@ -44,8 +44,8 @@ const FOREIGN_KEY = "23503";
 
 
 /** T14: how many a read of the types asks for: a whole number from 1 to 1,000, as the kernel asks. */
-function counted(n: unknown): void {
-  if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > 1000) throw new AtomError("input.invalid", "a whole number from 1 to 1000");
+function counted(n: unknown, most = 1000): void {
+  if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > most) throw new AtomError("input.invalid", `a whole number from 1 to ${most}`);
 }
 export function openOracle(url: string): Model {
   const sql = new SQL(url);
@@ -214,13 +214,13 @@ export function openOracle(url: string): Model {
     },
 
     async ofTypeAtLeast(type, n) {
-      counted(n);
+      counted(n, 100_000);
       const rows = await sql`select 1 from atom where type = ${type} limit 1 offset ${n - 1}`;
       return rows.length > 0;
     },
 
     async childrenOfTypeAtLeast(parent_id, type, n) {
-      counted(n);
+      counted(n, 100_000);
       const rows =
         parent_id === null
           ? await sql`select 1 from atom where parent_id is null and type = ${type} limit 1 offset ${n - 1}`

@@ -50,12 +50,14 @@ const KEPT = [
   "gateway",
   // TR1, TR14: the root of the triggers, with its list, and what Atom keeps of their firings.
   "triggers", "firings",
+  // RN3, RN19: where Atom keeps the runs that wait.
+  "runs",
 ] as const;
 
 const SIGN_IN_SETTINGS = "settings/sign-in";
 
 /** W18: the urns that name what Atom finds by them. */
-const ATOMS_URNS = ["type/", "role/", "group/", "user/", "permission/", "rbac/", "service/", "app/", "userdir/", "settings/", "session/", "token/", "passkey/", "idp/", "registry/"] as const;
+const ATOMS_URNS = ["type/", "role/", "group/", "user/", "permission/", "rbac/", "service/", "app/", "userdir/", "settings/", "session/", "token/", "passkey/", "idp/", "registry/", "run/"] as const;
 
 /** W11: what a change asked with a session carries against forgery; nothing to check by default. */
 export type Guard = (req: Request, asker: Asker) => void;

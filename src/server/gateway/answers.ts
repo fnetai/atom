@@ -9,6 +9,8 @@ import type { Asker } from "../asker";
 import { answerTo } from "../flows/answer";
 import { fromElsewhere } from "../flows/origin";
 import type { Flows } from "../flows/pool";
+import { unkept, waiting } from "../runs/answer";
+import type { Runs } from "../runs/open";
 import { paramsOf, pathOf, queryOf } from "../flows/request";
 import { failure, type Hosting } from "../serve";
 import { givenBy, namedBy, type Given } from "./files";
@@ -31,6 +33,8 @@ export interface Answering {
   unpacked: Unpacked;
   /** F5: the processes of the flows Atom runs. */
   flows: Flows;
+  /** RN3: the runs that wait: a request whose leg waits is kept as one. */
+  runs: Runs;
   /** F10: how long a run may take, in seconds. */
   flowSeconds: number;
   /** F8: whether Atom holds a certificate itself (A40). */
@@ -88,7 +92,7 @@ export function hostingOf(at: Answering): Hosting {
           return false;
         }
       };
-      return run(at, req, url, found, hold, still);
+      return run(at, asker, req, url, found, hold, still);
     },
   };
 }
@@ -126,15 +130,21 @@ function answered(at: Answering, asker: Asker, req: Request, name: string, url: 
   return { atom, serves, given, left, covered };
 }
 
-/** F7, F13: the query and the body, then a process for it, and the run: answered with what the flow returned. */
-async function run(at: Answering, req: Request, url: URL, running: Running, hold: (seconds: number) => void, still: () => boolean): Promise<Response> {
+/** F7, F13, RN4: the query and the body, then a process for it, and the run: answered with what the flow returned; or, where it waits, with `202` and the run that is kept. */
+async function run(at: Answering, asker: Asker, req: Request, url: URL, running: Running, hold: (seconds: number) => void, still: () => boolean): Promise<Response> {
   const { serves, ran, path } = running;
   // F10: Atom keeps the connection for the time of a run.
   hold(at.flowSeconds + BEFORE_A_RUN_SECONDS);
   const query = queryOf(url.search);
   const params = await paramsOf(req);
-  const outcome = await at.flows.run({ digest: ran.digest, file: ran.file, scope: serves.scope, entry: ran.entry, version: ran.version, still }, { flow: ran.flow, params, request: { method: req.method, path, query } });
-  return answerTo(outcome);
+  const request = { method: req.method, path, query };
+  // RN1: every run is a first leg, given the id of its run and the key of the leg.
+  const first = at.runs.first();
+  const outcome = await at.flows.run({ digest: ran.digest, file: ran.file, scope: serves.scope, entry: ran.entry, version: ran.version, still }, { flow: ran.flow, params, request, run: first.run, ends: first.ends });
+  if (outcome.kind !== "wait") return answerTo(outcome);
+  // RN3, RN5: the run is made now, in the name of the one who asked; where it cannot be kept, the leg has failed, though it ran.
+  const why = at.runs.keep({ first, source: running.atom, how: "address", ran, scope: serves.scope, params, request, by: asker.user, still }, outcome);
+  return why === null ? waiting(first.run.id, outcome) : unkept(why);
 }
 
 /** GW10 to GW12: the file a path names in the archive, answered from where it lies. */

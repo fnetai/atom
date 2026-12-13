@@ -18,6 +18,8 @@ export function answerTo(outcome: Outcome): Response {
     case "refused":
       return new Response(JSON.stringify(outcome.name === undefined ? { error: "flow.refused" } : { error: "flow.refused", name: outcome.name }), { status: outcome.status, headers: { "Content-Type": "application/json", ...KEPT_BY_NOBODY } });
     case "failed":
+    // RN5: a wait that nothing kept: who runs a flow for a request keeps the run, and answers `202` itself (`runs/answer.ts`).
+    case "wait":
       return failure("flow.failed");
     // F9, F11: a file that does not load, has no such flow, or whose process is not started again yet.
     case "unknown":

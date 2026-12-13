@@ -1,0 +1,19 @@
+// RN7, RN15: who may open what began a run: of an address, who holds `address.open` on it,
+// the guest too where it is open to all, and a token only where it names that permission and
+// reaches the address (A33); of a trigger, a member of the administrators, with a token one
+// that names `flow.run`.
+
+import type { Kernel } from "../../kernel/kernel";
+import { may, type Asker } from "../asker";
+import { isAdministrator } from "../store/users";
+import type { Run } from "./said";
+
+export const OPEN = "address.open";
+export const FLOW_RUN = "flow.run";
+
+export function opens(kernel: Kernel, asker: Asker, run: Pick<Run, "source" | "how">): boolean {
+  // What began it is there: its runs go when it is not (RN14), and until they went they are not there for anyone.
+  if (kernel.get(run.source) === null) return false;
+  if (run.how === "address") return may(kernel, asker, OPEN, run.source);
+  return isAdministrator(kernel, asker.user) && (asker.scope === undefined || asker.scope.permissions.includes(FLOW_RUN));
+}
