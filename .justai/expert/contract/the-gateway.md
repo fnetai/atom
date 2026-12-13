@@ -321,7 +321,8 @@ store (`open-questions.md`): a host cannot be made there (its type is not there,
 
 ## The two parts of step 5 after this one
 
-Not designed here. What is decided, because this part is shaped by it:
+Running a flow is designed in `the-flows-atom-runs.md`; triggers are not designed. What was
+decided here, because this part is shaped by it:
 
 | Part | Decided so far |
 | --- | --- |
