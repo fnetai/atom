@@ -3,7 +3,7 @@
 // what it is answered, its time, and what bounds it. What may run is `flows.test.ts`.
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, utimesSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AtomError, type Atom, type Id } from "../../contract/model";
@@ -539,6 +539,24 @@ describe("flows: the process (F5, F6)", () => {
         utimesSync(where.cwd, old, old);
         one.atom.flows.look();
         expect(Date.now() - statSync(where.cwd).mtimeMs).toBeLessThan(60_000);
+        // F14: a process that cannot be started at all is a failure of Atom's own: 500, and logged. (The system's first user writes where nobody may: not asked of it.)
+        if (process.getuid?.() !== 0) {
+          ahead = IDLE_MS;
+          one.atom.flows.look();
+          expect(await until(() => !alive(where.pid))).toBe(true);
+          chmodSync(running, 0o500);
+          const logged = lines.length;
+          try {
+            const failed = await run(one, "/where");
+            expect([failed.status, failed.body]).toEqual([500, { error: "server.failed" }]);
+            expect(lines.slice(logged).filter(line => line.includes("a request failed")).length).toBe(1);
+            expect(one.atom.flows.size()).toBe(0);
+          } finally {
+            chmodSync(running, 0o700);
+          }
+          // It holds nothing back: the next request starts one.
+          expect((await run(one, "/where")).status).toBe(200);
+        }
       } finally {
         await one.atom.stop();
       }

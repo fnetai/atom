@@ -56,6 +56,14 @@ queries:
   - "address.unknown"
   - "range.unsatisfiable"
   - "flow.unfit"
+  - "flow.unloadable"
+  - "flow.failed"
+  - "flow.refused"
+  - "flow.timeout"
+  - "flow.busy"
+  - "502 from a flow address"
+  - "504 flow.timeout"
+  - "429 flow.busy"
   - "400 address.refused serves.flow.of"
   - "410 files.withdrawn when letting a version run"
   - "429 files.busy when letting a version run"
@@ -142,7 +150,7 @@ The server's own, of how Atom starts and of what it answers about a request:
 | `store.key` | the key of the installation cannot be found or read, is not 64 hex digits, can be read by others than its owner, or is not the key of the store; a replacement that names a fingerprint the store does not have: said for another store, or left behind when the key is lost again. Atom does not start | A37, A45 |
 | `request.misdirected` | a request whose `Host` is not one Atom answers to, nor a name the start settings let the gateway answer: `421` | A41, GW3 |
 | `path.unknown` | a path Atom has nothing at: `404` | W5 |
-| `method.unknown` | a method the path does not take: `405` | W5 |
+| `method.unknown` | a method the path does not take, or one an address that runs a flow does not say (with `Allow`): `405` | W5, GW10, F7 |
 | `permission.denied` | a request about an atom the user may see and may not do: `403`, with the permission that was asked for; in the registry also the guest publishing or making a scope, whatever it is granted (`atom.create`), anyone but a member of the administrators withdrawing a version (`atom.delete`), and anyone but one letting a version run or leaving an address that serves a flow (`flow.run`; a token of an administrator that does not name it among them) | W4, G8, G15, F1, F2 |
 | `request.too_large` | a body that is not about an atom, of more than 64 kibibytes: `413` | W9 |
 | `session.ended` | a session cookie of a session that was ended, idle, past its latest end, or of a user switched off: `401`, and the cookie is cleared | A7, A8 |
@@ -166,15 +174,20 @@ The server's own, of how Atom starts and of what it answers about a request:
 | `files.withdrawn` | reading the files of a withdrawn version, or letting it run: `410` | G15, G20, F2 |
 | `files.busy` | sending an archive while eight of the same user are on their way to the same Atom; a request under a host of the gateway for a file of an archive that cannot be unpacked now (two are being unpacked, or it does not fit beside what was unpacked within ten minutes), with `Retry-After`; letting a version run whose file would have to be unpacked then: `429` | G17, GW12, F3 |
 | `files.no_space` | sending an archive when the disk of the archives has less room left than the start settings say (1 GiB unless said), or when it fills while the archive is written; a request under a host of the gateway for a file of an archive that would have to be unpacked then, and letting a version run whose file would have to be: `507`, not logged | G21, GW12, F3 |
-| `address.unknown` | a request under a host of the gateway where no address serves that the one who asks may open, a name without a host among them; a redirect that what is left of the path would lead away from where it names; files that give nothing now (who wrote the address may no more get the entry, no version satisfies, the version has no archive or is withdrawn), or no file for the path; an address that serves a flow, whatever is asked of it, until the running of flows is built (and then one whose writer does not answer for it, or that has no version that may run, F1, F4); `served` asked where no address is that the one who asks may get: `404` | GW4, GW7, GW9, GW10, GW13, GW14, F1, F4 |
+| `address.unknown` | a request under a host of the gateway where no address serves that the one who asks may open, a name without a host among them; a redirect that what is left of the path would lead away from where it names; files that give nothing now (who wrote the address may no more get the entry, no version satisfies, the version has no archive or is withdrawn), or no file for the path; an address that runs a flow whose writer does not answer for it, that has no version that may run, or is asked a path that is none (F1, F4, F7); `served` asked where no address is that the one who asks may get: `404` | GW4, GW7, GW9, GW10, GW13, GW14, F1, F4, F7 |
 | `range.unsatisfiable` | a part of a file of the gateway asked for that begins past its end: `416`, with `Content-Range: bytes */<length>` | GW11 |
 | `address.refused` | a request about atoms that leaves a host of the gateway with a name that is no name, or one the start settings do not let; an address with a name that is no part of a path; either with a `serves` that is not one; or serving the files or a flow of an entry that is not there or that the one who asks may not get: `400`, with the `field` that is wrong: `name`, `serves`, or a path below `serves` (`serves.files`, `serves.files.of`, `.version`, `.folder`, `.index`, `.fallback`; `serves.flow`, `serves.flow.of`, `.version`, `.flow`, `.methods`; `serves.redirect`, `serves.redirect.to`, `.status`, `.rest`) | GW2, GW5, GW6, GW9, GW10, GW13, F1 |
 | `flow.unfit` | saying that a version may run (`PUT …/<version>/runs`), of a `file` that is none of its archive, is longer than 16 MiB, is no module, or imports what is not one of Bun's own modules: `400`, with `field` (`file`, or `imports` and then `import`, the first such name) | F3 in `the-flows-atom-runs.md` |
+| `flow.unloadable` | a request to an address that runs a flow whose file does not load, whose default export is nothing `new` makes, or that did not say within ten seconds that it loaded; whose process is not started again yet (a minute after it did not load, or ended by itself three times within a minute); or that has no flow of the name asked: `502`, not logged | F6, F9, F11 in `the-flows-atom-runs.md` |
+| `flow.failed` | a run that failed without one of the statuses F9 takes, returned what JSON cannot write or more than 1 MiB of it, or ended with its process: `502`, not logged, and with nothing of what the failure said | F9, F10, F11 |
+| `flow.refused` | a run whose failure says a `status` of 400, 403, 404, 409, 410 or 422: answered with that status, and with the failure's own `name` where that is 1 to 64 of `a` to `z`, digits, `.`, `_` and `-` | F9 |
+| `flow.timeout` | a run that had not ended in its time (thirty seconds unless `ATOM_FLOW_SECONDS` says another): `504`, not logged | F10 |
+| `flow.busy` | one more run than a process has places (sixteen), or one more process than Atom keeps (`ATOM_FLOWS`) while each has a run on its way, with `Retry-After: 1`: `429` | F6, F11 |
 | `type.unknown` | a request about atoms that makes an atom, or changes the doc or the config of one, of a type that is not a well-formed `atom.type` right under `types`: `400`, with the type the atom would be of | T1, T13 |
 | `type.refused` | a request about atoms, or a publish into the registry (of the fields of the version's doc, G2), that breaks what a type says: a field it names missing or of another kind, a reference to no atom or to one of another type, a place its type or its parent does not allow, one more than its count, a type change of an atom with children of more than a hundred types, or a type atom, or an atom's own `config.paths` or `config.validations`, that is not well formed, a change that would make a type's chain longer than eight `extends`, or a type atom renamed, moved, given another type or removed while atoms are of it or another type names it: `400`, with the `rule`, and the `field` or the `type` when they are what refused | T2 to T7, T10, T13, G2 |
 | `password.invalid` | a password shorter than 10 characters or longer than 1,024 bytes: `400` | A12 |
 | `setup.refused` | no setup code now, one taken already, one asked from elsewhere than this machine, a name of a user who is not an administrator, or, for a code that lets one administrator back in, another's name: `403` | A38, A39, A55 |
-| `request.forged` | a request from a browser that is not Atom's own, a change with a session without its guard, or a provider's start a browser says comes from another site: `403` | W11, W12, A23 |
+| `request.forged` | a request from a browser that is not Atom's own, a change with a session without its guard, or a provider's start a browser says comes from another site; a browser's request to an address that runs a flow from another origin than the host it asks: `403` | W11, W12, A23, F8 |
 | `request.forwarded` | a request that says it was forwarded, on a connection from no front server the settings name: `400` | A17 |
 | `server.failed` | something without a name of its own failed while a request was answered: `500`; what it was is in the log | W5 |
 
