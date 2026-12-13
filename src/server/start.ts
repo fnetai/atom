@@ -4,6 +4,7 @@
 
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { asModel, Kernel } from "../kernel/kernel";
+import { FORMAT } from "../kernel/store";
 import { keyOfStore, type KeyFrom } from "./key";
 import type { Asker } from "./asker";
 import { cookieNameOf, gateOf, guarded, type Gate } from "./signin/gate";
@@ -77,6 +78,8 @@ export interface StartOptions extends ServeOptions {
 export async function start(settings: StartSettings, log: Log, options: StartOptions = {}): Promise<Started> {
   const kernel = Kernel.open(settings.store);
   try {
+    // ST6: a store of an earlier format was brought to this one, and a copy of it as it was lies beside it: Atom says where.
+    if (kernel.copy !== null) log.info(`the store was brought to format ${FORMAT}; as it was before, it is in ${kernel.copy}: keep it as carefully as the store, and remove it when nobody will go back to it`);
     // A52: a store that no server has started yet has no fingerprint. Loading the seed
     // again creates only what is missing (S3), so a start stopped half way is finished
     // by the next one; once the store has a fingerprint, the seed is not loaded again.

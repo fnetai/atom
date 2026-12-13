@@ -3,6 +3,10 @@
 // reads it over HTTP.
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Change, Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import { SECRET_FOLDERS } from "./atoms";
@@ -230,6 +234,38 @@ describe("server: who a write is by", () => {
     expect(written.map(change => [change.kind, change.type, change.by])).toEqual([["updated", "atom.user.session", null]]);
     // and the atom goes on naming nobody, as nobody wrote it with a name
     expect(kernel.get(written[0]!.id)!.updated_by).toBeNull();
+  });
+});
+
+describe("server: a store of an earlier format", () => {
+  test("ST6 C9 a server that brings a store to format 3 says where the copy of it is, and its record begins with what the server writes", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "atom-earlier-"));
+    const file = join(folder, "atom.db");
+    copyFileSync(join(import.meta.dir, "..", "kernel", "fixtures", "format-2.sqlite"), file);
+    const said: string[] = [];
+    // The store in the repository has the fingerprint of a key that never was. It is given one a server can be told of, and a new key takes that one's place, said on purpose (A45).
+    const fingerprint = "0123456789abcdef".repeat(4);
+    const db = new Database(file);
+    db.run("update store set value = ? where name = 'key_fingerprint'", [fingerprint]);
+    db.close(true);
+    const settings = { ATOM_STORE: file, ATOM_KEY_FILE: join(folder, "atom.key"), ATOM_PORT: "0", ATOM_KEY_REPLACED: fingerprint.slice(0, 16) };
+    const older = await start(readSettings(settings), { info: line => said.push(line), error: line => said.push(line) });
+    try {
+      const copy = `${file}.format-2.copy`;
+      expect(said.filter(line => line.startsWith("the store was brought to format 3"))).toEqual([`the store was brought to format 3; as it was before, it is in ${copy}: keep it as carefully as the store, and remove it when nobody will go back to it`]);
+      expect(existsSync(copy)).toBe(true);
+      // what the store held before is not in the record
+      const record = older.kernel.changes(0, 1000);
+      expect(record.changes.some(change => change.name === "notes" || change.name === "first")).toBe(false);
+      // a store that had its fingerprint keeps the seed it has (A52): no atom of the seed is made anew
+      expect(said.some(line => line.startsWith("the seed:"))).toBe(false);
+      expect(older.kernel.byUrn("permission/changes.read")).toBeNull();
+    } finally {
+      await older.stop();
+      rmSync(folder, { recursive: true, force: true });
+    }
+    // one that is at this format says nothing of a copy
+    expect(lines.some(line => line.startsWith("the store was brought to format"))).toBe(false);
   });
 });
 

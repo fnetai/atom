@@ -1,4 +1,5 @@
-// The kernel: atoms, the hierarchy and permissions on a store in the same process.
+// The kernel: atoms, the hierarchy, permissions and the record of what changed, on a store
+// in the same process.
 //
 // Its operations are synchronous. An operation that writes is one transaction, and an
 // operation that asks more than one thing of the store reads all of it from one state, so

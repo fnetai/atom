@@ -1,4 +1,5 @@
-// Who asks a request (A1), and what they may do with how they ask (A33).
+// Who asks a request (A1), what they may do with how they ask (A33), and in whose name a
+// request writes (C3 of the-record-of-changes.md).
 
 import { AtomError, type Atom, type Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
