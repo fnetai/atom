@@ -36,6 +36,7 @@ queries:
   - "ATOM_FLOWS ATOM_FLOW_SECONDS"
   - "How do I try a flow on my machine?"
   - "How do I try a trigger on my machine?"
+  - "How do I try a trigger by a change on my machine?"
   - "token-that-runs"
   - "token-that-reads"
   - "How do I read the record of changes on my machine?"
@@ -604,10 +605,39 @@ yet, as a trigger begins when it is written. Asked again after that minute, `las
 process of its file, with the params the trigger says and `context.trigger` (`id`, `name`,
 `due`) in the place of `context.request`; what it returned is thrown away. `every: 3600` is
 on the hour, and `every: 86400` with `at: 10800` each day at 03:00 UTC. `off: true` in its
-doc keeps a trigger and fires nothing. A trigger fires by a time only: one that runs a flow
-when atoms change (`on`) is designed and not built
-(`contract/the-triggers-by-a-change.md`); written today, `on` without `every` is refused
-(`400 trigger.refused`, `field: "every"`), and beside `every` it means nothing.
+doc keeps a trigger and fires nothing.
+
+## Trying a trigger by a change
+
+A trigger can say a place in the place of a time (`contract/the-triggers-by-a-change.md`):
+its flow is run when atoms at or below that place change, and is handed the changes. With
+the version of "Trying a flow" published and let run, a trigger on what is published under
+that entry:
+
+```sh
+G=$(curl -s -H "$T" $O/api/v1/urn/triggers | sed 's/.*"id":"\([^"]*\)".*/\1/')
+E=$(curl -s -H "$T" $O/api/v1/registry/@acme/shop | sed 's/.*"entry":{"id":"\([^"]*\)".*/\1/')
+ID=$(curl -s -X POST -H "$TR" -H "$J" -d "{\"parent_id\":\"$G\",\"doc\":{\"name\":\"published\",\"type\":\"trigger\",\"on\":{\"under\":\"$E\",\"kinds\":[\"created\"],\"types\":[\"fnet.flow.version\"]},\"runs\":{\"of\":\"@acme/shop\",\"flow\":\"quote\"}}}" $O/api/v1/atoms | sed 's/.*"id":"\([^"]*\)".*/\1/')
+curl -s -H "$T" $O/api/v1/triggers/$ID/firing
+
+# Two more versions of it, and what the trigger's firing came to two seconds later.
+curl -s -X PUT -H "$T" -H "$J" -d '{"kind":"fnet.flow"}' $O/api/v1/registry/@acme/shop/1.0.1
+curl -s -X PUT -H "$T" -H "$J" -d '{"kind":"fnet.flow"}' $O/api/v1/registry/@acme/shop/1.0.2
+sleep 2
+curl -s -H "$T" $O/api/v1/triggers/$ID/firing
+```
+
+The place is the entry `@acme/shop`, by its id (`under`); `kinds` and `types` narrow what
+fires to the making of a version. The first `firing` answers `{"trigger":{"id":…},
+"off":false,"next":null,"last":null}`: a trigger by a change has no time, and it begins
+when it is written. The second says `"last":{"count":2,"missed":false,"began":"…",
+"took":10,"came":"returned"}`: where both versions were made within one look, as here, one run is
+given both changes, in `context.trigger.changes`, each with the id, the path, the name and
+the type of the atom, what happened to it and who asked. Nothing of what a version holds is
+in it. `missed` would be `true` where changes may have been passed over: a firing before it
+failed, or more was written than the record of changes keeps. A trigger that says `on` and
+`every` both is refused (`400 trigger.refused`, `field: "on"`). Tried so on 2026-12-13: the
+trigger was written at 14:46:27.842 and fired at 14:46:28.857.
 
 ## Trying the record of changes
 
@@ -681,7 +711,7 @@ up and its store does not answer.
 | `src/server/serve.ts` | `Bun.serve` on each address, the `Host` check, how an answer and a failure look, and what other origins may read (W13) |
 | `src/server/gateway/` | the gateway: `names.ts` the names of hosts and addresses (GW2, GW5), `serves.ts` what an address serves (GW6), `written.ts` what is asked when one is written (GW9), `answers.ts` a request under a host (GW3, GW15), `walk.ts` which address serves it (GW4, GW7), `redirect.ts` (GW13), `files.ts` which archive and which file of it (GW9, GW10), `flow.ts` which version an address that runs a flow runs now (F1, F4), `sent.ts` and `media.ts` how a file is answered (GW11), `unpacked.ts` what is unpacked (GW12), `served.ts` (GW14, F13) |
 | `src/server/flows/` | the flows Atom runs (`contract/the-flows-atom-runs.md`): `let.ts` the request that lets a version run (F2), `fit.ts` the look at its file (F3), `routes.ts`; `caller.mjs` Atom's caller, the program inside a flow's process (F7, F9, F10), `process.ts` how one process is started and ended (F5, F6), `pool.ts` the processes Atom keeps and what bounds them (F6, F10 to F12), `request.ts` what a request says to a flow (F7), `origin.ts` where it may come from (F8), `answer.ts` what it is answered (F9) |
-| `src/server/triggers/` | the triggers (`contract/the-triggers.md`): `said.ts` what a trigger says and when it is due (TR2, TR3), `written.ts` what is asked when one is written (TR4), `fire.ts` the reading, the look, the claim and the run (TR5 to TR8, TR11 to TR13), `record.ts` what a firing came to (TR9), `asked.ts` and `routes.ts` the request (TR10), `places.ts` |
+| `src/server/triggers/` | the triggers (`contract/the-triggers.md`, `contract/the-triggers-by-a-change.md`): `said.ts` what a trigger says: when it is due (TR2, TR3), or its place and what matches it (TR15, TR17), `written.ts` what is asked when one is written (TR4, TR16), `fire.ts` firing by a time: the reading, the look, the claim and the run (TR5 to TR8, TR11 to TR13), `follow.ts` firing by a change: following the record of changes, the claim and the run (TR18 to TR22, TR24), `record.ts` what a firing came to and what was taken (TR9, TR23), `asked.ts` and `routes.ts` the request (TR10, TR23), `places.ts` |
 | `src/server/record/` | the record of changes as it is read over HTTP (`contract/the-record-of-changes.md`): `read.ts` the request (C8), `routes.ts`. The record is written by the kernel; who a request's writes are by is said by `writingAs` (`asker.ts`) and `changing` (`changes.ts`) (C3) |
 | `src/server/atoms.ts` | the requests about atoms that read (W1 to W4, W7, W14) |
 | `src/server/changes.ts` | the requests about atoms that change something (W2 to W6, W8, W9, W14, W16 to W18, W21, W23, and the types: T11 by `types/written.ts`, the rest by `types/check.ts`, T12) |

@@ -1,5 +1,6 @@
-// TR9: a trigger has one record: what its last firing came to. One atom for each trigger
-// that fired, named by the trigger's id, in the folder `firings`, which is Atom's own.
+// TR9, TR23: a trigger has one record: what its last firing came to, and, of a trigger by a
+// change, up to which change its changes were taken. One atom for each trigger, named by
+// the trigger's id, in the folder `firings`, which is Atom's own.
 
 import type { Atom, Id, JsonObject } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
@@ -8,8 +9,8 @@ import { FIRING } from "./places";
 
 /** What a firing came to. */
 export type Came = "running" | "returned" | "refused" | "failed" | "timeout" | "unloadable" | "busy" | "nothing";
-/** TR7: why a firing ran nothing. */
-export type Why = "writer" | "version" | "flow" | "trigger";
+/** TR7, TR16: why a firing ran nothing. */
+export type Why = "writer" | "version" | "flow" | "trigger" | "place";
 
 export interface Firing {
   /** The time that was claimed, when the firing began, and how long it took: none while its run is on its way. */
@@ -56,6 +57,73 @@ export function firingOf(record: Atom | null): Firing | null {
     ...(typeof status === "number" ? { status } : {}),
     ...(typeof said === "string" ? { name: said } : {}),
     ...(typeof why === "string" ? { why: why as Why } : {}),
+  };
+}
+
+/** TR23: what a firing by a change took, and came to. */
+export interface Took extends Omit<Firing, "due"> {
+  /** The number of the first change that was given, that of the last, and how many. */
+  taken: { from: number; to: number; count: number };
+  /** TR21: what the run was told. */
+  missed: boolean;
+}
+
+/** TR20, TR23: what the record of a trigger by a change says. */
+export interface Taking {
+  /** The revision of the trigger this is of (TR18: a new writing begins anew). */
+  of: number;
+  /** The number up to which the trigger's changes are taken, or were read without a match. */
+  after: number;
+  /** Its last firing; none where nothing fired yet for the trigger as it is written. */
+  firing: Took | null;
+}
+
+/** The doc of the record of a trigger by a change. */
+export function takingDoc(trigger: Id, taking: Taking): JsonObject {
+  const { firing } = taking;
+  return {
+    name: trigger,
+    type: FIRING,
+    of: taking.of,
+    after: taking.after,
+    ...(firing === null
+      ? {}
+      : {
+          taken: firing.taken,
+          missed: firing.missed,
+          began: iso(firing.began),
+          took: firing.took,
+          came: firing.came,
+          ...(firing.status === undefined ? {} : { status: firing.status }),
+          ...(firing.name === undefined ? {} : { said: firing.name }),
+          ...(firing.why === undefined ? {} : { why: firing.why }),
+        }),
+  };
+}
+
+const isNumber = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+/** What the record of a trigger by a change says, where it says it as Atom writes one. */
+export function takingOf(record: Atom | null): Taking | null {
+  if (record === null) return null;
+  const { of, after, taken, missed, began, took, came, status, said, why } = record.doc;
+  if (!isNumber(of) || !isNumber(after)) return null;
+  const beganAt = typeof began === "string" ? Date.parse(began) : NaN;
+  const counted = typeof taken === "object" && taken !== null && !Array.isArray(taken) ? taken : null;
+  if (Number.isNaN(beganAt) || typeof came !== "string" || counted === null || !isNumber(counted.from) || !isNumber(counted.to) || !isNumber(counted.count)) return { of, after, firing: null };
+  return {
+    of,
+    after,
+    firing: {
+      taken: { from: counted.from, to: counted.to, count: counted.count },
+      missed: missed === true,
+      began: beganAt,
+      took: typeof took === "number" ? took : null,
+      came: came as Came,
+      ...(typeof status === "number" ? { status } : {}),
+      ...(typeof said === "string" ? { name: said } : {}),
+      ...(typeof why === "string" ? { why: why as Why } : {}),
+    },
   };
 }
 

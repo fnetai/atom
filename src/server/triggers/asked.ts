@@ -1,5 +1,5 @@
-// TR10: what a trigger's last firing came to can be asked: a request of the API, for who may
-// get the trigger. It fires nothing.
+// TR10, TR23: what a trigger's last firing came to can be asked: a request of the API, for
+// who may get the trigger. It fires nothing.
 
 import { AtomError } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
@@ -8,7 +8,7 @@ import { readable, type AskerOf } from "../atoms";
 import { REGISTRY } from "../registry/places";
 import { answer, type Handler } from "../serve";
 import { firingsOf, isTrigger, TRIGGERS_AT_MOST, triggersOf } from "./places";
-import { firingOf, recordOf } from "./record";
+import { firingOf, recordOf, takingOf, type Firing, type Took } from "./record";
 import { nextAfter, saidOf } from "./said";
 
 const iso = (ms: number): string => new Date(ms).toISOString();
@@ -26,14 +26,21 @@ export function firing(kernel: Kernel, askerOf: AskerOf, now: () => number, long
       // TR11: past the first 1,000 in the order of their names, a trigger fires nothing.
       const first = kernel.namesOfChildren(root.id, TRIGGERS_AT_MOST);
       const read = first.length < TRIGGERS_AT_MOST || first.includes(trigger.name);
-      const next = says === null || says.off || !read ? null : iso(nextAfter(says, now()));
+      // TR23: a trigger by a change has no time.
+      const next = says === null || says.on !== undefined || says.off || !read ? null : iso(nextAfter(says, now()));
       const firings = firingsOf(kernel);
-      const last = firings === null ? null : firingOf(recordOf(kernel, firings.id, trigger.id));
+      const record = firings === null ? null : recordOf(kernel, firings.id, trigger.id);
+      const byChange = says?.on !== undefined;
+      // TR23: of a trigger by a change, what its record says it took; none until it fired as it is written now.
+      const taking = byChange ? takingOf(record) : null;
+      const last: Firing | Took | null = byChange ? (taking !== null && taking.of === trigger.revision ? taking.firing : null) : firingOf(record);
       // What tells of the entry's versions is said to who may get the entry (G11), as `served` says it (F13).
       const registry = kernel.byUrn(REGISTRY);
       const scope = registry === null || says === null ? null : kernel.child(registry.id, says.scope);
       const entry = scope === null || says === null ? null : kernel.child(scope.id, says.name);
       const gets = entry !== null && may(kernel, asker, "atom.get", entry.id);
+      // TR23: how many changes a firing was given is said to who may get the place.
+      const place = says?.on === undefined ? null : readable(kernel, asker, kernel.get(says.on.under));
       return answer({
         trigger: { id: trigger.id },
         off: says?.off ?? false,
@@ -42,14 +49,14 @@ export function firing(kernel: Kernel, askerOf: AskerOf, now: () => number, long
           last === null
             ? null
             : {
-                due: iso(last.due),
+                ...("due" in last ? { due: iso(last.due) } : { ...(place === null ? {} : { count: last.taken.count }), missed: last.missed }),
                 began: iso(last.began),
                 took: last.took,
                 // TR10: a run that began longer ago than one may take is on its way no more: the Atom that began it stopped, or could not write what it came to.
                 came: last.came === "running" && now() - last.began > longest ? "lost" : last.came,
                 ...(last.came === "refused" && gets && last.status !== undefined ? { status: last.status } : {}),
                 ...(last.came === "refused" && gets && last.name !== undefined ? { name: last.name } : {}),
-                ...(last.came === "nothing" ? { why: gets || last.why === "trigger" ? last.why : "entry" } : {}),
+                ...(last.came === "nothing" ? { why: gets || last.why === "trigger" || last.why === "place" ? last.why : "entry" } : {}),
               },
       });
     });
