@@ -1,0 +1,142 @@
+// SH21 (the-shell-and-its-apps.md): Atom built as one program (`bun run build`, run here as package.json says it) starts in a
+// folder that holds nothing of the repository: the seed and the shell are inside it, and a
+// flow's process, which Atom starts as `bun`, is the program itself: a version published,
+// let run and asked at an address runs its flow there.
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { archive } from "./registry/files/testing";
+
+const ROOT = join(import.meta.dir, "..", "..");
+let folder: string;
+let program: string;
+let atom: ReturnType<typeof Bun.spawn> | undefined;
+let origin: string;
+const said: string[] = [];
+
+/** Reads what the program writes until it says that it listens, and returns the origin it says to open. */
+async function listening(out: ReadableStream<Uint8Array>): Promise<string> {
+  const decoder = new TextDecoder();
+  let text = "";
+  for await (const piece of out) {
+    text += decoder.decode(piece, { stream: true });
+    said.push(...text.split("\n").slice(0, -1));
+    text = text.slice(text.lastIndexOf("\n") + 1);
+    const line = said.find(line => line.startsWith("atom: listening on "));
+    const open = said.find(line => line.startsWith("atom: open "));
+    if (line !== undefined && open !== undefined) return open.slice("atom: open ".length);
+  }
+  throw new Error(`Atom ended before it listened: ${said.join("\n")}`);
+}
+
+beforeAll(async () => {
+  folder = mkdtempSync(join(tmpdir(), "atom-one-"));
+  program = join(folder, "atom");
+  // The build script as package.json says it, run by this Bun, into this folder.
+  const script = ((await Bun.file(join(ROOT, "package.json")).json()) as { scripts: { build: string } }).scripts.build.split(" ");
+  expect([script[0], script.at(-2), script.at(-1)]).toEqual(["bun", "--outfile", "atom"]);
+  const built = Bun.spawnSync([process.execPath, ...script.slice(1, -1), program], { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
+  if (built.exitCode !== 0) throw new Error(`The build failed: ${built.stderr.toString()}`);
+  // Files that Bun reads where a program it built starts, unless it was built not to: here, the one would stop Atom (`ATOM_RUNS` is
+  // no number) and the other would run a file of the folder inside it. Atom reads neither.
+  writeFileSync(join(folder, ".env"), "ATOM_RUNS=none\n");
+  writeFileSync(join(folder, "bunfig.toml"), 'preload = ["./before.js"]\n');
+  writeFileSync(join(folder, "before.js"), 'require("node:fs").writeFileSync("ran-before", "");\n');
+  // Started from a folder of its own, with nothing of the repository's environment: what it reads is inside it.
+  atom = Bun.spawn([program], {
+    cwd: folder,
+    env: { ATOM_STORE: join(folder, "atom.db"), ATOM_KEY_FILE: join(folder, "atom.key"), ATOM_PORT: "0" },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  try {
+    origin = new URL(await listening(atom.stdout as ReadableStream<Uint8Array>)).origin;
+  } catch (error) {
+    throw new Error(`${(error as Error).message}\n${await new Response(atom.stderr as ReadableStream<Uint8Array>).text()}`);
+  }
+}, 120_000);
+
+afterAll(async () => {
+  atom?.kill("SIGTERM");
+  await atom?.exited;
+  rmSync(folder, { recursive: true, force: true });
+});
+
+describe("SH21 Atom as one program", () => {
+  test("SH21 it starts with nothing beside it and loads the seed it holds", async () => {
+    expect(said.some(line => /^atom: the seed: \d+ atoms made/.test(line))).toBe(true);
+    const health = await fetch(`${origin}/health`);
+    expect(health.status).toBe(200);
+    expect(await health.json()).toEqual({ up: true, store: true });
+  });
+
+  test("SH21 it reads no .env and no bunfig.toml of the folder it starts in", () => {
+    expect(existsSync(join(folder, "ran-before"))).toBe(false);
+  });
+
+  test("SH21 it answers the shell and the shell's files it holds", async () => {
+    const page = await fetch(`${origin}/`);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    const files = [...html.matchAll(/\/shell\/[a-z0-9-]+\.[0-9a-f]{16}\.[a-z]+/g)].map(found => found[0]);
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of new Set(files)) {
+      const answer = await fetch(`${origin}${file}`);
+      expect(answer.status).toBe(200);
+      expect((await answer.bytes()).length).toBeGreaterThan(0);
+    }
+  });
+
+  test("SH21 started as a flow's process is, it is bun and runs the file it is given", () => {
+    const file = join(folder, "said.mjs");
+    writeFileSync(file, "console.log(typeof Bun, process.argv.length);");
+    writeFileSync(join(folder, "empty.toml"), "");
+    const ran = Bun.spawnSync([program, "--no-install", "--no-env-file", `--config=${join(folder, "empty.toml")}`, file], { cwd: folder, env: { HOME: folder, BUN_BE_BUN: "1", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" }, stdout: "pipe", stderr: "pipe" });
+    expect(ran.exitCode).toBe(0);
+    expect(ran.stdout.toString().trim()).toBe("object 2");
+  });
+
+  test("SH21 F5 a version it lets run is asked at an address, and its flow runs in a process that is the program", async () => {
+    // A38, A39: the first administrator, by the setup code it wrote beside its store; then a token that may let a version run (F1, F2).
+    const code = (await Bun.file(join(folder, "atom.db.setup")).text()).trim();
+    const password = Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString("base64url");
+    const json = { "content-type": "application/json", origin };
+    const session = await fetch(`${origin}/api/v1/setup`, { method: "POST", headers: json, body: JSON.stringify({ code, name: "dev@atom.test", password }) });
+    expect(session.status).toBe(201);
+    const cookie = session.headers.getSetCookie().map(set => set.split(";")[0]!).join("; ");
+    const { guard } = (await session.json()) as { guard: string };
+    const permissions = ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "flow.run"];
+    const made = await fetch(`${origin}/api/v1/me/tokens`, { method: "POST", headers: { ...json, cookie, "x-atom-guard": guard }, body: JSON.stringify({ name: "one", permissions, current: password }) });
+    expect(made.status).toBe(201);
+    const as = { ...json, authorization: `Bearer ${((await made.json()) as { token: string }).token}` };
+    const ask = async (method: string, path: string, body: unknown) => {
+      const answer = await fetch(`${origin}${path}`, { method, headers: as, body: body instanceof Uint8Array ? body : JSON.stringify(body) });
+      return { status: answer.status, body: (await answer.json()) as { id?: string; error?: string } };
+    };
+
+    const engine = `export default class Engine {
+      constructor(context) { this.context = context; }
+      flow(name) { return { run: async params => ({ total: (params.items ?? []).length * 3, asked: this.context.request.path, bun: typeof Bun }) }; }
+    }`;
+    const sent = archive([
+      { path: "package/package.json", content: JSON.stringify({ name: "@acme/shop", version: "1.0.0" }) },
+      { path: "package/dist/host/esm/index.js", content: engine },
+    ]);
+    expect((await ask("PUT", `/api/v1/registry/@acme/shop/files/${sent.digest}`, sent.bytes)).status).toBeLessThan(202);
+    expect((await ask("PUT", "/api/v1/registry/@acme/shop/1.0.0", { kind: "fnet.flow", files: { build: sent.digest } })).status).toBe(201);
+    expect((await ask("PUT", "/api/v1/registry/@acme/shop/1.0.0/runs", { runs: true, file: "package/dist/host/esm/index.js", flows: ["quote"] })).status).toBe(200);
+    const gateway = await fetch(`${origin}/api/v1/urn/gateway`, { headers: as });
+    const host = await ask("POST", "/api/v1/atoms", { parent_id: ((await gateway.json()) as { id: string }).id, doc: { name: "api.localhost", type: "gateway.host" } });
+    expect(host.status).toBe(201);
+    const address = await ask("POST", "/api/v1/atoms", { parent_id: host.body.id, doc: { name: "quote", type: "gateway.address", serves: { flow: { of: "@acme/shop", version: "^1.0.0", flow: "quote" } } } });
+    expect(address.status).toBe(201);
+
+    // Asked as a visitor asks, under the host's name: the flow runs in the process the program started of itself.
+    const port = new URL(origin).port;
+    const answer = await fetch(`http://127.0.0.1:${port}/quote/orders/7`, { method: "POST", headers: { host: `api.localhost:${port}`, "content-type": "application/json" }, body: JSON.stringify({ items: ["tea", "cake"] }) });
+    expect(answer.status).toBe(200);
+    expect(await answer.json()).toEqual({ total: 6, asked: ["orders", "7"], bun: "object" });
+  }, 30_000);
+});

@@ -38,8 +38,13 @@ interface RefPath {
 }
 
 export async function readSnapshot(file: string): Promise<Snapshot> {
-  const parsed = Bun.YAML.parse(await Bun.file(file).text()) as Snapshot;
-  if (parsed?.version !== "0.1.1") throw new Error(`Snapshot ${file}: version ${parsed?.version} is not 0.1.1`);
+  return snapshotOf(await Bun.file(file).text(), file);
+}
+
+/** A snapshot from its text, as it is kept in a file; `named` says which, when it is refused. */
+export function snapshotOf(text: string, named: string): Snapshot {
+  const parsed = Bun.YAML.parse(text) as Snapshot;
+  if (parsed?.version !== "0.1.1") throw new Error(`Snapshot ${named}: version ${parsed?.version} is not 0.1.1`);
   return parsed;
 }
 

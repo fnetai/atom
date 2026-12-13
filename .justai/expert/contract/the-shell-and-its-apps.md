@@ -13,10 +13,12 @@ summary: |
   published to the registry and let open atoms by an administrator, for the types it says:
   an atom opens in the app of its type, as a file opens in its app. An app runs in a frame of
   no origin, with no cookie, and is handed a token that reaches the place it opened and does
-  what it was granted, on the user's consent. Rules SH1 to SH20.
+  what it was granted, on the user's consent. Atom built as one program, with the seed and
+  the shell inside it. Rules SH1 to SH21.
 
 queries:
   # Questions
+  - "How is Atom built as one program?"
   - "What is Atom's interface?"
   - "What is the shell of Atom?"
   - "Is Atom's interface built?"
@@ -59,8 +61,7 @@ queries:
 # The shell and its apps
 
 It is the first part of step 7 (`../where-is-atom-today.md`). What comes after it: the
-screens of the shell drawn whole (what waits, the sites, search); the first start, as one program (`bun build --compile`, which does not
-start yet); the shell kept up to date as the store changes, by the record of changes
+screens of the shell drawn whole (what waits, the sites, search); the shell kept up to date as the store changes, by the record of changes
 (`the-record-of-changes.md`); and Activity, what macOS's Activity Monitor is for what Atom
 runs: the processes of the flows, the runs on their way and those that wait, the triggers
 and what they last came to, with a way to end what has to stop.
@@ -148,6 +149,12 @@ before an app does it for them, for a **place**: an atom and what lies below it.
 | SH19 | **The seed and the failures.** The seed has the permission `app.grant`, which no role holds: it is what a token names to let an app open atoms. The types `app.choice`, `app.consent` and `atom.user.frame` are Atom's own (T11), written by the server (T15) under a user's `apps` in `sign-in` and beside their tokens, where no request about atoms reaches (W14); `frame/` is among the urns that are Atom's (W18). The types say no `parents`: an atom of one that a user makes where it may make atoms means nothing, as choices and consents are read from the user's `apps` alone, and a frame is one only beside its token. The failures are `app.refused` (`400`, with `field`) and `app.unconsented` (`403`). |
 | SH20 | **A store started before this has no app.** Where the seed has no `app.grant`, no version can be let open atoms, `GET /api/v1/apps` answers none, and every atom opens in the inspector. |
 
+### One program
+
+| Rule | |
+| --- | --- |
+| SH21 | **Atom built as one program starts with nothing beside it.** `bun run build` makes one file, `atom`, of Atom (`bun build --compile`). Started in any folder, it needs nothing of the repository and no Bun installed: the seed (A52) and the shell's page, stylesheet, script, mark and icons (SH1) are inside it, taken in when it is built, and a flow's process (F5), which Atom starts as `bun`, is the program itself, made to start as `bun` by `BUN_BE_BUN`. It is set as `bun src/server/main.ts` is, by its environment (A47), and by nothing of the folder it starts in: it reads no `.env`, `bunfig.toml`, `tsconfig.json` or `package.json` there, which a program Bun builds reads unless it is built not to, so that whoever may write into that folder can neither set Atom nor run code in it. `bun run start` reads no `.env` either (`--no-env-file`). |
+
 ## What an app has to know
 
 | | |
@@ -190,14 +197,15 @@ kept as a token of the user that says `app`, `place` and `session`, and its fram
 atom `frame/<digest>` beside it), `consent.ts` and `mine.ts` (consents and choices),
 `frames.ts` and `frame-script.ts` (the frame page, its script and the app's files).
 `src/server/shell/files.ts` and `src/shell/` (the page, its stylesheet, its script, taken
-into Atom when it is built). `serve.ts` answers a page of no origin, the frame's paths and
+into Atom when it is built). The seed is taken in the same way, as text (`start.ts`,
+`snapshotOf` in `contract/snapshot.ts`), so that one program holds all it reads. `serve.ts` answers a page of no origin, the frame's paths and
 the shell's. A version taken back, withdrawn or no longer let open atoms forgets its
 consents by reading every user's `apps` in the transaction that marks it: as many reads as
 users have signed in, which a home cloud keeps few.
 
 ## Where it is tested
 
-`src/server/apps.test.ts` and `src/server/shell.test.ts`.
+`src/server/apps.test.ts`, `src/server/shell.test.ts` and `src/server/one-program.test.ts`.
 
 | Rule | The test shows |
 | --- | --- |
@@ -211,6 +219,7 @@ users have signed in, which a home cloud keeps few.
 | SH10 | twelve hours; a hundred app tokens, the oldest ending; the same app on the same atom ends the token before |
 | SH13 | consent asked again when the mark is said again with more |
 | SH15, SH16 | the user's choice first; its refusals; the user's own taking back; a consent whose place is gone; taking the app back, or its version, ends its token and its frame and forgets every choice and consent; the user's ways show none of it; `frame/` refused as a urn |
+| SH21 | the program built, started in a folder that holds only a `.env` that would stop it and a `bunfig.toml` that would run a file of the folder before it, with nothing of the repository's environment, no `bun` on its path among it: neither read; the seed loaded, `/health`, the shell and each of its files answered; the program started as a flow's process is, as `bun`, running a file it is given; a version published to it, let run and given an address, asked as a visitor asks: its flow answers from a process that is the program |
 
 Tried in a browser on 2026-12-13 (a Chrome with no window, driven over its debugging
 protocol, against a try Atom): signed in through the shell, went through Files to a folder,
