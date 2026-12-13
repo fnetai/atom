@@ -205,6 +205,25 @@ What a page of a Flownet build asks of an API beside it was seen when the gatewa
 root of its host, and a file's bytes sent with `PUT` to a path below it. The first is F7;
 the second is not here (below).
 
+## Tried with the Flownet CLI
+
+On 2026-12-13 the Flownet CLI 1.39.0 was tried against Atom's main as it stood after these
+rules were built (53d015b), on macOS with Bun 1.4.5: run and reported from the CLI's side,
+and not repeated here. Four projects were published with the released `fnet deploy` and
+`fnode deploy` into an Atom started with `try/local.ts`; `runs` was said and the addresses
+were written with the token that names `flow.run`; the requests were made without a token.
+
+| | What was seen |
+| --- | --- |
+| Letting run | The publishing token was refused (`403`). The one file the build makes for Atom was accepted for each project: a flow project of eight flows (65 KB, no import), one with a form flow (87 KB), a node (4 KB, importing `crypto`, `fs` and `path` without `node:`), and one whose page asks its own flow (231 KB). Another output of the same archive was `400 flow.unfit` with the import that is not Bun's (`./chunk-….js` of the library, a package of the command line program). |
+| A run | Values answered `200`, the first request in 13 ms and the next in 1 ms; a flow that returns nothing, `204`; the query and what is left of the path reached the flow's steps; a `GET` to an address that says it ran with params `{}`, and another method was `405`. |
+| A flow's failure | One that says a status of the six and a name was answered with them (`404 {"error":"flow.refused","name":"item.unknown"}`); a name that is not of the letters F9 takes was left out; a status of 418, and a failure that says none, were `502 flow.failed`. |
+| The time | A flow that waits forty seconds was `504 flow.timeout` after 30.004 s; a request sent right after was answered by the same process in 3 ms. |
+| What may run | An address naming a flow that `runs` does not say was `404`; a request with the `Origin` of another host, `403 request.forged`; a body that is no JSON, `400 input.invalid`. A version deployed after was not run until `runs` was said of it: the address went on with the one before, and `served` said so; a flow the new version was not let run of became `404`, `served` saying `nothing: "flow"`. |
+| A flow with a form step | Let run on purpose, though the build does not name such a flow: `502 flow.failed`, and the process went on answering its other flows. |
+| A page and its flow | One deploy: a host serving the page's files (GW10), and below it an address that runs the page's flow. The page opened in Chrome 159, and its `POST` of JSON to that address was answered and shown. |
+| Not tried | A flow with a step that sets a schedule, sixteen runs at once, more files than Atom keeps processes, five idle minutes, another Atom on the same store, TLS. |
+
 ## The failures it adds
 
 | Name | When | Status |
