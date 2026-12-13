@@ -335,19 +335,18 @@ describe("apps: what bounds an opening, and what ends it (SH10, SH13, SH15, SH16
   });
 
   test("SH13 a consent keeps the permissions it was given for: the mark said again with more asks again", async () => {
-    const id = await app("@sh13b/app", ["atom.get", "atom.edit"]);
+    // The version asks for removing too; the administrator grants less at first.
+    expect((await publish("@sh13b/app", "1.0.0", said(["order", "atom.folder"], ["atom.get", "atom.edit", "atom.delete"]))).status).toBe(201);
+    expect((await letOpen("@sh13b/app", "1.0.0", { app: true, opens: ["order"], grants: ["atom.get", "atom.edit"] })).status).toBe(200);
+    const id = (await ask("GET", "/api/v1/apps", { as: root })).body.apps.find((one: any) => one.scope === "@sh13b").id;
     const session = sessionFor(root);
     const order = leaf(directory(), "o-13b");
     expect((await open(id, { atom: order, consent: order }, session)).status).toBe(200);
     expect((await open(id, { atom: order }, session)).status).toBe(200);
-    // The publisher's version asks for removing too; the administrator grants it.
-    expect((await publish("@sh13b/app", "1.0.1", said(["order", "atom.folder"], ["atom.get", "atom.edit", "atom.delete"]))).status).toBe(201);
-    expect((await letOpen("@sh13b/app", "1.0.0", { app: true, opens: ["order"], grants: ["atom.get", "atom.edit"] })).status).toBe(200);
-    const bigger = (await ask("GET", "/api/v1/apps", { as: root })).body.apps.find((one: any) => one.scope === "@sh13b").id;
-    expect((await open(bigger, { atom: order }, session)).status).toBe(200);
-    expect((await letOpen("@sh13b/app", "1.0.1", { app: true, opens: ["order"], grants: ["atom.get", "atom.edit", "atom.delete"] })).status).toBe(200);
-    const newer = (await ask("GET", "/api/v1/apps", { as: root })).body.apps.find((one: any) => one.scope === "@sh13b" && one.version === "1.0.1").id;
-    expect((await open(newer, { atom: order }, session)).body).toEqual({ error: "app.unconsented" });
+    // The same mark said again with more: the consent does not cover it.
+    expect((await letOpen("@sh13b/app", "1.0.0", { app: true, opens: ["order"], grants: ["atom.get", "atom.edit", "atom.delete"] })).status).toBe(200);
+    expect((await open(id, { atom: order }, session)).body).toEqual({ error: "app.unconsented" });
+    expect((await open(id, { atom: order, consent: order }, session)).status).toBe(200);
   });
 
   test("SH15 SH16 the user takes back an app's choices and consents; a consent whose place is gone covers nothing; a version taken back forgets them all", async () => {

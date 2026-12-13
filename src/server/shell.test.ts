@@ -42,7 +42,8 @@ describe("the shell (SH1, SH3, SH4)", () => {
     const posted = await get("/files", "POST");
     expect([posted.status, posted.headers.get("allow")]).toEqual([405, "GET, HEAD"]);
     const head = await get("/", "HEAD");
-    expect([head.status, await head.text()]).toEqual([200, ""]);
+    // The length the GET would carry, and no body (RFC 9110, 8.6).
+    expect([head.status, await head.text(), head.headers.get("content-length")]).toEqual([200, "", String(Buffer.byteLength(await (await get("/")).text()))]);
   });
 
   test("SH1 SH4 the shell's files are under their digests, kept for good, and what Home needs is at most 150 KiB", async () => {

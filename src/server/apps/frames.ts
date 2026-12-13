@@ -88,5 +88,5 @@ export async function framed(at: Framing, req: Request, path: string): Promise<R
   const place = opened.files.get(PACKAGE + rest);
   if (place === undefined) return refused("address.unknown", 404);
   // GW10: a file is answered as its type; one of no type in the list, as bytes to keep.
-  return answer(req.method === "HEAD" ? null : opened.part(place), 200, typeOf(rest) ?? "application/octet-stream");
+  return answer(opened.part(place), 200, typeOf(rest) ?? "application/octet-stream");
 }

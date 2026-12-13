@@ -56,8 +56,9 @@ export function answerOfShell(shell: Shell, req: Request, path: string): Respons
     const file = shell.files.get(path.slice("/shell/".length));
     if (file === undefined) return Response.json({ error: "path.unknown" }, { status: 404, headers: { ...kept, "Cache-Control": "no-store" } });
     if (req.method !== "GET" && req.method !== "HEAD") return Response.json({ error: "method.unknown" }, { status: 405, headers: { ...kept, Allow: "GET, HEAD", "Cache-Control": "no-store" } });
-    return new Response(req.method === "HEAD" ? null : file.body, { headers: { ...kept, "Content-Type": file.type, "Cache-Control": "public, max-age=31536000, immutable" } });
+    // Bun drops the body of a `HEAD` itself, and keeps its length.
+    return new Response(file.body, { headers: { ...kept, "Content-Type": file.type, "Cache-Control": "public, max-age=31536000, immutable" } });
   }
   if (req.method !== "GET" && req.method !== "HEAD") return Response.json({ error: "method.unknown" }, { status: 405, headers: { ...kept, Allow: "GET, HEAD", "Cache-Control": "no-store" } });
-  return new Response(req.method === "HEAD" ? null : shell.page, { headers: { ...kept, "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache", "Content-Security-Policy": SHELL_POLICY } });
+  return new Response(shell.page, { headers: { ...kept, "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache", "Content-Security-Policy": SHELL_POLICY } });
 }

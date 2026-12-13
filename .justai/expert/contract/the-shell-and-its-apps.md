@@ -59,8 +59,7 @@ queries:
 # The shell and its apps
 
 It is the first part of step 7 (`../where-is-atom-today.md`). What comes after it: the
-screens of the shell drawn whole to the design of the owner's first idea (what waits, the
-sites, search); the first start, as one program (`bun build --compile`, which does not
+screens of the shell drawn whole (what waits, the sites, search); the first start, as one program (`bun build --compile`, which does not
 start yet); the shell kept up to date as the store changes, by the record of changes
 (`the-record-of-changes.md`); and Activity, what macOS's Activity Monitor is for what Atom
 runs: the processes of the flows, the runs on their way and those that wait, the triggers
@@ -119,14 +118,14 @@ before an app does it for them, for a **place**: an atom and what lies below it.
 | --- | --- |
 | SH5 | **A version says what it would be as an app.** Its doc may hold `app`: `{ entry, opens, asks, icon? }`, and nothing else. `entry` is the path of a module in its archive, written as the doc's `entries` are, without `package/` (`dist/app/esm/index.js`); `opens` a list of 1 to 64 type names, each once; `asks` a list, each once, of `atom.get`, `atom.list`, `atom.create`, `atom.edit`, `atom.delete`; `icon` the path of a picture in its archive (`.svg` or `.png`). Publishing asks only that shape, after the kind and the type (G2, G7), and refuses another with `400 app.refused`, with `field` one of `app`, `app.entry`, `app.opens`, `app.asks`, `app.icon`; whether the archive holds them is asked when the version is let open atoms (SH6). The Flownet CLI writes it from the project's file. |
 | SH6 | **An administrator lets a version open atoms, with proof.** `PUT /api/v1/registry/@scope/name/<version>/app` with `{ app: true, opens, grants, defaults? }` says it, and with `{ app: false }` takes it back, as F2 says `runs`: asked of a member of the administrators alone (a token: one that names `app.grant` and reaches the version), in a session with what signs that user in (A27), in F2's order of answers. `opens` is types that are there (T1), each among what the version's `doc.app.opens` names; `grants` permissions, each among its `asks`; `defaults` types among `opens` for which it is the administrator's choice (SH12), taken from any other app that was it, in the same transaction. The archive is read then, as F3 reads it: `entry` a file of it, `icon` a picture of at most 256 KiB. Anything else is `400 app.refused` with its `field`. The mark is `app:<version>` beside the version, and says who said it. A version taken back or withdrawn (G15), or whose mark was said by who is no administrator any more, is no app. |
-| SH7 | **The apps can be listed.** `GET /api/v1/apps` answers, to who has signed in, the apps whose entry the one who asks may get (`atom.get`), each `{ id, name, scope, version, opens, grants, icon }`, `id` being the id of its mark and `icon` an address under `/api/v1/apps/<id>/icon`, answered with the picture's type, `nosniff` and `Content-Security-Policy: sandbox`. `GET /api/v1/apps?for=<atom id>` answers those that open that atom's type or a type it extends (T2), in SH12's order, to who may get the atom (`404` alike else, W3, W14). |
+| SH7 | **The apps can be listed.** `GET /api/v1/apps` answers, to who has signed in, the apps whose entry the one who asks may get (`atom.get`), each `{ id, name, scope, version, opens, grants, icon }`, `id` being the id of its mark and `icon` an address under `/api/v1/apps/<id>/icon`, answered with the picture's type, `nosniff`, `Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'` and `Cache-Control: private, max-age=3600`. `GET /api/v1/apps?for=<atom id>` answers those that open that atom's type or a type it extends (T2), in SH12's order, to who may get the atom (`404` alike else, W3, W14). |
 
 ### Opening an atom in an app
 
 | Rule | |
 | --- | --- |
-| SH8 | **An app runs in a frame of no origin.** The shell frames `/api/v1/apps/<id>/frames/<key>/` in an `<iframe sandbox="allow-scripts allow-downloads">`: no `allow-same-origin`, no forms, no popups, no `allow-top-navigation`. The browser gives it no origin, sends no cookie with what it asks after its first page, and lets it touch nothing of the shell. Every answer under that address says `Content-Security-Policy: sandbox allow-scripts allow-downloads; default-src 'none'; script-src <the frame's address>; style-src <the frame's address> 'unsafe-inline'; img-src <the frame's address> blob: data:; connect-src <Atom's origin>; form-action 'none'; base-uri 'none'; frame-ancestors <Atom's origin>`, `Referrer-Policy: no-referrer` and `Access-Control-Allow-Origin: *` without credentials (a module is fetched across origins, even from its own frame), so that the frame is sandboxed whoever opens it, framed by Atom alone, and loads its own files. What the frame sends elsewhere by navigating itself no policy stops: an app may send away what it reads and its token (SH14). |
-| SH9 | **The frame's address is a key, and serves the app's archive.** `POST /api/v1/apps/<id>/open` makes a key of 22 characters by chance (as RN1), kept as its digest with the session that asked for it, for as long as that session and at most twelve hours; under `/api/v1/apps/<id>/frames/<key>/` the app's archive is answered as the gateway answers the files of a version (GW10, GW11: their types, `nosniff`, no listing), `package/` before the path, and the frame page at the address itself. A key that is not known, has ended, or is of an app that is no app any more, is `404 address.unknown`. The frame's requests after its first page carry no cookie: the key alone answers them, so whoever holds it reads the app's archive while it lasts, and a front server that logs paths logs it. |
+| SH8 | **An app runs in a frame of no origin.** The shell frames `/api/v1/apps/<id>/frames/<key>/` in an `<iframe sandbox="allow-scripts allow-downloads">`: no `allow-same-origin`, no forms, no popups, no `allow-top-navigation`. The browser gives it no origin, sends no cookie with what it asks after its first page, and lets it touch nothing of the shell. Every answer under that address says `Content-Security-Policy: sandbox allow-scripts allow-downloads; default-src 'none'; script-src <the frame's address> <Atom's origin>/api/v1/apps/frame.js; style-src <the frame's address> 'unsafe-inline'; img-src <the frame's address> blob: data:; connect-src <Atom's origin>; form-action 'none'; base-uri 'none'; frame-ancestors <Atom's origin>`, `Referrer-Policy: no-referrer` and `Access-Control-Allow-Origin: *` without credentials (a module is fetched across origins, even from its own frame), so that the frame is sandboxed whoever opens it, framed by Atom alone, and loads its own files. What the frame sends elsewhere by navigating itself no policy stops: an app may send away what it reads and its token (SH14). |
+| SH9 | **The frame's address is a key, and serves the app's archive.** `POST /api/v1/apps/<id>/open` makes a key of 22 characters by chance (as RN1), kept as its digest with the session that asked for it, for as long as that session and at most twelve hours; under `/api/v1/apps/<id>/frames/<key>/` the app's archive is answered with the types the gateway gives the files of a version (GW10), `nosniff`, no listing and `Cache-Control: no-store`, `package/` before the path; a refusal there says a fixed policy of its own (`sandbox; default-src 'none'; frame-ancestors 'none'`), with nothing of the path in it; and the frame page at the address itself. A key that is not known, has ended, or is of an app that is no app any more, is `404 address.unknown`. The frame's requests after its first page carry no cookie: the key alone answers them, so whoever holds it reads the app's archive while it lasts, and a front server that logs paths logs it. |
 | SH10 | **Opening hands the app a token for the place.** `POST /api/v1/apps/<id>/open` with `{ atom, consent? }` (`consent` the id of the atom or of its parent, which the one who asks may get, SH13), in a session with its guard (W11) and nothing more (an exception to A27: the token gives no more than the session, ends with it, and is made at every opening), answers `{ frame, token, ends }`: `token` a token of the one who asks (A31), naming the atom alone (A33) and the permissions SH13 says, ending with the session or in twelve hours, whichever is first, its atom saying that it is the app's, by the app's mark, and the place; `frame` the address of SH9. It is refused, `404` alike, where the one who asks may not get the atom (W14 too: an atom of a secret folder is no atom to open), where the app opens neither its type nor one it extends, or is no app (SH6). An app's tokens are not counted among the user's hundred (A54): a user holds at most a hundred of them, opening the same app on the same atom ends the one before, and one more ends the one made longest ago; an app's token that ended is removed, and none is kept ended. They are listed among the user's (A30) as the app's, and end when the user ends them, signs out, or the mark is taken back. A token reaches what lies below its atom when it is used (A33): atoms made below the place after an opening are reached by it while it lasts. |
 | SH11 | **The frame page gives the app what it opened, once.** Atom's frame page, its own script after the element the app draws in (`/api/v1/apps/frame.js`, the same for every app, reached from no origin as the frame's files are), makes a `MessageChannel`, and sends one message to `window.parent` with one of its ports. The shell takes it only where `event.source` is the frame's window and `event.origin` is `"null"`, sends the props once over that port, closes it when the frame page says it took them (closed at once, a browser may drop what was sent on it), and acts on no other message of the frame; it posts nothing to the frame itself. The frame page takes them only on its own port; a page that the frame navigates to never holds that port. It then imports `entry` from the frame's address, calls `createApp({ container })` (its export `createApp`, or its default export) with an element of its own, and `run(props)` (what `createApp` gave back, or its `run`), with `props` = `{ atom: { id, type }, token, api }`, `api` being Atom's origin. Where `run` gives back `dispose`, closing the app calls it before the frame goes. |
 
@@ -146,7 +145,7 @@ before an app does it for them, for a **place**: an atom and what lies below it.
 | --- | --- |
 | SH17 | **The shell says whose the frame is.** Around an app's frame, outside it, the shell draws a band with the app's scope, name and version, and the place it opened. Atom never asks to sign in, for proof or for a consent inside an app's frame: what an app draws that asks for a password is not Atom's, and the shell says so where it explains the band. |
 | SH18 | **What an app is told is its own.** Nothing of the shell's session, of the user's other atoms, or of other apps reaches an app: its `props`, its frame and its token are all it has. An app keeps what it likes in the atoms its token reaches, and nowhere else of Atom's. |
-| SH19 | **The seed and the failures.** The seed has the permission `app.grant`, which no role holds: it is what a token names to let an app open atoms. The types `app.choice` and `app.consent` are Atom's own (T11), lying only under a user's `apps` in `sign-in` (T6). The failures are `app.refused` (`400`, with `field`) and `app.unconsented` (`403`). |
+| SH19 | **The seed and the failures.** The seed has the permission `app.grant`, which no role holds: it is what a token names to let an app open atoms. The types `app.choice`, `app.consent` and `atom.user.frame` are Atom's own (T11), written by the server alone (T15), under a user's `apps` in `sign-in` and beside their tokens, where no request about atoms reaches (W14); `frame/` is among the urns that are Atom's (W18). The failures are `app.refused` (`400`, with `field`) and `app.unconsented` (`403`). |
 | SH20 | **A store started before this has no app.** Where the seed has no `app.grant`, no version can be let open atoms, `GET /api/v1/apps` answers none, and every atom opens in the inspector. |
 
 ## What an app has to know
@@ -174,14 +173,13 @@ before an app does it for them, for a **place**: an atom and what lies below it.
 
 | Rule | Gained |
 | --- | --- |
-| W1, W10, W13, W22 | the requests of the apps and of the user's own apps; that a path outside the API, which no route takes, is the shell's; that a page of no origin is answered for an app's token alone, and the frame's files and script for anyone; the shell's page and files, the frame's and an icon, which are not JSON |
-| A27, A30, A32, A33, A54 | an app's token: made without proof, ending with the session or in twelve hours, naming one atom, listed with the user's tokens, counted apart |
-| A34, A35, W14 | a user's choices of apps and consents, in their folder of signing in, written by a session alone |
-| G2, G4, G7, G12, G15 | `doc.app` asked at publishing; the `app` mark beside a version; a version taken back or withdrawn ends its app |
-| F2 | its order of answers is the `app` mark's too |
-| GW3 | the shell is not answered under a host |
-| T6, T11, `permissions.md` | the types `app.choice`, `app.consent`, `atom.user.frame`, Atom's own, and the seed's `app.grant` |
+| W1, W10, W13, W18 | the requests of the apps and of a user's own apps; that a path at Atom's names outside `/api` and `/health`, which no route takes, is the shell's; that a page of no origin is answered for an app's token alone, and the frame's files and script for anyone; `frame/` among Atom's urns |
+| A27, A54 | an app's token is made without proof, and counted apart |
+| G15 | a version taken back or withdrawn is no app, and its consents go |
+| T11, `permissions.md` | the types of apps, Atom's own, and the seed's `app.grant` |
 | `failures.md` | `app.refused` and its fields, `app.unconsented` |
+
+The other rules an app's token and the shell rest on (A30 to A35, W14, W22, F2's order, G2 to G12, GW3) hold as they are written: an app's token is a token of its user (A33), the shell a client of the API.
 
 ## How it is done
 
@@ -193,7 +191,9 @@ atom `frame/<digest>` beside it), `consent.ts` and `mine.ts` (consents and choic
 `frames.ts` and `frame-script.ts` (the frame page, its script and the app's files).
 `src/server/shell/files.ts` and `src/shell/` (the page, its stylesheet, its script, taken
 into Atom when it is built). `serve.ts` answers a page of no origin, the frame's paths and
-the shell's.
+the shell's. A version taken back, withdrawn or no longer let open atoms forgets its
+consents by reading every user's `apps` in the transaction that marks it: as many reads as
+users have signed in, which a home cloud keeps few.
 
 ## Where it is tested
 
@@ -207,7 +207,10 @@ the shell's.
 | SH8, SH9, SH11 | the frame page and its policy, the script after the element, the module to a page of no origin with `ACAO: *`, an unknown key and file `404`, the frame script from no origin |
 | SH10, SH13 | a session with its guard; a reader on a leaf without consent, its token reaching that atom alone; consent needed for more than reading or for a folder; for the atom or its parent and nothing else; a consent covering what is made below after |
 | SH14 | an app's token answered from no origin with `ACAO: null`; the guest, a change and a program's token refused; the question before a request answered |
-| SH15, SH16 | the same app on the same atom ends the token before; the user's choice first; its refusals; taking the app back ends its token, its frame, and every choice and consent |
+| SH8 | the whole policy of the frame; a refusal's fixed policy, with nothing of the path |
+| SH10 | twelve hours; a hundred app tokens, the oldest ending; the same app on the same atom ends the token before |
+| SH13 | consent asked again when the mark is said again with more |
+| SH15, SH16 | the user's choice first; its refusals; the user's own taking back; a consent whose place is gone; taking the app back, or its version, ends its token and its frame and forgets every choice and consent; the user's ways show none of it; `frame/` refused as a urn |
 
 Tried in a browser on 2026-12-13 (a Chrome with no window, driven over its debugging
 protocol, against a try Atom): signed in through the shell, went through Files to a folder,
@@ -215,7 +218,7 @@ opened it in an app published for it; the app read the folder with its token (`2
 its request without the token was refused by the browser. That found two faults the tests
 did not: the frame script ran before the element it draws in, and a page of no origin was
 refused the frame script itself. Not shown by a test: SH17's band (shown in the browser);
-the consent sheet in a browser; the shell's speed, which is not yet measured.
+the consent sheet in a browser; the shell's speed, which is not yet measured; the tie of two marks let at one time; consents left when an app's marker is no administrator any more.
 
 ## Related
 
