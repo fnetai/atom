@@ -631,7 +631,7 @@ The place is the entry `@acme/shop`, by its id (`under`); `kinds` and `types` na
 fires to the making of a version. The first `firing` answers `{"trigger":{"id":…},
 "off":false,"next":null,"last":null}`: a trigger by a change has no time, and it begins
 when it is written. The second says `"last":{"count":2,"missed":false,"began":"…",
-"took":10,"came":"returned"}`: both versions were made within one look, so one run was
+"took":10,"came":"returned"}`: where both versions were made within one look, as here, one run is
 given both changes, in `context.trigger.changes`, each with the id, the path, the name and
 the type of the atom, what happened to it and who asked. Nothing of what a version holds is
 in it. `missed` would be `true` where changes may have been passed over: a firing before it

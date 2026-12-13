@@ -463,6 +463,30 @@ describe("triggers by a change: a firing (TR19 to TR22)", () => {
     expect(noted(quick).map(run => run.trigger.changes.length)).toEqual([1, 1]);
   });
 
+  test("TR19 a trigger that is written again while its firing is on its way has still one firing on its way, and a second between two", async () => {
+    const to = notes();
+    const waits = { flow: "wait", params: { to, ms: 600 } };
+    const id = await made(main, "tr19-rewritten", to, {}, {}, waits);
+    await looks(main);
+    order(main);
+    const first = main.atom.follows.look();
+    await Bun.sleep(150);
+    expect(record(main, id)!.doc.came).toBe("running");
+    // written again: it begins anew, and the firing of the writing before is on its way still
+    expect((await ask(main, "PATCH", `${A}/${id}`, { as: main.root, body: { doc: doc(main, "tr19-rewritten", to, { kinds: ["created"] }, {}, waits) } })).status).toBe(200);
+    order(main);
+    await looks(main, 0);
+    await looks(main, 2 * APART_MS);
+    expect(noted(to)).toHaveLength(1);
+    await first;
+    // that run ended, and wrote what it came to: its record was still as its claim left it
+    expect(record(main, id)!.doc.came).toBe("returned");
+    // and the writing after it takes what matched since it was written, a second or more after the firing before began
+    await looks(main, 0);
+    expect(noted(to).map(run => run.trigger.changes.length)).toEqual([1, 1]);
+    expect(noted(to)[1].trigger.missed).toBe(false);
+  });
+
   test("TR20 each change is taken once, whichever Atom takes it, and a trigger's changes come to its flow in their order", async () => {
     const store = mkdtempSync(join(tmpdir(), "atom-by-change-store-"));
     const first = await served(store);
@@ -557,9 +581,7 @@ describe("triggers by a change: a firing (TR19 to TR22)", () => {
       order(main);
       await looks(main);
       expect(record(main, other)!.doc).toMatchObject({ came, missed: false });
-      // now it runs a flow that returns: written anew it would be owed nothing (TR18), so its record is what is changed here
-      const record_ = record(main, other)!;
-      expect(record_.doc.missed).toBe(false);
+      // the run after it is told
       order(main);
       await looks(main);
       expect(record(main, other)!.doc).toMatchObject({ came, missed: true });
@@ -674,6 +696,16 @@ describe("triggers by a change: a firing (TR19 to TR22)", () => {
       const later = record(one, id)!.doc;
       expect(later.after as number).toBeGreaterThan(after.after as number);
       expect({ ...later, after: 0 }).toEqual({ ...after, after: 0 });
+      // written again, it is another writing: where its record is written on then, it takes the trigger's revision and says no firing (TR18: a new writing is owed nothing)
+      expect((await ask(one, "PATCH", `${A}/${id}`, { as: one.root, body: { doc: doc(one, "tr20-quiet", to, { types: ["invoice", "receipt"] }) } })).status).toBe(200);
+      for (let round = 0; round < 4; round++) {
+        for (let n = 0; n < 20; n++) order(one, one.elsewhere);
+        await looks(one);
+      }
+      const anew = record(one, id)!.doc;
+      expect(Object.keys(anew).sort()).toEqual(["after", "name", "of", "type"]);
+      expect(anew.of).toBe(one.kernel.get(id)!.revision);
+      expect((await firing(one, id)).body.last).toBeNull();
     } finally {
       await one.atom.stop();
     }
@@ -694,6 +726,8 @@ describe("triggers by a change: what is kept, asked, and what bounds it (TR23, T
     await looks(main);
     const kept = record(main, id)!;
     expect([kept.type, kept.parent_id, kept.name]).toEqual(["trigger.firing", main.firings, id]);
+    // TR24: written twice for a firing: when the changes were claimed, and when the run ended
+    expect(kept.revision).toBe(2);
     expect(Object.keys(kept.doc).sort()).toEqual(["after", "began", "came", "missed", "name", "of", "taken", "took", "type"]);
     expect(kept.doc).toMatchObject({ of: main.kernel.get(id)!.revision, after: from + 2, taken: { from: from + 1, to: from + 2, count: 2 }, missed: false, came: "returned" });
     expect(Date.parse(kept.doc.began as string)).toBeGreaterThanOrEqual(began);
@@ -747,7 +781,6 @@ describe("triggers by a change: what is kept, asked, and what bounds it (TR23, T
       const came = ids.map(id => record(one, id)!.doc.came).sort();
       expect(came).toEqual([...Array(BY_CHANGE_AT_ONCE).fill("returned"), "busy"].sort());
       expect(noted(to)).toHaveLength(BY_CHANGE_AT_ONCE);
-      // an address of the file still has a place meanwhile: a request's run is not one of those eight
     } finally {
       await one.atom.stop();
     }
@@ -775,6 +808,73 @@ describe("triggers by a change: what is kept, asked, and what bounds it (TR23, T
     main.kernel.update(bad.id, { doc: { ...bad.doc, note: "written again, and still not read" } }, main.root);
     await looks(main);
     expect(said().slice(before).sort()).toEqual([both.id, bad.id].map(id => `the trigger ${id} says on, and what it says cannot be read (a time and a place both, or a place that is none): it fires nothing until it is written again`).sort());
+  });
+
+  test("TR11 TR18 a trigger that comes to be among the first 1,000 takes what the record of changes keeps since its own last change, and nothing from before it", async () => {
+    const one = await served();
+    try {
+      const to = notes();
+      // A thousand triggers before it in the order of their names, each off: written past the requests, which let no more than a thousand be.
+      for (let n = 0; n < 1000; n++) one.kernel.create({ parent_id: one.triggers, doc: { ...doc(one, `a-${String(n).padStart(4, "0")}`, to), off: true } }, one.root);
+      const before = order(one);
+      const late = one.kernel.create({ parent_id: one.triggers, doc: doc(one, "zzz-the-last", to) }, one.root);
+      const since = order(one);
+      await looks(one);
+      // past the first 1,000 it fires nothing
+      expect(noted(to)).toEqual([]);
+      expect((await firing(one, late.id)).body).toMatchObject({ next: null, last: null });
+      // one of those before it goes: it is among them now, with no change of its own
+      one.kernel.remove(one.kernel.child(one.triggers, "a-0000")!.id, one.root);
+      const after = order(one);
+      await looks(one);
+      await looks(one);
+      // what changed since it was written, and not what changed before; nothing was missed
+      expect(noted(to).map(run => [run.trigger.missed, run.trigger.changes.map((change: Change) => change.id)])).toEqual([[false, [since.id, after.id]]]);
+      expect(JSON.stringify(noted(to))).not.toContain(before.id);
+    } finally {
+      await one.atom.stop();
+    }
+  }, 30_000);
+
+  test("TR16 TR7 at each firing the place is asked again of the user who wrote the trigger: one it may not get runs nothing; moved, it is the place still", async () => {
+    const to = notes();
+    const place = main.kernel.create({ parent_id: main.orders, doc: { name: "a-place-of-its-own", type: "atom.folder" } }, main.root);
+    const id = await made(main, "tr16-firing", to, { under: place.id });
+    await looks(main);
+    // moved, it is the place still: what is made in it where it lies now matches
+    main.kernel.move(place.id, main.elsewhere, main.root);
+    await looks(main);
+    const moved = order(main, place.id);
+    await looks(main);
+    expect(noted(to).at(-1).trigger.changes.map((change: Change) => change.id)).toEqual([moved.id]);
+    // A grant list of its own that grants the writer nothing, made past the requests (they keep the administrators in every list): the nearest list decides (P4).
+    const someone = main.kernel.create({ parent_id: main.kernel.byUrn("users")!.id, doc: { name: "another@atom.test", type: "atom.user" } });
+    const list = main.kernel.create({ parent_id: main.kernel.byUrn("rbac")!.id, doc: { name: place.id, type: "atom.rbac" } });
+    main.kernel.create({ parent_id: list.id, doc: { name: someone.id, type: "atom.rbac.user", role_id: main.kernel.byUrn("role/owner")!.id } });
+    await looks(main);
+    const runs = noted(to).length;
+    order(main, place.id);
+    await looks(main);
+    expect(noted(to)).toHaveLength(runs);
+    expect(record(main, id)!.doc).toMatchObject({ came: "nothing", why: "place", taken: { count: 1 } });
+    // TR23: why nothing ran for want of the place is said to whoever may get the trigger, who may get the entry or not
+    const narrow = (await firing(main, id, { as: main.root, token: { permissions: ["atom.get", "system.get"], atoms: [main.triggers] } })).body.last;
+    expect([narrow.came, narrow.why, "count" in narrow]).toEqual(["nothing", "place", false]);
+    main.kernel.remove(list.id);
+    main.kernel.remove(someone.id);
+  });
+
+  test("TR23 TR10 what a flow's failure said is told to who may get the entry, of a firing by a change as of one by a time", async () => {
+    const to = notes();
+    const id = await made(main, "tr23-refused", to, {}, {}, { flow: "refuse" });
+    await looks(main);
+    order(main);
+    await looks(main);
+    expect((await firing(main, id)).body.last).toMatchObject({ came: "refused", status: 409, name: "order.taken", count: 1 });
+    // who may get the trigger and the place, and not the entry
+    const narrow = (await firing(main, id, { as: main.root, token: { permissions: ["atom.get", "system.get"], atoms: [main.triggers, main.orders] } })).body.last;
+    expect(Object.keys(narrow).sort()).toEqual(["began", "came", "count", "missed", "took"]);
+    expect(narrow).toMatchObject({ came: "refused", count: 1 });
   });
 
   test("TR13 following stops as Atom does: no claim is begun after it was told to stop", async () => {

@@ -1,4 +1,4 @@
-// The triggers' one request of the API (TR10). A trigger itself is written by the requests about atoms.
+// The triggers' one request of the API (TR10, TR23). A trigger itself is written by the requests about atoms.
 
 import type { Kernel } from "../../kernel/kernel";
 import type { AskerOf } from "../atoms";

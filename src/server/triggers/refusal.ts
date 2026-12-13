@@ -1,4 +1,4 @@
-// TR2, TR3: a trigger that is not one is refused by its field.
+// TR2, TR3, TR15, TR16: a trigger that is not one is refused by its field.
 
 import { AtomError } from "../../../contract/model";
 
