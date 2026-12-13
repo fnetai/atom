@@ -410,7 +410,7 @@ else: no client, no exchange, no browser. Before it does anything it can ask who
 
 | | Why not now |
 | --- | --- |
-| Signing in by a link or a code sent by e-mail | Atom cannot send mail yet. It comes when a flow can be the sender (step 5, once Atom runs flows: its second part, `the-gateway.md`). |
+| Signing in by a link or a code sent by e-mail | Atom cannot send mail yet. It comes when a flow can be the sender (step 5, once Atom runs flows: its second part, `the-flows-atom-runs.md`). |
 | Signing a person in from the command line without copying a token (the device flow) | One more way under A44, with no step of its own yet. The Flownet CLI publishes with a token that is copied from where it was made (`contract/the-registry.md`). |
 | Atom as the OpenID provider of the applications it serves | Applications served by Atom on its own origin use Atom's session, and so are trusted like Atom itself. What the gateway serves is given less than that: it is on a host of its own, another origin, and is not sent the session (`the-gateway.md`). Signing in on such a host with Atom comes with the interface (step 7), the first to need it. |
 | Registering oneself | Users are named by an e-mail address, and Atom cannot send mail yet to see that an address is the registering person's. Without that, anyone could take another's address, who could then never come in by a provider (A24). It comes with mail (step 5, once Atom runs flows). Until then an administrator makes users. |

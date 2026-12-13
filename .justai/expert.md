@@ -36,7 +36,7 @@ a hierarchy the user builds, and types, permissions and the system itself kept a
 | Document | Holds |
 | --- | --- |
 | `what-is-atom.md` | the short definition, and the idea it is built on |
-| `how-is-atom-built.md` | Bun on its built-in modules, one repository, one process; where Flownet meets Atom; the old repositories as the reference |
+| `how-is-atom-built.md` | Bun on its built-in modules, one repository, one process (and those of the flows it runs); where Flownet meets Atom; the old repositories as the reference |
 | `where-is-atom-today.md` | what exists, what does not, and the order it is built in |
 | `how-is-the-kernel-made.md` | the kernel: synchronous operations that are whole, two tables, a subtree as a range, permissions in a few searches, sealed marks, the format and how it changes, the measurements |
 
@@ -57,6 +57,7 @@ What Atom does, as rules. Each rule has an id, one sentence, and a test with the
 | `contract/the-types.md` | what a type makes its atoms keep: fields, references, where they lie, how many (T1 to T15) |
 | `contract/the-registry.md` | flows, nodes, forms, packages and resources with their versions: names, kinds as types, publishing whole and once, ranges, files as one archive by its digest (G1 to G23); step 4, done: the Flownet CLI publishes into it |
 | `contract/the-gateway.md` | addresses as atoms: hosts, a path as the place of an atom, serving the files of a version out of its archive, redirects, who may open and who answers for an address (GW1 to GW16); the first part of step 5, built |
+| `contract/the-flows-atom-runs.md` | an address that runs a flow: one file of a version, in a process of its own; a version runs only when an administrator said so (F1 to F14); the second part of step 5, designed, not built |
 | `contract/failures.md` | the names of the failures |
 | `contract/open-questions.md` | what is not decided |
 
