@@ -15,6 +15,7 @@ import { named } from "../registry/taken";
 import { answer, failure, type Handler, type Params } from "../serve";
 import { isAdministrator } from "../store/users";
 import { typeNamed } from "../types/read";
+import { forgetApp } from "./consent";
 import { allApps, readMark, type AppMark } from "./marks";
 import { AppRefusal } from "./refusal";
 import { appSaid, ICON_BYTES, PACKAGE, type Ask, type AppSaid } from "./said";
@@ -99,7 +100,10 @@ function mark(kernel: Kernel, asker: Asker, entry: Atom, version: Atom, let_: Ap
   const name = markName("app", version.name);
   const there = kernel.child(entry.id, name);
   if (let_ === null) {
-    if (there !== null) kernel.remove(there.id);
+    if (there === null) return;
+    // SH16: every user's choices of it and consents to it go, so that a mark said again is asked for again.
+    forgetApp(kernel, there.id);
+    kernel.remove(there.id);
     return;
   }
   const doc = { name, type: MARK, opens: [...let_.opens], grants: [...let_.grants], defaults: [...let_.defaults] };

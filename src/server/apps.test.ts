@@ -10,6 +10,10 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
+import { guardOf } from "./secrets";
+import { askerOf } from "./signin/who";
+import { makeSession } from "./store/sessions";
+import { digestOf } from "./secrets";
 
 const lines: string[] = [];
 const log: Log = { info: line => lines.push(line), error: line => lines.push(line) };
@@ -28,16 +32,24 @@ let root: Id;
 let alice: Id;
 
 const tested = (req: Request): Asker => {
+  // A real token, an app's among them, is asked as Atom asks it.
+  if (req.headers.get("authorization") !== null) return askerOf(atom.gate, req);
   const as = req.headers.get("x-test-as");
   if (as === null) return { user: kernel.byUrn("user/guest")!.id, how: "guest" };
+  const session = req.headers.get("x-test-session");
+  if (session !== null) return { user: as, how: "session", session };
   const token = req.headers.get("x-test-token");
   if (token === null) return { user: as, how: "token" };
   const said = JSON.parse(token) as Partial<Scope>;
   return { user: as, how: "token", scope: { token: "a-token", permissions: said.permissions ?? [], atoms: said.atoms ?? null } };
 };
 
-async function ask(method: string, path: string, more: { as?: Id; body?: unknown; token?: Partial<Scope> } = {}): Promise<Answer> {
-  const headers: Record<string, string> = { host: `localhost:${atom.port}` };
+async function ask(method: string, path: string, more: { as?: Id; body?: unknown; token?: Partial<Scope>; session?: string; guard?: boolean; headers?: Record<string, string> } = {}): Promise<Answer> {
+  const headers: Record<string, string> = { host: `localhost:${atom.port}`, ...more.headers };
+  if (more.session !== undefined) {
+    headers["x-test-session"] = more.session;
+    if (more.guard !== false) headers["x-atom-guard"] = guardOf(atom.gate.key, more.session);
+  }
   if (more.as !== undefined) headers["x-test-as"] = more.as;
   if (more.token !== undefined) headers["x-test-token"] = JSON.stringify(more.token);
   const raw = more.body instanceof Uint8Array;
@@ -163,3 +175,125 @@ describe("apps: listed, and in which an atom opens (SH7, SH12)", () => {
     expect((await ask("GET", `/api/v1/apps/${kernel.byUrn("registry")!.id}/icon`, { as: root })).status).toBe(404);
   });
 });
+
+/** A session of a user, as signing in makes one: the digest a request of it carries. */
+const sessionFor = (user: Id): string => digestOf(kernel.transaction(() => makeSession(kernel, user, "password")).token);
+
+describe("apps: opening an atom in an app (SH8 to SH11, SH13, SH14)", () => {
+  /** An app let open `order` and `atom.folder`, with the grants said. */
+  async function app(name: string, grants: string[]): Promise<Id> {
+    expect((await publish(name, "1.0.0", said())).status).toBe(201);
+    expect((await letOpen(name, "1.0.0", { app: true, opens: ["order", "atom.folder"], grants })).status).toBe(200);
+    return (await ask("GET", "/api/v1/apps", { as: root })).body.apps.find((one: any) => `${one.scope}/${one.name}` === name).id;
+  }
+  const directory = () => kernel.child(kernel.byUrn("userdirs")!.id, root)!.id;
+  const made = async (parent: Id, name: string, type: string): Promise<Id> => (await ask("POST", A, { as: root, body: { parent_id: parent, doc: { name, type } } })).body.id;
+  const open = (id: Id, body: unknown, session: string, guard = true) => ask("POST", `/api/v1/apps/${id}/open`, { as: root, session, guard, body });
+
+  test("SH10 SH13 opening needs a session with its guard; reading a leaf needs no consent; more, or a folder, needs it, for the atom or its parent", async () => {
+    const reader = await app("@sh10/reader", ["atom.get"]);
+    const editor = await app("@sh10/editor", ["atom.get", "atom.list", "atom.edit"]);
+    const session = sessionFor(root);
+    const shop = await made(directory(), "shop10", "atom.folder");
+    const order = await made(shop, "o-1", "order");
+    // A token, no guard, and what is not there.
+    expect((await ask("POST", `/api/v1/apps/${reader}/open`, { as: root, body: { atom: order } })).status).toBe(401);
+    expect((await open(reader, { atom: order }, session, false)).body).toEqual({ error: "request.forged" });
+    expect((await open(reader, { atom: kernel.byUrn("sessions")!.id }, session)).status).toBe(404);
+    expect((await open(kernel.byUrn("registry")!.id, { atom: order }, session)).status).toBe(404);
+    expect((await open(reader, { atom: order, more: 1 }, session)).status).toBe(400);
+    // A reader on a leaf: no consent, a token that reads that atom alone.
+    const read = await open(reader, { atom: order }, session);
+    expect(read.status).toBe(200);
+    // Read before it is matched: Bun's toMatchObject writes its matchers into what it was given.
+    const { frame, token, ends } = read.body;
+    expect([/^\/api\/v1\/apps\/[^/]+\/frames\/[A-Za-z0-9_-]{22}\/$/.test(frame), /^atom_/.test(token), typeof ends]).toEqual([true, true, "string"]);
+    expect((await ask("GET", `${A}/${order}`, { headers: { authorization: `Bearer ${token}` } })).status).toBe(200);
+    expect((await ask("GET", `${A}/${shop}`, { headers: { authorization: `Bearer ${token}` } })).status).toBe(404);
+    // An editor needs consent; a folder, which holds atoms, needs it for a reader too.
+    expect((await open(editor, { atom: order }, session)).body).toEqual({ error: "app.unconsented" });
+    expect((await open(reader, { atom: shop }, session)).body).toEqual({ error: "app.unconsented" });
+    // Consent for a place that is neither the atom nor its parent.
+    expect((await open(editor, { atom: order, consent: directory() }, session)).body).toEqual({ error: "app.unconsented" });
+    // For the parent: it covers the order, and every order below it after.
+    const given = await open(editor, { atom: order, consent: shop }, session);
+    expect(given.status).toBe(200);
+    const other = await made(shop, "o-2", "order");
+    expect((await open(editor, { atom: other }, session)).status).toBe(200);
+    // The edit the token names, on that atom.
+    expect((await ask("PATCH", `${A}/${order}`, { headers: { authorization: `Bearer ${given.body.token}` }, body: { doc: { name: "o-1", type: "order", note: "x" } } })).status).toBe(200);
+    // SH15: the consent lies in the user's folder of signing in, where no token reaches.
+    expect((await ask("GET", "/api/v1/me/apps", { as: root, session })).body.consents).toEqual([expect.objectContaining({ app: editor, place: shop, grants: ["atom.get", "atom.list", "atom.edit"] })]);
+  });
+
+  test("SH8 SH9 SH11 the frame's address answers Atom's frame page and the app's files, sandboxed, to who holds the key", async () => {
+    const id = await app("@sh8/frame", ["atom.get"]);
+    const session = sessionFor(root);
+    const order = await made(directory(), "o-8", "order");
+    const { frame } = (await open(id, { atom: order }, session)).body;
+    const page = await fetch(`http://127.0.0.1:${atom.port}${frame}`, { headers: { host: `localhost:${atom.port}` } });
+    const text = await page.text();
+    expect(page.status).toBe(200);
+    expect(page.headers.get("content-type")).toStartWith("text/html");
+    const policy = page.headers.get("content-security-policy")!;
+    expect(policy).toStartWith("sandbox allow-scripts allow-downloads;");
+    expect(policy).toContain("form-action 'none'");
+    expect(policy).toContain(`frame-ancestors ${atom.origin}`);
+    expect([page.headers.get("access-control-allow-origin"), page.headers.get("referrer-policy")]).toEqual(["*", "no-referrer"]);
+    expect(text).toContain('src="/api/v1/apps/frame.js"');
+    expect(text).toContain(`data-entry="${ENTRY}"`);
+    // The module, from a page of no origin, without a token.
+    const module = await fetch(`http://127.0.0.1:${atom.port}${frame}${ENTRY}`, { headers: { host: `localhost:${atom.port}`, origin: "null" } });
+    expect([module.status, module.headers.get("access-control-allow-origin"), await module.text()]).toEqual([200, "*", MODULE]);
+    expect((await fetch(`http://127.0.0.1:${atom.port}${frame}no/such.js`, { headers: { host: `localhost:${atom.port}` } })).status).toBe(404);
+    expect((await fetch(`http://127.0.0.1:${atom.port}/api/v1/apps/${id}/frames/AAAAAAAAAAAAAAAAAAAAAA/`, { headers: { host: `localhost:${atom.port}` } })).status).toBe(404);
+    const script = await fetch(`http://127.0.0.1:${atom.port}/api/v1/apps/frame.js`, { headers: { host: `localhost:${atom.port}` } });
+    expect([script.status, script.headers.get("content-type")]).toEqual([200, "text/javascript; charset=utf-8"]);
+    expect(await script.text()).toContain("new MessageChannel()");
+  });
+
+  test("SH14 a page of no origin is answered for an app's token alone, and never with the cookie", async () => {
+    const id = await app("@sh14/app", ["atom.get"]);
+    const session = sessionFor(root);
+    const order = await made(directory(), "o-14", "order");
+    const { token } = (await open(id, { atom: order }, session)).body;
+    const fromNowhere = (headers: Record<string, string>, method = "GET") => fetch(`http://127.0.0.1:${atom.port}${A}/${order}`, { method, headers: { host: `localhost:${atom.port}`, origin: "null", ...headers } });
+    const read = await fromNowhere({ authorization: `Bearer ${token}` });
+    expect([read.status, read.headers.get("access-control-allow-origin"), read.headers.get("access-control-allow-credentials")]).toEqual([200, "null", null]);
+    // The guest, and a program's token, from no origin: refused before anything else, whatever the method.
+    const guest = await fromNowhere({});
+    expect([guest.status, guest.headers.get("access-control-allow-origin")]).toEqual([403, null]);
+    expect(await guest.json()).toEqual({ error: "request.forged" });
+    expect((await fromNowhere({ "content-type": "application/json" }, "POST")).status).toBe(403);
+    const program = (await ask("POST", "/api/v1/me/tokens", { as: root, session, body: { label: "p", permissions: ["atom.get"], days: 1, current: "x" } })).body.token;
+    if (typeof program === "string") expect((await fromNowhere({ authorization: `Bearer ${program}` })).status).toBe(403);
+    // A browser's question before such a request is answered.
+    const asked = await fromNowhere({ "access-control-request-method": "GET", "access-control-request-headers": "authorization" }, "OPTIONS");
+    expect([asked.status, asked.headers.get("access-control-allow-origin"), asked.headers.get("access-control-allow-headers")]).toEqual([204, "null", "authorization, content-type, if-match"]);
+  });
+
+  test("SH10 SH15 SH16 the same app on the same atom ends the token before; the user's choice comes first; taking the app back ends its tokens, its frames and every consent", async () => {
+    const id = await app("@sh16/app", ["atom.get", "atom.edit"]);
+    const session = sessionFor(root);
+    const order = await made(directory(), "o-16", "order");
+    const first = (await open(id, { atom: order, consent: order }, session)).body;
+    const second = (await open(id, { atom: order }, session)).body;
+    const bearer = (token: string) => ({ headers: { authorization: `Bearer ${token}` } });
+    expect((await ask("GET", `${A}/${order}`, bearer(first.token))).status).toBe(401);
+    expect((await ask("GET", `${A}/${order}`, bearer(second.token))).status).toBe(200);
+    // The user's own choice for `order`, first in the list; a type it does not open is refused.
+    expect((await ask("PUT", `/api/v1/me/apps/${id}`, { as: root, session, body: { default_for: ["page"] } })).body).toEqual({ error: "app.refused", field: "default_for" });
+    expect((await ask("PUT", `/api/v1/me/apps/${id}`, { as: root, session, body: { default_for: ["order"] } })).status).toBe(200);
+    expect((await ask("PUT", `/api/v1/me/apps/${id}`, { as: root, session, guard: false, body: { default_for: ["order"] } })).status).toBe(403);
+    expect((await ask("PUT", `/api/v1/me/apps/${id}`, { as: root, body: { default_for: ["order"] } })).status).toBe(401);
+    expect((await ask("GET", `/api/v1/apps?for=${order}`, { as: root })).body.apps[0].id).toBe(id);
+    // Taken back: its token ends, its frame is gone, and every consent and choice of it.
+    expect((await letOpen("@sh16/app", "1.0.0", { app: false })).status).toBe(200);
+    expect((await ask("GET", `${A}/${order}`, bearer(second.token))).status).toBe(401);
+    expect((await fetch(`http://127.0.0.1:${atom.port}${second.frame}`, { headers: { host: `localhost:${atom.port}` } })).status).toBe(404);
+    const mine = (await ask("GET", "/api/v1/me/apps", { as: root, session })).body;
+    expect([mine.chosen.filter((one: any) => one.app === id), mine.consents.filter((one: any) => one.app === id)]).toEqual([[], []]);
+    expect((await ask("DELETE", `/api/v1/me/apps/${id}`, { as: root, session })).status).toBe(404);
+  });
+});
+

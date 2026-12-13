@@ -8,6 +8,7 @@ import { readable, type AskerOf } from "../atoms";
 import type { Unpacked } from "../gateway/unpacked";
 import { answer, type Handler } from "../serve";
 import { chainOf, typeNamed } from "../types/read";
+import { choices } from "./consent";
 import { allApps, appById, type App } from "./marks";
 import { PACKAGE } from "./said";
 
@@ -32,8 +33,7 @@ function typesOf(kernel: Kernel, atom: Atom): string[] {
 
 /**
  * SH12: of the apps that open the atom's type or one it extends, the nearest type's first; among one type's, the
- * administrator's choice, then the one let first, by the time of its mark and then by its id. (The user's own
- * choice comes before the administrator's, SH15, when it is kept.)
+ * user's own choice (SH15), then the administrator's, then the one let first, by the time of its mark and then by its id.
  */
 export function appsFor(kernel: Kernel, apps: App[], atom: Atom, chosen: ReadonlyMap<string, string> = new Map()): App[] {
   const ordered: App[] = [];
@@ -66,7 +66,7 @@ export function listApps(kernel: Kernel, askerOf: AskerOf): Handler {
       // W3, W14: an atom that may not be got, one in a secret folder among them, is not there.
       const atom = readable(kernel, asker, kernel.get(of));
       if (atom === null) throw new AtomError("atom.not_found");
-      return answer({ apps: appsFor(kernel, apps, atom).map(shown) });
+      return answer({ apps: appsFor(kernel, apps, atom, choices(kernel, asker.user)).map(shown) });
     });
   };
 }
