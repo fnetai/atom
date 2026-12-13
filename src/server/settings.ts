@@ -8,6 +8,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { AtomError } from "../../contract/model";
+import { isPattern, withoutPort } from "./gateway/names";
 
 /** Where Atom listens when nothing else is said. */
 export const DEFAULT_PORT = 4280;
@@ -56,6 +57,8 @@ export interface StartSettings {
   filesUnpackedLimit: number;
   /** G21: the room the disk of the archives has to have left for an upload to be taken, in bytes. */
   filesFree: number;
+  /** GW2: the names the gateway may answer: names, and `*.<name>` for every name that is one label more. */
+  gatewayHosts: string[];
 }
 
 /** G19, G18, G21: what the archives are held to when nothing is said, in mebibytes. */
@@ -67,7 +70,7 @@ const MIB = 1024 * 1024;
 type Environment = Record<string, string | undefined>;
 
 /** What the file of settings may name, and how. The key itself and a replaced key are not kept in a file (A47). */
-const IN_FILE = ["store", "port", "listen", "hosts", "cert", "cert_key", "key_file", "plain_http", "front", "origin", "origins", "files", "files_limit", "files_unpacked_limit", "files_free"] as const;
+const IN_FILE = ["store", "port", "listen", "hosts", "cert", "cert_key", "key_file", "plain_http", "front", "origin", "origins", "files", "files_limit", "files_unpacked_limit", "files_free", "gateway_hosts"] as const;
 type InFile = (typeof IN_FILE)[number];
 
 /** The environment's name for each setting a file may hold too. */
@@ -87,6 +90,7 @@ const IN_ENVIRONMENT: Record<InFile, string> = {
   files_limit: "ATOM_FILES_LIMIT",
   files_unpacked_limit: "ATOM_FILES_UNPACKED_LIMIT",
   files_free: "ATOM_FILES_FREE",
+  gateway_hosts: "ATOM_GATEWAY_HOSTS",
 };
 
 /**
@@ -127,6 +131,13 @@ export function readSettings(env: Environment = process.env): StartSettings {
   }
   if (elsewhere.length > 0 && origin === null) throw invalid("origin", "is needed when Atom listens elsewhere than this machine");
 
+  // GW2: unsaid, the names under `localhost` where Atom answers this machine only and has no certificate; elsewhere none.
+  const gatewaySaid = said("gateway_hosts");
+  const gatewayHosts = gatewaySaid === undefined ? (elsewhere.length === 0 && tls === null ? ["*.localhost"] : []) : list(gatewaySaid, "gateway_hosts").map(readGatewayHost);
+  const own = ownNames({ hosts, origin, origins });
+  const taken = gatewayHosts.find(name => own.includes(name));
+  if (taken !== undefined) throw invalid("gateway_hosts", `${JSON.stringify(taken)} is one of Atom's own names, or of an origin that may read its answers`);
+
   const keyReplaced = readReplaced(env.ATOM_KEY_REPLACED);
   // A55: said for one start, in the environment only, as a replaced key is (A47).
   const recover = env.ATOM_RECOVER === undefined || env.ATOM_RECOVER.trim() === "" ? null : env.ATOM_RECOVER.trim();
@@ -155,7 +166,18 @@ export function readSettings(env: Environment = process.env): StartSettings {
     filesLimit: mebibytes(said("files_limit"), "files_limit", FILES_LIMIT_MIB, 1, 1024),
     filesUnpackedLimit: mebibytes(said("files_unpacked_limit"), "files_unpacked_limit", FILES_UNPACKED_LIMIT_MIB, 1, 65_536),
     filesFree: mebibytes(said("files_free"), "files_free", FILES_FREE_MIB, 0, 1_048_576),
+    gatewayHosts,
   };
+}
+
+/**
+ * GW2: Atom's own names, the name of its origin and of every origin that may read its
+ * answers (W13), each without its port: none of them is ever a host of the gateway, as
+ * pages under one name share its cookies whatever the port.
+ */
+export function ownNames(settings: Pick<StartSettings, "hosts" | "origin" | "origins">): string[] {
+  const ofOrigins = [settings.origin, ...settings.origins].filter(origin => origin !== null).map(origin => new URL(origin).hostname);
+  return [...new Set(["localhost", "127.0.0.1", "[::1]", ...settings.hosts.map(withoutPort), ...ofOrigins])];
 }
 
 /** A42: the origin set, or on this machine `http://localhost:<port>` (`https` with a certificate). */
@@ -254,6 +276,12 @@ export function isLoopback(address: string): boolean {
     }
   }
   return false;
+}
+
+/** GW2: a name the gateway may answer, or `*.<name>`: lower case, without a port. */
+function readGatewayHost(value: string): string {
+  if (!isPattern(value)) throw invalid("gateway_hosts", `${JSON.stringify(value)} is not a name or *.<name>: labels of a-z, 0-9 and -, in lower case, without a port`);
+  return value;
 }
 
 /** A name as a `Host` header carries it: lower case, with its port when it is not the default of the scheme. */

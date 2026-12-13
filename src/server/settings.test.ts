@@ -61,6 +61,17 @@ describe("server: start settings", () => {
     expect(readSettings({ ATOM_SETTINGS: file, ATOM_PORT: "6000" }).port).toBe(6000);
   });
 
+  test("GW2 the names of the gateway from a file: a list, and an empty one lets none; an empty value in the environment is one not said", () => {
+    const named = settingsFile("gateway.json", { store, gateway_hosts: ["*.apps.example.com", "www.example.com"] });
+    expect(readSettings({ ATOM_SETTINGS: named }).gatewayHosts).toEqual(["*.apps.example.com", "www.example.com"]);
+    expect(readSettings({ ATOM_SETTINGS: named, ATOM_GATEWAY_HOSTS: "*.localhost" }).gatewayHosts).toEqual(["*.localhost"]);
+    const none = settingsFile("gateway-none.json", { store, gateway_hosts: [] });
+    expect(readSettings({ ATOM_SETTINGS: none }).gatewayHosts).toEqual([]);
+    expect(readSettings({ ATOM_STORE: ":memory:", ATOM_GATEWAY_HOSTS: "" }).gatewayHosts).toEqual(["*.localhost"]);
+    expect(refused({ ATOM_SETTINGS: settingsFile("gateway-wrong.json", { store, gateway_hosts: ["*.Example.com"] }) }).code).toBe("settings.invalid");
+    expect(refused({ ATOM_SETTINGS: settingsFile("gateway-text.json", { store, gateway_hosts: 7 }) }).code).toBe("settings.invalid");
+  });
+
   test("A47 a file others can write, a file that is not JSON, or one that names what a file cannot hold, is refused", () => {
     expect(refused({ ATOM_SETTINGS: settingsFile("open.json", { store }, 0o664) }).code).toBe("settings.invalid");
     expect(refused({ ATOM_SETTINGS: settingsFile("words.json", "store = here") }).code).toBe("settings.invalid");

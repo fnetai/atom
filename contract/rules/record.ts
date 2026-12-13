@@ -341,7 +341,7 @@ export function recordRules(subject: Subject) {
       await fails(m.remove(atom.id), "atom.not_found");
     });
 
-    c.rule("R10", "an update moves updated_at forward and records who made it", "new", async m => {
+    c.rule("R10", "an update moves updated_at forward and records who made it; a move records who made it too, of the atom moved alone", "new", async m => {
       const root = await c.root();
       const atom = await m.create({ parent_id: root.id, doc: { name: "a", type: "atom" } });
       await Bun.sleep(5);
@@ -349,6 +349,15 @@ export function recordRules(subject: Subject) {
       expect(Date.parse(updated.updated_at)).toBeGreaterThan(Date.parse(atom.updated_at));
       expect(updated.created_at).toBe(atom.created_at);
       expect(updated.updated_by).toBe(root.id);
+
+      // A move: the mover is on the atom moved, and what lies below it keeps who wrote it.
+      const below = await m.create({ parent_id: atom.id, doc: { name: "below", type: "atom" } }, root.id);
+      const to = await m.create({ parent_id: root.id, doc: { name: "to", type: "atom" } });
+      const mover = await m.create({ parent_id: root.id, doc: { name: "mover", type: "atom" } });
+      const moved = await m.move(atom.id, to.id, mover.id);
+      expect(moved.updated_by).toBe(mover.id);
+      expect((await m.get(atom.id))!.updated_by).toBe(mover.id);
+      expect((await m.get(below.id))!.updated_by).toBe(root.id);
     });
   });
 }

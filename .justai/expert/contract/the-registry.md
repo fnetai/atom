@@ -270,10 +270,13 @@ it, and writes the new version back beside the target. Also tried: a dry run, a 
 does not know (`token.unknown`), a kind said by the target (`fnet.form`), and a number that
 is taken.
 
-The build of a flow project is not the same bytes twice (each build writes new ids of its
-own), so a deploy that lost its answer and builds again sends another archive and gets
-`409 version.exists`, as G6 says of another publish under one number; the CLI then reads
-the version and says when and by whom it was published. The same archive with the same doc
+With the CLI 1.37.0 the build of a flow project was not the same bytes twice (each build
+wrote new ids of its own), so a deploy that lost its answer and built again sent another
+archive and got `409 version.exists`, as G6 says of another publish under one number; the
+CLI then reads the version and says when and by whom it was published. From the CLI 1.38.0
+on the same flows build to the same bytes (fnetai/cli#154): the CLI's side reports that such
+a deploy, sent again, is answered `200`, as G6 says of the same publish, and that one changed
+word is `version.exists`; this was not repeated here. The same archive with the same doc
 under that number is answered `200`. The CLI refuses a python node, and no kind of project
 is published as `fnet.package` or `fnet.resource` unless its target says that kind.
 
@@ -312,8 +315,9 @@ folder goes with the store.
   with a grant list that the administrators own, which stays as the seed's other lists do
   (W17): grants are made and removed in it, and the list itself is not removed.
 - A role `role/publisher` that holds `atom.create` and `atom.get` and nothing else (G8). Of
-  the seed's other roles only `role/owner` holds a permission, and granting that on
-  `registry` would give sharing it too.
+  the seed's other roles `role/owner` holds every permission, and granting that on
+  `registry` would give sharing it too; `role/visitor` holds `address.open` alone, for the
+  gateway.
 - The types `registry`, `registry.scope` (holds `registry.entry`), `registry.entry` (holds
   `registry.version` and `registry.mark`, lies under `registry.scope`), `registry.version`
   and `registry.mark` (G15).

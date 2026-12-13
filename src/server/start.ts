@@ -18,7 +18,9 @@ import { registryRoutes } from "./registry/routes";
 import { atomRoutes } from "./atoms";
 import { changeRoutes } from "./changes";
 import { serve, type Log, type Routes, type ServeOptions, type Serving } from "./serve";
-import type { StartSettings } from "./settings";
+import { ownNames, type StartSettings } from "./settings";
+import { namesOf } from "./gateway/names";
+import type { Gateway } from "./gateway/written";
 
 /** G17: an upload that has not ended after this many minutes is closed. */
 export const UPLOAD_MINUTES = 10;
@@ -79,9 +81,11 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       now: () => Date.now(),
     };
     tidy(kernel, archives.files, archives.now(), archives.uploadMs);
+    // GW2: the names the gateway may answer, and never one of Atom's own.
+    const gateway: Gateway = { names: namesOf(settings.gatewayHosts, ownNames(settings)) };
     const routes = merged(
       atomRoutes(kernel, asking),
-      changeRoutes(kernel, asking, (req, asker) => guarded(gate, req, asker)),
+      changeRoutes(kernel, asking, gateway, (req, asker) => guarded(gate, req, asker)),
       signInRoutes(gate, asking),
       yourRoutes(gate),
       registryRoutes(kernel, asking, archives, (req, asker) => guarded(gate, req, asker)),

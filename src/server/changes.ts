@@ -14,6 +14,8 @@ import { typesOnCreate, typesOnMove, typesOnRemove, typesOnUpdate } from "./type
 import { TypeRefusal } from "./types/refusal";
 import { keptType } from "./types/written";
 import { keptGrant, keptInRegistry, keptList } from "./registry/kept";
+import { AddressRefusal } from "./gateway/refusal";
+import { addressAsLeft, type Gateway } from "./gateway/written";
 import { readConfig, readDoc } from "../kernel/rules";
 
 /** W9: a body about an atom, and any other. */
@@ -42,6 +44,8 @@ const KEPT = [
   "group/authenticated", "group/authenticated/members", "group/unauthenticated", "group/unauthenticated/members",
   // G22 keeps the registry's root; listed here, the grant list the seed gives it stays too.
   "registry",
+  // GW16: and the gateway's, with its list.
+  "gateway",
 ] as const;
 
 const SIGN_IN_SETTINGS = "settings/sign-in";
@@ -52,7 +56,7 @@ const ATOMS_URNS = ["type/", "role/", "group/", "user/", "permission/", "rbac/",
 /** W11: what a change asked with a session carries against forgery; nothing to check by default. */
 export type Guard = (req: Request, asker: Asker) => void;
 
-export function changeRoutes(kernel: Kernel, askerOf: AskerOf, guard: Guard = () => {}): Routes {
+export function changeRoutes(kernel: Kernel, askerOf: AskerOf, gateway: Gateway, guard: Guard = () => {}): Routes {
   const asking = (req: Request): Asker => {
     const asker = askerOf(req);
     guard(req, asker);
@@ -64,14 +68,14 @@ export function changeRoutes(kernel: Kernel, askerOf: AskerOf, guard: Guard = ()
       POST: async req => {
         const asker = asking(req);
         const body = await bodyOf(req, ATOM_BODY_LIMIT, "atom.too_large");
-        return changing(kernel, () => create(kernel, asker, body));
+        return changing(kernel, () => create(kernel, asker, gateway, body));
       },
     },
     "/api/v1/atoms/:id": {
       PATCH: async (req, { id }) => {
         const asker = asking(req);
         const body = await bodyOf(req, ATOM_BODY_LIMIT, "atom.too_large");
-        return changing(kernel, () => update(kernel, asker, id!, body, expected(req)));
+        return changing(kernel, () => update(kernel, asker, gateway, id!, body, expected(req)));
       },
       DELETE: async (req, { id }) => {
         const asker = asking(req);
@@ -82,7 +86,7 @@ export function changeRoutes(kernel: Kernel, askerOf: AskerOf, guard: Guard = ()
       POST: async (req, { id }) => {
         const asker = asking(req);
         const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
-        return changing(kernel, () => move(kernel, asker, id!, body));
+        return changing(kernel, () => move(kernel, asker, gateway, id!, body));
       },
     },
   };
@@ -101,13 +105,15 @@ export function changing(kernel: Kernel, work: () => Response): Response {
     if (error.code === "permission.denied") return failure("permission.denied", {}, { permission: error.about! });
     // T13: a type's refusal says the rule, and the field or the type that refused.
     if (error instanceof TypeRefusal) return failure(error.code, {}, error.said);
+    // GW6: and the gateway's, the field of a host or an address that is wrong.
+    if (error instanceof AddressRefusal) return failure(error.code, {}, error.said);
     return failure(error.code);
   }
 }
 
 // ---- What each request asks ----
 
-function create(kernel: Kernel, asker: Asker, body: JsonObject): Response {
+function create(kernel: Kernel, asker: Asker, gateway: Gateway, body: JsonObject): Response {
   const parent_id = body.parent_id === undefined ? null : body.parent_id;
   if (parent_id !== null && typeof parent_id !== "string") throw new AtomError("input.invalid", "parent_id");
   const doc = objectOf(body.doc, "doc");
@@ -154,6 +160,8 @@ function create(kernel: Kernel, asker: Asker, body: JsonObject): Response {
   readDoc(doc);
   readConfig(body.config);
   typesOnCreate(kernel, into, doc, configOf(body.config));
+  // GW6: a host or an address is asked what the gateway asks of it, with the types.
+  addressAsLeft(kernel, asker, gateway, String(doc.type), doc);
 
   const made = kernel.create({ parent_id, doc, config: body.config as NewAtom["config"], urn: urn as string | null }, asker.user);
 
@@ -162,7 +170,7 @@ function create(kernel: Kernel, asker: Asker, body: JsonObject): Response {
   return shown(made, 201);
 }
 
-function update(kernel: Kernel, asker: Asker, id: Id, body: JsonObject, expecting: number | undefined): Response {
+function update(kernel: Kernel, asker: Asker, gateway: Gateway, id: Id, body: JsonObject, expecting: number | undefined): Response {
   // W2: what the request is, first.
   const change: AtomChange = {};
   if (body.doc !== undefined) change.doc = objectOf(body.doc, "doc");
@@ -222,6 +230,8 @@ function update(kernel: Kernel, asker: Asker, id: Id, body: JsonObject, expectin
     if (change.config !== undefined) readConfig(change.config);
     typesOnUpdate(kernel, atom, doc ?? atom.doc, change.config !== undefined ? configOf(change.config) : atom.config, change.config !== undefined);
   }
+  // GW6, GW9: whoever changes a host or an address, in any part, answers for the whole of it from then on.
+  addressAsLeft(kernel, asker, gateway, String((doc ?? atom.doc).type), doc ?? atom.doc);
 
   const changed = kernel.update(id, change, asker.user);
   // A4: switching a user off ends its sessions at once; switching it back on brings none back.
@@ -229,7 +239,7 @@ function update(kernel: Kernel, asker: Asker, id: Id, body: JsonObject, expectin
   return shown(changed);
 }
 
-function move(kernel: Kernel, asker: Asker, id: Id, body: JsonObject): Response {
+function move(kernel: Kernel, asker: Asker, gateway: Gateway, id: Id, body: JsonObject): Response {
   // W2: what the request is, first.
   const parent_id = body.parent_id === undefined ? null : body.parent_id;
   if (parent_id !== null && typeof parent_id !== "string") throw new AtomError("input.invalid", "parent_id");
@@ -256,6 +266,8 @@ function move(kernel: Kernel, asker: Asker, id: Id, body: JsonObject): Response 
   if (governs !== atom.id && governs !== (to === null ? null : kernel.governing(to.id))) mayDo(kernel, asker, "atom.share", atom);
   // T8, T12: a move asks where the atom may lie.
   typesOnMove(kernel, atom, to);
+  // GW6, GW9: a move is asked as a write: the mover is who the atom says wrote it last (R10).
+  addressAsLeft(kernel, asker, gateway, atom.type, atom.doc);
 
   return shown(kernel.move(id, parent_id, asker.user));
 }
