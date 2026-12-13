@@ -60,11 +60,12 @@ export interface Asked {
   still(): boolean;
 }
 
-/** F7: one run: the flow, its params, and what the request said. */
+/** F7, TR8: one run: the flow, its params, and what asked for it: what a request said, or the trigger and its time. */
 export interface Call {
   flow: string;
   params: JsonObject;
-  request: { method: string; path: string[]; query: Record<string, string> };
+  request?: { method: string; path: string[]; query: Record<string, string> };
+  trigger?: { id: Id; name: string; due: string };
 }
 
 export interface Keeping {
@@ -305,7 +306,7 @@ export function openFlows(at: Keeping): Flows {
         clearTimeout(late);
         resolve(outcome);
       });
-      one.process!.send({ id, flow: call.flow, params: call.params, request: call.request });
+      one.process!.send({ id, flow: call.flow, params: call.params, ...(call.trigger === undefined ? { request: call.request } : { trigger: call.trigger }) });
     });
   }
 

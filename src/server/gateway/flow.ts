@@ -5,13 +5,16 @@
 
 import type { Atom, Id } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
-import { heldBy, marked, REGISTRY } from "../registry/places";
+import { heldBy, marked, REGISTRY, type Held } from "../registry/places";
 import { satisfies } from "../registry/ranges";
 import { runsOf, type Runs } from "../registry/runs";
 import { isAdministrator } from "../store/users";
 import type { Flow } from "./serves";
 
 const USER = "atom.user";
+
+/** What says a flow of a version: an address that runs one (F1), and a trigger (TR2). */
+export type Says = Pick<Flow, "scope" | "name" | "version" | "range" | "flow">;
 
 /** Why an address that runs a flow runs nothing now (F13). */
 export type Nothing = "writer" | "version" | "flow";
@@ -42,9 +45,10 @@ function letRun(kernel: Kernel, entry: Id, version: string): Runs | null {
  * get the entry. F4: a version may run when it has `runs`, said last by an administrator,
  * and is not withdrawn; a range gives the highest such version that satisfies it, and a
  * version said by its number is that version. Where the version so found is taken back,
- * nothing is run: the range does not go on to the one before it.
+ * nothing is run: the range does not go on to the one before it. `held` keeps what an entry
+ * holds for those that ask in one state of the store (a look of the triggers, TR12).
  */
-export function ranBy(kernel: Kernel, atom: Atom, serves: Flow): Ran | { nothing: Nothing } {
+export function ranBy(kernel: Kernel, atom: Atom, serves: Says, held?: Map<Id, Held>): Ran | { nothing: Nothing } {
   const writer = administers(kernel, atom.updated_by);
   const registry = kernel.byUrn(REGISTRY);
   const scope = registry === null ? null : kernel.child(registry.id, serves.scope);
@@ -57,12 +61,15 @@ export function ranBy(kernel: Kernel, atom: Atom, serves: Flow): Ran | { nothing
   } else {
     const range = serves.range;
     // By the names of the entry's children alone (H20); a mark is read only of a version that satisfies and has one.
-    const held = heldBy(kernel, entry.id);
-    for (const { name, version } of held.versions) {
-      if (!satisfies(version, range) || !held.runs.has(name) || held.withdrawn.has(name)) continue;
+    // TR12: read once for all that ask in one state of the store, where the one who asks keeps it.
+    const has = held?.get(entry.id) ?? heldBy(kernel, entry.id);
+    held?.set(entry.id, has);
+    for (const { name, version } of has.versions) {
+      // What is let run is few among the versions: asked first, before the range is read against each.
+      if (!has.runs.has(name) || has.withdrawn.has(name) || !satisfies(version, range)) continue;
       const runs = letRun(kernel, entry.id, name);
       if (runs === null) continue;
-      found = { name, runs, yanked: held.yanked.has(name) };
+      found = { name, runs, yanked: has.yanked.has(name) };
       break;
     }
   }

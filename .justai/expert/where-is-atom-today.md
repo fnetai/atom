@@ -14,12 +14,12 @@ summary: |
   sign-in, and proof by a passkey or a provider, are built too, so step 2 is done; and a type
   makes its atoms keep what it says, so step 3 is done. The registry is built, scopes,
   publishing, reading, ranges and the archives of a version, and the Flownet CLI publishes
-  into it, so step 4 is done. Step 5 has begun: its first part, the gateway
-  (`contract/the-gateway.md`), is built: a published page opens at an address. Its second part,
+  into it, so step 4 is done. Step 5 is done too, in its three parts. The gateway
+  (`contract/the-gateway.md`) is built: a published page opens at an address. Its second part,
   running a flow at an address (`contract/the-flows-atom-runs.md`), is built too: a version is
   let run by an administrator, an address that runs a flow is written, and a request there
-  runs the flow in a process of its file. The third, triggers, is designed
-  (`contract/the-triggers.md`: a flow run by a time) and not built. After step 5:
+  runs the flow in a process of its file. The third, triggers
+  (`contract/the-triggers.md`: a flow run by a time), is built too: step 5 is done. After it:
   orchestration, which also brings the store keeping what changed, and with it a flow run
   by a change; then the interface.
 
@@ -36,6 +36,7 @@ queries:
   - "Can I sign in to Atom yet?"
   - "What is built next in Atom?"
   - "Can Atom run a flow on a schedule yet?"
+  - "Is step 5 of Atom done?"
   - "Can a flow run when an atom changes?"
   - "Is step 2 of Atom done?"
   - "Can I publish a version to Atom yet?"
@@ -97,7 +98,7 @@ queries:
 | The gateway, the files of a version: which archive an address gives now, a file read out of it where it lies, its type, `ETag` and ranges; what is unpacked, and its limit; `served` (`src/server/gateway/files.ts`, `sent.ts`, `media.ts`, `unpacked.ts`, `served.ts`) | exists (GW9 at a request, GW10 to GW12, GW14, GW15) |
 | Running a flow at an address, what may run: the request that lets a version run with proof and looks at its file, the mark beside the version, the address an administrator writes, which version it runs now, `served` (`src/server/flows/`, `src/server/gateway/flow.ts`, `src/server/registry/runs.ts`; the permission `flow.run` in the seed) | exists (F1 to F4, and what F13 says of `served`) |
 | Running a flow at an address, the process and a run: one file of a version in a process of its own, started with `bun` and none of Atom's environment and ended whole; a request as a run, where it may come from, what it is answered, its time and its bounds; the two settings (`src/server/flows/`: `caller.mjs`, `process.ts`, `pool.ts`, `request.ts`, `origin.ts`, `answer.ts`) | exists (F5 to F14); tried on this machine with a packed archive and `curl` on 2026-12-13: the first request, which starts the process, took 7 ms, the next half a millisecond |
-| Triggers: a flow run by a time, every so many seconds, once whichever Atom sees it; the last firing kept | designed, not built: nothing of it is in the seed or the code (`contract/the-triggers.md`, TR1 to TR14) |
+| Triggers: a flow run by a time, every so many seconds, once whichever Atom on the store sees it; written by an administrator; the last firing kept and asked (`src/server/triggers/`; the root `triggers`, the folder `firings` and three types in the seed) | exists (TR1 to TR14); tried by hand on this machine on 2026-12-13, with the commands of "Trying a trigger" in `how-do-i-start-atom.md`: a trigger written at 06:47:47 for every minute fired at 06:48:00.175 and its run took 28 ms |
 | The gateway, tried: the Flownet CLI 1.38.1 publishing four flow projects into a local Atom, their pages opened by name in Chrome under hosts of the gateway | done on 2026-12-13, from the CLI's side (`contract/the-gateway.md`, "Tried with the Flownet CLI") |
 | Running a flow, tried: the Flownet CLI 1.39.0 publishing four projects with the one file it builds for Atom, let run and asked at their addresses, one from its own page in Chrome | done on 2026-12-13, from the CLI's side (`contract/the-flows-atom-runs.md`, "Tried with the Flownet CLI") |
 | Atom built as one program (`bun build --compile`) | not yet: such a program does not start, as the seed is read from a file beside the code (`seed/system.yaml`); tried on 2026-12-13 with Bun 1.4.5. What a flow's process needs of it is there: the caller is inside the program, and `bun`'s own flags reach it (F5) |
@@ -111,7 +112,7 @@ queries:
 | 2. API and sign-in (done) | an HTTP surface, sessions, failures with names; several ways to sign in | someone signs in and manages atoms with nothing else installed |
 | 3. Types (done) | a type makes its atoms keep its rules | an atom that breaks them is refused |
 | 4. Registry (done) | publishing and reading versions, keeping their files | the Flownet CLI publishes into Atom |
-| 5. Gateway and hosting (begun) | addresses served by atoms; flows run by Atom, each file in a process of its own; triggers. In three parts: the gateway (hosts, addresses, the files of a version, redirects: built, `contract/the-gateway.md`), running a flow at an address (built, `contract/the-flows-atom-runs.md`), triggers (a flow run by a time: designed, `contract/the-triggers.md`) | a published flow opens at an address |
+| 5. Gateway and hosting (done) | addresses served by atoms; flows run by Atom, each file in a process of its own; triggers. In three parts: the gateway (hosts, addresses, the files of a version, redirects: built, `contract/the-gateway.md`), running a flow at an address (built, `contract/the-flows-atom-runs.md`), triggers (a flow run by a time: built, `contract/the-triggers.md`) | a published flow opens at an address |
 | 6. Orchestration | a run of a flow, where it waits and the signal it got, as atoms; what changed, kept by the store, and with it a flow run by a change | a run goes on after a restart |
 | 7. Interface | a shell; the rest is small applications made with Flownet | |
 

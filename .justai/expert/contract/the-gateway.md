@@ -16,7 +16,7 @@ summary: |
   and serves no more than who last wrote it may get. Rules GW1 to GW16, the first of the
   three parts of step 5, built: a page packed for npm, published into the registry, opens in
   a browser at an address. Of the two parts after it, running a flow at an address
-  (`the-flows-atom-runs.md`) is built too, and triggers are designed (`the-triggers.md`).
+  (`the-flows-atom-runs.md`) and triggers (`the-triggers.md`) are built too.
 
 queries:
   # Questions
@@ -346,7 +346,7 @@ store (`open-questions.md`): a host cannot be made there (its type is not there,
 
 ## The two parts of step 5 after this one
 
-Running a flow is in `the-flows-atom-runs.md`, and built; triggers are in `the-triggers.md`, designed and not built. What was
+Running a flow is in `the-flows-atom-runs.md` and triggers are in `the-triggers.md`, both built. What was
 decided here, because this part is shaped by it:
 
 | Part | Decided so far |

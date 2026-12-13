@@ -1820,3 +1820,97 @@ atoms:
     dependsOn:
       - '8'
     deferredDependsOn: []
+  - id: '162'
+    parent_id: '2'
+    doc:
+      name: triggers
+      type: atom.type
+      system: true
+    config:
+      validations:
+        - type: type
+          childs:
+            - name: trigger
+        - type: count
+          count: 1
+          scope: global
+    urn: type/triggers
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '163'
+    parent_id: '2'
+    doc:
+      name: trigger
+      type: atom.type
+      system: true
+    config:
+      validations:
+        - type: type
+          childs: []
+          parents:
+            - name: triggers
+        - type: count
+          count: 1000
+          scope: global
+    urn: type/trigger
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '164'
+    parent_id: '2'
+    doc:
+      name: trigger.firing
+      type: atom.type
+      system: true
+    config: null
+    urn: type/trigger.firing
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '165'
+    parent_id: null
+    doc:
+      name: triggers
+      type: triggers
+    config: null
+    urn: triggers
+    dependsOn: []
+    deferredDependsOn: []
+  - id: '166'
+    parent_id: '1'
+    doc:
+      name: firings
+      type: atom.folder
+      system: true
+    config: null
+    urn: firings
+    dependsOn:
+      - '1'
+    deferredDependsOn: []
+  - id: '167'
+    parent_id: '3'
+    doc:
+      name: '165'
+      type: atom.rbac
+      system: true
+    config: null
+    urn: rbac/triggers
+    dependsOn:
+      - '3'
+      - '165'
+    deferredDependsOn: []
+  - id: '168'
+    parent_id: '167'
+    doc:
+      name: '75'
+      type: atom.rbac.group
+      system: true
+      role_id: '18'
+    config: null
+    urn: null
+    dependsOn:
+      - '167'
+      - '75'
+      - '18'
+    deferredDependsOn: []

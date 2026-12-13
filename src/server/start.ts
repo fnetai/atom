@@ -24,8 +24,11 @@ import type { Gateway } from "./gateway/written";
 import { hostingOf } from "./gateway/answers";
 import { gatewayRoutes } from "./gateway/routes";
 import { LOOK_MS, openFlows, READY_MS, type Flows } from "./flows/pool";
+import { FLOW_SECONDS_AT_MOST } from "./settings";
 import { flowRoutes } from "./flows/routes";
 import { stillRuns } from "./gateway/flow";
+import { openFires, type Fires } from "./triggers/fire";
+import { triggerRoutes } from "./triggers/routes";
 import { proven } from "./yours/proof";
 import { AT_ONCE, KEEP_MINUTES, openUnpacked, type Unpacked } from "./gateway/unpacked";
 
@@ -49,6 +52,8 @@ export interface Started extends Serving {
   unpacked: Unpacked;
   /** F5: the processes of the flows Atom runs, for tests to look at. */
   flows: Flows;
+  /** TR5: the firing of triggers, for tests to read and to look with. */
+  fires: Fires;
 }
 
 /**
@@ -62,6 +67,8 @@ export interface StartOptions extends ServeOptions {
   askedOnHost?: (req: Request) => Asker;
   /** For tests: the time as the flows' processes are held to it (F6, F11), how long one has to load, and how often Atom looks at them (F6). */
   flows?: { now?: () => number; readyMs?: number; lookMs?: number };
+  /** For tests: how often the triggers are read and looked at (TR5); none: by hand. */
+  fires?: { readMs?: number; lookMs?: number };
   /** A38: whether Atom's output is a terminal, where the setup code is said; its own stdout's when not said. */
   terminal?: boolean;
 }
@@ -126,6 +133,8 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       yourRoutes(gate),
       registryRoutes(kernel, asking, archives, (req, asker) => guarded(gate, req, asker)),
       gatewayRoutes(kernel, asking, unpacked, flows),
+      // TR10: the longest a firing may take on any Atom of the store: unpacking and loading its file, and the longest run the settings let (F6, F10, F14).
+      triggerRoutes(kernel, asking, options.flows?.now ?? (() => Date.now()), READY_MS + FLOW_SECONDS_AT_MOST * 1000 + 15_000),
       flowRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
       options.routes ?? {},
     );
@@ -143,6 +152,8 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       clearInterval(looking);
       throw error;
     }
+    // TR13: firing begins when Atom has started; it has no request behind it.
+    const fires = openFires({ kernel, flows, log, now: options.flows?.now ?? (() => Date.now()), readMs: options.fires?.readMs, lookMs: options.fires?.lookMs });
     return {
       ...serving,
       kernel,
@@ -152,7 +163,10 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       archives,
       unpacked,
       flows,
+      fires,
       async stop() {
+        // TR13: no claim is begun after Atom was told to stop, and the store is closed after.
+        fires.stop();
         await serving.stop();
         // F6: when Atom stops, every process is ended.
         clearInterval(looking);

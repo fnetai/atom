@@ -226,5 +226,5 @@ The system atoms have their own upgrade, and it is not about the schema: loading
 seed (S1 to S3). No server does that yet: the seed is loaded into a store once, when a
 server first starts on it (A52), so a store keeps the seed it was started with, and lacks
 what a later seed has (the registry, the folders of its archives, the gateway, the
-permission `flow.run`: each says so in its own document). How a newer seed reaches such a store, and what happens to an atom of
+permission `flow.run`, the triggers: each says so in its own document). How a newer seed reaches such a store, and what happens to an atom of
 the seed that someone changed, is still open (see [Open](open-questions.md)).
