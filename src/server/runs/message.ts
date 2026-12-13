@@ -8,7 +8,7 @@ import { writingAs } from "../asker";
 import type { AskerOf } from "../atoms";
 import { bodyOf, type Guard } from "../changes";
 import { answer, type Handler } from "../serve";
-import type { Runs } from "./open";
+import { isTooLarge, type Runs } from "./open";
 import { digestOf, ID, runOf } from "./places";
 import { DATA_BYTES, docOf, runIn, waits, type Run } from "./said";
 import { opens } from "./who";
@@ -56,7 +56,13 @@ export function message(at: Messaging): Handler {
       if (!waits(run, now) || run.for === undefined || !run.for.includes(said.name)) throw new AtomError("run.not_waiting");
       const { for: _for, until: _until, ...rest } = run;
       const next: Run = { ...rest, state: "owed", leg: run.leg + 1, again: 0, owed: now, message: { name: said.name, ...(said.data === undefined ? {} : { data: said.data }), by: asker.user, at: now } };
-      return { atom: kernel.update(found.run.id, { doc: docOf(next), expecting: found.run.revision }), leg: next.leg };
+      try {
+        return { atom: kernel.update(found.run.id, { doc: docOf(next), expecting: found.run.revision }), leg: next.leg };
+      } catch (error) {
+        // RN6: data nested deeper than a run can hold is no data of a message.
+        if (isTooLarge(error)) throw new AtomError("input.invalid", "a message: data nested deeper than a run can hold");
+        throw error;
+      }
     });
     at.runs.wrote(taken.atom);
     return answer({ run: { id: params.id! }, leg: taken.leg }, 202);

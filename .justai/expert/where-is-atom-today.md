@@ -46,6 +46,7 @@ queries:
   - "Is the record of changes built?"
   - "Can a run of a flow wait for a signal yet?"
   - "Is a run that waits built?"
+  - "Is step 6 of Atom done?"
   - "Is step 2 of Atom done?"
   - "Can I publish a version to Atom yet?"
   - "Is the registry of Atom built?"

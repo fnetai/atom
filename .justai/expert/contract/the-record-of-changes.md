@@ -13,8 +13,8 @@ summary: |
   asked, and a number that orders the changes of a store. A change does not say what the
   atom holds. The record keeps the last hundred thousand changes and forgets the ones
   before; who reads it says the number it read last, and is told when it missed some. It is
-  for who follows a store (a flow run by a change, which is built too; the other Atoms'
-  runs that wait, which are not), and an administrator reads it over HTTP. It is no
+  for who follows a store (the triggers by a change and the runs that wait of every
+  Atom on it), and an administrator reads it over HTTP. It is no
   history of an atom and no audit: whoever may write can make it forget. Rules C1 to C9.
 
 queries:
@@ -89,7 +89,7 @@ store would hear of no change at all. The record says it. Step 6
 | --- | --- |
 | The record of changes | this document: built |
 | A flow run by a change | a trigger that fires when atoms of a place change; it reads the record. Built: `the-triggers-by-a-change.md`, TR15 to TR24 |
-| A run that waits | a run of a flow kept as an atom, which waits for a message or a time and goes on after a restart; Atoms will hear of each other's runs by the record. Built: `the-runs-that-wait.md`, RN1 to RN19 |
+| A run that waits | a run of a flow kept as an atom, which waits for a message or a time and goes on after a restart; Atoms hear of each other's runs by the record. Built: `the-runs-that-wait.md`, RN1 to RN19 |
 
 ```text
 number  kind     atom, where it lies after        by      says more
@@ -121,7 +121,7 @@ which is what an update is given.
 | **A change says what happened to an atom, not what the atom holds.** | A record with the docs in it is a second copy of everything, the secrets of signing in among it, kept where no permission is asked atom by atom. What an atom holds is asked of the atom, by who may read it; its count of changes (R12) says whether it is still as that change left it. |
 | **One operation is one change.** | Removing a folder of a million atoms is one change, which says how many went; the grant lists that go with them (P9) are part of it, and no changes of their own. Moving it is one. The schema of the earlier Atom (`atom-db`) had a history table for eleven days of its git history: before each update of a row a trigger of the database copied the row, its doc included, without who made the change; making and removing wrote nothing; and as a move writes the path of every atom below anew, one move wrote a row for each of them. |
 | **The order is a number of the store, not a time.** | As an atom counts its changes and reads no clock for it (R12). Several Atoms have several clocks; the store gives one order, the one in which the changes held. |
-| **The record forgets, and anyone who may write can make it.** | It is for who follows a store: the other Atoms on it, a flow that is run by a change (the triggers by a change follow it; the other Atoms' runs are the next part). They are to read within a second, and each time to the end. A record that kept everything grows without end on a store that Atom itself writes to all day, and is one more thing an installation has to look after. So it keeps the last hundred thousand. Nothing limits how much a user writes into what is its own: one user changing one atom of its directory again and again wrote 1,800 changes a second into a store in a file on the machine this was designed on (tried on 2026-12-13, without the record), which is the whole record in under a minute. So nothing that has to last is built on what the record remembers: a reader that fell behind is told so, and given nothing in place of what it missed. |
+| **The record forgets, and anyone who may write can make it.** | It is for who follows a store: the other Atoms on it, a flow that is run by a change (the triggers by a change follow it, and in the same following the runs that wait of every Atom). They are to read within a second, and each time to the end. A record that kept everything grows without end on a store that Atom itself writes to all day, and is one more thing an installation has to look after. So it keeps the last hundred thousand. Nothing limits how much a user writes into what is its own: one user changing one atom of its directory again and again wrote 1,800 changes a second into a store in a file on the machine this was designed on (tried on 2026-12-13, without the record), which is the whole record in under a minute. So nothing that has to last is built on what the record remembers: a reader that fell behind is told so, and given nothing in place of what it missed. |
 | **Only the administrators read it.** | A change tells of an atom that may be gone, of which no permission can be asked any more. So it is not answered atom by atom to who may read each: it is answered to who may read everything. |
 
 ## The rules

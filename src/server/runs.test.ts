@@ -11,10 +11,10 @@ import { join } from "node:path";
 import type { Atom, Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import type { Asker, Scope } from "./asker";
-import { answerOf, KEEP_BYTES, RUNS_AT_ONCE, TELL_BYTES } from "./flows/pool";
+import { answerOf, KEEP_BYTES, RUNS_AT_ONCE, TELL_BYTES, type Call, type Flows, type Outcome } from "./flows/pool";
 import { since, newest } from "./record/testing";
 import { archive } from "./registry/files/testing";
-import { AT_A_LOOK } from "./runs/open";
+import { AT_A_LOOK, openRuns } from "./runs/open";
 import { digestOf, ID, runOf } from "./runs/places";
 import { AGAIN_AT_MOST, docOf, KEPT_AT_LEAST_MS, KEPT_OVER_MS, LEGS_AT_MOST, runIn, VALUE_BYTES, type Run } from "./runs/said";
 import type { Log } from "./serve";
@@ -70,6 +70,7 @@ export default class Engine {
         if (step.refuse) throw Object.assign(new Error("secret text"), { status: 409, name: "order.taken" });
         if (step.fail) throw new Error("secret text");
         if (step.long) return "x".repeat(step.long);
+        if (step.nest) return Array.from({ length: step.nest }).reduce(inner => ({ in: inner }), 1);
         if (step.wait) {
           const { in: within, key, ...said } = step.wait;
           return wait({ ...said, ...(within === undefined ? {} : { until: new Date(Date.now() + (params.ahead ?? 0) + within).toISOString() }), ...(key ? { tell: { key: run.key } } : {}) });
@@ -208,6 +209,13 @@ async function waiting(on: Server, legs: unknown[] = [{ wait: { for: "paid", key
   const answer = await run(on, at.path, { legs, ahead, ...more });
   expect([answer.status, answer.body.error]).toEqual([202, undefined]);
   return { id: answer.body.run.id, key: answer.body.tell?.key, at, answer };
+}
+
+/** Waits until something holds, for at most so long: a test goes on when a leg has begun, not after a time it hopes was enough. */
+async function until(holds: () => boolean, ms = 5000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!holds() && Date.now() < end) await Bun.sleep(10);
+  expect(holds()).toBe(true);
 }
 
 let main: Server;
@@ -379,6 +387,58 @@ describe("runs: the run that is kept, and what is answered (RN3, RN4, RN5)", () 
     expect((await run(on, fourth.path, { legs: [{ wait: { for: "a" } }] })).body).toEqual({ error: "run.too_many" });
   });
 
+  test("RN14 of the runs that are over, the one over longest makes room; of two over at one time, the one whose id is first by its bytes; and where that one is gone already, the next that this Atom knows", async () => {
+    const on = await served({ ATOM_RUNS: "20" });
+    const at = await address(on);
+    const over = async (at_: number): Promise<string> => {
+      const made = await run(on, at.path, { ahead, legs: [{ wait: { in: 0 } }, { returns: 1 }] });
+      await on.atom.runs.look();
+      const found = kept(on, made.body.run.id);
+      expect(found.run.state).toBe("returned");
+      on.kernel.update(found.atom.id, { doc: docOf({ ...found.run, over: at_ }) });
+      return made.body.run.id;
+    };
+    const begin = () => run(on, at.path, { legs: [{ wait: { for: "a" } }] });
+    // Two that were over in one moment, two minutes ago: the share of two is full.
+    const when = now() - 120_000;
+    const two = [await over(when), await over(when)];
+    await on.atom.runs.look();
+    const [first, second] = [...two].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))) as [string, string];
+    const third = await begin();
+    expect([third.status, (await state(on, first)).status, (await state(on, second)).body.state]).toEqual([202, 404, "returned"]);
+    // Full again, with one over; and one that this Atom knows as over longest is gone from the store already.
+    on.kernel.remove(kept(on, second).atom.id);
+    const late = await over(now() - 90_000);
+    await on.atom.runs.look();
+    const stale = kept(on, late);
+    // Removed behind this Atom's back, as another Atom would: put back as over longer ago, and known so, then gone.
+    const older = on.kernel.update(stale.atom.id, { doc: docOf({ ...stale.run, over: now() - 100_000 }) });
+    await on.atom.runs.look();
+    expect(on.atom.runs.known()).toBe(2);
+    expect(older.revision).toBeGreaterThan(stale.atom.revision);
+    const fourth = await begin();
+    expect([fourth.status, (await state(on, late)).status, (await state(on, third.body.run.id)).body.state]).toEqual([202, 404, "waiting"]);
+    // None is over now: one more cannot be kept.
+    expect((await begin()).status).toBe(507);
+  });
+
+  test("RN5 TR9 a firing whose run cannot be kept has failed, and says so in the trigger's record", async () => {
+    const on = await served({ ATOM_RUNS: "1" });
+    const to = notes();
+    const made = await ask(on, "POST", A, { as: on.root, body: { parent_id: on.kernel.byUrn("triggers")!.id, doc: { name: "each", type: "trigger", every: 60, runs: { of: SHOP, flow: "steps", params: { to, legs: [{ wait: { for: "never" } }] } } } } });
+    on.atom.fires.read();
+    const record = () => on.kernel.child(on.kernel.byUrn("firings")!.id, made.body.id)!.doc;
+    ahead += 61_000;
+    await on.atom.fires.look();
+    expect(record()).toMatchObject({ came: "waiting", run: noted(to)[0].run.id });
+    // The next time that is due fires again, a run of its own: there are so many, and it cannot be kept.
+    ahead += 60_000;
+    await on.atom.fires.look();
+    expect(noted(to)).toHaveLength(2);
+    expect([record().came, record().run]).toEqual(["failed", undefined]);
+    expect(runOf(on.kernel, noted(to)[1].run.id)).toBeNull();
+  });
+
   test("RN5 a run that is too long, a store without runs, and an address that went while the leg ran: 502 flow.failed", async () => {
     const on = await served();
     const at = await address(on);
@@ -388,9 +448,21 @@ describe("runs: the run that is kept, and what is answered (RN3, RN4, RN5)", () 
     const keeping = { first, source: at.id, how: "address" as const, ran: { digest: "d", version: "1.0.0", file: FILE, flow: "steps", entry: found.id }, scope: "@acme", params: {}, by: on.guest, still: () => true };
     expect(on.atom.runs.keep({ ...keeping, request: { method: "POST", path: [], query: { q: "x".repeat(256 * 1024) } } }, { for: ["a"] })).toBe("long");
     expect(on.atom.runs.keep({ ...keeping, request: { method: "POST", path: [], query: {} }, still: () => false }, { for: ["a"] })).toBe("gone");
+    // R13: params nested as deep as a body may be: with what a run holds around them, deeper than an atom holds.
+    const deep = (levels: number): unknown => Array.from({ length: levels }).reduce<unknown>(inner => ({ in: inner }), 1);
+    const nested = await run(on, at.path, { legs: [{ wait: { for: "a" } }], deep: deep(70) });
+    expect([nested.status, nested.body]).toEqual([502, { error: "flow.failed" }]);
+    // RN6: and data of a message nested so deep is no data; RN12: a value nested so deep is a failure of the leg.
+    const sent = await waiting(on, [{ wait: { for: "paid", key: true } }, { nest: 70 }]);
+    expect((await tell(on, sent.id, { name: "paid", key: sent.key, data: deep(70) })).body.error).toBe("input.invalid");
+    expect((await tell(on, sent.id, { name: "paid", key: sent.key, data: deep(5) })).status).toBe(202);
+    lines.length = 0;
+    await on.atom.runs.look();
+    expect([(await state(on, sent.id)).body.state, lines]).toEqual(["failed", []]);
     // The address is removed while its leg is on its way.
-    const going = run(on, at.path, { legs: [{ ms: 400, wait: { for: "a" } }] });
-    await Bun.sleep(150);
+    const begun = notes();
+    const going = run(on, at.path, { to: begun, legs: [{ ms: 800, wait: { for: "a" } }] });
+    await until(() => noted(begun).length === 1);
     expect((await ask(on, "DELETE", `${A}/${at.id}`, { as: on.root })).status).toBe(200);
     expect([(await going).status, (await going).body]).toEqual([502, { error: "flow.failed" }]);
     // RN19: a store that has no `runs` keeps none: a leg that waits has failed, and a request about a run is 404.
@@ -419,7 +491,14 @@ describe("runs: what ends a wait (RN6, RN7, RN8)", () => {
     // C3: the message is written in the sender's name, with who sent it and when.
     expect(since(on.kernel, before).map(change => change.by)).toEqual([on.guest]);
     expect(kept(on, made.id).run.message).toMatchObject({ name: "paid", data: { amount: 5 }, by: on.guest });
+    const sent = newest(on.kernel);
     await on.atom.runs.look();
+    // C3: the claim of the leg and what it came to are written by nobody.
+    const its = kept(on, made.id).atom.id;
+    expect(since(on.kernel, sent).filter(change => change.id === its).map(change => [change.kind, change.type, change.by])).toEqual([
+      ["updated", "run", null],
+      ["updated", "run", null],
+    ]);
     const [one, two] = noted(to);
     expect(two.run).toEqual({ id: made.id, key: two.run.key, leg: 2, again: 0, kept: { cart: [1, 2] }, message: { name: "paid", data: { amount: 5 } } });
     // Each leg has a key of its own, and every leg the params and the request of the first.
@@ -481,6 +560,9 @@ describe("runs: what ends a wait (RN6, RN7, RN8)", () => {
     const to = notes();
     const made = await waiting(on, [{ wait: { for: "paid", in: 60_000, key: true, keep: "k" } }, { wait: { in: 0 } }, { returns: 3 }], { to });
     expect((await state(on, made.id)).body).toMatchObject({ state: "waiting", leg: 1, waits: { for: ["paid"], until: expect.any(String) } });
+    // A run that waits for a time alone takes no message.
+    const alone = await waiting(on, [{ wait: { in: 60_000, key: true } }]);
+    expect((await tell(on, alone.id, { name: "paid", key: alone.key })).body).toEqual({ error: "run.not_waiting" });
     await on.atom.runs.look();
     expect(noted(to)).toHaveLength(1);
     ahead += 61_000;
@@ -499,10 +581,10 @@ describe("runs: what ends a wait (RN6, RN7, RN8)", () => {
   test("RN7 a key is the run's from its leg's claim: a message that comes before the leg has waited is 409, and the key sends once the leg waits", async () => {
     const on = await mainOf();
     const to = notes();
-    const made = await waiting(on, [{ wait: { for: "go", key: true } }, { ms: 500, wait: { for: "paid" } }, {}], { to });
+    const made = await waiting(on, [{ wait: { for: "go", key: true } }, { ms: 1000, wait: { for: "paid" } }, {}], { to });
     await tell(on, made.id, { name: "go", key: made.key });
     const looked = on.atom.runs.look();
-    await Bun.sleep(200);
+    await until(() => noted(to).length === 2);
     // Leg 2 is on its way, and has handed out its key.
     const key = noted(to)[1].run.key;
     expect((await state(on, made.id)).body).toMatchObject({ state: "running", leg: 2 });
@@ -545,6 +627,10 @@ describe("runs: begun by a trigger (RN4, RN7)", () => {
     expect((await tell(on, run, { name: "approved", key })).status).toBe(404);
     expect((await tell(on, run, { name: "approved", key }, { as: on.root, token: { permissions: ["address.open"] } })).status).toBe(404);
     expect((await state(on, run, { as: on.root, token: { permissions: ["flow.run"] } })).body.state).toBe("waiting");
+    // A33: a token that names atoms has to reach the trigger.
+    expect((await state(on, run, { as: on.root, token: { permissions: ["flow.run"], atoms: [on.runs] } })).status).toBe(404);
+    expect((await tell(on, run, { name: "approved", key }, { as: on.root, token: { permissions: ["flow.run"], atoms: [on.host] } })).status).toBe(404);
+    expect((await state(on, run, { as: on.root, token: { permissions: ["flow.run"], atoms: [id] } })).body.state).toBe("waiting");
     expect((await tell(on, run, { name: "approved", key }, { as: on.root })).status).toBe(202);
     await on.atom.runs.look();
     // Every leg is given the trigger of the first, and nothing more is written to the trigger's record.
@@ -613,8 +699,7 @@ describe("runs: the next leg (RN9 to RN12)", () => {
     const made = await waiting(first, [{ wait: { for: "go", key: true } }, { ms: 1500, returns: "late" }], { to });
     await tell(first, made.id, { name: "go", key: made.key });
     const going = first.atom.runs.look();
-    await Bun.sleep(300);
-    expect(noted(to)).toHaveLength(2);
+    await until(() => noted(to).length === 2);
     // Longer than a leg may be on its way: its own Atom does not take it for lost.
     ahead += LONGEST + 1000;
     await Promise.race([first.atom.runs.look(), Bun.sleep(200)]);
@@ -696,8 +781,9 @@ describe("runs: the next leg (RN9 to RN12)", () => {
     const made = await waiting(on, [{ wait: { for: "go", key: true } }, { returns: "ran" }], { to });
     await tell(on, made.id, { name: "go", key: made.key });
     const slow = await address(on);
-    const held = Array.from({ length: RUNS_AT_ONCE }, () => run(on, slow.path, { legs: [{ ms: 700 }] }));
-    await Bun.sleep(200);
+    const busy = notes();
+    const held = Array.from({ length: RUNS_AT_ONCE }, () => run(on, slow.path, { to: busy, legs: [{ ms: 1200 }] }));
+    await until(() => noted(busy).length === RUNS_AT_ONCE);
     const before = kept(on, made.id).atom.revision;
     const changes = newest(on.kernel);
     await on.atom.runs.look();
@@ -705,6 +791,114 @@ describe("runs: the next leg (RN9 to RN12)", () => {
     await Promise.all(held);
     await on.atom.runs.look();
     expect((await state(on, made.id)).body).toMatchObject({ state: "returned", value: "ran" });
+  });
+});
+
+describe("runs: a leg that could not be run after its claim (RN12)", () => {
+  test("RN12 RN1 a leg that was claimed and could not be run is owed again, tried no sooner than a second later, and that is no leg lost: again is as it was", async () => {
+    const on = await served();
+    const made = await waiting(on, [{ wait: { in: 0 } }, {}]);
+    // An Atom of its own on that store, whose processes have a place at the claim and then cannot run the leg.
+    const asked: unknown[] = [];
+    let outcome: Outcome = { kind: "files.busy", retry: "1" };
+    const flows = { take: () => ({ back() {}, run: async (call: Call) => (asked.push(call.run), outcome) }) } as unknown as Flows;
+    const other = openRuns({ kernel: on.kernel, flows, log, now, most: 10_000, days: 30, longest: LONGEST, follow: () => {}, lookMs: 3_600_000 });
+    try {
+      on.kernel.reading(() => other.heard.anew());
+      const before = kept(on, made.id).atom.revision;
+      await other.look();
+      const { atom, run } = kept(on, made.id);
+      expect(asked).toEqual([{ id: made.id, key: expect.any(String), leg: 2, again: 0 }]);
+      expect([run.state, run.leg, run.again, run.on, run.tried !== undefined, atom.revision]).toEqual(["owed", 2, 0, undefined, true, before + 2]);
+      expect((await state(on, made.id)).body).toMatchObject({ state: "owed", leg: 2 });
+      // Not within the second.
+      await other.look();
+      expect(asked).toHaveLength(1);
+      ahead += 1000;
+      outcome = { kind: "value", text: '"ran"' };
+      await other.look();
+      expect(asked[1]).toEqual({ id: made.id, key: expect.any(String), leg: 2, again: 0 });
+      expect((await state(on, made.id)).body).toMatchObject({ state: "returned", leg: 2, value: "ran" });
+    } finally {
+      other.stop();
+    }
+  });
+});
+
+describe("runs: several Atoms and one run (RN9, RN11, RN12)", () => {
+  /** An Atom of its own on a server's store, whose processes are stood in for: each leg is ended by the test. */
+  function standIn(on: Server, takes: "place" | "gone" = "place") {
+    const legs: { call: Call; end(outcome: Outcome): void }[] = [];
+    const count = { taken: 0, back: 0 };
+    const flows = {
+      take: () => {
+        if (takes === "gone") return { kind: "gone" };
+        count.taken++;
+        return { back: () => void count.back++, run: (call: Call) => new Promise<Outcome>(end => legs.push({ call, end })) };
+      },
+    } as unknown as Flows;
+    const runs = openRuns({ kernel: on.kernel, flows, log, now, most: 10_000, days: 30, longest: LONGEST, follow: () => {}, lookMs: 3_600_000 });
+    on.kernel.reading(() => runs.heard.anew());
+    return { runs, legs, count };
+  }
+
+  test("RN11 RN12 a leg that ends after it was taken for lost writes nothing: what the leg begun again came to stays", async () => {
+    const on = await served();
+    const made = await waiting(on, [{ wait: { in: 0 } }, {}]);
+    const first = standIn(on);
+    const second = standIn(on);
+    try {
+      const going = first.runs.look();
+      expect(first.legs).toHaveLength(1);
+      // Longer than a leg may be on its way: another Atom takes it for lost, begins it again, and its leg returns.
+      ahead += LONGEST + 1000;
+      on.kernel.reading(() => second.runs.heard.anew());
+      const again = second.runs.look();
+      expect(second.legs.map(leg => leg.call.run.again)).toEqual([1]);
+      second.legs[0]!.end({ kind: "value", text: '"second"' });
+      await again;
+      expect((await state(on, made.id)).body).toMatchObject({ state: "returned", value: "second" });
+      // The first leg ends at last: its write expects the run as its own claim left it, and is refused.
+      const before = kept(on, made.id).atom.revision;
+      first.legs[0]!.end({ kind: "value", text: '"first"' });
+      await going;
+      expect([kept(on, made.id).atom.revision, (await state(on, made.id)).body.value]).toEqual([before, "second"]);
+    } finally {
+      first.runs.stop();
+      second.runs.stop();
+    }
+  });
+
+  test("RN9 a place that was taken is given back where the claim did not hold", async () => {
+    const on = await served();
+    const made = await waiting(on, [{ wait: { in: 0 } }, {}]);
+    const first = standIn(on);
+    const second = standIn(on);
+    try {
+      const going = first.runs.look();
+      // The second Atom has not heard that the leg was claimed: it takes a place, asks the store, and gives the place back.
+      await second.runs.look();
+      expect([first.count, second.count, second.legs.length]).toEqual([{ taken: 1, back: 0 }, { taken: 1, back: 1 }, 0]);
+      expect(kept(on, made.id).run).toMatchObject({ state: "running", leg: 2, again: 0 });
+      first.legs[0]!.end({ kind: "nothing" });
+      await going;
+    } finally {
+      first.runs.stop();
+      second.runs.stop();
+    }
+  });
+
+  test("RN9 RN10 where the processes say that a run may not go on and the store says that it may, the leg is owed again and nothing is left on its way", async () => {
+    const on = await served();
+    const made = await waiting(on, [{ wait: { in: 0 } }, {}]);
+    const other = standIn(on, "gone");
+    try {
+      await other.runs.look();
+      const { run } = kept(on, made.id);
+      expect([run.state, run.leg, run.again, run.on, run.tried !== undefined]).toEqual(["owed", 2, 0, undefined, true]);
+    } finally {
+      other.runs.stop();
+    }
   });
 });
 

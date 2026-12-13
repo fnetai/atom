@@ -100,6 +100,8 @@ class Unkeepable extends Error {
 }
 
 const isRefused = (error: unknown): boolean => error instanceof AtomError && (error.code === "atom.changed" || error.code === "atom.name_taken" || error.code === "atom.not_found");
+/** R13: what an atom cannot hold: longer, or nested deeper, than a doc may be. */
+export const isTooLarge = (error: unknown): boolean => error instanceof AtomError && error.code === "atom.too_large";
 /** Since when a leg is owed: those not tried yet come before those that were. */
 const since = (one: Known): number => one.tried ?? one.owed ?? one.until ?? 0;
 
@@ -206,6 +208,8 @@ export function openRuns(at: RunsAt): Runs {
       }, keeping.by ?? undefined);
     } catch (error) {
       if (error instanceof Unkeepable) return error.why;
+      // RN5, RN17: what the run would hold is more than an atom holds (params nested as deep as a doc may be, with what is kept): it cannot be kept.
+      if (isTooLarge(error)) return "long";
       throw error;
     }
     for (const atom of removed) memory.forget(atom);
@@ -328,8 +332,15 @@ export function openRuns(at: RunsAt): Runs {
         next = owedAgain(run, now);
         break;
     }
+    const write = (as: Run): void => memory.put(kernel.update(atom.id, { doc: docOf(as), expecting: atom.revision }));
     try {
-      memory.put(kernel.update(atom.id, { doc: docOf(next), expecting: atom.revision }));
+      try {
+        write(next);
+      } catch (error) {
+        if (!isTooLarge(error)) throw error;
+        // RN12: what it kept or returned is nested deeper than an atom holds: as a value that JSON cannot write, the run has failed.
+        write(ended(run, "failed", now));
+      }
     } catch (error) {
       // RN11: taken for lost, ended or removed meanwhile: what the leg came to is thrown away.
       if (!isRefused(error)) failed(error);
@@ -371,8 +382,12 @@ export function openRuns(at: RunsAt): Runs {
     finish(claimed.atom, run, claimed.key, outcome);
   }
 
-  /** RN9: a place is taken before the claim, and given back where the claim did not hold; a leg whose file has no place is not claimed, and nothing is written of it. */
-  function begin(one: Known): Promise<void> | null {
+  /**
+   * RN9: a place is taken before the claim, and given back where the claim did not hold; a leg whose file has no place is not
+   * claimed, and nothing is written of it (`null`). Else the store was asked: the leg that was claimed, on its way; or `"seen"`,
+   * where none was.
+   */
+  function begin(one: Known): Promise<void> | "seen" | null {
     // RN11: a leg lost for the last time is not begun: saying so needs no place.
     const last = one.state === "running" && one.again >= AGAIN_AT_MOST;
     const taken = last ? null : at.flows.take(askedOf(one));
@@ -385,18 +400,18 @@ export function openRuns(at: RunsAt): Runs {
     } catch (error) {
       place?.back();
       // Another Atom wrote the run meanwhile: nothing is run.
-      if (isRefused(error)) return null;
+      if (isRefused(error)) return "seen";
       throw error;
     }
     held(seen);
     if (seen === null || seen.kind !== "claimed") {
       place?.back();
-      return null;
+      return "seen";
     }
     if (place === null) {
       // It may go on after all, and has no place: owed again.
       finish(seen.atom, seen.run, seen.key, { kind: "busy" });
-      return null;
+      return "seen";
     }
     mine.add(one.id);
     return run(seen, place);
@@ -478,7 +493,10 @@ export function openRuns(at: RunsAt): Runs {
       try {
         const folder = runsOf(kernel);
         // RN19: a store without `runs` keeps none, and nothing is looked after.
-        if (folder === null) return;
+        if (folder === null) {
+          memory.clear();
+          return;
+        }
         at.follow();
         const now = at.now();
         const all = memory.all();
@@ -488,15 +506,17 @@ export function openRuns(at: RunsAt): Runs {
           if (begun >= AT_A_LOOK) break;
           const leg = begin(one);
           if (leg === null) continue;
-          legs.push(leg);
+          if (leg !== "seen") legs.push(leg);
           begun++;
         }
-        // RN11: the legs that were lost.
+        // RN11: the legs that were lost: counted as the owed ones are, so that those whose file has no place hold back no others.
         let lost = 0;
         for (const one of all.filter(one => one.state === "running" && !mine.has(one.id) && one.on !== undefined && now - one.on > at.longest)) {
-          if (lost++ >= AT_A_LOOK) break;
+          if (lost >= AT_A_LOOK) break;
           const leg = begin(one);
-          if (leg !== null) legs.push(leg);
+          if (leg === null) continue;
+          if (leg !== "seen") legs.push(leg);
+          lost++;
         }
         // RN13: the runs past their end. RN14: those that were over for a week.
         for (const one of all.filter(one => !isOver(one.state) && one.ends <= now).slice(0, AT_A_LOOK)) tend(one.id);
