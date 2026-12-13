@@ -250,8 +250,9 @@ function appView(main) {
     if (event.source !== iframe.contentWindow || event.origin !== "null" || event.data?.atom !== "frame" || event.ports.length !== 1) return;
     window.removeEventListener("message", ready);
     const [port] = event.ports;
+    // The port is closed once the frame page says it took the props: closed at once, a browser may drop what was sent on it.
+    port.onmessage = () => port.close();
     port.postMessage({ atom: { id: atom.id, type: atom.type }, token, api: location.origin });
-    port.close();
   };
   window.addEventListener("message", ready);
   main.append(el("div", { class: "appview" }, band, iframe));

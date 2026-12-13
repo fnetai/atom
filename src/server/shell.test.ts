@@ -37,7 +37,7 @@ describe("the shell (SH1, SH3, SH4)", () => {
       const answer = await get(path);
       expect([path, answer.status, await answer.json()]).toEqual([path, 404, { error: "path.unknown" }]);
     }
-    expect((await (await get("/health")).json()).up).toBe(true);
+    expect(((await (await get("/health")).json()) as { up: boolean }).up).toBe(true);
     // Another method: 405, with what is let.
     const posted = await get("/files", "POST");
     expect([posted.status, posted.headers.get("allow")]).toEqual([405, "GET, HEAD"]);

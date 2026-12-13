@@ -49,8 +49,8 @@ export interface ServeOptions {
   shell?: (req: Request, path: string) => Response | null;
 }
 
-/** SH8: the paths under an app's frame, which a page of no origin reaches without a token. */
-const FRAME_PATH = /^\/api\/v1\/apps\/[^/]+\/frames\//;
+/** SH8, SH11: the paths under an app's frame, and the frame page's own script, which a page of no origin reaches without a token. */
+const FRAME_PATH = /^\/api\/v1\/apps\/([^/]+\/frames\/|frame\.js$)/;
 
 /** GW3: what answers the requests that come under a name which is not Atom's own. */
 export interface Hosting {

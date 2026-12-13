@@ -242,12 +242,15 @@ describe("apps: opening an atom in an app (SH8 to SH11, SH13, SH14)", () => {
     expect([page.headers.get("access-control-allow-origin"), page.headers.get("referrer-policy")]).toEqual(["*", "no-referrer"]);
     expect(text).toContain('src="/api/v1/apps/frame.js"');
     expect(text).toContain(`data-entry="${ENTRY}"`);
+    // The script after the element it draws in, so that it finds it where it runs.
+    expect(text.indexOf('id="atom-app"')).toBeLessThan(text.indexOf("/api/v1/apps/frame.js"));
     // The module, from a page of no origin, without a token.
     const module = await fetch(`http://127.0.0.1:${atom.port}${frame}${ENTRY}`, { headers: { host: `localhost:${atom.port}`, origin: "null" } });
     expect([module.status, module.headers.get("access-control-allow-origin"), await module.text()]).toEqual([200, "*", MODULE]);
     expect((await fetch(`http://127.0.0.1:${atom.port}${frame}no/such.js`, { headers: { host: `localhost:${atom.port}` } })).status).toBe(404);
     expect((await fetch(`http://127.0.0.1:${atom.port}/api/v1/apps/${id}/frames/AAAAAAAAAAAAAAAAAAAAAA/`, { headers: { host: `localhost:${atom.port}` } })).status).toBe(404);
-    const script = await fetch(`http://127.0.0.1:${atom.port}/api/v1/apps/frame.js`, { headers: { host: `localhost:${atom.port}` } });
+    // Asked by a page of no origin, as a sandboxed frame asks it.
+    const script = await fetch(`http://127.0.0.1:${atom.port}/api/v1/apps/frame.js`, { headers: { host: `localhost:${atom.port}`, origin: "null" } });
     expect([script.status, script.headers.get("content-type")]).toEqual([200, "text/javascript; charset=utf-8"]);
     expect(await script.text()).toContain("new MessageChannel()");
   });

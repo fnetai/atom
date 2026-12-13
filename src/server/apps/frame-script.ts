@@ -14,6 +14,8 @@ export const FRAME_SCRIPT_TEXT = `// SH11: Atom's frame page's own script. It ru
   let ran = null;
   channel.port1.onmessage = async event => {
     channel.port1.onmessage = null;
+    // Taken: the shell closes its end, and this one is closed with it.
+    channel.port1.postMessage("taken");
     channel.port1.close();
     const props = event.data;
     const module = await import(new URL(entry, location.href).href);

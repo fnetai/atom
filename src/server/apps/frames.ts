@@ -42,12 +42,13 @@ const escaped = (text: string): string => text.replace(/[&<>"']/g, c => `&#${c.c
 
 /** The frame page: Atom's script, told the app's entry, and the element the app draws in. */
 function page(entry: string): string {
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><script src="${FRAME_SCRIPT}" data-entry="${escaped(entry)}"></script></head><body style="margin:0"><div id="atom-app"></div></body></html>`;
+  // The script after the element it draws in: run where it is, it finds it there.
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"></head><body style="margin:0"><div id="atom-app"></div><script src="${FRAME_SCRIPT}" data-entry="${escaped(entry)}"></script></body></html>`;
 }
 
 /** SH11: `GET /api/v1/apps/frame.js`: Atom's own script for the frame, the same for every app. */
 export function frameScript(): Response {
-  return new Response(script, { headers: { "Content-Type": "text/javascript; charset=utf-8", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache" } });
+  return new Response(script, { headers: { "Content-Type": "text/javascript; charset=utf-8", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*" } });
 }
 
 /** SH8, SH9: what a path under a frame's address answers; null where the path is none of a frame's. */
