@@ -149,7 +149,7 @@ Beside these, with no fixed place in the order yet:
 | --- | --- | --- |
 | Export and import of everything | all atoms out of a store and into another | ST8 |
 | The PostgreSQL store | several Atoms as a cluster in a cloud | ST9 |
-| The first release | a version number, and Atom given as the one program it is built as (SH21), not as its code: one for each system and processor (macOS and Linux, x64 and arm64), with its checksum, and signed where the system asks for it | SH21 |
+| The first release | a version number; decided: Atom is to be given as the one program it is built as (SH21), not as its code, one for each system and processor (macOS and Linux, x64 and arm64), with its checksum, and signed where the system asks for it | |
 
 The same measurements are taken at the end of each step; their numbers are in
 `how-is-the-kernel-made.md` ("How fast").

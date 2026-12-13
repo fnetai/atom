@@ -27,6 +27,7 @@ queries:
   - "How do I build Atom as one program?"
   - "bun build --compile atom executable"
   - "Can Atom run without Bun installed?"
+  - "single binary standalone executable"
   - "How do I publish a version into Atom?"
   - "How do I try Atom on my machine with a token?"
   - "bun try/local.ts"
@@ -163,7 +164,7 @@ queries:
 # How do I start Atom?
 
 ```sh
-ATOM_STORE=./atom.db bun run start      # bun src/server/main.ts
+ATOM_STORE=./atom.db bun run start      # bun --no-env-file src/server/main.ts
 ```
 
 Atom says where it listens and which address to open (`http://localhost:4280`). A store in
@@ -173,16 +174,27 @@ and `SIGTERM`, after the requests it is answering.
 ## Atom as one program
 
 ```sh
-bun run build                           # bun build --compile src/server/main.ts --outfile atom
+bun run build                           # bun build --compile, reading nothing of where it starts
 ATOM_STORE=./atom.db ./atom
 ```
 
 `atom` is one file, about 90 MB, for the system and processor it was built on (Bun's
 `--target` builds it for another). It needs nothing of the repository and no Bun installed:
 the seed and the shell are inside it, and it starts the processes of flows as itself
-(SH21 in `contract/the-shell-and-its-apps.md`). It is set as `bun run start` is. The file
-is not kept in the repository (`.gitignore`). A release of Atom is given as this program, one for each
-system and processor; so what Atom reads when it runs is inside it, never beside its code.
+(SH21 in `contract/the-shell-and-its-apps.md`). It is set as `bun run start` is, by its
+environment alone: a `.env` or `bunfig.toml` in the folder it starts in is not read, and
+`BUN_BE_BUN` or `BUN_OPTIONS` left in the environment act on it, so start it with its own.
+A running Atom starts the processes of its flows from the file it was started from: after
+`atom` is replaced by another version, start Atom again.
+
+`--target` builds it for another system: `bun-linux-x64`, `bun-linux-arm64` (and their
+`-musl` builds for Alpine), `bun-darwin-x64`, `bun-darwin-arm64`. Building for another
+system than the one it runs on downloads that system's Bun, unless
+`--compile-executable-path` names one. A program built on macOS is signed only for that
+machine (ad hoc): one given to others needs a Developer ID signature and notarization.
+Only the Linux x64 and macOS arm64 programs are built and run by the tests (CI). The file
+is not kept in the repository (`.gitignore`). It is decided that a release of Atom is to be given as this
+program, one for each system and processor; so what Atom reads when it runs is inside it, never beside its code.
 
 ## What happens when it starts
 

@@ -1,4 +1,4 @@
-// `bun src/server/main.ts`: Atom as a server, set by its environment (A47). See
+// `bun --no-env-file src/server/main.ts`, or the program `bun run build` makes (SH21): Atom as a server, set by its environment (A47). See
 // .justai/expert/how-do-i-start-atom.md.
 
 import { AtomError } from "../../contract/model";

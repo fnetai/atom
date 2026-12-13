@@ -153,7 +153,7 @@ before an app does it for them, for a **place**: an atom and what lies below it.
 
 | Rule | |
 | --- | --- |
-| SH21 | **Atom built as one program starts with nothing beside it.** `bun run build` makes one file, `atom`, of Atom (`bun build --compile`). Started in any folder, it needs nothing of the repository and no Bun installed: the seed (A52) and the shell's page, stylesheet, script, mark and icons (SH3) are inside it, taken in when it is built, and a flow's process (F5), which Atom starts as `bun`, is the program itself, made to start as `bun` by `BUN_BE_BUN`. It is set as `bun src/server/main.ts` is, by its environment (A47). |
+| SH21 | **Atom built as one program starts with nothing beside it.** `bun run build` makes one file, `atom`, of Atom (`bun build --compile`). Started in any folder, it needs nothing of the repository and no Bun installed: the seed (A52) and the shell's page, stylesheet, script, mark and icons (SH1) are inside it, taken in when it is built, and a flow's process (F5), which Atom starts as `bun`, is the program itself, made to start as `bun` by `BUN_BE_BUN`. It is set as `bun src/server/main.ts` is, by its environment (A47), and by nothing of the folder it starts in: it reads no `.env`, `bunfig.toml`, `tsconfig.json` or `package.json` there, which a program Bun builds reads unless it is built not to, so that whoever may write into that folder can neither set Atom nor run code in it. `bun run start` reads no `.env` either (`--no-env-file`). |
 
 ## What an app has to know
 
@@ -219,7 +219,7 @@ users have signed in, which a home cloud keeps few.
 | SH10 | twelve hours; a hundred app tokens, the oldest ending; the same app on the same atom ends the token before |
 | SH13 | consent asked again when the mark is said again with more |
 | SH15, SH16 | the user's choice first; its refusals; the user's own taking back; a consent whose place is gone; taking the app back, or its version, ends its token and its frame and forgets every choice and consent; the user's ways show none of it; `frame/` refused as a urn |
-| SH21 | the program built, started in an empty folder with nothing of the repository's environment: the seed loaded, `/health`, the shell and each of its files answered; the program started as a flow's process is, as `bun`, running a file it is given |
+| SH21 | the program built, started in a folder that holds only a `.env` that would stop it and a `bunfig.toml` that would run a file of the folder before it, with nothing of the repository's environment, no `bun` on its path among it: neither read; the seed loaded, `/health`, the shell and each of its files answered; the program started as a flow's process is, as `bun`, running a file it is given; a version published to it, let run and given an address, asked as a visitor asks: its flow answers from a process that is the program |
 
 Tried in a browser on 2026-12-13 (a Chrome with no window, driven over its debugging
 protocol, against a try Atom): signed in through the shell, went through Files to a folder,
