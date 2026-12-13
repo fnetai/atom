@@ -7,7 +7,7 @@ import { guardOf } from "../secrets";
 import { answer, type Handler } from "../serve";
 import { endSession, sessionOf, used } from "../store/sessions";
 import { endToken, tokenOf } from "../store/tokens";
-import { appTokenStands } from "../apps/tokens";
+import { appTokenStands, forget } from "../apps/tokens";
 import { cookieOf, type Gate, overPlainHttp } from "./gate";
 
 /**
@@ -55,7 +55,9 @@ function bearer(gate: Gate, text: string): Asker {
   }
   // SH10, SH16: an app's token stands while its session is on and its app is an app.
   if (typeof found.token.doc.app === "string" && !kernel.reading(() => appTokenStands(kernel, found.token))) {
-    kernel.transaction(() => endToken(kernel, found.token, "the app was taken back or the session ended"));
+    // SH10: an app's token that ended is removed, with its frame; none is kept ended.
+    const owner = found.user.id;
+    kernel.transaction(() => forget(kernel, owner, found.token));
     throw new AtomError("token.ended");
   }
   kernel.transaction(() => used(kernel, found.token));

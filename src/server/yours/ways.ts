@@ -26,7 +26,8 @@ export function waysOf(kernel: Kernel, user: Id) {
   if (folder === null) return [];
   return kernel
     .children(folder.id, { limit: 1000 })
-    .atoms.filter(way => way.doc.pending !== true)
+    // The user's apps (the-shell-and-its-apps.md, SH15) lie beside the ways, and are none.
+    .atoms.filter(way => way.doc.pending !== true && !(way.name === "apps" && way.type === "atom.folder"))
     .map(way => {
       const kind = way.type === PASSWORD ? "password" : way.type === TOTP ? "app" : way.type === RECOVERY ? "recovery" : way.type === PASSKEY ? "passkey" : way.type === LINK ? "provider" : way.type;
       return {

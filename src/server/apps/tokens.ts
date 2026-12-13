@@ -8,7 +8,7 @@ import type { Kernel } from "../../kernel/kernel";
 import { digestOf, newProgramToken } from "../secrets";
 import { everyOne, folderOf, iso, SESSION, TOKEN } from "../store/folders";
 import { endedAt, sessionNumbers } from "../store/sessions";
-import { endToken, tokenEndedAt, tokenOf } from "../store/tokens";
+import { tokenEndedAt, tokenOf } from "../store/tokens";
 import { chance } from "../runs/places";
 import { appById } from "./marks";
 
@@ -69,7 +69,7 @@ export function openFor(kernel: Kernel, user: Id, session: string, app: Id, atom
 }
 
 /** An app's token goes, and the frame made with it. */
-function forget(kernel: Kernel, user: Id, token: Atom): void {
+export function forget(kernel: Kernel, user: Id, token: Atom): void {
   for (const frame of everyOne(kernel, "tokens", user, FRAME)) if (frame.doc.token === token.id) kernel.remove(frame.id);
   kernel.remove(token.id);
 }
@@ -80,14 +80,14 @@ export function frameOf(kernel: Kernel, key: string, now = Date.now()): { token:
   const frame = kernel.byUrn(`frame/${digestOf(key)}`);
   if (frame === null || frame.type !== FRAME || typeof frame.doc.token !== "string") return null;
   const token = kernel.get(frame.doc.token);
-  if (token === null || token.type !== TOKEN || tokenEndedAt(token, now) !== null || !appTokenStands(kernel, token)) return null;
+  // A frame lies beside its token, in the user's folder under `tokens`, and is of the token's app.
+  if (token === null || token.type !== TOKEN || token.parent_id !== frame.parent_id || frame.doc.app !== token.doc.app) return null;
+  const folder = frame.parent_id === null ? null : kernel.get(frame.parent_id);
+  if (folder === null || folder.parent_id !== kernel.byUrn("tokens")?.id) return null;
+  if (tokenEndedAt(token, now) !== null || !appTokenStands(kernel, token)) return null;
   return { token, app: frame.doc.app as Id };
 }
 
-/** SH16: an app taken back: every token of it ends, wherever it is found (at its next use). */
-export function endAppToken(kernel: Kernel, token: Atom): void {
-  endToken(kernel, token, "the app was taken back or the session ended");
-}
 
 /** SH14: whether a request carries an app's token that is on. Who it is, and whether it stands, is asked again when the request is (W10). */
 export function byApp(kernel: Kernel, req: Request): boolean {

@@ -8,7 +8,6 @@ import type { Kernel } from "../../kernel/kernel";
 import type { Unpacked } from "../gateway/unpacked";
 import { typeOf } from "../gateway/media";
 import { partsOf } from "../registry/files/paths";
-import { failure } from "../serve";
 import { appById } from "./marks";
 import { PACKAGE } from "./said";
 import { frameOf } from "./tokens";
@@ -56,30 +55,38 @@ export async function framed(at: Framing, req: Request, path: string): Promise<R
   const matched = FRAMES.exec(path);
   if (matched === null) return null;
   const [, id, key, rest] = matched as unknown as [string, string, string, string];
-  const address = `/api/v1/apps/${id}/frames/${key}/`;
-  const answer = (body: ConstructorParameters<typeof Response>[0], status: number, type: string | null) => new Response(body, { status, headers: headers(at.origin(), address, type) });
-  if (req.method !== "GET" && req.method !== "HEAD") return answer(JSON.stringify({ error: "method.unknown" }), 405, "application/json");
+  // A refusal says a policy of its own, fixed: nothing of what the path said goes into it.
+  const refused = (error: string, status: number) =>
+    new Response(JSON.stringify({ error }), { status, headers: { "Content-Type": "application/json", "Content-Security-Policy": "sandbox; default-src 'none'; frame-ancestors 'none'", "Access-Control-Allow-Origin": "*", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" } });
+  if (req.method !== "GET" && req.method !== "HEAD") return refused("method.unknown", 405);
   const found = at.kernel.reading(() => {
     const frame = frameOf(at.kernel, key);
     const app = frame === null || frame.app !== id ? null : appById(at.kernel, id);
     return app;
   });
-  if (found === null) return answer(JSON.stringify({ error: "address.unknown" }), 404, "application/json");
+  if (found === null) return refused("address.unknown", 404);
+  // Made of what was found: the app's id and a key that is one.
+  const address = `/api/v1/apps/${found.mark.id}/frames/${key}/`;
+  const answer = (body: ConstructorParameters<typeof Response>[0], status: number, type: string | null) => new Response(body, { status, headers: headers(at.origin(), address, type) });
   if (rest === "") return answer(page(found.said.entry), 200, "text/html; charset=utf-8");
   const parts = partsOf(rest, false);
-  if (parts === null) return answer(JSON.stringify({ error: "address.unknown" }), 404, "application/json");
+  if (parts === null) return refused("address.unknown", 404);
   const digest = ((found.version.doc.files ?? {}) as Record<string, { digest?: unknown }>).build?.digest;
-  if (typeof digest !== "string") return answer(JSON.stringify({ error: "address.unknown" }), 404, "application/json");
+  if (typeof digest !== "string") return refused("address.unknown", 404);
   let opened;
   try {
     opened = await at.unpacked.of(digest, found.scope.name);
   } catch (error) {
-    if (error instanceof AtomError && error.code === "files.busy") return failure("files.busy", { "Retry-After": error.about ?? "1" });
-    if (error instanceof AtomError && error.code === "files.no_space") return failure("files.no_space");
+    if (error instanceof AtomError && error.code === "files.busy") {
+      const busy = refused("files.busy", 429);
+      busy.headers.set("Retry-After", error.about ?? "1");
+      return busy;
+    }
+    if (error instanceof AtomError && error.code === "files.no_space") return refused("files.no_space", 507);
     throw error;
   }
   const place = opened.files.get(PACKAGE + rest);
-  if (place === undefined) return answer(JSON.stringify({ error: "address.unknown" }), 404, "application/json");
+  if (place === undefined) return refused("address.unknown", 404);
   // GW10: a file is answered as its type; one of no type in the list, as bytes to keep.
   return answer(req.method === "HEAD" ? null : opened.part(place), 200, typeOf(rest) ?? "application/octet-stream");
 }

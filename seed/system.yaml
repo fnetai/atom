@@ -1999,3 +1999,36 @@ atoms:
     dependsOn:
       - '8'
     deferredDependsOn: []
+  - id: '175'
+    parent_id: '2'
+    doc:
+      name: app.choice
+      type: atom.type
+      system: true
+    config: null
+    urn: type/app.choice
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '176'
+    parent_id: '2'
+    doc:
+      name: app.consent
+      type: atom.type
+      system: true
+    config: null
+    urn: type/app.consent
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '177'
+    parent_id: '2'
+    doc:
+      name: atom.user.frame
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.user.frame
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
