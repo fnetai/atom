@@ -103,7 +103,8 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     if (host === undefined || (!hosts.has(host) && hosting === null)) return failure("request.misdirected", { Vary: "Origin" });
     // A17: the address is the connection's; a forwarded one only from a front server the settings name.
     const address = addressFrom(req, server?.requestIP(req)?.address ?? null, settings.front);
-    if (address === null) return failure("request.forwarded", { Vary: "Origin" });
+    // W13: an answer of the API says that it differs by `Origin`; under a host of the gateway none does (GW3).
+    if (address === null) return failure("request.forwarded", hosting === null ? { Vary: "Origin" } : {});
     addresses.set(req, address);
     if (hosting !== null) {
       // GW3: nothing of the API is there: no route, no other origin answered about (W13).

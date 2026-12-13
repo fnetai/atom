@@ -15,8 +15,12 @@ import { readSettings } from "../src/server/settings";
 import { start } from "../src/server/start";
 
 const NAME = "dev@atom.test";
-/** What publishing into the registry, reading it and taking a version back ask for (G8, G11, G15); withdrawing asks for more. */
-const PERMISSIONS = ["atom.get", "atom.list", "atom.create", "atom.edit"];
+/**
+ * What publishing into the registry, reading it and taking a version back ask for (G8, G11,
+ * G15; withdrawing asks for more), which is also what making a host or an address of the
+ * gateway asks; and what opening an address asks (GW7).
+ */
+const PERMISSIONS = ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open"];
 
 const [folderSaid, portSaid = "4280"] = process.argv.slice(2);
 if (folderSaid === undefined || !/^\d{1,5}$/.test(portSaid)) {

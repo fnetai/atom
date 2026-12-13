@@ -7,7 +7,8 @@ import type { Asker } from "../asker";
 import type { Hosting } from "../serve";
 import type { Names } from "./names";
 import { goesTo, redirected } from "./redirect";
-import { hostNamed, partsOf, servingOf } from "./walk";
+import { gatewayOf } from "./places";
+import { hostNamed, partsOf, servingOf, unopened } from "./walk";
 
 export interface Answering {
   kernel: Kernel;
@@ -37,6 +38,9 @@ function answered(kernel: Kernel, asker: Asker, req: Request, name: string): Res
   if (!URL.canParse(req.url)) throw unknown();
   const url = new URL(req.url);
   const host = hostNamed(kernel, name);
+  // A name without a host is asked as a host that may not be opened: one permission, of `gateway`.
+  const gateway = gatewayOf(kernel);
+  if (host === null && gateway !== null) unopened(kernel, asker, gateway);
   const serving = host === null ? null : servingOf(kernel, asker, host, partsOf(url.pathname));
   if (serving === null) throw unknown();
   if (serving.serves.kind === "redirect") {

@@ -9,7 +9,7 @@ import type { Kernel } from "../kernel/kernel";
 import type { Asker, Scope } from "./asker";
 import { nameUnder } from "./gateway/names";
 import { goesTo } from "./gateway/redirect";
-import { PARTS_DEEP } from "./gateway/walk";
+import { ASKED_AT_MOST, PARTS_DEEP, servingOf } from "./gateway/walk";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
@@ -134,6 +134,33 @@ describe("server: the gateway answers", () => {
     expect(["localhost", "gw3.localhost:080", "gw3.localhost:65536", "gw3.localhost.", "a b.localhost", "[::1]:80", ":80"].map(nameUnder)).toEqual([null, null, null, null, null, null, null]);
     // A17: where a request comes from is found as for the API.
     expect(await ask("gw3.localhost", "/", { headers: { "x-forwarded-for": "203.0.113.9" } })).toMatchObject({ status: 400, body: { error: "request.forwarded" } });
+  });
+
+  test("GW3, W13 under a host no other origin is answered about, though the settings name it", async () => {
+    const other = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_ORIGINS: "https://app.example.com" }), log);
+    try {
+      const k = other.kernel;
+      k.create({ parent_id: k.byUrn("gateway")!.id, doc: { name: "w13.localhost", type: "gateway.host", serves: to("/served") } }, k.byUrn("user/root")!.id);
+      const origin = { origin: "https://app.example.com" };
+      // The API tells a named origin that it may read, and that its answers differ by `Origin`.
+      const api = await ask(null, "/health", { on: other, headers: origin });
+      expect({ allow: api.headers.get("access-control-allow-origin"), vary: api.headers.get("vary") }).toEqual({ allow: "https://app.example.com", vary: "Origin" });
+      // Under a host: a redirect, nothing that serves, a token that is unknown, a request that says where it was forwarded from, and a question before a request.
+      const cases: [string, string, Record<string, string>, number][] = [
+        ["GET", "w13.localhost", {}, 302], ["GET", "nobody.localhost", {}, 404], ["GET", "w13.localhost", { authorization: "Bearer atom_nothing" }, 401],
+        ["GET", "w13.localhost", { "x-forwarded-for": "203.0.113.9" }, 400], ["OPTIONS", "w13.localhost", { "access-control-request-method": "PUT" }, 302], ["OPTIONS", "nobody.localhost", { "access-control-request-method": "PUT" }, 404],
+      ];
+      for (const [method, name, headers, status] of cases) {
+        const answered = await ask(name, "/api/v1/atoms", { on: other, method, headers: { ...origin, ...headers } });
+        expect({ method, name, status: answered.status, said: [...answered.headers.keys()].filter(key => key.startsWith("access-control-") || key === "vary") }).toEqual({ method, name, status, said: [] });
+        expect(answered.headers.get("x-content-type-options")).toBe("nosniff");
+        if (status >= 400) expect({ cache: answered.headers.get("cache-control"), type: answered.headers.get("content-type") }).toEqual({ cache: "no-store", type: "application/json;charset=utf-8" });
+      }
+      // A name that is nobody's is still answered as it was: not the gateway's, and it says it differs by `Origin`.
+      expect((await ask("w13.example.com", "/", { on: other, headers: origin })).headers.get("vary")).toBe("Origin");
+    } finally {
+      await other.stop();
+    }
   });
 
   test("GW2, GW3 a name of Atom's own is never the gateway's, on any port, whatever the store holds", async () => {
@@ -299,6 +326,16 @@ describe("server: the gateway answers", () => {
     expect(await at("/private", "alice", { permissions: ["atom.get"] })).toBe(404);
     expect(await at("/private", "alice", { permissions: ["address.open"], atoms: [shared.id] })).toBe(404);
 
+    // What is above is told that its path is covered: it has nothing of its own there (files answer no file, GW10).
+    const way = (path: string, user: Id) => {
+      const serving = servingOf(kernel, { user, how: "token" }, h, path.slice(1).split("/"));
+      return serving === null ? null : { at: serving.atom.name, covered: serving.covered, left: serving.left };
+    };
+    expect(way("/private/x", users.guest!)).toEqual({ at: "gw7.localhost", covered: true, left: ["private", "x"] });
+    expect(way("/private/inner", users.guest!)).toEqual({ at: "gw7.localhost", covered: true, left: ["private", "inner"] });
+    expect(way("/private/x", users.alice!)).toEqual({ at: "private", covered: false, left: ["x"] });
+    expect(way("/nobody-made-this/x", users.guest!)).toEqual({ at: "gw7.localhost", covered: false, left: ["nobody-made-this", "x"] });
+    expect(way("/private/shared/x", users.guest!)).toEqual({ at: "shared", covered: false, left: ["x"] });
     // Where nothing above may be opened either, the answer is the one of a host nobody made.
     const closed = host("closed7.localhost", to("/closed"));
     listed(closed);
@@ -306,6 +343,51 @@ describe("server: the gateway answers", () => {
     const absent = await ask("nobody7.localhost", "/");
     expect({ status: hidden.status, text: hidden.text, headers: [...hidden.headers.keys()].sort() }).toEqual({ status: absent.status, text: absent.text, headers: [...absent.headers.keys()].sort() });
     expect(hidden).toMatchObject({ status: 404, body: UNKNOWN });
+    // What is not there is asked a permission as what may not be opened is: the same number, with the lookups of its own path.
+    const asked = async (name: string, path: string) => {
+      let count = 0;
+      const can = kernel.can.bind(kernel);
+      kernel.can = (...args: Parameters<typeof can>) => (count++, can(...args));
+      try {
+        await ask(name, path);
+      } finally {
+        kernel.can = can;
+      }
+      return count;
+    };
+    expect(await asked("closed7.localhost", "/")).toBe(await asked("nobody7.localhost", "/"));
+    expect(await asked("gw7.localhost", "/private")).toBe(await asked("gw7.localhost", "/nobody-made-this"));
+    expect(await asked("gw7.localhost", "/private/inner")).toBe(await asked("gw7.localhost", "/private/nobody-made-this"));
+    expect(await asked("gw7.localhost", "/private")).toBeGreaterThan(await asked("gw7.localhost", "/"));
+
+    // Of the atoms that say `serves`, the four deepest are asked: past them nothing serves, whatever lies above.
+    expect(ASKED_AT_MOST).toBe(4);
+    const tower = host("tower.localhost", to("/level-0"));
+    let level: Atom = tower;
+    const levels: Atom[] = [];
+    for (let n = 1; n <= ASKED_AT_MOST + 2; n++) {
+      level = address(level, "l", to(`/level-${n}`));
+      listed(level, [users.alice!, "visitor"]);
+      levels.push(level);
+    }
+    const up = async (parts: number, as?: string) => {
+      const answered = await ask("tower.localhost", "/l".repeat(parts), { as });
+      return answered.status === 302 ? answered.headers.get("location") : answered.status;
+    };
+    expect(await up(6, "alice")).toBe("/level-6");
+    // The guest opens none of them: below four that may not be opened, the host answers; with more on the way, nothing does.
+    expect(await up(1)).toBe("/level-0");
+    expect(await up(3)).toBe("/level-0");
+    expect(await up(4)).toBe(404);
+    expect(await up(6)).toBe(404);
+    expect(await asked("tower.localhost", "/l".repeat(6))).toBe(ASKED_AT_MOST);
+    expect(await asked("tower.localhost", "/l".repeat(6) + "/x")).toBe(ASKED_AT_MOST + 1);
+    // An atom that says no `serves` is not counted.
+    const quiet = host("quiet.localhost", to("/quiet"));
+    let below: Atom = quiet;
+    for (let n = 0; n < 10; n++) below = address(below, "q");
+    expect((await ask("quiet.localhost", "/q".repeat(10))).headers.get("location")).toBe("/quiet");
+
     // Whatever the method: a method tells nothing of an address that may not be opened.
     for (const method of ["POST", "PUT", "DELETE", "OPTIONS", "HEAD"]) expect({ method, status: (await ask("closed7.localhost", "/", { method })).status }).toEqual({ method, status: 404 });
   });

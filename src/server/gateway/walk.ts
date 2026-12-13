@@ -11,6 +11,8 @@ import { servesOf, type Serves } from "./serves";
 
 /** GW4: at most this many parts of a path name addresses. */
 export const PARTS_DEEP = 32;
+/** GW4: at most this many atoms that say `serves` are asked whether they may be opened, the deepest first. */
+export const ASKED_AT_MOST = 4;
 
 /** The atom that serves, and what is left of the path after it. */
 export interface Serving {
@@ -43,18 +45,21 @@ export function read(part: string): string | null {
   }
 }
 
-/** GW4: the atoms on the way of a path, the host first: each part names a child that is of an address's type. */
-export function wayOf(kernel: Kernel, host: Atom, parts: readonly string[]): Atom[] {
+/**
+ * GW4: the atoms on the way of a path, the host first: each part names a child that is of an
+ * address's type. `missed` says that a part which could be a name named no address.
+ */
+export function wayOf(kernel: Kernel, host: Atom, parts: readonly string[]): { way: Atom[]; missed: boolean } {
   const way = [host];
   for (const part of parts.slice(0, PARTS_DEEP)) {
     const name = read(part);
     // GW5: what is no part of a path names no child, and the way ends above it.
     if (name === null || !isPart(name)) break;
     const child = kernel.child(way.at(-1)!.id, name);
-    if (child === null || kindOf(kernel, child.type) !== "address") break;
+    if (child === null || kindOf(kernel, child.type) !== "address") return { way, missed: true };
     way.push(child);
   }
-  return way;
+  return { way, missed: false };
 }
 
 /**
@@ -63,14 +68,25 @@ export function wayOf(kernel: Kernel, host: Atom, parts: readonly string[]): Ato
  * its path: what is above is asked as if it had nothing of its own there.
  */
 export function servingOf(kernel: Kernel, asker: Asker, host: Atom, parts: readonly string[]): Serving | null {
-  const way = wayOf(kernel, host, parts);
+  const { way, missed } = wayOf(kernel, host, parts);
+  // A name nobody made is asked as much as an address that may not be opened: one permission, of the atom above it.
+  if (missed) unopened(kernel, asker, way.at(-1)!);
   let covered = false;
+  let asked = 0;
   for (let depth = way.length - 1; depth >= 0; depth--) {
     const atom = way[depth]!;
     const serves = servesOf(atom.doc);
     if (serves === null) continue;
+    // What one request makes Atom ask is bounded: past the deepest few that may not be opened, nothing serves.
+    if (asked >= ASKED_AT_MOST) return null;
+    asked++;
     if (may(kernel, asker, OPEN, atom.id)) return { atom, serves, left: parts.slice(depth), covered };
     covered = true;
   }
   return null;
+}
+
+/** GW4: what is not there costs what may not be opened costs: a permission asked, whose answer is not used. */
+export function unopened(kernel: Kernel, asker: Asker, above: Atom): void {
+  may(kernel, asker, OPEN, above.id);
 }
