@@ -4,7 +4,7 @@
 // each change is taken once, whichever Atom takes it; `missed`; what the run is given; what
 // is kept and asked; and what bounds it.
 
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -526,6 +526,95 @@ describe("triggers by a change: a firing (TR19 to TR22)", () => {
     }
   }, 30_000);
 
+  test("TR20 a look whose claims are undone took nothing: what it had claimed is claimed again, and nothing was missed", async () => {
+    const tos = [notes(), notes(), notes()];
+    const ids: Id[] = [];
+    for (const [n, to] of tos.entries()) ids.push(await made(main, `tr20-undone-${n}`, to));
+    await looks(main);
+    const one = order(main);
+    // The store fails as the third claim of the look asks its place: the two before it had held, and all three are undone.
+    const can = main.kernel.can.bind(main.kernel);
+    let asked = 0;
+    const failing = spyOn(main.kernel, "can").mockImplementation((user: Id, permission: string, atom: Id) => {
+      if (atom === main.orders && ++asked === 3) throw new Error("the store failed");
+      return can(user, permission, atom);
+    });
+    const said = lines.length;
+    await looks(main);
+    failing.mockRestore();
+    expect(asked).toBe(3);
+    expect(tos.map(to => noted(to).length)).toEqual([0, 0, 0]);
+    expect(ids.map(id => record(main, id))).toEqual([null, null, null]);
+    expect(lines.slice(said).filter(line => line.includes("following the record of changes failed"))).toHaveLength(1);
+    // the next look claims it for each of them: what a look that was undone had claimed was not taken
+    await looks(main);
+    expect(tos.map(to => noted(to).map(run => [run.trigger.missed, run.trigger.changes.map((change: Change) => change.id)]))).toEqual([[[false, [one.id]]], [[false, [one.id]]], [[false, [one.id]]]]);
+  });
+
+  test("TR20 TR18 a trigger that is written between the reading of the changes and the claim: nothing is taken at that look, and it begins anew", async () => {
+    const to = notes();
+    const id = await made(main, "tr20-between", to);
+    await looks(main);
+    const before = order(main);
+    // The trigger is written by another just after this Atom read the changes and the triggers, and before it claims.
+    const reading = main.kernel.reading.bind(main.kernel);
+    const between = spyOn(main.kernel, "reading").mockImplementationOnce(((work: () => unknown) => {
+      const read = reading(work);
+      main.kernel.update(id, { doc: { ...doc(main, "tr20-between", to), note: "written meanwhile" } }, main.root);
+      return read;
+    }) as never);
+    await looks(main);
+    between.mockRestore();
+    // the claim found another writing of the trigger than the changes were matched with: nothing taken, nothing run
+    expect(noted(to)).toEqual([]);
+    expect(record(main, id)).toBeNull();
+    const after = order(main);
+    await looks(main);
+    expect(noted(to).map(run => [run.trigger.missed, run.trigger.changes.map((change: Change) => change.id)])).toEqual([[false, [after.id]]]);
+    expect(JSON.stringify(noted(to))).not.toContain(before.id);
+  });
+
+  test("TR18 an Atom claims nothing for a trigger before it knows the trigger's own last change: not having read to it is not its being forgotten", async () => {
+    // An Atom that has not followed yet, and more to follow than one look reads: the trigger's own last change lies past the first look.
+    const one = await served();
+    try {
+      const early = order(one);
+      one.kernel.transaction(() => {
+        for (let n = 0; n < 10_050; n++) one.kernel.create({ parent_id: one.elsewhere, doc: { name: `filler-${n}`, type: "atom" } });
+      });
+      const to = notes();
+      const id = await made(one, "tr18-far", to);
+      const after = order(one);
+      await looks(one);
+      // read as far as a look reads, and not to the newest: nothing is known of where the trigger begins, and nothing claimed
+      expect(noted(to)).toEqual([]);
+      expect(record(one, id)).toBeNull();
+      await looks(one);
+      await looks(one);
+      expect(noted(to).map(run => [run.trigger.missed, run.trigger.changes.map((change: Change) => change.id)])).toEqual([[false, [after.id]]]);
+      expect(JSON.stringify(noted(to))).not.toContain(early.id);
+    } finally {
+      await one.atom.stop();
+    }
+  }, 20_000);
+
+  test("TR9 TR20 a run that outlived another Atom's claim writes nothing: the trigger's record is that claim's", async () => {
+    const to = notes();
+    const id = await made(main, "tr9-outlived", to, {}, {}, { flow: "wait", params: { to, ms: 500 } });
+    await looks(main);
+    order(main);
+    ahead += APART_MS;
+    const running = main.atom.follows.look();
+    await Bun.sleep(150);
+    const mine = record(main, id)!;
+    expect(mine.doc.came).toBe("running");
+    // Another Atom took the firing for lost and claimed after it: the record says what that claim took.
+    main.kernel.update(mine.id, { doc: { ...mine.doc, after: (mine.doc.after as number) + 5, came: "returned", took: 1 } });
+    const theirs = record(main, id)!;
+    await running;
+    expect(record(main, id)).toEqual(theirs);
+  });
+
   test("TR20 where nothing matched, nothing is claimed or written; where nothing may run, the changes are taken all the same", async () => {
     const to = notes();
     const id = await made(main, "tr20-nothing", to, { types: ["invoice"] });
@@ -768,21 +857,53 @@ describe("triggers by a change: what is kept, asked, and what bounds it (TR23, T
     expect(noted(to).map(run => run.trigger.missed)).toEqual([false, true]);
   });
 
-  test("TR24 F11 firings by a change take eight of the sixteen places of a process at most: one more is busy", async () => {
+  test("TR24 F11 firings by a change take eight of the sixteen places of a process at most: at a look the ninth trigger of a file waits, and a ninth firing is busy", async () => {
     const one = await served(null, true, { settings: { ATOM_FLOW_SECONDS: "10" } });
     try {
-      const to = notes();
-      const ids: Id[] = [];
       // eight, by its number: half of the sixteen places a process has (F11)
       expect(BY_CHANGE_AT_ONCE).toBe(8);
-      for (let n = 0; n < 9; n++) ids.push(await made(one, `tr24-${n}`, to, {}, {}, { flow: "wait", params: { to, ms: 700 } }));
+      const quick = notes();
+      const ids: Id[] = [];
+      for (let n = 0; n < 9; n++) ids.push(await made(one, `tr24-${n}`, quick));
+      await looks(one);
+      const first = order(one);
+      // nine triggers match one change: eight are claimed at this look, and the ninth waits for the next, losing nothing
+      await looks(one);
+      expect(ids.map(id => record(one, id)?.doc.came ?? "waits").sort()).toEqual([...Array(8).fill("returned"), "waits"]);
+      const waited = ids.find(id => record(one, id) === null)!;
+      const second = order(one);
+      await looks(one);
+      // the one that waited is first at the next look, and is given both; the others the second
+      const given = noted(quick).map(run => [run.trigger.name, run.trigger.missed, run.trigger.changes.map((change: Change) => change.id)]);
+      expect(given.filter(([name]) => name === one.kernel.get(waited)!.name)).toEqual([[one.kernel.get(waited)!.name, false, [first.id, second.id]]]);
+      await looks(one);
+      // every trigger was given both changes, each once, and none was told it missed
+      for (const id of ids) {
+        const name = one.kernel.get(id)!.name;
+        expect([name, given.length > 0, noted(quick).filter(run => run.trigger.name === name).flatMap(run => run.trigger.changes.map((change: Change) => change.id))]).toEqual([name, true, [first.id, second.id]]);
+      }
+      expect(noted(quick).every(run => run.trigger.missed === false)).toBe(true);
+
+      // Eight firings by a change on their way in the process, from a look that has not ended: a ninth, of another look, finds no place.
+      for (const id of ids) one.kernel.remove(id);
+      const slow = notes();
+      const waits = { flow: "wait", params: { to: slow, ms: 800 } };
+      const eight: Id[] = [];
+      for (let n = 0; n < 8; n++) eight.push(await made(one, `tr24-slow-${n}`, slow, {}, {}, waits));
       await looks(one);
       order(one);
-      // nine triggers match one change: nine firings at one look, each a run in the process of the one file
-      await looks(one);
-      const came = ids.map(id => record(one, id)!.doc.came).sort();
-      expect(came).toEqual(["busy", "returned", "returned", "returned", "returned", "returned", "returned", "returned", "returned"]);
-      expect(noted(to)).toHaveLength(8);
+      ahead += APART_MS;
+      const running = one.atom.follows.look();
+      await Bun.sleep(200);
+      expect(eight.map(id => record(one, id)!.doc.came)).toEqual(Array(8).fill("running"));
+      const ninth = await made(one, "tr24-ninth", slow, {}, {}, waits);
+      await one.atom.follows.look();
+      order(one);
+      await looks(one, 0);
+      expect(record(one, ninth)!.doc).toMatchObject({ came: "busy", taken: { count: 1 } });
+      await running;
+      expect(eight.map(id => record(one, id)!.doc.came)).toEqual(Array(8).fill("returned"));
+      expect(noted(slow)).toHaveLength(8);
     } finally {
       await one.atom.stop();
     }

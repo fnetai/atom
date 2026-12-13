@@ -9,7 +9,7 @@
 import { AtomError, CHANGES_KEPT, type Atom, type Change, type Id } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
 import { SECRET_FOLDERS } from "../atoms";
-import type { Flows } from "../flows/pool";
+import { BY_CHANGE_AT_ONCE, type Flows } from "../flows/pool";
 import { ranBy, type Ran } from "../gateway/flow";
 import type { Held } from "../registry/places";
 import type { Log } from "../serve";
@@ -95,6 +95,8 @@ export function openFollows(at: Following): Follows {
   /** W14: the ids of the secret folders, as they are at this look. */
   let secret: Id[] = [];
   let stopped = false;
+  /** TR24: where among the triggers that wait the claims of the next look begin. */
+  let turn = 0;
   /** TR13: the failure that lasts, said once until a look holds again; and the triggers that were said to be unreadable. */
   let failing: string | null = null;
   const unreadable = new Set<Id>();
@@ -124,11 +126,9 @@ export function openFollows(at: Following): Follows {
     if (one.begins === null) one.begins = taking.after;
     one.pending = one.pending.filter(change => change.number > taking.after);
     one.through = Math.max(one.through, taking.after);
-    // TR21: what was taken last lies before what the record of changes still had when this Atom began to follow.
-    if (one.through < started) {
-      one.forgot = true;
-      one.through = started;
-    }
+    // TR21: what was taken last lies before what the record of changes still had when this Atom began to follow; else nothing after it was forgotten.
+    one.forgot = one.through < started;
+    if (one.forgot) one.through = started;
     one.inStep = one.pending.length < TAKEN_AT_MOST && one.through >= (position ?? started);
   }
 
@@ -327,7 +327,7 @@ export function openFollows(at: Following): Follows {
    * before began a second ago or longer. Then what may run is asked (TR7, TR16), and the
    * changes are taken by writing the record as a change that expects the one before (R12).
    */
-  function claim(one: Known, root: Atom, firings: Atom, now: number, held: Map<Id, Held>): Claimed | "written" | null {
+  function claim(one: Known, root: Atom, firings: Atom, now: number, entries: Map<Id, Held>, places: Map<string, number>): Claimed | "written" | null {
     const trigger = kernel.get(one.id);
     // Written meanwhile, or gone: its change is met as the Atom follows, and it is read anew then.
     if (trigger === null || trigger.parent_id !== root.id || trigger.revision !== one.revision) return null;
@@ -345,8 +345,15 @@ export function openFollows(at: Following): Follows {
     const changes = one.pending.slice(0, TAKEN_AT_MOST);
     // TR21: told until a run returned; and where changes were forgotten before they were read for it.
     const missed = one.forgot || (last !== null && last.came !== "returned");
-    const ran = ranBy(kernel, trigger, one.says, held);
+    const ran = ranBy(kernel, trigger, one.says, entries);
     const nothing: Why | null = "nothing" in ran ? ran.nothing : placed(trigger, one.says.on.under) ? null : "place";
+    if (!("nothing" in ran) && nothing === null) {
+      // TR24: a file has eight places for firings by a change: a trigger that would be the ninth of this look waits for the next, and loses nothing.
+      const file = `${ran.digest} ${ran.file}`;
+      const taken = places.get(file) ?? 0;
+      if (taken >= BY_CHANGE_AT_ONCE) return null;
+      places.set(file, taken + 1);
+    }
     const taken = { from: changes[0]!.number, to: changes.at(-1)!.number, count: changes.length };
     const firing: Took = nothing === null ? { taken, missed, began: now, took: null, came: "running" } : { taken, missed, began: now, took: 0, came: "nothing", why: nothing };
     const doc = takingDoc(one.id, { of: one.revision, after: taken.to, firing });
@@ -358,10 +365,16 @@ export function openFollows(at: Following): Follows {
       if (isRefused(error)) return "written";
       throw error;
     }
-    one.record = { revision: kept.revision, taking: takingOf(kept) };
-    one.pending = one.pending.slice(changes.length);
-    one.forgot = false;
+    // What this Atom knows of the trigger is brought up to this once the look's transaction has held (`held`): undone, it took nothing.
     return { one, trigger, changes, firing, ran: nothing === null ? (ran as Ran) : null, record: kept };
+  }
+
+  /** A claim that held: what this Atom knows of the trigger goes on from it. */
+  function held(claimed: Claimed): void {
+    const { one } = claimed;
+    one.record = { revision: claimed.record.revision, taking: takingOf(claimed.record) };
+    one.pending = one.pending.slice(claimed.changes.length);
+    one.forgot = false;
   }
 
   /** TR9, TR23: what the run came to is written where the record is still as the claim left it; else it is another firing's, or gone. */
@@ -426,21 +439,28 @@ export function openFollows(at: Following): Follows {
         kernel.reading(() => follow(root, firings));
         catchUp();
         keepQuiet(firings);
-        const ready = [...known.values()].filter(one => one.begins !== null && one.pending.length > 0);
-        if (ready.length > 0) {
+        const waiting = [...known.values()].filter(one => one.begins !== null && one.pending.length > 0);
+        if (waiting.length > 0) {
+          // TR24: claimed in turn, each look beginning after where the one before it left off: where more triggers wait than their file has places for, each has its runs.
+          turn %= waiting.length;
+          const ready = [...waiting.slice(turn), ...waiting.slice(0, turn)];
           const now = at.now();
           const written: Known[] = [];
           // One transaction for all that is claimed at this look: committed before anything is run.
-          claims = kernel.transaction(() => {
-            const held = new Map<Id, Held>();
+          const made = kernel.transaction(() => {
+            const entries = new Map<Id, Held>();
+            const places = new Map<string, number>();
             const made: Claimed[] = [];
             for (const one of ready) {
-              const claimed = claim(one, root, firings, now, held);
+              const claimed = claim(one, root, firings, now, entries, places);
               if (claimed === "written") written.push(one);
               else if (claimed !== null) made.push(claimed);
             }
             return made;
           });
+          made.forEach(held);
+          claims = made;
+          turn += Math.max(1, made.length);
           // TR20: another Atom wrote a trigger's record: what it says now is what this Atom goes on from.
           if (written.length > 0) kernel.reading(() => written.forEach(one => sync(one, firings)));
         }
