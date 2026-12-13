@@ -84,7 +84,7 @@ queries:
 | The registry: scopes, publishing a version whole and once, reading by a number or a range, taking back and withdrawing (`src/server/registry/`) | exists (`contract/the-registry.md`, G1 to G15, G22, G23) |
 | The registry: the files of a version, one archive by its digest, sent before it, read as it comes, kept beside the store, read back as it was sent (`src/server/registry/upload.ts`, `download.ts`, `files/`) | exists (`contract/the-registry.md`, G16 to G21) |
 | The registry, tried: the Flownet CLI 1.37.0 (`type: atom`) publishing a flow project and a node project into a local Atom, each read back | done on 2026-12-12 (`contract/the-registry.md`, "Tried with the Flownet CLI") |
-| The gateway, its atoms: the root, hosts and addresses in the seed and as the requests about atoms leave them; the names the start settings let; what an address serves, read and refused by its field; files only of an entry the writer may get (`src/server/gateway/`) | exists (`contract/the-gateway.md`, GW1, GW2, GW5, GW6, GW8, GW16, and what GW9 asks of a write) |
+| The gateway, its atoms: the root and its types in the seed; hosts and addresses as the requests about atoms leave them; the names the start settings let; what an address serves, read and refused by its field; files only of an entry the writer may get (`src/server/gateway/`) | exists (`contract/the-gateway.md`, GW1, GW2, GW5, GW6, GW8, GW16, and what GW9, GW10 and GW13 ask of a write) |
 | The gateway, answering: a request on a host, the files of a version out of its archive, redirects, `served` | designed, not built (GW3, GW4, GW7, GW10 to GW15) |
 | Everything after | not yet |
 

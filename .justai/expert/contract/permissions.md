@@ -14,6 +14,7 @@ summary: |
 
 queries:
   # Questions
+  - "Which permissions does the seed have?"
   - "How do permissions work in Atom?"
   - "How do I give a user access to an atom?"
   - "What is a grant list?"

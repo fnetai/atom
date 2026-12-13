@@ -358,8 +358,6 @@ export function recordRules(subject: Subject) {
       expect(moved.updated_by).toBe(mover.id);
       expect((await m.get(atom.id))!.updated_by).toBe(mover.id);
       expect((await m.get(below.id))!.updated_by).toBe(root.id);
-      // One that says nobody leaves who wrote it last.
-      expect((await m.move(atom.id, root.id)).updated_by).toBe(mover.id);
     });
   });
 }

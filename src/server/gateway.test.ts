@@ -163,6 +163,9 @@ describe("server: the gateway's atoms", () => {
     expect(await make(folder.id, { name: "elsewhere.localhost", type: "gateway.host" })).toEqual(t6("gateway.host"));
     expect(await make(folder.id, { name: "guide", type: "gateway.address" })).toEqual(t6("gateway.address"));
 
+    // There is one `gateway` in a store (T7).
+    expect(await ask("POST", A, "root", { parent_id: null, doc: { name: "gateway-2", type: "gateway" } })).toEqual({ status: 400, body: { error: "type.refused", rule: "T7", type: "gateway" } });
+
     // Removing one removes what is below it (H12).
     expect((await ask("DELETE", `${A}/${h.body.id}`, "root")).status).toBe(200);
     expect(kernel.get(b.body.id)).toBeNull();
@@ -222,9 +225,26 @@ describe("server: the gateway's atoms", () => {
     // What the kernel wrote under another name is refused when a request next changes any part of it, or moves it.
     const wrong = kernel.create({ parent_id: gateway.id, doc: { name: "gw2.example.org", type: "gateway.host" } });
     expect(await ask("PATCH", `${A}/${wrong.id}`, "root", { config: { note: 1 } })).toEqual(refused("name"));
-    // An address whose type is changed into a host's is asked the name of a host (and where it lies, T6, first).
     const other = kernel.create({ parent_id: gateway.id, doc: { name: "not-a-name", type: "gateway.host" } });
     expect(await ask("PATCH", `${A}/${other.id}`, "root", { doc: { ...other.doc, serves: { redirect: { to: "/" } } } })).toEqual(refused("name"));
+    // An atom whose type is changed into a host's is asked the name of a host, as the request leaves it.
+    const folder = kernel.create({ parent_id: gateway.id, doc: { name: "was-a-folder", type: "atom.folder" } });
+    expect(await ask("PATCH", `${A}/${folder.id}`, "root", { doc: { name: "was-a-folder", type: "gateway.host" } })).toEqual(refused("name"));
+    expect(kernel.get(folder.id)!.type).toBe("atom.folder");
+    expect((await ask("PATCH", `${A}/${folder.id}`, "root", { doc: { name: "was-a-folder.localhost", type: "gateway.host" } })).status).toBe(200);
+    // An atom moved into `gateway` is asked it too: the types ask only where it may lie.
+    const elsewhere = kernel.create({ parent_id: kernel.byUrn("userdir/root")!.id, doc: { name: "bad name", type: "gateway.host" } });
+    expect(await ask("POST", `${A}/${elsewhere.id}/move`, "root", { parent_id: gateway.id })).toEqual(refused("name"));
+    expect(kernel.get(elsewhere.id)!.parent_id).toBe(kernel.byUrn("userdir/root")!.id);
+    const named = kernel.create({ parent_id: kernel.byUrn("userdir/root")!.id, doc: { name: "moved-in.localhost", type: "gateway.host" } });
+    expect((await ask("POST", `${A}/${named.id}/move`, "root", { parent_id: gateway.id })).status).toBe(200);
+    // A type that extends a host's is a host's (T2): its atoms are asked the same.
+    expect((await make(kernel.byUrn("types")!, { name: "gw2.host", type: "atom.type", extends: "gateway.host" })).status).toBe(201);
+    expect(await make(gateway, { name: "NOT A NAME", type: "gw2.host" })).toEqual(refused("name"));
+    expect((await make(gateway, { name: "extended.localhost", type: "gw2.host" })).status).toBe(201);
+    expect((await make(kernel.byUrn("types")!, { name: "gw2.address", type: "atom.type", extends: "gateway.address" })).status).toBe(201);
+    expect(await make(named.id, { name: "a/b", type: "gw2.address" })).toEqual(refused("name"));
+    expect(await make(named.id, { name: "ok", type: "gw2.address", serves: { redirect: {} } })).toEqual(refused("serves.redirect.to"));
   });
 
   test("GW2 the start settings say the names, and never one of Atom's own", async () => {
@@ -304,6 +324,7 @@ describe("server: the gateway's atoms", () => {
     const redirect = (more: Record<string, unknown>) => ({ redirect: more });
     for (const serves of [
       redirect({ to: "/docs/" }), redirect({ to: "/" }), redirect({ to: "https://example.com/a?b=c#d" }), redirect({ to: "http://example.com" }),
+      redirect({ to: "/%C3%BC/~a!$&'()*+,;=:@" }), redirect({ to: "http://[::1]:8080/x" }), redirect({ to: "https://xn--bcher-kva.example/" }),
       redirect({ to: "/new/", status: 301, rest: true }), redirect({ to: "https://example.com/new/", status: 308, rest: true }), redirect({ to: "/a?b#c", status: 307, rest: false }),
     ]) expect({ serves, status: (await serving(serves, "bob")).status }).toEqual({ serves, status: 201 });
     expect(readServes(redirect({ to: "/docs/" }))).toEqual({ kind: "redirect", to: "/docs/", status: 302, rest: false });
@@ -321,6 +342,10 @@ describe("server: the gateway's atoms", () => {
       [redirect({ to: "/\\evil.example" }), "serves.redirect.to"], [redirect({ to: "https://example.com\\@evil.example" }), "serves.redirect.to"], [redirect({ to: "/a\nb" }), "serves.redirect.to"], [redirect({ to: "/a\u0000" }), "serves.redirect.to"],
       [redirect({ to: "ftp://example.com/" }), "serves.redirect.to"], [redirect({ to: "javascript:alert(1)" }), "serves.redirect.to"], [redirect({ to: "https://" }), "serves.redirect.to"], [redirect({ to: "https://?a" }), "serves.redirect.to"], [redirect({ to: "http://:80/" }), "serves.redirect.to"], [redirect({ to: "https:example.com" }), "serves.redirect.to"],
       [redirect({ to: `/${"a".repeat(2048)}` }), "serves.redirect.to"],
+      // What a `Location` cannot carry as it is, and an address that names a user.
+      [redirect({ to: "/\u00fc" }), "serves.redirect.to"], [redirect({ to: "/\u20ac" }), "serves.redirect.to"], [redirect({ to: "/a b" }), "serves.redirect.to"], [redirect({ to: "https://example.com/ " }), "serves.redirect.to"],
+      [redirect({ to: "https://\u00fc.example/" }), "serves.redirect.to"], [redirect({ to: "/a\tb" }), "serves.redirect.to"], [redirect({ to: "/a\u007f" }), "serves.redirect.to"],
+      [redirect({ to: "https://trusted@evil.example/" }), "serves.redirect.to"], [redirect({ to: "https://a:b@evil.example/" }), "serves.redirect.to"], [redirect({ to: "https://:b@evil.example/" }), "serves.redirect.to"],
       [redirect({ to: "/", status: 303 }), "serves.redirect.status"], [redirect({ to: "/", status: "301" }), "serves.redirect.status"], [redirect({ to: "/", status: 200 }), "serves.redirect.status"],
       [redirect({ to: "/", rest: "yes" }), "serves.redirect.rest"], [redirect({ to: "/", rest: null }), "serves.redirect.rest"],
       // With what is left added, `to` ends with `/` and says no query and no `#`.
@@ -370,6 +395,14 @@ describe("server: the gateway's atoms", () => {
     expect((await make(list.id, everyone, "carol")).body).toEqual({ error: "permission.denied", permission: "atom.share" });
     expect((await make(list.id, everyone, "root")).status).toBe(201);
     expect(kernel.can(kernel.byUrn("user/guest")!.id, "address.open", h)).toBe(true);
+    // Who may share what governs an address decides who opens it: a private address whose list is removed is as public as what is above it.
+    const priv = (await address(h, "private", {}, "carol")).body.id as Id;
+    grant(priv, users.carol!, "writer");
+    expect(kernel.can(kernel.byUrn("user/guest")!.id, "address.open", priv)).toBe(false);
+    const own = kernel.child(kernel.byUrn("rbac")!.id, priv)!;
+    expect((await ask("DELETE", `${A}/${own.id}`, "carol")).body).toEqual({ error: "permission.denied", permission: "atom.share" });
+    expect((await ask("DELETE", `${A}/${own.id}`, "root")).status).toBe(200);
+    expect(kernel.can(kernel.byUrn("user/guest")!.id, "address.open", priv)).toBe(true);
     // The guest writes where it is granted to, as anyone: what it wrote serves no more than the guest may get (GW9).
     const guest = kernel.byUrn("user/guest")!.id;
     grant(h, guest, "writer");
@@ -386,6 +419,28 @@ describe("server: the gateway's atoms", () => {
     expect(made.body.updated_by).toBe(users.alice);
     expect(await address(h, "bobs", { serves: files }, "bob")).toEqual(refused("serves.files.of"));
     for (const of of ["@acme/nothing", "@nobody/hello"]) expect({ of, ...(await address(h, "none", { serves: { files: { of } } }, "alice")) }).toEqual({ of, ...refused("serves.files.of") });
+    // What is not there is asked as much as what may not be got: the same lookups and one permission, so that the time does not tell them apart.
+    const asked = async (of: string, as: string) => {
+      const counts = { child: 0, can: 0 };
+      const child = kernel.child.bind(kernel);
+      const can = kernel.can.bind(kernel);
+      const serving = { files: { of } };
+      // What the request asks before the gateway's check is the same for each: only the check differs.
+      kernel.child = (...args: Parameters<typeof child>) => (counts.child++, child(...args));
+      kernel.can = (...args: Parameters<typeof can>) => (counts.can++, can(...args));
+      try {
+        expect(await address(h, "counted", { serves: serving }, as)).toEqual(refused("serves.files.of"));
+      } finally {
+        kernel.child = child;
+        kernel.can = can;
+      }
+      return counts;
+    };
+    const kept = await asked("@acme/hello", "bob");
+    expect(kept.can).toBeGreaterThan(0);
+    expect(await asked("@acme/nothing", "bob")).toEqual(kept);
+    expect(await asked("@nobody/hello", "bob")).toEqual(kept);
+    expect(await asked("@acme/nothing", "alice")).toEqual(kept);
     // A redirect asks nothing of the registry.
     expect((await address(h, "away", { serves: { redirect: { to: "/app/" } } }, "bob")).status).toBe(201);
 
@@ -437,6 +492,12 @@ describe("server: the gateway's atoms", () => {
     // A doc without a name is refused as any is (R3), and a type there is not as T1 says.
     expect((await make(h, { type: "gateway.address" })).body.error).toBe("atom.name_required");
     expect((await make(h, { name: "x", type: "gateway.nothing" })).body.error).toBe("type.unknown");
+    // What the types say comes before what the gateway asks: a `serves` that is no object is the type's to refuse (T4).
+    expect((await address(h, "a/b", { serves: "text" })).body).toEqual({ error: "type.refused", rule: "T4", field: "serves" });
+    // And what the kernel asks of an atom comes last: a name that is taken is said after a `serves` that is wrong.
+    expect((await address(h, "taken")).status).toBe(201);
+    expect(await address(h, "taken", { serves: { redirect: { to: "nowhere" } } })).toEqual(refused("serves.redirect.to"));
+    expect((await address(h, "taken", { serves: { redirect: { to: "/" } } })).body).toEqual({ error: "atom.name_taken" });
     // A refusal leaves nothing.
     expect(await address(h, "left", { serves: { redirect: { to: "nowhere" } } })).toEqual(refused("serves.redirect.to"));
     expect(kernel.child(h, "left")).toBeNull();

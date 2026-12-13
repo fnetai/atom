@@ -32,6 +32,8 @@ queries:
   - "How do I raise the archive size limit?"
   - "ATOM_FILES ATOM_FILES_LIMIT ATOM_FILES_UNPACKED_LIMIT ATOM_FILES_FREE"
   - "ATOM_GATEWAY_HOSTS"
+  - "How do I turn the gateway off?"
+  - "GET /api/v1/urn/gateway answers 404 on my old store"
   - "413 on upload"
   - "my old try folder answers 500 store.failed"
   - "How do I add an OpenID provider to Atom?"
@@ -180,7 +182,7 @@ in the environment and as an array in the file; yes and no as `yes`/`no` (or `tr
 | `ATOM_FILES_LIMIT` | `files_limit` | the longest archive, in whole mebibytes, 1 to 1024 (G19) | `10` |
 | `ATOM_FILES_UNPACKED_LIMIT` | `files_unpacked_limit` | the most an archive unpacks to, in whole mebibytes, 1 to 65536 (G18) | `128` |
 | `ATOM_FILES_FREE` | `files_free` | the room the disk of the archives has to have left for an upload to be taken, in whole mebibytes, 0 to 1048576 (G21) | `1024` |
-| `ATOM_GATEWAY_HOSTS` | `gateway_hosts` | the names a host of the gateway may have (GW2): names, and `*.<name>` for every name that is one label more, in lower case and without a port; never one of Atom's own names, of its origin or of `ATOM_ORIGINS` | `*.localhost` where Atom listens on this machine only and has no certificate; elsewhere none |
+| `ATOM_GATEWAY_HOSTS` | `gateway_hosts` | the names a host of the gateway may have (GW2): names, and `*.<name>` for every name that is one label more, in lower case and without a port; never one of Atom's own names, of its origin or of `ATOM_ORIGINS` | `*.localhost` where Atom listens on this machine only and has no certificate; elsewhere none; `"gateway_hosts": []` in the file lets none on this machine either |
 | `ATOM_KEY` | | the key of the installation, as 64 hex digits; Atom takes it out of its environment once read | the key file |
 | `ATOM_RECOVER` | | an administrator who lost its second step is let back in, for this one start: its name, and the stamp Atom says when the name is given alone (`root:<16 hex digits>`); the setup code it gives sets its password and removes its second step (A55) | no |
 | `ATOM_KEY_REPLACED` | | the key was replaced on purpose, for this one start of this one store: the first 16 hex digits of the store's fingerprint, or `none`, as the refusal shows them (A45) | no |
@@ -372,7 +374,7 @@ with a password and a token for programs. The password and the token are written
 files `password` and `token` there, which only their owner can read, and are not shown.
 Started again on the same folder, it goes on with what is there. The token may read, list,
 create and edit (`atom.get`, `atom.list`, `atom.create`, `atom.edit`) wherever the
-administrator may, which is what publishing and taking back ask; withdrawing a version asks
+administrator may, which is what publishing and taking back ask, and what making a host or an address of the gateway asks (`contract/the-gateway.md`); withdrawing a version asks
 for a token that names `atom.delete` too, or the administrator's session. The folder holds a
 key and a token: it is not one inside the repository, which the script refuses. It is for
 trying things against, not how Atom is installed.
@@ -419,7 +421,9 @@ in its pax headers, as a system's own `tar` does for files that have attributes.
 
 A store that was started before the seed had the folders of the archives (any store made
 while a version could not have files, an earlier `~/atom-try` among them) answers `500
-store.failed` to an archive sent: start on a new folder.
+store.failed` to an archive sent: start on a new folder. The same goes for the gateway: a
+store started before the seed had it (2026-12-13) has no `gateway` and none of its types, so
+`GET /api/v1/urn/gateway` answers `404` there and a host cannot be made (`type.unknown`).
 
 The first publish of a name makes its scope and its entry, and whoever makes a scope owns
 it (G9). The same publish sent again answers `200` with the version; another doc under

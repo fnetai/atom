@@ -75,7 +75,7 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | [The API](the-api.md) | W1 to W23 | `src/server/*.test.ts` for W1 to W19, W21 to W23; W20 when a second version of the API comes |
 | [The types](the-types.md) | T1 to T15 | `src/server/types.test.ts` for T1 to T13; `contract/rules/types.ts` for T14 (its plans in `src/kernel/store.test.ts`); T15 has no test of its own: the server's own writes go to the kernel, not through the checks |
 | [The registry](the-registry.md) | G1 to G23 | `src/server/registry.test.ts` for G1 to G15, G22 and G23, with `src/server/ranges.test.ts` for the versions and ranges of G3 and G14; `src/server/files.test.ts` for G16 to G21, with `src/server/tar.test.ts` for what an archive may hold (G18) |
-| [The gateway](the-gateway.md) | GW1 to GW16 | `src/server/gateway.test.ts` for GW1, GW2, GW5, GW6, GW8, GW16, what GW9 asks of a write, and the seed of GW7; GW3, GW4, GW10 to GW15, and opening and serving (GW7, GW9), are not built |
+| [The gateway](the-gateway.md) | GW1 to GW16 | `src/server/gateway.test.ts` for GW1, GW2, GW5, GW6, GW8, GW16, what GW9, GW10 and GW13 ask of a write, and the seed of GW7; GW3, GW4, GW10 to GW15, and opening and serving (GW7, GW9), are not built |
 | [Failures](failures.md) | | |
 | [Open](open-questions.md) | what is not decided | |
 

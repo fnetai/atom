@@ -3,7 +3,7 @@
 // is asked where it is written and where it is served (GW9).
 
 import type { JsonObject } from "../../../contract/model";
-import { CONTROL, partsOf } from "../registry/files/paths";
+import { partsOf } from "../registry/files/paths";
 import { readRange, type Range } from "../registry/ranges";
 import { readVersion } from "../registry/versions";
 
@@ -92,17 +92,20 @@ function readRedirect(value: unknown): Redirect | Wrong {
   const rest = value.rest === undefined ? false : value.rest;
   if (typeof rest !== "boolean") return wrong(`${at}.rest`);
   const to = value.to;
-  if (typeof to !== "string" || !to.isWellFormed() || Buffer.byteLength(to) > TO_BYTES || CONTROL.test(to) || to.includes("\\")) return wrong(`${at}.to`);
+  // What a `Location` can carry as it is: the characters `!` to `~`, and so no space, no control character and nothing past ASCII.
+  if (typeof to !== "string" || to.length > TO_BYTES || !/^[\x21-\x7e]+$/.test(to) || to.includes("\\")) return wrong(`${at}.to`);
   if (!goesSomewhere(to)) return wrong(`${at}.to`);
   // With what is left of the path added, `to` is where it is added: it ends with `/`, and says no query and no `#`.
   if (rest && (!to.endsWith("/") || to.includes("?") || to.includes("#"))) return wrong(`${at}.to`);
   return { kind: "redirect", to, status: status as Redirect["status"], rest };
 }
 
-/** GW13: an address that begins with `https://` or `http://` and names a host, or a path that begins with one `/` and not two. */
+/** GW13: an address that begins with `https://` or `http://` and names a host and no user, or a path that begins with one `/` and not two. */
 function goesSomewhere(to: string): boolean {
   if (to.startsWith("/")) return !to.startsWith("//");
   if (!to.startsWith("https://") && !to.startsWith("http://")) return false;
   // An address of `http` or `https` that can be read names a host: the reader takes none without one.
-  return URL.canParse(to);
+  if (!URL.canParse(to)) return false;
+  const read = new URL(to);
+  return read.username === "" && read.password === "";
 }

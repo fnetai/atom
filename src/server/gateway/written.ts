@@ -5,7 +5,7 @@
 import type { JsonObject } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
 import { may, type Asker } from "../asker";
-import { placeOf } from "../registry/places";
+import { registryOf } from "../registry/places";
 import { isPart, type Names } from "./names";
 import { kindOf } from "./places";
 import { AddressRefusal } from "./refusal";
@@ -33,6 +33,12 @@ export function addressAsLeft(kernel: Kernel, asker: Asker, gateway: Gateway, ty
   const serves = readServes(doc.serves);
   if ("wrong" in serves) throw new AddressRefusal(serves.wrong);
   if (serves.kind !== "files") return;
-  const entry = placeOf(kernel, serves.scope, serves.name).entry;
-  if (entry === null || !may(kernel, asker, "atom.get", entry.id)) throw new AddressRefusal("serves.files.of");
+  // What is not there is asked as much as what is: two names looked up and one permission asked,
+  // so that the time of a refusal does not tell an entry that may not be got from none.
+  const registry = registryOf(kernel);
+  const scope = kernel.child(registry.id, serves.scope);
+  const entry = kernel.child((scope ?? registry).id, serves.name);
+  const there = scope !== null && entry !== null;
+  const got = may(kernel, asker, "atom.get", (there ? entry : registry).id);
+  if (!there || !got) throw new AddressRefusal("serves.files.of");
 }
