@@ -14,13 +14,9 @@ summary: |
   the registry, read out of its archive, or a redirect. A host is another origin than Atom's
   own, never sent Atom's cookie; an address opens to who holds `address.open` on its atom,
   and serves no more than who last wrote it may get. Rules GW1 to GW16, the first of the
-  three parts of step 5. Built: the atoms (the seed, hosts and addresses as the requests
-  about atoms leave them, GW1, GW2, GW5, GW6, GW8, GW16 and what GW9, GW10 and GW13 ask of a
-  write), and the answering of a request on a host as far as a redirect goes (GW3, GW4, GW7,
-  GW13, and GW15's order to there). Not built: the files of a version (GW10 to GW12, and
-  what GW9 asks at a request) and `served` (GW14): an address that serves files answers
-  `404` until then. Running a flow at an address and triggers are the two parts after it,
-  not designed.
+  three parts of step 5, built: a page packed for npm, published into the registry, opens in
+  a browser at an address. Running a flow at an address and triggers are the two parts after
+  it, not designed.
 
 queries:
   # Questions
@@ -92,10 +88,9 @@ queries:
 
 The registry keeps what Flownet builds (`the-registry.md`). The gateway opens it: a request
 that comes under a name which is not Atom's own is answered by what an atom says is served
-there. The atoms are built, and so is the answering as far as a redirect: a host and an
-address can be made, are held to the rules below when they are written, and a request under
-a host finds the address that serves it and is redirected where that says. The files of a
-version are not answered yet: an address that serves files gives `404 address.unknown`.
+there. All of it is built: a host and an address are made and held to the rules below when
+they are written, and a request under a host finds the address that serves it and is
+answered a file of a version, read out of its archive, or a redirect.
 
 ```text
 gateway                         the root, one in a store
@@ -106,9 +101,8 @@ gateway                         the root, one in a store
     old                         (serves a redirect to /docs/)
 ```
 
-`/old` goes to `/docs/` today. Once the files of a version are answered,
-`http://hello.localhost:4280/` will open the page of the newest `1.x` of `@acme/hello`, and
-`/docs/guide.html` a file of another entry.
+`http://hello.localhost:4280/` opens the page of the newest `1.x` of `@acme/hello`,
+`/docs/guide.html` a file of another entry, and `/old` goes to `/docs/`.
 
 In this document a host is a name requests come under, and the atom that stands for it; the
 process that serves it is called Atom.
@@ -120,9 +114,9 @@ with nothing to install. The second part runs a flow at an address, the third fi
 trigger; what is decided of them so far is at the
 [end](#the-two-parts-of-step-5-after-this-one).
 
-## What one will do
+## What one does
 
-Once the files of a version are answered; the first two requests work today. Someone who published `@acme/hello` (`the-registry.md`), with the address
+Someone who published `@acme/hello` (`the-registry.md`), with the address
 of an Atom in `ATOM` and in `TOKEN` a token of a user who may create under `gateway` and get
 the entry (a token bound to atoms has to reach both, A33):
 
@@ -135,14 +129,21 @@ curl -X POST "$ATOM/api/v1/atoms" -H "Authorization: Bearer $TOKEN" -H 'Content-
   -d '{"parent_id":"<id>","doc":{"name":"hello.localhost","type":"gateway.host",
        "serves":{"files":{"of":"@acme/hello","version":"^1.0.0","folder":"package/dist/app/esm"}}}}'
 
-# and it is open (not yet: today this is 404 address.unknown)
+# and it is open
 curl -H 'Host: hello.localhost:4280' http://127.0.0.1:4280/
 ```
 
 The archive of a Flownet build is packed as for npm, so its paths begin with `package/`, and
 its page is where the version's doc says (`entries.app`: `dist/app/esm/index.html`): hence
-the `folder`. The next `fnet deploy` of a `1.x` will be what the address serves from then
-on; nothing is sent to the gateway for it.
+the `folder`. The next `fnet deploy` of a `1.x` is what the address serves from then on;
+nothing is sent to the gateway for it. Why an address gives nothing is asked of
+`GET /api/v1/gateway/served?at=hello.localhost/` (GW14).
+
+Tried on 2026-12-13 on macOS: a package with a page in `dist/app/esm/` (an `index.html`
+that loads `./index.js` as a module), packed with `bun pm pack`, sent and published into an
+Atom started with `try/local.ts`, served by a host made as above, and opened by name in
+Chrome 159 without a window: the page's script ran. It was not a project built by the
+Flownet CLI; that trial is the CLI side's to make.
 
 ## The rules
 
@@ -169,16 +170,16 @@ on; nothing is sent to the gateway for it.
 
 | Rule | |
 | --- | --- |
-| GW10 | **Files are a folder of a version.** `serves: { files: { of, version?, folder?, index?, fallback? } }` and nothing else in it. `of` is a name (`@scope/name`, G1). `version` is a version (G3) or a range (G14), `*` when it is not said: a version is served taken back or not; a range gives the highest that satisfies it and is neither taken back nor withdrawn, found again at each request, so that publishing is all a new version takes to be served. `folder` is a path in the archive, as G18 says a path is, without a `/` at its ends (`package/dist/app/esm`), the archive's root when it is not said; `index` (`index.html` when not said) and `fallback` (none when not said) are paths below `folder`. What is left of the request's path (GW4), each part read as GW5 says and the whole a path as G18 says one is, is looked for below `folder`. A file there is answered. A folder there (the folder itself when nothing is left) answers its `index` when the path ends with `/`; when it does not, the answer is `308` to the same path with a `/` after it and the same query, with `Cache-Control: no-cache`, so that what a page names beside itself is found (a path that names a folder has no empty part, so this never leads to another host). Anything else, and a path that an address below covers (GW4), answers `fallback`, with `200`, when one is said and is a file, as a page that reads the path itself needs. Where none of these gives a file, where no version satisfies, and where the version has no archive or is withdrawn, the answer is `404 address.unknown`. Files are answered to `GET` and `HEAD`; another method is `405 method.unknown`. The query is not read. |
-| GW11 | **A file is answered as what its name says it is.** The type is always said, from the end of the file's name, by a list of Atom's own, the same on every system (`.html`, `.css`, `.js` and `.mjs`, `.json`, `.map`, `.svg`, `.png`, `.jpg` and `.jpeg`, `.gif`, `.webp`, `.avif`, `.ico`, `.woff2`, `.woff`, `.ttf`, `.txt`, `.xml`, `.wasm`, `.pdf`, `.webmanifest`, `.mp4`, `.webm`, `.mp3`; text as UTF-8); a name that ends in none of them is `application/octet-stream` with `Content-Disposition: attachment`. Every answer says `nosniff` and never `Set-Cookie`, as GW3 says of a host. A file has `Content-Length`, `Accept-Ranges: bytes`, an `ETag` that is another when the address was changed, when another version or archive is served, and for another file, and `Cache-Control: no-cache` (`private, no-cache` to a token): it may be kept, and is asked again each time. `If-None-Match` with that `ETag` is `304` without a body, after who may is asked. `Range` with one range of bytes is `206` with that part, one that begins past the end `416 range.unsatisfiable`, and several ranges are answered with the whole: the ranges are Atom's own to answer, and what the platform would say by itself of a part of a file, or to a `Range`, is kept out: Atom says the status, the type and the `Content-Range` of every answer. Nothing is compressed on the way. |
-| GW12 | **A file is read out of the archive where it lies; no name in an archive becomes a name on Atom's disk.** The first request for a file of an archive unpacks its gzip once, into one file beside the archives (G21), read by the reader that judged it when it was sent (G18), with where each file lies in it and how long it is. A file is then answered from its place in that one file. What is unpacked is made under a name of its own and given its name when it is whole, once though many ask at once, and never while the store is held. It is derived: it goes with its archive (G21), one being made when its archive goes too; one whose archive is gone is removed when Atom starts; and one that is missing, or not as long as it was made, is made again before a file is answered from it. Making it asks the room G21 asks (`ATOM_FILES_FREE`): without it the answer is `507 files.no_space`. All that is unpacked is at most 1,024 MiB together, unless the start settings say otherwise (`ATOM_GATEWAY_UNPACKED_LIMIT`, in whole mebibytes, at most 1,048,576; one that is less than an archive may unpack to, G18, is `settings.invalid`, and Atom does not start): past that, the one read longest ago goes first, and is made again when it is next asked for. So that asking in turn does not make Atom unpack without end, what was made within the last ten minutes is not removed for room (counted from when it was made, not from when it was read, so that nobody keeps one there by asking), and at most two archives are being unpacked at once: a request that needs room which only that would give, or a third unpacking, is `429 files.busy` with `Retry-After`, and what is served past the limit at once needs a higher limit. What is asked is found in the list of the archive's own paths, so a file is the one named exactly, on a system that takes two spellings for one name too, and a link has no way in, as an archive holds none. A store in memory keeps what is unpacked in memory, held to the same limit. |
+| GW10 | **Files are a folder of a version.** `serves: { files: { of, version?, folder?, index?, fallback? } }` and nothing else in it. `of` is a name (`@scope/name`, G1). `version` is a version (G3) or a range (G14), `*` when it is not said: a version is served taken back or not; a range gives the highest that satisfies it and is neither taken back nor withdrawn, found again at each request, so that publishing is all a new version takes to be served. `folder` is a path in the archive, as G18 says a path is, without a `/` at its ends (`package/dist/app/esm`), the archive's root when it is not said; `index` (`index.html` when not said) is a path below a folder that is asked, and `fallback` (none when not said) one below `folder`. What is left of the request's path (GW4), each part read as GW5 says, is looked for below `folder` among the paths the archive holds, which are paths as G18 says one is: what is none names nothing. A file there is answered. A folder there (the folder itself when nothing is left) answers its `index` when the path ends with `/`; when it does not, the answer is `308` to the same path with a `/` after it and the same query, with `Cache-Control: no-cache`, so that what a page names beside itself is found (a path that names a folder has no empty part, so this never leads to another host). Anything else, and a path that an address below covers (GW4), answers `fallback`, with `200`, when one is said and is a file, as a page that reads the path itself needs. Where none of these gives a file, where no version satisfies, and where the version has no archive or is withdrawn, the answer is `404 address.unknown`. Files are answered to `GET` and `HEAD`; another method is `405 method.unknown`, with `Allow`. The query is not read. |
+| GW11 | **A file is answered as what its name says it is.** The type is always said, from the end of the file's name, by a list of Atom's own, the same on every system (`.html`, `.css`, `.js` and `.mjs`, `.json`, `.map`, `.svg`, `.png`, `.jpg` and `.jpeg`, `.gif`, `.webp`, `.avif`, `.ico`, `.woff2`, `.woff`, `.ttf`, `.txt`, `.xml`, `.wasm`, `.pdf`, `.webmanifest`, `.mp4`, `.webm`, `.mp3`; text as UTF-8); a name that ends in none of them is `application/octet-stream` with `Content-Disposition: attachment`. Every answer says `nosniff` and never `Set-Cookie`, as GW3 says of a host. A file has `Content-Length`, `Accept-Ranges: bytes`, an `ETag` that is another when the address was changed, when another version or archive is served, and for another file, and `Cache-Control: no-cache` (`private, no-cache` to a token): it may be kept, and is asked again each time. `If-None-Match` that names that `ETag`, alone or in a list, or says `*`, is `304` without a body or a type, after who may is asked. `Range` with one range of bytes is `206` with that part, one that begins past the end `416 range.unsatisfiable` (with how long the file is, `Content-Range: bytes */<length>`), and several ranges, or what is no range, are answered with the whole: the ranges are Atom's own to answer, and what the platform would say by itself of a part of a file, or to a `Range`, is kept out: Atom says the status, the type and the `Content-Range` of every answer. Nothing is compressed on the way. |
+| GW12 | **A file is read out of the archive where it lies; no name in an archive becomes a name on Atom's disk.** The first request for a file of an archive unpacks its gzip once, into one file of a name of Atom's own, in a folder `unpacked` in the folder of the archives (G21), made when the first archive is unpacked, its owner's alone as that folder is; it is read by the reader that judged it when it was sent (G18), which says where each file lies in it and how long it is. A file is then answered from its place in that one file. What is unpacked is made under another name and given its own when it is whole, once though many ask at once, and never while the store is held. It is derived, and kept for one run of Atom: what an earlier run left is removed when Atom starts; it goes with its archive (G21), one being made when its archive goes too; and one that is missing, or not as long as it was made, is made again before a file is answered from it. What stands in the folder's place and is no folder is not followed: Atom does not start (`settings.invalid`). Making it asks the room G21 asks (`ATOM_FILES_FREE`): without it the answer is `507 files.no_space`. All that is kept unpacked is at most 1,024 MiB together, or what one archive may unpack to where that is more (G18), unless the start settings say otherwise (`ATOM_GATEWAY_UNPACKED_LIMIT`, in whole mebibytes, at most 1,048,576; one that is less than an archive may unpack to is `settings.invalid`, and Atom does not start): past that, of those made more than ten minutes ago, the one read longest ago goes first, and is made again when it is next asked for. So that asking in turn does not make Atom unpack without end, what was made within the last ten minutes is not removed for room (counted from when it was made, not from when it was read, so that nobody keeps one there by asking), and at most two archives are being unpacked at once. An archive that does not fit then is unpacked once to learn how much it unpacks to, and not again while it does not fit; a request for it, and one that would begin a third unpacking, is `429 files.busy` with `Retry-After`: the seconds until the one made longest ago may go, or one. What is served past the limit at once needs a higher limit. What is asked is found in the list of the archive's own paths, so a file is the one named exactly, on a system that takes two spellings for one name too, and a link has no way in, as an archive holds none. A store in memory keeps what is unpacked in memory, held to the same limit. |
 | GW13 | **A redirect names where to go.** `serves: { redirect: { to, status?, rest? } }` and nothing else in it. `to` is at most 2,048 of the characters `!` to `~`, as a `Location` carries them (no space, no control character, nothing past ASCII, which is written percent-encoded), and without a `\`: an address that begins with `https://` or `http://` and names a host and no user (no `@` stands where the host is named, with nothing before it neither), or a path on the same host that begins with one `/` and not two. `status` is 301, 302, 307 or 308, 302 when not said. With `rest: true`, `to` ends with `/` and says no query and no `#`, and what is left of the request's path is added to it as GW4's path has it (the platform's, where a `\` is a `/` already), its percent-encoding kept and the `/` it begins with left off, then the request's query; when what is left begins with a second `/`, or what results, read as an address, is not of the host `to` names (the request's, for a path) and below the path `to` names, the answer is `404 address.unknown`. The answer is that status with `Location`, without a body, with `Cache-Control: no-cache`, to any method. Where it goes is the choice of who wrote the address, and nothing of the request but what is left of its path, and its query, is in it. |
 
 ### Asking and keeping
 
 | Rule | |
 | --- | --- |
-| GW14 | **An address can be asked what it serves.** `GET /api/v1/gateway/served?at=<host and path>` is a request of the API, asked as any is, with a session too. It answers of the deepest atom on the way (GW4) that says `serves` and that the one who asks may get (`atom.get`), whoever may open it; one that may not be got is passed over as if it were not there, covering nothing, and where there is none the answer is `404 address.unknown`; an `at` that is no name (GW2) with a path is `input.invalid`. The answer is `{ address: { id }, serves, open: { guest } }`, `serves` being `"files"` or `"redirect"` and `guest` whether the guest may open it, with what it gives now: `to` and `status` of a redirect; of files, `version`, `file` and `type`, said only to who may get the entry (G11); or, when it gives nothing, `nothing`, one of `writer` (GW9), `version` (none satisfies), `archive` (none, or withdrawn), `file`. It changes nothing and unpacks nothing. |
+| GW14 | **An address can be asked what it serves.** `GET /api/v1/gateway/served?at=<host and path>` is a request of the API, asked as any is, with a session too. `at` is a name (GW2), without a port, and a path after it (`docs.example.com/guide/start`; the name alone is its `/`), read as a request's path is (GW4); anything else is `input.invalid`. It answers of the deepest atom on the way that says `serves` and that the one who asks may get (`atom.get`), whoever may open it; one that may not be got is passed over as if it were not there, covering nothing, and where there is none the answer is `404 address.unknown`. The answer is `{ address: { id }, serves, open: { guest } }`, `serves` being `"files"` or `"redirect"` and `guest` whether the guest may open it, with what it gives now: `to` and `status` of a redirect, as they are written; of files, the `version` they are of, said only to who may get the entry (G11); or, when files give nothing, `nothing`, one of `writer` (who wrote it last is no user that is on and may get the entry, or the entry is not there, GW9), `version` (none satisfies, or the one named is not there), `archive` (the version has none, or is withdrawn). Which file a path gives is seen by asking it. It changes nothing and unpacks nothing. |
 | GW15 | **What a gateway request is asked, in order.** The `Host` (`421`, GW3) and where it comes from (`400 request.forwarded`, A17); who asks (`401`, GW7); the address that serves for the one who asks (`404`, GW4). A redirect is answered there. Of files: the method (`405`, GW10), after who may, so that a method tells nothing of an address that may not be opened; then what it gives now (`404`, GW9, GW10; `507` and `429`, GW12); and last whether it changed (`304`) and which part (`206`, `416`, GW11). |
 | GW16 | **The gateway's own atoms are kept.** `gateway` is one of the atoms of the seed that stay (W17): not moved, renamed or removed, and its grant list stays as the registry's does. Its types, `gateway`, `gateway.host` and `gateway.address`, are Atom's own (T11): `gateway` holds hosts alone; a host lies under `gateway` and holds addresses alone; an address lies under a host or an address and holds addresses alone (T6); and `serves` is an object where it is said (T4). Hosts and addresses are no system atoms, so they are asked as `atom.*` (P18). |
 
@@ -221,11 +222,11 @@ the rules above are made to stand on it:
 
 ## The failures it adds
 
-`address.refused` and `address.unknown` are in `failures.md`; `range.unsatisfiable` goes there with the files of a version.
+They are in `failures.md`, as every name is.
 
 | Name | When | Status |
 | --- | --- | --- |
-| `address.unknown` | a request under a host where no address serves that the one who asks may open, a name without a host among them (GW4, GW7); a redirect that what is left of the path would lead away from where it names (GW13); and, with the files of a version, where what an address serves gives nothing now (GW9, GW10), and `served` asked of such a place (GW14). Until the files are answered, every address that serves files | 404 |
+| `address.unknown` | a request under a host where no address serves that the one who asks may open, a name without a host among them (GW4, GW7); a redirect that what is left of the path would lead away from where it names (GW13); files that give nothing now, or no file for the path (GW9, GW10); `served` asked where no address is that the one who asks may get (GW14) | 404 |
 | `address.refused` | a request about atoms that leaves a host or an address with a name or a `serves` that is not one, or serving the files of an entry the one who asks may not get (GW2, GW5, GW6, GW9); answered with `field` | 400 |
 | `range.unsatisfiable` | a part of a file asked for that begins past its end (GW11) | 416 |
 
@@ -260,12 +261,13 @@ Said in their own chapters, with the answering:
 - W16: `role/owner` holds `address.open`, so that an owner can grant it; who grants
   `role/owner` has to hold it too, as a grant gives no more than its maker holds.
 
-To come, with the files of a version:
+Said in their own chapters, with the files of a version:
 
-- A47: the start settings gain `ATOM_GATEWAY_UNPACKED_LIMIT` (GW12).
+- A47: the start settings have `ATOM_GATEWAY_UNPACKED_LIMIT` (GW12).
 - W1, W22: an answer on a host is also a file, with GW11's headers.
   `GET /api/v1/gateway/served` is one more request of the API, in its table (GW14).
-- G17: `files.busy` is also the answer to a visitor when no more can be unpacked now (GW12).
+- G17, G21: `files.busy` and `files.no_space` are also answers to a visitor (GW12).
+- G20: the one file out of an archive that G20 left to the gateway is GW12's.
 - G20, G21: what G20 left to the gateway is GW12; what is unpacked goes with its archive.
 
 ## What the seed has for it

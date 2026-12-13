@@ -86,6 +86,9 @@ export interface Read {
   bytes: number;
 }
 
+/** GW12: what the reader found: a file or a folder, by its path as the archive writes it, and where a file's bytes lie in what unpacks. */
+export type Found = (path: string, at: number, size: number, folder: boolean) => void;
+
 /**
  * G18: the reader of what an archive unpacks to. `push` each piece as it comes, then `end`.
  * It stops, by throwing, at the first thing an archive may not hold, at one entry too many
@@ -114,11 +117,16 @@ export class TarReader {
   /** How much text those hold. */
   #kept = 0;
 
-  constructor(mostBytes: number) {
+  readonly #found: Found | undefined;
+
+  constructor(mostBytes: number, found?: Found) {
     this.#most = mostBytes;
+    this.#found = found;
   }
 
   push(piece: Uint8Array): void {
+    // Where this piece begins in what unpacks.
+    const before = this.#bytes;
     this.#bytes += piece.length;
     if (this.#bytes > this.#most) throw new AtomError("files.too_large", "an archive that unpacks to more than is taken");
     let at = 0;
@@ -150,7 +158,7 @@ export class TarReader {
         continue;
       }
       this.#held = new Uint8Array(0);
-      this.#header(block);
+      this.#header(block, before + at);
     }
   }
 
@@ -159,7 +167,8 @@ export class TarReader {
     return { count: this.#files, bytes: this.#bytes };
   }
 
-  #header(block: Uint8Array): void {
+  /** `after` is where what follows the header lies in what unpacks: a file's bytes. */
+  #header(block: Uint8Array, after: number): void {
     if (block.every(byte => byte === 0)) {
       // Two blocks of zeros end a tar.
       if (++this.#zeroBlocks === 2) {
@@ -199,7 +208,8 @@ export class TarReader {
     const prefix = utf8(field(block, 345, 155), "a path");
     const name = utf8(field(block, 0, 100), "a path");
     const path = said?.get("path") ?? (prefix === "" ? name : `${prefix}/${name}`);
-    this.#path(path, folder);
+    const parts = this.#path(path, folder);
+    this.#found?.(parts.join("/"), after, size, folder);
     if (!folder) this.#files++;
     this.#skip = padded;
   }
@@ -216,7 +226,7 @@ export class TarReader {
     this.#next = records;
   }
 
-  #path(path: string, folder: boolean): void {
+  #path(path: string, folder: boolean): string[] {
     const parts = partsOf(path, folder);
     if (parts === null) throw invalid("a path an archive may not hold");
     const whole = folded(parts.join("/"));
@@ -236,6 +246,7 @@ export class TarReader {
     } else {
       this.#keep(this.#filePaths, whole);
     }
+    return parts;
   }
 
   /** G18: a path is kept to hold the next ones against; of so many, so long and so deep that they are too much to keep, the archive is refused. */

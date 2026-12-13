@@ -200,6 +200,7 @@ export type ErrorCode =
   | "files.no_space"
   | "address.refused"
   | "address.unknown"
+  | "range.unsatisfiable"
   | "password.invalid"
   | "setup.refused"
   | "request.forged"

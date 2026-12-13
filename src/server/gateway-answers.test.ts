@@ -1,6 +1,6 @@
 // GW3, GW4, GW7, GW13 and the order of GW15 (the-gateway.md): what a request that comes
-// under a host of the gateway is answered. The files of a version (GW10 to GW12) and
-// `served` (GW14) are not built: an address that serves files answers nothing yet.
+// under a host of the gateway is answered, as far as a redirect. The files of a version
+// (GW9 to GW12) and `served` (GW14) are asked in gateway-files.test.ts.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { connect } from "node:net";
@@ -456,7 +456,7 @@ describe("server: the gateway answers", () => {
     expect(goesTo({ kind: "redirect", to: "/new/", status: 302, rest: false }, "gw13.localhost", ["", "evil.example"], "?q")).toBe("/new/");
   });
 
-  test("GW15 what a gateway request is asked, in order; and the files of a version are not answered yet", async () => {
+  test("GW15 what a gateway request is asked, in order", async () => {
     host("gw15.localhost", to("/x"));
     // The Host, then where it comes from, then who asks, then the address.
     const forwarded = { "x-forwarded-for": "203.0.113.9" };
@@ -470,9 +470,5 @@ describe("server: the gateway answers", () => {
     } finally {
       await real.stop();
     }
-    // An address that serves files is there, and gives nothing until the part that reads archives is built.
-    const files = kernel.create({ parent_id: gateway.id, doc: { name: "files15.localhost", type: "gateway.host", serves: { files: { of: "@acme/hello" } } } }, users.root!);
-    expect(files.type).toBe("gateway.host");
-    expect(await ask("files15.localhost", "/")).toMatchObject({ status: 404, body: UNKNOWN });
   });
 });

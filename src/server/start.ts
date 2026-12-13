@@ -22,6 +22,8 @@ import { ownNames, type StartSettings } from "./settings";
 import { namesOf } from "./gateway/names";
 import type { Gateway } from "./gateway/written";
 import { hostingOf } from "./gateway/answers";
+import { gatewayRoutes } from "./gateway/routes";
+import { AT_ONCE, KEEP_MINUTES, openUnpacked, type Unpacked } from "./gateway/unpacked";
 
 /** G17: an upload that has not ended after this many minutes is closed. */
 export const UPLOAD_MINUTES = 10;
@@ -39,6 +41,8 @@ export interface Started extends Serving {
   gate: Gate;
   /** G16 to G21: where the registry's archives are kept, and what they are held to. */
   archives: Archives;
+  /** GW12: what the gateway has unpacked of them. */
+  unpacked: Unpacked;
 }
 
 /**
@@ -74,8 +78,17 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     const gate = gateOf(kernel, key.key, "http://localhost:0", settings.plainHttp);
     const asking = options.askedBy ?? ((req: Request) => askerOf(gate, req));
     // G21: the folder of the archives, made if it is not there; what was left in it of uploads that never ended goes.
+    const kept = openFiles(settings.files);
+    // GW12: what the gateway unpacks lies beside the archives, is held to a limit, and goes with its archive.
+    const unpacked = openUnpacked(kept, settings.files, { all: settings.gatewayUnpackedLimit, one: settings.filesUnpackedLimit, free: settings.filesFree, keepMs: KEEP_MINUTES * 60_000, atOnce: AT_ONCE, now: () => Date.now() });
     const archives: Archives = {
-      files: openFiles(settings.files),
+      files: {
+        ...kept,
+        remove(digest) {
+          kept.remove(digest);
+          unpacked.drop(digest);
+        },
+      },
       limit: settings.filesLimit,
       unpackedLimit: settings.filesUnpackedLimit,
       free: settings.filesFree,
@@ -92,10 +105,11 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       signInRoutes(gate, asking),
       yourRoutes(gate),
       registryRoutes(kernel, asking, archives, (req, asker) => guarded(gate, req, asker)),
+      gatewayRoutes(kernel, asking),
       options.routes ?? {},
     );
     // GW3, GW7: a request under a host of the gateway is asked by its token or by the guest: its cookie is not read.
-    const hosting = hostingOf({ kernel, names: gateway.names, asking: options.askedOnHost ?? ((req: Request) => askerOnHost(gate, req)) });
+    const hosting = hostingOf({ kernel, names: gateway.names, asking: options.askedOnHost ?? ((req: Request) => askerOnHost(gate, req)), unpacked });
     const serving = serve(kernel, settings, log, { routes, cookie: () => gate.cookie, gateway: hosting });
     gate.origin = serving.origin;
     gate.cookie = cookieNameOf(serving.origin);
@@ -114,6 +128,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       key: key.key,
       gate,
       archives,
+      unpacked,
       async stop() {
         await serving.stop();
         kernel.close();

@@ -15,8 +15,8 @@ summary: |
   makes its atoms keep what it says, so step 3 is done. The registry is built, scopes,
   publishing, reading, ranges and the archives of a version, and the Flownet CLI publishes
   into it, so step 4 is done. Step 5 has begun: of its first part, the gateway
-  (`contract/the-gateway.md`), the atoms and the answering of redirects are built, and the files of a version are
-  not answered yet. After it: running flows, triggers, orchestration,
+  (`contract/the-gateway.md`), is built: a published page opens at an address. The two parts after it, running a
+  flow at an address and triggers, are not designed. After it: running flows, triggers, orchestration,
   interface.
 
 queries:
@@ -87,7 +87,8 @@ queries:
 | The registry, tried: the Flownet CLI 1.37.0 (`type: atom`) publishing a flow project and a node project into a local Atom, each read back | done on 2026-12-12 (`contract/the-registry.md`, "Tried with the Flownet CLI") |
 | The gateway, its atoms: the root and its types in the seed; hosts and addresses as the requests about atoms leave them; the names the start settings let; what an address serves, read and refused by its field; files only of an entry the writer may get (`src/server/gateway/`) | exists (`contract/the-gateway.md`, GW1, GW2, GW5, GW6, GW8, GW16, and what GW9, GW10 and GW13 ask of a write) |
 | The gateway, answering: a request under a host is the gateway's, asked by its token or the guest; the deepest address that serves and may be opened; redirects (`src/server/gateway/answers.ts`, `walk.ts`, `redirect.ts`) | exists (GW3, GW4, GW7, GW13, GW15 as far as a redirect) |
-| The gateway, the files of a version: read out of its archive, their types, ranges, what is unpacked; `served` | designed, not built (GW10 to GW12, GW14, and GW9 at a request): an address that serves files answers `404` |
+| The gateway, the files of a version: which archive an address gives now, a file read out of it where it lies, its type, `ETag` and ranges; what is unpacked, and its limit; `served` (`src/server/gateway/files.ts`, `sent.ts`, `media.ts`, `unpacked.ts`, `served.ts`) | exists (GW9 at a request, GW10 to GW12, GW14, GW15) |
+| The gateway, tried: a page packed with `bun pm pack`, published into a local Atom and opened by name in Chrome | done on 2026-12-13 (`contract/the-gateway.md`, "What one does"); not yet with a project built by the Flownet CLI |
 | Everything after | not yet |
 
 ## The order
@@ -98,7 +99,7 @@ queries:
 | 2. API and sign-in (done) | an HTTP surface, sessions, failures with names; several ways to sign in | someone signs in and manages atoms with nothing else installed |
 | 3. Types (done) | a type makes its atoms keep its rules | an atom that breaks them is refused |
 | 4. Registry (done) | publishing and reading versions, keeping their files | the Flownet CLI publishes into Atom |
-| 5. Gateway and hosting (begun) | addresses served by atoms; flows run inside Atom, as a worker or as a process; triggers. In three parts: the gateway (hosts, addresses, the files of a version, redirects: its atoms and redirects built, the files of a version not yet, `contract/the-gateway.md`), running a flow at an address, triggers | a published flow opens at an address |
+| 5. Gateway and hosting (begun) | addresses served by atoms; flows run inside Atom, as a worker or as a process; triggers. In three parts: the gateway (hosts, addresses, the files of a version, redirects: built, `contract/the-gateway.md`), running a flow at an address, triggers | a published flow opens at an address |
 | 6. Orchestration | a run of a flow, where it waits and the signal it got, as atoms | a run goes on after a restart |
 | 7. Interface | a shell; the rest is small applications made with Flownet | |
 
