@@ -324,7 +324,7 @@ describe("server: the gateway's atoms", () => {
     const redirect = (more: Record<string, unknown>) => ({ redirect: more });
     for (const serves of [
       redirect({ to: "/docs/" }), redirect({ to: "/" }), redirect({ to: "https://example.com/a?b=c#d" }), redirect({ to: "http://example.com" }),
-      redirect({ to: "/%C3%BC/~a!$&'()*+,;=:@" }), redirect({ to: "http://[::1]:8080/x" }), redirect({ to: "https://xn--bcher-kva.example/" }),
+      redirect({ to: "/%C3%BC/~a!$&'()*+,;=:@" }), redirect({ to: "http://[::1]:8080/x" }), redirect({ to: "https://example.com/a@b?c=@d#@e" }), redirect({ to: "https://example.com?to=a@b" }), redirect({ to: "https://xn--bcher-kva.example/" }),
       redirect({ to: "/new/", status: 301, rest: true }), redirect({ to: "https://example.com/new/", status: 308, rest: true }), redirect({ to: "/a?b#c", status: 307, rest: false }),
     ]) expect({ serves, status: (await serving(serves, "bob")).status }).toEqual({ serves, status: 201 });
     expect(readServes(redirect({ to: "/docs/" }))).toEqual({ kind: "redirect", to: "/docs/", status: 302, rest: false });
@@ -345,7 +345,7 @@ describe("server: the gateway's atoms", () => {
       // What a `Location` cannot carry as it is, and an address that names a user.
       [redirect({ to: "/\u00fc" }), "serves.redirect.to"], [redirect({ to: "/\u20ac" }), "serves.redirect.to"], [redirect({ to: "/a b" }), "serves.redirect.to"], [redirect({ to: "https://example.com/ " }), "serves.redirect.to"],
       [redirect({ to: "https://\u00fc.example/" }), "serves.redirect.to"], [redirect({ to: "/a\tb" }), "serves.redirect.to"], [redirect({ to: "/a\u007f" }), "serves.redirect.to"],
-      [redirect({ to: "https://trusted@evil.example/" }), "serves.redirect.to"], [redirect({ to: "https://a:b@evil.example/" }), "serves.redirect.to"], [redirect({ to: "https://:b@evil.example/" }), "serves.redirect.to"],
+      [redirect({ to: "https://trusted@evil.example/" }), "serves.redirect.to"], [redirect({ to: "https://a:b@evil.example/" }), "serves.redirect.to"], [redirect({ to: "https://:b@evil.example/" }), "serves.redirect.to"], [redirect({ to: "https://@evil.example/" }), "serves.redirect.to"], [redirect({ to: "https://:@evil.example/" }), "serves.redirect.to"], [redirect({ to: "http://example.com@evil.example" }), "serves.redirect.to"],
       [redirect({ to: "/", status: 303 }), "serves.redirect.status"], [redirect({ to: "/", status: "301" }), "serves.redirect.status"], [redirect({ to: "/", status: 200 }), "serves.redirect.status"],
       [redirect({ to: "/", rest: "yes" }), "serves.redirect.rest"], [redirect({ to: "/", rest: null }), "serves.redirect.rest"],
       // With what is left added, `to` ends with `/` and says no query and no `#`.

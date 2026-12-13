@@ -106,6 +106,7 @@ function goesSomewhere(to: string): boolean {
   if (!to.startsWith("https://") && !to.startsWith("http://")) return false;
   // An address of `http` or `https` that can be read names a host: the reader takes none without one.
   if (!URL.canParse(to)) return false;
-  const read = new URL(to);
-  return read.username === "" && read.password === "";
+  // No user: nothing stands before an `@` where the host is named, an empty user neither.
+  const named = to.slice(to.indexOf("://") + 3).split(/[/?#]/, 1)[0]!;
+  return !named.includes("@");
 }
