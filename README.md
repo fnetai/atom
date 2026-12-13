@@ -24,7 +24,7 @@ inside it. It is written for [Bun](https://bun.com), on what Bun brings and noth
 | Running a flow at an address: a version let run by an administrator, the address that runs it, and a request as a run in a process of the version's file | here: `src/server/flows/` ([the flows Atom runs](.justai/expert/contract/the-flows-atom-runs.md)) |
 | Triggers: a flow run by a time, every so many seconds, once whichever Atom on the store sees it | here: `src/server/triggers/` ([the triggers](.justai/expert/contract/the-triggers.md)) |
 | The record of changes: what was made, changed, moved and removed, by whom, kept by the store and read by the administrators | here: `src/kernel/`, `src/server/record/` ([the record of changes](.justai/expert/contract/the-record-of-changes.md)) |
-| Orchestration, the rest: a flow run by a change, a run that waits | next |
+| Orchestration, the rest: a flow run by a change (designed: [the triggers by a change](.justai/expert/contract/the-triggers-by-a-change.md)), a run that waits | next |
 
 ## Working on it
 

@@ -15,8 +15,8 @@ summary: |
   the store at that moment; what was missed while no Atom ran is not made up; and what the
   last firing of each trigger came to is kept and can be asked. Written by an administrator
   alone, as an address that runs a flow is. Rules TR1 to TR14, built. A flow
-  run by a change of an atom is not here: the store keeps what changed since step 6 began
-  (`the-record-of-changes.md`), and a trigger that reads it is the next part of that step.
+  run by a change of an atom is not here: a trigger by a change is designed in a document
+  of its own (`the-triggers-by-a-change.md`, TR15 to TR24), and not built.
 
 queries:
   # Questions
@@ -27,7 +27,6 @@ queries:
   - "Does a trigger run twice when two Atoms share a store?"
   - "What happens to a schedule while Atom is down?"
   - "How do I see whether a scheduled flow ran, and what it came to?"
-  - "Can a flow be run when an atom changes?"
   - "Who may make a trigger?"
   - "What is a flow given when a trigger runs it?"
   - "How do I stop a trigger without removing it?"
@@ -111,7 +110,7 @@ seconds) and **looks** whether one of them is due (every second). The **epoch** 
 | **Clocks that disagree stop a trigger; they never make it fire more.** | A time is an Atom's own clock's. Letting an Atom fire past a record that another clock wrote was tried, with two clocks two minutes apart: each wrote over the other at every look, and the trigger fired every second. So a record is never moved back, and what waits for a clock to catch up says so. A store that is a server of its own has a clock of its own, which claims and writes will take then. |
 | **What was missed is not made up.** | A trigger that should have run every minute for an hour that no Atom was there is not run sixty times when one comes back: that is a flood of what nobody waits for. It is run once, for the time that was due last. |
 | **A trigger begins when it is written.** | Its times are fired from the one after it was last written. Nothing has to be kept to know when a trigger is new or was changed: the atom says when it was written (R10), and Atom itself never writes it. |
-| **A run by a change of an atom is not here.** | When the triggers were made, Atom kept what an atom is and not what happened to it: an atom that was removed left nothing to say so, and another Atom on the same store heard of no change at all. Running a flow for a change takes the store keeping what changed, which a run that waits takes too. The store keeps it now (`the-record-of-changes.md`, the first part of step 6); a trigger that fires by it is the next part, not designed yet. A webhook is an address that runs a flow: it is there (F7). |
+| **A run by a change of an atom is not here.** | When the triggers were made, Atom kept what an atom is and not what happened to it: an atom that was removed left nothing to say so, and another Atom on the same store heard of no change at all. Running a flow for a change takes the store keeping what changed, which a run that waits takes too. The store keeps it now (`the-record-of-changes.md`, the first part of step 6); a trigger that fires by it is designed (`the-triggers-by-a-change.md`), and not built. A webhook is an address that runs a flow: it is there (F7). |
 
 ## The rules
 
@@ -147,7 +146,7 @@ seconds) and **looks** whether one of them is due (every second). The **epoch** 
 ## Tried with the Flownet CLI
 
 On 2026-12-13 the Flownet CLI 1.40.0 was tried against Atom's main as it stood after these
-rules were built (8bd0b36), on macOS with Bun 1.4.5: run and reported from the CLI's side,
+rules (TR1 to TR14) were built (8bd0b36), on macOS with Bun 1.4.5: run and reported from the CLI's side,
 and not repeated here. A flow project was published with the released `fnet deploy` and let
 run; one of its flows writes down what it was run with, as what a firing returns is thrown
 away. Five triggers were written with the token that names `flow.run`, each for every
@@ -186,7 +185,7 @@ the two types what they say of any: where a trigger lies, its count, that they a
 
 | | Why not |
 | --- | --- |
-| A flow run by a change of an atom | The next part of step 6, not designed yet: a trigger that reads the record of what changed, which the store keeps now (`the-record-of-changes.md`). |
+| A flow run by a change of an atom | Designed, not built: a trigger that says a place in the place of a time (`the-triggers-by-a-change.md`, TR15 to TR24). A trigger that says `on` beside `every` fires by its time today, and its `on` means nothing to Atom (TR1). |
 | A time said as a calendar says it: a day of a week or a month, a time zone, cron | A number of seconds from the epoch is the same for every Atom and every reader. A calendar's time comes when one is asked for that seconds do not say: the first of a month, a local hour through a change of clocks. |
 | Every firing kept, and what each returned | The last of each is kept, to see whether a trigger works. A run as an atom, with what it was given and what it returned, is step 6. |
 | A firing tried again | A firing that found no place, or whose flow failed, is over: the next is the next time that is due. Trying again is the flow's own to ask for, with what step 6 brings. |
@@ -201,6 +200,8 @@ the two types what they say of any: where a trigger lies, its count, that they a
 
 ## Related
 
+- `the-triggers-by-a-change.md`: a trigger that says a place, and runs its flow when atoms
+  there change (TR15 to TR24, designed)
 - `the-flows-atom-runs.md`: what may run (F1 to F4), the process and a run (F5 to F12)
 - `the-gateway.md`: addresses, which are how a request runs a flow; a webhook is one
 - `the-registry.md`: versions and the marks beside them (G15)

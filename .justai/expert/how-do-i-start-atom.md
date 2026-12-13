@@ -604,7 +604,10 @@ yet, as a trigger begins when it is written. Asked again after that minute, `las
 process of its file, with the params the trigger says and `context.trigger` (`id`, `name`,
 `due`) in the place of `context.request`; what it returned is thrown away. `every: 3600` is
 on the hour, and `every: 86400` with `at: 10800` each day at 03:00 UTC. `off: true` in its
-doc keeps a trigger and fires nothing.
+doc keeps a trigger and fires nothing. A trigger fires by a time only: one that runs a flow
+when atoms change (`on`) is designed and not built
+(`contract/the-triggers-by-a-change.md`); written today, `on` without `every` is refused
+(`400 trigger.refused`, `field: "every"`), and beside `every` it means nothing.
 
 ## Trying the record of changes
 
