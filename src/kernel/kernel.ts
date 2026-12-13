@@ -1222,6 +1222,9 @@ export class Kernel {
   /**
    * SC12: the rows of the full-text table of the atoms marked, written as the store has them
    * now, at the end of the outermost transaction: what was undone inside it is not written.
+   * This holds where every write is the kernel's own (`#writing`, `transaction`): a raw SQLite
+   * transaction around the kernel's operations, which nothing in Atom opens, would leave them
+   * for the next write.
    */
   #writeTexts(): void {
     for (const id of this.#texts) {
