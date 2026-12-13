@@ -34,6 +34,8 @@ queries:
   - "ATOM_GATEWAY_HOSTS"
   - "ATOM_GATEWAY_UNPACKED_LIMIT"
   - "ATOM_FLOWS ATOM_FLOW_SECONDS"
+  - "ATOM_RUNS ATOM_RUN_DAYS"
+  - "How do I try a run that waits?"
   - "How do I try a flow on my machine?"
   - "How do I try a trigger on my machine?"
   - "How do I try a trigger by a change on my machine?"
@@ -208,6 +210,8 @@ in the environment and as an array in the file; yes and no as `yes`/`no` (or `tr
 | `ATOM_GATEWAY_UNPACKED_LIMIT` | `gateway_unpacked_limit` | all that the gateway keeps unpacked of the archives it serves files from, in whole mebibytes, up to 1048576 and never less than four times `ATOM_FILES_UNPACKED_LIMIT` (GW12) | `1024`, or four times `ATOM_FILES_UNPACKED_LIMIT` where that is more |
 | `ATOM_FLOWS` | `flows` | how many processes of flows Atom keeps at once, a whole number from 1 to 256: one more takes the place of the one asked longest ago that has no run on its way (F6 in `contract/the-flows-atom-runs.md`). An idle process of a small file was measured at some 5 MiB of memory of its own on Linux, and 30 MiB with what it shares with the others | `8` |
 | `ATOM_FLOW_SECONDS` | `flow_seconds` | how long a run of a flow may take, in whole seconds from 1 to 240; at its end the request is `504 flow.timeout` (F10) | `30` |
+| `ATOM_RUNS` | `runs` | how many runs that wait Atom keeps at most, those that are over among them, a whole number from 1 to 100000; one address or trigger has a tenth of it; where there are so many and none is over, a first leg that waits is `507 run.too_many` (RN14 in `contract/the-runs-that-wait.md`) | `10000` |
+| `ATOM_RUN_DAYS` | `run_days` | how many days a run that waits lives at most, a whole number from 1 to 365; at its end it is over, `expired` (RN13) | `30` |
 | `ATOM_KEY` | | the key of the installation, as 64 hex digits; Atom takes it out of its environment once read | the key file |
 | `ATOM_RECOVER` | | an administrator who lost its second step is let back in, for this one start: its name, and the stamp Atom says when the name is given alone (`root:<16 hex digits>`); the setup code it gives sets its password and removes its second step (A55) | no |
 | `ATOM_KEY_REPLACED` | | the key was replaced on purpose, for this one start of this one store: the first 16 hex digits of the store's fingerprint, or `none`, as the refusal shows them (A45) | no |
@@ -638,6 +642,57 @@ in it. `missed` would be `true` where changes may have been passed over: a firin
 failed, or more was written than the record of changes keeps. A trigger that says `on` and
 `every` both is refused (`400 trigger.refused`, `field: "on"`). Tried so on 2026-12-13: the
 trigger was written at 14:46:27.842 and fired at 14:46:28.857.
+
+## Trying a run that waits
+
+A flow can wait, for a message or a time, and go on in another leg, also after Atom was
+started again (`contract/the-runs-that-wait.md`). With the try Atom of "Trying a flow"
+started again with `ATOM_GATEWAY_HOSTS=api.localhost`, its host made, and a version whose
+file gives the flow `order` (publish it as there, as `1.1.0`, let run with
+`"flows":["order"]`, and write an address `order` that runs it):
+
+```js
+export default class Engine {
+  constructor(context) { this.context = context; }
+  flow(name) {
+    if (name !== "order") throw new Error("No flow named " + name);
+    const { run, wait } = this.context;
+    return {
+      run: async params => {
+        // The first leg: wait for "paid", for an hour at most; keep the cart; tell the caller the key.
+        if (run.leg === 1) return wait({ for: "paid", until: new Date(Date.now() + 3600e3).toISOString(), keep: { cart: params.items }, tell: { key: run.key } });
+        // The second: the message came, or the hour passed.
+        return run.message === undefined ? { order: "dropped" } : { order: "taken", cart: run.kept.cart, paid: run.message.data };
+      },
+    };
+  }
+}
+```
+
+```sh
+# The first leg waits: 202, with the id of the run, and what the flow told.
+curl -s -i -X POST -H "$J" -d '{"items":["tea","cake"]}' http://api.localhost:4280/order
+# What the run is at, asked by its id; and a message for it, with the key of its wait.
+curl -s $O/api/v1/runs/$ID
+curl -s -X POST -H "$J" -d "{\"name\":\"paid\",\"key\":\"$K\",\"data\":{\"amount\":9}}" $O/api/v1/runs/$ID/message
+sleep 2
+curl -s $O/api/v1/runs/$ID
+```
+
+The first answers `202`, with `Location: /api/v1/runs/<id>` and
+`{"run":{"id":"…"},"waits":{"for":["paid"],"until":"…"},"tell":{"key":"…"}}`: `$ID` and `$K`
+are that id and that key. Asked, the run says `"state":"waiting","leg":1`, when it began and
+when it ends (thirty days later), and what it waits for. The message answers
+`{"run":{"id":"…"},"leg":2}` with `202`: a leg is owed, and is begun at the next look, within
+a second. Sent again it is `409 run.not_waiting`; sent with the id and another key it is
+`404`, as for a run that is not there: the id asks, and only the key sends. Two seconds
+later the run says `"state":"returned","leg":2` and
+`"value":{"order":"taken","cart":["tea","cake"],"paid":{"amount":9}}`: the second leg was
+given what the first kept, and the message. Here the flow tells its caller the key, so
+whoever began the run can send the message; a flow that waits for another party's word
+hands the key to that party in the place of it. Tried so on 2026-12-13, and across a
+restart: a run that waited when Atom was stopped said `waiting` when it was started again,
+took its message, and returned with the cart it had kept.
 
 ## Trying the record of changes
 

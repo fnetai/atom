@@ -25,7 +25,7 @@ inside it. It is written for [Bun](https://bun.com), on what Bun brings and noth
 | Triggers: a flow run by a time, every so many seconds, once whichever Atom on the store sees it | here: `src/server/triggers/` ([the triggers](.justai/expert/contract/the-triggers.md)) |
 | The record of changes: what was made, changed, moved and removed, by whom, kept by the store and read by the administrators | here: `src/kernel/`, `src/server/record/` ([the record of changes](.justai/expert/contract/the-record-of-changes.md)) |
 | A trigger by a change: a flow run when atoms of a place change, given the changes, each once | here: `src/server/triggers/follow.ts` ([the triggers by a change](.justai/expert/contract/the-triggers-by-a-change.md)) |
-| Orchestration, the rest: a run that waits and goes on after a restart (designed: [the runs that wait](.justai/expert/contract/the-runs-that-wait.md)) | next |
+| A run that waits: a flow waits for a message or a time, is kept as an atom between its legs, and goes on after a restart, in whichever Atom is there | here: `src/server/runs/` ([the runs that wait](.justai/expert/contract/the-runs-that-wait.md)) |
 
 ## Working on it
 
