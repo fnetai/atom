@@ -256,6 +256,11 @@ export function openOracle(url: string): Model {
       throw new Error("the old Atom does not list a subtree as a user (P20)");
     },
 
+    async findAs() {
+      // SC8 to SC11 are rules of kind new: the old Atom has no search by name of this kind.
+      throw new Error("the old Atom does not find atoms by their names as a user (SC8)");
+    },
+
     async close() {
       await sql.close();
     },

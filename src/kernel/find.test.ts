@@ -1,0 +1,191 @@
+// SC8 to SC13 (the-shell-screens.md): finding atoms by their names, as a user, over the index
+// of names the store keeps; what is kept out of it; and the store of format 3 brought to it.
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AtomError, type Atom } from "../../contract/model";
+import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
+import { existsSync } from "node:fs";
+import { asModel, FIND_READS, Kernel } from "./kernel";
+import { fullTextFound } from "./store";
+
+const folder = mkdtempSync(join(tmpdir(), "atom-find-"));
+afterAll(() => rmSync(folder, { recursive: true, force: true }));
+
+const UNINDEXED = ["sessions", "kept-out"];
+let kernel: Kernel;
+let someone: Atom;
+let root: Atom;
+let work: Atom;
+let hidden: Atom;
+
+const codeOf = (work: () => unknown): string => {
+  try {
+    work();
+    return "nothing";
+  } catch (error) {
+    return error instanceof AtomError ? error.code : String(error);
+  }
+};
+/** A role that holds `atom.get`, made in `k`, as the rules of permissions make one. */
+function reader(k: Kernel): Atom {
+  const made = k.child(k.byUrn("roles")!.id, "finder");
+  if (made) return made;
+  const role = k.create({ parent_id: k.byUrn("roles")!.id, doc: { name: "finder", type: "atom.role" } });
+  k.create({ parent_id: role.id, doc: { name: k.byUrn("permission/atom.get")!.id, type: "atom.role.permission" } });
+  return role;
+}
+
+/** A grant of that role on `place` to each user, in `k`. */
+function grant(k: Kernel, place: Atom, ...users: Atom[]): void {
+  const lists = k.byUrn("rbac")!;
+  const list = k.child(lists.id, place.id) ?? k.create({ parent_id: lists.id, doc: { name: place.id, type: "atom.rbac" } });
+  for (const user of users) k.create({ parent_id: list.id, doc: { name: user.id, type: "atom.rbac.user", role_id: reader(k).id } });
+}
+const viewer = (place: Atom, ...users: Atom[]) => grant(kernel, place, ...users);
+const names = (user: Atom, text: string, limit?: number) => kernel.findAs(user.id, "atom.get", text, limit).atoms.map(atom => atom.name);
+
+beforeAll(async () => {
+  kernel = Kernel.open(join(folder, "store.sqlite"), { unindexed: UNINDEXED });
+  await loadSnapshot(asModel(kernel), await readSnapshot(join(import.meta.dir, "..", "..", "seed", "system.yaml")));
+  root = kernel.byUrn("user/root")!;
+  someone = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: "someone", type: "atom.user" } });
+  work = kernel.create({ parent_id: null, doc: { name: "work", type: "atom.folder" } });
+  hidden = kernel.create({ parent_id: null, doc: { name: "private", type: "atom.folder" } });
+  // someone may see what is in `work`, and nothing of `private`; root sees both
+  viewer(work, someone, root);
+  viewer(hidden, root);
+  for (const name of ["Quarterly Report", "report", "rz", "My report.txt", "Çağrı Notları", 'say "hi"']) kernel.create({ parent_id: work.id, doc: { name, type: "atom" } });
+  kernel.create({ parent_id: hidden.id, doc: { name: "report secret", type: "atom" } });
+  kernel.create({ parent_id: kernel.byUrn("sessions")!.id, doc: { name: "report-session", type: "atom" } });
+});
+
+afterAll(() => kernel.close());
+
+describe("finding atoms by their names (SC8 to SC12)", () => {
+  test("SC9 best first: the name that is it, one that begins with it, one with a word that does, one that holds it; the shorter first in each", () => {
+    expect(names(someone, "report")).toEqual(["report", "My report.txt", "Quarterly Report"]);
+    expect(names(someone, "r")).toEqual(["rz", "report", "My report.txt", "Quarterly Report"]);
+    expect(names(someone, "port")).toEqual(["report", "My report.txt", "Quarterly Report"]);
+    // one or two characters find what begins with them, never what holds them elsewhere
+    expect(names(someone, "or")).toEqual([]);
+  });
+
+  test("SC9 folded as SQLite's full-text index folds, each character alone", () => {
+    expect(names(someone, "ÇAĞR")).toEqual(["Çağrı Notları"]);
+    // I folds to i, as Unicode's simple folding says, not to the Turkish ı
+    expect(names(someone, "ÇAĞRI")).toEqual([]);
+    expect(names(someone, "QUARTERLY report")).toEqual(["Quarterly Report"]);
+    // ı is not i
+    expect(names(someone, "notlari")).toEqual([]);
+    // what is looked for is a phrase of the index, its quotes and all
+    expect(names(someone, '"hi"')).toEqual(['say "hi"']);
+    expect(names(someone, 'y "h')).toEqual(['say "hi"']);
+  });
+
+  test("SC10 only what the user may get, with all above it; what lies in a folder kept out of the index is found by nobody", () => {
+    expect(names(someone, "report secret")).toEqual([]);
+    expect(names(root, "report")).toEqual(["report", "report secret", "My report.txt", "Quarterly Report"]);
+    expect(names(root, "report-session")).toEqual([]);
+    expect(names(root, "session")).not.toContain("report-session");
+    const found = kernel.findAs(someone.id, "atom.get", "report");
+    expect(found.more).toBe(false);
+    expect(found.atoms[0]!.path[0]).toBe(work.id);
+  });
+
+  test("SC8 at most `limit`, and whether there may be more; what is looked for is 1 to 100 characters", () => {
+    expect(kernel.findAs(someone.id, "atom.get", "r", 1)).toMatchObject({ more: true });
+    expect(names(someone, "r", 1)).toEqual(["rz"]);
+    expect(kernel.findAs(someone.id, "atom.get", "r", 4).more).toBe(false);
+    for (const text of ["", "   ", "x".repeat(101)]) expect(codeOf(() => kernel.findAs(someone.id, "atom.get", text))).toBe("input.invalid");
+    expect(names(someone, `  report  `)).toEqual(["report", "My report.txt", "Quarterly Report"]);
+    for (const limit of [0, 51, 1.5]) expect(codeOf(() => kernel.findAs(someone.id, "atom.get", "r", limit))).toBe("input.invalid");
+  });
+
+  test("SC12 a name renamed, an atom moved, removed: the index follows; nothing moves into or out of a folder kept out of it", () => {
+    const atom = kernel.create({ parent_id: work.id, doc: { name: "budget 2026", type: "atom" } });
+    expect(names(someone, "budget")).toEqual(["budget 2026"]);
+    kernel.update(atom.id, { doc: { name: "forecast 2026", type: "atom" } });
+    expect(names(someone, "budget")).toEqual([]);
+    expect(names(someone, "2026")).toEqual(["forecast 2026"]);
+    // a move changes no name: where the user may not look, it is not found by them
+    const inner = kernel.create({ parent_id: hidden.id, doc: { name: "inner", type: "atom.folder" } });
+    kernel.move(atom.id, inner.id);
+    expect(names(someone, "forecast")).toEqual([]);
+    expect(names(root, "forecast")).toEqual(["forecast 2026"]);
+    expect(codeOf(() => kernel.move(atom.id, kernel.byUrn("sessions")!.id))).toBe("input.invalid");
+    expect(codeOf(() => kernel.move(kernel.child(kernel.byUrn("sessions")!.id, "report-session")!.id, work.id))).toBe("input.invalid");
+    // an atom that comes to name a folder kept out takes what is below it out of the index, and back in when it stops
+    kernel.update(inner.id, { urn: "kept-out" });
+    expect(names(root, "forecast")).toEqual([]);
+    expect(names(root, "inner")).toEqual([]);
+    kernel.update(inner.id, { urn: null });
+    expect(names(root, "forecast")).toEqual(["forecast 2026"]);
+    expect(names(root, "inner")).toEqual(["inner"]);
+    const lone = kernel.create({ parent_id: work.id, doc: { name: "lone folder", type: "atom.folder" } });
+    kernel.update(lone.id, { urn: "kept-out" });
+    expect(names(root, "lone folder")).toEqual([]);
+    const under = kernel.create({ parent_id: lone.id, doc: { name: "under the lone one", type: "atom" } });
+    expect(names(root, "under the lone")).toEqual([]);
+    expect(kernel.remove(inner.id)).toBe(2);
+    expect(names(root, "forecast")).toEqual([]);
+    kernel.remove(lone.id);
+    expect(codeOf(() => kernel.get(under.id))).toBe("nothing");
+  });
+
+  test("SC11 SC10 at most 1,000 names read, best first: hidden names read first keep a visible one from being found, and the search says it stopped", () => {
+    kernel.transaction(() => {
+      for (let i = 0; i < FIND_READS; i++) kernel.create({ parent_id: hidden.id, doc: { name: `zzz hidden ${String(i).padStart(4, "0")}`, type: "atom" } });
+    });
+    kernel.create({ parent_id: work.id, doc: { name: "zzz visible", type: "atom" } });
+    const found = kernel.findAs(someone.id, "atom.get", "zzz");
+    expect(found).toEqual({ atoms: [], more: true });
+    // a longer text finds it
+    expect(names(someone, "zzz visible")).toEqual(["zzz visible"]);
+    // the root sees the first twenty, and that there are more
+    const all = kernel.findAs(root.id, "atom.get", "zzz");
+    expect([all.atoms.length, all.more]).toEqual([20, true]);
+  });
+});
+
+describe("the index of names in the store (SC12, SC13)", () => {
+  test("SC13 a store of format 3 is brought to format 4, its index built for the folders said, and built anew for others", () => {
+    const file = join(folder, "format-3.sqlite");
+    copyFileSync(Bun.fileURLToPath(new URL("./fixtures/format-3.sqlite", import.meta.url)), file);
+    const upgraded = Kernel.open(file, { unindexed: ["sessions"] });
+    expect(upgraded.copy).toBe(`${file}.format-3.copy`);
+    const admin = upgraded.byUrn("user/root")!;
+    grant(upgraded, upgraded.child(null, "notes")!, admin);
+    const find = (k: Kernel, text: string) => k.findAs(admin.id, "atom.get", text).atoms.map(atom => atom.name);
+    expect(find(upgraded, "quart")).toEqual(["Quarterly Report"]);
+    expect(find(upgraded, "çağrı")).toEqual(["Çağrı notları"]);
+    expect(find(upgraded, "0123456789")).toEqual([]);
+    upgraded.close();
+    // opened without a list: the store's own; with another: built anew
+    const same = Kernel.open(file);
+    expect(find(same, "0123456789")).toEqual([]);
+    same.close();
+    const other = Kernel.open(file, { unindexed: [] });
+    expect(find(other, "0123456789")).toEqual(["0123456789abcdef"]);
+    other.close();
+    const db = new Database(file);
+    expect(db.query("select value from store where name = 'name_index'").get()).toEqual({ value: "[]" });
+    db.close(true);
+  });
+
+  test("SC13 a SQLite without the full-text index by trigrams opens no store, and makes none", () => {
+    expect(Kernel.open(":memory:").close()).toBeUndefined();
+    fullTextFound(false);
+    try {
+      const file = join(folder, "never.sqlite");
+      expect(codeOf(() => Kernel.open(file))).toBe("store.unsupported");
+      expect(codeOf(() => Kernel.open(":memory:"))).toBe("store.unsupported");
+      expect(existsSync(file)).toBe(false);
+    } finally {
+      fullTextFound(null);
+    }
+  });
+});

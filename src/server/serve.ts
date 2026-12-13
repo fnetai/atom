@@ -461,6 +461,7 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "app.unconsented": 403,
   "store.busy": 503,
   "store.too_new": 503,
+  "store.unsupported": 503,
   "store.closed": 503,
 };
 

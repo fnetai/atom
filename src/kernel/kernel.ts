@@ -20,6 +20,7 @@ import {
   type AtomChange,
   type Change,
   type Changes,
+  type Found,
   type Id,
   type JsonObject,
   type Model,
@@ -29,6 +30,7 @@ import {
   type PageRequest,
 } from "../../contract/model";
 import { nameOf, unopened } from "./failures";
+import { fold } from "./fold";
 import { Marks } from "./mark";
 import {
   asked,
@@ -122,6 +124,14 @@ const FIXED = new Set([GRANT_LIST, GRANT_TO_USER, "atom.rbac.group"]);
 
 const GRANT_TO_GROUP = "atom.rbac.group";
 
+/** SC8, SC11: what a search looks for, how many it answers, and how many names it reads at most. */
+const FIND_TEXT_MOST = 100;
+const FIND_LIMIT = 20;
+const FIND_LIMIT_MOST = 50;
+export const FIND_READS = 1000;
+/** SC9: where a word begins: after one of these. */
+const WORD_BREAKS = new Set([" ", ".", "_", "-"]);
+
 const inSubtree = (n: number) => `(path = ?${n} or (path >= ?${n + 1} and path < ?${n + 2}))`;
 
 /**
@@ -196,6 +206,28 @@ export const STATEMENTS = {
   firstChange: "select min(number) as n from change",
   // P22: the atoms of a subtree that have a grant list of their own: the names of the lists under ?1, at most ?5.
   listedBelow: `select name from atom where coalesce(parent_id, '') = ?1 and type = 'atom.rbac' and name in (select id from atom where ${inSubtree(2)}) order by name limit ?5`,
+  // SC12: what finds an atom by its name, written with the name, removed with the atom.
+  nameKeyPut: "insert into name_key (key, id, word) values (?1, ?2, ?3)",
+  nameTextPut: "insert into name_text (name, id) values (?1, ?2)",
+  nameRowPut: "insert into name_row (id, row) values (?1, ?2)",
+  nameRowOf: "select row from name_row where id = ?1",
+  nameKeyDrop: "delete from name_key where id = ?1",
+  nameTextDrop: "delete from name_text where rowid = ?1",
+  nameRowDrop: "delete from name_row where id = ?1",
+  // The same, for an atom and everything below it.
+  nameKeyDropBelow: `delete from name_key where id in (select id from atom where ${inSubtree(1)})`,
+  nameTextDropBelow: `delete from name_text where rowid in (select row from name_row where id in (select id from atom where ${inSubtree(1)}))`,
+  nameRowDropBelow: `delete from name_row where id in (select id from atom where ${inSubtree(1)})`,
+  // SC9, SC11: the tiers, each in the order of its index, at most ?n read. A name that is ?1;
+  // one that begins with ?1 (after ?1, before ?2); one with a word that does; one that holds ?1.
+  findEqual: "select id from name_key where word = 0 and key = ?1 limit ?2",
+  findBegins: "select id from name_key where word = 0 and key > ?1 and key < ?2 order by key limit ?3",
+  findWords: "select id from name_key where word = 1 and key >= ?1 and key < ?2 order by key limit ?3",
+  findHolds: "select id from name_text where name_text match ?1 limit ?2",
+  nameIndex: "select value from store where name = 'name_index'",
+  // SC12: the names of an atom and of what is below it, to put them into the index.
+  subtreeNames: `select id, path, name, urn from atom where ${inSubtree(1)}`,
+  setNameIndex: "insert into store (name, value) values ('name_index', ?1) on conflict (name) do update set value = excluded.value",
 } as const;
 
 export class Kernel {
@@ -251,8 +283,25 @@ export class Kernel {
   readonly #changesAfter: Statement<ChangeRow, [number, number]>;
   readonly #lastChange: Statement<{ n: number | null }, []>;
   readonly #firstChange: Statement<{ n: number | null }, []>;
+  readonly #nameKeyPut: Statement<unknown, [string, string, number]>;
+  readonly #nameTextPut: Statement<unknown, [string, string]>;
+  readonly #nameRowPut: Statement<unknown, [string, number]>;
+  readonly #nameRowOf: Statement<{ row: number }, [string]>;
+  readonly #nameKeyDrop: Statement<unknown, [string]>;
+  readonly #nameTextDrop: Statement<unknown, [number]>;
+  readonly #nameRowDrop: Statement<unknown, [string]>;
+  readonly #nameKeyDropBelow: Statement<unknown, [string, string, string]>;
+  readonly #nameTextDropBelow: Statement<unknown, [string, string, string]>;
+  readonly #nameRowDropBelow: Statement<unknown, [string, string, string]>;
+  readonly #findEqual: Statement<{ id: string }, [string, number]>;
+  readonly #findBegins: Statement<{ id: string }, [string, string, number]>;
+  readonly #findWords: Statement<{ id: string }, [string, string, number]>;
+  readonly #findHolds: Statement<{ id: string }, [string, number]>;
+  readonly #subtreeNames: Statement<{ id: string; path: string; name: string; urn: string | null }, [string, string, string]>;
+  /** SC12: the urns of the folders whose atoms are not in the index of names, as the store keeps them. */
+  #unindexed: readonly string[] = [];
 
-  constructor(db: Database, format: number, copy: string | null = null, kept: number = CHANGES_KEPT) {
+  constructor(db: Database, format: number, copy: string | null = null, kept: number = CHANGES_KEPT, unindexed?: readonly string[]) {
     if (!Number.isInteger(kept) || kept < 1) throw new AtomError("input.invalid", "kept: a whole number, 1 or more");
     this.#db = db;
     this.#format = format;
@@ -296,17 +345,33 @@ export class Kernel {
     this.#changesAfter = db.prepare(STATEMENTS.changesAfter);
     this.#lastChange = db.prepare(STATEMENTS.lastChange);
     this.#firstChange = db.prepare(STATEMENTS.firstChange);
+    this.#nameKeyPut = db.prepare(STATEMENTS.nameKeyPut);
+    this.#nameTextPut = db.prepare(STATEMENTS.nameTextPut);
+    this.#nameRowPut = db.prepare(STATEMENTS.nameRowPut);
+    this.#nameRowOf = db.prepare(STATEMENTS.nameRowOf);
+    this.#nameKeyDrop = db.prepare(STATEMENTS.nameKeyDrop);
+    this.#nameTextDrop = db.prepare(STATEMENTS.nameTextDrop);
+    this.#nameRowDrop = db.prepare(STATEMENTS.nameRowDrop);
+    this.#nameKeyDropBelow = db.prepare(STATEMENTS.nameKeyDropBelow);
+    this.#nameTextDropBelow = db.prepare(STATEMENTS.nameTextDropBelow);
+    this.#nameRowDropBelow = db.prepare(STATEMENTS.nameRowDropBelow);
+    this.#findEqual = db.prepare(STATEMENTS.findEqual);
+    this.#findBegins = db.prepare(STATEMENTS.findBegins);
+    this.#findWords = db.prepare(STATEMENTS.findWords);
+    this.#findHolds = db.prepare(STATEMENTS.findHolds);
+    this.#subtreeNames = db.prepare(STATEMENTS.subtreeNames);
 
     const key = db.prepare<{ value: string }, [string]>(STATEMENTS.setting).get("mark_key");
     if (!key) throw new AtomError("store.failed", "the store has no key for its marks");
     this.#marks = new Marks(key.value);
+    this.#settleNames(unindexed);
   }
 
   /** Opens the store in `file`, or a store in memory when no file is given. */
   static open(file = ":memory:", options?: StoreOptions): Kernel {
     const { db, format, copy } = openStore(file, options);
     try {
-      return new Kernel(db, format, copy, options?.plan?.kept);
+      return new Kernel(db, format, copy, options?.plan?.kept, options?.unindexed);
     } catch (error) {
       db.close(true);
       throw unopened(error, file);
@@ -405,6 +470,7 @@ export class Kernel {
         updated_by: maker,
       };
       this.#insert.run(row);
+      if (this.#indexed(row.path, urn)) this.#index(id, row.name);
       this.#changed("created", row, maker);
       return toAtom(row);
     });
@@ -496,6 +562,11 @@ export class Kernel {
         }
       }
 
+      // SC12: an atom that comes to name a folder kept out of the index of names, or stops naming
+      // one, takes what is below it out of the index or into it, as a remove would take it out.
+      const listedNow = urn !== null && this.#unindexed.includes(urn);
+      const listedBefore = row.urn !== null && this.#unindexed.includes(row.urn);
+      const wasIndexed = this.#indexed(row.path, row.urn);
       const updated: Row = {
         ...row,
         name: said ? said.name : row.name,
@@ -509,6 +580,16 @@ export class Kernel {
         updated_by: maker ?? row.updated_by,
       };
       this.#write.run(updated.name, updated.type, updated.system, updated.doc, config, urn, updated.revision, updated.updated_at, updated.updated_by, id);
+      const isIndexed = this.#indexed(row.path, urn);
+      const renamed = updated.name !== row.name;
+      if (listedNow !== listedBefore) {
+        const { lower: under, upper: over } = below(row.path);
+        this.#unindexBelow(row.path, under, over);
+        for (const atom of this.#subtreeNames.iterate(row.path, under, over)) if (this.#indexed(atom.path, atom.urn)) this.#index(atom.id, atom.name);
+      } else {
+        if (wasIndexed && (!isIndexed || renamed)) this.#unindex(id);
+        if (isIndexed && (!wasIndexed || renamed)) this.#index(id, updated.name);
+      }
       // C2: what it was, where its name or its type is another now.
       const was = updated.name !== row.name || updated.type !== row.type ? { name: row.name, type: row.type } : undefined;
       this.#changed("updated", updated, maker, { was });
@@ -545,6 +626,10 @@ export class Kernel {
       }
 
       const path = pathUnder(parent?.path ?? null, id);
+      // SC12: a move writes nothing to the index of names, and so takes nothing into or out of a folder kept out of it.
+      if (this.#indexed(row.path, row.urn) !== this.#indexed(path, row.urn)) {
+        throw new AtomError("input.invalid", "nothing is moved into or out of a folder kept out of the index of names");
+      }
       this.#repath.run(path, row.path.length + 1, row.path, lower, upper);
       const revision = row.revision + 1;
       const updated_at = later(row.updated_at);
@@ -571,10 +656,12 @@ export class Kernel {
       if (lists && !isAtOrUnder(lists.path, row.path)) {
         for (const list of this.#listsOf.all(lists.id, row.path, lower, upper)) {
           const range = below(list.path);
+          this.#unindexBelow(list.path, range.lower, range.upper);
           this.#delete.run(list.path, range.lower, range.upper);
         }
       }
 
+      this.#unindexBelow(row.path, lower, upper);
       this.#delete.run(row.path, lower, upper);
       // C2, C4: one change for all that went. Its time is the clock's, and after the atom's last, as any change's is (R10).
       this.#changed("removed", { ...row, updated_at: later(row.updated_at) }, maker, { atoms: removed });
@@ -691,6 +778,88 @@ export class Kernel {
       const list = this.#governing(who, atom.path);
       const permission_id = ask(atom);
       return list !== null && permission_id !== null && this.#holds(who, list, user, permission_id) === true;
+    });
+  }
+
+  /**
+   * SC8 to SC11. The atoms whose names `text` finds, best first, on which the user holds the
+   * permission and on every atom above them; at most `limit` (1 to 50, 20 when not said), and
+   * whether there may be more. At most FIND_READS names are read, best first by tier; an atom
+   * that may not be seen is left out as one that is not there.
+   */
+  findAs(user_id: Id, permission: string, sought: string, limit?: number): Found {
+    return this.#reading(() => {
+      const user = text(user_id, "user_id");
+      if (typeof sought !== "string") throw new AtomError("input.invalid", "text: what is looked for");
+      const said = sought.trim();
+      const length = [...said].length;
+      if (length < 1 || length > FIND_TEXT_MOST) throw new AtomError("input.invalid", `text: 1 to ${FIND_TEXT_MOST} characters`);
+      const most = whole(limit, FIND_LIMIT, 1, FIND_LIMIT_MOST, "limit");
+      const ask = this.#asker(permission);
+      const who = this.#who();
+      if (!who) return { atoms: [], more: false };
+
+      const q = fold(said);
+      const end = q + "\u{10FFFF}";
+      // The phrase as one, its quotes doubled: nothing of it is an operator of the index.
+      const phrase = `"${q.replaceAll('"', '""')}"`;
+      const tiers: ((left: number) => { id: string }[])[] = [
+        left => this.#findEqual.all(q, left),
+        left => this.#findBegins.all(q, end, left),
+        left => this.#findWords.all(q, end, left),
+      ];
+      if (length >= 3) tiers.push(left => this.#findHolds.all(phrase, left));
+
+      const may = new Map<Id, boolean>();
+      const visible = (place: Place): boolean => {
+        const known = may.get(place.id);
+        if (known !== undefined) return known;
+        // The atom and every atom above it: each asked once in a search.
+        const ids = place.path.split(SEPARATOR);
+        let holds = true;
+        for (const id of ids) {
+          let answer = may.get(id);
+          if (answer === undefined) {
+            const at = id === place.id ? place : this.#place.get(id);
+            const list = at ? this.#governing(who, at.path) : null;
+            const permission_id = at ? ask(at) : null;
+            answer = at !== null && at !== undefined && list !== null && permission_id !== null && this.#holds(who, list, user, permission_id) === true;
+            may.set(id, answer);
+          }
+          if (!answer) {
+            holds = false;
+            break;
+          }
+        }
+        may.set(place.id, holds);
+        return holds;
+      };
+
+      const found: Atom[] = [];
+      const taken = new Set<Id>();
+      let left = FIND_READS;
+      let stopped = false;
+      for (const tier of tiers) {
+        // One more than is left: whether this tier goes on past what may be read.
+        const read = tier(left + 1);
+        if (read.length > left) {
+          stopped = true;
+          read.length = left;
+        }
+        left -= read.length;
+        const these: Row[] = [];
+        for (const { id } of read) {
+          if (taken.has(id)) continue;
+          taken.add(id);
+          const row = this.#get.get(id);
+          if (row && visible(row)) these.push(row);
+        }
+        // SC9: within a tier, the shorter name, then the one changed last, then by id.
+        these.sort((a, b) => [...a.name].length - [...b.name].length || (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0) || (a.id < b.id ? -1 : 1));
+        found.push(...these.map(toAtom));
+        if (found.length > most || stopped) break;
+      }
+      return { atoms: found.slice(0, most), more: found.length > most || stopped };
     });
   }
 
@@ -979,6 +1148,74 @@ export class Kernel {
    * atom as `system.<x>`; where there is no `system.<x>`, nothing is asked, and nobody
    * holds it there. Each is found once, when it is first needed.
    */
+  /** SC12: whether an atom at `path` with `urn` is in the index of names: at or below none of the folders kept out of it. */
+  #indexed(path: string, urn: string | null): boolean {
+    if (this.#unindexed.length === 0) return true;
+    if (urn !== null && this.#unindexed.includes(urn)) return false;
+    for (const folder of this.#unindexed) {
+      const place = this.#placeByUrn.get(folder);
+      if (place && isAtOrUnder(path, place.path)) return false;
+    }
+    return true;
+  }
+
+  /** SC12: the name of an atom into the index: folded, each word of it folded, and in the full-text table. */
+  #index(id: Id, name: string): void {
+    const key = fold(name);
+    this.#nameKeyPut.run(key, id, 0);
+    const chars = [...key];
+    for (let i = 1; i < chars.length; i++) {
+      if (WORD_BREAKS.has(chars[i - 1]!) && !WORD_BREAKS.has(chars[i]!)) this.#nameKeyPut.run(chars.slice(i).join(""), id, 1);
+    }
+    const put = this.#nameTextPut.run(name, id) as { lastInsertRowid: number | bigint };
+    this.#nameRowPut.run(id, Number(put.lastInsertRowid));
+  }
+
+  /** SC12: the name of an atom out of the index. */
+  #unindex(id: Id): void {
+    const found = this.#nameRowOf.get(id);
+    if (found) this.#nameTextDrop.run(found.row);
+    this.#nameRowDrop.run(id);
+    this.#nameKeyDrop.run(id);
+  }
+
+  /** SC12: the names of an atom and of everything below it out of the index, before they go. */
+  #unindexBelow(path: string, lower: string, upper: string): void {
+    this.#nameTextDropBelow.run(path, lower, upper);
+    this.#nameRowDropBelow.run(path, lower, upper);
+    this.#nameKeyDropBelow.run(path, lower, upper);
+  }
+
+  /**
+   * SC12, SC13. The index of names as the store keeps it, for the folders it keeps out: built
+   * anew, holding the store, where it was never built (a store brought to format 4) or was
+   * built for other folders than those said now.
+   */
+  #settleNames(said: readonly string[] | undefined): void {
+    const stored = (): string[] | null => {
+      const row = this.#db.prepare<{ value: string }, []>(STATEMENTS.nameIndex).get();
+      return row ? (JSON.parse(row.value) as string[]) : null;
+    };
+    const want = (list: string[] | null) => (said === undefined ? (list ?? []) : [...new Set(said)].sort());
+    const before = stored();
+    this.#unindexed = want(before);
+    if (before !== null && JSON.stringify(before) === JSON.stringify(this.#unindexed)) return;
+    this.#db
+      .transaction(() => {
+        const now = stored();
+        this.#unindexed = want(now);
+        if (now !== null && JSON.stringify(now) === JSON.stringify(this.#unindexed)) return;
+        this.#db.run("delete from name_key");
+        this.#db.run("delete from name_text");
+        this.#db.run("delete from name_row");
+        for (const row of this.#db.query<{ id: string; path: string; name: string; urn: string | null }, []>("select id, path, name, urn from atom").iterate()) {
+          if (this.#indexed(row.path, row.urn)) this.#index(row.id, row.name);
+        }
+        this.#db.prepare(STATEMENTS.setNameIndex).run(JSON.stringify(this.#unindexed));
+      })
+      .immediate();
+  }
+
   #asker(name: string): (place: Place) => Id | null {
     const wanted = text(name, "permission");
     const asked = this.#permission(wanted);
@@ -1334,6 +1571,7 @@ export function asModel(kernel: Kernel): Model {
     namesOfChildren: async (parent_id, limit, after) => kernel.namesOfChildren(parent_id, limit, after),
     childrenAs: async (user_id, permission, parent_id, page, also) => kernel.childrenAs(user_id, permission, parent_id, page, also),
     subtreeAs: async (user_id, permission, id, page, also, closing) => kernel.subtreeAs(user_id, permission, id, page, also, closing),
+    findAs: async (user_id, permission, text, limit) => kernel.findAs(user_id, permission, text, limit),
     close: async () => kernel.close(),
   };
 }

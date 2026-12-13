@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Change, Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
+import { FORMAT } from "../kernel/store";
 import { SECRET_FOLDERS } from "./atoms";
 import { newest, since as read } from "./record/testing";
 import type { Log } from "./serve";
@@ -335,7 +336,7 @@ describe("server: who a write is by", () => {
 });
 
 describe("server: a store of an earlier format", () => {
-  test("ST6 C9 a server that brings a store to format 3 says where the copy of it is, and its record begins with what the server writes", async () => {
+  test("ST6 C9 a server that brings a store to the format of this Atom says where the copy of it is, and its record begins with what the server writes", async () => {
     const folder = mkdtempSync(join(tmpdir(), "atom-earlier-"));
     const file = join(folder, "atom.db");
     copyFileSync(join(import.meta.dir, "..", "kernel", "fixtures", "format-2.sqlite"), file);
@@ -349,7 +350,7 @@ describe("server: a store of an earlier format", () => {
     const older = await start(readSettings(settings), { info: line => said.push(line), error: line => said.push(line) });
     try {
       const copy = `${file}.format-2.copy`;
-      expect(said.filter(line => line.startsWith("the store was brought to format 3"))).toEqual([`the store was brought to format 3; as it was before, it is in ${copy}: keep it as carefully as the store, and remove it when nobody will go back to it`]);
+      expect(said.filter(line => line.startsWith(`the store was brought to format ${FORMAT}`))).toEqual([`the store was brought to format ${FORMAT}; as it was before, it is in ${copy}: keep it as carefully as the store, and remove it when nobody will go back to it`]);
       expect(existsSync(copy)).toBe(true);
       // what the store held before is not in the record
       const record = older.kernel.changes(0, 1000);
@@ -493,17 +494,17 @@ describe("server: the record of changes, read", () => {
     expect(folders).toHaveLength(SECRET_FOLDERS.length);
     const made = folders.map((folder, n) => kernel.create({ parent_id: folder, doc: { name: `left-out-${n}`, type: "atom" } }));
     const moving = kernel.create({ parent_id: ids.directory!, doc: { name: "moving", type: "atom" } });
-    kernel.move(moving.id, folders[0]!);
-    kernel.move(moving.id, ids.directory!);
+    // SC12: nothing moves into or out of a secret folder, kept out of the index of names: no change of it to leave out
+    expect(() => kernel.move(moving.id, folders[0]!)).toThrow("input.invalid");
     for (const atom of made) kernel.remove(atom.id);
     kernel.remove(moving.id);
     const told = (await ask("GET", `${C}?after=${from}&limit=1000`, { session: admin })).body;
-    // made outside, and removed outside: its two moves are not told of
+    // made outside, and removed outside
     expect(told.changes.map((change: Change) => [change.kind, change.id])).toEqual([
       ["created", moving.id],
       ["removed", moving.id],
     ]);
-    expect(told.read).toBe(from + folders.length * 2 + 4);
+    expect(told.read).toBe(from + folders.length * 2 + 2);
   });
 
   test("C8 the permission is the seed's: a token names it; on a store started before the seed had it, none can, and a session reads", async () => {

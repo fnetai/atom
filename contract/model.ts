@@ -123,6 +123,12 @@ export interface Changes {
 }
 
 /** A page of what a user may see. */
+/** SC8: the atoms a search found, best first, and whether there may be more. */
+export interface Found {
+  atoms: Atom[];
+  more: boolean;
+}
+
 export interface PageAs extends Page {
   /** When a second permission was asked: for each atom of the page, whether the user holds that too. */
   held?: boolean[];
@@ -179,6 +185,13 @@ export interface Model {
    * The atoms in `closing` are shown, when they may be, and nothing below them is (P23).
    */
   subtreeAs(user_id: Id, permission: string, id: Id, page?: PageRequest, also?: string, closing?: Id[]): Promise<PageAs>;
+  /**
+   * SC8 to SC11: the atoms whose names hold `text` (by SC9's folding and tiers), on which the
+   * user holds the permission and on every atom above them, outside the folders kept out of the
+   * index of names; best first, at most `limit` (1 to 50, 20 when not said), and whether there
+   * may be more. At most 1,000 names are read. The kernel's alone: the old Atom has no search.
+   */
+  findAs(user_id: Id, permission: string, text: string, limit?: number): Promise<Found>;
 
   close(): Promise<void>;
 }
@@ -204,6 +217,7 @@ export type ErrorCode =
   | "page.invalid"
   | "permission.unknown"
   | "store.too_new"
+  | "store.unsupported"
   | "store.busy"
   | "store.closed"
   | "store.failed"
