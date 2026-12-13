@@ -73,8 +73,9 @@ export function openFires(at: FiringAt): Fires {
   function failed(error: unknown, of: "store" | "run" = "store"): void {
     // A store this Atom may not write ends it.
     if (error instanceof AtomError && error.code === "store.too_new") {
+      // Said once: nothing is read or claimed after it.
       stopped = true;
-      once("store.too_new", "no trigger is fired: the store is of a newer Atom");
+      at.log.error("no trigger is fired: the store is of a newer Atom");
       return;
     }
     // TR5: a claim the store could not take in time is tried at the next look.

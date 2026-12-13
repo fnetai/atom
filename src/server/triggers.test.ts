@@ -8,7 +8,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Atom, Id } from "../../contract/model";
+import { AtomError, type Atom, type Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import type { Asker, Scope } from "./asker";
 import { archive } from "./registry/files/testing";
@@ -711,11 +711,14 @@ describe("triggers: several Atoms, clocks, and what Atom cannot read (TR5, TR11)
       const near = await served({}, store, undefined, false, () => now() - 20_000);
       try {
         const third = await made(first, "tr5-near", to);
+        // Written long before, by either clock.
+        ahead += 600_000;
         const fired = await passes(first, 60);
         const said = lines.length;
         near.atom.fires.read();
         await near.atom.fires.look();
-        expect([kept(first, third)!.due, lines.slice(said)]).toEqual([iso(fired), []]);
+        // Of this trigger: the others of this test were fired by clocks this test moved back.
+        expect([kept(first, third)!.due, lines.slice(said).filter(line => line.includes(third))]).toEqual([iso(fired), []]);
       } finally {
         await near.atom.stop();
       }
@@ -940,6 +943,22 @@ describe("triggers: firing stops as Atom does, the request, and the seed (TR10, 
       // The next look fires that time, late.
       await one.atom.fires.look();
       expect(noted(to).map(note => note.trigger.due)).toEqual([iso(due)]);
+      // A claim that fails as it is written is undone, said, and tried again at the next look too: what was not written was not seen to.
+      const next = nextAfter({ every: 60, at: 0 }, now());
+      ahead += next - now() + 250;
+      const update = one.kernel.update.bind(one.kernel);
+      one.kernel.update = () => {
+        throw new AtomError("store.failed", "the store could not be written");
+      };
+      const before = lines.length;
+      try {
+        await one.atom.fires.look();
+      } finally {
+        one.kernel.update = update;
+      }
+      expect([kept(one, id)!.due, lines.slice(before).filter(line => line.includes("firing a trigger failed")).length]).toEqual([iso(due), 1]);
+      await one.atom.fires.look();
+      expect(noted(to).map(note => note.trigger.due)).toEqual([iso(due), iso(next)]);
     } finally {
       await one.atom.stop();
       rmSync(store, { recursive: true, force: true });
