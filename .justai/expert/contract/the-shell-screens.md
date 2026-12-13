@@ -1,0 +1,183 @@
+---
+tags:
+  - atom
+  - contract
+  - interface
+  - shell
+  - search
+
+summary: |
+  The second part of step 7's shell, designed, not built: the shell's addresses (a view
+  has an address, so that back, forward, a reload and a link show it again), Sites (the
+  hosts and addresses Atom serves, and what each serves now), and ⌘K (one box that finds a
+  place, an app or an atom by its name). Finding an atom by its name is new to the API and
+  the kernel: `POST /api/v1/search` and `findAs`, over an index of names the store keeps
+  (format 4), outside the secret folders, and it shows only what the one who asks may see.
+  Rules SC1 to SC13, designed, not built. What waits for a person is to be designed with the
+  Flownet CLI, and is not here: only its direction is agreed.
+
+queries:
+  # Questions
+  - "How do I search in Atom?"
+  - "What is ⌘K in Atom?"
+  - "How do I find an atom by its name?"
+  - "Does search show atoms I may not see?"
+  - "What are the shell's addresses?"
+  - "Can I link to a folder in the shell?"
+  - "Where do I see the sites Atom serves?"
+  - "Can I bookmark a view of the shell?"
+  - "Does the back button work in the shell?"
+  - "Can I search what atoms hold?"
+  - "What waits for me in Atom?"
+  - "approvals"
+  - "What is the Sites view?"
+  # Words
+  - "POST /api/v1/search"
+  - "Ctrl+K"
+  - "full-text search"
+  - "findAs"
+  - "command palette"
+  - "FTS5 trigram"
+  - "/files/<id>"
+---
+
+# The shell's screens
+
+The first part of step 7 built the shell: signing in, Home, Files and the inspector, and
+apps that open atoms (`the-shell-and-its-apps.md`). This part draws the shell whole, as
+far as Atom has what it shows:
+
+- **Addresses.** Every view of the shell has an address at Atom's origin. Back and forward
+  go between views, a reload shows the same view, and an address sent to someone shows
+  them that view (as far as they may see it).
+- **Sites.** The hosts Atom answers as a gateway, the addresses under each, what each
+  serves now and why, and a way to open it.
+- **⌘K.** One box, from anywhere in the shell, that finds a place, an app, or an atom by
+  its name, and goes there.
+
+What waits for a person (an approval, a form a run asks someone to fill) is the third
+view the shell is missing. Atom does not know today that a run waits for a person: a run
+waits for a message that whoever holds its key may send (RN6, RN7). It is to be designed
+with the Flownet CLI, whose durable `wait:` step makes such runs, and is not in this part.
+Live updates (the shell kept up to date by the record of changes) and Activity are the
+parts after.
+
+```text
+https://atom.example.com/                     Home
+https://atom.example.com/files                Files, at the roots
+https://atom.example.com/files/<atom id>      Files, that atom chosen, its way drawn as columns
+https://atom.example.com/sites                Sites
+https://atom.example.com/sites/<host id>      Sites, that host open
+
+⌘K  "quart"  →  Places   Files, Sites
+               Apps     —
+               Atoms    Quarterly report        atom.file    Files › Work › 2026
+                        Quarter plans           atom.folder  Files › Work
+```
+
+## What is decided, and why
+
+| | Why |
+| --- | --- |
+| **A view is an address.** | A home cloud is used as a place is: one goes back, keeps a tab, sends a link to the folder. The shell already answers every path that is not the API's or one of its own files with its page (SH1); now it reads the path. An address says only ids, never names: a link says nothing of what it leads to to whoever reads it, and a renamed atom keeps its links. |
+| **Search is by name, and over what one may see.** | What a person looks for first is a thing they know the name of. Names are short, so an index of them is small and quick; what atoms hold is not searched in this part (that is larger, and wants to know types). A search answers only atoms the one who asks may see as Files shows them: the atom and every atom above it may be got. What lies in a secret folder is not even in the index: what no search may answer, no search can probe, by its time or otherwise. Search is a person's, in their session: not the guest's, and not an app's, whose token reaches one place and is told nothing above it (SH18). |
+| **The store keeps the index, in the same transaction as the names, and it is a format.** | An index the server kept beside the store would be wrong after a crash, and on another Atom of the same store. Two indexes: one ordered by the folded name, and by each word of it, which gives the best matches first and finds one or two characters; and SQLite's full-text index, FTS5, with its trigram tokenizer, for a name that holds three characters or more anywhere. Both were tried in Bun's SQLite on macOS (3.54.0) and on Linux (3.54.1, Debian and Alpine), on a million names: a prefix in 0.2 ms, the trigram index built in 1.5 s. The trigram tokenizer came with SQLite 3.34; the macOS that Atom's program asks at least (13) has a SQLite after it, by what Apple has said of it, not tried here. The kernel writes them, as it folds the name itself: an Atom that did not know them would write names without them, so they are a format of the store (ST3 says why such an index is one, ST12 stops the older Atom). The PostgreSQL store would find the same matches by its own index (`pg_trgm`): the matching is said of the folded name, not of an index. |
+| **What a search costs is bounded, and says when it stopped.** | One search reads at most so many names and asks permission of at most so many atoms, whatever the store holds and however many of them the one who asks may not see, as a subtree is bounded (P20). Names are read best first, so what is cut is the worst. Where it stopped before the end it says so, and the box says that a longer name finds better. The bound is counted over what the index holds, hidden atoms among it, and so a search's time and where it stops tell roughly how many names hold a text, up to the bound, as a list's time does (`open-questions.md`): never which, nor what they hold. |
+| **⌘K is the shell's, and keeps nothing.** | It finds places and apps by what the shell already has, and atoms by search. It keeps no history of what was looked for: what one typed is no one's to keep. So it is sent in the body of a request, not in an address that a front server may write down. |
+| **Sites shows what the gateway would do, not a copy of it.** | What an address serves now is asked of Atom (`served`, GW14), not worked out in the browser: the view and the gateway cannot disagree. |
+
+## The rules
+
+### Addresses
+
+| Rule | |
+| --- | --- |
+| SC1 | **The shell's address says what it shows.** `/` is Home; `/files` is Files at the roots; `/files/<id>` is Files with that atom chosen, its way from a root drawn as columns and the atom in the inspector; `/sites` is Sites; `/sites/<id>` is Sites with that host open. An address says ids, never names. Going to another view writes its address into the browser's history; back and forward show the view their address says. A path that is none of these shows Home, and its address becomes `/`. |
+| SC2 | **What an address shows is asked anew.** Reloaded or opened from a link, a view asks the API for what it shows. An atom of `/files/<id>` that the one who signed in may not see, or that is not there, shows Files at the roots, saying that what the link led to is not there: the same words for both. One that is there is drawn with each atom above it, asked one by one from the root, as Files is drawn. |
+| SC3 | **Signing in keeps the address.** Who opens an address and is asked to sign in sees, once signed in, the view the address says. Signing out shows the way to sign in at `/`, and nothing of the view before is kept (as the shell forgets who signed out). |
+
+### Sites
+
+| Rule | |
+| --- | --- |
+| SC4 | **Sites lists the hosts that one may see.** Sites lists the hosts under `gateway` that the one who signed in may get, by their names, a page at a time (H15); an administrator sees all. Where they may see none, the view says that Atom serves no site to them, and Sites is still a place on the side. |
+| SC5 | **A host shows its addresses, and what each serves now.** An open host lists its addresses as a tree, by their names, each with what it says it serves (GW6: a version's files, GW10; a redirect, GW13; a flow, F1) and what `GET /api/v1/gateway/served?at=<host>/<path>` answers for it now (GW14): the version it serves, or why none. The way to open the site is a link to `https://<host>/<path>` (or the scheme and port Atom listens with), opened in another tab; the shell never frames a site. |
+
+### ⌘K
+
+| Rule | |
+| --- | --- |
+| SC6 | **⌘K opens one box, from anywhere in the shell.** ⌘K on macOS, Ctrl+K elsewhere, and the search button on the side and on an app's band, open the box over the view; Esc, or a click outside, closes it, and gives the focus back to where it was. Inside an app's frame the keys are the frame's (the browser gives them to it): the band's button opens the box there. The box is a dialog with a list the arrow keys move through and Enter opens, read aloud as one (`role="combobox"`, `role="listbox"`). |
+| SC7 | **The box finds places, apps and atoms.** As one types: the places (Home, Files, Sites) and the apps whose names hold what was typed, at once, from what the shell has; and the atoms that `POST /api/v1/search` finds, once typing has rested for 120 ms, with one search at most on its way: one begun before is stopped. Each atom shows its name, its type, and the names of the atoms above it. Enter on a place shows it; on an app, Home with the app; on an atom, `/files/<id>`. What was typed and what was found are kept nowhere, also not in the browser. |
+
+### Search
+
+| Rule | |
+| --- | --- |
+| SC8 | **`POST /api/v1/search` finds atoms by their names.** Its body is `{ q, limit? }`: `q` is 1 to 100 characters once spaces at its ends are taken off, `limit` 1 to 50 (20 when it is not said); anything else is `400 input.invalid`. It answers `{ atoms: [{ id, name, type, path, names }], more }`, with `nosniff` and `Cache-Control: no-store`: each atom with its `path` (the ids from its root, as an atom has it) and `names` (the names of the atoms on that path, in that order), at most `limit` of them, best first (SC9); `more` is false only where the search read every name that matches, and none was left after these. It is asked by a session, with the guard and from Atom's own origin as a change is (W11), or by a token that names `atom.get` and no atoms. The guest, and a token that names atoms (an app's among them, A33, SH10), are refused `403 permission.denied`. It writes nothing. |
+| SC9 | **A name is found by what it holds, whatever its case.** Names and `q` are compared folded: each character to one character, as SQLite's full-text index folds it (Unicode's simple case folding: `Σ`, `σ` and `ς` alike, `K` and the Kelvin sign alike), the name as it was written, without normalising it (so `strasse` does not find `Straße`, nor `istanbul` `İstanbul`, nor a composed `café` a decomposed one). An atom is found whose folded name is `q`; then one whose name begins with `q`; then one with a word that begins with `q` (a word begins after a space, `.`, `_` or `-`); then, where `q` has three characters or more, one whose name holds `q` anywhere. Best first in that order of tiers. Within a tier, the names are read in the order of the index (SC11), and those read are answered the shorter name first, then the one changed last, then by id. |
+| SC10 | **A search shows only what Files would show.** An atom is answered only where the one who asks may get it (`atom.get`) and may get every atom above it. No atom at or below a secret folder (W14) is in the index (SC12): no search answers it, and none spends anything on it. What the one who asks may not see is left out as what is not there, as far as SC11 lets: a hidden atom may keep one they may see from being found within the bound, and tells nothing more. |
+| SC11 | **What a search costs is bounded.** One search reads at most 1,000 names from the index, best first (SC9), and asks permission of at most 1,000 atoms, an atom and those above it asked together, once each in one search. Where it stops there before it has `limit` atoms and before the end, it answers what it found, best first, and `more` is true. |
+
+### The kernel and the store
+
+| Rule | |
+| --- | --- |
+| SC12 | **The store keeps an index of names, in the transaction that writes them.** The kernel keeps, for every atom that is not at or below an atom whose urn is among those the store keeps for this (the secret folders, W14), as the store has them when the atom is written, its folded name (SC9) and each word of it, in an order that a prefix reads from, and its name in an FTS5 table with the `trigram` tokenizer (which keeps its own copy of the name, so that SQLite 3.34 and later can hold it), found by the atom's id; written in the transaction that makes or renames the atom, removed in the one that removes it and what is below it. A move writes nothing to it; a move into or out of such a folder is refused (`input.invalid`), whoever asks it, so that what the index holds never rests on what the server does. The urns are kept in the store, beside its format (ST2): an Atom that opens it saying other urns writes them and builds the index anew, holding the store, as it makes what is derived (ST3). The index holds a name, its folded forms and an id: no path, and nothing of a doc. |
+| SC13 | **The index is format 4 of the store.** A store of format 3 is brought to it at start, with its copy kept (ST5, ST6), the index built from the names it holds (about a second and a half for a million names, and about a third more of the store's size); its fixture is kept (ST7). An Atom of format 3 that has the store open stops (ST12), as it would write names without the index. Before anything else, Atom makes such a table in a store of its own in memory: where it cannot (a SQLite without FTS5, or older than 3.34, without the trigram tokenizer), the store does not start: `store.unsupported`, said as `store.too_new` is (ST4), and nothing is written to it. The kernel's `findAs(user_id, permission, text, limit)` answers SC9 to SC11; the old Atom has nothing like it, so it is tested against the kernel alone. |
+
+## What it is not
+
+| | |
+| --- | --- |
+| Searching what atoms hold | Their docs: larger, and wanting to know which fields of which type are text. Later, as its own part. |
+| What waits for a person | Its own part, not designed: only its direction is agreed with the Flownet CLI, on 2026-12-13: a wait may say `ask` (whom, by a role an administrator maps to users or groups where a version is let run; what, as plain text; a form, in the restricted schema MCP elicitation uses, which, as the Flownet CLI reports, its `prompt:` and `form:` steps already ask through a terminal, an MCP client or an A2A agent; the atom it is about); `GET /api/v1/me/asks` lists what is asked of a person, and they answer in a session without the key, the data checked against the form in the transaction that takes it (`422` where it does not fit), the leg told who answered. Not designed as rules yet: the CLI's durable `wait:` comes first. |
+| Making or changing a site in Sites | Sites shows; a host and an address are made as atoms are (W1), and in the inspector. Forms for them come with the forms of types. |
+| Recent atoms, favourites | They are what a person keeps of their own: when they come, they are atoms in the user's folder, not the browser's storage. |
+| Live updates, Activity | The parts after. |
+
+## What other rules gain
+
+| Rule | What it gains |
+| --- | --- |
+| W1, `the-api.md` | the search among the requests (SC8), its row in the table of requests |
+| ST2, ST3 | ST2: the store keeps the index of names beside the atoms; ST3: an index the kernel writes, which an older Atom would not keep, is a format, not something made at open (SC13) |
+| ST4, `failures.md` | `store.unsupported`, refused as `store.too_new` is; `permission.denied` refusing the guest's search and a token's that names atoms |
+| A33 | a token that names atoms may not search (SC8), as C8 limited it |
+| ST7 | the fixture of format 4 |
+| SH4 | the router and the box are within the 150 KiB Home needs |
+| `open-questions.md` | search by name is decided here; search over what atoms hold stays open |
+| `contract/model.ts` | `findAs` |
+
+## How it is to be done
+
+`src/shell/`: a router (`router.ts`: the address to the view, and back) that `main.tsx`
+asks, a view `views/sites.tsx`, and the box `views/find.tsx`, each with its stylesheet.
+`src/server/search/` (`routes.ts`, `find.ts`) for the request. `src/kernel/`: `findAs`,
+the two indexes (a table that maps an atom's id to its row in the FTS5 table, since the
+atom table has no number of its own that lasts; FTS5 `contentless_delete`), the folding in
+TypeScript with a test that holds it equal to the trigram tokenizer's over the Basic
+Multilingual Plane (`toLowerCase` alone is not: `İ`, `ς`), `q` given to `MATCH` as one
+quoted phrase (`"` doubled) and never to `LIKE`, the secret folders looked up again once
+the seed is loaded (a new store has none when it is opened, A52), and the upgrade to format 4, read by the kernel role before anything is built on
+it; `contract/model.ts` gains `findAs`. Measured as the kernel is
+(`how-is-the-kernel-made.md`): a search on a million atoms, of which the one who asks may
+see one in ten.
+
+## Where it is to be tested
+
+`src/server/search.test.ts` (SC8 to SC11, with a user who may see some of a store and not
+the rest, the guest and an app's token refused, and a new store's sessions, tokens and runs
+not in the index), the kernel's tests for `findAs`, the index
+and the upgrade (SC12, SC13, ST5, ST7; its plan test takes the FTS5 table's own scan; `store.unsupported`
+with the probe made to fail), `src/server/shell.test.ts`
+for the addresses the page answers (SC1), and the shell in a browser with no window (SC1
+to SC7), as the first part was tried.
+
+## Related
+
+- `the-shell-and-its-apps.md`: the shell, its page and its files (SH1 to SH4)
+- `the-gateway.md`: hosts, addresses, what they serve, `served` (GW6, GW10, GW13, GW14)
+- `permissions.md`: what may be got, a subtree as a user (P2, P20)
+- `the-store-and-its-upgrades.md`: formats and upgrades (ST5, ST6)
+- `the-api.md`: how a request is asked (W10 to W12), the secret folders (W14)
