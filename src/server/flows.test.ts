@@ -52,7 +52,7 @@ async function ask(method: string, path: string, options: { body?: unknown; sess
   if (options.session) {
     headers.origin = atom.origin;
     headers.cookie = options.session.cookie;
-    if (method !== "GET") headers["x-atom-guard"] = options.session.guard;
+    if (method !== "GET" && headers["x-atom-guard"] === undefined) headers["x-atom-guard"] = options.session.guard;
   }
   if (options.token !== undefined) headers.authorization = `Bearer ${options.token}`;
   const answer = await fetch(`http://127.0.0.1:${atom.port}${path}`, { method, headers, body: options.body === undefined ? undefined : raw ? (options.body as never) : JSON.stringify(options.body) });
@@ -89,9 +89,14 @@ const FILES: Record<string, string> = {
   "package/bad/dynamic.js": 'export default await import("asked-for-later");\n',
   "package/bad/beside.js": 'import "./chunk.js";\nexport default 1;\n',
   "package/bad/broken.js": "this is not ( a module\n",
-  "package/bad/long.js": `import x from "${"ü".repeat(400)}";\nexport default x;\n`,
+  "package/bad/long.js": `import x from "${"€".repeat(200)}";\nexport default x;\n`,
+  "package/fine/hashbang.js": '#!/usr/bin/env bun\nimport fs from "node:fs";\nexport default class Engine {}\n',
+  "package/bad/hashbang.js": '#!/usr/bin/env bun\nimport pad from "left-pad";\nexport default pad;\n',
+  "package/fine/carried.js": 'import WebSocket from "ws";\nimport { fetch } from "undici";\nexport default class Engine {}\n',
   "package/fine/computed.js": 'const name = ["left", "pad"].join("-");\nexport default class Engine { async load() { return import(name); } }\n',
   "package/fine/empty.js": "",
+  // What loads another way than F3 reads: each names what it loads, and none is seen.
+  "package/fine/unseen.js": 'import { createRequire } from "node:module";\nexport default class Engine {\n  a() { return import.meta.require("one"); }\n  b() { return createRequire(import.meta.url)("two"); }\n  c() { return new Worker("./three.js"); }\n  d() { return module.require("four"); }\n  e() { return require.resolve("five"); }\n}\n',
   "package/package.json": '{"name":"shop"}',
 };
 
@@ -188,6 +193,19 @@ describe("flows: a version is let run (F2)", () => {
     expect((await ask("GET", `${R}/${SHOP}/1.0.0`, { session: maker })).body.version.runs).toEqual({ file: HOST_FILE, flows: ["main", "quote"] });
     const listed = (await ask("GET", `${R}/${SHOP}`, { session: maker })).body.versions as { version: string; runs: unknown }[];
     expect(Object.fromEntries(listed.map(version => [version.version, version.runs]))).toEqual({ "3.0.0": false, "2.0.0": false, "1.2.0": false, "1.1.0": false, "1.0.0": { file: HOST_FILE, flows: ["main", "quote"] } });
+    // It is told to who may edit the entry: who published, and the administrators. Who only reads it is not told what this Atom runs.
+    granted(ids.entry!, ids.other!, "publisher");
+    const reader = await signIn("other@atom.test");
+    const read = await ask("GET", `${R}/${SHOP}/1.0.0`, { session: reader });
+    expect([read.status, "runs" in read.body.version, read.body.version.yanked]).toEqual([200, false, false]);
+    const readList = (await ask("GET", `${R}/${SHOP}`, { session: reader })).body.versions as Record<string, unknown>[];
+    expect(readList.map(version => "runs" in version)).toEqual([false, false, false, false, false]);
+    expect((await ask("GET", `${R}/${SHOP}/1.0.0`, { session: admin })).body.version.runs).toEqual({ file: HOST_FILE, flows: ["main", "quote"] });
+    kernel.remove(kernel.child(kernel.byUrn("rbac")!.id, ids.entry!)!.id);
+    // A token of the maker's that may read and not edit is told as little.
+    const reads = await tokenFor(maker, { permissions: ["atom.get", "atom.list"] }, PASSWORD);
+    const byToken = await ask("GET", `${R}/${SHOP}/1.0.0`, { token: reads });
+    expect([byToken.status, "runs" in byToken.body.version]).toEqual([200, false]);
   });
 
   test("F2 it is asked of a member of the administrators and of nobody else; what may not be seen is not there", async () => {
@@ -201,6 +219,15 @@ describe("flows: a version is let run (F2)", () => {
     expect(await runs("1.1.0", say, {}).then(a => [a.status, a.body])).toEqual([404, { error: "atom.not_found" }]);
     // A version that is not there, to an administrator.
     expect(await runs("9.9.9", { ...say, current: ADMIN_PASSWORD }).then(a => [a.status, a.body])).toEqual([404, { error: "atom.not_found" }]);
+    // The guest is nobody's member to be asked as: were it put among the administrators, it would see the entry and still not say it (G8).
+    const guest = kernel.byUrn("user/guest")!.id;
+    administers(guest, true);
+    expect(await runs("1.1.0", say, {}).then(a => [a.status, a.body])).toEqual([403, { error: "permission.denied", permission: "flow.run" }]);
+    expect(await address(ids["api.localhost"]!, "by-the-guest", flow(), {}).then(a => [a.status, a.body])).toEqual([403, { error: "permission.denied", permission: "flow.run" }]);
+    administers(guest, false);
+    // W11: a browser's change with a session carries the guard Atom gave that session.
+    const forged = await ask("PUT", `${R}/${SHOP}/1.1.0/runs`, { session: admin, body: { ...say, current: ADMIN_PASSWORD }, headers: { "x-atom-guard": "not the guard" } });
+    expect([forged.status, forged.body]).toEqual([403, { error: "request.forged" }]);
     expect(mark("1.1.0")).toBeNull();
   });
 
@@ -273,6 +300,8 @@ describe("flows: a version is let run (F2)", () => {
       { runs: true, file: HOST_FILE, flows: [""] },
       { runs: true, file: HOST_FILE, flows: ["a\nb"] },
       { runs: true, file: HOST_FILE, flows: ["x".repeat(129)] },
+      // 65 characters of two bytes each: it is the bytes that are counted.
+      { runs: true, file: HOST_FILE, flows: ["ü".repeat(65)] },
       { runs: true, file: HOST_FILE, flows: [7] },
       { runs: true, file: HOST_FILE, flows: Array.from({ length: 65 }, (_, i) => `flow-${i}`) },
       { runs: true, file: HOST_FILE, flows: ["main"], more: 1 },
@@ -338,7 +367,8 @@ describe("flows: what is let run is looked at first (F3)", () => {
     // Bun's own, with and without `node:`, are let: the file of the build is.
     expect((await runs("1.2.0", { runs: true, file: HOST_FILE, flows: ["main"], current: ADMIN_PASSWORD })).status).toBe(200);
     // A name made as the file runs is not seen, and an empty file imports nothing.
-    for (const file of ["package/fine/computed.js", "package/fine/empty.js"]) expect([file, (await runs("1.2.0", { runs: true, file, flows: ["main"], current: ADMIN_PASSWORD })).status]).toEqual([file, 200]);
+    // What loads another way than an import, a require or an import() is not seen either: the rule says so.
+    for (const file of ["package/fine/computed.js", "package/fine/empty.js", "package/fine/unseen.js"]) expect([file, (await runs("1.2.0", { runs: true, file, flows: ["main"], current: ADMIN_PASSWORD })).status]).toEqual([file, 200]);
     // What is none of the archive: a path it has not, a folder of it, and a version that has no archive.
     for (const file of ["package/dist/host/esm/other.js", "package/dist/host", "package"]) expect([file, ...(await unfit("1.2.0", file))]).toEqual([file, 400, { error: "flow.unfit", field: "file" }]);
     expect(await unfit("2.0.0", HOST_FILE)).toEqual([400, { error: "flow.unfit", field: "file" }]);
@@ -348,11 +378,16 @@ describe("flows: what is let run is looked at first (F3)", () => {
     for (const [file, name] of [["package", "left-pad"], ["again", "re-exported"], ["requires", "required"], ["dynamic", "asked-for-later"], ["beside", "./chunk.js"]]) {
       expect([file, ...(await unfit("1.2.0", `package/bad/${file}.js`))]).toEqual([file, 400, { error: "flow.unfit", field: "imports", import: name }]);
     }
-    // A long name is cut to 256 bytes, where a character ends.
+    // A long name is cut to 256 bytes, where a character ends: 85 of three bytes each.
     const long = await unfit("1.2.0", "package/bad/long.js");
-    expect(long).toEqual([400, { error: "flow.unfit", field: "imports", import: "ü".repeat(128) }]);
+    expect(long).toEqual([400, { error: "flow.unfit", field: "imports", import: "€".repeat(85) }]);
+    // A first line that says what runs the file is passed over, as `bun` passes over it; what follows it is read.
+    expect((await runs("1.2.0", { runs: true, file: "package/fine/hashbang.js", flows: ["main"], current: ADMIN_PASSWORD })).status).toBe(200);
+    expect(await unfit("1.2.0", "package/bad/hashbang.js")).toEqual([400, { error: "flow.unfit", field: "imports", import: "left-pad" }]);
+    // The packages Bun carries itself are Bun's own.
+    expect((await runs("1.2.0", { runs: true, file: "package/fine/carried.js", flows: ["main"], current: ADMIN_PASSWORD })).status).toBe(200);
     // Refused, it leaves what was said before as it was.
-    expect(mark("1.2.0")!.doc.file).toBe("package/fine/empty.js");
+    expect(mark("1.2.0")!.doc.file).toBe("package/fine/carried.js");
     await runs("1.2.0", { runs: false });
   });
 
@@ -369,7 +404,7 @@ describe("flows: what is let run is looked at first (F3)", () => {
     // A blob, as a store on disk gives a part.
     await fit({ ...opened(17, ""), part: () => new Blob(["export default 1;"]) }, "a.js");
     expect(await fit({ ...opened(17, ""), part: () => new Blob(['import "x";']) }, "a.js").then(() => null, error => (error as Unfit).said)).toEqual({ field: "imports", import: "x" });
-    for (const name of ["node:fs", "fs", "node:path", "bun", "bun:sqlite", "bun:ffi", "node:child_process"]) expect([name, notBuns(`import x from ${JSON.stringify(name)};`)]).toEqual([name, null]);
+    for (const name of ["node:fs", "fs", "node:path", "bun", "bun:sqlite", "bun:ffi", "node:child_process", "ws", "undici"]) expect([name, notBuns(`import x from ${JSON.stringify(name)};`)]).toEqual([name, null]);
     for (const name of ["left-pad", "@scope/name", "./x.js", "../x.js", "/abs.js", "node:nope", "bun:nope", "https://example.com/x.js", ""]) expect([name, notBuns(`import x from ${JSON.stringify(name)};`)]).toEqual([name, name]);
     // The first that is not Bun's is the one said.
     expect(notBuns('import "node:fs"; import "second"; import "third";')).toBe("second");
@@ -383,8 +418,6 @@ describe("flows: what is let run is looked at first (F3)", () => {
       for (const [thrown, status, body, retry] of [
         [new AtomError("files.busy", "7"), 429, { error: "files.busy" }, "7"],
         [new AtomError("files.no_space"), 507, { error: "files.no_space" }, null],
-        // The archive went while it was read: its version was withdrawn meanwhile.
-        [new AtomError("address.unknown"), 410, { error: "files.withdrawn" }, null],
       ] as const) {
         atom.unpacked.of = () => Promise.reject(thrown);
         const answer = await runs("1.2.0", { runs: true, file: HOST_FILE, flows: ["main"], current: ADMIN_PASSWORD });
@@ -396,11 +429,31 @@ describe("flows: what is let run is looked at first (F3)", () => {
       expect((await runs("1.2.0", { runs: true, file: HOST_FILE, flows: ["main"], current: PASSWORD }, { session: maker })).status).toBe(403);
       // Taking it back reads nothing.
       expect((await runs("1.2.0", { runs: false })).status).toBe(200);
+      // Answers, and none a fault of Atom's: nothing was logged.
+      expect(lines.slice(logged).filter(line => line.includes("failed"))).toEqual([]);
+      // G20: an archive that its version still names and that is not there is a fault of Atom's own, and logged.
+      atom.unpacked.of = () => Promise.reject(new AtomError("address.unknown"));
+      const fault = await runs("1.2.0", { runs: true, file: HOST_FILE, flows: ["main"], current: ADMIN_PASSWORD });
+      expect([fault.status, fault.body]).toEqual([500, { error: "server.failed" }]);
+      expect(lines.slice(logged).filter(line => line.includes("failed")).length).toBe(1);
+      // G21: an archive goes when its version is withdrawn: one withdrawn while its file was read is answered so, whether the archive went or not.
+      await published("7.0.0");
+      await published("7.0.1");
+      const withdraw = (version: string) => ask("PUT", `${R}/${SHOP}/${version}/withdrawn`, { session: admin, body: { withdrawn: true } });
+      atom.unpacked.of = async () => {
+        expect((await withdraw("7.0.0")).status).toBe(200);
+        throw new AtomError("address.unknown");
+      };
+      expect(await runs("7.0.0", { runs: true, file: HOST_FILE, flows: ["main"], current: ADMIN_PASSWORD }).then(a => [a.status, a.body])).toEqual([410, { error: "files.withdrawn" }]);
+      atom.unpacked.of = async (digest, owner) => {
+        expect((await withdraw("7.0.1")).status).toBe(200);
+        return of(digest, owner);
+      };
+      expect(await runs("7.0.1", { runs: true, file: HOST_FILE, flows: ["main"], current: ADMIN_PASSWORD }).then(a => [a.status, a.body])).toEqual([410, { error: "files.withdrawn" }]);
+      expect([mark("7.0.0"), mark("7.0.1")]).toEqual([null, null]);
     } finally {
       atom.unpacked.of = of;
     }
-    // Answers, and none a fault of Atom's: nothing was logged.
-    expect(lines.slice(logged).filter(line => line.includes("failed"))).toEqual([]);
     expect(mark("1.2.0")).toBeNull();
   });
 
@@ -409,6 +462,8 @@ describe("flows: what is let run is looked at first (F3)", () => {
     await letRun("5.0.0", ["main"]);
     expect((await ask("PUT", `${R}/${SHOP}/5.0.0/withdrawn`, { session: admin, body: { withdrawn: true } })).status).toBe(200);
     expect(await unfit("5.0.0", HOST_FILE)).toEqual([410, { error: "files.withdrawn" }]);
+    // Asked before the file: of one that is not fit, the answer is still that the version is withdrawn.
+    expect(await unfit("5.0.0", "package/bad/package.js")).toEqual([410, { error: "files.withdrawn" }]);
     // The proof is asked before it: without one, the answer is the proof's.
     expect((await runs("5.0.0", { runs: true, file: HOST_FILE, flows: ["main"] })).status).toBe(401);
     expect(mark("5.0.0")).not.toBeNull();
@@ -434,6 +489,7 @@ describe("flows: an address that runs a flow (F1)", () => {
       [flow({ flow: "" }), "serves.flow.flow"],
       [flow({ flow: "a\u0000b" }), "serves.flow.flow"],
       [flow({ flow: "x".repeat(129) }), "serves.flow.flow"],
+      [flow({ flow: "ü".repeat(65) }), "serves.flow.flow"],
       [flow({ flow: 1 }), "serves.flow.flow"],
       [flow({ methods: [] }), "serves.flow.methods"],
       [flow({ methods: "POST" }), "serves.flow.methods"],
@@ -616,6 +672,17 @@ describe("flows: which version an address runs (F4, F13)", () => {
     const serves = servesOf(kernel.get(id)!.doc) as Flow;
     expect(ranBy(kernel, { ...kernel.get(id)!, updated_by: null }, serves)).toEqual({ nothing: "writer" });
     expect(ranBy(kernel, { ...kernel.get(id)!, updated_by: ids["api.localhost"]! }, serves)).toEqual({ nothing: "writer" });
+    // What is no user answers for nothing, though its id were put among the administrators' members.
+    administers(ids["api.localhost"]!, true);
+    expect(ranBy(kernel, { ...kernel.get(id)!, updated_by: ids["api.localhost"]! }, serves)).toEqual({ nothing: "writer" });
+    administers(ids["api.localhost"]!, false);
+    // An administrator who may not get the entry: a grant list of the entry's own that the kernel made without them.
+    const lists = kernel.byUrn("rbac")!.id;
+    const own = kernel.create({ parent_id: lists, doc: { name: ids.entry!, type: "atom.rbac" } });
+    kernel.create({ parent_id: own.id, doc: { name: ids.maker!, type: "atom.rbac.user", role_id: kernel.byUrn("role/owner")!.id } });
+    expect(kernel.can(ids.second!, "atom.get", ids.entry!)).toBe(false);
+    expect(ranBy(kernel, kernel.get(id)!, serves)).toEqual({ nothing: "writer" });
+    kernel.remove(own.id);
     // An entry that is not there any more is the writer's to answer for, too.
     expect(ranBy(kernel, kernel.get(id)!, { ...serves, name: "gone" })).toEqual({ nothing: "writer" });
     expect(ranBy(kernel, kernel.get(id)!, serves)).toMatchObject({ version: "1.1.0", file: HOST_FILE, flow: "quote", digest: ids["digest 1.1.0"]! });
@@ -629,15 +696,21 @@ describe("flows: which version an address runs (F4, F13)", () => {
     const other = await signIn("other@atom.test");
     const told = await served(at, other);
     expect([told.status, told.body.serves, told.body.version, told.body.flow]).toEqual([200, "flow", undefined, undefined]);
-    // Why nothing runs is said to them as to anyone who may get the address.
+    // That nothing runs is said to them, and not why: why tells of the entry's versions and of what was let run of them.
     await letRun("1.1.0", ["main"]);
-    expect((await served(at, other)).body.nothing).toBe("flow");
+    expect((await served(at, other)).body.nothing).toBe("entry");
+    expect((await served(at)).body.nothing).toBe("flow");
     await letRun("1.1.0");
-    // Running is not built: the address answers nothing, with any method.
-    for (const method of ["GET", "POST", "PUT", "DELETE"]) {
-      const answer = await ask(method, "/quote", { host: "api.localhost", body: method === "GET" || method === "DELETE" ? undefined : { items: ["tea"] } });
-      expect([method, answer.status, answer.body]).toEqual([method, 404, { error: "address.unknown" }]);
+    // Running is not built: an address that runs a flow answers `404 address.unknown` to who may open it, with any method.
+    expect((await address(ids["api.localhost"]!, "open", flow({ flow: "quote", methods: ["GET", "POST"] }))).status).toBe(201);
+    expect((await served("api.localhost/open")).body).toMatchObject({ serves: "flow", version: "1.1.0", flow: "quote", open: { guest: true } });
+    for (const method of ["GET", "HEAD", "POST", "PUT", "DELETE"]) {
+      const answer = await ask(method, "/open", { host: "api.localhost", body: ["GET", "HEAD", "DELETE"].includes(method) ? undefined : { items: ["tea"] } });
+      expect([method, answer.status, answer.body]).toEqual([method, 404, method === "HEAD" ? null : { error: "address.unknown" }]);
     }
+    // Files beside it are served, to the same guest.
+    expect((await address(ids["api.localhost"]!, "files", { files: { of: SHOP, version: "1.1.0", folder: "package" } })).status).toBe(201);
+    expect((await ask("GET", "/files/VERSION", { host: "api.localhost" })).body).toBe("1.1.0");
   });
 });
 

@@ -1,6 +1,8 @@
 // F3: what is let run is looked at first: the file has to be one of the version's archive,
-// of at most 16 MiB, and import nothing but Bun's own modules, as far as it says what it
-// imports by a name written out. A name that is made when the file runs is not seen here.
+// of at most 16 MiB, and import nothing but Bun's own modules, as far as it says so in an
+// `import`, an `export` from another module, a `require("…")` or an `import("…")` with the
+// name written out. What loads another way (`import.meta.require`, `createRequire`, a
+// `Worker`), and a name that is made when the file runs, is not seen here.
 
 import { isBuiltin } from "node:module";
 import type { Opened } from "../gateway/unpacked";
@@ -26,11 +28,16 @@ function cut(name: string): string {
   return new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(0, IMPORT_BYTES)).replace(/\uFFFD+$/, "");
 }
 
-/** The first name a file imports that is not one of Bun's own modules (`node:fs`, `bun`, `bun:sqlite`); a file that cannot be read as a module is no file to run. */
+/**
+ * The first name a file imports that is not one of Bun's own modules: those Bun itself says
+ * are built in (`isBuiltin`): Node's, with `node:` or without, `bun` and `bun:sqlite`, and the
+ * packages Bun carries (`ws`, `undici`). A file that cannot be read as a module is no file to run.
+ */
 export function notBuns(code: string): string | null {
   let imports;
   try {
-    imports = new Bun.Transpiler({ loader: "js" }).scanImports(code);
+    // A first line that says what runs the file (`#!`) is none of the module: `bun` passes over it, and a build keeps it.
+    imports = new Bun.Transpiler({ loader: "js" }).scanImports(code.startsWith("#!") ? code.slice(code.search(/\n|$/)) : code);
   } catch {
     throw new Unfit("file");
   }

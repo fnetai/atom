@@ -71,8 +71,8 @@ function standing(kernel: Kernel, entry: Atom, version: Atom): void {
   if (marked(kernel, entry.id, "withdrawn", version.name)) throw new AtomError("files.withdrawn");
 }
 
-/** F3: the file, read out of the archive as it unpacks (GW12), and looked at. */
-async function looked(at: Letting, scope: string, digest: string | null, file: string): Promise<Response | null> {
+/** F3: the file, read out of the archive as it unpacks (GW12), and looked at. `gone` says what an archive that went meanwhile is answered. */
+async function looked(at: Letting, scope: string, digest: string | null, file: string, gone: () => never): Promise<Response | null> {
   try {
     // A version without an archive has no file.
     if (digest === null) throw new Unfit("file");
@@ -83,8 +83,8 @@ async function looked(at: Letting, scope: string, digest: string | null, file: s
     // GW12: no more can be unpacked now, or the disk has not the room: each an answer, and not a fault of Atom's to log.
     if (error instanceof AtomError && error.code === "files.busy") return failure("files.busy", { "Retry-After": error.about ?? "1" });
     if (error instanceof AtomError && error.code === "files.no_space") return failure("files.no_space");
-    // The archive went while it was read: its version was withdrawn meanwhile.
-    if (error instanceof AtomError && error.code === "address.unknown") return failure("files.withdrawn");
+    // The archive went while it was read (GW12).
+    if (error instanceof AtomError && error.code === "address.unknown") gone();
     throw error;
   }
 }
@@ -127,21 +127,28 @@ export function letRun(at: Letting): Handler {
         standing(at.kernel, entry, version);
         return { scope: scope.name, digest: archiveOf(version) };
       });
-      const refused = await looked(at, found.scope, found.digest, said.file);
+      const refused = await looked(at, found.scope, found.digest, said.file, () => {
+        // G21: an archive goes when its version is withdrawn: asked again, that is the answer (`410`). One that a version still names and is not there is a fault of Atom's own (G20).
+        at.kernel.reading(() => {
+          const { entry, version } = asked(at.kernel, asker, params);
+          standing(at.kernel, entry, version);
+        });
+        throw new AtomError("server.failed", "an archive that a version names is not there");
+      });
       if (refused !== null) return refused;
       return changing(at.kernel, () => {
-        // Asked again where it is written: the store was not held while the file was read.
+        // Asked again where it is written: the store was not held while the file was read. The archive is the one that was read: a version never changes (G15).
         const { scope, entry, version } = asked(at.kernel, asker, params);
         standing(at.kernel, entry, version);
-        if (archiveOf(version) !== found.digest) throw new AtomError("files.withdrawn");
         mark(at.kernel, asker, entry, version, said);
-        return answer(shownWhole(at.kernel, asker, scope, entry, version));
+        // Who says it is told what the version runs, as the request left it.
+        return answer(shownWhole(at.kernel, asker, scope, entry, version, true));
       });
     }
     return changing(at.kernel, () => {
       const { scope, entry, version } = asked(at.kernel, asker, params);
       mark(at.kernel, asker, entry, version, null);
-      return answer(shownWhole(at.kernel, asker, scope, entry, version));
+      return answer(shownWhole(at.kernel, asker, scope, entry, version, true));
     });
   };
 }

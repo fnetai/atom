@@ -514,10 +514,12 @@ describe("server: the registry", () => {
     expect((await read("@g12/part", "1.0.0", "bob")).status).toBe(404);
     grant(entry, users.bob!, "reader");
     grant(entry, users.alice!, "owner");
-    expect((await read("@g12/part", "1.0.0", "bob")).body).toEqual({ ...whole, scope: { name: "@g12" } });
-    expect((await read("@g12/part", "^1", "bob")).body).toEqual({ ...whole, scope: { name: "@g12" } });
+    // F2: `runs` is told to who may edit the entry; bob reads it.
+    const { runs: _, ...asRead } = whole.version;
+    expect((await read("@g12/part", "1.0.0", "bob")).body).toEqual({ ...whole, version: asRead, scope: { name: "@g12" } });
+    expect((await read("@g12/part", "^1", "bob")).body).toEqual({ ...whole, version: asRead, scope: { name: "@g12" } });
     const listed = (await ask("GET", `${R}/@g12/part`, "bob")).body;
-    expect(listed).toEqual({ scope: { name: "@g12" }, entry: whole.entry, versions: [whole.version], next: null });
+    expect(listed).toEqual({ scope: { name: "@g12" }, entry: whole.entry, versions: [asRead], next: null });
     expect((await ask("GET", `/api/v1/atoms/${scope.id}`, "bob")).status).toBe(404);
   });
 
@@ -699,7 +701,9 @@ describe("server: the registry", () => {
     expect(kernel.get(id)!.revision).toBe(revision);
     expect(kernel.get(id)!.doc).toEqual({ name: "1.1.0", type: "fnet.flow.version", files: {} });
     // The version stays, withdrawn, and still says what it held; said again, it changes nothing and answers the version.
-    expect((await ask("PUT", `${path}/withdrawn`, "root", { withdrawn: true })).body).toEqual(withdrawn.body);
+    expect((await ask("PUT", `${path}/withdrawn`, "root", { withdrawn: true }, { permissions: ["atom.get", "atom.delete"], atoms: [scopeOf("@g15")!.id] })).body).toEqual(withdrawn.body);
+    // F2: with a session, which may edit the entry, the same and whether it was let run.
+    expect((await ask("PUT", `${path}/withdrawn`, "root", { withdrawn: true })).body).toEqual({ ...withdrawn.body, version: { ...withdrawn.body.version, runs: false } });
     expect((await read("@g15/back", "1.1.0", "alice")).body.version).toMatchObject({ withdrawn: true, doc: {} });
     expect((await read("@g15/back", "^1", "alice")).body.version.version).toBe("1.0.0");
     // Its number is never published again: the same publish is answered with the withdrawn version, another is refused.

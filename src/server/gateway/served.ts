@@ -56,7 +56,8 @@ function saidOf(kernel: Kernel, asker: Asker, unpacked: Unpacked, place: { name:
   if (serves.kind === "flow") {
     // F13: the version that runs now and the flow, or why nothing runs; it starts nothing.
     const ran = ranBy(kernel, atom, serves);
-    if ("nothing" in ran) return { ...said, nothing: ran.nothing };
+    // Why is said to who may get the entry: it tells of the entry's versions and of what was let run of them.
+    if ("nothing" in ran) return { ...said, nothing: gets ? ran.nothing : "entry" };
     return gets ? { ...said, version: ran.version, flow: ran.flow } : said;
   }
   const given = givenBy(kernel, atom, serves);

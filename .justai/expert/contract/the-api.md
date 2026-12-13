@@ -239,7 +239,7 @@ request of it (GW3):
 
 | Request | Does | Asks for |
 | --- | --- | --- |
-| `GET /api/v1/gateway/served?at=<host and path>` | what an address of the gateway serves now, or why it gives nothing (GW14 in `the-gateway.md`): `{ address, serves, open }` with `to` and `status`, or `version`, or `nothing` | `atom.get` on the address that serves; the version is said to who may get its entry |
+| `GET /api/v1/gateway/served?at=<host and path>` | what an address of the gateway serves now, or why it gives nothing (GW14 in `the-gateway.md`): `{ address, serves, open }` with `to` and `status`, or `version` (and of a flow, `flow`), or `nothing` | `atom.get` on the address that serves; the version, the flow and why a flow gives nothing are said to who may get its entry |
 
 ## The requests of signing in
 

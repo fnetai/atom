@@ -18,7 +18,8 @@ summary: |
   (`contract/the-gateway.md`), is built: a published page opens at an address. Its second part,
   running a flow at an address (`contract/the-flows-atom-runs.md`), is built as far as what may
   run: a version is let run by an administrator and an address that runs a flow is written;
-  the process that runs it is designed and not built, so such an address answers nothing yet.
+  the process that runs it is designed and not built, so such an address answers
+  `404 address.unknown` for now.
   The third, triggers, is not designed. After step 5:
   orchestration, interface.
 
@@ -92,7 +93,7 @@ queries:
 | The gateway, its atoms: the root and its types in the seed; hosts and addresses as the requests about atoms leave them; the names the start settings let; what an address serves, read and refused by its field; files only of an entry the writer may get (`src/server/gateway/`) | exists (`contract/the-gateway.md`, GW1, GW2, GW5, GW6, GW8, GW16, and what GW9, GW10 and GW13 ask of a write) |
 | The gateway, answering: a request under a host is the gateway's, asked by its token or the guest; the deepest address that serves and may be opened; redirects (`src/server/gateway/answers.ts`, `walk.ts`, `redirect.ts`) | exists (GW3, GW4, GW7, GW13, GW15 as far as a redirect) |
 | The gateway, the files of a version: which archive an address gives now, a file read out of it where it lies, its type, `ETag` and ranges; what is unpacked, and its limit; `served` (`src/server/gateway/files.ts`, `sent.ts`, `media.ts`, `unpacked.ts`, `served.ts`) | exists (GW9 at a request, GW10 to GW12, GW14, GW15) |
-| Running a flow at an address, what may run: the request that lets a version run with proof and looks at its file, the mark beside the version, the address an administrator writes, which version it runs now, `served` (`src/server/flows/`, `src/server/gateway/flow.ts`, `src/server/registry/runs.ts`; the permission `flow.run` in the seed) | exists (F1 to F4, and F13 as far as `served`) |
+| Running a flow at an address, what may run: the request that lets a version run with proof and looks at its file, the mark beside the version, the address an administrator writes, which version it runs now, `served` (`src/server/flows/`, `src/server/gateway/flow.ts`, `src/server/registry/runs.ts`; the permission `flow.run` in the seed) | exists (F1 to F4, and what F13 says of `served` but for `unloadable`, which comes with the process) |
 | Running a flow at an address, the process: one file of a version in a process of its own, a request as a run, its limits and its settings | designed, not built (`contract/the-flows-atom-runs.md`, F5 to F14): a request to an address that runs a flow answers `404 address.unknown` |
 | The gateway, tried: the Flownet CLI 1.38.1 publishing four flow projects into a local Atom, their pages opened by name in Chrome under hosts of the gateway | done on 2026-12-13, from the CLI's side (`contract/the-gateway.md`, "Tried with the Flownet CLI") |
 | Everything after | not yet |
