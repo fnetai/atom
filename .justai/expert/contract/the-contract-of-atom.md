@@ -79,6 +79,7 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | [The flows Atom runs](the-flows-atom-runs.md) | F1 to F14 | `src/server/flows.test.ts` for F1 to F4, what F13 says of `served` and the permission of F14; `src/server/flows-run.test.ts` for F5 to F12, the order of F13 and the settings of F14 |
 | [The triggers](the-triggers.md) | TR1 to TR14 | `src/server/triggers.test.ts` |
 | [The triggers by a change](the-triggers-by-a-change.md) | TR15 to TR24 | `src/server/triggers-by-change.test.ts` |
+| [The runs that wait](the-runs-that-wait.md) | RN1 to RN19 | designed, not built: no test yet |
 | [The record of changes](the-record-of-changes.md) | C1 to C9 | `contract/rules/changes.ts` for C2, C4, and what the `Model` shows of C1, C3, C5 and C7; `src/kernel/store.test.ts` for a transaction (C1, C3, C7), several Atoms (C5), a record that has forgotten (C6, C7) and the format (C9); `src/server/changes-read.test.ts` for C8, the load of the seed (C1) and who the server's writes are by (C3), with the tests of the requests that write each kind (`the-record-of-changes.md`, "Where it is tested") |
 | [Failures](failures.md) | | |
 | [Open](open-questions.md) | what is not decided | |

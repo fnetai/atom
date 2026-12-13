@@ -89,7 +89,7 @@ store would hear of no change at all. The record says it. Step 6
 | --- | --- |
 | The record of changes | this document: built |
 | A flow run by a change | a trigger that fires when atoms of a place change; it reads the record. Built: `the-triggers-by-a-change.md`, TR15 to TR24 |
-| A run that waits | a run of a flow kept as an atom, which waits for a message or a time and goes on after a restart; Atoms will hear of each other's runs by the record. Not designed yet |
+| A run that waits | a run of a flow kept as an atom, which waits for a message or a time and goes on after a restart; Atoms will hear of each other's runs by the record. Designed, not built: `the-runs-that-wait.md`, RN1 to RN19 |
 
 ```text
 number  kind     atom, where it lies after        by      says more

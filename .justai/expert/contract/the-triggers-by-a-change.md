@@ -74,7 +74,8 @@ again, and Atom says so in its log (TR11).
 
 It is the second of the three parts of step 6 (`../where-is-atom-today.md`). The first is
 the store keeping what changed (`the-record-of-changes.md`, C1 to C9): a trigger by a change
-reads that record. The third, a run that waits, is not designed yet.
+reads that record. The third, a run that waits, is designed and not built
+(`the-runs-that-wait.md`).
 
 ```text
 orders                          a folder
@@ -197,7 +198,7 @@ Each says it in its own text now.
 
 | | Why not |
 | --- | --- |
-| A queue that keeps every change | The record of changes forgets (C6), and a firing that failed took its changes with it (TR20). What must reach a flow without fail is not built on a notice: it comes with a run that waits, the third part of step 6. |
+| A queue that keeps every change | The record of changes forgets (C6), and a firing that failed took its changes with it (TR20). What must reach a flow without fail is not built on a notice; nor will a run that waits make it so, where a message that finds no wait is refused (`the-runs-that-wait.md`, RN6: designed, not built). |
 | A change given again | Giving changes again until a run returned asks of every flow that it can be run twice for one change, and of Atom when to stop trying. The next run is told `missed` (TR21). |
 | A way for the flow to read the atom | A flow is given nothing to ask Atom with. One that has a token, from the trigger's `params` or from where it was put for it, reads as any program does (`the-flows-atom-runs.md`, "Secrets and settings for a flow"). |
 | A webhook sent out | Atom sends nothing to another server when an atom changes. A flow that a trigger runs can; and an address that runs a flow takes one in (F7). |
