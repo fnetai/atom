@@ -45,7 +45,7 @@ describe("server: listening and answering", () => {
 
   test("W22 every answer, a failure too, is JSON that nothing keeps", async () => {
     const atom = await running();
-    for (const [path, host, method] of [["/health", `localhost:${atom.port}`, "GET"], ["/nowhere", `localhost:${atom.port}`, "GET"], ["/health", `localhost:${atom.port}`, "DELETE"], ["/health", "evil.test", "GET"]] as const) {
+    for (const [path, host, method] of [["/health", `localhost:${atom.port}`, "GET"], ["/api/v1/nowhere", `localhost:${atom.port}`, "GET"], ["/health", `localhost:${atom.port}`, "DELETE"], ["/health", "evil.test", "GET"]] as const) {
       const answer = await ask(atom, path, host, { method });
       expect(answer.headers.get("content-type")).toStartWith("application/json");
       expect(answer.headers.get("cache-control")).toBe("no-store");
@@ -147,7 +147,7 @@ describe("server: listening and answering", () => {
 
   test("W5 W1 a path that is not there, or a method a path does not take, is answered by its name; a path is taken as a browser makes it plain", async () => {
     const atom = await running();
-    const nowhere = await ask(atom, "/nowhere");
+    const nowhere = await ask(atom, "/api/v1/nowhere");
     expect(nowhere.status).toBe(404);
     expect(await nowhere.json()).toEqual({ error: "path.unknown" });
     const posted = await ask(atom, "/health", undefined, { method: "POST" });

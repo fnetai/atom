@@ -106,7 +106,9 @@ describe("server: the gateway answers", () => {
     host("gw3.localhost", to("/elsewhere"));
     // Under Atom's own name the API answers, and no address is served.
     expect((await ask(null, "/health")).body).toEqual({ up: true, store: true });
-    expect((await ask(null, "/elsewhere")).body).toEqual({ error: "path.unknown" });
+    // SH1: and a path that is not the API's is the shell's page; no address is served there either.
+    expect((await ask(null, "/api/v1/elsewhere")).body).toEqual({ error: "path.unknown" });
+    expect((await ask(null, "/elsewhere")).body).not.toHaveProperty("error");
     // Under a host, the paths of the API are paths as any other, whatever the method.
     for (const [method, path] of [["GET", "/health"], ["GET", "/api/v1/me"], ["POST", A], ["PUT", "/api/v1/registry/@a/b/1.0.0"], ["OPTIONS", A], ["DELETE", `${A}/x`], ["HEAD", "/health"]] as const) {
       const answered = await ask("gw3.localhost", path, { method, headers: { origin: "https://app.example.com" } });

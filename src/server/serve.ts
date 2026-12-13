@@ -45,6 +45,8 @@ export interface ServeOptions {
   frames?: (req: Request, path: string) => Promise<Response | null>;
   /** SH14: whether a request carries an app's token that is on: a request of no origin is answered for one alone. */
   byApp?: (req: Request) => boolean;
+  /** SH1: what a path at Atom's own names answers of the shell; null where it is the API's. */
+  shell?: (req: Request, path: string) => Response | null;
 }
 
 /** SH8: the paths under an app's frame, which a page of no origin reaches without a token. */
@@ -158,7 +160,8 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     const framedAnswer = (await options.frames?.(req, path)) ?? null;
     if (framedAnswer !== null) return framedAnswer;
     const found = matching(routes, path);
-    if (found.length === 0) return failure("path.unknown");
+    // SH1: a path that no route takes, and is not the API's, is the shell's.
+    if (found.length === 0) return options.shell?.(req, path) ?? failure("path.unknown");
     // W13: a browser asks first whether another origin may send this request; one the start
     // settings name is told which methods and headers it may send, and the cookie is not one.
     const allowedHere = new Set(found.flatMap(({ methods }) => Object.keys(methods)));
