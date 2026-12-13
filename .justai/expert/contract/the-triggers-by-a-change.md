@@ -74,7 +74,8 @@ again, and Atom says so in its log (TR11).
 
 It is the second of the three parts of step 6 (`../where-is-atom-today.md`). The first is
 the store keeping what changed (`the-record-of-changes.md`, C1 to C9): a trigger by a change
-reads that record. The third, a run that waits, is not designed yet.
+reads that record. The third, a run that waits, is designed and not built
+(`the-runs-that-wait.md`).
 
 ```text
 orders                          a folder

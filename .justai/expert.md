@@ -60,6 +60,7 @@ What Atom does, as rules. Each rule has an id, one sentence, and a test with the
 | `contract/the-flows-atom-runs.md` | an address that runs a flow: one file of a version, in a process of its own; a version runs only when an administrator said so (F1 to F14); the second part of step 5, built |
 | `contract/the-triggers.md` | a trigger: an atom that says when Atom runs a flow by itself, every so many seconds, once whichever Atom sees it (TR1 to TR14); the third part of step 5, built |
 | `contract/the-triggers-by-a-change.md` | a trigger that says a place in the place of a time: its flow is run when atoms there change, and given the changes, each once, a hundred at a time, one run at a time, and told when it may have missed some (TR15 to TR24); the second part of step 6, built |
+| `contract/the-runs-that-wait.md` | a run of a flow that waits, for a message or a time: kept as an atom between its legs, gone on with in whichever Atom is there, also after a restart (RN1 to RN18); the third part of step 6, designed and not built |
 | `contract/the-record-of-changes.md` | what changed, kept by the store: one change for each operation, numbered, with who asked and without what the atom holds, the last hundred thousand, read by the administrators (C1 to C9); the first part of step 6, built |
 | `contract/failures.md` | the names of the failures |
 | `contract/open-questions.md` | what is not decided |
