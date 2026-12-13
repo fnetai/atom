@@ -477,8 +477,9 @@ curl -si -H 'Host: nobody.localhost:4280' "http://127.0.0.1:4280/"             #
 A browser on this machine, and `curl` on macOS, open `http://hello.localhost:4280/`
 themselves. What is under `gateway` is public unless a grant list says otherwise. An address
 is made private by a grant list of its own (an `atom.rbac` named by the address's id, under
-`rbac`: `contract/permissions.md`), which asks `atom.share` and so the administrator's
-session, or a token that names it; it is then opened only with a token that names
+`rbac`: `contract/permissions.md`), which asks `atom.share` on the address and finding
+`rbac`, a system atom: so the administrator's session, or a token that names `atom.share`
+and `system.get` with what the try token names; it is then opened only with a token that names
 `address.open` and whose user the list grants it (`POST /api/v1/me/tokens`, "What is
 yours"). A token that does not name `address.open` opens nothing under a host, a public
 address neither: ask as a visitor does, without one.

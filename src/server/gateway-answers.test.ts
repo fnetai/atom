@@ -359,6 +359,13 @@ describe("server: the gateway answers", () => {
     expect(await asked("gw7.localhost", "/private")).toBe(await asked("gw7.localhost", "/nobody-made-this"));
     expect(await asked("gw7.localhost", "/private/inner")).toBe(await asked("gw7.localhost", "/private/nobody-made-this"));
     expect(await asked("gw7.localhost", "/private")).toBeGreaterThan(await asked("gw7.localhost", "/"));
+    // An address that is there and says no `serves` is asked as a name nobody made.
+    const silent = host("silent.localhost", to("/silent"));
+    address(silent, "plain");
+    listed(address(silent, "private", to("/secret")));
+    const counts = await Promise.all(["/plain", "/nobody-made-this", "/private"].map(path => asked("silent.localhost", path)));
+    expect(counts).toEqual([counts[0]!, counts[0]!, counts[0]!]);
+    expect((await ask("silent.localhost", "/plain")).headers.get("location")).toBe("/silent");
 
     // Of the atoms that say `serves`, the four deepest are asked: past them nothing serves, whatever lies above.
     expect(ASKED_AT_MOST).toBe(4);
@@ -375,13 +382,21 @@ describe("server: the gateway answers", () => {
       return answered.status === 302 ? answered.headers.get("location") : answered.status;
     };
     expect(await up(6, "alice")).toBe("/level-6");
-    // The guest opens none of them: below four that may not be opened, the host answers; with more on the way, nothing does.
+    // The guest opens none of them: below three that may not be opened, the host answers; with more on the way, nothing does.
     expect(await up(1)).toBe("/level-0");
     expect(await up(3)).toBe("/level-0");
     expect(await up(4)).toBe(404);
     expect(await up(6)).toBe(404);
-    expect(await asked("tower.localhost", "/l".repeat(6))).toBe(ASKED_AT_MOST);
-    expect(await asked("tower.localhost", "/l".repeat(6) + "/x")).toBe(ASKED_AT_MOST + 1);
+    // A name nobody made is counted as an address that may not be opened: where the four end tells nothing of which it was.
+    const missing = async (parts: number) => {
+      const answered = await ask("tower.localhost", `${"/l".repeat(parts)}/nobody-made-this`);
+      return answered.status === 302 ? answered.headers.get("location") : answered.status;
+    };
+    expect(await missing(2)).toBe("/level-0");
+    expect(await missing(3)).toBe(404);
+    for (const path of ["/l".repeat(6), `${"/l".repeat(6)}/x`, `${"/l".repeat(3)}/x`, "/l".repeat(4)]) expect({ path, asked: await asked("tower.localhost", path) }).toEqual({ path, asked: ASKED_AT_MOST });
+    expect(await asked("tower.localhost", "/l/l/x")).toBe(ASKED_AT_MOST);
+    expect(await asked("tower.localhost", "/l/x")).toBe(3);
     // An atom that says no `serves` is not counted.
     const quiet = host("quiet.localhost", to("/quiet"));
     let below: Atom = quiet;

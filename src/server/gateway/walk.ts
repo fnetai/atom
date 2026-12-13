@@ -69,10 +69,16 @@ export function wayOf(kernel: Kernel, host: Atom, parts: readonly string[]): { w
  */
 export function servingOf(kernel: Kernel, asker: Asker, host: Atom, parts: readonly string[]): Serving | null {
   const { way, missed } = wayOf(kernel, host, parts);
-  // A name nobody made is asked as much as an address that may not be opened: one permission, of the atom above it.
-  if (missed) unopened(kernel, asker, way.at(-1)!);
   let covered = false;
   let asked = 0;
+  // Where the way ends at what serves nothing, a name nobody made or an atom that says no `serves`, a permission
+  // is asked of the atom it ended at, and counted, as it is of an address that may not be opened: neither the
+  // number asked nor where the bound falls tells them apart.
+  const last = way.at(-1)!;
+  if (missed || servesOf(last.doc) === null) {
+    unopened(kernel, asker, last);
+    asked++;
+  }
   for (let depth = way.length - 1; depth >= 0; depth--) {
     const atom = way[depth]!;
     const serves = servesOf(atom.doc);
