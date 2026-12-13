@@ -59,18 +59,22 @@ export interface StartSettings {
   filesFree: number;
   /** GW2: the names the gateway may answer: names, and `*.<name>` for every name that is one label more. */
   gatewayHosts: string[];
+  /** GW12: all that the gateway keeps unpacked together, in bytes. */
+  gatewayUnpackedLimit: number;
 }
 
 /** G19, G18, G21: what the archives are held to when nothing is said, in mebibytes. */
 export const FILES_LIMIT_MIB = 10;
 export const FILES_UNPACKED_LIMIT_MIB = 128;
 export const FILES_FREE_MIB = 1024;
+/** GW12: all that the gateway keeps unpacked when nothing is said, in mebibytes. */
+export const GATEWAY_UNPACKED_LIMIT_MIB = 1024;
 const MIB = 1024 * 1024;
 
 type Environment = Record<string, string | undefined>;
 
 /** What the file of settings may name, and how. The key itself and a replaced key are not kept in a file (A47). */
-const IN_FILE = ["store", "port", "listen", "hosts", "cert", "cert_key", "key_file", "plain_http", "front", "origin", "origins", "files", "files_limit", "files_unpacked_limit", "files_free", "gateway_hosts"] as const;
+const IN_FILE = ["store", "port", "listen", "hosts", "cert", "cert_key", "key_file", "plain_http", "front", "origin", "origins", "files", "files_limit", "files_unpacked_limit", "files_free", "gateway_hosts", "gateway_unpacked_limit"] as const;
 type InFile = (typeof IN_FILE)[number];
 
 /** The environment's name for each setting a file may hold too. */
@@ -91,6 +95,7 @@ const IN_ENVIRONMENT: Record<InFile, string> = {
   files_unpacked_limit: "ATOM_FILES_UNPACKED_LIMIT",
   files_free: "ATOM_FILES_FREE",
   gateway_hosts: "ATOM_GATEWAY_HOSTS",
+  gateway_unpacked_limit: "ATOM_GATEWAY_UNPACKED_LIMIT",
 };
 
 /**
@@ -138,6 +143,11 @@ export function readSettings(env: Environment = process.env): StartSettings {
   const taken = gatewayHosts.find(name => own.includes(name));
   if (taken !== undefined) throw invalid("gateway_hosts", `${JSON.stringify(taken)} is one of Atom's own names, or of an origin that may read its answers`);
 
+  // GW12: all that is unpacked together holds at least four times what one archive may unpack to: a quarter of it, a scope's share, holds any one archive.
+  const filesUnpackedLimit = mebibytes(said("files_unpacked_limit"), "files_unpacked_limit", FILES_UNPACKED_LIMIT_MIB, 1, 65_536);
+  const gatewayUnpackedLimit = mebibytes(said("gateway_unpacked_limit"), "gateway_unpacked_limit", Math.max(GATEWAY_UNPACKED_LIMIT_MIB, (4 * filesUnpackedLimit) / MIB), 1, 1_048_576);
+  if (gatewayUnpackedLimit < 4 * filesUnpackedLimit) throw invalid("gateway_unpacked_limit", "is less than four times what one archive may unpack to (files_unpacked_limit)");
+
   const keyReplaced = readReplaced(env.ATOM_KEY_REPLACED);
   // A55: said for one start, in the environment only, as a replaced key is (A47).
   const recover = env.ATOM_RECOVER === undefined || env.ATOM_RECOVER.trim() === "" ? null : env.ATOM_RECOVER.trim();
@@ -164,9 +174,10 @@ export function readSettings(env: Environment = process.env): StartSettings {
     origins,
     files,
     filesLimit: mebibytes(said("files_limit"), "files_limit", FILES_LIMIT_MIB, 1, 1024),
-    filesUnpackedLimit: mebibytes(said("files_unpacked_limit"), "files_unpacked_limit", FILES_UNPACKED_LIMIT_MIB, 1, 65_536),
+    filesUnpackedLimit,
     filesFree: mebibytes(said("files_free"), "files_free", FILES_FREE_MIB, 0, 1_048_576),
     gatewayHosts,
+    gatewayUnpackedLimit,
   };
 }
 

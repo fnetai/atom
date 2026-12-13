@@ -20,7 +20,7 @@ inside it. It is written for [Bun](https://bun.com), on what Bun brings and noth
 | Signing in: setting up, passwords, sessions, the second step, passkeys, OpenID providers, tokens for programs, the settings of sign-in, proof without a password | here: `src/server/signin/`, `yours/`, `store/` ([who is asking](.justai/expert/contract/who-is-asking.md)) |
 | Types: what a type makes its atoms keep | here: `src/server/types/` ([the types](.justai/expert/contract/the-types.md)) |
 | The registry: scopes, publishing a version whole and once, reading by a number or a range, the files of a version as one archive | here: `src/server/registry/` ([the registry](.justai/expert/contract/the-registry.md)) |
-| The gateway: hosts and addresses as atoms, answered under their own names | begun: the atoms and redirects are here (`src/server/gateway/`), the files of a version are not served yet ([the gateway](.justai/expert/contract/the-gateway.md)) |
+| The gateway: hosts and addresses as atoms, answered under their own names with the files of a published version or a redirect | here: `src/server/gateway/` ([the gateway](.justai/expert/contract/the-gateway.md)) |
 | Running flows, triggers | next |
 
 ## Working on it

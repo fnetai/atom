@@ -32,6 +32,9 @@ queries:
   - "How do I raise the archive size limit?"
   - "ATOM_FILES ATOM_FILES_LIMIT ATOM_FILES_UNPACKED_LIMIT ATOM_FILES_FREE"
   - "ATOM_GATEWAY_HOSTS"
+  - "ATOM_GATEWAY_UNPACKED_LIMIT"
+  - "429 files.busy when I open a page"
+  - "Where does Atom unpack an archive?"
   - "How do I turn the gateway off?"
   - "How do I try the gateway on my machine?"
   - "curl -H Host hello.localhost"
@@ -188,6 +191,7 @@ in the environment and as an array in the file; yes and no as `yes`/`no` (or `tr
 | `ATOM_FILES_UNPACKED_LIMIT` | `files_unpacked_limit` | the most an archive unpacks to, in whole mebibytes, 1 to 65536 (G18) | `128` |
 | `ATOM_FILES_FREE` | `files_free` | the room the disk of the archives has to have left for an upload to be taken, in whole mebibytes, 0 to 1048576 (G21) | `1024` |
 | `ATOM_GATEWAY_HOSTS` | `gateway_hosts` | the names a host of the gateway may have (GW2): names, and `*.<name>` for every name that is one label more, in lower case and without a port; never one of Atom's own names, of its origin or of `ATOM_ORIGINS` | `*.localhost` where Atom listens on this machine only and has no certificate; elsewhere none; `"gateway_hosts": []` in the file lets none on this machine either |
+| `ATOM_GATEWAY_UNPACKED_LIMIT` | `gateway_unpacked_limit` | all that the gateway keeps unpacked of the archives it serves files from, in whole mebibytes, up to 1048576 and never less than four times `ATOM_FILES_UNPACKED_LIMIT` (GW12) | `1024`, or four times `ATOM_FILES_UNPACKED_LIMIT` where that is more |
 | `ATOM_KEY` | | the key of the installation, as 64 hex digits; Atom takes it out of its environment once read | the key file |
 | `ATOM_RECOVER` | | an administrator who lost its second step is let back in, for this one start: its name, and the stamp Atom says when the name is given alone (`root:<16 hex digits>`); the setup code it gives sets its password and removes its second step (A55) | no |
 | `ATOM_KEY_REPLACED` | | the key was replaced on purpose, for this one start of this one store: the first 16 hex digits of the store's fingerprint, or `none`, as the refusal shows them (A45) | no |
@@ -256,14 +260,15 @@ Atom answers a request as itself, with the API, only when its `Host` is `localho
 certificate or without, wherever it listens. A request under a name the start settings let
 the gateway answer (`ATOM_GATEWAY_HOSTS`: on this machine, unless said, every name that is
 one label under `localhost`, as `hello.localhost`) is the gateway's, on any port it says: it
-is answered by what an atom says is served under that name, a redirect today, and by
-`404` `{"error":"address.unknown"}` where nothing is (see "Trying the gateway" below, and
+is answered by what an atom says is served under that name, a file of a published version
+or a redirect, and by `404` `{"error":"address.unknown"}` where nothing is (see "Trying the gateway" below, and
 `contract/the-gateway.md`). Anything else, also a request without `Host`, gets `421`
 `{"error":"request.misdirected"}`: a page elsewhere that points its own name at this machine
 gets nothing.
 
 Every answer Atom gives of the API is JSON, with `Cache-Control: no-store` and
-`X-Content-Type-Options: nosniff` (W22); a redirect of the gateway has no body. Bun answers two things itself, before Atom sees the
+`X-Content-Type-Options: nosniff` (W22); the gateway answers files as what they are, and a
+redirect without a body. Bun answers two things itself, before Atom sees the
 request and whatever its `Host`, with an empty body: `400` for a request it cannot read, and
 `413` for a body over 40 mebibytes (four times the longest archive, and never less than 10). A shorter body that is too long for its request is
 refused by name (`atom.too_large`, `request.too_large`).
@@ -454,8 +459,8 @@ password>" }` (A31), and the scope's id is in the answer that made the scope.
 The gateway answers under names that are not Atom's own; on this machine, unless
 `ATOM_GATEWAY_HOSTS` says otherwise, under every name that is one label under `localhost`.
 A host and an address are atoms, made by the requests about atoms
-(`contract/the-gateway.md`). Today an address can redirect; the files of a version are not
-served yet (such an address answers `404`). With the Atom of "Trying it on this machine":
+(`contract/the-gateway.md`). An address serves the files of a published version, or a
+redirect. With the Atom of "Trying it on this machine":
 
 ```sh
 ATOM=http://localhost:4280
@@ -475,7 +480,22 @@ curl -si -H 'Host: nobody.localhost:4280' "http://127.0.0.1:4280/"             #
 ```
 
 A browser on this machine, and `curl` on macOS, open `http://hello.localhost:4280/`
-themselves. What is under `gateway` is public unless a grant list says otherwise. An address
+themselves. To serve what was published (the part before this one): a host whose `serves`
+is `{"files":{"of":"@acme/login","version":"^1.0.0","folder":"package/dist/app/esm"}}`
+answers the files below that folder of the archive, the newest version the range gives; an
+archive packed for npm has its files below `package/`. `GET
+$ATOM/api/v1/gateway/served?at=hello.localhost/` says which version an address gives, or why
+it gives nothing; when every path is `404` and it names a version, the `folder` is none of
+the archive, and it says so, `"nothing":"folder"`, once a path was asked (`tar tzf
+<archive>.tgz` shows the archive's paths). What Atom unpacks for it lies in
+`unpacked/` in the folder of the archives, one file for an archive, named by the archive's
+digest and the sum of its own bytes; it can be removed at any time, and is made again when a
+file is next asked for. A page that answers `429`
+`{"error":"files.busy"}` is of an archive that cannot be unpacked now: too much was unpacked
+within the last ten minutes for the limit (`ATOM_GATEWAY_UNPACKED_LIMIT`), or two archives are
+being unpacked; `Retry-After` says when to ask again.
+
+What is under `gateway` is public unless a grant list says otherwise. An address
 is made private by a grant list of its own (an `atom.rbac` named by the address's id, under
 `rbac`: `contract/permissions.md`), which asks `atom.share` on the address and finding
 `rbac`, a system atom: so the administrator's session, or a token that names `atom.share`
@@ -514,7 +534,7 @@ up and its store does not answer.
 | `src/server/settings.ts` | the start settings (A47) and the name of the key file (A37) |
 | `src/server/key.ts` | finding, making and checking the key (A37, A45) |
 | `src/server/serve.ts` | `Bun.serve` on each address, the `Host` check, how an answer and a failure look, and what other origins may read (W13) |
-| `src/server/gateway/` | the gateway: `names.ts` the names of hosts and addresses (GW2, GW5), `serves.ts` what an address serves (GW6), `written.ts` what is asked when one is written (GW9), `answers.ts` a request under a host (GW3, GW15), `walk.ts` which address serves it (GW4, GW7), `redirect.ts` (GW13) |
+| `src/server/gateway/` | the gateway: `names.ts` the names of hosts and addresses (GW2, GW5), `serves.ts` what an address serves (GW6), `written.ts` what is asked when one is written (GW9), `answers.ts` a request under a host (GW3, GW15), `walk.ts` which address serves it (GW4, GW7), `redirect.ts` (GW13), `files.ts` which archive and which file of it (GW9, GW10), `sent.ts` and `media.ts` how a file is answered (GW11), `unpacked.ts` what is unpacked (GW12), `served.ts` (GW14) |
 | `src/server/atoms.ts` | the requests about atoms that read (W1 to W4, W7, W14) |
 | `src/server/changes.ts` | the requests about atoms that change something (W2 to W6, W8, W9, W14, W16 to W18, W21, W23, and the types: T11 by `types/written.ts`, the rest by `types/check.ts`, T12) |
 | `src/server/asker.ts` | who asks a request (A1), and what a token lets it do (A33) |
