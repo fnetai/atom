@@ -77,8 +77,8 @@ A change is merged when its tests pass and what the roles found is fixed or answ
 
 ## The tests
 
-`.github/workflows/test.yml` runs on every pull request and every push to `main`, on Linux
-and on macOS. To run what it runs:
+`.github/workflows/test.yml` runs on every pull request and every push to `main`, on Linux,
+on macOS 15 (the oldest Atom runs on, A56) and on the latest macOS. To run what it runs:
 
 ```sh
 bun install --frozen-lockfile
