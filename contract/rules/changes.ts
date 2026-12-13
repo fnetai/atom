@@ -202,7 +202,7 @@ export function changeRules(subject: Subject) {
       // from the number of the last change it was given
       expect(numbers(await m.changes(from + 5, 3))).toEqual([6, 7]);
       // at the end there is nothing, and nothing was missed
-      expect(await m.changes(from + 7)).toEqual({ changes: [], last: from + 7, missed: false });
+      expect(await m.changes(from + 7)).toEqual({ changes: [], first: 1, last: from + 7, missed: false });
       // a hundred where no limit is said, from the first where no number is
       for (let n = 7; n < 120; n++) await m.create({ parent_id: root.id, doc: { name: `n-${n}`, type: "atom" } });
       expect((await m.changes(from)).changes).toHaveLength(100);
@@ -211,7 +211,9 @@ export function changeRules(subject: Subject) {
       expect((await m.changes(from, 1000)).changes).toHaveLength(120);
 
       // a number greater than the newest was not given by this record: missed, and no changes
-      expect(await m.changes(from + 121)).toEqual({ changes: [], last: from + 120, missed: true });
+      // the oldest change the record keeps is said with every answer, also where some were missed: the first, while it has forgotten none
+      expect(await m.changes(from + 121)).toEqual({ changes: [], first: 1, last: from + 120, missed: true });
+      expect((await m.changes(from, 5)).first).toBe(1);
       expect((await m.changes(Number.MAX_SAFE_INTEGER)).missed).toBe(true);
 
       // what is no number, and no limit

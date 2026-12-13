@@ -114,9 +114,11 @@ export interface Change {
 /** What a reader of the record is answered. C7. */
 export interface Changes {
   changes: Change[];
+  /** The number of the oldest change the record keeps; the number after `last` where it keeps none. Of the same state as the rest. */
+  first: number;
   /** The number of the newest change of the store; 0 where it has none. */
   last: number;
-  /** Whether the record cannot have given this reader all there was. No changes are answered then. */
+  /** Whether the record cannot have given this reader all there was: `after` is less than `first` less one, or greater than `last`. No changes are answered then. */
   missed: boolean;
 }
 

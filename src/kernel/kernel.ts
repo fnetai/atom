@@ -190,6 +190,8 @@ export const STATEMENTS = {
   // C7: the changes after ?1, in the order of their numbers.
   changesAfter: "select * from change where number > ?1 order by number limit ?2",
   lastChange: "select max(number) as n from change",
+  // C7: the oldest change the record keeps.
+  firstChange: "select min(number) as n from change",
   // P22: the atoms of a subtree that have a grant list of their own: the names of the lists under ?1, at most ?5.
   listedBelow: `select name from atom where coalesce(parent_id, '') = ?1 and type = 'atom.rbac' and name in (select id from atom where ${inSubtree(2)}) order by name limit ?5`,
 } as const;
@@ -246,6 +248,7 @@ export class Kernel {
   readonly #forget: Statement<unknown, [number]>;
   readonly #changesAfter: Statement<ChangeRow, [number, number]>;
   readonly #lastChange: Statement<{ n: number | null }, []>;
+  readonly #firstChange: Statement<{ n: number | null }, []>;
 
   constructor(db: Database, format: number, copy: string | null = null, kept: number = CHANGES_KEPT) {
     if (!Number.isInteger(kept) || kept < 1) throw new AtomError("input.invalid", "kept: a whole number, 1 or more");
@@ -290,6 +293,7 @@ export class Kernel {
     this.#forget = db.prepare(STATEMENTS.forget);
     this.#changesAfter = db.prepare(STATEMENTS.changesAfter);
     this.#lastChange = db.prepare(STATEMENTS.lastChange);
+    this.#firstChange = db.prepare(STATEMENTS.firstChange);
 
     const key = db.prepare<{ value: string }, [string]>(STATEMENTS.setting).get("mark_key");
     if (!key) throw new AtomError("store.failed", "the store has no key for its marks");
@@ -578,8 +582,8 @@ export class Kernel {
 
   /**
    * C7. The changes after `after`, in the order of their numbers, at most `limit`; the
-   * number of the newest; and whether the record cannot have given this reader all there
-   * was, in which case it is given none.
+   * numbers of the oldest the record keeps and of the newest; and whether the record cannot
+   * have given this reader all there was, in which case it is given none.
    */
   changes(after?: number, limit?: number): Changes {
     return this.#asking(() => {
@@ -589,9 +593,11 @@ export class Kernel {
       const most = whole(limit, PAGE, 1, PAGE_LIMIT, "limit");
       return this.#reading(() => {
         const last = this.#lastChange.get()!.n ?? 0;
+        // The oldest it keeps: what the record has itself, whatever any Atom on the store was told to keep.
+        const first = this.#firstChange.get()!.n ?? last + 1;
         // What came after `after` was forgotten (C6), or it was not this record that gave it.
-        if (from > last || from < last - this.#remembers) return { changes: [], last, missed: true };
-        return { changes: this.#changesAfter.all(from, most).map(toChange), last, missed: false };
+        if (from > last || from < first - 1) return { changes: [], first, last, missed: true };
+        return { changes: this.#changesAfter.all(from, most).map(toChange), first, last, missed: false };
       });
     });
   }

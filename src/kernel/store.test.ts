@@ -291,6 +291,8 @@ describe("kernel: store", () => {
     expect(plan(STATEMENTS.changesAfter)).toContain("USING INTEGER PRIMARY KEY (rowid>?)");
     expect(plan(STATEMENTS.changesAfter)).not.toContain("TEMP B-TREE");
     expect(plan(STATEMENTS.forget)).toContain("USING INTEGER PRIMARY KEY (rowid<?)");
+    // C7: the oldest and the newest are each one search of the key: no change is read for them
+    for (const sql of [STATEMENTS.firstChange, STATEMENTS.lastChange]) expect(plan(sql)).toBe("SEARCH change");
     db.close(true);
   });
 
@@ -1368,10 +1370,12 @@ describe("kernel: store", () => {
     // C7: a reader whose number is the last that was forgotten missed nothing; one before it did, and is given none
     expect(kernel.changes(7)).toMatchObject({ last: 12, missed: false });
     expect(kernel.changes(7).changes.map(change => change.number)).toEqual([8, 9, 10, 11, 12]);
-    expect(kernel.changes(6)).toEqual({ changes: [], last: 12, missed: true });
-    expect(kernel.changes(0)).toEqual({ changes: [], last: 12, missed: true });
-    expect(kernel.changes(12)).toEqual({ changes: [], last: 12, missed: false });
-    expect(kernel.changes(13)).toEqual({ changes: [], last: 12, missed: true });
+    expect(kernel.changes(6)).toEqual({ changes: [], first: 8, last: 12, missed: true });
+    expect(kernel.changes(0)).toEqual({ changes: [], first: 8, last: 12, missed: true });
+    expect(kernel.changes(12)).toEqual({ changes: [], first: 8, last: 12, missed: false });
+    expect(kernel.changes(13)).toEqual({ changes: [], first: 8, last: 12, missed: true });
+    // C7: `first` is the oldest change kept, of the same state as the rest: one less is the number to read all that is kept from
+    expect(kernel.reading(() => kernel.changes(kernel.changes(12).first - 1)).changes.map(change => change.number)).toEqual([8, 9, 10, 11, 12]);
 
     // one that is undone forgets nothing
     expect(() =>
@@ -1393,6 +1397,12 @@ describe("kernel: store", () => {
     expect(again.changes(12).changes.map(change => [change.number, change.name])).toEqual([[13, "n-13"]]);
     again.close();
     expect(numbersIn(file)).toEqual([9, 10, 11, 12, 13]);
+
+    // C7: `missed` is said by what the record holds, whatever this Atom was told to keep: one that keeps more reads the same
+    const other = Kernel.open(file, { plan: { ...PLAN, kept: 50 } });
+    expect(other.changes(8)).toMatchObject({ first: 9, last: 13, missed: false });
+    expect(other.changes(7)).toEqual({ changes: [], first: 9, last: 13, missed: true });
+    other.close();
 
     // how many it keeps is a whole number, one or more
     expect(codeOf(() => Kernel.open(newFile(), { plan: { ...PLAN, kept: 0 } }))).toBe("input.invalid");
@@ -1427,12 +1437,12 @@ describe("kernel: store", () => {
     copyFileSync(earlier, file);
     const back = Kernel.open(file);
     // a reader that had read up to 5 is ahead of this record
-    expect(back.changes(5)).toEqual({ changes: [], last: 3, missed: true });
+    expect(back.changes(5)).toEqual({ changes: [], first: 1, last: 3, missed: true });
     atomNamed(back, "f");
     atomNamed(back, "g");
     // the numbers 4 and 5 are given again, to other changes; once the store has passed the reader's number, the reader is not told (C7)
     expect(back.changes(3).changes.map(change => [change.number, change.name])).toEqual([[4, "f"], [5, "g"]]);
-    expect(back.changes(5)).toEqual({ changes: [], last: 5, missed: false });
+    expect(back.changes(5)).toEqual({ changes: [], first: 1, last: 5, missed: false });
     back.close();
   });
 
@@ -1495,7 +1505,8 @@ describe("kernel: store", () => {
     expect(kernel.can(kernel.byUrn("user/root")!.id, "atom.get", kernel.byUrn("types")!.id)).toBe(true);
 
     // what happened before is not in the record: it is empty, and its first change is 1
-    expect(kernel.changes()).toEqual({ changes: [], last: 0, missed: false });
+    // C7: a record that has none yet: its first is the number after the newest
+    expect(kernel.changes()).toEqual({ changes: [], first: 1, last: 0, missed: false });
     const made = kernel.create({ parent_id: notes.id, doc: { name: "after", type: "atom" } }, kernel.byUrn("user/root")!.id);
     expect(kernel.changes().changes).toEqual([
       { number: 1, kind: "created", id: made.id, parent_id: notes.id, path: made.path, name: "after", type: "atom", revision: 1, at: made.created_at, by: kernel.byUrn("user/root")!.id },
