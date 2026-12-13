@@ -56,6 +56,8 @@ export interface Asked {
   scope: string;
   entry: Id;
   version: string;
+  /** F4, F6: whether the request would still be answered by this run, asked again of the store as it was asked at first. */
+  still(): boolean;
 }
 
 /** F7: one run: the flow, its params, and what the request said. */
@@ -310,9 +312,8 @@ export function openFlows(at: Keeping): Flows {
   return {
     async run(asked, call) {
       const key = keyOf(asked);
-      // F4, F6: asked again here, as the request's body was read since the version was found: what may run no more starts nothing.
-      const still = () => at.still(asked.entry, asked.version, asked.digest, asked.file);
-      if (!still()) return { kind: "gone" };
+      // F4, F6: asked again here, as the request's body was read since the address and its version were found: what may run no more starts nothing.
+      if (!asked.still()) return { kind: "gone" };
       if ((heldUntil.get(key) ?? 0) > at.now()) return { kind: "unloadable" };
       let one = kept.get(key);
       if (one === undefined) {
@@ -337,7 +338,7 @@ export function openFlows(at: Keeping): Flows {
       }
       if (loaded !== "ready") return loaded;
       // And again once it loaded, which may have taken ten seconds: no run is sent for what may run no more.
-      if (!still()) return { kind: "gone" };
+      if (!asked.still()) return { kind: "gone" };
       // It ended between its loading and this run (it was ended, or ended by itself).
       if (one.ended) return { kind: "failed" };
       return sent(one, call);

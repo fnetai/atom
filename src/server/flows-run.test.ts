@@ -460,12 +460,18 @@ describe("flows: the process (F5, F6)", () => {
     expect([again.count, again.pid !== where.pid]).toEqual([1, true]);
   });
 
-  test("F6 ending a process ends its group: what it started itself goes with it", async () => {
+  test("F6 ending a process ends its group: what it started itself goes with it, when it ended by itself too", async () => {
     const made = (await run(main, "/child")).body;
     expect([alive(made.self), alive(made.child)]).toEqual([true, true]);
     ahead = IDLE_MS;
     main.atom.flows.look();
     expect(await until(() => !alive(made.self) && !alive(made.child))).toBe(true);
+    ahead = 0;
+    // A process that ends by itself leaves nothing running either.
+    const again = (await run(main, "/child")).body;
+    expect([alive(again.self), alive(again.child)]).toEqual([true, true]);
+    expect((await run(main, "/exit")).status).toBe(502);
+    expect(await until(() => !alive(again.self) && !alive(again.child))).toBe(true);
   });
 
   test("F6 F4 it is ended when no version that may run says its archive and its file any more", async () => {
@@ -536,23 +542,50 @@ describe("flows: the process (F5, F6)", () => {
     try {
       await address(one, "count", "count");
       const taken = (runs: boolean) => ask(one, "PUT", `${R}/${SHOP}/1.0.0/runs`, { as: one.root, body: runs ? { runs: true, file: FILE, flows: FLOWS } : { runs: false } });
-      // A request whose body comes slowly: the version may run when it is asked, and no more when its body is whole.
-      const answer = new Promise<string>((resolve, reject) => {
-        const socket = connect(one.atom.port, "127.0.0.1");
-        let got = "";
-        socket.on("connect", async () => {
-          socket.write(`POST /count HTTP/1.1\r\nHost: api.localhost:${one.atom.port}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{`);
-          await Bun.sleep(300);
-          expect((await taken(false)).status).toBe(200);
-          socket.write("}");
+      // A request whose body comes slowly: what it asks may run when it is asked, and no more when its body is whole.
+      const slowly = (meanwhile: () => Promise<unknown>) =>
+        new Promise<string>((resolve, reject) => {
+          const socket = connect(one.atom.port, "127.0.0.1");
+          let got = "";
+          socket.on("connect", async () => {
+            socket.write(`POST /count HTTP/1.1\r\nHost: api.localhost:${one.atom.port}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{`);
+            await Bun.sleep(300);
+            await meanwhile();
+            socket.write("}");
+          });
+          socket.on("data", piece => (got += piece.toString("latin1")));
+          socket.on("error", reject);
+          socket.on("close", () => resolve(`${got.split(" ")[1]} ${got.slice(got.indexOf("\r\n\r\n") + 4)}`));
         });
-        socket.on("data", piece => (got += piece.toString("latin1")));
-        socket.on("error", reject);
-        socket.on("close", () => resolve(got));
-      });
-      const got = await answer;
-      expect([got.split(" ")[1], got.includes('{"error":"address.unknown"}')]).toEqual(["404", true]);
-      // Nothing was started for it.
+      const gone = '404 {"error":"address.unknown"}';
+      // Nothing changed meanwhile: it runs.
+      expect(await slowly(async () => {})).toBe(`200 {"count":1,"pid":${(await run(one, "/count")).body.pid}}`);
+      one.atom.flows.look();
+      ahead = IDLE_MS;
+      one.atom.flows.look();
+      ahead = 0;
+      expect(await until(() => one.atom.flows.size() === 0)).toBe(true);
+      // The version's `runs` is taken back.
+      expect(await slowly(async () => expect((await taken(false)).status).toBe(200))).toBe(gone);
+      expect(one.atom.flows.size()).toBe(0);
+      expect((await taken(true)).status).toBe(200);
+      // `runs` is said again without that flow: it is asked as it was asked at first, of everything that made it run.
+      const without = () => ask(one, "PUT", `${R}/${SHOP}/1.0.0/runs`, { as: one.root, body: { runs: true, file: FILE, flows: FLOWS.filter(flow => flow !== "count") } });
+      expect(await slowly(async () => expect((await without()).status).toBe(200))).toBe(gone);
+      expect((await taken(true)).status).toBe(200);
+      // The address is made to run another flow, and then removed.
+      const id = one.kernel.child(one.host, "count")!.id;
+      const doc = one.kernel.get(id)!.doc;
+      const other = { ...doc, serves: { flow: { of: SHOP, version: "1.0.0", flow: "echo", methods: METHODS } } };
+      expect(await slowly(async () => expect((await ask(one, "PATCH", `${A}/${id}`, { as: one.root, body: { doc: other } })).status).toBe(200))).toBe(gone);
+      expect((await ask(one, "PATCH", `${A}/${id}`, { as: one.root, body: { doc } })).status).toBe(200);
+      expect(await slowly(async () => expect((await ask(one, "DELETE", `${A}/${id}`, { as: one.root })).status).toBe(200))).toBe(gone);
+      await address(one, "count", "count");
+      // The one who wrote the address is no administrator any more.
+      const member = one.kernel.child(one.kernel.byUrn("group/administrators/members")!.id, one.root)!;
+      expect(await slowly(async () => void one.kernel.remove(member.id))).toBe(gone);
+      one.kernel.create({ parent_id: member.parent_id!, doc: member.doc });
+      // Nothing was started for any of them.
       expect(one.atom.flows.size()).toBe(0);
       // Taken back while its file is unpacked and loaded: the process that was started is sent no run, and the next look ends it.
       expect((await taken(true)).status).toBe(200);

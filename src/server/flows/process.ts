@@ -56,6 +56,12 @@ export function startProcess(folder: string, code: Uint8Array, on: { message(mes
     detached: true,
     ipc: message => on.message(message),
     onExit: () => {
+      // F6: ended whole, however it ended: what it started itself goes with it. Its group keeps its number while one of it lives, so this ends no other's.
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {
+        // Nothing of it was left.
+      }
       exited = true;
       rmSync(folder, { recursive: true, force: true });
       on.exit();
