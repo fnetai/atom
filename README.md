@@ -1,3 +1,5 @@
+<img src="assets/atom-mark.svg" alt="Atom" width="96" height="96">
+
 # Atom
 
 A small content management system that asks one thing: what do you want to keep, and
