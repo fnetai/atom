@@ -55,6 +55,8 @@ queries:
   - "address.refused"
   - "address.unknown"
   - "range.unsatisfiable"
+  - "trigger.refused"
+  - "400 trigger.refused"
   - "flow.unfit"
   - "flow.unloadable"
   - "flow.failed"
@@ -151,7 +153,7 @@ The server's own, of how Atom starts and of what it answers about a request:
 | `request.misdirected` | a request whose `Host` is not one Atom answers to, nor a name the start settings let the gateway answer: `421` | A41, GW3 |
 | `path.unknown` | a path Atom has nothing at: `404` | W5 |
 | `method.unknown` | a method the path does not take, or one an address that runs a flow does not say (with `Allow`): `405` | W5, GW10, F7 |
-| `permission.denied` | a request about an atom the user may see and may not do: `403`, with the permission that was asked for; in the registry also the guest publishing or making a scope, whatever it is granted (`atom.create`), anyone but a member of the administrators withdrawing a version (`atom.delete`), and anyone but one letting a version run or leaving an address that serves a flow (`flow.run`; a token of an administrator that does not name it among them) | W4, G8, G15, F1, F2 |
+| `permission.denied` | a request about an atom the user may see and may not do: `403`, with the permission that was asked for; in the registry also the guest publishing or making a scope, whatever it is granted (`atom.create`), anyone but a member of the administrators withdrawing a version (`atom.delete`), and anyone but one letting a version run, leaving an address that serves a flow or leaving a trigger (`flow.run`; a token of an administrator that does not name it among them) | W4, G8, G15, F1, F2, TR4 |
 | `request.too_large` | a body that is not about an atom, of more than 64 kibibytes: `413` | W9 |
 | `session.ended` | a session cookie of a session that was ended, idle, past its latest end, or of a user switched off: `401`, and the cookie is cleared | A7, A8 |
 | `session.unknown` | a session cookie Atom never gave, no longer remembers, or of a user removed, and, without a session, signing out, asking about one's sessions, tokens and ways, making or ending a token, setting one's password, looking after the providers or the settings of sign-in, or linking a provider, or seeing another's sign-in, ending another's sessions or tokens or setting their password; and those requests asked with a token; with a token also switching a user off or on, renaming or removing it, or changing or removing `settings/sign-in`: `401`, and the cookie is cleared | A8, A34 |
@@ -178,6 +180,7 @@ The server's own, of how Atom starts and of what it answers about a request:
 | `range.unsatisfiable` | a part of a file of the gateway asked for that begins past its end: `416`, with `Content-Range: bytes */<length>` | GW11 |
 | `address.refused` | a request about atoms that leaves a host of the gateway with a name that is no name, or one the start settings do not let; an address with a name that is no part of a path; either with a `serves` that is not one; or serving the files or a flow of an entry that is not there or that the one who asks may not get: `400`, with the `field` that is wrong: `name`, `serves`, or a path below `serves` (`serves.files`, `serves.files.of`, `.version`, `.folder`, `.index`, `.fallback`; `serves.flow`, `serves.flow.of`, `.version`, `.flow`, `.methods`; `serves.redirect`, `serves.redirect.to`, `.status`, `.rest`) | GW2, GW5, GW6, GW9, GW10, GW13, F1 |
 | `flow.unfit` | saying that a version may run (`PUT …/<version>/runs`), of a `file` that is none of its archive, is longer than 16 MiB, is no module, or imports what is not one of Bun's own modules: `400`, with `field` (`file`, or `imports` and then `import`, the first such name) | F3 in `the-flows-atom-runs.md` |
+| `trigger.refused` | a request about atoms that leaves a trigger with a `runs`, an `every`, an `at` or an `off` that is none, or that runs a flow of an entry that is not there or that the one who asks may not get: `400`, with the `field` that is wrong (`runs`, `runs.of`, `.version`, `.flow`, `.params`, `every`, `at`, `off`) | TR2, TR3, TR4 in `the-triggers.md` |
 | `flow.unloadable` | a request to an address that runs a flow whose file does not load, whose default export is nothing `new` makes, or that did not say within ten seconds that it loaded; whose process is not started again yet (a minute after it did not load, or ended by itself three times within a minute); or that has no flow of the name asked: `502`, not logged | F6, F9, F11 in `the-flows-atom-runs.md` |
 | `flow.failed` | a run that failed without one of the statuses F9 takes, returned what JSON cannot write or more than 1 MiB of it, or ended with its process: `502`, not logged, and with nothing of what the failure said | F9, F10, F11 |
 | `flow.refused` | a run whose failure says a `status` of 400, 403, 404, 409, 410 or 422: answered with that status, and with the failure's own `name` where that is 1 to 64 of `a` to `z`, digits, `.`, `_` and `-` | F9 |

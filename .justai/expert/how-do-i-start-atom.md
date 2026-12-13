@@ -35,6 +35,7 @@ queries:
   - "ATOM_GATEWAY_UNPACKED_LIMIT"
   - "ATOM_FLOWS ATOM_FLOW_SECONDS"
   - "How do I try a flow on my machine?"
+  - "How do I try a trigger on my machine?"
   - "token-that-runs"
   - "429 files.busy when I open a page"
   - "Where does Atom unpack an archive?"
@@ -569,6 +570,28 @@ say more. A request that says it comes from another site (`Origin`) is `403 requ
 the address runs now, or why none. A version published after it does not run until it is
 let run too: the address goes on with the one before.
 
+## Trying a trigger
+
+A trigger is an atom that says when Atom runs a flow by itself (`contract/the-triggers.md`):
+what runs, as an address says it, and every how many seconds, counted from the epoch. With
+the version of "Trying a flow" published and let run:
+
+```sh
+G=$(curl -s -H "$T" $O/api/v1/urn/triggers | sed 's/.*"id":"\([^"]*\)".*/\1/')
+ID=$(curl -s -X POST -H "$TR" -H "$J" -d "{\"parent_id\":\"$G\",\"doc\":{\"name\":\"each-minute\",\"type\":\"trigger\",\"every\":60,\"runs\":{\"of\":\"@acme/shop\",\"flow\":\"quote\",\"params\":{\"items\":[\"tea\"]}}}}" $O/api/v1/atoms | sed 's/.*"id":"\([^"]*\)".*/\1/')
+curl -s -H "$T" $O/api/v1/triggers/$ID/firing
+```
+
+It is written with the token that names `flow.run`, as an address that runs a flow is; the
+first token is refused (`403`). The last request answers `{"trigger":{"id":…},"off":false,
+"next":"…:00.000Z","last":null}`: `next` is the next whole minute, and nothing was fired
+yet, as a trigger begins when it is written. Asked again after that minute, `last` says
+`{"due":"…:00.000Z","began":"…","took":28,"came":"returned"}`: the flow was run in the
+process of its file, with the params the trigger says and `context.trigger` (`id`, `name`,
+`due`) in the place of `context.request`; what it returned is thrown away. `every: 3600` is
+on the hour, and `every: 86400` with `at: 10800` each day at 03:00 UTC. `off: true` in its
+doc keeps a trigger and fires nothing.
+
 ## What it answers
 
 Besides `/health` and signing in, the requests about atoms (`contract/the-api.md`): an atom
@@ -601,6 +624,7 @@ up and its store does not answer.
 | `src/server/serve.ts` | `Bun.serve` on each address, the `Host` check, how an answer and a failure look, and what other origins may read (W13) |
 | `src/server/gateway/` | the gateway: `names.ts` the names of hosts and addresses (GW2, GW5), `serves.ts` what an address serves (GW6), `written.ts` what is asked when one is written (GW9), `answers.ts` a request under a host (GW3, GW15), `walk.ts` which address serves it (GW4, GW7), `redirect.ts` (GW13), `files.ts` which archive and which file of it (GW9, GW10), `flow.ts` which version an address that runs a flow runs now (F1, F4), `sent.ts` and `media.ts` how a file is answered (GW11), `unpacked.ts` what is unpacked (GW12), `served.ts` (GW14, F13) |
 | `src/server/flows/` | the flows Atom runs (`contract/the-flows-atom-runs.md`): `let.ts` the request that lets a version run (F2), `fit.ts` the look at its file (F3), `routes.ts`; `caller.mjs` Atom's caller, the program inside a flow's process (F7, F9, F10), `process.ts` how one process is started and ended (F5, F6), `pool.ts` the processes Atom keeps and what bounds them (F6, F10 to F12), `request.ts` what a request says to a flow (F7), `origin.ts` where it may come from (F8), `answer.ts` what it is answered (F9) |
+| `src/server/triggers/` | the triggers (`contract/the-triggers.md`): `said.ts` what a trigger says and when it is due (TR2, TR3), `written.ts` what is asked when one is written (TR4), `fire.ts` the reading, the look, the claim and the run (TR5 to TR8, TR11 to TR13), `record.ts` what a firing came to (TR9), `asked.ts` and `routes.ts` the request (TR10), `places.ts` |
 | `src/server/atoms.ts` | the requests about atoms that read (W1 to W4, W7, W14) |
 | `src/server/changes.ts` | the requests about atoms that change something (W2 to W6, W8, W9, W14, W16 to W18, W21, W23, and the types: T11 by `types/written.ts`, the rest by `types/check.ts`, T12) |
 | `src/server/asker.ts` | who asks a request (A1), and what a token lets it do (A33) |
