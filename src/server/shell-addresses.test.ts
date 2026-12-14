@@ -71,6 +71,10 @@ beforeAll(async () => {
   ids.projects = kernel.create({ parent_id: mine, doc: { name: "projects", type: "atom.folder" } }).id;
   ids.year = kernel.create({ parent_id: ids.projects, doc: { name: "2026", type: "atom.folder" } }).id;
   ids.notes = kernel.create({ parent_id: ids.year, doc: { name: "notes", type: "atom.folder" } }).id;
+  // One the reader may get, under ones they may not (SC2).
+  ids.shared = kernel.create({ parent_id: ids.year, doc: { name: "shared", type: "atom.folder" } }).id;
+  const list = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: ids.shared, type: "atom.rbac" } });
+  kernel.create({ parent_id: list.id, doc: { name: ids.reader, type: "atom.rbac.user", role_id: kernel.byUrn("role/owner")!.id } });
   // An app that opens folders, let by the root.
   const sent = archive([{ path: `package/${ENTRY}`, content: MODULE }]);
   expect((await ask("PUT", `/api/v1/registry/@sc1/viewer/files/${sent.digest}`, sent.bytes)).status).toBeLessThan(202);
@@ -87,6 +91,18 @@ afterAll(async () => {
     await atom?.stop();
   }
 });
+
+/** Opens the atom shown in the app `viewer`, allowing it where it is asked. */
+async function openViewer(): Promise<void> {
+  expect(await page!.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Open in viewer")`)).toBe(true);
+  expect(await page!.press("Open in viewer")).toBe(true);
+  await page!.until(`document.querySelector(".app-view") || document.querySelector(".consent-actions")`);
+  if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-actions")`)) expect(await page!.press("Allow")).toBe(true);
+  expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
+}
+
+/** Goes to an address as the shell's own links do, without a reload. */
+const within = (path: string) => page!.evaluate(`history.pushState(null, "", ${JSON.stringify(path)}); dispatchEvent(new PopStateEvent("popstate"))`);
 
 /** As whom the page asks from now on. */
 const as = (who: "guest" | "reader" | "root") => page!.evaluate(who === "root" ? `document.cookie = "as=; max-age=0; path=/"` : `document.cookie = "as=${who}; path=/"`);
@@ -138,7 +154,8 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
     await page!.evaluate("history.back()");
     expect(await page!.until(`location.pathname === "/atoms/${second}" && document.querySelector(".atoms-columns")`)).toBe(true);
     // A path of no view: Home, at /.
-    for (const path of ["/nowhere", "/atoms/a/b", "/files", "/sites/x/y"]) {
+    // `/sites` is a path of no view until Sites is built (SC4).
+    for (const path of ["/nowhere", "/atoms/a/b", "/files", "/sites", "/sites/x/y"]) {
       await page!.go(`${origin}${path}`);
       expect([path, await page!.until(`document.querySelector(".home") && location.pathname === "/"`)]).toEqual([path, true]);
     }
@@ -166,17 +183,46 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
     await as("reader");
     await page!.go(`${origin}/atoms/${ids.projects}`);
     expect(await gone()).toEqual(nowhere);
+    // One they may get, under ones they may not: the same.
+    expect((await ask("GET", `/api/v1/atoms/${ids.shared}`, undefined, ids.reader)).status).toBe(200);
+    await page!.go(`${origin}/atoms/${ids.shared}`);
+    expect(await gone()).toEqual(nowhere);
     // Going on, the words go.
     expect(await page!.press("Home")).toBe(true);
     expect(await page!.until(`!document.querySelector(".atoms-notice") && document.querySelector(".home")`)).toBe(true);
   });
 
-  test("SC3 signing out shows the way to sign in at /", async () => {
+  test("SC3 signing out shows the way to sign in at /, and keeps nothing of the view before for who signs in next", async () => {
     await as("root");
     await page!.go(`${origin}/atoms/${ids.notes}`);
     expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "notes"`)).toBe(true);
     expect(await page!.press("Sign out")).toBe(true);
     expect(await page!.until(`document.querySelector(".sign-in") && location.pathname === "/"`)).toBe(true);
+    // The reader signs in next, in the same tab: the way to notes, which they may not get, is not theirs.
+    await as("reader");
+    await page!.evaluate(`(() => {
+      const form = document.querySelector(".sign-in form");
+      form.querySelector('input[name="name"]').value = ${JSON.stringify(ADMIN.name)};
+      form.querySelector('input[name="password"]').value = ${JSON.stringify(ADMIN.password)};
+      form.requestSubmit();
+    })()`);
+    expect(await page!.until(`document.querySelector(".home") && location.pathname === "/"`)).toBe(true);
+    await within(`/atoms/${ids.notes}`);
+    expect(await page!.until(`document.querySelector(".atoms-notice")?.textContent === ${JSON.stringify(LINK_GONE)}`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`!document.querySelector(".inspector-name")`)).toBe(true);
+  });
+
+  test("SC1 on a wide screen, an app open on an atom keeps its address, is open again after a reload, and back closes it", async () => {
+    await as("root");
+    await page!.go(`${origin}/atoms/${ids.notes}`);
+    expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "notes"`)).toBe(true);
+    await openViewer();
+    expect(await at()).toBe(`/atoms/${ids.notes}`);
+    await page!.reload();
+    expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
+    await page!.evaluate("history.back()");
+    expect(await page!.until(`!document.querySelector(".app-view") && document.querySelector(".inspector-name")?.textContent === "notes"`)).toBe(true);
+    expect(await at()).toBe(`/atoms/${ids.notes}`);
   });
 
   test("SC1 on a phone, an atom's inspector over what is below it, and an app open on an atom, are steps of the history at its address", async () => {
@@ -189,22 +235,39 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       expect(await page!.press("About 2026")).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "2026"`)).toBe(true);
       expect(await at()).toBe(`/atoms/${ids.year}`);
+      const below = `!document.querySelector(".inspector") && [...document.querySelectorAll(".atoms-stack button")].some(b => b.textContent.trim().startsWith("notes"))`;
+      const about = `document.querySelector(".inspector-name")?.textContent === "2026"`;
       await page!.evaluate("history.back()");
-      expect(await page!.until(`!document.querySelector(".inspector") && [...document.querySelectorAll(".atoms-stack button")].some(b => b.textContent.trim().startsWith("notes"))`)).toBe(true);
+      expect(await page!.until(below)).toBe(true);
       expect(await at()).toBe(`/atoms/${ids.year}`);
+      // Forward: the inspector again. The shell's own way back closes it as a step too: forward opens it again.
+      await page!.evaluate("history.forward()");
+      expect(await page!.until(about)).toBe(true);
+      expect(await page!.press(`Back to ${named(ids.projects!)}`)).toBe(true);
+      expect(await page!.until(below)).toBe(true);
+      expect(await at()).toBe(`/atoms/${ids.year}`);
+      await page!.evaluate("history.forward()");
+      expect(await page!.until(about)).toBe(true);
+      await page!.evaluate("history.back()");
+      expect(await page!.until(below)).toBe(true);
       // An app: a step at the atom's address; back closes it.
       expect(await page!.press("notes")).toBe(true);
       expect(await page!.until(`location.pathname === "/atoms/${ids.notes}" && document.querySelector(".inspector-name")?.textContent === "notes"`)).toBe(true);
-      expect(await page!.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Open in viewer")`)).toBe(true);
-      expect(await page!.press("Open in viewer")).toBe(true);
-      if (await page!.until(`document.querySelector(".app-view") || document.querySelector(".consent-actions")`)) {
-        if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-actions")`)) expect(await page!.press("Allow")).toBe(true);
-      }
-      expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
+      await openViewer();
       expect(await at()).toBe(`/atoms/${ids.notes}`);
+      const closed = `!document.querySelector(".app-view") && document.querySelector(".inspector-name")?.textContent === "notes"`;
       await page!.evaluate("history.back()");
-      expect(await page!.until(`!document.querySelector(".app-view") && document.querySelector(".inspector-name")?.textContent === "notes"`)).toBe(true);
+      expect(await page!.until(closed)).toBe(true);
       expect(await at()).toBe(`/atoms/${ids.notes}`);
+      // Forward: the app, opened anew. Its band's way back closes it as a step: forward opens it again.
+      await page!.evaluate("history.forward()");
+      expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
+      expect(await page!.press("Back to notes")).toBe(true);
+      expect(await page!.until(closed)).toBe(true);
+      await page!.evaluate("history.forward()");
+      expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
+      await page!.evaluate("history.back()");
+      expect(await page!.until(closed)).toBe(true);
       // Its way back, at the top left, goes up a level.
       expect(await page!.press("Back to 2026")).toBe(true);
       expect(await page!.until(`location.pathname === "/atoms/${ids.year}"`)).toBe(true);

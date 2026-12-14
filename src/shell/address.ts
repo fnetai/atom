@@ -4,6 +4,7 @@
 // it, are steps of the history at the atom's address: back closes them.
 
 import { api } from "./api";
+import { reopen } from "./opening";
 import { asking, inspecting, me, notice, opened, place, seeking, way, type AtomSeen } from "./state";
 import { LINK_GONE } from "./words";
 
@@ -14,8 +15,8 @@ export type View = { place: "home" } | { place: "you" } | { place: "atoms"; id: 
 export interface Step {
   /** A phone shows the atom's inspector. */
   about?: boolean;
-  /** The atom is open in an app. */
-  app?: boolean;
+  /** The atom is open in this app (its id). */
+  app?: string;
 }
 
 /** The view an address says; null where it says none (SC1). An address says ids, never names. */
@@ -47,7 +48,7 @@ export function here(): View {
 }
 
 const stepOf = (state: unknown): Step => (state !== null && typeof state === "object" ? (state as Step) : {});
-const same = (a: Step, b: Step) => (a.about === true) === (b.about === true) && (a.app === true) === (b.app === true);
+const same = (a: Step, b: Step) => (a.about === true) === (b.about === true) && a.app === b.app;
 
 /** Goes to a view: its address is written into the history, unless it is the one shown now. */
 export function go(view: View, step: Step = {}): void {
@@ -60,7 +61,7 @@ export function go(view: View, step: Step = {}): void {
 /** Goes back a step where this one is of the history, else to the view with no such step. */
 export function closeStep(): void {
   const step = stepOf(history.state);
-  if (step.about === true || step.app === true) history.back();
+  if (step.about === true || step.app !== undefined) history.back();
   else void show(here(), {});
 }
 
@@ -76,7 +77,7 @@ export async function show(view: View | null, step: Step = {}): Promise<void> {
   seeking.value = false;
   asking.value = null;
   notice.value = null;
-  if (step.app !== true) opened.value = null;
+  if (step.app === undefined || opened.value?.app.id !== step.app) opened.value = null;
   if (view === null) {
     history.replaceState(null, "", "/");
     view = { place: "home" };
@@ -92,6 +93,7 @@ export async function show(view: View | null, step: Step = {}): Promise<void> {
   const known = way.value.findIndex(atom => atom.id === id);
   if (known !== -1) {
     way.value = way.value.slice(0, known + 1);
+    if (step.app !== undefined) await reopen(step.app, way.value.at(-1)!, () => now === showing);
     return;
   }
   seeking.value = true;
@@ -107,6 +109,7 @@ export async function show(view: View | null, step: Step = {}): Promise<void> {
     return;
   }
   way.value = found;
+  if (step.app !== undefined) await reopen(step.app, found.at(-1)!, () => now === showing);
 }
 
 /** The way to an atom, from a root down, each asked one by one; null where one is not there or not to be seen. */

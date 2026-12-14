@@ -29,6 +29,8 @@ export interface Page {
   evaluate<T = unknown>(expression: string): Promise<T>;
   /** Goes to an address and waits until the page has loaded. */
   go(url: string): Promise<void>;
+  /** Loads the page again, keeping its history, and waits until it has loaded. */
+  reload(): Promise<void>;
   /** Waits until `expression` is true in the page, for at most five seconds; whether it became true. */
   until(expression: string): Promise<boolean>;
   /** Clicks the first button whose name (its label, else its text) begins with `text`; whether there was one. */
@@ -144,6 +146,11 @@ export async function openChrome(chrome: string): Promise<Page> {
         const done = new Promise<void>((resolve, reject) => loaded.push({ resolve, reject }));
         await send("Page.navigate", { url });
         await within(done, `loading ${url}`);
+      },
+      async reload(): Promise<void> {
+        const done = new Promise<void>((resolve, reject) => loaded.push({ resolve, reject }));
+        await send("Page.reload");
+        await within(done, "loading the page again");
       },
       async close(): Promise<void> {
         open.close();
