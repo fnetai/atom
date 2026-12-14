@@ -1,0 +1,134 @@
+---
+tags:
+  - atom
+  - contract
+  - interface
+  - shell
+  - design
+  - mobile
+  - accessibility
+
+summary: |
+  The shell is made for people, on a phone first: rules UX1 to UX8, designed, not built. A
+  phone shows one view at a time as a stack, with the places in a bar at the bottom; a wide
+  screen shows a side bar and Atoms as columns. Text is readable without zooming (17 px on a
+  phone, in rem so the browser's size setting scales it), everything one touches is at least
+  44 by 44, it is seen by everyone (contrast, focus, names for readers of the screen, dark
+  mode, less motion), it keeps what one was doing when a view changes, and it speaks in
+  people's words. Built on Preact and its signals, bundled into the program, with a small
+  design system of tokens and components. Checked in a browser with no window, at a phone's
+  size and a desktop's.
+
+queries:
+  # Questions
+  - "Is Atom's interface made for phones?"
+  - "Can I use Atom on my phone?"
+  - "How big is the text in the shell?"
+  - "Does the shell have a dark mode?"
+  - "Is the shell accessible?"
+  - "What framework does the shell use?"
+  - "Why Preact?"
+  - "Why is Files called Atoms?"
+  - "Does Atom use React?"
+  - "Is the shell responsive?"
+  - "The text in Atom is too small"
+  - "Can I make the text bigger?"
+  - "What are the shell's design rules?"
+  # Words
+  - "mobile first"
+  - "touch target 44"
+  - "Preact signals"
+  - "design tokens"
+  - "prefers-color-scheme"
+  - "safe area"
+---
+
+# The shell, made for people
+
+The shell is the face of a home cloud, used every day, and as often on a phone as on a
+desk. What worries most in such a face is that it slides, step by step, into a design made
+for the program rather than for the person: small text that needs a magnifier on a phone,
+controls that need a mouse, ids and type names where a person looks for a word. These rules
+hold every view of the shell, now and later, to people. They are designed here and are to be built as the shell moves to Preact, before the views of
+`the-shell-screens.md` (its addresses, Sites and ⌘K) are.
+
+```text
+a phone (390 × 844)                    a wide screen (1280 × 800)
+┌──────────────────────┐               ┌──────────┬─────────────────────────────────┐
+│ ‹ Work          ⌘K   │               │ Atom     │ Atoms › Work › 2026        ⌘K   │
+├──────────────────────┤               │          ├──────────┬──────────┬───────────┤
+│ 📁 2026            › │               │ Home     │ Notes    │ 2026   › │ Quarterly │
+│ 📄 Quarterly Report  │               │ Atoms    │ Projects›│          │ Report    │
+│ 📄 Işık Ölçümleri    │               │ Sites    │          │          │ draft · 4 │
+│                      │               │          │          │          │ [Open in] │
+├──────────────────────┤               │ me       │          │          │           │
+│  ⌂ Home  ◫ Atoms  ⊕  │               └──────────┴──────────┴──────────┴───────────┘
+└──────────────────────┘
+```
+
+## What is decided, and why
+
+| | Why |
+| --- | --- |
+| **Phone first.** | A view is drawn for the narrowest screen first, and given more room as the screen has it, never the other way: what is made for a desk and squeezed onto a phone is what needs a magnifier. |
+| **Atoms, not Files.** | What the shell walks is atoms: a folder, a note, an app's record, a site, a run. "Files" makes one think of a file system, and of what an atom is not. |
+| **Preact and its signals.** | A view drawn again whole loses what one typed, the focus and the place one had scrolled to, and its state is carried by hand. Preact draws what changed, with the way of writing that most people who make interfaces know (React's), in about ten kilobytes compressed with its signals (three packages: `preact`, `@preact/signals` and `@preact/signals-core`, MIT, with no other dependency; to be measured in the program when it is added); its signals redraw only what reads a value that changed. It runs in the browser alone and is bundled into the program when Atom is built: the server still runs on Bun's own parts alone. A library of the shell is small, kept to few, and chosen with care. |
+| **The browser's own motion.** | A change of view moves with the browser's View Transitions and CSS, which run off the page's work and need no library; one who asks for less motion gets none. |
+| **A small design system.** | Colours, sizes, spaces and radii are tokens, kept in one place, with a light and a dark value; a button, a list, a bar, a sheet are components made once. A view is made of them, so that a rule here holds by being kept in one place. |
+
+## The rules
+
+| Rule | |
+| --- | --- |
+| UX1 | **The shell is laid out for a phone first.** Narrower than 700 CSS pixels, it shows one view at a time as a stack, with a way back at its top left and the places (Home, Atoms, Sites) in a bar at the bottom; Atoms shows one atom's children at a time, and the inspector as a view of its own; an app's frame fills the view under its band (SH17), which keeps the app's name, a way back and the search button (SC6). From 700 pixels a side bar holds the places; from 1,000, Atoms shows the way as columns with the inspector beside them. Nothing scrolls sideways but the columns themselves. |
+| UX2 | **Text is read without zooming.** Body text, the text of a row of a list, of a paragraph and of a field, is 17 px on a phone and at least 15 px wider; nothing a person reads, a caption or a label among it, is under 13 px. Sizes are in `rem`, so that the size a person set in the browser or the system scales all of it; the page never forbids zooming. |
+| UX3 | **What one touches is large enough for a finger.** Every control, a row of a list among them, is at least 44 by 44 CSS pixels to touch, and the areas two controls are touched in do not overlap; a control is never only something to hover. |
+| UX4 | **The shell is seen by everyone.** Text and its ground differ by WCAG AA's contrast at least (4.5 to 1; 3 to 1 for large text and the edges of controls), in the light and the dark alike; the dark is taken from `prefers-color-scheme`; motion is left out where `prefers-reduced-motion` says so; every control can be reached and used by the keyboard, with its focus shown, and has a name a reader of the screen says; the page keeps out of a phone's notch and its home bar (`viewport-fit=cover`, `env(safe-area-inset-*)`). |
+| UX5 | **A view keeps what one was doing.** Going between views, and a change of what a view shows, keep what was typed, the focus and the place scrolled to, where the view is still there; where a view waits for an answer of the API that has not come within 100 milliseconds, it shows that it waits; a view is never a page gone blank. |
+| UX6 | **The shell speaks people's words.** An id is never shown as the name of a thing that has a name, and a type's name is shown as a word where one is known (later, from a type's own label). Every failure the shell may meet (`failures.md`) has a sentence of the shell's that says what happened and what one can do; the failure's name is never all that is shown. |
+| UX7 | **The shell is made of its design system.** A colour, a size, a space, a radius and a time of motion are tokens of the design system (`ui/tokens.css`), never a number in a view: no stylesheet or module of a view but the tokens' holds a colour (`#…`, `rgb(…)`, `hsl(…)`) or a length in pixels other than 0 and 1; a control is a component of it. |
+| UX8 | **The rules are checked in a browser.** A browser with no window opens each view at 390 by 844 and at 1,280 by 800, in the light and the dark: no text a person reads is under the sizes of UX2, no control under UX3's or overlapping another, no colour pair of the tokens under UX4's contrast, nothing scrolls sideways, every control is reached by the Tab key with its focus shown and has a name, what was typed in a field is still there after going to another view and back, and each view is kept as a picture beside the test. In CI the browser is there and the test runs; on a machine without one it says so and is skipped. UX7's numbers are checked by a test that reads the shell's files. |
+
+## What it is not
+
+| | |
+| --- | --- |
+| Human names of system atoms | Later: a `label` of an atom, or of its type, shown in its place (UX6 says where). |
+| A native app | The shell is a page, installable as one (a web manifest) when it comes. |
+| Gestures beyond the browser's | A swipe back is the browser's own; the shell adds none of its own yet. |
+
+## What other rules and documents will say, when it is built
+
+| | What it will say |
+| --- | --- |
+| `CLAUDE.md`, `README.md`, `how-is-atom-built.md` | the server runs on Bun's own parts and has no dependency; the shell bundles Preact and its signals, kept in `devDependencies` at exact versions and taken into the program when it is built; running Atom from its code now needs `bun install` (the shell is built from them when Atom starts) |
+| `the-shell-and-its-apps.md` | its decision row: the shell on Preact, not a JSX of Atom's own; Files named Atoms, there and in `where-is-atom-today.md`, `how-do-i-start-atom.md` and `README.md`, with the code |
+| SH4 | what Home needs stays within 150 KiB with Preact in it |
+| SH3 | unchanged: a view styles by classes of the design system; a style Preact sets goes through the browser's CSSOM, which `style-src 'self'` lets, never as markup |
+
+## How it is to be done
+
+`src/shell/`: Preact (`preact`) and `@preact/signals`, bundled by Bun with the shell (no
+server code imports them); `ui/` the design system (tokens in `tokens.css`, components:
+`Button`, `List`, `Row`, `Bar`, `Stack`, `Sheet`, `Columns`); `state/` signals of what the
+shell shows; the views on top. `src/shell/tsconfig.json` and the root's with `jsx: react-jsx` and
+`jsxImportSource: preact`: Bun's test runner reads the root's alone (a known issue of Bun
+1.4.5), and the server has no JSX for it to touch. The shell is built for production (Preact's
+`jsx`, not its `jsxDEV`): from its code, `SHELL_BUILD` defines `process.env.NODE_ENV`; as one
+program, the way that keeps the server's names in its traces is decided when it is built
+(`--production` alone renames them). Chrome is on GitHub's Linux and macOS runners, so UX8's
+check runs in CI. The views of today are moved over first, then the stack of UX1,
+then the addresses, Sites and ⌘K (`the-shell-screens.md`).
+
+## Where it is to be tested
+
+`src/server/shell-people.test.ts` with a browser with no window (Chrome over its debugging
+protocol, as the shell was tried before), UX1 to UX5 and UX8: in CI it must run, and fails
+where no Chrome is found; elsewhere it says so and is skipped. With no browser: the tokens'
+contrast (UX4), the numbers in the views' files (UX7), and a sentence for every failure the
+shell may meet (UX6).
+
+## Related
+
+- `the-shell-and-its-apps.md`: the shell, its page and its files
+- `the-shell-screens.md`: its addresses, Sites and ⌘K
