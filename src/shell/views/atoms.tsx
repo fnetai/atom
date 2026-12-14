@@ -5,7 +5,7 @@
 
 import { Fragment, type ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { closeStep, go, up } from "../address";
+import { again, closeStep, go, up } from "../address";
 import { api } from "../api";
 import { inspecting, notice, scrollTo, seeking, way, type AtomSeen } from "../state";
 import { Banner, Empty, IconButton, InfoIcon, List, Row, TopBar, Waiting } from "../ui/components";
@@ -33,10 +33,13 @@ function useChildren(parent: string | null): Listed {
   return listed.of === parent ? listed.listed : null;
 }
 
-/** Chooses `atom` at `depth` of the way: what was after it goes, and its address is gone to (SC1). */
-function choose(depth: number, atom: AtomSeen): void {
+/**
+ * Chooses `atom` at `depth` of the way: what was after it goes, and its address is gone to
+ * (SC1). In a column the focus stays on the row chosen; a stack's view is replaced (UX4).
+ */
+function choose(depth: number, atom: AtomSeen, focus: boolean): void {
   way.value = [...way.value.slice(0, depth), atom];
-  go({ place: "atoms", id: atom.id });
+  go({ place: "atoms", id: atom.id }, {}, focus);
 }
 
 export function Atoms() {
@@ -52,23 +55,36 @@ export function Atoms() {
 
 /** SC2: what a link led to and is not there is said above the roots; so is Atom out of reach. */
 function Notice() {
-  return notice.value === null ? null : <Banner tone={notice.value.tone}>{notice.value.text}</Banner>;
+  if (notice.value === null) return null;
+  return (
+    <Banner tone={notice.value.tone} action={notice.value.tone === "failure" ? { label: "Try again", onClick: () => void again() } : undefined}>
+      {notice.value.text}
+    </Banner>
+  );
 }
 
 /** UX5: once a list is there, the page goes back to where it was scrolled when it was left. */
-function useScrollKept(listed: Listed): void {
-  // Before the list is painted: no jump is seen.
+function useScrollKept(listed: Listed, shown: unknown): void {
+  // Before the list is painted: no jump is seen. Again where the list comes back from over it (the inspector).
   useLayoutEffect(() => {
     if (listed === null || scrollTo.value === null) return;
     window.scrollTo(0, scrollTo.value);
     scrollTo.value = null;
-  }, [listed]);
+  }, [listed, shown]);
 }
 
-/** The way as crumbs: each a way to its atom; a long way keeps its end in view. */
+/** The way as crumbs: each a way to its atom; a long way keeps its end in view, and a crumb out of sight takes no focus. */
 function Crumbs({ path }: { path: AtomSeen[] }) {
+  const crumbs = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const bar = crumbs.current;
+    if (!bar) return;
+    const left = bar.getBoundingClientRect().left;
+    for (const crumb of bar.querySelectorAll<HTMLElement>(".crumb")) crumb.inert = crumb.getBoundingClientRect().left < left - 0.5;
+    bar.classList.toggle("cut", bar.querySelector(".crumb")!.getBoundingClientRect().left < left - 0.5);
+  });
   return (
-    <span class="crumbs">
+    <span class="crumbs" ref={crumbs}>
       <button type="button" class="crumb" onClick={() => go({ place: "atoms", id: null })}>
         Atoms
       </button>
@@ -119,9 +135,11 @@ function Column({ parent, depth }: { parent: string | null; depth: number }) {
   const listed = useChildren(parent);
   const chosen = way.value[depth];
   const last = depth === way.value.length - 1;
+  // The atom chosen last with nothing below it is seen in the inspector beside: no empty column between.
+  if (depth === way.value.length && listed !== null && "atoms" in listed && listed.atoms.length === 0) return null;
   return (
     <div class="column">
-      <Children listed={listed} label={parent === null ? "Atoms" : (way.value[depth - 1]?.name ?? "")} render={atom => <Row key={atom.id} title={atom.name} detail={atom.type} chevron state={chosen?.id === atom.id ? (last ? "focus" : "on") : undefined} onClick={() => choose(depth, atom)} />} />
+      <Children listed={listed} label={parent === null ? "Atoms" : (way.value[depth - 1]?.name ?? "")} render={atom => <Row key={atom.id} title={atom.name} detail={atom.type} chevron state={chosen?.id === atom.id ? (last ? "focus" : "on") : undefined} onClick={() => choose(depth, atom, false)} />} />
     </div>
   );
 }
@@ -131,7 +149,6 @@ function Stack() {
   const path = way.value;
   const here = path.at(-1);
   const listed = useChildren(here?.id ?? null);
-  useScrollKept(listed);
   // The inspector over what is below an atom goes back to that atom's list; else, up a level.
   const overList = inspecting.value && listed !== null && "atoms" in listed && listed.atoms.length > 0;
   const back =
@@ -143,6 +160,7 @@ function Stack() {
         };
   // An atom with nothing below it is seen by its inspector.
   const showInspector = here !== undefined && (inspecting.value || (listed !== null && "atoms" in listed && listed.atoms.length === 0));
+  useScrollKept(listed, showInspector);
   return (
     <>
       <TopBar
@@ -158,7 +176,7 @@ function Stack() {
       />
       <Notice />
       <div class="atoms-stack">
-        {showInspector ? <Inspector key={here.id} atom={here} /> : <Children listed={listed} label={here?.name ?? "Atoms"} render={atom => <Row key={atom.id} title={atom.name} detail={atom.type} chevron onClick={() => choose(path.length, atom)} />} />}
+        {showInspector ? <Inspector key={here.id} atom={here} /> : <Children listed={listed} label={here?.name ?? "Atoms"} render={atom => <Row key={atom.id} title={atom.name} detail={atom.type} chevron onClick={() => choose(path.length, atom, true)} />} />}
       </div>
     </>
   );
@@ -166,7 +184,8 @@ function Stack() {
 
 function Children({ listed, label, render }: { listed: Listed; label: string; render: (atom: AtomSeen) => ComponentChildren }) {
   if (listed === null) return <Waiting />;
-  if ("failed" in listed) return <Empty>{listed.failed}</Empty>;
+  // Where the banner above says Atom cannot be reached, a list that could not be asked says nothing more.
+  if ("failed" in listed) return notice.value?.tone === "failure" ? null : <Empty>{listed.failed}</Empty>;
   if (listed.atoms.length === 0) return <Empty>Nothing is here.</Empty>;
   return <List label={label}>{listed.atoms.map(render)}</List>;
 }

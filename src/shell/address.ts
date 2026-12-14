@@ -55,8 +55,11 @@ export function here(): View {
 const stepOf = (state: unknown): Step => (state !== null && typeof state === "object" ? (state as Step) : {});
 const same = (a: Step, b: Step) => (a.about === true) === (b.about === true) && a.app === b.app;
 
-/** Goes to a view: its address is written into the history, unless it is the one shown now. */
-export function go(view: View, step: Step = {}): void {
+/**
+ * Goes to a view: its address is written into the history, unless it is the one shown now.
+ * `focus` false keeps the focus where it is: a row chosen in a column stays the focus (UX4).
+ */
+export function go(view: View, step: Step = {}, focus = true): void {
   const address = addressOf(view);
   const now = stepOf(history.state);
   if (address === location.pathname && same(now, step)) {
@@ -66,7 +69,7 @@ export function go(view: View, step: Step = {}): void {
     history.replaceState({ ...now, scroll: window.scrollY }, "", location.pathname);
     history.pushState({ ...step, from: location.pathname }, "", address);
   }
-  void show(view, step);
+  void show(view, step, focus);
 }
 
 /**
@@ -99,9 +102,9 @@ let showing = 0;
  * see, or under one they may not see, shows Atoms at the roots, saying so, with the same words.
  * Where Atom cannot be reached, it says that instead, and keeps the address.
  */
-export async function show(view: View | null, step: Step = {}): Promise<void> {
+export async function show(view: View | null, step: Step = {}, focus = true): Promise<void> {
   const now = ++showing;
-  const first = now === 1;
+  const first = now === 1 || !focus;
   seeking.value = false;
   asking.value = null;
   notice.value = null;
@@ -164,6 +167,9 @@ async function wayTo(id: string): Promise<AtomSeen[] | null | "unreachable"> {
   if (above.some(one => !one.ok || one.data === null)) return null;
   return [...above.map(one => one.data!), atom.data];
 }
+
+/** Shows again the view of the address shown now, asked anew: a way to try again. */
+export const again = (): Promise<void> => show(viewOf(location.pathname), stepOf(history.state));
 
 /** Back and forward show the view their address says, once someone signed in (SC3 keeps it till then). */
 export function follow(): void {

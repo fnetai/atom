@@ -171,12 +171,17 @@ export function Empty({ children }: { children: ComponentChildren }) {
  * Something the shell says about the view: what a link led to (SC2), or that something failed
  * (UX6). Told to a screen reader as it comes: a failure at once, the rest when it is quiet.
  */
-export function Banner({ tone = "info", children }: { tone?: "info" | "failure"; children: ComponentChildren }) {
+export function Banner({ tone = "info", children, action }: { tone?: "info" | "failure"; children: ComponentChildren; action?: { label: string; onClick: () => void } }) {
   return (
-    <p class={`banner ${tone}`} role={tone === "failure" ? "alert" : "status"}>
+    <div class={`banner ${tone}`} role={tone === "failure" ? "alert" : "status"}>
       {tone === "failure" ? <AlertIcon /> : <InfoIcon />}
-      <span>{children}</span>
-    </p>
+      <span class="banner-text">{children}</span>
+      {action ? (
+        <button type="button" class="banner-action" onClick={action.onClick}>
+          {action.label}
+        </button>
+      ) : null}
+    </div>
   );
 }
 

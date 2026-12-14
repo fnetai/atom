@@ -203,14 +203,19 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
     await as("root");
     await page!.go(`${origin}/atoms/${ids.notes}`);
     expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "notes"`)).toBe(true);
-    // The column of the atom chosen is in view, however deep its way.
-    expect(await page!.until(`(() => { const box = document.querySelector(".columns").getBoundingClientRect(); const all = document.querySelectorAll(".column"); const last = all[all.length - 1].getBoundingClientRect(); return all.length === ${atom!.kernel.get(ids.notes!)!.path.length + 1} && last.right <= box.right + 1 && last.left >= box.left - 1; })()`)).toBe(true);
+    // The column of the atom chosen is in view, however deep its way; notes, with nothing below it, has no column of its own.
+    expect(await page!.until(`(() => { const box = document.querySelector(".columns").getBoundingClientRect(); const all = document.querySelectorAll(".column"); const last = all[all.length - 1].getBoundingClientRect(); return all.length === ${atom!.kernel.get(ids.notes!)!.path.length} && last.right <= box.right + 1 && last.left >= box.left - 1; })()`)).toBe(true);
     expect(await page!.evaluate<string>("document.title")).toBe("notes – Atom");
     // A way longer than the bar keeps its end in view: the last crumb is there, the first cut.
     await page!.go(`${origin}/atoms/${ids.long}`);
-    expect(await page!.until(`(() => { const bar = document.querySelector(".crumbs"); if (!bar) return false; const all = bar.querySelectorAll(".crumb"); if (all.length < 8) return false; const box = bar.getBoundingClientRect(); const last = all[all.length - 1].getBoundingClientRect(); return last.right <= box.right + 1 && last.left >= box.left && all[0].getBoundingClientRect().right < box.left; })()`)).toBe(true);
+    expect(await page!.until(`(() => { const bar = document.querySelector(".crumbs"); if (!bar) return false; const all = bar.querySelectorAll(".crumb"); if (all.length < 8) return false; const box = bar.getBoundingClientRect(); const last = all[all.length - 1].getBoundingClientRect(); return last.right <= box.right + 1 && last.left >= box.left && all[0].getBoundingClientRect().right < box.left && all[0].inert && !all[all.length - 1].inert; })()`)).toBe(true);
     await page!.go(`${origin}/atoms/${ids.notes}`);
     expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "notes"`)).toBe(true);
+    // A row chosen in a column keeps the focus (UX4).
+    await page!.evaluate(`(() => { const row = [...document.querySelectorAll(".columns button")].find(b => b.textContent.trim().startsWith("2026")); row.focus(); row.click(); })()`);
+    expect(await page!.until(`location.pathname === "/atoms/${ids.year}"`)).toBe(true);
+    await Bun.sleep(100);
+    expect(await page!.evaluate<string>(`document.activeElement?.closest(".columns") ? document.activeElement.textContent.trim().slice(0, 4) : "elsewhere"`)).toBe("2026");
     // A crumb is a way to its atom; the focus goes to the view's title.
     expect(await page!.press("projects")).toBe(true);
     expect(await page!.until(`location.pathname === "/atoms/${ids.projects}" && document.title === "projects – Atom"`)).toBe(true);
@@ -220,13 +225,17 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
     await page!.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
     try {
       await within(`/atoms/${ids.notes}`);
-      expect(await page!.until(`document.querySelector(".banner.failure")?.textContent === ${JSON.stringify(SAID["network.failed"])}`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".banner.failure .banner-text")?.textContent === ${JSON.stringify(SAID["network.failed"])}`)).toBe(true);
       expect(await at()).toBe(`/atoms/${ids.notes}`);
-      // The roots asked below the words fail too, and say so: nothing is left waiting.
-      expect(await page!.until(`!document.querySelector(".waiting") && document.querySelector(".column .empty")`)).toBe(true);
+      // The roots asked below the words fail too: said once, by the banner; nothing is left waiting.
+      expect(await page!.until(`!document.querySelector(".waiting") && document.querySelector(".column")`)).toBe(true);
+      expect(await page!.evaluate<number>(`[...document.querySelectorAll(".main *")].filter(e => e.children.length === 0 && e.textContent === ${JSON.stringify(SAID["network.failed"])}).length`)).toBe(1);
     } finally {
       await page!.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
     }
+    // Back on line, the banner's way to try again shows the address's view.
+    expect(await page!.press("Try again")).toBe(true);
+    expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "notes" && !document.querySelector(".banner")`)).toBe(true);
   }, 30_000);
 
   test("SC3 signing out shows the way to sign in at /, and keeps nothing of the view before for who signs in next", async () => {
@@ -327,6 +336,11 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "item 30"`)).toBe(true);
       await page!.evaluate("history.back()");
       expect(await page!.until(`Math.abs(window.scrollY - 700) < 2 && document.querySelector(".atoms-stack button")`)).toBe(true);
+      // And back from the inspector asked over it (ⓘ).
+      expect(await page!.press("About many")).toBe(true);
+      expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "many"`)).toBe(true);
+      await page!.evaluate("history.back()");
+      expect(await page!.until(`Math.abs(window.scrollY - 700) < 2 && !document.querySelector(".inspector")`)).toBe(true);
       // You is a place of a phone.
       await page!.go(`${origin}/you`);
       expect(await page!.until(`document.querySelector(".you") && location.pathname === "/you"`)).toBe(true);

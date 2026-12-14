@@ -21,6 +21,10 @@
 .crumb[aria-current="location"] {
   color: var(--ink);
 }
+/* A way cut at its start fades there, so the cut reads as more before. */
+.crumbs.cut {
+  mask-image: linear-gradient(to right, transparent, black 3rem);
+}
 .crumb-gap {
   flex: none;
   color: var(--soft);

@@ -70,9 +70,15 @@
   border-bottom: var(--hairline) solid var(--line);
 }
 .top-bar-start {
-  justify-self: start;
+  justify-self: stretch;
   min-width: 0;
-  max-width: 100%;
+  container-type: inline-size;
+}
+/* A way back too narrow to read is its chevron alone, as a phone's are; its name is kept for a reader of the screen. */
+@container (max-width: 6rem) {
+  .back-label {
+    display: none;
+  }
 }
 .top-bar-end {
   justify-self: end;
@@ -335,6 +341,22 @@
 .banner .icon {
   flex: none;
   margin-top: 0.1em;
+}
+.banner-text {
+  flex: 1;
+  min-width: 0;
+}
+.banner-action {
+  flex: none;
+  min-height: var(--touch);
+  margin: calc(-1 * var(--space-3)) calc(-1 * var(--space-2)) calc(-1 * var(--space-3)) 0;
+  padding: 0 var(--space-2);
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  color: var(--accent-ink);
+  cursor: pointer;
 }
 .banner.info {
   background: var(--notice);
