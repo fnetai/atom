@@ -80,7 +80,7 @@ export const SAID: Record<string, string> = {
 };
 
 /** SC2: what Atoms says where a link led to an atom that is not there, or that one may not see: the same words for both. */
-export const LINK_GONE = "That link doesn’t open anything here. It may have been removed, or it isn’t shared with you.";
+export const LINK_GONE = "That link doesn’t open anything Atom can show you here. It may have been removed, or you may not have access to it.";
 
 /** What the shell says of a failure: its sentence, or a sentence that something went wrong. */
 export function said(name: string | undefined): string {
