@@ -194,7 +194,8 @@ by their urns, read from `store` (`name_index`) at each write; `name_index` also
 
 Five indexes, all derived (ST3): one name among the children of one parent
 (`atom_ix_sibling`, which also lists children in the order of their names, and gives
-their names alone without reading a doc, H20), the path
+their names alone without reading a doc, H20, where the SQLite reads an index on an expression
+whole, as 3.54 does; 3.43, macOS 15's, reads each row it finds), the path
 (`atom_ix_path`), one atom to a urn (`atom_ix_urn_one`), and the children of one parent that
 are of one type (`atom_ix_kind`, for the grants to groups of a grant list, and the types of
 a parent's children, T14), and the atoms of one type over the whole store (`atom_ix_type`,
