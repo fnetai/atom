@@ -178,13 +178,14 @@ of the newest (`first`, `last`), each a search in the key. `changes` is one of t
 the transaction is undone.
 
 `name_key`, `name_text` and `name_row` are the index of names (SC12 in
-`contract/the-shell-screens.md`), since format 4. `name_key` is one tree, without rowid,
+`contract/the-shell-screens.md`), since format 4 (format 5 made its full-text table keep no copy of the names). `name_key` is one tree, without rowid,
 keyed by `(word, key, id)`: each name folded whole (`word` 0) and folded from each start of
 a word in it (`word` 1), as `fold.ts` folds it, the way SQLite's full-text index folds;
 `findAs` reads a prefix of a key from it, tier by tier, in the key's order. A row is found
 again from the name it was made of, so it needs no index by id. `name_text` is SQLite's
-full-text table (FTS5, tokenizer `trigram`), the name and its atom's id, for a name that
-holds three characters or more anywhere; `name_row` gives the row of an atom's name there.
+full-text table (FTS5, tokenizer `trigram`, no content of its own, `contentless_delete`), for a
+name that holds three characters or more anywhere; `name_row` gives the row of an atom's name
+there, and the atom of a row (`atom_ix_name_row`).
 The kernel writes `name_key` in the operation that writes the name, and marks the atom; at
 the end of the outermost transaction it writes the marked atoms' rows of `name_text` as the
 store has them then (SQLite's full-text table writes what it holds at every savepoint, which
@@ -193,7 +194,8 @@ by their urns, read from `store` (`name_index`) at each write; `name_index` also
 
 Five indexes, all derived (ST3): one name among the children of one parent
 (`atom_ix_sibling`, which also lists children in the order of their names, and gives
-their names alone without reading a doc, H20), the path
+their names alone without reading a doc, H20, where the SQLite reads an index on an expression
+whole, as 3.54 does; 3.43, macOS 15's, reads each row it finds), the path
 (`atom_ix_path`), one atom to a urn (`atom_ix_urn_one`), and the children of one parent that
 are of one type (`atom_ix_kind`, for the grants to groups of a grant list, and the types of
 a parent's children, T14), and the atoms of one type over the whole store (`atom_ix_type`,
@@ -290,7 +292,7 @@ changes what a mark holds also gives the store a new `mark_key` in its steps.) N
 that is on `main`; a test keeps the fingerprint of each. Then write a store with the Atom
 of the format before, put it in `src/kernel/fixtures/`, and add the format to the lists in
 `store.test.ts` and `kernel.test.ts`. The formats so far: 1 the table of atoms; 2 the count
-of an atom's changes, one atom to a urn, and the table `store`; 3 the table `change`; 4 the index of names (`name_key`, `name_text`, `name_row`, and `name_index` in `store`). To change an index: put it in `DERIVED` under a new
+of an atom's changes, one atom to a urn, and the table `store`; 3 the table `change`; 4 the index of names (`name_key`, `name_text`, `name_row`, and `name_index` in `store`); 5 the full-text table without a copy of the names. To change an index: put it in `DERIVED` under a new
 name and its old name in `RETIRED`; that is not a format.
 
 Opening a store goes in this order:
@@ -348,10 +350,12 @@ an answer comes back without the way through a promise that `Bun.SQL` takes for 
 statement. `Bun.SQL` is where a store shared by several kernels over a network (PostgreSQL)
 will come from, behind the same contract (ST9).
 
-On macOS Bun uses Apple's SQLite, elsewhere its own. The kernel needs SQLite 3.38 or newer:
+On macOS Bun uses Apple's SQLite, elsewhere its own. The kernel needs SQLite 3.43 or newer:
 `strict` tables (3.37), the JSON function `json_each` built in (3.38), `VACUUM INTO` (3.27),
 indexes on an expression and partial indexes (older), and the full-text index FTS5 with its
-`trigram` tokenizer (3.34), without which no store is opened (`store.unsupported`, SC13). The tests pass on Apple's 3.54 and on
+`trigram` tokenizer (3.34) and a table that deletes without its content (`contentless_delete`,
+3.43), without which no store is opened (`store.unsupported`, SC13). Atom runs on macOS 15
+(Sequoia, SQLite 3.43.2) or later and on Linux, and refuses to start elsewhere (A56, `src/server/system.ts`). The tests pass on Apple's 3.54 and on
 the 3.54 Bun brings.
 
 ## How fast
@@ -371,12 +375,12 @@ are for the 99th of a hundred answers.
 | move a subtree of about 10,200 atoms | under 100 ms | 43 to 53 ms | | |
 | remove a subtree of about 10,200 atoms | | 125 to 150 ms | | |
 
-What the index of names (format 4) costs, measured on 2026-12-13 with a probe outside the
+What the index of names (formats 4 and 5) costs, measured on 2026-12-13 with a probe outside the
 repository on a store of 100,000 atoms (Bun 1.4.5, macOS, durability normal), against the
 kernel of format 3 on the same machine: a create in a transaction of 10,000 takes 22 µs (10
-without), one alone 81 µs at the median (44), and a remove of 10,001 atoms 279 ms (44). A
-search on a million atoms took 0.1 to 11 ms. The table above is of format 3; `bench/targets.ts`
-is to be run again on format 4.
+without), one alone 81 µs at the median (44), and a remove of 10,001 atoms 279 ms (44), 197 ms with format 5's table that
+deletes without reading the name back. A search on a million atoms took 0.1 to 11 ms. The table
+above is of format 3; `bench/targets.ts` is to be run again on format 5.
 
 Creating the million atoms took 12.5 s (about 80,000 a second, 10,000 to a transaction).
 The store is 392 MB; the process used 41 MB. Reads do not depend on the durability. Where

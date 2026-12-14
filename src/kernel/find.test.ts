@@ -145,7 +145,8 @@ describe("finding atoms by their names (SC8 to SC12)", () => {
         return [
           (db.query("select count(*) as n from name_key where id in (select value from json_each(?))").get(json) as { n: number }).n,
           (db.query("select count(*) as n from name_row where id in (select value from json_each(?))").get(json) as { n: number }).n,
-          (db.query("select count(*) as n from name_text where id in (select value from json_each(?))").get(json) as { n: number }).n,
+          // the full-text table keeps no id: a row of it is the atom's through name_row, and none is left without one
+          (db.query("select (select count(*) from name_text) - (select count(*) from name_row) as n").get() as { n: number }).n,
         ];
       } finally {
         db.close();
@@ -153,7 +154,7 @@ describe("finding atoms by their names (SC8 to SC12)", () => {
     };
     expect(left([inner.id, atom.id])).toEqual([0, 0, 0]);
     kernel.update(lone.id, { urn: null });
-    expect(left([lone.id, under.id]).every(n => n > 0)).toBe(true);
+    expect(left([lone.id, under.id]).slice(0, 2).every(n => n > 0)).toBe(true);
     kernel.remove(lone.id);
     expect(left([lone.id, under.id])).toEqual([0, 0, 0]);
   });
@@ -246,8 +247,9 @@ describe("the index of names in the store (SC12, SC13)", () => {
     k.close();
     const db = new Database(join(folder, "undone.sqlite"), { readonly: true });
     try {
-      const texts = (db.query("select name from name_text order by name").all() as { name: string }[]).map(row => row.name);
+      const texts = (db.query("select a.name from name_row r join atom a on a.id = r.id order by a.name").all() as { name: string }[]).map(row => row.name);
       expect(texts).toEqual(["kept name", "top"]);
+      expect(db.query("select count(*) as n from name_text").get()).toEqual({ n: 2 });
       expect(db.query("select count(*) as n from name_key where key like 'undone%'").get()).toEqual({ n: 0 });
       expect(db.query("select count(*) as n from name_row").get()).toEqual({ n: 2 });
     } finally {
@@ -273,7 +275,8 @@ describe("the index of names in the store (SC12, SC13)", () => {
     k.close();
     const db = new Database(file, { readonly: true });
     try {
-      expect(db.query("select count(*) as n from name_text where name = 'bravo made before'").get()).toEqual({ n: 1 });
+      expect(db.query("select count(*) as n from name_row r join atom a on a.id = r.id where a.name = 'bravo made before'").get()).toEqual({ n: 1 });
+      expect(db.query("select (select count(*) from name_text) - (select count(*) from name_row) as n").get()).toEqual({ n: 0 });
     } finally {
       db.close();
     }
@@ -299,6 +302,26 @@ describe("the index of names in the store (SC12, SC13)", () => {
       expect(JSON.parse((after.query("select value from store where name = 'name_index'").get() as { value: string }).value)).toEqual(kept);
     } finally {
       after.close();
+    }
+  });
+
+  test("SC13 a store of format 4 is brought to format 5: its full-text table built anew, keeping no names", () => {
+    const file = join(folder, "format-4.sqlite");
+    copyFileSync(Bun.fileURLToPath(new URL("./fixtures/format-4.sqlite", import.meta.url)), file);
+    const upgraded = Kernel.open(file, { unindexed: ["sessions"] });
+    expect(upgraded.copy).toBe(`${file}.format-4.copy`);
+    const admin = upgraded.byUrn("user/root")!;
+    grant(upgraded, upgraded.child(null, "notes")!, admin);
+    const find = (text: string) => upgraded.findAs(admin.id, "atom.get", text).atoms.map(atom => atom.name);
+    expect(find("arterly rep")).toEqual(["Quarterly Report"]);
+    expect(find("ağaç")).toEqual(["Ağaç çizimleri"]);
+    expect(find("0123456789")).toEqual([]);
+    upgraded.close();
+    const db = new Database(file, { readonly: true });
+    try {
+      expect((db.query("select name from sqlite_master where name like 'name_text%' order by name").all() as { name: string }[]).map(row => row.name)).toEqual(["name_text", "name_text_config", "name_text_data", "name_text_docsize", "name_text_idx"]);
+    } finally {
+      db.close();
     }
   });
 });

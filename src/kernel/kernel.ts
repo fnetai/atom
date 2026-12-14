@@ -214,7 +214,7 @@ export const STATEMENTS = {
   listedBelow: `select name from atom where coalesce(parent_id, '') = ?1 and type = 'atom.rbac' and name in (select id from atom where ${inSubtree(2)}) order by name limit ?5`,
   // SC12: what finds an atom by its name, written with the name, removed with the atom.
   nameKeyPut: "insert or ignore into name_key (word, key, id) values (?1, ?2, ?3)",
-  nameTextPut: "insert into name_text (name, id) values (?1, ?2)",
+  nameTextPut: "insert into name_text (name) values (?1)",
   nameRowPut: "insert into name_row (id, row) values (?1, ?2)",
   nameRowOf: "select row from name_row where id = ?1",
   nameKeyDrop: "delete from name_key where word = ?1 and key = ?2 and id = ?3",
@@ -225,7 +225,7 @@ export const STATEMENTS = {
   findEqual: "select id from name_key where word = 0 and key = ?1 limit ?2",
   findBegins: "select id from name_key where word = 0 and key > ?1 and key < ?2 order by key limit ?3",
   findWords: "select id from name_key where word = 1 and key >= ?1 and key < ?2 order by key limit ?3",
-  findHolds: "select id from name_text where name_text match ?1 limit ?2",
+  findHolds: "select r.id as id from name_text t join name_row r indexed by atom_ix_name_row on r.row = t.rowid where name_text match ?1 limit ?2",
   nameIndex: "select value from store where name = 'name_index'",
   // SC12: the ids below an atom whose names are in the full-text table, to take them out of it.
   textedBelow: `select id from name_row where id in (select id from atom where ${inSubtree(1)})`,
@@ -292,7 +292,7 @@ export class Kernel {
   readonly #lastChange: Statement<{ n: number | null }, []>;
   readonly #firstChange: Statement<{ n: number | null }, []>;
   readonly #nameKeyPut: Statement<unknown, [number, string, string]>;
-  readonly #nameTextPut: Statement<unknown, [string, string]>;
+  readonly #nameTextPut: Statement<unknown, [string]>;
   readonly #nameRowPut: Statement<unknown, [string, number]>;
   readonly #nameRowOf: Statement<{ row: number }, [string]>;
   readonly #nameKeyDrop: Statement<unknown, [number, string, string]>;
@@ -1242,7 +1242,7 @@ export class Kernel {
       }
       const atom = this.#nameOf.get(id);
       if (atom && this.#indexed(atom.path, atom.urn)) {
-        const put = this.#nameTextPut.run(atom.name, id) as { lastInsertRowid: number | bigint };
+        const put = this.#nameTextPut.run(atom.name) as { lastInsertRowid: number | bigint };
         this.#nameRowPut.run(id, Number(put.lastInsertRowid));
       }
     }
@@ -1273,7 +1273,8 @@ export class Kernel {
         if (same(now, next)) return;
         this.#db.prepare(STATEMENTS.setNameIndex).run(JSON.stringify(next));
         this.#db.run("delete from name_key");
-        this.#db.run("delete from name_text");
+        // The whole table at once: a row at a time, a million take seconds.
+        this.#db.run("insert into name_text (name_text) values ('delete-all')");
         this.#db.run("delete from name_row");
         for (const row of this.#db.query<{ id: string; path: string; name: string; urn: string | null }, []>("select id, path, name, urn from atom").iterate()) {
           if (this.#indexed(row.path, row.urn)) this.#index(row.id, row.name);

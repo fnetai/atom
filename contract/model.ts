@@ -218,6 +218,7 @@ export type ErrorCode =
   | "permission.unknown"
   | "store.too_new"
   | "store.unsupported"
+  | "system.unsupported"
   | "store.busy"
   | "store.closed"
   | "store.failed"

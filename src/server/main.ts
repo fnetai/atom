@@ -5,12 +5,20 @@ import { AtomError } from "../../contract/model";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start } from "./start";
+import { systemRefusal } from "./system";
 
 const log: Log = {
   info: line => console.log(`atom: ${line}`),
   // One line, whatever a failure says: its stack escaped, as the line before it is.
   error: (line, error) => console.error(`atom: ${line}${error instanceof Error ? ` ${JSON.stringify(error.stack ?? error.message)}` : ""}`),
 };
+
+// A56: not on a system Atom does not run on.
+const refused = systemRefusal();
+if (refused !== null) {
+  console.error(`atom: system.unsupported: ${refused}`);
+  process.exit(1);
+}
 
 try {
   const atom = await start(readSettings(), log);
