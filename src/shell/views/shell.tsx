@@ -6,17 +6,18 @@ import mark from "../../../assets/atom-mark.svg";
 import { go as goTo } from "../address";
 import { signOut, start } from "../session";
 import { asking, me, opened, place, type PlaceId } from "../state";
-import { Avatar, AtomsIcon, Button, HomeIcon, PersonIcon, SideBar, TabBar, type Place } from "../ui/components";
+import { Avatar, AtomsIcon, Button, HomeIcon, PersonIcon, SideBar, SitesIcon, TabBar, type Place } from "../ui/components";
 import { sideBar } from "../ui/layout";
 import { AppView } from "./app-view";
 import { Atoms } from "./atoms";
 import { Consent } from "./consent";
 import { Home } from "./home";
 import { SignIn } from "./sign-in";
+import { Sites } from "./sites";
 import { You } from "./you";
 import "./shell.css";
 
-const go = (to: PlaceId) => () => goTo(to === "atoms" ? { place: "atoms", id: null } : { place: to });
+const go = (to: PlaceId) => () => goTo(to === "atoms" ? { place: "atoms", id: null } : to === "sites" ? { place: "sites", id: null } : { place: to });
 
 export function Shell() {
   if (me.value === null) return <SignIn signedIn={start} />;
@@ -24,9 +25,21 @@ export function Shell() {
   const places: Place[] = [
     { id: "home", label: "Home", icon: <HomeIcon />, current: place.value === "home" && opened.value === null, onClick: go("home") },
     { id: "atoms", label: "Atoms", icon: <AtomsIcon />, current: place.value === "atoms" || opened.value !== null, onClick: go("atoms") },
+    { id: "sites", label: "Sites", icon: <SitesIcon />, current: place.value === "sites" && opened.value === null, onClick: go("sites") },
   ];
   if (!wide) places.push({ id: "you", label: "You", icon: <PersonIcon />, current: place.value === "you", onClick: go("you") });
-  const view = opened.value !== null ? <AppView opened={opened.value} /> : place.value === "atoms" ? <Atoms /> : place.value === "you" && !wide ? <You /> : <Home />;
+  const view =
+    opened.value !== null ? (
+      <AppView opened={opened.value} />
+    ) : place.value === "atoms" ? (
+      <Atoms />
+    ) : place.value === "sites" ? (
+      <Sites />
+    ) : place.value === "you" && !wide ? (
+      <You />
+    ) : (
+      <Home />
+    );
   return (
     <div class={wide ? "shell wide" : "shell narrow"}>
       {wide ? (

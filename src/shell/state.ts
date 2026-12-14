@@ -28,7 +28,7 @@ export interface Opened {
   token: string;
 }
 
-export type PlaceId = "home" | "atoms" | "you";
+export type PlaceId = "home" | "atoms" | "sites" | "you";
 
 /** Who signed in: null before, and after signing out. */
 export const me = signal<{ id: string; name: string } | null>(null);
@@ -36,6 +36,8 @@ export const me = signal<{ id: string; name: string } | null>(null);
 export const place = signal<PlaceId>("home");
 /** The way through Atoms: each atom chosen from the roots down. */
 export const way = signal<AtomSeen[]>([]);
+/** The host open in Sites (SC4, SC5): null when none is open. */
+export const site = signal<AtomSeen | null>(null);
 /** On a phone, whether the last atom of the way is shown as its inspector rather than its children. */
 export const inspecting = signal(false);
 /** Atoms is finding the way to an atom an address names (SC2). */
@@ -54,6 +56,7 @@ export function forget(): void {
   me.value = null;
   place.value = "home";
   way.value = [];
+  site.value = null;
   inspecting.value = false;
   opened.value = null;
   asking.value = null;

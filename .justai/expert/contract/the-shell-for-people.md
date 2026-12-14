@@ -57,8 +57,8 @@ The shell is the face of a home cloud, used every day, and as often on a phone a
 desk. What worries most in such a face is that it slides, step by step, into a design made
 for the program rather than for the person: small text that needs a magnifier on a phone,
 controls that need a mouse, ids and type names where a person looks for a word. These rules
-hold every view of the shell, now and later, to people. They are designed here and are to be built as the shell moves to Preact, before the views of
-`the-shell-screens.md` (its addresses, Sites and ⌘K) are.
+hold every view of the shell, now and later, to people. UX1 to UX8 on Preact, the shell's
+addresses and Sites (`the-shell-screens.md`) are built; ⌘K and UX9 to UX11 are to come.
 
 ```text
 a phone (390 × 844)                    a wide screen (1280 × 800)
@@ -153,7 +153,7 @@ program, `bun run build` gives the same with no option. The program is built wit
 whitespace and syntax minified, not with `--production`, which would rename the server's
 functions in its traces. Chrome is on GitHub's
 Linux and macOS runners, so UX8's check runs in CI. As measured: the page, script and
-stylesheet about 54 KB (the script 15 KB compressed), Preact and its signals about 8.5 KB of it.
+stylesheet about 79 KB (the script about 21 KB compressed), Preact and its signals about 8.5 KB of it.
 
 ## Where it is tested
 
@@ -169,7 +169,7 @@ stylesheet about 54 KB (the script 15 KB compressed), Preact and its signals abo
 | UX8 | `shell-people.test.ts`, in CI on Linux and macOS (the Chrome of the runner; it fails there without one), at three sizes, the light and the dark; the pictures written to `shell-pictures/`, not kept in the repository |
 
 The views: signed out, Home, Atoms, an atom (the `system` folder: its children, and on a wide
-screen its inspector), and on a phone, You.
+screen its inspector), Sites, an open site (`hello.localhost`), and on a phone, You.
 
 ## Where UX9 to UX11 are to be tested
 

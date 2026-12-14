@@ -1,0 +1,373 @@
+// SC4, SC5 (and Sites' SC1 to SC3 in the-shell-screens.md): Sites lists the hosts under
+// `gateway` that the one who signed in may get, a page at a time; an open host shows its
+// addresses as a tree by their names, what each says it serves, what `GET /api/v1/gateway/served`
+// answers now, and a link to open the site in another tab (never framed). In CI the browser must
+// be there; elsewhere, without one, the test says so and is skipped.
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import type { Id } from "../../contract/model";
+import type { Asker } from "./asker";
+import { askerOf } from "./signin/who";
+import { archive } from "./registry/files/testing";
+import type { Log } from "./serve";
+import { readSettings } from "./settings";
+import { start, type Started } from "./start";
+import { chromeOf, openChrome, type Page } from "./testing/chrome";
+import { LINK_GONE, SAID } from "../shell/words";
+
+const chrome = chromeOf();
+if (chrome === null && process.env.CI) throw new Error("SC4: CI has no Chrome to check Sites with");
+const lines: string[] = [];
+const log: Log = { info: line => lines.push(line), error: line => lines.push(line) };
+const ADMIN = { name: "admin@atom.test", password: "the administrator's own password" };
+const FLOW_FILE = "package/dist/host.mjs";
+const FLOW_CODE = "export async function main() { return { ok: true }; }\n";
+
+let atom: Started | undefined;
+let page: Page | undefined;
+let origin: string;
+const ids: Record<string, Id> = {};
+
+const tested = (req: Request): Asker => {
+  const as = req.headers.get("x-test-as");
+  if (as !== null) return { user: as, how: "token" };
+  const cookie = req.headers.get("cookie") ?? "";
+  if (cookie.includes("as=guest")) return { user: atom!.kernel.byUrn("user/guest")!.id, how: "guest" };
+  if (cookie.includes("as=nobody")) return { user: ids.nobody!, how: "session", session: "n-session" };
+  if (cookie.includes("as=partial")) return { user: ids.partial!, how: "session", session: "p-session" };
+  if (cookie.includes("atom-session")) return askerOf(atom!.gate, req);
+  return { user: atom!.kernel.byUrn("user/root")!.id, how: "session", session: "a-session" };
+};
+
+async function ask(method: string, path: string, body?: unknown, as = atom!.kernel.byUrn("user/root")!.id): Promise<{ status: number; body: any }> {
+  const raw = body instanceof Uint8Array;
+  const headers: Record<string, string> = { host: `localhost:${atom!.port}`, "x-test-as": as };
+  if (body !== undefined && !raw) headers["content-type"] = "application/json";
+  const answer = await fetch(`http://127.0.0.1:${atom!.port}${path}`, { method, headers, body: body === undefined ? undefined : raw ? (body as never) : JSON.stringify(body) });
+  const text = await answer.text();
+  return { status: answer.status, body: text === "" ? null : JSON.parse(text) };
+}
+
+const at = () => page!.evaluate<string>("location.pathname");
+const within = (path: string) => page!.evaluate(`history.pushState(null, "", ${JSON.stringify(path)}); dispatchEvent(new PopStateEvent("popstate"))`);
+const as = (who: "guest" | "nobody" | "partial" | "root") =>
+  page!.evaluate(who === "root" ? `document.cookie = "as=; max-age=0; path=/"` : `document.cookie = "as=${who}; path=/"`);
+
+beforeAll(async () => {
+  if (chrome === null) return;
+  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log, { askedBy: tested, askedOnHost: tested });
+  origin = `http://localhost:${atom.port}`;
+  const kernel = atom.kernel;
+  const rootId = kernel.byUrn("user/root")!.id;
+  const gatewayId = kernel.byUrn("gateway")!.id;
+
+  // An administrator who can sign in by password (SC3) and let a flow run (F2).
+  const code = lines.findLast(line => line.startsWith("the setup code: "))!.slice("the setup code: ".length);
+  expect((await fetch(`${origin}/api/v1/setup`, { method: "POST", headers: { "content-type": "application/json", origin }, body: JSON.stringify({ code, ...ADMIN }) })).status).toBe(201);
+  // Two non-admin users: `nobody` has no access to gateway; `partial` may list/get gateway, get `alpha.localhost`, and only list `beta.localhost`.
+  ids.nobody = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: "nobody@atom.test", type: "atom.user" } }).id;
+  ids.partial = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: "partial@atom.test", type: "atom.user" } }).id;
+  // A non-host atom to test `/sites/<non-host-id>` refusal.
+  ids.folder = kernel.create({ parent_id: kernel.child(kernel.byUrn("userdirs")!.id, rootId)!.id, doc: { name: "not-a-host", type: "atom.folder" } }).id;
+
+  // Publish packages: `@sites/web` 1.2.0 (files), `@sites/gone` 1.0.0 (withdrawn), and `@sites/api` 1.0.0 (runnable flow).
+  const webArchive = archive([{ path: "package/dist/app/esm/index.html", content: "<!doctype html><title>Web</title>" }]);
+  expect((await ask("PUT", `/api/v1/registry/@sites/web/files/${webArchive.digest}`, webArchive.bytes)).status).toBeLessThan(202);
+  expect((await ask("PUT", "/api/v1/registry/@sites/web/1.2.0", { kind: "fnet.flow", files: { build: webArchive.digest } })).status).toBe(201);
+
+  expect((await ask("PUT", `/api/v1/registry/@sites/gone/files/${webArchive.digest}`, webArchive.bytes)).status).toBeLessThan(202);
+  expect((await ask("PUT", "/api/v1/registry/@sites/gone/1.0.0", { kind: "fnet.flow", files: { build: webArchive.digest } })).status).toBe(201);
+  expect((await ask("PUT", "/api/v1/registry/@sites/gone/1.0.0/withdrawn", { withdrawn: true })).status).toBe(200);
+
+  const flowArchive = archive([{ path: FLOW_FILE, content: FLOW_CODE }]);
+  expect((await ask("PUT", `/api/v1/registry/@sites/api/files/${flowArchive.digest}`, flowArchive.bytes)).status).toBeLessThan(202);
+  expect((await ask("PUT", "/api/v1/registry/@sites/api/1.0.0", { kind: "fnet.flow", files: { build: flowArchive.digest } })).status).toBe(201);
+  // Let `@sites/api` 1.0.0 run (F2: real admin session + password proof).
+  const signedIn = await fetch(`${origin}/api/v1/sign-in/password`, { method: "POST", headers: { "content-type": "application/json", origin }, body: JSON.stringify(ADMIN) });
+  expect(signedIn.status).toBe(200);
+  const { guard } = (await signedIn.json()) as { guard: string };
+  const adminCookie = signedIn.headers.get("set-cookie")!.split(";")[0]!;
+  const letRun = await fetch(`${origin}/api/v1/registry/@sites/api/1.0.0/runs`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", origin, cookie: adminCookie, "x-atom-guard": guard },
+    body: JSON.stringify({ runs: true, file: FLOW_FILE, flows: ["main"], current: ADMIN.password }),
+  });
+  expect(letRun.status).toBe(200);
+
+  // Create `beta.localhost` BEFORE `alpha.localhost` to prove hosts are listed by name, not creation order (SC4).
+  // Host `alpha.localhost`: root serves `@sites/web` ^1.0.0, plus out-of-order children:
+  // `zebra` (redirect), `api` (container without serves) -> `v1` (private flow), `broken` (unmatched version ^9.0.0),
+  // `withdrawn` (withdrawn version), and `ışık` (Unicode path segment).
+  kernel.transaction(() => {
+    // Host `beta.localhost`: empty host (no serves, no children).
+    ids.beta = kernel.create({ parent_id: gatewayId, doc: { name: "beta.localhost", type: "gateway.host" } }).id;
+
+    ids.alpha = kernel.create({
+      parent_id: gatewayId,
+      doc: { name: "alpha.localhost", type: "gateway.host", serves: { files: { of: "@sites/web", version: "^1.0.0", folder: "package/dist/app/esm" } } },
+    }).id;
+    kernel.create({ parent_id: ids.alpha, doc: { name: "zebra", type: "gateway.address", serves: { redirect: { to: "/docs/", status: 301 } } } });
+    const apiDir = kernel.create({ parent_id: ids.alpha, doc: { name: "api", type: "gateway.address" } });
+    const v1 = kernel.create({ parent_id: apiDir.id, doc: { name: "v1", type: "gateway.address", serves: { flow: { of: "@sites/api", version: "1.0.0", flow: "main" } } } });
+    // Make `v1` private (only administrators hold owner; no visitor role).
+    const v1List = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: v1.id, type: "atom.rbac" } });
+    kernel.create({ parent_id: v1List.id, doc: { name: kernel.byUrn("group/administrators")!.id, type: "atom.rbac.group", role_id: kernel.byUrn("role/owner")!.id } });
+    kernel.create({ parent_id: ids.alpha, doc: { name: "broken", type: "gateway.address", serves: { files: { of: "@sites/web", version: "^9.0.0" } } } });
+    kernel.create({ parent_id: ids.alpha, doc: { name: "withdrawn", type: "gateway.address", serves: { files: { of: "@sites/gone", version: "1.0.0" } } } });
+    kernel.create({ parent_id: ids.alpha, doc: { name: "ışık", type: "gateway.address", serves: { files: { of: "@sites/web", version: "1.2.0" } } } });
+  }, rootId);
+
+  // Permissions for `partial`:
+  // - `reader` role holds `atom.get` + `atom.list`; `lister` holds `atom.list` alone (no `atom.get`).
+  const permGet = kernel.byUrn("permission/atom.get")!.id;
+  const permList = kernel.byUrn("permission/atom.list")!.id;
+  const readerRole = kernel.create({ parent_id: kernel.byUrn("roles")!.id, doc: { name: "site-reader", type: "atom.role" } });
+  kernel.create({ parent_id: readerRole.id, doc: { name: permGet, type: "atom.role.permission" } });
+  kernel.create({ parent_id: readerRole.id, doc: { name: permList, type: "atom.role.permission" } });
+  const lister = kernel.create({ parent_id: kernel.byUrn("roles")!.id, doc: { name: "lister", type: "atom.role" } });
+  kernel.create({ parent_id: lister.id, doc: { name: permList, type: "atom.role.permission" } });
+  // - Grant `partial` `site-reader` on `gateway` (preserving existing grants on gateway's rbac list).
+  const gwList = kernel.child(kernel.byUrn("rbac")!.id, gatewayId)!;
+  kernel.create({ parent_id: gwList.id, doc: { name: ids.partial, type: "atom.rbac.user", role_id: readerRole.id } });
+  // - Override `beta.localhost` so `partial` holds `lister` (`atom.list` only, NOT `atom.get`), while administrators keep `role/owner`.
+  const betaList = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: ids.beta!, type: "atom.rbac" } });
+  kernel.create({ parent_id: betaList.id, doc: { name: kernel.byUrn("group/administrators")!.id, type: "atom.rbac.group", role_id: kernel.byUrn("role/owner")!.id } });
+  kernel.create({ parent_id: betaList.id, doc: { name: ids.partial, type: "atom.rbac.user", role_id: lister.id } });
+
+  page = await openChrome(chrome);
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await page.go(origin);
+}, 30_000);
+
+afterAll(async () => {
+  try {
+    await page?.close();
+  } finally {
+    await atom?.stop();
+  }
+});
+
+describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () => {
+  test("SC4 an administrator sees all hosts by name; a user with no access sees the empty message with Sites still in the navigation; a user who may get only one host sees only that one", async () => {
+    await as("root");
+    await page!.go(`${origin}/sites`);
+    expect(await page!.until(`document.querySelector(".sites-columns") && [...document.querySelectorAll(".sites-list-pane .row-title")].length >= 2`)).toBe(true);
+    const adminHosts = await page!.evaluate<string[]>(`[...document.querySelectorAll(".sites-list-pane .row-title")].map(el => el.textContent.trim())`);
+    expect(adminHosts).toEqual(["alpha.localhost", "beta.localhost"]);
+    // No raw type names shown on host rows (UX6).
+    expect(await page!.evaluate<string>(`document.querySelector(".sites-list-pane").textContent`)).not.toContain("gateway.host");
+
+    // User with no access to gateway (GET /api/v1/urn/gateway returns 404): sees empty message, no error banner, Sites still on the side.
+    await as("nobody");
+    await page!.go(`${origin}/sites`);
+    expect(await page!.until(`document.querySelector(".sites-list-pane .empty")?.textContent?.includes("Atom serves no site to you")`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`!document.querySelector(".banner")`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`[...document.querySelectorAll(".side-place")].some(b => b.textContent.trim() === "Sites")`)).toBe(true);
+
+    // User who may get `alpha.localhost` and only list `beta.localhost` (W7, no doc): sees only `alpha.localhost`.
+    await as("partial");
+    await page!.go(`${origin}/sites`);
+    expect(await page!.until(`[...document.querySelectorAll(".sites-list-pane .row-title")].length === 1`)).toBe(true);
+    const partialHosts = await page!.evaluate<string[]>(`[...document.querySelectorAll(".sites-list-pane .row-title")].map(el => el.textContent.trim())`);
+    expect(partialHosts).toEqual(["alpha.localhost"]);
+  }, 30_000);
+
+  test("SC5 an open host shows its addresses as a tree by name, configured serves, live served status (or why none), and new-tab links with Atom's scheme and port (never framed)", async () => {
+    await as("root");
+    await page!.go(`${origin}/sites/${ids.alpha}`);
+    expect(await page!.until(`document.querySelector(".address-tree") && !document.querySelector(".waiting")`)).toBe(true);
+    expect(await page!.evaluate<string>("document.title")).toBe("alpha.localhost – Atom");
+
+    // Tree order: root `/`, then direct children sorted by name (`api`, `broken`, `withdrawn`, `zebra`, `ışık`), with `v1` nested under `api`.
+    const directChildren = await page!.evaluate<string[]>(
+      `[...document.querySelectorAll(".address-tree > .address-item > .address-children > .address-item > .address-row .address-name")].map(el => el.textContent.trim())`,
+    );
+    expect(directChildren).toEqual(["api", "broken", "withdrawn", "zebra", "ışık"]);
+    const nestedUnderApi = await page!.evaluate<string[]>(
+      `[...document.querySelectorAll(".address-tree > .address-item > .address-children > .address-item:first-child > .address-children > .address-item > .address-row .address-name")].map(el => el.textContent.trim())`,
+    );
+    expect(nestedUnderApi).toEqual(["v1"]);
+
+    const rows = await page!.evaluate<Array<{ name: string; configured: string; live: string; problem: boolean; href: string | null; target: string | null; rel: string | null }>>(`
+      [...document.querySelectorAll(".address-row")].map(row => {
+        const a = row.querySelector("a.site-open");
+        const live = row.querySelector(".address-live");
+        return {
+          name: row.querySelector(".address-name")?.textContent?.trim() ?? "",
+          configured: row.querySelector(".address-configured")?.textContent?.trim() ?? "",
+          live: live?.textContent?.trim() ?? "",
+          problem: !!live?.classList.contains("problem"),
+          href: a?.getAttribute("href") ?? null,
+          target: a?.getAttribute("target") ?? null,
+          rel: a?.getAttribute("rel") ?? null,
+        };
+      })
+    `);
+    const byLabel = Object.fromEntries(rows.map(r => [r.name, r]));
+    const port = atom!.port;
+
+    // Root `/`: files, live version 1.2.0, public, new-tab link with Atom's scheme and port.
+    expect(byLabel["/"]!.configured).toContain("@sites/web");
+    expect(byLabel["/"]!.live).toContain("Serving 1.2.0");
+    expect(byLabel["/"]!.live).toContain("Public");
+    expect(byLabel["/"]!.problem).toBe(false);
+    expect(byLabel["/"]!.href).toBe(`http://alpha.localhost:${port}/`);
+    expect(byLabel["/"]!.target).toBe("_blank");
+    expect(byLabel["/"]!.rel).toContain("noopener");
+
+    // `api` container: no serves, no open link.
+    expect(byLabel["api"]!.href).toBeNull();
+
+    // `v1` nested flow: running 1.0.0 (main), private.
+    expect(byLabel["v1"]!.configured).toContain("Flow");
+    expect(byLabel["v1"]!.configured).toContain("@sites/api");
+    expect(byLabel["v1"]!.live).toContain("Running 1.0.0");
+    expect(byLabel["v1"]!.live).toContain("Private");
+    expect(byLabel["v1"]!.problem).toBe(false);
+    expect(byLabel["v1"]!.href).toBe(`http://alpha.localhost:${port}/api/v1`);
+
+    // `broken`: files with unmatched range -> why none (`nothing: "version"`).
+    expect(byLabel["broken"]!.problem).toBe(true);
+    expect(byLabel["broken"]!.live).toContain("no matching version");
+
+    // `withdrawn`: withdrawn version -> why none (`nothing: "archive"`).
+    expect(byLabel["withdrawn"]!.problem).toBe(true);
+    expect(byLabel["withdrawn"]!.live).toContain("withdrawn");
+
+    // `zebra`: redirect 301 -> /docs/.
+    expect(byLabel["zebra"]!.configured).toContain("→ /docs/");
+    expect(byLabel["zebra"]!.live).toContain("Permanent redirect (301)");
+    expect(byLabel["zebra"]!.live).toContain("Public");
+    expect(byLabel["zebra"]!.problem).toBe(false);
+    expect(byLabel["zebra"]!.href).toBe(`http://alpha.localhost:${port}/zebra`);
+
+    // `ışık`: Unicode path segment percent-encoded cleanly in both served query and href.
+    expect(byLabel["ışık"]!.live).toContain("Serving 1.2.0");
+    expect(byLabel["ışık"]!.href).toBe(`http://alpha.localhost:${port}/${encodeURIComponent("ışık")}`);
+
+    // The shell never frames a site.
+    expect(await page!.evaluate<number>(`document.querySelectorAll("iframe").length`)).toBe(0);
+
+    // Empty host says so.
+    expect(await page!.press("beta.localhost")).toBe(true);
+    expect(await page!.until(`location.pathname === "/sites/${ids.beta}" && document.querySelector(".sites-detail-pane .empty")?.textContent?.includes("serves nothing yet")`)).toBe(true);
+  }, 30_000);
+
+  test("SC1 SC2 SC3 addresses, history, missing/forbidden links, sign-in keeping /sites/<id>, offline retry, and phone stack", async () => {
+    // SC3: opening `/sites/<id>` as guest shows sign-in, keeps the address, and signing in opens that host.
+    await as("guest");
+    await page!.go(`${origin}/sites/${ids.alpha}`);
+    expect(await page!.until(`document.querySelector(".sign-in")`)).toBe(true);
+    expect(await at()).toBe(`/sites/${ids.alpha}`);
+    await as("root");
+    await page!.evaluate(`(() => {
+      const form = document.querySelector(".sign-in form");
+      form.querySelector('input[name="name"]').value = ${JSON.stringify(ADMIN.name)};
+      form.querySelector('input[name="password"]').value = ${JSON.stringify(ADMIN.password)};
+      form.requestSubmit();
+    })()`);
+    expect(await page!.until(`document.querySelector(".address-tree") && location.pathname === "/sites/${ids.alpha}"`)).toBe(true);
+
+    // History: click the `.site-crumb` button -> `/sites`, back -> `/sites/<alpha>`, forward -> `/sites`.
+    expect(await page!.evaluate<boolean>(`(() => { const b = document.querySelector(".site-crumb"); if (!b) return false; b.click(); return true; })()`)).toBe(true);
+    expect(await page!.until(`location.pathname === "/sites" && !document.querySelector(".address-tree")`)).toBe(true);
+    await page!.evaluate("history.back()");
+    expect(await page!.until(`location.pathname === "/sites/${ids.alpha}" && document.querySelector(".address-tree")`)).toBe(true);
+    await page!.evaluate("history.forward()");
+    expect(await page!.until(`location.pathname === "/sites" && !document.querySelector(".address-tree")`)).toBe(true);
+
+    // SC3: signing out from `/sites/<alpha>` forgets `site` for the next user in the same tab.
+    await page!.go(`${origin}/sites/${ids.alpha}`);
+    expect(await page!.until(`document.querySelector(".address-tree")`)).toBe(true);
+    expect(await page!.press("Sign out")).toBe(true);
+    expect(await page!.until(`document.querySelector(".sign-in") && location.pathname === "/"`)).toBe(true);
+    await as("nobody");
+    await page!.evaluate(`(() => {
+      const form = document.querySelector(".sign-in form");
+      form.querySelector('input[name="name"]').value = ${JSON.stringify(ADMIN.name)};
+      form.querySelector('input[name="password"]').value = ${JSON.stringify(ADMIN.password)};
+      form.requestSubmit();
+    })()`);
+    expect(await page!.until(`document.querySelector(".home") && location.pathname === "/"`)).toBe(true);
+    await within(`/sites/${ids.alpha}`);
+    expect(await page!.until(`document.querySelector(".banner .banner-text")?.textContent === ${JSON.stringify(LINK_GONE)} && location.pathname === "/sites"`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`!document.querySelector(".address-tree")`)).toBe(true);
+    await as("root");
+
+    // SC2: unknown id, non-host atom id, and host the user may not get all show `/sites` with the exact same LINK_GONE banner.
+    const gone = async () => {
+      expect(await page!.until(`document.querySelector(".banner")`)).toBe(true);
+      return [await page!.evaluate<string>(`document.querySelector(".banner .banner-text").textContent`), await at()];
+    };
+    await page!.go(`${origin}/sites/${"0".repeat(26)}`);
+    const unknown = await gone();
+    expect(unknown).toEqual([LINK_GONE, "/sites"]);
+    await page!.go(`${origin}/sites/${ids.folder}`);
+    expect(await gone()).toEqual(unknown);
+    await as("partial");
+    await page!.go(`${origin}/sites/${ids.beta}`);
+    expect(await gone()).toEqual(unknown);
+
+    // Offline `/sites/<id>`: shows failure banner once, keeps address, leaves nothing waiting, Try again recovers.
+    await as("root");
+    await page!.go(`${origin}/sites`);
+    expect(await page!.until(`document.querySelector(".sites-list-pane .row-title")`)).toBe(true);
+    await page!.send("Network.enable");
+    await page!.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    try {
+      await within(`/sites/${ids.alpha}`);
+      expect(await page!.until(`document.querySelector(".banner.failure .banner-text")?.textContent === ${JSON.stringify(SAID["network.failed"])}`)).toBe(true);
+      expect(await at()).toBe(`/sites/${ids.alpha}`);
+      expect(await page!.until(`!document.querySelector(".waiting")`)).toBe(true);
+      // UX5: offline failure is said once, never repeated.
+      expect(await page!.evaluate<number>(`[...document.querySelectorAll(".main *")].filter(e => e.children.length === 0 && e.textContent === ${JSON.stringify(SAID["network.failed"])}).length`)).toBe(1);
+    } finally {
+      await page!.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    }
+    expect(await page!.press("Try again")).toBe(true);
+    expect(await page!.until(`document.querySelector(".address-tree") && !document.querySelector(".banner")`)).toBe(true);
+
+    // Phone stack: Back to Sites takes the browser's back step without growing history (forward returns to alpha).
+    await page!.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    try {
+      await page!.go(`${origin}/sites`);
+      expect(await page!.until(`document.querySelector(".sites-stack .row-title")`)).toBe(true);
+      expect(await page!.press("alpha.localhost")).toBe(true);
+      expect(await page!.until(`location.pathname === "/sites/${ids.alpha}" && document.querySelector(".address-tree")`)).toBe(true);
+      const length = await page!.evaluate<number>("history.length");
+      expect(await page!.press("Back to Sites")).toBe(true);
+      expect(await page!.until(`location.pathname === "/sites" && document.querySelector(".sites-stack .row-title")`)).toBe(true);
+      expect(await page!.evaluate<number>("history.length")).toBe(length);
+      await page!.evaluate("history.forward()");
+      expect(await page!.until(`location.pathname === "/sites/${ids.alpha}" && document.querySelector(".address-tree")`)).toBe(true);
+    } finally {
+      await page!.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    }
+  }, 30_000);
+
+  test("SC4 H15 hosts are loaded a page at a time with Load more", async () => {
+    const kernel = atom!.kernel;
+    const gatewayId = kernel.byUrn("gateway")!.id;
+    const rootId = kernel.byUrn("user/root")!.id;
+    // Create 105 hosts so the first page (100) has `next` and Load more fetches the remainder.
+    const extra: Id[] = [];
+    kernel.transaction(() => {
+      for (let i = 1; i <= 105; i++) {
+        extra.push(kernel.create({ parent_id: gatewayId, doc: { name: `site-${String(i).padStart(3, "0")}.localhost`, type: "gateway.host" } }).id);
+      }
+    }, rootId);
+    try {
+      await as("root");
+      await page!.go(`${origin}/sites`);
+      expect(await page!.until(`document.querySelectorAll(".sites-list-pane .row-title").length === 100`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Load more")`)).toBe(true);
+      expect(await page!.press("Load more")).toBe(true);
+      expect(await page!.until(`document.querySelectorAll(".sites-list-pane .row-title").length === 107`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`![...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Load more")`)).toBe(true);
+    } finally {
+      kernel.transaction(() => {
+        for (const id of extra) kernel.remove(id);
+      }, rootId);
+    }
+  }, 30_000);
+});

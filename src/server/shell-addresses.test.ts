@@ -161,8 +161,7 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
     await page!.evaluate("history.back()");
     expect(await page!.until(`location.pathname === "/atoms/${second}" && document.querySelector(".atoms-columns")`)).toBe(true);
     // A path of no view: Home, at /.
-    // `/sites` is a path of no view until Sites is built (SC4).
-    for (const path of ["/nowhere", "/atoms/a/b", "/files", "/sites", "/sites/x/y"]) {
+    for (const path of ["/nowhere", "/atoms/a/b", "/files", "/sites/x/y"]) {
       await page!.go(`${origin}${path}`);
       expect([path, await page!.until(`document.querySelector(".home") && location.pathname === "/"`)]).toEqual([path, true]);
     }
