@@ -65,7 +65,30 @@ function viewFiles(folder = SHELL): string[] {
   });
 }
 
-describe("the shell's design (UX4, UX6, UX7)", () => {
+describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
+  test("UX2 text is sized in rem, by the tokens, and the page never forbids zooming", () => {
+    const sized: string[] = [];
+    for (const file of viewFiles().filter(file => file.endsWith(".css"))) {
+      for (const [n, line] of readFileSync(file, "utf8").split("\n").entries()) {
+        const size = line.match(/font-size:\s*([^;]+);/)?.[1];
+        if (size !== undefined && !/^var\(--text-[a-z]+\)$/.test(size.trim())) sized.push(`${file.slice(SHELL.length + 1)}:${n + 1}: ${size}`);
+      }
+    }
+    expect(sized).toEqual([]);
+    const { light } = tokens();
+    for (const name of ["text-body", "text-small", "text-caption", "text-title", "text-large"]) expect([name, light[name]]).toEqual([name, expect.stringMatching(/^[0-9.]+rem$/)]);
+    const page = readFileSync(join(SHELL, "index.html"), "utf8");
+    const viewport = page.match(/<meta name="viewport" content="([^"]+)"/)?.[1] ?? "";
+    expect(viewport).not.toMatch(/maximum-scale|user-scalable\s*=\s*(no|0)/);
+  });
+
+  test("UX4 the page keeps out of a phone's notch and home bar", () => {
+    const page = readFileSync(join(SHELL, "index.html"), "utf8");
+    expect(page).toContain("viewport-fit=cover");
+    const components = readFileSync(join(SHELL, "ui", "components.css"), "utf8");
+    for (const edge of ["top", "bottom", "left", "right"]) expect([edge, components.includes(`env(safe-area-inset-${edge})`)]).toEqual([edge, true]);
+  });
+
   test("UX4 the colours text is set in read at WCAG AA, in the light and the dark", () => {
     const { light, dark } = tokens();
     const short: string[] = [];

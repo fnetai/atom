@@ -240,7 +240,7 @@ users have signed in, which a home cloud keeps few.
 Tried again on 2026-12-13 after the shell was rebuilt as modules on Bun's bundler, the same way, from its code and as one program: signing in, Home, Files, the inspector, and the folder opened in the app, which read it with its token.
 
 Tried in a browser on 2026-12-13 (a Chrome with no window, driven over its debugging
-protocol, against a try Atom): signed in through the shell, went through Files to a folder,
+protocol, against a try Atom): signed in through the shell, went through Files (since named Atoms) to a folder,
 opened it in an app published for it; the app read the folder with its token (`200`), and
 its request without the token was refused by the browser. That found two faults the tests
 did not: the frame script ran before the element it draws in, and a page of no origin was

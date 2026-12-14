@@ -80,5 +80,5 @@ export const SAID: Record<string, string> = {
 
 /** What the shell says of a failure: its sentence, or a sentence that something went wrong. */
 export function said(name: string | undefined): string {
-  return (name !== undefined && SAID[name]) || "Something went wrong. Try again.";
+  return (name !== undefined && Object.hasOwn(SAID, name) && SAID[name]) || "Something went wrong. Try again.";
 }

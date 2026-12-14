@@ -1,5 +1,5 @@
 // UX1 to UX4, UX8 (the-shell-for-people.md): the shell in a Chrome with no window, at a phone's
-// size and a desktop's, in the light and the dark: text read without zooming, 44 by 44 to touch
+// size, a tablet's and a desktop's, in the light and the dark: text read without zooming, 44 by 44 to touch
 // with no two controls on one spot, nothing scrolling sideways, every control reached by the Tab
 // key with its focus shown and a name, a stack on a phone and columns on a wide screen. Each
 // view is kept as a picture in shell-pictures/. In CI the browser must be there; elsewhere,
@@ -31,6 +31,7 @@ const tested = (req: Request): Asker => {
 
 const SIZES = [
   { name: "phone", width: 390, height: 844, mobile: true },
+  { name: "tablet", width: 820, height: 1180, mobile: false },
   { name: "desktop", width: 1280, height: 800, mobile: false },
 ] as const;
 
@@ -56,7 +57,7 @@ const MEASURE = (phone: boolean) => `(() => {
     if (!text || !el || !shown(el) || el.closest(".visually-hidden")) continue;
     const size = parseFloat(getComputedStyle(el).fontSize);
     if (size < 13) out.small.push(text.slice(0, 30) + " " + size);
-    if (${phone} && el.closest(".row-title, .field-input, .empty, .field-row, .you-name, .inspector-quiet") && size < 17) out.bodySmall.push(text.slice(0, 30) + " " + size);
+    if (el.closest(".row-title, .field-input, .empty, .field-row, .you-name, .inspector-quiet") && size < (${phone} ? 17 : 15)) out.bodySmall.push(text.slice(0, 30) + " " + size);
   }
   const controls = [...document.querySelectorAll("button, a[href], input, select, textarea")].filter(shown);
   out.controls = controls.length;
@@ -104,8 +105,17 @@ async function tabbing(count: number): Promise<{ reached: number; unshown: strin
   return { reached: seen.size, unshown };
 }
 
+/** Waits until `expression` is true in the page, for at most five seconds; whether it became true. */
+async function until(expression: string): Promise<boolean> {
+  for (const end = Date.now() + 5_000; Date.now() < end; await Bun.sleep(25)) if (await page.evaluate<boolean>(`!!(${expression})`)) return true;
+  return false;
+}
+
+/** Waits until nothing in the shell is waiting (UX5's Waiting is shown after 100 ms). */
+const settled = () => until(`!document.querySelector(".waiting")`);
+
 async function look(name: string, size: (typeof SIZES)[number], scheme: string): Promise<Measured> {
-  await Bun.sleep(250);
+  await settled();
   const measured = await page.evaluate<Measured>(MEASURE(size.mobile));
   const picture = await page.send("Page.captureScreenshot", { format: "png" });
   await Bun.write(join(PICTURES, `${name}-${size.name}-${scheme}.png`), Buffer.from(picture.data, "base64"));
@@ -124,9 +134,11 @@ beforeAll(async () => {
 }, 30_000);
 
 afterAll(async () => {
-  if (chrome === null) return;
-  await page.close();
-  await atom.stop();
+  try {
+    await page?.close();
+  } finally {
+    await atom?.stop();
+  }
 });
 
 describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () => {
@@ -147,31 +159,38 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
         await page.go(origin);
         await page.evaluate(`document.cookie = "as=guest; path=/"`);
         await page.go(origin);
-        expect(await page.evaluate<boolean>(`!!document.querySelector(".sign-in")`)).toBe(true);
+        // The way to sign in is drawn before the shell knows who asks: it must still be there once it does.
+        expect(await page.evaluate<boolean>(`fetch("/api/v1/me").then(r => r.json()).then(me => me.guest === true)`)).toBe(true);
+        await Bun.sleep(150);
+        expect(await page.evaluate<boolean>(`!!document.querySelector(".sign-in") && !document.querySelector(".home")`)).toBe(true);
         await check("sign-in");
 
         // Signed in: Home, then Atoms.
         await page.evaluate(`document.cookie = "as=; max-age=0; path=/"`);
         await page.go(origin);
-        await Bun.sleep(300);
-        expect(await page.evaluate<boolean>(`!!document.querySelector(".home")`)).toBe(true);
-        // UX1: the places at the side of a wide screen, at the bottom of a phone's.
-        expect(await page.evaluate<boolean>(`!!document.querySelector(${size.mobile ? '".tab-bar"' : '".side-bar"'})`)).toBe(true);
+        expect(await until(`document.querySelector(".home")`)).toBe(true);
+        // UX1: the places at the side from 700 CSS pixels, at the bottom of a phone's.
+        expect(await page.evaluate<boolean>(`!!document.querySelector(${size.width < 700 ? '".tab-bar"' : '".side-bar"'})`)).toBe(true);
         await check("home");
         expect(await press("Atoms")).toBe(true);
-        await Bun.sleep(300);
-        // UX1: a stack on a phone, columns on a wide screen.
-        expect(await page.evaluate<boolean>(`!!document.querySelector(${size.mobile ? '".atoms-stack"' : '".atoms-columns"'})`)).toBe(true);
+        // UX1: columns from 1,000 CSS pixels, a stack below.
+        expect(await until(`document.querySelector(${size.width < 1000 ? '".atoms-stack"' : '".atoms-columns"'})`)).toBe(true);
         await check("atoms");
         // An atom chosen: its children, or its inspector.
+        expect(await until(`[...document.querySelectorAll("button")].some(b => (b.textContent || "").trim().startsWith("system"))`)).toBe(true);
         expect(await press("system")).toBe(true);
-        await Bun.sleep(300);
+        await settled();
+        // UX1: in a stack, the way back at the top left.
+        if (size.width < 1000) expect(await page.evaluate<boolean>(`(() => { const b = document.querySelector(".top-bar .back"); const view = document.querySelector(".main"); return !!b && !!view && b.getBoundingClientRect().left - view.getBoundingClientRect().left < 40; })()`)).toBe(true);
         await check("atom");
         if (size.mobile) {
           expect(await press("You")).toBe(true);
-          await Bun.sleep(200);
+          expect(await until(`document.querySelector(".you")`)).toBe(true);
           await check("you");
         }
+        // UX4: where less motion is asked, the shell moves in no time.
+        await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }, { name: "prefers-reduced-motion", value: "reduce" }] });
+        expect(await page.evaluate<number>(`parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--quick"))`)).toBe(0);
         expect(problems).toEqual({});
       }, 60_000);
     }
