@@ -1,41 +1,42 @@
-// SH8, SH11, SH17: the app in a frame of no origin, with a band around it saying whose it is;
-// the props go once, over the frame page's own port.
+// SH8, SH11, SH17: the app in a frame of no origin, under a band that says whose it is, with
+// the way back (UX1); the props go once, over the frame page's own port.
 
-import { h } from "../jsx";
-import { onLeave, redraw, state, type Opened } from "../state";
+import { useEffect, useRef } from "preact/hooks";
+import { opened, type Opened } from "../state";
+import { TopBar } from "../ui/components";
 import "./app-view.css";
 
-export function AppView({ opened }: { opened: Opened }): Node {
-  const { app, atom, frame, token } = opened;
-  let iframe!: HTMLIFrameElement;
-  const ready = (event: MessageEvent) => {
-    if (event.source !== iframe.contentWindow || event.origin !== "null" || event.data?.atom !== "frame" || event.ports.length !== 1) return;
-    window.removeEventListener("message", ready);
-    const [port] = event.ports;
-    // The port is closed once the frame page says it took the props: closed at once, a browser may drop what was sent on it.
-    port!.onmessage = () => port!.close();
-    port!.postMessage({ atom: { id: atom.id, type: atom.type }, token, api: location.origin });
-  };
-  window.addEventListener("message", ready);
-  // Left by Close, by a place, or by signing out: the listener goes with the view.
-  onLeave(() => window.removeEventListener("message", ready));
+export function AppView({ opened: open }: { opened: Opened }) {
+  const { app, atom, frame, token } = open;
+  const iframe = useRef<HTMLIFrameElement>(null);
+  useEffect(() => {
+    const ready = (event: MessageEvent) => {
+      if (event.source !== iframe.current?.contentWindow || event.origin !== "null" || event.data?.atom !== "frame" || event.ports.length !== 1) return;
+      window.removeEventListener("message", ready);
+      const [port] = event.ports;
+      // The port is closed once the frame page says it took the props: closed at once, a browser may drop what was sent on it.
+      port!.onmessage = () => port!.close();
+      port!.postMessage({ atom: { id: atom.id, type: atom.type }, token, api: location.origin });
+    };
+    window.addEventListener("message", ready);
+    // The frame is given its address once the shell listens: it may say it is ready at once.
+    if (iframe.current) iframe.current.src = frame;
+    // However the view is left: Close, a place, signing out.
+    return () => window.removeEventListener("message", ready);
+  }, [frame]);
   return (
-    <div className="appview">
-      <div className="band">
-        {app.icon ? <img src={app.icon} alt="" width="20" height="20" /> : null}
-        <strong>{app.name}</strong>
-        <span>{`${app.scope} ${app.version} · in “${atom.name}” · Atom never asks you to sign in inside an app`}</span>
-        <button
-          className="button plain"
-          onClick={() => {
-            state.open = null;
-            redraw();
-          }}
-        >
-          Close
-        </button>
-      </div>
-      <iframe sandbox="allow-scripts allow-downloads" src={frame} title={`${app.name}: ${atom.name}`} referrerpolicy="no-referrer" ref={(node: HTMLIFrameElement) => (iframe = node)} />
+    <div class="app-view">
+      <TopBar
+        title={
+          <span class="band-title">
+            {app.icon ? <img src={app.icon} alt="" class="band-icon" /> : null}
+            {app.name}
+          </span>
+        }
+        back={{ label: atom.name, onClick: () => (opened.value = null) }}
+      />
+      <p class="band-note">{`${app.scope} ${app.version} · in “${atom.name}” · Atom never asks you to sign in inside an app`}</p>
+      <iframe ref={iframe} class="app-frame" sandbox="allow-scripts allow-downloads" title={`${app.name}: ${atom.name}`} referrerpolicy="no-referrer" />
     </div>
   );
 }

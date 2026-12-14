@@ -50,6 +50,8 @@ export const SHELL_BUILD = {
   minify: true,
   publicPath: "/",
   naming: { entry: "[name].[ext]", chunk: "chunk-[hash].[ext]", asset: "[name]-[hash].[ext]" },
+  // Preact's production JSX (`jsx`, not `jsxDEV`), as the program is built (`--production`).
+  define: { "process.env.NODE_ENV": '"production"' },
   throw: false,
 } as const;
 

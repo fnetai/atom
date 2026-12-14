@@ -754,7 +754,8 @@ address `quote` goes on answering, now from `1.1.0`. Tried so on 2026-12-13, the
 
 Open the try Atom's address in a browser (`http://localhost:4280/`): the shell asks you to
 sign in; the name is `dev@atom.test` and the password is in the file `password` of the try
-folder. Home shows the apps there are; Files walks the tree in columns, and the inspector
+folder. Home shows the apps there are; Atoms walks the tree, in columns on a wide screen and as a
+stack on a phone, and the inspector
 shows the atom chosen, its fields and its source. An atom of a type an app opens has "Open
 in" there (`contract/the-shell-and-its-apps.md`).
 
@@ -789,7 +790,7 @@ curl -s -X PUT -H "$J" -H "cookie: $C" -H "x-atom-guard: $GU" -H "origin: $O" \
 rm h.txt s.json
 ```
 
-`GET /api/v1/apps` then lists it. In the shell, an empty folder chosen in Files has "Open in
+`GET /api/v1/apps` then lists it. In the shell, an empty folder chosen in Atoms has "Open in
 folders": it opens in a frame of its own, with a band above it naming the app, and `run` is
 given `{ atom, token, api }`; the token reads that folder with `Authorization: Bearer`, and
 nothing else. A folder that holds atoms asks first whether the app may read what lies below

@@ -9,7 +9,8 @@ tags:
   - accessibility
 
 summary: |
-  The shell is made for people, on a phone first: rules UX1 to UX8, designed, not built. A
+  The shell is made for people, on a phone first: rules UX1 to UX8, built on Preact and its
+  signals (UX5's keeping of what was typed across views is not yet checked in the browser). A
   phone shows one view at a time as a stack, with the places in a bar at the bottom; a wide
   screen shows a side bar and Atoms as columns. Text is readable without zooming (17 px on a
   phone, in rem so the browser's size setting scales it), everything one touches is at least
@@ -120,7 +121,23 @@ program, the way that keeps the server's names in its traces is decided when it 
 check runs in CI. The views of today are moved over first, then the stack of UX1,
 then the addresses, Sites and ⌘K (`the-shell-screens.md`).
 
-## Where it is to be tested
+## Where it is tested
+
+| Rule | The test shows |
+| --- | --- |
+| UX1 | `src/server/shell-people.test.ts`: at 390 by 844 the places at the bottom and Atoms as a stack; at 1,280 by 800 a side bar and Atoms as columns |
+| UX2 | there: no text a person reads under 13 px, and on a phone the text of rows, fields and what a view says when empty at 17 px at least, on every view, in the light and the dark |
+| UX3 | there: every control the browser draws at least 44 by 44, and no two that a finger reaches on one spot |
+| UX4 | `src/server/shell-design.test.ts`: every pair of tokens text is set in at AA, the light and the dark; `shell-people.test.ts`: every control reached by Tab, its focus shown, with a name |
+| UX5 | not yet in a test: the views are Preact's, which keeps what is typed, the focus and the scroll where a view stays; `Waiting` shows after 100 ms |
+| UX6 | `shell-design.test.ts`: a sentence of the shell's for every failure of the contract, none only its name |
+| UX7 | `shell-design.test.ts`: no colour and no length in pixels in a view's files or the components', only in `ui/tokens.css` |
+| UX8 | `shell-people.test.ts`, in CI on Linux and macOS (the Chrome of the runner; it fails there without one), the pictures in `shell-pictures/` (not kept in the repository) |
+
+The views: signed out, Home, Atoms, an atom (the `system` folder: its children, and on a wide
+screen its inspector), and on a phone, You.
+
+## How it was first planned to be tested
 
 `src/server/shell-people.test.ts` with a browser with no window (Chrome over its debugging
 protocol, as the shell was tried before), UX1 to UX5 and UX8: in CI it must run, and fails

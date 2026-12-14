@@ -14,7 +14,8 @@ There is one kind of record, the atom. Any atom can hold others, a type is an at
 the one who uses Atom builds the structure, the way everyone builds folders on a disk.
 
 Atom runs on your own machine or under your own address: one process, with its store
-inside it. It is written for [Bun](https://bun.com), on what Bun brings and nothing else.
+inside it. It is written for [Bun](https://bun.com): the server on what Bun brings and nothing else,
+the shell (its page) on [Preact](https://preactjs.com) and its signals, bundled into the program.
 
 ## Where it is
 
@@ -33,12 +34,12 @@ inside it. It is written for [Bun](https://bun.com), on what Bun brings and noth
 | The record of changes: what was made, changed, moved and removed, by whom, kept by the store and read by the administrators | here: `src/kernel/`, `src/server/record/` ([the record of changes](.justai/expert/contract/the-record-of-changes.md)) |
 | A trigger by a change: a flow run when atoms of a place change, given the changes, each once | here: `src/server/triggers/follow.ts` ([the triggers by a change](.justai/expert/contract/the-triggers-by-a-change.md)) |
 | A run that waits: a flow waits for a message or a time, is kept as an atom between its legs, and goes on after a restart, in whichever Atom is there | here: `src/server/runs/` ([the runs that wait](.justai/expert/contract/the-runs-that-wait.md)) |
-| The interface, begun: the shell at Atom's own address (signing in, Home, Files), and apps that open atoms of their types, each in a sandboxed frame with a token for the place it opened | here: `src/server/apps/`, `src/server/shell/`, `src/shell/` ([the shell and its apps](.justai/expert/contract/the-shell-and-its-apps.md)) |
+| The interface, begun: the shell at Atom's own address (signing in, Home, Atoms), made for people on a phone first, and apps that open atoms of their types, each in a sandboxed frame with a token for the place it opened | here: `src/server/apps/`, `src/server/shell/`, `src/shell/` ([the shell and its apps](.justai/expert/contract/the-shell-and-its-apps.md)) |
 
 ## Working on it
 
 ```sh
-bun install    # types for the editor and the type check; Atom itself has no dependencies
+bun install    # the shell's Preact, and types; the server itself has no dependencies
 ATOM_STORE=./atom.db bun run start   # Atom on http://localhost:4280
 bun try/local.ts ~/atom-try   # an Atom to try things against: an administrator and a token in that folder
 bun test                  # the contract, against the kernel and the server

@@ -1,5 +1,8 @@
-// What the shell shows, in one place: who signed in, which place, the way through Files, and
-// the app that is open. A view changes it and asks for the shell to be drawn again.
+// What the shell shows, as signals: who signed in, which place, the way through Atoms, the app
+// that is open, and the consent asked. A view reads what it needs and is drawn again when that
+// changes, alone (Preact's signals); what one typed and where one scrolled are kept (UX5).
+
+import { signal } from "@preact/signals";
 
 export interface AtomSeen {
   id: string;
@@ -25,44 +28,27 @@ export interface Opened {
   token: string;
 }
 
-export const state: { me: { id: string; name: string } | null; view: "home" | "files"; path: AtomSeen[]; open: Opened | null } = {
-  me: null,
-  view: "home",
-  path: [],
-  open: null,
-};
+export type PlaceId = "home" | "atoms" | "you";
 
-let drawing: () => void = () => {};
-/** What a view drawn now undoes when it is left: a listener of the window, a timer. */
-let leaving: (() => void)[] = [];
-
-/** Says what to undo when the view drawn now is left, however it is left. */
-export function onLeave(undo: () => void): void {
-  leaving.push(undo);
-}
-
-function leave(): void {
-  const undo = leaving;
-  leaving = [];
-  for (const each of undo) each();
-}
+/** Who signed in: null before, and after signing out. */
+export const me = signal<{ id: string; name: string } | null>(null);
+/** The place shown. */
+export const place = signal<PlaceId>("home");
+/** The way through Atoms: each atom chosen from the roots down. */
+export const way = signal<AtomSeen[]>([]);
+/** On a phone, whether the last atom of the way is shown as its inspector rather than its children. */
+export const inspecting = signal(false);
+/** The app an atom is open in. */
+export const opened = signal<Opened | null>(null);
+/** A consent the shell asks for, in a sheet (SH13). */
+export const asking = signal<{ app: App; atom: AtomSeen; parent: AtomSeen | undefined } | null>(null);
 
 /** Forgets all of who was signed in: nothing of one user is drawn for the next in the same tab. */
 export function forget(): void {
-  leave();
-  state.me = null;
-  state.view = "home";
-  state.path = [];
-  state.open = null;
-}
-
-/** Says what draws the shell: the main module, once. */
-export function drawWith(draw: () => void): void {
-  drawing = draw;
-}
-
-/** Draws the shell again, as `state` now says. */
-export function redraw(): void {
-  leave();
-  drawing();
+  me.value = null;
+  place.value = "home";
+  way.value = [];
+  inspecting.value = false;
+  opened.value = null;
+  asking.value = null;
 }

@@ -1,5 +1,28 @@
-.appview{flex:1;display:flex;flex-direction:column;min-height:560px}
-.band{display:flex;align-items:center;gap:12px;padding:10px 16px;background:#fff;border-bottom:1px solid var(--line)}
-.band strong{font-weight:600}
-.band span{color:var(--soft);font-size:12px;flex:1}
-.appview iframe{flex:1;width:100%;border:0;background:#fff}
+.app-view {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+.band-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.band-icon {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+.band-note {
+  padding: var(--space-2) var(--space-4);
+  background: var(--pane);
+  border-bottom: var(--hairline) solid var(--line);
+  color: var(--soft);
+  font-size: var(--text-caption);
+}
+.app-frame {
+  flex: 1;
+  width: 100%;
+  min-height: 60vh;
+  border: 0;
+  background: var(--pane);
+}

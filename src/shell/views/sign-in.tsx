@@ -1,54 +1,46 @@
 // A1 to A28: who has not signed in sees the way to sign in, and nothing else (SH2).
 
+import { useRef, useState } from "preact/hooks";
 import mark from "../../../assets/atom-mark.svg";
 import { api } from "../api";
-import { h } from "../jsx";
+import { Button, Field } from "../ui/components";
+import { said } from "../words";
 import "./sign-in.css";
 
 /** The form: a name and a password, then the code of a second step where one is asked. */
-export function SignIn({ signedIn }: { signedIn: () => void }): Node {
-  let handle: string | null = null;
-  let name!: HTMLInputElement, password!: HTMLInputElement, code!: HTMLInputElement, codeField!: HTMLElement, error!: HTMLElement;
+export function SignIn({ signedIn }: { signedIn: () => Promise<void> }) {
+  const [handle, setHandle] = useState<string | null>(null);
+  const [failure, setFailure] = useState("");
+  const form = useRef<HTMLFormElement>(null);
   const submit = async (event: Event) => {
     event.preventDefault();
-    error.textContent = "";
+    setFailure("");
+    const values = new FormData(form.current!);
     const answer =
       handle === null
-        ? await api("/api/v1/sign-in/password", { method: "POST", body: { name: name.value, password: password.value } })
-        : await api("/api/v1/sign-in/step", { method: "POST", body: { handle, code: code.value } });
+        ? await api("/api/v1/sign-in/password", { method: "POST", body: { name: values.get("name"), password: values.get("password") } })
+        : await api("/api/v1/sign-in/step", { method: "POST", body: { handle, code: values.get("code") } });
     if (answer.ok) return signedIn();
     if (answer.data?.error === "sign_in.step_required") {
-      handle = answer.data.handle;
-      codeField.hidden = false;
-      code.focus();
+      setHandle(answer.data.handle);
+      queueMicrotask(() => form.current?.querySelector<HTMLInputElement>('input[name="code"]')?.focus());
       return;
     }
-    error.textContent = answer.data?.error === "sign_in.too_many" ? "Too many tries: wait a moment." : "That did not sign you in.";
+    setFailure(answer.data?.error === "sign_in.too_many" ? said("sign_in.too_many") : said("sign_in.refused"));
   };
-  const view = (
-    <main className="signin">
-      <form onSubmit={submit}>
-        <img src={mark} alt="Atom" />
+  return (
+    <main class="sign-in">
+      <form ref={form} onSubmit={submit}>
+        <img src={mark} alt="" class="sign-in-mark" />
         <h1>Sign in to Atom</h1>
-        <label className="field">
-          <span>Name</span>
-          <input name="name" autocomplete="username" required ref={(node: HTMLInputElement) => (name = node)} />
-        </label>
-        <label className="field">
-          <span>Password</span>
-          <input name="password" type="password" autocomplete="current-password" required ref={(node: HTMLInputElement) => (password = node)} />
-        </label>
-        <label className="field" hidden ref={(node: HTMLElement) => (codeField = node)}>
-          <span>The code of your second step</span>
-          <input name="code" autocomplete="one-time-code" inputmode="numeric" ref={(node: HTMLInputElement) => (code = node)} />
-        </label>
-        <div className="error" role="alert" ref={(node: HTMLElement) => (error = node)} />
-        <button className="button" type="submit">
-          Sign in
-        </button>
+        <Field label="Name" name="name" autocomplete="username" required autofocus />
+        <Field label="Password" name="password" type="password" autocomplete="current-password" required />
+        <Field label="The code of your second step" name="code" autocomplete="one-time-code" inputmode="numeric" hidden={handle === null} />
+        <p class="sign-in-failure" role="alert">
+          {failure}
+        </p>
+        <Button type="submit">Sign in</Button>
       </form>
     </main>
   );
-  queueMicrotask(() => name.focus());
-  return view;
 }

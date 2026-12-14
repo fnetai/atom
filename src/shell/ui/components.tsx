@@ -1,0 +1,230 @@
+// UX7: the design system's components. A view is made of these; each keeps UX2's sizes, UX3's
+// 44 by 44 to touch and UX4's names and focus, so that a view keeps them by being made of them.
+
+import type { ComponentChildren, InputHTMLAttributes } from "preact";
+import { useEffect, useRef, useState } from "preact/hooks";
+import "./components.css";
+
+type Kind = "primary" | "plain" | "quiet";
+
+/** A control to press: a word, never an icon alone without a name. */
+export function Button({ kind = "primary", onClick, type = "button", label, children }: { kind?: Kind; onClick?: () => void; type?: "button" | "submit"; label?: string; children: ComponentChildren }) {
+  return (
+    <button class={`button ${kind}`} type={type} onClick={onClick} aria-label={label}>
+      {children}
+    </button>
+  );
+}
+
+/** A control that shows an icon, with the name a reader of the screen says. */
+export function IconButton({ label, onClick, children }: { label: string; onClick: () => void; children: ComponentChildren }) {
+  return (
+    <button class="icon-button" type="button" aria-label={label} title={label} onClick={onClick}>
+      {children}
+    </button>
+  );
+}
+
+/** The bar at the top of a view: a way back where there is one, its title, what it does. */
+export function TopBar({ title, back, actions }: { title: ComponentChildren; back?: { label: string; onClick: () => void }; actions?: ComponentChildren }) {
+  return (
+    <header class="top-bar">
+      <div class="top-bar-start">
+        {back ? (
+          <button class="back" type="button" onClick={back.onClick} aria-label={`Back to ${back.label}`}>
+            <Chevron left />
+            <span class="back-label">{back.label}</span>
+          </button>
+        ) : null}
+      </div>
+      <h1 class="top-bar-title">{title}</h1>
+      <div class="top-bar-end">{actions}</div>
+    </header>
+  );
+}
+
+export interface Place {
+  id: string;
+  label: string;
+  icon: ComponentChildren;
+  current: boolean;
+  onClick: () => void;
+}
+
+/** UX1: the places at the bottom of a phone's screen. */
+export function TabBar({ places }: { places: Place[] }) {
+  return (
+    <nav class="tab-bar" aria-label="Places">
+      {places.map(place => (
+        <button key={place.id} class="tab" type="button" aria-current={place.current ? "page" : undefined} onClick={place.onClick}>
+          {place.icon}
+          <span>{place.label}</span>
+        </button>
+      ))}
+    </nav>
+  );
+}
+
+/** UX1: the places at the side of a wide screen, with who signed in at its foot. */
+export function SideBar({ brand, places, foot }: { brand: ComponentChildren; places: Place[]; foot: ComponentChildren }) {
+  return (
+    <nav class="side-bar" aria-label="Places">
+      <div class="brand">{brand}</div>
+      <div class="side-places">
+        {places.map(place => (
+          <button key={place.id} class="side-place" type="button" aria-current={place.current ? "page" : undefined} onClick={place.onClick}>
+            {place.icon}
+            <span>{place.label}</span>
+          </button>
+        ))}
+      </div>
+      <div class="side-foot">{foot}</div>
+    </nav>
+  );
+}
+
+/** A list of rows, with the name a reader of the screen says. */
+export function List({ label, children }: { label: string; children: ComponentChildren }) {
+  return (
+    <ul class="list" aria-label={label}>
+      {children}
+    </ul>
+  );
+}
+
+/** A row of a list: at least 44 high, the whole row pressed (UX3). */
+export function Row({ title, detail, chevron, state, onClick }: { title: string; detail?: string; chevron?: boolean; state?: "on" | "focus"; onClick: () => void }) {
+  return (
+    <li class="row-item">
+      <button class={`row${state ? ` ${state}` : ""}`} type="button" onClick={onClick} aria-current={state === "focus" ? "true" : undefined}>
+        <span class="row-text">
+          <span class="row-title">{title}</span>
+          {detail ? <span class="row-detail">{detail}</span> : null}
+        </span>
+        {chevron ? <Chevron /> : null}
+      </button>
+    </li>
+  );
+}
+
+/** A dialog over the view: from the bottom on a phone, in the middle wider; Esc closes it. */
+export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ComponentChildren }) {
+  const dialog = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    dialog.current?.querySelector<HTMLElement>("button")?.focus();
+    const keys = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", keys);
+    return () => {
+      window.removeEventListener("keydown", keys);
+      before?.focus();
+    };
+  }, []);
+  return (
+    <div class="scrim" onClick={event => event.target === event.currentTarget && onClose()}>
+      <div class="sheet" role="dialog" aria-modal="true" aria-label={title} ref={dialog}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** A field with its label, the label read out with it. */
+export function Field({ label, hidden, ...input }: { label: string; hidden?: boolean } & InputHTMLAttributes<HTMLInputElement>) {
+  return (
+    <label class="field" hidden={hidden}>
+      <span class="field-label">{label}</span>
+      <input class="field-input" {...input} />
+    </label>
+  );
+}
+
+/** UX5: where an answer has not come within 100 milliseconds, that it is on its way. */
+export function Waiting({ label = "Loading" }: { label?: string }) {
+  const [shown, show] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => show(true), 100);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <div class="waiting" role="status" aria-live="polite">
+      {shown ? (
+        <>
+          <span class="spinner" aria-hidden="true" />
+          <span>{label}…</span>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+/** What a view says where it has nothing to show. */
+export function Empty({ children }: { children: ComponentChildren }) {
+  return <p class="empty">{children}</p>;
+}
+
+/** The initials of who signed in, in a circle. */
+export function Avatar({ name }: { name: string | undefined }) {
+  const initials =
+    String(name ?? "?")
+      .replace(/@.*/, "")
+      .split(/[ ._-]+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map(part => part[0]!.toUpperCase())
+      .join("") || "?";
+  return (
+    <span class="avatar" aria-hidden="true">
+      {initials}
+    </span>
+  );
+}
+
+// Icons: drawn in the colour of their text, sized by the design system.
+
+export function Chevron({ left }: { left?: boolean }) {
+  return (
+    <svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true">
+      <path d={left ? "M15 5l-7 7 7 7" : "M9 5l7 7-7 7"} fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  );
+}
+
+export function HomeIcon() {
+  return (
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-5v-6h-4v6H5a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" />
+    </svg>
+  );
+}
+
+export function AtomsIcon() {
+  return (
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="12" cy="12" r="2.2" fill="currentColor" />
+      <ellipse cx="12" cy="12" rx="9" ry="3.6" fill="none" stroke="currentColor" stroke-width="1.6" />
+      <ellipse cx="12" cy="12" rx="9" ry="3.6" fill="none" stroke="currentColor" stroke-width="1.6" transform="rotate(60 12 12)" />
+      <ellipse cx="12" cy="12" rx="9" ry="3.6" fill="none" stroke="currentColor" stroke-width="1.6" transform="rotate(120 12 12)" />
+    </svg>
+  );
+}
+
+export function PersonIcon() {
+  return (
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="12" cy="8.5" r="3.5" fill="none" stroke="currentColor" stroke-width="1.75" />
+      <path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
+    </svg>
+  );
+}
+
+export function InfoIcon() {
+  return (
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.75" />
+      <path d="M12 11v6M12 7.5v.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+    </svg>
+  );
+}
