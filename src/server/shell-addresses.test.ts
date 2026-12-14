@@ -72,6 +72,10 @@ beforeAll(async () => {
   ids.year = kernel.create({ parent_id: ids.projects, doc: { name: "2026", type: "atom.folder" } }).id;
   ids.notes = kernel.create({ parent_id: ids.year, doc: { name: "notes", type: "atom.folder" } }).id;
   // One the reader may get, under ones they may not (SC2).
+  // A way of long names, longer than a top bar (UX1).
+  let long = ids.year;
+  for (const n of [1, 2, 3]) long = kernel.create({ parent_id: long, doc: { name: `A folder whose name goes on for a long while, number ${n}`, type: "atom.folder" } }).id;
+  ids.long = long;
   // A folder of forty, to scroll (UX5).
   ids.many = kernel.create({ parent_id: ids.year, doc: { name: "many", type: "atom.folder" } }).id;
   for (let i = 1; i <= 40; i++) kernel.create({ parent_id: ids.many, doc: { name: `item ${String(i).padStart(2, "0")}`, type: "atom" } });
@@ -202,6 +206,11 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
     // The column of the atom chosen is in view, however deep its way.
     expect(await page!.until(`(() => { const box = document.querySelector(".columns").getBoundingClientRect(); const all = document.querySelectorAll(".column"); const last = all[all.length - 1].getBoundingClientRect(); return all.length === ${atom!.kernel.get(ids.notes!)!.path.length + 1} && last.right <= box.right + 1 && last.left >= box.left - 1; })()`)).toBe(true);
     expect(await page!.evaluate<string>("document.title")).toBe("notes – Atom");
+    // A way longer than the bar keeps its end in view: the last crumb is there, the first cut.
+    await page!.go(`${origin}/atoms/${ids.long}`);
+    expect(await page!.until(`(() => { const bar = document.querySelector(".crumbs"); if (!bar) return false; const all = bar.querySelectorAll(".crumb"); if (all.length < 8) return false; const box = bar.getBoundingClientRect(); const last = all[all.length - 1].getBoundingClientRect(); return last.right <= box.right + 1 && last.left >= box.left && all[0].getBoundingClientRect().right < box.left; })()`)).toBe(true);
+    await page!.go(`${origin}/atoms/${ids.notes}`);
+    expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "notes"`)).toBe(true);
     // A crumb is a way to its atom; the focus goes to the view's title.
     expect(await page!.press("projects")).toBe(true);
     expect(await page!.until(`location.pathname === "/atoms/${ids.projects}" && document.title === "projects – Atom"`)).toBe(true);
@@ -304,6 +313,11 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       expect(await page!.evaluate<number>("history.length")).toBe(length);
       await page!.evaluate("history.forward()");
       expect(await page!.until(`location.pathname === "/atoms/${ids.notes}"`)).toBe(true);
+      // It took the step back: 2026's own step is there, and the browser's back from it leaves 2026.
+      await page!.evaluate("history.back()");
+      expect(await page!.until(`location.pathname === "/atoms/${ids.year}"`)).toBe(true);
+      await page!.evaluate("history.back()");
+      expect(await page!.until(`location.pathname !== "/atoms/${ids.year}"`)).toBe(true);
       // UX5: back to a long list shows it where it was scrolled.
       await page!.go(`${origin}/atoms/${ids.many}`);
       expect(await page!.until(`[...document.querySelectorAll(".atoms-stack button")].some(b => b.textContent.trim().startsWith("item 40"))`)).toBe(true);
