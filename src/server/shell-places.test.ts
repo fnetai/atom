@@ -69,6 +69,7 @@ beforeAll(async () => {
   ids.user = await made(users, { name: "user@atom.test", type: "atom.user" });
   ids.sharer = await made(users, { name: "sharer@atom.test", type: "atom.user" });
   ids.gone = await made(users, { name: "gone@atom.test", type: "atom.user" });
+  ids.fresh = await made(users, { name: "fresh@atom.test", type: "atom.user" });
   // A user with no directory; and one who may list and get user.directories, and not users.
   ids.nodir = kernel.create({ parent_id: users, doc: { name: "nodir@atom.test", type: "atom.user" } }).id;
   ids.lister = kernel.create({ parent_id: users, doc: { name: "lister@atom.test", type: "atom.user" } }).id;
@@ -78,6 +79,12 @@ beforeAll(async () => {
   ids.goneDir = kernel.child(directories, ids.gone!)!.id;
   kernel.remove(ids.gone);
   grant(ids.goneDir, ids.lister, ["atom.get", "atom.list"]);
+  // In user's own directory, which user.directories above it they may not get: a folder and a document in it.
+  const usersOwn = kernel.child(directories, ids.user!)!.id;
+  ids.trip = kernel.create({ parent_id: usersOwn, doc: { name: "trip", type: "atom.folder" } }).id;
+  kernel.create({ parent_id: ids.trip, doc: { name: "photo", type: "atom" } });
+  // The registry, listed by the lister and not got (W7): no urn is answered.
+  grant(kernel.byUrn("registry")!.id, ids.lister, ["atom.list"]);
   // A root made by a person, shared with sharer.
   ids.family = kernel.create({ parent_id: null, doc: { name: "Family", type: "atom.folder" } }).id;
   grant(ids.family, ids.sharer, ["atom.get", "atom.list"]);
@@ -140,8 +147,21 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     const first = await rows(".column");
     expect(first.slice(0, 2)).toEqual(["My Atoms", "Family"]);
     expect(first.slice(2)).toEqual(roots.atoms.filter(root => root.urn !== null && seeded.includes(root.urn)).map(root => root.name));
-    // Three of the five are not marked system, and are under System all the same.
+    // Three of the five are not marked system, and are under System all the same; all five have a folder's sign and a chevron.
     expect(["gateway", "registry", "triggers"].map(urn => atom!.kernel.byUrn(urn)!.system)).toEqual([false, false, false]);
+    const signs = await page!.evaluate<Record<string, string>>(`Object.fromEntries([...document.querySelectorAll(".column .row")].map(r => [r.querySelector(".row-title").textContent, (r.querySelector(".kind path").getAttribute("d").startsWith("M3 7.5") ? "folder" : "document") + (r.querySelector(".chevron") ? ">" : "")]))`);
+    for (const name of ["gateway", "registry", "system", "triggers", "user.directories"]) expect([name, signs[name]]).toEqual([name, "folder>"]);
+    // A type whose name ends in .folder is a folder too: in system, types and rbac.
+    await page!.go(`${origin}/atoms/${atom!.kernel.byUrn("system")!.id}`);
+    expect(await page!.until(`[...document.querySelectorAll(".column:last-child .row-title")].some(t => t.textContent === "rbac")`)).toBe(true);
+    const inner = await page!.evaluate<Record<string, boolean>>(`Object.fromEntries([...document.querySelectorAll(".column:last-child .row")].map(r => [r.querySelector(".row-title").textContent, r.querySelector(".kind path").getAttribute("d").startsWith("M3 7.5")]))`);
+    expect([inner.types, inner.rbac]).toEqual([true, true]);
+    // One who lists the registry and may not get it: it is in the middle group, with its sign and no second line.
+    await visit("lister", "/atoms");
+    expect(await page!.until(`document.querySelector(".list-heading")?.textContent === "System"`)).toBe(true);
+    const groups = await page!.evaluate<string[][]>(`[...document.querySelectorAll(".first-level ul")].map(l => [...l.querySelectorAll(".row-title")].map(t => t.textContent))`);
+    expect(groups).toEqual([["registry"], ["user.directories"]]);
+    expect(await page!.evaluate<boolean>(`(() => { const r = [...document.querySelectorAll(".row")].find(r => r.querySelector(".row-title").textContent === "registry"); return !!r.querySelector(".kind") && !r.querySelector(".row-detail"); })()`)).toBe(true);
   }, 30_000);
 
   test("UX9 My Atoms alone is /atoms itself: titled so, no way back, its address written as /atoms; one with a shared root sees both and no System; one with nothing is told so", async () => {
@@ -150,7 +170,7 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       await visit("user", "/atoms");
       expect(await page!.until(`document.querySelector(".top-bar-title")?.textContent === "My Atoms"`)).toBe(true);
       expect(await page!.evaluate<boolean>(`!document.querySelector(".top-bar .back")`)).toBe(true);
-      expect(await page!.until(`document.querySelector(".empty")?.textContent === "Nothing is in My Atoms yet. What you and your apps keep in Atom will be here."`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll(".row-title")].some(t => t.textContent === "trip")`)).toBe(true);
       // Its own address is /atoms, in the same step of the history, gone to and from a link.
       const directory = atom!.kernel.child(atom!.kernel.byUrn("userdirs")!.id, ids.user!)!.id;
       const length = await page!.evaluate<number>("history.length");
@@ -164,6 +184,15 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       expect(await page!.until(`[...document.querySelectorAll(".row-title")].length === 2`)).toBe(true);
       expect(await rows()).toEqual(["My Atoms", "Family"]);
       expect(await page!.evaluate<boolean>(`!document.querySelector(".list-heading")`)).toBe(true);
+      // An atom in one's own directory, opened from a link: drawn from My Atoms, nothing above it asked.
+      await visit("user", `/atoms/${ids.trip}`);
+      expect(await page!.until(`document.querySelector(".top-bar-title")?.textContent === "trip" && [...document.querySelectorAll(".row-title")].some(t => t.textContent === "photo")`)).toBe(true);
+      // Its way back is called My Atoms, and goes to /atoms.
+      expect(await page!.press("Back to My Atoms")).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".top-bar-title")?.textContent === "My Atoms"`)).toBe(true);
+      // My Atoms empty, for one new to Atom: its own words.
+      await visit("fresh", "/atoms");
+      expect(await page!.until(`document.querySelector(".empty")?.textContent === "Nothing is in My Atoms yet. What you and your apps keep in Atom will be here."`)).toBe(true);
       // No directory, nothing to list.
       await visit("nodir", "/atoms");
       expect(await page!.until(`document.querySelector(".empty")?.textContent === "You have no atoms here yet."`)).toBe(true);
@@ -227,6 +256,11 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     expect(fields[0]).toEqual(["Kind", "Document atom"]);
     expect(fields[1]).toEqual(["Changed", expected["four days"]!]);
     expect(await page!.evaluate<boolean>(`!document.querySelector(".inspector .chip")`)).toBe(true);
+    // A folder's inspector: Folder, and no time, as its row says none.
+    await page!.go(`${origin}/atoms/${ids.inner}`);
+    expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "inner"`)).toBe(true);
+    expect(await page!.evaluate<string[]>(`(() => { const f = document.querySelector(".inspector .field-row"); return [f.querySelector("dt").textContent, f.querySelector("dd").textContent]; })()`)).toEqual(["Kind", "Folder atom.folder"]);
+    expect(await page!.evaluate<boolean>(`![...document.querySelectorAll(".inspector dt")].some(t => t.textContent === "Changed")`)).toBe(true);
   }, 30_000);
 
   test("UX11 a folder is a list, empty or not; a document with atoms below it is its list, with none its inspector and no column; on a phone a folder's ⓘ is a step", async () => {

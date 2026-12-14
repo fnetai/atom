@@ -34,7 +34,7 @@ export function Inspector({ atom }: { atom: AtomSeen }) {
             {isFolder(atom) ? "Folder" : "Document"} <span class="kind-type">{atom.type}</span>
           </dd>
         </div>
-        {atom.updated_at ? (
+        {atom.updated_at && !isFolder(atom) ? (
           <div class="field-row">
             <dt>Changed</dt>
             <dd>{saidWhen(atom.updated_at)}</dd>

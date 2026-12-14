@@ -40,16 +40,28 @@ async function place(atom: AtomSeen): Promise<void> {
   }
 }
 
-/** What the shell calls `atom`. */
-export function nameOf(atom: AtomSeen): string {
+/**
+ * What the shell calls `atom`. `under`, where the caller knows it (a row of a list knows its
+ * parent): whether the atom lies directly under `user.directories`. An atom listed and not got
+ * (W7) says no parent of its own.
+ */
+export function nameOf(atom: AtomSeen, under?: boolean): string {
   if (me.value?.directory === atom.id) return MY_ATOMS;
   if (atom.type !== DIRECTORY) return atom.name;
-  const under = placed.value[atom.id];
-  if (under === undefined) {
+  if (under !== undefined) {
+    if (!under) return "Untitled folder";
+    if (!asking.has(atom.name)) {
+      asking.add(atom.name);
+      void ask(atom.name);
+    }
+    return known.value[atom.name] ?? "…";
+  }
+  const placedHere = placed.value[atom.id];
+  if (placedHere === undefined) {
     void place(atom);
     return "…";
   }
-  if (!under) return "Untitled folder";
+  if (!placedHere) return "Untitled folder";
   return known.value[atom.name] ?? "…";
 }
 
