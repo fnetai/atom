@@ -6,7 +6,7 @@ import { fold, foldChar } from "./fold";
 import { foldClasses } from "./fold-classes";
 
 describe("the folding of names (SC9)", () => {
-  test("SC9 two characters fold alike exactly where SQLite's trigram index takes them as one", () => {
+  test("SC9 two characters fold alike where SQLite's trigram index takes them as one, and otherwise only for Turkish's i", () => {
     const classes = foldClasses();
     const owner = new Map<string, number>();
     const wrong: string[] = [];
@@ -17,18 +17,22 @@ describe("the folding of names (SC9)", () => {
       // And no character of another class folds so.
       const first = members[0]!;
       const seen = owner.get(mine);
-      if (seen !== undefined && seen !== first) wrong.push(`${cp.toString(16)} shares ${mine} with ${seen.toString(16)}`);
+      const turkish = mine === "i" && [0x49, 0x69, 0x130, 0x131].includes(first);
+      if (seen !== undefined && seen !== first && !turkish) wrong.push(`${cp.toString(16)} shares ${mine} with ${seen.toString(16)}`);
       owner.set(mine, first);
     }
     expect(wrong.slice(0, 20)).toEqual([]);
   }, 120_000);
 
-  test("SC9 a name is folded as it was written: no normalising, one character to one", () => {
+  test("SC9 a text is composed, then folded one character to one; I, ı, İ and i are one letter", () => {
     expect(fold("Quarterly REPORT")).toBe("quarterly report");
-    expect(fold("Çağrı İstanbul")).toBe("çağrı İstanbul");
+    expect(fold("Çağrı İstanbul")).toBe("çağri istanbul");
+    expect(fold("IŞIK")).toBe(fold("ışık"));
+    expect(fold("ışık")).toBe("işik");
     expect(fold("Straße")).toBe("straße");
     expect(fold("ΣΟΦΙΑ ς")).toBe("σοφια σ");
-    expect(fold("café")).not.toBe(fold("café"));
+    // composed and decomposed are one
+    expect(fold("caf\u00e9")).toBe(fold("cafe\u0301"));
     for (const name of ["a", "Ünïcödé", "x\u{1F600}y"]) expect([...fold(name)].length).toBe([...name].length);
   });
 });

@@ -12,9 +12,10 @@ summary: |
   every rule and the store may help to keep it, what is stored is small and stays, what can
   be computed is rebuilt and not migrated, an upgrade is automatic, forward only and whole, a
   copy is made first, and every format that was on main stays openable. A store and its copies
-  are for their owner alone. Rules ST1 to ST18. The store is at format 5: format 3 added the
+  are for their owner alone. Rules ST1 to ST18. The store is at format 6: format 3 added the
   record of what changed (`the-record-of-changes.md`), format 4 the index of names (SC12 in
-  `the-shell-screens.md`), format 5 its full-text table without a copy of the names.
+  `the-shell-screens.md`), format 5 its full-text table without a copy of the names, format 6
+  the folding of names that composes first and knows Turkish's i.
 
 queries:
   # Questions
@@ -32,6 +33,7 @@ queries:
   - "What did format 3 of the store add?"
   - "What did format 4 of the store add?"
   - "What did format 5 of the store add?"
+  - "What did format 6 of the store add?"
   - "Can a write be lost when the power goes?"
   - "How long does Atom wait for a store that is locked?"
   - "What happens to an Atom that is running when the store is upgraded?"
@@ -197,7 +199,7 @@ Before anything is written, an upgrade asks the store whether it holds something
 Atom does not allow (ST16). The Atom of format 1 had no limit on names, docs, depth or
 grants, and this Atom relies on those limits: it would answer wrongly, or not at all, for
 what breaks them. Such a store is refused with `store.failed`. The failure says
-"the store cannot be brought to format 5: it holds ..." (the format of the Atom that asks), with what is in the way and one atom that is. Nothing
+"the store cannot be brought to format 6: it holds ..." (the format of the Atom that asks), with what is in the way and one atom that is. Nothing
 is changed and no copy is made. The atom is put right with the Atom of the older format,
 and the upgrade is tried again. No Atom of format 1 was ever released, and a store written
 through the Atom of this format cannot come to hold any of it.

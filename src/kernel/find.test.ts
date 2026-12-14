@@ -76,13 +76,10 @@ describe("finding atoms by their names (SC8 to SC12)", () => {
 
   test("SC9 folded as SQLite's full-text index folds, each character alone", () => {
     expect(names(someone, "ÖLÇÜ")).toEqual(["Işık Ölçümleri"]);
-    // I folds to i, as Unicode's simple folding says, not to the Turkish ı
-    // so the name "Işık" is kept as "işık": found by that, and by neither "ışık" nor "IŞIK" ("işik")
-    expect(names(someone, "işık")).toEqual(["Işık Ölçümleri"]);
-    expect(names(someone, "ışık")).toEqual([]);
-    expect(names(someone, "IŞIK")).toEqual([]);
+    // Turkish's I, ı, İ and i are one letter: "Işık" is found however its i is typed, by a prefix and by what it holds
+    for (const text of ["ışık", "IŞIK", "işık", "IŞİK", "ışi", "şık ölç"]) expect([text, names(someone, text)]).toEqual([text, ["Işık Ölçümleri"]]);
     expect(names(someone, "QUARTERLY report")).toEqual(["Quarterly Report"]);
-    // ı is not i
+    // ş is not s
     expect(names(someone, "isik")).toEqual([]);
     // what is looked for is a phrase of the index, its quotes and all
     expect(names(someone, '"hi"')).toEqual(['say "hi"']);
@@ -322,6 +319,27 @@ describe("the index of names in the store (SC12, SC13)", () => {
       expect((db.query("select name from sqlite_master where name like 'name_text%' order by name").all() as { name: string }[]).map(row => row.name)).toEqual(["name_text", "name_text_config", "name_text_data", "name_text_docsize", "name_text_idx"]);
     } finally {
       db.close();
+    }
+  });
+
+  test("SC12 a list of folders kept as a list, as an earlier build kept it, is read as the folders", () => {
+    const file = join(folder, "old-list.sqlite");
+    const k = Kernel.open(file, { unindexed: ["sessions"] });
+    k.create({ parent_id: null, doc: { name: "sessions", type: "atom.folder" }, urn: "sessions" });
+    k.close();
+    const db = new Database(file);
+    db.run("update store set value = ? where name = 'name_index'", [JSON.stringify(["sessions"])]);
+    db.close();
+    // opened as a tool opens it, with no list: the store's is kept, and nothing in sessions goes in
+    const tool = Kernel.open(file);
+    const made = tool.create({ parent_id: tool.byUrn("sessions")!.id, doc: { name: "kept out still", type: "atom" } });
+    tool.close();
+    const after = new Database(file, { readonly: true });
+    try {
+      expect(JSON.parse((after.query("select value from store where name = 'name_index'").get() as { value: string }).value).folders).toEqual(["sessions"]);
+      expect(after.query("select count(*) as n from name_key where id = ?").get(made.id)).toEqual({ n: 0 });
+    } finally {
+      after.close();
     }
   });
 });

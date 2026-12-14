@@ -180,7 +180,8 @@ the transaction is undone.
 `name_key`, `name_text` and `name_row` are the index of names (SC12 in
 `contract/the-shell-screens.md`), since format 4 (format 5 made its full-text table keep no copy of the names). `name_key` is one tree, without rowid,
 keyed by `(word, key, id)`: each name folded whole (`word` 0) and folded from each start of
-a word in it (`word` 1), as `fold.ts` folds it, the way SQLite's full-text index folds;
+a word in it (`word` 1), as `fold.ts` folds it: composed (NFC), then the way SQLite's full-text
+index folds, with Turkish's I, ı, İ and i as one; `name_text` is given the name folded so;
 `findAs` reads a prefix of a key from it, tier by tier, in the key's order. A row is found
 again from the name it was made of, so it needs no index by id. `name_text` is SQLite's
 full-text table (FTS5, tokenizer `trigram`, no content of its own, `contentless_delete`), for a
@@ -292,7 +293,7 @@ changes what a mark holds also gives the store a new `mark_key` in its steps.) N
 that is on `main`; a test keeps the fingerprint of each. Then write a store with the Atom
 of the format before, put it in `src/kernel/fixtures/`, and add the format to the lists in
 `store.test.ts` and `kernel.test.ts`. The formats so far: 1 the table of atoms; 2 the count
-of an atom's changes, one atom to a urn, and the table `store`; 3 the table `change`; 4 the index of names (`name_key`, `name_text`, `name_row`, and `name_index` in `store`); 5 the full-text table without a copy of the names. To change an index: put it in `DERIVED` under a new
+of an atom's changes, one atom to a urn, and the table `store`; 3 the table `change`; 4 the index of names (`name_key`, `name_text`, `name_row`, and `name_index` in `store`); 5 the full-text table without a copy of the names; 6 the folding that composes first and knows Turkish's i (a change of the folding is a format). To change an index: put it in `DERIVED` under a new
 name and its old name in `RETIRED`; that is not a format.
 
 Opening a store goes in this order:

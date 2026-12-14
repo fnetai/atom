@@ -15,7 +15,7 @@ const folder = mkdtempSync(join(tmpdir(), "atom-formats-"));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
 let copies = 0;
 
-for (const format of [1, 2, 3, 4]) {
+for (const format of [1, 2, 3, 4, 5]) {
   const fixture = Bun.fileURLToPath(new URL(`./fixtures/format-${format}.sqlite`, import.meta.url));
   contract({
     name: `kernel, on a store of format ${format}`,

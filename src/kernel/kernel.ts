@@ -70,7 +70,7 @@ type Row = {
 };
 
 /** What is read of an atom when its doc is not needed. */
-interface Place {
+export interface Place {
   id: string;
   parent_id: string | null;
   path: string;
@@ -797,11 +797,12 @@ export class Kernel {
 
   /**
    * SC8 to SC11. The atoms whose names `text` finds, best first, on which the user holds the
-   * permission and on every atom above them; at most `limit` (1 to 50, 20 when not said), and
+   * permission and on every atom above them, and of which `also` holds where it is given (what
+   * a token may get, A33), each asked as the permission is, before anything is counted; at most `limit` (1 to 50, 20 when not said), and
    * whether there may be more. At most FIND_READS names are read, best first by tier; an atom
    * that may not be seen is left out as one that is not there.
    */
-  findAs(user_id: Id, permission: string, sought: string, limit?: number): Found {
+  findAs(user_id: Id, permission: string, sought: string, limit?: number, also?: (place: Place) => boolean): Found {
     return this.#reading(() => {
       const user = text(user_id, "user_id");
       if (typeof sought !== "string") throw new AtomError("input.invalid", "text: what is looked for");
@@ -842,7 +843,7 @@ export class Kernel {
             const at = id === place.id ? place : this.#place.get(id);
             const list = at ? this.#governing(who, at.path) : null;
             const permission_id = at ? ask(at) : null;
-            answer = at !== null && at !== undefined && list !== null && permission_id !== null && this.#holds(who, list, user, permission_id) === true;
+            answer = at !== null && at !== undefined && list !== null && permission_id !== null && this.#holds(who, list, user, permission_id) === true && (also === undefined || also(at));
             may.set(id, answer);
           }
           if (!answer) {
@@ -1179,7 +1180,10 @@ export class Kernel {
   #listed(): readonly string[] {
     const row = this.#nameIndexNow.get();
     const text = row ? row.value : null;
-    if (text !== this.#listRead.text) this.#listRead = { text, list: text === null ? this.#unindexed : (JSON.parse(text) as NameIndex).folders };
+    if (text !== this.#listRead.text) {
+      const kept = text === null ? null : (JSON.parse(text) as NameIndex | string[]);
+      this.#listRead = { text, list: kept === null ? this.#unindexed : Array.isArray(kept) ? kept : kept.folders };
+    }
     return this.#listRead.list;
   }
 
@@ -1242,7 +1246,8 @@ export class Kernel {
       }
       const atom = this.#nameOf.get(id);
       if (atom && this.#indexed(atom.path, atom.urn)) {
-        const put = this.#nameTextPut.run(atom.name) as { lastInsertRowid: number | bigint };
+        // Folded as the kernel folds (SC9): the full-text table finds by that folding, its own on top changing nothing.
+        const put = this.#nameTextPut.run(fold(atom.name)) as { lastInsertRowid: number | bigint };
         this.#nameRowPut.run(id, Number(put.lastInsertRowid));
       }
     }
@@ -1260,7 +1265,9 @@ export class Kernel {
       return row ? (JSON.parse(row.value) as NameIndex) : null;
     };
     // The folders said, or the store's; and the folding of this Atom, which wrote and finds the keys.
-    const want = (now: NameIndex | null): NameIndex => ({ folders: said === undefined ? (now?.folders ?? []) : [...new Set(said)].sort(), fold: FOLDING });
+    // A list kept as a list, as an earlier build kept it, is the folders.
+    const foldersOf = (now: NameIndex | string[] | null): string[] | undefined => (Array.isArray(now) ? now : now?.folders);
+    const want = (now: NameIndex | null): NameIndex => ({ folders: said === undefined ? (foldersOf(now) ?? []) : [...new Set(said)].sort(), fold: FOLDING });
     const same = (a: NameIndex | null, b: NameIndex) => a !== null && JSON.stringify(a.folders) === JSON.stringify(b.folders) && a.fold === b.fold;
     const before = stored();
     this.#unindexed = want(before).folders;
