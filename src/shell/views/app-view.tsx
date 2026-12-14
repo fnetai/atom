@@ -2,7 +2,8 @@
 // the way back (UX1); the props go once, over the frame page's own port.
 
 import { useEffect, useRef } from "preact/hooks";
-import { opened, type Opened } from "../state";
+import { closeStep } from "../address";
+import type { Opened } from "../state";
 import { TopBar } from "../ui/components";
 import "./app-view.css";
 
@@ -33,7 +34,7 @@ export function AppView({ opened: open }: { opened: Opened }) {
             {app.name}
           </span>
         }
-        back={{ label: atom.name, onClick: () => (opened.value = null) }}
+        back={{ label: atom.name, onClick: closeStep }}
       />
       <p class="band-note">{`${app.scope} ${app.version} · in “${atom.name}” · Atom never asks you to sign in inside an app`}</p>
       <iframe ref={iframe} class="app-frame" sandbox="allow-scripts allow-downloads" title={`${app.name}: ${atom.name}`} referrerpolicy="no-referrer" />

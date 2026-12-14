@@ -3,6 +3,7 @@
 // the app that is open, else the place chosen.
 
 import mark from "../../../assets/atom-mark.svg";
+import { go as goTo } from "../address";
 import { signOut, start } from "../session";
 import { asking, me, opened, place, type PlaceId } from "../state";
 import { Avatar, AtomsIcon, Button, HomeIcon, PersonIcon, SideBar, TabBar, type Place } from "../ui/components";
@@ -15,10 +16,7 @@ import { SignIn } from "./sign-in";
 import { You } from "./you";
 import "./shell.css";
 
-const go = (to: PlaceId) => () => {
-  place.value = to;
-  opened.value = null;
-};
+const go = (to: PlaceId) => () => goTo(to === "atoms" ? { place: "atoms", id: null } : { place: to });
 
 export function Shell() {
   if (me.value === null) return <SignIn signedIn={start} />;

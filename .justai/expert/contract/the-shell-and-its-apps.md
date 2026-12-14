@@ -203,7 +203,8 @@ atom `frame/<digest>` beside it), `consent.ts` and `mine.ts` (consents and choic
 `frames.ts` and `frame-script.ts` (the frame page, its script and the app's files).
 `src/shell/`, on Preact and its signals: the page (`index.html`), `main.tsx` (renders the
 shell), `session.ts` (who is signed in, signing out), `api.ts` (the API, with the guard),
-`state.ts` (what the shell shows, as signals), `opening.ts` (opening an atom in an app),
+`state.ts` (what the shell shows, as signals), `address.ts` (a view's address and the
+browser's history: SC1 to SC3 in `the-shell-screens.md`), `opening.ts` (opening an atom in an app),
 `words.ts` (a sentence for every failure, UX6), `ui/` (the design system: `tokens.css`,
 `base.css`, `components.tsx`, `layout.ts`), and a module for each view under `views/` with
 its stylesheet beside it (`shell` the frame, `sign-in`, `home`, `atoms`, `inspector`,

@@ -1,6 +1,7 @@
 // SH10, SH13: opening an atom in an app. Where consent is needed, the shell asks it in a sheet
 // of its own (views/consent.tsx), never in the app's frame.
 
+import { go, here } from "./address";
 import { api } from "./api";
 import { asking, opened, way, type App, type AtomSeen } from "./state";
 import { said } from "./words";
@@ -10,6 +11,8 @@ export async function openIn(app: App, atom: AtomSeen, consent?: string): Promis
   const answer = await api(`/api/v1/apps/${encodeURIComponent(app.id)}/open`, { method: "POST", body: consent === undefined ? { atom: atom.id } : { atom: atom.id, consent } });
   if (answer.ok) {
     opened.value = { app, atom, ...answer.data };
+    // SC1: the app is a step of the history at the atom's address: back closes it.
+    go(here(), { app: true });
     return null;
   }
   if (answer.data?.error === "app.unconsented") {

@@ -78,6 +78,9 @@ export const SAID: Record<string, string> = {
   "server.failed": "Something went wrong in Atom. Try again; if it goes on, look at Atom's log.",
 };
 
+/** SC2: what Atoms says where a link led to an atom that is not there, or that one may not see: the same words for both. */
+export const LINK_GONE = "What that link led to is not here, or you may not see it.";
+
 /** What the shell says of a failure: its sentence, or a sentence that something went wrong. */
 export function said(name: string | undefined): string {
   return (name !== undefined && Object.hasOwn(SAID, name) && SAID[name]) || "Something went wrong. Try again.";

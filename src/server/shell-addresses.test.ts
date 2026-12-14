@@ -1,0 +1,218 @@
+// SC1 to SC3 (the-shell-screens.md): the shell's addresses, in a Chrome with no window. A view
+// has an address; going writes it into the history, and back, forward, a reload and a link show
+// the view it says, asked anew; signing in keeps it. In CI the browser must be there; elsewhere,
+// without one, the test says so and is skipped.
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import type { Id } from "../../contract/model";
+import type { Asker } from "./asker";
+import { askerOf } from "./signin/who";
+import { archive } from "./registry/files/testing";
+import type { Log } from "./serve";
+import { readSettings } from "./settings";
+import { start, type Started } from "./start";
+import { chromeOf, openChrome, type Page } from "./testing/chrome";
+import { LINK_GONE } from "../shell/words";
+
+const chrome = chromeOf();
+if (chrome === null && process.env.CI) throw new Error("SC1: CI has no Chrome to check the shell's addresses with");
+const lines: string[] = [];
+const log: Log = { info: line => lines.push(line), error: line => lines.push(line) };
+const ADMIN = { name: "admin@atom.test", password: "the administrator's own password" };
+const ENTRY = "dist/app/esm/index.js";
+const MODULE = "export function createApp({ container }) { return { run(props) { container.textContent = props.atom.id; return { dispose() {} }; } }; }\n";
+
+let atom: Started | undefined;
+let page: Page | undefined;
+let origin: string;
+/** The atoms of the tests: a way of folders down from root's own directory, and a reader. */
+const ids: Record<string, Id> = {};
+
+/**
+ * Who asks: a request of the test says so; a page is the guest where it set `as=guest`, the
+ * reader where it set `as=reader`, else the root in a session; a real token (an app's) is
+ * asked as Atom asks it.
+ */
+const tested = (req: Request): Asker => {
+  if (req.headers.get("authorization") !== null) return askerOf(atom!.gate, req);
+  const as = req.headers.get("x-test-as");
+  if (as !== null) return { user: as, how: "token" };
+  const cookie = req.headers.get("cookie") ?? "";
+  if (cookie.includes("as=guest")) return { user: atom!.kernel.byUrn("user/guest")!.id, how: "guest" };
+  if (cookie.includes("as=reader")) return { user: ids.reader!, how: "session", session: "r-session" };
+  return { user: atom!.kernel.byUrn("user/root")!.id, how: "session", session: "a-session" };
+};
+
+async function ask(method: string, path: string, body?: unknown, as = atom!.kernel.byUrn("user/root")!.id): Promise<{ status: number; body: any }> {
+  const raw = body instanceof Uint8Array;
+  const headers: Record<string, string> = { host: `localhost:${atom!.port}`, "x-test-as": as };
+  if (body !== undefined && !raw) headers["content-type"] = "application/json";
+  const answer = await fetch(`http://127.0.0.1:${atom!.port}${path}`, { method, headers, body: body === undefined ? undefined : raw ? (body as never) : JSON.stringify(body) });
+  const text = await answer.text();
+  return { status: answer.status, body: text === "" ? null : JSON.parse(text) };
+}
+
+const at = () => page!.evaluate<string>("location.pathname");
+const crumbs = () => page!.evaluate<string>(`document.querySelector(".crumbs")?.textContent ?? ""`);
+const atomsOf = (...names: string[]) => ["Atoms", ...names].join(" › ");
+const named = (id: Id) => atom!.kernel.get(id)!.name;
+
+beforeAll(async () => {
+  if (chrome === null) return;
+  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log, { askedBy: tested, askedOnHost: tested });
+  origin = `http://localhost:${atom.port}`;
+  const kernel = atom.kernel;
+  // An administrator who signs in with a password (SC3).
+  const code = lines.findLast(line => line.startsWith("the setup code: "))!.slice("the setup code: ".length);
+  expect((await fetch(`${origin}/api/v1/setup`, { method: "POST", headers: { "content-type": "application/json", origin }, body: JSON.stringify({ code, ...ADMIN }) })).status).toBe(201);
+  ids.reader = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: "reader@atom.test", type: "atom.user" } }).id;
+  // A way down: root's directory › projects › 2026 › notes.
+  const mine = kernel.child(kernel.byUrn("userdirs")!.id, kernel.byUrn("user/root")!.id)!.id;
+  ids.projects = kernel.create({ parent_id: mine, doc: { name: "projects", type: "atom.folder" } }).id;
+  ids.year = kernel.create({ parent_id: ids.projects, doc: { name: "2026", type: "atom.folder" } }).id;
+  ids.notes = kernel.create({ parent_id: ids.year, doc: { name: "notes", type: "atom.folder" } }).id;
+  // An app that opens folders, let by the root.
+  const sent = archive([{ path: `package/${ENTRY}`, content: MODULE }]);
+  expect((await ask("PUT", `/api/v1/registry/@sc1/viewer/files/${sent.digest}`, sent.bytes)).status).toBeLessThan(202);
+  expect((await ask("PUT", "/api/v1/registry/@sc1/viewer/1.0.0", { kind: "fnet.flow", doc: { app: { entry: ENTRY, opens: ["atom.folder"], asks: ["atom.get"] } }, files: { build: sent.digest } })).status).toBe(201);
+  expect((await ask("PUT", "/api/v1/registry/@sc1/viewer/1.0.0/app", { app: true, opens: ["atom.folder"], grants: ["atom.get"] })).status).toBe(200);
+  page = await openChrome(chrome);
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+}, 30_000);
+
+afterAll(async () => {
+  try {
+    await page?.close();
+  } finally {
+    await atom?.stop();
+  }
+});
+
+/** As whom the page asks from now on. */
+const as = (who: "guest" | "reader" | "root") => page!.evaluate(who === "root" ? `document.cookie = "as=; max-age=0; path=/"` : `document.cookie = "as=${who}; path=/"`);
+
+describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
+  test("SC1 SC3 an address opened by who has not signed in is the view shown once they sign in", async () => {
+    const way = atom!.kernel.get(ids.notes!)!.path;
+    await page!.go(origin);
+    await as("guest");
+    await page!.go(`${origin}/atoms/${ids.notes}`);
+    expect(await page!.until(`document.querySelector(".sign-in")`)).toBe(true);
+    expect(await at()).toBe(`/atoms/${ids.notes}`);
+    // Signed in, by the form: the view the address says.
+    await as("root");
+    await page!.evaluate(`(() => {
+      const form = document.querySelector(".sign-in form");
+      form.querySelector('input[name="name"]').value = ${JSON.stringify(ADMIN.name)};
+      form.querySelector('input[name="password"]').value = ${JSON.stringify(ADMIN.password)};
+      form.requestSubmit();
+    })()`);
+    expect(await page!.until(`document.querySelector(".crumbs")?.textContent === ${JSON.stringify(atomsOf(...way.map(named)))}`)).toBe(true);
+    expect(await at()).toBe(`/atoms/${ids.notes}`);
+  });
+
+  test("SC1 going writes its address into the history; back and forward show the view theirs says; a path of no view is Home at /", async () => {
+    const [first, second] = atom!.kernel.get(ids.notes!)!.path;
+    await as("root");
+    await page!.go(`${origin}/atoms`);
+    expect(await page!.until(`document.querySelector(".atoms-columns")`)).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith(${JSON.stringify(named(first!))}))`)).toBe(true);
+    expect(await page!.press(named(first!))).toBe(true);
+    expect(await page!.until(`location.pathname === "/atoms/${first}"`)).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith(${JSON.stringify(named(second!))}))`)).toBe(true);
+    expect(await page!.press(named(second!))).toBe(true);
+    expect(await page!.until(`location.pathname === "/atoms/${second}"`)).toBe(true);
+    expect(await crumbs()).toBe(atomsOf(named(first!), named(second!)));
+    // Back, back: the way shortens; forward, forward: it comes again.
+    await page!.evaluate("history.back()");
+    expect(await page!.until(`location.pathname === "/atoms/${first}" && document.querySelector(".crumbs")?.textContent === ${JSON.stringify(atomsOf(named(first!)))}`)).toBe(true);
+    await page!.evaluate("history.back()");
+    expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".crumbs")?.textContent === "Atoms"`)).toBe(true);
+    await page!.evaluate("history.forward()");
+    await page!.until(`location.pathname === "/atoms/${first}"`);
+    await page!.evaluate("history.forward()");
+    expect(await page!.until(`location.pathname === "/atoms/${second}" && document.querySelector(".crumbs")?.textContent === ${JSON.stringify(atomsOf(named(first!), named(second!)))}`)).toBe(true);
+    // Another place is another step; back comes to the atom again.
+    expect(await page!.press("Home")).toBe(true);
+    expect(await page!.until(`location.pathname === "/" && document.querySelector(".home")`)).toBe(true);
+    await page!.evaluate("history.back()");
+    expect(await page!.until(`location.pathname === "/atoms/${second}" && document.querySelector(".atoms-columns")`)).toBe(true);
+    // A path of no view: Home, at /.
+    for (const path of ["/nowhere", "/atoms/a/b", "/files", "/sites/x/y"]) {
+      await page!.go(`${origin}${path}`);
+      expect([path, await page!.until(`document.querySelector(".home") && location.pathname === "/"`)]).toEqual([path, true]);
+    }
+    // You, on a wide screen, is at the foot of the side bar: /you shows Home there.
+    await page!.go(`${origin}/you`);
+    expect(await page!.until(`document.querySelector(".home") && location.pathname === "/you"`)).toBe(true);
+  });
+
+  test("SC2 a view opened from a link asks anew; an atom not there and one not to be seen are said in the same words", async () => {
+    await as("root");
+    const way = atom!.kernel.get(ids.notes!)!.path;
+    await page!.go(`${origin}/atoms/${ids.notes}`);
+    expect(await page!.until(`document.querySelector(".crumbs")?.textContent === ${JSON.stringify(atomsOf(...way.map(named)))}`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "notes"`)).toBe(true);
+    const gone = async () => {
+      expect(await page!.until(`document.querySelector(".atoms-notice")`)).toBe(true);
+      return [await page!.evaluate<string>(`document.querySelector(".atoms-notice").textContent`), await at(), await crumbs()];
+    };
+    // Not there.
+    await page!.go(`${origin}/atoms/${"0".repeat(26)}`);
+    const nowhere = await gone();
+    expect(nowhere).toEqual([LINK_GONE, "/atoms", "Atoms"]);
+    // There, and not to be seen by the reader: the same.
+    expect((await ask("GET", `/api/v1/atoms/${ids.projects}`, undefined, ids.reader)).status).toBe(404);
+    await as("reader");
+    await page!.go(`${origin}/atoms/${ids.projects}`);
+    expect(await gone()).toEqual(nowhere);
+    // Going on, the words go.
+    expect(await page!.press("Home")).toBe(true);
+    expect(await page!.until(`!document.querySelector(".atoms-notice") && document.querySelector(".home")`)).toBe(true);
+  });
+
+  test("SC3 signing out shows the way to sign in at /", async () => {
+    await as("root");
+    await page!.go(`${origin}/atoms/${ids.notes}`);
+    expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "notes"`)).toBe(true);
+    expect(await page!.press("Sign out")).toBe(true);
+    expect(await page!.until(`document.querySelector(".sign-in") && location.pathname === "/"`)).toBe(true);
+  });
+
+  test("SC1 on a phone, an atom's inspector over what is below it, and an app open on an atom, are steps of the history at its address", async () => {
+    await page!.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    try {
+      await as("root");
+      await page!.go(`${origin}/atoms/${ids.year}`);
+      expect(await page!.until(`[...document.querySelectorAll(".atoms-stack button")].some(b => b.textContent.trim().startsWith("notes"))`)).toBe(true);
+      // ⓘ: the inspector, a step at the same address; back shows what is below it again.
+      expect(await page!.press("About 2026")).toBe(true);
+      expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "2026"`)).toBe(true);
+      expect(await at()).toBe(`/atoms/${ids.year}`);
+      await page!.evaluate("history.back()");
+      expect(await page!.until(`!document.querySelector(".inspector") && [...document.querySelectorAll(".atoms-stack button")].some(b => b.textContent.trim().startsWith("notes"))`)).toBe(true);
+      expect(await at()).toBe(`/atoms/${ids.year}`);
+      // An app: a step at the atom's address; back closes it.
+      expect(await page!.press("notes")).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms/${ids.notes}" && document.querySelector(".inspector-name")?.textContent === "notes"`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Open in viewer")`)).toBe(true);
+      expect(await page!.press("Open in viewer")).toBe(true);
+      if (await page!.until(`document.querySelector(".app-view") || document.querySelector(".consent-actions")`)) {
+        if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-actions")`)) expect(await page!.press("Allow")).toBe(true);
+      }
+      expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
+      expect(await at()).toBe(`/atoms/${ids.notes}`);
+      await page!.evaluate("history.back()");
+      expect(await page!.until(`!document.querySelector(".app-view") && document.querySelector(".inspector-name")?.textContent === "notes"`)).toBe(true);
+      expect(await at()).toBe(`/atoms/${ids.notes}`);
+      // Its way back, at the top left, goes up a level.
+      expect(await page!.press("Back to 2026")).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms/${ids.year}"`)).toBe(true);
+      // You is a place of a phone.
+      await page!.go(`${origin}/you`);
+      expect(await page!.until(`document.querySelector(".you") && location.pathname === "/you"`)).toBe(true);
+    } finally {
+      await page!.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    }
+  });
+});

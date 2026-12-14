@@ -5,8 +5,9 @@
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
+import { closeStep, go } from "../address";
 import { api } from "../api";
-import { inspecting, way, type AtomSeen } from "../state";
+import { inspecting, notice, seeking, way, type AtomSeen } from "../state";
 import { Empty, IconButton, InfoIcon, List, Row, TopBar, Waiting } from "../ui/components";
 import { columns } from "../ui/layout";
 import { said } from "../words";
@@ -32,14 +33,24 @@ function useChildren(parent: string | null): Listed {
   return listed;
 }
 
-/** Chooses `atom` at `depth` of the way: what was after it goes. */
+/** Chooses `atom` at `depth` of the way: what was after it goes, and its address is gone to (SC1). */
 function choose(depth: number, atom: AtomSeen): void {
   way.value = [...way.value.slice(0, depth), atom];
-  inspecting.value = false;
+  go({ place: "atoms", id: atom.id });
 }
 
 export function Atoms() {
+  if (seeking.value) return <Waiting />;
   return columns.value ? <Columns /> : <Stack />;
+}
+
+/** SC2: what a link led to and is not there is said above the roots. */
+function Notice() {
+  return notice.value === null ? null : (
+    <p class="atoms-notice" role="status">
+      {notice.value}
+    </p>
+  );
 }
 
 /** A wide screen: a column for each atom on the way, and the inspector of the last. */
@@ -49,6 +60,7 @@ function Columns() {
   return (
     <>
       <TopBar title={<span class="crumbs">{["Atoms", ...path.map(atom => atom.name)].join(" › ")}</span>} />
+      <Notice />
       <div class="atoms-columns">
         <div class="columns">
           <Column parent={null} depth={0} />
@@ -86,11 +98,8 @@ function Stack() {
       : {
           label: path.at(-2)?.name ?? "Atoms",
           onClick: () => {
-            if (inspecting.value && listed !== null && "atoms" in listed && listed.atoms.length > 0) inspecting.value = false;
-            else {
-              way.value = path.slice(0, -1);
-              inspecting.value = false;
-            }
+            if (inspecting.value && listed !== null && "atoms" in listed && listed.atoms.length > 0) closeStep();
+            else go({ place: "atoms", id: path.at(-2)?.id ?? null });
           },
         };
   // An atom with nothing below it is seen by its inspector.
@@ -102,12 +111,13 @@ function Stack() {
         back={back}
         actions={
           here !== undefined && !showInspector ? (
-            <IconButton label={`About ${here.name}`} onClick={() => (inspecting.value = true)}>
+            <IconButton label={`About ${here.name}`} onClick={() => go({ place: "atoms", id: here.id }, { about: true })}>
               <InfoIcon />
             </IconButton>
           ) : null
         }
       />
+      <Notice />
       <div class="atoms-stack">
         {showInspector ? <Inspector key={here.id} atom={here} /> : <Children listed={listed} label={here?.name ?? "Atoms"} render={atom => <Row key={atom.id} title={atom.name} detail={atom.type} chevron onClick={() => choose(path.length, atom)} />} />}
       </div>

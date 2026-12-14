@@ -105,11 +105,7 @@ async function tabbing(count: number): Promise<{ reached: number; unshown: strin
   return { reached: seen.size, unshown };
 }
 
-/** Waits until `expression` is true in the page, for at most five seconds; whether it became true. */
-async function until(expression: string): Promise<boolean> {
-  for (const end = Date.now() + 5_000; Date.now() < end; await Bun.sleep(25)) if (await page.evaluate<boolean>(`!!(${expression})`)) return true;
-  return false;
-}
+const until = (expression: string) => page.until(expression);
 
 /** Waits until nothing in the shell is waiting (UX5's Waiting is shown after 100 ms). */
 const settled = () => until(`!document.querySelector(".waiting")`);
@@ -122,8 +118,7 @@ async function look(name: string, size: (typeof SIZES)[number], scheme: string):
   return measured;
 }
 
-/** Clicks the first control whose name begins with `text`. */
-const press = (text: string) => page.evaluate<boolean>(`(() => { const el = [...document.querySelectorAll("button")].find(b => ((b.getAttribute("aria-label") || b.textContent || "").trim()).startsWith(${JSON.stringify(text)})); if (!el) return false; el.click(); return true; })()`);
+const press = (text: string) => page.press(text);
 
 beforeAll(async () => {
   if (chrome === null) return;

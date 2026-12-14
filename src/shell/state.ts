@@ -38,6 +38,10 @@ export const place = signal<PlaceId>("home");
 export const way = signal<AtomSeen[]>([]);
 /** On a phone, whether the last atom of the way is shown as its inspector rather than its children. */
 export const inspecting = signal(false);
+/** Atoms is finding the way to an atom an address names (SC2). */
+export const seeking = signal(false);
+/** What a view says of the address it was opened at: a link to what is not there (SC2). */
+export const notice = signal<string | null>(null);
 /** The app an atom is open in. */
 export const opened = signal<Opened | null>(null);
 /** A consent the shell asks for, in a sheet (SH13). */
@@ -51,4 +55,6 @@ export function forget(): void {
   inspecting.value = false;
   opened.value = null;
   asking.value = null;
+  seeking.value = false;
+  notice.value = null;
 }

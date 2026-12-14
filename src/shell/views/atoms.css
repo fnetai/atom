@@ -28,3 +28,11 @@
   background: var(--ground);
   overflow-y: auto;
 }
+.atoms-notice {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  font-size: var(--text-small);
+  color: var(--ink);
+  background: var(--pane);
+  border-bottom: var(--hairline) solid var(--line);
+}
