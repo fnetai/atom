@@ -95,10 +95,15 @@ export function List({ label, children }: { label: string; children: ComponentCh
 }
 
 /** A row of a list: at least 44 high, the whole row pressed (UX3). */
-export function Row({ title, detail, chevron, state, onClick }: { title: string; detail?: string; chevron?: boolean; state?: "on" | "focus"; onClick: () => void }) {
+/**
+ * A row of a list: the sign of its kind, its name and, under it, what a person reads of it
+ * (UX10); a chevron where it opens a list. The rows of one list are of one height.
+ */
+export function Row({ title, detail, chevron, state, kind, onClick }: { title: string; detail?: string; chevron?: boolean; state?: "on" | "focus"; kind?: "folder" | "document"; onClick: () => void }) {
   return (
     <li class="row-item">
       <button class={`row${state ? ` ${state}` : ""}`} type="button" onClick={onClick} aria-current={state === "focus" ? "true" : undefined}>
+        {kind === "folder" ? <FolderIcon /> : kind === "document" ? <DocumentIcon /> : null}
         <span class="row-text">
           <span class="row-title">{title}</span>
           {detail ? <span class="row-detail">{detail}</span> : null}
@@ -236,6 +241,22 @@ export function PersonIcon() {
     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
       <circle cx="12" cy="8.5" r="3.5" fill="none" stroke="currentColor" stroke-width="1.75" />
       <path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
+    </svg>
+  );
+}
+
+export function FolderIcon() {
+  return (
+    <svg class="icon kind" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.4l2 2h8.6A1.5 1.5 0 0 1 21 9.5v8A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
+    </svg>
+  );
+}
+
+export function DocumentIcon() {
+  return (
+    <svg class="icon kind" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M7 3.5h6.5L18 8v11a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 19V5a1.5 1.5 0 0 1 1-1.5z M13.5 3.5V8H18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
     </svg>
   );
 }

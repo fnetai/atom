@@ -2,7 +2,16 @@
 
 import { showAddress } from "./address";
 import { api, keepGuard } from "./api";
-import { forget, me } from "./state";
+import { levels } from "./first-level";
+import { forgetNames } from "./names";
+import { forget as forgetState, me } from "./state";
+
+/** Forgets all of who was signed in, what was asked for them among it. */
+function forget(): void {
+  forgetState();
+  forgetNames();
+  levels.value = null;
+}
 
 /**
  * Who is signed in, asked of Atom: another user than the one drawn for keeps nothing of the one
@@ -17,7 +26,7 @@ export async function start(): Promise<void> {
   }
   if (me.value !== null && me.value.id !== answer.data.user.id) forget();
   keepGuard(answer.data.guard ?? null);
-  me.value = answer.data.user;
+  me.value = { ...answer.data.user, directory: answer.data.directory ?? null };
   await showAddress();
 }
 

@@ -8,6 +8,10 @@ export interface AtomSeen {
   id: string;
   name: string;
   type: string;
+  /** Where the API says them: an atom listed and not got (W7) has none of these. */
+  urn?: string | null;
+  parent_id?: string | null;
+  path?: string[];
   doc?: Record<string, unknown>;
   updated_at?: string;
 }
@@ -30,8 +34,8 @@ export interface Opened {
 
 export type PlaceId = "home" | "atoms" | "sites" | "you";
 
-/** Who signed in: null before, and after signing out. */
-export const me = signal<{ id: string; name: string } | null>(null);
+/** Who signed in, with their own directory (W15): null before, and after signing out. */
+export const me = signal<{ id: string; name: string; directory: string | null } | null>(null);
 /** The place shown. */
 export const place = signal<PlaceId>("home");
 /** The way through Atoms: each atom chosen from the roots down. */
@@ -44,6 +48,8 @@ export const inspecting = signal(false);
 export const seeking = signal(false);
 /** What a view says of the address it was opened at: a link to what is not there (SC2), or that Atom could not be reached. */
 export const notice = signal<{ text: string; tone: "info" | "failure" } | null>(null);
+/** How many times a person asked to try again: a list asks anew each time (UX5). */
+export const tries = signal(0);
 /** Where the view is to be scrolled once what it lists is there (UX5): null once done. */
 export const scrollTo = signal<number | null>(null);
 /** The app an atom is open in. */
