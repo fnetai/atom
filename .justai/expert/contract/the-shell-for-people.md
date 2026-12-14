@@ -9,7 +9,9 @@ tags:
   - accessibility
 
 summary: |
-  The shell is made for people, on a phone first: rules UX1 to UX8, built on Preact and its
+  The shell is made for people, on a phone first: rules UX1 to UX11 (UX9 to UX11 designed, not
+  built: Atoms opens at the person's own atoms, a row says what a person reads, a folder is a
+  list), built on Preact and its
   signals (UX5's keeping of what was typed across views is not yet checked in the browser). A
   phone shows one view at a time as a stack, with the places in a bar at the bottom; a wide
   screen shows a side bar and Atoms as columns. Text is readable without zooming (17 px on a
@@ -35,6 +37,11 @@ queries:
   - "The text in Atom is too small"
   - "Can I make the text bigger?"
   - "What are the shell's design rules?"
+  - "Where are my atoms?"
+  - "What is My Atoms?"
+  - "Why do I see system folders in Atoms?"
+  - "Why does a row show atom.folder?"
+  - "Why is my folder named with an id?"
   # Words
   - "mobile first"
   - "touch target 44"
@@ -88,13 +95,19 @@ a phone (390 × 844)                    a wide screen (1280 × 800)
 | UX5 | **A view keeps what one was doing.** Going between views, and a change of what a view shows, keep what was typed, the focus and the place scrolled to, where the view is still there; where a view waits for an answer of the API that has not come within 100 milliseconds, it shows that it waits, under its top bar; a view is never a page gone blank. Back to a list shows it where it was scrolled. A view whose request cannot reach Atom says so in a sentence, once, with a way to try again, and waits on nothing. |
 | UX6 | **The shell speaks people's words.** An id is never shown as the name of a thing that has a name, and a type's name is shown as a word where one is known (later, from a type's own label). Every failure the shell may meet (`failures.md`) has a sentence of the shell's that says what happened and what one can do; the failure's name is never all that is shown. |
 | UX7 | **The shell is made of its design system.** A colour, a size, a space, a radius and a time of motion are tokens of the design system (`ui/tokens.css`), never a number in a view: no stylesheet or module of a view but the tokens' holds a colour (`#…`, `rgb(…)`, `hsl(…)`) or a length in pixels other than 0 and 1; a control is a component of it. |
+| UX9 | **Atoms opens at what is the person's own.** `/atoms` is Atoms' first level, a list in three parts: first "My Atoms", the person's own directory (the atom under `user.directories` named by their id, which `GET /api/v1/me` says as `directory`); then each other root they may list that the store does not mark `system`, by its name; last, under the heading "System", the roots marked `system` that they may list (an administrator's: `user.directories`, `system`, `gateway`, `registry`, `triggers`). A part with nothing in it is not drawn. The way to an atom in one's own directory starts at "My Atoms": `user.directories` is not on it, and the directory is called "My Atoms" wherever the shell shows it (a crumb, a column, a way back, the page's title). A user's directory seen anywhere else is called by the name of its user, asked of the API as it is drawn, or "Someone's atoms" where that name may not be got: never by the id it is named with. |
+| UX10 | **A row says what a person reads.** A row of Atoms shows the atom's name and, under it, when it last changed, as people say it in the browser's language: the time for today, "Yesterday", the day of the week within a week, else the date (`Intl.DateTimeFormat` and `Intl.RelativeTimeFormat`); never a type's name or an id. Before the name, the sign of its kind: a folder for an atom whose type is `atom.folder`, `atom.user.directory`, or a type whose name ends in `.folder`; a document for any other. The inspector says the type as the atom's "Kind", first among its fields, and the time it changed as a row does. |
+| UX11 | **A folder is a list; a document is what it says.** Chosen, a folder shows what is in it, and, empty, says "This folder is empty." in its place; an atom of another kind shows what is in it where there is something, and its inspector where there is nothing. On a phone the ⓘ of a folder or of an atom with atoms below it shows its inspector (SC1); on a wide screen, a folder has a column of its own, empty or not, and an atom of another kind with nothing below it has none: the inspector beside it is that atom. |
 | UX8 | **The rules are checked in a browser.** A browser with no window opens each view at 390 by 844 and at 1,280 by 800, in the light and the dark: no text a person reads is under the sizes of UX2, no control under UX3's or overlapping another, no colour pair of the tokens under UX4's contrast, nothing scrolls sideways, every control is reached by the Tab key with its focus shown and has a name, and each view is drawn as a picture, written by the run beside the repository (`shell-pictures/`, not kept in it); a size between, 820 by 1,180, shows UX1's side bar with Atoms as a stack. What was typed kept across views is UX5's, to be checked once a view keeps typed text. In CI the browser is there and the test runs; on a machine without one it says so and is skipped. UX7's numbers are checked by a test that reads the shell's files. |
 
 ## What it is not
 
 | | |
 | --- | --- |
-| Human names of system atoms | Later: a `label` of an atom, or of its type, shown in its place (UX6 says where). |
+| Human names of system atoms | Later: a `label` of an atom, or of its type, shown in its place (UX6 says where). Until then, the system's roots are under "System", last, for who may list them (UX9). |
+| A person's name apart from the one they sign in with | Later: a user's display name. UX9 calls a directory by its user's name, which is the name they sign in with. |
+| Home's recent atoms, a picker of an app, how a view slides in, the source of an atom behind a disclosure | The next part of the shell's design (the design role's reading of 2026-12-14, B4, B6, B7, B9); not these rules. |
+| A kind other than a folder and a document | Later, from a type's own label and sign (UX6): an app, a person, a site. |
 | A native app | The shell is a page, installable as one (a web manifest) when it comes. |
 | Gestures beyond the browser's | A swipe back is the browser's own; the shell adds none of its own yet. |
 
@@ -105,6 +118,8 @@ a phone (390 × 844)                    a wide screen (1280 × 800)
 | `CLAUDE.md`, `README.md`, `how-is-atom-built.md` | the server runs on Bun's own parts and has no dependency; the shell bundles Preact and its signals, kept in `devDependencies` (the two named at exact versions, all three held by `bun.lock`) and taken into the program when it is built; running Atom from its code now needs `bun install` (the shell is built from them when Atom starts) |
 | `the-shell-and-its-apps.md` | its decision row: the shell on Preact, not a JSX of Atom's own; Files named Atoms, there and in `where-is-atom-today.md`, `how-do-i-start-atom.md` and `README.md`, with the code |
 | SH4 | what Home needs stays within 150 KiB with Preact in it |
+| SC1, SC2 (`the-shell-screens.md`) | `/atoms` is Atoms' first level (UX9), not the roots as the store has them; an atom a link led to that is not there shows that first level, saying so |
+| W15 (`the-api.md`) | `GET /api/v1/me` says `directory`, the id of the user's own directory, or null where they have none (the guest) |
 | SH3 | unchanged: a view styles by classes of the design system; a style Preact sets goes through the browser's CSSOM, which `style-src 'self'` lets, never as markup |
 
 ## How it is done
@@ -140,6 +155,21 @@ stylesheet about 54 KB (the script 15 KB compressed), Preact and its signals abo
 
 The views: signed out, Home, Atoms, an atom (the `system` folder: its children, and on a wide
 screen its inspector), and on a phone, You.
+
+## Where UX9 to UX11 are to be tested
+
+`src/server/signin.test.ts` (W15): `directory` for a user made by the API and for the root,
+null for the guest, the same with a token bound to other atoms. A new
+`src/server/shell-places.test.ts`, in a Chrome with no window, with an administrator and a
+user who may list no root: Atoms' first level for each (My Atoms alone for the user; My Atoms,
+then System and its five roots for the administrator), the way into one's own directory
+starting at My Atoms in the crumbs, the stack's way back and the page's title, another's
+directory called by its user's name under System; a row's second line a time or a date, and
+no row, crumb or title holding a type's name or the id of a user's directory; the folder and
+document signs; an empty folder saying it is empty, on a phone and in a column, and a
+document with nothing below it shown by its inspector with no column; the inspector's Kind.
+`shell-people.test.ts` draws Atoms' first level and My Atoms at its three sizes, and
+`atom-design-director` reads the pictures with Turkish and long names.
 
 ## How it was first planned to be tested
 
