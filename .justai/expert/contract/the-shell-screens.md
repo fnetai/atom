@@ -7,14 +7,15 @@ tags:
   - search
 
 summary: |
-  The second part of step 7's shell, designed, not built: the shell's addresses (a view
+  The second part of step 7's shell: the shell's addresses (a view
   has an address, so that back, forward, a reload and a link show it again), Sites (the
   hosts and addresses Atom serves, and what each serves now), and ⌘K (one box that finds a
   place, an app or an atom by its name). Finding an atom by its name is new to the API and
   the kernel: `POST /api/v1/search` and `findAs`, over an index of names the store keeps
   (formats 4 to 6), outside the secret folders, and it shows only what the one who asks may see.
   Rules SC1 to SC13: the request, the index of names and the kernel's `findAs` (SC8 to SC13)
-  are built; the addresses, Sites and ⌘K are designed, not built. What waits for a person
+  and the addresses (SC1 to SC3, but `/sites`, which comes with Sites) are built; Sites and
+  ⌘K are designed, not built. What waits for a person
   is to be designed with the Flownet CLI, and is not here: only its direction is agreed.
 
 queries:
@@ -97,8 +98,8 @@ https://atom.example.com/sites/<host id>      Sites, that host open
 
 | Rule | |
 | --- | --- |
-| SC1 | **The shell's address says what it shows.** `/` is Home; `/atoms` is Atoms at the roots; `/atoms/<id>` is Atoms with that atom chosen, its way from a root drawn (as columns on a wide screen, as a stack on a phone: UX1 in `the-shell-for-people.md`) and the atom in the inspector; `/sites` is Sites; `/sites/<id>` is Sites with that host open. An address says ids, never names. Going to another view writes its address into the browser's history; back and forward show the view their address says. A path that is none of these shows Home, and its address becomes `/`. |
-| SC2 | **What an address shows is asked anew.** Reloaded or opened from a link, a view asks the API for what it shows. An atom of `/atoms/<id>` that the one who signed in may not see, or that is not there, shows Atoms at the roots, saying that what the link led to is not there: the same words for both. One that is there is drawn with each atom above it, asked one by one from the root, as Atoms is drawn. |
+| SC1 | **The shell's address says what it shows.** `/` is Home; `/atoms` is Atoms at the roots; `/atoms/<id>` is Atoms with that atom chosen, its way from a root drawn (as columns on a wide screen, as a stack on a phone: UX1 in `the-shell-for-people.md`) and the atom in the inspector; `/sites` and `/sites/<id>` are Sites, and Sites with that host open, once Sites is built (SC4, SC5); until then they are paths of no view; `/you` is You, a place of a phone (a wide screen, which keeps who signed in at the foot of its side bar, shows Home there). An address says ids, never names. Going to another view writes its address into the browser's history; back and forward show the view their address says. An atom opened in an app, and on a phone the inspector of an atom that has atoms below it, keep the atom's address and are each a step of the history: back, or the shell's own way back, closes them; going up a stack by its way back takes the step the browser's back would, and never adds one; and forward or a reload shows them again (the app asked for anew, and the atom opened in it where it still opens it). A path that is none of these shows Home, and its address becomes `/`. |
+| SC2 | **What an address shows is asked anew.** Reloaded or opened from a link, a view asks the API for what it shows. An atom of `/atoms/<id>` that the one who signed in may not see, or that is not there, shows Atoms at the roots, saying that what the link led to is not there: the same words for both. One that is there is drawn with each atom above it, each asked of the API, as Atoms is drawn. Where Atom cannot be reached, the view says so (not that the link led nowhere), keeps the address, and waits on nothing. An atom with one above it that the one who signed in may not get is not there to them, as a search does not find it (SC10). |
 | SC3 | **Signing in keeps the address.** Who opens an address and is asked to sign in sees, once signed in, the view the address says. Signing out shows the way to sign in at `/`, and nothing of the view before is kept (as the shell forgets who signed out). |
 
 ### Sites
@@ -172,8 +173,9 @@ see one in ten.
 
 ## Where it is tested, as far as it is built
 
-The kernel's part (SC9 to SC13) and the request (SC8, `src/server/search/`) are built; the
-shell's addresses, Sites and ⌘K are to come.
+The kernel's part (SC9 to SC13), the request (SC8, `src/server/search/`) and the shell's
+addresses (SC1 to SC3, `src/shell/address.ts`) are built; `/sites` and `/sites/<id>` come with
+Sites (SC4, SC5), and until then are paths of no view; ⌘K is to come.
 
 | Rule | The test shows |
 | --- | --- |
@@ -183,16 +185,13 @@ shell's addresses, Sites and ⌘K are to come.
 | SC8 | `src/server/search.test.ts`: a session with its guard and a token of the user's that names `atom.get` and no atoms search; the guest, a token that names atoms and one without `atom.get` are `403 permission.denied`; a token that does not name `system.get` finds no system atom; `request.forged` without the guard; each atom with its way by ids and by names; `no-store`; the shapes of the body refused; `413` past 64 KiB; `405` for another method; a token without `system.get` finds no atom whose way goes through a system atom, and none is counted; with it, the way's names; a secret folder's atom put into the index by hand is not answered |
 | SC12 | a rename, a move and a remove followed, the three tables emptied of what went; a move into or out of a folder kept out refused; a urn that names such a folder taking what is below it out of the index and back; an Atom that opened the store with another list writing by the store's list; a part of a transaction that is undone leaving nothing in the index |
 | SC13 | the stores of formats 3, 4 and 5 (`fixtures/`) brought to the current format with their copies, its index built without what lies in `sessions`, and built anew for another list; opened without a list, the store's own; `store.unsupported` with the probe made to fail, no file made |
+| SC1 | `src/server/shell.test.ts`: the page answered at `/`, `/atoms`, `/atoms/<id>`, `/sites`, `/sites/<id>` and `/you`. `src/server/shell-addresses.test.ts`, in a Chrome with no window: an atom chosen and another below it write their addresses; back twice and forward twice show the way their addresses say; Home is a step, and back comes to the atom again; `/nowhere`, `/atoms/a/b`, `/files`, `/sites` (until Sites is built) and `/sites/x/y` show Home at `/`; `/you` shows Home on a wide screen and You on a phone; on a phone, the inspector asked of an atom with atoms below it, and an app opened on an atom, keep its address: the browser's back and the shell's own way back each close them, and forward shows them again (the app opened anew); the stack's way back goes up without the history growing, taking the step back (the browser's back from there leaves the atom above), and forward comes down again; on a wide screen, an app opened on an atom keeps its address and is open again after a reload; the way back of a stack goes up |
+| SC2 | `src/server/shell-addresses.test.ts`: an atom four deep opened from its address drawn with each atom above it and in the inspector; an id that is nothing, an atom there that the one signed in may not get (`404` to them), and one they may get under one they may not, show Atoms at the roots at `/atoms` with the same words; the words go with the next view; offline, a link says Atom cannot be reached and keeps its address |
+| SC3 | `src/server/shell-addresses.test.ts`: an address opened as the guest shows the way to sign in and keeps the address; signed in with the form, the view it says; signing out shows the way to sign in at `/`, and another who signs in next in the same tab is shown nothing of the way before: an atom of it they may not get, gone to without a reload, is not there to them |
 
 ## Where the rest is to be tested
 
-`src/server/search.test.ts` (SC8 to SC11, with a user who may see some of a store and not
-the rest, the guest and an app's token refused, and a new store's sessions, tokens and runs
-not in the index), the kernel's tests for `findAs`, the index
-and the upgrade (SC12, SC13, ST5, ST7; its plan test takes the FTS5 table's own scan; `store.unsupported`
-with the probe made to fail), `src/server/shell.test.ts`
-for the addresses the page answers (SC1), and the shell in a browser with no window (SC1
-to SC7), as the first part was tried.
+The shell in a browser with no window, for Sites and ⌘K (SC4 to SC7), as the addresses are.
 
 ## Related
 

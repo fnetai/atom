@@ -41,10 +41,6 @@
   border-radius: var(--radius);
   background: var(--pane);
 }
-.inspector-failure {
-  color: var(--danger);
-  font-size: var(--text-small);
-}
 .segments {
   display: flex;
   padding: var(--space-1);

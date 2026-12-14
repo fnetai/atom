@@ -29,6 +29,12 @@ export interface Page {
   evaluate<T = unknown>(expression: string): Promise<T>;
   /** Goes to an address and waits until the page has loaded. */
   go(url: string): Promise<void>;
+  /** Loads the page again, keeping its history, and waits until it has loaded. */
+  reload(): Promise<void>;
+  /** Waits until `expression` is true in the page, for at most five seconds; whether it became true. */
+  until(expression: string): Promise<boolean>;
+  /** Clicks the first button whose name (its label, else its text) begins with `text`; whether there was one. */
+  press(text: string): Promise<boolean>;
   close(): Promise<void>;
 }
 
@@ -122,17 +128,29 @@ export async function openChrome(chrome: string): Promise<Page> {
       );
     await send("Page.enable");
     await send("Runtime.enable");
+    const evaluate = async <T>(expression: string): Promise<T> => {
+      const answer = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+      if (answer.exceptionDetails) throw new Error(answer.exceptionDetails.exception?.description ?? answer.exceptionDetails.text);
+      return answer.result.value as T;
+    };
     return {
       send,
-      async evaluate<T>(expression: string): Promise<T> {
-        const answer = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-        if (answer.exceptionDetails) throw new Error(answer.exceptionDetails.exception?.description ?? answer.exceptionDetails.text);
-        return answer.result.value as T;
+      evaluate,
+      async until(expression: string): Promise<boolean> {
+        for (const end = Date.now() + 5_000; Date.now() < end; await Bun.sleep(25)) if (await evaluate<boolean>(`!!(${expression})`)) return true;
+        return false;
       },
+      press: (text: string) =>
+        evaluate<boolean>(`(() => { const el = [...document.querySelectorAll("button")].find(b => ((b.getAttribute("aria-label") || b.textContent || "").trim()).startsWith(${JSON.stringify(text)})); if (!el) return false; el.click(); return true; })()`),
       async go(url: string): Promise<void> {
         const done = new Promise<void>((resolve, reject) => loaded.push({ resolve, reject }));
         await send("Page.navigate", { url });
         await within(done, `loading ${url}`);
+      },
+      async reload(): Promise<void> {
+        const done = new Promise<void>((resolve, reject) => loaded.push({ resolve, reject }));
+        await send("Page.reload");
+        await within(done, "loading the page again");
       },
       async close(): Promise<void> {
         open.close();

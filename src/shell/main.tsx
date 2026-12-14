@@ -4,10 +4,12 @@
 // module of its own under views/, made of the design system under ui/.
 
 import { render } from "preact";
+import { follow } from "./address";
 import { start } from "./session";
 import { Shell } from "./views/shell";
 import "./ui/tokens.css";
 import "./ui/base.css";
 
 render(<Shell />, document.getElementById("atom")!);
+follow();
 void start();

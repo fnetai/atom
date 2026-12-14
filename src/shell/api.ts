@@ -19,7 +19,13 @@ export async function api<T = any>(path: string, { method = "GET", body }: { met
   const headers: Record<string, string> = {};
   if (body !== undefined) headers["content-type"] = "application/json";
   if (method !== "GET" && guard !== null) headers["x-atom-guard"] = guard;
-  const answer = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: "same-origin" });
+  let answer: Response;
+  try {
+    answer = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: "same-origin" });
+  } catch {
+    // UX5, UX6: Atom could not be reached: said, never waited on without end.
+    return { ok: false, status: 0, data: { error: "network.failed" } as T };
+  }
   const text = await answer.text();
   let data: T | null = null;
   try {

@@ -1,5 +1,32 @@
 .crumbs {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  overflow: hidden;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.crumb {
+  flex: none;
+  min-height: var(--touch);
+  min-width: var(--touch);
+  padding: 0 var(--space-1);
+  border: 0;
+  background: none;
+  font: inherit;
   font-weight: 500;
+  color: var(--soft);
+  cursor: pointer;
+}
+.crumb[aria-current="location"] {
+  color: var(--ink);
+}
+/* A way cut at its start fades there, so the cut reads as more before. */
+.crumbs.cut {
+  mask-image: linear-gradient(to right, transparent, black 3rem);
+}
+.crumb-gap {
+  flex: none;
   color: var(--soft);
 }
 .atoms-stack {

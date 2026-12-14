@@ -24,6 +24,9 @@
   --accent-ink: #0058b8;
   --focus: #0071e3;
   --danger: #c4261b;
+  /* A banner: something said about the view, or something that failed */
+  --notice: #e6f0fc;
+  --notice-failure: #fdecea;
   --scrim: rgb(0 0 0 / 0.32);
   --shadow: 0 0.75rem 2.5rem rgb(0 0 0 / 0.18);
 
@@ -80,6 +83,8 @@
     --accent-ink: #5aa9ff;
     --focus: #3d9bff;
     --danger: #ff6b5e;
+    --notice: #10253f;
+    --notice-failure: #3a1715;
     --scrim: rgb(0 0 0 / 0.55);
     --shadow: 0 0.75rem 2.5rem rgb(0 0 0 / 0.6);
   }
