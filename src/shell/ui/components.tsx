@@ -261,9 +261,9 @@ export function DocumentIcon() {
   );
 }
 
-export function AlertIcon() {
+export function AlertIcon({ small }: { small?: boolean } = {}) {
   return (
-    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+    <svg class={small ? "icon small" : "icon"} viewBox="0 0 24 24" aria-hidden="true">
       <path d="M12 3.5 21.5 20h-19z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" />
       <path d="M12 10v4.5M12 17.25v.25" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
     </svg>
@@ -275,6 +275,25 @@ export function InfoIcon() {
     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
       <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.75" />
       <path d="M12 11v6M12 7.5v.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+    </svg>
+  );
+}
+
+export function SitesIcon() {
+  return (
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.75" />
+      <ellipse cx="12" cy="12" rx="4" ry="9" fill="none" stroke="currentColor" stroke-width="1.75" />
+      <path d="M3.5 12h17" fill="none" stroke="currentColor" stroke-width="1.75" />
+    </svg>
+  );
+}
+
+export function ExternalIcon() {
+  return (
+    <svg class="icon small" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M14 5h5v5M19 5l-9 9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M18 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h4" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
     </svg>
   );
 }

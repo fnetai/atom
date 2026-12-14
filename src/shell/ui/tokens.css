@@ -45,6 +45,7 @@
   /* A row of a list, of two lines or one: one height in a list (UX10) */
   --row: 4.125rem;
   --row-pad: 0.75rem;
+  --icon-small: 1.125rem;
 
   /* Space and shape */
   --space-1: 0.25rem;

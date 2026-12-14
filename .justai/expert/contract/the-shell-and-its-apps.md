@@ -209,7 +209,7 @@ and `when.ts` (Atoms' first level, what an atom is called, its kind and when it 
 UX11 in `the-shell-for-people.md`), `opening.ts` (opening an atom in an app),
 `words.ts` (a sentence for every failure, UX6), `ui/` (the design system: `tokens.css`,
 `base.css`, `components.tsx`, `layout.ts`), and a module for each view under `views/` with
-its stylesheet beside it (`shell` the frame, `sign-in`, `home`, `atoms`, `inspector`,
+its stylesheet beside it (`shell` the frame, `sign-in`, `home`, `atoms`, `sites`, `inspector`,
 `consent`, `app-view`, `you`): a new view is a module there, made of `ui/`, with its
 stylesheet imported by it, drawn where `views/shell.tsx` chooses it; its own
 `tsconfig.json` says the DOM and Preact's JSX, and `bun run typecheck` checks it as a project of

@@ -8,11 +8,11 @@ import { api } from "./api";
 import { firstLevel, levels, mineOnly } from "./first-level";
 import { nameOf } from "./names";
 import { reopen } from "./opening";
-import { asking, inspecting, me, notice, opened, place, scrollTo, seeking, tries, way, type AtomSeen } from "./state";
+import { asking, inspecting, me, notice, opened, place, scrollTo, seeking, site, tries, way, type AtomSeen } from "./state";
 import { LINK_GONE, said } from "./words";
 
 /** A view an address says. */
-export type View = { place: "home" } | { place: "you" } | { place: "atoms"; id: string | null };
+export type View = { place: "home" } | { place: "you" } | { place: "atoms"; id: string | null } | { place: "sites"; id: string | null };
 
 /** What a step of the history holds beside its address. */
 export interface Step {
@@ -31,11 +31,12 @@ export function viewOf(path: string): View | null {
   const parts = path.replace(/\/+$/, "").split("/").slice(1);
   if (parts.length === 0) return { place: "home" };
   if (parts.length === 1 && parts[0] === "you") return { place: "you" };
-  if (parts[0] !== "atoms" || parts.length > 2) return null;
-  if (parts.length === 1) return { place: "atoms", id: null };
+  if ((parts[0] !== "atoms" && parts[0] !== "sites") || parts.length > 2) return null;
+  const kind = parts[0];
+  if (parts.length === 1) return { place: kind, id: null };
   try {
     const id = decodeURIComponent(parts[1]!);
-    return id === "" ? null : { place: "atoms", id };
+    return id === "" ? null : { place: kind, id };
   } catch {
     return null;
   }
@@ -45,13 +46,14 @@ export function viewOf(path: string): View | null {
 export function addressOf(view: View): string {
   if (view.place === "home") return "/";
   if (view.place === "you") return "/you";
-  if (view.id !== null && view.id === me.value?.directory && mineOnly.value) return "/atoms";
-  return view.id === null ? "/atoms" : `/atoms/${encodeURIComponent(view.id)}`;
+  if (view.place === "atoms" && view.id !== null && view.id === me.value?.directory && mineOnly.value) return "/atoms";
+  return view.id === null ? `/${view.place}` : `/${view.place}/${encodeURIComponent(view.id)}`;
 }
 
 /** The view shown now. */
 export function here(): View {
   if (place.value === "atoms") return { place: "atoms", id: way.value.at(-1)?.id ?? null };
+  if (place.value === "sites") return { place: "sites", id: site.value?.id ?? null };
   return { place: place.value };
 }
 
@@ -102,11 +104,12 @@ let showing = 0;
 /**
  * Shows the view an address says, with what its step holds. What it shows is asked anew (SC2):
  * an atom and each atom above it; one that is not there, or that the one who signed in may not
- * see, or under one they may not see, shows Atoms at the roots, saying so, with the same words.
+ * see, or under one they may not see, shows Atoms' first level, saying so, with the same words.
  * Where Atom cannot be reached, it says that instead, and keeps the address.
  */
 export async function show(view: View | null, step: Step = {}, focus = true): Promise<void> {
   const now = ++showing;
+  const who = me.value?.id ?? null;
   const first = now === 1 || !focus;
   seeking.value = false;
   asking.value = null;
@@ -119,6 +122,31 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
   place.value = view.place;
   inspecting.value = step.about === true;
   scrollTo.value = step.scroll ?? 0;
+  if (view.place === "sites") {
+    if (addressOf(view) !== location.pathname) history.replaceState(history.state, "", addressOf(view));
+    if (view.id === null) {
+      site.value = null;
+      shown(first);
+      return;
+    }
+    if (site.value?.id !== view.id) {
+      seeking.value = true;
+      const found = await siteTo(view.id);
+      if (now !== showing || me.value === null || me.value.id !== who) return;
+      seeking.value = false;
+      if (found === "unreachable" || found === null) {
+        site.value = null;
+        if (found === null) history.replaceState(null, "", "/sites");
+        notice.value = found === null ? { text: LINK_GONE, tone: "info" } : { text: said("network.failed"), tone: "failure" };
+        shown(first);
+        return;
+      }
+      site.value = found;
+    }
+    shown(first);
+    return;
+  }
+  site.value = null;
   // UX9: Atoms' first level, asked anew where it is shown, and once before an atom of it; the way
   // to that atom asked with it, not after it (UX5).
   let early: Promise<AtomSeen[] | null | "unreachable"> | undefined;
@@ -126,7 +154,7 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
     seeking.value = true;
     if (view.id !== null && way.value.every(atom => atom.id !== view.id)) early = wayTo(view.id);
     const got = await firstLevel();
-    if (now !== showing) return;
+    if (now !== showing || me.value?.id !== who) return;
     seeking.value = false;
     if (got === "unreachable") {
       way.value = [];
@@ -152,8 +180,8 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
   else {
     seeking.value = true;
     const found = await (early ?? wayTo(id));
-    // A later showing (another click, back again) is the one drawn.
-    if (now !== showing) return;
+    // A later showing (another click, back again), or another who signed in, is the one drawn.
+    if (now !== showing || me.value?.id !== who) return;
     seeking.value = false;
     if (found === "unreachable" || found === null) {
       // The first level, saying so: where it is My Atoms alone, what is in it (UX9).
@@ -176,9 +204,21 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
  */
 function shown(first: boolean): void {
   const last = way.value.at(-1);
-  const name = place.value === "home" ? "Home" : place.value === "you" ? "You" : last === undefined ? "Atoms" : nameOf(last);
+  const name = place.value === "home" ? "Home" : place.value === "you" ? "You" : place.value === "sites" ? (site.value?.name ?? "Sites") : last === undefined ? "Atoms" : nameOf(last);
   document.title = `${name} – Atom`;
   if (!first) setTimeout(() => document.querySelector<HTMLElement>(".main .top-bar-title")?.focus({ preventScroll: true }));
+}
+
+/**
+ * SC4, SC5: a host under `gateway` that the one who signed in may get; null where none is there,
+ * it is not a host under `gateway`, or it may not be seen; "unreachable" where Atom was not.
+ */
+async function siteTo(id: string): Promise<AtomSeen | null | "unreachable"> {
+  const [root, atom] = await Promise.all([api<AtomSeen>("/api/v1/urn/gateway"), api<AtomSeen & { parent_id: string | null }>(`/api/v1/atoms/${encodeURIComponent(id)}`)]);
+  if (root.status === 0 || atom.status === 0) return "unreachable";
+  if (!root.ok || root.data === null || !atom.ok || atom.data === null) return null;
+  if (atom.data.parent_id !== root.data.id) return null;
+  return atom.data;
 }
 
 /**

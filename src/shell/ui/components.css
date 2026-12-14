@@ -5,9 +5,13 @@
   height: 1.375rem;
   flex: none;
 }
+.icon.small {
+  width: var(--icon-small);
+  height: var(--icon-small);
+}
 .chevron {
-  width: 1.125rem;
-  height: 1.125rem;
+  width: var(--icon-small);
+  height: var(--icon-small);
   color: var(--soft);
 }
 

@@ -57,8 +57,8 @@ The shell is the face of a home cloud, used every day, and as often on a phone a
 desk. What worries most in such a face is that it slides, step by step, into a design made
 for the program rather than for the person: small text that needs a magnifier on a phone,
 controls that need a mouse, ids and type names where a person looks for a word. These rules
-hold every view of the shell, now and later, to people. They are built, on Preact, and the
-views to come (Sites and ⌘K of `the-shell-screens.md`) are held to them.
+hold every view of the shell, now and later, to people. They are built, on Preact, with the
+shell's addresses and Sites (`the-shell-screens.md`); ⌘K, to come, is held to them too.
 
 ```text
 a phone (390 × 844)                    a wide screen (1280 × 800)
@@ -143,7 +143,7 @@ program, `bun run build` gives the same with no option. The program is built wit
 whitespace and syntax minified, not with `--production`, which would rename the server's
 functions in its traces. Chrome is on GitHub's
 Linux and macOS runners, so UX8's check runs in CI. As measured: the page, script and
-stylesheet about 54 KB (the script 15 KB compressed), Preact and its signals about 8.5 KB of it.
+stylesheet about 79 KB (the script about 21 KB compressed), Preact and its signals about 8.5 KB of it.
 
 ## Where it is tested
 
@@ -162,7 +162,7 @@ stylesheet about 54 KB (the script 15 KB compressed), Preact and its signals abo
 | UX11 | `shell-places.test.ts`: an empty folder saying so in a column of its own and on a phone; My Atoms empty saying its own words; a document with nothing below it shown by its inspector with no column; a document with atoms below it shown by its list, on a phone and in a column; on a phone, an empty folder's ⓘ a step that back closes |
 
 The views: signed out, Home, Atoms, an atom (the `system` folder: its children, and on a wide
-screen its inspector), and on a phone, You.
+screen its inspector), Sites, an open site (`hello.localhost`), and on a phone, You.
 
 ## How it was first planned to be tested
 
