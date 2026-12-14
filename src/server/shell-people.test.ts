@@ -1,0 +1,198 @@
+// UX1 to UX4, UX8 (the-shell-for-people.md): the shell in a Chrome with no window, at a phone's
+// size, a tablet's and a desktop's, in the light and the dark: text read without zooming, 44 by 44 to touch
+// with no two controls on one spot, nothing scrolling sideways, every control reached by the Tab
+// key with its focus shown and a name, a stack on a phone and columns on a wide screen. Each
+// view is kept as a picture in shell-pictures/. In CI the browser must be there; elsewhere,
+// without one, the test says so and is skipped.
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import type { Asker } from "./asker";
+import type { Log } from "./serve";
+import { readSettings } from "./settings";
+import { start, type Started } from "./start";
+import { chromeOf, openChrome, type Page } from "./testing/chrome";
+
+const chrome = chromeOf();
+if (chrome === null && process.env.CI) throw new Error("UX8: CI has no Chrome to check the shell with");
+const PICTURES = join(import.meta.dir, "..", "..", "shell-pictures");
+const log: Log = { info: () => {}, error: () => {} };
+
+let atom: Started;
+let page: Page;
+let origin: string;
+
+/** Who asks: the guest where the page set `as=guest`, else the root in a session. */
+const tested = (req: Request): Asker => {
+  if ((req.headers.get("cookie") ?? "").includes("as=guest")) return { user: atom.kernel.byUrn("user/guest")!.id, how: "guest" };
+  return { user: atom.kernel.byUrn("user/root")!.id, how: "session", session: "a-session" };
+};
+
+const SIZES = [
+  { name: "phone", width: 390, height: 844, mobile: true },
+  { name: "tablet", width: 820, height: 1180, mobile: false },
+  { name: "desktop", width: 1280, height: 800, mobile: false },
+] as const;
+
+/** What the page holds that UX2, UX3 and UX4 ask of it, measured as the browser drew it. */
+interface Measured {
+  small: string[];
+  bodySmall: string[];
+  targets: string[];
+  overlaps: string[];
+  unnamed: string[];
+  sideways: boolean;
+  controls: number;
+}
+
+const MEASURE = (phone: boolean) => `(() => {
+  const shown = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && !el.closest("[hidden]"); };
+  const name = el => (el.getAttribute("aria-label") || el.labels?.[0]?.textContent || el.textContent || el.getAttribute("title") || "").trim();
+  const out = { small: [], bodySmall: [], targets: [], overlaps: [], unnamed: [], sideways: false, controls: 0 };
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let node; (node = walker.nextNode()); ) {
+    const text = node.textContent.trim();
+    const el = node.parentElement;
+    if (!text || !el || !shown(el) || el.closest(".visually-hidden")) continue;
+    const size = parseFloat(getComputedStyle(el).fontSize);
+    if (size < 13) out.small.push(text.slice(0, 30) + " " + size);
+    if (el.closest(".row-title, .field-input, .empty, .field-row, .you-name, .inspector-quiet") && size < (${phone} ? 17 : 15)) out.bodySmall.push(text.slice(0, 30) + " " + size);
+  }
+  const controls = [...document.querySelectorAll("button, a[href], input, select, textarea")].filter(shown);
+  out.controls = controls.length;
+  const boxes = controls.map(el => ({ el, r: el.getBoundingClientRect() }));
+  for (const { el, r } of boxes) {
+    if (r.width < 43.5 || r.height < 43.5) out.targets.push(name(el).slice(0, 30) + " " + Math.round(r.width) + "x" + Math.round(r.height));
+    if (!name(el)) out.unnamed.push(el.outerHTML.slice(0, 60));
+  }
+  // Two controls on one spot: of those a finger reaches, at the top where they lie and on the screen
+  // (a row scrolled under the bar at the bottom is under it, as on any phone, and is not touched there).
+  const reached = boxes.filter(({ el, r }) => {
+    const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return false;
+    const top = document.elementFromPoint(x, y);
+    return top !== null && (el === top || el.contains(top));
+  });
+  for (let i = 0; i < reached.length; i++) for (let j = i + 1; j < reached.length; j++) {
+    const a = reached[i], b = reached[j];
+    if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+    const w = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left), h = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
+    if (w > 1 && h > 1) out.overlaps.push(name(a.el).slice(0, 20) + " / " + name(b.el).slice(0, 20));
+  }
+  out.sideways = document.documentElement.scrollWidth > innerWidth + 1;
+  return out;
+})()`;
+
+/** Presses Tab as often as there are controls and more: which were reached, and whether each showed its focus. */
+async function tabbing(count: number): Promise<{ reached: number; unshown: string[] }> {
+  await page.evaluate("document.activeElement?.blur(); window.scrollTo(0, 0)");
+  const seen = new Set<string>();
+  const unshown: string[] = [];
+  for (let i = 0; i < count + 2; i++) {
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+    const focused = await page.evaluate<{ key: string; outline: string } | null>(`(() => {
+      const el = document.activeElement;
+      if (!el || el === document.body) return null;
+      const all = [...document.querySelectorAll("button, a[href], input, select, textarea")];
+      return { key: String(all.indexOf(el)) + ":" + (el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 20), outline: getComputedStyle(el).outlineStyle };
+    })()`);
+    if (focused === null) continue;
+    seen.add(focused.key);
+    if (focused.outline === "none") unshown.push(focused.key);
+  }
+  return { reached: seen.size, unshown };
+}
+
+/** Waits until `expression` is true in the page, for at most five seconds; whether it became true. */
+async function until(expression: string): Promise<boolean> {
+  for (const end = Date.now() + 5_000; Date.now() < end; await Bun.sleep(25)) if (await page.evaluate<boolean>(`!!(${expression})`)) return true;
+  return false;
+}
+
+/** Waits until nothing in the shell is waiting (UX5's Waiting is shown after 100 ms). */
+const settled = () => until(`!document.querySelector(".waiting")`);
+
+async function look(name: string, size: (typeof SIZES)[number], scheme: string): Promise<Measured> {
+  await settled();
+  const measured = await page.evaluate<Measured>(MEASURE(size.mobile));
+  const picture = await page.send("Page.captureScreenshot", { format: "png" });
+  await Bun.write(join(PICTURES, `${name}-${size.name}-${scheme}.png`), Buffer.from(picture.data, "base64"));
+  return measured;
+}
+
+/** Clicks the first control whose name begins with `text`. */
+const press = (text: string) => page.evaluate<boolean>(`(() => { const el = [...document.querySelectorAll("button")].find(b => ((b.getAttribute("aria-label") || b.textContent || "").trim()).startsWith(${JSON.stringify(text)})); if (!el) return false; el.click(); return true; })()`);
+
+beforeAll(async () => {
+  if (chrome === null) return;
+  mkdirSync(PICTURES, { recursive: true });
+  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log, { askedBy: tested });
+  origin = `http://localhost:${atom.port}`;
+  page = await openChrome(chrome);
+}, 30_000);
+
+afterAll(async () => {
+  try {
+    await page?.close();
+  } finally {
+    await atom?.stop();
+  }
+});
+
+describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () => {
+  for (const size of SIZES) {
+    for (const scheme of ["light", "dark"]) {
+      test(`UX1 UX2 UX3 UX4 at ${size.width} by ${size.height}, ${scheme}: the views read, touch and tab as people need`, async () => {
+        await page.send("Emulation.setDeviceMetricsOverride", { width: size.width, height: size.height, deviceScaleFactor: 2, mobile: size.mobile });
+        await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+        const problems: Record<string, unknown> = {};
+        const check = async (name: string) => {
+          const measured = await look(name, size, scheme);
+          const tabbed = await tabbing(measured.controls);
+          const found = { ...measured, controls: undefined, reached: tabbed.reached < measured.controls ? `${tabbed.reached} of ${measured.controls}` : undefined, unshown: tabbed.unshown };
+          for (const [key, value] of Object.entries(found)) if (value !== undefined && value !== false && !(Array.isArray(value) && value.length === 0)) problems[`${name}: ${key}`] = value;
+        };
+
+        // Signed out: the way to sign in.
+        await page.go(origin);
+        await page.evaluate(`document.cookie = "as=guest; path=/"`);
+        await page.go(origin);
+        // The way to sign in is drawn before the shell knows who asks: it must still be there once it does.
+        expect(await page.evaluate<boolean>(`fetch("/api/v1/me").then(r => r.json()).then(me => me.guest === true)`)).toBe(true);
+        await Bun.sleep(150);
+        expect(await page.evaluate<boolean>(`!!document.querySelector(".sign-in") && !document.querySelector(".home")`)).toBe(true);
+        await check("sign-in");
+
+        // Signed in: Home, then Atoms.
+        await page.evaluate(`document.cookie = "as=; max-age=0; path=/"`);
+        await page.go(origin);
+        expect(await until(`document.querySelector(".home")`)).toBe(true);
+        // UX1: the places at the side from 700 CSS pixels, at the bottom of a phone's.
+        expect(await page.evaluate<boolean>(`!!document.querySelector(${size.width < 700 ? '".tab-bar"' : '".side-bar"'})`)).toBe(true);
+        await check("home");
+        expect(await press("Atoms")).toBe(true);
+        // UX1: columns from 1,000 CSS pixels, a stack below.
+        expect(await until(`document.querySelector(${size.width < 1000 ? '".atoms-stack"' : '".atoms-columns"'})`)).toBe(true);
+        await check("atoms");
+        // An atom chosen: its children, or its inspector.
+        expect(await until(`[...document.querySelectorAll("button")].some(b => (b.textContent || "").trim().startsWith("system"))`)).toBe(true);
+        expect(await press("system")).toBe(true);
+        await settled();
+        // UX1: in a stack, the way back at the top left.
+        if (size.width < 1000) expect(await page.evaluate<boolean>(`(() => { const b = document.querySelector(".top-bar .back"); const view = document.querySelector(".main"); return !!b && !!view && b.getBoundingClientRect().left - view.getBoundingClientRect().left < 40; })()`)).toBe(true);
+        await check("atom");
+        if (size.mobile) {
+          expect(await press("You")).toBe(true);
+          expect(await until(`document.querySelector(".you")`)).toBe(true);
+          await check("you");
+        }
+        // UX4: where less motion is asked, the shell moves in no time.
+        await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }, { name: "prefers-reduced-motion", value: "reduce" }] });
+        expect(await page.evaluate<number>(`parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--quick"))`)).toBe(0);
+        expect(problems).toEqual({});
+      }, 60_000);
+    }
+  }
+});

@@ -11,3 +11,4 @@ node_modules
 !src/kernel/fixtures/*.sqlite
 # SH21: Atom built as one program (`bun run build`)
 /atom
+/shell-pictures

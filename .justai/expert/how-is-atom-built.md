@@ -7,7 +7,8 @@ tags:
   - decisions
 
 summary: |
-  Atom is written for Bun, on Bun's built-in modules and nothing else, in one repository, as
+  Atom is written for Bun, its server on Bun's built-in modules and nothing else (its shell on
+  Preact and its signals, bundled), in one repository, as
   one process with its store inside it. Its rules are defined in the kernel, not in the database.
   The kernel is not a Flownet project; Flownet makes the small applications that Atom keeps,
   serves and runs. The earlier Atom repositories are the reference for the model, not the base
@@ -53,7 +54,7 @@ queries:
 
 | Decision | Because |
 | --- | --- |
-| **Bun, on its built-in modules only.** Atom has no runtime dependency. | One thing to install and to upgrade. What Bun brings (an HTTP server, SQLite, a SQL client, hashing, YAML, workers, a test runner, a compiler to one file) covers what Atom needs. |
+| **Bun, on its built-in modules only.** The server has no runtime dependency. | One thing to install and to upgrade. What Bun brings (an HTTP server, SQLite, a SQL client, hashing, YAML, workers, a test runner, a compiler to one file) covers what Atom needs. The shell, Atom's page in a browser, is the one exception: Preact and its signals (three small packages, MIT), kept in `devDependencies` at exact versions and bundled into the program, so that its views draw what changed and keep what a person was doing (`contract/the-shell-for-people.md`). Running Atom from its code needs `bun install` for them. |
 | **One repository, one process.** A flow that Atom runs has a process of its own, which Atom starts and ends (`contract/the-flows-atom-runs.md`). | The earlier Atom was four services and needed three more beside it. Most of what a request cost was the way between them. |
 | **The store is inside the process: SQLite.** PostgreSQL is the second store, for several Atoms as a cluster in a cloud, under the same contract. | Local is the point: an Atom is a folder on a machine. The two together cover what Atom is for. |
 | **The kernel defines every rule; the store may help to keep it.** | Two kinds of store have to obey the same rules, and a rule should be changed by changing code. Where several kernels share one store, the store backs the rules that are about more than one row (`contract/the-store-and-its-upgrades.md`). |

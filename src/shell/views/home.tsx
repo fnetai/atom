@@ -1,38 +1,41 @@
 // Home: the apps there are, for who signed in (SH7).
 
+import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
-import { h } from "../jsx";
-import { redraw, state, type App } from "../state";
+import { me, place, type App } from "../state";
+import { Empty, TopBar, Waiting } from "../ui/components";
 import "./home.css";
 
-export function Home(): Node {
-  let apps!: HTMLElement;
-  const view = (
-    <div className="home">
-      <h1>{`${state.me?.name ?? ""}’s Atom`}</h1>
-      <section>
-        <h2 className="quiet">Apps</h2>
-        <div className="apps" ref={(node: HTMLElement) => (apps = node)} />
-      </section>
-    </div>
+export function Home() {
+  const [apps, setApps] = useState<App[] | null>(null);
+  useEffect(() => {
+    void api<{ apps: App[] }>("/api/v1/apps").then(listed => setApps(listed.ok ? listed.data!.apps : []));
+  }, []);
+  return (
+    <>
+      <TopBar title="Home" />
+      <div class="home">
+        <h2 class="home-greeting">{`${me.value?.name ?? ""}’s Atom`}</h2>
+        <section aria-labelledby="apps-title">
+          <h3 id="apps-title" class="section-title">
+            Apps
+          </h3>
+          {apps === null ? (
+            <Waiting />
+          ) : apps.length === 0 ? (
+            <Empty>No app opens atoms yet. An atom opens in its inspector.</Empty>
+          ) : (
+            <div class="apps">
+              {apps.map(app => (
+                <button key={app.id} class="app" type="button" title={`${app.scope}/${app.name} ${app.version}`} onClick={() => (place.value = "atoms")}>
+                  {app.icon ? <img src={app.icon} alt="" /> : <span class="tile" aria-hidden="true" />}
+                  <span class="app-name">{app.name}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+    </>
   );
-  void api<{ apps: App[] }>("/api/v1/apps").then(listed => {
-    const all = listed.ok ? listed.data!.apps : [];
-    if (all.length === 0) apps.append(<p className="empty">No app is let open atoms yet. An atom opens in the inspector.</p>);
-    for (const app of all)
-      apps.append(
-        <button
-          className="app"
-          title={`${app.scope}/${app.name} ${app.version}`}
-          onClick={() => {
-            state.view = "files";
-            redraw();
-          }}
-        >
-          {app.icon ? <img src={app.icon} alt="" /> : <span className="tile" aria-hidden="true" />}
-          <span>{app.name}</span>
-        </button>,
-      );
-  });
-  return view;
 }

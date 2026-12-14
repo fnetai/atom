@@ -1,0 +1,30 @@
+.crumbs {
+  font-weight: 500;
+  color: var(--soft);
+}
+.atoms-stack {
+  flex: 1;
+}
+.atoms-columns {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+.columns {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  overflow-x: auto;
+  background: var(--pane);
+}
+.column {
+  flex: 0 0 var(--column-width);
+  border-right: var(--hairline) solid var(--line);
+  overflow-y: auto;
+}
+.inspector-pane {
+  flex: 0 0 var(--inspector-width);
+  border-left: var(--hairline) solid var(--line);
+  background: var(--ground);
+  overflow-y: auto;
+}

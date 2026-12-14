@@ -1,8 +1,9 @@
 # Atom
 
 A small content management system: one kind of record (the atom), a hierarchy the user
-builds, and types, permissions and the system itself kept as atoms. Written for Bun, on
-Bun's built-in modules and nothing else. One process, with its store inside it.
+builds, and types, permissions and the system itself kept as atoms. Written for Bun: the
+server on Bun's built-in modules and nothing else; the shell, its page, on Preact and its
+signals, bundled into the program. One process, with its store inside it.
 
 What this repository knows about itself is in `.justai/`. Start with `.justai/expert.md`,
 the index; `where-is-atom-today.md` says what exists and what is next.
@@ -19,7 +20,7 @@ the index; `where-is-atom-today.md` says what exists and what is next.
 5. **A pull request.** The change goes to `main` through one: the tests run on Linux and macOS on it, and it is merged when they pass and the roles have been answered.
 
 ```sh
-bun install          # types only; Atom has no runtime dependency
+bun install          # the shell's Preact and the types; the server has no runtime dependency
 bun test             # the contract and the store rules, against the kernel
 bun run typecheck    # bun check, and the shell: bun check -p src/shell
 bun bench/targets.ts # the speed targets, with a million atoms (add a number for fewer)

@@ -1,0 +1,23 @@
+// Who is signed in, asked of Atom, and signing out: what the shell's frame and the sign-in view use.
+
+import { api, keepGuard } from "./api";
+import { forget, me } from "./state";
+
+/** Who is signed in, asked of Atom: another user than the one drawn for keeps nothing of the one before. */
+export async function start(): Promise<void> {
+  const answer = await api("/api/v1/me");
+  if (!answer.ok || answer.data.guest) {
+    forget();
+    return;
+  }
+  if (me.value !== null && me.value.id !== answer.data.user.id) forget();
+  keepGuard(answer.data.guard ?? null);
+  me.value = answer.data.user;
+}
+
+/** Signing out forgets everything of who was signed in (SC3). */
+export async function signOut(): Promise<void> {
+  await api("/api/v1/sign-out", { method: "POST" });
+  forget();
+  keepGuard(null);
+}

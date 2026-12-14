@@ -9,7 +9,7 @@ tags:
 summary: |
   The first part of step 7, the interface, built. Atom is a home cloud, a small OS of its
   own: what a person sees when they open it is the shell, Atom's own page at its origin,
-  where they sign in, find what they keep (Home, Files) and open it. An app is a Flownet app
+  where they sign in, find what they keep (Home, Atoms) and open it. An app is a Flownet app
   published to the registry and let open atoms by an administrator, for the types it says:
   an atom opens in the app of its type, as a file opens in its app. An app runs in a frame of
   no origin, with no cookie, and is handed a token that reaches the place it opened and does
@@ -73,8 +73,8 @@ and what they last came to, with a way to end what has to stop.
 
 
 ```text
-https://atom.example.com/                 the shell: Home, Files, what waits, the apps
-  Files › Shop › Orders › #1042           an atom of the type "order", in the inspector
+https://atom.example.com/                 the shell: Home, Atoms, what waits, the apps
+  Atoms › Shop › Orders › #1042           an atom of the type "order", in the inspector
   "Open in Orders"                        Orders is a version of @acme/shop let open "order"
     POST /api/v1/apps/<id>/open           a token that reaches #1042 and does what Orders was granted,
       { atom: "<id of #1042>" }           and a frame address that is good for as long
@@ -99,7 +99,7 @@ before an app does it for them, for a **place**: an atom and what lies below it.
 | | Why |
 | --- | --- |
 | **Atom is a home cloud, and the shell is its face.** | What a person keeps, what waits for them, the sites they serve and the apps that open their atoms are one place, theirs, on their own machine or wherever they put it. The shell is that place, served by Atom itself: Atom works with no app at all, and an app is what Atom opens, not what Atom is. |
-| **The shell is Atom's own, small and fast.** | It is a few files in Atom, built by Bun's own bundler from modules of TypeScript and JSX, one for each view with its stylesheet beside it, on a JSX of Atom's own of some thirty lines of code (no framework, nothing fetched from elsewhere): what a person meets first is not slowed by what they never use, and nothing of it depends on a package that may change. It speaks the API every program speaks: it is a client of Atom, with no door of its own. |
+| **The shell is Atom's own, small and fast.** | It is a few files in Atom, built by Bun's own bundler from modules of TypeScript and JSX, one for each view with its stylesheet beside it, on Preact and its signals, about ten kilobytes compressed, bundled into the program (nothing fetched from elsewhere): what a person meets first is not slowed by what they never use, and the few packages it stands on are chosen with care and kept at exact versions (`the-shell-for-people.md`). It speaks the API every program speaks: it is a client of Atom, with no door of its own. |
 | **An app is a Flownet app, as the CLI builds one.** | The Flownet CLI builds a project's page as a module (`dist/app/esm/index.js`) whose `createApp({ container })` gives a `run(props)`; what it opened, and how it may reach Atom, come in `props` as the params of its flow. Atom takes that shape and adds nothing to the flow language. |
 | **What a version asks and what an administrator grants are two things.** | The version says which types it can open and what it would do (`doc.app`); an administrator says which of those it does here, as `runs` is said beside what the version holds (F2). What a publisher writes means nothing by itself: code the registry holds is not run with anyone's power until an administrator says so, with proof. |
 | **An app runs with no origin, and holds a token, not a session.** | An app is code of someone else's. In a frame that the browser gives no origin (`sandbox` without `allow-same-origin`), it reads no cookie of Atom's, no storage of the shell's, and nothing of the page around it; what it asks of Atom it asks with a token, which reaches the place it opened and does no more than it was granted and the user may do (A33). The API answers a page of no origin for such a token alone: never for the guest, so that no page elsewhere reads, through a visitor's browser, what an Atom on their home network shows the guest. |
@@ -201,12 +201,15 @@ entry for the names that begin `app:`: a home cloud has few entries), `mark.ts` 
 kept as a token of the user that says `app`, `place` and `session`, and its frame's key, an
 atom `frame/<digest>` beside it), `consent.ts` and `mine.ts` (consents and choices),
 `frames.ts` and `frame-script.ts` (the frame page, its script and the app's files).
-`src/shell/`: the page (`index.html`), `main.tsx` (which view is drawn), `jsx.ts` (Atom's
-JSX: an element of the DOM for each tag, text always as text), `api.ts` (the API, with the
-guard), `state.ts`, and a module for each view under `views/` with its stylesheet beside it
-(`sign-in`, `places`, `home`, `files`, `inspector`, `open`, `app-view`): a new view is a
-module there, with its stylesheet imported by it, drawn where `main.tsx` chooses it; its own
-`tsconfig.json` says the DOM and the JSX, and `bun run typecheck` checks it as a project of
+`src/shell/`, on Preact and its signals: the page (`index.html`), `main.tsx` (renders the
+shell), `session.ts` (who is signed in, signing out), `api.ts` (the API, with the guard),
+`state.ts` (what the shell shows, as signals), `opening.ts` (opening an atom in an app),
+`words.ts` (a sentence for every failure, UX6), `ui/` (the design system: `tokens.css`,
+`base.css`, `components.tsx`, `layout.ts`), and a module for each view under `views/` with
+its stylesheet beside it (`shell` the frame, `sign-in`, `home`, `atoms`, `inspector`,
+`consent`, `app-view`, `you`): a new view is a module there, made of `ui/`, with its
+stylesheet imported by it, drawn where `views/shell.tsx` chooses it; its own
+`tsconfig.json` says the DOM and Preact's JSX, and `bun run typecheck` checks it as a project of
 its own. `src/server/shell/files.ts` imports the page: built as one program, the import is
 the list of what Bun's bundler made of it, inside the program; run from its code, Atom has
 Bun build the page once when it starts (a few milliseconds), as `SHELL_BUILD` says. Atom answers those files
@@ -237,7 +240,7 @@ users have signed in, which a home cloud keeps few.
 Tried again on 2026-12-13 after the shell was rebuilt as modules on Bun's bundler, the same way, from its code and as one program: signing in, Home, Files, the inspector, and the folder opened in the app, which read it with its token.
 
 Tried in a browser on 2026-12-13 (a Chrome with no window, driven over its debugging
-protocol, against a try Atom): signed in through the shell, went through Files to a folder,
+protocol, against a try Atom): signed in through the shell, went through Files (since named Atoms) to a folder,
 opened it in an app published for it; the app read the folder with its token (`200`), and
 its request without the token was refused by the browser. That found two faults the tests
 did not: the frame script ran before the element it draws in, and a page of no origin was

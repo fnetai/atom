@@ -1,0 +1,27 @@
+/* UX1: the frame: a side bar and the view on a wide screen; the view and the places below on a phone. */
+.shell {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+.shell.wide {
+  display: grid;
+  grid-template-columns: var(--side-width) minmax(0, 1fr);
+}
+.shell.narrow {
+  display: flex;
+  flex-direction: column;
+}
+.main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+.who {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}

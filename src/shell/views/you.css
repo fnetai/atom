@@ -1,0 +1,11 @@
+.you {
+  padding: var(--space-6) var(--space-4);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-4);
+}
+.you-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}

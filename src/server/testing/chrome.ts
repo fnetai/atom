@@ -1,0 +1,147 @@
+// For tests: a Chrome with no window, driven over its debugging protocol (CDP) with Bun's own
+// WebSocket. Used to check the shell as a person's browser draws it (UX8 of
+// the-shell-for-people.md). Nothing is installed: the Chrome of the machine is used, where there is one.
+
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const PLACES = [
+  process.env.CHROME_BIN,
+  "/usr/bin/google-chrome",
+  "/usr/bin/google-chrome-stable",
+  "/usr/bin/chromium",
+  "/usr/bin/chromium-browser",
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+];
+
+/** Where this machine's Chrome is, or null. */
+export function chromeOf(): string | null {
+  for (const place of PLACES) if (place && existsSync(place)) return place;
+  return null;
+}
+
+export interface Page {
+  /** Sends a command of the protocol and waits for its answer. */
+  send(method: string, params?: Record<string, unknown>): Promise<any>;
+  /** Evaluates an expression in the page, awaiting it; its value, as JSON gives it. */
+  evaluate<T = unknown>(expression: string): Promise<T>;
+  /** Goes to an address and waits until the page has loaded. */
+  go(url: string): Promise<void>;
+  close(): Promise<void>;
+}
+
+/** How long one command, or one page's loading, may take before the test is told. */
+const PATIENCE = 15_000;
+
+/** Waits for `promise`, or fails with `what` after PATIENCE. */
+function within<T>(promise: Promise<T>, what: string): Promise<T> {
+  let timer: Timer | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} took more than ${PATIENCE} ms`)), PATIENCE);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Starts a Chrome with no window and opens a page in it. When it cannot, it says why (with what
+ * Chrome wrote) and leaves neither a Chrome running nor its profile behind.
+ */
+export async function openChrome(chrome: string): Promise<Page> {
+  const profile = mkdtempSync(join(tmpdir(), "atom-chrome-"));
+  const flags = ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--hide-scrollbars"];
+  // Chrome's sandbox refuses to run as root (as in a container); as any other user it is kept.
+  if (process.getuid?.() === 0) flags.push("--no-sandbox");
+  const process_ = Bun.spawn([chrome, ...flags, "about:blank"], { stdout: "ignore", stderr: "pipe" });
+  const said = new Response(process_.stderr).text();
+  const end = async () => {
+    process_.kill();
+    await process_.exited;
+    rmSync(profile, { recursive: true, force: true });
+  };
+  let socket: WebSocket | undefined;
+  try {
+    const file = join(profile, "DevToolsActivePort");
+    let port = "";
+    for (let i = 0; i < 200 && process_.exitCode === null; i++) {
+      // Chrome writes the port, then the page's path: the port is there once a line ends.
+      if (existsSync(file)) {
+        const lines = readFileSync(file, "utf8").split("\n");
+        if (lines.length > 1 && /^\d+$/.test(lines[0]!)) {
+          port = lines[0]!;
+          break;
+        }
+      }
+      await Bun.sleep(50);
+    }
+    if (port === "") {
+      process_.kill();
+      throw new Error(`Chrome did not start (${process_.exitCode === null ? "no port in 10 s" : `it ended with ${process_.exitCode}`}): ${(await said).trim().slice(-2000)}`);
+    }
+    const targets = (await (await within(fetch(`http://127.0.0.1:${port}/json/list`), "asking Chrome for its pages")).json()) as { type: string; webSocketDebuggerUrl: string }[];
+    const target = targets.find(target => target.type === "page");
+    if (target === undefined) throw new Error("Chrome has no page");
+    const open = new WebSocket(target.webSocketDebuggerUrl);
+    socket = open;
+    await within(
+      new Promise((resolve, reject) => {
+        open.onopen = resolve;
+        open.onerror = () => reject(new Error("Chrome's debugging socket failed"));
+      }),
+      "opening Chrome's debugging socket",
+    );
+    let id = 0;
+    const waiting = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
+    let loaded: { resolve: () => void; reject: (error: Error) => void }[] = [];
+    open.onmessage = event => {
+      const message = JSON.parse(String(event.data));
+      if (message.id !== undefined && waiting.has(message.id)) {
+        const { resolve, reject } = waiting.get(message.id)!;
+        waiting.delete(message.id);
+        if (message.error) reject(new Error(`${message.error.message}`));
+        else resolve(message.result);
+      }
+      if (message.method === "Page.loadEventFired") for (const done of loaded.splice(0)) done.resolve();
+    };
+    // When Chrome goes, everything still waiting is told at once, not at the test's timeout.
+    open.onclose = () => {
+      const gone = new Error("Chrome closed its debugging socket");
+      for (const { reject } of waiting.values()) reject(gone);
+      waiting.clear();
+      for (const done of loaded.splice(0)) done.reject(gone);
+    };
+    const send = (method: string, params: Record<string, unknown> = {}) =>
+      within(
+        new Promise<any>((resolve, reject) => {
+          const n = ++id;
+          waiting.set(n, { resolve, reject });
+          open.send(JSON.stringify({ id: n, method, params }));
+        }),
+        method,
+      );
+    await send("Page.enable");
+    await send("Runtime.enable");
+    return {
+      send,
+      async evaluate<T>(expression: string): Promise<T> {
+        const answer = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+        if (answer.exceptionDetails) throw new Error(answer.exceptionDetails.exception?.description ?? answer.exceptionDetails.text);
+        return answer.result.value as T;
+      },
+      async go(url: string): Promise<void> {
+        const done = new Promise<void>((resolve, reject) => loaded.push({ resolve, reject }));
+        await send("Page.navigate", { url });
+        await within(done, `loading ${url}`);
+      },
+      async close(): Promise<void> {
+        open.close();
+        await end();
+      },
+    };
+  } catch (error) {
+    socket?.close();
+    await end();
+    throw error;
+  }
+}
