@@ -211,7 +211,7 @@
 .row {
   width: 100%;
   min-height: var(--row);
-  padding: var(--space-3) var(--space-4);
+  padding: var(--row-pad) var(--space-4);
   border: 0;
   background: transparent;
   color: var(--ink);

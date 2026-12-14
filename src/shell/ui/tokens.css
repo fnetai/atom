@@ -44,6 +44,7 @@
   --touch: 2.75rem;
   /* A row of a list, of two lines or one: one height in a list (UX10) */
   --row: 4.125rem;
+  --row-pad: 0.75rem;
 
   /* Space and shape */
   --space-1: 0.25rem;
@@ -60,7 +61,8 @@
 
   /* Layout: the side bar, a column, the inspector */
   --side-width: 15rem;
-  --column-width: 15rem;
+  /* Three columns and the inspector fit beside the side bar at 1,280 CSS pixels (UX1) */
+  --column-width: 14rem;
   --inspector-width: 22rem;
   --readable: 40rem;
 
@@ -103,5 +105,13 @@
 @media (prefers-reduced-motion: reduce) {
   :root {
     --quick: 0ms;
+  }
+}
+
+/* Wide enough for columns: a row of one or two lines read close up needs less height (still 44 and more). */
+@media (min-width: 62.5em) {
+  :root {
+    --row: 3.5rem;
+    --row-pad: 0.5rem;
   }
 }

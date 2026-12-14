@@ -8,7 +8,7 @@ import { api } from "./api";
 import { firstLevel, levels, mineOnly } from "./first-level";
 import { nameOf } from "./names";
 import { reopen } from "./opening";
-import { asking, inspecting, me, notice, opened, place, scrollTo, seeking, way, type AtomSeen } from "./state";
+import { asking, inspecting, me, notice, opened, place, scrollTo, seeking, tries, way, type AtomSeen } from "./state";
 import { LINK_GONE, said } from "./words";
 
 /** A view an address says. */
@@ -119,9 +119,12 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
   place.value = view.place;
   inspecting.value = step.about === true;
   scrollTo.value = step.scroll ?? 0;
-  // UX9: Atoms' first level, asked anew where it is shown, and once before an atom of it.
+  // UX9: Atoms' first level, asked anew where it is shown, and once before an atom of it; the way
+  // to that atom asked with it, not after it (UX5).
+  let early: Promise<AtomSeen[] | null | "unreachable"> | undefined;
   if (view.place === "atoms" && (view.id === null || levels.value === null)) {
     seeking.value = true;
+    if (view.id !== null && way.value.every(atom => atom.id !== view.id)) early = wayTo(view.id);
     const got = await firstLevel();
     if (now !== showing) return;
     seeking.value = false;
@@ -148,7 +151,7 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
   if (known !== -1) way.value = way.value.slice(0, known + 1);
   else {
     seeking.value = true;
-    const found = await wayTo(id);
+    const found = await (early ?? wayTo(id));
     // A later showing (another click, back again) is the one drawn.
     if (now !== showing) return;
     seeking.value = false;
@@ -197,7 +200,10 @@ async function wayTo(id: string): Promise<AtomSeen[] | null | "unreachable"> {
 }
 
 /** Shows again the view of the address shown now, asked anew: a way to try again. */
-export const again = (): Promise<void> => show(viewOf(location.pathname), stepOf(history.state));
+export const again = (): Promise<void> => {
+  tries.value++;
+  return show(viewOf(location.pathname), stepOf(history.state));
+};
 
 /** Back and forward show the view their address says, once someone signed in (SC3 keeps it till then). */
 export function follow(): void {

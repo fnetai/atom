@@ -12,7 +12,7 @@ import { api } from "../api";
 import { levels, mineOnly } from "../first-level";
 import { isFolder } from "../kinds";
 import { MY_ATOMS, nameOf } from "../names";
-import { inspecting, me, notice, scrollTo, seeking, way, type AtomSeen } from "../state";
+import { inspecting, me, notice, scrollTo, seeking, tries, way, type AtomSeen } from "../state";
 import { Banner, Empty, IconButton, InfoIcon, List, Row, TopBar, Waiting } from "../ui/components";
 import { columns } from "../ui/layout";
 import { saidWhen } from "../when";
@@ -25,6 +25,7 @@ type Listed = { atoms: AtomSeen[] } | { failed: string } | null;
 /** The atoms below `parent`, as they come: never another parent's, while its own are asked. Null: none asked (the first level). */
 function useChildren(parent: string | null): Listed {
   const [listed, setListed] = useState<{ of: string | null; listed: Listed }>({ of: parent, listed: null });
+  const attempt = tries.value;
   useEffect(() => {
     setListed({ of: parent, listed: null });
     if (parent === null) return;
@@ -35,7 +36,7 @@ function useChildren(parent: string | null): Listed {
     return () => {
       gone = true;
     };
-  }, [parent]);
+  }, [parent, attempt]);
   return listed.of === parent ? listed.listed : null;
 }
 
@@ -44,7 +45,8 @@ function useChildren(parent: string | null): Listed {
  * (SC1). In a column the focus stays on the row chosen; a stack's view is replaced (UX4).
  */
 function choose(depth: number, atom: AtomSeen, focus: boolean): void {
-  way.value = [...way.value.slice(0, depth), atom];
+  // One's own directory, wherever it is chosen (under System's user.directories too), is My Atoms: its way starts at it.
+  way.value = atom.id === me.value?.directory ? [atom] : [...way.value.slice(0, depth), atom];
   go({ place: "atoms", id: atom.id }, {}, focus);
 }
 
@@ -248,8 +250,18 @@ function Stack() {
 
 function Children({ listed, label, empty, render }: { listed: Listed; label: string; empty: string; render: (atom: AtomSeen) => ComponentChildren }) {
   if (listed === null) return <Waiting />;
-  // Where the banner above says Atom cannot be reached, a list that could not be asked says nothing more.
-  if ("failed" in listed) return notice.value?.tone === "failure" ? null : <Empty>{listed.failed}</Empty>;
+  // Where the banner above says Atom cannot be reached, a list that could not be asked says nothing more;
+  // else Atom out of reach is said with a way to try again (UX5), another failure in its sentence.
+  if ("failed" in listed) {
+    if (notice.value?.tone === "failure") return null;
+    return listed.failed === said("network.failed") ? (
+      <Banner tone="failure" action={{ label: "Try again", onClick: () => void again() }}>
+        {listed.failed}
+      </Banner>
+    ) : (
+      <Empty>{listed.failed}</Empty>
+    );
+  }
   if (listed.atoms.length === 0) return <Empty>{empty}</Empty>;
   return <List label={label}>{listed.atoms.map(render)}</List>;
 }

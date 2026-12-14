@@ -78,10 +78,6 @@
 .inspector-quiet {
   color: var(--soft);
 }
-.kind-type {
-  margin-left: var(--space-1);
-  color: var(--soft);
-}
 .fields.about {
   margin-bottom: var(--space-2);
 }

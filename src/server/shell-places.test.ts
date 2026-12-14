@@ -3,7 +3,7 @@
 // the test. In CI the browser must be there; elsewhere, without one, the test is skipped.
 
 import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
-import type { Id } from "../../contract/model";
+import type { Id, JsonObject } from "../../contract/model";
 import type { Asker } from "./asker";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
@@ -48,7 +48,7 @@ function grant(place: Id, user: Id, permissions: string[]): void {
 }
 
 /** Makes `doc` under `parent` as if at `when`, the store's clock set to it. */
-function at(when: Date, parent: Id, doc: { name: string; type: string }): Id {
+function at(when: Date, parent: Id, doc: JsonObject & { name: string; type: string }): Id {
   setSystemTime(when);
   try {
     return atom!.kernel.create({ parent_id: parent, doc }).id;
@@ -101,7 +101,7 @@ beforeAll(async () => {
     ["last year", new Date(NOW.getFullYear() - 1, 2, 3, 12)],
     ["tomorrow", day(1, 12)],
   ] as const)
-    ids[name] = at(when, ids.dated, { name, type: "atom" });
+    ids[name] = at(when, ids.dated, name === "four days" ? { name, type: "atom", items: ["süt", "ekmek"], meta: { a: 1, b: 2 } } : { name, type: "atom" });
   ids.inner = at(day(0, 8), ids.dated, { name: "inner", type: "atom.folder" });
   ids.empty = kernel.create({ parent_id: mine, doc: { name: "empty", type: "atom.folder" } }).id;
   ids.letter = kernel.create({ parent_id: mine, doc: { name: "letter", type: "atom" } }).id;
@@ -210,6 +210,11 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     expect(await page!.until(`document.title === "My Atoms – Atom"`)).toBe(true);
     // An atom.user.directory made in one's own folder is no one's.
     expect(await page!.until(`[...document.querySelectorAll(".row-title")].some(t => t.textContent === "Untitled folder")`)).toBe(true);
+    // One's own directory chosen under System's user.directories is My Atoms, its way starting at it.
+    await page!.go(`${origin}/atoms/${atom!.kernel.byUrn("userdirs")!.id}`);
+    expect(await page!.until(`[...document.querySelectorAll(".column:last-child .row-title")].some(t => t.textContent === "My Atoms")`)).toBe(true);
+    await page!.evaluate(`[...document.querySelectorAll(".column:last-child .row")].find(r => r.querySelector(".row-title").textContent === "My Atoms").click()`);
+    expect(await page!.until(`document.querySelector(".crumbs")?.textContent === "Atoms › My Atoms"`)).toBe(true);
     // Under System, user.directories: by their users' names; a removed user's, Removed user, to who may get users.
     await page!.go(`${origin}/atoms/${atom!.kernel.byUrn("userdirs")!.id}`);
     expect(await page!.until(`[...document.querySelectorAll(".column .row-title")].some(t => t.textContent === "user@atom.test") && [...document.querySelectorAll(".column .row-title")].some(t => t.textContent === "Removed user")`)).toBe(true);
@@ -253,13 +258,19 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     await page!.go(`${origin}/atoms/${ids["four days"]}`);
     expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "four days"`)).toBe(true);
     const fields = await page!.evaluate<string[][]>(`[...document.querySelectorAll(".inspector .field-row")].map(f => [f.querySelector("dt").textContent, f.querySelector("dd").textContent])`);
-    expect(fields[0]).toEqual(["Kind", "Document atom"]);
+    expect(fields[0]).toEqual(["Kind", "Document"]);
     expect(fields[1]).toEqual(["Changed", expected["four days"]!]);
+    // A list of plain values joined; an object by its size; the type last, as Type.
+    expect(fields.slice(2)).toEqual([
+      ["items", "süt, ekmek"],
+      ["meta", "2 fields"],
+      ["Type", "atom"],
+    ]);
     expect(await page!.evaluate<boolean>(`!document.querySelector(".inspector .chip")`)).toBe(true);
     // A folder's inspector: Folder, and no time, as its row says none.
     await page!.go(`${origin}/atoms/${ids.inner}`);
     expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "inner"`)).toBe(true);
-    expect(await page!.evaluate<string[]>(`(() => { const f = document.querySelector(".inspector .field-row"); return [f.querySelector("dt").textContent, f.querySelector("dd").textContent]; })()`)).toEqual(["Kind", "Folder atom.folder"]);
+    expect(await page!.evaluate<string[]>(`(() => { const f = document.querySelector(".inspector .field-row"); return [f.querySelector("dt").textContent, f.querySelector("dd").textContent]; })()`)).toEqual(["Kind", "Folder"]);
     expect(await page!.evaluate<boolean>(`![...document.querySelectorAll(".inspector dt")].some(t => t.textContent === "Changed")`)).toBe(true);
   }, 30_000);
 
@@ -271,8 +282,8 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     // A document with nothing below it: its inspector, and no column of its own.
     await page!.go(`${origin}/atoms/${ids.today}`);
     expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "today"`)).toBe(true);
-    const columns = await page!.evaluate<number>(`document.querySelectorAll(".column").length`);
-    expect(columns).toBe(3); // the first level, My Atoms, dated
+    // the first level, My Atoms, dated: the document's own column goes once its nothing below is known
+    expect(await page!.until(`document.querySelectorAll(".column").length === 3 && !document.querySelector(".column .waiting")`)).toBe(true);
     // A document with atoms below it: its list.
     await page!.go(`${origin}/atoms/${ids.letter}`);
     expect(await page!.until(`[...document.querySelectorAll(".column:last-child .row-title")].some(t => t.textContent === "attachment")`)).toBe(true);

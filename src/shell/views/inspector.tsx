@@ -21,7 +21,7 @@ export function Inspector({ atom }: { atom: AtomSeen }) {
   }, [atom.id]);
   const open = async (app: App) => setFailure((await openIn(app, atom)) ?? "");
   const [first, ...others] = apps;
-  const fields = Object.entries(atom.doc ?? {}).filter(([key, value]) => key !== "name" && key !== "type" && (value === null || typeof value !== "object"));
+  const fields = Object.entries(atom.doc ?? {}).filter(([key]) => key !== "name" && key !== "type");
   return (
     <article class="inspector">
       <header class="inspector-head">
@@ -31,7 +31,7 @@ export function Inspector({ atom }: { atom: AtomSeen }) {
         <div class="field-row">
           <dt>Kind</dt>
           <dd>
-            {isFolder(atom) ? "Folder" : "Document"} <span class="kind-type">{atom.type}</span>
+            {isFolder(atom) ? "Folder" : "Document"}
           </dd>
         </div>
         {atom.updated_at && !isFolder(atom) ? (
@@ -68,18 +68,36 @@ export function Inspector({ atom }: { atom: AtomSeen }) {
       </div>
       {tab === "Source" ? (
         <pre class="source">{JSON.stringify(atom.doc, null, 2)}</pre>
-      ) : fields.length === 0 ? (
-        <p class="inspector-quiet">No other fields.</p>
       ) : (
         <dl class="fields">
           {fields.map(([key, value]) => (
             <div key={key} class="field-row">
               <dt>{key}</dt>
-              <dd>{String(value)}</dd>
+              <dd class={typeof value === "object" && value !== null && !plainList(value) ? "inspector-quiet" : undefined}>{shownValue(value)}</dd>
             </div>
           ))}
+          {/* UX10: the type, a program's word, last and quiet: the kind above says it in a person's. */}
+          <div class="field-row">
+            <dt>Type</dt>
+            <dd class="inspector-quiet">{atom.type}</dd>
+          </div>
         </dl>
       )}
     </article>
   );
+}
+
+/** A list of plain values, shown as they are, one after another. */
+const plainList = (value: unknown): value is (string | number | boolean | null)[] => Array.isArray(value) && value.every(each => each === null || typeof each !== "object");
+
+/** A field's value as a person reads it: a list of plain values joined, what holds more said by its size (its Source says it whole). */
+function shownValue(value: unknown): string {
+  if (value === null) return "—";
+  if (plainList(value)) return value.map(each => String(each)).join(", ");
+  if (Array.isArray(value)) return value.length === 1 ? "1 item" : `${value.length} items`;
+  if (typeof value === "object") {
+    const size = Object.keys(value).length;
+    return size === 1 ? "1 field" : `${size} fields`;
+  }
+  return String(value);
 }

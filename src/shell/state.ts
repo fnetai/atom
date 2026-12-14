@@ -46,6 +46,8 @@ export const inspecting = signal(false);
 export const seeking = signal(false);
 /** What a view says of the address it was opened at: a link to what is not there (SC2), or that Atom could not be reached. */
 export const notice = signal<{ text: string; tone: "info" | "failure" } | null>(null);
+/** How many times a person asked to try again: a list asks anew each time (UX5). */
+export const tries = signal(0);
 /** Where the view is to be scrolled once what it lists is there (UX5): null once done. */
 export const scrollTo = signal<number | null>(null);
 /** The app an atom is open in. */
