@@ -119,6 +119,9 @@ describe("POST /api/v1/search (SC8 to SC11)", () => {
     const rootsOwn = kernel.byUrn("userdir/root")!.id;
     kernel.create({ parent_id: rootsOwn, doc: { name: "zebra of root", type: "atom" } });
     expect((await ask({ q: "zebra of root" }, { as: root, token: { permissions: ["atom.get"] } })).body.atoms).toEqual([]);
+    // W15: root's /me names its directory, marked system as it is.
+    const me = await fetch(`http://127.0.0.1:${atom.port}/api/v1/me`, { headers: { host: `localhost:${atom.port}`, "x-test-as": root, "x-test-session": `session-of-${root}` } });
+    expect(((await me.json()) as { directory: Id }).directory).toBe(rootsOwn);
     const byRoot = (await ask({ q: "zebra of root" }, as(root))).body.atoms;
     expect(byRoot.map((atom: { names: string[] }) => atom.names)).toEqual([[root, "zebra of root"]]);
   });

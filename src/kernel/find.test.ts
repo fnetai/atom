@@ -104,8 +104,9 @@ describe("finding atoms by their names (SC8 to SC12)", () => {
     viewer(mine, someone);
     const deep = kernel.create({ parent_id: mine.id, doc: { name: "zebra notes", type: "atom.folder" } });
     kernel.create({ parent_id: deep.id, doc: { name: "zebra plan", type: "atom" } });
-    // A folder of another's, shared with someone, under a directory they may not get.
-    const other = kernel.create({ parent_id: directories.id, doc: { name: root.id + "-other", type: "atom.folder" } });
+    // Another user's own directory, with an atom in it shared with someone: the directory they may not get.
+    const bob = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: "bob", type: "atom.user" } });
+    const other = kernel.create({ parent_id: directories.id, doc: { name: bob.id, type: "atom.user.directory" } });
     const shared = kernel.create({ parent_id: other.id, doc: { name: "zebra shared", type: "atom" } });
     viewer(shared, someone);
     const find = (from?: string) => kernel.findAs(someone.id, "atom.get", "zebra", 20, undefined, from).atoms.map(atom => atom.name);
