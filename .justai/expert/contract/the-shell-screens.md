@@ -43,12 +43,12 @@ queries:
   - "findAs"
   - "command palette"
   - "FTS5 trigram"
-  - "/files/<id>"
+  - "/atoms/<id>"
 ---
 
 # The shell's screens
 
-The first part of step 7 built the shell: signing in, Home, Files and the inspector, and
+The first part of step 7 built the shell: signing in, Home, Atoms and the inspector, and
 apps that open atoms (`the-shell-and-its-apps.md`). This part draws the shell whole, as
 far as Atom has what it shows:
 
@@ -69,15 +69,15 @@ parts after.
 
 ```text
 https://atom.example.com/                     Home
-https://atom.example.com/files                Files, at the roots
-https://atom.example.com/files/<atom id>      Files, that atom chosen, its way drawn as columns
+https://atom.example.com/atoms                Atoms, at the roots
+https://atom.example.com/atoms/<atom id>      Atoms, that atom chosen, its way drawn
 https://atom.example.com/sites                Sites
 https://atom.example.com/sites/<host id>      Sites, that host open
 
-⌘K  "quart"  →  Places   Files, Sites
+⌘K  "quart"  →  Places   Atoms, Sites
                Apps     —
-               Atoms    Quarterly report        atom.file    Files › Work › 2026
-                        Quarter plans           atom.folder  Files › Work
+               Atoms    Quarterly report        atom.file    Atoms › Work › 2026
+                        Quarter plans           atom.folder  Atoms › Work
 ```
 
 ## What is decided, and why
@@ -85,7 +85,7 @@ https://atom.example.com/sites/<host id>      Sites, that host open
 | | Why |
 | --- | --- |
 | **A view is an address.** | A home cloud is used as a place is: one goes back, keeps a tab, sends a link to the folder. The shell already answers every path that is not the API's or one of its own files with its page (SH1); now it reads the path. An address says only ids, never names: a link says nothing of what it leads to to whoever reads it, and a renamed atom keeps its links. |
-| **Search is by name, and over what one may see.** | What a person looks for first is a thing they know the name of. Names are short, so an index of them is small and quick; what atoms hold is not searched in this part (that is larger, and wants to know types). A search answers only atoms the one who asks may see as Files shows them: the atom and every atom above it may be got. What lies in a secret folder is not even in the index: what no search may answer, no search can probe, by its time or otherwise. Search is a person's, in their session: not the guest's, and not an app's, whose token reaches one place and is told nothing above it (SH18). |
+| **Search is by name, and over what one may see.** | What a person looks for first is a thing they know the name of. Names are short, so an index of them is small and quick; what atoms hold is not searched in this part (that is larger, and wants to know types). A search answers only atoms the one who asks may see as Atoms shows them: the atom and every atom above it may be got. What lies in a secret folder is not even in the index: what no search may answer, no search can probe, by its time or otherwise. Search is a person's, in their session: not the guest's, and not an app's, whose token reaches one place and is told nothing above it (SH18). |
 | **The store keeps the index, in the same transaction as the names, and it is a format.** | An index the server kept beside the store would be wrong after a crash, and on another Atom of the same store. Two indexes: one ordered by the folded name, and by each word of it, which gives the best matches first and finds one or two characters; and SQLite's full-text index, FTS5, with its trigram tokenizer, for a name that holds three characters or more anywhere. Both were tried in Bun's SQLite on macOS (3.54.0) and on Linux (3.54.1, Debian and Alpine), on a million names: a prefix in 0.2 ms, the trigram index built in 1.5 s. The trigram tokenizer came with SQLite 3.34, and a full-text table that deletes a row without reading its name back with 3.43; Atom runs on macOS 15 (Sequoia, SQLite 3.43.2) or later and on Linux, and does not start elsewhere (A56): an old system is not let hold Atom back. The kernel writes them, as it folds the name itself: an Atom that did not know them would write names without them, so they are a format of the store (ST3 says why such an index is one, ST12 stops the older Atom). The PostgreSQL store would find the same matches by its own index (`pg_trgm`): the matching is said of the folded name, not of an index. |
 | **What a search costs is bounded, and says when it stopped.** | One search reads at most so many names and asks permission of at most so many atoms, whatever the store holds and however many of them the one who asks may not see, as a subtree is bounded (P20). Names are read best first, so what is cut is the worst. Where it stopped before the end it says so, and the box says that a longer name finds better. The bound is counted over what the index holds, hidden atoms among it, and so a search's time and where it stops tell roughly how many names hold a text, up to the bound, as a list's time does (`open-questions.md`): never which, nor what they hold. |
 | **⌘K is the shell's, and keeps nothing.** | It finds places and apps by what the shell already has, and atoms by search. It keeps no history of what was looked for: what one typed is no one's to keep. So it is sent in the body of a request, not in an address that a front server may write down. |
@@ -97,8 +97,8 @@ https://atom.example.com/sites/<host id>      Sites, that host open
 
 | Rule | |
 | --- | --- |
-| SC1 | **The shell's address says what it shows.** `/` is Home; `/files` is Files at the roots; `/files/<id>` is Files with that atom chosen, its way from a root drawn as columns and the atom in the inspector; `/sites` is Sites; `/sites/<id>` is Sites with that host open. An address says ids, never names. Going to another view writes its address into the browser's history; back and forward show the view their address says. A path that is none of these shows Home, and its address becomes `/`. |
-| SC2 | **What an address shows is asked anew.** Reloaded or opened from a link, a view asks the API for what it shows. An atom of `/files/<id>` that the one who signed in may not see, or that is not there, shows Files at the roots, saying that what the link led to is not there: the same words for both. One that is there is drawn with each atom above it, asked one by one from the root, as Files is drawn. |
+| SC1 | **The shell's address says what it shows.** `/` is Home; `/atoms` is Atoms at the roots; `/atoms/<id>` is Atoms with that atom chosen, its way from a root drawn (as columns on a wide screen, as a stack on a phone: UX1 in `the-shell-for-people.md`) and the atom in the inspector; `/sites` is Sites; `/sites/<id>` is Sites with that host open. An address says ids, never names. Going to another view writes its address into the browser's history; back and forward show the view their address says. A path that is none of these shows Home, and its address becomes `/`. |
+| SC2 | **What an address shows is asked anew.** Reloaded or opened from a link, a view asks the API for what it shows. An atom of `/atoms/<id>` that the one who signed in may not see, or that is not there, shows Atoms at the roots, saying that what the link led to is not there: the same words for both. One that is there is drawn with each atom above it, asked one by one from the root, as Atoms is drawn. |
 | SC3 | **Signing in keeps the address.** Who opens an address and is asked to sign in sees, once signed in, the view the address says. Signing out shows the way to sign in at `/`, and nothing of the view before is kept (as the shell forgets who signed out). |
 
 ### Sites
@@ -113,7 +113,7 @@ https://atom.example.com/sites/<host id>      Sites, that host open
 | Rule | |
 | --- | --- |
 | SC6 | **⌘K opens one box, from anywhere in the shell.** ⌘K on macOS, Ctrl+K elsewhere, and the search button on the side and on an app's band, open the box over the view; Esc, or a click outside, closes it, and gives the focus back to where it was. Inside an app's frame the keys are the frame's (the browser gives them to it): the band's button opens the box there. The box is a dialog with a list the arrow keys move through and Enter opens, read aloud as one (`role="combobox"`, `role="listbox"`). |
-| SC7 | **The box finds places, apps and atoms.** As one types: the places (Home, Files, Sites) and the apps whose names hold what was typed, at once, from what the shell has; and the atoms that `POST /api/v1/search` finds, once typing has rested for 120 ms, with one search at most on its way: one begun before is stopped. Each atom shows its name, its type, and the names of the atoms above it. Enter on a place shows it; on an app, Home with the app; on an atom, `/files/<id>`. What was typed and what was found are kept nowhere, also not in the browser. |
+| SC7 | **The box finds places, apps and atoms.** As one types: the places (Home, Atoms, Sites) and the apps whose names hold what was typed, at once, from what the shell has; and the atoms that `POST /api/v1/search` finds, once typing has rested for 120 ms, with one search at most on its way: one begun before is stopped. Each atom shows its name, its type, and the names of the atoms above it. Enter on a place shows it; on an app, Home with the app; on an atom, `/atoms/<id>`. What was typed and what was found are kept nowhere, also not in the browser. |
 
 ### Search
 
@@ -121,7 +121,7 @@ https://atom.example.com/sites/<host id>      Sites, that host open
 | --- | --- |
 | SC8 | **`POST /api/v1/search` finds atoms by their names.** Its body is `{ q, limit? }`: `q` is 1 to 100 characters once spaces at its ends are taken off, with no control character (U+0000 to U+001F, U+007F), `limit` 1 to 50 (20 when it is not said); anything else is `400 input.invalid`. It answers `{ atoms: [{ id, name, type, path, names }], more }`, with `nosniff` and `Cache-Control: no-store`: each atom with its `path` (the ids from its root, as an atom has it) and `names` (the names of the atoms on that path, in that order), at most `limit` of them, best first (SC9); `more` is false only where the search read every name that matches, and none was left after these. It is asked by a session, with the guard and from Atom's own origin as a change is (W11), or by a token that names `atom.get` and no atoms. The guest, a token that names atoms (an app's among them, A33, SH10) and one that does not name `atom.get` are refused `403 permission.denied`, which names `atom.get`. It writes nothing. |
 | SC9 | **A name is found by what it holds, whatever its case.** Names and `q` are compared folded: first put in Unicode's composed form (NFC), so that a composed `café` and a decomposed one are one; then each character to one character, as SQLite's full-text index folds it (Unicode's simple case folding: `Σ`, `σ` and `ς` alike, `K` and the Kelvin sign alike), and Turkish's `I`, `ı`, `İ` and `i` as one letter, as a person who types either expects (`ışık`, `IŞIK` and `işık` find `Işık`). A letter that folds to two is not taken as them: `strasse` does not find `Straße`. The full-text table is given the name folded so, and finds by this folding alone. An atom is found whose folded name is `q`; then one whose name begins with `q`; then one with a word that begins with `q` (a word begins after a space, `.`, `_` or `-`); then, where `q` has three characters or more, one whose name holds `q` anywhere. Best first in that order of tiers. Within a tier, the names are read in the order of the index (SC11), and those read are answered the shorter name first, then the one changed last, then by id. Where many atoms have one name (a thousand files named `index.html`), the bound may be spent on those the user may not see, and a longer text finds better. |
-| SC10 | **A search shows only what Files would show.** An atom is answered only where the one who asks may get it (`atom.get`) and may get every atom above it; asked by a token, the token too may get each of them (A33: a system atom where it names `system.get`), asked in the search, before anything is counted, so that nothing it may not get changes what is answered or `more`. Whatever the index holds, nothing at or below a secret folder is answered: the request leaves it out too. No atom at or below a secret folder (W14) is in the index (SC12): no search answers it, and none spends anything on it. What the one who asks may not see is left out as what is not there, as far as SC11 lets: a hidden atom may keep one they may see from being found within the bound, and tells nothing more. |
+| SC10 | **A search shows only what Atoms would show.** An atom is answered only where the one who asks may get it (`atom.get`) and may get every atom above it; asked by a token, the token too may get each of them (A33: a system atom where it names `system.get`), asked in the search, before anything is counted, so that nothing it may not get changes what is answered or `more`. Whatever the index holds, nothing at or below a secret folder is answered: the request leaves it out too. No atom at or below a secret folder (W14) is in the index (SC12): no search answers it, and none spends anything on it. What the one who asks may not see is left out as what is not there, as far as SC11 lets: a hidden atom may keep one they may see from being found within the bound, and tells nothing more. |
 | SC11 | **What a search costs is bounded.** One search reads at most 1,000 names from the index, best first (SC9), and asks permission of at most 1,000 atoms, an atom and those above it asked together, once each in one search. Where it stops there before it has `limit` atoms and before the end, it answers what it found, best first, and `more` is true. |
 
 ### The kernel and the store
