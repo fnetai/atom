@@ -29,6 +29,10 @@ queries:
   - "What framework does the shell use?"
   - "Why Preact?"
   - "Why is Files called Atoms?"
+  - "Does Atom use React?"
+  - "Is the shell responsive?"
+  - "The text in Atom is too small"
+  - "Can I make the text bigger?"
   - "What are the shell's design rules?"
   # Words
   - "mobile first"
@@ -45,8 +49,8 @@ The shell is the face of a home cloud, used every day, and as often on a phone a
 desk. What worries most in such a face is that it slides, step by step, into a design made
 for the program rather than for the person: small text that needs a magnifier on a phone,
 controls that need a mouse, ids and type names where a person looks for a word. These rules
-hold every view of the shell, now and later, to people. They are designed here and built
-with the shell's move to Preact (`the-shell-and-its-apps.md`, `the-shell-screens.md`).
+hold every view of the shell, now and later, to people. They are designed here and are to be built as the shell moves to Preact, before the views of
+`the-shell-screens.md` (its addresses, Sites and ⌘K) are.
 
 ```text
 a phone (390 × 844)                    a wide screen (1280 × 800)
@@ -68,7 +72,7 @@ a phone (390 × 844)                    a wide screen (1280 × 800)
 | --- | --- |
 | **Phone first.** | A view is drawn for the narrowest screen first, and given more room as the screen has it, never the other way: what is made for a desk and squeezed onto a phone is what needs a magnifier. |
 | **Atoms, not Files.** | What the shell walks is atoms: a folder, a note, an app's record, a site, a run. "Files" makes one think of a file system, and of what an atom is not. |
-| **Preact and its signals.** | A view drawn again whole loses what one typed, the focus and the place one had scrolled to, and its state is carried by hand. Preact draws what changed, with the way of writing that most people who make interfaces know (React's), in about four kilobytes; its signals redraw only what reads a value that changed. It runs in the browser alone and is bundled into the program when Atom is built: the server still runs on Bun's own parts alone. A library of the shell is small, kept to few, and chosen with care. |
+| **Preact and its signals.** | A view drawn again whole loses what one typed, the focus and the place one had scrolled to, and its state is carried by hand. Preact draws what changed, with the way of writing that most people who make interfaces know (React's), in about four kilobytes compressed (to be measured when it is added); its signals redraw only what reads a value that changed. It runs in the browser alone and is bundled into the program when Atom is built: the server still runs on Bun's own parts alone. A library of the shell is small, kept to few, and chosen with care. |
 | **The browser's own motion.** | A change of view moves with the browser's View Transitions and CSS, which run off the page's work and need no library; one who asks for less motion gets none. |
 | **A small design system.** | Colours, sizes, spaces and radii are tokens, kept in one place, with a light and a dark value; a button, a list, a bar, a sheet are components made once. A view is made of them, so that a rule here holds by being kept in one place. |
 
@@ -92,6 +96,14 @@ a phone (390 × 844)                    a wide screen (1280 × 800)
 | Human names of system atoms | Later: a `label` of an atom, or of its type, shown in its place (UX6 says where). |
 | A native app | The shell is a page, installable as one (a web manifest) when it comes. |
 | Gestures beyond the browser's | A swipe back is the browser's own; the shell adds none of its own yet. |
+
+## What other rules and documents will say, when it is built
+
+| | What it will say |
+| --- | --- |
+| `CLAUDE.md`, `README.md`, `how-is-atom-built.md` | the server runs on Bun's own parts and has no dependency; the shell bundles Preact and `@preact/signals`, kept in `devDependencies` and taken into the program when it is built |
+| `the-shell-and-its-apps.md` | its decision row: the shell on Preact, not a JSX of Atom's own; Files named Atoms, there and in `where-is-atom-today.md`, `how-do-i-start-atom.md` and `README.md`, with the code |
+| SH4 | what Home needs stays within 150 KiB with Preact in it |
 
 ## How it is to be done
 
