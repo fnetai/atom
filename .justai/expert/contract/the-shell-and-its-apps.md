@@ -207,7 +207,7 @@ shell), `session.ts` (who is signed in, signing out), `api.ts` (the API, with th
 browser's history: SC1 to SC3 in `the-shell-screens.md`), `opening.ts` (opening an atom in an app),
 `words.ts` (a sentence for every failure, UX6), `ui/` (the design system: `tokens.css`,
 `base.css`, `components.tsx`, `layout.ts`), and a module for each view under `views/` with
-its stylesheet beside it (`shell` the frame, `sign-in`, `home`, `atoms`, `inspector`,
+its stylesheet beside it (`shell` the frame, `sign-in`, `home`, `atoms`, `sites`, `inspector`,
 `consent`, `app-view`, `you`): a new view is a module there, made of `ui/`, with its
 stylesheet imported by it, drawn where `views/shell.tsx` chooses it; its own
 `tsconfig.json` says the DOM and Preact's JSX, and `bun run typecheck` checks it as a project of

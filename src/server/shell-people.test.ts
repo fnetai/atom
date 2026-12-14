@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Asker } from "./asker";
+import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
@@ -23,8 +24,10 @@ let atom: Started;
 let page: Page;
 let origin: string;
 
-/** Who asks: the guest where the page set `as=guest`, else the root in a session. */
+/** Who asks: a request of the test with `x-test-as`, else the guest where the page set `as=guest`, else the root in a session. */
 const tested = (req: Request): Asker => {
+  const as = req.headers.get("x-test-as");
+  if (as !== null) return { user: as, how: "token" };
   if ((req.headers.get("cookie") ?? "").includes("as=guest")) return { user: atom.kernel.byUrn("user/guest")!.id, how: "guest" };
   return { user: atom.kernel.byUrn("user/root")!.id, how: "session", session: "a-session" };
 };
@@ -57,7 +60,7 @@ const MEASURE = (phone: boolean) => `(() => {
     if (!text || !el || !shown(el) || el.closest(".visually-hidden")) continue;
     const size = parseFloat(getComputedStyle(el).fontSize);
     if (size < 13) out.small.push(text.slice(0, 30) + " " + size);
-    if (el.closest(".row-title, .field-input, .empty, .field-row, .you-name, .inspector-quiet") && size < (${phone} ? 17 : 15)) out.bodySmall.push(text.slice(0, 30) + " " + size);
+    if (el.closest(".row-title, .field-input, .empty, .field-row, .you-name, .inspector-quiet, .address-name") && size < (${phone} ? 17 : 15)) out.bodySmall.push(text.slice(0, 30) + " " + size);
   }
   const controls = [...document.querySelectorAll("button, a[href], input, select, textarea")].filter(shown);
   out.controls = controls.length;
@@ -125,6 +128,27 @@ beforeAll(async () => {
   mkdirSync(PICTURES, { recursive: true });
   atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log, { askedBy: tested });
   origin = `http://localhost:${atom.port}`;
+  // A site with files, a redirect and an unmet version so Sites draws healthy and problem rows (UX8).
+  const rootId = atom.kernel.byUrn("user/root")!.id;
+  const gatewayId = atom.kernel.byUrn("gateway")!.id;
+  const sent = archive([{ path: "package/dist/app/esm/index.html", content: "<!doctype html><title>Hello</title>" }]);
+  const headers = { host: `localhost:${atom.port}`, "x-test-as": rootId };
+  const put = (path: string, body: Uint8Array | Record<string, unknown>) =>
+    fetch(`http://127.0.0.1:${atom.port}${path}`, {
+      method: "PUT",
+      headers: body instanceof Uint8Array ? headers : { ...headers, "content-type": "application/json" },
+      body: body instanceof Uint8Array ? (body as never) : JSON.stringify(body),
+    });
+  expect((await put(`/api/v1/registry/@ux/hello/files/${sent.digest}`, sent.bytes)).status).toBeLessThan(202);
+  expect((await put("/api/v1/registry/@ux/hello/1.0.0", { kind: "fnet.flow", files: { build: sent.digest } })).status).toBe(201);
+  atom.kernel.transaction(() => {
+    const host = atom.kernel.create({
+      parent_id: gatewayId,
+      doc: { name: "hello.localhost", type: "gateway.host", serves: { files: { of: "@ux/hello", version: "^1.0.0", folder: "package/dist/app/esm" } } },
+    });
+    atom.kernel.create({ parent_id: host.id, doc: { name: "docs", type: "gateway.address", serves: { files: { of: "@ux/hello", version: "^2.0.0" } } } });
+    atom.kernel.create({ parent_id: host.id, doc: { name: "old", type: "gateway.address", serves: { redirect: { to: "/docs/", status: 302 } } } });
+  }, rootId);
   page = await openChrome(chrome);
 }, 30_000);
 
@@ -178,6 +202,14 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
         // UX1: in a stack, the way back at the top left.
         if (size.width < 1000) expect(await page.evaluate<boolean>(`(() => { const b = document.querySelector(".top-bar .back"); const view = document.querySelector(".main"); return !!b && !!view && b.getBoundingClientRect().left - view.getBoundingClientRect().left < 40; })()`)).toBe(true);
         await check("atom");
+        // Sites, and an open host.
+        expect(await press("Sites")).toBe(true);
+        expect(await until(`document.querySelector(${size.width < 1000 ? '".sites-stack"' : '".sites-columns"'})`)).toBe(true);
+        await check("sites");
+        expect(await until(`[...document.querySelectorAll("button")].some(b => (b.textContent || "").trim().startsWith("hello.localhost"))`)).toBe(true);
+        expect(await press("hello.localhost")).toBe(true);
+        expect(await until(`document.querySelector(".address-tree")`)).toBe(true);
+        await check("site");
         if (size.mobile) {
           expect(await press("You")).toBe(true);
           expect(await until(`document.querySelector(".you")`)).toBe(true);
