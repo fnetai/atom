@@ -72,7 +72,7 @@ a phone (390 × 844)                    a wide screen (1280 × 800)
 | --- | --- |
 | **Phone first.** | A view is drawn for the narrowest screen first, and given more room as the screen has it, never the other way: what is made for a desk and squeezed onto a phone is what needs a magnifier. |
 | **Atoms, not Files.** | What the shell walks is atoms: a folder, a note, an app's record, a site, a run. "Files" makes one think of a file system, and of what an atom is not. |
-| **Preact and its signals.** | A view drawn again whole loses what one typed, the focus and the place one had scrolled to, and its state is carried by hand. Preact draws what changed, with the way of writing that most people who make interfaces know (React's), in about four kilobytes compressed (to be measured when it is added); its signals redraw only what reads a value that changed. It runs in the browser alone and is bundled into the program when Atom is built: the server still runs on Bun's own parts alone. A library of the shell is small, kept to few, and chosen with care. |
+| **Preact and its signals.** | A view drawn again whole loses what one typed, the focus and the place one had scrolled to, and its state is carried by hand. Preact draws what changed, with the way of writing that most people who make interfaces know (React's), in about ten kilobytes compressed with its signals (three packages: `preact`, `@preact/signals` and `@preact/signals-core`, MIT, with no other dependency; to be measured in the program when it is added); its signals redraw only what reads a value that changed. It runs in the browser alone and is bundled into the program when Atom is built: the server still runs on Bun's own parts alone. A library of the shell is small, kept to few, and chosen with care. |
 | **The browser's own motion.** | A change of view moves with the browser's View Transitions and CSS, which run off the page's work and need no library; one who asks for less motion gets none. |
 | **A small design system.** | Colours, sizes, spaces and radii are tokens, kept in one place, with a light and a dark value; a button, a list, a bar, a sheet are components made once. A view is made of them, so that a rule here holds by being kept in one place. |
 
@@ -101,7 +101,7 @@ a phone (390 × 844)                    a wide screen (1280 × 800)
 
 | | What it will say |
 | --- | --- |
-| `CLAUDE.md`, `README.md`, `how-is-atom-built.md` | the server runs on Bun's own parts and has no dependency; the shell bundles Preact and `@preact/signals`, kept in `devDependencies` and taken into the program when it is built |
+| `CLAUDE.md`, `README.md`, `how-is-atom-built.md` | the server runs on Bun's own parts and has no dependency; the shell bundles Preact and its signals, kept in `devDependencies` at exact versions and taken into the program when it is built; running Atom from its code now needs `bun install` (the shell is built from them when Atom starts) |
 | `the-shell-and-its-apps.md` | its decision row: the shell on Preact, not a JSX of Atom's own; Files named Atoms, there and in `where-is-atom-today.md`, `how-do-i-start-atom.md` and `README.md`, with the code |
 | SH4 | what Home needs stays within 150 KiB with Preact in it |
 | SH3 | unchanged: a view styles by classes of the design system; a style Preact sets goes through the browser's CSSOM, which `style-src 'self'` lets, never as markup |
@@ -111,8 +111,13 @@ a phone (390 × 844)                    a wide screen (1280 × 800)
 `src/shell/`: Preact (`preact`) and `@preact/signals`, bundled by Bun with the shell (no
 server code imports them); `ui/` the design system (tokens in `tokens.css`, components:
 `Button`, `List`, `Row`, `Bar`, `Stack`, `Sheet`, `Columns`); `state/` signals of what the
-shell shows; the views on top. `src/shell/tsconfig.json` with `jsx: react-jsx` and
-`jsxImportSource: preact`. The views of today are moved over first, then the stack of UX1,
+shell shows; the views on top. `src/shell/tsconfig.json` and the root's with `jsx: react-jsx` and
+`jsxImportSource: preact`: Bun's test runner reads the root's alone (a known issue of Bun
+1.4.5), and the server has no JSX for it to touch. The shell is built for production (Preact's
+`jsx`, not its `jsxDEV`): from its code, `SHELL_BUILD` defines `process.env.NODE_ENV`; as one
+program, the way that keeps the server's names in its traces is decided when it is built
+(`--production` alone renames them). Chrome is on GitHub's Linux and macOS runners, so UX8's
+check runs in CI. The views of today are moved over first, then the stack of UX1,
 then the addresses, Sites and ⌘K (`the-shell-screens.md`).
 
 ## Where it is to be tested
