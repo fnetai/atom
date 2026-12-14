@@ -80,14 +80,14 @@ a phone (390 × 844)                    a wide screen (1280 × 800)
 
 | Rule | |
 | --- | --- |
-| UX1 | **The shell is laid out for a phone first.** Narrower than 700 CSS pixels, it shows one view at a time as a stack, with a way back at its top left and the places (Home, Atoms, Sites) in a bar at the bottom; Atoms shows one atom's children at a time, and the inspector as a view of its own. From 700 pixels a side bar holds the places; from 1,000, Atoms shows the way as columns with the inspector beside them. Nothing scrolls sideways but the columns themselves. |
-| UX2 | **Text is read without zooming.** Body text is 17 px on a phone and at least 15 px wider; nothing a person reads is under 13 px. Sizes are in `rem`, so that the size a person set in the browser or the system scales all of it; the page never forbids zooming. |
-| UX3 | **What one touches is large enough for a finger.** Every control, a row of a list among them, is at least 44 by 44 CSS pixels to touch, with room between them; a control is never only something to hover. |
+| UX1 | **The shell is laid out for a phone first.** Narrower than 700 CSS pixels, it shows one view at a time as a stack, with a way back at its top left and the places (Home, Atoms, Sites) in a bar at the bottom; Atoms shows one atom's children at a time, and the inspector as a view of its own; an app's frame fills the view under its band (SH17), which keeps the app's name, a way back and the search button (SC6). From 700 pixels a side bar holds the places; from 1,000, Atoms shows the way as columns with the inspector beside them. Nothing scrolls sideways but the columns themselves. |
+| UX2 | **Text is read without zooming.** Body text, the text of a row of a list, of a paragraph and of a field, is 17 px on a phone and at least 15 px wider; nothing a person reads, a caption or a label among it, is under 13 px. Sizes are in `rem`, so that the size a person set in the browser or the system scales all of it; the page never forbids zooming. |
+| UX3 | **What one touches is large enough for a finger.** Every control, a row of a list among them, is at least 44 by 44 CSS pixels to touch, and the areas two controls are touched in do not overlap; a control is never only something to hover. |
 | UX4 | **The shell is seen by everyone.** Text and its ground differ by WCAG AA's contrast at least (4.5 to 1; 3 to 1 for large text and the edges of controls), in the light and the dark alike; the dark is taken from `prefers-color-scheme`; motion is left out where `prefers-reduced-motion` says so; every control can be reached and used by the keyboard, with its focus shown, and has a name a reader of the screen says; the page keeps out of a phone's notch and its home bar (`viewport-fit=cover`, `env(safe-area-inset-*)`). |
-| UX5 | **A view keeps what one was doing.** Going between views, and a change of what a view shows, keep what was typed, the focus and the place scrolled to, where the view is still there; a view shows that it is waiting within a tenth of a second where it waits for more, and never a page gone blank. |
-| UX6 | **The shell speaks people's words.** A place, a button and a message say what a person would; an id is never the name of a thing shown where the thing has a name, and a type's name is shown as a word where one is known (later, from a type's own label). What fails says what happened and what one can do, not a code alone. |
-| UX7 | **The shell is made of its design system.** A colour, a size, a space, a radius and a time of motion are tokens of the design system, never a number in a view; a control is a component of it. |
-| UX8 | **The rules are checked in a browser.** A browser with no window opens each view at 390 by 844 and at 1,280 by 800, in the light and the dark: no text a person reads is under the sizes of UX2, no control under UX3's, no colour pair of the tokens under UX4's contrast, nothing scrolls sideways, and each view is kept as a picture beside the test. |
+| UX5 | **A view keeps what one was doing.** Going between views, and a change of what a view shows, keep what was typed, the focus and the place scrolled to, where the view is still there; where a view waits for an answer of the API that has not come within 100 milliseconds, it shows that it waits; a view is never a page gone blank. |
+| UX6 | **The shell speaks people's words.** An id is never shown as the name of a thing that has a name, and a type's name is shown as a word where one is known (later, from a type's own label). Every failure the shell may meet (`failures.md`) has a sentence of the shell's that says what happened and what one can do; the failure's name is never all that is shown. |
+| UX7 | **The shell is made of its design system.** A colour, a size, a space, a radius and a time of motion are tokens of the design system (`ui/tokens.css`), never a number in a view: no stylesheet or module of a view but the tokens' holds a colour (`#…`, `rgb(…)`, `hsl(…)`) or a length in pixels other than 0 and 1; a control is a component of it. |
+| UX8 | **The rules are checked in a browser.** A browser with no window opens each view at 390 by 844 and at 1,280 by 800, in the light and the dark: no text a person reads is under the sizes of UX2, no control under UX3's or overlapping another, no colour pair of the tokens under UX4's contrast, nothing scrolls sideways, every control is reached by the Tab key with its focus shown and has a name, what was typed in a field is still there after going to another view and back, and each view is kept as a picture beside the test. In CI the browser is there and the test runs; on a machine without one it says so and is skipped. UX7's numbers are checked by a test that reads the shell's files. |
 
 ## What it is not
 
@@ -104,6 +104,7 @@ a phone (390 × 844)                    a wide screen (1280 × 800)
 | `CLAUDE.md`, `README.md`, `how-is-atom-built.md` | the server runs on Bun's own parts and has no dependency; the shell bundles Preact and `@preact/signals`, kept in `devDependencies` and taken into the program when it is built |
 | `the-shell-and-its-apps.md` | its decision row: the shell on Preact, not a JSX of Atom's own; Files named Atoms, there and in `where-is-atom-today.md`, `how-do-i-start-atom.md` and `README.md`, with the code |
 | SH4 | what Home needs stays within 150 KiB with Preact in it |
+| SH3 | unchanged: a view styles by classes of the design system; a style Preact sets goes through the browser's CSSOM, which `style-src 'self'` lets, never as markup |
 
 ## How it is to be done
 
@@ -117,8 +118,10 @@ then the addresses, Sites and ⌘K (`the-shell-screens.md`).
 ## Where it is to be tested
 
 `src/server/shell-people.test.ts` with a browser with no window (Chrome over its debugging
-protocol, as the shell was tried before; where no Chrome is there, the test says so and is
-skipped), UX1 to UX8; the tokens' contrast in a unit test of its own, with no browser.
+protocol, as the shell was tried before), UX1 to UX5 and UX8: in CI it must run, and fails
+where no Chrome is found; elsewhere it says so and is skipped. With no browser: the tokens'
+contrast (UX4), the numbers in the views' files (UX7), and a sentence for every failure the
+shell may meet (UX6).
 
 ## Related
 
