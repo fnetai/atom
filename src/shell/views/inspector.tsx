@@ -1,10 +1,15 @@
-// The inspector: what an atom is, its fields, its source, and the apps it opens in (SH12).
+// The inspector: what an atom is, its fields, its source, and the apps it opens in (SH12). Its
+// kind first among its fields, Folder or Document with its type's name after it, and when it
+// changed as a row says it (UX10).
 
 import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
+import { isFolder } from "../kinds";
+import { nameOf } from "../names";
 import { openIn } from "../opening";
 import type { App, AtomSeen } from "../state";
 import { Banner, Button } from "../ui/components";
+import { saidWhen } from "../when";
 import "./inspector.css";
 
 export function Inspector({ atom }: { atom: AtomSeen }) {
@@ -20,12 +25,22 @@ export function Inspector({ atom }: { atom: AtomSeen }) {
   return (
     <article class="inspector">
       <header class="inspector-head">
-        <h2 class="inspector-name">{atom.name}</h2>
-        <p class="inspector-meta">
-          <span class="chip">{atom.type}</span>
-          {atom.updated_at ? <span>{`Changed ${new Date(atom.updated_at).toLocaleString()}`}</span> : null}
-        </p>
+        <h2 class="inspector-name">{nameOf(atom)}</h2>
       </header>
+      <dl class="fields about">
+        <div class="field-row">
+          <dt>Kind</dt>
+          <dd>
+            {isFolder(atom) ? "Folder" : "Document"} <span class="kind-type">{atom.type}</span>
+          </dd>
+        </div>
+        {atom.updated_at ? (
+          <div class="field-row">
+            <dt>Changed</dt>
+            <dd>{saidWhen(atom.updated_at)}</dd>
+          </div>
+        ) : null}
+      </dl>
       {first ? (
         <div class="inspector-open">
           <Button onClick={() => void open(first)}>{`Open in ${first.name}`}</Button>

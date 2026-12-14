@@ -204,7 +204,9 @@ atom `frame/<digest>` beside it), `consent.ts` and `mine.ts` (consents and choic
 `src/shell/`, on Preact and its signals: the page (`index.html`), `main.tsx` (renders the
 shell), `session.ts` (who is signed in, signing out), `api.ts` (the API, with the guard),
 `state.ts` (what the shell shows, as signals), `address.ts` (a view's address and the
-browser's history: SC1 to SC3 in `the-shell-screens.md`), `opening.ts` (opening an atom in an app),
+browser's history: SC1 to SC3 in `the-shell-screens.md`), `first-level.ts`, `names.ts`, `kinds.ts`
+and `when.ts` (Atoms' first level, what an atom is called, its kind and when it changed: UX9 to
+UX11 in `the-shell-for-people.md`), `opening.ts` (opening an atom in an app),
 `words.ts` (a sentence for every failure, UX6), `ui/` (the design system: `tokens.css`,
 `base.css`, `components.tsx`, `layout.ts`), and a module for each view under `views/` with
 its stylesheet beside it (`shell` the frame, `sign-in`, `home`, `atoms`, `inspector`,

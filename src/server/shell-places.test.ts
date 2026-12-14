@@ -1,0 +1,259 @@
+// UX9 to UX11 (the-shell-for-people.md): Atoms opens at what is the person's own, a row says
+// what a person reads, and a folder is a list; in a Chrome with no window, with a clock set by
+// the test. In CI the browser must be there; elsewhere, without one, the test is skipped.
+
+import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
+import type { Id } from "../../contract/model";
+import type { Asker } from "./asker";
+import type { Log } from "./serve";
+import { readSettings } from "./settings";
+import { start, type Started } from "./start";
+import { chromeOf, openChrome, type Page } from "./testing/chrome";
+
+const chrome = chromeOf();
+if (chrome === null && process.env.CI) throw new Error("UX9: CI has no Chrome to check the shell with");
+const log: Log = { info: () => {}, error: () => {} };
+
+let atom: Started | undefined;
+let page: Page | undefined;
+let origin: string;
+const ids: Record<string, Id> = {};
+/** The browser's "now": 10:00 on a day in June, in the machine's time zone. */
+const NOW = new Date(2026, 5, 10, 10, 0, 0);
+
+/** Who asks: a request of the test says so; a page by its `as` cookie, else the root in a session. */
+const tested = (req: Request): Asker => {
+  const as = req.headers.get("x-test-as");
+  if (as !== null) return { user: as, how: "token" };
+  const who = /(?:^|; )as=([a-z]+)/.exec(req.headers.get("cookie") ?? "")?.[1];
+  if (who !== undefined && ids[who] !== undefined) return { user: ids[who]!, how: "session", session: `${who}-session` };
+  return { user: atom!.kernel.byUrn("user/root")!.id, how: "session", session: "a-session" };
+};
+
+/** A request as the root, by the API, so that what a request does on making a user is done (A48). */
+async function made(parent: Id, doc: Record<string, unknown>): Promise<Id> {
+  const answer = await fetch(`http://127.0.0.1:${atom!.port}/api/v1/atoms`, { method: "POST", headers: { host: `localhost:${atom!.port}`, "content-type": "application/json", "x-test-as": atom!.kernel.byUrn("user/root")!.id }, body: JSON.stringify({ parent_id: parent, doc }) });
+  expect(answer.status).toBe(201);
+  return ((await answer.json()) as { id: Id }).id;
+}
+
+/** A role of these permissions, granted on `place` to `user`. */
+function grant(place: Id, user: Id, permissions: string[]): void {
+  const kernel = atom!.kernel;
+  const role = kernel.create({ parent_id: kernel.byUrn("roles")!.id, doc: { name: `role-${user}-${place}`, type: "atom.role" } });
+  for (const permission of permissions) kernel.create({ parent_id: role.id, doc: { name: kernel.byUrn(`permission/${permission}`)!.id, type: "atom.role.permission" } });
+  const lists = kernel.byUrn("rbac")!.id;
+  const list = kernel.child(lists, place) ?? kernel.create({ parent_id: lists, doc: { name: place, type: "atom.rbac" } });
+  kernel.create({ parent_id: list.id, doc: { name: user, type: "atom.rbac.user", role_id: role.id } });
+}
+
+/** Makes `doc` under `parent` as if at `when`, the store's clock set to it. */
+function at(when: Date, parent: Id, doc: { name: string; type: string }): Id {
+  setSystemTime(when);
+  try {
+    return atom!.kernel.create({ parent_id: parent, doc }).id;
+  } finally {
+    setSystemTime();
+  }
+}
+
+const day = (days: number, hour: number) => new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate() + days, hour, 0, 0);
+
+beforeAll(async () => {
+  if (chrome === null) return;
+  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log, { askedBy: tested });
+  origin = `http://localhost:${atom.port}`;
+  const kernel = atom.kernel;
+  const users = kernel.byUrn("users")!.id;
+  // Users made by a request, each with its own directory (A48).
+  ids.user = await made(users, { name: "user@atom.test", type: "atom.user" });
+  ids.sharer = await made(users, { name: "sharer@atom.test", type: "atom.user" });
+  ids.gone = await made(users, { name: "gone@atom.test", type: "atom.user" });
+  // A user with no directory; and one who may list and get user.directories, and not users.
+  ids.nodir = kernel.create({ parent_id: users, doc: { name: "nodir@atom.test", type: "atom.user" } }).id;
+  ids.lister = kernel.create({ parent_id: users, doc: { name: "lister@atom.test", type: "atom.user" } }).id;
+  const directories = kernel.byUrn("userdirs")!.id;
+  grant(directories, ids.lister, ["atom.get", "atom.list", "system.get", "system.list"]);
+  // gone's directory stays when gone is removed (A50); the lister is let get it.
+  ids.goneDir = kernel.child(directories, ids.gone!)!.id;
+  kernel.remove(ids.gone);
+  grant(ids.goneDir, ids.lister, ["atom.get", "atom.list"]);
+  // A root made by a person, shared with sharer.
+  ids.family = kernel.create({ parent_id: null, doc: { name: "Family", type: "atom.folder" } }).id;
+  grant(ids.family, ids.sharer, ["atom.get", "atom.list"]);
+  grant(ids.family, kernel.byUrn("user/root")!.id, ["atom.get", "atom.list"]);
+  // In root's own directory: folders and documents changed at the times UX10 says, and the rest.
+  const mine = kernel.byUrn("userdir/root")!.id;
+  ids.dated = kernel.create({ parent_id: mine, doc: { name: "dated", type: "atom.folder" } }).id;
+  for (const [name, when] of [
+    ["today", day(0, 8)],
+    ["late yesterday", day(-1, 23)],
+    ["early yesterday", day(-1, 4)],
+    ["four days", day(-4, 12)],
+    ["seven days", day(-7, 12)],
+    ["last year", new Date(NOW.getFullYear() - 1, 2, 3, 12)],
+    ["tomorrow", day(1, 12)],
+  ] as const)
+    ids[name] = at(when, ids.dated, { name, type: "atom" });
+  ids.inner = at(day(0, 8), ids.dated, { name: "inner", type: "atom.folder" });
+  ids.empty = kernel.create({ parent_id: mine, doc: { name: "empty", type: "atom.folder" } }).id;
+  ids.letter = kernel.create({ parent_id: mine, doc: { name: "letter", type: "atom" } }).id;
+  kernel.create({ parent_id: ids.letter, doc: { name: "attachment", type: "atom" } });
+  ids.planted = kernel.create({ parent_id: mine, doc: { name: ids.user, type: "atom.user.directory" } }).id;
+  page = await openChrome(chrome);
+  // The browser's time zone, the store's; and its clock, before any page runs.
+  await page.send("Emulation.setTimezoneOverride", { timezoneId: Intl.DateTimeFormat().resolvedOptions().timeZone });
+  await page.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `(() => { const fixed = ${NOW.getTime()}; const Real = Date; class Fixed extends Real { constructor(...a) { if (a.length === 0) super(fixed); else super(...a); } static now() { return fixed; } } globalThis.Date = Fixed; })();`,
+  });
+}, 30_000);
+
+afterAll(async () => {
+  try {
+    await page?.close();
+  } finally {
+    await atom?.stop();
+  }
+});
+
+const as = (who: string) => page!.evaluate(who === "root" ? `document.cookie = "as=; max-age=0; path=/"` : `document.cookie = "as=${who}; path=/"`);
+const size = (width: number, height: number, mobile: boolean) => page!.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
+const wide = () => size(1280, 800, false);
+const phone = () => size(390, 844, true);
+/** The rows' titles of the view's lists, in order. */
+const rows = (within = ".main") => page!.evaluate<string[]>(`[...document.querySelectorAll("${within} .row-title")].map(t => t.textContent)`);
+const visit = async (who: string, path: string) => {
+  await page!.go(origin);
+  await as(who);
+  await page!.go(`${origin}${path}`);
+};
+
+describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
+  test("UX9 an administrator's first level: My Atoms, a root made by a person, then System with the seed's five roots in the order the roots are answered", async () => {
+    await wide();
+    await visit("root", "/atoms");
+    expect(await page!.until(`document.querySelector(".list-heading")?.textContent === "System"`)).toBe(true);
+    const roots = (await (await fetch(`http://127.0.0.1:${atom!.port}/api/v1/roots`, { headers: { host: `localhost:${atom!.port}`, "x-test-as": atom!.kernel.byUrn("user/root")!.id } })).json()) as { atoms: { name: string; urn: string | null }[] };
+    const seeded = ["userdirs", "system", "gateway", "registry", "triggers"];
+    const system = roots.atoms.filter(root => root.urn !== null && seeded.includes(root.urn)).map(root => root.name);
+    expect(system.sort()).toEqual(["gateway", "registry", "system", "triggers", "user.directories"]);
+    const first = await rows(".column");
+    expect(first.slice(0, 2)).toEqual(["My Atoms", "Family"]);
+    expect(first.slice(2)).toEqual(roots.atoms.filter(root => root.urn !== null && seeded.includes(root.urn)).map(root => root.name));
+    // Three of the five are not marked system, and are under System all the same.
+    expect(["gateway", "registry", "triggers"].map(urn => atom!.kernel.byUrn(urn)!.system)).toEqual([false, false, false]);
+  }, 30_000);
+
+  test("UX9 My Atoms alone is /atoms itself: titled so, no way back, its address written as /atoms; one with a shared root sees both and no System; one with nothing is told so", async () => {
+    await phone();
+    try {
+      await visit("user", "/atoms");
+      expect(await page!.until(`document.querySelector(".top-bar-title")?.textContent === "My Atoms"`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`!document.querySelector(".top-bar .back")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".empty")?.textContent === "Nothing is in My Atoms yet. What you and your apps keep in Atom will be here."`)).toBe(true);
+      // Its own address is /atoms, in the same step of the history, gone to and from a link.
+      const directory = atom!.kernel.child(atom!.kernel.byUrn("userdirs")!.id, ids.user!)!.id;
+      const length = await page!.evaluate<number>("history.length");
+      await page!.evaluate(`history.pushState(null, "", "/atoms/${directory}"); dispatchEvent(new PopStateEvent("popstate"))`);
+      expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".top-bar-title")?.textContent === "My Atoms"`)).toBe(true);
+      expect(await page!.evaluate<number>("history.length")).toBe(length + 1);
+      await page!.go(`${origin}/atoms/${directory}`);
+      expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".top-bar-title")?.textContent === "My Atoms"`)).toBe(true);
+      // A root shared with the person: the first level, My Atoms and the root, and no System.
+      await visit("sharer", "/atoms");
+      expect(await page!.until(`[...document.querySelectorAll(".row-title")].length === 2`)).toBe(true);
+      expect(await rows()).toEqual(["My Atoms", "Family"]);
+      expect(await page!.evaluate<boolean>(`!document.querySelector(".list-heading")`)).toBe(true);
+      // No directory, nothing to list.
+      await visit("nodir", "/atoms");
+      expect(await page!.until(`document.querySelector(".empty")?.textContent === "You have no atoms here yet."`)).toBe(true);
+    } finally {
+      await wide();
+    }
+  }, 30_000);
+
+  test("UX9 the way into one's own directory starts at My Atoms; another's is called by its user's name, a removed one's Removed user or Someone else; one elsewhere is Untitled folder; no user's id is shown", async () => {
+    await wide();
+    await visit("root", `/atoms/${ids.dated}`);
+    expect(await page!.until(`document.querySelector(".crumbs")?.textContent === "Atoms › My Atoms › dated"`)).toBe(true);
+    expect(await page!.evaluate<string>("document.title")).toBe("dated – Atom");
+    await page!.go(`${origin}/atoms/${atom!.kernel.byUrn("userdir/root")!.id}`);
+    expect(await page!.until(`document.title === "My Atoms – Atom"`)).toBe(true);
+    // An atom.user.directory made in one's own folder is no one's.
+    expect(await page!.until(`[...document.querySelectorAll(".row-title")].some(t => t.textContent === "Untitled folder")`)).toBe(true);
+    // Under System, user.directories: by their users' names; a removed user's, Removed user, to who may get users.
+    await page!.go(`${origin}/atoms/${atom!.kernel.byUrn("userdirs")!.id}`);
+    expect(await page!.until(`[...document.querySelectorAll(".column .row-title")].some(t => t.textContent === "user@atom.test") && [...document.querySelectorAll(".column .row-title")].some(t => t.textContent === "Removed user")`)).toBe(true);
+    const ids_ = Object.values(ids);
+    const shown = await page!.evaluate<string>(`document.querySelector(".main").innerText`);
+    expect(ids_.filter(id => shown.includes(id))).toEqual([]);
+    // To one who may not get users: Someone else.
+    await visit("lister", `/atoms/${atom!.kernel.byUrn("userdirs")!.id}`);
+    expect(await page!.until(`[...document.querySelectorAll(".row-title")].some(t => t.textContent === "Someone else")`)).toBe(true);
+  }, 30_000);
+
+  test("UX10 a row says its kind and when it changed as people say it; a folder no time, a chevron; one height; the inspector's Kind and time", async () => {
+    await wide();
+    await visit("root", `/atoms/${ids.dated}`);
+    expect(await page!.until(`[...document.querySelectorAll(".row-title")].some(t => t.textContent === "tomorrow")`)).toBe(true);
+    const said = await page!.evaluate<Record<string, string | null>>(`Object.fromEntries([...document.querySelectorAll(".column:last-child .row")].map(r => [r.querySelector(".row-title").textContent, r.querySelector(".row-detail")?.textContent ?? null]))`);
+    const expected = await page!.evaluate<Record<string, string>>(`(() => {
+      const cap = t => t.charAt(0).toLocaleUpperCase() + t.slice(1);
+      const d = (y, m, dd, h) => new Date(y, m, dd, h);
+      const n = new Date();
+      const yesterday = cap(new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }).format(-1, "day"));
+      return {
+        "today": d(n.getFullYear(), n.getMonth(), n.getDate(), 8).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }),
+        "late yesterday": yesterday,
+        "early yesterday": yesterday,
+        "four days": d(n.getFullYear(), n.getMonth(), n.getDate() - 4, 12).toLocaleDateString(undefined, { weekday: "long" }),
+        "seven days": d(n.getFullYear(), n.getMonth(), n.getDate() - 7, 12).toLocaleDateString(undefined, { day: "numeric", month: "long" }),
+        "last year": d(n.getFullYear() - 1, 2, 3, 12).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }),
+        "tomorrow": d(n.getFullYear(), n.getMonth(), n.getDate() + 1, 12).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }),
+      };
+    })()`);
+    for (const [name, words] of Object.entries(expected)) expect([name, said[name]]).toEqual([name, words]);
+    // A folder: no time, a chevron, the folder's sign; a document: a time, no chevron. One height.
+    const kinds = await page!.evaluate<{ name: string; chevron: boolean; height: number; sign: string }[]>(`[...document.querySelectorAll(".column:last-child .row")].map(r => ({ name: r.querySelector(".row-title").textContent, chevron: !!r.querySelector(".chevron"), height: Math.round(r.getBoundingClientRect().height), sign: r.querySelector(".kind path").getAttribute("d").slice(0, 6) }))`);
+    const inner = kinds.find(row => row.name === "inner")!;
+    const today = kinds.find(row => row.name === "today")!;
+    expect([said.inner, inner.chevron, today.chevron, inner.sign === today.sign]).toEqual([null, true, false, false]);
+    expect(new Set(kinds.map(row => row.height)).size).toBe(1);
+    expect(await page!.evaluate<string>(`document.querySelector(".main").innerText`)).not.toContain("atom.folder\\n");
+    // The inspector: Kind first, Folder or Document, the type after it; the time as a row says it; no type above the fields.
+    await page!.go(`${origin}/atoms/${ids["four days"]}`);
+    expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "four days"`)).toBe(true);
+    const fields = await page!.evaluate<string[][]>(`[...document.querySelectorAll(".inspector .field-row")].map(f => [f.querySelector("dt").textContent, f.querySelector("dd").textContent])`);
+    expect(fields[0]).toEqual(["Kind", "Document atom"]);
+    expect(fields[1]).toEqual(["Changed", expected["four days"]!]);
+    expect(await page!.evaluate<boolean>(`!document.querySelector(".inspector .chip")`)).toBe(true);
+  }, 30_000);
+
+  test("UX11 a folder is a list, empty or not; a document with atoms below it is its list, with none its inspector and no column; on a phone a folder's ⓘ is a step", async () => {
+    await wide();
+    await visit("root", `/atoms/${ids.empty}`);
+    // An empty folder: a column of its own, saying so.
+    expect(await page!.until(`document.querySelector(".column:last-child .empty")?.textContent === "This folder is empty."`)).toBe(true);
+    // A document with nothing below it: its inspector, and no column of its own.
+    await page!.go(`${origin}/atoms/${ids.today}`);
+    expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "today"`)).toBe(true);
+    const columns = await page!.evaluate<number>(`document.querySelectorAll(".column").length`);
+    expect(columns).toBe(3); // the first level, My Atoms, dated
+    // A document with atoms below it: its list.
+    await page!.go(`${origin}/atoms/${ids.letter}`);
+    expect(await page!.until(`[...document.querySelectorAll(".column:last-child .row-title")].some(t => t.textContent === "attachment")`)).toBe(true);
+    await phone();
+    try {
+      await page!.go(`${origin}/atoms/${ids.empty}`);
+      expect(await page!.until(`document.querySelector(".atoms-stack .empty")?.textContent === "This folder is empty."`)).toBe(true);
+      expect(await page!.press("About empty")).toBe(true);
+      expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "empty"`)).toBe(true);
+      await page!.evaluate("history.back()");
+      expect(await page!.until(`!document.querySelector(".inspector") && document.querySelector(".atoms-stack .empty")`)).toBe(true);
+      await page!.go(`${origin}/atoms/${ids.letter}`);
+      expect(await page!.until(`[...document.querySelectorAll(".atoms-stack .row-title")].some(t => t.textContent === "attachment")`)).toBe(true);
+    } finally {
+      await wide();
+    }
+  }, 30_000);
+});

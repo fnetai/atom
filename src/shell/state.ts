@@ -8,6 +8,10 @@ export interface AtomSeen {
   id: string;
   name: string;
   type: string;
+  /** Where the API says them: an atom listed and not got (W7) has none of these. */
+  urn?: string | null;
+  parent_id?: string | null;
+  path?: string[];
   doc?: Record<string, unknown>;
   updated_at?: string;
 }
@@ -30,8 +34,8 @@ export interface Opened {
 
 export type PlaceId = "home" | "atoms" | "you";
 
-/** Who signed in: null before, and after signing out. */
-export const me = signal<{ id: string; name: string } | null>(null);
+/** Who signed in, with their own directory (W15): null before, and after signing out. */
+export const me = signal<{ id: string; name: string; directory: string | null } | null>(null);
 /** The place shown. */
 export const place = signal<PlaceId>("home");
 /** The way through Atoms: each atom chosen from the roots down. */

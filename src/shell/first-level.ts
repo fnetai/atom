@@ -1,0 +1,37 @@
+// UX9: Atoms' first level: My Atoms, the other roots one may list, then the roots of the seed
+// under System; each group in the order the list of roots answers it. Asked anew each time
+// `/atoms` is shown.
+
+import { computed, signal } from "@preact/signals";
+import { api } from "./api";
+import { SEED_ROOTS } from "./kinds";
+import { me, type AtomSeen } from "./state";
+
+export interface Levels {
+  /** One's own directory, where one has it. */
+  mine: AtomSeen | null;
+  /** The roots one may list that the seed did not make. */
+  others: AtomSeen[];
+  /** The roots of the seed one may list (System). */
+  system: AtomSeen[];
+}
+
+export const levels = signal<Levels | null>(null);
+
+/** Whether the first level holds My Atoms alone: then `/atoms` is what is in it. */
+export const mineOnly = computed(() => {
+  const at = levels.value;
+  return at !== null && at.mine !== null && at.others.length === 0 && at.system.length === 0;
+});
+
+/** Asks the first level anew; "unreachable" where Atom was not. */
+export async function firstLevel(): Promise<Levels | "unreachable"> {
+  const directory = me.value?.directory ?? null;
+  const [roots, mine] = await Promise.all([api<{ atoms: AtomSeen[] }>("/api/v1/roots"), directory === null ? null : api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(directory)}`)]);
+  if (roots.status === 0 || mine?.status === 0) return "unreachable";
+  const all = roots.ok ? roots.data!.atoms : [];
+  const seeded = (atom: AtomSeen) => atom.urn !== undefined && atom.urn !== null && SEED_ROOTS.includes(atom.urn);
+  const found: Levels = { mine: mine?.ok ? mine.data! : null, others: all.filter(atom => !seeded(atom)), system: all.filter(seeded) };
+  levels.value = found;
+  return found;
+}

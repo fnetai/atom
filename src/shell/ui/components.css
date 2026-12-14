@@ -210,7 +210,7 @@
 }
 .row {
   width: 100%;
-  min-height: var(--touch);
+  min-height: var(--row);
   padding: var(--space-3) var(--space-4);
   border: 0;
   background: transparent;
@@ -245,6 +245,13 @@
 .row-detail {
   font-size: var(--text-caption);
   color: var(--soft);
+}
+.row .kind {
+  flex: none;
+  color: var(--accent-ink);
+}
+.row.focus .kind {
+  color: var(--on-accent);
 }
 
 /* A dialog over the view */

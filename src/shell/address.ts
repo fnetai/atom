@@ -5,6 +5,8 @@
 // way back takes the step the browser's back would, and never adds one.
 
 import { api } from "./api";
+import { firstLevel, levels, mineOnly } from "./first-level";
+import { nameOf } from "./names";
 import { reopen } from "./opening";
 import { asking, inspecting, me, notice, opened, place, scrollTo, seeking, way, type AtomSeen } from "./state";
 import { LINK_GONE, said } from "./words";
@@ -39,10 +41,11 @@ export function viewOf(path: string): View | null {
   }
 }
 
-/** The address of a view. */
+/** The address of a view: one's own directory is `/atoms` where it is all the first level holds (UX9). */
 export function addressOf(view: View): string {
   if (view.place === "home") return "/";
   if (view.place === "you") return "/you";
+  if (view.id !== null && view.id === me.value?.directory && mineOnly.value) return "/atoms";
   return view.id === null ? "/atoms" : `/atoms/${encodeURIComponent(view.id)}`;
 }
 
@@ -112,12 +115,31 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
   if (view === null) {
     history.replaceState(null, "", "/");
     view = { place: "home" };
-  } else if (addressOf(view) !== location.pathname) history.replaceState(history.state, "", addressOf(view));
+  }
   place.value = view.place;
   inspecting.value = step.about === true;
   scrollTo.value = step.scroll ?? 0;
-  if (view.place !== "atoms" || view.id === null) {
-    if (view.place === "atoms") way.value = [];
+  // UX9: Atoms' first level, asked anew where it is shown, and once before an atom of it.
+  if (view.place === "atoms" && (view.id === null || levels.value === null)) {
+    seeking.value = true;
+    const got = await firstLevel();
+    if (now !== showing) return;
+    seeking.value = false;
+    if (got === "unreachable") {
+      way.value = [];
+      notice.value = { text: said("network.failed"), tone: "failure" };
+      shown(first);
+      return;
+    }
+  }
+  if (addressOf(view) !== location.pathname) history.replaceState(history.state, "", addressOf(view));
+  if (view.place !== "atoms") {
+    shown(first);
+    return;
+  }
+  if (view.id === null) {
+    // My Atoms alone: `/atoms` is what is in it.
+    way.value = mineOnly.value ? [levels.value!.mine!] : [];
     shown(first);
     return;
   }
@@ -131,7 +153,8 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
     if (now !== showing) return;
     seeking.value = false;
     if (found === "unreachable" || found === null) {
-      way.value = [];
+      // The first level, saying so: where it is My Atoms alone, what is in it (UX9).
+      way.value = found === null && mineOnly.value ? [levels.value!.mine!] : [];
       inspecting.value = false;
       if (found === null) history.replaceState(null, "", "/atoms");
       notice.value = found === null ? { text: LINK_GONE, tone: "info" } : { text: said("network.failed"), tone: "failure" };
@@ -149,20 +172,25 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
  * person rather than loaded, a screen reader is told of it: the focus goes to its title.
  */
 function shown(first: boolean): void {
-  const name = place.value === "home" ? "Home" : place.value === "you" ? "You" : (way.value.at(-1)?.name ?? "Atoms");
+  const last = way.value.at(-1);
+  const name = place.value === "home" ? "Home" : place.value === "you" ? "You" : last === undefined ? "Atoms" : nameOf(last);
   document.title = `${name} – Atom`;
   if (!first) setTimeout(() => document.querySelector<HTMLElement>(".main .top-bar-title")?.focus({ preventScroll: true }));
 }
 
 /**
- * The way to an atom, from a root down: the atom asked first, for its path, then each above it,
- * together. Null where one is not there or not to be seen; "unreachable" where Atom was not.
+ * The way to an atom, from a root down, or from one's own directory for an atom in it (UX9:
+ * what is above it is neither drawn nor asked): the atom asked first, for its path, then each
+ * above it, together. Null where one is not there or not to be seen; "unreachable" where Atom
+ * was not.
  */
 async function wayTo(id: string): Promise<AtomSeen[] | null | "unreachable"> {
   const atom = await api<AtomSeen & { path: string[] }>(`/api/v1/atoms/${encodeURIComponent(id)}`);
   if (atom.status === 0) return "unreachable";
   if (!atom.ok || atom.data === null) return null;
-  const above = await Promise.all(atom.data.path.slice(0, -1).map(each => api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(each)}`)));
+  const own = me.value?.directory ?? null;
+  const from = own === null ? 0 : Math.max(0, atom.data.path.indexOf(own));
+  const above = await Promise.all(atom.data.path.slice(from, -1).map(each => api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(each)}`)));
   if (above.some(one => one.status === 0)) return "unreachable";
   if (above.some(one => !one.ok || one.data === null)) return null;
   return [...above.map(one => one.data!), atom.data];

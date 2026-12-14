@@ -56,6 +56,12 @@ const at = () => page!.evaluate<string>("location.pathname");
 const crumbs = () => page!.evaluate<string>(`document.querySelector(".crumbs")?.textContent ?? ""`);
 const atomsOf = (...names: string[]) => ["Atoms", ...names].join(" › ");
 const named = (id: Id) => atom!.kernel.get(id)!.name;
+/** The way to an atom as the shell shows it: from root's own directory, called My Atoms (UX9). */
+const shownWay = (id: Id): string[] => {
+  const path = atom!.kernel.get(id)!.path;
+  const own = atom!.kernel.byUrn("userdir/root")!.id;
+  return path.slice(path.indexOf(own)).map(each => (each === own ? "My Atoms" : named(each)));
+};
 
 beforeAll(async () => {
   if (chrome === null) return;
@@ -71,6 +77,8 @@ beforeAll(async () => {
   ids.projects = kernel.create({ parent_id: mine, doc: { name: "projects", type: "atom.folder" } }).id;
   ids.year = kernel.create({ parent_id: ids.projects, doc: { name: "2026", type: "atom.folder" } }).id;
   ids.notes = kernel.create({ parent_id: ids.year, doc: { name: "notes", type: "atom.folder" } }).id;
+  // A document, which an app opens and which shows its inspector, having nothing below it (UX11).
+  ids.memo = kernel.create({ parent_id: ids.year, doc: { name: "memo", type: "atom" } }).id;
   // One the reader may get, under ones they may not (SC2).
   // A way of long names, longer than a top bar (UX1).
   let long = ids.year;
@@ -85,8 +93,8 @@ beforeAll(async () => {
   // An app that opens folders, let by the root.
   const sent = archive([{ path: `package/${ENTRY}`, content: MODULE }]);
   expect((await ask("PUT", `/api/v1/registry/@sc1/viewer/files/${sent.digest}`, sent.bytes)).status).toBeLessThan(202);
-  expect((await ask("PUT", "/api/v1/registry/@sc1/viewer/1.0.0", { kind: "fnet.flow", doc: { app: { entry: ENTRY, opens: ["atom.folder"], asks: ["atom.get"] } }, files: { build: sent.digest } })).status).toBe(201);
-  expect((await ask("PUT", "/api/v1/registry/@sc1/viewer/1.0.0/app", { app: true, opens: ["atom.folder"], grants: ["atom.get"] })).status).toBe(200);
+  expect((await ask("PUT", "/api/v1/registry/@sc1/viewer/1.0.0", { kind: "fnet.flow", doc: { app: { entry: ENTRY, opens: ["atom.folder", "atom"], asks: ["atom.get"] } }, files: { build: sent.digest } })).status).toBe(201);
+  expect((await ask("PUT", "/api/v1/registry/@sc1/viewer/1.0.0/app", { app: true, opens: ["atom.folder", "atom"], grants: ["atom.get"] })).status).toBe(200);
   page = await openChrome(chrome);
   await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
 }, 30_000);
@@ -116,7 +124,6 @@ const as = (who: "guest" | "reader" | "root") => page!.evaluate(who === "root" ?
 
 describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
   test("SC1 SC3 an address opened by who has not signed in is the view shown once they sign in", async () => {
-    const way = atom!.kernel.get(ids.notes!)!.path;
     await page!.go(origin);
     await as("guest");
     await page!.go(`${origin}/atoms/${ids.notes}`);
@@ -130,31 +137,34 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       form.querySelector('input[name="password"]').value = ${JSON.stringify(ADMIN.password)};
       form.requestSubmit();
     })()`);
-    expect(await page!.until(`document.querySelector(".crumbs")?.textContent === ${JSON.stringify(atomsOf(...way.map(named)))}`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".crumbs")?.textContent === ${JSON.stringify(atomsOf(...shownWay(ids.notes!)))}`)).toBe(true);
     expect(await at()).toBe(`/atoms/${ids.notes}`);
   }, 30_000);
 
   test("SC1 going writes its address into the history; back and forward show the view theirs says; a path of no view is Home at /", async () => {
-    const [first, second] = atom!.kernel.get(ids.notes!)!.path;
+    // My Atoms, at the first level, then projects in it.
+    const first = atom!.kernel.byUrn("userdir/root")!.id;
+    const second = ids.projects!;
+    const label = (id: Id) => (id === first ? "My Atoms" : named(id));
     await as("root");
     await page!.go(`${origin}/atoms`);
     expect(await page!.until(`document.querySelector(".atoms-columns")`)).toBe(true);
-    expect(await page!.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith(${JSON.stringify(named(first!))}))`)).toBe(true);
-    expect(await page!.press(named(first!))).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith(${JSON.stringify(label(first))}))`)).toBe(true);
+    expect(await page!.press(label(first))).toBe(true);
     expect(await page!.until(`location.pathname === "/atoms/${first}"`)).toBe(true);
-    expect(await page!.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith(${JSON.stringify(named(second!))}))`)).toBe(true);
-    expect(await page!.press(named(second!))).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith(${JSON.stringify(label(second))}))`)).toBe(true);
+    expect(await page!.press(label(second))).toBe(true);
     expect(await page!.until(`location.pathname === "/atoms/${second}"`)).toBe(true);
-    expect(await crumbs()).toBe(atomsOf(named(first!), named(second!)));
+    expect(await crumbs()).toBe(atomsOf(label(first), label(second)));
     // Back, back: the way shortens; forward, forward: it comes again.
     await page!.evaluate("history.back()");
-    expect(await page!.until(`location.pathname === "/atoms/${first}" && document.querySelector(".crumbs")?.textContent === ${JSON.stringify(atomsOf(named(first!)))}`)).toBe(true);
+    expect(await page!.until(`location.pathname === "/atoms/${first}" && document.querySelector(".crumbs")?.textContent === ${JSON.stringify(atomsOf(label(first)))}`)).toBe(true);
     await page!.evaluate("history.back()");
     expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".crumbs")?.textContent === "Atoms"`)).toBe(true);
     await page!.evaluate("history.forward()");
     await page!.until(`location.pathname === "/atoms/${first}"`);
     await page!.evaluate("history.forward()");
-    expect(await page!.until(`location.pathname === "/atoms/${second}" && document.querySelector(".crumbs")?.textContent === ${JSON.stringify(atomsOf(named(first!), named(second!)))}`)).toBe(true);
+    expect(await page!.until(`location.pathname === "/atoms/${second}" && document.querySelector(".crumbs")?.textContent === ${JSON.stringify(atomsOf(label(first), label(second)))}`)).toBe(true);
     // Another place is another step; back comes to the atom again.
     expect(await page!.press("Home")).toBe(true);
     expect(await page!.until(`location.pathname === "/" && document.querySelector(".home")`)).toBe(true);
@@ -173,9 +183,8 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
 
   test("SC2 a view opened from a link asks anew; an atom not there and one not to be seen are said in the same words", async () => {
     await as("root");
-    const way = atom!.kernel.get(ids.notes!)!.path;
     await page!.go(`${origin}/atoms/${ids.notes}`);
-    expect(await page!.until(`document.querySelector(".crumbs")?.textContent === ${JSON.stringify(atomsOf(...way.map(named)))}`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".crumbs")?.textContent === ${JSON.stringify(atomsOf(...shownWay(ids.notes!)))}`)).toBe(true);
     expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "notes"`)).toBe(true);
     const gone = async () => {
       expect(await page!.until(`document.querySelector(".banner")`)).toBe(true);
@@ -203,12 +212,12 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
     await as("root");
     await page!.go(`${origin}/atoms/${ids.notes}`);
     expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "notes"`)).toBe(true);
-    // The column of the atom chosen is in view, however deep its way; notes, with nothing below it, has no column of its own.
-    expect(await page!.until(`(() => { const box = document.querySelector(".columns").getBoundingClientRect(); const all = document.querySelectorAll(".column"); const last = all[all.length - 1].getBoundingClientRect(); return all.length === ${atom!.kernel.get(ids.notes!)!.path.length} && last.right <= box.right + 1 && last.left >= box.left - 1; })()`)).toBe(true);
+    // The column of the atom chosen is in view, however deep its way: the first level, and a column for each folder on it, notes too, empty (UX11).
+    expect(await page!.until(`(() => { const box = document.querySelector(".columns").getBoundingClientRect(); const all = document.querySelectorAll(".column"); const last = all[all.length - 1].getBoundingClientRect(); return all.length === ${shownWay(ids.notes!).length + 1} && last.right <= box.right + 1 && last.left >= box.left - 1; })()`)).toBe(true);
     expect(await page!.evaluate<string>("document.title")).toBe("notes – Atom");
     // A way longer than the bar keeps its end in view: the last crumb is there, the first cut.
     await page!.go(`${origin}/atoms/${ids.long}`);
-    expect(await page!.until(`(() => { const bar = document.querySelector(".crumbs"); if (!bar) return false; const all = bar.querySelectorAll(".crumb"); if (all.length < 8) return false; const box = bar.getBoundingClientRect(); const last = all[all.length - 1].getBoundingClientRect(); return last.right <= box.right + 1 && last.left >= box.left && all[0].getBoundingClientRect().right < box.left && all[0].inert && !all[all.length - 1].inert; })()`)).toBe(true);
+    expect(await page!.until(`(() => { const bar = document.querySelector(".crumbs"); if (!bar) return false; const all = bar.querySelectorAll(".crumb"); if (all.length < 7) return false; const box = bar.getBoundingClientRect(); const last = all[all.length - 1].getBoundingClientRect(); return last.right <= box.right + 1 && last.left >= box.left && all[0].getBoundingClientRect().right < box.left && all[0].inert && !all[all.length - 1].inert; })()`)).toBe(true);
     await page!.go(`${origin}/atoms/${ids.notes}`);
     expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "notes"`)).toBe(true);
     // A row chosen in a column keeps the focus (UX4).
@@ -298,19 +307,20 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       expect(await page!.until(about)).toBe(true);
       await page!.evaluate("history.back()");
       expect(await page!.until(below)).toBe(true);
-      // An app: a step at the atom's address; back closes it.
-      expect(await page!.press("notes")).toBe(true);
-      expect(await page!.until(`location.pathname === "/atoms/${ids.notes}" && document.querySelector(".inspector-name")?.textContent === "notes"`)).toBe(true);
+      // An app on a document: a step at the atom's address; back closes it.
+      expect(await page!.until(`[...document.querySelectorAll(".atoms-stack button")].some(b => b.textContent.trim().startsWith("memo"))`)).toBe(true);
+      expect(await page!.press("memo")).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms/${ids.memo}" && document.querySelector(".inspector-name")?.textContent === "memo"`)).toBe(true);
       await openViewer();
-      expect(await at()).toBe(`/atoms/${ids.notes}`);
-      const closed = `!document.querySelector(".app-view") && document.querySelector(".inspector-name")?.textContent === "notes"`;
+      expect(await at()).toBe(`/atoms/${ids.memo}`);
+      const closed = `!document.querySelector(".app-view") && document.querySelector(".inspector-name")?.textContent === "memo"`;
       await page!.evaluate("history.back()");
       expect(await page!.until(closed)).toBe(true);
-      expect(await at()).toBe(`/atoms/${ids.notes}`);
+      expect(await at()).toBe(`/atoms/${ids.memo}`);
       // Forward: the app, opened anew. Its band's way back closes it as a step: forward opens it again.
       await page!.evaluate("history.forward()");
       expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
-      expect(await page!.press("Back to notes")).toBe(true);
+      expect(await page!.press("Back to memo")).toBe(true);
       expect(await page!.until(closed)).toBe(true);
       await page!.evaluate("history.forward()");
       expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
@@ -322,7 +332,7 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       expect(await page!.until(`location.pathname === "/atoms/${ids.year}"`)).toBe(true);
       expect(await page!.evaluate<number>("history.length")).toBe(length);
       await page!.evaluate("history.forward()");
-      expect(await page!.until(`location.pathname === "/atoms/${ids.notes}"`)).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms/${ids.memo}"`)).toBe(true);
       // It took the step back: 2026's own step is there, and the browser's back from it leaves 2026.
       await page!.evaluate("history.back()");
       expect(await page!.until(`location.pathname === "/atoms/${ids.year}"`)).toBe(true);
