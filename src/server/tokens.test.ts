@@ -142,6 +142,8 @@ describe("server: tokens for programs", () => {
     const me = await ask("GET", "/api/v1/me", { token, session: other });
     expect(me.status).toBe(200);
     expect(me.body.user).toEqual({ id: ids["maker@atom.test"], name: "maker@atom.test" });
+    // W15, SH18: a token is told nothing of its user's own directory.
+    expect("directory" in me.body).toBe(false);
     expect(me.body.guest).toBe(false);
     expect(me.body.token).toMatchObject({ id, name: "publish", permissions: ["atom.get", "atom.list"], atoms: [{ id: ids.project, name: "project" }] });
     expect(me.body.guard).toBeUndefined();

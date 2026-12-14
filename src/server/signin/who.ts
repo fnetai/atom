@@ -1,5 +1,6 @@
 // Who asks a request (A1, W10, W15): a token, a session, or the guest.
 
+import { directoryOf } from "../directory";
 import { AtomError } from "../../../contract/model";
 import { type Asker, guest } from "../asker";
 import { readable } from "../atoms";
@@ -87,6 +88,8 @@ export function me(gate: Gate, asker: Asker): Response {
   const { kernel } = gate;
   const user = kernel.get(asker.user);
   const base = { user: { id: asker.user, name: user?.name ?? null }, guest: asker.how === "guest" };
+  // W15: one's own directory, to a session (and null to the guest); never to a token (SH18).
+  if (asker.how === "guest") return answer({ ...base, directory: null });
   const scope = asker.scope;
   if (scope !== undefined) {
     const token = kernel.get(scope.token)!;
@@ -99,5 +102,5 @@ export function me(gate: Gate, asker: Asker): Response {
   }
   if (asker.how !== "session") return answer(base);
   const session = gate.kernel.byUrn(`session/${asker.session}`);
-  return answer({ ...base, session: { began: session?.doc.began, ends: session?.doc.ends, how: session?.doc.how }, guard: guardOf(gate.key, asker.session!) });
+  return answer({ ...base, directory: directoryOf(kernel, asker.user)?.id ?? null, session: { began: session?.doc.began, ends: session?.doc.ends, how: session?.doc.how }, guard: guardOf(gate.key, asker.session!) });
 }

@@ -101,6 +101,31 @@ describe("POST /api/v1/search (SC8 to SC11)", () => {
     expect(await names("quarterly", root)).toEqual(["Quarterly Report", "Quarterly Secrets"]);
   });
 
+  test("SC8 SC10 UX9 in one's own directory: found though user.directories may not be got, its way from the directory, by a session and by a token of one's own; root's directory, a system atom, still asks system.get of a token", async () => {
+    // alice's directory, made with alice as a request makes one (A48): an atom.user.directory under user.directories.
+    const directories = kernel.byUrn("userdirs")!.id;
+    const mine = kernel.create({ parent_id: directories, doc: { name: alice, type: "atom.user.directory" } }).id;
+    const list = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: mine, type: "atom.rbac" } });
+    kernel.create({ parent_id: list.id, doc: { name: alice, type: "atom.rbac.user", role_id: kernel.child(kernel.byUrn("roles")!.id, "finder")!.id } });
+    const notes = kernel.create({ parent_id: mine, doc: { name: "zebra notes", type: "atom.folder" } }).id;
+    const plan = kernel.create({ parent_id: notes, doc: { name: "zebra plan", type: "atom" } }).id;
+    const found = (await ask({ q: "zebra plan" }, as(alice))).body.atoms;
+    expect(found).toEqual([{ id: plan, name: "zebra plan", type: "atom", path: [mine, notes, plan], names: [alice, "zebra notes", "zebra plan"] }]);
+    // A token of hers that names atom.get and no atoms finds it too, without system.get.
+    expect((await ask({ q: "zebra plan" }, { as: alice, token: { permissions: ["atom.get"] } })).body.atoms.map((atom: { id: Id }) => atom.id)).toEqual([plan]);
+    // A request cannot name where to start: anything else in the body is refused.
+    expect((await ask({ q: "zebra plan", from: kernel.byUrn("system")!.id }, as(alice))).status).toBe(400);
+    // Root's directory is marked system in the seed: it is itself asked, so a token without system.get finds nothing in it.
+    const rootsOwn = kernel.byUrn("userdir/root")!.id;
+    kernel.create({ parent_id: rootsOwn, doc: { name: "zebra of root", type: "atom" } });
+    expect((await ask({ q: "zebra of root" }, { as: root, token: { permissions: ["atom.get"] } })).body.atoms).toEqual([]);
+    // W15: root's /me names its directory, marked system as it is.
+    const me = await fetch(`http://127.0.0.1:${atom.port}/api/v1/me`, { headers: { host: `localhost:${atom.port}`, "x-test-as": root, "x-test-session": `session-of-${root}` } });
+    expect(((await me.json()) as { directory: Id }).directory).toBe(rootsOwn);
+    const byRoot = (await ask({ q: "zebra of root" }, as(root))).body.atoms;
+    expect(byRoot.map((atom: { names: string[] }) => atom.names)).toEqual([[root, "zebra of root"]]);
+  });
+
   test("SC9 Turkish's I, ı, İ and i are one letter, as a person types them", async () => {
     for (const q of ["ışık", "IŞIK", "işık", "ölçüm"]) expect([q, await names(q)]).toEqual([q, ["Işık Ölçümleri"]]);
   });

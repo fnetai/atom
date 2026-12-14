@@ -98,6 +98,35 @@ describe("finding atoms by their names (SC8 to SC12)", () => {
     expect(found.atoms[0]!.path[0]).toBe(work.id);
   });
 
+  test("SC10 UX9 in one's own directory, what is above it is not asked: the user's atoms found though user.directories may not be got; nothing else gets through", () => {
+    const directories = kernel.byUrn("userdirs")!;
+    const mine = kernel.create({ parent_id: directories.id, doc: { name: someone.id, type: "atom.user.directory" } });
+    viewer(mine, someone);
+    const deep = kernel.create({ parent_id: mine.id, doc: { name: "zebra notes", type: "atom.folder" } });
+    kernel.create({ parent_id: deep.id, doc: { name: "zebra plan", type: "atom" } });
+    // Another user's own directory, with an atom in it shared with someone: the directory they may not get.
+    const bob = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: "bob", type: "atom.user" } });
+    const other = kernel.create({ parent_id: directories.id, doc: { name: bob.id, type: "atom.user.directory" } });
+    const shared = kernel.create({ parent_id: other.id, doc: { name: "zebra shared", type: "atom" } });
+    viewer(shared, someone);
+    const find = (from?: string) => kernel.findAs(someone.id, "atom.get", "zebra", 20, undefined, from).atoms.map(atom => atom.name);
+    // Without it: nothing, as user.directories may not be got.
+    expect(find()).toEqual([]);
+    // From one's own directory: one's own; never what lies under another's.
+    expect(find(mine.id)).toEqual(["zebra plan", "zebra notes"]);
+    expect(find(mine.id)).not.toContain("zebra shared");
+    // Within it, what is asked is still asked: an atom one may not get stays out.
+    const closed = kernel.create({ parent_id: mine.id, doc: { name: "zebra closed", type: "atom" } });
+    const list = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: closed.id, type: "atom.rbac" } });
+    kernel.create({ parent_id: list.id, doc: { name: root.id, type: "atom.rbac.user", role_id: reader(kernel).id } });
+    expect(find(mine.id)).not.toContain("zebra closed");
+    // `also` too is asked from the directory down, not above it.
+    const asked: string[] = [];
+    kernel.findAs(someone.id, "atom.get", "zebra plan", 20, place => (asked.push(place.id), true), mine.id);
+    expect(asked).not.toContain(directories.id);
+    expect(asked).toContain(mine.id);
+  });
+
   test("SC8 at most `limit`, and whether there may be more; what is looked for is 1 to 100 characters", () => {
     expect(kernel.findAs(someone.id, "atom.get", "r", 1)).toMatchObject({ more: true });
     expect(names(someone, "r", 1)).toEqual(["rz"]);

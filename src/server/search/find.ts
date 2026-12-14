@@ -8,6 +8,7 @@ import type { Kernel, Place } from "../../kernel/kernel";
 import type { Asker } from "../asker";
 import { SECRET_FOLDERS, type AskerOf } from "../atoms";
 import { bodyOf, type Guard, OTHER_BODY_LIMIT } from "../changes";
+import { directoryOf } from "../directory";
 import { answer, type Handler } from "../serve";
 
 /** What a search answers of an atom: what it is, and the names of the atoms on its way. */
@@ -36,23 +37,25 @@ function searching(asker: Asker): void {
   }
 }
 
-/** The names of the atoms on each found atom's way, each atom read once. */
-function namesOf(kernel: Kernel, atoms: Atom[]): Seen[] {
+/**
+ * The names of the atoms on each found atom's way, each atom read once. SC8: the way of an atom
+ * in the asker's own directory starts at that directory: nothing above what was asked is named.
+ */
+function namesOf(kernel: Kernel, atoms: Atom[], own: Id | undefined): Seen[] {
   const known = new Map<Id, string>(atoms.map(atom => [atom.id, atom.name]));
-  return atoms.map(atom => ({
-    id: atom.id,
-    name: atom.name,
-    type: atom.type,
-    path: atom.path,
-    names: atom.path.map(id => {
+  return atoms.map(atom => {
+    const at = own === undefined ? -1 : atom.path.indexOf(own);
+    const path = at === -1 ? atom.path : atom.path.slice(at);
+    const names = path.map(id => {
       let name = known.get(id);
       if (name === undefined) {
         name = kernel.get(id)?.name ?? "";
         known.set(id, name);
       }
       return name;
-    }),
-  }));
+    });
+    return { id: atom.id, name: atom.name, type: atom.type, path, names };
+  });
 }
 
 /** `POST /api/v1/search`. */
@@ -70,8 +73,10 @@ export function search(kernel: Kernel, askerOf: AskerOf, guard: Guard): Handler 
       const secret = new Set(SECRET_FOLDERS.map(urn => kernel.byUrn(urn)?.id).filter((id): id is Id => id !== undefined));
       const scope = asker.scope;
       const also = (place: Place): boolean => !secret.has(place.id) && (scope === undefined || scope.permissions.includes(place.system ? "system.get" : "atom.get"));
-      const { atoms, more } = kernel.findAs(asker.user, "atom.get", said.q, said.limit, also);
-      return { atoms: namesOf(kernel, atoms), more };
+      // SC10, UX9: the asker's own directory, found here from who asks, never from the request.
+      const own = directoryOf(kernel, asker.user)?.id;
+      const { atoms, more } = kernel.findAs(asker.user, "atom.get", said.q, said.limit, also, own);
+      return { atoms: namesOf(kernel, atoms, own), more };
     });
     return answer(found);
   };

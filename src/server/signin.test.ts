@@ -143,7 +143,18 @@ describe("server: signing in", () => {
     expect(me.body.guest).toBe(false);
     expect(me.body.session.how).toBe("password");
     expect(me.body.guard).toBe(signed.body.guard);
-    expect((await ask("GET", "/api/v1/me")).body.guest).toBe(true);
+    // W15: one's own directory, the atom.user.directory directly under user.directories named by one's id.
+    const own = kernel.child(kernel.byUrn("userdirs")!.id, me.body.user.id)!;
+    expect([own.type, me.body.directory]).toEqual(["atom.user.directory", own.id]);
+    const guest = (await ask("GET", "/api/v1/me")).body;
+    expect([guest.guest, guest.directory]).toEqual([true, null]);
+    // Put away (A49), and a plain folder made in its place: none.
+    kernel.update(own.id, { doc: { ...own.doc, name: `${own.name}-away` } });
+    const stand = kernel.create({ parent_id: kernel.byUrn("userdirs")!.id, doc: { name: me.body.user.id, type: "atom.folder" } });
+    expect((await ask("GET", "/api/v1/me", { cookie: sent(signed.cookie) })).body.directory).toBe(null);
+    kernel.remove(stand.id);
+    kernel.update(own.id, { doc: { ...kernel.get(own.id)!.doc, name: own.name } });
+    expect((await ask("GET", "/api/v1/me", { cookie: sent(signed.cookie) })).body.directory).toBe(own.id);
     // A bearer token is never the guest: one Atom never gave is unknown.
     expect(await ask("GET", "/api/v1/me", { headers: { authorization: "Bearer atom_x" } })).toMatchObject({ status: 401, body: { error: "token.unknown" } });
   });
