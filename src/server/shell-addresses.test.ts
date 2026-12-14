@@ -212,6 +212,7 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
     await page!.go(`${origin}/atoms/${ids.notes}`);
     expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "notes"`)).toBe(true);
     // A row chosen in a column keeps the focus (UX4).
+    expect(await page!.until(`[...document.querySelectorAll(".columns button")].some(b => b.textContent.trim().startsWith("2026"))`)).toBe(true);
     await page!.evaluate(`(() => { const row = [...document.querySelectorAll(".columns button")].find(b => b.textContent.trim().startsWith("2026")); row.focus(); row.click(); })()`);
     expect(await page!.until(`location.pathname === "/atoms/${ids.year}"`)).toBe(true);
     await Bun.sleep(100);
