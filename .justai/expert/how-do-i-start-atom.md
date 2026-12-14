@@ -172,7 +172,7 @@ ATOM_STORE=./atom.db bun run start      # bun --no-env-file src/server/main.ts
 
 Run from its code, Atom builds the shell when it starts, of Preact and its signals in
 `devDependencies`: install with a plain `bun install`, not `bun install --production`, which
-leaves them out (and Atom then says `The shell did not build: Could not resolve: "preact"`).
+leaves them out (and Atom then says `The shell did not build: ResolveMessage: Could not resolve: "preact". Maybe you need to "bun install"?`).
 The program of `bun run build` needs none of them.
 
 Atom says where it listens and which address to open (`http://localhost:4280`). A store in
