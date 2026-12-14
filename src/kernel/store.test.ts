@@ -283,7 +283,8 @@ describe("kernel: store", () => {
     // T14: the atoms of a type, and the next type among a parent's children, are found in an index.
     const plan = (sql: string) => (db.query(`explain query plan ${sql}`).all() as { detail: string }[]).map(step => step.detail).join(" ");
     expect(plan(STATEMENTS.nthOfType)).toContain("USING COVERING INDEX atom_ix_type (type=?)");
-    expect(plan(STATEMENTS.nextChildType)).toContain("USING COVERING INDEX atom_ix_kind (<expr>=? AND type>?)");
+    // A search of the index: covering on SQLite 3.54; SQLite 3.43 (macOS 15, A56) reads the row of the one type it finds.
+    expect(plan(STATEMENTS.nextChildType)).toMatch(/^SEARCH atom USING (COVERING )?INDEX atom_ix_kind \(<expr>=\? AND type>\?\)$/);
     // One search each: nothing sorted on the way (a sort reads every child above the type asked).
     for (const sql of [STATEMENTS.nthOfType, STATEMENTS.nextChildType]) expect(plan(sql)).not.toContain("TEMP B-TREE");
     // H20: the names of a parent's children come from the index of names alone, in its order: no doc is read, nothing sorted.
