@@ -75,11 +75,12 @@ export const SAID: Record<string, string> = {
   "setup.refused": "That setup code does not set Atom up.",
   "request.forged": "That did not come from this Atom's own page. Reload it and try again.",
   "request.forwarded": "That came the wrong way to this Atom.",
+  "network.failed": "Atom can’t be reached. Check your connection, then try again.",
   "server.failed": "Something went wrong in Atom. Try again; if it goes on, look at Atom's log.",
 };
 
 /** SC2: what Atoms says where a link led to an atom that is not there, or that one may not see: the same words for both. */
-export const LINK_GONE = "What that link led to is not here, or you may not see it.";
+export const LINK_GONE = "That link doesn’t open anything here. It may have been removed, or it isn’t shared with you.";
 
 /** What the shell says of a failure: its sentence, or a sentence that something went wrong. */
 export function said(name: string | undefined): string {

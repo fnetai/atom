@@ -40,8 +40,10 @@ export const way = signal<AtomSeen[]>([]);
 export const inspecting = signal(false);
 /** Atoms is finding the way to an atom an address names (SC2). */
 export const seeking = signal(false);
-/** What a view says of the address it was opened at: a link to what is not there (SC2). */
-export const notice = signal<string | null>(null);
+/** What a view says of the address it was opened at: a link to what is not there (SC2), or that Atom could not be reached. */
+export const notice = signal<{ text: string; tone: "info" | "failure" } | null>(null);
+/** Where the view is to be scrolled once what it lists is there (UX5): null once done. */
+export const scrollTo = signal<number | null>(null);
 /** The app an atom is open in. */
 export const opened = signal<Opened | null>(null);
 /** A consent the shell asks for, in a sheet (SH13). */
@@ -57,4 +59,5 @@ export function forget(): void {
   asking.value = null;
   seeking.value = false;
   notice.value = null;
+  scrollTo.value = null;
 }

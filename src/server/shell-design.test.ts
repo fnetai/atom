@@ -54,6 +54,10 @@ const PAIRS: [string, string, number][] = [
   ["focus", "pane", 3],
   ["focus", "ground", 3],
   ["accent", "pane", 3],
+  ["ink", "notice", 4.5],
+  ["ink", "notice-failure", 4.5],
+  ["accent-ink", "notice", 3],
+  ["danger", "notice-failure", 3],
 ];
 
 /** Every file of a view and of the design system but the tokens. */

@@ -59,7 +59,8 @@
   top: 0;
   z-index: 2;
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  /* The title takes what it needs; a way back too long for what is left shows its chevron alone. */
+  grid-template-columns: minmax(var(--touch), 1fr) minmax(0, max-content) minmax(var(--touch), 1fr);
   align-items: center;
   gap: var(--space-2);
   min-height: calc(var(--touch) + var(--space-2));
@@ -71,6 +72,7 @@
 .top-bar-start {
   justify-self: start;
   min-width: 0;
+  max-width: 100%;
 }
 .top-bar-end {
   justify-self: end;
@@ -84,7 +86,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 60vw;
+  min-width: 0;
 }
 .back {
   min-height: var(--touch);
@@ -96,12 +98,13 @@
   align-items: center;
   gap: var(--space-1);
   padding: 0 var(--space-2) 0 0;
-  max-width: 40vw;
+  max-width: 100%;
 }
 .back .chevron {
   color: var(--accent-ink);
 }
 .back-label {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -317,6 +320,40 @@
 .empty {
   padding: var(--space-5) var(--space-4);
   color: var(--soft);
+}
+.banner {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: var(--space-3) var(--space-4) 0;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius);
+  color: var(--ink);
+  font-size: var(--text-body);
+  line-height: var(--line-height);
+}
+.banner .icon {
+  flex: none;
+  margin-top: 0.1em;
+}
+.banner.info {
+  background: var(--notice);
+}
+.banner.info .icon {
+  color: var(--accent-ink);
+}
+.banner.failure {
+  background: var(--notice-failure);
+}
+.banner.failure .icon {
+  color: var(--danger);
+}
+.top-bar-title:focus {
+  outline: none;
+}
+.top-bar-title:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: var(--space-1);
 }
 .avatar {
   width: var(--touch);

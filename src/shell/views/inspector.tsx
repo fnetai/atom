@@ -4,7 +4,7 @@ import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
 import { openIn } from "../opening";
 import type { App, AtomSeen } from "../state";
-import { Button } from "../ui/components";
+import { Banner, Button } from "../ui/components";
 import "./inspector.css";
 
 export function Inspector({ atom }: { atom: AtomSeen }) {
@@ -42,9 +42,7 @@ export function Inspector({ atom }: { atom: AtomSeen }) {
         </div>
       ) : null}
       {failure ? (
-        <p class="inspector-failure" role="alert">
-          {failure}
-        </p>
+        <Banner tone="failure">{failure}</Banner>
       ) : null}
       <div class="segments" role="tablist" aria-label="Show">
         {(["Fields", "Source"] as const).map(name => (

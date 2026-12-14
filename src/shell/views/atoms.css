@@ -1,5 +1,28 @@
 .crumbs {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  overflow: hidden;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.crumb {
+  flex: none;
+  min-height: var(--touch);
+  min-width: var(--touch);
+  padding: 0 var(--space-1);
+  border: 0;
+  background: none;
+  font: inherit;
   font-weight: 500;
+  color: var(--soft);
+  cursor: pointer;
+}
+.crumb[aria-current="location"] {
+  color: var(--ink);
+}
+.crumb-gap {
+  flex: none;
   color: var(--soft);
 }
 .atoms-stack {
@@ -27,12 +50,4 @@
   border-left: var(--hairline) solid var(--line);
   background: var(--ground);
   overflow-y: auto;
-}
-.atoms-notice {
-  margin: 0;
-  padding: var(--space-3) var(--space-4);
-  font-size: var(--text-small);
-  color: var(--ink);
-  background: var(--pane);
-  border-bottom: var(--hairline) solid var(--line);
 }

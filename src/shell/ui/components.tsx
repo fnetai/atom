@@ -37,7 +37,9 @@ export function TopBar({ title, back, actions }: { title: ComponentChildren; bac
           </button>
         ) : null}
       </div>
-      <h1 class="top-bar-title">{title}</h1>
+      <h1 class="top-bar-title" tabindex={-1}>
+        {title}
+      </h1>
       <div class="top-bar-end">{actions}</div>
     </header>
   );
@@ -165,6 +167,19 @@ export function Empty({ children }: { children: ComponentChildren }) {
   return <p class="empty">{children}</p>;
 }
 
+/**
+ * Something the shell says about the view: what a link led to (SC2), or that something failed
+ * (UX6). Told to a screen reader as it comes: a failure at once, the rest when it is quiet.
+ */
+export function Banner({ tone = "info", children }: { tone?: "info" | "failure"; children: ComponentChildren }) {
+  return (
+    <p class={`banner ${tone}`} role={tone === "failure" ? "alert" : "status"}>
+      {tone === "failure" ? <AlertIcon /> : <InfoIcon />}
+      <span>{children}</span>
+    </p>
+  );
+}
+
 /** The initials of who signed in, in a circle. */
 export function Avatar({ name }: { name: string | undefined }) {
   const initials =
@@ -216,6 +231,15 @@ export function PersonIcon() {
     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
       <circle cx="12" cy="8.5" r="3.5" fill="none" stroke="currentColor" stroke-width="1.75" />
       <path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
+    </svg>
+  );
+}
+
+export function AlertIcon() {
+  return (
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M12 3.5 21.5 20h-19z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" />
+      <path d="M12 10v4.5M12 17.25v.25" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
     </svg>
   );
 }
