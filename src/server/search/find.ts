@@ -1,0 +1,75 @@
+// SC8 to SC11 (the-shell-screens.md): `POST /api/v1/search` with `{ q, limit? }` finds atoms by
+// their names, best first, among what the one who asks may see as Files shows it. A person's
+// request: a session with its guard, or a token of theirs that names `atom.get` and no atoms;
+// never the guest, never an app's token (SH18), which is told nothing above its place.
+
+import { AtomError, type Atom, type Id, type JsonObject } from "../../../contract/model";
+import type { Kernel } from "../../kernel/kernel";
+import { within, type Asker } from "../asker";
+import type { AskerOf } from "../atoms";
+import { bodyOf, type Guard, OTHER_BODY_LIMIT } from "../changes";
+import { answer, type Handler } from "../serve";
+
+/** What a search answers of an atom: what it is, and the names of the atoms on its way. */
+interface Seen {
+  id: Id;
+  name: string;
+  type: string;
+  path: Id[];
+  names: string[];
+}
+
+/** SC8: the body, `{ q, limit? }`; anything else is `input.invalid`. */
+function saidBy(body: JsonObject): { q: string; limit: number | undefined } {
+  const keys = Object.keys(body);
+  if (!keys.every(key => key === "q" || key === "limit") || typeof body.q !== "string" || (body.limit !== undefined && typeof body.limit !== "number")) {
+    throw new AtomError("input.invalid", "{ q, limit? }: the text looked for, and how many at most");
+  }
+  return { q: body.q, limit: body.limit as number | undefined };
+}
+
+/** SC8: who may search: a person, in a session or by a token of theirs that names atom.get and no atoms. */
+function searching(asker: Asker): void {
+  if (asker.how === "guest") throw new AtomError("permission.denied", "atom.get");
+  if (asker.how === "token" && (asker.scope === undefined || asker.scope.atoms !== null || !asker.scope.permissions.includes("atom.get"))) {
+    throw new AtomError("permission.denied", "atom.get");
+  }
+}
+
+/** The names of the atoms on each found atom's way, each atom read once. */
+function namesOf(kernel: Kernel, atoms: Atom[]): Seen[] {
+  const known = new Map<Id, string>(atoms.map(atom => [atom.id, atom.name]));
+  return atoms.map(atom => ({
+    id: atom.id,
+    name: atom.name,
+    type: atom.type,
+    path: atom.path,
+    names: atom.path.map(id => {
+      let name = known.get(id);
+      if (name === undefined) {
+        name = kernel.get(id)?.name ?? "";
+        known.set(id, name);
+      }
+      return name;
+    }),
+  }));
+}
+
+/** `POST /api/v1/search`. */
+export function search(kernel: Kernel, askerOf: AskerOf, guard: Guard): Handler {
+  return async req => {
+    const asker = askerOf(req);
+    searching(asker);
+    // W11: a session's search comes from Atom's own pages, with the guard.
+    guard(req, asker);
+    const said = saidBy(await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large"));
+    const found = kernel.reading(() => {
+      const { atoms, more } = kernel.findAs(asker.user, "atom.get", said.q, said.limit);
+      // A33: a token is its user with less: what it may not get is not answered, a system atom where it does not name system.get.
+      const scope = asker.scope;
+      const shown = scope === undefined ? atoms : atoms.filter(atom => within(kernel, scope, "atom.get", atom));
+      return { atoms: namesOf(kernel, shown), more };
+    });
+    return answer(found);
+  };
+}

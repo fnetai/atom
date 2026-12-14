@@ -13,8 +13,8 @@ summary: |
   place, an app or an atom by its name). Finding an atom by its name is new to the API and
   the kernel: `POST /api/v1/search` and `findAs`, over an index of names the store keeps
   (formats 4 and 5), outside the secret folders, and it shows only what the one who asks may see.
-  Rules SC1 to SC13: the index of names and the kernel's `findAs` (SC9 to SC13) are built;
-  the request, the addresses, Sites and ⌘K are designed, not built. What waits for a person
+  Rules SC1 to SC13: the request, the index of names and the kernel's `findAs` (SC8 to SC13)
+  are built; the addresses, Sites and ⌘K are designed, not built. What waits for a person
   is to be designed with the Flownet CLI, and is not here: only its direction is agreed.
 
 queries:
@@ -116,7 +116,7 @@ https://atom.example.com/sites/<host id>      Sites, that host open
 | Rule | |
 | --- | --- |
 | SC8 | **`POST /api/v1/search` finds atoms by their names.** Its body is `{ q, limit? }`: `q` is 1 to 100 characters once spaces at its ends are taken off, with no control character (U+0000 to U+001F, U+007F), `limit` 1 to 50 (20 when it is not said); anything else is `400 input.invalid`. It answers `{ atoms: [{ id, name, type, path, names }], more }`, with `nosniff` and `Cache-Control: no-store`: each atom with its `path` (the ids from its root, as an atom has it) and `names` (the names of the atoms on that path, in that order), at most `limit` of them, best first (SC9); `more` is false only where the search read every name that matches, and none was left after these. It is asked by a session, with the guard and from Atom's own origin as a change is (W11), or by a token that names `atom.get` and no atoms. The guest, and a token that names atoms (an app's among them, A33, SH10), are refused `403 permission.denied`. It writes nothing. |
-| SC9 | **A name is found by what it holds, whatever its case.** Names and `q` are compared folded: each character to one character, as SQLite's full-text index folds it (Unicode's simple case folding: `Σ`, `σ` and `ς` alike, `K` and the Kelvin sign alike), the name as it was written, without normalising it (so `strasse` does not find `Straße`, nor `istanbul` `İstanbul`, nor a composed `café` a decomposed one). An atom is found whose folded name is `q`; then one whose name begins with `q`; then one with a word that begins with `q` (a word begins after a space, `.`, `_` or `-`); then, where `q` has three characters or more, one whose name holds `q` anywhere. Best first in that order of tiers. Within a tier, the names are read in the order of the index (SC11), and those read are answered the shorter name first, then the one changed last, then by id. Where many atoms have one name (a thousand files named `index.html`), the bound may be spent on those the user may not see, and a longer text finds better. |
+| SC9 | **A name is found by what it holds, whatever its case.** Names and `q` are compared folded: first put in Unicode's composed form (NFC), so that a composed `café` and a decomposed one are one; then each character to one character, as SQLite's full-text index folds it (Unicode's simple case folding: `Σ`, `σ` and `ς` alike, `K` and the Kelvin sign alike), and Turkish's `I`, `ı`, `İ` and `i` as one letter, as a person who types either expects (`ışık`, `IŞIK` and `işık` find `Işık`). A letter that folds to two is not taken as them: `strasse` does not find `Straße`. The full-text table is given the name folded so, and finds by this folding alone. An atom is found whose folded name is `q`; then one whose name begins with `q`; then one with a word that begins with `q` (a word begins after a space, `.`, `_` or `-`); then, where `q` has three characters or more, one whose name holds `q` anywhere. Best first in that order of tiers. Within a tier, the names are read in the order of the index (SC11), and those read are answered the shorter name first, then the one changed last, then by id. Where many atoms have one name (a thousand files named `index.html`), the bound may be spent on those the user may not see, and a longer text finds better. |
 | SC10 | **A search shows only what Files would show.** An atom is answered only where the one who asks may get it (`atom.get`) and may get every atom above it. No atom at or below a secret folder (W14) is in the index (SC12): no search answers it, and none spends anything on it. What the one who asks may not see is left out as what is not there, as far as SC11 lets: a hidden atom may keep one they may see from being found within the bound, and tells nothing more. |
 | SC11 | **What a search costs is bounded.** One search reads at most 1,000 names from the index, best first (SC9), and asks permission of at most 1,000 atoms, an atom and those above it asked together, once each in one search. Where it stops there before it has `limit` atoms and before the end, it answers what it found, best first, and `more` is true. |
 
@@ -168,14 +168,15 @@ see one in ten.
 
 ## Where it is tested, as far as it is built
 
-The kernel's part (SC9 to SC13) is built; the request, the shell's addresses, Sites and ⌘K
-are to come.
+The kernel's part (SC9 to SC13) and the request (SC8, `src/server/search/`) are built; the
+shell's addresses, Sites and ⌘K are to come.
 
 | Rule | The test shows |
 | --- | --- |
-| SC9 | `src/kernel/fold.test.ts`: the kernel's folding is SQLite's, character for character, over the Basic Multilingual Plane, on the SQLite the test runs with; a name folded as written. `src/kernel/find.test.ts`: the tiers in their order and the shorter first; one or two characters find what begins with them; `I` folds to `i`, not `ı`; quotes in what is looked for |
+| SC9 | `src/kernel/fold.test.ts`: the kernel's folding is SQLite's, character for character, over the Basic Multilingual Plane, on the SQLite the test runs with, but for Turkish's `I`, `ı`, `İ` and `i`, which are one; composed and decomposed text alike. `src/kernel/find.test.ts`: the tiers in their order and the shorter first; one or two characters find what begins with them; `Işık` found however its i is typed, by a prefix and by what it holds; quotes in what is looked for. `src/server/search.test.ts`: the same over the request |
 | SC10 | only what the user may get with all above it; nothing of a folder kept out of the index, for the root either; `src/server/names.test.ts`: on a new store, each secret folder and what is written into it later found by no search, the same name elsewhere found |
 | SC8, SC11 | `limit` and `more`; 1 to 100 characters; a thousand hidden names read first keep a visible one from being found, and `more` says the search stopped |
+| SC8 | `src/server/search.test.ts`: a session with its guard and a token of the user's that names `atom.get` and no atoms search; the guest, a token that names atoms and one without `atom.get` are `403 permission.denied`; a token that does not name `system.get` finds no system atom; `request.forged` without the guard; each atom with its way by ids and by names; `no-store`; the shapes of the body refused; `413` past 64 KiB; `405` for another method |
 | SC12 | a rename, a move and a remove followed, the three tables emptied of what went; a move into or out of a folder kept out refused; a urn that names such a folder taking what is below it out of the index and back; an Atom that opened the store with another list writing by the store's list; a part of a transaction that is undone leaving nothing in the index |
 | SC13 | the stores of formats 3 and 4 (`fixtures/`) brought to format 5 with their copies, its index built without what lies in `sessions`, and built anew for another list; opened without a list, the store's own; `store.unsupported` with the probe made to fail, no file made |
 

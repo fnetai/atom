@@ -81,7 +81,7 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | [The triggers by a change](the-triggers-by-a-change.md) | TR15 to TR24 | `src/server/triggers-by-change.test.ts` |
 | [The runs that wait](the-runs-that-wait.md) | RN1 to RN19 | `src/server/runs.test.ts` |
 | [The shell and its apps](the-shell-and-its-apps.md) | SH1 to SH21 | `src/server/apps.test.ts`, `src/server/shell.test.ts`, `src/server/one-program.test.ts` |
-| [The shell's screens](the-shell-screens.md) | SC1 to SC13 (SC9 to SC13 built in the kernel; the rest designed) | `src/kernel/find.test.ts`, `src/kernel/fold.test.ts`, `src/server/names.test.ts`; to be: `src/server/search.test.ts`, `src/server/shell.test.ts` |
+| [The shell's screens](the-shell-screens.md) | SC1 to SC13 (SC8 to SC13 built; the addresses, Sites and ⌘K designed) | `src/kernel/find.test.ts`, `src/kernel/fold.test.ts`, `src/server/names.test.ts`, `src/server/search.test.ts`; to be: `src/server/shell.test.ts` for the addresses |
 | [The record of changes](the-record-of-changes.md) | C1 to C9 | `contract/rules/changes.ts` for C2, C4, and what the `Model` shows of C1, C3, C5 and C7; `src/kernel/store.test.ts` for a transaction (C1, C3, C7), several Atoms (C5), a record that has forgotten (C6, C7) and the format (C9); `src/server/changes-read.test.ts` for C8, the load of the seed (C1) and who the server's writes are by (C3), with the tests of the requests that write each kind (`the-record-of-changes.md`, "Where it is tested") |
 | [Failures](failures.md) | | |
 | [Open](open-questions.md) | what is not decided | |

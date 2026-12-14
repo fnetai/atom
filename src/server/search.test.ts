@@ -1,0 +1,128 @@
+// SC8 to SC11 (the-shell-screens.md): `POST /api/v1/search`, a person's search by name, over
+// what they may see as Files shows it; refused to the guest and to a token that names atoms.
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import type { Id } from "../../contract/model";
+import type { Kernel } from "../kernel/kernel";
+import type { Asker, Scope } from "./asker";
+import { guardOf } from "./secrets";
+import type { Log } from "./serve";
+import { readSettings } from "./settings";
+import { start, type Started } from "./start";
+
+const log: Log = { info: () => {}, error: () => {} };
+const S = "/api/v1/search";
+
+type Answer = { status: number; headers: Headers; body: any };
+
+let atom: Started;
+let kernel: Kernel;
+let root: Id;
+let alice: Id;
+let work: Id;
+
+const tested = (req: Request): Asker => {
+  const as = req.headers.get("x-test-as");
+  if (as === null) return { user: kernel.byUrn("user/guest")!.id, how: "guest" };
+  const session = req.headers.get("x-test-session");
+  if (session !== null) return { user: as, how: "session", session };
+  const said = JSON.parse(req.headers.get("x-test-token") ?? "{}") as Partial<Scope>;
+  return { user: as, how: "token", scope: { token: "a-token", permissions: said.permissions ?? [], atoms: said.atoms ?? null } };
+};
+
+async function ask(body: unknown, more: { as?: Id; token?: Partial<Scope>; session?: string; guard?: boolean; method?: string; raw?: string } = {}): Promise<Answer> {
+  const headers: Record<string, string> = { host: `localhost:${atom.port}`, "content-type": "application/json" };
+  if (more.as !== undefined) headers["x-test-as"] = more.as;
+  if (more.session !== undefined) {
+    headers["x-test-session"] = more.session;
+    if (more.guard !== false) headers["x-atom-guard"] = guardOf(atom.gate.key, more.session);
+  }
+  if (more.token !== undefined) headers["x-test-token"] = JSON.stringify(more.token);
+  const answer = await fetch(`http://127.0.0.1:${atom.port}${S}`, { method: more.method ?? "POST", headers, body: more.method === "GET" ? undefined : (more.raw ?? JSON.stringify(body)) });
+  const text = await answer.text();
+  let parsed: unknown = text;
+  try {
+    parsed = text === "" ? null : JSON.parse(text);
+  } catch {}
+  return { status: answer.status, headers: answer.headers, body: parsed };
+}
+
+const as = (user: Id) => ({ as: user, session: `session-of-${user}` });
+const names = async (q: string, who: Id = alice) => (await ask({ q }, as(who))).body.atoms.map((found: { name: string }) => found.name);
+
+beforeAll(async () => {
+  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log, { askedBy: tested });
+  kernel = atom.kernel;
+  root = kernel.byUrn("user/root")!.id;
+  alice = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: "alice@atom.test", type: "atom.user" } }).id;
+  // alice may get what is in `work`; `private` is no one's she may see. Root, an administrator, sees both.
+  const role = kernel.create({ parent_id: kernel.byUrn("roles")!.id, doc: { name: "finder", type: "atom.role" } });
+  kernel.create({ parent_id: role.id, doc: { name: kernel.byUrn("permission/atom.get")!.id, type: "atom.role.permission" } });
+  work = kernel.create({ parent_id: null, doc: { name: "work", type: "atom.folder" } }).id;
+  const hidden = kernel.create({ parent_id: null, doc: { name: "private", type: "atom.folder" } }).id;
+  for (const [place, users] of [
+    [work, [alice, root]],
+    [hidden, [root]],
+  ] as const) {
+    const list = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: place, type: "atom.rbac" } });
+    for (const user of users) kernel.create({ parent_id: list.id, doc: { name: user, type: "atom.rbac.user", role_id: role.id } });
+  }
+  const year = kernel.create({ parent_id: work, doc: { name: "2026", type: "atom.folder" } }).id;
+  for (const name of ["Quarterly Report", "Işık Ölçümleri"]) kernel.create({ parent_id: year, doc: { name, type: "atom" } });
+  kernel.create({ parent_id: hidden, doc: { name: "Quarterly Secrets", type: "atom" } });
+});
+
+afterAll(async () => {
+  await atom.stop();
+});
+
+describe("POST /api/v1/search (SC8 to SC11)", () => {
+  test("SC8 a person's search: the atoms best first, each with its way from its root by ids and by names", async () => {
+    const found = await ask({ q: "quart" }, as(alice));
+    expect(found.status).toBe(200);
+    expect([found.headers.get("cache-control"), found.headers.get("x-content-type-options")]).toEqual(["no-store", "nosniff"]);
+    expect(found.body.more).toBe(false);
+    expect(found.body.atoms).toHaveLength(1);
+    const [report] = found.body.atoms;
+    expect(report).toMatchObject({ name: "Quarterly Report", type: "atom", names: ["work", "2026", "Quarterly Report"] });
+    expect(report.path).toHaveLength(3);
+    expect(report.path[0]).toBe(work);
+    expect(Object.keys(report).sort()).toEqual(["id", "name", "names", "path", "type"]);
+  });
+
+  test("SC10 only what the one who asks may see; the root sees more", async () => {
+    expect(await names("quarterly")).toEqual(["Quarterly Report"]);
+    expect(await names("quarterly", root)).toEqual(["Quarterly Report", "Quarterly Secrets"]);
+  });
+
+  test("SC9 Turkish's I, ı, İ and i are one letter, as a person types them", async () => {
+    for (const q of ["ışık", "IŞIK", "işık", "ölçüm"]) expect([q, await names(q)]).toEqual([q, ["Işık Ölçümleri"]]);
+  });
+
+  test("SC8 the guest and a token that names atoms are refused; a token without atom.get too; one of the user's own answers as the user, with less", async () => {
+    expect((await ask({ q: "quart" })).body).toEqual({ error: "permission.denied", permission: "atom.get" });
+    expect((await ask({ q: "quart" }, { as: alice, token: { permissions: ["atom.get"], atoms: [work] } })).body).toEqual({ error: "permission.denied", permission: "atom.get" });
+    expect((await ask({ q: "quart" }, { as: alice, token: { permissions: ["atom.list"] } })).status).toBe(403);
+    const byToken = await ask({ q: "quart" }, { as: alice, token: { permissions: ["atom.get"] } });
+    expect([byToken.status, byToken.body.atoms.map((found: { name: string }) => found.name)]).toEqual([200, ["Quarterly Report"]]);
+    // A33: a token that does not name system.get finds no system atom, as it could get none; the session does.
+    expect(await names("types", root)).toContain("types");
+    const tokenOfRoot = await ask({ q: "types" }, { as: root, token: { permissions: ["atom.get"] } });
+    expect(tokenOfRoot.body.atoms.map((found: { name: string }) => found.name)).not.toContain("types");
+  });
+
+  test("W11 a session's search carries the guard", async () => {
+    expect((await ask({ q: "quart" }, { ...as(alice), guard: false })).body).toEqual({ error: "request.forged" });
+  });
+
+  test("SC8 what is looked for is 1 to 100 characters with no control character, and limit 1 to 50; nothing else is said", async () => {
+    for (const body of [{}, { q: "" }, { q: "   " }, { q: "x".repeat(101) }, { q: "a\u0000b" }, { q: "ab", limit: 0 }, { q: "ab", limit: 51 }, { q: "ab", limit: 1.5 }, { q: "ab", more: 1 }, { q: 5 }, [], "q"]) {
+      expect([body, (await ask(body, as(alice))).body]).toEqual([body, { error: "input.invalid" }]);
+    }
+    expect((await ask(null, { ...as(alice), raw: "{" })).body).toEqual({ error: "input.invalid" });
+    expect((await ask({ q: "a".repeat(70 * 1024) }, as(alice))).status).toBe(413);
+    expect((await ask({ q: "r", limit: 1 }, as(root))).body.atoms).toHaveLength(1);
+    // Asked another way than POST: the request is not there that way.
+    expect((await ask(undefined, { ...as(alice), method: "GET" })).status).toBe(405);
+  });
+});

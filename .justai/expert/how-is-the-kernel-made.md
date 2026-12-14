@@ -180,7 +180,8 @@ the transaction is undone.
 `name_key`, `name_text` and `name_row` are the index of names (SC12 in
 `contract/the-shell-screens.md`), since format 4 (format 5 made its full-text table keep no copy of the names). `name_key` is one tree, without rowid,
 keyed by `(word, key, id)`: each name folded whole (`word` 0) and folded from each start of
-a word in it (`word` 1), as `fold.ts` folds it, the way SQLite's full-text index folds;
+a word in it (`word` 1), as `fold.ts` folds it: composed (NFC), then the way SQLite's full-text
+index folds, with Turkish's I, ı, İ and i as one; `name_text` is given the name folded so;
 `findAs` reads a prefix of a key from it, tier by tier, in the key's order. A row is found
 again from the name it was made of, so it needs no index by id. `name_text` is SQLite's
 full-text table (FTS5, tokenizer `trigram`, no content of its own, `contentless_delete`), for a

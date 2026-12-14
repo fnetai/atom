@@ -1242,7 +1242,8 @@ export class Kernel {
       }
       const atom = this.#nameOf.get(id);
       if (atom && this.#indexed(atom.path, atom.urn)) {
-        const put = this.#nameTextPut.run(atom.name) as { lastInsertRowid: number | bigint };
+        // Folded as the kernel folds (SC9): the full-text table finds by that folding, its own on top changing nothing.
+        const put = this.#nameTextPut.run(fold(atom.name)) as { lastInsertRowid: number | bigint };
         this.#nameRowPut.run(id, Number(put.lastInsertRowid));
       }
     }

@@ -76,13 +76,10 @@ describe("finding atoms by their names (SC8 to SC12)", () => {
 
   test("SC9 folded as SQLite's full-text index folds, each character alone", () => {
     expect(names(someone, "ÖLÇÜ")).toEqual(["Işık Ölçümleri"]);
-    // I folds to i, as Unicode's simple folding says, not to the Turkish ı
-    // so the name "Işık" is kept as "işık": found by that, and by neither "ışık" nor "IŞIK" ("işik")
-    expect(names(someone, "işık")).toEqual(["Işık Ölçümleri"]);
-    expect(names(someone, "ışık")).toEqual([]);
-    expect(names(someone, "IŞIK")).toEqual([]);
+    // Turkish's I, ı, İ and i are one letter: "Işık" is found however its i is typed, by a prefix and by what it holds
+    for (const text of ["ışık", "IŞIK", "işık", "IŞİK", "ışi", "şık ölç"]) expect([text, names(someone, text)]).toEqual([text, ["Işık Ölçümleri"]]);
     expect(names(someone, "QUARTERLY report")).toEqual(["Quarterly Report"]);
-    // ı is not i
+    // ş is not s
     expect(names(someone, "isik")).toEqual([]);
     // what is looked for is a phrase of the index, its quotes and all
     expect(names(someone, '"hi"')).toEqual(['say "hi"']);
