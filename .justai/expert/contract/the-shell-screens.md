@@ -156,20 +156,21 @@ https://atom.example.com/sites/<host id>      Sites, that host open
 | `open-questions.md` | search by name is decided here; search over what atoms hold stays open |
 | `contract/model.ts` | `findAs` |
 
-## How it is to be done
+## How it is done, and what is to be
 
-`src/shell/`: a router (`router.ts`: the address to the view, and back) that `main.tsx`
-asks, a view `views/sites.tsx`, and the box `views/find.tsx`, each with its stylesheet.
-`src/server/search/` (`routes.ts`, `find.ts`) for the request. `src/kernel/`: `findAs`,
-the two indexes (a table that maps an atom's id to its row in the FTS5 table, since the
-atom table has no number of its own that lasts; FTS5 `contentless_delete`), the folding in
-TypeScript with a test that holds it equal to the trigram tokenizer's over the Basic
-Multilingual Plane (`toLowerCase` alone is not: `İ`, `ς`), `q` given to `MATCH` as one
-quoted phrase (`"` doubled) and never to `LIKE`, the secret folders looked up again once
-the seed is loaded (a new store has none when it is opened, A52), and the upgrades to formats 4, 5 and 6, read by the kernel role before anything is built on
-it; `contract/model.ts` gains `findAs`. Measured as the kernel is
-(`how-is-the-kernel-made.md`): a search on a million atoms, of which the one who asks may
-see one in ten.
+Built: the addresses in `src/shell/address.ts` (the address to the view and back, the
+history's steps; Atoms' first level in `first-level.ts`, UX9), the request in
+`src/server/search/` (`routes.ts`, `find.ts`), and in `src/kernel/` `findAs` (with `from`, the
+asker's own directory, given by the server), the two indexes (a table that maps an atom's id to
+its row in the FTS5 table, since the atom table has no number of its own that lasts; FTS5
+`contentless_delete`), the folding in TypeScript with a test that holds it equal to the trigram
+tokenizer's over the Basic Multilingual Plane (`toLowerCase` alone is not: `İ`, `ς`), `q` given
+to `MATCH` as one quoted phrase (`"` doubled) and never to `LIKE`, the secret folders looked up
+again once the seed is loaded (a new store has none when it is opened, A52), and the upgrades
+to formats 4, 5 and 6; `contract/model.ts` has `findAs`. Measured as the kernel is
+(`how-is-the-kernel-made.md`): a search on a million atoms, of which the one who asks may see
+one in ten. To come: Sites, a view `views/sites.tsx`, and ⌘K, the box `views/find.tsx`, each
+with its stylesheet.
 
 ## Where it is tested, as far as it is built
 

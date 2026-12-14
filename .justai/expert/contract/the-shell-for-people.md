@@ -57,8 +57,8 @@ The shell is the face of a home cloud, used every day, and as often on a phone a
 desk. What worries most in such a face is that it slides, step by step, into a design made
 for the program rather than for the person: small text that needs a magnifier on a phone,
 controls that need a mouse, ids and type names where a person looks for a word. These rules
-hold every view of the shell, now and later, to people. They are designed here and are to be built as the shell moves to Preact, before the views of
-`the-shell-screens.md` (its addresses, Sites and ⌘K) are.
+hold every view of the shell, now and later, to people. They are built, on Preact, and the
+views to come (Sites and ⌘K of `the-shell-screens.md`) are held to them.
 
 ```text
 a phone (390 × 844)                    a wide screen (1280 × 800)
@@ -158,7 +158,7 @@ stylesheet about 54 KB (the script 15 KB compressed), Preact and its signals abo
 | UX7 | `shell-design.test.ts`: no colour and no length in pixels in a view's files or the components', only in `ui/tokens.css` |
 | UX8 | `shell-people.test.ts`, in CI on Linux and macOS (the Chrome of the runner; it fails there without one), at three sizes, the light and the dark; the pictures written to `shell-pictures/`, not kept in the repository |
 | UX9 | `src/server/shell-places.test.ts`, in Chrome: an administrator's first level, My Atoms, a root made by a person, then System with the seed's five roots in the order the roots are answered, three of them not marked `system`; a user with My Atoms alone shown it at `/atoms`, titled so, with no way back, its own address written as `/atoms` gone to and from a link; one with a shared root shown both and no System; one with nothing told so; the crumbs and the page's title from My Atoms; under System, another's directory by its user's name, a removed user's "Removed user", and "Someone else" to one who may not get `users`; an `atom.user.directory` made elsewhere "Untitled folder"; no id of the test's in what the view says. `shell-addresses.test.ts`: the way of an atom in one's own directory from My Atoms. Not in a test: a search's way shown as My Atoms (⌘K is not built; `search.test.ts` holds the names from the directory) |
-| UX10 | `shell-places.test.ts`, with the store's clock and the browser's set: atoms changed at 08:00 today, at 23:00 and 04:00 the day before, four and seven days before, last year and tomorrow, each said as the browser's `Intl` says it; a folder's row with no time, a chevron and the folder's sign, a document's with a time and none; the rows of one list of one height; the inspector's Kind, "Document atom", and its time as the row's; no type above the fields |
+| UX10 | `shell-places.test.ts`, with the store's clock and the browser's set: atoms changed at 08:00 today, at 23:00 and 04:00 the day before, four and seven days before, last year and tomorrow, each said as the browser's `Intl` says it; a folder's row with no time, a chevron and the folder's sign, a document's with a time and none; the rows of one list of one height; the inspector's Kind, "Document" and the type `atom` after it, and its time as the row's; no type above the fields |
 | UX11 | `shell-places.test.ts`: an empty folder saying so in a column of its own and on a phone; My Atoms empty saying its own words; a document with nothing below it shown by its inspector with no column; a document with atoms below it shown by its list, on a phone and in a column; on a phone, an empty folder's ⓘ a step that back closes |
 
 The views: signed out, Home, Atoms, an atom (the `system` folder: its children, and on a wide
