@@ -10,7 +10,7 @@ import { newKey } from "./mark";
 import { readConfig, readDoc } from "./rules";
 
 /** The format of the store this Atom writes. ST4. */
-export const FORMAT = 5;
+export const FORMAT = 6;
 
 /**
  * ST5, ST7. The steps from one format to the next, by the format they lead to. A step is
@@ -104,6 +104,13 @@ export const STEPS: Record<number, string[]> = {
     `drop table name_text`,
     `create virtual table name_text using fts5(name, content = '', contentless_delete = 1, tokenize = 'trigram')`,
     `delete from name_row`,
+    `delete from store where name = 'name_index'`,
+  ],
+  6: [
+    // SC9: the folding of names composes a text first (NFC) and takes Turkish's I, ı, İ and i as
+    // one. A change of the folding is a format: an Atom of the folding before, with the store
+    // open, would write keys folded its way into an index built this way; ST12 stops it. The index
+    // is built anew when the store is opened.
     `delete from store where name = 'name_index'`,
   ],
 };

@@ -2,6 +2,10 @@
 // what they may see as Files shows it; refused to the guest and to a token that names atoms.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import type { Asker, Scope } from "./asker";
@@ -70,6 +74,8 @@ beforeAll(async () => {
   const year = kernel.create({ parent_id: work, doc: { name: "2026", type: "atom.folder" } }).id;
   for (const name of ["Quarterly Report", "Işık Ölçümleri"]) kernel.create({ parent_id: year, doc: { name, type: "atom" } });
   kernel.create({ parent_id: hidden, doc: { name: "Quarterly Secrets", type: "atom" } });
+  // A plain atom below a system folder: a token that does not name system.get may not get its way.
+  kernel.create({ parent_id: kernel.byUrn("system")!.id, doc: { name: "Nested Report", type: "atom" } });
 });
 
 afterAll(async () => {
@@ -109,6 +115,11 @@ describe("POST /api/v1/search (SC8 to SC11)", () => {
     expect(await names("types", root)).toContain("types");
     const tokenOfRoot = await ask({ q: "types" }, { as: root, token: { permissions: ["atom.get"] } });
     expect(tokenOfRoot.body.atoms.map((found: { name: string }) => found.name)).not.toContain("types");
+    // Nor a plain atom whose way goes through a system atom; and what it may not get is not counted either.
+    expect(await names("nested report", root)).toEqual(["Nested Report"]);
+    expect((await ask({ q: "nested report" }, { as: root, token: { permissions: ["atom.get"] } })).body).toEqual({ atoms: [], more: false });
+    const both = await ask({ q: "nested report" }, { as: root, token: { permissions: ["atom.get", "system.get"] } });
+    expect(both.body.atoms.map((found: { names: string[] }) => found.names)).toEqual([["system", "Nested Report"]]);
   });
 
   test("W11 a session's search carries the guard", async () => {
@@ -124,5 +135,32 @@ describe("POST /api/v1/search (SC8 to SC11)", () => {
     expect((await ask({ q: "r", limit: 1 }, as(root))).body.atoms).toHaveLength(1);
     // Asked another way than POST: the request is not there that way.
     expect((await ask(undefined, { ...as(alice), method: "GET" })).status).toBe(405);
+  });
+});
+
+describe("an index made wrong answers no secret (SC10)", () => {
+  test("SC10 a name of a secret folder's atom that got into the index is not answered, to an administrator either", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "atom-search-"));
+    try {
+      const file = join(folder, "atom.db");
+      const other = await start(readSettings({ ATOM_STORE: file, ATOM_PORT: "0", ATOM_KEY_FILE: join(folder, "atom.key") }), log, { askedBy: tested });
+      try {
+        const k = other.kernel;
+        const session = k.create({ parent_id: k.byUrn("sessions")!.id, doc: { name: "a1b2c3d4e5f60718", type: "atom" } });
+        // As a wrong index would hold it: a key of its name.
+        const db = new Database(file);
+        db.run("insert into name_key (word, key, id) values (0, 'a1b2c3d4e5f60718', ?)", [session.id]);
+        db.close();
+        const rootOf = k.byUrn("user/root")!.id;
+        expect(k.findAs(rootOf, "atom.get", "a1b2c3d4").atoms.map(found => found.id)).toContain(session.id);
+        const headers = { host: `localhost:${other.port}`, "content-type": "application/json", "x-test-as": rootOf, "x-test-session": "s", "x-atom-guard": guardOf(other.gate.key, "s") };
+        const answered = await (await fetch(`http://127.0.0.1:${other.port}${S}`, { method: "POST", headers, body: JSON.stringify({ q: "a1b2c3d4" }) })).json();
+        expect(answered).toEqual({ atoms: [], more: false });
+      } finally {
+        await other.stop();
+      }
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 });

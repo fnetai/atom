@@ -321,4 +321,25 @@ describe("the index of names in the store (SC12, SC13)", () => {
       db.close();
     }
   });
+
+  test("SC12 a list of folders kept as a list, as an earlier build kept it, is read as the folders", () => {
+    const file = join(folder, "old-list.sqlite");
+    const k = Kernel.open(file, { unindexed: ["sessions"] });
+    k.create({ parent_id: null, doc: { name: "sessions", type: "atom.folder" }, urn: "sessions" });
+    k.close();
+    const db = new Database(file);
+    db.run("update store set value = ? where name = 'name_index'", [JSON.stringify(["sessions"])]);
+    db.close();
+    // opened as a tool opens it, with no list: the store's is kept, and nothing in sessions goes in
+    const tool = Kernel.open(file);
+    const made = tool.create({ parent_id: tool.byUrn("sessions")!.id, doc: { name: "kept out still", type: "atom" } });
+    tool.close();
+    const after = new Database(file, { readonly: true });
+    try {
+      expect(JSON.parse((after.query("select value from store where name = 'name_index'").get() as { value: string }).value).folders).toEqual(["sessions"]);
+      expect(after.query("select count(*) as n from name_key where id = ?").get(made.id)).toEqual({ n: 0 });
+    } finally {
+      after.close();
+    }
+  });
 });

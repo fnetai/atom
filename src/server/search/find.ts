@@ -4,9 +4,9 @@
 // never the guest, never an app's token (SH18), which is told nothing above its place.
 
 import { AtomError, type Atom, type Id, type JsonObject } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
-import { within, type Asker } from "../asker";
-import type { AskerOf } from "../atoms";
+import type { Kernel, Place } from "../../kernel/kernel";
+import type { Asker } from "../asker";
+import { SECRET_FOLDERS, type AskerOf } from "../atoms";
 import { bodyOf, type Guard, OTHER_BODY_LIMIT } from "../changes";
 import { answer, type Handler } from "../serve";
 
@@ -64,11 +64,14 @@ export function search(kernel: Kernel, askerOf: AskerOf, guard: Guard): Handler 
     guard(req, asker);
     const said = saidBy(await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large"));
     const found = kernel.reading(() => {
-      const { atoms, more } = kernel.findAs(asker.user, "atom.get", said.q, said.limit);
-      // A33: a token is its user with less: what it may not get is not answered, a system atom where it does not name system.get.
+      // SC10: nothing at or below a secret folder, whatever the index holds; A33: of a token, what it
+      // may get, on the atom and every atom on its way, as Files would show it (a system atom where
+      // it names system.get). Asked inside the search, before anything is counted.
+      const secret = new Set(SECRET_FOLDERS.map(urn => kernel.byUrn(urn)?.id).filter((id): id is Id => id !== undefined));
       const scope = asker.scope;
-      const shown = scope === undefined ? atoms : atoms.filter(atom => within(kernel, scope, "atom.get", atom));
-      return { atoms: namesOf(kernel, shown), more };
+      const also = (place: Place): boolean => !secret.has(place.id) && (scope === undefined || scope.permissions.includes(place.system ? "system.get" : "atom.get"));
+      const { atoms, more } = kernel.findAs(asker.user, "atom.get", said.q, said.limit, also);
+      return { atoms: namesOf(kernel, atoms), more };
     });
     return answer(found);
   };
