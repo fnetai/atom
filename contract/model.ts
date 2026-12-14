@@ -189,9 +189,11 @@ export interface Model {
    * SC8 to SC11: the atoms whose names hold `text` (by SC9's folding and tiers), on which the
    * user holds the permission and on every atom above them, outside the folders kept out of the
    * index of names; best first, at most `limit` (1 to 50, 20 when not said), and whether there
-   * may be more. At most 1,000 names are read. The kernel's alone: the old Atom has no search.
+   * may be more. At most 1,000 names are read. `from`, the user's own directory where the caller
+   * found one (UX9): for an atom in it, what is above it is not asked. The kernel's alone: the
+   * old Atom has no search.
    */
-  findAs(user_id: Id, permission: string, text: string, limit?: number): Promise<Found>;
+  findAs(user_id: Id, permission: string, text: string, limit?: number, from?: Id): Promise<Found>;
 
   close(): Promise<void>;
 }

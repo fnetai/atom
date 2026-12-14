@@ -800,9 +800,11 @@ export class Kernel {
    * permission and on every atom above them, and of which `also` holds where it is given (what
    * a token may get, A33), each asked as the permission is, before anything is counted; at most `limit` (1 to 50, 20 when not said), and
    * whether there may be more. At most FIND_READS names are read, best first by tier; an atom
-   * that may not be seen is left out as one that is not there.
+   * that may not be seen is left out as one that is not there. `from` (SC10, UX9): the user's
+   * own directory, found by the server from the user, never from a request: for an atom in it,
+   * the atoms above it are not asked, by the user nor by `also`.
    */
-  findAs(user_id: Id, permission: string, sought: string, limit?: number, also?: (place: Place) => boolean): Found {
+  findAs(user_id: Id, permission: string, sought: string, limit?: number, also?: (place: Place) => boolean, from?: Id): Found {
     return this.#reading(() => {
       const user = text(user_id, "user_id");
       if (typeof sought !== "string") throw new AtomError("input.invalid", "text: what is looked for");
@@ -812,6 +814,7 @@ export class Kernel {
       // A control character is in no name a person types, and SQLite's full-text query ends at a NUL.
       if (/[\u0000-\u001f\u007f]/.test(said)) throw new AtomError("input.invalid", "text: no control characters");
       const most = whole(limit, FIND_LIMIT, 1, FIND_LIMIT_MOST, "limit");
+      const own = from === undefined ? undefined : text(from, "from");
       const ask = this.#asker(permission);
       const who = this.#who();
       if (!who) return { atoms: [], more: false };
@@ -834,10 +837,12 @@ export class Kernel {
       const visible = (place: Place): boolean => {
         const known = may.get(place.id);
         if (known !== undefined) return known;
-        // The atom and every atom above it: each asked once in a search.
+        // The atom and every atom above it: each asked once in a search; in the user's own
+        // directory, from that directory down.
         const ids = place.path.split(SEPARATOR);
+        const start = own === undefined ? 0 : Math.max(0, ids.indexOf(own));
         let holds = true;
-        for (const id of ids) {
+        for (const id of ids.slice(start)) {
           let answer = may.get(id);
           if (answer === undefined) {
             const at = id === place.id ? place : this.#place.get(id);
@@ -1647,7 +1652,7 @@ export function asModel(kernel: Kernel): Model {
     namesOfChildren: async (parent_id, limit, after) => kernel.namesOfChildren(parent_id, limit, after),
     childrenAs: async (user_id, permission, parent_id, page, also) => kernel.childrenAs(user_id, permission, parent_id, page, also),
     subtreeAs: async (user_id, permission, id, page, also, closing) => kernel.subtreeAs(user_id, permission, id, page, also, closing),
-    findAs: async (user_id, permission, text, limit) => kernel.findAs(user_id, permission, text, limit),
+    findAs: async (user_id, permission, text, limit, from) => kernel.findAs(user_id, permission, text, limit, undefined, from),
     close: async () => kernel.close(),
   };
 }
