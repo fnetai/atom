@@ -1,0 +1,1687 @@
+// AC1 to AC7 (the-activity.md): Activity Part 1 — doc-free bucketed runs listing & O(1) detail,
+// administrator-only cooperative cancellation (`POST /api/v1/runs/<id>/cancel`, `409 run.over`),
+// batched & budgeted trigger summaries with fixed-length sealed cursors, read-only local process
+// snapshots (`system.get`), session-only throttled `watch: { activity: true }`, and older stores.
+
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Id } from "../../contract/model";
+import type { Kernel } from "../kernel/kernel";
+import { IDLE_MS } from "./flows/pool";
+import { archive } from "./registry/files/testing";
+import { runOf } from "./runs/places";
+import { docOf, runIn } from "./runs/said";
+import { guardOf } from "./secrets";
+import type { Log } from "./serve";
+import { readSettings } from "./settings";
+import { start, type Started } from "./start";
+import { makeSession } from "./store/sessions";
+import { makeToken } from "./store/tokens";
+
+const logLines: string[] = [];
+const log: Log = { info: line => logLines.push(line), error: line => logLines.push(line) };
+const A = "/api/v1/atoms";
+const R = "/api/v1/registry";
+const PKG = "@acme/act";
+const FILE = "package/dist/host/esm/index.js";
+
+let ahead = 0;
+const clock = () => Date.now() + ahead;
+
+const ENGINE = `
+import { appendFileSync } from "node:fs";
+export default class Engine {
+  constructor(context) { this.context = context; }
+  flow(name) {
+    const { run, wait, signal } = this.context;
+    const flows = {
+      steps: async params => {
+        const step = (params.legs ?? [])[run.leg - 1] ?? {};
+        if (step.wait) {
+          const { in: within, key, ...said } = step.wait;
+          return wait({
+            ...said,
+            ...(within === undefined ? {} : { until: new Date(Date.now() + (params.ahead ?? 0) + within).toISOString() }),
+            ...(key ? { tell: { key: run.key } } : {}),
+          });
+        }
+        if (step.refuse) {
+          const err = new Error("refused");
+          err.status = step.refuse.status ?? 422;
+          if (step.refuse.name) err.name = step.refuse.name;
+          throw err;
+        }
+        if (step.fail) throw new Error("boom");
+        return step.returns ?? { ok: true, secretValue: "PRIVATE_VISITOR_PAYLOAD", leg: run.leg };
+      },
+      slow: async params => {
+        if (run.leg === 1 && !params.immediate) {
+          return wait({ for: ["go"], keep: { secret: "KEPT_SECRET" }, tell: { key: run.key } });
+        }
+        if (params.startedFile) appendFileSync(params.startedFile, "started\\n");
+        return await new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            if (params.doneFile) appendFileSync(params.doneFile, "finished\\n");
+            resolve({ finished: true, tag: params.tag ?? "slow" });
+          }, params.ms ?? 2500);
+          signal.addEventListener("abort", () => {
+            clearTimeout(timer);
+            if (params.abortedFile) appendFileSync(params.abortedFile, "aborted\\n");
+            resolve({ aborted: true });
+          }, { once: true });
+        });
+      },
+      sibling: async params => {
+        await new Promise(r => setTimeout(r, params.ms ?? 250));
+        return { sibling: "alive", tag: params.tag ?? "ok" };
+      },
+    };
+    if (!Object.hasOwn(flows, name)) throw new Error("No flow " + name);
+    return { run: flows[name] };
+  }
+}
+`;
+
+const BAD_ENGINE = `export default "not-a-class";`;
+const FLOWS = ["steps", "slow", "sibling"];
+
+interface Answer {
+  status: number;
+  headers: Headers;
+  text: string;
+  body: any;
+}
+
+interface Session {
+  cookie: string;
+  guard: string;
+  sessionId: Id;
+}
+
+interface Env {
+  atom: Started;
+  kernel: Kernel;
+  root: Id;
+  host: Id;
+  triggers: Id;
+  entry: Id;
+  dir: string;
+}
+
+const dirs: string[] = [];
+const envs: Env[] = [];
+
+function tempDir(prefix = "atom-activity-"): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  dirs.push(dir);
+  return dir;
+}
+
+function makeSessionFor(atom: Started, userId: Id): Session {
+  const made = atom.kernel.transaction(() => makeSession(atom.kernel, userId, "password"));
+  const digest = made.session.urn!.slice("session/".length);
+  return {
+    cookie: `${atom.gate.cookie}=${made.token}`,
+    guard: guardOf(atom.key, digest),
+    sessionId: made.session.id,
+  };
+}
+
+function makeTokenFor(atom: Started, userId: Id, permissions: string[], atoms: Id[] | null = null): string {
+  const made = atom.kernel.transaction(() => makeToken(atom.kernel, userId, { label: "tok", permissions, atoms, days: 7 }));
+  return made.token;
+}
+
+async function http(
+  atom: Started,
+  method: string,
+  path: string,
+  opts: {
+    session?: Session;
+    token?: string;
+    host?: string;
+    origin?: string | null;
+    guard?: string | null;
+    headers?: Record<string, string>;
+    body?: unknown;
+    rawBody?: string | Uint8Array;
+    contentType?: string | null;
+  } = {},
+): Promise<Answer> {
+  const headers: Record<string, string> = { ...(opts.headers ?? {}) };
+  if (opts.host !== undefined) headers.host = opts.host;
+  if (opts.token !== undefined) headers.authorization = `Bearer ${opts.token}`;
+  else if (opts.session !== undefined) {
+    headers.cookie = opts.session.cookie;
+    if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+      if (opts.origin !== null) headers.origin = opts.origin ?? atom.origin;
+      if (opts.guard !== null) headers["x-atom-guard"] = opts.guard ?? opts.session.guard;
+    }
+  }
+  if (opts.origin !== undefined && opts.origin !== null) headers.origin = opts.origin;
+  let body: string | Uint8Array | undefined;
+  if (opts.rawBody !== undefined) {
+    body = opts.rawBody;
+    if (opts.contentType !== undefined && opts.contentType !== null) headers["content-type"] = opts.contentType;
+  } else if (opts.body !== undefined) {
+    body = JSON.stringify(opts.body);
+    headers["content-type"] = opts.contentType ?? "application/json";
+  }
+  const res = await fetch(`${atom.origin}${path}`, { method, headers, body });
+  const text = await res.text();
+  let parsed: any = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {}
+  return { status: res.status, headers: res.headers, text, body: parsed };
+}
+
+function createUser(kernel: Kernel, name: string, opts: { admin?: boolean } = {}): Id {
+  return kernel.transaction(() => {
+    const users = kernel.byUrn("users")!;
+    const auth = kernel.child(kernel.byUrn("group/authenticated")!.id, "members")!;
+    const user = kernel.create({ parent_id: users.id, doc: { name, type: "atom.user", active: true } });
+    kernel.create({ parent_id: auth.id, doc: { name: user.id, type: "atom.group.member" } });
+    if (opts.admin) {
+      const admins = kernel.child(kernel.byUrn("group/administrators")!.id, "members")!;
+      kernel.create({ parent_id: admins.id, doc: { name: user.id, type: "atom.group.member" } });
+    }
+    return user.id;
+  });
+}
+
+function grantRole(kernel: Kernel, targetId: Id, principalId: Id, roleUrn: string, kind: "user" | "group" = "user"): Id {
+  return kernel.transaction(() => {
+    const rbac = kernel.byUrn("rbac")!;
+    let role = kernel.byUrn(roleUrn);
+    if (roleUrn === "role/viewer") {
+      const roles = kernel.byUrn("roles")!;
+      role = kernel.child(roles.id, "activity-reader");
+      if (role === null) {
+        const perms = kernel.byUrn("permissions")!;
+        const getPerm = kernel.child(perms.id, "atom.get")!;
+        const listPerm = kernel.child(perms.id, "atom.list")!;
+        role = kernel.create({ parent_id: roles.id, doc: { name: "activity-reader", type: "atom.role" } });
+        kernel.create({ parent_id: role.id, doc: { name: getPerm.id, type: "atom.role.permission" } });
+        kernel.create({ parent_id: role.id, doc: { name: listPerm.id, type: "atom.role.permission" } });
+      }
+    }
+    const admins = kernel.byUrn("group/administrators")!;
+    const ownerRole = kernel.byUrn("role/owner")!;
+    let list = kernel.child(rbac.id, targetId);
+    if (list === null) {
+      list = kernel.create({ parent_id: rbac.id, doc: { name: targetId, type: "atom.rbac" } });
+      kernel.create({ parent_id: list.id, doc: { name: admins.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+    }
+    const existing = kernel.child(list.id, principalId);
+    if (existing !== null) {
+      kernel.update(existing.id, { doc: { ...existing.doc, role_id: role!.id }, expecting: existing.revision });
+      return existing.id;
+    }
+    return kernel.create({
+      parent_id: list.id,
+      doc: { name: principalId, type: kind === "user" ? "atom.rbac.user" : "atom.rbac.group", role_id: role!.id },
+    }).id;
+  });
+}
+
+async function publishFlowPackage(
+  atom: Started,
+  adminToken: string,
+  pkg = PKG,
+  version = "1.0.0",
+  code = ENGINE,
+  flows = FLOWS,
+): Promise<{ entryId: Id; digest: string }> {
+  const [scope, name] = pkg.split("/");
+  const sent = archive([
+    { path: FILE, content: code },
+    { path: "package/VERSION", content: version },
+  ]);
+  const up = await fetch(`${atom.origin}${R}/${pkg}/files/${sent.digest}`, {
+    method: "PUT",
+    headers: { authorization: `Bearer ${adminToken}` },
+    body: sent.bytes,
+  });
+  expect(up.status).toBeLessThan(202);
+  const pub = await http(atom, "PUT", `${R}/${pkg}/${version}`, {
+    token: adminToken,
+    body: { kind: "fnet.flow", files: { build: sent.digest } },
+  });
+  expect(pub.status).toBe(201);
+  const runsRes = await http(atom, "PUT", `${R}/${pkg}/${version}/runs`, {
+    token: adminToken,
+    body: { runs: true, file: FILE, flows, direct: true },
+  });
+  expect(runsRes.status).toBe(200);
+  const entryId = atom.kernel.reading(() => {
+    const reg = atom.kernel.byUrn("registry")!;
+    const sc = atom.kernel.child(reg.id, scope!)!;
+    return atom.kernel.child(sc.id, name!)!.id;
+  });
+  return { entryId, digest: sent.digest };
+}
+
+async function openEnv(opts: {
+  dir?: string;
+  watch?: { lookMs?: number; batchMs?: number; activityThrottleMs?: number };
+  flowSeconds?: number;
+  readyMs?: number;
+} = {}): Promise<Env> {
+  const dir = opts.dir ?? tempDir();
+  ahead = 0;
+  const settings = readSettings({
+    ATOM_STORE: join(dir, "store.sqlite"),
+    ATOM_FILES: join(dir, "files"),
+    ATOM_PORT: "0",
+    ATOM_GATEWAY_HOSTS: "site.example.test",
+    ATOM_FLOW_SECONDS: String(opts.flowSeconds ?? 30),
+    ATOM_RUN_DAYS: "7",
+    ATOM_RUNS: "1000",
+    ATOM_PLAIN_HTTP: "1",
+  });
+  const atom = await start(settings, log, {
+    flows: { now: clock, readyMs: opts.readyMs ?? 5000, lookMs: 60_000 },
+    fires: { readMs: 60_000, lookMs: 60_000 },
+    watch: opts.watch,
+  });
+  const root = atom.kernel.reading(() => atom.kernel.byUrn("user/root")!.id);
+  const adminToken = makeTokenFor(atom, root, ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete", "address.open", "system.get", "system.list", "system.create", "system.edit", "system.delete", "flow.run"]);
+  const { entryId } = await publishFlowPackage(atom, adminToken);
+  const gatewayId = atom.kernel.reading(() => atom.kernel.byUrn("gateway")!.id);
+  const triggersId = atom.kernel.reading(() => atom.kernel.byUrn("triggers")!.id);
+  const hostRes = await http(atom, "POST", A, {
+    token: adminToken,
+    body: { parent_id: gatewayId, doc: { name: "site.example.test", type: "gateway.host" } },
+  });
+  expect(hostRes.status).toBe(201);
+  const env: Env = { atom, kernel: atom.kernel, root, host: hostRes.body.id, triggers: triggersId, entry: entryId, dir };
+  envs.push(env);
+  return env;
+}
+
+class WsClient {
+  readonly ws: WebSocket;
+  readonly queue: any[] = [];
+  readonly waiters: Array<(msg: any) => void> = [];
+  closed: { code: number; reason: string } | null = null;
+  private closeWaiters: Array<(c: { code: number; reason: string }) => void> = [];
+  readonly opened: Promise<void>;
+
+  constructor(url: string, headers: Record<string, string>) {
+    this.ws = new WebSocket(url, { headers } as unknown as string[]);
+    this.opened = new Promise((resolve, reject) => {
+      this.ws.onopen = () => resolve();
+      this.ws.onerror = () => reject(new Error("ws error"));
+    });
+    this.ws.onmessage = event => {
+      const msg = JSON.parse(String(event.data));
+      const waiter = this.waiters.shift();
+      if (waiter) waiter(msg);
+      else this.queue.push(msg);
+    };
+    this.ws.onclose = event => {
+      this.closed = { code: event.code, reason: event.reason };
+      for (const w of this.closeWaiters.splice(0)) w(this.closed);
+    };
+  }
+
+  send(data: unknown): void {
+    this.ws.send(JSON.stringify(data));
+  }
+
+  next(timeoutMs = 2500): Promise<any> {
+    const queued = this.queue.shift();
+    if (queued) return Promise.resolve(queued);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const idx = this.waiters.indexOf(onMsg);
+        if (idx >= 0) this.waiters.splice(idx, 1);
+        reject(new Error(`timed out waiting for ws message after ${timeoutMs}ms`));
+      }, timeoutMs);
+      const onMsg = (msg: any) => {
+        clearTimeout(timer);
+        resolve(msg);
+      };
+      this.waiters.push(onMsg);
+    });
+  }
+
+  async expectNone(waitMs = 300): Promise<void> {
+    if (this.queue.length > 0) throw new Error(`unexpected ws message: ${JSON.stringify(this.queue[0])}`);
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const idx = this.waiters.indexOf(onMsg);
+        if (idx >= 0) this.waiters.splice(idx, 1);
+        resolve();
+      }, waitMs);
+      const onMsg = (msg: any) => {
+        clearTimeout(timer);
+        reject(new Error(`unexpected ws message: ${JSON.stringify(msg)}`));
+      };
+      this.waiters.push(onMsg);
+    });
+  }
+
+  waitClose(timeoutMs = 2500): Promise<{ code: number; reason: string }> {
+    if (this.closed) return Promise.resolve(this.closed);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`timed out waiting for ws close`)), timeoutMs);
+      this.closeWaiters.push(c => {
+        clearTimeout(timer);
+        resolve(c);
+      });
+    });
+  }
+
+  close(): void {
+    try {
+      this.ws.close(1000);
+    } catch {}
+  }
+}
+
+async function waitUntil(cond: () => boolean, timeoutMs = 4000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (cond()) return;
+    await new Promise(r => setTimeout(r, 25));
+  }
+  throw new Error("waitUntil timed out");
+}
+
+afterAll(async () => {
+  ahead = 0;
+  for (const env of envs.splice(0)) {
+    await env.atom.stop();
+  }
+  for (const dir of dirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("Activity AC1 & AC2: runs list, detail, visibility, buckets, cursors, redaction", () => {
+  test("check order, pre-auth Origin: null (incl. OPTIONS), passive header, caller gates, and query validation before store", async () => {
+    const env = await openEnv();
+    const adminSession = makeSessionFor(env.atom, env.root);
+    const alice = createUser(env.kernel, "alice");
+    const aliceSession = makeSessionFor(env.atom, alice);
+
+    // Pre-auth Origin: null refused across all 6 Activity/Cancel routes (GET, POST, OPTIONS), never setting ACAO: null.
+    const paths = [
+      ["GET", "/api/v1/activity/runs"],
+      ["OPTIONS", "/api/v1/activity/runs"],
+      ["GET", "/api/v1/activity/runs/abc"],
+      ["POST", "/api/v1/runs/abc/cancel"],
+      ["OPTIONS", "/api/v1/runs/abc/cancel"],
+      ["GET", "/api/v1/activity/triggers"],
+      ["GET", "/api/v1/activity/triggers/abc"],
+      ["GET", "/api/v1/activity/processes"],
+      ["OPTIONS", "/api/v1/activity/processes"],
+    ] as const;
+    for (const [method, path] of paths) {
+      const res = await http(env.atom, method, path, { session: adminSession, origin: "null" });
+      expect(res.status).toBe(403);
+      expect(res.body.error).toBe("request.forged");
+      expect(res.headers.get("access-control-allow-origin")).toBeNull();
+    }
+
+    // Wrong Host -> 421; untrusted Forwarded header -> 400 request.forwarded.
+    const misdirected = await http(env.atom, "GET", "/api/v1/activity/runs", { host: "evil.example:9999" });
+    expect(misdirected.status).toBe(421);
+    expect(misdirected.body.error).toBe("request.misdirected");
+    const forwarded = await http(env.atom, "GET", "/api/v1/activity/runs", {
+      session: adminSession,
+      headers: { "x-forwarded-for": "1.2.3.4" },
+    });
+    expect(forwarded.status).toBe(400);
+    expect(forwarded.body.error).toBe("request.forwarded");
+
+    // Token missing atom.get (only atom.list) -> 403 naming atom.get.
+    const listOnlyTok = makeTokenFor(env.atom, env.root, ["atom.list"]);
+    const listOnlyRes = await http(env.atom, "GET", "/api/v1/activity/runs", { token: listOnlyTok });
+    expect(listOnlyRes.status).toBe(403);
+    expect(listOnlyRes.body).toEqual({ error: "permission.denied", permission: "atom.get" });
+
+    // Unknown session -> 401 and clears cookie.
+    const badCookie = await http(env.atom, "GET", "/api/v1/activity/runs", {
+      headers: { cookie: `${env.atom.gate.cookie}=not-a-session` },
+    });
+    expect(badCookie.status).toBe(401);
+    expect(badCookie.headers.get("set-cookie")).toContain("Max-Age=0");
+
+    // Guest -> 403 permission.denied naming atom.get.
+    const guestRes = await http(env.atom, "GET", "/api/v1/activity/runs");
+    expect(guestRes.status).toBe(403);
+    expect(guestRes.body).toEqual({ error: "permission.denied", permission: "atom.get" });
+
+    // Bound token (scope.atoms !== null) -> 403 naming atom.get.
+    const boundTok = makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "system.get", "system.list"], [env.host]);
+    const boundRes = await http(env.atom, "GET", "/api/v1/activity/runs", { token: boundTok });
+    expect(boundRes.status).toBe(403);
+    expect(boundRes.body).toEqual({ error: "permission.denied", permission: "atom.get" });
+
+    // Token missing atom.list -> 403 naming atom.list.
+    const getOnlyTok = makeTokenFor(env.atom, env.root, ["atom.get"]);
+    const getOnlyRes = await http(env.atom, "GET", "/api/v1/activity/runs", { token: getOnlyTok });
+    expect(getOnlyRes.status).toBe(403);
+    expect(getOnlyRes.body).toEqual({ error: "permission.denied", permission: "atom.list" });
+
+    // Query parameter validation happens BEFORE reading store (even for non-admin without triggers access).
+    expect((await http(env.atom, "GET", "/api/v1/activity/runs?state=nope", { session: aliceSession })).status).toBe(400);
+    expect((await http(env.atom, "GET", "/api/v1/activity/runs?source=bad/id", { session: aliceSession })).body.error).toBe("input.invalid");
+    expect((await http(env.atom, "GET", "/api/v1/activity/runs?limit=0", { session: aliceSession })).body.error).toBe("page.invalid");
+    expect((await http(env.atom, "GET", "/api/v1/activity/runs?limit=51", { session: aliceSession })).body.error).toBe("page.invalid");
+    expect((await http(env.atom, "GET", "/api/v1/activity/runs?after=invalid", { session: aliceSession })).body.error).toBe("page.invalid");
+
+    // X-Atom-Passive: 1 leaves session.doc.used untouched.
+    const usedBefore = env.kernel.reading(() => env.kernel.get(adminSession.sessionId)!.doc.used);
+    const passiveRes = await http(env.atom, "GET", "/api/v1/activity/runs", {
+      session: adminSession,
+      headers: { "x-atom-passive": "1" },
+    });
+    expect(passiveRes.status).toBe(200);
+    expect(passiveRes.headers.get("cache-control")).toBe("no-store");
+    expect(passiveRes.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(passiveRes.body).toEqual({ runs: [], next: null, can_see_processes: true });
+    const usedAfter = env.kernel.reading(() => env.kernel.get(adminSession.sessionId)!.doc.used);
+    expect(usedAfter).toBe(usedBefore);
+  });
+
+  test("address-begun runs are admin-only (closes RN15 run.id -> value escalation); trigger runs visible to trigger viewers with entry redaction", async () => {
+    const env = await openEnv();
+    const adminSession = makeSessionFor(env.atom, env.root);
+    const adminToken = makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
+
+    // Non-admin viewer on gateway host (the exact Sites viewer escalation scenario!)
+    const gatewayViewer = createUser(env.kernel, "gw-viewer");
+    grantRole(env.kernel, env.host, gatewayViewer, "role/viewer");
+    const gwViewerSession = makeSessionFor(env.atom, gatewayViewer);
+
+    // Non-admin viewer on triggers (with NO access to registry entry!)
+    const trigViewer = createUser(env.kernel, "trig-viewer");
+    grantRole(env.kernel, env.triggers, trigViewer, "role/viewer");
+    const trigViewerSession = makeSessionFor(env.atom, trigViewer);
+
+    // Create a public gateway address serving steps flow.
+    const addrRes = await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: {
+        parent_id: env.host,
+        doc: {
+          name: "order",
+          type: "gateway.address",
+          serves: { flow: { of: PKG, version: "1.0.0", flow: "steps" } },
+        },
+      },
+    });
+    expect(addrRes.status).toBe(201);
+    const addrId: Id = addrRes.body.id;
+    // Allow guest/authenticated to open the gateway address (RN15 public address).
+    grantRole(env.kernel, addrId, env.kernel.reading(() => env.kernel.byUrn("group/authenticated")!.id), "role/viewer", "group");
+    const addrOpenPerm = env.kernel.reading(() => env.kernel.byUrn("permission/address.open")!.id);
+    env.kernel.transaction(() => {
+      const roles = env.kernel.byUrn("roles")!;
+      const openRole = env.kernel.create({ parent_id: roles.id, doc: { name: "opener", type: "atom.role" } });
+      env.kernel.create({ parent_id: openRole.id, doc: { name: addrOpenPerm, type: "atom.role.permission" } });
+      const rbac = env.kernel.byUrn("rbac")!;
+      const list = env.kernel.child(rbac.id, addrId) ?? env.kernel.create({ parent_id: rbac.id, doc: { name: addrId, type: "atom.rbac" } });
+      env.kernel.create({
+        parent_id: list.id,
+        doc: { name: env.kernel.byUrn("group/unauthenticated")!.id, type: "atom.rbac.group", role_id: openRole.id },
+      });
+    });
+
+    // Invoke address run that waits with an ask addressed to trigViewer and keeps private data.
+    const askStart = await http(env.atom, "POST", "/order", {
+      host: "site.example.test",
+      body: {
+        legs: [
+          {
+            wait: {
+              for: ["approve"],
+              keep: { secret: "DO_NOT_LEAK" },
+              ask: {
+                of: [`user:${trigViewer}`],
+                say: "Approve private order",
+                answers: [{ name: "approve", label: "Approve" }],
+              },
+            },
+          },
+          { returns: { privateData: "SECRET_VALUE" } },
+        ],
+      },
+    });
+    expect(askStart.status).toBe(202);
+    const addrRunId: string = askStart.body.run.id;
+
+    // Create a time trigger whose leg 1 waits, then fire it!
+    const trigRes = await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: {
+        parent_id: env.triggers,
+        doc: {
+          name: "nightly-sync",
+          type: "trigger",
+          every: 60,
+          runs: {
+            of: PKG,
+            version: "1.0.0",
+            flow: "steps",
+            params: {
+              secretParam: "NEVER_EXPOSE",
+              legs: [
+                {
+                  wait: {
+                    for: ["done"],
+                    keep: { keptSecret: "NEVER" },
+                    ask: {
+                      of: [`user:${trigViewer}`],
+                      say: "Confirm sync",
+                      answers: [{ name: "done", label: "Done" }],
+                    },
+                  },
+                },
+                { refuse: { status: 409, name: "sync.conflict" } },
+              ],
+            },
+          },
+        },
+      },
+    });
+    expect(trigRes.status).toBe(201);
+    const trigId: Id = trigRes.body.id;
+
+    // Advance clock to fire the trigger.
+    env.atom.fires.read();
+    ahead += 120_000;
+    await env.atom.fires.look();
+    await waitUntil(() => {
+      const f = env.kernel.reading(() => {
+        const firings = env.kernel.byUrn("firings")!;
+        return env.kernel.child(firings.id, trigId);
+      });
+      return f !== null && typeof f.doc.run === "string";
+    });
+    const trigRunId = env.kernel.reading(() => env.kernel.child(env.kernel.byUrn("firings")!.id, trigId)!.doc.run as string);
+
+    // 1. Gateway viewer sees ZERO runs (neither address run nor trigger run) and 404 on detail!
+    const gwList = await http(env.atom, "GET", "/api/v1/activity/runs", { session: gwViewerSession });
+    expect(gwList.status).toBe(200);
+    expect(gwList.body).toEqual({ runs: [], next: null, can_see_processes: false });
+    expect((await http(env.atom, "GET", `/api/v1/activity/runs/${addrRunId}`, { session: gwViewerSession })).status).toBe(404);
+    // Even with explicit ?source=<addrId>, gateway viewer gets empty!
+    const gwBySource = await http(env.atom, "GET", `/api/v1/activity/runs?source=${addrId}`, { session: gwViewerSession });
+    expect(gwBySource.status).toBe(200);
+    expect(gwBySource.body.runs).toEqual([]);
+
+    // 2. Trigger viewer sees ONLY the trigger-begun run (never the address run!), with entry/version/flow redacted!
+    const trigList = await http(env.atom, "GET", "/api/v1/activity/runs", { session: trigViewerSession });
+    expect(trigList.status).toBe(200);
+    expect(trigList.body.can_see_processes).toBe(false);
+    expect(trigList.body.runs.map((r: any) => r.run.id)).toEqual([trigRunId]);
+    const item = trigList.body.runs[0];
+    expect(item.source).toEqual({ id: trigId, name: "nightly-sync", how: "trigger", openable: true });
+    expect(item.state).toBe("waiting");
+    expect(item.can_cancel).toBe(false);
+    // Entry-gated fields omitted when viewer lacks atom.get on entry!
+    expect(item.entry).toBeUndefined();
+    expect(item.version).toBeUndefined();
+    expect(item.flow).toBeUndefined();
+    // Forbidden fields never present!
+    for (const bad of ["params", "kept", "request", "trigger", "message", "value", "key", "waited", "ask", "asked", "by", "digest", "file"]) {
+      expect(item[bad]).toBeUndefined();
+    }
+    // Detail on address run -> 404 for trigger viewer.
+    expect((await http(env.atom, "GET", `/api/v1/activity/runs/${addrRunId}`, { session: trigViewerSession })).status).toBe(404);
+    // Detail on trigger run -> 200 with waits and waiting_for_you: true (since ask targeted trigViewer)!
+    const trigDetail = await http(env.atom, "GET", `/api/v1/activity/runs/${trigRunId}`, { session: trigViewerSession });
+    expect(trigDetail.status).toBe(200);
+    expect(trigDetail.body.run.waits).toEqual({ for: ["done"] });
+    expect(trigDetail.body.run.waiting_for_you).toBe(true);
+    expect(trigDetail.body.run.ask).toBeUndefined();
+
+    // 3. Admin sees BOTH runs, with full entry/version/flow, can_cancel: true, and waiting_for_you: false (since ask targets trigViewer, not root!).
+    const adminList = await http(env.atom, "GET", "/api/v1/activity/runs", { session: adminSession });
+    expect(adminList.status).toBe(200);
+    expect(adminList.body.can_see_processes).toBe(true);
+    expect(new Set(adminList.body.runs.map((r: any) => r.run.id))).toEqual(new Set([addrRunId, trigRunId]));
+    const adminDetail = await http(env.atom, "GET", `/api/v1/activity/runs/${trigRunId}`, { session: adminSession });
+    expect(adminDetail.status).toBe(200);
+    expect(adminDetail.body.run.entry).toBe(PKG);
+    expect(adminDetail.body.run.version).toBe("1.0.0");
+    expect(adminDetail.body.run.flow).toBe("steps");
+    expect(adminDetail.body.run.can_cancel).toBe(true);
+    expect(adminDetail.body.run.waiting_for_you).toBe(false);
+
+    // 4. Answer trigger run so leg 2 refuses with 409 sync.conflict -> verify refused redaction for trigViewer vs admin!
+    const ansRes = await http(env.atom, "POST", `/api/v1/runs/${trigRunId}/answer`, {
+      session: trigViewerSession,
+      body: { name: "done" },
+    });
+    expect(ansRes.status).toBe(202);
+    await env.atom.runs.look();
+    const adminRefused = await http(env.atom, "GET", `/api/v1/activity/runs/${trigRunId}`, { session: adminSession });
+    expect(adminRefused.body.run.state).toBe("refused");
+    expect(adminRefused.body.run.status).toBe(409);
+    expect(adminRefused.body.run.name).toBe("sync.conflict");
+    expect(adminRefused.body.run.can_cancel).toBe(false);
+
+    const viewerRefused = await http(env.atom, "GET", `/api/v1/activity/runs/${trigRunId}`, { session: trigViewerSession });
+    expect(viewerRefused.body.run.state).toBe("refused");
+    expect(viewerRefused.body.run.status).toBeUndefined();
+    expect(viewerRefused.body.run.name).toBeUndefined();
+
+    // 5. Token P18 (`system: true`) check: mark `nightly-sync` trigger as `system: true` and verify an admin token
+    // with `atom.get`+`atom.list` ONLY (no `system.get`/`system.list`) cannot read that system trigger run!
+    env.kernel.transaction(() => {
+      const trigAtom = env.kernel.get(trigId)!;
+      env.kernel.update(trigId, { doc: { ...trigAtom.doc, system: true }, expecting: trigAtom.revision });
+    });
+    const nonSysAdminTok = makeTokenFor(env.atom, env.root, ["atom.get", "atom.list"]);
+    const nonSysRes = await http(env.atom, "GET", "/api/v1/activity/runs", { token: nonSysAdminTok });
+    expect(nonSysRes.status).toBe(200);
+    expect(nonSysRes.body.can_see_processes).toBe(false);
+    // `trigId` is system: true, so its run is hidden from non-system token; address run is non-system so it IS visible!
+    expect(nonSysRes.body.runs.map((r: any) => r.run.id)).toEqual([addrRunId]);
+    expect((await http(env.atom, "GET", `/api/v1/activity/runs/${trigRunId}`, { token: nonSysAdminTok })).status).toBe(404);
+  });
+
+  test("state filters, two-pointer merge of unswept expired runs into problems, ends <= now precedence over until <= now, and sealed cursor binding", async () => {
+    const env = await openEnv();
+    const adminSession = makeSessionFor(env.atom, env.root);
+    const adminToken = makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
+
+    const addrRes = await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: {
+        parent_id: env.host,
+        doc: { name: "jobs", type: "gateway.address", serves: { flow: { of: PKG, version: "1.0.0", flow: "steps" } } },
+      },
+    });
+    const addrId: Id = addrRes.body.id;
+
+    // Run 1: active waiting run (will stay active).
+    const r1 = await http(env.atom, "POST", "/jobs", {
+      host: "site.example.test",
+      token: adminToken,
+      body: { legs: [{ wait: { for: ["go"] } }] },
+    });
+    expect(r1.status).toBe(202);
+    const idActive: string = r1.body.run.id;
+
+    // Run 2: waiting run with until <= now AND ends <= now (tests ends <= now precedence over until <= now & two-pointer merge BEFORE look() sweeps it!).
+    const r2 = await http(env.atom, "POST", "/jobs", {
+      host: "site.example.test",
+      token: adminToken,
+      body: { legs: [{ wait: { for: ["go"], in: 600_000 } }] },
+    });
+    expect(r2.status).toBe(202);
+    const idExpired: string = r2.body.run.id;
+
+    // Run 3: failed run (persisted problem).
+    const r3 = await http(env.atom, "POST", "/jobs", {
+      host: "site.example.test",
+      token: adminToken,
+      body: { legs: [{ wait: { for: ["go"], key: true } }, { fail: true }] },
+    });
+    expect(r3.status).toBe(202);
+    const idFailed: string = r3.body.run.id;
+    await http(env.atom, "POST", `/api/v1/runs/${idFailed}/message`, {
+      token: adminToken,
+      body: { key: r3.body.tell.key, name: "go" },
+    });
+    await env.atom.runs.look();
+
+    // Mutate idExpired's `ends` & `until` directly into the past (without calling look()) to simulate unswept expired run.
+    const past = clock() - 10_000;
+    env.kernel.transaction(() => {
+      const found = runOf(env.kernel, idExpired)!;
+      const run = runIn(found.run);
+      const updated = env.kernel.update(found.run.id, {
+        doc: docOf({ ...run, until: past - 5000, ends: past }),
+        expecting: found.run.revision,
+      });
+      env.atom.runs.wrote(updated);
+    });
+
+    // Check ends <= now precedence on Activity detail AND RN15 GET /api/v1/runs/<id>!
+    const actExp = await http(env.atom, "GET", `/api/v1/activity/runs/${idExpired}`, { session: adminSession });
+    expect(actExp.status).toBe(200);
+    expect(actExp.body.run.state).toBe("expired");
+    expect(actExp.body.run.leg).toBe(1); // NOT leg + 1!
+    expect(actExp.body.run.waits).toBeUndefined();
+    expect(actExp.body.run.until).toBeUndefined();
+    expect(actExp.body.run.over).toBeUndefined();
+    expect(actExp.body.run.can_cancel).toBe(false);
+
+    const rn15Exp = await http(env.atom, "GET", `/api/v1/runs/${idExpired}`, { token: adminToken });
+    expect(rn15Exp.status).toBe(200);
+    expect(rn15Exp.body.state).toBe("expired");
+    expect(rn15Exp.body.leg).toBe(1);
+    expect(rn15Exp.body.waits).toBeUndefined();
+    expect(rn15Exp.body.over).toBeUndefined();
+
+    // ?state=active includes ONLY idActive (excludes unswept expired idExpired and failed idFailed).
+    const activeList = await http(env.atom, "GET", "/api/v1/activity/runs?state=active", { session: adminSession });
+    expect(activeList.body.runs.map((r: any) => r.run.id)).toEqual([idActive]);
+
+    // ?state=problems merges persisted idFailed AND unswept expired idExpired!
+    const probList = await http(env.atom, "GET", "/api/v1/activity/runs?state=problems", { session: adminSession });
+    expect(new Set(probList.body.runs.map((r: any) => r.run.id))).toEqual(new Set([idFailed, idExpired]));
+
+    // Pagination with limit=1 and domain-separated cursor binding.
+    const page1 = await http(env.atom, "GET", "/api/v1/activity/runs?state=all&limit=1", { session: adminSession });
+    expect(page1.body.runs.length).toBe(1);
+    expect(typeof page1.body.next).toBe("string");
+    const page2 = await http(env.atom, "GET", `/api/v1/activity/runs?state=all&limit=1&after=${encodeURIComponent(page1.body.next)}`, { session: adminSession });
+    expect(page2.body.runs.length).toBe(1);
+    expect(page2.body.runs[0].run.id).not.toBe(page1.body.runs[0].run.id);
+
+    // Cursor bound to state, source, user, and canonical base64url alphabet -> rejected with 400 page.invalid on mismatch!
+    expect((await http(env.atom, "GET", `/api/v1/activity/runs?state=all&after=${encodeURIComponent(page1.body.next + "!!!")}`, { session: adminSession })).body.error).toBe("page.invalid");
+    expect((await http(env.atom, "GET", `/api/v1/activity/runs?state=problems&after=${encodeURIComponent(page1.body.next)}`, { session: adminSession })).body.error).toBe("page.invalid");
+    expect((await http(env.atom, "GET", `/api/v1/activity/runs?state=all&source=${addrId}&after=${encodeURIComponent(page1.body.next)}`, { session: adminSession })).body.error).toBe("page.invalid");
+    // Positive ?source= filter & W14/missing ?source= filter.
+    const bySourceOk = await http(env.atom, "GET", `/api/v1/activity/runs?source=${addrId}`, { session: adminSession });
+    expect(bySourceOk.status).toBe(200);
+    expect(bySourceOk.body.runs.length).toBe(3);
+    const runsFolderId = env.kernel.reading(() => env.kernel.byUrn("runs")!.id);
+    expect((await http(env.atom, "GET", `/api/v1/activity/runs?source=${runsFolderId}`, { session: adminSession })).body.runs).toEqual([]);
+    expect((await http(env.atom, "GET", `/api/v1/activity/runs?source=missing-id`, { session: adminSession })).body.runs).toEqual([]);
+    const otherAdmin = createUser(env.kernel, "admin2", { admin: true });
+    const otherSession = makeSessionFor(env.atom, otherAdmin);
+    expect((await http(env.atom, "GET", `/api/v1/activity/runs?state=all&after=${encodeURIComponent(page1.body.next)}`, { session: otherSession })).body.error).toBe("page.invalid");
+  });
+});
+
+describe("Activity AC3: POST /api/v1/runs/<id>/cancel — atomic & cooperative without killing shared process", () => {
+  test("check order, W9 body rules, permissions, 409 run.over, atomic ask/wait strip, and cooperative sibling-safe abort", async () => {
+    const env = await openEnv();
+    const adminSession = makeSessionFor(env.atom, env.root);
+    const adminToken = makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
+    const noFlowAdminTok = makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "system.get"]);
+    const bob = createUser(env.kernel, "bob");
+    const bobSession = makeSessionFor(env.atom, bob);
+
+    // Non-admin / guest / token without flow.run -> 403 permission.denied naming flow.run BEFORE checking id!
+    expect((await http(env.atom, "POST", "/api/v1/runs/does-not-exist/cancel")).body).toEqual({ error: "permission.denied", permission: "flow.run" });
+    expect((await http(env.atom, "POST", "/api/v1/runs/does-not-exist/cancel", { session: bobSession })).body).toEqual({ error: "permission.denied", permission: "flow.run" });
+    expect((await http(env.atom, "POST", "/api/v1/runs/does-not-exist/cancel", { token: noFlowAdminTok })).body).toEqual({ error: "permission.denied", permission: "flow.run" });
+
+    // Session missing X-Atom-Guard -> 403 request.forged.
+    expect((await http(env.atom, "POST", "/api/v1/runs/does-not-exist/cancel", { session: adminSession, guard: null })).body.error).toBe("request.forged");
+
+    // W9 body validation: > 1 KiB -> 413; non-empty without JSON content-type -> 400; non-empty non-{} -> 400; 0-byte without content-type -> 404 (accepted body!).
+    expect((await http(env.atom, "POST", "/api/v1/runs/does-not-exist/cancel", { session: adminSession, rawBody: "a".repeat(1025), contentType: "application/json" })).status).toBe(413);
+    expect((await http(env.atom, "POST", "/api/v1/runs/does-not-exist/cancel", { session: adminSession, rawBody: "{}", contentType: "text/plain" })).status).toBe(400);
+    expect((await http(env.atom, "POST", "/api/v1/runs/does-not-exist/cancel", { session: adminSession, body: { extra: 1 } })).status).toBe(400);
+    expect((await http(env.atom, "POST", "/api/v1/runs/does-not-exist/cancel", { session: adminSession })).status).toBe(404);
+
+    // Create gateway addresses for waiting ask run and slow/sibling runs sharing the same flow file process.
+    const addrSteps = (await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: { parent_id: env.host, doc: { name: "ask-cancel", type: "gateway.address", serves: { flow: { of: PKG, version: "1.0.0", flow: "steps" } } } },
+    })).body.id as Id;
+    const addrSlow = (await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: { parent_id: env.host, doc: { name: "slow", type: "gateway.address", serves: { flow: { of: PKG, version: "1.0.0", flow: "slow" } } } },
+    })).body.id as Id;
+    const addrSibling = (await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: { parent_id: env.host, doc: { name: "sibling", type: "gateway.address", serves: { flow: { of: PKG, version: "1.0.0", flow: "sibling" } } } },
+    })).body.id as Id;
+
+    // 1. Cancel a waiting ask run: strips ask/for/until/kept/message, retains asked/key/waited -> late answer/message gets 409 run.not_waiting!
+    const waitingRes = await http(env.atom, "POST", "/ask-cancel", {
+      host: "site.example.test",
+      token: adminToken,
+      body: {
+        legs: [
+          {
+            wait: {
+              for: ["approve"],
+              key: true,
+              keep: { secret: 1 },
+              ask: { of: [`user:${bob}`], say: "Approve?", answers: [{ name: "approve", label: "Approve" }] },
+            },
+          },
+        ],
+      },
+    });
+    expect(waitingRes.status).toBe(202);
+    const waitRunId: string = waitingRes.body.run.id;
+    const waitKey: string = waitingRes.body.tell.key;
+
+    // Bound admin token scoped to another atom (addrSlow) -> 404 on addrSteps's run!
+    const boundWrong = makeTokenFor(env.atom, env.root, ["flow.run"], [addrSlow]);
+    expect((await http(env.atom, "POST", `/api/v1/runs/${waitRunId}/cancel`, { token: boundWrong })).status).toBe(404);
+
+    // Cancel with `{}` body succeeds!
+    const cancel1 = await http(env.atom, "POST", `/api/v1/runs/${waitRunId}/cancel`, { session: adminSession, body: {} });
+    expect(cancel1.status).toBe(200);
+    expect(cancel1.body.run).toEqual({ id: waitRunId });
+    expect(cancel1.body.state).toBe("cancelled");
+    expect(typeof cancel1.body.over).toBe("string");
+
+    // Second cancel -> 409 run.over (and NOT logged!).
+    const logsBefore = logLines.length;
+    const cancelAgain = await http(env.atom, "POST", `/api/v1/runs/${waitRunId}/cancel`, { session: adminSession });
+    expect(cancelAgain.status).toBe(409);
+    expect(cancelAgain.body).toEqual({ error: "run.over" });
+    expect(logLines.length).toBe(logsBefore);
+
+    // Late POST /answer and POST /message -> 409 run.not_waiting!
+    const lateAns = await http(env.atom, "POST", `/api/v1/runs/${waitRunId}/answer`, { session: bobSession, body: { name: "approve" } });
+    expect(lateAns.status).toBe(409);
+    expect(lateAns.body.error).toBe("run.not_waiting");
+    const lateMsg = await http(env.atom, "POST", `/api/v1/runs/${waitRunId}/message`, { token: adminToken, body: { key: waitKey, name: "approve" } });
+    expect(lateMsg.status).toBe(409);
+    expect(lateMsg.body.error).toBe("run.not_waiting");
+
+    // RN15 GET /api/v1/runs/<id> answers state: "cancelled" without exposing who cancelled it.
+    const rn15 = await http(env.atom, "GET", `/api/v1/runs/${waitRunId}`, { token: adminToken });
+    expect(rn15.status).toBe(200);
+    expect(rn15.body.state).toBe("cancelled");
+    expect(rn15.body.by).toBeUndefined();
+
+    // 2. Cooperative abort of an in-flight leg does NOT kill a sibling run in the same shared process!
+    const startedFile = join(env.dir, "slow-started.txt");
+    const abortedFile = join(env.dir, "slow-aborted.txt");
+    const slowStart = await http(env.atom, "POST", "/slow", {
+      host: "site.example.test",
+      token: adminToken,
+      body: { startedFile, abortedFile, ms: 5000 },
+    });
+    expect(slowStart.status).toBe(202);
+    const slowRunId: string = slowStart.body.run.id;
+    // Send message to wake leg 2, then start look() in background!
+    await http(env.atom, "POST", `/api/v1/runs/${slowRunId}/message`, {
+      token: adminToken,
+      body: { key: slowStart.body.tell.key, name: "go" },
+    });
+    const lookPromise = env.atom.runs.look();
+    await waitUntil(() => {
+      try {
+        return readFileSync(startedFile, "utf8").includes("started");
+      } catch {
+        return false;
+      }
+    });
+
+    // Start a concurrent sibling run in the EXACT SAME flow process!
+    const siblingPromise = http(env.atom, "POST", "/sibling", {
+      host: "site.example.test",
+      token: adminToken,
+      body: { ms: 300, tag: "survives-cancel" },
+    });
+
+    // Cancel the in-flight slow run cooperatively while sibling is running!
+    const cancelInFlight = await http(env.atom, "POST", `/api/v1/runs/${slowRunId}/cancel`, { session: adminSession });
+    expect(cancelInFlight.status).toBe(200);
+    expect(cancelInFlight.body.state).toBe("cancelled");
+
+    // Verify slow run's signal aborted AND sibling run completed cleanly in the shared process!
+    await waitUntil(() => {
+      try {
+        return readFileSync(abortedFile, "utf8").includes("aborted");
+      } catch {
+        return false;
+      }
+    });
+    const siblingRes = await siblingPromise;
+    expect(siblingRes.status).toBe(200);
+    expect(siblingRes.body).toEqual({ sibling: "alive", tag: "survives-cancel" });
+    await lookPromise;
+
+    // Verify slow run remained `cancelled` (late finish() discarded on atom.changed).
+    const slowAfter = await http(env.atom, "GET", `/api/v1/activity/runs/${slowRunId}`, { session: adminSession });
+    expect(slowAfter.body.run.state).toBe("cancelled");
+  });
+
+  test("cross-Atom cancel aborts in-flight leg on Atom A via sync() reconciliation", async () => {
+    const sharedDir = tempDir("atom-activity-multi-");
+    const envA = await openEnv({ dir: sharedDir });
+    const settingsB = readSettings({
+      ATOM_STORE: join(sharedDir, "store.sqlite"),
+      ATOM_FILES: join(sharedDir, "files"),
+      ATOM_PORT: "0",
+      ATOM_GATEWAY_HOSTS: "site.example.test",
+      ATOM_FLOW_SECONDS: "30",
+      ATOM_RUN_DAYS: "7",
+      ATOM_RUNS: "1000",
+      ATOM_PLAIN_HTTP: "1",
+    });
+    const atomB = await start(settingsB, log, {
+      flows: { now: clock, readyMs: 5000, lookMs: 60_000 },
+      fires: { readMs: 60_000, lookMs: 60_000 },
+    });
+    try {
+      const adminToken = makeTokenFor(envA.atom, envA.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
+      await http(envA.atom, "POST", A, {
+        token: adminToken,
+        body: { parent_id: envA.host, doc: { name: "cross", type: "gateway.address", serves: { flow: { of: PKG, version: "1.0.0", flow: "slow" } } } },
+      });
+
+      const startedFile = join(sharedDir, "cross-started.txt");
+      const abortedFile = join(sharedDir, "cross-aborted.txt");
+      const startRes = await http(envA.atom, "POST", "/cross", {
+        host: "site.example.test",
+        token: adminToken,
+        body: { startedFile, abortedFile, ms: 5000 },
+      });
+      const runId: string = startRes.body.run.id;
+      await http(envA.atom, "POST", `/api/v1/runs/${runId}/message`, {
+        token: adminToken,
+        body: { key: startRes.body.tell.key, name: "go" },
+      });
+
+      // Atom A claims and runs leg 2.
+      const lookA = envA.atom.runs.look();
+      await waitUntil(() => {
+        try {
+          return readFileSync(startedFile, "utf8").includes("started");
+        } catch {
+          return false;
+        }
+      });
+
+      // Atom B lists the run via runs.sync() and cancels it!
+      const bSession = makeSessionFor(atomB, envA.root);
+      const bList = await http(atomB, "GET", "/api/v1/activity/runs", { session: bSession });
+      expect(bList.body.runs.some((r: any) => r.run.id === runId)).toBe(true);
+      const bCancel = await http(atomB, "POST", `/api/v1/runs/${runId}/cancel`, { session: bSession });
+      expect(bCancel.status).toBe(200);
+      expect(bCancel.body.state).toBe("cancelled");
+
+      // Atom A syncs -> reconciles `mine` -> cooperatively aborts leg 2's signal!
+      envA.atom.runs.sync();
+      await waitUntil(() => {
+        try {
+          return readFileSync(abortedFile, "utf8").includes("aborted");
+        } catch {
+          return false;
+        }
+      });
+      await lookA;
+    } finally {
+      await atomB.stop();
+    }
+  });
+});
+
+describe("Activity AC4: GET /api/v1/activity/triggers & /triggers/<id>", () => {
+  test("sealed cursor validation before store, pagination, TR10/TR23 parity, place & entry redaction, invalid triggers, and no params", async () => {
+    const env = await openEnv();
+    const adminSession = makeSessionFor(env.atom, env.root);
+    const adminToken = makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
+    const viewer = createUser(env.kernel, "tviewer");
+    grantRole(env.kernel, env.triggers, viewer, "role/viewer");
+    const viewerSession = makeSessionFor(env.atom, viewer);
+
+    // Pre-store cursor validation (zero W3 oracle) & uniform 404 on overlong id (W3).
+    expect((await http(env.atom, "GET", "/api/v1/activity/triggers?after=bogus", { session: viewerSession })).body.error).toBe("page.invalid");
+    const overlongId = "a".repeat(256);
+    expect((await http(env.atom, "GET", `/api/v1/activity/triggers/${overlongId}`, { session: adminSession })).status).toBe(404);
+    expect((await http(env.atom, "GET", `/api/v1/activity/triggers/${overlongId}`, { session: viewerSession })).status).toBe(404);
+
+    // Create watched folder (readable by admin, NOT by viewer).
+    const folderRes = await http(env.atom, "POST", A, {
+      session: adminSession,
+      body: { parent_id: null, doc: { name: "secret-watched", type: "atom.folder" } },
+    });
+    expect(folderRes.status).toBe(201);
+    const privateFolder = folderRes.body.id as Id;
+    grantRole(env.kernel, privateFolder, env.root, "role/owner");
+
+    // Create 3 triggers: time trigger, change trigger on privateFolder, and paused time trigger.
+    const tTimeRes = await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: {
+        parent_id: env.triggers,
+        doc: {
+          name: "a-time",
+          type: "trigger",
+          every: 120,
+          runs: { of: PKG, version: "1.0.0", flow: "steps", params: { bigSecret: "X".repeat(200) } },
+        },
+      },
+    });
+    expect(tTimeRes.status).toBe(201);
+    const tTime = tTimeRes.body.id as Id;
+    const tChangeRes = await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: {
+        parent_id: env.triggers,
+        doc: {
+          name: "b-change",
+          type: "trigger",
+          on: { under: privateFolder, kinds: ["created"] },
+          runs: { of: PKG, version: "1.0.0", flow: "steps", params: { hidden: true } },
+        },
+      },
+    });
+    expect(tChangeRes.status).toBe(201);
+    const tChange = tChangeRes.body.id as Id;
+    const tOffRes = await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: {
+        parent_id: env.triggers,
+        doc: {
+          name: "c-paused",
+          type: "trigger",
+          every: 300,
+          off: true,
+          runs: { of: PKG, version: "1.0.0", flow: "steps" },
+        },
+      },
+    });
+    expect(tOffRes.status).toBe(201);
+    const tOff = tOffRes.body.id as Id;
+
+    // Fire both time and change triggers.
+    env.atom.fires.read();
+    ahead += 180_000;
+    await env.atom.fires.look();
+    const itemRes = await http(env.atom, "POST", A, { token: adminToken, body: { parent_id: privateFolder, doc: { name: "item-1", type: "atom.folder" } } });
+    expect(itemRes.status).toBe(201);
+    await env.atom.follows.look();
+
+    // Paginate with limit=1 and verify fixed-length cursors & complete traversal.
+    const p1 = await http(env.atom, "GET", "/api/v1/activity/triggers?limit=1", { session: adminSession });
+    expect(p1.status).toBe(200);
+    expect(p1.body.can_see_processes).toBe(true);
+    expect(p1.body.triggers.map((t: any) => t.trigger.name)).toEqual(["a-time"]);
+    expect(p1.body.triggers[0].kind).toBe("time");
+    expect(p1.body.triggers[0].schedule).toEqual({ every: 120, at: 0 });
+    expect(p1.body.triggers[0].runs).toEqual({ entry: PKG, version: "1.0.0", flow: "steps" });
+    expect(p1.body.triggers[0].params).toBeUndefined();
+    expect(p1.body.triggers[0].runs.params).toBeUndefined();
+    expect(typeof p1.body.next).toBe("string");
+
+    const p2 = await http(env.atom, "GET", `/api/v1/activity/triggers?limit=1&after=${encodeURIComponent(p1.body.next)}`, { session: adminSession });
+    expect(p2.body.triggers.map((t: any) => t.trigger.name)).toEqual(["b-change"]);
+    expect(p2.body.triggers[0].kind).toBe("change");
+    expect(p2.body.triggers[0].on.place).toEqual({ id: privateFolder, name: "secret-watched", openable: true });
+    expect(p2.body.triggers[0].last.count).toBe(1);
+    // Fixed-length cursor regardless of trigger name length!
+    expect(p2.body.next.length).toBe(p1.body.next.length);
+
+    const p3 = await http(env.atom, "GET", `/api/v1/activity/triggers?limit=1&after=${encodeURIComponent(p2.body.next)}`, { session: adminSession });
+    expect(p3.body.triggers.map((t: any) => t.trigger.name)).toEqual(["c-paused"]);
+    expect(p3.body.triggers[0].off).toBe(true);
+    expect(p3.body.triggers[0].next).toBeNull();
+    expect(p3.body.next).toBeNull();
+
+    // Parity with GET /api/v1/triggers/<id>/firing for non-admin viewer (entry & privateFolder unreadable!).
+    const tr23 = await http(env.atom, "GET", `/api/v1/triggers/${tChange}/firing`, { session: viewerSession });
+    const ac4 = await http(env.atom, "GET", `/api/v1/activity/triggers/${tChange}`, { session: viewerSession });
+    expect(tr23.status).toBe(200);
+    expect(ac4.status).toBe(200);
+    expect(ac4.body.trigger.last).toEqual(tr23.body.last);
+    expect(ac4.body.trigger.last.count).toBeUndefined();
+    expect(ac4.body.trigger.on.place).toBeUndefined();
+    expect(ac4.body.trigger.runs).toBeUndefined();
+
+    // H18: cross-endpoint `childrenAs` mark, wrong-user cursor, and non-canonical cursor must all fail 400 page.invalid!
+    const childrenRes = await http(env.atom, "GET", `/api/v1/atoms/${env.triggers}/children?limit=1`, { session: adminSession });
+    expect(typeof childrenRes.body.next).toBe("string");
+    expect((await http(env.atom, "GET", `/api/v1/activity/triggers?after=${encodeURIComponent(childrenRes.body.next)}`, { session: adminSession })).body.error).toBe("page.invalid");
+    expect((await http(env.atom, "GET", `/api/v1/activity/triggers?after=${encodeURIComponent(p1.body.next)}`, { session: viewerSession })).body.error).toBe("page.invalid");
+    expect((await http(env.atom, "GET", `/api/v1/activity/triggers?after=${encodeURIComponent(p1.body.next + "!!!")}`, { session: adminSession })).body.error).toBe("page.invalid");
+
+    // TR10/TR23 parity: `last.came === "running"` past `longest` answers `"lost"`, and editing a change trigger hides stale `taking.of !== revision`!
+    env.kernel.transaction(() => {
+      const firings = env.kernel.byUrn("firings")!;
+      const rec = env.kernel.child(firings.id, tTime)!;
+      env.kernel.update(rec.id, {
+        doc: { ...rec.doc, came: "running", began: new Date(clock() - 10 * 60_000).toISOString(), took: null },
+        expecting: rec.revision,
+      });
+    });
+    const lostTr10 = await http(env.atom, "GET", `/api/v1/triggers/${tTime}/firing`, { session: adminSession });
+    const lostAc4 = await http(env.atom, "GET", `/api/v1/activity/triggers/${tTime}`, { session: adminSession });
+    expect(lostTr10.body.last.came).toBe("lost");
+    expect(lostAc4.body.trigger.last).toEqual(lostTr10.body.last);
+
+    // Edit `tChange` so `trigger.revision` advances -> `last` becomes `null` (TR18/TR23 parity).
+    const editChange = await http(env.atom, "PATCH", `${A}/${tChange}`, {
+      token: adminToken,
+      body: { doc: { name: "b-change", type: "trigger", on: { under: privateFolder, kinds: ["created", "updated"] }, runs: { of: PKG, version: "1.0.0", flow: "steps" } } },
+    });
+    expect(editChange.status).toBe(200);
+    const staleTr23 = await http(env.atom, "GET", `/api/v1/triggers/${tChange}/firing`, { session: adminSession });
+    const staleAc4 = await http(env.atom, "GET", `/api/v1/activity/triggers/${tChange}`, { session: adminSession });
+    expect(staleTr23.body.last).toBeNull();
+    expect(staleAc4.body.trigger.last).toBeNull();
+
+    // Non-trigger or wrong-parent id -> 404.
+    expect((await http(env.atom, "GET", `/api/v1/activity/triggers/${privateFolder}`, { session: adminSession })).status).toBe(404);
+    expect(tTime).toBeDefined();
+    expect(tOff).toBeDefined();
+  });
+});
+
+describe("Activity AC5: GET /api/v1/activity/processes", () => {
+  test("admin-only system.get gate, read-only (does not reset idle timer), idle_ends, held cooldown pruning, and deleted entry omission", async () => {
+    const env = await openEnv({ readyMs: 500 });
+    const adminSession = makeSessionFor(env.atom, env.root);
+    const adminSysTok = makeTokenFor(env.atom, env.root, ["system.get"]);
+    const adminFlowOnlyTok = makeTokenFor(env.atom, env.root, ["flow.run"]);
+    const adminBoundSysTok = makeTokenFor(env.atom, env.root, ["system.get"], [env.host]);
+    const alice = createUser(env.kernel, "alice-proc");
+    const aliceSession = makeSessionFor(env.atom, alice);
+
+    // Permissions: guest, non-admin, bound token, flow.run-only token -> 403 naming system.get!
+    expect((await http(env.atom, "GET", "/api/v1/activity/processes")).body).toEqual({ error: "permission.denied", permission: "system.get" });
+    expect((await http(env.atom, "GET", "/api/v1/activity/processes", { session: aliceSession })).body).toEqual({ error: "permission.denied", permission: "system.get" });
+    expect((await http(env.atom, "GET", "/api/v1/activity/processes", { token: adminFlowOnlyTok })).body).toEqual({ error: "permission.denied", permission: "system.get" });
+    expect((await http(env.atom, "GET", "/api/v1/activity/processes", { token: adminBoundSysTok })).body).toEqual({ error: "permission.denied", permission: "system.get" });
+
+    // Unbound admin system.get token succeeds!
+    const emptyRes = await http(env.atom, "GET", "/api/v1/activity/processes", { token: adminSysTok });
+    expect(emptyRes.status).toBe(200);
+    expect(emptyRes.body).toEqual({
+      scope: "local",
+      limits: { processes: 8, runs_per_process: 16, change_runs_per_process: 8, idle_seconds: 300, run_seconds: 30 },
+      processes: [],
+      held: [],
+    });
+
+    // Start a flow process via a quick gateway request.
+    const adminToken = makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
+    await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: { parent_id: env.host, doc: { name: "ping", type: "gateway.address", serves: { flow: { of: PKG, version: "1.0.0", flow: "sibling" } } } },
+    });
+    const runRes = await http(env.atom, "POST", "/ping", { host: "site.example.test", token: adminToken, body: { ms: 10 } });
+    expect(runRes.status).toBe(200);
+
+    const snap1 = await http(env.atom, "GET", "/api/v1/activity/processes", { session: adminSession });
+    expect(snap1.status).toBe(200);
+    expect(snap1.body.processes.length).toBe(1);
+    const p = snap1.body.processes[0];
+    expect(p.state).toBe("ready");
+    expect(p.sources).toEqual([{ entry: PKG, version: "1.0.0" }]);
+    expect(p.file).toBe(FILE);
+    expect(p.running).toBe(0);
+    expect(p.waiting).toBe(0);
+    expect(typeof p.started).toBe("string");
+    expect(typeof p.asked).toBe("string");
+    expect(typeof p.idle_ends).toBe("string");
+    // Never exposes pid, path, digest, env, or requests!
+    for (const bad of ["pid", "folder", "path", "digest", "env", "argv", "requests"]) {
+      expect(p[bad]).toBeUndefined();
+    }
+
+    // Strictly read-only: advancing clock and reading /processes must NOT update `asked` or prevent F6 idle eviction!
+    ahead += 60_000;
+    const snap2 = await http(env.atom, "GET", "/api/v1/activity/processes", { session: adminSession });
+    expect(snap2.body.processes[0].asked).toBe(p.asked);
+    expect(snap2.body.processes[0].idle_ends).toBe(p.idle_ends);
+
+    // Deleted entry omitted from processes[].sources (AC5), and idle_ends omitted while running > 0!
+    const slowAddr = (await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: { parent_id: env.host, doc: { name: "slowproc", type: "gateway.address", serves: { flow: { of: PKG, version: "1.0.0", flow: "sibling" } } } },
+    })).body.id as Id;
+    expect(slowAddr).toBeDefined();
+    const inFlightReq = http(env.atom, "POST", "/slowproc", { host: "site.example.test", token: adminToken, body: { ms: 350 } });
+    await waitUntil(() => env.atom.flows.snapshot().processes.some(pr => pr.running > 0));
+    const busySnap = await http(env.atom, "GET", "/api/v1/activity/processes", { session: adminSession });
+    expect(busySnap.body.processes[0].running).toBeGreaterThan(0);
+    expect(busySnap.body.processes[0].idle_ends).toBeUndefined();
+    expect((await inFlightReq).status).toBe(200);
+
+    // Advance past IDLE_MS -> pool.look() ends the idle process!
+    ahead += IDLE_MS;
+    env.atom.flows.look();
+    const snap3 = await http(env.atom, "GET", "/api/v1/activity/processes", { session: adminSession });
+    expect(snap3.body.processes).toEqual([]);
+
+    // Unloadable flow enters cooldown (`held`), then prunes when cooldown expires!
+    const badPkg = "@acme/badproc";
+    const { entryId: badEntryId } = await publishFlowPackage(env.atom, adminToken, badPkg, "1.0.0", BAD_ENGINE, ["main"]);
+    await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: { parent_id: env.host, doc: { name: "bad", type: "gateway.address", serves: { flow: { of: badPkg, version: "1.0.0", flow: "main" } } } },
+    });
+    const badRun = await http(env.atom, "POST", "/bad", { host: "site.example.test", token: adminToken, body: {} });
+    expect(badRun.status).toBe(502);
+
+    const heldSnap = await http(env.atom, "GET", "/api/v1/activity/processes", { session: adminSession });
+    expect(heldSnap.body.held.length).toBe(1);
+    expect(heldSnap.body.held[0].sources).toEqual([{ entry: badPkg, version: "1.0.0" }]);
+    expect(heldSnap.body.held[0].file).toBe(FILE);
+
+    // Removing the entry omits it cleanly from held[].sources!
+    env.kernel.transaction(() => env.kernel.remove(badEntryId));
+    const afterRemove = await http(env.atom, "GET", "/api/v1/activity/processes", { session: adminSession });
+    expect(afterRemove.body.held[0].sources).toEqual([]);
+
+    // Removing the live package entry omits it from processes[].sources too!
+    await http(env.atom, "POST", "/ping", { host: "site.example.test", token: adminToken, body: { ms: 5 } });
+    env.kernel.transaction(() => env.kernel.remove(env.entry));
+    const afterRemoveLive = await http(env.atom, "GET", "/api/v1/activity/processes", { session: adminSession });
+    expect(afterRemoveLive.body.processes[0].sources).toEqual([]);
+
+    // Advancing past cooldown prunes `held`!
+    ahead += 65_000;
+    const afterExpire = await http(env.atom, "GET", "/api/v1/activity/processes", { session: adminSession });
+    expect(afterExpire.body.held).toEqual([]);
+  });
+});
+
+describe("Activity AC6 & AC7: watch: { activity: true } live updates & older stores", () => {
+  test("session-only (bearer -> 4400), trigger/address partitioning, zero run.roles notices, separate throttle, admin-only pool nudges, live-only after", async () => {
+    const env = await openEnv({ watch: { batchMs: 40, activityThrottleMs: 350, lookMs: 60_000 } });
+    const adminSession = makeSessionFor(env.atom, env.root);
+    const adminToken = makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
+
+    const trigViewer = createUser(env.kernel, "watch-tviewer");
+    grantRole(env.kernel, env.triggers, trigViewer, "role/viewer");
+    const trigViewerSession = makeSessionFor(env.atom, trigViewer);
+
+    const wsUrl = env.atom.origin.replace(/^http/, "ws") + "/api/v1/watch";
+
+    // 1. Bearer token sending `activity: true` closes with 4400!
+    const bearerWs = new WsClient(wsUrl, { authorization: `Bearer ${adminToken}` });
+    await bearerWs.opened;
+    bearerWs.send({ watch: { activity: true } });
+    expect((await bearerWs.waitClose()).code).toBe(4400);
+
+    // 2. Connect admin + trigger-viewer session watchers.
+    const adminWs = new WsClient(wsUrl, { cookie: adminSession.cookie, origin: env.atom.origin });
+    await adminWs.opened;
+    adminWs.send({ guard: adminSession.guard, watch: { activity: true } });
+    const adminReady = await adminWs.next();
+    expect(adminReady.kind).toBe("ready");
+
+    const viewerWs = new WsClient(wsUrl, { cookie: trigViewerSession.cookie, origin: env.atom.origin });
+    await viewerWs.opened;
+    viewerWs.send({ guard: trigViewerSession.guard, watch: { activity: true } });
+    const viewerReady = await viewerWs.next();
+    expect(viewerReady.kind).toBe("ready");
+
+    // 3. Address-begun run notifies admin ONLY (never trigViewer!), and process lifecycle also notifies admin ONLY!
+    await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: { parent_id: env.host, doc: { name: "waddr", type: "gateway.address", serves: { flow: { of: PKG, version: "1.0.0", flow: "steps" } } } },
+    });
+    const addrRun = await http(env.atom, "POST", "/waddr", {
+      host: "site.example.test",
+      token: adminToken,
+      body: { legs: [{ wait: { for: ["go"], key: true } }] },
+    });
+    expect(addrRun.status).toBe(202);
+
+    const adminNotice = await adminWs.next();
+    expect(adminNotice.kind).toBe("changed");
+    expect(adminNotice.activity).toBe(true);
+    // Bare notice: never leaks IDs, states, or counts!
+    expect(Object.keys(adminNotice).sort()).toEqual(["activity", "cursor", "kind"]);
+    await viewerWs.expectNone(450);
+
+    // 4. Editing `run.roles` (`PUT .../runs` without changing flow/file? Wait: `PUT .../runs` writes `runs:` mark too; edit `run.roles` directly to verify skip!).
+    // Wait for admin throttle window to pass first.
+    await new Promise(r => setTimeout(r, 400));
+    env.kernel.transaction(() => {
+      const runs = env.kernel.byUrn("runs")!;
+      const entryFolder = env.kernel.child(runs.id, env.entry) ?? env.kernel.create({ parent_id: runs.id, doc: { name: env.entry, type: "run.entry" } });
+      const rolesAtom = env.kernel.child(entryFolder.id, "1.0.0")!;
+      env.kernel.update(rolesAtom.id, { doc: { ...rolesAtom.doc, direct: true }, expecting: rolesAtom.revision });
+    });
+    env.atom.watch.tickNow();
+    await adminWs.expectNone(250);
+    await viewerWs.expectNone(250);
+
+    // 5. Trigger creation & firing notifies BOTH admin and trigViewer!
+    await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: { parent_id: env.triggers, doc: { name: "watch-trig", type: "trigger", every: 60, runs: { of: PKG, version: "1.0.0", flow: "steps" } } },
+    });
+    const vNotice = await viewerWs.next();
+    expect(vNotice.kind).toBe("changed");
+    expect(vNotice.activity).toBe(true);
+    const aNotice2 = await adminWs.next();
+    expect(aNotice2.kind).toBe("changed");
+    expect(aNotice2.activity).toBe(true);
+
+    // 6. Throttle separates `activity` (>= 350 ms in test) from `atoms` (40 ms)!
+    const folder = (await http(env.atom, "POST", A, { session: adminSession, body: { parent_id: null, doc: { name: "fast-atom", type: "atom.folder" } } })).body.id as Id;
+    grantRole(env.kernel, folder, env.root, "role/owner");
+    adminWs.send({ watch: { atoms: [folder], activity: true } });
+    const reReady = await adminWs.next();
+    expect(reReady.kind).toBe("ready");
+
+    // Trigger first activity notice so `lastActivitySent` is stamped, then immediately trigger second activity + atom write!
+    await http(env.atom, "POST", "/waddr", {
+      host: "site.example.test",
+      token: adminToken,
+      body: { legs: [{ wait: { for: ["go"] } }] },
+    });
+    const firstAct = await adminWs.next();
+    expect(firstAct.activity).toBe(true);
+    const tFirst = Date.now();
+
+    // Immediately write another run AND update `folder`!
+    await http(env.atom, "POST", "/waddr", {
+      host: "site.example.test",
+      token: adminToken,
+      body: { legs: [{ wait: { for: ["go"] } }] },
+    });
+    await http(env.atom, "PATCH", `${A}/${folder}`, { session: adminSession, body: { doc: { name: "fast-atom-2", type: "atom.folder" } } });
+
+    const fastMsg = await adminWs.next();
+    expect(fastMsg.kind).toBe("changed");
+    expect(fastMsg.atoms).toEqual([folder]);
+    expect(fastMsg.activity).toBeUndefined(); // atoms arrived on 40 ms timer without waiting for activity throttle!
+
+    const secondAct = await adminWs.next();
+    expect(secondAct.kind).toBe("changed");
+    expect(secondAct.activity).toBe(true);
+    expect(Date.now() - tFirst).toBeGreaterThanOrEqual(280); // Throttled near 350 ms!
+
+    // 7. Live-only (`after` catch-up): reconnecting with an older cursor never evaluates `activity` during catch-up!
+    const oldCursor = firstAct.cursor;
+    const catchupWs = new WsClient(wsUrl, { cookie: adminSession.cookie, origin: env.atom.origin });
+    await catchupWs.opened;
+    catchupWs.send({ guard: adminSession.guard, watch: { activity: true }, after: oldCursor });
+    const catchupAck = await catchupWs.next();
+    expect(catchupAck.kind).toBe("ready");
+    expect(catchupAck.activity).toBeUndefined();
+
+    adminWs.close();
+    viewerWs.close();
+    catchupWs.close();
+  });
+
+  test("AC7: older store without runs/triggers/firings returns 200 empty on lists, 404 on detail/cancel, and empty processes", async () => {
+    const dir = tempDir("atom-activity-old-");
+    const settings = readSettings({
+      ATOM_STORE: join(dir, "store.sqlite"),
+      ATOM_FILES: join(dir, "files"),
+      ATOM_PORT: "0",
+      ATOM_PLAIN_HTTP: "1",
+    });
+    const atom = await start(settings, log, { flows: { now: clock, lookMs: 60_000 }, fires: { readMs: 60_000, lookMs: 60_000 } });
+    try {
+      const root = atom.kernel.reading(() => atom.kernel.byUrn("user/root")!.id);
+      const adminSession = makeSessionFor(atom, root);
+      // Remove `runs`, `triggers`, and `firings` to simulate an older store (RN19, TR14, AC7).
+      atom.kernel.transaction(() => {
+        for (const urn of ["runs", "triggers", "firings"]) {
+          const folder = atom.kernel.byUrn(urn);
+          if (folder !== null) atom.kernel.remove(folder.id);
+        }
+      });
+
+      const rList = await http(atom, "GET", "/api/v1/activity/runs", { session: adminSession });
+      expect(rList.status).toBe(200);
+      expect(rList.body).toEqual({ runs: [], next: null, can_see_processes: true });
+
+      const tList = await http(atom, "GET", "/api/v1/activity/triggers", { session: adminSession });
+      expect(tList.status).toBe(200);
+      expect(tList.body).toEqual({ triggers: [], next: null, can_see_processes: true });
+
+      expect((await http(atom, "GET", "/api/v1/activity/runs/abcdefghijklmnopqrstuv", { session: adminSession })).status).toBe(404);
+      expect((await http(atom, "GET", "/api/v1/activity/triggers/some-id", { session: adminSession })).status).toBe(404);
+      expect((await http(atom, "POST", "/api/v1/runs/abcdefghijklmnopqrstuv/cancel", { session: adminSession })).status).toBe(404);
+
+      const pList = await http(atom, "GET", "/api/v1/activity/processes", { session: adminSession });
+      expect(pList.status).toBe(200);
+      expect(pList.body.processes).toEqual([]);
+      expect(pList.body.held).toEqual([]);
+    } finally {
+      await atom.stop();
+    }
+  });
+
+  test("AC1–AC6 edge cases: why redaction vs legs, until<=now owed+leg+1, expired cancel 409, invalid trigger, idle readCount, rbac revoke, unwatch cancel, and pool exit nudge", async () => {
+    const env = await openEnv({ watch: { batchMs: 40, activityThrottleMs: 350, lookMs: 60_000 } });
+    const adminSession = makeSessionFor(env.atom, env.root);
+    const adminToken = makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
+
+    // Zero idle reads before any WebSocket watcher opens (LV9, AC6).
+    expect(env.atom.watch.readCount).toBe(0);
+
+    const trigViewer = createUser(env.kernel, "edge-viewer");
+    const trigGrantId = grantRole(env.kernel, env.triggers, trigViewer, "role/viewer");
+    const trigViewerSession = makeSessionFor(env.atom, trigViewer);
+
+    // 1. Trigger run with `why: "writer"` redacted to `"entry"` for non-entry-reader, while `why: "legs"` stays `"legs"`.
+    const tRes = await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: {
+        parent_id: env.triggers,
+        doc: {
+          name: "edge-trig",
+          type: "trigger",
+          every: 60,
+          runs: { of: PKG, version: "1.0.0", flow: "steps", params: { legs: [{ wait: { for: ["go"], in: 1000 } }] } },
+        },
+      },
+    });
+    expect(tRes.status).toBe(201);
+    const trigId = tRes.body.id as Id;
+    env.atom.fires.read();
+    ahead += 120_000;
+    await env.atom.fires.look();
+    await waitUntil(() => env.kernel.reading(() => typeof env.kernel.child(env.kernel.byUrn("firings")!.id, trigId)?.doc.run === "string"));
+    const runId = env.kernel.reading(() => env.kernel.child(env.kernel.byUrn("firings")!.id, trigId)!.doc.run as string);
+
+    // Advance past `until` (but before `ends`) -> Activity & RN15 answer `owed` and `leg: 2`!
+    ahead += 5_000;
+    const owedDet = await http(env.atom, "GET", `/api/v1/activity/runs/${runId}`, { session: trigViewerSession });
+    expect(owedDet.status).toBe(200);
+    expect(owedDet.body.run.state).toBe("owed");
+    expect(owedDet.body.run.leg).toBe(2);
+
+    // Force `ends <= now` and verify `POST /cancel` refuses with `409 run.over` even before `look()` sweeps!
+    env.kernel.transaction(() => {
+      const found = runOf(env.kernel, runId)!;
+      const run = runIn(found.run);
+      const updated = env.kernel.update(found.run.id, {
+        doc: docOf({ ...run, ends: clock() - 1000 }),
+        expecting: found.run.revision,
+      });
+      env.atom.runs.wrote(updated);
+    });
+    const expCancel = await http(env.atom, "POST", `/api/v1/runs/${runId}/cancel`, { session: adminSession });
+    expect(expCancel.status).toBe(409);
+    expect(expCancel.body).toEqual({ error: "run.over" });
+
+    // Mutate to `nothing` + `why: "writer"` -> redacted to `"entry"` for trigViewer, kept `"writer"` for admin.
+    env.kernel.transaction(() => {
+      const found = runOf(env.kernel, runId)!;
+      const run = runIn(found.run);
+      const updated = env.kernel.update(found.run.id, {
+        doc: docOf({ ...run, state: "nothing", why: "writer", over: clock() }),
+        expecting: found.run.revision,
+      });
+      env.atom.runs.wrote(updated);
+    });
+    expect((await http(env.atom, "GET", `/api/v1/activity/runs/${runId}`, { session: trigViewerSession })).body.run.why).toBe("entry");
+    expect((await http(env.atom, "GET", `/api/v1/activity/runs/${runId}`, { session: adminSession })).body.run.why).toBe("writer");
+
+    // Mutate to `failed` + `why: "legs"` -> NEVER redacted even for trigViewer!
+    env.kernel.transaction(() => {
+      const found = runOf(env.kernel, runId)!;
+      const run = runIn(found.run);
+      const updated = env.kernel.update(found.run.id, {
+        doc: docOf({ ...run, state: "failed", why: "legs", over: clock() }),
+        expecting: found.run.revision,
+      });
+      env.atom.runs.wrote(updated);
+    });
+    expect((await http(env.atom, "GET", `/api/v1/activity/runs/${runId}`, { session: trigViewerSession })).body.run.why).toBe("legs");
+
+    // 2. Invalid trigger doc (`kind: "invalid"`) in AC4!
+    env.kernel.transaction(() => {
+      env.kernel.create({ parent_id: env.triggers, doc: { name: "z-broken", type: "trigger", every: -5 } });
+    });
+    const trList = await http(env.atom, "GET", "/api/v1/activity/triggers", { session: adminSession });
+    const broken = trList.body.triggers.find((t: any) => t.trigger.name === "z-broken");
+    expect(broken).toBeDefined();
+    expect(broken.kind).toBe("invalid");
+    expect(broken.next).toBeNull();
+    expect(broken.runs).toBeUndefined();
+
+    // 3. AC6: RBAC revocation sends one notice, then subsequent trigger writes send ZERO notices;
+    // unwatch cancels pending activityTimer; pool exit nudge notifies admin ONLY.
+    const wsUrl = env.atom.origin.replace(/^http/, "ws") + "/api/v1/watch";
+    const adminWs = new WsClient(wsUrl, { cookie: adminSession.cookie, origin: env.atom.origin });
+    await adminWs.opened;
+    adminWs.send({ guard: adminSession.guard, watch: { activity: true } });
+    expect((await adminWs.next()).kind).toBe("ready");
+
+    const viewerWs = new WsClient(wsUrl, { cookie: trigViewerSession.cookie, origin: env.atom.origin });
+    await viewerWs.opened;
+    viewerWs.send({ guard: trigViewerSession.guard, watch: { activity: true } });
+    expect((await viewerWs.next()).kind).toBe("ready");
+
+    // Revoke trigViewer's grant on `triggers` -> viewer receives one notice, then silence on later trigger writes!
+    env.kernel.transaction(() => env.kernel.remove(trigGrantId));
+    const revokeNotice = await viewerWs.next();
+    expect(revokeNotice.kind).toBe("changed");
+    expect(revokeNotice.activity).toBe(true);
+    await new Promise(r => setTimeout(r, 400));
+
+    // Create a new trigger -> viewer must receive ZERO notices!
+    await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: { parent_id: env.triggers, doc: { name: "after-revoke", type: "trigger", every: 60, runs: { of: PKG, version: "1.0.0", flow: "steps" } } },
+    });
+    expect((await adminWs.next()).activity).toBe(true);
+    await viewerWs.expectNone(450);
+
+    // Local process exit nudge (via idle look) notifies admin ONLY (never viewer)!
+    await new Promise(r => setTimeout(r, 400));
+    ahead += IDLE_MS + 1000;
+    env.atom.flows.look();
+    const exitNotice = await adminWs.next();
+    expect(exitNotice.kind).toBe("changed");
+    expect(exitNotice.activity).toBe(true);
+    await viewerWs.expectNone(450);
+
+    // Dropping `activity: true` cancels any pending activity timer!
+    await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: { parent_id: env.triggers, doc: { name: "before-unwatch", type: "trigger", every: 60, runs: { of: PKG, version: "1.0.0", flow: "steps" } } },
+    });
+    adminWs.send({ watch: {} });
+    expect((await adminWs.next()).kind).toBe("ready");
+    await adminWs.expectNone(450);
+
+    adminWs.close();
+    viewerWs.close();
+  }, 15_000);
+
+  test("AC3 & AC6 regressions: P18 system:true trigger silence, pool nudge non-admin preservation, cancel ask watch, removed source 404, runs:* & closing rbac notices", async () => {
+    const env = await openEnv({ watch: { batchMs: 40, activityThrottleMs: 300, lookMs: 60_000 } });
+    const adminSession = makeSessionFor(env.atom, env.root);
+    const adminToken = makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
+    const wsUrl = env.atom.origin.replace(/^http/, "ws") + "/api/v1/watch";
+
+    // (a) P18 `system: true` trigger under `triggers` must NOT leak an `activity: true` notice to a non-admin viewer!
+    // (b) A pool lifecycle nudge must NOT suppress a real trigger notice for a non-admin viewer!
+    const viewer2 = createUser(env.kernel, "p18-viewer");
+    grantRole(env.kernel, env.triggers, viewer2, "role/viewer");
+    const viewer2Session = makeSessionFor(env.atom, viewer2);
+    const v2Ws = new WsClient(wsUrl, { cookie: viewer2Session.cookie, origin: env.atom.origin });
+    await v2Ws.opened;
+    v2Ws.send({ guard: viewer2Session.guard, watch: { activity: true } });
+    expect((await v2Ws.next()).kind).toBe("ready");
+
+    // Create a `system: true` trigger directly under `triggers` and write its firing record -> viewer2 must stay silent!
+    const sysTrigId = env.kernel.transaction(() => {
+      const t = env.kernel.create({
+        parent_id: env.triggers,
+        doc: { name: "sys-only-trig", type: "trigger", system: true, every: 60, runs: { of: PKG, version: "1.0.0", flow: "steps" } },
+      });
+      const firings = env.kernel.byUrn("firings")!;
+      env.kernel.create({
+        parent_id: firings.id,
+        doc: { name: t.id, type: "trigger.firing", due: new Date(clock()).toISOString(), began: new Date(clock()).toISOString(), took: 1, came: "returned" },
+      });
+      return t.id;
+    });
+    expect(sysTrigId).toBeDefined();
+    env.atom.watch.tickNow();
+    await v2Ws.expectNone(400);
+
+    // Trigger a pool lifecycle event (start a flow process) AND immediately create a readable trigger for viewer2 -> viewer2 MUST receive the notice!
+    await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: { parent_id: env.host, doc: { name: "pool-ping", type: "gateway.address", serves: { flow: { of: PKG, version: "1.0.0", flow: "sibling" } } } },
+    });
+    await http(env.atom, "POST", "/pool-ping", { host: "site.example.test", token: adminToken, body: { ms: 5 } });
+    await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: { parent_id: env.triggers, doc: { name: "visible-after-pool", type: "trigger", every: 60, runs: { of: PKG, version: "1.0.0", flow: "steps" } } },
+    });
+    const v2Notice = await v2Ws.next();
+    expect(v2Notice.kind).toBe("changed");
+    expect(v2Notice.activity).toBe(true);
+
+    // (c) `POST /cancel` notifies `watch: { asks: true }` for the targeted user and `404` when source was removed.
+    const askWatcher = createUser(env.kernel, "cancel-ask-user");
+    const askWatcherSession = makeSessionFor(env.atom, askWatcher);
+    const askWs = new WsClient(wsUrl, { cookie: askWatcherSession.cookie, origin: env.atom.origin });
+    await askWs.opened;
+    askWs.send({ guard: askWatcherSession.guard, watch: { asks: true } });
+    expect((await askWs.next()).kind).toBe("ready");
+    const addrForCancel = (await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: { parent_id: env.host, doc: { name: "cancel-ask", type: "gateway.address", serves: { flow: { of: PKG, version: "1.0.0", flow: "steps" } } } },
+    })).body.id as Id;
+    const askRun = await http(env.atom, "POST", "/cancel-ask", {
+      host: "site.example.test",
+      token: adminToken,
+      body: {
+        legs: [{ wait: { for: ["ok"], ask: { of: [`user:${askWatcher}`], say: "Cancel me", answers: [{ name: "ok", label: "OK" }] } } }],
+      },
+    });
+    expect(askRun.status).toBe(202);
+    expect((await askWs.next()).asks).toBe(true);
+    expect((await http(env.atom, "POST", `/api/v1/runs/${askRun.body.run.id}/cancel`, { session: adminSession })).status).toBe(200);
+    expect((await askWs.next()).asks).toBe(true);
+
+    // Removing the source atom causes `POST /cancel` on its active run to return 404 atom.not_found!
+    const runToOrphan = await http(env.atom, "POST", "/cancel-ask", {
+      host: "site.example.test",
+      token: adminToken,
+      body: { legs: [{ wait: { for: ["ok"] } }] },
+    });
+    env.kernel.transaction(() => env.kernel.remove(addrForCancel));
+    expect((await http(env.atom, "POST", `/api/v1/runs/${runToOrphan.body.run.id}/cancel`, { session: adminSession })).status).toBe(404);
+
+    // (d) `runs:*` mark notifies watcher with `atom.get` on entry, and closing RBAC list on registry entry notifies inherited reader!
+    const regWatcher = createUser(env.kernel, "reg-watcher");
+    const scopeId = env.kernel.reading(() => env.kernel.place(env.entry)!.parent_id!);
+    grantRole(env.kernel, scopeId, regWatcher, "role/viewer");
+    const regWatcherSession = makeSessionFor(env.atom, regWatcher);
+    const regWs = new WsClient(wsUrl, { cookie: regWatcherSession.cookie, origin: env.atom.origin });
+    await regWs.opened;
+    regWs.send({ guard: regWatcherSession.guard, watch: { activity: true } });
+    expect((await regWs.next()).kind).toBe("ready");
+    // Updating `runs:1.0.0` mark (changing `flows` so F2 writes a change!) notifies `regWatcher`!
+    expect((await http(env.atom, "PUT", `${R}/${PKG}/1.0.0/runs`, {
+      token: adminToken,
+      body: { runs: true, file: FILE, flows: ["steps", "slow"], direct: true },
+    })).status).toBe(200);
+    expect((await regWs.next()).activity).toBe(true);
+    await new Promise(r => setTimeout(r, 350));
+    // Creating a closing grant list on `env.entry` notifies `regWatcher` (inherited access from registry)!
+    env.kernel.transaction(() => {
+      const rbac = env.kernel.byUrn("rbac")!;
+      env.kernel.create({ parent_id: rbac.id, doc: { name: env.entry, type: "atom.rbac" } });
+    });
+    expect((await regWs.next()).activity).toBe(true);
+    regWs.close();
+    v2Ws.close();
+    askWs.close();
+  }, 15_000);
+});

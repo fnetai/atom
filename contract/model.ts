@@ -268,6 +268,7 @@ export type ErrorCode =
   | "flow.timeout"
   | "flow.busy"
   | "run.not_waiting"
+  | "run.over"
   | "run.too_many"
   | "ask.invalid"
   | "app.refused"

@@ -40,6 +40,7 @@ import { openFollows, type Follows } from "./triggers/follow";
 import { recordRoutes } from "./record/routes";
 import { openRuns, type Runs } from "./runs/open";
 import { runRoutes } from "./runs/routes";
+import { activityRoutes } from "./activity/routes";
 import { triggerRoutes } from "./triggers/routes";
 import { openWatch, type WatchHub } from "./watch/hub";
 import { proven } from "./yours/proof";
@@ -93,8 +94,8 @@ export interface StartOptions extends Omit<ServeOptions, "watch"> {
   changesKept?: number;
   /** A38: whether Atom's output is a terminal, where the setup code is said; its own stdout's when not said. */
   terminal?: boolean;
-  /** For tests: live-updates timing and cap overrides (LV1 to LV10). */
-  watch?: { lookMs?: number; batchMs?: number; guardMs?: number; stallMs?: number; maxConnsPerUser?: number; maxConnsTotal?: number };
+  /** For tests: live-updates timing and cap overrides (LV1 to LV10, AC6). */
+  watch?: { lookMs?: number; batchMs?: number; activityThrottleMs?: number; guardMs?: number; stallMs?: number; maxConnsPerUser?: number; maxConnsTotal?: number };
 }
 
 /** TR10: the longest a firing may take on any Atom of the store: unpacking and loading its file, and the longest run the settings let (F6, F10, F14). */
@@ -170,6 +171,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       triggerRoutes(kernel, asking, options.flows?.now ?? (() => Date.now()), LONGEST_FIRING_MS),
       recordRoutes(kernel, asking),
       runRoutes({ kernel, key: key.key, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), runs, now: clock }),
+      activityRoutes({ kernel, key: key.key, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), runs, flows, now: clock, longest: LONGEST_FIRING_MS }),
       flowRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
       appRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
       searchRoutes(kernel, asking, (req, asker) => guarded(gate, req, asker)),
@@ -186,6 +188,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       origin: () => gate.origin,
       origins: settings.origins,
       askerOf: options.askedBy ?? ((req: Request) => askerOf(gate, req, true)),
+      flows,
       syntheticSessions: options.askedBy !== undefined,
       log,
       now: clock,
