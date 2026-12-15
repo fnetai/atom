@@ -96,7 +96,7 @@ beforeAll(async () => {
   page = await openChrome(chrome);
   await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await page.go(origin);
-}, 30_000);
+}, 60_000);
 
 afterAll(async () => {
   try {

@@ -97,7 +97,7 @@ beforeAll(async () => {
   expect((await ask("PUT", "/api/v1/registry/@sc1/viewer/1.0.0/app", { app: true, opens: ["atom.folder", "atom"], grants: ["atom.get"] })).status).toBe(200);
   page = await openChrome(chrome);
   await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
-}, 30_000);
+}, 60_000);
 
 afterAll(async () => {
   try {

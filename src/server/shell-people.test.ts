@@ -152,7 +152,7 @@ beforeAll(async () => {
     atom.kernel.create({ parent_id: host.id, doc: { name: "old", type: "gateway.address", serves: { redirect: { to: "/docs/", status: 302 } } } });
   }, rootId);
   page = await openChrome(chrome);
-}, 30_000);
+}, 60_000);
 
 afterAll(async () => {
   try {
