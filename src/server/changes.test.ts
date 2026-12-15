@@ -569,6 +569,10 @@ describe("server: the requests about atoms that change something", () => {
     const plainFolder = (await ask("POST", "/api/v1/atoms", "root", { parent_id: userdirs.id, doc: { name: dan, type: "atom.folder" } })).body;
     expect(plainFolder.type).toBe("atom.folder");
     expect(await ask("PATCH", `/api/v1/atoms/${plainFolder.id}`, "root", { doc: { ...plainFolder.doc, type: "atom.user.directory" } })).toMatchObject({ status: 409, body: { error: "atom.kept" } });
+    // A folder of another type there is left alone, renamed or moved in under a user's id.
+    expect((await ask("PATCH", `/api/v1/atoms/${plainFolder.id}`, "root", { doc: { ...plainFolder.doc, name: eve } })).status).toBe(200);
+    expect((await ask("POST", `/api/v1/atoms/${plainFolder.id}/move`, "root", { parent_id: docs.id })).status).toBe(200);
+    expect((await ask("POST", `/api/v1/atoms/${plainFolder.id}/move`, "root", { parent_id: userdirs.id })).status).toBe(200);
     expect((await ask("DELETE", `/api/v1/atoms/${plainFolder.id}`, "root", undefined)).status).toBe(200);
     // Dan's own, put back for him: his grant, as owner, is in its list.
     expect((await ask("PATCH", `/api/v1/atoms/${dans.id}`, "root", { doc: { ...dans.doc, name: dan } })).status).toBe(200);
