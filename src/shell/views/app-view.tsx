@@ -5,6 +5,7 @@ import { useEffect, useRef } from "preact/hooks";
 import { closeStep } from "../address";
 import { openFind, type Opened } from "../state";
 import { TopBar } from "../ui/components";
+import { asWords } from "../wording";
 import "./app-view.css";
 
 export function AppView({ opened: open }: { opened: Opened }) {
@@ -31,14 +32,14 @@ export function AppView({ opened: open }: { opened: Opened }) {
         title={
           <span class="band-title">
             {app.icon ? <img src={app.icon} alt="" class="band-icon" /> : null}
-            {app.name}
+            {asWords(app.name)}
           </span>
         }
         back={{ label: atom.name, onClick: closeStep }}
         search={openFind}
       />
       <p class="band-note">{`${app.scope} ${app.version} · in “${atom.name}” · Atom never asks you to sign in inside an app`}</p>
-      <iframe ref={iframe} class="app-frame" sandbox="allow-scripts allow-downloads" title={`${app.name}: ${atom.name}`} referrerpolicy="no-referrer" />
+      <iframe ref={iframe} class="app-frame" sandbox="allow-scripts allow-downloads" title={`${asWords(app.name)}: ${atom.name}`} referrerpolicy="no-referrer" />
     </div>
   );
 }

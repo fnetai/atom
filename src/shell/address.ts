@@ -208,7 +208,7 @@ function shown(first: boolean): void {
   const last = way.value.at(-1);
   const name = place.value === "home" ? "Home" : place.value === "you" ? "You" : place.value === "sites" ? (site.value?.name ?? "Sites") : last === undefined ? "Atoms" : nameOf(last);
   document.title = `${name} – Atom`;
-  if (!first) setTimeout(() => document.querySelector<HTMLElement>(".main .top-bar-title")?.focus({ preventScroll: true }));
+  if (!first) setTimeout(() => document.querySelector<HTMLElement>(".main .home-title, .main .top-bar-title")?.focus({ preventScroll: true }));
 }
 
 /**

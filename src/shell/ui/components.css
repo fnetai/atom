@@ -428,11 +428,94 @@
   height: var(--touch);
   flex: none;
   border-radius: 50%;
-  background: var(--ink);
-  color: var(--pane);
+  /* UX19: one quiet monogram in the light and the dark, never a white disc */
+  background: var(--monogram);
+  color: var(--on-monogram);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   font-size: var(--text-small);
   font-weight: 600;
+}
+
+/* UX16: a group's head: its heading where what follows begins, and an action at its end */
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.section-action {
+  min-height: var(--touch);
+  padding: 0 var(--space-4);
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--text-small);
+  color: var(--accent-ink);
+  cursor: pointer;
+}
+/* A top bar with nothing scrolled under it: no edge, the ground's colour */
+.top-bar.quiet {
+  background: var(--ground);
+  border-bottom-color: transparent;
+  backdrop-filter: none;
+}
+
+/* UX16: the heading of a group of rows, one style for all */
+.section-heading {
+  margin: 0;
+  padding: var(--space-3) var(--space-4) var(--space-2);
+  font-size: var(--text-small);
+  font-weight: 600;
+  color: var(--soft);
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+/* UX15: a whole view with nothing in it */
+.empty-view {
+  flex: 1;
+  min-height: 50vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-6) var(--space-4);
+  text-align: center;
+}
+.empty-sign .icon {
+  width: var(--icon-large);
+  height: var(--icon-large);
+  color: var(--soft);
+}
+.empty-title {
+  margin: 0;
+  font-size: var(--text-title);
+  font-weight: 600;
+}
+.empty-sentence {
+  margin: 0;
+  max-width: var(--readable);
+  color: var(--soft);
+}
+
+/* A sheet's title, and its way out at its foot */
+.sheet-title {
+  margin: 0;
+  font-size: var(--text-title);
+  font-weight: 600;
+}
+/* A sheet's actions: one under the other on a phone, side by side at the end wider */
+.sheet-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+@media (min-width: 43.75em) {
+  .sheet-actions {
+    flex-direction: row-reverse;
+    justify-content: flex-start;
+  }
 }

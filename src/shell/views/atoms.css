@@ -61,10 +61,7 @@
   gap: var(--space-4);
   padding-bottom: var(--space-4);
 }
-.list-heading {
-  margin: 0;
-  padding: 0 var(--space-4) var(--space-2);
-  font-size: var(--text-small);
-  font-weight: 600;
-  color: var(--soft);
+.column.whole {
+  flex: 1;
+  display: flex;
 }

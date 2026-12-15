@@ -7,7 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preac
 import { again, go, up } from "../address";
 import { api } from "../api";
 import { notice, openFind, scrollTo, seeking, site, type AtomSeen } from "../state";
-import { AlertIcon, Banner, Button, Empty, ExternalIcon, List, Row, TopBar, Waiting } from "../ui/components";
+import { AlertIcon, Banner, Button, Empty, EmptyView, ExternalIcon, List, Row, TopBar, Waiting } from "../ui/components";
 import { columns, sideBar } from "../ui/layout";
 import { said } from "../words";
 import "./sites.css";
@@ -510,7 +510,12 @@ function HostList({ hosts, chosenId, wide }: { hosts: ReturnType<typeof useHosts
     }
     return <Empty>{state.message}</Empty>;
   }
-  if (state.hosts.length === 0 && state.next === null) return <Empty>Atom serves no site to you.</Empty>;
+  if (state.hosts.length === 0 && state.next === null)
+    return (
+      <EmptyView title="No sites" sign="sites">
+        Atom serves no site to you.
+      </EmptyView>
+    );
   return (
     <>
       {state.hosts.length > 0 ? (

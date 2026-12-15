@@ -109,8 +109,8 @@ afterAll(async () => {
 
 /** Opens the atom shown in the app `viewer`, allowing it where it is asked. */
 async function openViewer(): Promise<void> {
-  expect(await page!.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Open in viewer")`)).toBe(true);
-  expect(await page!.press("Open in viewer")).toBe(true);
+  expect(await page!.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Open in Viewer")`)).toBe(true);
+  expect(await page!.press("Open in Viewer")).toBe(true);
   await page!.until(`document.querySelector(".app-view") || document.querySelector(".consent-actions")`);
   if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-actions")`)) expect(await page!.press("Allow")).toBe(true);
   expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);

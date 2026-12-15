@@ -88,17 +88,8 @@
   min-height: 0;
   overflow-y: auto;
 }
-.find-group + .find-group {
+.find-results .section + .section {
   border-top: var(--hairline) solid var(--line);
-}
-.find-group-label {
-  margin: 0;
-  padding: var(--space-3) var(--space-4) var(--space-1);
-  font-size: var(--text-caption);
-  font-weight: 600;
-  color: var(--soft);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
 }
 .find-results .list {
   background: transparent;
