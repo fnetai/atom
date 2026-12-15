@@ -149,7 +149,7 @@ a phone (390 × 844)                    a wide screen (1280 × 800)
 | The first level as places of the side bar, the side bar's foot as a way to one's account, an app chosen on Home and then an atom for it | Later, from the same readings; not UX12 to UX19. |
 | The apps a person is let use, listed to them | SH7 lists an app to who may get its entry in the registry, which an ordinary user may not: Home's Apps is empty for them. Whether letting an app makes it listed to who may use it is a question for the security and kernel roles. |
 | An app's sheet listing what it opens, and tiles of many tints | Later: the sheet lists the atoms of My Atoms the app opens, each opening in it (SH10); a letter tile's tint chosen of a few pairs held to AA. |
-| Making, renaming, moving and removing atoms in the shell | The next part of the shell's design: a way to make a folder or a document in Atoms' top bar and in an empty view, rename and remove in the inspector. The API has them (W1); the shell does not yet. |
+| Making, renaming, moving and deleting atoms in the shell | Designed in `the-shell-changes-atoms.md` (MK1 to MK13), not built: a folder made, an atom renamed, moved and deleted, in sheets, where the permission is held. |
 | Recent atoms | What one changed last anywhere below one's directory needs a list by change of the kernel's (a question for the kernel role); UX12's "In My Atoms" is not it. `the-shell-screens.md` keeps recent atoms, when they come, in the user's folder. |
 | Atoms shared with a person | An atom one may get under another's directory, which one may not get, is not there to them (SC2), and its link says it cannot be shown to them (not that it is not shared). Later, with the security role: its way drawn from the highest atom on it they may get, as My Atoms starts the way of one's own. |
 | A folder's last change | A folder is not changed when what is in it changes (the kernel writes a parent only when it is itself changed or moved), so a folder's row says no time (UX10). |
@@ -235,3 +235,4 @@ shell may meet (UX6).
 
 - `the-shell-and-its-apps.md`: the shell, its page and its files
 - `the-shell-screens.md`: its addresses, Sites and ⌘K
+- `the-shell-changes-atoms.md`: making, renaming, moving and deleting atoms (MK1 to MK13)
