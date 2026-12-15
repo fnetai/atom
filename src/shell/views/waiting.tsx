@@ -1,0 +1,756 @@
+// AS11 to AS14 (the-asks.md): Waiting place (`/waiting`, `/waiting/<id>`).
+// Phone/tablet (< 1,000 CSS pixels): stack sliding into `/waiting/<id>` and back (UX18).
+// Desktop (>= 1,000 CSS pixels): master-detail split (`--inspector-width` list + `--readable` detail).
+
+import { useEffect, useRef, useState } from "preact/hooks";
+import { again, canGoBackTo, go, replacePath, show, syncDocumentTitle, up } from "../address";
+import { api } from "../api";
+import {
+  activeAsk,
+  activeAskGone,
+  answerError,
+  askAttribution,
+  asksError,
+  asksList,
+  asksNext,
+  clearAskDraft,
+  getAskDraft,
+  loadAsks,
+  loadMoreAsks,
+  removeAskLocal,
+  setAskDraft,
+  type AskAnswer,
+  type AskForm,
+  type AskIssue,
+  type AskItem,
+  type AskProperty,
+} from "../asks";
+import { announce, plainShown } from "../announce";
+import { isFolder } from "../kinds";
+import { focusViewTitle, nextSurvivingId, useListFocus } from "../live";
+import { nameOf } from "../names";
+import { remoteSignOut } from "../session";
+import { me, notice, openFind, seeking } from "../state";
+import {
+  Banner,
+  Button,
+  Empty,
+  EmptyView,
+  Field,
+  List,
+  LiveBanner,
+  Row,
+  Section,
+  TopBar,
+  Waiting as Spinner,
+} from "../ui/components";
+import { PickerField, RadioGroup, Toggle, type ChoiceOption } from "../ui/form-controls";
+import { columns, sideBar } from "../ui/layout";
+import { saidUntilFully, saidWhenFully } from "../when";
+import { asWords } from "../wording";
+import { ASK_ANSWER_SENT, ASK_GONE_OPEN, askIssueSentence, said } from "../words";
+import { AskRow } from "./ask-row";
+
+const pad2 = (n: number) => String(n).padStart(2, "0");
+const pad4 = (n: number) => String(n).padStart(4, "0");
+
+/** Creates a null-prototype dictionary so untrusted field names like `toString` never collide with `Object.prototype`. */
+function blankMap<T>(): Record<string, T> {
+  return Object.create(null) as Record<string, T>;
+}
+
+/** Formats a local Date into `YYYY-MM-DDTHH:MM` for `<input type="datetime-local">`. */
+function isoToLocalInput(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${pad4(d.getFullYear())}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+/** Converts `<input type="datetime-local">` value (`YYYY-MM-DDTHH:MM[:SS]`) to RFC 3339 with local offset. */
+function localInputToRfc3339(raw: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(raw.trim());
+  if (m === null) return raw;
+  const [, y, mo, day, h, mi, s = "00"] = m;
+  const d = new Date(0);
+  d.setFullYear(Number(y), Number(mo) - 1, Number(day));
+  d.setHours(Number(h), Number(mi), Number(s), 0);
+  const off = -d.getTimezoneOffset();
+  const sign = off >= 0 ? "+" : "-";
+  const abs = Math.abs(off);
+  return `${pad4(d.getFullYear())}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}${sign}${pad2(Math.floor(abs / 60))}:${pad2(abs % 60)}`;
+}
+
+/** Local timezone caption for `date-time` fields (AS13). */
+function localTimezoneCaption(): string {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return tz ? `Your local time (${tz})` : "Your local time";
+  } catch {
+    return "Your local time";
+  }
+}
+
+/** Range hint for numeric fields (AS13). */
+function numberHint(prop: AskProperty): string | undefined {
+  const whole = prop.type === "integer";
+  if (prop.minimum !== undefined && prop.maximum !== undefined) {
+    return whole ? `Whole number from ${prop.minimum} to ${prop.maximum}` : `Between ${prop.minimum} and ${prop.maximum}`;
+  }
+  if (prop.minimum !== undefined) return whole ? `Whole number, at least ${prop.minimum}` : `At least ${prop.minimum}`;
+  if (prop.maximum !== undefined) return whole ? `Whole number, at most ${prop.maximum}` : `At most ${prop.maximum}`;
+  return whole ? "Whole number" : undefined;
+}
+
+/** Choice options for `enum` / `oneOf` properties with BiDi isolation (AS13, MK13). */
+function choiceOptions(prop: AskProperty): ChoiceOption[] | null {
+  if (prop.oneOf !== undefined) {
+    return prop.oneOf.map(o => ({ value: o.const, label: <bdi dir="auto">{plainShown(o.title)}</bdi> }));
+  }
+  if (prop.enum !== undefined) {
+    return prop.enum.map((val, i) => ({ value: val, label: <bdi dir="auto">{plainShown(prop.enumNames?.[i] ?? val)}</bdi> }));
+  }
+  return null;
+}
+
+/** Initializes form state once from draft (if present) or `default` values (AS13). */
+function initialValues(runId: string, leg: number, form?: AskForm): Record<string, unknown> {
+  const init = blankMap<unknown>();
+  const saved = getAskDraft(runId, leg);
+  if (saved !== undefined) {
+    for (const [k, v] of Object.entries(saved)) init[k] = v;
+    return init;
+  }
+  if (!form) return init;
+  for (const [key, prop] of Object.entries(form.properties)) {
+    if (prop.type === "boolean") {
+      init[key] = prop.default === true;
+    } else if (prop.default !== undefined) {
+      init[key] = prop.type === "string" && prop.format === "date-time" ? isoToLocalInput(String(prop.default)) : String(prop.default);
+    }
+  }
+  return init;
+}
+
+/** Builds the `data` payload from form inputs without coercing bad numbers or injecting blank optionals (AS13). */
+function buildPayload(form: AskForm, values: Record<string, unknown>): Record<string, unknown> {
+  const data = blankMap<unknown>();
+  for (const [key, prop] of Object.entries(form.properties)) {
+    const raw = Object.hasOwn(values, key) ? values[key] : undefined;
+    if (prop.type === "boolean") {
+      data[key] = raw === true;
+      continue;
+    }
+    if (raw === undefined || raw === null) continue;
+    const text = String(raw);
+    if (text === "") continue;
+    if (prop.type === "number" || prop.type === "integer") {
+      const trimmed = text.trim();
+      if (trimmed === "") continue;
+      // Strict numeric literal check: unparseable non-empty input stays a string so server answers `422 type`.
+      if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed)) {
+        const n = Number(trimmed);
+        if (Number.isFinite(n)) {
+          data[key] = Object.is(n, -0) ? 0 : n;
+          continue;
+        }
+      }
+      data[key] = text;
+      continue;
+    }
+    if (prop.format === "date-time") {
+      data[key] = localInputToRfc3339(text);
+      continue;
+    }
+    data[key] = text;
+  }
+  return data;
+}
+
+/** Display label of an answer button (AS13). */
+function answerLabel(ans: AskAnswer, total: number, hasForm: boolean): string {
+  if (ans.label) return ans.label;
+  if (total === 1 && hasForm) return "Submit";
+  return asWords(ans.name);
+}
+
+/** AS13, AS14: the ask detail & form view, rendered inside stack or desktop split pane. */
+function AskDetail({ ask, split, listRef }: { ask: AskItem; split: boolean; listRef: { current: HTMLElement | null } }) {
+  const runId = ask.run.id;
+  const leg = ask.leg;
+  const [values, setValues] = useState<Record<string, unknown>>(() => initialValues(runId, leg, ask.form));
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>(() => blankMap<string>());
+  const [topError, setTopError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState<string | null>(null);
+  const [scrolled, setScrolled] = useState(false);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  const submittingRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // On stack layouts (< 1,000 CSS pixels), keep TopBar quiet until `say` scrolls out of view (AS13, UX12).
+  useEffect(() => {
+    if (split) return;
+    const el = titleRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const obs = new IntersectionObserver(([entry]) => setScrolled(!entry!.isIntersecting));
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [split, runId]);
+
+  const gone = activeAskGone.value;
+  const locked = submitting !== null || gone;
+  const requiredSet = new Set(ask.form?.required ?? []);
+  const backFromHome = !split && (history.state as { from?: string } | null)?.from === "/" && canGoBackTo("/");
+  const wide = sideBar.value;
+
+  const updateValue = (key: string, nextVal: unknown) => {
+    setValues(prev => {
+      const next = blankMap<unknown>();
+      for (const [k, v] of Object.entries(prev)) next[k] = v;
+      if (nextVal === undefined) delete next[key];
+      else next[key] = nextVal;
+      setAskDraft(runId, leg, next);
+      return next;
+    });
+    setFieldErrors(prev => {
+      if (!Object.hasOwn(prev, key)) return prev;
+      const copy = blankMap<string>();
+      for (const [k, v] of Object.entries(prev)) {
+        if (k !== key) copy[k] = v;
+      }
+      return copy;
+    });
+  };
+
+  const leaveAfterSubmit = (nextFocusId: string | null) => {
+    if (split) {
+      activeAsk.value = null;
+      activeAskGone.value = false;
+      replacePath("/waiting", true);
+      syncDocumentTitle();
+      setTimeout(() => {
+        if (nextFocusId !== null) {
+          const btn = listRef.current?.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(nextFocusId)}"]`);
+          if (btn) {
+            btn.focus();
+            return;
+          }
+        }
+        focusViewTitle();
+      });
+      return;
+    }
+    const from = (history.state as { from?: string } | null)?.from;
+    if ((from === "/" && canGoBackTo("/")) || (from === "/waiting" && canGoBackTo("/waiting"))) {
+      history.back();
+    } else {
+      activeAsk.value = null;
+      activeAskGone.value = false;
+      replacePath("/waiting", true);
+      void show({ place: "waiting", id: null }, {}, true);
+    }
+  };
+
+  const dismissGone = () => {
+    clearAskDraft(runId, leg);
+    activeAsk.value = null;
+    activeAskGone.value = false;
+    if (split) {
+      replacePath("/waiting", true);
+      syncDocumentTitle();
+      focusViewTitle();
+      return;
+    }
+    if (canGoBackTo("/waiting")) {
+      history.back();
+      return;
+    }
+    replacePath("/waiting", true);
+    syncDocumentTitle();
+    void show({ place: "waiting", id: null }, {}, true);
+  };
+
+  const submitAnswer = async (ans: AskAnswer) => {
+    if (submittingRef.current || locked) return;
+    submittingRef.current = true;
+    const who = me.value?.id;
+    setTopError(null);
+    if (!ans.form) setFieldErrors(blankMap<string>());
+    setSubmitting(ans.name);
+
+    const body: { name: string; data?: Record<string, unknown> } = { name: ans.name };
+    if (ans.form && ask.form) {
+      body.data = buildPayload(ask.form, values);
+    }
+
+    // Compute next surviving row BEFORE removing this ask from `asksList`.
+    const idsBefore = (asksList.value ?? []).map(a => a.run.id);
+    const nextFocusId = nextSurvivingId(runId, idsBefore, idsBefore.filter(id => id !== runId));
+
+    const res = await api<{ run?: { id: string }; leg?: number; error?: string; issues?: AskIssue[] }>(
+      `/api/v1/runs/${encodeURIComponent(runId)}/answer`,
+      { method: "POST", body },
+    );
+
+    submittingRef.current = false;
+    if (!who || me.value?.id !== who) return;
+
+    const stillOpen = mountedRef.current && activeAsk.value?.run.id === runId && activeAsk.value?.leg === leg;
+
+    if (res.status === 202 || res.ok) {
+      if (mountedRef.current) setSubmitting(null);
+      removeAskLocal(runId, leg, true);
+      announce(ASK_ANSWER_SENT);
+      if (stillOpen) leaveAfterSubmit(nextFocusId);
+      return;
+    }
+
+    if (res.status === 401) {
+      remoteSignOut();
+      return;
+    }
+
+    if (res.status === 404 || res.status === 409) {
+      // AS13, AS14: clear draft from `drafts` Map immediately while keeping visible typed `values` intact on screen.
+      removeAskLocal(runId, leg, true);
+      if (stillOpen) {
+        setSubmitting(null);
+        activeAskGone.value = true;
+      }
+      return;
+    }
+
+    if (!stillOpen) return;
+    setSubmitting(null);
+
+    if (res.status === 422 && res.data?.issues && Array.isArray(res.data.issues)) {
+      const nextErrors = blankMap<string>();
+      let formLevel: string | null = null;
+      const props = ask.form?.properties;
+      for (const issue of res.data.issues) {
+        if (issue.path === "") {
+          formLevel ??= askIssueSentence(issue.code);
+        } else if (props && Object.hasOwn(props, issue.path) && !Object.hasOwn(nextErrors, issue.path)) {
+          nextErrors[issue.path] = askIssueSentence(issue.code, props[issue.path]);
+        }
+      }
+      // Focus the visually first invalid control in property declaration order.
+      let firstInvalidKey: string | null = null;
+      if (props) {
+        for (const key of Object.keys(props)) {
+          if (Object.hasOwn(nextErrors, key)) {
+            firstInvalidKey = key;
+            break;
+          }
+        }
+      }
+      if (firstInvalidKey === null && formLevel === null) {
+        formLevel = said(answerError(res));
+      }
+      setFieldErrors(nextErrors);
+      setTopError(formLevel);
+      if (firstInvalidKey !== null) {
+        const keyToFocus = firstInvalidKey;
+        setTimeout(() => {
+          const el =
+            formRef.current?.querySelector<HTMLElement>(`#${CSS.escape(`ask-field-${keyToFocus}`)}`) ??
+            formRef.current?.querySelector<HTMLElement>(`#${CSS.escape(`ask-field-${keyToFocus}-none`)}`) ??
+            formRef.current?.querySelector<HTMLElement>(`#${CSS.escape(`ask-field-${keyToFocus}-0`)}`);
+          el?.focus();
+        });
+      }
+      return;
+    }
+
+    setTopError(said(answerError(res)));
+  };
+
+  const onFormSubmit = (event: Event) => {
+    event.preventDefault();
+    // AS13: Enter inside a text field submits ONLY when there is a single answer; never when 2+ answers exist.
+    if (ask.answers.length === 1) {
+      void submitAnswer(ask.answers[0]!);
+    }
+  };
+
+  const goBackStack = () => {
+    if (backFromHome || ((history.state as { from?: string } | null)?.from === "/waiting" && canGoBackTo("/waiting"))) {
+      history.back();
+    } else {
+      up({ place: "waiting", id: null });
+    }
+  };
+
+  const count = ask.answers.length;
+  const actionsClass = count >= 4 ? "ask-actions many" : count >= 2 ? "ask-actions few" : "ask-actions single";
+  const untilText = ask.until ? saidUntilFully(ask.until) : "";
+
+  return (
+    <>
+      {!split ? (
+        <TopBar
+          title={scrolled ? <bdi dir="auto">{plainShown(ask.say)}</bdi> : ""}
+          heading={false}
+          quiet={!scrolled}
+          back={{ label: backFromHome ? "Home" : "Waiting", onClick: goBackStack }}
+          search={!wide ? openFind : undefined}
+        />
+      ) : null}
+      <div class="ask-detail">
+        {!split ? <LiveBanner /> : null}
+        {gone ? (
+          <Banner tone="info" action={{ label: "Back to Waiting", onClick: dismissGone }}>
+            {ASK_GONE_OPEN}
+          </Banner>
+        ) : null}
+        <div class="ask-header">
+          <p class="ask-from">
+            <bdi dir="auto">{plainShown(askAttribution(ask.from))}</bdi>
+          </p>
+          <p class="ask-timing">
+            Asked {saidWhenFully(ask.asked_at)}
+            {untilText ? ` · Ends ${untilText}` : ""}
+          </p>
+          {split ? (
+            <h2 class="ask-title" tabindex={-1} ref={titleRef}>
+              <bdi dir="auto">{plainShown(ask.say)}</bdi>
+            </h2>
+          ) : (
+            <h1 class="ask-title" tabindex={-1} ref={titleRef}>
+              <bdi dir="auto">{plainShown(ask.say)}</bdi>
+            </h1>
+          )}
+        </div>
+
+        {ask.about ? (
+          <Section id="ask-about-heading" title="About">
+            <List labelledby="ask-about-heading" inset>
+              <Row
+                title={<bdi dir="auto">{plainShown(nameOf(ask.about))}</bdi>}
+                detail={isFolder(ask.about) ? "Folder" : "Document"}
+                kind={isFolder(ask.about) ? "folder" : "document"}
+                chevron
+                onClick={() => go({ place: "atoms", id: ask.about!.id }, {}, true, !split ? "down" : null)}
+              />
+            </List>
+          </Section>
+        ) : null}
+
+        <form class="ask-form" ref={formRef} noValidate onSubmit={onFormSubmit}>
+          {ask.form
+            ? Object.entries(ask.form.properties).map(([key, prop]) => {
+                const fieldId = `ask-field-${key}`;
+                const required = requiredSet.has(key);
+                const labelText = plainShown(prop.title ?? asWords(key));
+                const labelNode = <bdi dir="auto">{labelText}</bdi>;
+                const descNode = prop.description ? <bdi dir="auto">{plainShown(prop.description)}</bdi> : undefined;
+                const error = Object.hasOwn(fieldErrors, key) ? fieldErrors[key] : undefined;
+                const val = Object.hasOwn(values, key) ? values[key] : undefined;
+
+                if (prop.type === "boolean") {
+                  return (
+                    <Toggle
+                      key={key}
+                      id={fieldId}
+                      label={labelNode}
+                      description={descNode}
+                      checked={val === true}
+                      disabled={locked}
+                      error={error}
+                      onChange={next => updateValue(key, next)}
+                    />
+                  );
+                }
+
+                const options = choiceOptions(prop);
+                if (options !== null) {
+                  const current = typeof val === "string" ? val : undefined;
+                  if (options.length <= 5) {
+                    return (
+                      <RadioGroup
+                        key={key}
+                        id={fieldId}
+                        name={`ask-${runId}-${key}`}
+                        label={labelNode}
+                        description={descNode}
+                        optional={!required}
+                        options={options}
+                        value={current}
+                        disabled={locked}
+                        error={error}
+                        onChange={next => updateValue(key, next)}
+                      />
+                    );
+                  }
+                  return (
+                    <PickerField
+                      key={key}
+                      id={fieldId}
+                      label={labelNode}
+                      sheetTitle={labelText}
+                      description={descNode}
+                      optional={!required}
+                      options={options}
+                      value={current}
+                      disabled={locked}
+                      error={error}
+                      onChange={next => updateValue(key, next)}
+                    />
+                  );
+                }
+
+                if (prop.type === "number" || prop.type === "integer") {
+                  const nonNeg = prop.minimum !== undefined && prop.minimum >= 0;
+                  return (
+                    <Field
+                      key={key}
+                      id={fieldId}
+                      label={labelNode}
+                      description={descNode}
+                      optional={!required}
+                      hint={numberHint(prop)}
+                      type="text"
+                      inputMode={nonNeg ? (prop.type === "integer" ? "numeric" : "decimal") : undefined}
+                      aria-required={required ? "true" : undefined}
+                      value={val === undefined ? "" : String(val)}
+                      disabled={locked}
+                      error={error}
+                      onInput={e => updateValue(key, (e.target as HTMLInputElement).value)}
+                    />
+                  );
+                }
+
+                const inputType =
+                  prop.format === "email"
+                    ? "email"
+                    : prop.format === "uri"
+                      ? "url"
+                      : prop.format === "date"
+                        ? "date"
+                        : prop.format === "date-time"
+                          ? "datetime-local"
+                          : "text";
+
+                return (
+                  <Field
+                    key={key}
+                    id={fieldId}
+                    label={labelNode}
+                    description={descNode}
+                    optional={!required}
+                    hint={prop.format === "date-time" ? localTimezoneCaption() : undefined}
+                    type={inputType as "text"}
+                    aria-required={required ? "true" : undefined}
+                    value={val === undefined ? "" : String(val)}
+                    disabled={locked}
+                    error={error}
+                    onInput={e => updateValue(key, (e.target as HTMLInputElement).value)}
+                  />
+                );
+              })
+            : null}
+
+          {topError ? <Banner tone="failure">{topError}</Banner> : null}
+
+          <div class={actionsClass}>
+            {ask.answers.map((ans, index) => {
+              const kind = count >= 4 ? "plain" : index === 0 ? "primary" : "plain";
+              const isBusy = submitting === ans.name;
+              return (
+                <Button
+                  key={ans.name}
+                  type={count === 1 ? "submit" : "button"}
+                  kind={kind}
+                  disabled={locked && !isBusy}
+                  busy={isBusy}
+                  onClick={count === 1 ? undefined : () => void submitAnswer(ans)}
+                >
+                  <bdi dir="auto">{plainShown(answerLabel(ans, count, ask.form !== undefined))}</bdi>
+                </Button>
+              );
+            })}
+          </div>
+        </form>
+      </div>
+    </>
+  );
+}
+
+/** AS11 to AS14: Waiting view (`/waiting` and `/waiting/<id>`). */
+export default function WaitingView() {
+  const listRef = useRef<HTMLDivElement>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreError, setMoreError] = useState<string | null>(null);
+
+  const list = asksList.value;
+  const next = asksNext.value;
+  const err = asksError.value;
+  const open = activeAsk.value;
+  const wide = sideBar.value;
+  const split = columns.value;
+  const banner = notice.value;
+
+  useEffect(() => {
+    if (asksList.value === null && asksError.value === null) void loadAsks();
+  }, []);
+
+  // LV6: recover focus inside the list when a focused row disappears live.
+  useListFocus(listRef, list?.map(a => a.run.id) ?? []);
+
+  const handleLoadMore = async () => {
+    if (loadingMore) return;
+    setLoadingMore(true);
+    setMoreError(null);
+    const fail = await loadMoreAsks();
+    setLoadingMore(false);
+    setMoreError(fail);
+  };
+
+  // Stack detail view (< 1,000 CSS pixels) when an ask is open.
+  if (!split && open !== null) {
+    return (
+      <div class="waiting-view">
+        <AskDetail key={`${open.run.id}:${open.leg}`} ask={open} split={false} listRef={listRef} />
+      </div>
+    );
+  }
+
+  // Stack offline deep-link failure view (`SC2`: keeps `/waiting/<id>` with "Try again").
+  if (!split && open === null && banner?.tone === "failure") {
+    return (
+      <div class="waiting-view">
+        <TopBar
+          title="Waiting"
+          back={{ label: "Waiting", onClick: () => go({ place: "waiting", id: null }) }}
+          search={!wide ? openFind : undefined}
+        />
+        <Banner tone="failure" action={{ label: "Try again", onClick: () => void again() }}>
+          {banner.text}
+        </Banner>
+      </div>
+    );
+  }
+
+  // Stack seeking deep link spinner.
+  if (!split && seeking.value) {
+    return (
+      <div class="waiting-view">
+        <TopBar title="Waiting" search={!wide ? openFind : undefined} />
+        <Spinner />
+      </div>
+    );
+  }
+
+  // Desktop wide split (>= 1,000 CSS pixels).
+  if (split) {
+    const linkFailed = banner?.tone === "failure" && open === null;
+    const empty = !linkFailed && list !== null && list.length === 0 && open === null && !seeking.value;
+    return (
+      <div class="waiting-view">
+        <TopBar title="Waiting" />
+        <LiveBanner />
+        {banner ? (
+          <Banner tone={banner.tone} action={banner.tone === "failure" ? { label: "Try again", onClick: () => void again() } : undefined}>
+            {banner.text}
+          </Banner>
+        ) : null}
+        {linkFailed ? null : list === null && err === null && open === null ? (
+          <Spinner />
+        ) : list === null && err !== null && open === null ? (
+          <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadAsks() }}>
+            {err}
+          </Banner>
+        ) : empty ? (
+          <EmptyView sign="waiting" title="Nothing is waiting for you">
+            Approvals and forms from flows will appear here.
+          </EmptyView>
+        ) : (
+          <div class="waiting-split">
+            <div class="waiting-list-pane" ref={listRef}>
+              {list === null && err === null ? (
+                <Spinner />
+              ) : list === null && err !== null ? (
+                <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadAsks() }}>
+                  {err}
+                </Banner>
+              ) : list !== null && list.length > 0 ? (
+                <List label="Waiting">
+                  {list.map(ask => (
+                    <AskRow
+                      key={ask.run.id}
+                      ask={ask}
+                      state={open?.run.id === ask.run.id ? "focus" : undefined}
+                      onClick={() => go({ place: "waiting", id: ask.run.id }, {}, false)}
+                    />
+                  ))}
+                </List>
+              ) : (
+                <Empty>Nothing else is waiting.</Empty>
+              )}
+              {next !== null ? (
+                <div class="waiting-more">
+                  {moreError ? <Banner tone="failure">{moreError}</Banner> : null}
+                  <Button kind="plain" busy={loadingMore} onClick={() => void handleLoadMore()}>
+                    Load more
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+            <div class="waiting-detail-pane">
+              {open !== null ? (
+                <AskDetail key={`${open.run.id}:${open.leg}`} ask={open} split listRef={listRef} />
+              ) : seeking.value ? (
+                <Spinner />
+              ) : (
+                <Empty>Choose an item to read and answer it here.</Empty>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // Stack list view (< 1,000 CSS pixels).
+  return (
+    <div class="waiting-view">
+      <TopBar title="Waiting" search={!wide ? openFind : undefined} />
+      <LiveBanner />
+      {banner ? <Banner tone={banner.tone}>{banner.text}</Banner> : null}
+      {list === null && err === null ? (
+        <Spinner />
+      ) : list === null && err !== null ? (
+        <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadAsks() }}>
+          {err}
+        </Banner>
+      ) : list!.length === 0 ? (
+        <EmptyView sign="waiting" title="Nothing is waiting for you">
+          Approvals and forms from flows will appear here.
+        </EmptyView>
+      ) : (
+        <div class="waiting-stack-list" ref={listRef}>
+          <List label="Waiting" inset>
+            {list!.map(ask => (
+              <AskRow key={ask.run.id} ask={ask} onClick={() => go({ place: "waiting", id: ask.run.id }, {}, true, "down")} />
+            ))}
+          </List>
+          {next !== null ? (
+            <div class="waiting-more">
+              {moreError ? <Banner tone="failure">{moreError}</Banner> : null}
+              <Button kind="plain" busy={loadingMore} onClick={() => void handleLoadMore()}>
+                Load more
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      )}
+    </div>
+  );
+}

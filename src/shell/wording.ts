@@ -4,12 +4,12 @@
 
 const ABBREVIATIONS = new Set(["id", "url", "uri", "html", "json", "api"]);
 
-/** `name` as words: its parts split at `_`, `-`, a space and a change of case, the first in capitals. */
+/** `name` as words: its parts split at `_`, `-`, `.`, a space and a change of case, the first in capitals. */
 export function asWords(name: string): string {
   const parts = name
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
-    .split(/[\s_-]+/)
+    .split(/[\s._-]+/)
     .filter(Boolean)
     .map(part => (ABBREVIATIONS.has(part.toLowerCase()) ? part.toUpperCase() : part.toLowerCase()));
   if (parts.length === 0) return name;

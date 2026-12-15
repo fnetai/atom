@@ -6,7 +6,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { focusViewTitle, livePaused, retryLive } from "../live";
 import { failureBanners, notice } from "../state";
 import { LIVE_PAUSED } from "../words";
-import "./components.css";
 
 type Kind = "primary" | "plain" | "quiet" | "danger";
 
@@ -73,7 +72,7 @@ export function IconButton({ label, onClick, children }: { label: string; onClic
 }
 
 /** The bar at the top of a view: a way back where there is one, its title, what it does. */
-export function TopBar({ title, back, actions, search, quiet }: { title: ComponentChildren; back?: { label: string; onClick: () => void }; actions?: ComponentChildren; search?: () => void; quiet?: boolean }) {
+export function TopBar({ title, back, actions, search, quiet, heading = true }: { title: ComponentChildren; back?: { label: string; onClick: () => void }; actions?: ComponentChildren; search?: () => void; quiet?: boolean; heading?: boolean }) {
   return (
     <header class={quiet ? "top-bar quiet" : "top-bar"}>
       <div class="top-bar-start">
@@ -87,10 +86,12 @@ export function TopBar({ title, back, actions, search, quiet }: { title: Compone
       </div>
       {title === "" || title === null || title === undefined ? (
         <span class="top-bar-title-none" />
-      ) : (
+      ) : heading ? (
         <h1 class="top-bar-title" tabindex={-1}>
           {title}
         </h1>
+      ) : (
+        <span class="top-bar-title">{title}</span>
       )}
       <div class="top-bar-end">
         {actions}
@@ -109,16 +110,27 @@ export interface Place {
   label: string;
   icon: ComponentChildren;
   current: boolean;
+  /** AS11: quiet count pill (`1..50` or `50+`), hidden from screen readers while `ariaLabel` says it. */
+  badge?: string;
+  /** AS11: accessible label when a badge is present (e.g. `"Waiting, 3"`). */
+  ariaLabel?: string;
   onClick: () => void;
 }
 
-/** UX1: the places at the bottom of a phone's screen. */
+/** UX1, AS11: the places at the bottom of a phone's screen. */
 export function TabBar({ places }: { places: Place[] }) {
   return (
     <nav class="tab-bar" aria-label="Places">
       {places.map(place => (
-        <button key={place.id} class="tab" type="button" aria-current={place.current ? "page" : undefined} onClick={place.onClick}>
-          {place.icon}
+        <button key={place.id} class="tab" type="button" aria-label={place.ariaLabel} aria-current={place.current ? "page" : undefined} onClick={place.onClick}>
+          <span class="tab-icon">
+            {place.icon}
+            {place.badge ? (
+              <span class="tab-badge" aria-hidden="true">
+                {place.badge}
+              </span>
+            ) : null}
+          </span>
           <span>{place.label}</span>
         </button>
       ))}
@@ -126,7 +138,7 @@ export function TabBar({ places }: { places: Place[] }) {
   );
 }
 
-/** UX1: the places at the side of a wide screen, with search (SC6) and who signed in at its foot. */
+/** UX1, AS11: the places at the side of a wide screen, with search (SC6) and who signed in at its foot. */
 export function SideBar({
   brand,
   search,
@@ -152,9 +164,14 @@ export function SideBar({
       ) : null}
       <div class="side-places">
         {places.map(place => (
-          <button key={place.id} class="side-place" type="button" aria-current={place.current ? "page" : undefined} onClick={place.onClick}>
+          <button key={place.id} class="side-place" type="button" aria-label={place.ariaLabel} aria-current={place.current ? "page" : undefined} onClick={place.onClick}>
             {place.icon}
-            <span>{place.label}</span>
+            <span class="side-place-label">{place.label}</span>
+            {place.badge ? (
+              <span class="side-badge" aria-hidden="true">
+                {place.badge}
+              </span>
+            ) : null}
           </button>
         ))}
       </div>
@@ -196,7 +213,7 @@ export function Row({
   id?: string;
   /** Stable atom/row id for LV6 focus recovery when a focused row is removed live. */
   liveId?: string;
-  title: string;
+  title: ComponentChildren;
   detail?: string;
   chevron?: boolean;
   state?: "on" | "focus";
@@ -278,7 +295,7 @@ export function Sheet({
   head,
   note,
 }: {
-  title: string;
+  title: ComponentChildren;
   onClose: () => void;
   children?: ComponentChildren;
   shown?: boolean;
@@ -333,55 +350,101 @@ export function Sheet({
   }, []);
   const act = (event: Event) => {
     event.preventDefault();
+    event.stopPropagation();
     if (primary !== undefined && !primary.disabled && !primary.busy) primary.onClick();
   };
+  const content = (
+    <>
+      {shown ? <h2 class="sheet-title">{title}</h2> : null}
+      {under ? <p class="sheet-under">{under}</p> : null}
+      {head ? <div class="sheet-head">{head}</div> : null}
+      <div class="sheet-body">{children}</div>
+      {note ? <div class="sheet-note">{note}</div> : null}
+      {cancel || primary ? (
+        <div class="sheet-actions">
+          {primary ? (
+            <Button type="submit" kind={primary.danger ? "danger" : "primary"} disabled={primary.disabled} busy={primary.busy} label={primary.name}>
+              {primary.label}
+            </Button>
+          ) : null}
+          {cancel ? (
+            <Button kind="quiet" onClick={() => close.current()} cancel>
+              {cancel}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+    </>
+  );
+  const dialogLabel = label ?? (typeof title === "string" ? title : undefined);
   return (
     <dialog
       class="scrim"
       ref={dialog}
-      aria-label={label ?? title}
+      aria-label={dialogLabel}
       onCancel={event => {
         event.preventDefault();
         close.current();
       }}
       onClick={event => event.target === event.currentTarget && close.current()}
     >
-      <form class={tall ? "sheet tall" : "sheet"} method="dialog" noValidate onSubmit={act}>
-        {shown ? <h2 class="sheet-title">{title}</h2> : null}
-        {under ? <p class="sheet-under">{under}</p> : null}
-        {head ? <div class="sheet-head">{head}</div> : null}
-        <div class="sheet-body">{children}</div>
-        {note ? <div class="sheet-note">{note}</div> : null}
-        {cancel || primary ? (
-          <div class="sheet-actions">
-            {primary ? (
-              <Button type="submit" kind={primary.danger ? "danger" : "primary"} disabled={primary.disabled} busy={primary.busy} label={primary.name}>
-                {primary.label}
-              </Button>
-            ) : null}
-            {cancel ? (
-              <Button kind="quiet" onClick={() => close.current()} cancel>
-                {cancel}
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
-      </form>
+      {primary !== undefined ? (
+        <form class={tall ? "sheet tall" : "sheet"} method="dialog" noValidate onSubmit={act}>
+          {content}
+        </form>
+      ) : (
+        <div class={tall ? "sheet tall" : "sheet"}>{content}</div>
+      )}
     </dialog>
   );
 }
 
-/** A field with its label, the label read out with it; what is wrong with it said under it, and read out as it comes (MK12). */
-export function Field({ label, hidden, error, id, ...input }: { label: string; hidden?: boolean; error?: string } & InputHTMLAttributes<HTMLInputElement>) {
-  const own = id ?? `field-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+/** A field with its label, optional caption/description, and inline error with icon (MK12, AS13). */
+export function Field({
+  label,
+  hidden,
+  error,
+  description,
+  optional,
+  hint,
+  id,
+  ...input
+}: {
+  label: ComponentChildren;
+  hidden?: boolean;
+  error?: string;
+  description?: ComponentChildren;
+  optional?: boolean;
+  hint?: string;
+} & InputHTMLAttributes<HTMLInputElement>) {
+  const own = id ?? `field-${String(label).toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+  const descIds = [description ? `${own}-desc` : null, hint ? `${own}-hint` : null, error ? `${own}-error` : null].filter(Boolean).join(" ") || undefined;
   return (
     <div class="field" hidden={hidden}>
-      <label class="field-label" for={own}>
-        {label}
-      </label>
-      <input class="field-input" id={own} aria-invalid={error ? "true" : undefined} aria-describedby={error ? `${own}-error` : undefined} {...input} />
+      <div class="field-head">
+        <label class="field-label" for={own}>
+          {label}
+        </label>
+        {optional ? <span class="field-optional">Optional</span> : null}
+      </div>
+      {description ? (
+        <p class="field-desc" id={`${own}-desc`}>
+          {description}
+        </p>
+      ) : null}
+      <input class="field-input" id={own} aria-invalid={error ? "true" : undefined} aria-describedby={descIds} {...input} />
+      {hint ? (
+        <span class="field-hint" id={`${own}-hint`}>
+          {hint}
+        </span>
+      ) : null}
       <span class="field-error" id={`${own}-error`} role="status" aria-live="polite">
-        {error ?? ""}
+        {error ? (
+          <>
+            <AlertIcon small />
+            <span>{error}</span>
+          </>
+        ) : null}
       </span>
     </div>
   );
@@ -415,11 +478,11 @@ export function Empty({ children }: { children: ComponentChildren }) {
  * UX15: a whole view with nothing in it: the sign of what is empty, a title, and under it what
  * is there when something is.
  */
-export function EmptyView({ title, sign = "folder", action, children }: { title: string; sign?: "folder" | "atoms" | "sites"; action?: { label: string; onClick: () => void }; children?: ComponentChildren }) {
+export function EmptyView({ title, sign = "folder", action, children }: { title: string; sign?: "folder" | "atoms" | "sites" | "waiting"; action?: { label: string; onClick: () => void }; children?: ComponentChildren }) {
   return (
     <div class="empty-view">
       <div class="empty-said" role="status">
-        <span class="empty-sign">{sign === "sites" ? <SitesIcon /> : sign === "atoms" ? <AtomsIcon /> : <FolderIcon />}</span>
+        <span class="empty-sign">{sign === "sites" ? <SitesIcon /> : sign === "atoms" ? <AtomsIcon /> : sign === "waiting" ? <WaitingIcon /> : <FolderIcon />}</span>
         <h2 class="empty-title">{title}</h2>
         {children ? <p class="empty-sentence">{children}</p> : null}
       </div>
@@ -659,6 +722,15 @@ export function CloseIcon() {
   return (
     <svg class="icon small" viewBox="0 0 24 24" aria-hidden="true">
       <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+    </svg>
+  );
+}
+
+/** AS11, AS12, AS14: inbox tray icon for Waiting place, rows, and EmptyView. */
+export function WaitingIcon({ kind }: { kind?: boolean } = {}) {
+  return (
+    <svg class={kind ? "icon kind" : "icon"} viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M4 13.5V7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v6.5M4 13.5h4.5l1.5 2.5h4l1.5-2.5H20M4 13.5V17a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
     </svg>
   );
 }

@@ -107,12 +107,11 @@ function userSessions(userId: Id) {
   return parent ? atom!.kernel.children(parent.id, { limit: 100 }).atoms : [];
 }
 
-/** Navigates to `url` and waits for the live WebSocket to be open and ready on the new page. */
+/** Navigates to `url` and waits for the new page's WebSocket to complete its initial `watch` handshake. */
 async function goLive(p: Page, url: string): Promise<void> {
+  const before = atom!.watch.watchCount;
   await p.go(url);
-  await waitFor(async () => atom!.watch.openCount, n => n >= 1, 5000, `live websocket after ${url}`);
-  // Give the first `ready` frame ~30 ms to settle after upgrade.
-  await Bun.sleep(50);
+  await waitFor(async () => atom!.watch.watchCount, n => n > before, 5000, `live watch ready after ${url}`);
 }
 
 /** Signs in inside the browser page via the real SignIn form so cookie + guard + WS are 100% real. */

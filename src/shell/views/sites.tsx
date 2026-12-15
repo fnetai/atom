@@ -11,7 +11,6 @@ import { gatewayId, me, notice, openFind, scrollTo, seeking, site, type AtomSeen
 import { AlertIcon, Banner, Button, Empty, EmptyView, ExternalIcon, List, LiveBanner, Row, TopBar, Waiting } from "../ui/components";
 import { columns, sideBar } from "../ui/layout";
 import { said, VIEW_GONE } from "../words";
-import "./sites.css";
 
 /** LV6: paginated lists re-read up to the pages already loaded, capped at 5 pages. */
 const MAX_REFRESH_PAGES = 5;

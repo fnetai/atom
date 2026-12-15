@@ -79,6 +79,8 @@ export interface WatchHub extends WatchEndpoint {
   readonly openCount: number;
   /** Number of store follower reads performed so far (for LV9 zero-reads-at-idle tests). */
   readonly readCount: number;
+  /** Number of completed `watch` handshakes processed so far (for deterministic live-test synchronization). */
+  readonly watchCount: number;
   /** Immediately re-checks open sockets and closes any whose session/token ended (4401). */
   reap(): void;
   /** Runs one follower pass immediately (for tests). */
@@ -193,6 +195,7 @@ export function openWatch(options: WatchOptions): WatchHub {
   let stopped = false;
   let failing: string | null = null;
   let readCount = 0;
+  let watchCount = 0;
   /** Cached folder ids for zero-query in-memory revocation detection in `onCommit`. */
   let authFolderIds: { sessions: Id | null; tokens: Id | null; users: Id | null } | null = null;
 
@@ -664,6 +667,7 @@ export function openWatch(options: WatchOptions): WatchHub {
     ensureLookTimer();
     conn.pendingCursorNumber = Math.max(conn.pendingCursorNumber, ackLast);
     sendOrBackpressure(conn, ackPayload, isReset);
+    watchCount++;
   }
 
   function handleMessage(ws: ServerWebSocket<ConnData>, raw: string | Buffer): void {
@@ -903,6 +907,9 @@ export function openWatch(options: WatchOptions): WatchHub {
     },
     get readCount() {
       return readCount;
+    },
+    get watchCount() {
+      return watchCount;
     },
   };
 }

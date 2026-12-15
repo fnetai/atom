@@ -4,14 +4,16 @@
 
 import { addressOf, leaveRevokedApp, replacePath, stepUpFromGone, syncDocumentTitle, wayTo } from "./address";
 import { api } from "./api";
+import { refreshAsksPassive } from "./asks";
 import { firstLevel, levels, mineOnly } from "./first-level";
-import { focusViewTitle, onLiveNotice, sameAtom, scheduleRefresh, type LiveNotice } from "./live";
+import { focusViewTitle, onLiveNotice, onLiveReconnect, sameAtom, scheduleRefresh, type LiveNotice } from "./live";
 import { nameOf } from "./names";
 import { apps, asking, me, notice, opened, place, way, type App, type AtomSeen } from "./state";
 import { asWords } from "./wording";
 import { appGone, VIEW_GONE } from "./words";
 
 let unsubscribe: (() => void) | null = null;
+let unsubReconnect: (() => void) | null = null;
 let pendingOpenedAtom = false;
 let pendingOpenedApps = false;
 
@@ -264,6 +266,10 @@ function handleNotice(ev: LiveNotice): void {
   const reset = ev.kind === "reset";
   const atomsHit = (id: string | undefined) => id !== undefined && (reset || (ev.atoms?.includes(id) ?? false));
 
+  if (reset || ev.asks) {
+    scheduleRefresh("asks", () => refreshAsksPassive(who));
+  }
+
   if (reset || ev.apps) {
     refreshApps(who);
   }
@@ -290,6 +296,10 @@ function handleNotice(ev: LiveNotice): void {
 export function startLiveSync(): void {
   if (unsubscribe !== null) return;
   unsubscribe = onLiveNotice(handleNotice);
+  unsubReconnect = onLiveReconnect(() => {
+    const who = me.value?.id;
+    if (who) scheduleRefresh("asks", () => refreshAsksPassive(who));
+  });
 }
 
 /** Detaches the global live-notice handler on sign-out. */
@@ -299,5 +309,9 @@ export function stopLiveSync(): void {
   if (unsubscribe !== null) {
     unsubscribe();
     unsubscribe = null;
+  }
+  if (unsubReconnect !== null) {
+    unsubReconnect();
+    unsubReconnect = null;
   }
 }
