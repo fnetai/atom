@@ -16,7 +16,7 @@ summary: |
   (formats 4 to 6), outside the secret folders, and it shows only what the one who asks may see.
   Rules SC1 to SC13 are all built: the request, the index of names and the kernel's `findAs`
   (SC8 to SC13), the addresses (SC1 to SC3), Sites (SC4, SC5), and ⌘K (SC6, SC7). What waits for a person
-  is to be designed with the Flownet CLI, and is not here: only its direction is agreed.
+  is designed in `the-asks.md` (AS1 to AS14, not built yet).
 
 queries:
   # Questions
@@ -30,8 +30,6 @@ queries:
   - "Can I bookmark a view of the shell?"
   - "Does the back button work in the shell?"
   - "Can I search what atoms hold?"
-  - "What waits for me in Atom?"
-  - "approvals"
   - "Does search ignore case and accents?"
   - "Does searching istanbul find İstanbul?"
   - "Turkish i in search"
@@ -78,9 +76,8 @@ far as Atom has what it shows:
   its name, and goes there.
 
 What waits for a person (an approval, a form a run asks someone to fill) is the third
-view the shell is missing. Atom does not know today that a run waits for a person: a run
-waits for a message that whoever holds its key may send (RN6, RN7). It is to be designed
-with the Flownet CLI, whose durable `wait:` step makes such runs, and is not in this part.
+view the shell is missing: designed in `the-asks.md` (AS1 to AS14, not built yet),
+coordinated with the Flownet CLI's durable `wait:` / `receive: { ask }` step.
 Live updates (the shell kept up to date by the record of changes: Part 1 server/kernel built,
 Part 2 shell client next, in `the-live-updates.md`) and Activity are the parts after.
 
@@ -151,7 +148,7 @@ https://atom.example.com/sites/<host id>      Sites, that host open
 | | |
 | --- | --- |
 | Searching what atoms hold | Their docs: larger, and wanting to know which fields of which type are text. Later, as its own part. |
-| What waits for a person | Its own part, not designed: only its direction is agreed with the Flownet CLI, on 2026-12-13: a wait may say `ask` (whom, by a role an administrator maps to users or groups where a version is let run; what, as plain text; a form, in the restricted schema MCP elicitation uses, which, as the Flownet CLI reports, its `prompt:` and `form:` steps already ask through a terminal, an MCP client or an A2A agent; the atom it is about); `GET /api/v1/me/asks` lists what is asked of a person, and they answer in a session without the key, the data checked against the form in the transaction that takes it (`422` where it does not fit), the leg told who answered. Not designed as rules yet: the CLI's durable `wait:` comes first. |
+| What waits for a person | Designed in `the-asks.md` (AS1 to AS14, not built yet), coordinated with the Flownet CLI. |
 | Making or changing a site in Sites | Sites shows; a host and an address are made as atoms are (W1), and in the inspector. Forms for them come with the forms of types. |
 | Recent atoms, favourites | They are what a person keeps of their own: when they come, they are atoms in the user's folder, not the browser's storage. |
 | Live updates, Activity | Live updates is in `the-live-updates.md` (LV1 to LV5, LV9, LV10 built; LV6 to LV8 next); Activity is the part after. |
@@ -213,3 +210,4 @@ All thirteen rules (SC1 to SC13) are built and tested.
 - `permissions.md`: what may be got, a subtree as a user (P2, P20)
 - `the-store-and-its-upgrades.md`: formats and upgrades (ST5, ST6)
 - `the-api.md`: how a request is asked (W10 to W12), the secret folders (W14)
+- `the-asks.md`: what waits for a person — Waiting view, `/waiting`, `/waiting/<id>` (AS1 to AS14, designed, not built)

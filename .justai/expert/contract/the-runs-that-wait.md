@@ -289,4 +289,5 @@ message taken once. `bun test` runs the tests on macOS and on Linux.
 - `the-triggers.md`, `the-triggers-by-a-change.md`: a firing, which may be a first leg
 - `the-record-of-changes.md`: how an Atom hears of what another wrote (C7)
 - `the-gateway.md`: an address, and who may open it (GW7)
+- `the-asks.md`: what waits for a person — `context.wait({ ..., ask })`, `/api/v1/me/asks`, `/api/v1/runs/<id>/answer` (AS1 to AS14, designed, not built)
 - `../where-is-atom-today.md`: the parts of step 6

@@ -235,4 +235,5 @@ Not shown by a test: `store.busy` / `store.too_new` follower handling (follows `
 - `the-shell-and-its-apps.md`: the shell's CSP, apps, consent, and sandboxed frames (SH1 to SH20)
 - `the-shell-screens.md`: addresses, Sites, and ⌘K (SC1 to SC13)
 - `the-shell-for-people.md`: quiet updates, focus, phone stack, and people's words (UX1 to UX11)
+- `the-asks.md`: target-filtered `watch: { asks: true }` for Waiting (AS10, AS14, designed, not built)
 - `../where-is-atom-today.md`: step 7 and Activity after this

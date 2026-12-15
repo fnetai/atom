@@ -236,3 +236,4 @@ shell may meet (UX6).
 - `the-shell-and-its-apps.md`: the shell, its page and its files
 - `the-shell-screens.md`: its addresses, Sites and ⌘K
 - `the-shell-changes-atoms.md`: making, renaming, moving and deleting atoms (MK1 to MK13)
+- `the-asks.md`: what waits for a person — Waiting view, `/waiting`, `/waiting/<id>`, and Home's "Waiting for you" (AS1 to AS14, designed, not built)
