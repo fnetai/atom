@@ -144,10 +144,9 @@ changes it has not read yet.
 ## How an Atom does it
 
 Not rules of their own: how TR18 to TR21 are kept when several Atoms have one store, and
-when a trigger is written while changes come (`src/server/triggers/follow.ts`). The same
-following serves the runs that wait: each change it reads is handed to them too, and they
-are told when it begins anew (`the-runs-that-wait.md`, RN16); a change under `runs` matches
-no trigger.
+when a trigger is written while changes come (`src/server/triggers/follow.ts`). A change under
+`runs` matches no trigger (runs follow the record of changes through their own `runs.sync()`
+cursor, `the-runs-that-wait.md`, RN16, AS4).
 
 | | |
 | --- | --- |

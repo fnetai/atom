@@ -10,16 +10,18 @@ tags:
   - elicitation
 
 summary: |
-  What waits for a person in Atom (designed, not built): a flow run pauses with `context.wait({ ..., ask })`
-  for a signed-in person to answer without a wait key. Roles are mapped privately under `runs` where an
-  administrator lets a version run (F2); forms use MCP elicitation's flat primitive schema (no `writeOnly`,
-  `password` format, or `pattern`); `GET /api/v1/me/asks` and `GET /api/v1/me/asks/<id>` list and read what
-  waits for the signed-in person (session-only, zero-second revocation via RN10, multi-Atom consistent via
-  `runs.sync()`); `POST /api/v1/runs/<id>/answer` validates data in the answer's transaction (`422 ask.invalid`
-  with paths) and delivers `{ name, data?, by, asked: true }` to the next leg; `ask` leaves `/api/v1/me/asks`
-  in the same transaction the wait ends; live updates add target-filtered `watch: { asks: true }`; and the
-  shell adds Waiting (`/waiting`, `/waiting/<id>`) and a conditional "Waiting for you" section on Home.
-  Rules AS1 to AS14.
+  What waits for a person in Atom (Part 1 AS1 to AS10 built and tested; Part 2 AS11 to AS14
+  designed, next): a flow run pauses with `context.wait({ ..., ask })` for a signed-in person
+  to answer without a wait key. Roles are mapped privately under `runs` where an administrator
+  lets a version run (F2); forms use MCP elicitation's flat primitive schema (no `writeOnly`,
+  `password` format, or `pattern`); `GET /api/v1/me/asks` and `GET /api/v1/me/asks/<id>` list
+  and read what waits for the signed-in person (session-only, zero-second revocation via RN10,
+  multi-Atom consistent via `runs.sync()`); `POST /api/v1/runs/<id>/answer` validates data in
+  the answer's transaction (`422 ask.invalid` with paths) and delivers `{ name, data?, by,
+  asked: true }` to the next leg; `ask` leaves `/api/v1/me/asks` in the same transaction the
+  wait ends; live updates add target-filtered `watch: { asks: true }`; and Part 2 will add
+  Waiting (`/waiting`, `/waiting/<id>`) and a conditional "Waiting for you" section on Home in
+  the shell. Rules AS1 to AS14.
 
 queries:
   # Questions
@@ -81,9 +83,11 @@ queries:
 
 # What waits for a person (Asks)
 
-**Designed, not built.** Rules `AS1` to `AS14` are decided for the new Atom (kind new) and
-coordinated with the Flownet CLI's durable `wait:` / `receive: { ask }` step. Nothing in the
-code implements them yet; every rule below says what will be built and tested.
+**Part 1 built and tested (`AS1` to `AS10`); Part 2 designed, next (`AS11` to `AS14`).**
+Rules `AS1` to `AS14` are decided for the new Atom (kind new) and coordinated with the Flownet
+CLI's durable `wait:` / `receive: { ask }` step. Server, API, live updates, and seed rules
+`AS1` to `AS10` are built and tested in `src/server/asks.test.ts`; shell UI rules `AS11` to
+`AS14` (Waiting view and Home section) follow in Part 2.
 
 A run that waits (`the-runs-that-wait.md`, RN1 to RN19) pauses for a message sent with a
 secret wait key (RN6, RN7) or for a time (RN8). That lets programs and webhooks resume a
@@ -161,7 +165,8 @@ that lists the asks waiting for the signed-in person.
 
 ## The rules
 
-Decided for the new Atom (kind new). None of `AS1` to `AS14` are built yet.
+Decided for the new Atom (kind new). Part 1 (`AS1` to `AS10`) is built and tested
+(`src/server/asks.test.ts`); Part 2 (`AS11` to `AS14`) is designed, next.
 
 ### Asking from a flow
 
@@ -232,11 +237,24 @@ For flow authors and the Flownet CLI (`receive: { ask }`):
 | **Per-ask push notifications when the browser is closed** | Live updates run while a tab is open and visible (LV8). Out-of-band notifications (email, chat, push) can be sent by the flow before calling `context.wait({ ask })`. |
 | **Multi-person quorum inside one wait** | One answer ends one wait (AS7). Multi-approver quorum (2 of 3) is built cleanly in the flow by looping legs, checking `context.run.message.by`, and keeping seen approvers in `keep`. |
 
-## What other rules will gain
+## In the code (Part 1 built: AS1 to AS10)
 
-When `AS1` to `AS14` are built, these existing contract chapters and code files gain:
+| | |
+| --- | --- |
+| `src/server/runs/ask-schema.ts` | `AS1`/`AS2` ask and flat MCP elicitation form validation, `AS8` answer data validation and format checks |
+| `src/server/runs/roles.ts`, `src/server/flows/let.ts`, `src/server/registry/shown.ts`, `src/server/registry/read.ts` | `AS3` private `run.entry`/`run.roles` storage, `F2` pre/post-proof check order and `group:<urn>` canonicalization, and `G12`–`G15` visibility gating |
+| `src/server/flows/caller.mjs`, `src/server/flows/pool.ts` | `AS1`–`AS3` synchronous `context.wait({ ask })` validation inside the flow process and `F12` IPC ingress re-validation |
+| `src/server/runs/open.ts`, `said.ts`, `memory.ts`, `message.ts`, `places.ts` | `AS4`, `AS9` single-transaction `ask` persistence & clearing, decoupled `runs.sync()`, lightweight sorted active-ask index, and `asked`/`by` message delivery |
+| `src/server/runs/asks.ts`, `routes.ts`, `src/server/serve.ts`, `contract/model.ts`, `src/shell/words.ts` | `AS5`–`AS8` `GET /api/v1/me/asks`, `GET /api/v1/me/asks/<id>`, `POST /api/v1/runs/<id>/answer`, `Origin: null` refusal, sealed cursors, `422 ask.invalid` |
+| `src/server/watch/asks-watch.ts`, `match.ts`, `hub.ts` | `AS10` session-only `watch: { asks: true }` target-filtered live updates with pre-change routing snapshot |
+| `seed/system.yaml` | `AS3` `type/run.entry`, `type/run.roles`, and `type/runs` `childs` extension |
 
-| Rule / Document | What it gains when built |
+## What other rules gained (Part 1) and will gain (Part 2)
+
+Part 1 (`AS1` to `AS10`) landed the server, API, watch, and seed rows below; Part 2 (`AS11` to
+`AS14`) will land the shell rows (`SC*`, `UX*`, `SH4`, `MK12`):
+
+| Rule / Document | What it gained (Part 1) / will gain (Part 2) |
 | --- | --- |
 | RN1, RN2, RN4, RN6, RN9, RN12, RN15, RN16, RN17, RN19 (`the-runs-that-wait.md`) | `context.wait` accepts `ask` (AS1, AS2); `context.run.message` gains `by` and `asked: true` on `POST /answer` only (AS9); `POST /message`, `until` claim (RN9), and `ended()` strip `ask` and `asked_at` atomically while retaining tiny `asked`, and a later non-ask wait strips `asked` too (AS4); `finish()` wraps ask validation + update in one transaction with `memory.put()` after commit (AS4); `RN4` and `RN15` omit private ask fields (AS6); `Runs` gains independent `runs.sync()` (removing `triggers/follow.ts`'s `runs.heard` callback), sorted active-ask routing metadata in `Memory`, `folders(runs)` cleanup for orphaned `run.entry`, `anew()`/`change()` guards for non-`RUN`/`SOURCE` atoms (AS3, AS4) |
 | F2, F12 (`the-flows-atom-runs.md`), G12–G15 (`the-registry.md`) | `PUT .../runs` (`runs: true`) accepts optional `roles` and `direct` (full replacement, canonicalized to `group:<id>`, stored privately under `runs` as `run.entry`/`run.roles`, checked post-proof for atom lookups); `let.ts` `same` compares `roles` and `direct` (AS3); `shownVersion` across `G12`–`G15` includes `roles`/`direct` only for callers passing `F2`'s admin + `flow.run` scope check (AS3, A33, SH18); all four leg dispatch sites pass per-leg `{ roles, direct }` to `caller.mjs`; `pool.ts` `waitOf` re-validates structural `AS1`/`AS2` rules on IPC ingress (AS1, AS2, F12) |
@@ -248,13 +266,14 @@ When `AS1` to `AS14` are built, these existing contract chapters and code files 
 | UX1, UX4, UX6, UX7, UX12, UX15, UX17, UX18 (`the-shell-for-people.md`) | `Waiting` as second place in TabBar and SideBar (AS11), conditional `"Waiting for you"` section on Home (AS11), `EmptyView` for Waiting (AS12), UX18 slide for `/waiting/<id>` (AS12), `wording.ts` splitting on `.` (AS13), `--control-off` contrast pairs and `.button.primary .spinner` in `shell-design.test.ts` (AS14) |
 | SH4 (`the-shell-and-its-apps.md`), MK12 (`the-shell-changes-atoms.md`) | Home's shared `/api/v1/me/asks?limit=50` signal stays within 4 requests and the 150 KiB bundle budget (AS11, AS14); `PickerField` builds on MK12's scrollable viewport-capped modal `Sheet` (AS13) |
 
-## Where it will be tested
+## Where it is tested
 
-Server, concurrency, and security tests in `src/server/asks.test.ts`; headless Chrome UI and
-accessibility tests in `src/server/shell-asks.test.ts` (plus contrast and token checks in
-`src/server/shell-design.test.ts`):
+Server, concurrency, and security tests are built and passing in `src/server/asks.test.ts`
+(`AS1` to `AS10`); headless Chrome UI and accessibility tests in `src/server/shell-asks.test.ts`
+(plus contrast and token checks in `src/server/shell-design.test.ts`) come with Part 2 (`AS11`
+to `AS14`):
 
-| Rule | What the tests will prove |
+| Rule | What the tests prove (Part 1 built) / will prove (Part 2) |
 | --- | --- |
 | AS1, AS2 | Every `context.wait({ ask })` acceptance and rejection synchronously inside the flow (`say` > 200 code points, newlines/control chars/BiDi overrides, `until`-only with `ask`, `answers` not in `for`, duplicate names, > 8 answers, unknown keys on `answers[]`/property/`oneOf[]`, `form: false` without `form`, explicit `undefined` treated as omitted, > 32 KiB `ask`, > 16 KiB `form`, `writeOnly`, `format: "password"`, `pattern`, `$ref`, nested object/array, non-integer `minLength`/`maxLength`, `__proto__`/`constructor`/`prototype` key, `default` failing property schema, BiDi in `enumNames`/`oneOf[].title`, mixing `enum` + `oneOf` or `format`) and structural IPC ingress re-validation in `pool.ts` |
 | AS3 | `PUT .../runs` with `roles` and `direct`: syntax/bounds/`__proto__` role names/literal forbidden URNs refused `400` before `404`/`403`/proof; unknown user/group IDs and resolved guest/unauth IDs checked **after** `A27` proof (stolen cookie without proof gets `401 sign_in.again`, zero enumeration oracle); `group:<urn>` canonicalized to `group:<id>` (URN reassignment does not redirect asks, post-canonicalization duplicate refused `400`); full replacement when omitting `roles`/`direct` removes `run.roles` and prunes empty `run.entry`; updating only `roles`/`direct` writes the update; `G12`–`G15` hide `roles`/`direct` from non-admins, guests, read-only tokens, and app tokens while returning them to admin sessions and `flow.run` tokens; `runs: false` removes `run.roles` atomically; `folders(runs)` sweeps orphaned `run.entry`; unmapped role or disallowed literal target throws synchronously inside `wait()` |

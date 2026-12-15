@@ -63,6 +63,8 @@ export interface ServeOptions {
 
 /** SH8, SH11: the paths under an app's frame, and the frame page's own script, which a page of no origin reaches without a token. */
 const FRAME_PATH = /^\/api\/v1\/apps\/([^/]+\/frames\/|frame\.js$)/;
+/** AS5, AS7: session-only ask routes that refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
+const ASK_PATH = /^\/api\/v1\/(me\/asks(\/[^/]+)?|runs\/[^/]+\/answer)$/;
 
 /** GW3: what answers the requests that come under a name which is not Atom's own. */
 export interface Hosting {
@@ -138,11 +140,14 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
       }
     }
     // SH14: a request of no origin is refused before anything else, whatever its method, unless it carries an app's token;
-    // LV1: `/api/v1/watch` refuses `Origin: null` before authentication even for an app's token (never setting ACAO: null).
+    // LV1: `/api/v1/watch` refuses `Origin: null` before authentication even for an app's token (never setting ACAO: null);
+    // AS5, AS7: the ask routes refuse `Origin: null` before authentication on every method, `OPTIONS` included, never setting ACAO: null.
     const fromNowhere = req.headers.get("origin") === "null";
     const pathname = fromNowhere ? new URL(req.url).pathname : "";
     const framePath = fromNowhere && FRAME_PATH.test(pathname);
     const watchPath = fromNowhere && pathname === "/api/v1/watch";
+    const askPath = fromNowhere && ASK_PATH.test(pathname);
+    if (askPath) return failure("request.forged", { Vary: "Origin" });
     const byApp = fromNowhere && !framePath && !watchPath && req.method !== "OPTIONS" && (options.byApp?.(req) ?? false);
     if (fromNowhere && !framePath && req.method !== "OPTIONS" && !byApp) return failure("request.forged", { Vary: "Origin" });
     let answered: Response | undefined;
@@ -483,6 +488,7 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "flow.busy": 429,
   "run.not_waiting": 409,
   "run.too_many": 507,
+  "ask.invalid": 422,
   "app.refused": 400,
   "app.unconsented": 403,
   "watch.too_many": 429,

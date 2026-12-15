@@ -11,6 +11,7 @@ import { fromElsewhere } from "../flows/origin";
 import type { Flows } from "../flows/pool";
 import { unkept, waiting } from "../runs/answer";
 import type { Runs } from "../runs/open";
+import { askConfigOf } from "../runs/roles";
 import { paramsOf, pathOf, queryOf } from "../flows/request";
 import { failure, type Hosting } from "../serve";
 import { givenBy, namedBy, type Given } from "./files";
@@ -138,9 +139,10 @@ async function run(at: Answering, asker: Asker, req: Request, url: URL, running:
   const query = queryOf(url.search);
   const params = await paramsOf(req);
   const request = { method: req.method, path, query };
-  // RN1: every run is a first leg, given the id of its run and the key of the leg.
+  // RN1, AS3: every run is a first leg, given the id of its run, the key of the leg, and the version's ask role names.
   const first = at.runs.first();
-  const outcome = await at.flows.run({ digest: ran.digest, file: ran.file, scope: serves.scope, entry: ran.entry, version: ran.version, still }, { flow: ran.flow, params, request, run: first.run, ends: first.ends });
+  const ask = at.kernel.reading(() => askConfigOf(at.kernel, ran.entry, ran.version));
+  const outcome = await at.flows.run({ digest: ran.digest, file: ran.file, scope: serves.scope, entry: ran.entry, version: ran.version, still }, { flow: ran.flow, params, request, run: first.run, ends: first.ends, ask });
   if (outcome.kind !== "wait") return answerTo(outcome);
   // RN3, RN5: the run is made now, in the name of the one who asked; where it cannot be kept, the leg has failed, though it ran.
   const why = at.runs.keep({ first, source: running.atom, how: "address", ran, scope: serves.scope, params, request, by: asker.user, still }, outcome);

@@ -16,7 +16,7 @@ summary: |
   (formats 4 to 6), outside the secret folders, and it shows only what the one who asks may see.
   Rules SC1 to SC13 are all built: the request, the index of names and the kernel's `findAs`
   (SC8 to SC13), the addresses (SC1 to SC3), Sites (SC4, SC5), and ⌘K (SC6, SC7). What waits for a person
-  is designed in `the-asks.md` (AS1 to AS14, not built yet).
+  is in `the-asks.md` (Part 1 AS1 to AS10 built; Part 2 AS11 to AS14 shell Waiting view designed, next).
 
 queries:
   # Questions
@@ -76,8 +76,9 @@ far as Atom has what it shows:
   its name, and goes there.
 
 What waits for a person (an approval, a form a run asks someone to fill) is the third
-view the shell is missing: designed in `the-asks.md` (AS1 to AS14, not built yet),
-coordinated with the Flownet CLI's durable `wait:` / `receive: { ask }` step.
+view the shell is adding: `the-asks.md` (Part 1 server/API/watch `AS1` to `AS10` built;
+Part 2 shell Waiting view `AS11` to `AS14` designed, next), coordinated with the Flownet
+CLI's durable `wait:` / `receive: { ask }` step.
 Live updates (the shell kept up to date by the record of changes, LV1 to LV10, built in
 `the-live-updates.md`) and Activity are the parts after.
 
@@ -211,4 +212,4 @@ All thirteen rules (SC1 to SC13) are built and tested.
 - `the-store-and-its-upgrades.md`: formats and upgrades (ST5, ST6)
 - `the-api.md`: how a request is asked (W10 to W12), the secret folders (W14)
 - `the-live-updates.md`: live updates in the shell and stepping up on live removal/revocation (LV1 to LV10)
-- `the-asks.md`: what waits for a person — Waiting view, `/waiting`, `/waiting/<id>` (AS1 to AS14, designed, not built)
+- `the-asks.md`: what waits for a person — Part 1 server/API/watch (`AS1` to `AS10`) built; Part 2 Waiting view (`/waiting`, `/waiting/<id>`, `AS11` to `AS14`) designed, next

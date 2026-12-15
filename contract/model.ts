@@ -269,6 +269,7 @@ export type ErrorCode =
   | "flow.busy"
   | "run.not_waiting"
   | "run.too_many"
+  | "ask.invalid"
   | "app.refused"
   | "app.unconsented"
   | "watch.too_many"
