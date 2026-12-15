@@ -41,6 +41,19 @@
   color: var(--ink);
   box-shadow: inset 0 0 0 var(--hairline) var(--line);
 }
+/* MK7: what cannot be undone: the plain button's ground and edge, its word in --danger */
+.button.danger {
+  background: var(--pane);
+  color: var(--danger);
+  box-shadow: inset 0 0 0 var(--hairline) var(--line);
+}
+.button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.button[aria-busy="true"] {
+  cursor: progress;
+}
 .button.quiet {
   background: transparent;
   color: var(--accent-ink);
@@ -261,6 +274,13 @@
   gap: var(--space-3);
   text-align: left;
 }
+/* MK8: a row that does something: its word in the accent's ink, or --danger */
+.row.action {
+  color: var(--accent-ink);
+}
+.row.action.danger {
+  color: var(--danger);
+}
 .row.option {
   cursor: pointer;
 }
@@ -305,18 +325,33 @@
 }
 
 /* A dialog over the view */
+/* MK12: a sheet is a modal dialog of the browser's, over all the view; what is seen of the page, above the keyboard */
 .scrim {
   position: fixed;
   inset: 0;
   z-index: 10;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0 0 var(--keyboard, 0px);
+  border: 0;
   background: var(--scrim);
+  color: inherit;
+}
+.scrim[open] {
   display: flex;
   align-items: flex-end;
   justify-content: center;
 }
+.scrim::backdrop {
+  background: transparent;
+}
 .sheet {
   width: 100%;
   max-width: 30rem;
+  max-height: calc(var(--seen-height, 100dvh) - var(--space-5));
   padding: var(--space-5) var(--space-5) max(var(--space-5), env(safe-area-inset-bottom));
   border-radius: var(--radius-large) var(--radius-large) 0 0;
   background: var(--raised);
@@ -325,8 +360,23 @@
   flex-direction: column;
   gap: var(--space-4);
 }
+/* What is between a sheet's title and its actions scrolls; they stay */
+.sheet-body {
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.sheet-body:empty {
+  display: none;
+}
+.sheet-under {
+  margin: calc(-1 * var(--space-3)) 0 0;
+  color: var(--soft);
+}
 @media (min-width: 43.75em) {
-  .scrim {
+  .scrim[open] {
     align-items: center;
   }
   .sheet {
@@ -351,6 +401,17 @@
   border: var(--hairline) solid var(--line);
   border-radius: var(--radius-small);
   background: var(--pane);
+}
+.field-input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+/* MK4: what is wrong with a field, under it */
+.field-error {
+  font-size: var(--text-small);
+  color: var(--danger);
+}
+.field-error:empty {
+  display: none;
 }
 
 /* Waiting, nothing to show, who signed in */
@@ -510,6 +571,15 @@
   margin: 0;
   max-width: var(--readable);
   color: var(--soft);
+}
+.empty-said {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+}
+.empty-view > .button {
+  margin-top: var(--space-3);
 }
 
 /* A sheet's title, and its way out at its foot */
