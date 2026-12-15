@@ -9,7 +9,7 @@ export const SAID: Record<string, string> = {
   "atom.urn_taken": "That urn is another's already.",
   "atom.name_required": "It needs a name.",
   "atom.type_required": "It needs a type.",
-  "atom.name_invalid": "That name cannot be used: a name has no slash and is not too long.",
+  "atom.name_invalid": "That name cannot be used: it is too long, or not well-formed text.",
   "atom.type_invalid": "That type cannot be used.",
   "atom.urn_invalid": "That urn cannot be used.",
   "atom.too_large": "It holds too much to be kept as one atom.",

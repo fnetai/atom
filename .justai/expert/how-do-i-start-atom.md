@@ -764,7 +764,7 @@ folder. Home shows the apps there are; Atoms walks the tree, in columns on a wid
 stack on a phone, and the inspector
 shows the atom chosen and its fields, and its source when "Show source" is pressed. An atom of
 a type an app opens has "Open in" there (`contract/the-shell-and-its-apps.md`); on a phone, a
-document pressed in a list opens straight in its first app.
+document pressed in a list opens straight in its first app. Below one's own atoms a folder is made with "New folder" (a folder's More on a phone, the top bar on a wide screen), and an atom is renamed, moved and deleted from its inspector (`contract/the-shell-changes-atoms.md`).
 
 An app is a version whose doc says `app`, let open atoms by an administrator. After "Trying
 a flow", with its variables set (`$O`, `$T`, `$J`, and `$ATOM` the try folder), a small app

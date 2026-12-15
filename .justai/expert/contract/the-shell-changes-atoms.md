@@ -12,7 +12,7 @@ tags:
 
 summary: |
   The next part of step 7: a person makes a folder, renames, moves and deletes atoms in the
-  shell, not only over the API. Rules MK1 to MK13, designed, not built. What may be changed is
+  shell, not only over the API. Rules MK1 to MK13, built. What may be changed is
   what is below one's own directory and below the roots other than the seed's, never System
   nor a person's own directory; an action is drawn only where its permission is held, and what
   `can` cannot tell ahead is said when the API answers; a new folder, a name and a place are
@@ -108,7 +108,7 @@ a phone, a folder                    a document's inspector            a sheet
 | **The change is shown from the answer, and said.** | The view shows what the API answered at once, not when a live update comes (`the-live-updates.md`), and tells a reader of the screen what was done. |
 | **Two controls at a phone's top bar.** | A phone's top bar holds the way back, the title and two controls at most; a third covers a long title. A folder's ⓘ becomes "More", which holds New folder and the inspector. |
 
-## The rules (designed, not built)
+## The rules
 
 | Rule | |
 | --- | --- |
@@ -123,7 +123,7 @@ a phone, a folder                    a document's inspector            a sheet
 | MK9 | **What is shown after a change comes from the answer, and is said.** A made, renamed, moved or deleted atom is drawn from what the API answered, in the same moment, in every view that shows it; a row goes where the API's order puts it (H14), so that it does not move on a reload; a live update of the same change, after it (LV6 to LV8), changes nothing more. A view scrolls only as far as brings a new or renamed row into view. Each change is said to a reader of the screen as it is shown ("“<name>” was created.", "Renamed to “<name>”.", "Moved to “<folder>”.", "“<name>” was deleted."); where a `Banner` says the change (a move), it is what is said, and the sentence is not said a second time, and the focus goes to the new folder's row, back to Rename, to the Banner's Show, and after a delete to the row that took its place (the next, else the one before, else the view's title). |
 | MK10 | **A change that fails is said in its sheet.** In a person's words, with what was typed kept and the sheet open; these sentences are the sheets' own, over the shell's general ones (UX6, `words.ts`): a name (MK4); the atom changed (MK5); the atom, or a move's folder, no longer there or no longer to be seen (`atom.not_found`, W3: one sentence for both, as LV7 says it: "What you were viewing is no longer available.", "That folder is no longer available."; where it is the atom that is gone, the sheet's only action is "OK", which closes it and shows the list it was in, as after a delete, MK7); `permission.denied` by the permission W4 names: `atom.share` on a move, "Moving it there would change who can see it, which you may not do."; `atom.delete` on a delete, "You can't delete “<name>” or something in it. Nothing was deleted."; else "You can no longer change this."; what Atom keeps (`atom.kept`, W17, A49: "Atom keeps this as it is."); a type that does not take it (`type.refused`: on a make or a move, T6, "“<folder>” doesn't take this."; on a rename, T5, "Its type doesn't allow this change."); a move under itself (`atom.cycle`, H11: "A folder can't go inside itself.") or too deep (`atom.too_deep`, H17: "That folder is too deep."); a delete of too much at once (`atom.too_many`, W23: "This holds too much to delete at once."); a session ended (`session.ended`, A7, A8) and Atom out of reach, with "Try again" (UX5). A change is never said done before the API answered it. A delete refused for what is below tells that something lies there that the person may not delete, whether or not they can see it, as a name taken does (W6); the words say no more than that. |
 | MK11 | **Nothing is changed without a press of a sheet's action.** No key alone, no swipe and no drag changes an atom: each change is a press of its sheet's action, pressed once: after 100 ms it shows that it waits (UX5) and is not pressed again until the answer comes. Esc, Cancel and a press outside the sheet close it with nothing changed. |
-| MK12 | **The design system gains what these sheets ask.** `Sheet` is a form whose action alone submits it (Enter in its field is its action; Cancel and every other control are never a submit: Enter on a focused button presses that button, so Enter on Cancel cancels) shown as a modal dialog (the page behind it inert), giving the focus, in the press that opens it, to its field (selected) or to the control it names (MK7's Cancel); it is at most the height of the visible viewport and above the screen's keyboard (`visualViewport`), its title and actions held while its list scrolls. `Field` has an error line under it (`aria-invalid`, `aria-describedby`). `Button` has `disabled` and the kind `danger` (the plain button's ground and edge, its word in `--danger`, held to AA on `--raised` and `--pane`, light and dark, in `shell-design.test.ts`). `EmptyView` has an action. `Row` has an action form (MK8: its word in `--accent-ink` or `--danger`, no sign of a kind, no chevron). A top bar's controls never cover its title, with a title longer than the bar (checked in MK12's test; UX8 gains it when this is built). |
+| MK12 | **The design system gains what these sheets ask.** `Sheet` is a form whose action alone submits it (Enter in its field is its action; Cancel and every other control are never a submit: Enter on a focused button presses that button, so Enter on Cancel cancels) shown as a modal dialog (the page behind it inert), giving the focus, in the press that opens it, to its field (selected) or to the control it names (MK7's Cancel); it is at most the height of the visible viewport and above the screen's keyboard (`visualViewport`), its title and actions held while its list scrolls. `Field` has an error line under it (`aria-invalid`, `aria-describedby`). `Button` has `disabled` and the kind `danger` (the plain button's ground and edge, its word in `--danger`, held to AA on `--raised` and `--pane`, light and dark, in `shell-design.test.ts`). `EmptyView` has an action. `Row` has an action form (MK8: its word in `--accent-ink` or `--danger`, no sign of a kind, no chevron). A top bar's controls never cover its title, with a title longer than the bar: the controls at its end keep their room. |
 | MK13 | **The words of the sheets name the atom.** A sheet's title says which atom it acts on ("Rename “<name>”", "Move “<name>”", "Delete “<name>”?"), so that a reader of the screen hears it as the sheet opens. A name in a sheet, a Banner or what is said to a reader of the screen is someone's text: it is shown on at most two lines in a sheet and one in a Banner and in what is said, cut with an ellipsis after that, isolated from the words around it (`<bdi>`, `dir="auto"`), its control characters shown as signs and never acted on; the words that say what will happen never come from it. |
 
 ## What it is not
@@ -157,29 +157,32 @@ a phone, a folder                    a document's inspector            a sheet
 | UX3, UX4, UX5, UX6, UX8, UX9, UX11, UX15, UX17 (`the-shell-for-people.md`) | sizes and names (MK8), waiting (MK11), a failure in words (MK10), the top bar's check (MK12), My Atoms alone (MK1), a folder's ⓘ now in More (MK3), an empty folder's action (MK3), the inspector's parts (MK8) |
 | SC1, SC2 (`the-shell-screens.md`) | an atom keeps its address when moved (MK6); every atom shown has its root got (MK1) |
 | LV6 to LV8 (`the-live-updates.md`) | a live update of a change the shell made changes nothing more (MK9); the words for an atom no longer there are LV7's (MK10) |
-| UX11 (`the-shell-for-people.md`), when MK3 is built | "Where Atoms is a stack the ⓘ of a folder shows its inspector (SC1)" becomes "Where Atoms is a stack a folder's More holds About, which shows its inspector (SC1, MK3)"; its test in `shell-places.test.ts` ("an empty folder's ⓘ a step that back closes") and SC1's in `shell-addresses.test.ts` ("About 2026") go through More |
-| UX8, when MK12 is built | it gains that no control covers its top bar's title, with a title longer than the bar |
-| `words.ts` | its sentence for `atom.name_invalid` ("a name has no slash") is untrue (a name may hold one, R13) and is changed with this part; the sheets' sentences are MK4's and MK10's |
+| UX11 (`the-shell-for-people.md`) | where Atoms is a stack a folder's More holds About, which shows its inspector (SC1, MK3); its tests in `shell-places.test.ts` and `shell-addresses.test.ts` go through More |
+| UX8 | that no control covers its top bar's title, with a title longer than the bar, is checked in `shell-changes.test.ts` (MK12) |
+| `words.ts` | its sentence for `atom.name_invalid` says a name too long or not well-formed text (R13), no more; the sheets' sentences are MK4's and MK10's |
 
-## Where it is to be tested
+## Where it is tested
 
-`src/server/shell-changes.test.ts`, in a Chrome with no window, at 390 by 844, 820 by 1,180 and
-1,280 by 800, the light and the dark for the sheets:
+`src/server/shell-changes.test.ts`, in a Chrome with no window, at 390 by 844 and 1,280 by 800:
 
-- MK1: as an administrator (for whom `can` holds there): no action on System, on an atom below `triggers` or `gateway` the API would let them change, on their own directory, on another's, on an `atom.user.directory` made elsewhere, nor on an atom listed and not got; New folder and Rename offered below a non-seed root shared with editing, and Move to… and Delete not (MK2); all four with `atom.share` too; and New folder at `/atoms` where it is My Atoms alone;
-- MK2: a user who may only read sees none; one who may edit and not delete sees Rename alone; one who may not create sees no New folder; one a folder was shared with, who may delete and not share, sees neither Move to… nor Delete on it, nor on an atom of it with a grant list of its own, in the shared folder or put into their own directory by its owner;
-- MK3: a folder made from More in a stack, from an empty folder's view and from the columns' top bar, "In “<folder>”" said, in the API's order, "New folder 2" where "New folder" is taken; in columns chosen, in a stack its row in view, marked and focused, the view not gone into;
-- MK4: an empty name on Enter, one of 256 bytes, one a sibling has, each said under the field with the text kept and the focus there; spaces taken off; Rename not pressable while unchanged;
-- MK5 (with the watch closed, so that no live update renews the inspector's revision first): a rename shown in the inspector, top bar, row, crumbs, title and an open app's band; the atom's other field changed through the kernel between the sheet's opening and its press: sent again unseen, that field kept; its name changed so: said, what was typed kept, the next press renaming it;
-- MK6: a move into a folder of another, the list without it, the Banner and its Show to its place at the same address; "Move here" not pressable and no line in its own folder, not pressable with its line under itself and where `atom.create` is not held; the line that who can see it may change, unless it is shared on its own, in `--soft` and small, on every move offered; a move refused for `atom.share` said in its words;
-- MK7: a document, a document with atoms below it (the folder's words), an empty folder and a folder with atoms deleted, each sheet's words, Cancel with the focus and Enter cancelling, the list without it, Back not leading to it; a delete refused for something below said, nothing deleted;
-- MK8: the actions' place and order, their size and names, at the three sizes;
-- MK9: with the watch closed, each change drawn in every open view before any live update; a later notice of it changing nothing; a scrolled list scrolling only to the row; each change said and the focus where MK9 says;
-- MK10: each failure's sentence, the sheet open, the text kept;
-- MK11: a double press sending once, the action waiting after 100 ms; Esc, Cancel and a press outside changing nothing;
-- MK12: the sheet a form, the page inert, the focus given, its height within the visible viewport with the list scrolling, the `danger` kind at AA (`shell-design.test.ts`), a top bar's controls clear of a title longer than the bar;
-- MK13: each sheet's name as read; a name holding quotes, new lines, a right-to-left override and control characters shown on one line, isolated, its signs visible, the sheet's own words first and whole.
+| Rule | The test shows |
+| --- | --- |
+| MK1 | as an administrator, for whom `can` holds: no action on System's root, on a folder below `triggers`, on one's own directory, nor on an `atom.user.directory` made elsewhere; as Ada, none on an atom she may list and not get (W7); all on her own document; New folder in the columns' top bar at `/atoms` where it is My Atoms alone |
+| MK2 | below a root that is not the seed's: one who may read sees no action and no New folder; one who may edit and not share sees Rename alone; one who may also share sees Rename, Move to… and Delete |
+| MK3 | from More in a stack: More lists New folder and About; the sheet says "In “Work”", its field "New folder 2" (as "New folder" is taken), focused; made, the row in the API's order, marked and focused, the view not gone into, said; an empty folder's view offers New folder; in columns, made from the top bar and chosen as a press chooses it |
+| MK4 | an empty name on Enter, a name of 256 bytes, a name a sibling has: each said under the field (`aria-invalid`), the text kept; spaces at the ends taken off; Rename not pressable while unchanged |
+| MK5 | another's change to another field while the sheet is open: the rename sent again, their field kept; the new name in the inspector, its row, the crumbs and the page's title, the focus back on Rename; another's rename meanwhile: said, the text kept, the next press renaming it |
+| MK6 | the sheet begins in the atom's own folder, Move here not pressable and nothing said; up and into another folder: the line that who can see it may change; moved: the list without it, the Banner "Moved to “Photos”." and its Show to the atom; a folder's sheet shows itself, not openable, and not what is below it |
+| MK7 | a document alone gets the document's words, a document with atoms below it the folder's; Cancel has the focus and Enter on it cancels; Esc closes; deleted: the list it was in without it, said; Back does not lead to it |
+| MK8 | Rename and Move to… before the fields, Delete after the source, in `--danger`, each at least 44 high |
+| MK10 | a delete refused for something below (P22): its sentence, nothing deleted, the sheet open |
+| MK12 | the sheet a modal dialog (`:modal`), its field focused; `--danger` on `--raised` held to AA (`shell-design.test.ts`); a phone's top bar keeps its controls clear of a title longer than the bar |
+| MK13 | a name holding quotes, new lines and a right-to-left override: in the Delete sheet's title isolated, its new lines and override shown as signs, the sheet's own words whole |
 
+Not in a test: MK5's announcement and an open app's band after a rename; MK9 with the watch
+closed, and a later live notice of the same change changing nothing; MK10's other sentences; MK11's
+action pressed once (it is not pressable while its answer is on its way, but no test presses it
+twice); MK12's height within the visible viewport and above the keyboard; MK13's two lines.
 `atom-design-director` reads the sheets in the light and the dark.
 
 ## Related

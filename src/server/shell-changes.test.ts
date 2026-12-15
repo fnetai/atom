@@ -72,6 +72,7 @@ beforeAll(async () => {
   ids.letters = make(mine, "Letters", "atom");
   make(ids.letters, "Page", "atom");
   ids.odd = make(mine, "odd");
+  ids.long = make(mine, "A folder whose name is far longer than any phone's top bar can hold whole");
   // One ada may list and not get (W7).
   ids.closed = make(mine, "closed", "atom");
   const lister = role("lister", ["atom.list"]);
@@ -391,4 +392,20 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       await wide();
     }
   }, 120_000);
+
+  test("MK12 a phone's top bar keeps its controls clear of a title longer than the bar", async () => {
+    await phone();
+    try {
+      await visit("ada", `/atoms/${ids.long}`);
+      expect(await page!.until(`document.querySelector(".top-bar [aria-label^='More for']")`)).toBe(true);
+      const clear = await page!.evaluate<boolean>(`(() => {
+        const title = document.querySelector(".main .top-bar-title").getBoundingClientRect();
+        return [...document.querySelectorAll(".main .top-bar button")].every(b => { const r = b.getBoundingClientRect(); return r.right <= title.left + 0.5 || r.left >= title.right - 0.5; });
+      })()`);
+      expect(clear).toBe(true);
+      expect(await page!.evaluate<number>(`document.querySelectorAll(".main .top-bar-end button").length`)).toBe(2);
+    } finally {
+      await wide();
+    }
+  }, 60_000);
 });
