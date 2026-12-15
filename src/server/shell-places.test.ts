@@ -237,7 +237,7 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       const n = new Date();
       const yesterday = cap(new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }).format(-1, "day"));
       return {
-        "today": d(n.getFullYear(), n.getMonth(), n.getDate(), 8).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }),
+        "today": d(n.getFullYear(), n.getMonth(), n.getDate(), 8).toLocaleTimeString(undefined, { timeStyle: "short" }),
         "late yesterday": yesterday,
         "early yesterday": yesterday,
         "four days": d(n.getFullYear(), n.getMonth(), n.getDate() - 4, 12).toLocaleDateString(undefined, { weekday: "long" }),
@@ -245,7 +245,7 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
         "last year": d(n.getFullYear() - 1, 2, 3, 12).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }),
         "tomorrow": d(n.getFullYear(), n.getMonth(), n.getDate() + 1, 12).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }),
         // UX14: the inspector says it in full, with its time.
-        "four days in full": d(n.getFullYear(), n.getMonth(), n.getDate() - 4, 12).toLocaleDateString(undefined, { weekday: "long" }) + " at " + d(n.getFullYear(), n.getMonth(), n.getDate() - 4, 12).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }),
+        "four days in full": d(n.getFullYear(), n.getMonth(), n.getDate() - 4, 12).toLocaleDateString(undefined, { weekday: "long" }) + " at " + d(n.getFullYear(), n.getMonth(), n.getDate() - 4, 12).toLocaleTimeString(undefined, { timeStyle: "short" }),
       };
     })()`);
     for (const [name, words] of Object.entries(expected)) if (!name.endsWith(" in full")) expect([name, said[name]]).toEqual([name, words]);

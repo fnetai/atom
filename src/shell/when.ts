@@ -1,5 +1,5 @@
 // UX10: when an atom changed, as people say it in the shell's language (English) with the
-// conventions of the browser's region: its clock and the order of its day and month.
+// conventions of the browser's region: its clock (21:20, or 9:20 PM) and the order of its day and month.
 
 /** English, as the shell speaks it, of the browser's region. */
 function locale(): string {
@@ -19,7 +19,7 @@ export function saidWhen(iso: string, now = new Date()): string {
   const day = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
   const days = Math.round((day(now) - day(then)) / 86_400_000);
   if (then.getTime() > now.getTime()) return then.toLocaleDateString(at, { day: "numeric", month: "short", year: "numeric" });
-  if (days === 0) return then.toLocaleTimeString(at, { hour: "numeric", minute: "2-digit" });
+  if (days === 0) return then.toLocaleTimeString(at, { timeStyle: "short" });
   if (days === 1) return capital(new Intl.RelativeTimeFormat(at, { numeric: "auto" }).format(-1, "day"));
   if (days <= 6) return then.toLocaleDateString(at, { weekday: "long" });
   if (then.getFullYear() === now.getFullYear()) return then.toLocaleDateString(at, { day: "numeric", month: "long" });
@@ -39,7 +39,7 @@ export function saidWhenFully(iso: string, now = new Date()): string {
   if (Number.isNaN(then.getTime())) return "";
   const day = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
   const days = Math.round((day(now) - day(then)) / 86_400_000);
-  const time = then.toLocaleTimeString(at, { hour: "numeric", minute: "2-digit" });
+  const time = then.toLocaleTimeString(at, { timeStyle: "short" });
   if (then.getTime() > now.getTime()) return `${then.toLocaleDateString(at, { day: "numeric", month: "long", year: "numeric" })} at ${time}`;
   const relative = new Intl.RelativeTimeFormat(at, { numeric: "auto" });
   if (days === 0) return `${capital(relative.format(0, "day"))} at ${time}`;
