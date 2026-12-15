@@ -401,6 +401,8 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     // You, opened by the avatar, is told the same way.
     await page!.evaluate(`document.querySelector(".side-you").click()`);
     expect(await page!.until(`location.pathname === "/you" && document.querySelector(".side-you").getAttribute("aria-current") === "page"`)).toBe(true);
+    // You is drawn, its title taking the focus (UX4), before the button is pressed again.
+    expect(await page!.until(`document.querySelector(".you") && document.activeElement?.matches(".top-bar-title")`)).toBe(true);
     await page!.evaluate(`document.querySelector(".side-toggle").focus(); document.querySelector(".side-toggle").click()`);
     expect(await page!.until(`!document.querySelector(".side-bar.rail")`)).toBe(true);
     expect(await page!.evaluate<string>(`document.activeElement.getAttribute("aria-label")`)).toBe("Hide side bar");
