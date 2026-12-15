@@ -258,9 +258,9 @@ with `--minify` or `--production` (even with `--keep-names`, Bun's identifier mi
 shortens server function names in error stack traces, so identifiers stay unminified while
 `--splitting` keeps Home's compiled payload within SH4's 150 KiB budget and `--public-path /` keeps
 lazy view chunk imports root-absolute under SH3). Chrome is on GitHub's
-Linux and macOS runners, so UX8's check runs in CI. As measured (2026-12-15, with the frame, as the
+Linux and macOS runners, so UX8's check runs in CI. As measured (2026-12-16, with the frame, as the
 compiled program serves it, by `one-program.test.ts`): the page, Home's script and the stylesheet
-149,331 bytes of SH4's 153,600; Preact and its signals about 8.5 KB of it. What only a view that
+149,959 bytes of SH4's 153,600; Preact and its signals about 8.5 KB of it. What only a view that
 is not Home uses is loaded with it: the views, the consent sheet, `ui/crumbs.tsx`, `when-fully.ts`,
 `ask-words.ts` and `live-sync-apps.ts`.
 
