@@ -559,7 +559,10 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
     const swipe = await page!.send("Page.addScriptToEvaluateOnNewDocument", {
       source: `addEventListener("popstate", event => { if (event.hasUAVisualTransition || !window.__swipe) return; window.__swipe = false; event.stopImmediatePropagation(); dispatchEvent(new PopStateEvent("popstate", { state: event.state, hasUAVisualTransition: true })); });`,
     });
+    // Motion asked for, whatever the machine's own setting (a runner may ask for less).
+    const motion = () => page!.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
     try {
+      await motion();
       await visit("root", `/atoms/${ids.place}`);
       expect(await page!.until(list("sub"))).toBe(true);
       await page!.evaluate(WATCH_MOVES);
@@ -641,7 +644,7 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       expect(await page!.press("sub")).toBe(true);
       expect(await page!.until(list("deep"))).toBe(true);
       expect((await moves()).length).toBe(counted);
-      await page!.send("Emulation.setEmulatedMedia", { features: [] });
+      await motion();
       // Without View Transitions: the views still change.
       await page!.evaluate("history.back()");
       expect(await page!.until(list("sub"))).toBe(true);
