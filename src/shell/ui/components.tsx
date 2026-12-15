@@ -275,6 +275,8 @@ export function Sheet({
   focus,
   label,
   tall,
+  head,
+  note,
 }: {
   title: string;
   onClose: () => void;
@@ -289,6 +291,10 @@ export function Sheet({
   label?: string;
   /** A sheet one walks in: one size whatever it shows (MK6). */
   tall?: boolean;
+  /** Held under the title while the body scrolls: where one is in a list of places, and the way up (MK6). */
+  head?: ComponentChildren;
+  /** Held just above the actions while the body scrolls: a line about the action (MK6, MK12). */
+  note?: ComponentChildren;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const close = useRef(onClose);
@@ -343,7 +349,9 @@ export function Sheet({
       <form class={tall ? "sheet tall" : "sheet"} method="dialog" noValidate onSubmit={act}>
         {shown ? <h2 class="sheet-title">{title}</h2> : null}
         {under ? <p class="sheet-under">{under}</p> : null}
+        {head ? <div class="sheet-head">{head}</div> : null}
         <div class="sheet-body">{children}</div>
+        {note ? <div class="sheet-note">{note}</div> : null}
         {cancel || primary ? (
           <div class="sheet-actions">
             {primary ? (

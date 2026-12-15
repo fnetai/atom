@@ -464,15 +464,19 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       expect(await page!.until(`[...document.querySelectorAll("dialog[open] .row-title")].some(t => t.textContent.includes("Folder 30"))`)).toBe(true);
       expect(await height()).toBe(first);
       // The last folder is reached by scrolling, and the title is whole.
-      const reached = await page!.evaluate<{ inside: boolean; title: boolean }>(`(() => {
+      const reached = await page!.evaluate<{ inside: boolean; title: boolean; held: boolean }>(`(() => {
         const last = [...document.querySelectorAll("dialog[open] .row")].find(r => r.textContent.includes("Folder 30"));
         last.scrollIntoView({ block: "nearest" });
         const body = document.querySelector("dialog[open] .sheet-body").getBoundingClientRect();
         const row = last.getBoundingClientRect();
         const title = document.querySelector("dialog[open] .sheet-title");
-        return { inside: row.top >= body.top - 1 && row.bottom <= body.bottom + 1, title: title.clientHeight >= 20 && title.scrollHeight <= title.clientHeight + 1 };
+        const sheet = document.querySelector("dialog[open] .sheet").getBoundingClientRect();
+        const held = el => { const r = el.getBoundingClientRect(); return r.top >= sheet.top && r.bottom <= sheet.bottom && (r.bottom <= body.top + 1 || r.top >= body.bottom - 1); };
+        const up = document.querySelector("dialog[open] .move-up"), note = document.querySelector("dialog[open] .sheet-note .sheet-line");
+        return { inside: row.top >= body.top - 1 && row.bottom <= body.bottom + 1, title: title.clientHeight >= 20 && title.scrollHeight <= title.clientHeight + 1, held: held(up) && held(note) && note.getBoundingClientRect().top >= body.bottom - 1 };
       })()`);
-      expect(reached).toEqual({ inside: true, title: true });
+      // The way up and the line about the action are held, outside what scrolls, the line above the actions.
+      expect(reached).toEqual({ inside: true, title: true, held: true });
       expect(isolates(await page!.evaluate<string>(`document.querySelector("dialog[open] .move-up").getAttribute("aria-label")`))).toBe("Back to “My Atoms”");
       await page!.evaluate(`document.querySelector("dialog[open] .sheet-cancel").click()`);
       expect(await gone()).toBe(true);

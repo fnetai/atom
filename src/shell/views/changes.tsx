@@ -152,19 +152,35 @@ export function MoveSheet({ atom, path, onClose }: { atom: AtomSeen; path: reado
       title={`Move “${asShown(nameOf(atom))}”`}
       shown
       tall
+      head={
+        <>
+          <div class="move-place">
+            {above !== null ? (
+              <button type="button" class="move-up" aria-label={`Back to “${above === "Atoms" ? above : asShown(above)}”`} onClick={() => setTrail(trail.slice(0, -1))}>
+                <Chevron left />
+                <span>{above === "Atoms" ? above : asShown(above)}</span>
+              </button>
+            ) : null}
+            <h3 class="move-heading">{at === null ? heading : asShown(heading)}</h3>
+          </div>
+        </>
+      }
+      note={
+        <>
+          {failure !== null ? <p class="sheet-line failure" role="alert">{failure.text}</p> : null}
+          {at !== null && failure === null ? (
+            why === null ? (
+              <p class="sheet-line">{`Who can see it may change to who can see “${asShown(nameOf(at))}”, unless it is shared on its own.`}</p>
+            ) : why !== "" ? (
+              <p class="sheet-line">{why}</p>
+            ) : null
+          ) : null}
+        </>
+      }
       cancel="Cancel"
       primary={at === null ? undefined : { label: failure?.retry ? "Try again" : "Move here", name: failure?.retry ? undefined : `Move to “${asShown(nameOf(at))}”`, onClick: () => void moveHere(), busy, disabled: why !== null }}
       onClose={onClose}
     >
-      <div class="move-place">
-        {above !== null ? (
-          <button type="button" class="move-up" aria-label={`Back to “${above === "Atoms" ? above : asShown(above)}”`} onClick={() => setTrail(trail.slice(0, -1))}>
-            <Chevron left />
-            <span>{above === "Atoms" ? above : asShown(above)}</span>
-          </button>
-        ) : null}
-        <h3 class="move-heading">{at === null ? heading : asShown(heading)}</h3>
-      </div>
       {folders === null ? (
         <Waiting />
       ) : folders.length === 0 ? (
@@ -180,14 +196,6 @@ export function MoveSheet({ atom, path, onClose }: { atom: AtomSeen; path: reado
           )}
         </List>
       )}
-      {failure !== null ? <p class="sheet-line failure" role="alert">{failure.text}</p> : null}
-      {at !== null && failure === null ? (
-        why === null ? (
-          <p class="sheet-line">{`Who can see it may change to who can see “${asShown(nameOf(at))}”, unless it is shared on its own.`}</p>
-        ) : why !== "" ? (
-          <p class="sheet-line">{why}</p>
-        ) : null
-      ) : null}
     </Sheet>
   );
 }
@@ -221,7 +229,7 @@ export function DeleteSheet({ atom, path, onClose }: { atom: AtomSeen; path: rea
   if (failure?.gone) return <GoneSheet text={failure.text} path={path} onClose={onClose} />;
   return (
     <Sheet title={`Delete “${name}”?`} shown cancel={failure?.final ? "OK" : "Cancel"} focus="cancel" primary={failure?.final ? undefined : { label: failure?.retry ? "Try again" : "Delete", danger: true, onClick: () => void del(), busy, disabled: below === null }} onClose={onClose}>
-      <p class="sheet-words">{words}</p>
+      {failure?.final ? null : <p class="sheet-words">{words}</p>}
       {failure !== null ? (
         <p class="sheet-line failure" role="alert">
           {failure.text}

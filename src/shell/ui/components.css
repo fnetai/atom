@@ -362,11 +362,15 @@
   max-height: calc(var(--seen-height, 100dvh) - var(--space-5));
   padding: var(--space-5) var(--space-5) max(var(--space-5), env(safe-area-inset-bottom));
   border-radius: var(--radius-large) var(--radius-large) 0 0;
-  background: var(--raised);
+  /* A sheet on the pane, its groups a step above it (MK12) */
+  background: var(--pane);
   box-shadow: var(--shadow);
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
+}
+.sheet .field-input {
+  background: var(--sheet-group);
 }
 /* What is between a sheet's title and its actions scrolls as one, and nothing in it is cut; they stay whole (MK12) */
 .sheet > :not(.sheet-body) {
@@ -381,6 +385,11 @@
 }
 .sheet-body > * {
   flex: none;
+}
+/* MK12: where one is (under the title) and the line about the action (above the actions) stay while the body scrolls */
+.sheet-head:empty,
+.sheet-note:empty {
+  display: none;
 }
 /* A sheet one walks in (Move to…): one size, so that its title and action stay under the thumb */
 .sheet.tall {
