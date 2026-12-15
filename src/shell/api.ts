@@ -5,6 +5,7 @@ export interface Answer<T = any> {
   ok: boolean;
   status: number;
   data: T | null;
+  aborted?: boolean;
 }
 
 let guard: string | null = null;
@@ -15,18 +16,22 @@ export function keepGuard(value: string | null): void {
 }
 
 /** A request of the API: JSON in, JSON out; what is no JSON is null. */
-export async function api<T = any>(path: string, { method = "GET", body }: { method?: string; body?: unknown } = {}): Promise<Answer<T>> {
+export async function api<T = any>(path: string, { method = "GET", body, signal }: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<Answer<T>> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers["content-type"] = "application/json";
   if (method !== "GET" && guard !== null) headers["x-atom-guard"] = guard;
   let answer: Response;
+  let text: string;
   try {
-    answer = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: "same-origin" });
-  } catch {
+    answer = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: "same-origin", signal });
+    text = await answer.text();
+  } catch (error) {
+    if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) {
+      return { ok: false, status: -1, data: null, aborted: true };
+    }
     // UX5, UX6: Atom could not be reached: said, never waited on without end.
     return { ok: false, status: 0, data: { error: "network.failed" } as T };
   }
-  const text = await answer.text();
   let data: T | null = null;
   try {
     data = text === "" ? null : (JSON.parse(text) as T);

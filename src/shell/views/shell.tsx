@@ -2,26 +2,48 @@
 // a phone shows one view at a time with the places in a bar at the bottom. The view shown is
 // the app that is open, else the place chosen.
 
+import { useLayoutEffect } from "preact/hooks";
 import mark from "../../../assets/atom-mark.svg";
 import { go as goTo } from "../address";
 import { signOut, start } from "../session";
-import { asking, me, opened, place, type PlaceId } from "../state";
+import { asking, chosenApp, finding, me, opened, openFind, place, type PlaceId } from "../state";
 import { Avatar, AtomsIcon, Button, HomeIcon, PersonIcon, SideBar, SitesIcon, TabBar, type Place } from "../ui/components";
 import { sideBar } from "../ui/layout";
 import { AppView } from "./app-view";
 import { Atoms } from "./atoms";
 import { Consent } from "./consent";
+import { Find } from "./find";
 import { Home } from "./home";
 import { SignIn } from "./sign-in";
 import { Sites } from "./sites";
 import { You } from "./you";
 import "./shell.css";
 
-const go = (to: PlaceId) => () => goTo(to === "atoms" ? { place: "atoms", id: null } : to === "sites" ? { place: "sites", id: null } : { place: to });
+const isMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+const go = (to: PlaceId) => () => {
+  if (to === "home") chosenApp.value = null;
+  goTo(to === "atoms" ? { place: "atoms", id: null } : to === "sites" ? { place: "sites", id: null } : { place: to });
+};
 
 export function Shell() {
+  const signedIn = me.value !== null;
+  // SC6: ⌘K on macOS, Ctrl+K elsewhere, opens the search box from anywhere in the shell.
+  useLayoutEffect(() => {
+    if (!signedIn) return;
+    const onKey = (event: KeyboardEvent) => {
+      const mac = isMac();
+      const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      if (!mod || event.altKey || event.shiftKey || event.key.toLowerCase() !== "k") return;
+      if (asking.value !== null) return;
+      event.preventDefault();
+      openFind();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [signedIn]);
   if (me.value === null) return <SignIn signedIn={start} />;
   const wide = sideBar.value;
+  const shortcut = isMac() ? "⌘K" : "Ctrl K";
   const places: Place[] = [
     { id: "home", label: "Home", icon: <HomeIcon />, current: place.value === "home" && opened.value === null, onClick: go("home") },
     { id: "atoms", label: "Atoms", icon: <AtomsIcon />, current: place.value === "atoms" || opened.value !== null, onClick: go("atoms") },
@@ -40,31 +62,36 @@ export function Shell() {
     ) : (
       <Home />
     );
+  const modal = asking.value !== null || finding.value;
   return (
-    <div class={wide ? "shell wide" : "shell narrow"}>
-      {wide ? (
-        <SideBar
-          brand={
-            <>
-              <img src={mark} alt="" />
-              Atom
-            </>
-          }
-          places={places}
-          foot={
-            <>
-              <Avatar name={me.value.name} />
-              <span class="who">{me.value.name}</span>
-              <Button kind="quiet" onClick={() => void signOut()}>
-                Sign out
-              </Button>
-            </>
-          }
-        />
-      ) : null}
-      <main class="main">{view}</main>
-      {wide ? null : <TabBar places={places} />}
+    <>
+      <div class={wide ? "shell wide" : "shell narrow"} inert={modal}>
+        {wide ? (
+          <SideBar
+            brand={
+              <>
+                <img src={mark} alt="" />
+                Atom
+              </>
+            }
+            search={{ label: "Search", shortcut, onClick: openFind }}
+            places={places}
+            foot={
+              <>
+                <Avatar name={me.value.name} />
+                <span class="who">{me.value.name}</span>
+                <Button kind="quiet" onClick={() => void signOut()}>
+                  Sign out
+                </Button>
+              </>
+            }
+          />
+        ) : null}
+        <main class="main">{view}</main>
+        {wide ? null : <TabBar places={places} />}
+      </div>
       {asking.value !== null ? <Consent {...asking.value} /> : null}
-    </div>
+      {finding.value ? <Find /> : null}
+    </>
   );
 }

@@ -8,7 +8,7 @@ import { api } from "./api";
 import { firstLevel, levels, mineOnly } from "./first-level";
 import { nameOf } from "./names";
 import { reopen } from "./opening";
-import { asking, inspecting, me, notice, opened, place, scrollTo, seeking, site, tries, way, type AtomSeen } from "./state";
+import { asking, chosenApp, finding, inspecting, me, notice, opened, place, scrollTo, seeking, site, tries, way, type AtomSeen } from "./state";
 import { LINK_GONE, said } from "./words";
 
 /** A view an address says. */
@@ -113,7 +113,9 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
   const first = now === 1 || !focus;
   seeking.value = false;
   asking.value = null;
+  finding.value = false;
   notice.value = null;
+  if (view?.place !== "home") chosenApp.value = null;
   if (step.app === undefined || opened.value?.app.id !== step.app) opened.value = null;
   if (view === null) {
     history.replaceState(null, "", "/");

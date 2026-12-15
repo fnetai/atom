@@ -1,0 +1,119 @@
+/* ⌘K search dialog (SC6, SC7): tokens only, rem only, 44 by 44 to touch (UX2, UX3, UX7). */
+
+.find-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  background: var(--scrim);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: max(var(--space-4), env(safe-area-inset-top)) max(var(--space-3), env(safe-area-inset-right)) max(var(--space-4), env(safe-area-inset-bottom)) max(var(--space-3), env(safe-area-inset-left));
+}
+@media (min-width: 43.75em) {
+  .find-scrim {
+    padding-top: var(--space-6);
+    padding-bottom: var(--space-6);
+  }
+}
+
+.find-box {
+  width: 100%;
+  max-width: var(--readable);
+  max-height: 100%;
+  background: var(--raised);
+  border-radius: var(--radius-large);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.find-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-2) var(--space-3) var(--space-3);
+  border-bottom: var(--hairline) solid var(--line);
+}
+.find-bar .button.quiet {
+  padding: 0 var(--space-2);
+}
+.find-field {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  background: var(--ground);
+  border-radius: var(--radius);
+  color: var(--soft);
+}
+.find-field > .icon {
+  position: absolute;
+  left: var(--space-3);
+  pointer-events: none;
+}
+.find-input {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--touch);
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--text-body);
+  padding: 0 var(--space-3) 0 calc(var(--space-3) + var(--space-5) + var(--space-2));
+}
+.find-input:focus {
+  outline: none;
+}
+.find-input:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+.find-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+}
+.find-field .icon-button {
+  color: var(--soft);
+}
+
+.find-box > .banner {
+  margin-bottom: var(--space-3);
+}
+
+.find-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.find-group + .find-group {
+  border-top: var(--hairline) solid var(--line);
+}
+.find-group-label {
+  margin: 0;
+  padding: var(--space-3) var(--space-4) var(--space-1);
+  font-size: var(--text-caption);
+  font-weight: 600;
+  color: var(--soft);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.find-results .list {
+  background: transparent;
+}
+.find-app-icon {
+  width: 1.375rem;
+  height: 1.375rem;
+  flex: none;
+  border-radius: var(--radius-small);
+}
+.find-hint {
+  flex: none;
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border-top: var(--hairline) solid var(--line);
+  font-size: var(--text-small);
+  color: var(--soft);
+}

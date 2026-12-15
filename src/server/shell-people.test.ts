@@ -50,7 +50,7 @@ interface Measured {
 }
 
 const MEASURE = (phone: boolean) => `(() => {
-  const shown = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && !el.closest("[hidden]"); };
+  const shown = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && !el.closest("[hidden], [inert]"); };
   const name = el => (el.getAttribute("aria-label") || el.labels?.[0]?.textContent || el.textContent || el.getAttribute("title") || "").trim();
   const out = { small: [], bodySmall: [], targets: [], overlaps: [], unnamed: [], sideways: false, controls: 0 };
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
@@ -64,7 +64,9 @@ const MEASURE = (phone: boolean) => `(() => {
   }
   const controls = [...document.querySelectorAll("button, a[href], input, select, textarea")].filter(shown);
   out.controls = controls.length;
-  const boxes = controls.map(el => ({ el, r: el.getBoundingClientRect() }));
+  // Also measure ARIA combobox options (role=option) for UX3 touch targets and overlaps (not Tab-stopped).
+  const touchables = [...controls, ...[...document.querySelectorAll('[role="option"]')].filter(shown)];
+  const boxes = touchables.map(el => ({ el, r: el.getBoundingClientRect() }));
   for (const { el, r } of boxes) {
     if (r.width < 43.5 || r.height < 43.5) out.targets.push(name(el).slice(0, 30) + " " + Math.round(r.width) + "x" + Math.round(r.height));
     if (!name(el)) out.unnamed.push(el.outerHTML.slice(0, 60));
@@ -210,6 +212,12 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
         expect(await press("hello.localhost")).toBe(true);
         expect(await until(`document.querySelector(".address-tree")`)).toBe(true);
         await check("site");
+        // ⌘K search box: opened via side bar on wide screens or top bar on phone.
+        expect(await page.evaluate<boolean>(`(() => { const b = document.querySelector(".side-search") || document.querySelector('.top-bar button[aria-label="Search"]'); if (!b) return false; b.click(); return true; })()`)).toBe(true);
+        expect(await until(`document.querySelector(".find-box")`)).toBe(true);
+        await check("find");
+        await page.evaluate(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))`);
+        expect(await until(`!document.querySelector(".find-box")`)).toBe(true);
         if (size.mobile) {
           expect(await press("You")).toBe(true);
           expect(await until(`document.querySelector(".you")`)).toBe(true);

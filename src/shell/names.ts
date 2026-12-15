@@ -13,16 +13,34 @@ export const MY_ATOMS = "My Atoms";
 /** The names of users, by their ids, as they come; a view that shows one is drawn again then. */
 const known = signal<Record<string, string>>({});
 const asking = new Set<string>();
+const userDirs = signal<string | null>(null);
+let gen = 0;
 let directories: Promise<string | null> | null = null;
 let mayGetUsers: Promise<boolean> | null = null;
 
 /** The id of `user.directories`, where the one signed in may get it. */
-const directoriesId = (): Promise<string | null> => (directories ??= api<{ id: string }>("/api/v1/urn/userdirs").then(got => (got.ok ? got.data!.id : null)));
+const directoriesId = (): Promise<string | null> => {
+  const now = gen;
+  return (directories ??= api<{ id: string }>("/api/v1/urn/userdirs").then(got => {
+    const id = got.ok ? got.data!.id : null;
+    if (gen === now) userDirs.value = id;
+    return id;
+  }));
+};
+
+/** The cached id of `user.directories` as a signal (null until resolved or if unreadable). */
+export function userDirectoriesId(): string | null {
+  if (directories === null) void directoriesId();
+  return userDirs.value;
+}
 
 /** The name of a user, asked once: its own, or what a removed or hidden one is called. */
 async function ask(user: string): Promise<void> {
+  const now = gen;
   const got = await api<{ name: string }>(`/api/v1/atoms/${encodeURIComponent(user)}`);
+  if (gen !== now) return;
   const name = got.ok ? got.data!.name : (await (mayGetUsers ??= api("/api/v1/urn/users").then(users => users.ok))) ? "Removed user" : "Someone else";
+  if (gen !== now) return;
   known.value = { ...known.value, [user]: name };
 }
 
@@ -32,7 +50,10 @@ const placing = new Set<string>();
 async function place(atom: AtomSeen): Promise<void> {
   if (placing.has(atom.id)) return;
   placing.add(atom.id);
-  const under = (await directoriesId()) !== null && atom.parent_id === (await directoriesId());
+  const now = gen;
+  const dirs = await directoriesId();
+  if (gen !== now) return;
+  const under = dirs !== null && atom.parent_id === dirs;
   placed.value = { ...placed.value, [atom.id]: under };
   if (under && !asking.has(atom.name)) {
     asking.add(atom.name);
@@ -67,8 +88,10 @@ export function nameOf(atom: AtomSeen, under?: boolean): string {
 
 /** Forgets what was asked for who was signed in. */
 export function forgetNames(): void {
+  gen++;
   known.value = {};
   placed.value = {};
+  userDirs.value = null;
   placing.clear();
   asking.clear();
   directories = null;

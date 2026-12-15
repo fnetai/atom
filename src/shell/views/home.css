@@ -37,6 +37,9 @@
   padding: var(--space-2);
   border-radius: var(--radius);
 }
+.app.chosen {
+  background: var(--selected);
+}
 .app img,
 .app .tile {
   width: 4rem;

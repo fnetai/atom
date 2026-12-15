@@ -27,6 +27,10 @@ textarea {
 button {
   cursor: pointer;
 }
+::placeholder {
+  color: var(--soft);
+  opacity: 1;
+}
 :focus-visible {
   outline: var(--focus-ring) solid var(--focus);
   outline-offset: var(--hairline);

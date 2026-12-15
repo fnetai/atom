@@ -14,8 +14,8 @@ summary: |
   place, an app or an atom by its name). Finding an atom by its name is new to the API and
   the kernel: `POST /api/v1/search` and `findAs`, over an index of names the store keeps
   (formats 4 to 6), outside the secret folders, and it shows only what the one who asks may see.
-  Rules SC1 to SC13: the request, the index of names and the kernel's `findAs` (SC8 to SC13),
-  the addresses (SC1 to SC3), and Sites (SC4, SC5) are built; ⌘K (SC6, SC7) is designed, not built. What waits for a person
+  Rules SC1 to SC13 are all built: the request, the index of names and the kernel's `findAs`
+  (SC8 to SC13), the addresses (SC1 to SC3), Sites (SC4, SC5), and ⌘K (SC6, SC7). What waits for a person
   is to be designed with the Flownet CLI, and is not here: only its direction is agreed.
 
 queries:
@@ -40,10 +40,15 @@ queries:
   - "Can I create or edit a site in Sites?"
   - "Does the shell frame sites?"
   - "Why does a site open in a new tab?"
+  - "How do I open ⌘K on a phone?"
+  - "Does ⌘K keep search history?"
+  - "Why does ⌘K not work inside an app?"
   # Words
   - "POST /api/v1/search"
   - "GET /api/v1/gateway/served"
   - "Ctrl+K"
+  - "Cmd+K"
+  - "⌘K"
   - "full-text search"
   - "findAs"
   - "command palette"
@@ -52,8 +57,10 @@ queries:
   - "/sites"
   - "/sites/<id>"
   - "src/shell/views/sites.tsx"
+  - "src/shell/views/find.tsx"
   - "Atom serves no site to you"
   - "This host serves nothing yet"
+  - "More matches exist — type a longer name to narrow it down."
 ---
 
 # The shell's screens
@@ -84,10 +91,8 @@ https://atom.example.com/atoms/<atom id>      Atoms, that atom chosen, its way d
 https://atom.example.com/sites                Sites
 https://atom.example.com/sites/<host id>      Sites, that host open
 
-⌘K  "quart"  →  Places   Atoms, Sites
-               Apps     —
-               Atoms    Quarterly report        atom.file    Atoms › Work › 2026
-                        Quarter plans           atom.folder  Atoms › Work
+⌘K  "quart"  →  Atoms    Quarterly Report    Document · My Atoms › Work › 2026
+                         Quarter Plans       Folder · My Atoms › Work
 ```
 
 ## What is decided, and why
@@ -122,8 +127,8 @@ https://atom.example.com/sites/<host id>      Sites, that host open
 
 | Rule | |
 | --- | --- |
-| SC6 | **⌘K opens one box, from anywhere in the shell.** ⌘K on macOS, Ctrl+K elsewhere, and the search button on the side and on an app's band, open the box over the view; Esc, or a click outside, closes it, and gives the focus back to where it was. Inside an app's frame the keys are the frame's (the browser gives them to it): the band's button opens the box there. The box is a dialog with a list the arrow keys move through and Enter opens, read aloud as one (`role="combobox"`, `role="listbox"`). |
-| SC7 | **The box finds places, apps and atoms.** As one types: the places (Home, Atoms, Sites) and the apps whose names hold what was typed, at once, from what the shell has; and the atoms that `POST /api/v1/search` finds, once typing has rested for 120 ms, with one search at most on its way: one begun before is stopped. Each atom shows its name, its type, and the names of the atoms above it. Enter on a place shows it; on an app, Home with the app; on an atom, `/atoms/<id>`. What was typed and what was found are kept nowhere, also not in the browser. |
+| SC6 | **⌘K opens one box, from anywhere in the shell.** ⌘K on macOS, Ctrl+K elsewhere, and the search button on the side, on a phone's top bar and on an app's band, open the box over the view; Esc, Cancel or a click outside closes it, and gives the focus back to where it was. Inside an app's frame the keys are the frame's (the browser gives them to it): the band's button opens the box there. The box is a dialog with a list the arrow keys move through and Enter opens, read aloud as one (`role="combobox"`, `role="listbox"`). |
+| SC7 | **The box finds places, apps and atoms.** As one types: the places (Home, My Atoms where the person has one, Atoms, Sites) and the apps whose names hold what was typed, at once, from what the shell has; and the atoms that `POST /api/v1/search` finds, once typing has rested for 120 ms, with one search at most on its way: one begun before is stopped. Each atom shows the sign of its kind (Folder or Document, UX10), its name (UX9, never an id), and the names of the atoms above it (starting at My Atoms for an atom in one's own directory). Enter on a place shows it; on an app, Home with the app focused; on an atom, `/atoms/<id>`. What was typed and what was found are kept nowhere, also not in the browser. |
 
 ### Search
 
@@ -165,11 +170,11 @@ https://atom.example.com/sites/<host id>      Sites, that host open
 | `open-questions.md` | search by name is decided here; search over what atoms hold stays open |
 | `contract/model.ts` | `findAs` |
 
-## How it is done, and what is to be
+## How it is done
 
 Built: the addresses in `src/shell/address.ts` (the address to the view and back, the
 history's steps; Atoms' first level in `first-level.ts`, UX9), Sites in `views/sites.tsx`
-with `sites.css`, the request in
+with `sites.css`, ⌘K in `views/find.tsx` with `find.css`, the request in
 `src/server/search/` (`routes.ts`, `find.ts`), and in `src/kernel/` `findAs` (with `from`, the
 asker's own directory, given by the server), the two indexes (a table that maps an atom's id to
 its row in the FTS5 table, since the atom table has no number of its own that lasts; FTS5
@@ -179,13 +184,11 @@ to `MATCH` as one quoted phrase (`"` doubled) and never to `LIKE`, the secret fo
 again once the seed is loaded (a new store has none when it is opened, A52), and the upgrades
 to formats 4, 5 and 6; `contract/model.ts` has `findAs`. Measured as the kernel is
 (`how-is-the-kernel-made.md`): a search on a million atoms, of which the one who asks may see
-one in ten. To come: ⌘K, the box `views/find.tsx`, with its stylesheet.
+one in ten.
 
-## Where it is tested, as far as it is built
+## Where it is tested
 
-The kernel's part (SC9 to SC13), the request (SC8, `src/server/search/`), the shell's
-addresses (SC1 to SC3, `src/shell/address.ts`) and Sites (SC4, SC5, `src/shell/views/sites.tsx`)
-are built; ⌘K (SC6, SC7) is to come.
+All thirteen rules (SC1 to SC13) are built and tested.
 
 | Rule | The test shows |
 | --- | --- |
@@ -200,10 +203,8 @@ are built; ⌘K (SC6, SC7) is to come.
 | SC3 | `src/server/shell-addresses.test.ts`: an address opened as the guest shows the way to sign in and keeps the address; signed in with the form, the view it says; signing out shows the way to sign in at `/`, and another who signs in next in the same tab is shown nothing of the way before: an atom of it they may not get, gone to without a reload, is not there to them. `src/server/shell-sites.test.ts`: `/sites/<id>` opened as the guest shows sign-in, keeps the address, and signing in shows that host; signing out from `/sites/<id>` forgets it for the next user in the same tab |
 | SC4 | `src/server/shell-sites.test.ts`, in a Chrome with no window: an administrator sees all hosts under `gateway` ordered by name (even when created out of order), loaded a page at a time (107 hosts total, 100 on the first page and Load more for the rest, H15); a user who may not get `gateway` (`404`) sees that Atom serves no site to them with no error banner and Sites still on the side; a user who may get one host and only list another (W7, no doc) sees only the one they may get |
 | SC5 | `src/server/shell-sites.test.ts`: an open host lists its addresses as a tree ordered by name (including a path container without `serves` holding a nested flow, and a Unicode segment), with what each says it serves (files, redirect, flow), what `GET /api/v1/gateway/served` answers now (live version, flow and access, or why nothing is served for unmatched version and withdrawn archive), and links to `http://<host>:<port><path>` opened in a new tab (`target="_blank"`, `noopener`), with no `<iframe>`; an empty host says it serves nothing yet |
-
-## Where the rest is to be tested
-
-The shell in a browser with no window, for ⌘K (SC6, SC7), as the addresses and Sites are.
+| SC6 | `src/server/shell-find.test.ts`, in a Chrome with no window: opens via platform shortcut (⌘K on macOS, Ctrl+K elsewhere; wrong modifier, Shift+modifier and signed-out screen do not open it) from Home and Sites, the side bar's search button, a phone's top bar search button (on Home, Atoms, Sites and You), and an app band's search button over an open app frame; dialog with `role="combobox"`, `aria-autocomplete="list"`, `aria-expanded="true"`, `role="listbox"`, `role="option"`, `aria-selected`, `aria-activedescendant`, and background shell marked `inert`; clicking inside does not close it; Esc, Cancel and clicking outside close the box and restore focus; arrow keys move through the list and Enter or click opens the chosen item |
+| SC7 | `src/server/shell-find.test.ts`: places (omitting My Atoms when `directory` is null) and apps match substrings immediately before 120 ms with zero search requests; Clear button clears the input; rapid typing debounces at 120 ms to one `POST /api/v1/search` request; typing while a slow search is in flight aborts the earlier request; Turkish i folding (`işık` finds `Işık Ölçümleri`); atom results show kind icon and word (`Folder` for folders and singleton seed roots, `Document` for documents, never raw type), ancestor way starting at My Atoms (never user id), and another user's directory by user name; `more: true` shows the footer hint outside the listbox; Enter opens a place (`/sites`, My Atoms), an app (Home with the app focused, also on repeat selection while already on Home), or an atom (`/atoms/<id>`); offline shows a single failure banner with Try again that recovers online; nothing is kept in browser storage, URL, or input on reopen |
 
 ## Related
 
