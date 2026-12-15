@@ -2,13 +2,14 @@
 
 import { me, openFind } from "../state";
 import { signOut } from "../session";
-import { Avatar, Button, TopBar } from "../ui/components";
+import { Avatar, Button, LiveBanner, TopBar } from "../ui/components";
 import "./you.css";
 
 export function You() {
   return (
     <>
       <TopBar title="You" search={openFind} />
+      <LiveBanner />
       <div class="you">
         <Avatar name={me.value?.name} />
         <p class="you-name">{me.value?.name}</p>

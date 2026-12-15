@@ -1,0 +1,568 @@
+// LV1 to LV4, LV6, LV7, LV8 (the-live-updates.md): the shell's single WebSocket client on
+// `GET /api/v1/watch`, reactive watched-set updates, per-resource refresh coalescing with a 250 ms
+// minimum gap, exponential backoff with jitter, 30-second hidden-tab pause, 30-second silent
+// disconnect grace period, and focus recovery when a focused row disappears.
+
+import { effect, signal } from "@preact/signals";
+import type { RefObject } from "preact";
+import { useLayoutEffect, useRef } from "preact/hooks";
+import { api, currentGuard } from "./api";
+import { Coalescer, MIN_REFRESH_GAP_MS, nextSurvivingId, sameAtom } from "./coalesce";
+import { asking, gatewayId, me, opened, place, site, way } from "./state";
+
+export { Coalescer, nextSurvivingId, sameAtom };
+
+export interface WatchPayload {
+  atoms?: string[];
+  subtrees?: string[];
+  roots?: boolean;
+  apps?: boolean;
+}
+
+export type LiveNotice =
+  | { kind: "changed"; atoms?: string[]; subtrees?: string[]; roots?: boolean; apps?: boolean }
+  | { kind: "reset" };
+
+/** LV8: true when a visible tab has been disconnected past 30 seconds or stopped permanently (4400/4403/1009). */
+export const livePaused = signal(false);
+
+const BACKOFF_MS = [1000, 2000, 4000, 8000, 16000, 30000] as const;
+const HIDDEN_CLOSE_MS = 30_000;
+const PAUSED_BANNER_MS = 30_000;
+const MAX_ATOMS = 32;
+const MAX_SUBTREES = 4;
+
+const coalescer = new Coalescer();
+const listeners = new Set<(notice: LiveNotice) => void>();
+
+/** Subscribes to incoming live invalidation notices (`changed` and `reset`). */
+export function onLiveNotice(listener: (notice: LiveNotice) => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+/** Schedules a coalesced passive refresh for `key` (at most 1 in flight, >= 250 ms gap, LV6). */
+export function scheduleRefresh(key: string, run: () => Promise<void>): void {
+  coalescer.schedule(key, run, MIN_REFRESH_GAP_MS);
+}
+
+/** Computes the current watched set from shell signals (LV3, LV6, LV7). */
+export function computeWatch(): WatchPayload {
+  const atoms: string[] = [];
+  const subtrees: string[] = [];
+  let roots = false;
+  let apps = false;
+
+  const addAtom = (id: string | null | undefined) => {
+    if (!id || atoms.includes(id)) return;
+    atoms.push(id);
+  };
+
+  const open = opened.value;
+  const ask = asking.value;
+  const view = place.value;
+
+  if (open !== null) {
+    for (const a of way.value) addAtom(a.id);
+    addAtom(open.atom.id);
+    apps = true;
+  } else if (view === "home") {
+    apps = true;
+    addAtom(me.value?.directory);
+  } else if (view === "atoms") {
+    roots = true;
+    for (const a of way.value) addAtom(a.id);
+    if (way.value.length > 0) apps = true;
+  } else if (view === "sites") {
+    if (gatewayId.value !== null) addAtom(gatewayId.value);
+    else roots = true;
+    if (site.value !== null) subtrees.push(site.value.id);
+  }
+
+  if (ask !== null) {
+    addAtom(ask.parent?.id);
+    addAtom(ask.atom.id);
+    apps = true;
+  }
+
+  const trimmedAtoms = atoms.length > MAX_ATOMS ? atoms.slice(atoms.length - MAX_ATOMS) : atoms;
+  const trimmedSubtrees = subtrees.length > MAX_SUBTREES ? subtrees.slice(0, MAX_SUBTREES) : subtrees;
+
+  const payload: WatchPayload = {};
+  if (trimmedAtoms.length > 0) payload.atoms = trimmedAtoms;
+  if (trimmedSubtrees.length > 0) payload.subtrees = trimmedSubtrees;
+  if (roots) payload.roots = true;
+  if (apps) payload.apps = true;
+  return payload;
+}
+
+function watchSignature(w: WatchPayload): string {
+  const a = w.atoms ? [...w.atoms].sort().join(",") : "";
+  const s = w.subtrees ? [...w.subtrees].sort().join(",") : "";
+  return `${a}|${s}|${w.roots ? 1 : 0}|${w.apps ? 1 : 0}`;
+}
+
+let active = false;
+let gen = 0;
+let currentWs: WebSocket | null = null;
+let firstFrameSent = false;
+let lastSentSig = "";
+let lastCursor: string | null = null;
+let backoffIndex = 0;
+let permanentStop = false;
+let checkingAuth = false;
+let authAbort: AbortController | null = null;
+let disconnectedAt: number | null = null;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let hiddenTimer: ReturnType<typeof setTimeout> | null = null;
+let pausedTimer: ReturnType<typeof setTimeout> | null = null;
+let disposeWatchEffect: (() => void) | null = null;
+let onRemoteSignOut: (() => void) | null = null;
+let latestWatch: WatchPayload = {};
+let latestSig = "";
+
+function clearTimers(): void {
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  if (hiddenTimer !== null) {
+    clearTimeout(hiddenTimer);
+    hiddenTimer = null;
+  }
+  if (pausedTimer !== null) {
+    clearTimeout(pausedTimer);
+    pausedTimer = null;
+  }
+}
+
+function closeSocket(code = 1000): void {
+  const ws = currentWs;
+  currentWs = null;
+  firstFrameSent = false;
+  lastSentSig = "";
+  if (ws !== null) {
+    try {
+      ws.close(code);
+    } catch {
+      // Ignore already-closed socket errors.
+    }
+  }
+}
+
+function armPausedBannerTimer(): void {
+  if (!active || livePaused.value || pausedTimer !== null || disconnectedAt === null) return;
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+  const remaining = Math.max(0, PAUSED_BANNER_MS - (Date.now() - disconnectedAt));
+  pausedTimer = setTimeout(() => {
+    pausedTimer = null;
+    if (!active || currentWs !== null && currentWs.readyState === WebSocket.OPEN) return;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    if (disconnectedAt !== null || permanentStop) livePaused.value = true;
+  }, remaining);
+}
+
+function scheduleReconnect(): void {
+  if (!active || permanentStop || reconnectTimer !== null) return;
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+  const base = BACKOFF_MS[Math.min(backoffIndex, BACKOFF_MS.length - 1)]!;
+  backoffIndex++;
+  // LV8: exponential backoff with ±25% jitter (1s, 2s, 4s, 8s, 16s, capped at 30s).
+  const delay = Math.round(base * (0.75 + Math.random() * 0.5));
+  const myGen = gen;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    if (gen !== myGen || !active) return;
+    connect();
+  }, delay);
+}
+
+function handleTransientDisconnect(): void {
+  if (!active || permanentStop) return;
+  if (disconnectedAt === null) disconnectedAt = Date.now();
+  armPausedBannerTimer();
+  scheduleReconnect();
+}
+
+function connect(): void {
+  if (!active || permanentStop || checkingAuth || currentWs !== null) return;
+  if (me.value === null || currentGuard() === null) return;
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+  if (typeof WebSocket === "undefined") return;
+
+  const myGen = gen;
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const url = `${proto}//${location.host}/api/v1/watch`;
+
+  let ws: WebSocket;
+  try {
+    ws = new WebSocket(url);
+  } catch {
+    handleTransientDisconnect();
+    return;
+  }
+  currentWs = ws;
+  firstFrameSent = false;
+  lastSentSig = "";
+
+  ws.onopen = () => {
+    if (gen !== myGen || currentWs !== ws || !active) {
+      try {
+        ws.close(1000);
+      } catch {
+        // Ignore.
+      }
+      return;
+    }
+    const guard = currentGuard();
+    if (guard === null) {
+      closeSocket(1000);
+      return;
+    }
+    const frame: Record<string, unknown> = { guard, watch: latestWatch };
+    if (lastCursor !== null) frame.after = lastCursor;
+    try {
+      ws.send(JSON.stringify(frame));
+      firstFrameSent = true;
+      lastSentSig = latestSig;
+    } catch {
+      closeSocket(1000);
+      handleTransientDisconnect();
+    }
+  };
+
+  ws.onmessage = event => {
+    if (gen !== myGen || currentWs !== ws || !active) return;
+    if (typeof event.data !== "string") return;
+    let msg: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(event.data);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+      msg = parsed as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    const kind = msg.kind;
+    if (kind !== "ready" && kind !== "changed" && kind !== "reset") return;
+    if (typeof msg.cursor === "string") lastCursor = msg.cursor;
+    // LV8: reset backoff and clear paused banner only once ready/changed/reset is received.
+    backoffIndex = 0;
+    disconnectedAt = null;
+    if (pausedTimer !== null) {
+      clearTimeout(pausedTimer);
+      pausedTimer = null;
+    }
+    livePaused.value = false;
+
+    if (kind === "changed") {
+      const notice: LiveNotice = {
+        kind: "changed",
+        ...(Array.isArray(msg.atoms) ? { atoms: msg.atoms as string[] } : {}),
+        ...(Array.isArray(msg.subtrees) ? { subtrees: msg.subtrees as string[] } : {}),
+        ...(msg.roots === true ? { roots: true } : {}),
+        ...(msg.apps === true ? { apps: true } : {}),
+      };
+      for (const listener of [...listeners]) listener(notice);
+    } else if (kind === "reset") {
+      const notice: LiveNotice = { kind: "reset" };
+      for (const listener of [...listeners]) listener(notice);
+    }
+  };
+
+  ws.onclose = event => {
+    if (gen !== myGen || currentWs !== ws) return;
+    currentWs = null;
+    firstFrameSent = false;
+    lastSentSig = "";
+    if (!active) return;
+
+    const code = event.code;
+    // LV7, LV8: 4401 means the session ended — sign out immediately and never reconnect.
+    if (code === 4401) {
+      const signOutCb = onRemoteSignOut;
+      stopLive();
+      signOutCb?.();
+      return;
+    }
+    // LV8: protocol/guard/oversize errors stop permanently and show the calm paused banner.
+    if (code === 4400 || code === 4403 || code === 1009) {
+      permanentStop = true;
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      livePaused.value = true;
+      return;
+    }
+    // LV8: browsers report HTTP 401 upgrade refusal as 1006 — check /api/v1/me passively first.
+    if (code === 1006) {
+      // Start the 30-second visible-disconnect timer immediately so a blackholed /api/v1/me never delays LIVE_PAUSED.
+      if (disconnectedAt === null && (typeof document === "undefined" || document.visibilityState === "visible")) {
+        disconnectedAt = Date.now();
+        armPausedBannerTimer();
+      }
+      checkingAuth = true;
+      authAbort?.abort();
+      const ctrl = new AbortController();
+      authAbort = ctrl;
+      const expectedUser = me.value?.id ?? null;
+      void api<{ guest?: boolean; user?: { id?: string } }>("/api/v1/me", { passive: true, signal: ctrl.signal })
+        .then(res => {
+          if (gen !== myGen || !active || ctrl.signal.aborted) return;
+          checkingAuth = false;
+          authAbort = null;
+          if (
+            res.status === 401 ||
+            (res.ok && res.data?.guest === true) ||
+            (res.ok && res.data?.user?.id !== undefined && expectedUser !== null && res.data.user.id !== expectedUser)
+          ) {
+            const signOutCb = onRemoteSignOut;
+            stopLive();
+            signOutCb?.();
+            return;
+          }
+          handleTransientDisconnect();
+        })
+        .catch(() => {
+          if (gen !== myGen || !active || ctrl.signal.aborted) return;
+          checkingAuth = false;
+          authAbort = null;
+          handleTransientDisconnect();
+        });
+      return;
+    }
+    handleTransientDisconnect();
+  };
+}
+
+function abortAuthCheck(): void {
+  if (authAbort !== null) {
+    authAbort.abort();
+    authAbort = null;
+  }
+  checkingAuth = false;
+}
+
+function onOnline(): void {
+  if (!active || permanentStop) return;
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+  abortAuthCheck();
+  if (currentWs !== null) return;
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  connect();
+}
+
+function onVisibilityChange(): void {
+  if (!active) return;
+  if (document.visibilityState === "hidden") {
+    if (pausedTimer !== null) {
+      clearTimeout(pausedTimer);
+      pausedTimer = null;
+    }
+    // LV8: the 30-second disconnect grace applies only while the tab is visible; reset so returning never flashes LIVE_PAUSED.
+    disconnectedAt = null;
+    if (hiddenTimer === null) {
+      const myGen = gen;
+      hiddenTimer = setTimeout(() => {
+        hiddenTimer = null;
+        if (gen !== myGen || !active || document.visibilityState !== "hidden") return;
+        // LV8: close socket and cancel pending reconnect after 30 s hidden; keep lastCursor for return.
+        abortAuthCheck();
+        if (reconnectTimer !== null) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        closeSocket(1000);
+      }, HIDDEN_CLOSE_MS);
+    }
+    return;
+  }
+  // Tab became visible again.
+  if (hiddenTimer !== null) {
+    clearTimeout(hiddenTimer);
+    hiddenTimer = null;
+  }
+  if (permanentStop) return;
+  abortAuthCheck();
+  if (currentWs === null) {
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    connect();
+  }
+}
+
+/** Starts live updates for the signed-in user (LV1 to LV4, LV8). Safe to call again on re-sign-in. */
+export function startLive(remoteSignOut: () => void): void {
+  if (me.value === null || currentGuard() === null) return;
+  if (active) return;
+  gen++;
+  active = true;
+  permanentStop = false;
+  backoffIndex = 0;
+  disconnectedAt = null;
+  lastCursor = null;
+  livePaused.value = false;
+  onRemoteSignOut = remoteSignOut;
+
+  if (typeof window !== "undefined") {
+    window.addEventListener("online", onOnline);
+  }
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  }
+
+  disposeWatchEffect = effect(() => {
+    const next = computeWatch();
+    const sig = watchSignature(next);
+    latestWatch = next;
+    latestSig = sig;
+    if (!active || currentWs === null || currentWs.readyState !== WebSocket.OPEN || !firstFrameSent) return;
+    if (sig === lastSentSig) return;
+    try {
+      currentWs.send(JSON.stringify({ watch: next }));
+      lastSentSig = sig;
+    } catch {
+      // Close handler will reconnect.
+    }
+  });
+
+  if (typeof document === "undefined" || document.visibilityState !== "hidden") {
+    connect();
+  }
+}
+
+/** Stops live updates, closes any socket cleanly, and forgets cursors and timers (LV8, SC3). */
+export function stopLive(): void {
+  gen++;
+  active = false;
+  onRemoteSignOut = null;
+  if (disposeWatchEffect !== null) {
+    disposeWatchEffect();
+    disposeWatchEffect = null;
+  }
+  if (typeof window !== "undefined") {
+    window.removeEventListener("online", onOnline);
+  }
+  if (typeof document !== "undefined") {
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+  }
+  clearTimers();
+  abortAuthCheck();
+  closeSocket(1000);
+  coalescer.clear();
+  lastCursor = null;
+  backoffIndex = 0;
+  permanentStop = false;
+  disconnectedAt = null;
+  latestWatch = {};
+  latestSig = "";
+  livePaused.value = false;
+}
+
+/** LV8: "Try again" on the paused info banner — clears permanent stop, aborts any hung socket/check, and reconnects immediately. */
+export function retryLive(): void {
+  if (!active || me.value === null || currentGuard() === null) return;
+  permanentStop = false;
+  backoffIndex = 0;
+  abortAuthCheck();
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  if (currentWs !== null && currentWs.readyState !== WebSocket.OPEN) {
+    closeSocket(1000);
+  }
+  if (currentWs === null) connect();
+}
+
+/** Focuses the current view's title heading cleanly without jumping scroll (UX4, LV6, LV7). */
+export function focusViewTitle(): void {
+  setTimeout(() => {
+    document.querySelector<HTMLElement>(".main .home-title, .main .top-bar-title")?.focus({ preventScroll: true });
+  });
+}
+
+/**
+ * LV6: keeps keyboard focus off `document.body` when a focused `[data-live-id]` control inside
+ * `containerRef` disappears on a live refresh: moves focus to the next surviving row, else the
+ * previous surviving row, else calls `fallback` (parent's chosen row or view's title).
+ */
+export function useListFocus(containerRef: RefObject<HTMLElement | null>, ids: readonly string[], fallback: () => void = focusViewTitle): void {
+  const prevIds = useRef<readonly string[]>(ids);
+  const focusedId = useRef<string | null>(null);
+  const fallbackRef = useRef(fallback);
+  fallbackRef.current = fallback;
+
+  // Capture currently focused `[data-live-id]` synchronously during render (before Preact removes
+  // detached rows from the DOM), so focus recovery works even when focus arrived programmatically
+  // or without a preceding focusin event.
+  const el = containerRef.current;
+  if (el !== null && typeof document !== "undefined") {
+    const active = document.activeElement as HTMLElement | null;
+    const liveEl = active?.closest<HTMLElement>("[data-live-id]") ?? null;
+    if (liveEl !== null && el.contains(liveEl)) {
+      focusedId.current = liveEl.dataset.liveId ?? null;
+    } else if (active !== null && active !== document.body && active.isConnected && !el.contains(active)) {
+      focusedId.current = null;
+    }
+  }
+
+  useLayoutEffect(() => {
+    const node = containerRef.current;
+    if (!node) return;
+    const onFocusIn = (event: FocusEvent) => {
+      const target = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-live-id]");
+      focusedId.current = target && node.contains(target) ? (target.dataset.liveId ?? null) : null;
+    };
+    const onFocusOut = (event: FocusEvent) => {
+      const target = event.target as HTMLElement | null;
+      const next = event.relatedTarget as Node | null;
+      if (next !== null) {
+        if (!node.contains(next)) focusedId.current = null;
+        return;
+      }
+      // Chromium dispatches focusout(relatedTarget=null) when a focused node is removed from the DOM;
+      // defer clearing to a microtask so removal recovery runs first and sees `focusedId`.
+      queueMicrotask(() => {
+        if (target !== null && target.isConnected && !node.contains(document.activeElement)) {
+          focusedId.current = null;
+        }
+      });
+    };
+    node.addEventListener("focusin", onFocusIn);
+    node.addEventListener("focusout", onFocusOut);
+    return () => {
+      node.removeEventListener("focusin", onFocusIn);
+      node.removeEventListener("focusout", onFocusOut);
+    };
+  }, [containerRef.current]);
+
+  const sig = ids.join("\0");
+  useLayoutEffect(() => {
+    const lost = focusedId.current;
+    const before = prevIds.current;
+    prevIds.current = ids;
+    if (lost === null || ids.includes(lost)) return;
+    const active = document.activeElement;
+    if (active !== null && active !== document.body && active.isConnected && !containerRef.current?.contains(active)) {
+      focusedId.current = null;
+      return;
+    }
+    const nextId = nextSurvivingId(lost, before, ids);
+    if (nextId !== null) {
+      const target = containerRef.current?.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(nextId)}"]`);
+      if (target) {
+        focusedId.current = nextId;
+        target.focus({ preventScroll: true });
+        return;
+      }
+    }
+    focusedId.current = null;
+    fallbackRef.current();
+  }, [sig]);
+}

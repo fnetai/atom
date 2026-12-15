@@ -8,6 +8,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { go } from "../address";
 import { api } from "../api";
 import { DIRECTORY, isFolder } from "../kinds";
+import { focusViewTitle } from "../live";
 import { MY_ATOMS, nameOf, userDirectoriesId } from "../names";
 import { apps, chosenApp, closeFind, focusApp, me, type App } from "../state";
 import { AppIcon, AtomsIcon, Banner, Button, CloseIcon, Empty, FolderIcon, HomeIcon, IconButton, Row, SearchIcon, Section, SitesIcon, Waiting } from "../ui/components";
@@ -67,6 +68,8 @@ function atomWay(atom: SearchAtom, userDirs: string | null): string {
 export function Find() {
   const [query, setQuery] = useState("");
   const [attempt, setAttempt] = useState(0);
+  // LV6: freeze the apps list while ⌘K is open so live updates never shift items under the cursor.
+  const [frozenApps, setFrozenApps] = useState<App[] | null>(() => apps.value);
   const [foundAtoms, setFoundAtoms] = useState<SearchAtom[]>([]);
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -97,9 +100,11 @@ export function Find() {
     return () => {
       window.removeEventListener("keydown", onKey);
       const before = beforeRef.current;
-      if (!navigatedRef.current && before !== null) {
+      if (!navigatedRef.current) {
         setTimeout(() => {
-          if (!navigatedRef.current && before.isConnected) before.focus();
+          if (navigatedRef.current) return;
+          if (before !== null && before.isConnected) before.focus();
+          else focusViewTitle();
         });
       }
     };
@@ -107,12 +112,15 @@ export function Find() {
 
   // Ensure apps are loaded if the user opened ⌘K before visiting Home.
   useEffect(() => {
-    if (apps.value !== null) return;
+    if (frozenApps !== null) return;
     const who = me.value?.id ?? null;
     let gone = false;
     void api<{ apps: App[] }>("/api/v1/apps").then(listed => {
       if (gone || me.value === null || me.value.id !== who) return;
-      if (listed.ok && listed.data) apps.value = listed.data.apps;
+      if (listed.ok && listed.data) {
+        apps.value = listed.data.apps;
+        setFrozenApps(listed.data.apps);
+      }
     });
     return () => {
       gone = true;
@@ -172,7 +180,7 @@ export function Find() {
 
   const folded = foldLocal(trimmed);
   const myDir = me.value?.directory ?? null;
-  const knownApps = apps.value ?? [];
+  const knownApps = frozenApps ?? [];
   const userDirs = foundAtoms.some(atom => atom.path.length > 1) ? userDirectoriesId() : null;
 
   // Build flat ordered list across Places, Apps, and Atoms directly in render so `nameOf` signals re-render when resolved.

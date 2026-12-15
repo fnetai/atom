@@ -4,13 +4,17 @@
 // link to open the site in another tab (never framed).
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { again, go, up } from "../address";
+import { addressOf, again, go, stepUpFromGone, syncDocumentTitle, up } from "../address";
 import { api } from "../api";
-import { notice, openFind, scrollTo, seeking, site, type AtomSeen } from "../state";
-import { AlertIcon, Banner, Button, Empty, EmptyView, ExternalIcon, List, Row, TopBar, Waiting } from "../ui/components";
+import { focusViewTitle, onLiveNotice, sameAtom, scheduleRefresh, useListFocus } from "../live";
+import { gatewayId, me, notice, openFind, scrollTo, seeking, site, type AtomSeen } from "../state";
+import { AlertIcon, Banner, Button, Empty, EmptyView, ExternalIcon, List, LiveBanner, Row, TopBar, Waiting } from "../ui/components";
 import { columns, sideBar } from "../ui/layout";
-import { said } from "../words";
+import { said, VIEW_GONE } from "../words";
 import "./sites.css";
+
+/** LV6: paginated lists re-read up to the pages already loaded, capped at 5 pages. */
+const MAX_REFRESH_PAGES = 5;
 
 interface SiteAtom extends AtomSeen {
   parent_id?: string | null;
@@ -213,7 +217,7 @@ function servingNodes(node: AddressNode, out: AddressNode[] = []): AddressNode[]
 }
 
 /** Asks `GET /api/v1/gateway/served` for each node, with bounded concurrency. */
-async function askServed(hostName: string, nodes: AddressNode[], existing: Map<string, ServedState>): Promise<{ served: Map<string, ServedState>; offline: boolean }> {
+async function askServed(hostName: string, nodes: AddressNode[], existing: Map<string, ServedState>, passive = false): Promise<{ served: Map<string, ServedState>; offline: boolean }> {
   const next = new Map(existing);
   const pending = nodes.filter(node => !next.has(node.atom.id));
   let offline = false;
@@ -223,8 +227,11 @@ async function askServed(hostName: string, nodes: AddressNode[], existing: Map<s
     const results = await Promise.all(
       slice.map(async node => {
         const at = `${hostName}${node.encodedPath}`;
-        const answer = await api<ServedInfo>(`/api/v1/gateway/served?at=${encodeURIComponent(at)}`);
-        if (answer.status === 0) return { id: node.atom.id, state: { kind: "offline" } as ServedState };
+        const answer = await api<ServedInfo>(`/api/v1/gateway/served?at=${encodeURIComponent(at)}`, passive ? { passive: true } : {});
+        // LV6: on passive refreshes, treat network/5xx/429/401 as transient so existing good `served` summaries stay intact.
+        if (answer.status === 0 || (passive && (answer.status >= 500 || answer.status === 429 || answer.status === 401))) {
+          return { id: node.atom.id, state: { kind: "offline" } as ServedState };
+        }
         if (answer.ok && answer.data !== null) {
           if (answer.data.address?.id !== node.atom.id) return { id: node.atom.id, state: { kind: "invalid" } as ServedState };
           return { id: node.atom.id, state: { kind: "answered", data: answer.data } as ServedState };
@@ -248,13 +255,14 @@ async function askServed(hostName: string, nodes: AddressNode[], existing: Map<s
 function useHosts(): { state: HostsState; loadMore: () => void; reload: () => void } {
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<HostsState>({ status: "loading" });
+  const pagesRef = useRef(1);
 
-  const fetchReadablePage = useCallback(async (gatewayId: string, startAfter: string | null): Promise<{ hosts: AtomSeen[]; next: string | null } | { failed: string; offline: boolean } | { empty: true }> => {
+  const fetchReadablePage = useCallback(async (gid: string, startAfter: string | null, passive = false): Promise<{ hosts: AtomSeen[]; next: string | null } | { failed: string; offline: boolean } | { empty: true }> => {
     let cursor = startAfter;
     // If a page contains only list-only atoms (W7, no doc) and more pages exist, step forward until readable hosts or end.
     for (let steps = 0; steps < 20; steps++) {
       const query = cursor === null ? "" : `?after=${encodeURIComponent(cursor)}`;
-      const answer = await api<{ atoms: AtomSeen[]; next: string | null }>(`/api/v1/atoms/${encodeURIComponent(gatewayId)}/children${query}`);
+      const answer = await api<{ atoms: AtomSeen[]; next: string | null }>(`/api/v1/atoms/${encodeURIComponent(gid)}/children${query}`, passive ? { passive: true } : {});
       if (answer.status === 0) return { failed: said("network.failed"), offline: true };
       if (answer.status === 403 || answer.status === 404) return { empty: true };
       if (!answer.ok || answer.data === null) return { failed: said((answer.data as { error?: string } | null)?.error), offline: false };
@@ -268,6 +276,7 @@ function useHosts(): { state: HostsState; loadMore: () => void; reload: () => vo
 
   useEffect(() => {
     let gone = false;
+    pagesRef.current = 1;
     setState({ status: "loading" });
     void (async () => {
       const root = await api<AtomSeen>("/api/v1/urn/gateway");
@@ -277,6 +286,7 @@ function useHosts(): { state: HostsState; loadMore: () => void; reload: () => vo
         return;
       }
       if (root.status === 404) {
+        gatewayId.value = null;
         setState({ status: "ready", gatewayId: null, hosts: [], next: null, loadingMore: false, moreError: null });
         return;
       }
@@ -284,6 +294,7 @@ function useHosts(): { state: HostsState; loadMore: () => void; reload: () => vo
         setState({ status: "failed", message: said((root.data as { error?: string } | null)?.error), offline: false });
         return;
       }
+      gatewayId.value = root.data.id;
       const page = await fetchReadablePage(root.data.id, null);
       if (gone) return;
       if ("empty" in page) {
@@ -294,20 +305,67 @@ function useHosts(): { state: HostsState; loadMore: () => void; reload: () => vo
         setState({ status: "ready", gatewayId: root.data.id, hosts: page.hosts, next: page.next, loadingMore: false, moreError: null });
       }
     })();
+
+    // LV6, LV7: passively refresh up to loaded pages (capped at 5) without flashing Waiting or wiping on failure.
+    let pendingReset = false;
+    const unsub = onLiveNotice(ev => {
+      const gid = gatewayId.value;
+      const isReset = ev.kind === "reset";
+      const hit = isReset || (gid !== null ? (ev.atoms?.includes(gid) ?? false) : Boolean(ev.roots));
+      if (!hit) return;
+      if (isReset) pendingReset = true;
+      scheduleRefresh("sites:hosts", async () => {
+        const recheckRoot = pendingReset;
+        pendingReset = false;
+        if (gone) return;
+        let targetGid = gatewayId.value;
+        if (targetGid === null || recheckRoot) {
+          const root = await api<AtomSeen>("/api/v1/urn/gateway", { passive: true });
+          if (gone || root.status === 0 || root.status >= 500 || root.status === 429 || root.status === 401) return;
+          if (root.status === 404) {
+            gatewayId.value = null;
+            setState({ status: "ready", gatewayId: null, hosts: [], next: null, loadingMore: false, moreError: null });
+            return;
+          }
+          if (!root.ok || root.data === null) return;
+          targetGid = root.data.id;
+          gatewayId.value = targetGid;
+        }
+        const pages = Math.min(Math.max(1, pagesRef.current), MAX_REFRESH_PAGES);
+        const collected: AtomSeen[] = [];
+        let cursor: string | null = null;
+        for (let p = 0; p < pages; p++) {
+          const res = await fetchReadablePage(targetGid, cursor, true);
+          if (gone) return;
+          if ("failed" in res) return;
+          if ("empty" in res) {
+            setState({ status: "ready", gatewayId: targetGid, hosts: [], next: null, loadingMore: false, moreError: null });
+            return;
+          }
+          collected.push(...res.hosts);
+          cursor = res.next;
+          if (cursor === null) break;
+        }
+        setState({ status: "ready", gatewayId: targetGid, hosts: collected, next: cursor, loadingMore: false, moreError: null });
+      });
+    });
+
     return () => {
       gone = true;
+      unsub();
     };
   }, [attempt, fetchReadablePage]);
 
   const loadMore = useCallback(() => {
     if (state.status !== "ready" || state.gatewayId === null || state.next === null || state.loadingMore) return;
-    const { gatewayId, next } = state;
+    const { gatewayId: gid, next } = state;
     setState(current => (current.status === "ready" ? { ...current, loadingMore: true, moreError: null } : current));
-    void fetchReadablePage(gatewayId, next).then(page => {
+    void fetchReadablePage(gid, next).then(page => {
       setState(current => {
-        if (current.status !== "ready" || current.gatewayId !== gatewayId) return current;
+        if (current.status !== "ready" || current.gatewayId !== gid) return current;
         if ("empty" in page) return { ...current, next: null, loadingMore: false };
         if ("failed" in page) return { ...current, loadingMore: false, moreError: page.failed };
+        pagesRef.current = Math.min(MAX_REFRESH_PAGES, pagesRef.current + 1);
         return { ...current, hosts: [...current.hosts, ...page.hosts], next: page.next, loadingMore: false, moreError: null };
       });
     });
@@ -324,26 +382,32 @@ function useHostTree(host: SiteAtom): { state: TreeState; loadMore: () => void; 
   const [collected, setCollected] = useState<SiteAtom[]>([]);
   const activeHost = useRef(host.id);
   activeHost.current = host.id;
+  const hostRef = useRef(host);
+  hostRef.current = host;
+  const pagesRef = useRef(1);
 
   useEffect(() => {
     let gone = false;
+    pagesRef.current = 1;
     setState({ status: "loading" });
     setCollected([]);
+    const who = me.value?.id ?? null;
     void (async () => {
-      const answer = await api<{ atoms: SiteAtom[]; next: string | null }>(`/api/v1/atoms/${encodeURIComponent(host.id)}/subtree`);
+      const currentHost = hostRef.current;
+      const answer = await api<{ atoms: SiteAtom[]; next: string | null }>(`/api/v1/atoms/${encodeURIComponent(currentHost.id)}/subtree`);
       if (gone) return;
       if (answer.status === 0) {
         setState({ status: "failed", message: said("network.failed"), offline: true });
         return;
       }
       // If user may get the host but not list below it, still show the host itself.
-      const atoms = answer.ok && answer.data !== null ? answer.data.atoms : answer.status === 403 ? [host] : null;
+      const atoms = answer.ok && answer.data !== null ? answer.data.atoms : answer.status === 403 ? [currentHost] : null;
       if (atoms === null) {
         setState({ status: "failed", message: said((answer.data as { error?: string } | null)?.error), offline: false });
         return;
       }
-      const root = buildTree(host, atoms);
-      const { served, offline } = await askServed(host.name, servingNodes(root), new Map());
+      const root = buildTree(currentHost, atoms);
+      const { served, offline } = await askServed(currentHost.name, servingNodes(root), new Map());
       if (gone) return;
       setCollected(atoms);
       setState({
@@ -356,8 +420,78 @@ function useHostTree(host: SiteAtom): { state: TreeState; loadMore: () => void; 
         offline,
       });
     })();
+
+    // LV6, LV7: passively refresh the open host and up to 5 loaded subtree pages + `served` summaries.
+    const unsub = onLiveNotice(ev => {
+      const targetId = host.id;
+      const gid = gatewayId.value;
+      const hit = ev.kind === "reset" || (ev.subtrees?.includes(targetId) ?? false) || (gid !== null && (ev.atoms?.includes(gid) ?? false));
+      if (!hit) return;
+      scheduleRefresh(`sites:tree:${targetId}`, async () => {
+        if (gone || activeHost.current !== targetId || me.value?.id !== who) return;
+        const [gwRes, hostRes] = await Promise.all([
+          gatewayId.value !== null ? Promise.resolve({ ok: true, status: 200, data: { id: gatewayId.value } as AtomSeen }) : api<AtomSeen>("/api/v1/urn/gateway", { passive: true }),
+          api<SiteAtom>(`/api/v1/atoms/${encodeURIComponent(targetId)}`, { passive: true }),
+        ]);
+        if (gone || activeHost.current !== targetId || me.value?.id !== who) return;
+        // LV6: only treat 404/403 (or host moved out of gateway) as gone; transient 0/401/429/5xx leave the view intact.
+        const transient = (s: number) => s === 0 || s >= 500 || s === 429 || s === 401;
+        if (transient(gwRes.status) || transient(hostRes.status)) return;
+        const gidNow = gwRes.ok && gwRes.data !== null ? gwRes.data.id : null;
+        if (gidNow !== null) gatewayId.value = gidNow;
+        // LV7: host removed, lost access, or moved out of gateway -> step up cleanly to `/sites`.
+        if (!hostRes.ok || hostRes.data === null || gidNow === null || hostRes.data.parent_id !== gidNow) {
+          stepUpFromGone({ place: "sites", id: null }, addressOf({ place: "sites", id: targetId }), VIEW_GONE);
+          return;
+        }
+        const freshHost = hostRes.data;
+        if (site.value?.id === targetId && !sameAtom(site.value, freshHost)) {
+          site.value = freshHost;
+          syncDocumentTitle();
+        }
+        const pages = Math.min(Math.max(1, pagesRef.current), MAX_REFRESH_PAGES);
+        const atoms: SiteAtom[] = [];
+        let cursor: string | null = null;
+        for (let p = 0; p < pages; p++) {
+          const query: string = cursor === null ? "" : `?after=${encodeURIComponent(cursor)}`;
+          const sub = await api<{ atoms: SiteAtom[]; next: string | null }>(`/api/v1/atoms/${encodeURIComponent(targetId)}/subtree${query}`, { passive: true });
+          if (gone || activeHost.current !== targetId || me.value?.id !== who) return;
+          if (transient(sub.status)) return;
+          if (sub.status === 404) {
+            stepUpFromGone({ place: "sites", id: null }, addressOf({ place: "sites", id: targetId }), VIEW_GONE);
+            return;
+          }
+          if (sub.status === 403) {
+            atoms.length = 0;
+            atoms.push(freshHost);
+            cursor = null;
+            break;
+          }
+          if (!sub.ok || sub.data === null) return;
+          atoms.push(...sub.data.atoms);
+          cursor = sub.data.next;
+          if (cursor === null) break;
+        }
+        const nextRoot = buildTree(freshHost, atoms);
+        // LV6: existing rows and `served` summaries remain visible while fresh `served` answers are in flight.
+        const { served: freshServed, offline } = await askServed(freshHost.name, servingNodes(nextRoot), new Map(), true);
+        if (gone || activeHost.current !== targetId || me.value?.id !== who) return;
+        setCollected(atoms);
+        setState(prev => ({
+          status: "ready",
+          root: nextRoot,
+          served: offline && prev.status === "ready" ? prev.served : freshServed,
+          next: cursor,
+          loadingMore: false,
+          moreError: null,
+          offline: false,
+        }));
+      });
+    });
+
     return () => {
       gone = true;
+      unsub();
     };
   }, [host.id, attempt]);
 
@@ -379,9 +513,10 @@ function useHostTree(host: SiteAtom): { state: TreeState; loadMore: () => void; 
         return;
       }
       const merged = [...collected, ...answer.data.atoms];
-      const root = buildTree(host, merged);
-      const { served, offline } = await askServed(host.name, servingNodes(root), existingServed);
+      const root = buildTree(hostRef.current, merged);
+      const { served, offline } = await askServed(hostRef.current.name, servingNodes(root), existingServed);
       if (activeHost.current !== targetId) return;
+      pagesRef.current = Math.min(MAX_REFRESH_PAGES, pagesRef.current + 1);
       setCollected(merged);
       setState({
         status: "ready",
@@ -460,6 +595,7 @@ function WideSites() {
         }
       />
       <Notice />
+      <LiveBanner />
       <div class="sites-columns">
         <div class="sites-list-pane">
           <HostList hosts={hosts} chosenId={openHost?.id ?? null} wide />
@@ -489,6 +625,7 @@ function StackSites() {
         search={sideBar.value ? undefined : openFind}
       />
       <Notice />
+      <LiveBanner />
       <div class="sites-stack">
         {openHost ? <HostAddresses key={openHost.id} host={openHost} /> : <HostList hosts={hosts} chosenId={null} wide={false} />}
       </div>
@@ -497,7 +634,10 @@ function StackSites() {
 }
 
 function HostList({ hosts, chosenId, wide }: { hosts: ReturnType<typeof useHosts>; chosenId: string | null; wide: boolean }) {
+  const listRef = useRef<HTMLDivElement>(null);
   const { state, loadMore, reload } = hosts;
+  const hostIds = state.status === "ready" ? state.hosts.map(h => h.id) : [];
+  useListFocus(listRef, hostIds, focusViewTitle);
   if (state.status === "loading") return <Waiting />;
   if (state.status === "failed") {
     if (notice.value?.tone === "failure") return null;
@@ -517,12 +657,13 @@ function HostList({ hosts, chosenId, wide }: { hosts: ReturnType<typeof useHosts
       </EmptyView>
     );
   return (
-    <>
+    <div ref={listRef}>
       {state.hosts.length > 0 ? (
         <List label="Sites">
           {state.hosts.map(host => (
             <Row
               key={host.id}
+              liveId={host.id}
               title={host.name}
               detail={hostRowDetail(host)}
               chevron
@@ -540,12 +681,23 @@ function HostList({ hosts, chosenId, wide }: { hosts: ReturnType<typeof useHosts
           </Button>
         </div>
       ) : null}
-    </>
+    </div>
   );
 }
 
 function HostAddresses({ host }: { host: SiteAtom }) {
+  const treeRef = useRef<HTMLDivElement>(null);
   const { state, loadMore, reload } = useHostTree(host);
+  const openLinkIds =
+    state.status === "ready"
+      ? [
+          ...servingNodes(state.root)
+            .filter(n => siteUrl(host.name, n.encodedPath) !== null)
+            .map(n => n.atom.id),
+          ...(state.next !== null ? ["sites:more"] : []),
+        ]
+      : [];
+  useListFocus(treeRef, openLinkIds, focusViewTitle);
   if (state.status === "loading") return <Waiting />;
   if (state.status === "failed") {
     if (notice.value?.tone === "failure") return null;
@@ -561,7 +713,7 @@ function HostAddresses({ host }: { host: SiteAtom }) {
   const hasAny = servesDoc(state.root.atom) !== null || state.root.children.length > 0;
   if (!hasAny) return <Empty>This host serves nothing yet.</Empty>;
   return (
-    <>
+    <div ref={treeRef}>
       {state.offline && notice.value?.tone !== "failure" ? (
         <Banner tone="failure" action={{ label: "Try again", onClick: reload }}>
           {said("network.failed")}
@@ -580,7 +732,7 @@ function HostAddresses({ host }: { host: SiteAtom }) {
           </div>
         ) : null}
       </div>
-    </>
+    </div>
   );
 }
 
@@ -612,6 +764,7 @@ function AddressItem({ host, node, served, depth }: { host: string; node: Addres
         </div>
         {href !== null ? (
           <a
+            data-live-id={node.atom.id}
             class={live?.problem ? "site-open subdued" : "site-open"}
             href={href}
             target="_blank"

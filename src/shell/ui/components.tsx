@@ -3,14 +3,17 @@
 
 import type { ComponentChildren, InputHTMLAttributes } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { focusViewTitle, livePaused, retryLive } from "../live";
+import { failureBanners, notice } from "../state";
+import { LIVE_PAUSED } from "../words";
 import "./components.css";
 
 type Kind = "primary" | "plain" | "quiet";
 
 /** A control to press: a word, never an icon alone without a name. */
-export function Button({ kind = "primary", onClick, type = "button", label, expanded, children }: { kind?: Kind; onClick?: () => void; type?: "button" | "submit"; label?: string; expanded?: boolean; children: ComponentChildren }) {
+export function Button({ kind = "primary", onClick, type = "button", label, expanded, liveId, children }: { kind?: Kind; onClick?: () => void; type?: "button" | "submit"; label?: string; expanded?: boolean; liveId?: string; children: ComponentChildren }) {
   return (
-    <button class={`button ${kind}`} type={type} onClick={onClick} aria-label={label} aria-expanded={expanded === undefined ? undefined : expanded ? "true" : "false"}>
+    <button class={`button ${kind}`} type={type} data-live-id={liveId} onClick={onClick} aria-label={label} aria-expanded={expanded === undefined ? undefined : expanded ? "true" : "false"}>
       {children}
     </button>
   );
@@ -133,6 +136,7 @@ export function List({ label, labelledby, inset, children }: { label?: string; l
  */
 export function Row({
   id,
+  liveId,
   title,
   detail,
   chevron,
@@ -144,6 +148,8 @@ export function Row({
   onClick,
 }: {
   id?: string;
+  /** Stable atom/row id for LV6 focus recovery when a focused row is removed live. */
+  liveId?: string;
   title: string;
   detail?: string;
   chevron?: boolean;
@@ -182,7 +188,7 @@ export function Row({
   }
   return (
     <li class="row-item">
-      <button class={`row${state ? ` ${state}` : ""}`} type="button" onClick={onClick} aria-current={state === "focus" ? "true" : undefined} aria-busy={waiting ? "true" : undefined}>
+      <button class={`row${state ? ` ${state}` : ""}`} type="button" data-live-id={liveId} onClick={onClick} aria-current={state === "focus" ? "true" : undefined} aria-busy={waiting ? "true" : undefined}>
         {body}
       </button>
     </li>
@@ -201,7 +207,8 @@ export function Sheet({ title, onClose, children, shown, cancel, primary }: { ti
     window.addEventListener("keydown", keys);
     return () => {
       window.removeEventListener("keydown", keys);
-      before?.focus();
+      if (before !== null && before.isConnected) before.focus();
+      else focusViewTitle();
     };
   }, []);
   return (
@@ -308,6 +315,13 @@ export function Section({ id, title, options, action, children }: { id: string; 
  * (UX6). Told to a screen reader as it comes: a failure at once, the rest when it is quiet.
  */
 export function Banner({ tone = "info", children, action }: { tone?: "info" | "failure"; children: ComponentChildren; action?: { label: string; onClick: () => void } }) {
+  useEffect(() => {
+    if (tone !== "failure") return;
+    failureBanners.value++;
+    return () => {
+      failureBanners.value = Math.max(0, failureBanners.value - 1);
+    };
+  }, [tone]);
   return (
     <div class={`banner ${tone}`} role={tone === "failure" ? "alert" : "status"}>
       {tone === "failure" ? <AlertIcon /> : <InfoIcon />}
@@ -317,6 +331,35 @@ export function Banner({ tone = "info", children, action }: { tone?: "info" | "f
           {action.label}
         </button>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * LV8: calm info banner shown when a visible tab stays disconnected past 30 seconds (or stopped
+ * permanently on 4400/4403/1009), yielding to any active UX5 failure banner and clearing on reconnect.
+ */
+export function LiveBanner() {
+  const shown = livePaused.value && notice.value?.tone !== "failure" && failureBanners.value === 0;
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const hadFocus = useRef(false);
+  if (shown && wrapRef.current !== null && typeof document !== "undefined") {
+    hadFocus.current = wrapRef.current.contains(document.activeElement);
+  }
+  useEffect(() => {
+    if (!shown && hadFocus.current) {
+      hadFocus.current = false;
+      if (document.activeElement === document.body || document.activeElement === null || !document.activeElement.isConnected) {
+        focusViewTitle();
+      }
+    }
+  }, [shown]);
+  if (!shown) return null;
+  return (
+    <div ref={wrapRef}>
+      <Banner tone="info" action={{ label: "Try again", onClick: retryLive }}>
+        {LIVE_PAUSED}
+      </Banner>
     </div>
   );
 }

@@ -1,9 +1,10 @@
 // A1 to A28: who has not signed in sees the way to sign in, and nothing else (SH2).
 
-import { useRef, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import mark from "../../../assets/atom-mark.svg";
 import { api } from "../api";
-import { Button, Field } from "../ui/components";
+import { signedOutNotice } from "../state";
+import { Banner, Button, Field } from "../ui/components";
 import { said } from "../words";
 import "./sign-in.css";
 
@@ -12,9 +13,14 @@ export function SignIn({ signedIn }: { signedIn: () => Promise<void> }) {
   const [handle, setHandle] = useState<string | null>(null);
   const [failure, setFailure] = useState("");
   const form = useRef<HTMLFormElement>(null);
+  // UX4, LV7: focus the Name field on dynamic mount (e.g. after remote 4401 sign-out) so focus never stays on document.body.
+  useEffect(() => {
+    form.current?.querySelector<HTMLInputElement>('input[name="name"]')?.focus({ preventScroll: true });
+  }, []);
   const submit = async (event: Event) => {
     event.preventDefault();
     setFailure("");
+    signedOutNotice.value = null;
     const values = new FormData(form.current!);
     const answer =
       handle === null
@@ -33,6 +39,7 @@ export function SignIn({ signedIn }: { signedIn: () => Promise<void> }) {
       <form ref={form} onSubmit={submit}>
         <img src={mark} alt="" class="sign-in-mark" />
         <h1>Sign in to Atom</h1>
+        {signedOutNotice.value ? <Banner tone="info">{signedOutNotice.value}</Banner> : null}
         <Field label="Name" name="name" autocomplete="username" required autofocus />
         <Field label="Password" name="password" type="password" autocomplete="current-password" required />
         <Field label="The code of your second step" name="code" autocomplete="one-time-code" inputmode="numeric" hidden={handle === null} />

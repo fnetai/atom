@@ -62,6 +62,8 @@ export interface WatchOptions {
   askerOf: (req: Request) => Asker;
   log: Log;
   now?: () => number;
+  /** For tests only: set when `StartOptions.askedBy` supplies synthetic sessions not stored in `sessions`. */
+  syntheticSessions?: boolean;
   /** For tests: override timers/limits cleanly without touching production defaults. */
   lookMs?: number;
   batchMs?: number;
@@ -85,6 +87,7 @@ export interface WatchHub extends WatchEndpoint {
 interface ConnData extends WatcherTarget {
   readonly how: "session" | "token";
   readonly sessionDigest: string | undefined;
+  readonly syntheticSession: boolean;
   readonly tokenId: Id | undefined;
   authed: boolean;
   hasWatchedOnce: boolean;
@@ -207,7 +210,10 @@ export function openWatch(options: WatchOptions): WatchHub {
   /** Read-only liveness check inside an active `kernel.reading` (LV2). */
   function stillLive(conn: ConnData): boolean {
     const t = now();
-    if (conn.how === "session") return conn.sessionDigest !== undefined && sessionStandsByDigest(kernel, conn.sessionDigest, t);
+    if (conn.how === "session") {
+      if (conn.syntheticSession) return kernel.place(conn.user) !== null;
+      return conn.sessionDigest !== undefined && sessionStandsByDigest(kernel, conn.sessionDigest, t);
+    }
     return conn.tokenId !== undefined && tokenStandsById(kernel, conn.tokenId, t);
   }
 
@@ -802,10 +808,17 @@ export function openWatch(options: WatchOptions): WatchHub {
 
     if (server === undefined) throw new AtomError("input.invalid", "websocket upgrade unavailable");
 
+    const syntheticSession =
+      options.syntheticSessions === true &&
+      asker.how === "session" &&
+      asker.session !== undefined &&
+      !kernel.reading(() => sessionStandsByDigest(kernel, asker.session!, t));
+
     const data: ConnData = {
       user: asker.user,
       how: asker.how,
       sessionDigest: asker.session,
+      syntheticSession,
       tokenId: asker.scope?.token,
       scope: asker.scope,
       authed: asker.how === "token",

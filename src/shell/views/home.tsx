@@ -6,8 +6,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { go } from "../address";
 import { api } from "../api";
 import { isFolder } from "../kinds";
+import { onLiveNotice, scheduleRefresh, useListFocus } from "../live";
 import { apps, chosenApp, me, openFind, type App, type AtomSeen } from "../state";
-import { Empty, List, Section, Sheet, TopBar, Waiting } from "../ui/components";
+import { Empty, List, LiveBanner, Section, Sheet, TopBar, Waiting } from "../ui/components";
 import { sideBar } from "../ui/layout";
 import { asWords } from "../wording";
 import { AtomRow } from "./atom-row";
@@ -49,6 +50,7 @@ function Tile({ app }: { app: App }) {
 }
 
 export function Home() {
+  const mineRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const [mine, setMine] = useState<{ shown: AtomSeen[]; more: boolean } | null>(null);
@@ -69,8 +71,24 @@ export function Home() {
         const next = listed.ok && listed.data ? (listed.data as { next?: string | null }).next : null;
         setMine({ shown: chosenOf(atoms), more: atoms.length > SHOWN || (next !== null && next !== undefined) });
       });
+    // LV6, LV7: quietly refresh "In My Atoms" in place when the user's directory changes.
+    const unsub =
+      directory === null
+        ? undefined
+        : onLiveNotice(ev => {
+            if (ev.kind !== "reset" && !(ev.atoms?.includes(directory) ?? false)) return;
+            scheduleRefresh("home:mine", async () => {
+              if (gone || me.value === null || me.value.id !== who) return;
+              const listed = await api<{ atoms: AtomSeen[]; next?: string | null }>(`/api/v1/atoms/${encodeURIComponent(directory)}/children`, { passive: true });
+              if (gone || me.value === null || me.value.id !== who || !listed.ok || !listed.data) return;
+              const atoms = listed.data.atoms;
+              const next = listed.data.next;
+              setMine({ shown: chosenOf(atoms), more: atoms.length > SHOWN || (next !== null && next !== undefined) });
+            });
+          });
     return () => {
       gone = true;
+      unsub?.();
     };
   }, [directory]);
   // On a phone the top bar says the title only once the large one has scrolled under it.
@@ -83,6 +101,13 @@ export function Home() {
   }, []);
   const chosen = chosenApp.value;
   const known = apps.value;
+  // Close the app guidance sheet if its app was removed live.
+  useEffect(() => {
+    if (asked !== null && known !== null && !known.some(a => a.id === asked.id)) ask(null);
+  }, [asked, known]);
+  // LV6: recover focus independently within each Home section (never jumping across sections or to document.body).
+  useListFocus(mineRef, mine?.shown.map(a => a.id) ?? []);
+  useListFocus(listRef, known?.map(a => `app:${a.id}`) ?? []);
   // SC7: Enter on an app in ⌘K shows Home with that app focused and in view (also on repeat selection).
   useLayoutEffect(() => {
     if (chosen === null || known === null) return;
@@ -101,6 +126,7 @@ export function Home() {
       {/* UX12: on a wide screen no top bar above Home's title; on a phone a quiet one until something scrolls under it. */}
       {wide ? null : <TopBar title={scrolled ? title : ""} search={openFind} quiet={!scrolled} />}
       <div class="home">
+        <LiveBanner />
         <h1 class="home-title" tabindex={-1} ref={titleRef}>
           {title}
         </h1>
@@ -109,17 +135,19 @@ export function Home() {
         ) : (
           <>
             {directory === null || mine === null ? null : (
-              <Section id="mine-heading" title="In My Atoms" action={mine.more ? { label: "See all", onClick: () => go({ place: "atoms", id: directory }) } : undefined}>
-                {mine.shown.length === 0 ? (
-                  <Empty>Nothing is in My Atoms yet.</Empty>
-                ) : (
-                  <List labelledby="mine-heading" inset>
-                    {mine.shown.map(atom => (
-                      <AtomRow key={atom.id} atom={atom} onClick={() => go({ place: "atoms", id: atom.id })} />
-                    ))}
-                  </List>
-                )}
-              </Section>
+              <div ref={mineRef}>
+                <Section id="mine-heading" title="In My Atoms" action={mine.more ? { label: "See all", onClick: () => go({ place: "atoms", id: directory }) } : undefined}>
+                  {mine.shown.length === 0 ? (
+                    <Empty>Nothing is in My Atoms yet.</Empty>
+                  ) : (
+                    <List labelledby="mine-heading" inset>
+                      {mine.shown.map(atom => (
+                        <AtomRow key={atom.id} atom={atom} onClick={() => go({ place: "atoms", id: atom.id })} />
+                      ))}
+                    </List>
+                  )}
+                </Section>
+              </div>
             )}
             <Section id="apps-heading" title="Apps">
               {known!.length === 0 ? (
@@ -130,6 +158,7 @@ export function Home() {
                     <button
                       key={app.id}
                       data-app={app.id}
+                      data-live-id={`app:${app.id}`}
                       class={chosen?.id === app.id ? "app chosen" : "app"}
                       type="button"
                       aria-current={chosen?.id === app.id ? "true" : undefined}

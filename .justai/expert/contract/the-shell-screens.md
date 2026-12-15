@@ -81,8 +81,8 @@ What waits for a person (an approval, a form a run asks someone to fill) is the 
 view the shell is missing. Atom does not know today that a run waits for a person: a run
 waits for a message that whoever holds its key may send (RN6, RN7). It is to be designed
 with the Flownet CLI, whose durable `wait:` step makes such runs, and is not in this part.
-Live updates (the shell kept up to date by the record of changes: Part 1 server/kernel built,
-Part 2 shell client next, in `the-live-updates.md`) and Activity are the parts after.
+Live updates (the shell kept up to date by the record of changes, LV1 to LV10, built in
+`the-live-updates.md`) and Activity are the parts after.
 
 ```text
 https://atom.example.com/                     Home
@@ -113,7 +113,7 @@ https://atom.example.com/sites/<host id>      Sites, that host open
 | Rule | |
 | --- | --- |
 | SC1 | **The shell's address says what it shows.** `/` is Home; `/atoms` is Atoms' first level (UX9 in `the-shell-for-people.md`), or what is in My Atoms where that is all it holds; then `/atoms/<their directory>`, gone to or opened from a link, shows the same and is written as `/atoms`, in the same step of the history; `/atoms/<id>` is Atoms with that atom chosen, its way drawn from a root, or from My Atoms for an atom in one's own directory (as columns on a wide screen, as a stack on a phone: UX1 in `the-shell-for-people.md`) and the atom in the inspector; `/sites` and `/sites/<id>` are Sites, and Sites with that host open (SC4, SC5); `/you` is You, a place of a phone (a wide screen, which keeps who signed in at the foot of its side bar, shows Home there). An address says ids, never names. Going to another view writes its address into the browser's history; back and forward show the view their address says. An atom opened in an app, and where Atoms is a stack the inspector of a folder, the inspector an app's band's ⓘ shows, and the list inside a document (UX13 in `the-shell-for-people.md`), keep the atom's address and are each a step of the history: back, or the shell's own way back, closes them; going up a stack by its way back takes the step the browser's back would, and never adds one; and forward or a reload shows them again (the app asked for anew, and the atom opened in it where it still opens it). A path that is none of these shows Home, and its address becomes `/`. |
-| SC2 | **What an address shows is asked anew.** Reloaded or opened from a link, a view asks the API for what it shows. An atom of `/atoms/<id>` that the one who signed in may not see, or that is not there, shows Atoms' first level, saying that what the link led to is not there: the same words for both. One that is there is drawn with each atom above it up to their own directory where it lies in it, each asked of the API, as Atoms is drawn. Where Atom cannot be reached, the view says so (not that the link led nowhere), keeps the address, and waits on nothing. An atom with one above it that the one who signed in may not get is not there to them, as a search does not find it (SC10), but for what is above their own directory, which is not asked (UX9 in `the-shell-for-people.md`). |
+| SC2 | **What an address shows is asked anew.** Reloaded or opened from a link, a view asks the API for what it shows. An atom of `/atoms/<id>` that the one who signed in may not see, or that is not there, shows Atoms' first level, saying that what the link led to is not there: the same words for both. One that is there is drawn with each atom above it up to their own directory where it lies in it, each asked of the API, as Atoms is drawn. Where Atom cannot be reached, the view says so (not that the link led nowhere), keeps the address, and waits on nothing. An atom with one above it that the one who signed in may not get is not there to them, as a search does not find it (SC10), but for what is above their own directory, which is not asked (UX9 in `the-shell-for-people.md`). When an atom or host already open disappears or loses access on a live update, the view steps up to the nearest surviving readable parent without leaving the missing entry behind in Back history (LV7 in `the-live-updates.md`). |
 | SC3 | **Signing in keeps the address.** Who opens an address and is asked to sign in sees, once signed in, the view the address says. Signing out shows the way to sign in at `/`, and nothing of the view before is kept (as the shell forgets who signed out). |
 
 ### Sites
@@ -154,7 +154,7 @@ https://atom.example.com/sites/<host id>      Sites, that host open
 | What waits for a person | Its own part, not designed: only its direction is agreed with the Flownet CLI, on 2026-12-13: a wait may say `ask` (whom, by a role an administrator maps to users or groups where a version is let run; what, as plain text; a form, in the restricted schema MCP elicitation uses, which, as the Flownet CLI reports, its `prompt:` and `form:` steps already ask through a terminal, an MCP client or an A2A agent; the atom it is about); `GET /api/v1/me/asks` lists what is asked of a person, and they answer in a session without the key, the data checked against the form in the transaction that takes it (`422` where it does not fit), the leg told who answered. Not designed as rules yet: the CLI's durable `wait:` comes first. |
 | Making or changing a site in Sites | Sites shows; a host and an address are made as atoms are (W1), and in the inspector. Forms for them come with the forms of types. |
 | Recent atoms, favourites | They are what a person keeps of their own: when they come, they are atoms in the user's folder, not the browser's storage. |
-| Live updates, Activity | Live updates is in `the-live-updates.md` (LV1 to LV5, LV9, LV10 built; LV6 to LV8 next); Activity is the part after. |
+| Live updates, Activity | Live updates is in `the-live-updates.md` (LV1 to LV10, built); Activity is the part after. |
 
 ## What other rules gain
 
@@ -213,3 +213,4 @@ All thirteen rules (SC1 to SC13) are built and tested.
 - `permissions.md`: what may be got, a subtree as a user (P2, P20)
 - `the-store-and-its-upgrades.md`: formats and upgrades (ST5, ST6)
 - `the-api.md`: how a request is asked (W10 to W12), the secret folders (W14)
+- `the-live-updates.md`: live updates in the shell and stepping up on live removal/revocation (LV1 to LV10)

@@ -9,11 +9,12 @@ tags:
   - websocket
 
 summary: |
-  The next part of step 7: keeping the shell up to date as the store changes, by the record of
-  changes (`the-record-of-changes.md`). Part 1 (server and kernel: `GET /api/v1/watch`,
-  `X-Atom-Passive: 1`, opaque sealed cursors, permission-aware matching, independent follower,
-  and server cost bounds — rules LV1 to LV5, LV9, LV10) is built and tested; Part 2 (the shell's
-  WebSocket client and quiet in-place view updates — rules LV6 to LV8) is designed, next.
+  Part of step 7: keeping the shell up to date as the store changes, by the record of changes
+  (`the-record-of-changes.md`). Built and tested in full (rules LV1 to LV10): server and kernel
+  (`GET /api/v1/watch`, `X-Atom-Passive: 1`, opaque sealed cursors, permission-aware matching,
+  independent follower, and server cost bounds) and the shell's WebSocket client (quiet in-place
+  view updates, reconnect with backoff and cursor catch-up, hidden-tab pause, and calm
+  removal/revocation/sign-out handling).
 
 queries:
   # Questions
@@ -71,17 +72,18 @@ queries:
 
 # Live updates
 
-Part 1 built (server and kernel: `GET /api/v1/watch`, `src/server/watch/`, rules LV1 to LV5,
-LV9, LV10); Part 2 designed, next (the shell's WebSocket client and quiet in-place view
-updates, rules LV6 to LV8). Activity (what macOS's Activity Monitor is for what Atom runs: the
-processes of flows, the runs on their way and those that wait, the triggers and what they last
-came to) is the part of step 7 after this (`../where-is-atom-today.md`).
+Built and tested in full (rules LV1 to LV10): Part 1 (server and kernel: `GET /api/v1/watch`,
+`src/server/watch/`, rules LV1 to LV5, LV9, LV10) and Part 2 (the shell's WebSocket client and
+quiet in-place view updates: `src/shell/live.ts`, `src/shell/live-sync.ts`, rules LV6 to LV8).
+Activity (what macOS's Activity Monitor is for what Atom runs: the processes of flows, the runs
+on their way and those that wait, the triggers and what they last came to) is the part of step 7
+after this (`../where-is-atom-today.md`).
 
-Today a view of the shell asks the API when it opens (SC2 in `the-shell-screens.md`) and does
-not hear of a change made elsewhere — in another tab, by an app, by the Flownet CLI, by a flow
-or a trigger, or on another Atom sharing the store — until the person navigates or reloads.
-These rules settle how a view learns of a change, what it does with it, how it reconnects, and
-what watching may cost.
+Before live updates, a view of the shell only asked the API when it opened (SC2 in
+`the-shell-screens.md`) and did not hear of a change made elsewhere — in another tab, by an app,
+by the Flownet CLI, by a flow or a trigger, or on another Atom sharing the store — until the
+person navigated or reloaded. These rules settle how a view learns of a change, what it does
+with it, how it reconnects, and what watching may cost.
 
 ```text
 the shell (one WebSocket per visible tab)              Atom (one shared follower of the record)
@@ -128,8 +130,8 @@ a notice so a watcher that reconnects can catch up without re-reading everything
 
 ## The rules
 
-Decided for the new Atom (kind new). LV1 to LV5, LV9, and LV10 are built and tested
-(`src/server/watch.test.ts`, `src/server/one-program.test.ts`); LV6 to LV8 are designed, next.
+Decided for the new Atom (kind new). All rules LV1 to LV10 are built and tested
+(`src/server/watch.test.ts`, `src/server/one-program.test.ts`, `src/server/shell-live.test.ts`).
 
 ### The connection and who may watch
 
@@ -155,8 +157,8 @@ Decided for the new Atom (kind new). LV1 to LV5, LV9, and LV10 are built and tes
 
 | Rule | |
 | --- | --- |
-| LV6 | **Views update quietly in place without disrupting what a person is doing.** On `changed` or `reset`, the shell re-reads only the affected resources through the normal API (SH2, W2), sending `X-Atom-Passive: 1` on passive `GET` refreshes (LV2), and updates Preact state in place: no `Waiting` spinner replaces an already-shown view (UX5), scroll position and keyboard focus stay where they are (UX4, UX5), the Inspector preserves its `Fields`/`Source` tab without disturbing text selection when `doc` did not change, nothing typed (in ⌘K or future forms) is cleared, and open ⌘K search results and apps stay frozen until ⌘K is closed so items never shift under the cursor. Quiet in-place refreshes are silent to screen readers (no `aria-live` on lists, columns, or fields); only the disruptive notices of LV7 are announced politely (`role="status"`). If the currently focused row or control in a surviving list is removed, focus moves to the next surviving row, else the previous surviving row, else the parent's chosen row (in columns) or the view's title (in a stack or empty list) — never to `document.body` (UX4). Paginated lists (Sites hosts and host address trees, H15) re-read up to the pages already loaded (at most 5 pages) rather than truncating back to page 1, and keep existing rows and Sites' `served` summaries visible while fresh answers are in flight. A failed background refresh never wipes an already-shown view or raises a failure banner (UX5 failure banners stay for user-initiated actions). At most one refresh is in flight per resource (further notices while one is on its way combine into a single follow-up), with at least 250 ms between refreshes of the same resource. |
-| LV7 | **Each view handles edits, moves, and removals in people's words.** Home refreshes its apps list (`apps`); Atoms refreshes first-level groups (`roots` or `My Atoms`), affected open columns (`atoms`), and the chosen atom's inspector and apps (`atoms` / `apps`); Sites refreshes its host list (`gateway`) and an open host's tree and `served` answers (`subtrees`). Renaming the viewed atom or open host updates `document.title` (UX4) alongside the top bar and crumbs. If a user viewing `My Atoms` alone at `/atoms` (`mineOnly`, UX9) gains another root, they stay inside `My Atoms` (updating the address to `/atoms/<directory>` with `replaceState`). On a phone or tablet stack, if a document currently shown by its inspector gains its first child (UX11), the inspector stays open (promoting to the inspector view over the new list, with Back returning to the list) rather than snapping away mid-read; if a document's list loses its last child, it transitions calmly to its inspector. When the chosen atom in Atoms moves to another parent and both it and every ancestor on its new way (up to `My Atoms` where inside one's own directory, SC2, UX9) remain readable, its crumbs and columns update to its new way while keeping it chosen at `/atoms/<id>` (SC1), scrolling the rightmost column into view on a wide screen if its depth grew (UX1); if it moves under an ancestor the user may not get, SC2 treats it as unavailable. When the atom being viewed in Atoms, or the host open in Sites, is removed or becomes unreadable (`404` on refresh, or unreadable ancestor per SC2), the shell clears any phone inspector (`about`) or open app state, steps up to the nearest surviving readable parent (or `/atoms` / `/sites`) without leaving the missing atom or an overlay over it one step behind in Back history (stepping back to the surviving parent where arrived from it, else replacing the history entry), moves focus to the view's title, and shows one polite status notice in the same words for both removal and lost access (W3, SC2: `"What you were viewing is no longer available."`), cleared on the next navigation. While an app is open in its frame (SH8), editing its atom updates the atom's name in the band and frame title (SH17, UX9) without reloading or disposing the frame; if the atom is removed or becomes unreadable (`404`), the shell disposes and closes the frame (SH11) and steps up with `"What you were viewing is no longer available."`; if the app is taken back or no longer opens that atom (SH16, absent from `GET /api/v1/apps?for=<atom>`), the shell disposes and closes the frame (SH11), returns to the atom's view without leaving the app step in Back history, focuses the view's title, and shows `“<app name>” is no longer available.` If a consent sheet (SH13) is open when its atom or app disappears, the shell closes the sheet, restores focus, and handles the removal as above; if the atom is renamed or moved or the app's grants change, the sheet updates its wording in place (or closes if grants expanded so the user reviews the new permissions). When Atom closes the connection with `4401` (or `GET /api/v1/me` returns `401` after `1006`, LV8), the shell forgets everything (SC3), closes any open app, shows sign-in at `/`, and displays `"You were signed out. Sign in again."` (UX6). |
+| LV6 | **Views update quietly in place without disrupting what a person is doing.** On `changed` or `reset`, the shell re-reads only the affected resources through the normal API (SH2, W2), sending `X-Atom-Passive: 1` on passive `GET` refreshes (LV2), and updates Preact state in place: no `Waiting` spinner replaces an already-shown view (UX5), scroll position and keyboard focus stay where they are (UX4, UX5), the Inspector preserves its open/closed `"Show source"` state (UX17) without disturbing text selection when `doc` did not change, nothing typed (in ⌘K or future forms) is cleared, and open ⌘K search results and apps stay frozen until ⌘K is closed so items never shift under the cursor. Quiet in-place refreshes are silent to screen readers (no `aria-live` on lists, columns, or fields); only the disruptive notices of LV7 are announced politely (`role="status"`). If the currently focused row or control in a surviving list is removed, focus moves to the next surviving row, else the previous surviving row, else the parent's chosen row (in columns) or the view's title (in a stack or empty list) — never to `document.body` (UX4). Paginated lists (Sites hosts and host address trees, H15) re-read up to the pages already loaded (at most 5 pages) rather than truncating back to page 1, and keep existing rows and Sites' `served` summaries visible while fresh answers are in flight. A failed background refresh never wipes an already-shown view or raises a failure banner (UX5 failure banners stay for user-initiated actions). At most one refresh is in flight per resource (further notices while one is on its way combine into a single follow-up), with at least 250 ms between refreshes of the same resource. |
+| LV7 | **Each view handles edits, moves, and removals in people's words.** Home refreshes `"In My Atoms"` (`atoms: [directory]`, UX12) and its apps list (`apps`); Atoms refreshes first-level groups (`roots` or `My Atoms`), affected open columns (`atoms`), and the chosen atom's inspector and apps (`atoms` / `apps`); Sites refreshes its host list (`gateway`) and an open host's tree and `served` answers (`subtrees`). Renaming the viewed atom or open host updates `document.title` (UX4) alongside the top bar and crumbs. If a user viewing `My Atoms` alone at `/atoms` (`mineOnly`, UX9) gains another root, they stay inside `My Atoms` (updating the address to `/atoms/<directory>` with `replaceState`). On a phone or tablet stack, if a document currently shown by its inspector gains its first child (UX11, UX13), the inspector stays open (updating its `"Inside"` row in place rather than snapping away mid-read, with `"Inside"` opening the list and Back returning to the inspector); if a document's `{ inside: true }` list loses its last child, it transitions calmly to its inspector. When the chosen atom in Atoms moves to another parent and both it and every ancestor on its new way (up to `My Atoms` where inside one's own directory, SC2, UX9) remain readable, its crumbs and columns update to its new way while keeping it chosen at `/atoms/<id>` (SC1), scrolling the rightmost column into view on a wide screen if its depth grew (UX1); if it moves under an ancestor the user may not get, SC2 treats it as unavailable. When the atom being viewed in Atoms, or the host open in Sites, is removed or becomes unreadable (`404` on refresh, or unreadable ancestor per SC2), the shell clears any phone inspector (`about`), document list (`inside`), or open app state, steps up to the nearest surviving readable parent (or `/atoms` / `/sites`) without leaving the missing atom or an overlay over it one step behind in Back history (stepping back to the surviving parent where arrived from it, else replacing the history entry), moves focus to the view's title, and shows one polite status notice in the same words for both removal and lost access (W3, SC2: `"What you were viewing is no longer available."`), cleared on the next navigation. While an app is open in its frame (SH8), editing its atom updates the atom's name in the band and frame title (SH17, UX9) without reloading or disposing the frame; if the atom is removed or becomes unreadable (`404`), the shell disposes and closes the frame (SH11) and steps up with `"What you were viewing is no longer available."`; if the app is taken back or no longer opens that atom (SH16, absent from `GET /api/v1/apps?for=<atom>`), the shell disposes and closes the frame (SH11), returns to the atom's view without leaving the app step in Back history, focuses the view's title, and shows `“<app name>” is no longer available.` If a consent sheet (SH13) is open when its atom or app disappears, the shell closes the sheet, restores focus, and handles the removal as above; if the atom is renamed or moved or the app's grants change, the sheet updates its wording in place (or closes if grants expanded so the user reviews the new permissions). When Atom closes the connection with `4401` (or `GET /api/v1/me` returns `401` after `1006`, LV8), the shell forgets everything (SC3), closes any open app, shows sign-in at `/`, and displays `"You were signed out. Sign in again."` (UX6). |
 
 ### Reconnecting, background tabs, and several Atoms
 
@@ -182,7 +184,7 @@ Decided for the new Atom (kind new). LV1 to LV5, LV9, and LV10 are built and tes
 | Live keystroke merging in documents | Live updates refreshes atom lists and inspector views when an atom changes; simultaneous text merging is not part of Atom. |
 | Push notifications when Atom is closed | Watching runs while a tab is open and visible (LV8). System push notifications when the browser is closed are not here. |
 
-## In the code (Part 1 built)
+## In the code
 
 No new store table, index, or store format was added.
 
@@ -194,36 +196,34 @@ No new store table, index, or store format was added.
 | `src/server/watch/cursor.ts` | fixed-length opaque base64url cursor sealed with the installation's key (`A36`, `A37`, `A45`), 8-byte change number + 2-byte random catch-up cap (750–1,000) |
 | `src/server/watch/match.ts` | permission-aware change matcher inside one `kernel.reading` (ST18): secret-folder exclusion (W14), post-revocation path drop, P4/P18/P20/P21 RBAC rules, gateway 256-address scan + registry marks (`app:*`, `yanked:*`, `withdrawn:*`, `runs:*`), per-connection and global budgets |
 | `src/server/watch/hub.ts` | `GET /api/v1/watch` upgrade order (LV1), guard/frame/rate/connection/backpressure bounds (LV2, LV3, LV10), independent follower with 0→1 seeding and 0 reads at idle, post-commit 100 ms local nudge, 1 s cross-Atom & lapse tick, and immediate local revocation reap (LV9) |
-| `contract/model.ts`, `src/shell/words.ts` | `watch.too_many` (`429`) in `ErrorCode` and people's words (UX6) |
+| `src/shell/live.ts`, `live-sync.ts` | the shell's single WebSocket client (`GET /api/v1/watch`), reactive watched-set sync, `Coalescer` (at most one in flight, ≥ 250 ms gap), backoff with jitter, 30 s hidden-tab pause, 30 s silent disconnect grace period + calm paused banner, `useListFocus` focus recovery, and global `apps`/`roots`/`way`/`opened`/`asking` in-place reactions (LV6 to LV8) |
+| `src/shell/api.ts`, `address.ts`, `session.ts`, `first-level.ts`, `names.ts`, `opening.ts`, `state.ts`, `ui/components.tsx`, `views/*` | `X-Atom-Passive: 1` passive GETs, `stepUpFromGone`/`leaveRevokedApp`/`leaveEmptyDocumentList` history cleanup, fresh grant verification before consent, `LiveBanner` yielding to active UX5 failure banners, quiet in-place refreshes in Home/Atoms/Inspector/Sites, frozen ⌘K apps snapshot, and remote sign-out notice on SignIn |
+| `contract/model.ts`, `src/shell/words.ts` | `watch.too_many` (`429`) in `ErrorCode` and people's words (UX6), plus `VIEW_GONE`, `appGone`, and `LIVE_PAUSED` |
 
-## What other rules gained (Part 1) and will gain (Part 2)
+## What other rules gained
 
 Part 1 landed the server-side updates in `the-api.md` (W1, W11, W13, W22, `429 watch.too_many`),
 `who-is-asking.md` (A30, A33), `failures.md`, `the-record-of-changes.md`, and
-`the-shell-and-its-apps.md` (SH3). Part 2 (shell client, LV6 to LV8) will update:
-
-| Rule / Document | What Part 2 adds |
-| --- | --- |
-| SH2, SH4, SH16, `the-shell-and-its-apps.md` | shell first-frame guard (SH2), staying within SH4's 150 KiB and 4-request Home budget, proactive app close on revocation (SH16) |
-| SC1, SC2, `the-shell-screens.md` | stepping up to nearest surviving readable parent without dead Back entries on live removal/revocation (LV7) |
-| UX5, `the-shell-for-people.md` | passive live refreshes do not show `Waiting` over an already-drawn view, and brief background disconnects stay silent (LV6, LV8); inspector preserves its open/closed source state |
+`the-shell-and-its-apps.md` (SH3). Part 2 landed the shell-side updates in
+`the-shell-and-its-apps.md` (SH2, SH16), `the-shell-screens.md` (SC2), and
+`the-shell-for-people.md` (UX5, UX17).
 
 ## Where it is tested
 
-Part 1 (`LV1` to `LV5`, `LV9`, `LV10`) is tested in `src/server/watch.test.ts` and
-`src/server/one-program.test.ts` (compiled binary); Part 2 (`LV6` to `LV8`) will be tested in
-`src/server/shell-live.test.ts` (headless Chrome):
+Rules LV1 to LV5, LV9, and LV10 are tested in `src/server/watch.test.ts` and
+`src/server/one-program.test.ts` (compiled binary); rules LV6 to LV8 are tested in
+`src/server/shell-live.test.ts` (headless Chrome with real password sign-in sessions):
 
 | Rule | What the tests prove |
 | --- | --- |
 | LV1, LV2 | `watch.test.ts`: upgrade check order (`421` wrong Host, gateway host non-upgrade, `400` bad forwarded, `403 request.forged` on `Origin: null` including with an app token and no `ACAO: null`, `204` `OPTIONS`, `405` `POST` with `Allow: GET, HEAD`, `403 sign_in.way_off` plain HTTP from another host, `401` unknown/ended session clearing cookie and unknown/ended token, `403 request.forged` missing/other `Origin`, `403 permission.denied` guest/bound/missing `atom.get` or `atom.list`, `400` plain `GET`/`HEAD`/incomplete upgrade); session guard (`4403` wrong guard, binary/malformed first frame, timeout); watching and `X-Atom-Passive: 1` `GET`s never advance `session.doc.used` while non-passive `GET` and non-`GET` do; immediate `4401` on local sign-out (dropping queued notices), token end, and user off/remove (including multi-change transactions); wall-clock idle lapse closing `4401` on a quiet store. `one-program.test.ts`: `GET /api/v1/watch` end-to-end in the compiled binary |
 | LV3, LV4 | `watch.test.ts`: `watch` replacing previous set on the same socket; `4400` on `guard` on bearer token or later session frame, `after` on later frame, binary frame, > 32 `atoms` (counted as sent), > 4 `subtrees`, unknown field; silent `ready` for nonexistent/forbidden/secret-folder ids; 51-char fixed-length opaque `cursor` with no raw `Change` fields; `after` catch-up (`changed`), `after` on removed/revoked atom (`reset`), tampered/cross-user/`missed`/>1,000-behind `after` (`reset`); cursor valid across a second Atom on the same store |
 | LV5 | `watch.test.ts`: secret-folder writes (and secret-folder grant lists) emit nothing even to root; hidden sibling/subfolder creates, updates, deep removes, and moves of already-closed children emit nothing; hidden `system: true` updates and unshared-root moves emit nothing to non-admins; visible child move out notifies old parent without destination; watched ancestor remove notifies descendant; post-revocation path drop prevents future moves/removals/`rbac` edits from notifying Eve; `P4` ancestor `rbac` isolation; private `registry` `rbac` creation emits nothing to unauthorized `apps` watchers; renamed grant (`was.name`), `roles` reset (skipping empty `watch: {}`), `groups` member reset (user-scoped), `My Atoms` create/rename/move/remove, direct `rbac`/`groups` watchers, `doc.system` flip on `atoms` and `subtrees` (including simultaneous rename), and `app:*`/`yanked:*`/`withdrawn:*`/`runs:*` + `group/administrators` marker/flow-writer loss (`GW14`, `F4`, including entry with > 200 versions) |
-| LV6, LV7, LV8 | To be tested in `src/server/shell-live.test.ts` (Part 2, headless Chrome) |
+| LV6, LV7, LV8 | `shell-live.test.ts`: `Coalescer` single-in-flight & ≥ 250 ms gap; quiet in-place updates with zero `.waiting` flashes, zero `/api/v1/changes` polls, `X-Atom-Passive: 1` leaving `session.doc.used` untouched, focus recovery (next row → previous row → parent column row, never `document.body`), Inspector `"Show source"` + text selection preserved when `doc` unchanged, ⌘K typed text & apps list frozen while open, failed background refresh never wiping view or raising a failure banner; Home (`In My Atoms` + `Apps`), Atoms rename (`document.title`), move (crumbs & columns, plus move under unreadable ancestor stepping up with `VIEW_GONE`), delete (step up with `VIEW_GONE`, focus on title, clean Back history including from app overlay), `mineOnly` → `/atoms/<dir>` `replaceState`, phone stack document inspector staying open on first child & `{ inside: true }` transitioning calmly to inspector on last child removed, Sites live host/address/served version/rename/removal; open app frame updating band & title without iframe reload, closing cleanly on revocation (`appGone`) and atom removal (`VIEW_GONE`), Consent sheet live rename & closing on grant expansion; real `4401` remote sign-out (`Sign in again`), 30 s hidden-tab pause & `after` cursor catch-up on return, 30 s disconnect banner (`LIVE_PAUSED`) + `"Try again"`, permanent `4403` stop, and `1006` + `401 /api/v1/me` sign-out |
 | LV9 | `watch.test.ts`: nested savepoint rollback does not fire `onCommit`; zero live-update store reads before first watcher and after `1 -> 0` close; two Atoms sharing one SQLite file deliver cross-Atom writes within ~1 s and cross-Atom cursor catches up; independent follower works on a store without `triggers`/`firings`; `server.stop()` closes open sockets with `1001` promptly |
 | LV10 | `watch.test.ts`: per-user cap (counting pre-guard sockets), global cap, and 31st upgrade in 10 s refused `429 watch.too_many` (`Retry-After: 5`, `{ error, wait: 5 }`); > 4 KiB frame closes `1009`; > 20 `watch` frames in 10 s closes `4429`; 50-write burst batches into one notice; 1,000-group grant list budget triggers `reset` without blocking; RBAC `(a)` loop respects `governing`/`isMember` budget |
 
-Not shown by a test: `store.busy` / `store.too_new` follower handling (follows `triggers/follow.ts`'s `TR13` pattern); slow-client > 64 KiB socket-buffer backpressure collapse and 5 s stall `4429` close (probed against Bun 1.4.5's `getBufferedAmount` and `drain`); 256-address gateway `subtrees` scan cap; replaced installation key (A45) cursor reset.
+Not shown by a test: `store.busy` / `store.too_new` follower handling (follows `triggers/follow.ts`'s `TR13` pattern); slow-client > 64 KiB socket-buffer backpressure collapse and 5 s stall `4429` close (probed against Bun 1.4.5's `getBufferedAmount` and `drain`); 256-address gateway `subtrees` scan cap; replaced installation key (A45) cursor reset; multi-page (> 1 page, up to 5) Sites passive refresh pagination; `LiveBanner` yielding to an active UX5 failure banner; `online` event immediate reconnect; Consent sheet closing on atom/app disappearance; rightmost-column scroll-into-view when depth grows on a move.
 
 ## Related
 
@@ -234,5 +234,5 @@ Not shown by a test: `store.busy` / `store.too_new` follower handling (follows `
 - `the-api.md`: `Origin`, `X-Atom-Guard`, `ATOM_ORIGINS`, and the secret folders (W10 to W14)
 - `the-shell-and-its-apps.md`: the shell's CSP, apps, consent, and sandboxed frames (SH1 to SH20)
 - `the-shell-screens.md`: addresses, Sites, and ⌘K (SC1 to SC13)
-- `the-shell-for-people.md`: quiet updates, focus, phone stack, and people's words (UX1 to UX11)
+- `the-shell-for-people.md`: quiet updates, focus, phone stack, and people's words (UX1 to UX19)
 - `../where-is-atom-today.md`: step 7 and Activity after this

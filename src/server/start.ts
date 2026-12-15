@@ -187,6 +187,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       origin: () => gate.origin,
       origins: settings.origins,
       askerOf: options.askedBy ?? ((req: Request) => askerOf(gate, req, true)),
+      syntheticSessions: options.askedBy !== undefined,
       log,
       now: clock,
       ...options.watch,

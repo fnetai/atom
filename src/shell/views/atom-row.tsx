@@ -11,5 +11,5 @@ export function AtomRow({ atom, parent, state, waiting, onClick }: { atom: AtomS
   const folder = isFolder(atom);
   // A row knows its parent: directly under user.directories, an atom.user.directory is a person's.
   const under = parent === undefined ? undefined : parent.urn === "userdirs";
-  return <Row title={nameOf(atom, under)} kind={folder ? "folder" : "document"} detail={folder || atom.updated_at === undefined ? undefined : saidWhen(atom.updated_at)} chevron={folder} state={state} waiting={waiting} onClick={onClick} />;
+  return <Row liveId={atom.id} title={nameOf(atom, under)} kind={folder ? "folder" : "document"} detail={folder || atom.updated_at === undefined ? undefined : saidWhen(atom.updated_at)} chevron={folder} state={state} waiting={waiting} onClick={onClick} />;
 }

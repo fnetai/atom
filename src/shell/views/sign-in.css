@@ -26,6 +26,9 @@
   height: 3.5rem;
   align-self: center;
 }
+.sign-in .banner {
+  margin: 0;
+}
 .sign-in-failure {
   min-height: var(--text-body);
   color: var(--danger);

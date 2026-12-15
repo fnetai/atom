@@ -24,11 +24,16 @@ export const mineOnly = computed(() => {
   return at !== null && at.mine !== null && at.others.length === 0 && at.system.length === 0;
 });
 
-/** Asks the first level anew; "unreachable" where Atom was not. */
-export async function firstLevel(): Promise<Levels | "unreachable"> {
+/** Asks the first level anew; "unreachable" where Atom was not. Passive refreshes never wipe existing levels on error (LV6). */
+export async function firstLevel(passive = false): Promise<Levels | "unreachable"> {
   const directory = me.value?.directory ?? null;
-  const [roots, mine] = await Promise.all([api<{ atoms: AtomSeen[] }>("/api/v1/roots"), directory === null ? null : api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(directory)}`)]);
+  const opts = passive ? { passive: true } : {};
+  const [roots, mine] = await Promise.all([
+    api<{ atoms: AtomSeen[] }>("/api/v1/roots", opts),
+    directory === null ? null : api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(directory)}`, opts),
+  ]);
   if (roots.status === 0 || mine?.status === 0) return "unreachable";
+  if (passive && (!roots.ok || (mine !== null && !mine.ok && mine.status !== 404))) return "unreachable";
   const all = roots.ok ? roots.data!.atoms : [];
   const seeded = (atom: AtomSeen) => atom.urn !== undefined && atom.urn !== null && SEED_ROOTS.includes(atom.urn);
   const found: Levels = { mine: mine?.ok ? mine.data! : null, others: all.filter(atom => !seeded(atom)), system: all.filter(seeded) };
