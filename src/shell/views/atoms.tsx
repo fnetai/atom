@@ -13,7 +13,7 @@ import { Fragment, type ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { again, closeStep, go, leaveEmptyDocumentList, up } from "../address";
 import { api } from "../api";
-import { focusRow, makeableIn, movedBanner, onChange, changedList, useHeld } from "../changing";
+import { focusRow, makeableIn, onChange, changedList, sheetOpen, useHeld } from "../changing";
 import { levels, mineOnly } from "../first-level";
 import { isFolder } from "../kinds";
 import { focusViewTitle, onLiveNotice, scheduleRefresh, useListFocus } from "../live";
@@ -82,8 +82,8 @@ function useNewFolder(path: readonly AtomSeen[]) {
   const folder = path.at(-1);
   const makeable = makeableIn(path);
   const held = useHeld(makeable ? folder?.id : undefined, ["atom.create"]);
-  const [open, setOpen] = useState(false);
-  useEffect(() => setOpen(false), [folder?.id]);
+  const open = folder !== undefined && sheetOpen.value?.sheet === "new" && sheetOpen.value.of === folder.id;
+  const setOpen = (yes: boolean) => (sheetOpen.value = yes && folder !== undefined ? { sheet: "new", of: folder.id } : null);
   const may = makeable && held["atom.create"] === true;
   const sheet =
     open && folder !== undefined ? (
@@ -391,8 +391,8 @@ function Stack() {
   const title = here === undefined ? "Atoms" : nameOf(here);
   // MK3: a folder's More holds New folder and About it (UX11): a phone's top bar keeps two controls at its end.
   const making = useNewFolder(folder ? path : []);
-  const [more, showMore] = useState(false);
-  useEffect(() => showMore(false), [here?.id]);
+  const more = here !== undefined && sheetOpen.value?.sheet === "more" && sheetOpen.value.of === here.id;
+  const showMore = (yes: boolean) => (sheetOpen.value = yes && here !== undefined ? { sheet: "more", of: here.id } : null);
   return (
     <>
       <TopBar

@@ -8,6 +8,7 @@
 import { api } from "./api";
 import { firstLevel, levels, mineOnly } from "./first-level";
 import { nameOf } from "./names";
+import { sheetOpen } from "./changing";
 import { drop, move, settle, type Move } from "./motion";
 import { reopen } from "./opening";
 import { asking, chosenApp, finding, gatewayId, inspecting, looking, me, notice, opened, place, scrollTo, seeking, site, tries, way, type AtomSeen } from "./state";
@@ -456,6 +457,8 @@ export function follow(): void {
   window.addEventListener("popstate", event => {
     // A change a slide has not drawn yet was for the address left: this one's view is drawn instead.
     drop();
+    // A sheet open over the view left goes with it (MK11: nothing changed).
+    sheetOpen.value = null;
     const step = stepOf(event.state);
     position = step.pos ?? position;
     const noSlide = suppressNextMove || pendingLiveNotice !== null;

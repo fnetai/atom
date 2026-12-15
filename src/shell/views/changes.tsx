@@ -5,7 +5,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { addressOf, go, stepUpFromGone, syncDocumentTitle } from "../address";
 import { api } from "../api";
-import { announce, focusRow, makeFolder, movedBanner, moveInto, nameWrong, newFolderName, remove, rename, tell, trimmed, useHeld, type Failure } from "../changing";
+import { announce, focusRow, makeFolder, movedBanner, moveInto, nameWrong, newFolderName, remove, rename, sheetOpen, tell, trimmed, useHeld, type Failure } from "../changing";
 import { levels } from "../first-level";
 import { isFolder } from "../kinds";
 import { nameOf } from "../names";
@@ -46,9 +46,11 @@ export function NewFolderSheet({ folder, onClose, done }: { folder: AtomSeen; on
   const [name, setName] = useState<string | null>(null);
   const [wrong, setWrong] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
-  // The field is filled once the folder's first page says which names are taken.
+  // The field is there, focused, as the sheet opens; filled once the folder's first page says which names are taken, and selected.
   useEffect(() => {
-    if (page !== null && name === null) setName(newFolderName(page.atoms.map(each => each.name)));
+    if (page === null || name !== null) return;
+    setName(newFolderName(page.atoms.map(each => each.name)));
+    setTimeout(() => document.querySelector<HTMLInputElement>("dialog[open] input")?.select());
   }, [page]);
   const create = async () => {
     const problem = nameWrong(name ?? "");
@@ -63,15 +65,11 @@ export function NewFolderSheet({ folder, onClose, done }: { folder: AtomSeen; on
     done(made.atom);
   };
   return (
-    <Sheet title="New folder" shown under={`In “${asShown(nameOf(folder))}”`} cancel="Cancel" focus="field" primary={{ label: "Create", onClick: () => void create(), busy }} onClose={onClose}>
-      {name === null ? (
-        <Waiting />
-      ) : (
-        <Field label="Name" value={name} error={wrong} autoComplete="off" autoCapitalize="sentences" autoCorrect="off" spellcheck={false} enterKeyHint="done" onInput={event => {
-          setName((event.target as HTMLInputElement).value);
-          setWrong(undefined);
-        }} />
-      )}
+    <Sheet title="New folder" shown under={`In “${asShown(nameOf(folder))}”`} cancel="Cancel" focus="field" primary={{ label: "Create", onClick: () => void create(), busy, disabled: name === null }} onClose={onClose}>
+      <Field label="Name" value={name ?? ""} error={wrong} autoComplete="off" autoCapitalize="sentences" autoCorrect="off" spellcheck={false} enterKeyHint="done" onInput={event => {
+        setName((event.target as HTMLInputElement).value);
+        setWrong(undefined);
+      }} />
     </Sheet>
   );
 }
@@ -259,8 +257,9 @@ export const listedOf = new Map<string, AtomSeen[]>();
  */
 export function useActions(atom: AtomSeen, path: readonly AtomSeen[], changeable: boolean) {
   const held = useHeld(changeable ? atom.id : undefined, ["atom.edit", "atom.delete", "atom.share"]);
-  const [open, setOpen] = useState<"rename" | "move" | "delete" | null>(null);
-  useEffect(() => setOpen(null), [atom.id]);
+  const now = sheetOpen.value;
+  const open = now !== null && now.of === atom.id && (now.sheet === "rename" || now.sheet === "move" || now.sheet === "delete") ? now.sheet : null;
+  const setOpen = (sheet: "rename" | "move" | "delete" | null) => (sheetOpen.value = sheet === null ? null : { sheet, of: atom.id });
   const mayRename = changeable && held["atom.edit"] === true;
   const mayMove = changeable && held["atom.delete"] === true && held["atom.share"] === true;
   const close = () => setOpen(null);

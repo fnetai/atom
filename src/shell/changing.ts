@@ -274,3 +274,9 @@ export function focusRow(id: string | null, fallback = ".main .top-bar-title, .m
 
 /** MK6: what a moved atom's Banner says and shows, while its address is the one it was said at. */
 export const movedBanner = signal<{ text: string; at: string; show: () => void } | null>(null);
+
+/**
+ * Which change sheet is open, and for which atom: kept beside the views, so that a view drawn
+ * again (a live update, a list asked anew) does not close a sheet a person is typing in.
+ */
+export const sheetOpen = signal<{ sheet: "more" | "new" | "rename" | "move" | "delete"; of: string } | null>(null);
