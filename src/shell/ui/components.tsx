@@ -190,6 +190,7 @@ export function Row({
   option,
   waiting,
   action,
+  disabled,
   onClick,
 }: {
   id?: string;
@@ -206,6 +207,8 @@ export function Row({
   waiting?: boolean;
   /** MK8: a row that does something rather than opens: its word in `--accent-ink`, or `--danger`; no sign of a kind, no chevron. */
   action?: "accent" | "danger";
+  /** Shown and not pressable: in `--soft`, read as not pressable (MK6). */
+  disabled?: boolean;
   onClick: () => void;
 }) {
   const leading = action ? null : (icon ?? (kind === "folder" ? <FolderIcon /> : kind === "document" ? <DocumentIcon /> : null));
@@ -235,7 +238,7 @@ export function Row({
   }
   return (
     <li class="row-item">
-      <button class={`row${state ? ` ${state}` : ""}${action ? ` action ${action}` : ""}`} type="button" data-live-id={liveId} onClick={onClick} aria-current={state === "focus" ? "true" : undefined} aria-busy={waiting ? "true" : undefined}>
+      <button class={`row${state ? ` ${state}` : ""}${action ? ` action ${action}` : ""}`} type="button" data-live-id={liveId} onClick={disabled ? undefined : onClick} aria-disabled={disabled ? "true" : undefined} aria-current={state === "focus" ? "true" : undefined} aria-busy={waiting ? "true" : undefined}>
         {body}
       </button>
     </li>
@@ -271,6 +274,7 @@ export function Sheet({
   primary,
   focus,
   label,
+  tall,
 }: {
   title: string;
   onClose: () => void;
@@ -283,10 +287,15 @@ export function Sheet({
   focus?: "field" | "cancel";
   /** The name a reader of the screen hears, where the title drawn is cut (MK13). */
   label?: string;
+  /** A sheet one walks in: one size whatever it shows (MK6). */
+  tall?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const close = useRef(onClose);
-  close.current = onClose;
+  // MK11: while its action's answer is on its way, the sheet stays: a change is never made behind a closed sheet.
+  close.current = () => {
+    if (!primary?.busy) onClose();
+  };
   useLayoutEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     const shown = dialog.current;
@@ -331,7 +340,7 @@ export function Sheet({
       }}
       onClick={event => event.target === event.currentTarget && close.current()}
     >
-      <form class="sheet" method="dialog" noValidate onSubmit={act}>
+      <form class={tall ? "sheet tall" : "sheet"} method="dialog" noValidate onSubmit={act}>
         {shown ? <h2 class="sheet-title">{title}</h2> : null}
         {under ? <p class="sheet-under">{under}</p> : null}
         <div class="sheet-body">{children}</div>
@@ -450,7 +459,7 @@ export function Section({ id, title, options, action, children }: { id: string; 
  * Something the shell says about the view: what a link led to (SC2), or that something failed
  * (UX6). Told to a screen reader as it comes: a failure at once, the rest when it is quiet.
  */
-export function Banner({ tone = "info", children, action }: { tone?: "info" | "failure"; children: ComponentChildren; action?: { label: string; onClick: () => void } }) {
+export function Banner({ tone = "info", children, action, oneLine }: { tone?: "info" | "failure"; children: ComponentChildren; action?: { label: string; onClick: () => void }; oneLine?: boolean }) {
   useEffect(() => {
     if (tone !== "failure") return;
     failureBanners.value++;
@@ -459,7 +468,7 @@ export function Banner({ tone = "info", children, action }: { tone?: "info" | "f
     };
   }, [tone]);
   return (
-    <div class={`banner ${tone}`} role={tone === "failure" ? "alert" : "status"}>
+    <div class={`banner ${tone}${oneLine ? " one-line" : ""}`} role={tone === "failure" ? "alert" : "status"}>
       {tone === "failure" ? <AlertIcon /> : <InfoIcon />}
       <span class="banner-text">{children}</span>
       {action ? (

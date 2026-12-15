@@ -58,20 +58,21 @@ function can(id: string, permission: string): Promise<boolean> {
 
 /** The permissions held on an atom, as they come: one not yet known is not held (MK2). */
 export function useHeld(id: string | undefined, permissions: readonly string[]): Record<string, boolean> {
-  const [held, setHeld] = useState<Record<string, boolean>>({});
+  const [held, setHeld] = useState<{ of: string | undefined; held: Record<string, boolean> }>({ of: id, held: {} });
   const key = permissions.join(" ");
   useEffect(() => {
-    setHeld({});
+    setHeld({ of: id, held: {} });
     if (id === undefined || permissions.length === 0) return;
     let gone = false;
     void Promise.all(permissions.map(permission => can(id, permission))).then(answers => {
-      if (!gone) setHeld(Object.fromEntries(permissions.map((permission, i) => [permission, answers[i]!])));
+      if (!gone) setHeld({ of: id, held: Object.fromEntries(permissions.map((permission, i) => [permission, answers[i]!])) });
     });
     return () => {
       gone = true;
     };
   }, [id, key]);
-  return held;
+  // Never another atom's answers, not even for the one drawing before its own are asked.
+  return held.of === id ? held.held : {};
 }
 
 /** Forgets what was asked: after a change the shell made itself. */
@@ -97,6 +98,18 @@ export function newFolderName(taken: readonly string[]): string {
   for (let n = 2; ; n++) if (!names.has(`New folder ${n}`)) return `New folder ${n}`;
 }
 
+// MK13: a name as a sheet, a Banner or a failure says it.
+
+/**
+ * MK13: a name as a sheet says it: someone's text, never the sheet's own words. Its control
+ * characters are shown as signs, and it is isolated from the words around it.
+ */
+export function asShown(name: string): string {
+  const signs = name.replace(/[\u0000-\u001f\u007f]/g, char => String.fromCodePoint(char === "\u007f" ? 0x2421 : 0x2400 + char.codePointAt(0)!));
+  const marks = signs.replace(/[\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, char => `\u2039U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}\u203a`);
+  return `\u2068${marks}\u2069`;
+}
+
 // MK10: a change that fails, in a person's words.
 
 export type Action = "make" | "rename" | "move" | "delete";
@@ -107,6 +120,8 @@ export interface Failure {
   gone?: boolean;
   /** Atom could not be reached: the sheet's action becomes Try again (UX5). */
   retry?: boolean;
+  /** Pressing again cannot change it: the sheet's action goes, and its way out says OK. */
+  final?: boolean;
 }
 
 /** The sentence of a failure of `action` on the atom named `name` (in the folder named `folder`, for a make or a move). */
@@ -115,7 +130,7 @@ export function failureOf(action: Action, answer: Answer, name: string, folder?:
   if (answer.status === 0) return { text: said("network.failed"), retry: true };
   switch (error) {
     case "atom.name_taken":
-      return { text: `“${name}” is already used here. Choose another name.` };
+      return { text: `“${asShown(name)}” is already used here. Choose another name.` };
     case "atom.name_required":
       return { text: "A name is needed." };
     case "atom.name_invalid":
@@ -125,23 +140,24 @@ export function failureOf(action: Action, answer: Answer, name: string, folder?:
       if (action === "make") return { text: "That folder is no longer available." };
       return action === "move" && folder !== undefined ? { text: "That folder is no longer available." } : { text: VIEW_GONE, gone: true };
     case "atom.parent_not_found":
+      // The folder a make or a move goes into is not there (H1, H10).
       return { text: "That folder is no longer available." };
     case "permission.denied": {
       const permission: string | undefined = answer.data?.permission;
       if (action === "move" && permission === "atom.share") return { text: "Moving it there would change who can see it, which you may not do." };
-      if (action === "delete" && permission === "atom.delete") return { text: `You can't delete “${name}” or something in it. Nothing was deleted.` };
-      return { text: "You can no longer change this." };
+      if (action === "delete" && permission === "atom.delete") return { text: `You can't delete “${asShown(name)}” or something in it. Nothing was deleted.`, final: true };
+      return { text: "You can no longer change this.", final: true };
     }
     case "atom.kept":
-      return { text: "Atom keeps this as it is." };
+      return { text: "Atom keeps this as it is.", final: true };
     case "type.refused":
-      return { text: action === "rename" ? "Its type doesn't allow this change." : `“${folder ?? name}” doesn't take this.` };
+      return { text: action === "rename" ? "Its type doesn't allow this change." : `“${asShown(folder ?? name)}” doesn't take this.` };
     case "atom.cycle":
       return { text: "A folder can't go inside itself." };
     case "atom.too_deep":
       return { text: "That folder is too deep." };
     case "atom.too_many":
-      return { text: "This holds too much to delete at once." };
+      return { text: "This holds too much to delete at once.", final: true };
     default:
       return { text: said(error) };
   }
@@ -183,7 +199,7 @@ export async function rename(atom: AtomSeen, shown: string, name: string): Promi
     if (answer.status === 412) {
       const latest = now.data.doc?.name === shown ? await got(atom.id) : now;
       const theirs = latest.ok && latest.data !== null ? latest.data : now.data;
-      return { failed: { text: `Someone renamed this “${nameOf(theirs)}” while you were here.` }, atom: theirs };
+      return { failed: { text: `Someone renamed this “${asShown(nameOf(theirs))}” while you were here.` }, atom: theirs };
     }
   }
   return answer.ok && answer.data !== null ? { atom: answer.data } : { failed: failureOf("rename", answer, trimmed(name)) };
@@ -285,3 +301,15 @@ export const movedBanner = signal<{ text: string; at: string; show: () => void }
  * again (a live update, a list asked anew) does not close a sheet a person is typing in.
  */
 export const sheetOpen = signal<{ sheet: "more" | "new" | "rename" | "move" | "delete"; of: string } | null>(null);
+
+/** MK3: a folder made in a stack's list, marked until the next press. */
+export const marked = signal<string | null>(null);
+
+/** Forgets all of the changes asked and made for who was signed in: nothing of one user is drawn for the next (SC3). */
+export function forgetChanges(): void {
+  asked.clear();
+  movedBanner.value = null;
+  announced.value = null;
+  sheetOpen.value = null;
+  marked.value = null;
+}

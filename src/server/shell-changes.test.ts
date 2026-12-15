@@ -72,6 +72,9 @@ beforeAll(async () => {
   ids.letters = make(mine, "Letters", "atom");
   make(ids.letters, "Page", "atom");
   ids.odd = make(mine, "odd");
+  ids.loose = make(mine, "Loose", "atom");
+  ids.many = make(mine, "Many folders");
+  for (let i = 1; i <= 30; i++) make(ids.many, `Folder ${String(i).padStart(2, "0")}`);
   ids.long = make(mine, "A folder whose name is far longer than any phone's top bar can hold whole");
   // One ada may list and not get (W7).
   ids.closed = make(mine, "closed", "atom");
@@ -141,6 +144,7 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
         expect(await page!.until(`document.querySelector(".inspector-name")`)).toBe(true);
         await Bun.sleep(300);
         expect(await actions()).toEqual([]);
+        expect(await page!.evaluate<boolean>(`![...document.querySelectorAll(".top-bar button")].some(b => b.textContent === "New folder")`)).toBe(true);
       }
       // Ada's own atoms: all four; in their place: Rename and Move to… before the fields, Delete after the source.
       await visit("ada", `/atoms/${ids.report}`);
@@ -152,7 +156,7 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
         const fields = document.querySelector(".inspector .fields:not(.about)");
         const source = document.querySelector(".inspector .source-part");
         const at = el => el.getBoundingClientRect().top;
-        return { before: at(rows[1]) < at(fields), after: at(rows[2]) > at(source), tall: rows.every(r => r.getBoundingClientRect().height >= 44), danger: rows[2].classList.contains("danger") };
+        return { before: at(rows[1]) < at(fields), after: at(rows[2]) > at(source), tall: rows.every(r => r.getBoundingClientRect().height >= 44 && r.getBoundingClientRect().height <= 52), danger: rows[2].classList.contains("danger") };
       })()`);
       expect(placed).toEqual({ before: true, after: true, tall: true, danger: true });
       // Listed and not got (W7): none.
@@ -195,7 +199,8 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       expect(await page!.until(`[...document.querySelectorAll(".atoms-stack .row-title")].some(t => t.textContent === "Report")`)).toBe(true);
       const at = await page!.evaluate<string>("location.pathname");
       // More: New folder, then About.
-      expect(await page!.press("More for “Work”")).toBe(true);
+      expect(await page!.until(`document.querySelector(".top-bar [aria-label^='More for']")`)).toBe(true);
+      expect(await page!.press("More for")).toBe(true);
       expect(await page!.until(`document.querySelector("dialog[open]")`)).toBe(true);
       expect(await rowsOf("dialog[open]").then(rows => rows.map(isolates))).toEqual(["New folder", "About “Work”"]);
       expect(await pressIn("New folder")).toBe(true);
@@ -207,12 +212,17 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       await type("   ");
       await enter();
       expect(await page!.until(`document.querySelector("dialog[open] .field-error")?.textContent === "A name is needed."`)).toBe(true);
-      await type("x".repeat(256));
+      await type("é".repeat(200));
       await enter();
       expect(await page!.until(`document.querySelector("dialog[open] .field-error")?.textContent === "This name is too long."`)).toBe(true);
+      // A person's press on Create with an empty name: said, and the field keeps the focus.
+      await type("");
+      const create = await page!.evaluate<{ x: number; y: number }>(`(() => { const r = [...document.querySelectorAll("dialog[open] button")].find(b => b.textContent === "Create").getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+      for (const kind of ["mousePressed", "mouseReleased"]) await page!.send("Input.dispatchMouseEvent", { type: kind, x: create.x, y: create.y, button: "left", clickCount: 1 });
+      expect(await page!.until(`document.querySelector("dialog[open] .field-error")?.textContent === "A name is needed." && document.activeElement === document.querySelector("dialog[open] input")`)).toBe(true);
       await type("Notes");
       await enter();
-      expect(await page!.until(`document.querySelector("dialog[open] .field-error")?.textContent === "“Notes” is already used here. Choose another name."`)).toBe(true);
+      expect(await page!.until(`document.querySelector("dialog[open] .field-error")?.textContent.replace(/[\u2068\u2069]/g, "") === "“Notes” is already used here. Choose another name."`)).toBe(true);
       expect((await sheet())!.field).toBe("Notes");
       expect(await page!.evaluate<boolean>(`document.querySelector("dialog[open] input").getAttribute("aria-invalid") === "true"`)).toBe(true);
       // Made: in its place in the API's order, marked and focused, said; the view not gone into.
@@ -240,6 +250,7 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       expect(isolates((await sheet())!.under!)).toBe("In “Photos”");
       await enter();
       expect(await page!.until(`document.querySelector(".inspector-pane .inspector-name")?.textContent === "New folder"`)).toBe(true);
+      expect(await page!.until(`document.activeElement?.querySelector?.(".row-title")?.textContent === "New folder"`)).toBe(true);
       expect(await page!.evaluate<boolean>(`location.pathname !== "/atoms/${ids.photos}"`)).toBe(true);
     } finally {
       await wide();
@@ -333,6 +344,11 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       expect(await page!.press("Move to…")).toBe(true);
       expect(await page!.until(`[...document.querySelectorAll("dialog[open] .row-title")].some(t => t.textContent.includes("Photos"))`)).toBe(true);
       expect(await page!.evaluate<boolean>(`([...document.querySelectorAll("dialog[open] .row")].find(r => r.textContent.includes("Photos") && r.textContent.includes("moving")) !== undefined)`)).toBe(true);
+      // Pressed, it opens nothing: the sheet stays where it is.
+      const where = await page!.evaluate<string>(`document.querySelector("dialog[open] .move-heading").textContent`);
+      await page!.evaluate(`[...document.querySelectorAll("dialog[open] .row")].find(r => r.textContent.includes("moving")).click()`);
+      await Bun.sleep(200);
+      expect(await page!.evaluate<string>(`document.querySelector("dialog[open] .move-heading").textContent`)).toBe(where);
       expect(await page!.evaluate<boolean>(`([...document.querySelectorAll("dialog[open] .row")].find(r => r.textContent.includes("Trip")) === undefined)`)).toBe(true);
     } finally {
       await page!.evaluate(`document.querySelector("dialog[open] .sheet-cancel")?.click()`);
@@ -392,6 +408,8 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       expect(await page!.until(`document.querySelector("dialog[open] .sheet-line.failure")`)).toBe(true);
       expect(isolates(await page!.evaluate<string>(`document.querySelector("dialog[open] .sheet-line.failure").textContent`))).toBe("You can't delete “Plans” or something in it. Nothing was deleted.");
       expect(atom!.kernel.get(ids.plans!)).not.toBeNull();
+      // A second press could not change it: the action goes, the way out says OK.
+      expect(await page!.evaluate<string[]>(`[...document.querySelectorAll("dialog[open] button")].map(b => b.textContent)`)).toEqual(["OK"]);
     } finally {
       await page!.evaluate(`document.querySelector("dialog[open] .sheet-cancel")?.click()`);
       await wide();
@@ -429,5 +447,60 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
     expect(await pressIn("OK")).toBe(true);
     expect(await gone()).toBe(true);
     expect(await page!.until(`location.pathname === "/atoms/${ids.work}"`)).toBe(true);
+  }, 60_000);
+
+  test("MK6 MK12 the Move sheet one size, its list scrolling whole and its title whole; My Atoms its top where it is all; the ⓘ where New folder is not offered", async () => {
+    await phone();
+    try {
+      await visit("ada", `/atoms/${ids.loose}`);
+      expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Move to…")`)).toBe(true);
+      expect(await page!.press("Move to…")).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog[open] .row-title")].some(t => t.textContent.includes("Many folders"))`)).toBe(true);
+      // My Atoms is all Ada has: its top, with no way above it.
+      expect(await page!.evaluate<boolean>(`!document.querySelector("dialog[open] .move-up")`)).toBe(true);
+      const height = () => page!.evaluate<number>(`Math.round(document.querySelector("dialog[open] .sheet").getBoundingClientRect().height)`);
+      const first = await height();
+      expect(await page!.evaluate<boolean>(`([...document.querySelectorAll("dialog[open] .row")].find(r => r.textContent.includes("Many folders")).click(), true)`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog[open] .row-title")].some(t => t.textContent.includes("Folder 30"))`)).toBe(true);
+      expect(await height()).toBe(first);
+      // The last folder is reached by scrolling, and the title is whole.
+      const reached = await page!.evaluate<{ inside: boolean; title: boolean }>(`(() => {
+        const last = [...document.querySelectorAll("dialog[open] .row")].find(r => r.textContent.includes("Folder 30"));
+        last.scrollIntoView({ block: "nearest" });
+        const body = document.querySelector("dialog[open] .sheet-body").getBoundingClientRect();
+        const row = last.getBoundingClientRect();
+        const title = document.querySelector("dialog[open] .sheet-title");
+        return { inside: row.top >= body.top - 1 && row.bottom <= body.bottom + 1, title: title.clientHeight >= 20 && title.scrollHeight <= title.clientHeight + 1 };
+      })()`);
+      expect(reached).toEqual({ inside: true, title: true });
+      expect(isolates(await page!.evaluate<string>(`document.querySelector("dialog[open] .move-up").getAttribute("aria-label")`))).toBe("Back to “My Atoms”");
+      await page!.evaluate(`document.querySelector("dialog[open] .sheet-cancel").click()`);
+      expect(await gone()).toBe(true);
+      // One who may not make a folder there: the ⓘ, not More.
+      await visit("bob", `/atoms/${ids.team}`);
+      expect(await page!.until(`document.querySelector(".top-bar [aria-label^='About']")`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`!document.querySelector(".top-bar [aria-label^='More for']")`)).toBe(true);
+    } finally {
+      await page!.evaluate(`document.querySelector("dialog[open] .sheet-cancel")?.click()`);
+      await wide();
+    }
+  }, 60_000);
+
+  test("MK6 a folder one may not add to: Move here not pressable, said why; a folder with no folders in it said so", async () => {
+    await wide();
+    try {
+      await visit("dee", `/atoms/${ids.q3}`);
+      expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Move to…")`)).toBe(true);
+      expect(await page!.press("Move to…")).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog[open] .row-title")].some(t => t.textContent.includes("Locked"))`)).toBe(true);
+      await page!.evaluate(`[...document.querySelectorAll("dialog[open] .row")].find(r => r.textContent.includes("Locked")).click()`);
+      expect(await page!.until(`document.querySelector("dialog[open] .move-heading")?.textContent.includes("Locked") && document.querySelector("dialog[open] .move-none")`)).toBe(true);
+      expect(isolates(await page!.evaluate<string>(`document.querySelector("dialog[open] .move-none").textContent`))).toBe("No folders in “Locked”.");
+      expect(await page!.until(`document.querySelector("dialog[open] .sheet-line")?.textContent.startsWith("You can't add to")`)).toBe(true);
+      expect(isolates((await sheet())!.line!)).toBe("You can't add to “Locked”.");
+      expect(await page!.evaluate<boolean>(`[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent === "Move here").disabled`)).toBe(true);
+    } finally {
+      await page!.evaluate(`document.querySelector("dialog[open] .sheet-cancel")?.click()`);
+    }
   }, 60_000);
 });

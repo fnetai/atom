@@ -13,14 +13,14 @@ import { Fragment, type ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { again, closeStep, go, leaveEmptyDocumentList, up } from "../address";
 import { api } from "../api";
-import { focusRow, makeableIn, onChange, changedList, sheetOpen, useHeld } from "../changing";
+import { asShown, focusRow, makeableIn, marked, onChange, changedList, sheetOpen, useHeld } from "../changing";
 import { levels, mineOnly } from "../first-level";
 import { isFolder } from "../kinds";
 import { focusViewTitle, onLiveNotice, scheduleRefresh, useListFocus } from "../live";
 import { MY_ATOMS, nameOf } from "../names";
 import { openIn } from "../opening";
 import { inspecting, looking, me, place, notice, openFind, scrollTo, seeking, tries, way, type App, type AtomSeen } from "../state";
-import { Banner, Button, Empty, EmptyView, IconButton, List, LiveBanner, MoreIcon, Section, TopBar, Waiting } from "../ui/components";
+import { Banner, Button, Empty, EmptyView, IconButton, InfoIcon, List, LiveBanner, MoreIcon, Section, TopBar, Waiting } from "../ui/components";
 import { columns, sideBar } from "../ui/layout";
 import { said } from "../words";
 import { AtomRow } from "./atom-row";
@@ -70,8 +70,6 @@ function useChildren(parent: string | null): Listed {
   return shown;
 }
 
-/** MK3: a folder made in a stack's list, marked until the next press. */
-const marked = signal<string | null>(null);
 
 /**
  * MK1 to MK3: New folder in the folder at the end of `path`, where it may be made and `atom.create`
@@ -91,8 +89,10 @@ function useNewFolder(path: readonly AtomSeen[]) {
         folder={folder}
         onClose={() => setOpen(false)}
         done={made => {
-          if (columns.value) choose(path.length, made, false);
-          else {
+          if (columns.value) {
+            choose(path.length, made, false);
+            focusRow(made.id);
+          } else {
             marked.value = made.id;
             focusRow(made.id);
           }
@@ -400,9 +400,16 @@ function Stack() {
         back={back}
         actions={
           folder && !showInspector ? (
-            <IconButton label={`More for “${title}”`} onClick={() => showMore(true)}>
-              <MoreIcon />
-            </IconButton>
+            making.may ? (
+              <IconButton label={`More for “${asShown(title)}”`} onClick={() => showMore(true)}>
+                <MoreIcon />
+              </IconButton>
+            ) : (
+              // Where New folder is not offered, More would hold About alone: the ⓘ stays (UX11).
+              <IconButton label={`About “${asShown(title)}”`} onClick={() => go({ place: "atoms", id: here!.id }, { about: true })}>
+                <InfoIcon />
+              </IconButton>
+            )
           ) : null
         }
         search={sideBar.value ? undefined : openFind}

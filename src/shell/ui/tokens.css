@@ -12,6 +12,9 @@
   --ground: #f2f2f7;
   --pane: #ffffff;
   --raised: #ffffff;
+  /* A group of rows inside a sheet (MK12): set off from the sheet in the light and the dark */
+  --sheet-group: #f2f2f7;
+  --disabled: 0.45;
   --side: #ececf0;
   --line: #d8d8de;
   --ink: #1c1c1e;
@@ -88,6 +91,7 @@
     --ground: #000000;
     --pane: #1c1c1e;
     --raised: #2c2c2e;
+    --sheet-group: #303034;
     --side: #161618;
     --line: #38383c;
     --ink: #f2f2f7;

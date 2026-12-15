@@ -48,7 +48,7 @@
   box-shadow: inset 0 0 0 var(--hairline) var(--line);
 }
 .button:disabled {
-  opacity: 0.45;
+  opacity: var(--disabled);
   cursor: default;
 }
 .button[aria-busy="true"] {
@@ -258,7 +258,7 @@
   overflow: hidden;
 }
 .sheet .list.inset {
-  background: var(--ground);
+  background: var(--sheet-group);
 }
 .row-item + .row-item {
   border-top: var(--hairline) solid var(--line);
@@ -275,9 +275,16 @@
   gap: var(--space-3);
   text-align: left;
 }
-/* MK8: a row that does something: its word in the accent's ink, or --danger */
+/* MK8: a row that does something: its word in the accent's ink, or --danger; a field row's height */
 .row.action {
+  min-height: var(--touch);
+  padding-block: var(--space-3);
   color: var(--accent-ink);
+}
+/* A row shown and not pressable (the folder being moved, MK6) */
+.row[aria-disabled="true"] {
+  color: var(--soft);
+  cursor: default;
 }
 .row.action.danger {
   color: var(--danger);
@@ -361,13 +368,51 @@
   flex-direction: column;
   gap: var(--space-4);
 }
-/* What is between a sheet's title and its actions scrolls; they stay */
+/* What is between a sheet's title and its actions scrolls as one, and nothing in it is cut; they stay whole (MK12) */
+.sheet > :not(.sheet-body) {
+  flex: none;
+}
 .sheet-body {
   min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
+}
+.sheet-body > * {
+  flex: none;
+}
+/* A sheet one walks in (Move to…): one size, so that its title and action stay under the thumb */
+.sheet.tall {
+  height: calc(var(--seen-height, 100dvh) - var(--space-6));
+}
+@media (min-width: 43.75em) {
+  .sheet.tall {
+    height: min(36rem, calc(var(--seen-height, 100dvh) - var(--space-6)));
+  }
+}
+.sheet.tall .sheet-body {
+  flex: 1;
+}
+/* A sheet's title: a name in it on two lines at most (MK13) */
+.sheet-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+/* A sheet's quiet line above its action, its failure, and its words */
+.sheet-line {
+  margin: 0;
+  font-size: var(--text-small);
+  color: var(--soft);
+}
+.sheet-line.failure {
+  color: var(--danger);
+}
+.sheet-words {
+  margin: 0;
 }
 .sheet-body:empty {
   display: none;
@@ -448,9 +493,9 @@
 }
 .banner {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--space-2);
-  margin: var(--space-3) var(--space-4) 0;
+  margin: var(--space-3) var(--space-4);
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius);
   color: var(--ink);
@@ -464,6 +509,12 @@
 .banner-text {
   flex: 1;
   min-width: 0;
+}
+/* MK13: a name in a Banner on one line */
+.banner.one-line .banner-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .banner-action {
   flex: none;

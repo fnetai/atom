@@ -5,22 +5,18 @@
 import { useEffect, useState } from "preact/hooks";
 import { addressOf, go, stepUpFromGone, syncDocumentTitle } from "../address";
 import { api } from "../api";
-import { announce, focusRow, makeFolder, movedBanner, moveInto, nameWrong, newFolderName, remove, rename, sheetOpen, tell, trimmed, useHeld, type Failure } from "../changing";
-import { levels } from "../first-level";
+import { announce, asShown, focusRow, makeFolder, movedBanner, moveInto, nameWrong, newFolderName, remove, rename, sheetOpen, tell, trimmed, useHeld, type Failure } from "../changing";
+import { levels, mineOnly } from "../first-level";
 import { isFolder } from "../kinds";
 import { nameOf } from "../names";
 import { way, type AtomSeen } from "../state";
-import { Banner, Field, List, Row, Sheet, Waiting } from "../ui/components";
+import { Banner, Chevron, Field, List, Row, Sheet, Waiting } from "../ui/components";
 import "./changes.css";
 
-/**
- * MK13: a name as a sheet says it: someone's text, never the sheet's own words. Its control
- * characters are shown as signs, and it is isolated from the words around it.
- */
-export function asShown(name: string): string {
-  const signs = name.replace(/[\u0000-\u001f\u007f]/g, char => String.fromCodePoint(char === "\u007f" ? 0x2421 : 0x2400 + char.codePointAt(0)!));
-  const marks = signs.replace(/[\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, char => `\u2039U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}\u203a`);
-  return `\u2068${marks}\u2069`;
+/** MK4: what is wrong with a name said under its field, which keeps the focus. */
+function keepField(say: (text: string) => void, text: string): void {
+  say(text);
+  setTimeout(() => document.querySelector<HTMLInputElement>("dialog[open] input")?.focus());
 }
 
 /** The atoms below a folder, as the first page answers them; null while asked. */
@@ -55,12 +51,12 @@ export function NewFolderSheet({ folder, onClose, done }: { folder: AtomSeen; on
   }, [page]);
   const create = async () => {
     const problem = nameWrong(name ?? "");
-    if (problem !== null) return setWrong(problem);
+    if (problem !== null) return keepField(setWrong, problem);
     setBusy(true);
     const made = await makeFolder(folder, name!);
     setBusy(false);
     setRetry("failed" in made && made.failed.retry === true);
-    if ("failed" in made) return setWrong(made.failed.text);
+    if ("failed" in made) return keepField(setWrong, made.failed.text);
     tell({ kind: "made", atom: made.atom, parent: folder.id });
     announce(`“${asShown(nameOf(made.atom))}” was created.`);
     onClose();
@@ -87,14 +83,14 @@ export function RenameSheet({ atom, path, onClose }: { atom: AtomSeen; path: rea
   const same = trimmed(name) === trimmed(base.name);
   const send = async () => {
     const problem = nameWrong(name);
-    if (problem !== null) return setWrong(problem);
+    if (problem !== null) return keepField(setWrong, problem);
     setBusy(true);
     const renamed = await rename(base, shown, name);
     setBusy(false);
     if ("failed" in renamed) {
       if ("atom" in renamed) setBase(renamed.atom);
       setFailure(renamed.failed);
-      return setWrong(renamed.failed.text);
+      return keepField(setWrong, renamed.failed.text);
     }
     setFailure(null);
     tell({ kind: "renamed", atom: renamed.atom });
@@ -147,20 +143,24 @@ export function MoveSheet({ atom, path, onClose }: { atom: AtomSeen; path: reado
     movedBanner.value = { text: `Moved to “${asShown(nameOf(at))}”.`, at: addressOf(list), show: () => go({ place: "atoms", id: moved.atom.id }) };
     setTimeout(() => document.querySelector<HTMLElement>(".moved-banner .banner-action")?.focus());
   };
-  const heading = at === null ? "All places" : nameOf(at);
+  const heading = at === null ? "Atoms" : nameOf(at);
+  // Where Atoms' first level is My Atoms alone (UX9), the sheet's top is My Atoms, with no way above it.
+  const above = mineOnly.value && trail.length <= 1 ? null : trail.length > 1 ? nameOf(trail.at(-2)!) : at !== null ? "Atoms" : null;
   if (failure?.gone) return <GoneSheet text={failure.text} path={path} onClose={onClose} />;
   return (
     <Sheet
       title={`Move “${asShown(nameOf(atom))}”`}
       shown
+      tall
       cancel="Cancel"
-      primary={at === null ? undefined : { label: failure?.retry ? "Try again" : "Move here", name: failure?.retry ? undefined : `Move to “${nameOf(at)}”`, onClick: () => void moveHere(), busy, disabled: why !== null }}
+      primary={at === null ? undefined : { label: failure?.retry ? "Try again" : "Move here", name: failure?.retry ? undefined : `Move to “${asShown(nameOf(at))}”`, onClick: () => void moveHere(), busy, disabled: why !== null }}
       onClose={onClose}
     >
       <div class="move-place">
-        {at !== null ? (
-          <button type="button" class="move-up" onClick={() => setTrail(trail.slice(0, -1))}>
-            {`‹ ${trail.length > 1 ? asShown(nameOf(trail.at(-2)!)) : "All places"}`}
+        {above !== null ? (
+          <button type="button" class="move-up" aria-label={`Back to “${above === "Atoms" ? above : asShown(above)}”`} onClick={() => setTrail(trail.slice(0, -1))}>
+            <Chevron left />
+            <span>{above === "Atoms" ? above : asShown(above)}</span>
           </button>
         ) : null}
         <h3 class="move-heading">{at === null ? heading : asShown(heading)}</h3>
@@ -170,10 +170,10 @@ export function MoveSheet({ atom, path, onClose }: { atom: AtomSeen; path: reado
       ) : folders.length === 0 ? (
         <p class="move-none">{`No folders in “${asShown(heading)}”.`}</p>
       ) : (
-        <List label={`Folders in ${heading}`} inset>
+        <List label={`Folders in ${at === null ? heading : asShown(heading)}`} inset>
           {folders.map(folder =>
             folder.id === atom.id ? (
-              <Row key={folder.id} title={asShown(nameOf(folder))} detail="The one you are moving" kind="folder" onClick={() => {}} />
+              <Row key={folder.id} title={asShown(nameOf(folder))} detail="The one you are moving" kind="folder" disabled onClick={() => {}} />
             ) : (
               <Row key={folder.id} title={asShown(nameOf(folder))} kind="folder" chevron onClick={() => setTrail([...trail, folder])} />
             ),
@@ -195,6 +195,8 @@ export function MoveSheet({ atom, path, onClose }: { atom: AtomSeen; path: reado
 /** MK7: `atom`, whose way is `path`, deleted with all below it. */
 export function DeleteSheet({ atom, path, onClose }: { atom: AtomSeen; path: readonly AtomSeen[]; onClose: () => void }) {
   const below = useFirstPage(atom.id);
+  // The list it is in, for the row that takes its place (MK9), where that list was not drawn (a link).
+  const beside = useFirstPage(path.at(-2)?.id ?? null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [busy, setBusy] = useState(false);
   // A document with nothing below it: its list's first page holds none and says it is the end (P11).
@@ -207,7 +209,7 @@ export function DeleteSheet({ atom, path, onClose }: { atom: AtomSeen; path: rea
     setBusy(false);
     if ("failed" in done) return setFailure(done.failed);
     const parent = path.at(-2) ?? null;
-    const siblings = (parent === null ? [] : (listedOf.get(parent.id) ?? [])).map(each => each.id);
+    const siblings = (parent === null ? [] : (listedOf.get(parent.id) ?? beside?.atoms ?? [])).map(each => each.id);
     const at = siblings.indexOf(atom.id);
     const next = at === -1 ? null : (siblings[at + 1] ?? siblings[at - 1] ?? null);
     tell({ kind: "deleted", id: atom.id, from: parent?.id ?? "" });
@@ -218,7 +220,7 @@ export function DeleteSheet({ atom, path, onClose }: { atom: AtomSeen; path: rea
   };
   if (failure?.gone) return <GoneSheet text={failure.text} path={path} onClose={onClose} />;
   return (
-    <Sheet title={`Delete “${name}”?`} shown cancel="Cancel" focus="cancel" primary={{ label: failure?.retry ? "Try again" : "Delete", danger: true, onClick: () => void del(), busy, disabled: below === null }} onClose={onClose}>
+    <Sheet title={`Delete “${name}”?`} shown cancel={failure?.final ? "OK" : "Cancel"} focus="cancel" primary={failure?.final ? undefined : { label: failure?.retry ? "Try again" : "Delete", danger: true, onClick: () => void del(), busy, disabled: below === null }} onClose={onClose}>
       <p class="sheet-words">{words}</p>
       {failure !== null ? (
         <p class="sheet-line failure" role="alert">
@@ -247,7 +249,7 @@ function GoneSheet({ text, path, onClose }: { text: string; path: readonly AtomS
 export function MoreSheet({ folder, makeable, onNewFolder, onAbout, onClose }: { folder: AtomSeen; makeable: boolean; onNewFolder: () => void; onAbout: () => void; onClose: () => void }) {
   return (
     <Sheet title={`More for “${asShown(nameOf(folder))}”`} cancel="Cancel" onClose={onClose}>
-      <List label={`More for ${nameOf(folder)}`} inset>
+      <List label={`More for ${asShown(nameOf(folder))}`} inset>
         {makeable ? <Row title="New folder" action="accent" onClick={onNewFolder} /> : null}
         <Row title={`About “${asShown(nameOf(folder))}”`} action="accent" onClick={onAbout} />
       </List>
@@ -300,7 +302,7 @@ export function MovedBanner() {
   if (said === null || said.at !== location.pathname) return null;
   return (
     <div class="moved-banner">
-      <Banner action={{ label: "Show", onClick: () => {
+      <Banner oneLine action={{ label: "Show", onClick: () => {
         movedBanner.value = null;
         said.show();
       } }}>
