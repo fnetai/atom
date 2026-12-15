@@ -463,11 +463,12 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     );
     expect(await p.evaluate<string>(`location.pathname`)).toBe(`/atoms/${item}`);
     // Verify the column list itself reflects the moved atom under box-b (LV7).
-    expect(
-      await p.evaluate<boolean>(
-        `[...document.querySelectorAll('.columns .column')].some(c => Boolean(c.querySelector('[data-live-id="${item}"]')))`,
-      ),
-    ).toBe(true);
+    await waitFor(
+      () => p.evaluate<boolean>(`[...document.querySelectorAll('.columns .column')].some(c => Boolean(c.querySelector('[data-live-id="${item}"]')))`),
+      Boolean,
+      5000,
+      "moved item listed in box-b column",
+    );
 
     // 4. Delete viewed atom -> steps up cleanly to surviving parent (boxB) with VIEW_GONE, focus on title, no dead Back entry.
     await goLive(p, `${origin}/atoms/${boxB}`);
@@ -566,7 +567,12 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     atom!.kernel.create({ parent_id: list.id, doc: { name: aliceId, type: "atom.rbac.user", role_id: readerRole.id } });
 
     await waitFor(() => p.evaluate<string>(`location.pathname`), path => path === `/atoms/${aliceDir}`, 5000, "mineOnly replaced URL to /atoms/<aliceDir>");
-    expect(await p.evaluate<string[]>(`[...document.querySelectorAll('.first-level .row-title')].map(e => e.textContent)`)).toContain("shared-root");
+    await waitFor(
+      () => p.evaluate<string[]>(`[...document.querySelectorAll('.first-level .row-title')].map(e => e.textContent)`),
+      list => list.includes("shared-root"),
+      5000,
+      "shared-root listed in first-level",
+    );
 
     // 8. Move viewed atom under an unreadable ancestor -> SC2/LV7 treats as unavailable and steps up cleanly with VIEW_GONE!
     const aliceDoc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: aliceDir, doc: { name: "moving-away", type: "atom" } })).body.id as Id;
@@ -650,13 +656,34 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       }
     })()`);
     await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-actions'))`), Boolean, 4000, "consent actions shown");
-    await p.evaluate(`([...document.querySelectorAll('.consent-actions button')].find(b => b.textContent === "Allow"))?.click()`);
-    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame'))`), Boolean, 5000, "app frame open");
-
-    // Record iframe load count by listening to `load` event on the iframe element.
+    // Attach listeners before clicking Allow so we ignore the initial about:blank load (AppView sets iframe.src in an effect)
+    // and wait until the actual frame page has both loaded and sent its ready handshake before counting reloads.
     await p.evaluate(`(() => {
       window.__iframeLoads = 0;
-      document.querySelector('iframe.app-frame')?.addEventListener('load', () => { window.__iframeLoads++; });
+      window.__iframeFrameLoads = 0;
+      window.__iframeReady = false;
+      if (window.__iframeLoadListener) document.removeEventListener('load', window.__iframeLoadListener, true);
+      if (window.__iframeMsgListener) window.removeEventListener('message', window.__iframeMsgListener);
+      window.__iframeLoadListener = ev => {
+        if (!ev.target?.matches?.('iframe.app-frame')) return;
+        window.__iframeLoads++;
+        if (ev.target.src && !ev.target.src.startsWith('about:')) window.__iframeFrameLoads++;
+      };
+      window.__iframeMsgListener = ev => {
+        if (ev.origin === 'null' && ev.data?.atom === 'frame') window.__iframeReady = true;
+      };
+      document.addEventListener('load', window.__iframeLoadListener, true);
+      window.addEventListener('message', window.__iframeMsgListener);
+    })()`);
+    await p.evaluate(`([...document.querySelectorAll('.consent-actions button')].find(b => b.textContent === "Allow"))?.click()`);
+    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame'))`), Boolean, 5000, "app frame open");
+    await waitFor(() => p.evaluate<boolean>(`window.__iframeFrameLoads >= 1 && window.__iframeReady`), Boolean, 5000, "app frame page loaded and ready");
+
+    // Reset counters and snapshot the iframe element now that initial frame load and handshake are complete.
+    await p.evaluate(`(() => {
+      window.__iframeLoads = 0;
+      window.__iframeReady = false;
+      window.__iframeEl = document.querySelector('iframe.app-frame');
     })()`);
 
     // 4. Rename atom while app frame is open -> band note & iframe title update WITHOUT reloading iframe!
@@ -664,7 +691,9 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     expect((await adminAsk("PATCH", `/api/v1/atoms/${doc}`, { doc: { name: "app-doc-3", type: "atom" }, version: cur.version })).status).toBe(200);
     await waitFor(() => p.evaluate<string>(`document.querySelector('.band-note')?.textContent ?? ""`), t => t.includes("app-doc-3"), 5000, "band updated to app-doc-3");
     expect(await p.evaluate<string>(`document.querySelector('iframe.app-frame')?.getAttribute('title') ?? ""`)).toBe("Sheet app: app-doc-3");
+    expect(await p.evaluate<boolean>(`document.querySelector('iframe.app-frame') === window.__iframeEl`)).toBe(true);
     expect(await p.evaluate<number>(`window.__iframeLoads`)).toBe(0);
+    expect(await p.evaluate<boolean>(`window.__iframeReady`)).toBe(false);
 
     // 5. Revoke app while open -> disposes & closes frame, returns to `/atoms/<doc>` with polite notice, no app step in Back history!
     expect((await adminAsk("PUT", "/api/v1/registry/@live/sheet-app/1.0.0/app", { app: false })).status).toBe(200);
