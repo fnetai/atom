@@ -210,6 +210,8 @@ function update(kernel: Kernel, asker: Asker, gateway: Gateway, id: Id, body: Js
   keptInRegistry(kernel, atom);
   keptGrant(kernel, asker, atom, listOf(kernel, atom), false);
   fixedGrant(kernel, atom);
+  keptOwnGrant(kernel, asker, atom);
+  if (renamed || retyped) namedForItsUser(kernel, String(doc!.type), atom.parent_id, String(doc!.name), atom.id);
   if (renamed || retyped || remarked || reurned) {
     kept(kernel, asker, atom);
     keptMember(kernel, atom);
@@ -263,6 +265,8 @@ function move(kernel: Kernel, asker: Asker, gateway: Gateway, id: Id, body: Json
 
   kept(kernel, asker, atom);
   keptMember(kernel, atom);
+  keptOwnGrant(kernel, asker, atom);
+  namedForItsUser(kernel, atom.type, parent_id, atom.name, atom.id);
   keptType(atom, { moved: true });
   // G22: nothing is moved from the registry, or to it.
   keptInRegistry(kernel, atom);
@@ -294,6 +298,7 @@ function remove(kernel: Kernel, asker: Asker, id: Id): Response {
   if (atom.type === USER || atom.urn === SIGN_IN_SETTINGS) bySession(asker);
   kept(kernel, asker, atom);
   keptMember(kernel, atom);
+  keptOwnGrant(kernel, asker, atom);
   keptType(atom, { removed: true });
   // G22: what was published is not removed. G9: a scope keeps its grant list, and its maker's grant in it.
   keptInRegistry(kernel, atom);
@@ -388,6 +393,33 @@ function kept(kernel: Kernel, asker: Asker, atom: Atom): void {
   const isDirectory = atom.type === DIRECTORY && atom.parent_id === kernel.byUrn("userdirs")?.id;
   const listOfDirectory = lists !== null && atom.type === GRANT_LIST && atom.parent_id === lists.id && kernel.get(atom.name)?.type === DIRECTORY;
   if ((isDirectory || listOfDirectory) && !administrator(kernel, asker.user)) throw new AtomError("atom.kept", "a user's directory");
+}
+
+/**
+ * A49: a user's own grant in their directory's grant list is changed, moved or removed by the
+ * administrators alone: one the user shared their directory with, or the user, does not shut
+ * them out of it.
+ */
+function keptOwnGrant(kernel: Kernel, asker: Asker, atom: Atom): void {
+  if (atom.type !== GRANT_TO_USER) return;
+  const list = listOf(kernel, atom);
+  if (list === null || list === atom) return;
+  const directory = kernel.get(list.name);
+  if (directory === null || directory.type !== DIRECTORY || directory.parent_id !== kernel.byUrn("userdirs")?.id) return;
+  if (atom.name === directory.name && !administrator(kernel, asker.user)) throw new AtomError("atom.kept", "a user's own grant to their directory");
+}
+
+/**
+ * A49: a directory under `userdirs` is named for a user only where its grant list holds that
+ * user's grant: a directory put away is put back for its own user, and is never made another's.
+ */
+function namedForItsUser(kernel: Kernel, type: string, parent: Id | null, name: string, id: Id): void {
+  const directories = kernel.byUrn("userdirs");
+  if (directories === null || parent !== directories.id || type !== DIRECTORY) return;
+  if (kernel.get(name)?.type !== USER) return;
+  const lists = kernel.byUrn("rbac");
+  const list = lists === null ? null : kernel.child(lists.id, id);
+  if (list === null || kernel.child(list.id, name)?.type !== GRANT_TO_USER) throw new AtomError("atom.kept", "a user's directory is named for its own user");
 }
 
 /** A3: every user but the guest is in `authenticated`, and a request does not change that. */

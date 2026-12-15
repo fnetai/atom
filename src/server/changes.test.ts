@@ -496,6 +496,48 @@ describe("server: the requests about atoms that change something", () => {
     expect((await ask("PATCH", `/api/v1/atoms/${directory.id}`, "root", { doc: { ...directory.doc, put_away: true } })).status).toBe(200);
   });
 
+  test("A49 a user's own grant to their directory is changed, moved or removed by the administrators alone", async () => {
+    const people = kernel.byUrn("users")!;
+    const owner = (await ask("POST", "/api/v1/atoms", "root", { parent_id: people.id, doc: { name: "carol@atom.test", type: "atom.user" } })).body.id as Id;
+    users.carol = owner;
+    const directory = kernel.child(kernel.byUrn("userdirs")!.id, owner)!;
+    const list = kernel.child(kernel.byUrn("rbac")!.id, directory.id)!;
+    const own = kernel.child(list.id, owner)!;
+    // Carol shares her directory with the editor as its owner too.
+    const shared = kernel.create({ parent_id: list.id, doc: { name: users.editor!, type: "atom.rbac.user", role_id: kernel.byUrn("role/owner")!.id } });
+    // The editor may not lower, move or take away Carol's own grant; nor may Carol.
+    for (const who of ["editor", "carol"]) {
+      expect(await ask("PATCH", `/api/v1/atoms/${own.id}`, who, { doc: { ...own.doc, role_id: roles.viewing! } })).toMatchObject({ status: 409, body: { error: "atom.kept" } });
+      expect(await ask("DELETE", `/api/v1/atoms/${own.id}`, who, undefined)).toMatchObject({ status: 409, body: { error: "atom.kept" } });
+    }
+    expect(kernel.child(list.id, owner)!.doc.role_id).toBe(kernel.byUrn("role/owner")!.id);
+    expect(kernel.can(owner, "atom.edit", directory.id)).toBe(true);
+    // Another's grant in it stays hers to arrange.
+    expect((await ask("DELETE", `/api/v1/atoms/${shared.id}`, "carol", undefined)).status).toBe(200);
+    // The administrators may.
+    expect((await ask("PATCH", `/api/v1/atoms/${own.id}`, "root", { doc: { ...own.doc, note: "the administrators may" } })).status).toBe(200);
+  });
+
+  test("A49 a directory is named for a user only where its grant list holds that user's grant: never made another's", async () => {
+    const people = kernel.byUrn("users")!;
+    const userdirs = kernel.byUrn("userdirs")!;
+    const dan = (await ask("POST", "/api/v1/atoms", "root", { parent_id: people.id, doc: { name: "dan@atom.test", type: "atom.user" } })).body.id as Id;
+    const eve = (await ask("POST", "/api/v1/atoms", "root", { parent_id: people.id, doc: { name: "eve@atom.test", type: "atom.user" } })).body.id as Id;
+    const dans = kernel.child(userdirs.id, dan)!;
+    const eves = kernel.child(userdirs.id, eve)!;
+    // Dan's directory put away.
+    expect((await ask("PATCH", `/api/v1/atoms/${dans.id}`, "root", { doc: { ...dans.doc, name: `${dan}-away` } })).status).toBe(200);
+    // Eve's directory renamed for Dan: refused, even to the administrators.
+    expect(await ask("PATCH", `/api/v1/atoms/${eves.id}`, "root", { doc: { ...eves.doc, name: dan } })).toMatchObject({ status: 409, body: { error: "atom.kept" } });
+    // Nor made his by a move: Eve's put away, renamed in another place, and moved back.
+    expect((await ask("POST", `/api/v1/atoms/${eves.id}/move`, "root", { parent_id: docs.id })).status).toBe(200);
+    expect((await ask("PATCH", `/api/v1/atoms/${eves.id}`, "root", { doc: { ...eves.doc, name: dan } })).status).toBe(200);
+    expect(await ask("POST", `/api/v1/atoms/${eves.id}/move`, "root", { parent_id: userdirs.id })).toMatchObject({ status: 409, body: { error: "atom.kept" } });
+    // Dan's own, put back for him: his grant is in its list.
+    expect((await ask("PATCH", `/api/v1/atoms/${dans.id}`, "root", { doc: { ...dans.doc, name: dan } })).status).toBe(200);
+    expect(kernel.child(userdirs.id, dan)!.id).toBe(dans.id);
+  });
+
   test("A5 a user's name, and whether it is off, change only with system.edit on users", async () => {
     const people = kernel.byUrn("users")!;
     const someone = kernel.create({ parent_id: people.id, doc: { name: "someone@atom.test", type: "atom.user" } });
