@@ -2,6 +2,7 @@
 // what it keeps, the leg that is on its way, and what it came to.
 
 import type { Atom, Change, Id, Json, JsonObject } from "../../../contract/model";
+import type { Ask } from "./ask-schema";
 import { RUN } from "./places";
 
 /** RN12, RN15: what a run is over as. */
@@ -59,8 +60,12 @@ export interface Run {
   for?: string[];
   until?: number;
   kept?: Json;
-  /** RN6: the message that ended its wait, with who sent it and when. */
-  message?: { name: string; data?: Json; by: Id; at: number };
+  /** AS1, AS4: the ask of the current wait, when it began waiting, and the `of` target retained after wait end for AS7. */
+  ask?: Ask;
+  asked_at?: number;
+  asked?: string[];
+  /** RN6, AS9: the message that ended its wait, with who sent it, when, and whether it came from `POST /answer`. */
+  message?: { name: string; data?: Json; by: Id; at: number; asked?: true };
   /** RN7: the digests of the key of the leg it began last, and of the key of its last wait. */
   key?: string;
   waited?: string;
@@ -85,7 +90,7 @@ const given = <T extends object>(value: T): T => Object.fromEntries(Object.entri
 
 /** The doc of a run: `name` is the run's id. */
 export function docOf(run: Run): JsonObject {
-  const { id, began, ends, until, message, on, tried, owed, over, ...rest } = run;
+  const { id, began, ends, until, asked_at, message, on, tried, owed, over, ...rest } = run;
   return given({
     name: id,
     type: RUN,
@@ -93,6 +98,7 @@ export function docOf(run: Run): JsonObject {
     began: iso(began),
     ends: iso(ends),
     until: until === undefined ? undefined : iso(until),
+    asked_at: asked_at === undefined ? undefined : iso(asked_at),
     message: message === undefined ? undefined : given({ ...message, at: iso(message.at) }),
     on: on === undefined ? undefined : iso(on),
     tried: tried === undefined ? undefined : iso(tried),
@@ -104,7 +110,7 @@ export function docOf(run: Run): JsonObject {
 /** What a run's atom says, as Atom writes one. */
 export function runIn(atom: Atom): Run {
   const doc = atom.doc as Record<string, unknown>;
-  const message = doc.message as { name: string; data?: Json; by: Id; at: string } | undefined;
+  const message = doc.message as { name: string; data?: Json; by: Id; at: string; asked?: true } | undefined;
   const { name, type, ...rest } = doc;
   return given({
     ...(rest as unknown as Run),
@@ -112,6 +118,7 @@ export function runIn(atom: Atom): Run {
     began: time(doc.began)!,
     ends: time(doc.ends)!,
     until: time(doc.until),
+    asked_at: time(doc.asked_at),
     message: message === undefined ? undefined : given({ ...message, at: time(message.at)! }),
     on: time(doc.on),
     tried: time(doc.tried),
@@ -128,8 +135,8 @@ export const waits = (run: Pick<Run, "state" | "until">, now: number): boolean =
 /** RN8, RN15: whether a leg of it is owed at this time: a message was taken, its time has come, or it could not be run after its claim. */
 export const owes = (run: Pick<Run, "state" | "until">, now: number): boolean => run.state === "owed" || (run.state === "waiting" && run.until !== undefined && run.until <= now);
 
-/** RN12: the run as it is over: what it waited for, kept and was sent goes, what it came to stays. */
+/** RN12, AS4: the run as it is over: what it waited for, asked, kept and was sent goes (`asked` target stays like `waited`); what it came to stays. */
 export function ended(run: Run, state: Over, at: number, more: Pick<Run, "value" | "status" | "said" | "why"> = {}): Run {
-  const { for: _for, until: _until, kept: _kept, message: _message, on: _on, tried: _tried, owed: _owed, ...rest } = run;
+  const { for: _for, until: _until, ask: _ask, asked_at: _askedAt, kept: _kept, message: _message, on: _on, tried: _tried, owed: _owed, ...rest } = run;
   return { ...rest, state, over: at, ...more };
 }

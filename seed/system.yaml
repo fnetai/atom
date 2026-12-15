@@ -1936,6 +1936,7 @@ atoms:
         - type: type
           childs:
             - name: run.source
+            - name: run.entry
         - type: count
           count: 1
           scope: global
@@ -2029,6 +2030,39 @@ atoms:
       system: true
     config: null
     urn: type/atom.user.frame
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '178'
+    parent_id: '2'
+    doc:
+      name: run.entry
+      type: atom.type
+      system: true
+    config:
+      validations:
+        - type: type
+          childs:
+            - name: run.roles
+          parents:
+            - name: runs
+    urn: type/run.entry
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '179'
+    parent_id: '2'
+    doc:
+      name: run.roles
+      type: atom.type
+      system: true
+    config:
+      validations:
+        - type: type
+          childs: []
+          parents:
+            - name: run.entry
+    urn: type/run.roles
     dependsOn:
       - '2'
     deferredDependsOn: []

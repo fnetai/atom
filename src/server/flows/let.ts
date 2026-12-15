@@ -17,6 +17,7 @@ import { shownWhole } from "../registry/shown";
 import { named } from "../registry/taken";
 import { answer, failure, type Handler, type Params } from "../serve";
 import { isAdministrator } from "../store/users";
+import { parseRolesInput, resolveRolesInput, writeRunRoles, type RunRoles } from "../runs/roles";
 import { fit, Unfit } from "./fit";
 
 /** What the request is answered with, beside the registry's own. */
@@ -30,21 +31,23 @@ export interface Letting extends Registry {
 /** A27: the fields a proof comes in. */
 const PROOF = ["current", "code", "proof"] as const;
 
-/** What the body says: that it may run, and what of it; or that it may not. */
-function saidBy(body: JsonObject): Runs | null {
+/** What the body says: that it may run, what of it, and optional private ask roles; or that it may not. */
+function saidBy(body: JsonObject): { runs: Runs; askRoles: RunRoles } | null {
   if (body.runs === false) {
     onlyKeys(body, ["runs"]);
     return null;
   }
-  onlyKeys(body, ["runs", "file", "flows", ...PROOF]);
+  onlyKeys(body, ["runs", "file", "flows", "roles", "direct", ...PROOF]);
   if (body.runs !== true) throw new AtomError("input.invalid", "runs: true or false");
-  const { file, flows } = body;
+  const { file, flows, roles, direct } = body;
   // G18: a path in an archive, without a `/` at its ends.
   if (typeof file !== "string" || partsOf(file, false) === null) throw new AtomError("input.invalid", "file: a path in the archive");
   if (!Array.isArray(flows) || flows.length < 1 || flows.length > FLOWS_AT_MOST || !flows.every(isFlowName) || new Set(flows).size !== flows.length) {
     throw new AtomError("input.invalid", `flows: 1 to ${FLOWS_AT_MOST} names, each once`);
   }
-  return { file, flows: flows as string[] };
+  // AS3 step 1 (pre-proof): validate roles/direct syntax, counts, reserved names, and literal forbidden URNs.
+  const askRoles = parseRolesInput(roles, direct);
+  return { runs: { file, flows: flows as string[] }, askRoles };
 }
 
 /** F2: a member of the administrators and nobody else, whatever is granted; with a token, one that names `flow.run` and reaches the version. */
@@ -89,23 +92,26 @@ async function looked(at: Letting, scope: string, digest: string | null, file: s
   }
 }
 
-/** The mark as the request leaves it; whether anything changed. */
-function mark(kernel: Kernel, asker: Asker, entry: Atom, version: Atom, said: Runs | null): void {
+/** The mark and private `run.roles` atom as the request leaves them, written in the same transaction (F2, AS3). */
+function mark(kernel: Kernel, asker: Asker, entry: Atom, version: Atom, said: { runs: Runs; askRoles: RunRoles } | null): void {
   const name = markName("runs", version.name);
   const there = kernel.child(entry.id, name);
   if (said === null) {
     if (there !== null) kernel.remove(there.id);
+    // AS3: remove private `run.roles` atom in the same transaction as `runs: false` (pruning empty `run.entry`).
+    writeRunRoles(kernel, asker, entry.id, version.name, null);
     return;
   }
-  const doc = { name, type: MARK, file: said.file, flows: [...said.flows] };
+  const rolesChanged = writeRunRoles(kernel, asker, entry.id, version.name, said.askRoles);
+  const doc = { name, type: MARK, file: said.runs.file, flows: [...said.runs.flows] };
   if (there === null) {
     kernel.create({ parent_id: entry.id, doc }, asker.user);
     return;
   }
-  // Said again as it is by who said it last, it changes nothing; said by another, the mark is theirs from then on (F4).
+  // Said again as it is by who said it last, it changes nothing; said by another, or with changed roles/direct, the mark is theirs from then on (F4, AS3).
   const before = runsOf(kernel, entry.id, version.name)?.runs;
-  const same = before !== undefined && before.file === said.file && before.flows.length === said.flows.length && before.flows.every((flow, i) => flow === said.flows[i]);
-  if (same && there.updated_by === asker.user) return;
+  const same = before !== undefined && before.file === said.runs.file && before.flows.length === said.runs.flows.length && before.flows.every((flow, i) => flow === said.runs.flows[i]);
+  if (same && !rolesChanged && there.updated_by === asker.user) return;
   kernel.update(there.id, { doc }, asker.user);
 }
 
@@ -125,9 +131,11 @@ export function letRun(at: Letting): Handler {
       const found = at.kernel.reading(() => {
         const { scope, entry, version } = asked(at.kernel, asker, params);
         standing(at.kernel, entry, version);
+        // AS3 step 4 (post-proof, before expensive F3 archive unpack): resolve targets & check `runs` exists.
+        resolveRolesInput(at.kernel, said.askRoles);
         return { scope: scope.name, digest: archiveOf(version) };
       });
-      const refused = await looked(at, found.scope, found.digest, said.file, () => {
+      const refused = await looked(at, found.scope, found.digest, said.runs.file, () => {
         // G21: an archive goes when its version is withdrawn: asked again, that is the answer (`410`). One that a version still names and is not there is a fault of Atom's own (G20).
         at.kernel.reading(() => {
           const { entry, version } = asked(at.kernel, asker, params);
@@ -140,7 +148,8 @@ export function letRun(at: Letting): Handler {
         // Asked again where it is written: the store was not held while the file was read. The archive is the one that was read: a version never changes (G15).
         const { scope, entry, version } = asked(at.kernel, asker, params);
         standing(at.kernel, entry, version);
-        mark(at.kernel, asker, entry, version, said);
+        const resolved = resolveRolesInput(at.kernel, said.askRoles);
+        mark(at.kernel, asker, entry, version, { runs: said.runs, askRoles: resolved });
         return answer(shownWhole(at.kernel, asker, scope, entry, version));
       });
     }

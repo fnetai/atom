@@ -2,8 +2,11 @@
 
 import type { Atom, JsonObject } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
-import type { Asker } from "../asker";
+import { within, type Asker } from "../asker";
 import { readable } from "../atoms";
+import { RUN } from "../gateway/places";
+import { plainRoles, readRunRoles, type RunRoles } from "../runs/roles";
+import { isAdministrator } from "../store/users";
 import { marked } from "./places";
 import { runsOf, type Runs } from "./runs";
 
@@ -27,7 +30,13 @@ export function publishedDoc(version: Atom): JsonObject {
   return Object.fromEntries(Object.entries(version.doc).filter(([key]) => !(SET_BY_ATOM as readonly string[]).includes(key)));
 }
 
-export function shownVersion(version: Atom, marks: { yanked: boolean; withdrawn: boolean; runs: Runs | null }): JsonObject {
+/** AS3, A33, SH18: whether the caller passes F2's authorization check to see private `runs.roles` / `runs.direct`. */
+export function canSeeRunRoles(kernel: Kernel, asker: Asker, version: Atom): boolean {
+  return asker.how !== "guest" && isAdministrator(kernel, asker.user) && (asker.scope === undefined || within(kernel, asker.scope, RUN, version));
+}
+
+export function shownVersion(version: Atom, marks: { yanked: boolean; withdrawn: boolean; runs: Runs | null; runRoles?: RunRoles | null }): JsonObject {
+  const runRoles = marks.runRoles ?? null;
   return {
     id: version.id,
     version: version.name,
@@ -35,15 +44,25 @@ export function shownVersion(version: Atom, marks: { yanked: boolean; withdrawn:
     files: (version.doc.files ?? {}) as JsonObject,
     yanked: marks.yanked,
     withdrawn: marks.withdrawn,
-    // F2: what an administrator let run of it, as the mark says it, which whoever reads the version reads as an atom too (G22); whether that still counts is asked where it is run (F4).
-    runs: marks.runs === null ? false : { file: marks.runs.file, flows: [...marks.runs.flows] },
+    // F2, AS3: what an administrator let run of it; private `roles`/`direct` are included only when `canSeeRunRoles` passed.
+    runs:
+      marks.runs === null
+        ? false
+        : {
+            file: marks.runs.file,
+            flows: [...marks.runs.flows],
+            ...(runRoles?.roles !== undefined ? { roles: plainRoles(runRoles.roles) } : {}),
+            ...(runRoles?.direct === true ? { direct: true } : {}),
+          },
     published_at: version.created_at,
     published_by: version.created_by,
   };
 }
 
-/** G4, G6, G14, G15: a version with its scope and its entry, and its marks as they are now. */
+/** G4, G6, G14, G15, AS3: a version with its scope and its entry, and its marks as they are now. */
 export function shownWhole(kernel: Kernel, asker: Asker, scope: Atom, entry: Atom, version: Atom): JsonObject {
-  const marks = { yanked: marked(kernel, entry.id, "yanked", version.name), withdrawn: marked(kernel, entry.id, "withdrawn", version.name), runs: runsOf(kernel, entry.id, version.name)?.runs ?? null };
+  const runs = runsOf(kernel, entry.id, version.name)?.runs ?? null;
+  const runRoles = runs !== null && canSeeRunRoles(kernel, asker, version) ? readRunRoles(kernel, entry.id, version.name) : null;
+  const marks = { yanked: marked(kernel, entry.id, "yanked", version.name), withdrawn: marked(kernel, entry.id, "withdrawn", version.name), runs, runRoles };
   return { scope: shownScope(kernel, asker, scope), entry: shownEntry(entry), version: shownVersion(version, marks) };
 }

@@ -154,10 +154,9 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     });
     const looking = setInterval(() => flows.look(), options.flows?.lookMs ?? LOOK_MS);
     looking.unref();
-    // RN16: the runs that wait: made when a first leg waits, and looked after from when Atom has started. They hear of each other by the following of the record of changes, which is opened after them.
-    let follows: Follows | null = null;
+    // RN16, AS4: the runs that wait: made when a first leg waits, and looked after from when Atom has started, with their own change-record cursor (`sync()`).
     const clock = options.flows?.now ?? (() => Date.now());
-    const runs = openRuns({ kernel, flows, log, now: clock, most: settings.runs, days: settings.runDays, longest: LONGEST_FIRING_MS, follow: () => follows?.read(), lookMs: options.fires?.lookMs });
+    const runs = openRuns({ kernel, flows, log, now: clock, most: settings.runs, days: settings.runDays, longest: LONGEST_FIRING_MS, lookMs: options.fires?.lookMs });
     // GW2: the names the gateway may answer, and never one of Atom's own.
     const gateway: Gateway = { names: namesOf(settings.gatewayHosts, ownNames(settings)) };
     const routes = merged(
@@ -170,7 +169,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       // TR10: the longest a firing may take on any Atom of the store: unpacking and loading its file, and the longest run the settings let (F6, F10, F14).
       triggerRoutes(kernel, asking, options.flows?.now ?? (() => Date.now()), LONGEST_FIRING_MS),
       recordRoutes(kernel, asking),
-      runRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), runs, now: clock }),
+      runRoutes({ kernel, key: key.key, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), runs, now: clock }),
       flowRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
       appRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
       searchRoutes(kernel, asking, (req, asker) => guarded(gate, req, asker)),
@@ -218,7 +217,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     // TR13: firing begins when Atom has started; it has no request behind it.
     const fires = openFires({ kernel, flows, runs, log, now: clock, readMs: options.fires?.readMs, lookMs: options.fires?.lookMs });
     // TR19: and so does following the record of changes, for the triggers by a change.
-    const following = (follows = openFollows({ kernel, flows, runs, log, now: clock, longest: LONGEST_FIRING_MS, lookMs: options.fires?.lookMs, kept: options.changesKept }));
+    const following = openFollows({ kernel, flows, runs, log, now: clock, longest: LONGEST_FIRING_MS, lookMs: options.fires?.lookMs, kept: options.changesKept });
     return {
       ...serving,
       kernel,

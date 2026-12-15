@@ -802,9 +802,9 @@ describe("runs: a leg that could not be run after its claim (RN12)", () => {
     const asked: unknown[] = [];
     let outcome: Outcome = { kind: "files.busy", retry: "1" };
     const flows = { take: () => ({ back() {}, run: async (call: Call) => (asked.push(call.run), outcome) }) } as unknown as Flows;
-    const other = openRuns({ kernel: on.kernel, flows, log, now, most: 10_000, days: 30, longest: LONGEST, follow: () => {}, lookMs: 3_600_000 });
+    const other = openRuns({ kernel: on.kernel, flows, log, now, most: 10_000, days: 30, longest: LONGEST, lookMs: 3_600_000 });
     try {
-      on.kernel.reading(() => other.heard.anew());
+      on.kernel.reading(() => other.sync());
       const before = kept(on, made.id).atom.revision;
       await other.look();
       const { atom, run } = kept(on, made.id);
@@ -838,7 +838,7 @@ describe("runs: several Atoms and one run (RN9, RN11, RN12)", () => {
       },
     } as unknown as Flows;
     const runs = openRuns({ kernel: on.kernel, flows, log, now, most: 10_000, days: 30, longest: LONGEST, follow: () => {}, lookMs: 3_600_000 });
-    on.kernel.reading(() => runs.heard.anew());
+    on.kernel.reading(() => runs.sync());
     return { runs, legs, count };
   }
 
@@ -852,7 +852,7 @@ describe("runs: several Atoms and one run (RN9, RN11, RN12)", () => {
       expect(first.legs).toHaveLength(1);
       // Longer than a leg may be on its way: another Atom takes it for lost, begins it again, and its leg returns.
       ahead += LONGEST + 1000;
-      on.kernel.reading(() => second.runs.heard.anew());
+      on.kernel.reading(() => second.runs.sync());
       const again = second.runs.look();
       expect(second.legs.map(leg => leg.call.run.again)).toEqual([1]);
       second.legs[0]!.end({ kind: "value", text: '"second"' });
