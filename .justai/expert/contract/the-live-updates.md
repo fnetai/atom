@@ -36,7 +36,6 @@ queries:
   - "What happens to an open app when its atom changes, disappears, or the app is revoked?"
   - "Why did /api/v1/watch send reset?"
   - "Is live updates built yet?"
-  - "Where is Activity in Atom?"
 
   # Noun/keyword phrases
   - "GET /api/v1/watch"
@@ -76,8 +75,8 @@ Built and tested in full (rules LV1 to LV10): Part 1 (server and kernel: `GET /a
 `src/server/watch/`, rules LV1 to LV5, LV9, LV10) and Part 2 (the shell's WebSocket client and
 quiet in-place view updates: `src/shell/live.ts`, `src/shell/live-sync.ts`, rules LV6 to LV8).
 Activity (what macOS's Activity Monitor is for what Atom runs: the processes of flows, the runs
-on their way and those that wait, the triggers and what they last came to) is the part of step 7
-after this (`../where-is-atom-today.md`).
+on their way and those that wait, the triggers and what they last came to) is designed in
+`the-activity.md` (`AC1` to `AC12`, not yet built; `../where-is-atom-today.md`).
 
 Before live updates, a view of the shell only asked the API when it opened (SC2 in
 `the-shell-screens.md`) and did not hear of a change made elsewhere — in another tab, by an app,
@@ -177,7 +176,7 @@ Decided for the new Atom (kind new). All rules LV1 to LV10 are built and tested
 
 | | Why not |
 | --- | --- |
-| Activity (live processes, runs, triggers) | The part of step 7 after this (`../where-is-atom-today.md`). Its own chapter will say what Activity shows and how it ends a run; it can share `GET /api/v1/watch` by adding a watch target later. |
+| Activity (live processes, runs, triggers) | Designed in `the-activity.md` (`AC1` to `AC12`, not yet built), which adds session-only, target-filtered, ≥ 1 s throttled `watch: { activity: true }` (`AC6`) on `GET /api/v1/watch`. |
 | Live updates inside an app's sandboxed frame | An app's token is bound to one place (SH10, SH14) and LV2 refuses atom-bound tokens and `Origin: null`. Live updates for apps can be designed when an app needs them. |
 | Raw change stream for non-administrators | `GET /api/v1/changes` stays the administrators' alone (C8). Others receive only invalidation notices for places they watch, never raw `Change` rows. |
 | Changes to a user's own app choices or consents (SH15) | Those lie under `sign-in`, a secret folder (W14). Keeping W14 absolute — no secret-folder change ever emits a notice — avoids any exception in the security boundary; the tab that made the choice already knows, and other tabs pick it up on next open. |
@@ -236,4 +235,5 @@ Not shown by a test: `store.busy` / `store.too_new` follower handling (follows `
 - `the-shell-screens.md`: addresses, Sites, and ⌘K (SC1 to SC13)
 - `the-shell-for-people.md`: quiet updates, focus, phone stack, and people's words (UX1 to UX19)
 - `the-asks.md`: target-filtered `watch: { asks: true }` (AS10 built in `src/server/watch/asks-watch.ts`; AS14 shell reconnect next)
-- `../where-is-atom-today.md`: step 7 and Activity after this
+- `the-activity.md`: session-only, target-filtered, ≥ 1 s throttled `watch: { activity: true }` (`AC6`, designed, not yet built)
+- `../where-is-atom-today.md`: step 7 and what is built or designed
