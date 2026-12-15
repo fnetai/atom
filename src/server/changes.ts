@@ -167,6 +167,8 @@ function create(kernel: Kernel, asker: Asker, gateway: Gateway, body: JsonObject
   keptInRegistry(kernel, into);
   // A48: a user is made in `users`, and nowhere else.
   if (doc.type === USER && (at === null || at.id !== kernel.byUrn("users")?.id)) throw new AtomError("atom.kept", "a user is made in users");
+  // A49: a grant in the list of a user's directory put away is the administrators' to make.
+  if (grants && into !== null) keptPutAwayList(kernel, asker, into);
   // A48, A49: a directory named for a user is made with the user, by Atom, and by no request.
   if (at !== null && doc.type === DIRECTORY && at.id === kernel.byUrn("userdirs")?.id && kernel.get(String(doc.name))?.type === USER) throw new AtomError("atom.kept", "a user's directory is made with the user");
   for (const [permission, on] of asks) mayDo(kernel, asker, permission, on);
@@ -213,6 +215,8 @@ function update(kernel: Kernel, asker: Asker, gateway: Gateway, id: Id, body: Js
   keptGrant(kernel, asker, atom, listOf(kernel, atom), false);
   fixedGrant(kernel, atom);
   keptOwnGrant(kernel, asker, atom);
+  // A49: a user's directory keeps its type, for everyone: it is put away by a rename or a move, so that its list stays known as a directory's.
+  if (retyped && atom.type === DIRECTORY) throw new AtomError("atom.kept", "a user's directory keeps its type");
   if (renamed || retyped) namedForItsUser(kernel, String(doc!.type), atom.parent_id, String(doc!.name), atom.id);
   if (renamed || retyped || remarked || reurned) {
     kept(kernel, asker, atom);
@@ -403,16 +407,25 @@ function kept(kernel: Kernel, asker: Asker, atom: Atom): void {
  * them out of it.
  */
 function keptOwnGrant(kernel: Kernel, asker: Asker, atom: Atom): void {
-  if (atom.type !== GRANT_TO_USER || administrator(kernel, asker.user)) return;
+  if (administrator(kernel, asker.user)) return;
   const list = listOf(kernel, atom);
   if (list === null || list === atom) return;
   const directory = kernel.get(list.name);
   if (directory === null || directory.type !== DIRECTORY) return;
-  const inPlace = directory.parent_id === kernel.byUrn("userdirs")?.id && kernel.get(directory.name)?.type === USER;
-  // In its place, the user's own grant; put away, every grant in its list is the administrators' alone.
-  if (!inPlace) throw new AtomError("atom.kept", "the grant list of a user's directory put away");
-  if (atom.name === directory.name) throw new AtomError("atom.kept", "a user's own grant to their directory");
+  // Put away, every grant in its list is the administrators' alone; in its place, the user's own grant.
+  if (!inPlace(kernel, directory)) throw new AtomError("atom.kept", "the grant list of a user's directory put away");
+  if (atom.type === GRANT_TO_USER && atom.name === directory.name) throw new AtomError("atom.kept", "a user's own grant to their directory");
 }
+
+/** A49: no grant is made in the list of a user's directory put away, but by the administrators. */
+function keptPutAwayList(kernel: Kernel, asker: Asker, into: Atom): void {
+  if (administrator(kernel, asker.user)) return;
+  const directory = kernel.get(into.name);
+  if (directory !== null && directory.type === DIRECTORY && !inPlace(kernel, directory)) throw new AtomError("atom.kept", "the grant list of a user's directory put away");
+}
+
+/** A user's directory in its place: directly under `userdirs`, named for a user who is there. */
+const inPlace = (kernel: Kernel, directory: Atom): boolean => directory.parent_id === kernel.byUrn("userdirs")?.id && kernel.get(directory.name)?.type === USER;
 
 /**
  * A49: a directory under `userdirs` is named for a user only where its grant list holds that

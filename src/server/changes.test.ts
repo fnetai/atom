@@ -521,6 +521,13 @@ describe("server: the requests about atoms that change something", () => {
     const again = kernel.create({ parent_id: list.id, doc: { name: users.editor!, type: "atom.rbac.user", role_id: kernel.byUrn("role/owner")!.id } });
     expect(await ask("DELETE", `/api/v1/atoms/${kernel.child(list.id, owner)!.id}`, "editor", undefined)).toMatchObject({ status: 409, body: { error: "atom.kept" } });
     expect(await ask("DELETE", `/api/v1/atoms/${again.id}`, "editor", undefined)).toMatchObject({ status: 409, body: { error: "atom.kept" } });
+    // Nor make one there, nor take a group's.
+    const group = kernel.create({ parent_id: list.id, doc: { name: kernel.byUrn("group/authenticated")!.id, type: "atom.rbac.group", role_id: roles.viewing! } });
+    expect(await ask("DELETE", `/api/v1/atoms/${group.id}`, "editor", undefined)).toMatchObject({ status: 409, body: { error: "atom.kept" } });
+    expect(await ask("POST", "/api/v1/atoms", "editor", { parent_id: list.id, doc: { name: users.viewer!, type: "atom.rbac.user", role_id: kernel.byUrn("role/owner")!.id } })).toMatchObject({ status: 409, body: { error: "atom.kept" } });
+    // No one puts it away by a change of type: its list would no longer be known as a directory's.
+    const away = kernel.get(directory.id)!;
+    expect(await ask("PATCH", `/api/v1/atoms/${directory.id}`, "root", { doc: { ...away.doc, type: "atom.folder" } })).toMatchObject({ status: 409, body: { error: "atom.kept" } });
     expect((await ask("PATCH", `/api/v1/atoms/${directory.id}`, "root", { doc: { ...kernel.get(directory.id)!.doc, name: owner } })).status).toBe(200);
   });
 
