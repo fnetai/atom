@@ -7,7 +7,6 @@ import { askAttribution, askRowTime, type AskItem } from "../asks";
 import { plainShown } from "../changing";
 import { nameOf } from "../names";
 import { Chevron, WaitingIcon } from "../ui/components";
-import "./ask-row.css";
 
 export function AskRow({
   ask,

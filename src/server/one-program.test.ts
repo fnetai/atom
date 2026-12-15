@@ -76,15 +76,50 @@ describe("SH21 Atom as one program", () => {
     expect(existsSync(join(folder, "ran-before"))).toBe(false);
   });
 
-  test("SH21 it answers the shell and the shell's files it holds", async () => {
+  test("SH21 SH4 SH1 it answers the shell, its entry files within 150 KiB, and every lazily loaded chunk from inside the program", async () => {
     const page = await fetch(`${origin}/`);
     expect(page.status).toBe(200);
     const html = await page.text();
     const files = [...html.matchAll(/(?:href|src)="(\/[a-z0-9-]+-[a-z0-9]{8}\.[a-z0-9]+)"/g)].map(found => found[1]!);
+    expect(files.filter(f => f.endsWith(".js")).length).toBe(1);
+    expect(files.filter(f => f.endsWith(".css")).length).toBe(1);
     expect(files.length).toBeGreaterThanOrEqual(5);
+    let sent = Buffer.byteLength(html);
+    let entryJs = "";
     for (const file of new Set(files)) {
       const answer = await fetch(`${origin}${file}`);
-      expect(answer.status).toBe(200);
+      expect([file, answer.status, answer.headers.get("cache-control"), answer.headers.get("x-content-type-options")]).toEqual([
+        file,
+        200,
+        "public, max-age=31536000, immutable",
+        "nosniff",
+      ]);
+      const body = await answer.bytes();
+      expect(body.length).toBeGreaterThan(0);
+      if (file.endsWith(".js")) {
+        expect(answer.headers.get("content-type")).toBe("text/javascript;charset=utf-8");
+        entryJs = new TextDecoder().decode(body);
+        sent += body.length;
+      } else if (file.endsWith(".css")) {
+        expect(answer.headers.get("content-type")).toBe("text/css;charset=utf-8");
+        sent += body.length;
+      }
+    }
+    // SH4: compiled single-binary Home payload stays within 150 KiB.
+    expect(sent).toBeLessThanOrEqual(150 * 1024);
+    // SH21 + SH3: every dynamic import chunk in entry JS is root-absolute and embedded inside the binary (not HTML fallback).
+    const lazyChunks = [...new Set([...entryJs.matchAll(/import\("([^"]+)"\)/g)].map(m => m[1]!))];
+    expect(lazyChunks.length).toBeGreaterThanOrEqual(4);
+    for (const chunk of lazyChunks) {
+      expect(chunk).toMatch(/^\/[a-z0-9-]+-[a-z0-9]{8}\.js$/);
+      const answer = await fetch(`${origin}${chunk}`);
+      expect([chunk, answer.status, answer.headers.get("content-type"), answer.headers.get("cache-control"), answer.headers.get("x-content-type-options")]).toEqual([
+        chunk,
+        200,
+        "text/javascript;charset=utf-8",
+        "public, max-age=31536000, immutable",
+        "nosniff",
+      ]);
       expect((await answer.bytes()).length).toBeGreaterThan(0);
     }
   });

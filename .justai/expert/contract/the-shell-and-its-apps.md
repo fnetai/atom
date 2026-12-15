@@ -210,7 +210,7 @@ UX11, AS12), `opening.ts` (opening an atom in an app), `live.ts` and `live-sync.
 `words.ts` (a sentence for every failure, UX6), `ui/` (the design system: `tokens.css`,
 `base.css`, `components.tsx`, `layout.ts`), and modules for the views under `views/` with
 their stylesheets beside them (`shell` the frame, `sign-in`, `home`, `waiting`, `ask-row`, `atoms`, `atom-row`, `changes`, `sites`, `find`,
-`inspector`, `consent`, `app-view`, `you`). Non-Home views (`waiting`, `atoms`, `sites`, `find`) are lazy-loaded via dynamic `import()` in `views/shell.tsx` (with their stylesheets statically imported in `shell.tsx` so CSS stays in one stylesheet) and `SHELL_BUILD` enables `splitting: true` so what Home needs stays comfortably within SH4's 150 KiB budget; `bun run build` (`SH21`) inlines them cleanly into the single compiled program; its own
+`inspector`, `consent`, `app-view`, `you`). Non-Home views (`waiting`, `atoms`, `sites`, `find`) are lazy-loaded via dynamic `import()` in `views/shell.tsx` (with their stylesheets statically imported in `shell.tsx` so CSS stays in one stylesheet) and `SHELL_BUILD` enables `splitting: true` and `bun run build` (`SH21`) uses `--splitting --minify --keep-names --public-path /` so both dev mode and the compiled single binary embed and serve the entry bundle and all lazy view chunks under their content digests while keeping what Home needs within SH4's 150 KiB budget; its own
 `tsconfig.json` says the DOM and Preact's JSX, and `bun run typecheck` checks it as a project of
 its own. `src/server/shell/files.ts` imports the page: built as one program, the import is
 the list of what Bun's bundler made of it, inside the program; run from its code, Atom has

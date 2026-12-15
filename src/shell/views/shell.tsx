@@ -18,6 +18,7 @@ import { Consent } from "./consent";
 import { Home } from "./home";
 import { SignIn } from "./sign-in";
 import { You } from "./you";
+import "./ask-row.css";
 import "./atoms.css";
 import "./changes.css";
 import "./find.css";
@@ -35,7 +36,10 @@ function lazyView(load: () => Promise<{ default: ComponentType }>, quiet = false
     const [failed, setFailed] = useState(false);
     const [attempt, setAttempt] = useState(0);
     useEffect(() => {
-      if (cached !== null) return;
+      if (cached !== null) {
+        if (Comp === null) setComp(() => cached);
+        return;
+      }
       setFailed(false);
       pending ??= load()
         .then(mod => {

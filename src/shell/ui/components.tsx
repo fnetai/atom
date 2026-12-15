@@ -6,7 +6,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { focusViewTitle, livePaused, retryLive } from "../live";
 import { failureBanners, notice } from "../state";
 import { LIVE_PAUSED } from "../words";
-import "./components.css";
 
 type Kind = "primary" | "plain" | "quiet" | "danger";
 

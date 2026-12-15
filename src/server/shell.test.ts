@@ -57,6 +57,7 @@ describe("the shell (SH1, SH3, SH4)", () => {
     expect(names.filter(name => name.endsWith(".css")).length).toBe(1);
     expect(names.length).toBeGreaterThanOrEqual(5);
     let sent = Buffer.byteLength(page);
+    let entryJs = "";
     for (const name of new Set(names)) {
       const file = await get(`/${name}`);
       expect([name, file.status, file.headers.get("cache-control"), file.headers.get("x-content-type-options")]).toEqual([name, 200, "public, max-age=31536000, immutable", "nosniff"]);
@@ -64,10 +65,35 @@ describe("the shell (SH1, SH3, SH4)", () => {
       expect(file.headers.get("content-security-policy")).toBe(file.headers.get("content-type")!.startsWith("image/") ? "sandbox; default-src 'none'; style-src 'unsafe-inline'" : null);
       const body = new Uint8Array(await file.arrayBuffer());
       expect(body.byteLength).toBeGreaterThan(0);
-      if (name.endsWith(".js")) expect(file.headers.get("content-type")).toBe("text/javascript;charset=utf-8");
+      if (name.endsWith(".js")) {
+        expect(file.headers.get("content-type")).toBe("text/javascript;charset=utf-8");
+        entryJs = new TextDecoder().decode(body);
+      }
       if (name.endsWith(".js") || name.endsWith(".css")) sent += body.byteLength;
     }
+    // Include any statically imported JS chunks referenced from the entry script in Home's 150 KiB budget.
+    const staticImports = [...new Set([...entryJs.matchAll(/from"(\/chunk-[a-z0-9]{8}\.js)"/g)].map(m => m[1]!))];
+    for (const chunk of staticImports) {
+      const file = await get(chunk);
+      expect([chunk, file.status, file.headers.get("content-type")]).toEqual([chunk, 200, "text/javascript;charset=utf-8"]);
+      sent += (await file.arrayBuffer()).byteLength;
+    }
     expect(sent).toBeLessThanOrEqual(150 * 1024);
+    // SH3 + SH4: every dynamic import chunk is root-absolute, served as JS with immutable cache headers (never HTML fallback).
+    const lazyChunks = [...new Set([...entryJs.matchAll(/import\("([^"]+)"\)/g)].map(m => m[1]!))];
+    expect(lazyChunks.length).toBeGreaterThanOrEqual(4);
+    for (const chunk of lazyChunks) {
+      expect(chunk).toMatch(/^\/chunk-[a-z0-9]{8}\.js$/);
+      const file = await get(chunk);
+      expect([chunk, file.status, file.headers.get("content-type"), file.headers.get("cache-control"), file.headers.get("x-content-type-options")]).toEqual([
+        chunk,
+        200,
+        "text/javascript;charset=utf-8",
+        "public, max-age=31536000, immutable",
+        "nosniff",
+      ]);
+      expect((await file.arrayBuffer()).byteLength).toBeGreaterThan(0);
+    }
     // A name that is none of them is a path like any other: the page. A file asked by another method: 405.
     const none = await get("/chunk-00000000.js");
     expect([none.status, none.headers.get("content-type"), none.headers.get("cache-control")]).toEqual([200, "text/html; charset=utf-8", "no-cache"]);
