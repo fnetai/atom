@@ -169,8 +169,8 @@ function create(kernel: Kernel, asker: Asker, gateway: Gateway, body: JsonObject
   if (doc.type === USER && (at === null || at.id !== kernel.byUrn("users")?.id)) throw new AtomError("atom.kept", "a user is made in users");
   // A49: a grant in the list of a user's directory put away is the administrators' to make.
   if (grants && into !== null) keptPutAwayList(kernel, asker, into);
-  // A48, A49: a directory named for a user is made with the user, by Atom, and by no request.
-  if (at !== null && doc.type === DIRECTORY && at.id === kernel.byUrn("userdirs")?.id && kernel.get(String(doc.name))?.type === USER) throw new AtomError("atom.kept", "a user's directory is made with the user");
+  // A48, A49: a user's directory is made with the user, by Atom, and by no request, anywhere.
+  if (doc.type === DIRECTORY) throw new AtomError("atom.kept", "a user's directory is made with the user");
   for (const [permission, on] of asks) mayDo(kernel, asker, permission, on);
   // T12: what the types say, after the permissions and after the doc and the config are what R3, R13 and R14 ask.
   readDoc(doc);
@@ -216,7 +216,7 @@ function update(kernel: Kernel, asker: Asker, gateway: Gateway, id: Id, body: Js
   fixedGrant(kernel, atom);
   keptOwnGrant(kernel, asker, atom);
   // A49: a user's directory keeps its type, for everyone: it is put away by a rename or a move, so that its list stays known as a directory's.
-  if (retyped && atom.type === DIRECTORY) throw new AtomError("atom.kept", "a user's directory keeps its type");
+  if (retyped && (atom.type === DIRECTORY || doc!.type === DIRECTORY)) throw new AtomError("atom.kept", "a user's directory keeps its type, and nothing takes it");
   if (renamed || retyped) namedForItsUser(kernel, String(doc!.type), atom.parent_id, String(doc!.name), atom.id);
   if (renamed || retyped || remarked || reurned) {
     kept(kernel, asker, atom);
