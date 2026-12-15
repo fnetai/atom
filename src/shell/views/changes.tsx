@@ -5,7 +5,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { addressOf, go, stepUpFromGone, syncDocumentTitle } from "../address";
 import { api } from "../api";
-import { announce, asShown, focusRow, makeFolder, movedBanner, moveInto, nameWrong, newFolderName, remove, rename, sheetOpen, tell, trimmed, useHeld, type Failure } from "../changing";
+import { announce, asShown, focusRow, listedOf, makeFolder, movedBanner, moveInto, nameWrong, newFolderName, remove, rename, sheetOpen, tell, trimmed, useHeld, type Failure } from "../changing";
 import { levels, mineOnly } from "../first-level";
 import { isFolder } from "../kinds";
 import { nameOf } from "../names";
@@ -265,8 +265,6 @@ export function MoreSheet({ folder, makeable, onNewFolder, onAbout, onClose }: {
   );
 }
 
-/** What each list the shell shows holds, as last drawn: for the row that takes a deleted one's place (MK9). */
-export const listedOf = new Map<string, AtomSeen[]>();
 
 /**
  * MK8: the inspector's actions where MK1 and MK2 let them: Rename and Move to… as rows after its

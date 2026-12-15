@@ -302,12 +302,16 @@ export const movedBanner = signal<{ text: string; at: string; show: () => void }
  */
 export const sheetOpen = signal<{ sheet: "more" | "new" | "rename" | "move" | "delete"; of: string } | null>(null);
 
+/** What each list the shell shows holds, as last drawn: for the row that takes a deleted one's place (MK9). */
+export const listedOf = new Map<string, AtomSeen[]>();
+
 /** MK3: a folder made in a stack's list, marked until the next press. */
 export const marked = signal<string | null>(null);
 
 /** Forgets all of the changes asked and made for who was signed in: nothing of one user is drawn for the next (SC3). */
 export function forgetChanges(): void {
   asked.clear();
+  listedOf.clear();
   movedBanner.value = null;
   announced.value = null;
   sheetOpen.value = null;

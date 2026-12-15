@@ -13,7 +13,7 @@ import { Fragment, type ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { again, closeStep, go, leaveEmptyDocumentList, up } from "../address";
 import { api } from "../api";
-import { asShown, focusRow, makeableIn, marked, onChange, changedList, sheetOpen, useHeld } from "../changing";
+import { asShown, focusRow, listedOf, makeableIn, marked, onChange, changedList, sheetOpen, useHeld } from "../changing";
 import { levels, mineOnly } from "../first-level";
 import { isFolder } from "../kinds";
 import { focusViewTitle, onLiveNotice, scheduleRefresh, useListFocus } from "../live";
@@ -24,7 +24,7 @@ import { Banner, Button, Empty, EmptyView, IconButton, InfoIcon, List, LiveBanne
 import { columns, sideBar } from "../ui/layout";
 import { said } from "../words";
 import { AtomRow } from "./atom-row";
-import { listedOf, MovedBanner, MoreSheet, NewFolderSheet } from "./changes";
+import { MovedBanner, MoreSheet, NewFolderSheet } from "./changes";
 import { Inspector, type Inside } from "./inspector";
 import "./atoms.css";
 
