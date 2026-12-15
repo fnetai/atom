@@ -8,10 +8,13 @@ import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
 import { AtomError, NAME_LIMIT, type Change, type Id } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
 import type { Asker, Scope } from "../asker";
+import { isActiveAdministrator } from "../activity/access";
+import type { Flows } from "../flows/pool";
 import { guardOf, same } from "../secrets";
 import type { Log, WatchEndpoint } from "../serve";
 import { sessionStandsByDigest } from "../store/sessions";
 import { tokenStandsById } from "../store/tokens";
+import { createActivityWatchTracker } from "./activity-watch";
 import { CATCHUP_MAX, sealCursor, unsealCursor } from "./cursor";
 import { createAskWatchTracker } from "./asks-watch";
 import {
@@ -38,6 +41,8 @@ export const MAX_ATOMS = 32;
 export const MAX_SUBTREES = 4;
 export const GUARD_TIMEOUT_MS = 5000;
 export const BATCH_MS = 100;
+/** AC6: minimum interval between `activity: true` notices per connection. */
+export const ACTIVITY_THROTTLE_MS = 1000;
 export const LOOK_MS = 1000;
 export const IDLE_TIMEOUT_SECONDS = 60;
 export const BACKPRESSURE_BYTES = 64 * 1024;
@@ -63,11 +68,14 @@ export interface WatchOptions {
   askerOf: (req: Request) => Asker;
   log: Log;
   now?: () => number;
+  /** AC6: optional flow process pool for local admin-only process lifecycle nudges. */
+  flows?: Flows;
   /** For tests only: set when `StartOptions.askedBy` supplies synthetic sessions not stored in `sessions`. */
   syntheticSessions?: boolean;
   /** For tests: override timers/limits cleanly without touching production defaults. */
   lookMs?: number;
   batchMs?: number;
+  activityThrottleMs?: number;
   guardMs?: number;
   stallMs?: number;
   maxConnsPerUser?: number;
@@ -97,6 +105,13 @@ interface ConnData extends WatcherTarget {
   pending: Dirty;
   pendingCursorNumber: number;
   flushTimer: ReturnType<typeof setTimeout> | null;
+  /** AC6: separate >= 1,000 ms throttle slot for `activity: true` notices so `atoms`/`asks` are never delayed. */
+  activityPending: boolean;
+  activityFromStore: boolean;
+  activityFromPool: boolean;
+  activityCursorNumber: number;
+  activityTimer: ReturnType<typeof setTimeout> | null;
+  lastActivitySent: number;
   stalledSince: number | null;
   reserved: boolean;
   closed: boolean;
@@ -137,6 +152,7 @@ function mergeDirty(dst: Dirty, src: Dirty): void {
     dst.roots = false;
     dst.apps = false;
     dst.asks = false;
+    dst.activity = false;
     return;
   }
   if (dst.reset) return;
@@ -145,6 +161,7 @@ function mergeDirty(dst: Dirty, src: Dirty): void {
   if (src.roots) dst.roots = true;
   if (src.apps) dst.apps = true;
   if (src.asks) dst.asks = true;
+  // Note: `activity` is routed through each connection's separate throttle slot, not `conn.pending`.
 }
 
 function noticeJson(dirty: Dirty, cursor: string): string {
@@ -155,6 +172,7 @@ function noticeJson(dirty: Dirty, cursor: string): string {
   if (dirty.roots) msg.roots = true;
   if (dirty.apps) msg.apps = true;
   if (dirty.asks) msg.asks = true;
+  if (dirty.activity) msg.activity = true;
   msg.cursor = cursor;
   return JSON.stringify(msg);
 }
@@ -165,6 +183,7 @@ export function openWatch(options: WatchOptions): WatchHub {
   const now = options.now ?? (() => Date.now());
   const lookMs = options.lookMs ?? LOOK_MS;
   const batchMs = options.batchMs ?? BATCH_MS;
+  const activityThrottleMs = options.activityThrottleMs ?? ACTIVITY_THROTTLE_MS;
   const guardMs = options.guardMs ?? GUARD_TIMEOUT_MS;
   const stallMs = options.stallMs ?? STALL_CLOSE_MS;
   const maxPerUser = options.maxConnsPerUser ?? MAX_CONNS_PER_USER;
@@ -178,6 +197,12 @@ export function openWatch(options: WatchOptions): WatchHub {
   const askTracker = createAskWatchTracker();
   const hasAsksWatchers = (): boolean => {
     for (const w of activeWatchers) if (w.asks) return true;
+    return false;
+  };
+  /** AC6: lightweight live-only activity tracker (enabled 0->1 with zero store reads, cleared 1->0). */
+  const activityTracker = createActivityWatchTracker();
+  const hasActivityWatchers = (): boolean => {
+    for (const w of activeWatchers) if (w.activity) return true;
     return false;
   };
   /** Connection count per user (includes pre-guard sockets and reserved slots during upgrade). */
@@ -239,6 +264,16 @@ export function openWatch(options: WatchOptions): WatchHub {
     else countByUser.set(user, n);
   }
 
+  function clearActivityPending(conn: ConnData): void {
+    conn.activityPending = false;
+    conn.activityFromStore = false;
+    conn.activityFromPool = false;
+    if (conn.activityTimer !== null) {
+      clearTimeout(conn.activityTimer);
+      conn.activityTimer = null;
+    }
+  }
+
   function clearTimers(conn: ConnData): void {
     if (conn.guardTimer !== null) {
       clearTimeout(conn.guardTimer);
@@ -248,6 +283,7 @@ export function openWatch(options: WatchOptions): WatchHub {
       clearTimeout(conn.flushTimer);
       conn.flushTimer = null;
     }
+    clearActivityPending(conn);
   }
 
   function closeConn(conn: ConnData, code: number, reason = ""): void {
@@ -285,6 +321,7 @@ export function openWatch(options: WatchOptions): WatchHub {
       }
     }
     if (askTracker.active && !hasAsksWatchers()) askTracker.clear();
+    if (activityTracker.active && !hasActivityWatchers()) activityTracker.clear();
   }
 
   function ensureLookTimer(): void {
@@ -343,13 +380,81 @@ export function openWatch(options: WatchOptions): WatchHub {
     }
     const dirty = conn.pending;
     conn.pending = emptyDirty();
+    if (dirty.reset) clearActivityPending(conn);
+    conn.pendingCursorNumber = Math.max(conn.pendingCursorNumber, conn.activityCursorNumber);
     const cursor = sealCursor(key, conn.user, conn.pendingCursorNumber);
     sendOrBackpressure(conn, noticeJson(dirty, cursor), dirty.reset);
   }
 
+  /** AC6: flushes a throttled `activity: true` notice on its own >= 1,000 ms timer, re-checking liveness and admin standing for pool nudges. */
+  function flushActivity(conn: ConnData): void {
+    conn.activityTimer = null;
+    if (conn.closed || !conn.activityPending || !conn.activity || conn.pending.reset) {
+      clearActivityPending(conn);
+      return;
+    }
+    const fromStore = conn.activityFromStore;
+    const fromPool = conn.activityFromPool;
+    let live = false;
+    let allowed = false;
+    try {
+      kernel.reading(() => {
+        live = stillLive(conn);
+        if (!live) return;
+        allowed = fromStore || (fromPool && isActiveAdministrator(kernel, conn.user));
+      });
+    } catch (error) {
+      handleStoreError(error);
+      if (!stopped && !conn.closed && error instanceof AtomError && error.code === "store.busy" && conn.activityTimer === null) {
+        conn.activityTimer = setTimeout(() => flushActivity(conn), Math.min(batchMs, activityThrottleMs));
+        conn.activityTimer.unref();
+      }
+      return;
+    }
+    if (!live) {
+      closeConn(conn, CLOSE_SESSION_ENDED, "session ended");
+      return;
+    }
+    clearActivityPending(conn);
+    if (!allowed) return;
+    const cursorNum = Math.max(conn.pendingCursorNumber, conn.activityCursorNumber);
+    conn.pendingCursorNumber = cursorNum;
+    conn.activityCursorNumber = cursorNum;
+    conn.lastActivitySent = now();
+    const cursor = sealCursor(key, conn.user, cursorNum);
+    sendOrBackpressure(conn, JSON.stringify({ kind: "changed", activity: true, cursor }), false);
+  }
+
+  function scheduleActivityFlush(conn: ConnData): void {
+    if (conn.closed || !conn.activity || conn.pending.reset || conn.activityTimer !== null) return;
+    const t = now();
+    const elapsed = t - conn.lastActivitySent;
+    const wait = conn.lastActivitySent === 0 || elapsed >= activityThrottleMs ? Math.min(batchMs, activityThrottleMs) : Math.max(0, activityThrottleMs - elapsed);
+    conn.activityTimer = setTimeout(() => flushActivity(conn), wait);
+    conn.activityTimer.unref();
+  }
+
   function queueDirty(conn: ConnData, dirty: Dirty, cursorNumber: number): void {
     if (conn.closed || !isDirty(dirty)) return;
-    mergeDirty(conn.pending, dirty);
+    if (dirty.reset) {
+      clearActivityPending(conn);
+      mergeDirty(conn.pending, dirty);
+      conn.pendingCursorNumber = Math.max(conn.pendingCursorNumber, conn.activityCursorNumber, cursorNumber);
+      if (conn.flushTimer === null) {
+        conn.flushTimer = setTimeout(() => flushConn(conn), batchMs);
+        conn.flushTimer.unref();
+      }
+      return;
+    }
+    if (dirty.activity && conn.activity) {
+      conn.activityPending = true;
+      conn.activityFromStore = true;
+      conn.activityCursorNumber = Math.max(conn.activityCursorNumber, conn.pendingCursorNumber, cursorNumber);
+      scheduleActivityFlush(conn);
+    }
+    const rest: Dirty = { ...dirty, activity: false };
+    if (!isDirty(rest)) return;
+    mergeDirty(conn.pending, rest);
     conn.pendingCursorNumber = Math.max(conn.pendingCursorNumber, cursorNumber);
     if (conn.flushTimer === null) {
       conn.flushTimer = setTimeout(() => flushConn(conn), batchMs);
@@ -442,6 +547,7 @@ export function openWatch(options: WatchOptions): WatchHub {
         if (missed) {
           position = last;
           if (askTracker.active) askTracker.seed(kernel, last);
+          if (activityTracker.active) activityTracker.seed(last);
           for (const w of liveWatchers) {
             if (!hasTargets(w)) continue;
             const d = emptyDirty();
@@ -456,7 +562,7 @@ export function openWatch(options: WatchOptions): WatchHub {
 
         const folders = foldersOf(kernel);
         const global = newGlobalBudget();
-        const matched = matchChanges(kernel, collected, liveWatchers, folders, global, askTracker);
+        const matched = matchChanges(kernel, collected, liveWatchers, folders, global, askTracker, activityTracker);
         const endNum = collected.at(-1)!.number;
         for (const [w, dirty] of matched) {
           toNotify.push({ conn: w as ConnData, dirty, last: endNum });
@@ -502,6 +608,22 @@ export function openWatch(options: WatchOptions): WatchHub {
     }
   });
 
+  // AC6: local flow process lifecycle nudges (started/ready/exited/held/cooldown_ended, never per-request ticks),
+  // deferred asynchronously out of `pool.ts` paths and checked for active admin standing at flush time.
+  const unsubscribePool = options.flows?.onLifecycle(() => {
+    if (stopped || !activityTracker.active) return;
+    queueMicrotask(() => {
+      if (stopped || !activityTracker.active) return;
+      for (const conn of activeWatchers) {
+        if (!conn.activity || conn.closed || conn.pending.reset) continue;
+        conn.activityPending = true;
+        conn.activityFromPool = true;
+        conn.activityCursorNumber = Math.max(conn.activityCursorNumber, conn.pendingCursorNumber);
+        scheduleActivityFlush(conn);
+      }
+    });
+  });
+
   function parseIdList(value: unknown, max: number): Id[] | null {
     if (value === undefined) return [];
     if (!Array.isArray(value) || value.length > max) return null;
@@ -519,7 +641,7 @@ export function openWatch(options: WatchOptions): WatchHub {
       return;
     }
     for (const k of Object.keys(watchRaw)) {
-      if (k !== "atoms" && k !== "subtrees" && k !== "roots" && k !== "apps" && k !== "asks") {
+      if (k !== "atoms" && k !== "subtrees" && k !== "roots" && k !== "apps" && k !== "asks" && k !== "activity") {
         closeConn(conn, CLOSE_BAD_MESSAGE, "unknown watch field");
         return;
       }
@@ -542,6 +664,13 @@ export function openWatch(options: WatchOptions): WatchHub {
       // AS10: `asks` is session-only; bearer-token connections sending `asks` close with 4400.
       if (typeof watchRaw.asks !== "boolean" || conn.how !== "session") {
         closeConn(conn, CLOSE_BAD_MESSAGE, "invalid asks");
+        return;
+      }
+    }
+    if (watchRaw.activity !== undefined) {
+      // AC6: `activity` is session-only; bearer-token connections sending `activity` close with 4400.
+      if (typeof watchRaw.activity !== "boolean" || conn.how !== "session") {
+        closeConn(conn, CLOSE_BAD_MESSAGE, "invalid activity");
         return;
       }
     }
@@ -575,12 +704,13 @@ export function openWatch(options: WatchOptions): WatchHub {
         live = stillLive(conn);
         if (!live) return;
 
-        // Replace watched set in place (LV3, AS10).
+        // Replace watched set in place (LV3, AS10, AC6).
         conn.atoms = new Set(atoms);
         conn.subtrees = new Set(subtrees);
         conn.roots = watchRaw.roots === true;
         conn.apps = watchRaw.apps === true;
         conn.asks = watchRaw.asks === true;
+        conn.activity = watchRaw.activity === true;
         conn.hasWatchedOnce = true;
 
         // Clear any pending notices from the previous watched set.
@@ -589,6 +719,7 @@ export function openWatch(options: WatchOptions): WatchHub {
           clearTimeout(conn.flushTimer);
           conn.flushTimer = null;
         }
+        clearActivityPending(conn);
 
         const head = kernel.changes(0, 1);
         const last = head.last;
@@ -603,6 +734,9 @@ export function openWatch(options: WatchOptions): WatchHub {
         // AS10, LV9: seed ask routing snapshot 0 -> 1 at `last`, clear 1 -> 0.
         if (conn.asks && !askTracker.active) askTracker.seed(kernel, last);
         else if (!conn.asks && askTracker.active && !hasAsksWatchers()) askTracker.clear();
+        // AC6, LV9: enable activity tracker 0 -> 1 at `last` (zero store reads), clear 1 -> 0.
+        if (conn.activity && !activityTracker.active) activityTracker.seed(last);
+        else if (!conn.activity && activityTracker.active && !hasActivityWatchers()) activityTracker.clear();
 
         const cursor = sealCursor(key, conn.user, last);
 
@@ -853,12 +987,19 @@ export function openWatch(options: WatchOptions): WatchHub {
       roots: false,
       apps: false,
       asks: false,
+      activity: false,
       paths: new Map(),
       gatewayEntries: new Map(),
       since: 0,
       pending: emptyDirty(),
       pendingCursorNumber: 0,
       flushTimer: null,
+      activityPending: false,
+      activityFromStore: false,
+      activityFromPool: false,
+      activityCursorNumber: 0,
+      activityTimer: null,
+      lastActivitySent: 0,
       stalledSince: null,
       reserved: true,
       closed: false,
@@ -881,6 +1022,7 @@ export function openWatch(options: WatchOptions): WatchHub {
   function stop(): void {
     stopped = true;
     unsubscribeCommit();
+    unsubscribePool?.();
     if (lookTimer !== null) {
       clearInterval(lookTimer);
       lookTimer = null;

@@ -5,9 +5,12 @@ import type { Atom, Change, Id, Json, JsonObject } from "../../../contract/model
 import type { Ask } from "./ask-schema";
 import { RUN } from "./places";
 
-/** RN12, RN15: what a run is over as. */
-export const OVER = ["returned", "refused", "failed", "timeout", "unloadable", "nothing", "lost", "expired"] as const;
+/** RN12, RN15, AC3: what a run is over as. */
+export const OVER = ["returned", "refused", "failed", "timeout", "unloadable", "nothing", "lost", "expired", "cancelled"] as const;
 export type Over = (typeof OVER)[number];
+/** AC1: terminal problem states (excludes `returned` and `cancelled`). */
+export const PROBLEMS = ["refused", "failed", "timeout", "unloadable", "nothing", "lost", "expired"] as const;
+export type Problem = (typeof PROBLEMS)[number];
 /** What the store says a run is at. */
 export type State = "waiting" | "owed" | "running" | Over;
 /** RN10, RN13: why a run that is over says so. */
@@ -128,6 +131,7 @@ export function runIn(atom: Atom): Run {
 }
 
 export const isOver = (state: State): state is Over => (OVER as readonly string[]).includes(state);
+export const isProblem = (state: State): state is Problem => (PROBLEMS as readonly string[]).includes(state);
 
 /** RN6, RN8: whether the run waits still at this time: the store says so, and its time, where it has one, has not come. */
 export const waits = (run: Pick<Run, "state" | "until">, now: number): boolean => run.state === "waiting" && (run.until === undefined || now < run.until);
