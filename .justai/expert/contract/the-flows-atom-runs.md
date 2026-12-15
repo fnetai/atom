@@ -285,4 +285,5 @@ need.
 - `the-gateway.md`: addresses, who may open them, who answers for them (GW4, GW7, GW9), what is unpacked (GW12)
 - `the-registry.md`: versions, their archives, the marks beside them (G15)
 - `who-is-asking.md`: the administrators, tokens (A33), the start settings (A47), a browser's change (W11 in `the-api.md`)
+- `the-asks.md`: private ask-role mapping on `PUT .../runs` (AS3, designed, not built)
 - `open-questions.md`: what is not decided
