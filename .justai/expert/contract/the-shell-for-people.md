@@ -11,7 +11,9 @@ tags:
 summary: |
   The shell is made for people, on a phone first: rules UX1 to UX11, built (Atoms opens at the
   person's own atoms, My Atoms first and Atom's own roots under System; a row says what a
-  person reads; a folder is a list), built on Preact and its
+  person reads; a folder is a list), and UX12 to UX19 designed, not built (Home's My Atoms, a
+  document opened at itself with what is inside it, the time in full, empty views designed,
+  one Section, the source asked for, motion in a stack, a designed dark), built on Preact and its
   signals (UX5's keeping of what was typed across views is not yet checked in the browser). A
   phone shows one view at a time as a stack, with the places in a bar at the bottom; a wide
   screen shows a side bar and Atoms as columns. Text is readable without zooming (17 px on a
@@ -42,6 +44,9 @@ queries:
   - "Why do I see system folders in Atoms?"
   - "Why does a row show atom.folder?"
   - "Why is my folder named with an id?"
+  - "What does Home show?"
+  - "How do I see an atom's source?"
+  - "Why is my document opened as a list?"
   # Words
   - "mobile first"
   - "touch target 44"
@@ -101,13 +106,31 @@ a phone (390 × 844)                    a wide screen (1280 × 800)
 | UX11 | **A folder is a list; a document is what it says.** Chosen, a folder shows what is in it, and, empty, says "This folder is empty." in its place, or, for My Atoms, "Nothing is in My Atoms yet. What you and your apps keep in Atom will be here."; an atom of another kind shows what is in it where there is something, and its inspector where there is nothing. On a phone the ⓘ of a folder or of an atom with atoms below it shows its inspector (SC1); on a wide screen, a folder has a column of its own, empty or not, and an atom of another kind with nothing below it has none: the inspector beside it is that atom. |
 
 
+
+## The rules of the shell's second reading (designed, not built)
+
+From the design role's readings of the shell on 2026-12-14 (#67, #70): what a person met
+first and still felt was made for a program. These rules are designed; UX1 to UX11 above are
+built.
+
+| Rule | |
+| --- | --- |
+| UX12 | **Home holds what a person comes back for.** Home shows, under the greeting, "My Atoms": the six atoms of one's own directory changed last, among the first page its list answers (H15), each a row as UX10 draws it, and a way to the rest ("All of My Atoms", to `/atoms`); with no directory, the part is not drawn; empty, it says so in a line. Then "Apps", as SH7 lists them; an app with no icon shows the first letter of its name on a tile of the token `--tile`, never a blank square. |
+| UX13 | **On a phone, a document is opened at itself.** On a phone an atom other than a folder opens at its inspector, whether or not atoms lie below it; where some do, the inspector's last row, "Inside", says how many the first page of its list holds ("3 items", "100 or more") and opens that list as a step of the history at the atom's address, which back closes (SC1). The inspector's heading is not drawn where the top bar already says the atom's name. On a wide screen a document with atoms below it keeps its column beside its inspector (UX11). |
+| UX14 | **The inspector says the time in full.** Where a row says when an atom changed in short (UX10), its inspector says it whole, in the shell's language with the conventions of the browser's region: "Today at 21:20", "Yesterday at 23:20", else the day of the week, the date with its year and the time ("Friday, 11 December 2026 at 23:20"). |
+| UX15 | **A view with nothing in it is designed.** Where a whole view holds nothing (My Atoms, a folder, Atoms' first level, Sites with no site), it shows in the middle of the view the sign of what is empty at the token `--icon-large`, a short title ("My Atoms is empty", "This folder is empty", "No sites"), and its sentence (UX11, SC4) under it in the quieter colour; on a wide screen, where My Atoms alone is shown and empty, across the columns. A part of a view that holds nothing (Home's Apps) says so in a line. The words of UX11 and SC4 are kept. |
+| UX16 | **One heading for a group.** A group of rows under a heading (Atoms' "System", Home's "My Atoms" and "Apps", Sites' groups) is the design system's `Section`: a heading and its list, one style for all; no view styles a heading of its own (UX7). |
+| UX17 | **The source is asked for, and the other apps are a sheet.** The inspector shows the fields; its Source, the atom's document as JSON, is behind "Show source", closed until it is pressed, at the end of the fields, for anyone who may get the atom (it shows nothing more than they may get). "Open in" the first app stays a button; the others are a button "Open with…" that opens a `Sheet` listing them as rows, never a select of the browser's. |
+| UX18 | **Moving through a stack is seen.** On a phone, going down a stack (choosing an atom, Inside) slides the new view in from the trailing edge, and going up (the way back, the browser's back) from the leading edge, in the time of the token `--quick`, with the View Transitions of the browser where it has them and without them where it has not; where less motion is asked, the view changes at once. |
+| UX19 | **The dark is designed, not turned over.** In the dark, a person's avatar is on the token `--selected` with `--ink`, not a white disc, and the page of an app's frame (SH8) says `color-scheme: light dark`, so that an app that draws in the dark is not on a white ground. |
+
 ## What it is not
 
 | | |
 | --- | --- |
 | Human names of system atoms | Later: a `label` of an atom, or of its type, shown in its place (UX6 says where). Until then, the system's roots are under "System", last, for who may list them (UX9). |
 | A person's name apart from the one they sign in with | Later: a user's display name. UX9 calls a directory by its user's name, which is the name they sign in with. |
-| Home's recent atoms, a picker of an app, how a view slides in, the source of an atom behind a disclosure, the side bar's foot as a way to one's account | The next part of the shell's design, from the same reading; not these rules. |
+| The first level as places of the side bar, the side bar's foot as a way to one's account, an app chosen on Home and then an atom for it | Later, from the same readings; not UX12 to UX19. |
 | Atoms shared with a person | An atom one may get under another's directory, which one may not get, is not there to them (SC2), and its link says it cannot be shown to them (not that it is not shared). Later, with the security role: its way drawn from the highest atom on it they may get, as My Atoms starts the way of one's own. |
 | A folder's last change | A folder is not changed when what is in it changes (the kernel writes a parent only when it is itself changed or moved), so a folder's row says no time (UX10). |
 | Rows in the order of a person's language | Names are listed in the store's order, by the name as written, by its code points (`Zebra` before `apple`, `İş` after `Tarifler`); collation is a question of the kernel (`open-questions.md`). |
@@ -125,6 +148,9 @@ a phone (390 × 844)                    a wide screen (1280 × 800)
 | SH4 | what Home needs stays within 150 KiB with Preact in it |
 | SC1, SC2 (`the-shell-screens.md`) | `/atoms` is Atoms' first level, or My Atoms where that is all; a way drawn from My Atoms in one's own directory; what is above it not asked |
 | SC8, SC10 (`the-shell-screens.md`), W15 (`the-api.md`) | `/me`'s `directory` to a session; a search from one's own directory, what is above it not asked nor named |
+| SC1 (`the-shell-screens.md`), when UX13 is built | "on a phone the inspector of a folder, or of an atom that has atoms below it" becomes "on a phone the inspector of a folder, and the list of what is inside a document (UX13)": each a step of the history at the atom's address, which back closes |
+| UX11, when UX13 is built | "an atom of another kind shows what is in it where there is something, and its inspector where there is nothing" holds on a wide screen; on a phone UX13 says it |
+| SH8 (`the-shell-and-its-apps.md`), when UX19 is built | the frame's page says `color-scheme: light dark` |
 | SH3 | unchanged: a view styles by classes of the design system; a style Preact sets goes through the browser's CSSOM, which `style-src 'self'` lets, never as markup |
 
 ## How it is done
@@ -163,6 +189,31 @@ stylesheet about 95 KB (the script about 25 KB compressed), Preact and its signa
 
 The views: signed out, Home, Atoms, an atom (the `system` folder: its children, and on a wide
 screen its inspector), Sites, an open site (`hello.localhost`), ⌘K, and on a phone, You.
+
+## Where UX12 to UX19 are to be tested
+
+A new `src/server/shell-reading.test.ts`, in a Chrome with no window, with the store's clock
+set as `shell-places.test.ts` sets it:
+- UX12: Home's My Atoms, the six changed last of eight, in that order, a seventh not there,
+  "All of My Atoms" going to `/atoms`; a user with no directory shown no such part; an app with
+  no icon shown its first letter on a tile, its colour the token's;
+- UX13: on a phone, a document with two atoms below it opened at its inspector, its last row
+  "Inside" saying "2 items", pressed: the list, at the same address, the history one longer,
+  back: the inspector; a document with none, no "Inside"; the inspector's heading not drawn
+  under a top bar that says the name; on a wide screen, its column beside its inspector;
+- UX14: the inspector's time today, yesterday and last week, each as `Intl` says it in full;
+- UX15: My Atoms empty, an empty folder, a first level with nothing and Sites with no site,
+  each with its sign, title and sentence, centred in the view; Home's empty Apps a line;
+- UX16: Atoms' System, Home's My Atoms and Apps and Sites' groups drawn by `Section`, of one
+  computed style; `shell-design.test.ts`: no view's stylesheet styles a heading of its own;
+- UX17: "Show source" closed, then open, showing the document; "Open with…" a button that
+  opens a sheet of the other apps, no `select`;
+- UX18: going down and up a stack on a phone starts a view transition where the browser has
+  them, and none where less motion is asked;
+- UX19: in the dark, the avatar's colours the tokens'; `shell.test.ts` or `apps.test.ts`: the
+  frame's page says `color-scheme`.
+`shell-people.test.ts` draws Home, an inspector with Inside, and an empty view at its three
+sizes; `atom-design-director` reads the pictures.
 
 ## How it was first planned to be tested
 
