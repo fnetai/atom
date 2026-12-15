@@ -1,7 +1,8 @@
 // The inspector: what an atom is, its fields, its source, and the apps it opens in (SH12). Its
 // kind first, Folder or Document, when it changed in full (UX14) and, where Atoms is a stack,
 // what is inside it (UX13); its fields in a person's words, the type last and quiet; the source
-// asked for, and the other apps in a sheet (UX17).
+// asked for, and the other apps in a sheet (UX17); where it may be changed, Rename and Move to…
+// after its Open buttons and Delete after its source (MK8).
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api } from "../api";
@@ -9,10 +10,12 @@ import { isFolder } from "../kinds";
 import { focusViewTitle, onLiveNotice, scheduleRefresh, useListFocus } from "../live";
 import { nameOf } from "../names";
 import { openIn } from "../opening";
-import type { App, AtomSeen } from "../state";
+import { changeable } from "../changing";
+import { way, type App, type AtomSeen } from "../state";
 import { Banner, Button, Chevron, List, Row, Sheet } from "../ui/components";
 import { saidDate, saidWhenFully } from "../when";
 import { asWords } from "../wording";
+import { useActions } from "./changes";
 import "./inspector.css";
 
 /** UX13: where Atoms is a stack, what is inside a document, in words ("3 items"), and the way to its list. */
@@ -56,6 +59,9 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
   useEffect(() => {
     if (choosing && apps.length <= 1) choose(false);
   }, [choosing, apps.length]);
+  // MK1, MK2, MK8: what may be done to it, from its way.
+  const path = way.value.at(-1)?.id === atom.id ? way.value : [atom];
+  const actions = useActions(atom, path, changeable(path));
   // UX17: the source is closed for each atom shown.
   useEffect(() => showSource(false), [atom.id]);
   // UX13: whether the top bar cuts the atom's name (re-measured on live rename too).
@@ -150,6 +156,7 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
         </div>
       ) : null}
       {failure ? <Banner tone="failure">{failure}</Banner> : null}
+      {actions.group}
       <dl class="fields">
         {fields.map(([key, value]) => (
           <div key={key} class="field-row">
@@ -172,6 +179,8 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
           {source ? <pre class="source">{sourceText}</pre> : null}
         </div>
       ) : null}
+      {actions.danger}
+      {actions.sheets}
       {choosing ? (
         <Sheet title="Open with" shown cancel="Cancel" onClose={() => choose(false)}>
           <List label="Open with" inset>

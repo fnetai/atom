@@ -293,7 +293,11 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     try {
       await page!.go(`${origin}/atoms/${ids.empty}`);
       expect(await page!.until(`document.querySelector(".atoms-stack .empty-view .empty-title")?.textContent === "This folder is empty" && !document.querySelector(".atoms-stack .empty-view .empty-sentence")`)).toBe(true);
-      expect(await page!.press("About empty")).toBe(true);
+      // MK3: a folder's About is in its More (UX11).
+      expect(await page!.until(`document.querySelector(".top-bar [aria-label^='More for']")`)).toBe(true);
+      expect(await page!.press("More for")).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.startsWith("About “"))`)).toBe(true);
+      expect(await page!.press("About “")).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "empty"`)).toBe(true);
       await page!.evaluate("history.back()");
       expect(await page!.until(`!document.querySelector(".inspector") && document.querySelector(".atoms-stack .empty-view")`)).toBe(true);

@@ -328,7 +328,11 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       await page!.go(`${origin}/atoms/${ids.year}`);
       expect(await page!.until(`[...document.querySelectorAll(".atoms-stack button")].some(b => b.textContent.trim().startsWith("notes"))`)).toBe(true);
       // ⓘ: the inspector, a step at the same address; back shows what is below it again.
-      expect(await page!.press("About 2026")).toBe(true);
+      // MK3: a folder's About is in its More (UX11).
+      expect(await page!.until(`document.querySelector(".top-bar [aria-label^='More for']")`)).toBe(true);
+      expect(await page!.press("More for")).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.startsWith("About “"))`)).toBe(true);
+      expect(await page!.press("About “")).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "2026"`)).toBe(true);
       expect(await at()).toBe(`/atoms/${ids.year}`);
       const below = `!document.querySelector(".inspector") && [...document.querySelectorAll(".atoms-stack button")].some(b => b.textContent.trim().startsWith("notes"))`;
@@ -392,7 +396,11 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       await page!.evaluate("history.back()");
       expect(await page!.until(`Math.abs(window.scrollY - 700) < 2 && document.querySelector(".atoms-stack button")`)).toBe(true);
       // And back from the inspector asked over it (ⓘ).
-      expect(await page!.press("About many")).toBe(true);
+      // MK3: a folder's About is in its More (UX11).
+      expect(await page!.until(`document.querySelector(".top-bar [aria-label^='More for']")`)).toBe(true);
+      expect(await page!.press("More for")).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.startsWith("About “"))`)).toBe(true);
+      expect(await page!.press("About “")).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "many"`)).toBe(true);
       await page!.evaluate("history.back()");
       expect(await page!.until(`Math.abs(window.scrollY - 700) < 2 && !document.querySelector(".inspector")`)).toBe(true);

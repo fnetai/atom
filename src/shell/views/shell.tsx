@@ -2,6 +2,7 @@
 // a phone shows one view at a time with the places in a bar at the bottom. The view shown is
 // the app that is open, else the place chosen.
 
+import { announced } from "../changing";
 import { useLayoutEffect } from "preact/hooks";
 import mark from "../../../assets/atom-mark.svg";
 import { go as goTo } from "../address";
@@ -105,6 +106,10 @@ export function Shell() {
       </div>
       {asking.value !== null ? <Consent {...asking.value} /> : null}
       {finding.value ? <Find /> : null}
+      {/* MK9: what the shell says to a reader of the screen of a change it made. */}
+      <div class="visually-hidden" role="status" aria-live="polite">
+        {announced.value === null ? null : <span key={announced.value.seq}>{announced.value.text}</span>}
+      </div>
     </>
   );
 }

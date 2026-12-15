@@ -1,0 +1,511 @@
+// MK1 to MK13 (the-shell-changes-atoms.md): the shell makes a folder, renames, moves and deletes
+// atoms, where it may, in sheets that ask well and say what came of it. In a Chrome with no
+// window. In CI the browser must be there; elsewhere, without one, the test is skipped.
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import type { Id } from "../../contract/model";
+import type { Asker } from "./asker";
+import type { Log } from "./serve";
+import { readSettings } from "./settings";
+import { start, type Started } from "./start";
+import { chromeOf, openChrome, type Page } from "./testing/chrome";
+
+const chrome = chromeOf();
+if (chrome === null && process.env.CI) throw new Error("MK: CI has no Chrome to check the shell with");
+const log: Log = { info: () => {}, error: () => {} };
+
+let atom: Started | undefined;
+let page: Page | undefined;
+let origin: string;
+const ids: Record<string, Id> = {};
+
+const tested = (req: Request): Asker => {
+  const as = req.headers.get("x-test-as");
+  if (as !== null) return { user: as, how: "token" };
+  const who = /(?:^|; )as=([a-z]+)/.exec(req.headers.get("cookie") ?? "")?.[1];
+  if (who !== undefined && ids[who] !== undefined) return { user: ids[who]!, how: "session", session: `${who}-session` };
+  return { user: atom!.kernel.byUrn("user/root")!.id, how: "session", session: "a-session" };
+};
+
+async function ask(method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> {
+  const headers: Record<string, string> = { host: `localhost:${atom!.port}`, "x-test-as": atom!.kernel.byUrn("user/root")!.id };
+  if (body !== undefined) headers["content-type"] = "application/json";
+  const answer = await fetch(`http://127.0.0.1:${atom!.port}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const text = await answer.text();
+  return { status: answer.status, body: text === "" ? null : JSON.parse(text) };
+}
+
+/** A user made by a request, with a directory of their own (A48), whose owner they are. */
+const user = async (name: string): Promise<Id> => (await ask("POST", "/api/v1/atoms", { parent_id: atom!.kernel.byUrn("users")!.id, doc: { name, type: "atom.user" } })).body.id;
+const directoryOf = (who: Id): Id => atom!.kernel.child(atom!.kernel.byUrn("userdirs")!.id, who)!.id;
+const make = (parent: Id | null, name: string, type = "atom.folder", more: Record<string, unknown> = {}): Id => atom!.kernel.create({ parent_id: parent, doc: { name, type, ...more } }).id;
+function role(name: string, permissions: string[]): Id {
+  const kernel = atom!.kernel;
+  const made = kernel.create({ parent_id: kernel.byUrn("roles")!.id, doc: { name, type: "atom.role" } });
+  for (const permission of permissions) kernel.create({ parent_id: made.id, doc: { name: kernel.byUrn(`permission/${permission}`)!.id, type: "atom.role.permission" } });
+  return made.id;
+}
+function grant(atomId: Id, who: Id, roleId: Id): void {
+  const kernel = atom!.kernel;
+  const lists = kernel.byUrn("rbac")!;
+  const list = kernel.child(lists.id, atomId) ?? kernel.create({ parent_id: lists.id, doc: { name: atomId, type: "atom.rbac" } });
+  kernel.create({ parent_id: list.id, doc: { name: who, type: "atom.rbac.user", role_id: roleId } });
+}
+
+beforeAll(async () => {
+  if (chrome === null) return;
+  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log, { askedBy: tested });
+  origin = `http://localhost:${atom.port}`;
+  const kernel = atom.kernel;
+  ids.root = kernel.byUrn("user/root")!.id;
+  // Ada's own atoms: a folder with a document, an empty folder, a folder with a folder in it.
+  ids.ada = await user("ada@atom.test");
+  const mine = (ids.mine = directoryOf(ids.ada));
+  ids.work = make(mine, "Work");
+  ids.report = make(ids.work, "Report", "atom", { pages: 3 });
+  ids.notes = make(ids.work, "Notes", "atom");
+  ids.taken = make(ids.work, "New folder");
+  ids.empty = make(mine, "Empty");
+  ids.photos = make(mine, "Photos");
+  ids.trip = make(ids.photos, "Trip");
+  make(ids.trip, "Day one", "atom");
+  ids.letters = make(mine, "Letters", "atom");
+  make(ids.letters, "Page", "atom");
+  ids.odd = make(mine, "odd");
+  ids.loose = make(mine, "Loose", "atom");
+  ids.many = make(mine, "Many folders");
+  for (let i = 1; i <= 30; i++) make(ids.many, `Folder ${String(i).padStart(2, "0")}`);
+  ids.long = make(mine, "A folder whose name is far longer than any phone's top bar can hold whole");
+  // One ada may list and not get (W7).
+  ids.closed = make(mine, "closed", "atom");
+  const lister = role("lister", ["atom.list"]);
+  const list = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: ids.closed, type: "atom.rbac" } });
+  kernel.create({ parent_id: list.id, doc: { name: ids.root, type: "atom.rbac.user", role_id: kernel.byUrn("role/owner")!.id } });
+  kernel.create({ parent_id: list.id, doc: { name: ids.ada, type: "atom.rbac.user", role_id: lister } });
+  // A root that is not the seed's, shared: bob may read, cem may edit, dee may edit and share.
+  ids.bob = await user("bob@atom.test");
+  ids.cem = await user("cem@atom.test");
+  ids.dee = await user("dee@atom.test");
+  const viewing = role("viewing", ["atom.get", "atom.list"]);
+  const editing = role("editing", ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete"]);
+  const sharing = role("sharing", ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete", "atom.share"]);
+  ids.team = make(null, "Team");
+  ids.plans = make(ids.team, "Plans");
+  ids.q3 = make(ids.plans, "Q3", "atom");
+  // Below Plans, a folder of its own list that dee may not delete (P22).
+  ids.locked = make(ids.plans, "Locked");
+  grant(ids.locked, ids.root, kernel.byUrn("role/owner")!.id);
+  grant(ids.locked, ids.dee, viewing);
+  ids.stray = make(ids.team, "stray-dir", "atom.user.directory");
+  grant(ids.team, ids.root, kernel.byUrn("role/owner")!.id);
+  grant(ids.team, ids.bob, viewing);
+  grant(ids.team, ids.cem, editing);
+  grant(ids.team, ids.dee, sharing);
+  // Below a root of the seed: a folder an administrator could change over the API.
+  ids.underTriggers = make(kernel.byUrn("triggers")!.id, "kept-here");
+  page = await openChrome(chrome);
+}, 60_000);
+
+afterAll(async () => {
+  try {
+    await page?.close();
+  } finally {
+    await atom?.stop();
+  }
+});
+
+const as = (who: string) => page!.evaluate(who === "root" ? `document.cookie = "as=; max-age=0; path=/"` : `document.cookie = "as=${who}; path=/"`);
+const size = (width: number, height: number, mobile: boolean) => page!.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
+const phone = () => size(390, 844, true);
+const wide = () => size(1280, 800, false);
+const visit = async (who: string, path: string) => {
+  await page!.go(origin);
+  await as(who);
+  await page!.go(`${origin}${path}`);
+};
+const isolates = (text: string) => text.replace(/[⁨⁩]/g, "");
+/** The inspector's action rows, in their order. */
+const actions = () => page!.evaluate<string[]>(`[...document.querySelectorAll(".inspector .row.action .row-title")].map(t => t.textContent)`);
+const inspected = (name: string) => `document.querySelector(".inspector-name")?.textContent === ${JSON.stringify(name)}`;
+const rowsOf = (where: string) => page!.evaluate<string[]>(`[...document.querySelectorAll("${where} .row-title")].map(t => t.textContent)`);
+const sheet = () => page!.evaluate<{ title: string; under: string | null; field: string | null; error: string | null; line: string | null } | null>(`(() => { const d = document.querySelector("dialog[open]"); if (!d) return null; return { title: d.querySelector(".sheet-title")?.textContent ?? "", under: d.querySelector(".sheet-under")?.textContent ?? null, field: d.querySelector("input")?.value ?? null, error: d.querySelector(".field-error")?.textContent || null, line: d.querySelector(".sheet-line")?.textContent ?? null }; })()`);
+const pressIn = (label: string) => page!.evaluate<boolean>(`(() => { const b = [...document.querySelectorAll("dialog[open] button")].find(b => (b.textContent || "").trim().startsWith(${JSON.stringify(label)}) || (b.getAttribute("aria-label") || "").startsWith(${JSON.stringify(label)})); if (!b || b.disabled) return false; b.click(); return true; })()`);
+const type = (text: string) => page!.evaluate(`(() => { const i = document.querySelector("dialog[open] input"); i.value = ${JSON.stringify(text)}; i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+const enter = () => page!.evaluate(`document.querySelector("dialog[open] form").requestSubmit()`);
+const gone = () => page!.until(`!document.querySelector("dialog[open]")`);
+
+describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => {
+  test("MK1 MK2 MK8 actions only where the shell changes and the permission is held, in their place and order", async () => {
+    await wide();
+    try {
+      // As an administrator, for whom can holds there: none on System, below triggers, on a directory, on one listed and not got.
+      for (const id of [atom!.kernel.byUrn("system")!.id, ids.underTriggers!, ids.mine!, ids.stray!]) {
+        await visit("root", `/atoms/${id}`);
+        expect(await page!.until(`document.querySelector(".inspector-name")`)).toBe(true);
+        await Bun.sleep(300);
+        expect(await actions()).toEqual([]);
+        expect(await page!.evaluate<boolean>(`![...document.querySelectorAll(".top-bar button")].some(b => b.textContent === "New folder")`)).toBe(true);
+      }
+      // Ada's own atoms: all four; in their place: Rename and Move to… before the fields, Delete after the source.
+      await visit("ada", `/atoms/${ids.report}`);
+      expect(await page!.until(inspected("Report"))).toBe(true);
+      expect(await page!.until(`document.querySelectorAll(".inspector .row.action").length === 3`)).toBe(true);
+      expect(await actions()).toEqual(["Rename", "Move to…", "Delete"]);
+      const placed = await page!.evaluate<{ before: boolean; after: boolean; tall: boolean; danger: boolean }>(`(() => {
+        const rows = [...document.querySelectorAll(".inspector .row.action")];
+        const fields = document.querySelector(".inspector .fields:not(.about)");
+        const source = document.querySelector(".inspector .source-part");
+        const at = el => el.getBoundingClientRect().top;
+        return { before: at(rows[1]) < at(fields), after: at(rows[2]) > at(source), tall: rows.every(r => r.getBoundingClientRect().height >= 44 && r.getBoundingClientRect().height <= 52), danger: rows[2].classList.contains("danger") };
+      })()`);
+      expect(placed).toEqual({ before: true, after: true, tall: true, danger: true });
+      // Listed and not got (W7): none.
+      await visit("ada", `/atoms`);
+      expect(await page!.until(`[...document.querySelectorAll(".row-title")].some(t => t.textContent === "closed")`)).toBe(true);
+      expect(await page!.press("closed")).toBe(true);
+      expect(await page!.until(inspected("closed"))).toBe(true);
+      await Bun.sleep(300);
+      expect(await actions()).toEqual([]);
+      // Below a root that is not the seed's: who may only read, none; who may edit, Rename alone; who may also share, all.
+      const offered = async (who: string) => {
+        await visit(who, `/atoms/${ids.plans}`);
+        expect(await page!.until(inspected("Plans"))).toBe(true);
+        await Bun.sleep(400);
+        return actions();
+      };
+      expect(await offered("bob")).toEqual([]);
+      expect(await offered("cem")).toEqual(["Rename"]);
+      expect(await offered("dee")).toEqual(["Rename", "Move to…", "Delete"]);
+      // One's own directory: none (A49), though Ada holds every permission on it.
+      await visit("ada", `/atoms`);
+      expect(await page!.until(`document.querySelector(".inspector-pane .inspector-name")`)).toBe(true);
+      await Bun.sleep(400);
+      expect(await actions()).toEqual([]);
+      // New folder: in the columns' top bar for one who may create; never for one who may only read.
+      await visit("bob", `/atoms/${ids.plans}`);
+      await Bun.sleep(400);
+      expect(await page!.evaluate<boolean>(`![...document.querySelectorAll(".top-bar button")].some(b => b.textContent === "New folder")`)).toBe(true);
+      await visit("ada", `/atoms`);
+      expect(await page!.until(`[...document.querySelectorAll(".top-bar button")].some(b => b.textContent === "New folder")`)).toBe(true);
+    } finally {
+      await wide();
+    }
+  }, 120_000);
+
+  test("MK3 MK4 MK9 MK12 a folder made from More in a stack, from an empty folder and from the columns; names asked well", async () => {
+    await phone();
+    try {
+      await visit("ada", `/atoms/${ids.work}`);
+      expect(await page!.until(`[...document.querySelectorAll(".atoms-stack .row-title")].some(t => t.textContent === "Report")`)).toBe(true);
+      const at = await page!.evaluate<string>("location.pathname");
+      // More: New folder, then About.
+      expect(await page!.until(`document.querySelector(".top-bar [aria-label^='More for']")`)).toBe(true);
+      expect(await page!.press("More for")).toBe(true);
+      expect(await page!.until(`document.querySelector("dialog[open]")`)).toBe(true);
+      expect(await rowsOf("dialog[open]").then(rows => rows.map(isolates))).toEqual(["New folder", "About “Work”"]);
+      expect(await pressIn("New folder")).toBe(true);
+      // A modal form, saying where, its field the first free name, selected and focused.
+      expect(await page!.until(`document.querySelector("dialog[open] input")?.value === "New folder 2"`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`document.querySelector("dialog[open]").matches(":modal") && document.activeElement === document.querySelector("dialog[open] input")`)).toBe(true);
+      expect(isolates((await sheet())!.under!)).toBe("In “Work”");
+      // MK4: empty on Enter, too long, taken: said under the field, the text kept.
+      await type("   ");
+      await enter();
+      expect(await page!.until(`document.querySelector("dialog[open] .field-error")?.textContent === "A name is needed."`)).toBe(true);
+      await type("é".repeat(200));
+      await enter();
+      expect(await page!.until(`document.querySelector("dialog[open] .field-error")?.textContent === "This name is too long."`)).toBe(true);
+      // A person's press on Create with an empty name: said, and the field keeps the focus.
+      await type("");
+      const create = await page!.evaluate<{ x: number; y: number }>(`(() => { const r = [...document.querySelectorAll("dialog[open] button")].find(b => b.textContent === "Create").getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+      for (const kind of ["mousePressed", "mouseReleased"]) await page!.send("Input.dispatchMouseEvent", { type: kind, x: create.x, y: create.y, button: "left", clickCount: 1 });
+      expect(await page!.until(`document.querySelector("dialog[open] .field-error")?.textContent === "A name is needed." && document.activeElement === document.querySelector("dialog[open] input")`)).toBe(true);
+      await type("Notes");
+      await enter();
+      // The name isolated in the sheet's sentence (MK13).
+      expect(await page!.until(`document.querySelector("dialog[open] .field-error")?.textContent === "“\u2068Notes\u2069” is already used here. Choose another name."`)).toBe(true);
+      expect((await sheet())!.field).toBe("Notes");
+      expect(await page!.evaluate<boolean>(`document.querySelector("dialog[open] input").getAttribute("aria-invalid") === "true"`)).toBe(true);
+      // Made: in its place in the API's order, marked and focused, said; the view not gone into.
+      await type("  Archive ");
+      await enter();
+      expect(await gone()).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll(".atoms-stack .row-title")].some(t => t.textContent === "Archive")`)).toBe(true);
+      expect(await rowsOf(".atoms-stack")).toEqual(["Archive", "New folder", "Notes", "Report"]);
+      expect(await page!.until(`document.activeElement?.closest(".row")?.querySelector(".row-title")?.textContent === "Archive" && document.activeElement.classList.contains("on")`)).toBe(true);
+      expect(await page!.evaluate<string>("location.pathname")).toBe(at);
+      expect(await page!.until(`document.querySelector(".main ~ div[role=status], [role=status].visually-hidden")?.textContent.includes("was created.")`)).toBe(true);
+      // An empty folder's view: New folder under its words.
+      await page!.go(`${origin}/atoms/${ids.empty}`);
+      expect(await page!.until(`[...document.querySelectorAll(".empty-view button")].some(b => b.textContent === "New folder")`)).toBe(true);
+      expect(await page!.press("New folder")).toBe(true);
+      expect(await page!.until(`document.querySelector("dialog[open] input")?.value === "New folder"`)).toBe(true);
+      await page!.evaluate(`document.querySelector("dialog[open] .sheet-cancel").click()`);
+      expect(await gone()).toBe(true);
+      // Columns: made from the top bar, and chosen as a press chooses it.
+      await wide();
+      await page!.go(`${origin}/atoms/${ids.photos}`);
+      expect(await page!.until(`[...document.querySelectorAll(".top-bar button")].some(b => b.textContent === "New folder")`)).toBe(true);
+      expect(await page!.press("New folder")).toBe(true);
+      expect(await page!.until(`document.querySelector("dialog[open] input")?.value === "New folder"`)).toBe(true);
+      expect(isolates((await sheet())!.under!)).toBe("In “Photos”");
+      await enter();
+      expect(await page!.until(`document.querySelector(".inspector-pane .inspector-name")?.textContent === "New folder"`)).toBe(true);
+      expect(await page!.until(`document.activeElement?.querySelector?.(".row-title")?.textContent === "New folder"`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`location.pathname !== "/atoms/${ids.photos}"`)).toBe(true);
+    } finally {
+      await wide();
+    }
+  }, 120_000);
+
+  test("MK5 MK13 a rename shown wherever the atom is; another's change kept, another's rename said", async () => {
+    await wide();
+    await visit("ada", `/atoms/${ids.report}`);
+    expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Rename")`)).toBe(true);
+    expect(await page!.press("Rename")).toBe(true);
+    expect(await page!.until(`document.querySelector("dialog[open] input")?.value === "Report"`)).toBe(true);
+    expect(isolates((await sheet())!.title)).toBe("Rename “Report”");
+    // Unchanged, it may not be pressed.
+    expect(await page!.evaluate<boolean>(`[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent === "Rename").disabled`)).toBe(true);
+    // Another changes another field meanwhile: kept, the rename sent again unseen.
+    const before = atom!.kernel.get(ids.report!)!;
+    atom!.kernel.update(ids.report!, { doc: { ...before.doc, pages: 4 } });
+    await type("Annual report");
+    await enter();
+    expect(await gone()).toBe(true);
+    expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "Annual report"`)).toBe(true);
+    expect(atom!.kernel.get(ids.report!)!.doc).toMatchObject({ name: "Annual report", pages: 4 });
+    // Shown wherever it is: its row, the crumbs, the page's title; the focus back on Rename.
+    expect(await page!.until(`[...document.querySelectorAll(".column .row-title")].some(t => t.textContent === "Annual report")`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`[...document.querySelectorAll(".crumb")].some(c => c.textContent === "Annual report") && document.title.startsWith("Annual report")`)).toBe(true);
+    expect(await page!.until(`document.activeElement?.dataset.liveId === "inspector:rename"`)).toBe(true);
+    // Another renames it while the sheet is open: said, what was typed kept, the next press renames it.
+    expect(await page!.press("Rename")).toBe(true);
+    expect(await page!.until(`document.querySelector("dialog[open] input")`)).toBe(true);
+    const now = atom!.kernel.get(ids.report!)!;
+    atom!.kernel.update(ids.report!, { doc: { ...now.doc, name: "Their report" } });
+    await type("My report");
+    await enter();
+    expect(await page!.until(`document.querySelector("dialog[open] .field-error")?.textContent.includes("Someone renamed this")`)).toBe(true);
+    expect((await sheet())!.error!).toBe("Someone renamed this “⁨Their report⁩” while you were here.");
+    expect((await sheet())!.field).toBe("My report");
+    await enter();
+    expect(await gone()).toBe(true);
+    expect(atom!.kernel.get(ids.report!)!.doc.name).toBe("My report");
+    // MK13: a name of someone's text, shown as signs, isolated, never the sheet's own words.
+    const odd = atom!.kernel.get(ids.odd!)!;
+    atom!.kernel.update(ids.odd!, { doc: { ...odd.doc, name: "Notes”?\n\nOnly yours.‮" } });
+    await page!.go(`${origin}/atoms/${ids.odd}`);
+    expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Delete")`)).toBe(true);
+    expect(await page!.press("Delete")).toBe(true);
+    expect(await page!.until(`document.querySelector("dialog[open] .sheet-title")`)).toBe(true);
+    const title = (await sheet())!.title;
+    expect(title.startsWith("Delete “⁨")).toBe(true);
+    expect(title).toContain("␊␊");
+    expect(title).toContain("‹U+202E›");
+    expect(title).not.toContain("\n");
+    expect(await page!.evaluate<string>(`document.querySelector("dialog[open] .sheet-words").textContent`)).toBe("Everything in it will be deleted too, for everyone who can see it. You can't undo this.");
+    await page!.evaluate(`document.querySelector("dialog[open] .sheet-cancel").click()`);
+    expect(await gone()).toBe(true);
+  }, 120_000);
+
+  test("MK6 a move into another folder: the list without it, its Banner and Show; Move here not pressable with its reasons; who can see it may change", async () => {
+    await phone();
+    try {
+      await visit("ada", `/atoms/${ids.notes}`);
+      expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Move to…")`)).toBe(true);
+      expect(await page!.press("Move to…")).toBe(true);
+      // It begins in its own folder: Move here not pressable, nothing said.
+      expect(await page!.until(`document.querySelector("dialog[open] .move-heading")?.textContent.includes("Work")`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent === "Move here").disabled`)).toBe(true);
+      expect((await sheet())!.line).toBeNull();
+      // Up to My Atoms, then into Photos: who can see it may change.
+      expect(await page!.evaluate<boolean>(`(document.querySelector("dialog[open] .move-up").click(), true)`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog[open] .row-title")].some(t => t.textContent.includes("Photos"))`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`([...document.querySelectorAll("dialog[open] .row")].find(r => r.textContent.includes("Photos")).click(), true)`)).toBe(true);
+      expect(await page!.until(`document.querySelector("dialog[open] .move-heading")?.textContent.includes("Photos") && !document.querySelector("dialog[open] .waiting")`)).toBe(true);
+      expect(await page!.until(`!![...document.querySelectorAll("dialog[open] button")].find(b => b.textContent === "Move here" && !b.disabled)`)).toBe(true);
+      expect(isolates((await sheet())!.line!)).toBe("Who can see it may change to who can see “Photos”, unless it is shared on its own.");
+      expect(await pressIn("Move here")).toBe(true);
+      expect(await gone()).toBe(true);
+      // The list it was moved from, without it, and the Banner with its Show.
+      expect(await page!.until(`location.pathname === "/atoms/${ids.work}" && ![...document.querySelectorAll(".atoms-stack .row-title")].some(t => t.textContent === "Notes")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".moved-banner .banner-text")`)).toBe(true);
+      expect(isolates(await page!.evaluate<string>(`document.querySelector(".moved-banner .banner-text").textContent`))).toBe("Moved to “Photos”.");
+      expect(atom!.kernel.get(ids.notes!)!.parent_id).toBe(ids.photos!);
+      expect(await page!.press("Show")).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms/${ids.notes}"`)).toBe(true);
+      // Under itself: not pressable, said why.
+      await page!.go(`${origin}/atoms/${ids.photos}`);
+      expect(await page!.until(`document.querySelector(".top-bar [aria-label^='More for']")`)).toBe(true);
+      expect(await page!.press("More for")).toBe(true);
+      expect(await page!.until(`document.querySelector("dialog[open]")`)).toBe(true);
+      expect(await pressIn("About")).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Move to…")`)).toBe(true);
+      expect(await page!.press("Move to…")).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog[open] .row-title")].some(t => t.textContent.includes("Photos"))`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`([...document.querySelectorAll("dialog[open] .row")].find(r => r.textContent.includes("Photos") && r.textContent.includes("moving")) !== undefined)`)).toBe(true);
+      // Pressed, it opens nothing: the sheet stays where it is.
+      const where = await page!.evaluate<string>(`document.querySelector("dialog[open] .move-heading").textContent`);
+      await page!.evaluate(`[...document.querySelectorAll("dialog[open] .row")].find(r => r.textContent.includes("moving")).click()`);
+      await Bun.sleep(200);
+      expect(await page!.evaluate<string>(`document.querySelector("dialog[open] .move-heading").textContent`)).toBe(where);
+      expect(await page!.evaluate<boolean>(`([...document.querySelectorAll("dialog[open] .row")].find(r => r.textContent.includes("Trip")) === undefined)`)).toBe(true);
+    } finally {
+      await page!.evaluate(`document.querySelector("dialog[open] .sheet-cancel")?.click()`);
+      await wide();
+    }
+  }, 120_000);
+
+  test("MK7 MK10 MK11 MK12 a delete said first, Cancel focused and Enter cancelling; the list without it, Back not to it; refused for something below", async () => {
+    await phone();
+    try {
+      await visit("ada", `/atoms/${ids.trip}`);
+      // A document alone gets the document's words; its sheet opens on Cancel.
+      expect(await page!.until(`[...document.querySelectorAll(".atoms-stack .row-title")].some(t => t.textContent === "Day one")`)).toBe(true);
+      const day = atom!.kernel.children(ids.trip!, { limit: 10 }).atoms[0]!.id;
+      await page!.go(`${origin}/atoms/${day}`);
+      expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Delete")`)).toBe(true);
+      expect(await page!.press("Delete")).toBe(true);
+      expect(await page!.until(`document.querySelector("dialog[open] .sheet-words")?.textContent === "It will be deleted for everyone who can see it. You can't undo this."`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`document.activeElement?.classList.contains("sheet-cancel")`)).toBe(true);
+      // Enter on Cancel cancels: nothing deleted.
+      await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      expect(await gone()).toBe(true);
+      expect(atom!.kernel.get(day)).not.toBeNull();
+      // Esc closes it too, nothing deleted.
+      expect(await page!.press("Delete")).toBe(true);
+      expect(await page!.until(`document.querySelector("dialog[open]")`)).toBe(true);
+      await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      expect(await gone()).toBe(true);
+      expect(atom!.kernel.get(day)).not.toBeNull();
+      // Deleted: the list it was in, without it, said; Back does not lead to it.
+      expect(await page!.press("Delete")).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog[open] button")].some(b => b.textContent === "Delete" && !b.disabled)`)).toBe(true);
+      expect(await pressIn("Delete")).toBe(true);
+      expect(await gone()).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms/${ids.trip}"`)).toBe(true);
+      expect(atom!.kernel.get(day)).toBeNull();
+      expect(await page!.until(`[...document.querySelectorAll(".banner-text, [role=status]")].some(s => s.textContent.includes("was deleted."))`)).toBe(true);
+      await page!.evaluate("history.back()");
+      await Bun.sleep(400);
+      expect(await page!.evaluate<string>("location.pathname")).not.toBe(`/atoms/${day}`);
+      // A document with atoms below it gets the folder's words.
+      await page!.go(`${origin}/atoms/${ids.letters}`);
+      expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Delete")`)).toBe(true);
+      expect(await page!.press("Delete")).toBe(true);
+      expect(await page!.until(`document.querySelector("dialog[open] .sheet-words")?.textContent.startsWith("Everything in it")`)).toBe(true);
+      await page!.evaluate(`document.querySelector("dialog[open] .sheet-cancel").click()`);
+      expect(await gone()).toBe(true);
+      // MK10: refused for something below (P22): said, nothing deleted, the sheet open.
+      await wide();
+      await visit("dee", `/atoms/${ids.plans}`);
+      expect(await page!.until(inspected("Plans"))).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Delete")`)).toBe(true);
+      expect(await page!.press("Delete")).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog[open] button")].some(b => b.textContent === "Delete" && !b.disabled)`)).toBe(true);
+      expect(await pressIn("Delete")).toBe(true);
+      expect(await page!.until(`document.querySelector("dialog[open] .sheet-line.failure")`)).toBe(true);
+      expect(isolates(await page!.evaluate<string>(`document.querySelector("dialog[open] .sheet-line.failure").textContent`))).toBe("You can't delete “Plans” or something in it. Nothing was deleted.");
+      expect(atom!.kernel.get(ids.plans!)).not.toBeNull();
+      // A second press could not change it: the action goes, the way out says OK.
+      expect(await page!.evaluate<string[]>(`[...document.querySelectorAll("dialog[open] button")].map(b => b.textContent)`)).toEqual(["OK"]);
+    } finally {
+      await page!.evaluate(`document.querySelector("dialog[open] .sheet-cancel")?.click()`);
+      await wide();
+    }
+  }, 120_000);
+
+  test("MK12 a phone's top bar keeps its controls clear of a title longer than the bar", async () => {
+    await phone();
+    try {
+      await visit("ada", `/atoms/${ids.long}`);
+      expect(await page!.until(`document.querySelector(".top-bar [aria-label^='More for']")`)).toBe(true);
+      const clear = await page!.evaluate<boolean>(`(() => {
+        const title = document.querySelector(".main .top-bar-title").getBoundingClientRect();
+        return [...document.querySelectorAll(".main .top-bar button")].every(b => { const r = b.getBoundingClientRect(); return r.right <= title.left + 0.5 || r.left >= title.right - 0.5; });
+      })()`);
+      expect(clear).toBe(true);
+      expect(await page!.evaluate<number>(`document.querySelectorAll(".main .top-bar-end button").length`)).toBe(2);
+    } finally {
+      await wide();
+    }
+  }, 60_000);
+
+  test("MK10 an atom gone while its sheet is open: one sentence, OK, the list it was in", async () => {
+    await wide();
+    const doomed = make(ids.work!, "Doomed", "atom");
+    await visit("ada", `/atoms/${doomed}`);
+    expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Rename")`)).toBe(true);
+    expect(await page!.press("Rename")).toBe(true);
+    expect(await page!.until(`document.querySelector("dialog[open] input")`)).toBe(true);
+    atom!.kernel.remove(doomed);
+    await type("Saved");
+    await enter();
+    expect(await page!.until(`document.querySelector("dialog[open] .sheet-title")?.textContent === "What you were viewing is no longer available."`)).toBe(true);
+    expect(await page!.evaluate<string[]>(`[...document.querySelectorAll("dialog[open] button")].map(b => b.textContent)`)).toEqual(["OK"]);
+    expect(await pressIn("OK")).toBe(true);
+    expect(await gone()).toBe(true);
+    expect(await page!.until(`location.pathname === "/atoms/${ids.work}"`)).toBe(true);
+  }, 60_000);
+
+  test("MK6 MK12 the Move sheet one size, its list scrolling whole and its title whole; My Atoms its top where it is all; the ⓘ where New folder is not offered", async () => {
+    await phone();
+    try {
+      await visit("ada", `/atoms/${ids.loose}`);
+      expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Move to…")`)).toBe(true);
+      expect(await page!.press("Move to…")).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog[open] .row-title")].some(t => t.textContent.includes("Many folders"))`)).toBe(true);
+      // My Atoms is all Ada has: its top, with no way above it.
+      expect(await page!.evaluate<boolean>(`!document.querySelector("dialog[open] .move-up")`)).toBe(true);
+      const height = () => page!.evaluate<number>(`Math.round(document.querySelector("dialog[open] .sheet").getBoundingClientRect().height)`);
+      const first = await height();
+      expect(await page!.evaluate<boolean>(`([...document.querySelectorAll("dialog[open] .row")].find(r => r.textContent.includes("Many folders")).click(), true)`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog[open] .row-title")].some(t => t.textContent.includes("Folder 30"))`)).toBe(true);
+      expect(await height()).toBe(first);
+      // The last folder is reached by scrolling, and the title is whole.
+      const reached = await page!.evaluate<{ inside: boolean; title: boolean; held: boolean }>(`(() => {
+        const last = [...document.querySelectorAll("dialog[open] .row")].find(r => r.textContent.includes("Folder 30"));
+        last.scrollIntoView({ block: "nearest" });
+        const body = document.querySelector("dialog[open] .sheet-body").getBoundingClientRect();
+        const row = last.getBoundingClientRect();
+        const title = document.querySelector("dialog[open] .sheet-title");
+        const sheet = document.querySelector("dialog[open] .sheet").getBoundingClientRect();
+        const held = el => { const r = el.getBoundingClientRect(); return r.top >= sheet.top && r.bottom <= sheet.bottom && (r.bottom <= body.top + 1 || r.top >= body.bottom - 1); };
+        const up = document.querySelector("dialog[open] .move-up"), note = document.querySelector("dialog[open] .sheet-note .sheet-line");
+        return { inside: row.top >= body.top - 1 && row.bottom <= body.bottom + 1, title: title.clientHeight >= 20 && title.scrollHeight <= title.clientHeight + 1, held: held(up) && held(note) && note.getBoundingClientRect().top >= body.bottom - 1 };
+      })()`);
+      // The way up and the line about the action are held, outside what scrolls, the line above the actions.
+      expect(reached).toEqual({ inside: true, title: true, held: true });
+      expect(isolates(await page!.evaluate<string>(`document.querySelector("dialog[open] .move-up").getAttribute("aria-label")`))).toBe("Back to “My Atoms”");
+      await page!.evaluate(`document.querySelector("dialog[open] .sheet-cancel").click()`);
+      expect(await gone()).toBe(true);
+      // One who may not make a folder there: the ⓘ, not More.
+      await visit("bob", `/atoms/${ids.team}`);
+      expect(await page!.until(`document.querySelector(".top-bar [aria-label^='About']")`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`!document.querySelector(".top-bar [aria-label^='More for']")`)).toBe(true);
+    } finally {
+      await page!.evaluate(`document.querySelector("dialog[open] .sheet-cancel")?.click()`);
+      await wide();
+    }
+  }, 60_000);
+
+  test("MK6 a folder one may not add to: Move here not pressable, said why; a folder with no folders in it said so", async () => {
+    await wide();
+    try {
+      await visit("dee", `/atoms/${ids.q3}`);
+      expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Move to…")`)).toBe(true);
+      expect(await page!.press("Move to…")).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog[open] .row-title")].some(t => t.textContent.includes("Locked"))`)).toBe(true);
+      await page!.evaluate(`[...document.querySelectorAll("dialog[open] .row")].find(r => r.textContent.includes("Locked")).click()`);
+      expect(await page!.until(`document.querySelector("dialog[open] .move-heading")?.textContent.includes("Locked") && document.querySelector("dialog[open] .move-none")`)).toBe(true);
+      expect(isolates(await page!.evaluate<string>(`document.querySelector("dialog[open] .move-none").textContent`))).toBe("No folders in “Locked”.");
+      expect(await page!.until(`document.querySelector("dialog[open] .sheet-line")?.textContent.startsWith("You can't add to")`)).toBe(true);
+      expect(isolates((await sheet())!.line!)).toBe("You can't add to “Locked”.");
+      expect(await page!.evaluate<boolean>(`[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent === "Move here").disabled`)).toBe(true);
+    } finally {
+      await page!.evaluate(`document.querySelector("dialog[open] .sheet-cancel")?.click()`);
+    }
+  }, 60_000);
+});
