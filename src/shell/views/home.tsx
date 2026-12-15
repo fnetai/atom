@@ -113,13 +113,11 @@ export function Home() {
                 {mine.shown.length === 0 ? (
                   <Empty>Nothing is in My Atoms yet.</Empty>
                 ) : (
-                  <div class="inset">
-                    <List labelledby="mine-heading">
-                      {mine.shown.map(atom => (
-                        <AtomRow key={atom.id} atom={atom} onClick={() => go({ place: "atoms", id: atom.id })} />
-                      ))}
-                    </List>
-                  </div>
+                  <List labelledby="mine-heading" inset>
+                    {mine.shown.map(atom => (
+                      <AtomRow key={atom.id} atom={atom} onClick={() => go({ place: "atoms", id: atom.id })} />
+                    ))}
+                  </List>
                 )}
               </Section>
             )}

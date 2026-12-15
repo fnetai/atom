@@ -71,9 +71,14 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
   const shared = (app: App) => apps.filter(other => other.name === app.name).length > 1;
   return (
     <article class="inspector" ref={article}>
-      <header class="inspector-head">
-        <h2 class={stacked && !cut ? "inspector-name visually-hidden" : "inspector-name"}>{nameOf(atom)}</h2>
-      </header>
+      {/* Kept for readers of the screen, it takes no room where it is not drawn. */}
+      {stacked && !cut ? (
+        <h2 class="inspector-name visually-hidden">{nameOf(atom)}</h2>
+      ) : (
+        <header class="inspector-head">
+          <h2 class="inspector-name">{nameOf(atom)}</h2>
+        </header>
+      )}
       <dl class="fields about">
         <div class="field-row">
           <dt>Kind</dt>
@@ -126,15 +131,15 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
       {/* UX17: the source, asked for; an atom listed and not got (W7) has no document, and no source. */}
       {atom.doc !== undefined ? (
         <div class="source-part">
-          <button type="button" class="button plain source-toggle" aria-expanded={source ? "true" : "false"} onClick={() => showSource(!source)}>
+          <Button kind="quiet" expanded={source} onClick={() => showSource(!source)}>
             {source ? "Hide source" : "Show source"}
-          </button>
+          </Button>
           {source ? <pre class="source">{JSON.stringify(atom.doc, null, 2)}</pre> : null}
         </div>
       ) : null}
       {choosing ? (
         <Sheet title="Open with" shown cancel="Cancel" onClose={() => choose(false)}>
-          <List label="Open with">
+          <List label="Open with" inset>
             {others.map(app => (
               <Row
                 key={app.id}

@@ -146,7 +146,7 @@ describe.skipIf(chrome === null)("the shell's second reading (UX12, UX15, UX16, 
     const inset = await page!.evaluate<string[]>(`(() => { const i = getComputedStyle(document.querySelector(".home .inset")); const p = document.createElement("span"); p.style.background = "var(--pane)"; p.style.borderRadius = "var(--radius)"; document.body.append(p); const t = getComputedStyle(p); const r = [i.backgroundColor, i.borderTopLeftRadius, t.backgroundColor, t.borderTopLeftRadius]; p.remove(); return r; })()`);
     expect([inset[0], inset[1]]).toEqual([inset[2], inset[3]]);
     // Its list labelled by its heading.
-    expect(await page!.evaluate<boolean>(`document.querySelector(".home .inset ul").getAttribute("aria-labelledby") === document.querySelector(".home .section-heading").id`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`document.querySelector(".home ul.inset").getAttribute("aria-labelledby") === document.querySelector(".home .section-heading").id`)).toBe(true);
     // A row: where Atoms opens it, a step of the history.
     const length = await page!.evaluate<number>("history.length");
     expect(await page!.press("bravo")).toBe(true);
@@ -299,7 +299,10 @@ const WATCH_MOVES = `(() => {
   window.__drawn = [];
   const start = document.startViewTransition.bind(document);
   document.startViewTransition = change => {
+    // What slides away is the view as it was before the press: the title the browser draws first.
+    const before = document.querySelector(".main .top-bar-title")?.textContent;
     const moving = start(change);
+    window.__before = [...(window.__before ?? []), before];
     const move = document.documentElement.dataset.move;
     window.__moves.push(move);
     moving.ready.then(() => window.__drawn.push({ move, all: document.getAnimations().map(a => ({ on: a.effect.pseudoElement, name: a.animationName, ms: a.effect.getTiming().duration })) }), () => {});
@@ -355,10 +358,16 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
         await size(width, height, true);
         await visit("root", `/atoms/${ids.place}`);
         expect(await page!.until(`[...document.querySelectorAll(".atoms-stack .row-title")].some(t => t.textContent === "memo")`)).toBe(true);
-        // Pressed: its first app, the frame drawn, at the atom's address.
+        const listTitle = await page!.evaluate<string>(`document.querySelector(".main .top-bar-title").textContent`);
+        // Pressed: answered at once, the row marked; where the app is slow to be known, a spinner at its end.
+        await page!.evaluate(`(() => { const fetched = window.fetch; window.fetch = (url, ...rest) => String(url).includes("/api/v1/apps?for=") ? new Promise(r => setTimeout(r, 400)).then(() => fetched(url, ...rest)) : fetched(url, ...rest); })()`);
         expect(await page!.press("memo")).toBe(true);
+        expect(await page!.evaluate<boolean>(`[...document.querySelectorAll(".atoms-stack .row.on .row-title")].some(t => t.textContent === "memo")`)).toBe(true);
+        expect(await page!.until(`document.querySelector(".atoms-stack .row.on[aria-busy=true] .spinner")`)).toBe(true);
+        // Its first app, the frame drawn, at the atom's address; the band's way back named for the list, with a consent asked or none.
         await consented();
         expect(await page!.evaluate<string>("location.pathname")).toBe(`/atoms/${ids.memo}`);
+        expect(await page!.until(`document.querySelector(".app-view .back")?.getAttribute("aria-label") === ${JSON.stringify(`Back to ${listTitle}`)}`)).toBe(true);
         // The band's ⓘ: the inspector, a step at the same address; its way back, the app.
         const length = await page!.evaluate<number>("history.length");
         const band = await page!.evaluate<string>(`document.querySelector(".app-view .band-title").textContent`);
@@ -382,6 +391,8 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
         const list = `!document.querySelector(".inspector") && [...document.querySelectorAll(".atoms-stack .row-title")].map(t => t.textContent).join() === "page 1,page 2"`;
         expect(await page!.until(list)).toBe(true);
         expect(await page!.evaluate<[string, number]>("[location.pathname, history.length]")).toEqual([`/atoms/${ids.letter}`, before + 1]);
+        // Its way back would say the title again: it says "Back", and is still read as where it goes.
+        expect(await page!.evaluate<[string, string]>(`(() => { const b = document.querySelector(".main .back"); return [b.querySelector(".back-label").textContent, b.getAttribute("aria-label")]; })()`)).toEqual(["Back", "Back to letter"]);
         await page!.evaluate("history.back()");
         expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "letter"`)).toBe(true);
         await page!.evaluate("history.forward()");
@@ -449,9 +460,11 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       await visit("root", `/atoms/${ids.fields}`);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "fields"`)).toBe(true);
       expect(await page!.evaluate<boolean>(`!document.querySelector(".inspector .segment, .inspector [role=tablist], .inspector select")`)).toBe(true);
-      const toggle = `(() => { const b = document.querySelector(".inspector .source-toggle"); return b && [b.textContent, b.getAttribute("aria-expanded"), !!document.querySelector(".inspector pre.source")]; })()`;
+      const toggle = `(() => { const b = document.querySelector(".inspector .source-part .button"); return b && [b.textContent, b.getAttribute("aria-expanded"), !!document.querySelector(".inspector pre.source")]; })()`;
       expect(await page!.until(`${toggle}?.[0] === "Show source"`)).toBe(true);
       expect(await page!.evaluate(toggle)).toEqual(["Show source", "false", false]);
+      // Quiet: the source is not the view's main action.
+      expect(await page!.evaluate<boolean>(`document.querySelector(".inspector .source-part .button").classList.contains("quiet")`)).toBe(true);
       expect(await page!.press("Show source")).toBe(true);
       expect(await page!.until(`${toggle}?.[0] === "Hide source"`)).toBe(true);
       expect(await page!.evaluate(toggle)).toEqual(["Hide source", "true", true]);
@@ -463,6 +476,12 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       expect(await page!.until(`[...document.querySelectorAll(".inspector button")].some(b => b.textContent === "Open with…")`)).toBe(true);
       expect(await page!.press("Open with…")).toBe(true);
       expect(await page!.until(`document.querySelector(".sheet[aria-label='Open with'] .sheet-title")?.textContent === "Open with"`)).toBe(true);
+      // Its rows an inset group the sheet's ground shows, in the light and the dark.
+      for (const value of ["light", "dark"] as const) {
+        await scheme(value);
+        expect(await page!.evaluate<boolean>(`(() => { const g = getComputedStyle(document.querySelector(".sheet ul.inset")), s = getComputedStyle(document.querySelector(".sheet")); return g.backgroundColor !== s.backgroundColor && parseFloat(g.borderTopLeftRadius) > 0; })()`)).toBe(true);
+      }
+      await scheme("light");
       const offered = await page!.evaluate<{ title: string; detail: string | null }[]>(`[...document.querySelectorAll(".sheet .row")].map(r => ({ title: r.querySelector(".row-title").textContent, detail: r.querySelector(".row-detail")?.textContent ?? null }))`);
       expect(offered.length).toBe(2);
       for (const row of offered) expect(row.title === "Viewer" ? /^@ux1[27] 1\.0\.0$/.test(row.detail ?? "") : row.detail === null).toBe(true);
@@ -485,7 +504,7 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       expect(await page!.until(`[...document.querySelectorAll(".row-title")].some(t => t.textContent === "closed")`)).toBe(true);
       expect(await page!.press("closed")).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "closed"`)).toBe(true);
-      expect(await page!.evaluate<boolean>(`!document.querySelector(".inspector .source-toggle")`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`!document.querySelector(".inspector .source-part")`)).toBe(true);
     } finally {
       await language("");
       await size(1280, 800, false);
@@ -505,6 +524,7 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       await visit("root", `/atoms/${ids.place}`);
       expect(await page!.until(list("sub"))).toBe(true);
       await page!.evaluate(WATCH_MOVES);
+      const placeTitle = await page!.evaluate<string>(`document.querySelector(".main .top-bar-title").textContent`);
       expect(await page!.evaluate<number>(`(v => (v.endsWith("ms") ? parseFloat(v) : parseFloat(v) * 1000))(getComputedStyle(document.documentElement).getPropertyValue("--push").trim())`)).toBe(300);
       // Down: one slide, "down", the new view from the trailing edge; up: one, "up", from the leading edge.
       expect(await page!.press("sub")).toBe(true);
@@ -514,6 +534,8 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       expect(await page!.until(list("sub"))).toBe(true);
       expect(await page!.until(`window.__drawn.length === 2`)).toBe(true);
       expect(await moves()).toEqual(["down", "up"]);
+      // Each slide began from the view before it: the list's title going down, sub's going up.
+      expect(await page!.evaluate<string[]>("window.__before")).toEqual([placeTitle, "sub"]);
       const drawn = await page!.evaluate<{ move: string; all: { on: string | null; name: string; ms: number }[] }[]>("window.__drawn");
       const of = (i: number, on: string) => drawn[i]!.all.find(a => a.on === on);
       expect([of(0, "::view-transition-new(root)")?.name, of(0, "::view-transition-old(root)")?.name, of(0, "::view-transition-new(root)")?.ms]).toEqual(["move-from-trailing", "move-to-leading", 300]);

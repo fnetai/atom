@@ -6,6 +6,7 @@
 // walks a folder, with the inspector of the last atom beside them. A row says what a person
 // reads (UX10), and an atom is called as UX9 says (names.ts).
 
+import { signal } from "@preact/signals";
 import { Fragment, type ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { again, closeStep, go, up } from "../address";
@@ -49,8 +50,8 @@ function useChildren(parent: string | null): Listed {
  */
 function choose(depth: number, atom: AtomSeen, focus: boolean): void {
   // One's own directory, wherever it is chosen (under System's user.directories too), is My Atoms: its way starts at it.
-  way.value = atom.id === me.value?.directory ? [atom] : [...way.value.slice(0, depth), atom];
-  go({ place: "atoms", id: atom.id }, {}, focus, focus ? "down" : null);
+  const next = atom.id === me.value?.directory ? [atom] : [...way.value.slice(0, depth), atom];
+  go({ place: "atoms", id: atom.id }, {}, focus, focus ? "down" : null, window.scrollY, () => (way.value = next));
 }
 
 export function Atoms() {
@@ -212,12 +213,25 @@ function Column({ parent, depth }: { parent: AtomSeen; depth: number }) {
  */
 async function press(depth: number, atom: AtomSeen): Promise<void> {
   if (isFolder(atom) || atom.doc === undefined) return choose(depth, atom, true);
-  const found = await api<{ apps: App[] }>(`/api/v1/apps?for=${encodeURIComponent(atom.id)}`);
-  const first = found.ok ? found.data!.apps[0] : undefined;
-  // The way may have changed while the apps were asked: a press elsewhere is the one acted on.
-  if (way.value.length !== depth) return;
-  if (first === undefined || (await openIn(first, atom)) !== null) choose(depth, atom, true);
+  // The press is answered at once: the row is marked, and shows it waits where the answer is slow (UX5).
+  pressed.value = { id: atom.id, slow: false };
+  const slow = setTimeout(() => {
+    if (pressed.value?.id === atom.id) pressed.value = { id: atom.id, slow: true };
+  }, 100);
+  try {
+    const found = await api<{ apps: App[] }>(`/api/v1/apps?for=${encodeURIComponent(atom.id)}`);
+    const first = found.ok ? found.data!.apps[0] : undefined;
+    // The way may have changed while the apps were asked: a press elsewhere is the one acted on.
+    if (way.value.length !== depth || pressed.value?.id !== atom.id) return;
+    if (first === undefined || (await openIn(first, atom)) !== null) choose(depth, atom, true);
+  } finally {
+    clearTimeout(slow);
+    if (pressed.value?.id === atom.id) pressed.value = null;
+  }
 }
+
+/** The document pressed in a stack's list whose app is being asked for, and whether it is slow to come (UX13). */
+const pressed = signal<{ id: string; slow: boolean } | null>(null);
 
 /** UX13: what is inside a document, from the first page of its list: a count, "or more" where the page says there are more. */
 function insideOf(listed: Listed, open: () => void): Inside | undefined {
@@ -269,7 +283,7 @@ function Stack() {
         ) : showInspector ? (
           <Inspector key={here.id} atom={here} stacked inside={folder ? undefined : insideOf(listed, () => go({ place: "atoms", id: here.id }, { inside: true }, true, "down"))} />
         ) : (
-          <Children listed={listed} label={title} empty={<EmptyOf atom={here} whole />} render={atom => <AtomRow key={atom.id} atom={atom} parent={here} onClick={() => void press(path.length, atom)} />} />
+          <Children listed={listed} label={title} empty={<EmptyOf atom={here} whole />} render={atom => <AtomRow key={atom.id} atom={atom} parent={here} state={pressed.value?.id === atom.id ? "on" : undefined} waiting={pressed.value?.id === atom.id && pressed.value.slow} onClick={() => void press(path.length, atom)} />} />
         )}
       </div>
     </>

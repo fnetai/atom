@@ -206,7 +206,7 @@ shell), `session.ts` (who is signed in, signing out), `api.ts` (the API, with th
 `state.ts` (what the shell shows, as signals), `address.ts` (a view's address and the
 browser's history: SC1 to SC3 in `the-shell-screens.md`), `first-level.ts`, `names.ts`, `kinds.ts`
 and `when.ts` (Atoms' first level, what an atom is called, its kind and when it changed: UX9 to
-UX11 in `the-shell-for-people.md`), `opening.ts` (opening an atom in an app),
+UX11 in `the-shell-for-people.md`), `opening.ts` (opening an atom in an app), `wording.ts` (a name as words, UX6 and UX17), `motion.ts` (the slides of a stack, UX18),
 `words.ts` (a sentence for every failure, UX6), `ui/` (the design system: `tokens.css`,
 `base.css`, `components.tsx`, `layout.ts`), and a module for each view under `views/` with
 its stylesheet beside it (`shell` the frame, `sign-in`, `home`, `atoms`, `sites`, `find`,
@@ -224,7 +224,7 @@ users have signed in, which a home cloud keeps few.
 
 ## Where it is tested
 
-`src/server/apps.test.ts`, `src/server/shell.test.ts` and `src/server/one-program.test.ts`.
+`src/server/apps.test.ts`, `src/server/shell.test.ts` and `src/server/one-program.test.ts`; what the shell does with SH12 and SH17 in a browser, `src/server/shell-reading.test.ts`.
 
 | Rule | The test shows |
 | --- | --- |
@@ -236,6 +236,7 @@ users have signed in, which a home cloud keeps few.
 | SH14 | an app's token answered from no origin with `ACAO: null`; the guest, a change and a program's token refused; the question before a request answered |
 | SH8 | the whole policy of the frame; a refusal's fixed policy, with nothing of the path |
 | SH10 | twelve hours; a hundred app tokens, the oldest ending; the same app on the same atom ends the token before |
+| SH12, SH17 (the shell) | `shell-reading.test.ts`: where Atoms is a stack, a document an app opens pressed in a list opened in the first app, the band's ⓘ its inspector as a step whose way back opens the app again; linked to, at its inspector |
 | SH13 | consent asked again when the mark is said again with more |
 | SH15, SH16 | the user's choice first; its refusals; the user's own taking back; a consent whose place is gone; taking the app back, or its version, ends its token and its frame and forgets every choice and consent; the user's ways show none of it; `frame/` refused as a urn |
 | SH21 | the program built, started in a folder that holds only a `.env` that would stop it and a `bunfig.toml` that would run a file of the folder before it, with nothing of the repository's environment, no `bun` on its path among it: neither read; the seed loaded, `/health`, the shell and each of its files answered; the program started as a flow's process is, as `bun`, running a file it is given; a version published to it, let run and given an address, asked as a visitor asks: its flow answers from a process that is the program |
@@ -247,7 +248,7 @@ protocol, against a try Atom): signed in through the shell, went through Files (
 opened it in an app published for it; the app read the folder with its token (`200`), and
 its request without the token was refused by the browser. That found two faults the tests
 did not: the frame script ran before the element it draws in, and a page of no origin was
-refused the frame script itself. Not shown by a test: SH17's band (shown in the browser);
+refused the frame script itself. Not shown by a test: what SH17's band says (its ⓘ is, in `shell-reading.test.ts`);
 the consent sheet in a browser; the shell's speed, which is not yet measured; the tie of two marks let at one time; consents left when an app's marker is no administrator any more.
 
 ## Related

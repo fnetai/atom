@@ -368,7 +368,7 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       expect(await page!.until(below)).toBe(true);
       // A folder's way back, at the top left, goes up a level, as the browser's back would: the history grows by nothing.
       expect(await page!.press("many")).toBe(true);
-      expect(await page!.until(`location.pathname === "/atoms/${ids.many}"`)).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms/${ids.many}" && document.querySelector(".main .top-bar-title")?.textContent === "many"`)).toBe(true);
       const length = await page!.evaluate<number>("history.length");
       expect(await page!.press("Back to 2026")).toBe(true);
       expect(await page!.until(`location.pathname === "/atoms/${ids.year}"`)).toBe(true);

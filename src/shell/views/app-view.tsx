@@ -5,17 +5,14 @@
 import { useEffect, useRef } from "preact/hooks";
 import { closeStep, go } from "../address";
 import { nameOf } from "../names";
-import { openFind, way, type Opened } from "../state";
+import { openFind, type Opened } from "../state";
 import { IconButton, InfoIcon, TopBar } from "../ui/components";
 import { columns } from "../ui/layout";
 import { asWords } from "../wording";
 import "./app-view.css";
 
 export function AppView({ opened: open }: { opened: Opened }) {
-  const { app, atom, frame, token } = open;
-  // Its way back is named for where it goes: the list it was opened from (UX13), else the atom.
-  const from = (history.state as { from?: string } | null)?.from;
-  const list = from !== undefined && from !== location.pathname ? way.value.at(-2) : undefined;
+  const { app, atom, frame, token, back } = open;
   const iframe = useRef<HTMLIFrameElement>(null);
   useEffect(() => {
     const ready = (event: MessageEvent) => {
@@ -41,7 +38,7 @@ export function AppView({ opened: open }: { opened: Opened }) {
             {asWords(app.name)}
           </span>
         }
-        back={{ label: list ? nameOf(list) : atom.name, onClick: closeStep }}
+        back={{ label: back, onClick: closeStep }}
         actions={
           columns.value ? null : (
             <IconButton label={`About ${nameOf(atom)}`} onClick={() => go({ place: "atoms", id: atom.id }, { about: true, over: asWords(app.name) })}>

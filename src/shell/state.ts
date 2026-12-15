@@ -28,6 +28,8 @@ export interface App {
 export interface Opened {
   app: App;
   atom: AtomSeen;
+  /** What the band's way back goes to, by name: the list the atom was pressed in (UX13), else the atom. */
+  back: string;
   frame: string;
   token: string;
 }

@@ -112,8 +112,8 @@ async function tabbing(count: number): Promise<{ reached: number; unshown: strin
 
 const until = (expression: string) => page.until(expression);
 
-/** Waits until nothing in the shell is waiting (UX5's Waiting is shown after 100 ms). */
-const settled = () => until(`!document.querySelector(".waiting")`);
+/** Waits until nothing in the shell is waiting (UX5's Waiting is shown after 100 ms) and no slide of a stack is under way (UX18). */
+const settled = () => until(`!document.querySelector(".waiting") && !document.documentElement.dataset.move`);
 
 async function look(name: string, size: (typeof SIZES)[number], scheme: string): Promise<Measured> {
   await settled();

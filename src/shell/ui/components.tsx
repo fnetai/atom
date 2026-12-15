@@ -8,9 +8,9 @@ import "./components.css";
 type Kind = "primary" | "plain" | "quiet";
 
 /** A control to press: a word, never an icon alone without a name. */
-export function Button({ kind = "primary", onClick, type = "button", label, children }: { kind?: Kind; onClick?: () => void; type?: "button" | "submit"; label?: string; children: ComponentChildren }) {
+export function Button({ kind = "primary", onClick, type = "button", label, expanded, children }: { kind?: Kind; onClick?: () => void; type?: "button" | "submit"; label?: string; expanded?: boolean; children: ComponentChildren }) {
   return (
-    <button class={`button ${kind}`} type={type} onClick={onClick} aria-label={label}>
+    <button class={`button ${kind}`} type={type} onClick={onClick} aria-label={label} aria-expanded={expanded === undefined ? undefined : expanded ? "true" : "false"}>
       {children}
     </button>
   );
@@ -33,7 +33,8 @@ export function TopBar({ title, back, actions, search, quiet }: { title: Compone
         {back ? (
           <button class="back" type="button" onClick={back.onClick} aria-label={`Back to ${back.label}`}>
             <Chevron left />
-            <span class="back-label">{back.label}</span>
+            {/* Where it would say the title again, it says "Back"; a reader of the screen still hears where. */}
+            <span class="back-label">{back.label === title ? "Back" : back.label}</span>
           </button>
         ) : null}
       </div>
@@ -116,9 +117,10 @@ export function SideBar({
 }
 
 /** A list of rows, with the name a reader of the screen says. */
-export function List({ label, labelledby, children }: { label?: string; labelledby?: string; children: ComponentChildren }) {
+/** A list of rows; `inset`, a group with its corners rounded, set in from the view's edges (UX12, UX17). */
+export function List({ label, labelledby, inset, children }: { label?: string; labelledby?: string; inset?: boolean; children: ComponentChildren }) {
   return (
-    <ul class="list" aria-label={labelledby ? undefined : label} aria-labelledby={labelledby}>
+    <ul class={inset ? "list inset" : "list"} aria-label={labelledby ? undefined : label} aria-labelledby={labelledby}>
       {children}
     </ul>
   );
@@ -138,6 +140,7 @@ export function Row({
   kind,
   icon,
   option,
+  waiting,
   onClick,
 }: {
   id?: string;
@@ -148,6 +151,8 @@ export function Row({
   kind?: "folder" | "document";
   icon?: ComponentChildren;
   option?: boolean;
+  /** Pressed, and what it opens is still asked for: a spinner at its end (UX5, UX13). */
+  waiting?: boolean;
   onClick: () => void;
 }) {
   const leading = icon ?? (kind === "folder" ? <FolderIcon /> : kind === "document" ? <DocumentIcon /> : null);
@@ -158,7 +163,7 @@ export function Row({
         <span class="row-title">{title}</span>
         {detail ? <span class="row-detail">{detail}</span> : null}
       </span>
-      {chevron ? <Chevron /> : null}
+      {waiting ? <span class="spinner" aria-hidden="true" /> : chevron ? <Chevron /> : null}
     </>
   );
   if (option) {
@@ -177,7 +182,7 @@ export function Row({
   }
   return (
     <li class="row-item">
-      <button class={`row${state ? ` ${state}` : ""}`} type="button" onClick={onClick} aria-current={state === "focus" ? "true" : undefined}>
+      <button class={`row${state ? ` ${state}` : ""}`} type="button" onClick={onClick} aria-current={state === "focus" ? "true" : undefined} aria-busy={waiting ? "true" : undefined}>
         {body}
       </button>
     </li>

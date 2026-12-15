@@ -20,12 +20,6 @@
   outline: var(--focus-ring) solid var(--focus);
   outline-offset: var(--space-1);
 }
-/* UX12: rows in an inset group, as the inspector's fields are */
-.home .inset {
-  background: var(--pane);
-  border-radius: var(--radius);
-  overflow: hidden;
-}
 .app-next {
   margin: 0;
 }

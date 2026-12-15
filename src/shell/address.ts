@@ -86,9 +86,10 @@ const stepped = (step: Step) => step.about === true || step.inside === true || s
  * Goes to a view: its address is written into the history, unless it is the one shown now.
  * `focus` false keeps the focus where it is: a row chosen in a column stays the focus (UX4).
  * `direction`: a move down or up a stack (UX18). `scroll`: where the view left was scrolled,
- * kept for the way back to it (UX5).
+ * kept for the way back to it (UX5). `before`: what changes with the view, made inside the move,
+ * so that what slides away is the view as it was before the press (UX18).
  */
-export function go(view: View, step: Step = {}, focus = true, direction: Move | null = null, scroll = window.scrollY): void {
+export function go(view: View, step: Step = {}, focus = true, direction: Move | null = null, scroll = window.scrollY, before?: () => void): void {
   const address = addressOf(view);
   const now = stepOf(history.state);
   if (address === location.pathname && same(now, step)) {
@@ -98,7 +99,10 @@ export function go(view: View, step: Step = {}, focus = true, direction: Move | 
     history.replaceState({ ...now, scroll }, "", location.pathname);
     history.pushState({ ...step, from: location.pathname, pos: ++position }, "", address);
   }
-  move(direction, () => show(view, step, focus));
+  move(direction, () => {
+    before?.();
+    return show(view, step, focus);
+  });
 }
 
 /**
