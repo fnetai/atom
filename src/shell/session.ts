@@ -4,7 +4,7 @@ import { showAddress } from "./address";
 import { api, keepGuard } from "./api";
 import { levels } from "./first-level";
 import { forgetNames } from "./names";
-import { forget as forgetState, me, told } from "./state";
+import { forget as forgetState, me, told, unreached } from "./state";
 
 /** Forgets all of who was signed in, what was asked for them among it. */
 function forget(): void {
@@ -20,6 +20,9 @@ function forget(): void {
  */
 export async function start(): Promise<void> {
   const answer = await api("/api/v1/me");
+  // UX5: Atom out of reach is not a signing out: nothing is forgotten, and the shell says so.
+  unreached.value = answer.status === 0;
+  if (unreached.value) return;
   told.value = true;
   if (!answer.ok || answer.data.guest) {
     forget();

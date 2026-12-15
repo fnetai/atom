@@ -254,18 +254,38 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
     expect(await page!.until(`document.querySelector(".sign-in")`)).toBe(true);
     // The second step's field is not drawn until a second step is asked (A21).
     expect(await page!.evaluate<string[]>(`[...document.querySelectorAll(".sign-in input")].filter(i => i.getClientRects().length > 0).map(i => i.name)`)).toEqual(["name", "password"]);
-    // Signed in, each answer 1.5 s away: the page is ground, then waiting, then Home; never the way to sign in.
+    // Signed in, each answer 1.5 s away: before Atom says who is signed in, neither the way to sign in nor
+    // a view, but that it waits; then Home. Watched from before the page's own scripts run.
     await as("root");
+    const { identifier } = await page!.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: `window.__seen = {}; const mark = name => { if (window.__seen[name] === undefined) window.__seen[name] = performance.now(); };
+        const fetched = window.fetch; window.fetch = (...a) => fetched(...a).then(r => { if (String(a[0]).endsWith("/api/v1/me")) mark("me"); return r; });
+        const look = () => { if (document.querySelector(".sign-in")) mark("sign"); if (document.querySelector(".main")) mark("view"); if (document.querySelector(".waiting")) mark("waiting"); if (!document.querySelector(".home")) requestAnimationFrame(look); }; requestAnimationFrame(look);`,
+    });
     await page!.send("Network.enable");
     await page!.send("Network.emulateNetworkConditions", { offline: false, latency: 1500, downloadThroughput: -1, uploadThroughput: -1 });
     try {
       await page!.go(`${origin}/`);
-      const seen = await page!.evaluate<boolean>(`new Promise(done => { let sign = false; const look = () => { if (document.querySelector(".sign-in")) sign = true; if (document.querySelector(".home")) return done(sign); requestAnimationFrame(look); }; look(); setTimeout(() => done(sign), 8000); })`);
-      expect(seen).toBe(false);
-      expect(await page!.until(`document.querySelector(".home")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".home") && window.__seen.view !== undefined`)).toBe(true);
+      const seen = await page!.evaluate<Record<string, number>>("window.__seen");
+      expect(seen.sign).toBeUndefined();
+      expect(seen.waiting).toBeDefined();
+      expect(seen.view).toBeGreaterThanOrEqual(seen.me!);
     } finally {
       await page!.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+      await page!.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
     }
+    // Atom out of reach when asked who is signed in: said, with a way to try again; never the way to sign in.
+    await page!.send("Network.setBlockedURLs", { urls: ["*/api/v1/me"] });
+    try {
+      await page!.go(`${origin}/`);
+      expect(await page!.until(`document.querySelector(".banner.failure .banner-text")?.textContent === ${JSON.stringify(SAID["network.failed"])}`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`!document.querySelector(".sign-in") && !document.querySelector(".main")`)).toBe(true);
+    } finally {
+      await page!.send("Network.setBlockedURLs", { urls: [] });
+    }
+    expect(await page!.press("Try again")).toBe(true);
+    expect(await page!.until(`document.querySelector(".home")`)).toBe(true);
   }, 30_000);
 
   test("SC3 signing out shows the way to sign in at /, and keeps nothing of the view before for who signs in next", async () => {
