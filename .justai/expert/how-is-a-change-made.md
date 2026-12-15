@@ -86,7 +86,9 @@ A change is merged when its tests pass and what the roles found is fixed or answ
 `.github/workflows/test.yml` runs on every pull request and every push to `main`, on Linux
 and on the latest macOS. macOS 15, the oldest Atom runs on (A56, its SQLite 3.43), is not in
 it: GitHub's runners of it were too scarce to wait for (decided 2026-12-14). Its SQLite plans
-some indexes otherwise (the plan tests accept both). To run what it runs:
+some indexes otherwise (the plan tests accept both). A new push to a pull request cancels
+that request's runs before it, so that the scarce macOS runners go to what is to be merged; a
+push to `main` is never cancelled. To run what it runs:
 
 ```sh
 bun install --frozen-lockfile
