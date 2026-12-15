@@ -244,9 +244,11 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
         "seven days": d(n.getFullYear(), n.getMonth(), n.getDate() - 7, 12).toLocaleDateString(undefined, { day: "numeric", month: "long" }),
         "last year": d(n.getFullYear() - 1, 2, 3, 12).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }),
         "tomorrow": d(n.getFullYear(), n.getMonth(), n.getDate() + 1, 12).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }),
+        // UX14: the inspector says it in full, with its time.
+        "four days in full": d(n.getFullYear(), n.getMonth(), n.getDate() - 4, 12).toLocaleDateString(undefined, { weekday: "long" }) + " at " + d(n.getFullYear(), n.getMonth(), n.getDate() - 4, 12).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }),
       };
     })()`);
-    for (const [name, words] of Object.entries(expected)) expect([name, said[name]]).toEqual([name, words]);
+    for (const [name, words] of Object.entries(expected)) if (!name.endsWith(" in full")) expect([name, said[name]]).toEqual([name, words]);
     // A folder: no time, a chevron, the folder's sign; a document: a time, no chevron. One height.
     const kinds = await page!.evaluate<{ name: string; chevron: boolean; height: number; sign: string }[]>(`[...document.querySelectorAll(".column:last-child .row")].map(r => ({ name: r.querySelector(".row-title").textContent, chevron: !!r.querySelector(".chevron"), height: Math.round(r.getBoundingClientRect().height), sign: r.querySelector(".kind path").getAttribute("d").slice(0, 6) }))`);
     const inner = kinds.find(row => row.name === "inner")!;
@@ -254,16 +256,16 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     expect([said.inner, inner.chevron, today.chevron, inner.sign === today.sign]).toEqual([null, true, false, false]);
     expect(new Set(kinds.map(row => row.height)).size).toBe(1);
     expect(await page!.evaluate<string>(`document.querySelector(".main").innerText`)).not.toContain("atom.folder\\n");
-    // The inspector: Kind first, Folder or Document, the type after it; the time as a row says it; no type above the fields.
+    // The inspector: Kind first, Folder or Document, the type after it; the time in full (UX14); no type above the fields.
     await page!.go(`${origin}/atoms/${ids["four days"]}`);
     expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "four days"`)).toBe(true);
     const fields = await page!.evaluate<string[][]>(`[...document.querySelectorAll(".inspector .field-row")].map(f => [f.querySelector("dt").textContent, f.querySelector("dd").textContent])`);
     expect(fields[0]).toEqual(["Kind", "Document"]);
-    expect(fields[1]).toEqual(["Changed", expected["four days"]!]);
-    // A list of plain values joined; an object by its size; the type last, as Type.
+    expect(fields[1]).toEqual(["Changed", expected["four days in full"]!]);
+    // A list of plain values joined; an object by its size; the names as words (UX17); the type last, as Type.
     expect(fields.slice(2)).toEqual([
-      ["items", "süt, ekmek"],
-      ["meta", "2 fields"],
+      ["Items", "süt, ekmek"],
+      ["Meta", "2 fields"],
       ["Type", "atom"],
     ]);
     expect(await page!.evaluate<boolean>(`!document.querySelector(".inspector .chip")`)).toBe(true);
@@ -274,7 +276,7 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     expect(await page!.evaluate<boolean>(`![...document.querySelectorAll(".inspector dt")].some(t => t.textContent === "Changed")`)).toBe(true);
   }, 30_000);
 
-  test("UX11 a folder is a list, empty or not; a document with atoms below it is its list, with none its inspector and no column; on a phone a folder's ⓘ is a step", async () => {
+  test("UX11 a folder is a list, empty or not; in columns a document with atoms below it is its list, with none its inspector and no column; on a phone a folder's ⓘ is a step", async () => {
     await wide();
     await visit("root", `/atoms/${ids.empty}`);
     // An empty folder: a column of its own, saying so.
@@ -295,7 +297,10 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "empty"`)).toBe(true);
       await page!.evaluate("history.back()");
       expect(await page!.until(`!document.querySelector(".inspector") && document.querySelector(".atoms-stack .empty-view")`)).toBe(true);
+      // UX13: where Atoms is a stack, a document with atoms below it is its inspector; what is inside it a step away.
       await page!.go(`${origin}/atoms/${ids.letter}`);
+      expect(await page!.until(`document.querySelector(".inspector .field-row.inside dd")?.textContent === "1 item"`)).toBe(true);
+      expect(await page!.press("Inside")).toBe(true);
       expect(await page!.until(`[...document.querySelectorAll(".atoms-stack .row-title")].some(t => t.textContent === "attachment")`)).toBe(true);
     } finally {
       await wide();

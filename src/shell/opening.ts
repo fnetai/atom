@@ -10,9 +10,15 @@ import { said } from "./words";
 
 /** Opens the atom in the app; asks first where the app needs consent; says why where it fails. */
 export async function openIn(app: App, atom: AtomSeen, consent?: string): Promise<string | null> {
+  // Where the list it was pressed in was scrolled, before the app is drawn over it (UX5).
+  const scroll = window.scrollY;
   const failed = await open(app, atom, consent);
-  // SC1: the app is a step of the history at the atom's address.
-  if (failed === null && opened.value !== null) go(here(), { app: app.id });
+  // SC1: the app is a step of the history at the atom's address. An atom opened from the list
+  // it is in (UX13) is the end of the way from then.
+  if (failed === null && opened.value !== null) {
+    way.value = wayTo(atom);
+    go(here(), { app: app.id }, true, null, scroll);
+  }
   return failed;
 }
 
@@ -36,8 +42,11 @@ async function open(app: App, atom: AtomSeen, consent?: string): Promise<string 
     return null;
   }
   if (answer.data?.error === "app.unconsented") {
-    asking.value = { app, atom, parent: way.value.at(-2) };
+    asking.value = { app, atom, parent: wayTo(atom).at(-2) };
     return null;
   }
   return said(answer.data?.error);
 }
+
+/** The way to `atom`: the way shown, where it ends at it; else that way and the atom, one of its list. */
+const wayTo = (atom: AtomSeen): AtomSeen[] => (way.value.at(-1)?.id === atom.id ? way.value : [...way.value, atom]);
