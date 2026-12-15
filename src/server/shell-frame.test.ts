@@ -318,11 +318,15 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await page!.evaluate<boolean>(`!!document.querySelector(".side-bar")`)).toBe(false);
     await page!.evaluate("window.scrollTo(0, 600)");
     expect(await page!.until("window.scrollY === 600")).toBe(true);
-    // A window as short on a desk, with a mouse: the frame.
+    // A window as short on a desk: the frame where the browser says its pointer is fine (a mouse), the
+    // tab bar where it says it has none (Chrome with no window on Linux reports no pointer, and no
+    // protocol command makes it report one).
     await size(1280, 480);
-    expect(await page!.until(`document.querySelector(".side-bar") && !document.querySelector(".tab-bar")`)).toBe(true);
-    expect(await page!.evaluate<number>("window.scrollY")).toBe(0);
+    const fine = await page!.evaluate<boolean>(`matchMedia("(hover: hover) and (pointer: fine)").matches`);
+    expect(await page!.until(fine ? `document.querySelector(".side-bar") && !document.querySelector(".tab-bar")` : `document.querySelector(".tab-bar") && !document.querySelector(".side-bar")`)).toBe(true);
+    if (fine) expect(await page!.evaluate<number>("window.scrollY")).toBe(0);
     // Its places scroll on their own, the head and the foot staying, the last place come into view.
+    await size(1280, 520);
     await page!.go(`${origin}/`);
     expect(await page!.until(`document.querySelector(".side-bar")`)).toBe(true);
     await page!.evaluate(`document.documentElement.style.fontSize = "250%"`);
@@ -332,7 +336,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     const last = (await box(".side-place:last-child"))!;
     expect(last.bottom).toBeLessThanOrEqual(body.bottom + 0.5);
     expect(last.top).toBeGreaterThanOrEqual(body.top);
-    expect((await box(".side-foot"))!.bottom).toBeLessThanOrEqual(480);
+    expect((await box(".side-foot"))!.bottom).toBeLessThanOrEqual(520);
     expect((await box(".side-head"))!.top).toBe(0);
     await page!.evaluate(`document.documentElement.style.fontSize = ""`);
   }, 30_000);
