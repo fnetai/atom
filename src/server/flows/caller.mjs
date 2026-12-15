@@ -120,7 +120,7 @@ async function secret() {
   return undefined;
 }
 
-/** F7, TR8, RN1: one `new Engine(context)` and one `flow(name).run(params)`; `context` holds what the run was asked by, a request or a trigger, the signal, the run this leg is of, and the way to wait. */
+/** F7, TR8, RN1: one `new Engine(context)` and one `flow(name).run(params)`; `context` holds what the run was asked by, a request or a trigger, the signal, the run this leg is of, the way to wait, and `secret`. */
 async function run({ id, flow, params, request, trigger, run, ends }) {
   const stopping = new AbortController();
   runs.set(id, stopping);
