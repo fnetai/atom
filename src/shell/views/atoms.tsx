@@ -13,10 +13,10 @@ import { levels, mineOnly } from "../first-level";
 import { isFolder } from "../kinds";
 import { MY_ATOMS, nameOf } from "../names";
 import { inspecting, me, notice, openFind, scrollTo, seeking, tries, way, type AtomSeen } from "../state";
-import { Banner, Empty, IconButton, InfoIcon, List, Row, TopBar, Waiting } from "../ui/components";
+import { Banner, Empty, EmptyView, IconButton, InfoIcon, List, Section, TopBar, Waiting } from "../ui/components";
 import { columns, sideBar } from "../ui/layout";
-import { saidWhen } from "../when";
 import { said } from "../words";
+import { AtomRow } from "./atom-row";
 import { Inspector } from "./inspector";
 import "./atoms.css";
 
@@ -81,14 +81,6 @@ function useScrollKept(listed: Listed, shown: unknown): void {
   }, [listed, shown]);
 }
 
-/** UX10: an atom's row: the sign of its kind, what the shell calls it, and when it changed where it is no folder. */
-function AtomRow({ atom, parent, state, onClick }: { atom: AtomSeen; parent?: AtomSeen; state?: "on" | "focus"; onClick: () => void }) {
-  const folder = isFolder(atom);
-  // A row knows its parent: directly under user.directories, an atom.user.directory is a person's.
-  const under = parent === undefined ? undefined : parent.urn === "userdirs";
-  return <Row title={nameOf(atom, under)} kind={folder ? "folder" : "document"} detail={folder || atom.updated_at === undefined ? undefined : saidWhen(atom.updated_at)} chevron={folder} state={state} onClick={onClick} />;
-}
-
 /**
  * UX9: Atoms' first level: My Atoms, then the other roots one may list, then, under "System",
  * the roots of the seed; a group with nothing in it is not drawn; with nothing at all, it says so.
@@ -96,26 +88,35 @@ function AtomRow({ atom, parent, state, onClick }: { atom: AtomSeen; parent?: At
 function FirstLevel({ chosen, onChoose }: { chosen?: AtomSeen; onChoose: (atom: AtomSeen) => void }) {
   const at = levels.value;
   if (at === null) return <Waiting />;
-  if (at.mine === null && at.others.length === 0 && at.system.length === 0) return <Empty>You have no atoms here yet.</Empty>;
+  if (at.mine === null && at.others.length === 0 && at.system.length === 0)
+    return (
+      <EmptyView title="No atoms yet" sign="atoms">
+        Atoms you keep, and atoms shared with you, will be here.
+      </EmptyView>
+    );
   const row = (atom: AtomSeen) => <AtomRow key={atom.id} atom={atom} state={chosen?.id === atom.id ? (way.value.length === 1 ? "focus" : "on") : undefined} onClick={() => onChoose(atom)} />;
   return (
     <div class="first-level">
       {at.mine ? <List label={MY_ATOMS}>{[row(at.mine)]}</List> : null}
       {at.others.length > 0 ? <List label="Other atoms">{at.others.map(row)}</List> : null}
       {at.system.length > 0 ? (
-        <section aria-labelledby="system-heading">
-          <h2 id="system-heading" class="list-heading">
-            System
-          </h2>
-          <List label="System">{at.system.map(row)}</List>
-        </section>
+        <Section id="system-heading" title="System">
+          <List labelledby="system-heading">{at.system.map(row)}</List>
+        </Section>
       ) : null}
     </div>
   );
 }
 
-/** What a folder says empty: My Atoms its own words (UX11). */
-const emptyOf = (atom: AtomSeen | undefined): string => (atom !== undefined && atom.id === me.value?.directory ? "Nothing is in My Atoms yet. What you and your apps keep in Atom will be here." : "This folder is empty.");
+/**
+ * UX15: what a folder says empty: a whole view (a stack, or My Atoms shown alone in columns) is
+ * designed; a column says it in one line.
+ */
+function EmptyOf({ atom, whole }: { atom: AtomSeen | undefined; whole: boolean }) {
+  const mine = atom !== undefined && atom.id === me.value?.directory;
+  if (!whole) return <Empty>{mine ? "Nothing is in My Atoms yet." : "This folder is empty."}</Empty>;
+  return mine ? <EmptyView title="My Atoms is empty">What you and your apps keep in Atom will be here.</EmptyView> : <EmptyView title="This folder is empty" />;
+}
 
 /** The way as crumbs: each a way to its atom; a long way keeps its end in view, and a crumb out of sight takes no focus. */
 function Crumbs({ path }: { path: AtomSeen[] }) {
@@ -193,9 +194,11 @@ function Column({ parent, depth }: { parent: AtomSeen; depth: number }) {
   const last = depth === way.value.length - 1;
   // UX11: an atom other than a folder, chosen last with nothing below it, is the inspector beside: no column.
   if (depth === way.value.length && !isFolder(parent) && listed !== null && "atoms" in listed && listed.atoms.length === 0) return null;
+  // UX15: My Atoms shown alone, and empty, is drawn across the columns.
+  const whole = mineOnly.value && depth === 1 && way.value.length === 1 && listed !== null && "atoms" in listed && listed.atoms.length === 0;
   return (
-    <div class="column">
-      <Children listed={listed} label={nameOf(parent)} empty={emptyOf(parent)} render={atom => <AtomRow key={atom.id} atom={atom} parent={parent} state={chosen?.id === atom.id ? (last ? "focus" : "on") : undefined} onClick={() => choose(depth, atom, false)} />} />
+    <div class={whole ? "column whole" : "column"}>
+      <Children listed={listed} label={nameOf(parent)} empty={<EmptyOf atom={parent} whole={whole} />} render={atom => <AtomRow key={atom.id} atom={atom} parent={parent} state={chosen?.id === atom.id ? (last ? "focus" : "on") : undefined} onClick={() => choose(depth, atom, false)} />} />
     </div>
   );
 }
@@ -242,14 +245,14 @@ function Stack() {
         ) : showInspector ? (
           <Inspector key={here.id} atom={here} />
         ) : (
-          <Children listed={listed} label={title} empty={emptyOf(here)} render={atom => <AtomRow key={atom.id} atom={atom} parent={here} onClick={() => choose(path.length, atom, true)} />} />
+          <Children listed={listed} label={title} empty={<EmptyOf atom={here} whole />} render={atom => <AtomRow key={atom.id} atom={atom} parent={here} onClick={() => choose(path.length, atom, true)} />} />
         )}
       </div>
     </>
   );
 }
 
-function Children({ listed, label, empty, render }: { listed: Listed; label: string; empty: string; render: (atom: AtomSeen) => ComponentChildren }) {
+function Children({ listed, label, empty, render }: { listed: Listed; label: string; empty: ComponentChildren; render: (atom: AtomSeen) => ComponentChildren }) {
   if (listed === null) return <Waiting />;
   // Where the banner above says Atom cannot be reached, a list that could not be asked says nothing more;
   // else Atom out of reach is said with a way to try again (UX5), another failure in its sentence.
@@ -263,6 +266,6 @@ function Children({ listed, label, empty, render }: { listed: Listed; label: str
       <Empty>{listed.failed}</Empty>
     );
   }
-  if (listed.atoms.length === 0) return <Empty>{empty}</Empty>;
+  if (listed.atoms.length === 0) return <>{empty}</>;
   return <List label={label}>{listed.atoms.map(render)}</List>;
 }

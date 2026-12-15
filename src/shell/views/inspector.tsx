@@ -10,6 +10,7 @@ import { openIn } from "../opening";
 import type { App, AtomSeen } from "../state";
 import { Banner, Button } from "../ui/components";
 import { saidWhen } from "../when";
+import { asWords } from "../wording";
 import "./inspector.css";
 
 export function Inspector({ atom }: { atom: AtomSeen }) {
@@ -43,13 +44,13 @@ export function Inspector({ atom }: { atom: AtomSeen }) {
       </dl>
       {first ? (
         <div class="inspector-open">
-          <Button onClick={() => void open(first)}>{`Open in ${first.name}`}</Button>
+          <Button onClick={() => void open(first)}>{`Open in ${asWords(first.name)}`}</Button>
           {others.length > 0 ? (
             <select class="open-with" aria-label="Open with" onChange={event => void open(others[Number((event.target as HTMLSelectElement).value)]!)}>
               <option value="">Open with…</option>
               {others.map((app, i) => (
                 <option key={app.id} value={String(i)}>
-                  {app.name}
+                  {asWords(app.name)}
                 </option>
               ))}
             </select>

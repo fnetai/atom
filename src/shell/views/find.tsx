@@ -10,8 +10,9 @@ import { api } from "../api";
 import { DIRECTORY, isFolder } from "../kinds";
 import { MY_ATOMS, nameOf, userDirectoriesId } from "../names";
 import { apps, chosenApp, closeFind, focusApp, me, type App } from "../state";
-import { AppIcon, AtomsIcon, Banner, Button, CloseIcon, Empty, FolderIcon, HomeIcon, IconButton, Row, SearchIcon, SitesIcon, Waiting } from "../ui/components";
+import { AppIcon, AtomsIcon, Banner, Button, CloseIcon, Empty, FolderIcon, HomeIcon, IconButton, Row, SearchIcon, Section, SitesIcon, Waiting } from "../ui/components";
 import { said } from "../words";
+import { asWords } from "../wording";
 import "./find.css";
 
 interface SearchAtom {
@@ -200,7 +201,7 @@ export function Find() {
       items.push({
         key: `app:${app.id}`,
         group: "apps",
-        title: app.name,
+        title: asWords(app.name),
         detail: app.scope,
         icon: app.icon ? <img class="find-app-icon" src={app.icon} alt="" /> : <AppIcon />,
         open: () => {
@@ -335,10 +336,7 @@ export function Find() {
         <div class="find-body">
           <div id={LISTBOX_ID} role="listbox" aria-label="Search results" class="find-results">
             {groups.map(group => (
-              <div key={group.id} class="find-group" role="group" aria-labelledby={`find-group-${group.id}`}>
-                <p id={`find-group-${group.id}`} class="find-group-label" role="presentation">
-                  {group.label}
-                </p>
+              <Section key={group.id} id={`find-group-${group.id}`} title={group.label} options>
                 <ul class="list" role="presentation">
                   {group.entries.map(({ item, index }) => (
                     <Row
@@ -354,7 +352,7 @@ export function Find() {
                     />
                   ))}
                 </ul>
-              </div>
+              </Section>
             ))}
           </div>
           {busy ? <Waiting label="Searching" /> : null}

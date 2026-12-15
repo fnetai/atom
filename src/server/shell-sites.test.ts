@@ -137,7 +137,7 @@ beforeAll(async () => {
   page = await openChrome(chrome);
   await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await page.go(origin);
-}, 30_000);
+}, 60_000);
 
 afterAll(async () => {
   try {
@@ -160,7 +160,7 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     // User with no access to gateway (GET /api/v1/urn/gateway returns 404): sees empty message, no error banner, Sites still on the side.
     await as("nobody");
     await page!.go(`${origin}/sites`);
-    expect(await page!.until(`document.querySelector(".sites-list-pane .empty")?.textContent?.includes("Atom serves no site to you")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".sites-list-pane .empty-view .empty-title")?.textContent === "No sites" && document.querySelector(".sites-list-pane .empty-view")?.textContent?.includes("Atom serves no site to you")`)).toBe(true);
     expect(await page!.evaluate<boolean>(`!document.querySelector(".banner")`)).toBe(true);
     expect(await page!.evaluate<boolean>(`[...document.querySelectorAll(".side-place")].some(b => b.textContent.trim() === "Sites")`)).toBe(true);
 

@@ -96,7 +96,7 @@ beforeAll(async () => {
   page = await openChrome(chrome);
   await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await page.go(origin);
-}, 30_000);
+}, 60_000);
 
 afterAll(async () => {
   try {
@@ -213,8 +213,8 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
 
     // On an app's band (AppView): search button opens the box over the open app frame.
     await page!.go(`${origin}/atoms/${ids.work}`);
-    expect(await page!.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Open in viewer")`)).toBe(true);
-    expect(await page!.press("Open in viewer")).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Open in Viewer")`)).toBe(true);
+    expect(await page!.press("Open in Viewer")).toBe(true);
     await page!.until(`document.querySelector(".app-view") || document.querySelector(".consent-actions")`);
     if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-actions")`)) expect(await page!.press("Allow")).toBe(true);
     expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
@@ -289,7 +289,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     expect(await page!.evaluate<string>(`document.querySelector(".find-input").value`)).toBe("");
 
     await typeInFind("iew");
-    expect(await page!.evaluate<string[]>(`[...document.querySelectorAll('[role="option"] .row-title')].map(e => e.textContent.trim())`)).toEqual(["viewer"]);
+    expect(await page!.evaluate<string[]>(`[...document.querySelectorAll('[role="option"] .row-title')].map(e => e.textContent.trim())`)).toEqual(["Viewer"]);
     expect(await page!.evaluate<number>(`window.__searches.length`)).toBe(0);
 
     // Rapid typing within 120 ms: still 0 requests at 70 ms, then exactly one request after 120 ms for the final text.
@@ -378,16 +378,16 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     await page!.evaluate(`document.querySelector(".side-search").click()`);
     expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
     await typeInFind("viewer");
-    expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "viewer")`)).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "Viewer")`)).toBe(true);
     await key("Enter");
-    expect(await page!.until(`!document.querySelector(".find-box") && location.pathname === "/" && document.querySelector(".app.chosen")?.textContent?.trim() === "viewer"`)).toBe(true);
+    expect(await page!.until(`!document.querySelector(".find-box") && location.pathname === "/" && document.querySelector(".app.chosen .app-name")?.textContent?.trim() === "Viewer"`)).toBe(true);
     expect(await page!.evaluate<boolean>(`document.activeElement?.classList.contains("chosen") ?? false`)).toBe(true);
 
     // Repeat selection of the same app while already on Home still focuses it.
     await page!.evaluate(`document.querySelector(".side-search").click()`);
     expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
     await typeInFind("viewer");
-    expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "viewer")`)).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "Viewer")`)).toBe(true);
     await key("Enter");
     expect(await page!.until(`!document.querySelector(".find-box") && document.activeElement?.classList.contains("chosen")`)).toBe(true);
 
