@@ -113,7 +113,7 @@ beforeAll(async () => {
   await page.send("Page.addScriptToEvaluateOnNewDocument", {
     source: `(() => { const fixed = ${NOW.getTime()}; const Real = Date; class Fixed extends Real { constructor(...a) { if (a.length === 0) super(fixed); else super(...a); } static now() { return fixed; } } globalThis.Date = Fixed; })();`,
   });
-}, 30_000);
+}, 60_000);
 
 afterAll(async () => {
   try {

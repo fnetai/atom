@@ -70,7 +70,8 @@ export async function openChrome(chrome: string): Promise<Page> {
   try {
     const file = join(profile, "DevToolsActivePort");
     let port = "";
-    for (let i = 0; i < 200 && process_.exitCode === null; i++) {
+    // A runner that starts many at once can take its time: a Chrome is given 25 seconds.
+    for (let i = 0; i < 500 && process_.exitCode === null; i++) {
       // Chrome writes the port, then the page's path: the port is there once a line ends.
       if (existsSync(file)) {
         const lines = readFileSync(file, "utf8").split("\n");
@@ -83,7 +84,7 @@ export async function openChrome(chrome: string): Promise<Page> {
     }
     if (port === "") {
       process_.kill();
-      throw new Error(`Chrome did not start (${process_.exitCode === null ? "no port in 10 s" : `it ended with ${process_.exitCode}`}): ${(await said).trim().slice(-2000)}`);
+      throw new Error(`Chrome did not start (${process_.exitCode === null ? "no port in 25 s" : `it ended with ${process_.exitCode}`}): ${(await said).trim().slice(-2000)}`);
     }
     const targets = (await (await within(fetch(`http://127.0.0.1:${port}/json/list`), "asking Chrome for its pages")).json()) as { type: string; webSocketDebuggerUrl: string }[];
     const target = targets.find(target => target.type === "page");
