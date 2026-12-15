@@ -29,7 +29,8 @@ summary: |
   UX1 to UX19), live updates (`contract/the-live-updates.md`, LV1 to LV10), making, renaming,
   moving and deleting atoms in the shell (`contract/the-shell-changes-atoms.md`, MK1 to MK13),
   and Asks Part 1 (`contract/the-asks.md`, AS1 to AS10: server, API, and `watch: { asks: true }`)
-  are built; Asks Part 2 (Waiting in the shell, AS11 to AS14) is designed, next.
+  are built; Asks Part 2 (Waiting in the shell, AS11 to AS14) is designed, next; the frame on a
+  wide screen (UX20 to UX22) is designed.
 
 queries:
   # Questions
