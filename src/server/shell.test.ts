@@ -71,17 +71,32 @@ describe("the shell (SH1, SH3, SH4)", () => {
       }
       if (name.endsWith(".js") || name.endsWith(".css")) sent += body.byteLength;
     }
-    // Include any statically imported JS chunks referenced from the entry script in Home's 150 KiB budget.
-    const staticImports = [...new Set([...entryJs.matchAll(/from"(\/chunk-[a-z0-9]{8}\.js)"/g)].map(m => m[1]!))];
-    for (const chunk of staticImports) {
+    // Include any transitively statically imported JS chunks referenced from the entry script in Home's 150 KiB budget.
+    const seenStatic = new Set<string>(names.map(n => `/${n}`));
+    const staticQueue: string[] = [];
+    const lazyChunks = new Set<string>();
+    const collectRefs = (code: string) => {
+      for (const m of code.matchAll(/(?:import|export)[^"]*from\s*"([^"]+)"|import\s*"([^"]+)"/g)) {
+        const dep = m[1] ?? m[2];
+        if (dep !== undefined && !seenStatic.has(dep)) {
+          seenStatic.add(dep);
+          staticQueue.push(dep);
+        }
+      }
+      for (const m of code.matchAll(/import\("([^"]+)"\)/g)) lazyChunks.add(m[1]!);
+    };
+    collectRefs(entryJs);
+    while (staticQueue.length > 0) {
+      const chunk = staticQueue.shift()!;
       const file = await get(chunk);
       expect([chunk, file.status, file.headers.get("content-type")]).toEqual([chunk, 200, "text/javascript;charset=utf-8"]);
-      sent += (await file.arrayBuffer()).byteLength;
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      sent += bytes.byteLength;
+      collectRefs(new TextDecoder().decode(bytes));
     }
     expect(sent).toBeLessThanOrEqual(150 * 1024);
     // SH3 + SH4: every dynamic import chunk is root-absolute, served as JS with immutable cache headers (never HTML fallback).
-    const lazyChunks = [...new Set([...entryJs.matchAll(/import\("([^"]+)"\)/g)].map(m => m[1]!))];
-    expect(lazyChunks.length).toBeGreaterThanOrEqual(4);
+    expect(lazyChunks.size).toBeGreaterThanOrEqual(4);
     for (const chunk of lazyChunks) {
       expect(chunk).toMatch(/^\/chunk-[a-z0-9]{8}\.js$/);
       const file = await get(chunk);

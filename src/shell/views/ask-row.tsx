@@ -4,7 +4,7 @@
 // with at most 1 context label and 1 time cue, and trailing Chevron.
 
 import { askAttribution, askRowTime, type AskItem } from "../asks";
-import { plainShown } from "../changing";
+import { plainShown } from "../announce";
 import { nameOf } from "../names";
 import { Chevron, WaitingIcon } from "../ui/components";
 

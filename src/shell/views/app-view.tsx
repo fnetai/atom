@@ -9,7 +9,6 @@ import { openFind, type Opened } from "../state";
 import { IconButton, InfoIcon, LiveBanner, TopBar } from "../ui/components";
 import { columns } from "../ui/layout";
 import { asWords } from "../wording";
-import "./app-view.css";
 
 export function AppView({ opened: open }: { opened: Opened }) {
   const { app, atom, frame, token, back } = open;

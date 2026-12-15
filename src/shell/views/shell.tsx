@@ -2,7 +2,7 @@
 // a phone shows one view at a time with the places in a bar at the bottom. The view shown is
 // the app that is open, else the place chosen.
 
-import { announced } from "../changing";
+import { announced } from "../announce";
 import { useEffect, useLayoutEffect, useState } from "preact/hooks";
 import type { ComponentType } from "preact";
 import mark from "../../../assets/atom-mark.svg";
@@ -13,26 +13,27 @@ import { asking, chosenApp, closeFind, finding, me, opened, openFind, place, tak
 import { Avatar, AtomsIcon, Banner, Button, HomeIcon, PersonIcon, SideBar, SitesIcon, TabBar, Waiting, WaitingIcon, type Place } from "../ui/components";
 import { said } from "../words";
 import { sideBar } from "../ui/layout";
-import { AppView } from "./app-view";
 import { Consent } from "./consent";
 import { Home } from "./home";
 import { SignIn } from "./sign-in";
-import { You } from "./you";
+import "./app-view.css";
 import "./ask-row.css";
 import "./atoms.css";
 import "./changes.css";
+import "./consent.css";
 import "./find.css";
 import "./inspector.css";
 import "./shell.css";
 import "./sites.css";
 import "./waiting.css";
+import "./you.css";
 
 /** SH4: lazy-loads non-Home views on demand so what Home needs stays comfortably within 150 KiB. */
-function lazyView(load: () => Promise<{ default: ComponentType }>, quiet = false): ComponentType {
-  let cached: ComponentType | null = null;
-  let pending: Promise<ComponentType> | null = null;
-  return function LazyView() {
-    const [Comp, setComp] = useState<ComponentType | null>(() => cached);
+function lazyView<P extends object = Record<string, never>>(load: () => Promise<ComponentType<P>>, quiet = false): ComponentType<P> {
+  let cached: ComponentType<P> | null = null;
+  let pending: Promise<ComponentType<P>> | null = null;
+  return function LazyView(props: P) {
+    const [Comp, setComp] = useState<ComponentType<P> | null>(() => cached);
     const [failed, setFailed] = useState(false);
     const [attempt, setAttempt] = useState(0);
     useEffect(() => {
@@ -42,8 +43,8 @@ function lazyView(load: () => Promise<{ default: ComponentType }>, quiet = false
       }
       setFailed(false);
       pending ??= load()
-        .then(mod => {
-          cached = mod.default;
+        .then(comp => {
+          cached = comp;
           return cached;
         })
         .catch(err => {
@@ -75,7 +76,7 @@ function lazyView(load: () => Promise<{ default: ComponentType }>, quiet = false
     useEffect(() => {
       if (Comp !== null && !quiet) refocusPending();
     }, [Comp]);
-    if (Comp !== null) return <Comp />;
+    if (Comp !== null) return <Comp {...props} />;
     if (quiet) return null;
     if (failed) {
       return (
@@ -88,10 +89,12 @@ function lazyView(load: () => Promise<{ default: ComponentType }>, quiet = false
   };
 }
 
-const WaitingView = lazyView(() => import("./waiting"));
-const Atoms = lazyView(() => import("./atoms").then(m => ({ default: m.Atoms })));
-const Sites = lazyView(() => import("./sites").then(m => ({ default: m.Sites })));
-const Find = lazyView(() => import("./find").then(m => ({ default: m.Find })), true);
+const WaitingView = lazyView(() => import("./waiting").then(m => m.default));
+const Atoms = lazyView(() => import("./atoms").then(m => m.Atoms));
+const Sites = lazyView(() => import("./sites").then(m => m.Sites));
+const You = lazyView(() => import("./you").then(m => m.You));
+const AppView = lazyView(() => import("./app-view").then(m => m.AppView));
+const Find = lazyView(() => import("./find").then(m => m.Find), true);
 
 const isMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 const go = (to: PlaceId) => () => {

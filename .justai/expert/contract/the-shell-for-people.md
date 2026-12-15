@@ -176,9 +176,11 @@ a phone (390 × 844)                    a wide screen (1280 × 800)
 
 `src/shell/`: Preact (`preact`) and `@preact/signals` (with `@preact/signals-core`, which
 `bun.lock` holds at its version), bundled by Bun with the shell (no server code imports them);
-`ui/` the design system (tokens in `tokens.css`, `base.css`, components in `components.tsx`:
-`Button`, `IconButton`, `TopBar`, `TabBar`, `SideBar`, `List`, `Row`, `Sheet`, `Field`, `Toggle`, `RadioGroup`, `PickerField`,
-`Waiting`, `Empty`, `EmptyView`, `Section`, `Banner`, `Avatar` and icons (`WaitingIcon`, `CheckIcon`), and `layout.ts`, the signals of the screen's width);
+`ui/` the design system (tokens in `tokens.css`, `base.css`, components in `components.tsx` and
+`form-controls.tsx`: `Button`, `IconButton`, `TopBar`, `TabBar`, `SideBar`, `List`, `Row`, `Sheet`,
+`Field`, `Toggle`, `RadioGroup`, `PickerField`, `Waiting`, `Empty`, `EmptyView`, `Section`,
+`Banner`, `Avatar` and icons (`WaitingIcon`, `CheckIcon`), and `layout.ts`, the signals of the
+screen's width);
 `state.ts` the signals of what the shell shows; `wording.ts` a field's or an app's name as
 words, `when.ts` a time and future deadline as people say them (UX10, UX14, AS12: `saidUntil`, `saidUntilFully`), `motion.ts` with `ui/motion.css` the
 slides of a stack (UX18: `document.startViewTransition`, the move said by `data-move` on the
@@ -188,9 +190,11 @@ page, the history's steps counted so that back is told from forward); the views 
 Bun's test runner reads the root's alone (a known issue of Bun 1.4.5), and the server has no
 JSX for it to touch. The shell is built with Preact's production JSX (`jsx`, not `jsxDEV`):
 run from its code, `SHELL_BUILD` says so with Bun's `jsx: { development: false }`; as one
-program, `bun run build` gives the same with no option. The program is built with its
-whitespace and syntax minified, not with `--production`, which would rename the server's
-functions in its traces. Chrome is on GitHub's
+program, `bun run build` gives the same with no option. The program is built with `--splitting --minify-whitespace --minify-syntax --public-path /` — not
+with `--minify` or `--production` (even with `--keep-names`, Bun's identifier minifier still
+shortens server function names in error stack traces, so identifiers stay unminified while
+`--splitting` keeps Home's compiled payload within SH4's 150 KiB budget and `--public-path /` keeps
+lazy view chunk imports root-absolute under SH3). Chrome is on GitHub's
 Linux and macOS runners, so UX8's check runs in CI. As measured: the page, script and
 stylesheet about 108 KB (the script about 28 KB compressed), Preact and its signals about 8.5 KB of it.
 

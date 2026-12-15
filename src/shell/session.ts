@@ -1,6 +1,6 @@
 // Who is signed in, asked of Atom, and signing out: what the shell's frame and the sign-in view use.
 
-import { forgetChanges } from "./changing";
+import { forgetShellNotices } from "./announce";
 import { forgetAsks, loadAsks } from "./asks";
 import { forgetTrail, showAddress } from "./address";
 import { api, keepGuard } from "./api";
@@ -19,7 +19,7 @@ function forget(): void {
   forgetState();
   forgetNames();
   forgetTrail();
-  forgetChanges();
+  forgetShellNotices();
   forgetAsks();
   levels.value = null;
 }

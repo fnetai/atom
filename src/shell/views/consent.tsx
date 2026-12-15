@@ -6,7 +6,6 @@ import { openIn } from "../opening";
 import { asking, type App, type AtomSeen } from "../state";
 import { Button, Sheet } from "../ui/components";
 import { asWords } from "../wording";
-import "./consent.css";
 
 const IN_WORDS: Record<string, string> = {
   "atom.get": "read it",

@@ -9,7 +9,7 @@ import { api } from "./api";
 import { activeAsk, activeAskGone, asksList, clearAskDraftsForRun, fetchAskById, loadAsks } from "./asks";
 import { firstLevel, levels, mineOnly } from "./first-level";
 import { nameOf } from "./names";
-import { movedBanner, sheetOpen } from "./changing";
+import { movedBanner, sheetOpen } from "./announce";
 import { drop, move, settle, type Move } from "./motion";
 import { reopen } from "./opening";
 import { asking, chosenApp, finding, gatewayId, inspecting, looking, me, notice, opened, place, scrollTo, seeking, site, tries, way, type AtomSeen } from "./state";

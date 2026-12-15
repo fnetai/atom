@@ -4,7 +4,9 @@
 
 import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
+import { announce, announced, asShown, movedBanner, onSignOutClean, plainShown, sheetOpen } from "./announce";
 import { api, type Answer } from "./api";
+export { announce, announced, asShown, movedBanner, plainShown, sheetOpen };
 import { DIRECTORY, SEED_ROOTS, isFolder } from "./kinds";
 import { onLiveNotice } from "./live";
 import { nameOf } from "./names";
@@ -98,21 +100,7 @@ export function newFolderName(taken: readonly string[]): string {
   for (let n = 2; ; n++) if (!names.has(`New folder ${n}`)) return `New folder ${n}`;
 }
 
-// MK13: a name as a sheet, a Banner or a failure says it.
-
-/**
- * MK13: a name as a sheet says it: someone's text, never the sheet's own words. Its control
- * characters are shown as signs, and it is isolated from the words around it.
- */
-/** MK13: replaces C0/C1 control and BiDi override/isolate marks with visible glyphs, without outer FSI/PDI (for use inside `<bdi dir="auto">`). */
-export function plainShown(name: string): string {
-  const signs = name.replace(/[\u0000-\u001f\u007f]/g, char => String.fromCodePoint(char === "\u007f" ? 0x2421 : 0x2400 + char.codePointAt(0)!));
-  return signs.replace(/[\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, char => `\u2039U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}\u203a`);
-}
-
-export function asShown(name: string): string {
-  return `\u2068${plainShown(name)}\u2069`;
-}
+// MK13: `plainShown` and `asShown` live in `announce.ts` (re-exported above) so Home's entry chunk does not pull atom mutations.
 
 // MK10: a change that fails, in a person's words.
 
@@ -276,15 +264,6 @@ function inOrder(atoms: AtomSeen[]): AtomSeen[] {
 
 // MK9: what is said to a reader of the screen, and where the focus goes.
 
-/** What the shell says of a change it made to a reader of the screen: a polite status, read once. */
-export const announced = signal<{ text: string; seq: number } | null>(null);
-let announcedSeq = 0;
-
-/** Says `text` to a reader of the screen. */
-export function announce(text: string): void {
-  announced.value = { text, seq: ++announcedSeq };
-}
-
 /** Puts the focus on a row by its atom's id, once it is drawn; else on what `fallback` names. */
 export function focusRow(id: string | null, fallback = ".main .top-bar-title, .main .home-title"): void {
   let tries = 0;
@@ -296,15 +275,6 @@ export function focusRow(id: string | null, fallback = ".main .top-bar-title, .m
   };
   setTimeout(look);
 }
-
-/** MK6: what a moved atom's Banner says and shows, while its address is the one it was said at. */
-export const movedBanner = signal<{ text: string; at: string; show: () => void } | null>(null);
-
-/**
- * Which change sheet is open, and for which atom: kept beside the views, so that a view drawn
- * again (a live update, a list asked anew) does not close a sheet a person is typing in.
- */
-export const sheetOpen = signal<{ sheet: "more" | "new" | "rename" | "move" | "delete"; of: string } | null>(null);
 
 /** What each list the shell shows holds, as last drawn: for the row that takes a deleted one's place (MK9). */
 export const listedOf = new Map<string, AtomSeen[]>();
@@ -321,3 +291,5 @@ export function forgetChanges(): void {
   sheetOpen.value = null;
   marked.value = null;
 }
+
+onSignOutClean(forgetChanges);
