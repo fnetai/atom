@@ -331,9 +331,9 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     expect(workRow).toEqual({ detail: "Folder · My Atoms", hasKindIcon: true });
 
     await typeInFind("gateway");
-    expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "gateway")`)).toBe(true);
-    const gwDetail = await page!.evaluate<string>(`[...document.querySelectorAll('[role="option"]')].find(e => e.querySelector(".row-title")?.textContent?.trim() === "gateway")?.querySelector(".row-detail")?.textContent?.trim() ?? ""`);
-    expect(gwDetail).toBe("Folder");
+    expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].filter(e => e.textContent.trim() === "gateway").length >= 2`)).toBe(true);
+    const gwDetails = await page!.evaluate<string[]>(`[...document.querySelectorAll('[role="option"]')].filter(e => e.querySelector(".row-title")?.textContent?.trim() === "gateway").map(e => e.querySelector(".row-detail")?.textContent?.trim() ?? "").sort()`);
+    expect(gwDetails).toEqual(["Document · system › types", "Folder"]);
 
     // In-flight search is aborted when a newer query is typed (and Turkish i folding finds `Işık Ölçümleri` via `işık`).
     const beforeAbortCount = await page!.evaluate<number>(`window.__searches.length`);
