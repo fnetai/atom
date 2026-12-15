@@ -25,7 +25,7 @@ afterAll(async () => {
 
 describe("the shell (SH1, SH3, SH4)", () => {
   test("SH1 SH3 SC1 a path that is not the API's answers the shell's page, whatever Accept says, keeping to itself: the shell's addresses among them", async () => {
-    for (const path of ["/", "/files", "/shell", "/apix", "/a/b/c", "/atoms", "/atoms/0123456789abcdefghjkmnpqrs", "/sites", "/sites/x", "/you"]) {
+    for (const path of ["/", "/files", "/shell", "/apix", "/a/b/c", "/waiting", "/waiting/x", "/atoms", "/atoms/0123456789abcdefghjkmnpqrs", "/sites", "/sites/x", "/you"]) {
       const page = await fetch(`http://127.0.0.1:${atom.port}${path}`, { headers: { host: `localhost:${atom.port}`, accept: "application/json" } });
       const text = await page.text();
       expect([path, page.status, page.headers.get("content-type"), page.headers.get("cache-control")]).toEqual([path, 200, "text/html; charset=utf-8", "no-cache"]);
@@ -57,6 +57,7 @@ describe("the shell (SH1, SH3, SH4)", () => {
     expect(names.filter(name => name.endsWith(".css")).length).toBe(1);
     expect(names.length).toBeGreaterThanOrEqual(5);
     let sent = Buffer.byteLength(page);
+    let entryJs = "";
     for (const name of new Set(names)) {
       const file = await get(`/${name}`);
       expect([name, file.status, file.headers.get("cache-control"), file.headers.get("x-content-type-options")]).toEqual([name, 200, "public, max-age=31536000, immutable", "nosniff"]);
@@ -64,10 +65,50 @@ describe("the shell (SH1, SH3, SH4)", () => {
       expect(file.headers.get("content-security-policy")).toBe(file.headers.get("content-type")!.startsWith("image/") ? "sandbox; default-src 'none'; style-src 'unsafe-inline'" : null);
       const body = new Uint8Array(await file.arrayBuffer());
       expect(body.byteLength).toBeGreaterThan(0);
-      if (name.endsWith(".js")) expect(file.headers.get("content-type")).toBe("text/javascript;charset=utf-8");
+      if (name.endsWith(".js")) {
+        expect(file.headers.get("content-type")).toBe("text/javascript;charset=utf-8");
+        entryJs = new TextDecoder().decode(body);
+      }
       if (name.endsWith(".js") || name.endsWith(".css")) sent += body.byteLength;
     }
+    // Include any transitively statically imported JS chunks referenced from the entry script in Home's 150 KiB budget.
+    const seenStatic = new Set<string>(names.map(n => `/${n}`));
+    const staticQueue: string[] = [];
+    const lazyChunks = new Set<string>();
+    const collectRefs = (code: string) => {
+      for (const m of code.matchAll(/(?:import|export)[^"]*from\s*"([^"]+)"|import\s*"([^"]+)"/g)) {
+        const dep = m[1] ?? m[2];
+        if (dep !== undefined && !seenStatic.has(dep)) {
+          seenStatic.add(dep);
+          staticQueue.push(dep);
+        }
+      }
+      for (const m of code.matchAll(/import\("([^"]+)"\)/g)) lazyChunks.add(m[1]!);
+    };
+    collectRefs(entryJs);
+    while (staticQueue.length > 0) {
+      const chunk = staticQueue.shift()!;
+      const file = await get(chunk);
+      expect([chunk, file.status, file.headers.get("content-type")]).toEqual([chunk, 200, "text/javascript;charset=utf-8"]);
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      sent += bytes.byteLength;
+      collectRefs(new TextDecoder().decode(bytes));
+    }
     expect(sent).toBeLessThanOrEqual(150 * 1024);
+    // SH3 + SH4: every dynamic import chunk is root-absolute, served as JS with immutable cache headers (never HTML fallback).
+    expect(lazyChunks.size).toBeGreaterThanOrEqual(4);
+    for (const chunk of lazyChunks) {
+      expect(chunk).toMatch(/^\/chunk-[a-z0-9]{8}\.js$/);
+      const file = await get(chunk);
+      expect([chunk, file.status, file.headers.get("content-type"), file.headers.get("cache-control"), file.headers.get("x-content-type-options")]).toEqual([
+        chunk,
+        200,
+        "text/javascript;charset=utf-8",
+        "public, max-age=31536000, immutable",
+        "nosniff",
+      ]);
+      expect((await file.arrayBuffer()).byteLength).toBeGreaterThan(0);
+    }
     // A name that is none of them is a path like any other: the page. A file asked by another method: 405.
     const none = await get("/chunk-00000000.js");
     expect([none.status, none.headers.get("content-type"), none.headers.get("cache-control")]).toEqual([200, "text/html; charset=utf-8", "no-cache"]);

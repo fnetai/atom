@@ -5,17 +5,21 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { go } from "../address";
 import { api } from "../api";
+import { asksError, asksList, asksNext, loadAsks } from "../asks";
 import { isFolder } from "../kinds";
 import { onLiveNotice, scheduleRefresh, useListFocus } from "../live";
 import { apps, chosenApp, me, openFind, type App, type AtomSeen } from "../state";
-import { Empty, List, LiveBanner, Section, Sheet, TopBar, Waiting } from "../ui/components";
-import { sideBar } from "../ui/layout";
+import { Banner, Empty, List, LiveBanner, Section, Sheet, TopBar, Waiting } from "../ui/components";
+import { columns, sideBar } from "../ui/layout";
 import { asWords } from "../wording";
+import { AskRow } from "./ask-row";
 import { AtomRow } from "./atom-row";
 import "./home.css";
 
 /** How many of one's atoms Home shows. */
 const SHOWN = 6;
+/** AS11: how many waiting asks Home shows before "See all". */
+const ASKS_SHOWN = 3;
 
 /** Home's title: the name one signs in with up to any `@`, then "’s Atom". */
 export const titleOf = (name: string | undefined): string => `${(name ?? "").replace(/@.*/, "")}’s Atom`;
@@ -50,9 +54,11 @@ function Tile({ app }: { app: App }) {
 }
 
 export function Home() {
+  const waitingRef = useRef<HTMLDivElement>(null);
   const mineRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
+  const prevWaitingHeight = useRef<number | null>(null);
   const [mine, setMine] = useState<{ shown: AtomSeen[]; more: boolean } | null>(null);
   const [asked, ask] = useState<App | null>(null);
   const [scrolled, setScrolled] = useState(false);
@@ -60,6 +66,7 @@ export function Home() {
   useEffect(() => {
     const who = me.value?.id ?? null;
     let gone = false;
+    if (asksList.value === null && asksError.value === null) void loadAsks();
     void api<{ apps: App[] }>("/api/v1/apps").then(listed => {
       if (gone || me.value === null || me.value.id !== who) return;
       apps.value = listed.ok && listed.data ? listed.data.apps : [];
@@ -101,13 +108,37 @@ export function Home() {
   }, []);
   const chosen = chosenApp.value;
   const known = apps.value;
+  const waitingAll = asksList.value;
+  const waitingErr = asksError.value;
+  const waitingShown = waitingAll ? waitingAll.slice(0, ASKS_SHOWN) : [];
+  const waitingMore = (waitingAll?.length ?? 0) > ASKS_SHOWN || asksNext.value !== null;
   // Close the app guidance sheet if its app was removed live.
   useEffect(() => {
     if (asked !== null && known !== null && !known.some(a => a.id === asked.id)) ask(null);
   }, [asked, known]);
   // LV6: recover focus independently within each Home section (never jumping across sections or to document.body).
+  useListFocus(waitingRef, waitingShown.map(a => a.run.id));
   useListFocus(mineRef, mine?.shown.map(a => a.id) ?? []);
   useListFocus(listRef, known?.map(a => `app:${a.id}`) ?? []);
+  const title = titleOf(me.value?.name);
+  const wide = sideBar.value;
+  // UX5, UX12, AS11: one waiting gate for Home (awaits `/me/asks` too so "Waiting for you" never shifts "In My Atoms").
+  const asksSettled = waitingAll !== null || waitingErr !== null;
+  const ready = known !== null && asksSettled && (directory === null || mine !== null);
+  const waitingKey = waitingShown.map(a => `${a.run.id}:${a.say}`).join("\0");
+  // AS14: anchor scroll across height changes of "Waiting for you" while the person is scrolled down on Home.
+  useLayoutEffect(() => {
+    if (!ready) {
+      prevWaitingHeight.current = null;
+      return;
+    }
+    const h = waitingRef.current?.offsetHeight ?? 0;
+    const prev = prevWaitingHeight.current;
+    prevWaitingHeight.current = h;
+    if (prev !== null && prev !== h && window.scrollY > 0) {
+      window.scrollBy(0, h - prev);
+    }
+  }, [ready, waitingKey, waitingMore, waitingErr]);
   // SC7: Enter on an app in ⌘K shows Home with that app focused and in view (also on repeat selection).
   useLayoutEffect(() => {
     if (chosen === null || known === null) return;
@@ -116,11 +147,7 @@ export function Home() {
       button.scrollIntoView({ block: "nearest" });
       button.focus();
     }
-  }, [chosen?.id, chosen?.seq, known, mine !== null]);
-  const title = titleOf(me.value?.name);
-  const wide = sideBar.value;
-  // UX5: one waiting for the view, until what it shows has come.
-  const ready = known !== null && (directory === null || mine !== null);
+  }, [chosen?.id, chosen?.seq, known, mine !== null, asksSettled]);
   return (
     <>
       {/* UX12: on a wide screen no top bar above Home's title; on a phone a quiet one until something scrolls under it. */}
@@ -134,6 +161,31 @@ export function Home() {
           <Waiting />
         ) : (
           <>
+            <div ref={waitingRef}>
+              {waitingShown.length > 0 ? (
+                <Section
+                  id="waiting-heading"
+                  title="Waiting for you"
+                  action={waitingMore ? { label: "See all", onClick: () => go({ place: "waiting", id: null }) } : undefined}
+                >
+                  <List labelledby="waiting-heading" inset>
+                    {waitingShown.map(ask => (
+                      <AskRow
+                        key={ask.run.id}
+                        ask={ask}
+                        onClick={() => go({ place: "waiting", id: ask.run.id }, {}, true, !columns.value ? "down" : null)}
+                      />
+                    ))}
+                  </List>
+                </Section>
+              ) : waitingErr !== null ? (
+                <Section id="waiting-heading" title="Waiting for you">
+                  <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadAsks() }}>
+                    {waitingErr}
+                  </Banner>
+                </Section>
+              ) : null}
+            </div>
             {directory === null || mine === null ? null : (
               <div ref={mineRef}>
                 <Section id="mine-heading" title="In My Atoms" action={mine.more ? { label: "See all", onClick: () => go({ place: "atoms", id: directory }) } : undefined}>

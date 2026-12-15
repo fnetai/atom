@@ -16,7 +16,6 @@ import { Banner, Button, Chevron, List, Row, Sheet } from "../ui/components";
 import { saidDate, saidWhenFully } from "../when";
 import { asWords } from "../wording";
 import { useActions } from "./changes";
-import "./inspector.css";
 
 /** UX13: where Atoms is a stack, what is inside a document, in words ("3 items"), and the way to its list. */
 export interface Inside {

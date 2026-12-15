@@ -181,7 +181,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
       controls: "find-listbox",
       activeId: "find-opt-0",
       listboxRole: "listbox",
-      optionCount: 5, // Home, My Atoms, Atoms, Sites + viewer app
+      optionCount: 6, // Home, Waiting, My Atoms, Atoms, Sites + viewer app
       firstSelected: "true",
       secondSelected: "false",
       focused: true,
@@ -226,7 +226,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     // On a phone: search button in the top bar works on Home, Atoms, Sites, and You.
     await page!.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     try {
-      for (const path of ["/", "/atoms", "/sites", "/you"]) {
+      for (const path of ["/", "/waiting", "/atoms", "/sites", "/you"]) {
         await page!.go(`${origin}${path}`);
         expect(await page!.until(`document.querySelector('.top-bar button[aria-label="Search"]')`)).toBe(true);
         await page!.evaluate(`document.querySelector('.top-bar button[aria-label="Search"]').click()`);
@@ -370,7 +370,8 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
     // SC7: nothing was kept from the previous search.
     expect(await page!.evaluate<string>(`document.querySelector(".find-input").value`)).toBe("");
-    await key("ArrowDown"); // 1 = My Atoms
+    await key("ArrowDown"); // 1 = Waiting
+    await key("ArrowDown"); // 2 = My Atoms
     await key("Enter");
     expect(await page!.until(`!document.querySelector(".find-box") && location.pathname === "/atoms/${ids.mine}"`)).toBe(true);
 
@@ -394,13 +395,14 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     // ArrowDown / ArrowUp navigation and Enter on a place (`Sites`), plus mouse click on an option (`Home`).
     await page!.evaluate(`document.querySelector(".side-search").click()`);
     expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
-    await key("ArrowDown"); // 1 My Atoms
-    await key("ArrowDown"); // 2 Atoms
-    await key("ArrowDown"); // 3 Sites
-    expect(await page!.evaluate<string>(`document.querySelector(".find-input").getAttribute("aria-activedescendant")`)).toBe("find-opt-3");
-    await key("ArrowDown"); // 4 viewer
-    await key("ArrowUp"); // back to 3 Sites
-    expect(await page!.evaluate<string>(`document.querySelector(".find-input").getAttribute("aria-activedescendant")`)).toBe("find-opt-3");
+    await key("ArrowDown"); // 1 Waiting
+    await key("ArrowDown"); // 2 My Atoms
+    await key("ArrowDown"); // 3 Atoms
+    await key("ArrowDown"); // 4 Sites
+    expect(await page!.evaluate<string>(`document.querySelector(".find-input").getAttribute("aria-activedescendant")`)).toBe("find-opt-4");
+    await key("ArrowDown"); // 5 viewer
+    await key("ArrowUp"); // back to 4 Sites
+    expect(await page!.evaluate<string>(`document.querySelector(".find-input").getAttribute("aria-activedescendant")`)).toBe("find-opt-4");
     await key("Enter");
     expect(await page!.until(`!document.querySelector(".find-box") && location.pathname === "/sites"`)).toBe(true);
 

@@ -1,0 +1,29 @@
+/* AS12: Waiting row styling shared by Home and /waiting (UX7: tokens only, rem only) */
+
+.ask-row {
+  height: auto;
+  min-height: var(--row);
+  padding-top: var(--space-3);
+  padding-bottom: var(--space-3);
+  align-items: flex-start;
+}
+.ask-row .icon.kind {
+  color: var(--accent-ink);
+  margin-top: 0.125rem;
+}
+.ask-row.focus .icon.kind,
+.ask-row.focus .chevron,
+.ask-row.focus .row-detail {
+  color: var(--on-accent);
+}
+.ask-row .chevron {
+  align-self: center;
+}
+.ask-row-say {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-weight: 500;
+}

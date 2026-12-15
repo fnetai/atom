@@ -4,7 +4,6 @@
 // in columns, the view changes at once. A press during a slide ends it at once, and acts.
 
 import { columns } from "./ui/layout";
-import "./ui/motion.css";
 
 export type Move = "down" | "up";
 

@@ -10,6 +10,8 @@ import { start } from "./session";
 import { Shell } from "./views/shell";
 import "./ui/tokens.css";
 import "./ui/base.css";
+import "./ui/components.css";
+import "./ui/motion.css";
 
 render(<Shell />, document.getElementById("atom")!);
 follow();

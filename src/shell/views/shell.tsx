@@ -2,29 +2,112 @@
 // a phone shows one view at a time with the places in a bar at the bottom. The view shown is
 // the app that is open, else the place chosen.
 
-import { announced } from "../changing";
-import { useLayoutEffect } from "preact/hooks";
+import { announced } from "../announce";
+import { useEffect, useLayoutEffect, useState } from "preact/hooks";
+import type { ComponentType } from "preact";
 import mark from "../../../assets/atom-mark.svg";
-import { go as goTo } from "../address";
+import { go as goTo, refocusPending } from "../address";
+import { askBadge } from "../asks";
 import { signOut, start } from "../session";
-import { asking, chosenApp, finding, me, opened, openFind, place, told, unreached, type PlaceId } from "../state";
-import { Avatar, AtomsIcon, Banner, Button, HomeIcon, PersonIcon, SideBar, SitesIcon, TabBar, Waiting, type Place } from "../ui/components";
+import { asking, chosenApp, closeFind, finding, me, opened, openFind, place, takeBeforeFind, told, unreached, type PlaceId } from "../state";
+import { Avatar, AtomsIcon, Banner, Button, HomeIcon, PersonIcon, SideBar, SitesIcon, TabBar, Waiting, WaitingIcon, type Place } from "../ui/components";
 import { said } from "../words";
 import { sideBar } from "../ui/layout";
-import { AppView } from "./app-view";
-import { Atoms } from "./atoms";
 import { Consent } from "./consent";
-import { Find } from "./find";
 import { Home } from "./home";
 import { SignIn } from "./sign-in";
-import { Sites } from "./sites";
-import { You } from "./you";
+import "./app-view.css";
+import "./ask-row.css";
+import "./atoms.css";
+import "./changes.css";
+import "./consent.css";
+import "./find.css";
+import "./inspector.css";
 import "./shell.css";
+import "./sites.css";
+import "./waiting.css";
+import "./you.css";
+
+/** SH4: lazy-loads non-Home views on demand so what Home needs stays comfortably within 150 KiB. */
+function lazyView<P extends object = Record<string, never>>(load: () => Promise<ComponentType<P>>, quiet = false): ComponentType<P> {
+  let cached: ComponentType<P> | null = null;
+  let pending: Promise<ComponentType<P>> | null = null;
+  return function LazyView(props: P) {
+    const [Comp, setComp] = useState<ComponentType<P> | null>(() => cached);
+    const [failed, setFailed] = useState(false);
+    const [attempt, setAttempt] = useState(0);
+    useEffect(() => {
+      if (cached !== null) {
+        if (Comp === null) setComp(() => cached);
+        return;
+      }
+      setFailed(false);
+      pending ??= load()
+        .then(comp => {
+          cached = comp;
+          return cached;
+        })
+        .catch(err => {
+          pending = null;
+          throw err;
+        });
+      let gone = false;
+      void pending.then(
+        loaded => {
+          if (!gone) setComp(() => loaded);
+        },
+        () => {
+          if (gone) return;
+          if (quiet) {
+            closeFind();
+            const before = takeBeforeFind();
+            setTimeout(() => {
+              if (before !== null && before.isConnected) before.focus();
+            });
+          } else {
+            setFailed(true);
+          }
+        },
+      );
+      return () => {
+        gone = true;
+      };
+    }, [attempt]);
+    useEffect(() => {
+      if (Comp !== null && !quiet) refocusPending();
+    }, [Comp]);
+    if (Comp !== null) return <Comp {...props} />;
+    if (quiet) return null;
+    if (failed) {
+      return (
+        <Banner tone="failure" action={{ label: "Try again", onClick: () => setAttempt(a => a + 1) }}>
+          {said("network.failed")}
+        </Banner>
+      );
+    }
+    return <Waiting />;
+  };
+}
+
+const WaitingView = lazyView(() => import("./waiting").then(m => m.default));
+const Atoms = lazyView(() => import("./atoms").then(m => m.Atoms));
+const Sites = lazyView(() => import("./sites").then(m => m.Sites));
+const You = lazyView(() => import("./you").then(m => m.You));
+const AppView = lazyView(() => import("./app-view").then(m => m.AppView));
+const Find = lazyView(() => import("./find").then(m => m.Find), true);
 
 const isMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 const go = (to: PlaceId) => () => {
   if (to === "home") chosenApp.value = null;
-  goTo(to === "atoms" ? { place: "atoms", id: null } : to === "sites" ? { place: "sites", id: null } : { place: to });
+  goTo(
+    to === "atoms"
+      ? { place: "atoms", id: null }
+      : to === "sites"
+        ? { place: "sites", id: null }
+        : to === "waiting"
+          ? { place: "waiting", id: null }
+          : { place: to },
+  );
 };
 
 export function Shell() {
@@ -58,8 +141,18 @@ export function Shell() {
   if (me.value === null) return <SignIn signedIn={start} />;
   const wide = sideBar.value;
   const shortcut = isMac() ? "⌘K" : "Ctrl K";
+  const waitingNav = askBadge();
   const places: Place[] = [
     { id: "home", label: "Home", icon: <HomeIcon />, current: place.value === "home" && opened.value === null, onClick: go("home") },
+    {
+      id: "waiting",
+      label: "Waiting",
+      icon: <WaitingIcon />,
+      current: place.value === "waiting" && opened.value === null,
+      badge: waitingNav.badge,
+      ariaLabel: waitingNav.ariaLabel,
+      onClick: go("waiting"),
+    },
     { id: "atoms", label: "Atoms", icon: <AtomsIcon />, current: place.value === "atoms" || opened.value !== null, onClick: go("atoms") },
     { id: "sites", label: "Sites", icon: <SitesIcon />, current: place.value === "sites" && opened.value === null, onClick: go("sites") },
   ];
@@ -67,6 +160,8 @@ export function Shell() {
   const view =
     opened.value !== null ? (
       <AppView opened={opened.value} />
+    ) : place.value === "waiting" ? (
+      <WaitingView />
     ) : place.value === "atoms" ? (
       <Atoms />
     ) : place.value === "sites" ? (

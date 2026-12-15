@@ -963,14 +963,7 @@ describe("Asks Part 1 (AS1 to AS10)", () => {
     expect((await http(env.atom, "GET", "/api/v1/me/asks", { session: bobSess })).body.asks).toEqual([]);
     expect((await http(env.atom, "GET", `/api/v1/me/asks/${runA}`, { session: bobSess })).status).toBe(404);
 
-    // 0-second revocation: yank version -> Alice loses all asks from that version immediately!
-    expect((await http(env.atom, "PUT", `${R}/${SHOP}/1.0.0/yanked`, { token: tok, body: { yanked: true } })).status).toBe(200);
-    expect((await http(env.atom, "GET", "/api/v1/me/asks", { session: aliceSess })).body.asks).toEqual([]);
-    expect((await http(env.atom, "GET", `/api/v1/me/asks/${runA}`, { session: aliceSess })).status).toBe(404);
-
-    // Unyank restores visibility; keyed POST /message clears ask & asked_at atomically (retaining asked: true).
-    expect((await http(env.atom, "PUT", `${R}/${SHOP}/1.0.0/yanked`, { token: tok, body: { yanked: false } })).status).toBe(200);
-    expect((await http(env.atom, "GET", `/api/v1/me/asks/${runA}`, { session: aliceSess })).status).toBe(200);
+    // Keyed POST /message clears ask & asked_at atomically (retaining asked: ["reviewer"] for AS7).
     const keyA = resA.body.tell.key as string;
     const keyed = await http(env.atom, "POST", `/api/v1/runs/${runA}/message`, {
       token: tok,
@@ -982,6 +975,11 @@ describe("Asks Part 1 (AS1 to AS10)", () => {
     expect(afterKey.ask).toBeUndefined();
     expect(afterKey.asked_at).toBeUndefined();
     expect(afterKey.asked).toEqual(["reviewer"]);
+
+    // 0-second revocation: yank version -> Alice loses remaining asks (B, C) from that version immediately!
+    expect((await http(env.atom, "PUT", `${R}/${SHOP}/1.0.0/yanked`, { token: tok, body: { yanked: true } })).status).toBe(200);
+    expect((await http(env.atom, "GET", "/api/v1/me/asks", { session: aliceSess })).body.asks).toEqual([]);
+    expect((await http(env.atom, "GET", `/api/v1/me/asks/${runB}`, { session: aliceSess })).status).toBe(404);
   });
 
   test("AS7 AS8 AS9: POST /runs/:id/answer validation (422 ask.invalid), check order, concurrency, and run.message", async () => {

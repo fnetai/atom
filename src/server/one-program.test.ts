@@ -15,6 +15,20 @@ let program: string;
 let atom: ReturnType<typeof Bun.spawn> | undefined;
 let origin: string;
 const said: string[] = [];
+const errors: string[] = [];
+
+/** Continuously drains a stream into `lines` so the child never blocks on a full pipe and error logs are readable. */
+async function drain(stream: ReadableStream<Uint8Array>, lines: string[]): Promise<void> {
+  const decoder = new TextDecoder();
+  let text = "";
+  for await (const piece of stream) {
+    text += decoder.decode(piece, { stream: true });
+    const parts = text.split("\n");
+    lines.push(...parts.slice(0, -1));
+    text = parts.at(-1) ?? "";
+  }
+  if (text.length > 0) lines.push(text);
+}
 
 /** Reads what the program writes until it says that it listens, and returns the origin it says to open. */
 async function listening(out: ReadableStream<Uint8Array>): Promise<string> {
@@ -51,10 +65,11 @@ beforeAll(async () => {
     stdout: "pipe",
     stderr: "pipe",
   });
+  void drain(atom.stderr as ReadableStream<Uint8Array>, errors);
   try {
     origin = new URL(await listening(atom.stdout as ReadableStream<Uint8Array>)).origin;
   } catch (error) {
-    throw new Error(`${(error as Error).message}\n${await new Response(atom.stderr as ReadableStream<Uint8Array>).text()}`);
+    throw new Error(`${(error as Error).message}\n${errors.join("\n")}`);
   }
 }, 120_000);
 
@@ -76,15 +91,61 @@ describe("SH21 Atom as one program", () => {
     expect(existsSync(join(folder, "ran-before"))).toBe(false);
   });
 
-  test("SH21 it answers the shell and the shell's files it holds", async () => {
+  test("SH21 SH4 SH1 it answers the shell, its entry files within 150 KiB, and every lazily loaded chunk from inside the program", async () => {
     const page = await fetch(`${origin}/`);
     expect(page.status).toBe(200);
     const html = await page.text();
     const files = [...html.matchAll(/(?:href|src)="(\/[a-z0-9-]+-[a-z0-9]{8}\.[a-z0-9]+)"/g)].map(found => found[1]!);
+    expect(files.filter(f => f.endsWith(".js")).length).toBe(1);
+    expect(files.filter(f => f.endsWith(".css")).length).toBe(1);
     expect(files.length).toBeGreaterThanOrEqual(5);
-    for (const file of new Set(files)) {
+    let sent = Buffer.byteLength(html);
+    const seenStatic = new Set<string>();
+    const staticQueue = [...new Set(files)];
+    const lazyChunks = new Set<string>();
+    const decoder = new TextDecoder();
+    while (staticQueue.length > 0) {
+      const file = staticQueue.shift()!;
+      if (seenStatic.has(file)) continue;
+      seenStatic.add(file);
       const answer = await fetch(`${origin}${file}`);
-      expect(answer.status).toBe(200);
+      expect([file, answer.status, answer.headers.get("cache-control"), answer.headers.get("x-content-type-options")]).toEqual([
+        file,
+        200,
+        "public, max-age=31536000, immutable",
+        "nosniff",
+      ]);
+      const body = await answer.bytes();
+      expect(body.length).toBeGreaterThan(0);
+      if (file.endsWith(".js")) {
+        expect(answer.headers.get("content-type")).toBe("text/javascript;charset=utf-8");
+        const code = decoder.decode(body);
+        sent += body.length;
+        // Include any statically imported shared JS chunks in Home's 150 KiB budget (SH4).
+        for (const match of code.matchAll(/(?:import|export)[^"]*from\s*"([^"]+)"|import\s*"([^"]+)"/g)) {
+          const dep = match[1] ?? match[2];
+          if (dep !== undefined && !seenStatic.has(dep)) staticQueue.push(dep);
+        }
+        for (const match of code.matchAll(/import\("([^"]+)"\)/g)) lazyChunks.add(match[1]!);
+      } else if (file.endsWith(".css")) {
+        expect(answer.headers.get("content-type")).toBe("text/css;charset=utf-8");
+        sent += body.length;
+      }
+    }
+    // SH4: compiled single-binary Home payload (HTML + CSS + entry JS + any statically imported shared JS) stays within 150 KiB.
+    expect(sent).toBeLessThanOrEqual(150 * 1024);
+    // SH21 + SH3: every dynamic import chunk is root-absolute and embedded inside the binary (not HTML fallback).
+    expect(lazyChunks.size).toBeGreaterThanOrEqual(4);
+    for (const chunk of lazyChunks) {
+      expect(chunk).toMatch(/^\/[a-z0-9-]+-[a-z0-9]{8}\.js$/);
+      const answer = await fetch(`${origin}${chunk}`);
+      expect([chunk, answer.status, answer.headers.get("content-type"), answer.headers.get("cache-control"), answer.headers.get("x-content-type-options")]).toEqual([
+        chunk,
+        200,
+        "text/javascript;charset=utf-8",
+        "public, max-age=31536000, immutable",
+        "nosniff",
+      ]);
       expect((await answer.bytes()).length).toBeGreaterThan(0);
     }
   });
@@ -167,5 +228,24 @@ describe("SH21 Atom as one program", () => {
     expect(changed.kind).toBe("changed");
     expect(changed.atoms).toEqual([host.body.id!]);
     ws.close(1000);
+
+    // Server stack traces stay readable in the compiled program (no identifier minification): trigger a 502
+    // `provider.unreachable` in `src/server/oidc.ts` against Atom's own loopback port and verify the stderr
+    // log line still names the server functions (`fetched` and `askDiscovery`).
+    const beforeErrors = errors.length;
+    const providerFail = await fetch(`${origin}/api/v1/sign-in/providers`, {
+      method: "POST",
+      headers: { ...json, cookie, "x-atom-guard": guard },
+      body: JSON.stringify({ name: "tracecheck", label: "Trace check", issuer: `http://127.0.0.1:${port}`, client_id: "c", admits: { domains: ["atom.test"] }, current: password }),
+    });
+    expect(providerFail.status).toBe(502);
+    expect(await providerFail.json()).toEqual({ error: "provider.unreachable" });
+    // Give the stderr drain loop a tick to collect the logged line.
+    const deadline = Date.now() + 2000;
+    while (errors.length === beforeErrors && Date.now() < deadline) await Bun.sleep(20);
+    const traceLine = errors.slice(beforeErrors).find(line => line.includes("provider.unreachable"));
+    expect(traceLine).toBeDefined();
+    expect(traceLine).toContain("fetched");
+    expect(traceLine).toContain("askDiscovery");
   }, 30_000);
 });

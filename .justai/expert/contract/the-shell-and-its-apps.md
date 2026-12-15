@@ -203,15 +203,14 @@ atom `frame/<digest>` beside it), `consent.ts` and `mine.ts` (consents and choic
 `frames.ts` and `frame-script.ts` (the frame page, its script and the app's files).
 `src/shell/`, on Preact and its signals: the page (`index.html`), `main.tsx` (renders the
 shell), `session.ts` (who is signed in, signing out), `api.ts` (the API, with the guard),
-`state.ts` (what the shell shows, as signals), `address.ts` (a view's address and the
+`state.ts` (what the shell shows, as signals), `asks.ts` (shared `/api/v1/me/asks` signal, drafts, and passive live refresh: AS11 to AS14 in `the-asks.md`), `announce.ts` (shared live status announcements and BiDi text helpers: MK6, MK9, MK13), `changing.ts` (folder/rename/move/delete sheets: MK1 to MK13), `coalesce.ts` (live refresh coalescing), `address.ts` (a view's address and the
 browser's history: SC1 to SC3 in `the-shell-screens.md`), `first-level.ts`, `names.ts`, `kinds.ts`
 and `when.ts` (Atoms' first level, what an atom is called, its kind and when it changed: UX9 to
-UX11 in `the-shell-for-people.md`), `opening.ts` (opening an atom in an app), `live.ts` and `live-sync.ts` (live updates over `GET /api/v1/watch`, LV6 to LV8 in `the-live-updates.md`), `wording.ts` (a name as words, UX6 and UX17), `motion.ts` (the slides of a stack, UX18),
+UX11, AS12), `opening.ts` (opening an atom in an app), `live.ts` and `live-sync.ts` (live updates over `GET /api/v1/watch`, LV6 to LV8 in `the-live-updates.md`), `wording.ts` (a name as words, UX6 and UX17), `motion.ts` (the slides of a stack, UX18),
 `words.ts` (a sentence for every failure, UX6), `ui/` (the design system: `tokens.css`,
-`base.css`, `components.tsx`, `layout.ts`), and a module for each view under `views/` with
-its stylesheet beside it (`shell` the frame, `sign-in`, `home`, `atoms`, `sites`, `find`,
-`inspector`, `consent`, `app-view`, `you`): a new view is a module there, made of `ui/`, with its
-stylesheet imported by it, drawn where `views/shell.tsx` chooses it; its own
+`base.css`, `components.tsx`, `form-controls.tsx`, `layout.ts`), and modules for the views under `views/` with
+their stylesheets beside them (`shell` the frame, `sign-in`, `home`, `waiting`, `ask-row`, `atoms`, `atom-row`, `changes`, `sites`, `find`,
+`inspector`, `consent`, `app-view`, `you`). Non-Home views (`waiting`, `atoms`, `sites`, `you`, `app-view`, `find`) are lazy-loaded via dynamic `import()` in `views/shell.tsx` (with their stylesheets statically imported in `shell.tsx` so CSS stays in one stylesheet) and `SHELL_BUILD` enables `splitting: true` and `bun run build` (`SH21`) uses `--splitting --minify-whitespace --minify-syntax --public-path /` so both dev mode and the compiled single binary embed and serve the entry bundle and all lazy view chunks under their content digests while keeping what Home needs within SH4's 150 KiB budget and keeping server function names readable in error stack traces; its own
 `tsconfig.json` says the DOM and Preact's JSX, and `bun run typecheck` checks it as a project of
 its own. `src/server/shell/files.ts` imports the page: built as one program, the import is
 the list of what Bun's bundler made of it, inside the program; run from its code, Atom has
@@ -258,4 +257,5 @@ refused the frame script itself. Not shown by a test: the shell's speed, which i
 - `the-api.md`: other origins (W13), the secret folders (W14)
 - `the-gateway.md`: how the files of a version are answered (GW10, GW11)
 - `the-live-updates.md`: live updates in the shell and proactive app closing on revocation (LV1 to LV10)
+- `the-asks.md`: Waiting in the shell, Home's shared `/api/v1/me/asks` budget, and code-split lazy views (AS11 to AS14, SH4)
 - `../where-is-atom-today.md`: the parts of step 7
