@@ -103,10 +103,48 @@ export interface Call {
   ask?: AskConfig;
 }
 
-/** RN9: a place in the process of a file, taken before anything is written: the run is asked of it, or it is given back. */
+/** RN9, AC3: a place in the process of a file, taken before anything is written: the run is asked of it, given back, or cooperatively aborted. */
 export interface Taken {
   run(call: Call): Promise<Outcome>;
   back(): void;
+  /** AC3: cooperatively signals `{ stop }` (or short-circuits while loading) without killing the shared process. */
+  abort(): void;
+}
+
+/** AC6: process lifecycle transitions (never per-request run ticks). */
+export type PoolLifecycleEvent = "started" | "ready" | "exited" | "held" | "cooldown_ended";
+
+/** AC5: read-only snapshot of one live flow process in this Atom's pool. */
+export interface PoolProcessSnapshot {
+  state: "loading" | "ready";
+  sources: Array<{ entry: Id; version: string }>;
+  file: string;
+  running: number;
+  waiting: number;
+  byChange: number;
+  started: number;
+  asked: number;
+  idleEnds?: number;
+}
+
+/** AC5: read-only snapshot of one active cooldown in this Atom's pool. */
+export interface PoolHeldSnapshot {
+  sources: Array<{ entry: Id; version: string }>;
+  file: string;
+  until: number;
+}
+
+/** AC5: read-only snapshot of this Atom's flow process pool. */
+export interface PoolSnapshot {
+  limits: {
+    processes: number;
+    runsPerProcess: number;
+    changeRunsPerProcess: number;
+    idleSeconds: number;
+    runSeconds: number;
+  };
+  processes: PoolProcessSnapshot[];
+  held: PoolHeldSnapshot[];
 }
 
 export interface Keeping {
@@ -135,8 +173,18 @@ export interface Flows {
   look(): void;
   /** How many processes there are. */
   size(): number;
+  /** AC5: strictly read-only snapshot of this Atom's pool (never updates `asked`, never starts processes). */
+  snapshot(): PoolSnapshot;
+  /** AC6: subscribes to process lifecycle transitions (never per-request run ticks); returns unsubscribe. */
+  onLifecycle(listener: (event: PoolLifecycleEvent) => void): () => void;
   /** F6: Atom stops: every process is ended. */
   stop(): Promise<void>;
+}
+
+interface HeldRecord {
+  until: number;
+  file: string;
+  sources: Map<string, { entry: Id; version: string }>;
 }
 
 interface Kept {
@@ -152,6 +200,8 @@ interface Kept {
   waiting: number;
   /** The runs on their way: how each is answered, or nothing when its time passed (F10). */
   runs: Map<number, ((outcome: Outcome) => void) | null>;
+  /** AC5: when the process began loading. */
+  started: number;
   /** When a run was last asked of it. */
   asked: number;
   /** The versions whose `runs` it was started and asked for. */
@@ -159,6 +209,8 @@ interface Kept {
   /** Atom ended it itself (F6, F10): not counted (F11). */
   byAtom: boolean;
   ended: boolean;
+  /** AC6: ensures `"exited"` is emitted at most once per process. */
+  notifiedExit: boolean;
   /** The number of the run sent last: its own, so that a file learns nothing of the runs of others. */
   ids: number;
   /** TR24: the firings by a change that have a place in it, those that wait for it to load among them. */
@@ -256,12 +308,40 @@ function swept(running: string, now: number): void {
 
 export function openFlows(at: Keeping): Flows {
   const kept = new Map<string, Kept>();
-  /** F11: until when a file's process is not started again, and when its processes ended by themselves. */
-  const heldUntil = new Map<string, number>();
+  /** F11, AC5: until when a file's process is not started again (with its file/sources for Activity), and when its processes ended by themselves. */
+  const heldUntil = new Map<string, HeldRecord>();
   const ends = new Map<string, number[]>();
+  const lifecycleListeners = new Set<(event: PoolLifecycleEvent) => void>();
   let root: string | null = null;
   let made: string | null = null;
   if (at.folder !== null) swept(join(at.folder, "running"), at.now());
+
+  function emitLifecycle(event: PoolLifecycleEvent): void {
+    for (const listener of [...lifecycleListeners]) {
+      try {
+        listener(event);
+      } catch {
+        // Listener failures never disturb flow pool state.
+      }
+    }
+  }
+
+  /** AC5, AC6: prunes expired cooldowns and crash history; returns true if any cooldown expired. */
+  function pruneHeld(now: number): boolean {
+    let prunedCooldown = false;
+    for (const [k, record] of heldUntil) {
+      if (record.until <= now) {
+        heldUntil.delete(k);
+        prunedCooldown = true;
+      }
+    }
+    for (const [k, times] of ends) {
+      const recent = times.filter(when => now - when < ENDS_MS);
+      if (recent.length === 0) ends.delete(k);
+      else if (recent.length !== times.length) ends.set(k, recent);
+    }
+    return prunedCooldown;
+  }
 
   /** F5: `running`, in the folder of the archives; for a store in memory, a folder of the system's own for such things. */
   function rootOf(): string {
@@ -280,12 +360,19 @@ export function openFlows(at: Keeping): Flows {
     if (kept.get(one.key) === one) kept.delete(one.key);
   };
 
+  function notifyExit(one: Kept): void {
+    if (one.notifiedExit) return;
+    one.notifiedExit = true;
+    emitLifecycle("exited");
+  }
+
   /** F6: ended by Atom itself: its group, and its place given up at once. */
   function end(one: Kept): void {
     one.byAtom = true;
     one.ended = true;
     forget(one);
     one.process?.end();
+    notifyExit(one);
   }
 
   /** F11: it ended: the runs on their way in it failed, and an end of its own is counted. */
@@ -294,12 +381,16 @@ export function openFlows(at: Keeping): Flows {
     forget(one);
     for (const answer of one.runs.values()) answer?.({ kind: "failed" });
     one.runs.clear();
+    notifyExit(one);
     // A process Atom ended itself is not counted; one that never loaded is held by what found that (F6).
     if (one.byAtom || !one.said) return;
     const now = at.now();
     const recent = [...(ends.get(one.key) ?? []), now].filter(when => now - when < ENDS_MS);
     ends.set(one.key, recent);
-    if (recent.length >= ENDS) heldUntil.set(one.key, now + ENDS_MS);
+    if (recent.length >= ENDS) {
+      heldUntil.set(one.key, { until: now + ENDS_MS, file: one.file, sources: new Map(one.sources) });
+      emitLifecycle("held");
+    }
   }
 
   /** F12: what is no message of the caller's ends the process, counted as one that ended by itself. */
@@ -330,6 +421,7 @@ export function openFlows(at: Keeping): Flows {
     } catch (error) {
       forget(one);
       one.ended = true;
+      notifyExit(one);
       if (error instanceof AtomError && error.code === "files.busy") return { kind: "files.busy", retry: error.about ?? "1" };
       if (error instanceof AtomError && error.code === "files.no_space") return { kind: "files.no_space" };
       // An archive that went meanwhile is `address.unknown` as it is thrown: the address gives nothing.
@@ -348,6 +440,7 @@ export function openFlows(at: Keeping): Flows {
           else if (isObject(message) && message.ready === true && Object.keys(message).length === 1) {
             one.said = true;
             say(true);
+            emitLifecycle("ready");
           } else heard(one, null);
         },
         exit() {
@@ -359,6 +452,7 @@ export function openFlows(at: Keeping): Flows {
       // F14: a process that cannot be started at all is a failure of Atom's own.
       forget(one);
       one.ended = true;
+      notifyExit(one);
       throw error;
     }
     const late = setTimeout(() => say(false), at.readyMs);
@@ -366,23 +460,27 @@ export function openFlows(at: Keeping): Flows {
     clearTimeout(late);
     if (ready) return "ready";
     // F6, F11: it did not say in time that it loaded, or ended first: not started again for a minute.
-    heldUntil.set(one.key, at.now() + ENDS_MS);
+    heldUntil.set(one.key, { until: at.now() + ENDS_MS, file: one.file, sources: new Map(one.sources) });
+    emitLifecycle("held");
     end(one);
     return { kind: "unloadable" };
   }
 
   function begin(asked: Asked): Kept {
-    const one: Kept = { key: keyOf(asked), digest: asked.digest, file: asked.file, process: null, loaded: Promise.resolve("ready"), said: false, waiting: 0, runs: new Map(), asked: at.now(), sources: new Map(), byAtom: false, ended: false, ids: 0, byChange: 0 };
+    const now = at.now();
+    const one: Kept = { key: keyOf(asked), digest: asked.digest, file: asked.file, process: null, loaded: Promise.resolve("ready"), said: false, waiting: 0, runs: new Map(), started: now, asked: now, sources: new Map(), byAtom: false, ended: false, notifiedExit: false, ids: 0, byChange: 0 };
     kept.set(one.key, one);
+    emitLifecycle("started");
     one.loaded = load(one, asked);
     // Who waits for it hears what came of it; nobody waiting is no failure left unheard.
     one.loaded.catch(() => {});
     return one;
   }
 
-  /** F10: the run is sent, and has its time. */
-  function sent(one: Kept, call: Call): Promise<Outcome> {
+  /** F10, AC3: the run is sent, and has its time; optionally registers its IPC id for cooperative cancel abort. */
+  function sent(one: Kept, call: Call, onId?: (id: number) => void): Promise<Outcome> {
     const id = ++one.ids;
+    onId?.(id);
     return new Promise<Outcome>(resolve => {
       const late = setTimeout(() => {
         if (!one.runs.has(id)) return;
@@ -408,7 +506,7 @@ export function openFlows(at: Keeping): Flows {
     const key = keyOf(asked);
     // F4, F6: asked again here, as the request's body was read since the address and its version were found: what may run no more starts nothing.
     if (!asked.still()) return { kind: "gone" };
-    if ((heldUntil.get(key) ?? 0) > at.now()) return { kind: "unloadable" };
+    if ((heldUntil.get(key)?.until ?? 0) > at.now()) return { kind: "unloadable" };
     let one = kept.get(key);
     if (one === undefined) {
       if (kept.size >= at.most) {
@@ -430,6 +528,9 @@ export function openFlows(at: Keeping): Flows {
     process.waiting++;
     /** Whether the place was given back, or its run asked. */
     let used = false;
+    let aborted = false;
+    let ipcId: number | null = null;
+    let wakeAbort: (() => void) | null = null;
     return {
       back() {
         if (used) return;
@@ -437,22 +538,51 @@ export function openFlows(at: Keeping): Flows {
         process.waiting--;
         if (byChange) process.byChange--;
       },
+      abort() {
+        if (aborted) return;
+        aborted = true;
+        if (!used) {
+          used = true;
+          process.waiting--;
+          if (byChange) process.byChange--;
+          return;
+        }
+        if (wakeAbort !== null) {
+          const wake = wakeAbort;
+          wakeAbort = null;
+          wake();
+          return;
+        }
+        // AC3: cooperative `{ stop }` to abort `context.signal` — never kills the shared flow process (`end(process)`).
+        if (ipcId !== null && !process.ended && process.process !== null && process.runs.has(ipcId)) {
+          process.process.send({ stop: ipcId });
+        }
+      },
       async run(call) {
-        if (used) return { kind: "failed" };
+        if (used || aborted) return { kind: "failed" };
         used = true;
         try {
           let loaded: "ready" | Outcome;
           try {
-            loaded = await process.loaded;
+            const abortRace = new Promise<"aborted">(resolve => {
+              wakeAbort = () => resolve("aborted");
+            });
+            const raced = await Promise.race([process.loaded, abortRace]);
+            wakeAbort = null;
+            if (raced === "aborted" || aborted) return { kind: "failed" };
+            loaded = raced;
           } finally {
+            wakeAbort = null;
             process.waiting--;
           }
           if (loaded !== "ready") return loaded;
           // And again once it loaded, which may have taken ten seconds: no run is sent for what may run no more.
           if (!asked.still()) return { kind: "gone" };
           // It ended between its loading and this run (it was ended, or ended by itself).
-          if (process.ended) return { kind: "failed" };
-          return await sent(process, call);
+          if (process.ended || aborted) return { kind: "failed" };
+          return await sent(process, call, id => {
+            ipcId = id;
+          });
         } finally {
           if (byChange) process.byChange--;
         }
@@ -466,9 +596,10 @@ export function openFlows(at: Keeping): Flows {
       return "kind" in taken ? taken : taken.run(call);
     },
     take: (asked, byChange = false) => take(asked, byChange),
-    held: asked => (heldUntil.get(keyOf(asked)) ?? 0) > at.now(),
+    held: asked => (heldUntil.get(keyOf(asked))?.until ?? 0) > at.now(),
     look() {
       const now = at.now();
+      if (pruneHeld(now)) emitLifecycle("cooldown_ended");
       for (const one of [...kept.values()]) {
         if (one.process === null) continue;
         if (one.runs.size === 0 && one.waiting === 0 && now - one.asked >= IDLE_MS) {
@@ -490,6 +621,54 @@ export function openFlows(at: Keeping): Flows {
       }
     },
     size: () => kept.size,
+    snapshot() {
+      const now = at.now();
+      if (pruneHeld(now)) emitLifecycle("cooldown_ended");
+      const processes: PoolProcessSnapshot[] = [];
+      for (const one of kept.values()) {
+        if (one.ended) continue;
+        const state = one.said ? "ready" : "loading";
+        const running = one.runs.size;
+        const waiting = one.waiting;
+        processes.push({
+          state,
+          sources: [...one.sources.values()],
+          file: one.file,
+          running,
+          waiting,
+          byChange: one.byChange,
+          started: one.started,
+          asked: one.asked,
+          ...(state === "ready" && running === 0 && waiting === 0 ? { idleEnds: one.asked + IDLE_MS } : {}),
+        });
+      }
+      const held: PoolHeldSnapshot[] = [];
+      for (const record of heldUntil.values()) {
+        if (record.until <= now) continue;
+        held.push({
+          sources: [...record.sources.values()],
+          file: record.file,
+          until: record.until,
+        });
+      }
+      return {
+        limits: {
+          processes: at.most,
+          runsPerProcess: RUNS_AT_ONCE,
+          changeRunsPerProcess: BY_CHANGE_AT_ONCE,
+          idleSeconds: IDLE_MS / 1000,
+          runSeconds: at.seconds,
+        },
+        processes,
+        held,
+      };
+    },
+    onLifecycle(listener) {
+      lifecycleListeners.add(listener);
+      return () => {
+        lifecycleListeners.delete(listener);
+      };
+    },
     async stop() {
       const all = [...kept.values()];
       for (const one of all) end(one);

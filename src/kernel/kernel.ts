@@ -163,6 +163,7 @@ export const STATEMENTS = {
   byIds: "select * from atom where id in (select value from json_each(?1))",
   byUrn: "select * from atom where urn = ?",
   placeByUrn: "select id, parent_id, path, name, type, system from atom where urn = ?",
+  childPlace: "select id, parent_id, path, name, type, system from atom where coalesce(parent_id, '') = ?1 and name = ?2",
   insert: `insert into atom (id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by)
            values ($id, $parent_id, $path, $name, $type, $system, $doc, $config, $urn, $revision, $created_at, $updated_at, $created_by, $updated_by)`,
   write: "update atom set name = ?, type = ?, system = ?, doc = ?, config = ?, urn = ?, revision = ?, updated_at = ?, updated_by = ? where id = ?",
@@ -270,6 +271,7 @@ export class Kernel {
   readonly #byIds: Statement<Row, [string]>;
   readonly #byUrn: Statement<Row, [string]>;
   readonly #placeByUrn: Statement<Place, [string]>;
+  readonly #childPlace: Statement<Place, [string, string]>;
   readonly #insert: Statement<unknown, [Row]>;
   readonly #write: Statement<unknown, [string, string, number, string, string | null, string | null, number, string, string | null, string]>;
   readonly #reparent: Statement<unknown, [string | null, number, string, string | null, string]>;
@@ -337,6 +339,7 @@ export class Kernel {
     this.#byIds = db.prepare(STATEMENTS.byIds);
     this.#byUrn = db.prepare(STATEMENTS.byUrn);
     this.#placeByUrn = db.prepare(STATEMENTS.placeByUrn);
+    this.#childPlace = db.prepare(STATEMENTS.childPlace);
     this.#insert = db.prepare(STATEMENTS.insert);
     this.#write = db.prepare(STATEMENTS.write);
     this.#reparent = db.prepare(STATEMENTS.reparent);
@@ -843,6 +846,20 @@ export class Kernel {
   /** LV3, LV5: an atom's metadata by urn without reading its doc; null where not found. */
   placeByUrn(urn: string): Place | null {
     return this.#reading(() => this.#placeByUrn.get(text(urn, "urn")) ?? null);
+  }
+
+  /** AC4: a child's metadata by parent and name without reading its doc; null where not found. */
+  childPlace(parent_id: Id | null, name: string): Place | null {
+    return this.#reading(() => this.#childPlace.get(textOrNull(parent_id, "parent_id") ?? ROOTS, text(name, "name")) ?? null);
+  }
+
+  /** AC4: the metadata of a parent's children (without docs), in name order after `after`, at most `limit`. */
+  placesOfChildren(parent_id: Id | null, limit: number, after?: string): Place[] {
+    return this.#reading(() => {
+      const parent = textOrNull(parent_id, "parent_id") ?? ROOTS;
+      const from = after === undefined ? "" : text(after, "after");
+      return this.#look.all(parent, from, counted(limit));
+    });
   }
 
   /** LV5: whether `user_id` is a member of `group_id` (P12), without reading docs. */

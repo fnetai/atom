@@ -8,6 +8,7 @@ import type { Change, Id, JsonObject } from "../../../contract/model";
 import type { Kernel, Place } from "../../kernel/kernel";
 import type { Scope } from "../asker";
 import { SECRET_FOLDERS } from "../atoms";
+import type { ActivityWatchTracker } from "./activity-watch";
 import type { AskWatchTracker } from "./asks-watch";
 
 /** LV3: maximum readable addresses scanned when collecting served entries for a watched gateway subtree. */
@@ -36,6 +37,9 @@ export interface WatcherTarget {
   roots: boolean;
   apps: boolean;
   asks: boolean;
+  activity: boolean;
+  /** AC6: true when a confirmed store-driven `activity: true` notice is already queued (never set by pool-only nudges). */
+  activityFromStore?: boolean;
   /** Current known path (root..self) for each watched atom/subtree that was readable. Dropped on revocation. */
   paths: Map<Id, Id[]>;
   /** Tracked `@scope/entry` names and flow writers served by each watched `subtrees` host under `gateway`. */
@@ -50,6 +54,7 @@ export interface Dirty {
   roots: boolean;
   apps: boolean;
   asks: boolean;
+  activity: boolean;
   reset: boolean;
 }
 
@@ -77,20 +82,21 @@ export interface Folders {
   userdirs: Id | null;
   registry: Id | null;
   gateway: Id | null;
+  triggers: Id | null;
 }
 
 const splitPath = (path: string): Id[] => (path.length === 0 ? [] : path.split("/"));
 
 export function hasTargets(w: WatcherTarget): boolean {
-  return w.atoms.size > 0 || w.subtrees.size > 0 || w.roots || w.apps || w.asks;
+  return w.atoms.size > 0 || w.subtrees.size > 0 || w.roots || w.apps || w.asks || w.activity;
 }
 
 export function emptyDirty(): Dirty {
-  return { atoms: new Set(), subtrees: new Set(), roots: false, apps: false, asks: false, reset: false };
+  return { atoms: new Set(), subtrees: new Set(), roots: false, apps: false, asks: false, activity: false, reset: false };
 }
 
 export function isDirty(d: Dirty): boolean {
-  return d.reset || d.roots || d.apps || d.asks || d.atoms.size > 0 || d.subtrees.size > 0;
+  return d.reset || d.roots || d.apps || d.asks || d.activity || d.atoms.size > 0 || d.subtrees.size > 0;
 }
 
 export function newGlobalBudget(): GlobalBudget {
@@ -114,6 +120,7 @@ export function foldersOf(kernel: Kernel): Folders {
     userdirs: kernel.placeByUrn("userdirs")?.id ?? null,
     registry: kernel.placeByUrn("registry")?.id ?? null,
     gateway: kernel.placeByUrn("gateway")?.id ?? null,
+    triggers: kernel.placeByUrn("triggers")?.id ?? null,
   };
 }
 
@@ -490,6 +497,7 @@ export function matchChanges(
   folders: Folders,
   global: GlobalBudget = newGlobalBudget(),
   asksTracker?: AskWatchTracker,
+  activityTracker?: ActivityWatchTracker,
 ): Map<WatcherTarget, Dirty> {
   const dirties = new Map<WatcherTarget, Dirty>();
   const conns = new Map<WatcherTarget, ConnBudget>();
@@ -507,6 +515,7 @@ export function matchChanges(
   const rootsWatchers: WatcherTarget[] = [];
   const appsWatchers: WatcherTarget[] = [];
   const asksWatchers: WatcherTarget[] = [];
+  const activityWatchers: WatcherTarget[] = [];
   const gatewayWatchers: WatcherTarget[] = [];
 
   const pushMap = <K, V>(map: Map<K, V[]>, key: K, value: V) => {
@@ -526,6 +535,7 @@ export function matchChanges(
     if (w.roots) rootsWatchers.push(w);
     if (w.apps) appsWatchers.push(w);
     if (w.asks) asksWatchers.push(w);
+    if (w.activity) activityWatchers.push(w);
     if (w.gatewayEntries.size > 0) gatewayWatchers.push(w);
   }
 
@@ -1314,6 +1324,11 @@ export function matchChanges(
   // AS10: live-only target-filtered asks matching (never called during `after` catch-up).
   if (asksTracker !== undefined && asksWatchers.length > 0) {
     asksTracker.matchLive(kernel, changes, asksWatchers, dirties, conns, global, folders);
+  }
+
+  // AC6: live-only target-filtered activity matching (never called during `after` catch-up).
+  if (activityTracker !== undefined && activityWatchers.length > 0) {
+    activityTracker.matchLive(kernel, changes, activityWatchers, dirties, conns, global, folders);
   }
 
   // Prune recorded paths for watchers receiving `reset` (e.g., from groups/roles/budget) so a client

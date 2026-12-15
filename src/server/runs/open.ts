@@ -14,7 +14,7 @@ import type { Ran } from "../gateway/flow";
 import type { Log } from "../serve";
 import { parseAsk, type Ask } from "./ask-schema";
 import { stops } from "./goes";
-import { openMemory, type Known } from "./memory";
+import { openMemory, type Known, type RunBucket, type RunScope } from "./memory";
 import { chance, digestOf, RUN, RUN_ENTRY, runOf, runsOf, SOURCE, sourceOf } from "./places";
 import { askConfigOf, principalBounds, readRunRoles, resolveGroupSuffix } from "./roles";
 import { AGAIN_AT_MOST, BEGAN_BYTES, docOf, ended, isOver, KEPT_AT_LEAST_MS, KEPT_OVER_MS, LEGS_AT_MOST, owes, runIn, VALUE_BYTES, type Request, type Run, type Trigger } from "./said";
@@ -89,6 +89,10 @@ export interface Runs {
   sync(): void;
   /** AS5: active waiting asks in deterministic order (`until` asc nulls last → `asked_at` asc → `id` asc by bytes). */
   sortedAsks(): readonly Known[];
+  /** AC1: lazily-rebuilt bucketed sorted runs (`updated desc, id asc by ASCII bytes`), doc-free. */
+  sortedRuns(scope: RunScope, bucket: RunBucket, source?: Id): readonly Known[];
+  /** AC3: cooperatively aborts an in-flight leg on this Atom (`{ stop }` or short-circuit while loading) without killing the shared process. */
+  abortLocal(id: string): void;
   /** RN16: one look; resolves when the legs it began have ended. */
   look(): Promise<void>;
   /** How many runs this Atom knows of. */
@@ -177,8 +181,8 @@ function prepareAsk(kernel: Kernel, entry: Id, version: string, askText: string,
 export function openRuns(at: RunsAt): Runs {
   const { kernel } = at;
   const memory = openMemory();
-  /** RN11: the legs this Atom has on their way itself: it does not take them for lost. */
-  const mine = new Set<string>();
+  /** RN11, AC3: the legs this Atom has on their way itself (with claimed revision and cooperative abort handle). */
+  const mine = new Map<string, { revision: number; abort: () => void }>();
   /** RN14: of one address or trigger, a tenth of the runs, rounded down, and one at least. */
   const share = Math.max(1, Math.floor(at.most / 10));
   let stopped = false;
@@ -516,7 +520,8 @@ export function openRuns(at: RunsAt): Runs {
       failed(error);
       outcome = { kind: "failed" };
     }
-    mine.delete(run.id);
+    const active = mine.get(run.id);
+    if (active?.revision === claimed.atom.revision) mine.delete(run.id);
     // RN18: a leg that ends after Atom was told to stop writes nothing: it is lost, and begun again by an Atom that is there.
     if (stopped) return;
     finish(claimed.atom, run, claimed.key, outcome);
@@ -553,7 +558,7 @@ export function openRuns(at: RunsAt): Runs {
       finish(seen.atom, seen.run, seen.key, { kind: "busy" });
       return "seen";
     }
-    mine.add(one.id);
+    mine.set(one.id, { revision: seen.atom.revision, abort: () => place.abort() });
     return run(seen, place);
   }
 
@@ -606,10 +611,20 @@ export function openRuns(at: RunsAt): Runs {
     if (atom !== null && atom.type === RUN) memory.put(atom);
   }
 
+  /** AC3: reconciles locally running legs against `Memory` after every `sync()` (including `anew()` and `SOURCE` removal) for cross-Atom cancel propagation. */
+  function reconcileMine(): void {
+    for (const [id, active] of mine) {
+      const known = memory.get(id);
+      if (known === undefined || isOver(known.state) || known.revision !== active.revision) {
+        active.abort();
+      }
+    }
+  }
+
   /**
-   * AS4, AS5: advances `Memory` to the exact `page.last` of the caller's `kernel.reading`
+   * AS4, AS5, AC3: advances `Memory` to the exact `page.last` of the caller's `kernel.reading`
    * snapshot (decoupled from `triggers/follow.ts`, so multi-Atom reads see writes immediately
-   * and work even on stores without `triggers`/`firings`).
+   * and work even on stores without `triggers`/`firings`) and reconciles `mine` for cross-Atom aborts.
    */
   function sync(): void {
     kernel.reading(() => {
@@ -618,6 +633,7 @@ export function openRuns(at: RunsAt): Runs {
         memory.clear();
         position = null;
         root = null;
+        reconcileMine();
         return;
       }
       root = folder.id;
@@ -625,6 +641,7 @@ export function openRuns(at: RunsAt): Runs {
       if (position === null || page.missed || page.last - position > SYNC_CHANGES_AT_MOST) {
         anew();
         position = page.last;
+        reconcileMine();
         return;
       }
       while (position < page.last) {
@@ -635,6 +652,7 @@ export function openRuns(at: RunsAt): Runs {
         if (page.changes.length < PAGE || position >= page.last) break;
         page = kernel.changes(position, PAGE);
       }
+      reconcileMine();
     });
   }
 
@@ -670,6 +688,10 @@ export function openRuns(at: RunsAt): Runs {
     wrote: atom => memory.put(atom),
     sync,
     sortedAsks: () => memory.sortedAsks(),
+    sortedRuns: (scope, bucket, source) => memory.sortedRuns(scope, bucket, source),
+    abortLocal: id => {
+      mine.get(id)?.abort();
+    },
     async look() {
       if (stopped) return;
       const legs: Promise<void>[] = [];

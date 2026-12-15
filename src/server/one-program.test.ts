@@ -227,6 +227,18 @@ describe("SH21 Atom as one program", () => {
     const changed = await changedP;
     expect(changed.kind).toBe("changed");
     expect(changed.atoms).toEqual([host.body.id!]);
+    // SH21 AC1 AC4 AC5: Activity Part 1 endpoints work in the compiled program and see the live flow process.
+    const actProcs = await fetch(`${origin}/api/v1/activity/processes`, { headers: { cookie } });
+    expect(actProcs.status).toBe(200);
+    const procsBody = (await actProcs.json()) as { scope: string; processes: Array<{ state: string; sources: Array<{ entry: string; version: string }> }> };
+    expect(procsBody.scope).toBe("local");
+    expect(procsBody.processes.some(p => p.state === "ready" && p.sources.some(s => s.entry === "@acme/shop" && s.version === "1.0.0"))).toBe(true);
+    const actRuns = await fetch(`${origin}/api/v1/activity/runs`, { headers: { cookie } });
+    expect(actRuns.status).toBe(200);
+    expect(((await actRuns.json()) as { can_see_processes: boolean }).can_see_processes).toBe(true);
+    const actTrigs = await fetch(`${origin}/api/v1/activity/triggers`, { headers: { cookie } });
+    expect(actTrigs.status).toBe(200);
+
     ws.close(1000);
 
     // Server stack traces stay readable in the compiled program (no identifier minification): trigger a 502
