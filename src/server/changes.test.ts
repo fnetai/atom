@@ -516,6 +516,12 @@ describe("server: the requests about atoms that change something", () => {
     expect((await ask("DELETE", `/api/v1/atoms/${shared.id}`, "carol", undefined)).status).toBe(200);
     // The administrators may.
     expect((await ask("PATCH", `/api/v1/atoms/${own.id}`, "root", { doc: { ...own.doc, note: "the administrators may" } })).status).toBe(200);
+    // Put away, every grant in its list is the administrators' alone: the editor may not take hers meanwhile.
+    expect((await ask("PATCH", `/api/v1/atoms/${directory.id}`, "root", { doc: { ...directory.doc, name: `${owner}-away` } })).status).toBe(200);
+    const again = kernel.create({ parent_id: list.id, doc: { name: users.editor!, type: "atom.rbac.user", role_id: kernel.byUrn("role/owner")!.id } });
+    expect(await ask("DELETE", `/api/v1/atoms/${kernel.child(list.id, owner)!.id}`, "editor", undefined)).toMatchObject({ status: 409, body: { error: "atom.kept" } });
+    expect(await ask("DELETE", `/api/v1/atoms/${again.id}`, "editor", undefined)).toMatchObject({ status: 409, body: { error: "atom.kept" } });
+    expect((await ask("PATCH", `/api/v1/atoms/${directory.id}`, "root", { doc: { ...kernel.get(directory.id)!.doc, name: owner } })).status).toBe(200);
   });
 
   test("A49 a directory is named for a user only where its grant list holds that user's grant: never made another's", async () => {
@@ -533,7 +539,13 @@ describe("server: the requests about atoms that change something", () => {
     expect((await ask("POST", `/api/v1/atoms/${eves.id}/move`, "root", { parent_id: docs.id })).status).toBe(200);
     expect((await ask("PATCH", `/api/v1/atoms/${eves.id}`, "root", { doc: { ...eves.doc, name: dan } })).status).toBe(200);
     expect(await ask("POST", `/api/v1/atoms/${eves.id}/move`, "root", { parent_id: userdirs.id })).toMatchObject({ status: 409, body: { error: "atom.kept" } });
-    // Dan's own, put back for him: his grant is in its list.
+    // Nor made by a request, even an administrator's: a user's directory is made with the user.
+    expect(await ask("POST", "/api/v1/atoms", "root", { parent_id: userdirs.id, doc: { name: dan, type: "atom.user.directory" } })).toMatchObject({ status: 409, body: { error: "atom.kept" } });
+    // Nor by a grant named for Dan that does not make him its owner.
+    const evesList = kernel.child(kernel.byUrn("rbac")!.id, eves.id)!;
+    kernel.create({ parent_id: evesList.id, doc: { name: dan, type: "atom.rbac.user", role_id: roles.viewing! } });
+    expect(await ask("POST", `/api/v1/atoms/${eves.id}/move`, "root", { parent_id: userdirs.id })).toMatchObject({ status: 409, body: { error: "atom.kept" } });
+    // Dan's own, put back for him: his grant, as owner, is in its list.
     expect((await ask("PATCH", `/api/v1/atoms/${dans.id}`, "root", { doc: { ...dans.doc, name: dan } })).status).toBe(200);
     expect(kernel.child(userdirs.id, dan)!.id).toBe(dans.id);
   });

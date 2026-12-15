@@ -167,6 +167,8 @@ function create(kernel: Kernel, asker: Asker, gateway: Gateway, body: JsonObject
   keptInRegistry(kernel, into);
   // A48: a user is made in `users`, and nowhere else.
   if (doc.type === USER && (at === null || at.id !== kernel.byUrn("users")?.id)) throw new AtomError("atom.kept", "a user is made in users");
+  // A48, A49: a directory named for a user is made with the user, by Atom, and by no request.
+  if (at !== null && doc.type === DIRECTORY && at.id === kernel.byUrn("userdirs")?.id && kernel.get(String(doc.name))?.type === USER) throw new AtomError("atom.kept", "a user's directory is made with the user");
   for (const [permission, on] of asks) mayDo(kernel, asker, permission, on);
   // T12: what the types say, after the permissions and after the doc and the config are what R3, R13 and R14 ask.
   readDoc(doc);
@@ -401,12 +403,15 @@ function kept(kernel: Kernel, asker: Asker, atom: Atom): void {
  * them out of it.
  */
 function keptOwnGrant(kernel: Kernel, asker: Asker, atom: Atom): void {
-  if (atom.type !== GRANT_TO_USER) return;
+  if (atom.type !== GRANT_TO_USER || administrator(kernel, asker.user)) return;
   const list = listOf(kernel, atom);
   if (list === null || list === atom) return;
   const directory = kernel.get(list.name);
-  if (directory === null || directory.type !== DIRECTORY || directory.parent_id !== kernel.byUrn("userdirs")?.id) return;
-  if (atom.name === directory.name && !administrator(kernel, asker.user)) throw new AtomError("atom.kept", "a user's own grant to their directory");
+  if (directory === null || directory.type !== DIRECTORY) return;
+  const inPlace = directory.parent_id === kernel.byUrn("userdirs")?.id && kernel.get(directory.name)?.type === USER;
+  // In its place, the user's own grant; put away, every grant in its list is the administrators' alone.
+  if (!inPlace) throw new AtomError("atom.kept", "the grant list of a user's directory put away");
+  if (atom.name === directory.name) throw new AtomError("atom.kept", "a user's own grant to their directory");
 }
 
 /**
@@ -419,7 +424,9 @@ function namedForItsUser(kernel: Kernel, type: string, parent: Id | null, name: 
   if (kernel.get(name)?.type !== USER) return;
   const lists = kernel.byUrn("rbac");
   const list = lists === null ? null : kernel.child(lists.id, id);
-  if (list === null || kernel.child(list.id, name)?.type !== GRANT_TO_USER) throw new AtomError("atom.kept", "a user's directory is named for its own user");
+  const grant = list === null ? null : kernel.child(list.id, name);
+  // The user's own grant, as A48 makes it: they own it.
+  if (grant === null || grant.type !== GRANT_TO_USER || grant.doc.role_id !== kernel.byUrn("role/owner")?.id) throw new AtomError("atom.kept", "a user's directory is named for its own user");
 }
 
 /** A3: every user but the guest is in `authenticated`, and a request does not change that. */
