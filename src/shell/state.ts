@@ -2,6 +2,7 @@
 // that is open, and the consent asked. A view reads what it needs and is drawn again when that
 // changes, alone (Preact's signals); what one typed and where one scrolled are kept (UX5).
 
+import type { Scrolls } from "./panes";
 import { signal } from "@preact/signals";
 
 export interface AtomSeen {
@@ -67,7 +68,7 @@ export const failureBanners = signal(0);
 /** How many times a person asked to try again: a list asks anew each time (UX5). */
 export const tries = signal(0);
 /** Where the view is to be scrolled once what it lists is there (UX5): null once done. */
-export const scrollTo = signal<number | null>(null);
+export const scrollTo = signal<Scrolls | null>(null);
 /** The app an atom is open in. */
 export const opened = signal<Opened | null>(null);
 /** A consent the shell asks for, in a sheet (SH13). */

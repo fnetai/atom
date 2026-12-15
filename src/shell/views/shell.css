@@ -3,9 +3,19 @@
   min-height: 100vh;
   min-height: 100dvh;
 }
+/* UX20: on a wide screen the frame is the height of what is seen of the window: the side bar and
+   a view's top bar never scroll away; the page does not scroll, each pane does on its own, and a
+   pane scrolled past its end bounces alone. UX21: the side bar a rail, the view taking the room. */
 .shell.wide {
   display: grid;
   grid-template-columns: var(--side-width) minmax(0, 1fr);
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  transition: grid-template-columns var(--quick) var(--ease);
+}
+.shell.wide.rail {
+  grid-template-columns: var(--rail-width) minmax(0, 1fr);
 }
 .shell.narrow {
   display: flex;
@@ -17,6 +27,22 @@
   display: flex;
   flex-direction: column;
 }
+.shell.wide .main {
+  min-height: 0;
+  overflow: hidden;
+  container: pane / inline-size;
+}
+/* A view of one pane: the pane takes what is under its top bar. */
+.main > .pane,
+.waiting-view > .pane {
+  flex: 1;
+  min-width: 0;
+}
+.shell.wide .pane {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .who {
   flex: 1;
   min-width: 0;
@@ -25,7 +51,31 @@
   white-space: nowrap;
   font-weight: 500;
 }
+/* MK9: what the shell says to a reader of the screen takes no room below the frame (UX20). */
+.shell-said {
+  position: fixed;
+  top: 0;
+  left: 0;
+}
 /* UX5: Atom out of reach before it said who is signed in: the sentence, with its way to try again. */
 .unreached {
   padding: max(var(--space-5), env(safe-area-inset-top)) var(--space-2) 0;
+}
+/* UX20: printed, the frame lets go, so that a long pane is printed whole. */
+@media print {
+  .shell.wide {
+    display: block;
+    height: auto;
+    overflow: visible;
+  }
+  .shell.wide .side-bar {
+    display: none;
+  }
+  .shell.wide .main,
+  .shell.wide .pane,
+  .shell.wide .atoms-columns,
+  .shell.wide .columns {
+    height: auto;
+    overflow: visible;
+  }
 }

@@ -1,41 +1,5 @@
 /* Sites (SC4, SC5): tokens only, rem only, 44 by 44 to touch (UX2, UX3, UX7). */
 
-.site-crumbs {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  max-width: 100%;
-  overflow: hidden;
-  white-space: nowrap;
-}
-.site-crumb {
-  flex: none;
-  min-height: var(--touch);
-  min-width: var(--touch);
-  padding: 0 var(--space-1);
-  border: 0;
-  background: none;
-  font: inherit;
-  font-weight: 500;
-  color: var(--soft);
-  cursor: pointer;
-}
-.site-crumb:focus-visible {
-  outline: var(--focus-ring) solid var(--focus);
-  outline-offset: calc(-1 * var(--focus-ring));
-  border-radius: var(--radius-small);
-}
-.site-crumb-gap {
-  flex: none;
-  color: var(--soft);
-}
-.site-crumb-here {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--ink);
-}
-
 .sites-stack {
   flex: 1;
 }

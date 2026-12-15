@@ -13,7 +13,8 @@ import { openIn } from "../opening";
 import { changeable } from "../changing";
 import { way, type App, type AtomSeen } from "../state";
 import { Banner, Button, Chevron, List, Row, Sheet } from "../ui/components";
-import { saidDate, saidWhenFully } from "../when";
+import { saidDate } from "../when";
+import { saidWhenFully } from "../when-fully";
 import { asWords } from "../wording";
 import { useActions } from "./changes";
 
@@ -109,51 +110,68 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
   const sourceText = useMemo(() => (atom.doc !== undefined ? JSON.stringify(atom.doc, null, 2) : ""), [atom.doc]);
   // Two apps of one name are told apart by their scope and version.
   const shared = (app: App) => apps.filter(other => other.name === app.name).length > 1;
+  const head = (
+    <header class="inspector-head">
+      <h2 class="inspector-name">{nameOf(atom)}</h2>
+    </header>
+  );
+  const about = (
+    <dl class="fields about">
+      <div class="field-row">
+        <dt>Kind</dt>
+        <dd>{isFolder(atom) ? "Folder" : "Document"}</dd>
+      </div>
+      {atom.updated_at && !isFolder(atom) ? (
+        <div class="field-row">
+          <dt>Changed</dt>
+          <dd>{saidWhenFully(atom.updated_at)}</dd>
+        </div>
+      ) : null}
+      {inside ? (
+        <div class="field-row inside">
+          <dt>
+            <button type="button" class="inside-open" data-live-id="inspector:inside" onClick={inside.open} aria-describedby="inside-said">
+              Inside
+            </button>
+          </dt>
+          <dd id="inside-said">
+            <span>{inside.said}</span>
+            <Chevron />
+          </dd>
+        </div>
+      ) : null}
+    </dl>
+  );
+  const openShown = first ? (
+    <div class="inspector-open">
+      <Button liveId="inspector:open" onClick={() => void open(first)}>{`Open in ${asWords(first.name)}`}</Button>
+      {others.length > 0 ? (
+        <Button liveId="inspector:others" kind="plain" onClick={() => choose(true)}>
+          Open with…
+        </Button>
+      ) : null}
+    </div>
+  ) : null;
   return (
     <article class="inspector" ref={article}>
       {/* Kept for readers of the screen, it takes no room where it is not drawn. */}
-      {stacked && !cut ? (
-        <h2 class="inspector-name visually-hidden">{nameOf(atom)}</h2>
+      {stacked && !cut ? <h2 class="inspector-name visually-hidden">{nameOf(atom)}</h2> : null}
+      {/* UX20: beside the columns, the inspector's name and its Open in stay at the top of its pane as its fields scroll. */}
+      {stacked ? (
+        <>
+          {cut ? head : null}
+          {about}
+          {openShown}
+        </>
       ) : (
-        <header class="inspector-head">
-          <h2 class="inspector-name">{nameOf(atom)}</h2>
-        </header>
+        <>
+          <div class="inspector-top">
+            {head}
+            {openShown}
+          </div>
+          {about}
+        </>
       )}
-      <dl class="fields about">
-        <div class="field-row">
-          <dt>Kind</dt>
-          <dd>{isFolder(atom) ? "Folder" : "Document"}</dd>
-        </div>
-        {atom.updated_at && !isFolder(atom) ? (
-          <div class="field-row">
-            <dt>Changed</dt>
-            <dd>{saidWhenFully(atom.updated_at)}</dd>
-          </div>
-        ) : null}
-        {inside ? (
-          <div class="field-row inside">
-            <dt>
-              <button type="button" class="inside-open" data-live-id="inspector:inside" onClick={inside.open} aria-describedby="inside-said">
-                Inside
-              </button>
-            </dt>
-            <dd id="inside-said">
-              <span>{inside.said}</span>
-              <Chevron />
-            </dd>
-          </div>
-        ) : null}
-      </dl>
-      {first ? (
-        <div class="inspector-open">
-          <Button liveId="inspector:open" onClick={() => void open(first)}>{`Open in ${asWords(first.name)}`}</Button>
-          {others.length > 0 ? (
-            <Button liveId="inspector:others" kind="plain" onClick={() => choose(true)}>
-              Open with…
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
       {failure ? <Banner tone="failure">{failure}</Banner> : null}
       {actions.group}
       <dl class="fields">

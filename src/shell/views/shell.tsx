@@ -1,19 +1,20 @@
-// UX1: the shell's frame once someone signed in. A wide screen holds the places in a side bar;
-// a phone shows one view at a time with the places in a bar at the bottom. The view shown is
-// the app that is open, else the place chosen.
+// UX1, UX20, UX21: the shell's frame once someone signed in. A wide screen holds the places in a
+// side bar, whole or a rail, beside the view, the frame the height of the window and each pane
+// scrolling on its own; a phone shows one view at a time with the places in a bar at the bottom,
+// the page scrolling as one. The view shown is the app that is open, else the place chosen.
 
 import { announced } from "../announce";
 import { useEffect, useLayoutEffect, useState } from "preact/hooks";
-import type { ComponentType } from "preact";
+import type { ComponentProps, ComponentType } from "preact";
 import mark from "../../../assets/atom-mark.svg";
 import { go as goTo, refocusPending } from "../address";
 import { askBadge } from "../asks";
 import { signOut, start } from "../session";
 import { asking, chosenApp, closeFind, finding, me, opened, openFind, place, takeBeforeFind, told, unreached, type PlaceId } from "../state";
-import { Avatar, AtomsIcon, Banner, Button, HomeIcon, PersonIcon, SideBar, SitesIcon, TabBar, Waiting, WaitingIcon, type Place } from "../ui/components";
+import { AtomsIcon, Banner, Button, HomeIcon, PersonIcon, SideBar, SitesIcon, TabBar, Waiting, WaitingIcon, type Place } from "../ui/components";
 import { said } from "../words";
-import { sideBar } from "../ui/layout";
-import { Consent } from "./consent";
+import { chooseRail, rail, sideBar } from "../ui/layout";
+import { scrollKeys } from "../panes";
 import { Home } from "./home";
 import { SignIn } from "./sign-in";
 import "./app-view.css";
@@ -95,6 +96,8 @@ const Sites = lazyView(() => import("./sites").then(m => m.Sites));
 const You = lazyView(() => import("./you").then(m => m.You));
 const AppView = lazyView(() => import("./app-view").then(m => m.AppView));
 const Find = lazyView(() => import("./find").then(m => m.Find), true);
+/** SH13: the sheet that asks consent, only when an app asks it. */
+const Consent = lazyView<ComponentProps<typeof import("./consent").Consent>>(() => import("./consent").then(m => m.Consent));
 
 const isMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 const go = (to: PlaceId) => () => {
@@ -109,6 +112,11 @@ const go = (to: PlaceId) => () => {
           : { place: to },
   );
 };
+
+/** UX21: the side bar a rail, or whole again; the focus stays on the button, its name now the other. */
+function toggleRail(): void {
+  chooseRail(!rail.value);
+}
 
 export function Shell() {
   const signedIn = me.value !== null;
@@ -126,6 +134,21 @@ export function Shell() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [signedIn]);
+  // UX21: ⌃⌘S where the browser says it is on Apple's systems makes the side bar a rail and whole
+  // again (macOS's own Hide Sidebar); no key elsewhere; none while a sheet or ⌘K is open.
+  useLayoutEffect(() => {
+    if (!signedIn) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (!isMac() || !event.ctrlKey || !event.metaKey || event.altKey || event.shiftKey || event.key.toLowerCase() !== "s") return;
+      if (!sideBar.value || asking.value !== null || finding.value || document.querySelector("dialog[open]") !== null) return;
+      event.preventDefault();
+      toggleRail();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [signedIn]);
+  // UX20: the keys that scroll scroll the view's main pane where the focus is on its title or on nothing.
+  useLayoutEffect(() => (signedIn ? scrollKeys() : undefined), [signedIn]);
   // UX5: until Atom has said who is signed in, neither the way to sign in nor a view: waiting, after
   // 100 ms; and where Atom cannot be reached, that, with a way to try again.
   if (!told.value)
@@ -157,6 +180,7 @@ export function Shell() {
     { id: "sites", label: "Sites", icon: <SitesIcon />, current: place.value === "sites" && opened.value === null, onClick: go("sites") },
   ];
   if (!wide) places.push({ id: "you", label: "You", icon: <PersonIcon />, current: place.value === "you", onClick: go("you") });
+  const railed = rail.value;
   const view =
     opened.value !== null ? (
       <AppView opened={opened.value} />
@@ -166,7 +190,7 @@ export function Shell() {
       <Atoms />
     ) : place.value === "sites" ? (
       <Sites />
-    ) : place.value === "you" && !wide ? (
+    ) : place.value === "you" ? (
       <You />
     ) : (
       <Home />
@@ -174,7 +198,7 @@ export function Shell() {
   const modal = asking.value !== null || finding.value;
   return (
     <>
-      <div class={wide ? "shell wide" : "shell narrow"} inert={modal}>
+      <div class={wide ? (railed ? "shell wide rail" : "shell wide") : "shell narrow"} inert={modal}>
         {wide ? (
           <SideBar
             brand={
@@ -185,9 +209,11 @@ export function Shell() {
             }
             search={{ label: "Search", shortcut, onClick: openFind }}
             places={places}
+            rail={railed}
+            toggle={{ label: railed ? "Show side bar" : "Hide side bar", key: isMac() ? { shown: "⌃⌘S", aria: "Control+Meta+S" } : undefined, onClick: toggleRail }}
+            you={{ name: me.value.name, onClick: go("you") }}
             foot={
               <>
-                <Avatar name={me.value.name} />
                 <span class="who">{me.value.name}</span>
                 <Button kind="quiet" onClick={() => void signOut()}>
                   Sign out
@@ -202,7 +228,7 @@ export function Shell() {
       {asking.value !== null ? <Consent {...asking.value} /> : null}
       {finding.value ? <Find /> : null}
       {/* MK9: what the shell says to a reader of the screen of a change it made. */}
-      <div class="visually-hidden" role="status" aria-live="polite">
+      <div class="visually-hidden shell-said" role="status" aria-live="polite">
         {announced.value === null ? null : <span key={announced.value.seq}>{announced.value.text}</span>}
       </div>
     </>

@@ -175,9 +175,9 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       await page!.go(`${origin}${path}`);
       expect([path, await page!.until(`document.querySelector(".home") && location.pathname === "/"`)]).toEqual([path, true]);
     }
-    // You, on a wide screen, is at the foot of the side bar: /you shows Home there.
+    // SC1, UX21: /you is You at every width: on a wide screen the side bar's avatar opens it.
     await page!.go(`${origin}/you`);
-    expect(await page!.until(`document.querySelector(".home") && location.pathname === "/you"`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".you") && location.pathname === "/you"`)).toBe(true);
   }, 30_000);
 
   test("SC2 a view opened from a link asks anew; an atom not there and one not to be seen are said in the same words", async () => {

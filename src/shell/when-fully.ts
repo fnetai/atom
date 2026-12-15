@@ -1,0 +1,43 @@
+// UX14, AS13: a time said in full, with its clock: what the inspector and an ask's view say,
+// apart from when.ts so that Home, which says neither, does not load them (SH4).
+
+import { capital, locale } from "./when";
+
+/**
+ * UX14: `iso` said in full, with its time: "Today at 21:20", "Yesterday at 23:20" by the
+ * calendar, the day of the week and the time within six days, else the date with its year and
+ * the time; a time after `now`, the date with its year and the time.
+ */
+export function saidWhenFully(iso: string, now = new Date()): string {
+  const at = locale();
+  const then = new Date(iso);
+  if (Number.isNaN(then.getTime())) return "";
+  const day = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const days = Math.round((day(now) - day(then)) / 86_400_000);
+  const time = then.toLocaleTimeString(at, { timeStyle: "short" });
+  if (then.getTime() > now.getTime()) return `${then.toLocaleDateString(at, { day: "numeric", month: "long", year: "numeric" })} at ${time}`;
+  const relative = new Intl.RelativeTimeFormat(at, { numeric: "auto" });
+  if (days === 0) return `${capital(relative.format(0, "day"))} at ${time}`;
+  if (days === 1) return `${capital(relative.format(-1, "day"))} at ${time}`;
+  if (days <= 6) return `${then.toLocaleDateString(at, { weekday: "long" })} at ${time}`;
+  return `${then.toLocaleDateString(at, { day: "numeric", month: "long", year: "numeric" })} at ${time}`;
+}
+
+/**
+ * AS12, AS13: full future deadline paired with `" · Ends <saidUntilFully>"` in the ask detail header.
+ */
+export function saidUntilFully(iso: string, now = new Date()): string {
+  const at = locale();
+  const then = new Date(iso);
+  if (Number.isNaN(then.getTime())) return "";
+  const diff = then.getTime() - now.getTime();
+  if (diff <= 0) return "soon";
+  if (diff < 60 * 60_000) return `in ${Math.max(1, Math.ceil(diff / 60_000))} min`;
+  const day = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const days = Math.round((day(then) - day(now)) / 86_400_000);
+  const time = then.toLocaleTimeString(at, { timeStyle: "short" });
+  if (days === 0) return `today at ${time}`;
+  if (days === 1) return `tomorrow at ${time}`;
+  if (days <= 6) return `${then.toLocaleDateString(at, { weekday: "long" })} at ${time}`;
+  return `${then.toLocaleDateString(at, { day: "numeric", month: "long", year: "numeric" })} at ${time}`;
+}

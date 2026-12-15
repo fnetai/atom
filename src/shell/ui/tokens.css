@@ -77,6 +77,8 @@
 
   /* Layout: the side bar, a column, the inspector */
   --side-width: 15rem;
+  /* UX21: the side bar as a rail: its signs, each 44 by 44, and its edges */
+  --rail-width: calc(var(--touch) + 2 * var(--space-3));
   /* Three columns and the inspector fit beside the side bar at 1,280 CSS pixels (UX1) */
   --column-width: 14rem;
   --inspector-width: 22rem;

@@ -891,22 +891,22 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     // Capture Alice's session `used` timestamp BEFORE passive live refresh.
     const usedBefore = userSessions(aliceId).map(s => s.doc.used);
 
-    // Home scroll anchoring when "Waiting for you" arrives live while scrolled down (AS14).
+    // Home scroll anchoring when "Waiting for you" arrives live while scrolled down (AS14): Home's pane, on a wide screen (UX20).
     await page!.evaluate(`(() => {
       const spacer = document.createElement("div");
       spacer.id = "scroll-spacer";
       spacer.style.height = "1600px";
       document.querySelector(".home")?.appendChild(spacer);
-      window.scrollTo(0, 220);
+      document.querySelector('.main [data-pane="home"]').scrollTop = 220;
     })()`);
-    const scrollBefore = await page!.evaluate<number>(`window.scrollY`);
+    const scrollBefore = await page!.evaluate<number>(`document.querySelector('.main [data-pane="home"]').scrollTop`);
     expect(scrollBefore).toBeGreaterThan(100);
 
     // Trigger an ask while Alice is on Home: badge and Home "Waiting for you" appear quietly in place via watch: { asks: true }!
     const liveId = await triggerAsk("single_answer", { say: "Live arrival ask" });
     expect(await page!.until(`document.querySelector("#waiting-heading") && document.querySelectorAll(".side-place")[1]?.querySelector(".side-badge")?.textContent?.trim() === "1"`)).toBe(true);
     // Scroll anchored downward by the height of the newly inserted "Waiting for you" section!
-    expect(await page!.evaluate<number>(`window.scrollY`)).toBeGreaterThan(scrollBefore);
+    expect(await page!.evaluate<number>(`document.querySelector('.main [data-pane="home"]').scrollTop`)).toBeGreaterThan(scrollBefore);
     // Passive refresh (`X-Atom-Passive: 1`) must NOT bump `session.doc.used`!
     expect(userSessions(aliceId).map(s => s.doc.used)).toEqual(usedBefore);
 

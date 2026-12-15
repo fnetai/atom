@@ -3,7 +3,8 @@
 // given a clock and a region; the browser draws it in shell-reading.test.ts.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { askAttribution, askRowTime, saidDate, saidUntil, saidUntilFully, saidWhenFully } from "../shell/when";
+import { askAttribution, askRowTime, saidDate, saidUntil } from "../shell/when";
+import { saidUntilFully, saidWhenFully } from "../shell/when-fully";
 import { asWords } from "../shell/wording";
 
 const was = Object.getOwnPropertyDescriptor(navigator, "language");

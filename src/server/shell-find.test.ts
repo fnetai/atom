@@ -412,12 +412,13 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     await page!.evaluate(`document.querySelector("#find-opt-0").click()`);
     expect(await page!.until(`!document.querySelector(".find-box") && location.pathname === "/"`)).toBe(true);
 
-    // SC7: nothing kept in browser storage or URL.
-    expect(await page!.evaluate<{ local: number; session: number; search: string }>(`({ local: localStorage.length, session: sessionStorage.length, search: location.search })`)).toEqual({
-      local: 0,
-      session: 0,
-      search: "",
-    });
+    // SC7: nothing of a search kept in browser storage or the URL (the side bar's choice may be there, UX21).
+    const kept = await page!.evaluate<{ stored: string; search: string }>(
+      `({ stored: [localStorage, sessionStorage].flatMap(store => Object.keys(store).map(key => key + "=" + store.getItem(key))).join("\\n"), search: location.search })`,
+    );
+    expect(kept.search).toBe("");
+    for (const typed of ["Report", "işık", "ışık", "Işık"]) expect(kept.stored.toLocaleLowerCase("tr")).not.toContain(typed.toLocaleLowerCase("tr"));
+    expect(kept.stored.split("\n").filter(line => line !== "" && !line.startsWith("atom.side-bar="))).toEqual([]);
 
     // Offline search shows failure banner once with Try again while still matching local places; Try again recovers online.
     await page!.send("Network.enable");
