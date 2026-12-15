@@ -2,18 +2,62 @@
 // 44 by 44 to touch and UX4's names and focus, so that a view keeps them by being made of them.
 
 import type { ComponentChildren, InputHTMLAttributes } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { focusViewTitle, livePaused, retryLive } from "../live";
 import { failureBanners, notice } from "../state";
 import { LIVE_PAUSED } from "../words";
 import "./components.css";
 
-type Kind = "primary" | "plain" | "quiet";
+type Kind = "primary" | "plain" | "quiet" | "danger";
 
-/** A control to press: a word, never an icon alone without a name. */
-export function Button({ kind = "primary", onClick, type = "button", label, expanded, liveId, children }: { kind?: Kind; onClick?: () => void; type?: "button" | "submit"; label?: string; expanded?: boolean; liveId?: string; children: ComponentChildren }) {
+/**
+ * A control to press: a word, never an icon alone without a name. `danger`: what cannot be
+ * undone, its word in `--danger` (MK7, MK12). `busy`: pressed, its answer on its way: not
+ * pressed again, and after 100 ms it shows that it waits (MK11).
+ */
+export function Button({
+  kind = "primary",
+  onClick,
+  type = "button",
+  label,
+  expanded,
+  liveId,
+  disabled,
+  busy,
+  cancel,
+  children,
+}: {
+  kind?: Kind;
+  onClick?: () => void;
+  type?: "button" | "submit";
+  label?: string;
+  expanded?: boolean;
+  liveId?: string;
+  disabled?: boolean;
+  busy?: boolean;
+  /** A sheet's way out: what its focus may be given to (MK7). */
+  cancel?: boolean;
+  children: ComponentChildren;
+}) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!busy) return setSlow(false);
+    const timer = setTimeout(() => setSlow(true), 100);
+    return () => clearTimeout(timer);
+  }, [busy]);
   return (
-    <button class={`button ${kind}`} type={type} data-live-id={liveId} onClick={onClick} aria-label={label} aria-expanded={expanded === undefined ? undefined : expanded ? "true" : "false"}>
+    <button
+      class={`button ${kind}${cancel ? " sheet-cancel" : ""}`}
+      type={type}
+      data-live-id={liveId}
+      onClick={busy ? undefined : onClick}
+      disabled={disabled}
+      aria-disabled={busy ? "true" : undefined}
+      aria-busy={busy ? "true" : undefined}
+      aria-label={label}
+      aria-expanded={expanded === undefined ? undefined : expanded ? "true" : "false"}
+    >
+      {busy && slow ? <span class="spinner" aria-hidden="true" /> : null}
       {children}
     </button>
   );
@@ -145,6 +189,8 @@ export function Row({
   icon,
   option,
   waiting,
+  action,
+  disabled,
   onClick,
 }: {
   id?: string;
@@ -159,9 +205,13 @@ export function Row({
   option?: boolean;
   /** Pressed, and what it opens is still asked for: a spinner at its end (UX5, UX13). */
   waiting?: boolean;
+  /** MK8: a row that does something rather than opens: its word in `--accent-ink`, or `--danger`; no sign of a kind, no chevron. */
+  action?: "accent" | "danger";
+  /** Shown and not pressable: in `--soft`, read as not pressable (MK6). */
+  disabled?: boolean;
   onClick: () => void;
 }) {
-  const leading = icon ?? (kind === "folder" ? <FolderIcon /> : kind === "document" ? <DocumentIcon /> : null);
+  const leading = action ? null : (icon ?? (kind === "folder" ? <FolderIcon /> : kind === "document" ? <DocumentIcon /> : null));
   const body = (
     <>
       {leading}
@@ -169,7 +219,7 @@ export function Row({
         <span class="row-title">{title}</span>
         {detail ? <span class="row-detail">{detail}</span> : null}
       </span>
-      {waiting ? <span class="spinner" aria-hidden="true" /> : chevron ? <Chevron /> : null}
+      {waiting ? <span class="spinner" aria-hidden="true" /> : chevron && !action ? <Chevron /> : null}
     </>
   );
   if (option) {
@@ -188,56 +238,152 @@ export function Row({
   }
   return (
     <li class="row-item">
-      <button class={`row${state ? ` ${state}` : ""}`} type="button" data-live-id={liveId} onClick={onClick} aria-current={state === "focus" ? "true" : undefined} aria-busy={waiting ? "true" : undefined}>
+      <button class={`row${state ? ` ${state}` : ""}${action ? ` action ${action}` : ""}`} type="button" data-live-id={liveId} onClick={disabled ? undefined : onClick} aria-disabled={disabled ? "true" : undefined} aria-current={state === "focus" ? "true" : undefined} aria-busy={waiting ? "true" : undefined}>
         {body}
       </button>
     </li>
   );
 }
 
-/** A dialog over the view: from the bottom on a phone, in the middle wider; Esc closes it. */
-export function Sheet({ title, onClose, children, shown, cancel, primary }: { title: string; onClose: () => void; children: ComponentChildren; shown?: boolean; cancel?: string; primary?: { label: string; onClick: () => void } }) {
-  const dialog = useRef<HTMLDivElement>(null);
-  useEffect(() => {
+/** What a sheet's action is: its word, whether it may be pressed, whether it deletes, whether its answer is on its way (MK11). */
+export interface SheetAction {
+  label: string;
+  onClick: () => void;
+  disabled?: boolean;
+  danger?: boolean;
+  busy?: boolean;
+  /** How a reader of the screen hears it, where that says more than its word (MK6). */
+  name?: string;
+}
+
+/**
+ * A dialog over the view: from the bottom on a phone, in the middle wider. MK12: a modal dialog
+ * of the browser's (the page behind it inert), a form whose action alone submits it (Enter in
+ * its field is its action; Enter on a focused button presses that button), giving the focus as
+ * it opens to its field (selected), to Cancel, or to its first button; at most the height of
+ * what is seen of the page, above the screen's keyboard, its title and actions held while what
+ * is between them scrolls. Esc, Cancel and a press outside close it.
+ */
+export function Sheet({
+  title,
+  onClose,
+  children,
+  shown,
+  under,
+  cancel,
+  primary,
+  focus,
+  label,
+  tall,
+  head,
+  note,
+}: {
+  title: string;
+  onClose: () => void;
+  children?: ComponentChildren;
+  shown?: boolean;
+  /** A line under the title: where it acts (MK3). */
+  under?: ComponentChildren;
+  cancel?: string;
+  primary?: SheetAction;
+  focus?: "field" | "cancel";
+  /** The name a reader of the screen hears, where the title drawn is cut (MK13). */
+  label?: string;
+  /** A sheet one walks in: one size whatever it shows (MK6). */
+  tall?: boolean;
+  /** Held under the title while the body scrolls: where one is in a list of places, and the way up (MK6). */
+  head?: ComponentChildren;
+  /** Held just above the actions while the body scrolls: a line about the action (MK6, MK12). */
+  note?: ComponentChildren;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const close = useRef(onClose);
+  // MK11: while its action's answer is on its way, the sheet stays: a change is never made behind a closed sheet.
+  close.current = () => {
+    if (!primary?.busy) onClose();
+  };
+  useLayoutEffect(() => {
     const before = document.activeElement as HTMLElement | null;
-    dialog.current?.querySelector<HTMLElement>("button")?.focus();
-    const keys = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+    const shown = dialog.current;
+    if (shown === null) return;
+    if (!shown.open) shown.showModal();
+    const field = shown.querySelector<HTMLInputElement>("input");
+    if (focus === "field" && field !== null) {
+      field.focus();
+      field.select();
+    } else if (focus === "cancel") shown.querySelector<HTMLElement>(".sheet-cancel")?.focus();
+    else shown.querySelector<HTMLElement>("button")?.focus();
+    // Above the screen's keyboard, and no taller than what is seen of the page.
+    const viewport = window.visualViewport;
+    const fit = () => {
+      if (viewport === null) return;
+      shown.style.setProperty("--seen-height", `${viewport.height}px`);
+      shown.style.setProperty("--keyboard", `${Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop)}px`);
     };
-    window.addEventListener("keydown", keys);
+    fit();
+    viewport?.addEventListener("resize", fit);
+    viewport?.addEventListener("scroll", fit);
     return () => {
-      window.removeEventListener("keydown", keys);
+      viewport?.removeEventListener("resize", fit);
+      viewport?.removeEventListener("scroll", fit);
+      if (shown.open) shown.close();
       if (before !== null && before.isConnected) before.focus();
       else focusViewTitle();
     };
   }, []);
+  const act = (event: Event) => {
+    event.preventDefault();
+    if (primary !== undefined && !primary.disabled && !primary.busy) primary.onClick();
+  };
   return (
-    <div class="scrim" onClick={event => event.target === event.currentTarget && onClose()}>
-      <div class="sheet" role="dialog" aria-modal="true" aria-label={title} ref={dialog}>
+    <dialog
+      class="scrim"
+      ref={dialog}
+      aria-label={label ?? title}
+      onCancel={event => {
+        event.preventDefault();
+        close.current();
+      }}
+      onClick={event => event.target === event.currentTarget && close.current()}
+    >
+      <form class={tall ? "sheet tall" : "sheet"} method="dialog" noValidate onSubmit={act}>
         {shown ? <h2 class="sheet-title">{title}</h2> : null}
-        {children}
+        {under ? <p class="sheet-under">{under}</p> : null}
+        {head ? <div class="sheet-head">{head}</div> : null}
+        <div class="sheet-body">{children}</div>
+        {note ? <div class="sheet-note">{note}</div> : null}
         {cancel || primary ? (
           <div class="sheet-actions">
-            {primary ? <Button onClick={primary.onClick}>{primary.label}</Button> : null}
+            {primary ? (
+              <Button type="submit" kind={primary.danger ? "danger" : "primary"} disabled={primary.disabled} busy={primary.busy} label={primary.name}>
+                {primary.label}
+              </Button>
+            ) : null}
             {cancel ? (
-              <Button kind="quiet" onClick={onClose}>
+              <Button kind="quiet" onClick={() => close.current()} cancel>
                 {cancel}
               </Button>
             ) : null}
           </div>
         ) : null}
-      </div>
-    </div>
+      </form>
+    </dialog>
   );
 }
 
-/** A field with its label, the label read out with it. */
-export function Field({ label, hidden, ...input }: { label: string; hidden?: boolean } & InputHTMLAttributes<HTMLInputElement>) {
+/** A field with its label, the label read out with it; what is wrong with it said under it, and read out as it comes (MK12). */
+export function Field({ label, hidden, error, id, ...input }: { label: string; hidden?: boolean; error?: string } & InputHTMLAttributes<HTMLInputElement>) {
+  const own = id ?? `field-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
   return (
-    <label class="field" hidden={hidden}>
-      <span class="field-label">{label}</span>
-      <input class="field-input" {...input} />
-    </label>
+    <div class="field" hidden={hidden}>
+      <label class="field-label" for={own}>
+        {label}
+      </label>
+      <input class="field-input" id={own} aria-invalid={error ? "true" : undefined} aria-describedby={error ? `${own}-error` : undefined} {...input} />
+      <span class="field-error" id={`${own}-error`} role="status" aria-live="polite">
+        {error ?? ""}
+      </span>
+    </div>
   );
 }
 
@@ -269,12 +415,19 @@ export function Empty({ children }: { children: ComponentChildren }) {
  * UX15: a whole view with nothing in it: the sign of what is empty, a title, and under it what
  * is there when something is.
  */
-export function EmptyView({ title, sign = "folder", children }: { title: string; sign?: "folder" | "atoms" | "sites"; children?: ComponentChildren }) {
+export function EmptyView({ title, sign = "folder", action, children }: { title: string; sign?: "folder" | "atoms" | "sites"; action?: { label: string; onClick: () => void }; children?: ComponentChildren }) {
   return (
-    <div class="empty-view" role="status">
-      <span class="empty-sign">{sign === "sites" ? <SitesIcon /> : sign === "atoms" ? <AtomsIcon /> : <FolderIcon />}</span>
-      <h2 class="empty-title">{title}</h2>
-      {children ? <p class="empty-sentence">{children}</p> : null}
+    <div class="empty-view">
+      <div class="empty-said" role="status">
+        <span class="empty-sign">{sign === "sites" ? <SitesIcon /> : sign === "atoms" ? <AtomsIcon /> : <FolderIcon />}</span>
+        <h2 class="empty-title">{title}</h2>
+        {children ? <p class="empty-sentence">{children}</p> : null}
+      </div>
+      {action ? (
+        <Button kind="plain" onClick={action.onClick}>
+          {action.label}
+        </Button>
+      ) : null}
     </div>
   );
 }
@@ -314,7 +467,7 @@ export function Section({ id, title, options, action, children }: { id: string; 
  * Something the shell says about the view: what a link led to (SC2), or that something failed
  * (UX6). Told to a screen reader as it comes: a failure at once, the rest when it is quiet.
  */
-export function Banner({ tone = "info", children, action }: { tone?: "info" | "failure"; children: ComponentChildren; action?: { label: string; onClick: () => void } }) {
+export function Banner({ tone = "info", children, action, oneLine }: { tone?: "info" | "failure"; children: ComponentChildren; action?: { label: string; onClick: () => void }; oneLine?: boolean }) {
   useEffect(() => {
     if (tone !== "failure") return;
     failureBanners.value++;
@@ -323,7 +476,7 @@ export function Banner({ tone = "info", children, action }: { tone?: "info" | "f
     };
   }, [tone]);
   return (
-    <div class={`banner ${tone}`} role={tone === "failure" ? "alert" : "status"}>
+    <div class={`banner ${tone}${oneLine ? " one-line" : ""}`} role={tone === "failure" ? "alert" : "status"}>
       {tone === "failure" ? <AlertIcon /> : <InfoIcon />}
       <span class="banner-text">{children}</span>
       {action ? (
@@ -440,6 +593,16 @@ export function AlertIcon({ small }: { small?: boolean } = {}) {
     <svg class={small ? "icon small" : "icon"} viewBox="0 0 24 24" aria-hidden="true">
       <path d="M12 3.5 21.5 20h-19z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" />
       <path d="M12 10v4.5M12 17.25v.25" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+    </svg>
+  );
+}
+
+/** MK3: More, an ellipsis in a circle. */
+export function MoreIcon() {
+  return (
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.75" />
+      <path d="M8 12h.01M12 12h.01M16 12h.01" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" />
     </svg>
   );
 }

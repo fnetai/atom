@@ -14,6 +14,8 @@ export interface AtomSeen {
   path?: string[];
   doc?: Record<string, unknown>;
   updated_at?: string;
+  /** How many times it was changed, as read (W8): what a rename says it expects (MK5). */
+  revision?: number;
 }
 
 export interface App {

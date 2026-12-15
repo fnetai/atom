@@ -41,6 +41,19 @@
   color: var(--ink);
   box-shadow: inset 0 0 0 var(--hairline) var(--line);
 }
+/* MK7: what cannot be undone: the plain button's ground and edge, its word in --danger */
+.button.danger {
+  background: var(--pane);
+  color: var(--danger);
+  box-shadow: inset 0 0 0 var(--hairline) var(--line);
+}
+.button:disabled {
+  opacity: var(--disabled);
+  cursor: default;
+}
+.button[aria-busy="true"] {
+  cursor: progress;
+}
 .button.quiet {
   background: transparent;
   color: var(--accent-ink);
@@ -63,8 +76,9 @@
   top: 0;
   z-index: 2;
   display: grid;
-  /* The title takes what it needs; a way back too long for what is left shows its chevron alone. */
-  grid-template-columns: minmax(var(--touch), 1fr) minmax(0, max-content) minmax(var(--touch), 1fr);
+  /* The title takes what it needs; a way back too long for what is left shows its chevron alone;
+     the controls at the end keep their room, so that they never cover the title (MK12). */
+  grid-template-columns: minmax(var(--touch), 1fr) minmax(0, max-content) minmax(max-content, 1fr);
   align-items: center;
   gap: var(--space-2);
   min-height: calc(var(--touch) + var(--space-2));
@@ -244,7 +258,7 @@
   overflow: hidden;
 }
 .sheet .list.inset {
-  background: var(--ground);
+  background: var(--sheet-group);
 }
 .row-item + .row-item {
   border-top: var(--hairline) solid var(--line);
@@ -260,6 +274,20 @@
   align-items: center;
   gap: var(--space-3);
   text-align: left;
+}
+/* MK8: a row that does something: its word in the accent's ink, or --danger; a field row's height */
+.row.action {
+  min-height: var(--touch);
+  padding-block: var(--space-3);
+  color: var(--accent-ink);
+}
+/* A row shown and not pressable (the folder being moved, MK6) */
+.row[aria-disabled="true"] {
+  color: var(--soft);
+  cursor: default;
+}
+.row.action.danger {
+  color: var(--danger);
 }
 .row.option {
   cursor: pointer;
@@ -305,28 +333,105 @@
 }
 
 /* A dialog over the view */
+/* MK12: a sheet is a modal dialog of the browser's, over all the view; what is seen of the page, above the keyboard */
 .scrim {
   position: fixed;
   inset: 0;
   z-index: 10;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0 0 var(--keyboard, 0px);
+  border: 0;
   background: var(--scrim);
+  color: inherit;
+}
+.scrim[open] {
   display: flex;
   align-items: flex-end;
   justify-content: center;
 }
+.scrim::backdrop {
+  background: transparent;
+}
 .sheet {
   width: 100%;
   max-width: 30rem;
+  max-height: calc(var(--seen-height, 100dvh) - var(--space-5));
   padding: var(--space-5) var(--space-5) max(var(--space-5), env(safe-area-inset-bottom));
   border-radius: var(--radius-large) var(--radius-large) 0 0;
-  background: var(--raised);
+  /* A sheet on the pane, its groups a step above it (MK12) */
+  background: var(--pane);
   box-shadow: var(--shadow);
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
 }
+.sheet .field-input {
+  background: var(--sheet-group);
+}
+/* What is between a sheet's title and its actions scrolls as one, and nothing in it is cut; they stay whole (MK12) */
+.sheet > :not(.sheet-body) {
+  flex: none;
+}
+.sheet-body {
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.sheet-body > * {
+  flex: none;
+}
+/* MK12: where one is (under the title) and the line about the action (above the actions) stay while the body scrolls */
+.sheet-head:empty,
+.sheet-note:empty {
+  display: none;
+}
+/* A sheet one walks in (Move to…): one size, so that its title and action stay under the thumb */
+.sheet.tall {
+  height: calc(var(--seen-height, 100dvh) - var(--space-6));
+}
 @media (min-width: 43.75em) {
-  .scrim {
+  .sheet.tall {
+    height: min(36rem, calc(var(--seen-height, 100dvh) - var(--space-6)));
+  }
+}
+.sheet.tall .sheet-body {
+  flex: 1;
+}
+/* A sheet's title: a name in it on two lines at most (MK13) */
+.sheet-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+/* A sheet's quiet line above its action, its failure, and its words */
+.sheet-line {
+  margin: 0;
+  font-size: var(--text-small);
+  color: var(--soft);
+}
+.sheet-line.failure {
+  color: var(--danger);
+}
+.sheet-words {
+  margin: 0;
+}
+.sheet-body:empty {
+  display: none;
+}
+.sheet-under {
+  margin: calc(-1 * var(--space-3)) 0 0;
+  color: var(--soft);
+}
+@media (min-width: 43.75em) {
+  .scrim[open] {
     align-items: center;
   }
   .sheet {
@@ -351,6 +456,17 @@
   border: var(--hairline) solid var(--line);
   border-radius: var(--radius-small);
   background: var(--pane);
+}
+.field-input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+/* MK4: what is wrong with a field, under it */
+.field-error {
+  font-size: var(--text-small);
+  color: var(--danger);
+}
+.field-error:empty {
+  display: none;
 }
 
 /* Waiting, nothing to show, who signed in */
@@ -386,9 +502,9 @@
 }
 .banner {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--space-2);
-  margin: var(--space-3) var(--space-4) 0;
+  margin: var(--space-3) var(--space-4);
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius);
   color: var(--ink);
@@ -402,6 +518,12 @@
 .banner-text {
   flex: 1;
   min-width: 0;
+}
+/* MK13: a name in a Banner on one line */
+.banner.one-line .banner-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .banner-action {
   flex: none;
@@ -510,6 +632,15 @@
   margin: 0;
   max-width: var(--readable);
   color: var(--soft);
+}
+.empty-said {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+}
+.empty-view > .button {
+  margin-top: var(--space-3);
 }
 
 /* A sheet's title, and its way out at its foot */

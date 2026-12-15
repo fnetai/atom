@@ -514,7 +514,7 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       // The other apps: a sheet titled "Open with", two of one name told apart by scope and version; Cancel closes it.
       expect(await page!.until(`[...document.querySelectorAll(".inspector button")].some(b => b.textContent === "Open with…")`)).toBe(true);
       expect(await page!.press("Open with…")).toBe(true);
-      expect(await page!.until(`document.querySelector(".sheet[aria-label='Open with'] .sheet-title")?.textContent === "Open with"`)).toBe(true);
+      expect(await page!.until(`document.querySelector("dialog[aria-label='Open with'] .sheet-title")?.textContent === "Open with"`)).toBe(true);
       // Its rows an inset group the sheet's ground shows, in the light and the dark.
       for (const value of ["light", "dark"] as const) {
         await scheme(value);
