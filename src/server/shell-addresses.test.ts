@@ -347,32 +347,34 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       expect(await page!.until(about)).toBe(true);
       await page!.evaluate("history.back()");
       expect(await page!.until(below)).toBe(true);
-      // An app on a document: a step at the atom's address; back closes it.
+      // UX13: a document an app opens, pressed in a stack's list, opens in it: a step at the atom's address; back closes it, to the list.
       expect(await page!.until(`[...document.querySelectorAll(".atoms-stack button")].some(b => b.textContent.trim().startsWith("memo"))`)).toBe(true);
       expect(await page!.press("memo")).toBe(true);
-      expect(await page!.until(`location.pathname === "/atoms/${ids.memo}" && document.querySelector(".inspector-name")?.textContent === "memo"`)).toBe(true);
-      await openViewer();
+      await page!.until(`document.querySelector(".app-view") || document.querySelector(".consent-actions")`);
+      if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-actions")`)) expect(await page!.press("Allow")).toBe(true);
+      expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
       expect(await at()).toBe(`/atoms/${ids.memo}`);
-      const closed = `!document.querySelector(".app-view") && document.querySelector(".inspector-name")?.textContent === "memo"`;
       await page!.evaluate("history.back()");
-      expect(await page!.until(closed)).toBe(true);
-      expect(await at()).toBe(`/atoms/${ids.memo}`);
-      // Forward: the app, opened anew. Its band's way back closes it as a step: forward opens it again.
+      expect(await page!.until(below)).toBe(true);
+      expect(await at()).toBe(`/atoms/${ids.year}`);
+      // Forward: the app, opened anew. Its band's way back, named for the list, closes it as a step: forward opens it again.
       await page!.evaluate("history.forward()");
       expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
-      expect(await page!.press("Back to memo")).toBe(true);
-      expect(await page!.until(closed)).toBe(true);
+      expect(await page!.press("Back to 2026")).toBe(true);
+      expect(await page!.until(below)).toBe(true);
       await page!.evaluate("history.forward()");
       expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
       await page!.evaluate("history.back()");
-      expect(await page!.until(closed)).toBe(true);
-      // Its way back, at the top left, goes up a level, as the browser's back would: the history grows by nothing.
+      expect(await page!.until(below)).toBe(true);
+      // A folder's way back, at the top left, goes up a level, as the browser's back would: the history grows by nothing.
+      expect(await page!.press("many")).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms/${ids.many}" && document.querySelector(".main .top-bar-title")?.textContent === "many"`)).toBe(true);
       const length = await page!.evaluate<number>("history.length");
       expect(await page!.press("Back to 2026")).toBe(true);
       expect(await page!.until(`location.pathname === "/atoms/${ids.year}"`)).toBe(true);
       expect(await page!.evaluate<number>("history.length")).toBe(length);
       await page!.evaluate("history.forward()");
-      expect(await page!.until(`location.pathname === "/atoms/${ids.memo}"`)).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms/${ids.many}"`)).toBe(true);
       // It took the step back: 2026's own step is there, and the browser's back from it leaves 2026.
       await page!.evaluate("history.back()");
       expect(await page!.until(`location.pathname === "/atoms/${ids.year}"`)).toBe(true);
@@ -384,7 +386,9 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       await page!.evaluate("window.scrollTo(0, 700)");
       expect(await page!.until("Math.abs(window.scrollY - 700) < 2")).toBe(true);
       expect(await page!.press("item 30")).toBe(true);
-      expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "item 30"`)).toBe(true);
+      await page!.until(`document.querySelector(".app-view") || document.querySelector(".consent-actions")`);
+      if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-actions")`)) expect(await page!.press("Allow")).toBe(true);
+      expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
       await page!.evaluate("history.back()");
       expect(await page!.until(`Math.abs(window.scrollY - 700) < 2 && document.querySelector(".atoms-stack button")`)).toBe(true);
       // And back from the inspector asked over it (ⓘ).

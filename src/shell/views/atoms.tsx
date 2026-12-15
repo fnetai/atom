@@ -1,10 +1,12 @@
 // Atoms: the atoms one may see (UX1), from Atoms' first level (UX9: My Atoms, the other roots,
-// System), or from My Atoms where that is all. On a phone, one atom at a time, as a stack with a
-// way back: a folder's list (empty, it says so), another atom's list where it holds atoms, else
-// its inspector, and the inspector when its ⓘ is pressed (UX11). On a wide screen, the way as
-// columns, as Finder walks a folder, with the inspector of the last atom beside them. A row says
-// what a person reads (UX10), and an atom is called as UX9 says (names.ts).
+// System), or from My Atoms where that is all. Narrower than 1,000 CSS pixels, one atom at a
+// time, as a stack with a way back: a folder's list (empty, it says so), and its inspector when
+// its ⓘ is pressed (UX11); a document opened in its first app when pressed, else at its
+// inspector, with what is inside it a step away (UX13). Wider, the way as columns, as Finder
+// walks a folder, with the inspector of the last atom beside them. A row says what a person
+// reads (UX10), and an atom is called as UX9 says (names.ts).
 
+import { signal } from "@preact/signals";
 import { Fragment, type ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { again, closeStep, go, up } from "../address";
@@ -12,15 +14,16 @@ import { api } from "../api";
 import { levels, mineOnly } from "../first-level";
 import { isFolder } from "../kinds";
 import { MY_ATOMS, nameOf } from "../names";
-import { inspecting, me, notice, openFind, scrollTo, seeking, tries, way, type AtomSeen } from "../state";
+import { openIn } from "../opening";
+import { inspecting, looking, me, place, notice, openFind, scrollTo, seeking, tries, way, type App, type AtomSeen } from "../state";
 import { Banner, Empty, EmptyView, IconButton, InfoIcon, List, Section, TopBar, Waiting } from "../ui/components";
 import { columns, sideBar } from "../ui/layout";
 import { said } from "../words";
 import { AtomRow } from "./atom-row";
-import { Inspector } from "./inspector";
+import { Inspector, type Inside } from "./inspector";
 import "./atoms.css";
 
-type Listed = { atoms: AtomSeen[] } | { failed: string } | null;
+type Listed = { atoms: AtomSeen[]; next: string | null } | { failed: string } | null;
 
 /** The atoms below `parent`, as they come: never another parent's, while its own are asked. Null: none asked (the first level). */
 function useChildren(parent: string | null): Listed {
@@ -31,7 +34,7 @@ function useChildren(parent: string | null): Listed {
     if (parent === null) return;
     let gone = false;
     void api(`/api/v1/atoms/${encodeURIComponent(parent)}/children`).then(answer => {
-      if (!gone) setListed({ of: parent, listed: answer.ok ? { atoms: (answer.data as { atoms: AtomSeen[] }).atoms } : { failed: said(answer.data?.error) } });
+      if (!gone) setListed({ of: parent, listed: answer.ok ? (answer.data as { atoms: AtomSeen[]; next: string | null }) : { failed: said(answer.data?.error) } });
     });
     return () => {
       gone = true;
@@ -42,12 +45,13 @@ function useChildren(parent: string | null): Listed {
 
 /**
  * Chooses `atom` at `depth` of the way: what was after it goes, and its address is gone to
- * (SC1). In a column the focus stays on the row chosen; a stack's view is replaced (UX4).
+ * (SC1). In a column the focus stays on the row chosen; a stack's view is replaced (UX4), and
+ * goes down it (UX18).
  */
 function choose(depth: number, atom: AtomSeen, focus: boolean): void {
   // One's own directory, wherever it is chosen (under System's user.directories too), is My Atoms: its way starts at it.
-  way.value = atom.id === me.value?.directory ? [atom] : [...way.value.slice(0, depth), atom];
-  go({ place: "atoms", id: atom.id }, {}, focus);
+  const next = atom.id === me.value?.directory ? [atom] : [...way.value.slice(0, depth), atom];
+  go({ place: "atoms", id: atom.id }, {}, focus, focus ? "down" : null, window.scrollY, () => (way.value = next));
 }
 
 export function Atoms() {
@@ -203,26 +207,73 @@ function Column({ parent, depth }: { parent: AtomSeen; depth: number }) {
   );
 }
 
-/** A phone: the first level, or one atom at a time, its list or its inspector, with the way back. */
+/**
+ * UX13: a document pressed in a stack's list opens in the first app that opens it (SH12), as a
+ * step of the history at its address; one that no app opens is shown at its inspector.
+ */
+async function press(depth: number, atom: AtomSeen): Promise<void> {
+  unopened.value = null;
+  if (isFolder(atom) || atom.doc === undefined) return choose(depth, atom, true);
+  // The press is answered at once: the row is marked, and shows it waits where the answer is slow (UX5).
+  pressed.value = { id: atom.id, slow: false };
+  // The view the press was made in: where another is shown by the time the apps answer, the press is done with.
+  const at = `${location.pathname} ${(history.state as { pos?: number } | null)?.pos}`;
+  const slow = setTimeout(() => {
+    if (pressed.value?.id === atom.id) pressed.value = { id: atom.id, slow: true };
+  }, 100);
+  try {
+    const found = await api<{ apps: App[] }>(`/api/v1/apps?for=${encodeURIComponent(atom.id)}`);
+    const first = found.ok ? found.data!.apps[0] : undefined;
+    // The way may have changed while the apps were asked: a press elsewhere is the one acted on.
+    if (way.value.length !== depth || pressed.value?.id !== atom.id || place.value !== "atoms" || `${location.pathname} ${(history.state as { pos?: number } | null)?.pos}` !== at) return;
+    const failed = first === undefined ? null : await openIn(first, atom);
+    if (first !== undefined && failed === null) return;
+    // No app opens it, or the app could not: its inspector, saying why where an app could not (UX6).
+    choose(depth, atom, true);
+    if (failed !== null) unopened.value = { id: atom.id, text: failed };
+  } finally {
+    clearTimeout(slow);
+    if (pressed.value?.id === atom.id) pressed.value = null;
+  }
+}
+
+/** The document pressed in a stack's list whose app is being asked for, and whether it is slow to come (UX13). */
+const pressed = signal<{ id: string; slow: boolean } | null>(null);
+/** A document pressed whose app could not open it, and the sentence that says why (UX6). */
+const unopened = signal<{ id: string; text: string } | null>(null);
+
+/** UX13: what is inside a document, from the first page of its list: a count, "or more" where the page says there are more. */
+function insideOf(listed: Listed, open: () => void): Inside | undefined {
+  if (listed === null || !("atoms" in listed)) return undefined;
+  const count = listed.atoms.length;
+  if (count === 0 && listed.next === null) return undefined;
+  const said = count === 0 ? "" : listed.next !== null ? `${count} or more` : count === 1 ? "1 item" : `${count} items`;
+  return { said, open };
+}
+
+/** Narrower than 1,000 CSS pixels: the first level, or one atom at a time, its list or its inspector, with the way back. */
 function Stack() {
   const path = way.value;
   const here = path.at(-1);
   const top = mineOnly.value;
   const listed = useChildren(here?.id ?? null);
-  const holds = listed !== null && "atoms" in listed && listed.atoms.length > 0;
-  // The inspector over a list goes back to that list; else, up a level. My Atoms, where it is all, has no way back.
-  const overList = inspecting.value && here !== undefined && (holds || isFolder(here));
+  const folder = here !== undefined && isFolder(here);
+  // UX11, UX13: a folder is its list, its inspector a step over it; a document is its inspector, the list inside it a step over it.
+  const showInspector = here !== undefined && (folder ? inspecting.value : !looking.value);
+  const stepped = here !== undefined && (inspecting.value || looking.value);
+  const step = history.state as { over?: string } | null;
   const above = path.at(-2);
   const back =
-    here === undefined || (top && path.length === 1)
+    here === undefined || (top && path.length === 1 && !stepped)
       ? undefined
-      : {
-          label: overList ? nameOf(here) : above === undefined ? "Atoms" : nameOf(above),
-          onClick: () => (overList ? closeStep() : up({ place: "atoms", id: above?.id ?? null })),
-        };
-  // UX11: an atom other than a folder with nothing below it is seen by its inspector.
-  const showInspector = here !== undefined && (inspecting.value || (!isFolder(here) && listed !== null && "atoms" in listed && listed.atoms.length === 0));
+      : stepped
+        ? { label: step?.over ?? nameOf(here), onClick: closeStep }
+        : { label: above === undefined ? "Atoms" : nameOf(above), onClick: () => up({ place: "atoms", id: above?.id ?? null }) };
   useScrollKept(listed, showInspector);
+  // What an app could not do is said of the document it was pressed on, and of no other.
+  useEffect(() => {
+    if (unopened.value !== null && unopened.value.id !== here?.id) unopened.value = null;
+  }, [here?.id]);
   const title = here === undefined ? "Atoms" : nameOf(here);
   return (
     <>
@@ -230,8 +281,8 @@ function Stack() {
         title={title}
         back={back}
         actions={
-          here !== undefined && !showInspector ? (
-            <IconButton label={`About ${title}`} onClick={() => go({ place: "atoms", id: here.id }, { about: true })}>
+          folder && !showInspector ? (
+            <IconButton label={`About ${title}`} onClick={() => go({ place: "atoms", id: here!.id }, { about: true })}>
               <InfoIcon />
             </IconButton>
           ) : null
@@ -243,9 +294,12 @@ function Stack() {
         {here === undefined ? (
           <FirstLevel onChoose={atom => choose(0, atom, true)} />
         ) : showInspector ? (
-          <Inspector key={here.id} atom={here} />
+          <>
+            {unopened.value?.id === here.id ? <Banner tone="failure">{unopened.value.text}</Banner> : null}
+            <Inspector key={here.id} atom={here} stacked inside={folder ? undefined : insideOf(listed, () => go({ place: "atoms", id: here.id }, { inside: true }, true, "down"))} />
+          </>
         ) : (
-          <Children listed={listed} label={title} empty={<EmptyOf atom={here} whole />} render={atom => <AtomRow key={atom.id} atom={atom} parent={here} onClick={() => choose(path.length, atom, true)} />} />
+          <Children listed={listed} label={title} empty={<EmptyOf atom={here} whole />} render={atom => <AtomRow key={atom.id} atom={atom} parent={here} state={pressed.value?.id === atom.id ? "on" : undefined} waiting={pressed.value?.id === atom.id && pressed.value.slow} onClick={() => void press(path.length, atom)} />} />
         )}
       </div>
     </>

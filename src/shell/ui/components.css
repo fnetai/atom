@@ -238,6 +238,14 @@
   padding: 0;
   background: var(--pane);
 }
+/* UX12, UX17: an inset group: on a view's ground, and on a sheet, where the sheet is the pane's colour */
+.list.inset {
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.sheet .list.inset {
+  background: var(--ground);
+}
 .row-item + .row-item {
   border-top: var(--hairline) solid var(--line);
 }
@@ -255,6 +263,9 @@
 }
 .row.option {
   cursor: pointer;
+}
+.row .spinner {
+  flex-shrink: 0;
 }
 .row.on {
   background: var(--selected);

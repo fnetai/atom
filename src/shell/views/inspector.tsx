@@ -1,44 +1,109 @@
 // The inspector: what an atom is, its fields, its source, and the apps it opens in (SH12). Its
-// kind first among its fields, Folder or Document with its type's name after it, and when it
-// changed as a row says it (UX10).
+// kind first, Folder or Document, when it changed in full (UX14) and, where Atoms is a stack,
+// what is inside it (UX13); its fields in a person's words, the type last and quiet; the source
+// asked for, and the other apps in a sheet (UX17).
 
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { isFolder } from "../kinds";
 import { nameOf } from "../names";
 import { openIn } from "../opening";
 import type { App, AtomSeen } from "../state";
-import { Banner, Button } from "../ui/components";
-import { saidWhen } from "../when";
+import { Banner, Button, Chevron, List, Row, Sheet } from "../ui/components";
+import { saidDate, saidWhenFully } from "../when";
 import { asWords } from "../wording";
 import "./inspector.css";
 
-export function Inspector({ atom }: { atom: AtomSeen }) {
-  const [tab, setTab] = useState<"Fields" | "Source">("Fields");
+/** UX13: where Atoms is a stack, what is inside a document, in words ("3 items"), and the way to its list. */
+export interface Inside {
+  said: string;
+  open: () => void;
+}
+
+/**
+ * `stacked`: where Atoms is a stack, the top bar names the atom; the heading is drawn only where
+ * the top bar cuts the name, and is kept for readers of the screen either way (UX13).
+ */
+export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: Inside; stacked?: boolean }) {
+  const [source, showSource] = useState(false);
   const [apps, setApps] = useState<App[]>([]);
+  const [choosing, choose] = useState(false);
   const [failure, setFailure] = useState("");
+  const [cut, setCut] = useState(true);
+  const article = useRef<HTMLElement>(null);
   useEffect(() => {
     void api<{ apps: App[] }>(`/api/v1/apps?for=${encodeURIComponent(atom.id)}`).then(found => setApps(found.ok ? found.data!.apps : []));
   }, [atom.id]);
+  // UX17: the source is closed for each atom shown.
+  useEffect(() => showSource(false), [atom.id]);
+  // UX13: whether the top bar cuts the atom's name.
+  useLayoutEffect(() => {
+    if (!stacked) return;
+    const title = document.querySelector<HTMLElement>(".main .top-bar-title");
+    const measure = () => setCut(title === null || title.scrollWidth > title.clientWidth + 0.5);
+    measure();
+    if (title === null) return;
+    const watching = new ResizeObserver(measure);
+    watching.observe(title);
+    return () => watching.disconnect();
+  }, [stacked, atom.id]);
+  // UX14: a value that does not fit beside its name goes under it.
+  useLayoutEffect(() => {
+    const all = article.current;
+    if (all === null) return;
+    // Written, then read, then written: one layout however many fields an atom holds.
+    const place = () => {
+      const rows = [...all.querySelectorAll<HTMLElement>(".field-row")];
+      for (const row of rows) row.classList.remove("under");
+      const under = rows.map(row => {
+        const name = row.querySelector("dt");
+        const value = row.querySelector("dd");
+        return name !== null && value !== null && value.offsetTop > name.offsetTop + 0.5;
+      });
+      rows.forEach((row, i) => under[i] && row.classList.add("under"));
+    };
+    place();
+    const watching = new ResizeObserver(place);
+    watching.observe(all);
+    return () => watching.disconnect();
+  });
   const open = async (app: App) => setFailure((await openIn(app, atom)) ?? "");
   const [first, ...others] = apps;
   const fields = Object.entries(atom.doc ?? {}).filter(([key]) => key !== "name" && key !== "type");
+  // Two apps of one name are told apart by their scope and version.
+  const shared = (app: App) => apps.filter(other => other.name === app.name).length > 1;
   return (
-    <article class="inspector">
-      <header class="inspector-head">
-        <h2 class="inspector-name">{nameOf(atom)}</h2>
-      </header>
+    <article class="inspector" ref={article}>
+      {/* Kept for readers of the screen, it takes no room where it is not drawn. */}
+      {stacked && !cut ? (
+        <h2 class="inspector-name visually-hidden">{nameOf(atom)}</h2>
+      ) : (
+        <header class="inspector-head">
+          <h2 class="inspector-name">{nameOf(atom)}</h2>
+        </header>
+      )}
       <dl class="fields about">
         <div class="field-row">
           <dt>Kind</dt>
-          <dd>
-            {isFolder(atom) ? "Folder" : "Document"}
-          </dd>
+          <dd>{isFolder(atom) ? "Folder" : "Document"}</dd>
         </div>
         {atom.updated_at && !isFolder(atom) ? (
           <div class="field-row">
             <dt>Changed</dt>
-            <dd>{saidWhen(atom.updated_at)}</dd>
+            <dd>{saidWhenFully(atom.updated_at)}</dd>
+          </div>
+        ) : null}
+        {inside ? (
+          <div class="field-row inside">
+            <dt>
+              <button type="button" class="inside-open" onClick={inside.open} aria-describedby="inside-said">
+                Inside
+              </button>
+            </dt>
+            <dd id="inside-said">
+              <span>{inside.said}</span>
+              <Chevron />
+            </dd>
           </div>
         ) : null}
       </dl>
@@ -46,44 +111,52 @@ export function Inspector({ atom }: { atom: AtomSeen }) {
         <div class="inspector-open">
           <Button onClick={() => void open(first)}>{`Open in ${asWords(first.name)}`}</Button>
           {others.length > 0 ? (
-            <select class="open-with" aria-label="Open with" onChange={event => void open(others[Number((event.target as HTMLSelectElement).value)]!)}>
-              <option value="">Open with…</option>
-              {others.map((app, i) => (
-                <option key={app.id} value={String(i)}>
-                  {asWords(app.name)}
-                </option>
-              ))}
-            </select>
+            <Button kind="plain" onClick={() => choose(true)}>
+              Open with…
+            </Button>
           ) : null}
         </div>
       ) : null}
-      {failure ? (
-        <Banner tone="failure">{failure}</Banner>
-      ) : null}
-      <div class="segments" role="tablist" aria-label="Show">
-        {(["Fields", "Source"] as const).map(name => (
-          <button key={name} type="button" role="tab" aria-selected={tab === name} class="segment" onClick={() => setTab(name)}>
-            {name}
-          </button>
-        ))}
-      </div>
-      {tab === "Source" ? (
-        <pre class="source">{JSON.stringify(atom.doc, null, 2)}</pre>
-      ) : (
-        <dl class="fields">
-          {fields.map(([key, value]) => (
-            <div key={key} class="field-row">
-              <dt>{key}</dt>
-              <dd class={typeof value === "object" && value !== null && !plainList(value) ? "inspector-quiet" : undefined}>{shownValue(value)}</dd>
-            </div>
-          ))}
-          {/* UX10: the type, a program's word, last and quiet: the kind above says it in a person's. */}
-          <div class="field-row">
-            <dt>Type</dt>
-            <dd class="inspector-quiet">{atom.type}</dd>
+      {failure ? <Banner tone="failure">{failure}</Banner> : null}
+      <dl class="fields">
+        {fields.map(([key, value]) => (
+          <div key={key} class="field-row">
+            <dt>{asWords(key)}</dt>
+            <dd class={typeof value === "object" && value !== null && !plainList(value) ? "inspector-quiet" : undefined}>{shownValue(value)}</dd>
           </div>
-        </dl>
-      )}
+        ))}
+        {/* UX10: the type, a program's word, last and quiet: the kind above says it in a person's. */}
+        <div class="field-row">
+          <dt>Type</dt>
+          <dd class="inspector-quiet">{atom.type}</dd>
+        </div>
+      </dl>
+      {/* UX17: the source, asked for; an atom listed and not got (W7) has no document, and no source. */}
+      {atom.doc !== undefined ? (
+        <div class="source-part">
+          <Button kind="quiet" expanded={source} onClick={() => showSource(!source)}>
+            {source ? "Hide source" : "Show source"}
+          </Button>
+          {source ? <pre class="source">{JSON.stringify(atom.doc, null, 2)}</pre> : null}
+        </div>
+      ) : null}
+      {choosing ? (
+        <Sheet title="Open with" shown cancel="Cancel" onClose={() => choose(false)}>
+          <List label="Open with" inset>
+            {others.map(app => (
+              <Row
+                key={app.id}
+                title={asWords(app.name)}
+                detail={shared(app) ? `${app.scope} ${app.version}` : undefined}
+                onClick={() => {
+                  choose(false);
+                  void open(app);
+                }}
+              />
+            ))}
+          </List>
+        </Sheet>
+      ) : null}
     </article>
   );
 }
@@ -91,14 +164,27 @@ export function Inspector({ atom }: { atom: AtomSeen }) {
 /** A list of plain values, shown as they are, one after another. */
 const plainList = (value: unknown): value is (string | number | boolean | null)[] => Array.isArray(value) && value.every(each => each === null || typeof each !== "object");
 
-/** A field's value as a person reads it: a list of plain values joined, what holds more said by its size (its Source says it whole). */
-function shownValue(value: unknown): string {
+/** A date, and a date and time, as ISO 8601 writes them. */
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/;
+
+/** One plain value as a person reads it (UX17): Yes and No, a date or a time as UX14 says one, other text as it is. */
+function plain(value: string | number | boolean | null): string {
   if (value === null) return "—";
-  if (plainList(value)) return value.map(each => String(each)).join(", ");
+  if (value === true) return "Yes";
+  if (value === false) return "No";
+  if (typeof value === "string" && DATE.test(value) && !Number.isNaN(Date.parse(value))) return saidDate(value);
+  if (typeof value === "string" && TIME.test(value) && !Number.isNaN(Date.parse(value))) return saidWhenFully(value);
+  return String(value);
+}
+
+/** A field's value as a person reads it: a list of plain values joined, what holds more said by its size (its source says it whole). */
+function shownValue(value: unknown): string {
+  if (plainList(value)) return value.map(plain).join(", ");
   if (Array.isArray(value)) return value.length === 1 ? "1 item" : `${value.length} items`;
-  if (typeof value === "object") {
+  if (value !== null && typeof value === "object") {
     const size = Object.keys(value).length;
     return size === 1 ? "1 field" : `${size} fields`;
   }
-  return String(value);
+  return plain(value as string | number | boolean | null);
 }

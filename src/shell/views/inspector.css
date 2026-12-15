@@ -17,43 +17,20 @@
 .inspector-open .button {
   flex: 1;
 }
-.open-with {
-  min-height: var(--touch);
-  padding: 0 var(--space-3);
-  border: var(--hairline) solid var(--line);
-  border-radius: var(--radius);
-  background: var(--pane);
-}
-.segments {
-  display: flex;
-  padding: var(--space-1);
-  border-radius: var(--radius);
-  background: var(--selected);
-}
-.segment {
-  flex: 1;
-  min-height: var(--touch);
-  border: 0;
-  border-radius: var(--radius-small);
-  background: transparent;
-  font-weight: 500;
-}
-.segment[aria-selected="true"] {
-  background: var(--pane);
-  font-weight: 600;
-  box-shadow: 0 var(--hairline) var(--space-1) var(--scrim);
-}
 .fields {
   margin: 0;
   border-radius: var(--radius);
   background: var(--pane);
 }
 .field-row {
+  position: relative;
   min-height: var(--touch);
   padding: var(--space-3) var(--space-4);
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: var(--space-4);
+  column-gap: var(--space-4);
+  row-gap: var(--space-1);
 }
 .field-row + .field-row {
   border-top: var(--hairline) solid var(--line);
@@ -62,9 +39,55 @@
   color: var(--soft);
 }
 .field-row dd {
-  margin: 0;
+  margin: 0 0 0 auto;
   text-align: right;
   overflow-wrap: anywhere;
+}
+/* UX14: a value that does not fit beside its name goes under it, from the same edge. */
+.field-row.under dd {
+  margin-left: 0;
+  flex-basis: 100%;
+  text-align: left;
+}
+/* UX13: "Inside", the whole row pressed, a chevron at its end. */
+.field-row.inside dt {
+  color: var(--ink);
+}
+.inside-open {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.inside-open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.inside-open:focus-visible {
+  outline: 0;
+}
+.field-row.inside:has(.inside-open:focus-visible) {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+.field-row.inside:active {
+  background: var(--selected);
+}
+.field-row.inside dd {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--soft);
+}
+.source-part {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.source-part .button {
+  align-self: flex-start;
 }
 .source {
   margin: 0;

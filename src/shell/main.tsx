@@ -5,6 +5,7 @@
 
 import { render } from "preact";
 import { follow } from "./address";
+import { pressEnds } from "./motion";
 import { start } from "./session";
 import { Shell } from "./views/shell";
 import "./ui/tokens.css";
@@ -12,4 +13,5 @@ import "./ui/base.css";
 
 render(<Shell />, document.getElementById("atom")!);
 follow();
+pressEnds();
 void start();

@@ -1,14 +1,16 @@
 // SC1 to SC3: the shell's addresses. A view has an address, written into the browser's history
 // as one goes; back, forward, a reload and a link show the view their address says, asked of
-// the API anew. An app open on an atom, and a phone's inspector of an atom with atoms below
-// it, are steps of the history at the atom's address: back closes them. Going up a stack by its
+// the API anew. An app open on an atom, the inspector of a folder where Atoms is a stack, and
+// the list inside a document there (UX13), are steps of the history at the atom's address:
+// back closes them. Going up a stack by its
 // way back takes the step the browser's back would, and never adds one.
 
 import { api } from "./api";
 import { firstLevel, levels, mineOnly } from "./first-level";
 import { nameOf } from "./names";
+import { drop, move, settle, type Move } from "./motion";
 import { reopen } from "./opening";
-import { asking, chosenApp, finding, inspecting, me, notice, opened, place, scrollTo, seeking, site, tries, way, type AtomSeen } from "./state";
+import { asking, chosenApp, finding, inspecting, looking, me, notice, opened, place, scrollTo, seeking, site, tries, way, type AtomSeen } from "./state";
 import { LINK_GONE, said } from "./words";
 
 /** A view an address says. */
@@ -16,14 +18,22 @@ export type View = { place: "home" } | { place: "you" } | { place: "atoms"; id: 
 
 /** What a step of the history holds beside its address. */
 export interface Step {
-  /** A phone shows the atom's inspector. */
+  /** Where Atoms is a stack, the atom's inspector is shown over its own view. */
   about?: boolean;
+  /** Where Atoms is a stack, the list inside a document is shown (UX13). */
+  inside?: boolean;
+  /** What the inspector was opened over, said by its way back: an app's name (UX13). */
+  over?: string;
   /** The atom is open in this app (its id). */
   app?: string;
   /** The address of the step this one was gone to from, by the shell. */
   from?: string;
   /** Where the page was scrolled when it was left (UX5). */
   scroll?: number;
+  /** How far into the history this step is: back is to a smaller one, forward to a larger (UX18). */
+  pos?: number;
+  /** This step was come to by going down a stack: back from it slides up, forward to it down (UX18). */
+  down?: boolean;
 }
 
 /** The view an address says; null where it says none (SC1). An address says ids, never names. */
@@ -58,23 +68,49 @@ export function here(): View {
 }
 
 const stepOf = (state: unknown): Step => (state !== null && typeof state === "object" ? (state as Step) : {});
-const same = (a: Step, b: Step) => (a.about === true) === (b.about === true) && a.app === b.app;
+const same = (a: Step, b: Step) => (a.about === true) === (b.about === true) && (a.inside === true) === (b.inside === true) && a.app === b.app;
+/** How far into the history the step shown is (UX18). */
+let position = 0;
+/** The step shown: how far into the history, and whether it was come to by going down a stack. */
+let current: Step = {};
+
+/**
+ * UX18: back from a step come to by going down a stack slides up, and forward to one slides
+ * down; any other back or forward (a place, an app, an ⓘ, an atom opened from ⌘K) is at once.
+ */
+function moveOf(to: Step): Move | null {
+  if (current.pos === undefined || to.pos === undefined || to.pos === current.pos) return null;
+  if (to.pos < current.pos) return current.down === true ? "up" : null;
+  return to.down === true ? "down" : null;
+}
+
+/** Whether a step is over the view its address says: back closes it. */
+const stepped = (step: Step) => step.about === true || step.inside === true || step.app !== undefined;
 
 /**
  * Goes to a view: its address is written into the history, unless it is the one shown now.
  * `focus` false keeps the focus where it is: a row chosen in a column stays the focus (UX4).
+ * `direction`: a move down or up a stack (UX18). `scroll`: where the view left was scrolled,
+ * kept for the way back to it (UX5). `before`: what changes with the view, made inside the move,
+ * so that what slides away is the view as it was before the press (UX18).
  */
-export function go(view: View, step: Step = {}, focus = true): void {
+export function go(view: View, step: Step = {}, focus = true, direction: Move | null = null, scroll = window.scrollY, before?: () => void): void {
+  // A change not drawn yet is made at the address it was for, before the address changes.
+  settle();
   const address = addressOf(view);
   const now = stepOf(history.state);
   if (address === location.pathname && same(now, step)) {
     history.replaceState({ ...now, ...step }, "", address);
   } else {
     // Where this step was scrolled, kept for the way back to it (UX5).
-    history.replaceState({ ...now, scroll: window.scrollY }, "", location.pathname);
-    history.pushState({ ...step, from: location.pathname }, "", address);
+    history.replaceState({ ...now, scroll }, "", location.pathname);
+    history.pushState({ ...step, from: location.pathname, pos: ++position, ...(direction === "down" ? { down: true } : {}) }, "", address);
   }
-  void show(view, step, focus);
+  current = stepOf(history.state);
+  move(direction, () => {
+    before?.();
+    return show(view, step, focus);
+  });
 }
 
 /**
@@ -82,20 +118,22 @@ export function go(view: View, step: Step = {}, focus = true): void {
  * browser's back and the shell's agree; else the step shown now becomes that view.
  */
 export function up(view: View): void {
+  settle();
   const address = addressOf(view);
   const now = stepOf(history.state);
-  if (now.from === address && now.about !== true && now.app === undefined) {
+  if (now.from === address && !stepped(now)) {
     history.back();
     return;
   }
-  history.replaceState({}, "", address);
-  void show(view, {});
+  history.replaceState({ pos: position }, "", address);
+  current = stepOf(history.state);
+  move(view.place === "atoms" ? "up" : null, () => show(view, {}));
 }
 
 /** Goes back a step where this one is of the history, else to the view with no such step. */
 export function closeStep(): void {
-  const step = stepOf(history.state);
-  if (step.about === true || step.app !== undefined) history.back();
+  settle();
+  if (stepped(stepOf(history.state))) history.back();
   else void show(here(), {});
 }
 
@@ -118,11 +156,12 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
   if (view?.place !== "home") chosenApp.value = null;
   if (step.app === undefined || opened.value?.app.id !== step.app) opened.value = null;
   if (view === null) {
-    history.replaceState(null, "", "/");
+    history.replaceState({ pos: position }, "", "/");
     view = { place: "home" };
   }
   place.value = view.place;
   inspecting.value = step.about === true;
+  looking.value = step.inside === true;
   scrollTo.value = step.scroll ?? 0;
   if (view.place === "sites") {
     if (addressOf(view) !== location.pathname) history.replaceState(history.state, "", addressOf(view));
@@ -138,7 +177,7 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
       seeking.value = false;
       if (found === "unreachable" || found === null) {
         site.value = null;
-        if (found === null) history.replaceState(null, "", "/sites");
+        if (found === null) history.replaceState({ pos: position }, "", "/sites");
         notice.value = found === null ? { text: LINK_GONE, tone: "info" } : { text: said("network.failed"), tone: "failure" };
         shown(first);
         return;
@@ -189,7 +228,8 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
       // The first level, saying so: where it is My Atoms alone, what is in it (UX9).
       way.value = found === null && mineOnly.value ? [levels.value!.mine!] : [];
       inspecting.value = false;
-      if (found === null) history.replaceState(null, "", "/atoms");
+      looking.value = false;
+      if (found === null) history.replaceState({ pos: position }, "", "/atoms");
       notice.value = found === null ? { text: LINK_GONE, tone: "info" } : { text: said("network.failed"), tone: "failure" };
       shown(first);
       return;
@@ -251,8 +291,23 @@ export const again = (): Promise<void> => {
 export function follow(): void {
   // The shell puts a list back where it was once its atoms are there again (UX5).
   history.scrollRestoration = "manual";
+  // UX18: where this page's history starts counting.
+  const first = stepOf(history.state);
+  if (first.pos === undefined) history.replaceState({ ...first, pos: 0 }, "", location.pathname + location.search + location.hash);
+  position = first.pos ?? 0;
+  current = stepOf(history.state);
   window.addEventListener("popstate", event => {
-    if (me.value !== null) void show(viewOf(location.pathname), stepOf(event.state));
+    // A change a slide has not drawn yet was for the address left: this one's view is drawn instead.
+    drop();
+    const step = stepOf(event.state);
+    position = step.pos ?? position;
+    // A way back the browser drew itself (a swipe) is not drawn again (UX18).
+    const drawn = (event as PopStateEvent & { hasUAVisualTransition?: boolean }).hasUAVisualTransition === true;
+    const direction = drawn ? null : moveOf(step);
+    current = step;
+    if (me.value === null) return;
+    const view = viewOf(location.pathname);
+    move(direction, () => show(view, step));
   });
 }
 

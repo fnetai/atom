@@ -77,6 +77,8 @@
 
   /* Motion (UX4: none where less is asked) */
   --quick: 160ms;
+  /* UX18: going down or up a stack */
+  --push: 300ms;
   --ease: cubic-bezier(0.2, 0, 0, 1);
   --spin: 800ms;
 }
@@ -118,6 +120,7 @@
 @media (prefers-reduced-motion: reduce) {
   :root {
     --quick: 0ms;
+    --push: 0ms;
   }
 }
 

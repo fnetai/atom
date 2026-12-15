@@ -1,0 +1,69 @@
+/*
+ * UX18: going down a stack slides the new view in from the trailing edge, going up from the
+ * leading edge, in the time of --push. The top bar fades from one to the other; the tab bar and
+ * the side bar do not move. Named only while a move is under way: a name is the page's alone.
+ */
+:root[data-move] .main .top-bar {
+  view-transition-name: top-bar;
+}
+:root[data-move] .tab-bar {
+  view-transition-name: tab-bar;
+}
+:root[data-move] .side-bar {
+  view-transition-name: side-bar;
+}
+/* A press during a slide reaches what it pressed: the pictures of the slide take no press. */
+::view-transition {
+  pointer-events: none;
+}
+::view-transition-group(*),
+::view-transition-old(*),
+::view-transition-new(*) {
+  animation-duration: var(--push);
+  animation-timing-function: var(--ease);
+}
+::view-transition-group(tab-bar),
+::view-transition-group(side-bar),
+::view-transition-new(tab-bar),
+::view-transition-new(side-bar) {
+  animation: none;
+}
+::view-transition-old(tab-bar),
+::view-transition-old(side-bar) {
+  display: none;
+}
+:root[data-move="down"]::view-transition-new(root) {
+  animation-name: move-from-trailing;
+}
+:root[data-move="down"]::view-transition-old(root) {
+  animation-name: move-to-leading;
+}
+:root[data-move="up"]::view-transition-new(root) {
+  animation-name: move-from-leading;
+}
+:root[data-move="up"]::view-transition-old(root) {
+  z-index: 1;
+  animation-name: move-to-trailing;
+}
+@keyframes move-from-trailing {
+  from {
+    transform: translateX(100%);
+  }
+}
+@keyframes move-to-leading {
+  to {
+    transform: translateX(-30%);
+    opacity: 0.6;
+  }
+}
+@keyframes move-from-leading {
+  from {
+    transform: translateX(-30%);
+    opacity: 0.6;
+  }
+}
+@keyframes move-to-trailing {
+  to {
+    transform: translateX(100%);
+  }
+}

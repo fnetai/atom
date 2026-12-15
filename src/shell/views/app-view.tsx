@@ -1,15 +1,18 @@
 // SH8, SH11, SH17: the app in a frame of no origin, under a band that says whose it is, with
-// the way back (UX1); the props go once, over the frame page's own port.
+// the way back (UX1); the props go once, over the frame page's own port. Where Atoms is a
+// stack, the band's ⓘ shows the atom's inspector as a step of the history (UX13).
 
 import { useEffect, useRef } from "preact/hooks";
-import { closeStep } from "../address";
+import { closeStep, go } from "../address";
+import { nameOf } from "../names";
 import { openFind, type Opened } from "../state";
-import { TopBar } from "../ui/components";
+import { IconButton, InfoIcon, TopBar } from "../ui/components";
+import { columns } from "../ui/layout";
 import { asWords } from "../wording";
 import "./app-view.css";
 
 export function AppView({ opened: open }: { opened: Opened }) {
-  const { app, atom, frame, token } = open;
+  const { app, atom, frame, token, back } = open;
   const iframe = useRef<HTMLIFrameElement>(null);
   useEffect(() => {
     const ready = (event: MessageEvent) => {
@@ -35,7 +38,14 @@ export function AppView({ opened: open }: { opened: Opened }) {
             {asWords(app.name)}
           </span>
         }
-        back={{ label: atom.name, onClick: closeStep }}
+        back={{ label: back, onClick: closeStep }}
+        actions={
+          columns.value ? null : (
+            <IconButton label={`About ${nameOf(atom)}`} onClick={() => go({ place: "atoms", id: atom.id }, { about: true, over: asWords(app.name) })}>
+              <InfoIcon />
+            </IconButton>
+          )
+        }
         search={openFind}
       />
       <p class="band-note">{`${app.scope} ${app.version} · in “${atom.name}” · Atom never asks you to sign in inside an app`}</p>

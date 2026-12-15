@@ -762,8 +762,9 @@ Open the try Atom's address in a browser (`http://localhost:4280/`): the shell a
 sign in; the name is `dev@atom.test` and the password is in the file `password` of the try
 folder. Home shows the apps there are; Atoms walks the tree, in columns on a wide screen and as a
 stack on a phone, and the inspector
-shows the atom chosen, its fields and its source. An atom of a type an app opens has "Open
-in" there (`contract/the-shell-and-its-apps.md`).
+shows the atom chosen and its fields, and its source when "Show source" is pressed. An atom of
+a type an app opens has "Open in" there (`contract/the-shell-and-its-apps.md`); on a phone, a
+document pressed in a list opens straight in its first app.
 
 An app is a version whose doc says `app`, let open atoms by an administrator. After "Trying
 a flow", with its variables set (`$O`, `$T`, `$J`, and `$ATOM` the try folder), a small app

@@ -28,6 +28,8 @@ export interface App {
 export interface Opened {
   app: App;
   atom: AtomSeen;
+  /** What the band's way back goes to, by name: the list the atom was pressed in (UX13), else the atom. */
+  back: string;
   frame: string;
   token: string;
 }
@@ -48,6 +50,8 @@ export const way = signal<AtomSeen[]>([]);
 export const site = signal<AtomSeen | null>(null);
 /** On a phone, whether the last atom of the way is shown as its inspector rather than its children. */
 export const inspecting = signal(false);
+/** Where Atoms is a stack, whether the list inside a document is shown rather than its inspector (UX13). */
+export const looking = signal(false);
 /** Atoms is finding the way to an atom an address names (SC2). */
 export const seeking = signal(false);
 /** What a view says of the address it was opened at: a link to what is not there (SC2), or that Atom could not be reached. */
@@ -90,6 +94,7 @@ export function forget(): void {
   way.value = [];
   site.value = null;
   inspecting.value = false;
+  looking.value = false;
   opened.value = null;
   asking.value = null;
   apps.value = null;
