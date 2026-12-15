@@ -656,20 +656,33 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       }
     })()`);
     await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-actions'))`), Boolean, 4000, "consent actions shown");
-    // Attach capture listener before clicking Allow so we wait for the iframe's initial load to finish before counting reloads.
+    // Attach listeners before clicking Allow so we ignore the initial about:blank load (AppView sets iframe.src in an effect)
+    // and wait until the actual frame page has both loaded and sent its ready handshake before counting reloads.
     await p.evaluate(`(() => {
       window.__iframeLoads = 0;
+      window.__iframeFrameLoads = 0;
+      window.__iframeReady = false;
       if (window.__iframeLoadListener) document.removeEventListener('load', window.__iframeLoadListener, true);
-      window.__iframeLoadListener = ev => { if (ev.target?.matches?.('iframe.app-frame')) window.__iframeLoads++; };
+      if (window.__iframeMsgListener) window.removeEventListener('message', window.__iframeMsgListener);
+      window.__iframeLoadListener = ev => {
+        if (!ev.target?.matches?.('iframe.app-frame')) return;
+        window.__iframeLoads++;
+        if (ev.target.src && !ev.target.src.startsWith('about:')) window.__iframeFrameLoads++;
+      };
+      window.__iframeMsgListener = ev => {
+        if (ev.origin === 'null' && ev.data?.atom === 'frame') window.__iframeReady = true;
+      };
       document.addEventListener('load', window.__iframeLoadListener, true);
+      window.addEventListener('message', window.__iframeMsgListener);
     })()`);
     await p.evaluate(`([...document.querySelectorAll('.consent-actions button')].find(b => b.textContent === "Allow"))?.click()`);
     await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame'))`), Boolean, 5000, "app frame open");
-    await waitFor(() => p.evaluate<number>(`window.__iframeLoads`), n => n >= 1, 5000, "app frame initial load finished");
+    await waitFor(() => p.evaluate<boolean>(`window.__iframeFrameLoads >= 1 && window.__iframeReady`), Boolean, 5000, "app frame page loaded and ready");
 
-    // Reset counter and snapshot the iframe element now that initial load is complete.
+    // Reset counters and snapshot the iframe element now that initial frame load and handshake are complete.
     await p.evaluate(`(() => {
       window.__iframeLoads = 0;
+      window.__iframeReady = false;
       window.__iframeEl = document.querySelector('iframe.app-frame');
     })()`);
 
@@ -680,6 +693,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     expect(await p.evaluate<string>(`document.querySelector('iframe.app-frame')?.getAttribute('title') ?? ""`)).toBe("Sheet app: app-doc-3");
     expect(await p.evaluate<boolean>(`document.querySelector('iframe.app-frame') === window.__iframeEl`)).toBe(true);
     expect(await p.evaluate<number>(`window.__iframeLoads`)).toBe(0);
+    expect(await p.evaluate<boolean>(`window.__iframeReady`)).toBe(false);
 
     // 5. Revoke app while open -> disposes & closes frame, returns to `/atoms/<doc>` with polite notice, no app step in Back history!
     expect((await adminAsk("PUT", "/api/v1/registry/@live/sheet-app/1.0.0/app", { app: false })).status).toBe(200);
