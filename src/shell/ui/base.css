@@ -27,6 +27,10 @@ textarea {
 button {
   cursor: pointer;
 }
+/* What a view hides is not drawn, whatever display a component gives it (UX4). */
+[hidden] {
+  display: none !important;
+}
 ::placeholder {
   color: var(--soft);
   opacity: 1;

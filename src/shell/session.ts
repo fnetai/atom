@@ -4,7 +4,7 @@ import { showAddress } from "./address";
 import { api, keepGuard } from "./api";
 import { levels } from "./first-level";
 import { forgetNames } from "./names";
-import { forget as forgetState, me } from "./state";
+import { forget as forgetState, me, told } from "./state";
 
 /** Forgets all of who was signed in, what was asked for them among it. */
 function forget(): void {
@@ -20,6 +20,7 @@ function forget(): void {
  */
 export async function start(): Promise<void> {
   const answer = await api("/api/v1/me");
+  told.value = true;
   if (!answer.ok || answer.data.guest) {
     forget();
     return;

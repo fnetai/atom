@@ -247,6 +247,27 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
     expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "notes" && !document.querySelector(".banner")`)).toBe(true);
   }, 30_000);
 
+  test("UX4 UX5 the way to sign in shows no field it hides; who is signed in, on a slow network, is never shown the way to sign in while Atom is asked", async () => {
+    await page!.go(origin);
+    await as("guest");
+    await page!.go(origin);
+    expect(await page!.until(`document.querySelector(".sign-in")`)).toBe(true);
+    // The second step's field is not drawn until a second step is asked (A21).
+    expect(await page!.evaluate<string[]>(`[...document.querySelectorAll(".sign-in input")].filter(i => i.getClientRects().length > 0).map(i => i.name)`)).toEqual(["name", "password"]);
+    // Signed in, each answer 1.5 s away: the page is ground, then waiting, then Home; never the way to sign in.
+    await as("root");
+    await page!.send("Network.enable");
+    await page!.send("Network.emulateNetworkConditions", { offline: false, latency: 1500, downloadThroughput: -1, uploadThroughput: -1 });
+    try {
+      await page!.go(`${origin}/`);
+      const seen = await page!.evaluate<boolean>(`new Promise(done => { let sign = false; const look = () => { if (document.querySelector(".sign-in")) sign = true; if (document.querySelector(".home")) return done(sign); requestAnimationFrame(look); }; look(); setTimeout(() => done(sign), 8000); })`);
+      expect(seen).toBe(false);
+      expect(await page!.until(`document.querySelector(".home")`)).toBe(true);
+    } finally {
+      await page!.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    }
+  }, 30_000);
+
   test("SC3 signing out shows the way to sign in at /, and keeps nothing of the view before for who signs in next", async () => {
     await as("root");
     await page!.go(`${origin}/atoms/${ids.notes}`);

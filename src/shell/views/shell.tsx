@@ -6,8 +6,8 @@ import { useLayoutEffect } from "preact/hooks";
 import mark from "../../../assets/atom-mark.svg";
 import { go as goTo } from "../address";
 import { signOut, start } from "../session";
-import { asking, chosenApp, finding, me, opened, openFind, place, type PlaceId } from "../state";
-import { Avatar, AtomsIcon, Button, HomeIcon, PersonIcon, SideBar, SitesIcon, TabBar, type Place } from "../ui/components";
+import { asking, chosenApp, finding, me, opened, openFind, place, told, type PlaceId } from "../state";
+import { Avatar, AtomsIcon, Button, HomeIcon, PersonIcon, SideBar, SitesIcon, TabBar, Waiting, type Place } from "../ui/components";
 import { sideBar } from "../ui/layout";
 import { AppView } from "./app-view";
 import { Atoms } from "./atoms";
@@ -41,6 +41,8 @@ export function Shell() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [signedIn]);
+  // UX5: until Atom has said who is signed in, neither the way to sign in nor a view; waiting, after 100 ms.
+  if (!told.value) return <Waiting />;
   if (me.value === null) return <SignIn signedIn={start} />;
   const wide = sideBar.value;
   const shortcut = isMac() ? "⌘K" : "Ctrl K";
