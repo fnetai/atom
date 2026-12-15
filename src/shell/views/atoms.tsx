@@ -9,14 +9,15 @@
 import { signal } from "@preact/signals";
 import { Fragment, type ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { again, closeStep, go, up } from "../address";
+import { again, closeStep, go, leaveEmptyDocumentList, up } from "../address";
 import { api } from "../api";
 import { levels, mineOnly } from "../first-level";
 import { isFolder } from "../kinds";
+import { focusViewTitle, onLiveNotice, scheduleRefresh, useListFocus } from "../live";
 import { MY_ATOMS, nameOf } from "../names";
 import { openIn } from "../opening";
 import { inspecting, looking, me, place, notice, openFind, scrollTo, seeking, tries, way, type App, type AtomSeen } from "../state";
-import { Banner, Empty, EmptyView, IconButton, InfoIcon, List, Section, TopBar, Waiting } from "../ui/components";
+import { Banner, Empty, EmptyView, IconButton, InfoIcon, List, LiveBanner, Section, TopBar, Waiting } from "../ui/components";
 import { columns, sideBar } from "../ui/layout";
 import { said } from "../words";
 import { AtomRow } from "./atom-row";
@@ -36,11 +37,37 @@ function useChildren(parent: string | null): Listed {
     void api(`/api/v1/atoms/${encodeURIComponent(parent)}/children`).then(answer => {
       if (!gone) setListed({ of: parent, listed: answer.ok ? (answer.data as { atoms: AtomSeen[]; next: string | null }) : { failed: said(answer.data?.error) } });
     });
+    // LV6: quietly refresh in place on live notices (never flashing Waiting or wiping on failure).
+    const unsub = onLiveNotice(ev => {
+      if (ev.kind !== "reset" && !(ev.atoms?.includes(parent) ?? false)) return;
+      scheduleRefresh(`children:${parent}`, async () => {
+        if (gone) return;
+        const answer = await api<{ atoms: AtomSeen[]; next: string | null }>(`/api/v1/atoms/${encodeURIComponent(parent)}/children`, { passive: true });
+        if (gone || !answer.ok || answer.data === null) return;
+        setListed(prev => (prev.of === parent ? { of: parent, listed: answer.data! } : prev));
+      });
+    });
     return () => {
       gone = true;
+      unsub();
     };
   }, [parent, attempt]);
   return listed.of === parent ? listed.listed : null;
+}
+
+/**
+ * LV6: focuses the chosen row in the preceding column when an empty or unmounted column loses focus,
+ * else the view title. Resolves by column index so it still works when a document's last child
+ * unmounts its own `<div class="column">` (UX11).
+ */
+function focusPreviousColumn(colEl: HTMLElement | null, depth: number): void {
+  const prev =
+    (colEl?.previousElementSibling as HTMLElement | null) ??
+    document.querySelectorAll<HTMLElement>(".columns .column")[(mineOnly.value ? 0 : 1) + depth - 2] ??
+    null;
+  const chosen = prev?.querySelector<HTMLElement>(".row.focus, .row.on, [aria-current='true']");
+  if (chosen) chosen.focus({ preventScroll: true });
+  else focusViewTitle();
 }
 
 /**
@@ -90,7 +117,10 @@ function useScrollKept(listed: Listed, shown: unknown): void {
  * the roots of the seed; a group with nothing in it is not drawn; with nothing at all, it says so.
  */
 function FirstLevel({ chosen, onChoose }: { chosen?: AtomSeen; onChoose: (atom: AtomSeen) => void }) {
+  const ref = useRef<HTMLDivElement>(null);
   const at = levels.value;
+  const allIds = at === null ? [] : [...(at.mine ? [at.mine.id] : []), ...at.others.map(a => a.id), ...at.system.map(a => a.id)];
+  useListFocus(ref, allIds, focusViewTitle);
   if (at === null) return <Waiting />;
   if (at.mine === null && at.others.length === 0 && at.system.length === 0)
     return (
@@ -100,7 +130,7 @@ function FirstLevel({ chosen, onChoose }: { chosen?: AtomSeen; onChoose: (atom: 
     );
   const row = (atom: AtomSeen) => <AtomRow key={atom.id} atom={atom} state={chosen?.id === atom.id ? (way.value.length === 1 ? "focus" : "on") : undefined} onClick={() => onChoose(atom)} />;
   return (
-    <div class="first-level">
+    <div class="first-level" ref={ref}>
       {at.mine ? <List label={MY_ATOMS}>{[row(at.mine)]}</List> : null}
       {at.others.length > 0 ? <List label="Other atoms">{at.others.map(row)}</List> : null}
       {at.system.length > 0 ? (
@@ -163,16 +193,17 @@ function Columns() {
   const path = way.value;
   const last = path.at(-1);
   const top = mineOnly.value;
-  // UX1: the column of the atom chosen is in view, however deep its way.
+  // UX1, LV7: the column of the atom chosen is in view, however deep its way (including after a live move deeper).
   const columnsRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const all = columnsRef.current?.querySelectorAll<HTMLElement>(".column");
     all?.[all.length - 1]?.scrollIntoView({ inline: "end", block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
-  }, [last?.id]);
+  }, [last?.id, path.length]);
   return (
     <>
       <TopBar title={<Crumbs path={path} />} />
       <Notice />
+      <LiveBanner />
       <div class="atoms-columns">
         <div class="columns" ref={columnsRef}>
           {top ? null : (
@@ -193,7 +224,10 @@ function Columns() {
 }
 
 function Column({ parent, depth }: { parent: AtomSeen; depth: number }) {
+  const colRef = useRef<HTMLDivElement>(null);
   const listed = useChildren(parent.id);
+  const childIds = listed !== null && "atoms" in listed ? listed.atoms.map(a => a.id) : [];
+  useListFocus(colRef, childIds, () => focusPreviousColumn(colRef.current, depth));
   const chosen = way.value[depth];
   const last = depth === way.value.length - 1;
   // UX11: an atom other than a folder, chosen last with nothing below it, is the inspector beside: no column.
@@ -201,7 +235,7 @@ function Column({ parent, depth }: { parent: AtomSeen; depth: number }) {
   // UX15: My Atoms shown alone, and empty, is drawn across the columns.
   const whole = mineOnly.value && depth === 1 && way.value.length === 1 && listed !== null && "atoms" in listed && listed.atoms.length === 0;
   return (
-    <div class={whole ? "column whole" : "column"}>
+    <div class={whole ? "column whole" : "column"} ref={colRef}>
       <Children listed={listed} label={nameOf(parent)} empty={<EmptyOf atom={parent} whole={whole} />} render={atom => <AtomRow key={atom.id} atom={atom} parent={parent} state={chosen?.id === atom.id ? (last ? "focus" : "on") : undefined} onClick={() => choose(depth, atom, false)} />} />
     </div>
   );
@@ -253,6 +287,7 @@ function insideOf(listed: Listed, open: () => void): Inside | undefined {
 
 /** Narrower than 1,000 CSS pixels: the first level, or one atom at a time, its list or its inspector, with the way back. */
 function Stack() {
+  const stackRef = useRef<HTMLDivElement>(null);
   const path = way.value;
   const here = path.at(-1);
   const top = mineOnly.value;
@@ -260,6 +295,14 @@ function Stack() {
   const folder = here !== undefined && isFolder(here);
   // UX11, UX13: a folder is its list, its inspector a step over it; a document is its inspector, the list inside it a step over it.
   const showInspector = here !== undefined && (folder ? inspecting.value : !looking.value);
+  const childIds = here !== undefined && !showInspector && listed !== null && "atoms" in listed ? listed.atoms.map(a => a.id) : [];
+  useListFocus(stackRef, childIds, focusViewTitle);
+  // LV7: if a document's `{ inside: true }` list loses its last child, transition calmly to its inspector.
+  useEffect(() => {
+    if (here !== undefined && !folder && looking.value && listed !== null && "atoms" in listed && listed.atoms.length === 0 && listed.next === null) {
+      leaveEmptyDocumentList(here);
+    }
+  }, [here?.id, folder, looking.value, listed]);
   const stepped = here !== undefined && (inspecting.value || looking.value);
   const step = history.state as { over?: string } | null;
   const above = path.at(-2);
@@ -290,7 +333,8 @@ function Stack() {
         search={sideBar.value ? undefined : openFind}
       />
       <Notice />
-      <div class="atoms-stack">
+      <LiveBanner />
+      <div class="atoms-stack" ref={stackRef}>
         {here === undefined ? (
           <FirstLevel onChoose={atom => choose(0, atom, true)} />
         ) : showInspector ? (

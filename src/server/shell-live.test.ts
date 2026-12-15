@@ -1,0 +1,900 @@
+// LV6, LV7, LV8 (the-live-updates.md): the shell's WebSocket live-updates client in headless
+// Chrome with real password sign-in sessions (no synthetic askedBy). Verifies quiet in-place
+// updates, X-Atom-Passive: 1 session `used` preservation, focus recovery, Inspector source/selection
+// preservation, ⌘K freeze, coalescing, Home/Atoms/Sites/AppView/Consent live behavior, history
+// cleanup on removal/revocation, 4401 & 1006+401 sign-out, reconnect catch-up, 30 s hidden-tab
+// pause, and the 30 s calm paused banner. In CI Chrome must exist; elsewhere skipped if absent.
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import type { Id } from "../../contract/model";
+import { Coalescer } from "../shell/coalesce";
+import { appGone, LIVE_PAUSED, SAID, VIEW_GONE } from "../shell/words";
+import { archive } from "./registry/files/testing";
+import type { Log } from "./serve";
+import { readSettings } from "./settings";
+import { start, type Started } from "./start";
+import { chromeOf, openChrome, type Page } from "./testing/chrome";
+
+const chrome = chromeOf();
+if (chrome === null && process.env.CI) throw new Error("LV6: CI has no Chrome to check live updates with");
+
+const lines: string[] = [];
+const log: Log = { info: line => lines.push(line), error: line => lines.push(line) };
+const ADMIN = { name: "admin@atom.test", password: "the administrator's own password" };
+const ALICE = { name: "alice@atom.test", password: "alice's own live updates password" };
+const ENTRY = "dist/app/esm/index.js";
+const MODULE = `export function createApp({ container }) {
+  return {
+    run(props) {
+      window.__appRuns = (window.__appRuns || 0) + 1;
+      container.textContent = "app:" + props.atom.id + ":runs=" + window.__appRuns;
+      return { dispose() { window.__appDisposed = true; } };
+    },
+  };
+}\n`;
+
+let atom: Started | undefined;
+let page: Page | undefined;
+let origin: string;
+let adminCookie = "";
+let adminGuard = "";
+let adminId: Id;
+let aliceId: Id;
+let aliceDir: Id;
+let rootDir: Id;
+
+async function waitFor<T>(fn: () => Promise<T>, pred: (v: T) => boolean, ms = 6000, label = "condition"): Promise<T> {
+  const deadline = Date.now() + ms;
+  let last: T;
+  for (;;) {
+    last = await fn();
+    if (pred(last)) return last;
+    if (Date.now() >= deadline) throw new Error(`Timed out waiting for ${label}; last=${JSON.stringify(last)}`);
+    await Bun.sleep(40);
+  }
+}
+
+async function adminAsk(method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> {
+  const raw = body instanceof Uint8Array;
+  const headers: Record<string, string> = { host: `localhost:${atom!.port}`, origin, cookie: adminCookie };
+  if (method !== "GET") headers["x-atom-guard"] = adminGuard;
+  if (body !== undefined && !raw) headers["content-type"] = "application/json";
+  const res = await fetch(`http://127.0.0.1:${atom!.port}${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : raw ? (body as never) : JSON.stringify(body),
+  });
+  const text = await res.text();
+  return { status: res.status, body: text === "" ? null : JSON.parse(text) };
+}
+
+async function publishApp(
+  name: string,
+  grants: string[] = ["atom.get"],
+  opens: string[] = ["atom", "atom.folder"],
+  asks: string[] = grants,
+): Promise<void> {
+  const sent = archive([{ path: `package/${ENTRY}`, content: MODULE }]);
+  expect((await adminAsk("PUT", `/api/v1/registry/@live/${name}/files/${sent.digest}`, sent.bytes)).status).toBeLessThan(202);
+  expect(
+    (
+      await adminAsk("PUT", `/api/v1/registry/@live/${name}/1.0.0`, {
+        kind: "fnet.flow",
+        doc: { app: { entry: ENTRY, opens, asks } },
+        files: { build: sent.digest },
+      })
+    ).status,
+  ).toBe(201);
+  expect(
+    (
+      await adminAsk("PUT", `/api/v1/registry/@live/${name}/1.0.0/app`, {
+        app: true,
+        opens,
+        grants,
+        current: ADMIN.password,
+      })
+    ).status,
+  ).toBe(200);
+}
+
+async function resize(p: Page, width: number, height: number, mobile: boolean): Promise<void> {
+  await p.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
+}
+
+/** Returns all session atoms belonging to `userId` (stored under `sessions/<userId>`, A6). */
+function userSessions(userId: Id) {
+  const parent = atom!.kernel.child(atom!.kernel.byUrn("sessions")!.id, userId);
+  return parent ? atom!.kernel.children(parent.id, { limit: 100 }).atoms : [];
+}
+
+/** Navigates to `url` and waits for the live WebSocket to be open and ready on the new page. */
+async function goLive(p: Page, url: string): Promise<void> {
+  await p.go(url);
+  await waitFor(async () => atom!.watch.openCount, n => n >= 1, 5000, `live websocket after ${url}`);
+  // Give the first `ready` frame ~30 ms to settle after upgrade.
+  await Bun.sleep(50);
+}
+
+/** Signs in inside the browser page via the real SignIn form so cookie + guard + WS are 100% real. */
+async function browserSignIn(p: Page, creds: { name: string; password: string }): Promise<void> {
+  await p.go(`${origin}/`);
+  const alreadyIn = await waitFor(
+    () => p.evaluate<string>(`document.querySelector('input[name="name"]') ? "signin" : document.querySelector('.shell') ? "shell" : ""`),
+    s => s !== "",
+    5000,
+    "sign-in form or shell",
+  );
+  if (alreadyIn === "shell") await browserSignOut(p);
+  await p.evaluate(`(() => {
+    const n = document.querySelector('input[name="name"]');
+    const pw = document.querySelector('input[name="password"]');
+    n.value = ${JSON.stringify(creds.name)};
+    pw.value = ${JSON.stringify(creds.password)};
+    document.querySelector('form').requestSubmit();
+  })()`);
+  await waitFor(
+    () => p.evaluate<boolean>(`Boolean(document.querySelector('.shell'))`),
+    Boolean,
+    5000,
+    "signed-in shell",
+  );
+  await waitFor(async () => atom!.watch.openCount, n => n >= 1, 5000, "live websocket open");
+  await Bun.sleep(50);
+}
+
+/** Signs out inside the browser page by clearing the session cookie and reloading `/`. */
+async function browserSignOut(p: Page): Promise<void> {
+  await p.send("Network.clearBrowserCookies");
+  await p.go(`${origin}/`);
+  await waitFor(
+    () => p.evaluate<boolean>(`Boolean(document.querySelector('input[name="name"]'))`),
+    Boolean,
+    5000,
+    "signed-out form",
+  );
+}
+
+beforeAll(async () => {
+  if (chrome === null) return;
+  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log, {
+    watch: { batchMs: 30, lookMs: 200 },
+  });
+  origin = `http://localhost:${atom.port}`;
+  const kernel = atom.kernel;
+
+  // Real admin setup + password sign-in.
+  const code = lines.findLast(line => line.startsWith("the setup code: "))!.slice("the setup code: ".length);
+  expect(
+    (
+      await fetch(`${origin}/api/v1/setup`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin },
+        body: JSON.stringify({ code, ...ADMIN }),
+      })
+    ).status,
+  ).toBe(201);
+  const signedIn = await fetch(`${origin}/api/v1/sign-in/password`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin },
+    body: JSON.stringify(ADMIN),
+  });
+  expect(signedIn.status).toBe(200);
+  adminGuard = ((await signedIn.json()) as { guard: string }).guard;
+  adminCookie = signedIn.headers.get("set-cookie")!.split(";")[0]!;
+  const meRes = await adminAsk("GET", "/api/v1/me");
+  adminId = meRes.body.user.id;
+  rootDir = meRes.body.directory;
+
+  // Create non-admin user Alice with a password (only sees My Atoms initially -> mineOnly = true).
+  const createdAlice = await adminAsk("POST", "/api/v1/atoms", {
+    parent_id: kernel.byUrn("users")!.id,
+    doc: { name: ALICE.name, type: "atom.user" },
+  });
+  expect(createdAlice.status).toBe(201);
+  aliceId = createdAlice.body.id;
+  aliceDir = kernel.child(kernel.byUrn("userdirs")!.id, aliceId)!.id;
+  expect(
+    (await adminAsk("PUT", `/api/v1/users/${aliceId}/password`, { password: ALICE.password, current: ADMIN.password })).status,
+  ).toBe(200);
+
+  // Publish an initial app `@live/note-pad`.
+  await publishApp("note-pad");
+
+  // Publish a web archive for Sites live tests.
+  const web1 = archive([{ path: "package/dist/index.html", content: "<!doctype html><title>v1</title>" }]);
+  expect((await adminAsk("PUT", `/api/v1/registry/@live/site/files/${web1.digest}`, web1.bytes)).status).toBeLessThan(202);
+  expect((await adminAsk("PUT", "/api/v1/registry/@live/site/1.0.0", { kind: "fnet.flow", files: { build: web1.digest } })).status).toBe(201);
+
+  page = await openChrome(chrome);
+}, 60_000);
+
+afterAll(async () => {
+  await page?.close();
+  await atom?.stop();
+});
+
+describe("live updates in the shell (LV6, LV7, LV8)", () => {
+  test("LV6 Coalescer: at most one refresh in flight per resource, combining bursts into one follow-up with >= 250 ms spacing", async () => {
+    const c = new Coalescer();
+    const starts: number[] = [];
+    let releaseFirst!: () => void;
+    let firstRunning = false;
+
+    c.schedule("res", async () => {
+      starts.push(Date.now());
+      firstRunning = true;
+      await new Promise<void>(r => {
+        releaseFirst = r;
+      });
+      firstRunning = false;
+    });
+    await Promise.resolve();
+    expect(starts.length).toBe(1);
+    expect(firstRunning).toBe(true);
+
+    // Three notices while first is in flight collapse into one follow-up.
+    let calls = 0;
+    const follow = async () => {
+      starts.push(Date.now());
+      calls++;
+    };
+    c.schedule("res", follow);
+    c.schedule("res", follow);
+    c.schedule("res", follow);
+    expect(starts.length).toBe(1);
+
+    releaseFirst();
+    await waitFor(async () => calls, n => n === 1, 2000, "coalesced follow-up");
+    expect(calls).toBe(1);
+    expect(starts[1]! - starts[0]!).toBeGreaterThanOrEqual(230);
+    c.clear();
+  });
+
+  if (chrome === null) return;
+
+  test("LV1 LV2 LV6 quiet in-place updates, passive session used preservation, focus recovery, Inspector Show source & selection, ⌘K freeze, and failed refresh resilience", async () => {
+    const p = page!;
+    await resize(p, 1280, 800, false);
+    await browserSignIn(p, ADMIN);
+
+    // Create a workspace folder with three documents under admin's directory.
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "lv6-folder", type: "atom.folder" } })).body.id as Id;
+    const docA = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "alpha", type: "atom", note: "keep-me" } })).body.id as Id;
+    const docB = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "bravo", type: "atom" } })).body.id as Id;
+    const docC = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "charlie", type: "atom" } })).body.id as Id;
+
+    await goLive(p, `${origin}/atoms/${folder}`);
+    await waitFor(() => p.evaluate<string[]>(`[...document.querySelectorAll('.column .row-title')].map(e => e.textContent)`), list => list.includes("alpha") && list.includes("bravo") && list.includes("charlie"), 5000, "initial folder rows");
+
+    // Track fetch calls (proving /api/v1/changes is never called and passive refreshes carry X-Atom-Passive: 1) and any `.waiting` flashes.
+    await p.evaluate(`(() => {
+      window.__fetches = [];
+      window.__waitingFlashes = 0;
+      const origFetch = window.fetch;
+      window.fetch = (input, init) => {
+        const url = typeof input === "string" ? input : input.url;
+        const headers = init?.headers || {};
+        window.__fetches.push({ url, passive: headers["x-atom-passive"] || null });
+        return origFetch(input, init);
+      };
+      const obs = new MutationObserver(() => {
+        if (document.querySelector('.atoms-columns .waiting')) window.__waitingFlashes++;
+      });
+      obs.observe(document.body, { childList: true, subtree: true });
+      window.__obs = obs;
+    })()`);
+
+    // Backdate the browser's session `used` timestamp by 5 minutes so any non-passive GET would overwrite it (A30, LV2).
+    const backdated = new Date(Date.now() - 5 * 60_000).toISOString();
+    for (const s of userSessions(adminId)) {
+      atom!.kernel.update(s.id, { doc: { ...s.doc, used: backdated } });
+    }
+
+    // Focus row "bravo" and create a new sibling "delta" externally.
+    await p.evaluate(`document.querySelector('[data-live-id="${docB}"]')?.focus()`);
+    const docD = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "delta", type: "atom" } })).body.id as Id;
+
+    await waitFor(
+      () => p.evaluate<string[]>(`[...document.querySelectorAll('.column .row-title')].map(e => e.textContent)`),
+      list => list.includes("delta"),
+      5000,
+      "live delta row",
+    );
+
+    // No Waiting spinner flashed; focus stayed on bravo; /api/v1/changes never called; passive header sent; session `used` untouched.
+    const afterCreate = await p.evaluate<{ waiting: number; activeId: string | null; fetches: Array<{ url: string; passive: string | null }> }>(`({
+      waiting: window.__waitingFlashes,
+      activeId: document.activeElement?.dataset?.liveId ?? null,
+      fetches: window.__fetches,
+    })`);
+    expect(afterCreate.waiting).toBe(0);
+    expect(afterCreate.activeId).toBe(docB);
+    expect(afterCreate.fetches.some(f => f.url.includes("/api/v1/changes"))).toBe(false);
+    expect(afterCreate.fetches.some(f => f.url.includes(`/api/v1/atoms/${folder}/children`) && f.passive === "1")).toBe(true);
+
+    // Check browser session `used` did not advance (ignore adminAsk's own session which was updated by non-GET POST).
+    const untouchedCount = userSessions(adminId).filter(s => s.doc.used === backdated).length;
+    expect(untouchedCount).toBeGreaterThanOrEqual(1);
+
+    // LV6 focus recovery: remove focused "bravo" -> focus moves to next surviving row ("charlie").
+    expect((await adminAsk("DELETE", `/api/v1/atoms/${docB}`)).status).toBe(200);
+    await waitFor(
+      () => p.evaluate<{ id: string | null; tag: string; hasB: boolean; hasC: boolean }>(`({ id: document.activeElement?.dataset?.liveId ?? null, tag: document.activeElement?.tagName ?? "", hasB: Boolean(document.querySelector('[data-live-id="${docB}"]')), hasC: Boolean(document.querySelector('[data-live-id="${docC}"]')) })`),
+      s => s.id === docC,
+      5000,
+      "focus moved to next row charlie",
+    );
+
+    // Remove "delta" first so "charlie" is last, then remove "charlie" -> focus moves to previous surviving row ("alpha").
+    expect((await adminAsk("DELETE", `/api/v1/atoms/${docD}`)).status).toBe(200);
+    await waitFor(() => p.evaluate<boolean>(`!document.querySelector('[data-live-id="${docD}"]')`), Boolean, 5000, "delta gone");
+    expect((await adminAsk("DELETE", `/api/v1/atoms/${docC}`)).status).toBe(200);
+    await waitFor(() => p.evaluate<string | null>(`document.activeElement?.dataset?.liveId ?? null`), id => id === docA, 5000, "focus moved to prev row alpha");
+
+    // LV6 Inspector Show source & text selection preserved when `doc` did not change.
+    await p.evaluate(`document.querySelector('[data-live-id="${docA}"]')?.click()`);
+    await waitFor(
+      () => p.evaluate<boolean>(`document.querySelector('.inspector-name')?.textContent === "alpha" && Boolean([...document.querySelectorAll('.inspector button')].find(b => b.textContent === "Show source"))`),
+      Boolean,
+      5000,
+      "inspector alpha ready",
+    );
+    await Bun.sleep(50);
+    await p.evaluate(`([...document.querySelectorAll('.inspector button')].find(b => b.textContent === "Show source"))?.click()`);
+    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.inspector pre.source'))`), Boolean, 3000, "source shown");
+    await p.evaluate(`(() => {
+      const pre = document.querySelector('.inspector pre.source');
+      const range = document.createRange();
+      range.setStart(pre.firstChild, 2);
+      range.setEnd(pre.firstChild, 10);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    })()`);
+    const selectedBefore = await p.evaluate<string>(`window.getSelection()?.toString() ?? ""`);
+    expect(selectedBefore.length).toBe(8);
+
+    // Create a sibling under folder while alpha's doc is unchanged -> Show source stays open & selection intact!
+    const docE = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "echo", type: "atom" } })).body.id as Id;
+    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${docE}"]'))`), Boolean, 5000, "echo row appeared");
+    const inspectorAfter = await p.evaluate<{ sourceOpen: boolean; selected: string }>(`({
+      sourceOpen: Boolean(document.querySelector('.inspector pre.source')),
+      selected: window.getSelection()?.toString() ?? "",
+    })`);
+    expect(inspectorAfter.sourceOpen).toBe(true);
+    expect(inspectorAfter.selected).toBe(selectedBefore);
+
+    // LV6: removing last row in a column while focused on it moves focus to parent's chosen row (never document.body).
+    expect((await adminAsk("DELETE", `/api/v1/atoms/${docE}`)).status).toBe(200);
+    await waitFor(() => p.evaluate<boolean>(`!document.querySelector('[data-live-id="${docE}"]')`), Boolean, 5000, "echo removed");
+    await goLive(p, `${origin}/atoms/${folder}`);
+    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${docA}"]'))`), Boolean, 5000, "back to folder");
+    await p.evaluate(`document.querySelector('[data-live-id="${docA}"]')?.focus()`);
+    expect((await adminAsk("DELETE", `/api/v1/atoms/${docA}`)).status).toBe(200);
+    await waitFor(() => p.evaluate<boolean>(`!document.querySelector('[data-live-id="${docA}"]')`), Boolean, 5000, "alpha removed");
+    const focusedAfterEmpty = await p.evaluate<{ tag: string; id: string | null }>(`({
+      tag: document.activeElement?.tagName ?? "",
+      id: document.activeElement?.dataset?.liveId ?? null,
+    })`);
+    expect(focusedAfterEmpty.tag).not.toBe("BODY");
+    expect(focusedAfterEmpty.id).toBe(folder);
+
+    // LV6: open ⌘K keeps typed text and freezes apps list until closed.
+    await p.evaluate(`document.querySelector('.side-search')?.click()`);
+    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.find-input'))`), Boolean, 3000, "find open");
+    await p.evaluate(`(() => {
+      const inp = document.querySelector('.find-input');
+      inp.value = "note";
+      inp.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await waitFor(() => p.evaluate<string[]>(`[...document.querySelectorAll('.find-results .row-title')].map(e => e.textContent)`), list => list.includes("Note pad"), 3000, "find shows Note pad");
+    // Publish a second app while ⌘K is open -> must stay frozen!
+    await publishApp("note-book");
+    await Bun.sleep(450);
+    const frozenFind = await p.evaluate<{ value: string; titles: string[] }>(`({
+      value: document.querySelector('.find-input')?.value ?? "",
+      titles: [...document.querySelectorAll('.find-results .row-title')].map(e => e.textContent),
+    })`);
+    expect(frozenFind.value).toBe("note");
+    expect(frozenFind.titles).not.toContain("Note book");
+    // Close and reopen ⌘K -> fresh apps appear.
+    await p.evaluate(`([...document.querySelectorAll('.find-bar button')].find(b => b.textContent === "Cancel"))?.click()`);
+    await waitFor(() => p.evaluate<boolean>(`!document.querySelector('.find-box')`), Boolean, 3000, "find closed");
+    // Navigate to Home so `apps` is watched and refreshed, then verify Note book appears on Home AND next ⌘K open.
+    await goLive(p, `${origin}/`);
+    await waitFor(() => p.evaluate<string[]>(`[...document.querySelectorAll('.app-name')].map(e => e.textContent)`), list => list.includes("Note book"), 5000, "Home shows Note book");
+
+    // LV6: failed background refresh never wipes shown list or raises a failure banner.
+    await goLive(p, `${origin}/atoms/${folder}`);
+    const keep = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "stays-visible", type: "atom" } })).body.id as Id;
+    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${keep}"]'))`), Boolean, 5000, "stays-visible shown");
+    await p.send("Network.enable");
+    await p.send("Network.setBlockedURLs", { urls: [`*/api/v1/atoms/${folder}/children*`] });
+    try {
+      await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "blocked-refresh", type: "atom" } });
+      await Bun.sleep(500);
+      const stillShown = await p.evaluate<{ hasKeep: boolean; failureBanners: number }>(`({
+        hasKeep: Boolean(document.querySelector('[data-live-id="${keep}"]')),
+        failureBanners: document.querySelectorAll('.banner.failure').length,
+      })`);
+      expect(stillShown.hasKeep).toBe(true);
+      expect(stillShown.failureBanners).toBe(0);
+    } finally {
+      await p.send("Network.setBlockedURLs", { urls: [] });
+      await p.evaluate(`window.__obs?.disconnect()`);
+    }
+  }, 30_000);
+
+  test("LV7 Home, Atoms rename/move/remove & clean Back history, mineOnly transition, phone stack document transitions, and Sites live updates", async () => {
+    const p = page!;
+    await resize(p, 1280, 800, false);
+
+    // 1. Home live updates ("In My Atoms" + "Apps").
+    await goLive(p, `${origin}/`);
+    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.home-title'))`), Boolean, 5000, "Home loaded");
+    const homeDoc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "home-live-doc", type: "atom" } })).body.id as Id;
+    await waitFor(() => p.evaluate<string[]>(`[...document.querySelectorAll('.home .row-title')].map(e => e.textContent)`), list => list.includes("home-live-doc"), 5000, "Home In My Atoms live");
+    await publishApp("home-live-app");
+    await waitFor(() => p.evaluate<string[]>(`[...document.querySelectorAll('.app-name')].map(e => e.textContent)`), list => list.includes("Home live app"), 5000, "Home Apps live");
+
+    // 2. Atoms rename -> updates top bar, crumbs, inspector, and document.title.
+    const boxA = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "box-a", type: "atom.folder" } })).body.id as Id;
+    const boxB = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "box-b", type: "atom.folder" } })).body.id as Id;
+    const item = (await adminAsk("POST", "/api/v1/atoms", { parent_id: boxA, doc: { name: "orig-name", type: "atom" } })).body.id as Id;
+
+    // Navigate My Atoms -> boxA -> item so Back history has boxA directly before item.
+    await goLive(p, `${origin}/atoms/${boxA}`);
+    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${item}"]'))`), Boolean, 5000, "item listed in boxA");
+    await p.evaluate(`document.querySelector('[data-live-id="${item}"]')?.click()`);
+    await waitFor(() => p.evaluate<string>(`location.pathname`), path => path === `/atoms/${item}`, 5000, "at item");
+
+    const curItem = (await adminAsk("GET", `/api/v1/atoms/${item}`)).body;
+    expect((await adminAsk("PATCH", `/api/v1/atoms/${item}`, { doc: { name: "renamed-live", type: "atom" }, version: curItem.version })).status).toBe(200);
+    await waitFor(() => p.evaluate<string>(`document.title`), t => t === "renamed-live – Atom", 5000, "document.title renamed");
+    expect(await p.evaluate<string>(`document.querySelector('.inspector-name')?.textContent ?? ""`)).toBe("renamed-live");
+
+    // 3. Move viewed atom from boxA to boxB -> crumbs & columns update to boxB while URL stays /atoms/<item>.
+    expect((await adminAsk("POST", `/api/v1/atoms/${item}/move`, { parent_id: boxB })).status).toBe(200);
+    await waitFor(
+      () => p.evaluate<string[]>(`[...document.querySelectorAll('.crumbs .crumb')].map(e => e.textContent)`),
+      crumbs => crumbs.includes("box-b") && crumbs.includes("renamed-live") && !crumbs.includes("box-a"),
+      5000,
+      "crumbs updated to box-b",
+    );
+    expect(await p.evaluate<string>(`location.pathname`)).toBe(`/atoms/${item}`);
+    // Verify the column list itself reflects the moved atom under box-b (LV7).
+    await waitFor(
+      () => p.evaluate<boolean>(`[...document.querySelectorAll('.columns .column')].some(c => Boolean(c.querySelector('[data-live-id="${item}"]')))`),
+      Boolean,
+      5000,
+      "moved item listed in box-b column",
+    );
+
+    // 4. Delete viewed atom -> steps up cleanly to surviving parent (boxB) with VIEW_GONE, focus on title, no dead Back entry.
+    await goLive(p, `${origin}/atoms/${boxB}`);
+    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${item}"]'))`), Boolean, 5000, "item in boxB");
+    await p.evaluate(`document.querySelector('[data-live-id="${item}"]')?.click()`);
+    await waitFor(() => p.evaluate<string>(`location.pathname`), path => path === `/atoms/${item}`, 5000, "navigated from boxB to item");
+
+    expect((await adminAsk("DELETE", `/api/v1/atoms/${item}`)).status).toBe(200);
+    await waitFor(() => p.evaluate<string>(`location.pathname`), path => path === `/atoms/${boxB}`, 5000, "stepped up to boxB");
+    const afterStepUp = await p.evaluate<{ banner: string; role: string; focusedClass: string }>(`({
+      banner: document.querySelector('.banner.info .banner-text')?.textContent ?? "",
+      role: document.querySelector('.banner.info')?.getAttribute('role') ?? "",
+      focusedClass: document.activeElement?.className ?? "",
+    })`);
+    expect(afterStepUp.banner).toBe(VIEW_GONE);
+    expect(afterStepUp.role).toBe("status");
+    expect(afterStepUp.focusedClass).toContain("top-bar-title");
+    // LV7: deleted item is NOT one step behind in Back history (and next navigation clears the notice).
+    await p.evaluate(`history.back()`);
+    await waitFor(() => p.evaluate<string>(`location.pathname`), path => path !== `/atoms/${item}`, 3000, "back does not hit deleted item");
+    expect(await p.evaluate<string>(`location.pathname`)).not.toBe(`/atoms/${item}`);
+
+    // 5. Phone stack (390x844): document inspector stays open when first child added; `{ inside: true }` transitions calmly to inspector when last child removed.
+    await resize(p, 390, 844, true);
+    const stackDoc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: boxB, doc: { name: "stack-doc", type: "atom" } })).body.id as Id;
+    await goLive(p, `${origin}/atoms/${stackDoc}`);
+    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.inspector'))`), Boolean, 5000, "phone stack inspector open");
+    const firstChild = (await adminAsk("POST", "/api/v1/atoms", { parent_id: stackDoc, doc: { name: "only-child", type: "atom" } })).body.id as Id;
+    await waitFor(() => p.evaluate<string>(`document.querySelector('#inside-said')?.textContent ?? ""`), t => t.includes("1 item"), 5000, "Inside 1 item shown");
+    // Inspector stayed open (did not snap away mid-read!).
+    expect(await p.evaluate<boolean>(`Boolean(document.querySelector('.inspector'))`)).toBe(true);
+    // Open Inside list, then remove last child -> calmly transitions back to inspector.
+    await p.evaluate(`document.querySelector('.inside-open')?.click()`);
+    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${firstChild}"]'))`), Boolean, 5000, "inside list open");
+    expect((await adminAsk("DELETE", `/api/v1/atoms/${firstChild}`)).status).toBe(200);
+    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.inspector'))`), Boolean, 5000, "transitioned calmly to inspector");
+
+    // 6. Sites live updates: host create, address add, host rename, host removal.
+    await resize(p, 1280, 800, false);
+    const gatewayId = atom!.kernel.byUrn("gateway")!.id;
+    await goLive(p, `${origin}/sites`);
+    await waitFor(() => p.evaluate<string>(`document.querySelector('.top-bar-title')?.textContent ?? ""`), t => t === "Sites", 5000, "Sites open");
+    const hostId = (
+      await adminAsk("POST", "/api/v1/atoms", {
+        parent_id: gatewayId,
+        doc: { name: "live.localhost", type: "gateway.host", serves: { files: { of: "@live/site", version: "^1.0.0", folder: "package/dist" } } },
+      })
+    ).body.id as Id;
+    await waitFor(() => p.evaluate<string[]>(`[...document.querySelectorAll('.sites-list-pane .row-title')].map(e => e.textContent)`), list => list.includes("live.localhost"), 5000, "live.localhost appeared");
+
+    // Open live.localhost -> add a child address -> appears in tree; rename host -> document.title updates; delete host -> steps up to /sites with VIEW_GONE.
+    await p.evaluate(`document.querySelector('[data-live-id="${hostId}"]')?.click()`);
+    await waitFor(() => p.evaluate<string>(`location.pathname`), path => path === `/sites/${hostId}`, 5000, "at live.localhost");
+    await waitFor(() => p.evaluate<string>(`document.querySelector('.address-live')?.textContent ?? ""`), t => t.includes("Serving 1.0.0"), 5000, "serving 1.0.0");
+
+    await adminAsk("POST", "/api/v1/atoms", {
+      parent_id: hostId,
+      doc: { name: "docs", type: "gateway.address", serves: { redirect: { to: "/v1/", status: 302 } } },
+    });
+    await waitFor(() => p.evaluate<string[]>(`[...document.querySelectorAll('.address-name')].map(e => e.textContent)`), list => list.includes("docs"), 5000, "docs address live");
+
+    // Publish a newer matching version (`1.1.0`) while the host is open -> live `served` updates from `Serving 1.0.0` to `Serving 1.1.0`!
+    const web2 = archive([{ path: "package/dist/index.html", content: "<!doctype html><title>v1.1</title>" }]);
+    expect((await adminAsk("PUT", `/api/v1/registry/@live/site/files/${web2.digest}`, web2.bytes)).status).toBeLessThan(202);
+    expect((await adminAsk("PUT", "/api/v1/registry/@live/site/1.1.0", { kind: "fnet.flow", files: { build: web2.digest } })).status).toBe(201);
+    await waitFor(() => p.evaluate<string>(`document.querySelector('.address-live')?.textContent ?? ""`), t => t.includes("Serving 1.1.0"), 5000, "served updated live to 1.1.0");
+
+    const hostAtom = (await adminAsk("GET", `/api/v1/atoms/${hostId}`)).body;
+    expect(
+      (
+        await adminAsk("PATCH", `/api/v1/atoms/${hostId}`, {
+          doc: { ...hostAtom.doc, name: "renamed.localhost" },
+          version: hostAtom.version,
+        })
+      ).status,
+    ).toBe(200);
+    await waitFor(() => p.evaluate<string>(`document.title`), t => t === "renamed.localhost – Atom", 5000, "site host title updated");
+
+    expect((await adminAsk("DELETE", `/api/v1/atoms/${hostId}`)).status).toBe(200);
+    await waitFor(() => p.evaluate<string>(`location.pathname`), path => path === "/sites", 5000, "stepped up to /sites");
+    expect(await p.evaluate<string>(`document.querySelector('.banner.info .banner-text')?.textContent ?? ""`)).toBe(VIEW_GONE);
+
+    // 7. `mineOnly` transition (Alice viewing My Atoms alone at `/atoms` gains another root -> stays in My Atoms at `/atoms/<aliceDir>`).
+    await browserSignOut(p);
+    await browserSignIn(p, ALICE);
+    await goLive(p, `${origin}/atoms`);
+    await waitFor(() => p.evaluate<string>(`document.title`), t => t === "My Atoms – Atom", 5000, "Alice at My Atoms");
+    expect(await p.evaluate<string>(`location.pathname`)).toBe("/atoms");
+
+    // Grant Alice read/list on a new shared root.
+    const sharedRoot = (await adminAsk("POST", "/api/v1/atoms", { parent_id: null, doc: { name: "shared-root", type: "atom.folder" } })).body.id as Id;
+    const readerRole = atom!.kernel.create({ parent_id: atom!.kernel.byUrn("roles")!.id, doc: { name: "live-reader", type: "atom.role" } });
+    atom!.kernel.create({ parent_id: readerRole.id, doc: { name: atom!.kernel.byUrn("permission/atom.get")!.id, type: "atom.role.permission" } });
+    atom!.kernel.create({ parent_id: readerRole.id, doc: { name: atom!.kernel.byUrn("permission/atom.list")!.id, type: "atom.role.permission" } });
+    const list = atom!.kernel.create({ parent_id: atom!.kernel.byUrn("rbac")!.id, doc: { name: sharedRoot, type: "atom.rbac" } });
+    atom!.kernel.create({ parent_id: list.id, doc: { name: aliceId, type: "atom.rbac.user", role_id: readerRole.id } });
+
+    await waitFor(() => p.evaluate<string>(`location.pathname`), path => path === `/atoms/${aliceDir}`, 5000, "mineOnly replaced URL to /atoms/<aliceDir>");
+    await waitFor(
+      () => p.evaluate<string[]>(`[...document.querySelectorAll('.first-level .row-title')].map(e => e.textContent)`),
+      list => list.includes("shared-root"),
+      5000,
+      "shared-root listed in first-level",
+    );
+
+    // 8. Move viewed atom under an unreadable ancestor -> SC2/LV7 treats as unavailable and steps up cleanly with VIEW_GONE!
+    const aliceDoc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: aliceDir, doc: { name: "moving-away", type: "atom" } })).body.id as Id;
+    const secretBox = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "admin-only-box", type: "atom.folder" } })).body.id as Id;
+    await goLive(p, `${origin}/atoms/${aliceDoc}`);
+    await waitFor(() => p.evaluate<string>(`document.querySelector('.inspector-name')?.textContent ?? ""`), t => t === "moving-away", 5000, "Alice viewing moving-away");
+    expect((await adminAsk("POST", `/api/v1/atoms/${aliceDoc}/move`, { parent_id: secretBox })).status).toBe(200);
+    await waitFor(() => p.evaluate<string>(`location.pathname`), path => path === `/atoms/${aliceDir}`, 5000, "stepped up after move under unreadable ancestor");
+    expect(await p.evaluate<string>(`document.querySelector('.banner.info .banner-text')?.textContent ?? ""`)).toBe(VIEW_GONE);
+
+    // Clean up and sign back in as admin for the next test.
+    await browserSignOut(p);
+    await adminAsk("DELETE", `/api/v1/atoms/${homeDoc}`);
+  }, 35_000);
+
+  test("LV7 SH11 SH13 SH16 open app frame updates in place without reloading, closes on revocation or atom removal, and Consent sheet updates or closes on grant expansion", async () => {
+    const p = page!;
+    await resize(p, 1280, 800, false);
+    await browserSignIn(p, ADMIN);
+
+    await publishApp("sheet-app", ["atom.get", "atom.edit"], ["atom"], ["atom.get", "atom.edit", "atom.delete"]);
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "app-folder", type: "atom.folder" } })).body.id as Id;
+    const doc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "app-doc", type: "atom" } })).body.id as Id;
+
+    await goLive(p, `${origin}/atoms/${doc}`);
+    await waitFor(
+      () => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('.inspector button')].find(b => b.textContent?.includes("Open in")))`),
+      Boolean,
+      5000,
+      "Open in button",
+    );
+
+    // Open Consent sheet for `sheet-app` (either primary or via Open with…).
+    const clickedPrimary = await p.evaluate<boolean>(`(() => {
+      const btn = [...document.querySelectorAll('.inspector button')].find(b => b.textContent === "Open in Sheet app");
+      if (btn) { btn.click(); return true; }
+      const more = [...document.querySelectorAll('.inspector button')].find(b => b.textContent === "Open with…");
+      more?.click();
+      return false;
+    })()`);
+    if (!clickedPrimary) {
+      await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('.sheet .row-title')].find(e => e.textContent === "Sheet app"))`), Boolean, 3000, "Sheet app in Open with");
+      await p.evaluate(`([...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Sheet app")))?.click()`);
+    }
+    await waitFor(() => p.evaluate<string>(`document.querySelector('.consent-title')?.textContent ?? ""`), t => t.includes("app-doc"), 5000, "consent sheet open");
+
+    // 1. Rename atom while Consent sheet is open -> consent wording updates in place!
+    let cur = (await adminAsk("GET", `/api/v1/atoms/${doc}`)).body;
+    expect((await adminAsk("PATCH", `/api/v1/atoms/${doc}`, { doc: { name: "app-doc-2", type: "atom" }, version: cur.version })).status).toBe(200);
+    await waitFor(() => p.evaluate<string>(`document.querySelector('.consent-title')?.textContent ?? ""`), t => t.includes("app-doc-2"), 5000, "consent title updated live");
+
+    // 2. Expand app grants while Consent sheet is open -> closes sheet so user reviews new permissions!
+    expect(
+      (
+        await adminAsk("PUT", "/api/v1/registry/@live/sheet-app/1.0.0/app", {
+          app: true,
+          opens: ["atom"],
+          grants: ["atom.get", "atom.edit", "atom.delete"],
+          current: ADMIN.password,
+        })
+      ).status,
+    ).toBe(200);
+    await waitFor(() => p.evaluate<boolean>(`!document.querySelector('.consent-title')`), Boolean, 5000, "consent closed on grant expansion");
+
+    // 3. Re-open consent sheet, grant consent -> app opens in sandboxed iframe!
+    await p.evaluate(`(() => {
+      const btn = [...document.querySelectorAll('.inspector button')].find(b => b.textContent === "Open in Sheet app");
+      if (btn) { btn.click(); return; }
+      const more = [...document.querySelectorAll('.inspector button')].find(b => b.textContent === "Open with…");
+      more?.click();
+    })()`);
+    await waitFor(
+      () => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title') || [...document.querySelectorAll('.sheet .row-title')].find(e => e.textContent === "Sheet app"))`),
+      Boolean,
+      4000,
+      "consent or Open with sheet",
+    );
+    await p.evaluate(`(() => {
+      if (!document.querySelector('.consent-title')) {
+        ([...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Sheet app")))?.click();
+      }
+    })()`);
+    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-actions'))`), Boolean, 4000, "consent actions shown");
+    // Attach listeners before clicking Allow so we ignore the initial about:blank load (AppView sets iframe.src in an effect)
+    // and wait until the actual frame page has both loaded and sent its ready handshake before counting reloads.
+    await p.evaluate(`(() => {
+      window.__iframeLoads = 0;
+      window.__iframeFrameLoads = 0;
+      window.__iframeReady = false;
+      if (window.__iframeLoadListener) document.removeEventListener('load', window.__iframeLoadListener, true);
+      if (window.__iframeMsgListener) window.removeEventListener('message', window.__iframeMsgListener);
+      window.__iframeLoadListener = ev => {
+        if (!ev.target?.matches?.('iframe.app-frame')) return;
+        window.__iframeLoads++;
+        if (ev.target.src && !ev.target.src.startsWith('about:')) window.__iframeFrameLoads++;
+      };
+      window.__iframeMsgListener = ev => {
+        if (ev.origin === 'null' && ev.data?.atom === 'frame') window.__iframeReady = true;
+      };
+      document.addEventListener('load', window.__iframeLoadListener, true);
+      window.addEventListener('message', window.__iframeMsgListener);
+    })()`);
+    await p.evaluate(`([...document.querySelectorAll('.consent-actions button')].find(b => b.textContent === "Allow"))?.click()`);
+    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame'))`), Boolean, 5000, "app frame open");
+    await waitFor(() => p.evaluate<boolean>(`window.__iframeFrameLoads >= 1 && window.__iframeReady`), Boolean, 5000, "app frame page loaded and ready");
+
+    // Reset counters and snapshot the iframe element now that initial frame load and handshake are complete.
+    await p.evaluate(`(() => {
+      window.__iframeLoads = 0;
+      window.__iframeReady = false;
+      window.__iframeEl = document.querySelector('iframe.app-frame');
+    })()`);
+
+    // 4. Rename atom while app frame is open -> band note & iframe title update WITHOUT reloading iframe!
+    cur = (await adminAsk("GET", `/api/v1/atoms/${doc}`)).body;
+    expect((await adminAsk("PATCH", `/api/v1/atoms/${doc}`, { doc: { name: "app-doc-3", type: "atom" }, version: cur.version })).status).toBe(200);
+    await waitFor(() => p.evaluate<string>(`document.querySelector('.band-note')?.textContent ?? ""`), t => t.includes("app-doc-3"), 5000, "band updated to app-doc-3");
+    expect(await p.evaluate<string>(`document.querySelector('iframe.app-frame')?.getAttribute('title') ?? ""`)).toBe("Sheet app: app-doc-3");
+    expect(await p.evaluate<boolean>(`document.querySelector('iframe.app-frame') === window.__iframeEl`)).toBe(true);
+    expect(await p.evaluate<number>(`window.__iframeLoads`)).toBe(0);
+    expect(await p.evaluate<boolean>(`window.__iframeReady`)).toBe(false);
+
+    // 5. Revoke app while open -> disposes & closes frame, returns to `/atoms/<doc>` with polite notice, no app step in Back history!
+    expect((await adminAsk("PUT", "/api/v1/registry/@live/sheet-app/1.0.0/app", { app: false })).status).toBe(200);
+    await waitFor(() => p.evaluate<boolean>(`!document.querySelector('iframe.app-frame')`), Boolean, 5000, "app frame closed on revocation");
+    expect(await p.evaluate<string>(`location.pathname`)).toBe(`/atoms/${doc}`);
+    expect(await p.evaluate<string>(`document.querySelector('.banner.info .banner-text')?.textContent ?? ""`)).toBe(appGone("Sheet app"));
+
+    // 6. Re-allow app, open again (new mark atom id asks consent again per SH16), then DELETE atom -> closes frame & steps up with VIEW_GONE!
+    expect(
+      (
+        await adminAsk("PUT", "/api/v1/registry/@live/sheet-app/1.0.0/app", {
+          app: true,
+          opens: ["atom"],
+          grants: ["atom.get", "atom.edit", "atom.delete"],
+          current: ADMIN.password,
+        })
+      ).status,
+    ).toBe(200);
+    await waitFor(
+      () => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('.inspector button')].find(b => b.textContent?.includes("Open in")))`),
+      Boolean,
+      5000,
+      "Open in restored",
+    );
+    await p.evaluate(`(() => {
+      const btn = [...document.querySelectorAll('.inspector button')].find(b => b.textContent === "Open in Sheet app");
+      if (btn) { btn.click(); return; }
+      const more = [...document.querySelectorAll('.inspector button')].find(b => b.textContent === "Open with…");
+      more?.click();
+    })()`);
+    await waitFor(
+      () => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame') || document.querySelector('.consent-actions') || [...document.querySelectorAll('.sheet .row-title')].find(e => e.textContent === "Sheet app"))`),
+      Boolean,
+      4000,
+      "re-open frame, consent, or Open with",
+    );
+    await p.evaluate(`(() => {
+      if (!document.querySelector('iframe.app-frame') && !document.querySelector('.consent-actions')) {
+        ([...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Sheet app")))?.click();
+      }
+    })()`);
+    await waitFor(
+      () => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame') || document.querySelector('.consent-actions'))`),
+      Boolean,
+      4000,
+      "re-open frame or consent actions",
+    );
+    await p.evaluate(`(() => {
+      if (document.querySelector('.consent-actions')) {
+        ([...document.querySelectorAll('.consent-actions button')].find(b => b.textContent === "Allow"))?.click();
+      }
+    })()`);
+    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame'))`), Boolean, 5000, "app frame reopened");
+
+    expect((await adminAsk("DELETE", `/api/v1/atoms/${doc}`)).status).toBe(200);
+    await waitFor(() => p.evaluate<boolean>(`!document.querySelector('iframe.app-frame')`), Boolean, 5000, "app frame closed on atom delete");
+    await waitFor(() => p.evaluate<string>(`location.pathname`), path => path === `/atoms/${folder}`, 5000, "stepped up to folder");
+    expect(await p.evaluate<string>(`document.querySelector('.banner.info .banner-text')?.textContent ?? ""`)).toBe(VIEW_GONE);
+    // LV7: deleted atom (even when arrived at directly and then opened in an app overlay) is NOT one step behind in Back history!
+    const histLenBeforeBack = await p.evaluate<number>(`history.length`);
+    if (histLenBeforeBack > 1) {
+      await p.evaluate(`history.back()`);
+      await Bun.sleep(150);
+      expect(await p.evaluate<string>(`location.pathname`)).not.toBe(`/atoms/${doc}`);
+    }
+  }, 35_000);
+
+  test("LV7 LV8 4401 remote sign-out, reconnect cursor catch-up, 30 s hidden-tab pause, 30 s disconnect banner, permanent 4403 stop, and 1006 + 401 sign-out", async () => {
+    // Use a fresh Chrome tab for clean CDP script injection on timer & visibility/WebSocket controls.
+    const p2 = await openChrome(chrome!);
+    try {
+      await resize(p2, 1280, 800, false);
+
+      // 1. Real 4401 remote sign-out: sign in as Alice, then end all of Alice's sessions from outside!
+      await browserSignIn(p2, ALICE);
+      await goLive(p2, `${origin}/atoms`);
+      await waitFor(() => p2.evaluate<boolean>(`Boolean(document.querySelector('.shell'))`), Boolean, 5000, "Alice shell open");
+
+      for (const s of userSessions(aliceId)) atom!.kernel.remove(s.id);
+      await waitFor(() => p2.evaluate<boolean>(`Boolean(document.querySelector('main.sign-in'))`), Boolean, 5000, "4401 signed out Alice");
+      expect(await p2.evaluate<string>(`location.pathname`)).toBe("/");
+      expect(await p2.evaluate<string>(`document.querySelector('.sign-in .banner-text')?.textContent ?? ""`)).toBe(SAID["session.ended"]!);
+
+      // 2. Hidden-tab 30 s pause, reconnect catch-up with `after`, 30 s paused banner, permanent 4403, and 1006+401 sign-out.
+      // Inject a clean CDP test harness (no hooks in production shell code!) that accelerates >= 1000 ms timers by 100x
+      // and allows toggling simulated visibilityState / forced close codes.
+      await p2.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const origSetTimeout = window.setTimeout.bind(window);
+          window.__speed = 100;
+          window.setTimeout = (fn, ms, ...args) => {
+            const delay = typeof ms === "number" && ms >= 1000 ? Math.max(25, Math.round(ms / window.__speed)) : ms;
+            return origSetTimeout(fn, delay, ...args);
+          };
+          const origNow = Date.now.bind(Date);
+          window.__nowOffset = 0;
+          Date.now = () => origNow() + window.__nowOffset;
+
+          let vis = "visible";
+          Object.defineProperty(document, "visibilityState", { configurable: true, get: () => vis });
+          window.__setVis = v => { vis = v; document.dispatchEvent(new Event("visibilitychange")); };
+
+          const RealWS = window.WebSocket;
+          window.__wsLog = [];
+          window.__readyCount = 0;
+          window.__blockWS = false;
+          window.__forceCloseCode = null;
+          window.__lastWS = null;
+          window.WebSocket = class extends RealWS {
+            constructor(url, protocols) {
+              if (window.__blockWS) {
+                super(url, protocols);
+                const code = window.__forceCloseCode ?? 1006;
+                origSetTimeout(() => {
+                  try { super.close(); } catch {}
+                  this.onclose?.(new CloseEvent("close", { code }));
+                }, 10);
+                window.__lastWS = this;
+                return;
+              }
+              super(url, protocols);
+              window.__lastWS = this;
+              this.addEventListener("message", ev => {
+                try {
+                  const m = JSON.parse(String(ev.data));
+                  if (m && (m.kind === "ready" || m.kind === "changed" || m.kind === "reset") && typeof m.cursor === "string") {
+                    window.__readyCount++;
+                  }
+                } catch {}
+              });
+              const origSend = this.send.bind(this);
+              this.send = data => {
+                try { window.__wsLog.push(JSON.parse(String(data))); } catch {}
+                return origSend(data);
+              };
+            }
+          };
+        })()`,
+      });
+
+      await browserSignIn(p2, ALICE);
+      await goLive(p2, `${origin}/atoms/${aliceDir}`);
+      await waitFor(() => p2.evaluate<number>(`window.__readyCount`), n => n >= 1, 5000, "initial ready+cursor received");
+
+      // Hide tab -> after accelerated 30 s (~300 ms), p2's socket closes cleanly (`readyState === CLOSED`).
+      await p2.evaluate(`window.__setVis("hidden")`);
+      await waitFor(() => p2.evaluate<number>(`window.__lastWS?.readyState ?? -1`), s => s === 3, 5000, "hidden tab closed WS after 30 s");
+
+      // While hidden & closed, create an atom in Alice's directory!
+      const missed = (await adminAsk("POST", "/api/v1/atoms", { parent_id: aliceDir, doc: { name: "caught-up-on-return", type: "atom" } })).body.id as Id;
+
+      // Return visible -> reconnects immediately with `after` cursor and catches up!
+      await p2.evaluate(`window.__setVis("visible")`);
+      await waitFor(
+        () => p2.evaluate<string[]>(`[...document.querySelectorAll('.row-title')].map(e => e.textContent)`),
+        list => list.includes("caught-up-on-return"),
+        5000,
+        "caught up on visible return",
+      );
+      const sentAfter = await p2.evaluate<boolean>(`window.__wsLog.some(f => typeof f.after === "string" && f.after.length === 51)`);
+      expect(sentAfter).toBe(true);
+
+      // Permanent stop (4403): shows calm info banner immediately and does NOT auto-retry until "Try again".
+      const sendsBefore4403 = await p2.evaluate<number>(`window.__wsLog.length`);
+      await p2.evaluate(`window.__lastWS.onclose(new CloseEvent("close", { code: 4403 }))`);
+      await waitFor(
+        () => p2.evaluate<string>(`document.querySelector('.banner.info .banner-text')?.textContent ?? ""`),
+        t => t === LIVE_PAUSED,
+        3000,
+        "4403 paused banner",
+      );
+      await Bun.sleep(250);
+      expect(await p2.evaluate<number>(`window.__wsLog.length`)).toBe(sendsBefore4403);
+
+      // Click "Try again" -> reconnects and clears banner automatically!
+      await p2.evaluate(`document.querySelector('.banner.info .banner-action')?.click()`);
+      await waitFor(() => p2.evaluate<boolean>(`!document.querySelector('.banner.info')`), Boolean, 5000, "banner cleared after Try again");
+
+      // Brief disconnect (< 30 s) stays silent; past 30 s shows LIVE_PAUSED banner; reconnecting clears it.
+      await p2.evaluate(`(() => { window.__blockWS = true; window.__forceCloseCode = 1001; window.__lastWS.onclose(new CloseEvent("close", { code: 1001 })); })()`);
+      await Bun.sleep(60);
+      // After accelerated 30 s (~300 ms + offset), banner appears.
+      await p2.evaluate(`window.__nowOffset += 31000`);
+      await waitFor(
+        () => p2.evaluate<string>(`document.querySelector('.banner.info .banner-text')?.textContent ?? ""`),
+        t => t === LIVE_PAUSED,
+        3000,
+        "30 s disconnect paused banner",
+      );
+      await p2.evaluate(`window.__blockWS = false; window.__forceCloseCode = null;`);
+      await waitFor(() => p2.evaluate<boolean>(`!document.querySelector('.banner.info')`), Boolean, 5000, "banner cleared on reconnect");
+
+      // 1006 close when session actually ended (401 on passive /api/v1/me) -> signs out without retrying!
+      for (const s of userSessions(aliceId)) atom!.kernel.remove(s.id);
+      await p2.evaluate(`window.__lastWS.onclose(new CloseEvent("close", { code: 1006 }))`);
+      await waitFor(() => p2.evaluate<boolean>(`Boolean(document.querySelector('main.sign-in'))`), Boolean, 5000, "1006 + 401 signed out Alice");
+      expect(await p2.evaluate<string>(`document.querySelector('.sign-in .banner-text')?.textContent ?? ""`)).toBe(SAID["session.ended"]!);
+
+      await adminAsk("DELETE", `/api/v1/atoms/${missed}`);
+    } finally {
+      await p2.close();
+    }
+  }, 35_000);
+});

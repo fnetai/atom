@@ -21,7 +21,7 @@ let mayGetUsers: Promise<boolean> | null = null;
 /** The id of `user.directories`, where the one signed in may get it. */
 const directoriesId = (): Promise<string | null> => {
   const now = gen;
-  return (directories ??= api<{ id: string }>("/api/v1/urn/userdirs").then(got => {
+  return (directories ??= api<{ id: string }>("/api/v1/urn/userdirs", { passive: true }).then(got => {
     const id = got.ok ? got.data!.id : null;
     if (gen === now) userDirs.value = id;
     return id;
@@ -37,9 +37,9 @@ export function userDirectoriesId(): string | null {
 /** The name of a user, asked once: its own, or what a removed or hidden one is called. */
 async function ask(user: string): Promise<void> {
   const now = gen;
-  const got = await api<{ name: string }>(`/api/v1/atoms/${encodeURIComponent(user)}`);
+  const got = await api<{ name: string }>(`/api/v1/atoms/${encodeURIComponent(user)}`, { passive: true });
   if (gen !== now) return;
-  const name = got.ok ? got.data!.name : (await (mayGetUsers ??= api("/api/v1/urn/users").then(users => users.ok))) ? "Removed user" : "Someone else";
+  const name = got.ok ? got.data!.name : (await (mayGetUsers ??= api("/api/v1/urn/users", { passive: true }).then(users => users.ok))) ? "Removed user" : "Someone else";
   if (gen !== now) return;
   known.value = { ...known.value, [user]: name };
 }

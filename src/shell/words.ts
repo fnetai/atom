@@ -83,6 +83,15 @@ export const SAID: Record<string, string> = {
 /** SC2: what Atoms says where a link led to an atom that is not there, or that one may not see: the same words for both. */
 export const LINK_GONE = "That link doesn’t open anything Atom can show you here. It may have been removed, or you may not have access to it.";
 
+/** LV7: what a view says when what a person was viewing is removed or becomes unreadable: the same words for both (W3, SC2). */
+export const VIEW_GONE = "What you were viewing is no longer available.";
+
+/** LV7: what the shell says when an open app (or consent sheet app) is revoked or no longer opens its atom (SH16). */
+export const appGone = (name: string): string => `“${name}” is no longer available.`;
+
+/** LV8: what the shell says when a visible tab has been disconnected past 30 seconds or stopped permanently. */
+export const LIVE_PAUSED = "Live updates paused — Atom can’t be reached.";
+
 /** What the shell says of a failure: its sentence, or a sentence that something went wrong. */
 export function said(name: string | undefined): string {
   return (name !== undefined && Object.hasOwn(SAID, name) && SAID[name]) || "Something went wrong. Try again.";

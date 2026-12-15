@@ -80,9 +80,9 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | [The triggers](the-triggers.md) | TR1 to TR14 | `src/server/triggers.test.ts` |
 | [The triggers by a change](the-triggers-by-a-change.md) | TR15 to TR24 | `src/server/triggers-by-change.test.ts` |
 | [The runs that wait](the-runs-that-wait.md) | RN1 to RN19 | `src/server/runs.test.ts` |
-| [The shell and its apps](the-shell-and-its-apps.md) | SH1 to SH21 | `src/server/apps.test.ts`, `src/server/shell.test.ts`, `src/server/one-program.test.ts`, `src/server/shell-reading.test.ts` |
+| [The shell and its apps](the-shell-and-its-apps.md) | SH1 to SH21 | `src/server/apps.test.ts`, `src/server/shell.test.ts`, `src/server/one-program.test.ts`, `src/server/shell-reading.test.ts`, `src/server/shell-live.test.ts` |
 | [The shell's screens](the-shell-screens.md) | SC1 to SC13 | `src/kernel/find.test.ts`, `src/kernel/fold.test.ts`, `src/server/names.test.ts`, `src/server/search.test.ts`, `src/server/shell.test.ts`, `src/server/shell-addresses.test.ts`, `src/server/shell-sites.test.ts`, `src/server/shell-find.test.ts`, `src/server/shell-reading.test.ts` |
-| [Live updates](the-live-updates.md) | LV1 to LV10 (LV1 to LV5, LV9, LV10 built; LV6 to LV8 next) | `src/server/watch.test.ts`, `src/server/one-program.test.ts` (LV6 to LV8 in `src/server/shell-live.test.ts` when built) |
+| [Live updates](the-live-updates.md) | LV1 to LV10 | `src/server/watch.test.ts`, `src/server/one-program.test.ts`, `src/server/shell-live.test.ts` |
 | [The shell changes atoms](the-shell-changes-atoms.md) | MK1 to MK13 (designed, not built) | `src/server/shell-changes.test.ts` when built |
 | [What waits for a person (Asks)](the-asks.md) | AS1 to AS14 (designed, not built) | `src/server/asks.test.ts`, `src/server/shell-asks.test.ts` when built |
 | [The shell, made for people](the-shell-for-people.md) | UX1 to UX19 (UX5 typed text not yet in a test) | `src/server/shell-people.test.ts`, `src/server/shell-design.test.ts`, `src/server/shell-places.test.ts`, `src/server/shell-find.test.ts`, `src/server/shell-reading.test.ts`, `src/server/shell-when.test.ts`, `src/server/shell-addresses.test.ts`, `src/server/apps.test.ts` |

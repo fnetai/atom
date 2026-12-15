@@ -15,11 +15,21 @@ export function keepGuard(value: string | null): void {
   guard = value;
 }
 
+/** The current session guard (read-only), used for the first live-updates WebSocket frame (LV2, SH2). */
+export function currentGuard(): string | null {
+  return guard;
+}
+
 /** A request of the API: JSON in, JSON out; what is no JSON is null. */
-export async function api<T = any>(path: string, { method = "GET", body, signal }: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<Answer<T>> {
+export async function api<T = any>(
+  path: string,
+  { method = "GET", body, signal, passive }: { method?: string; body?: unknown; signal?: AbortSignal; passive?: boolean } = {},
+): Promise<Answer<T>> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers["content-type"] = "application/json";
   if (method !== "GET" && guard !== null) headers["x-atom-guard"] = guard;
+  // LV2, LV6: background refreshes mark read-only GETs passive so they never advance session `used`.
+  if (method === "GET" && passive === true) headers["x-atom-passive"] = "1";
   let answer: Response;
   let text: string;
   try {

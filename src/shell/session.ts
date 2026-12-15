@@ -1,16 +1,32 @@
 // Who is signed in, asked of Atom, and signing out: what the shell's frame and the sign-in view use.
 
-import { showAddress } from "./address";
+import { forgetTrail, showAddress } from "./address";
 import { api, keepGuard } from "./api";
 import { levels } from "./first-level";
+import { startLive, stopLive } from "./live";
+import { startLiveSync, stopLiveSync } from "./live-sync";
 import { forgetNames } from "./names";
-import { forget as forgetState, me, told, unreached } from "./state";
+import { forget as forgetState, me, signedOutNotice, told, unreached } from "./state";
+import { said } from "./words";
 
 /** Forgets all of who was signed in, what was asked for them among it. */
 function forget(): void {
+  stopLive();
+  stopLiveSync();
+  keepGuard(null);
   forgetState();
   forgetNames();
+  forgetTrail();
   levels.value = null;
+}
+
+/** LV7, LV8: called when live updates reports 4401 (or 401 on /api/v1/me after 1006). */
+function remoteSignOut(): void {
+  forget();
+  keepGuard(null);
+  signedOutNotice.value = said("session.ended");
+  history.replaceState(null, "", "/");
+  document.title = "Atom";
 }
 
 /**
@@ -29,15 +45,23 @@ export async function start(): Promise<void> {
     return;
   }
   if (me.value !== null && me.value.id !== answer.data.user.id) forget();
+  signedOutNotice.value = null;
   keepGuard(answer.data.guard ?? null);
   me.value = { ...answer.data.user, directory: answer.data.directory ?? null };
   await showAddress();
+  if (me.value !== null) {
+    startLiveSync();
+    startLive(remoteSignOut);
+  }
 }
 
 /** Signing out forgets everything of who was signed in, and shows the way to sign in at `/` (SC3). */
 export async function signOut(): Promise<void> {
+  stopLive();
+  stopLiveSync();
   await api("/api/v1/sign-out", { method: "POST" });
   forget();
-  keepGuard(null);
+  signedOutNotice.value = null;
   history.replaceState(null, "", "/");
+  document.title = "Atom";
 }

@@ -10,7 +10,7 @@ import { firstLevel, levels, mineOnly } from "./first-level";
 import { nameOf } from "./names";
 import { drop, move, settle, type Move } from "./motion";
 import { reopen } from "./opening";
-import { asking, chosenApp, finding, inspecting, looking, me, notice, opened, place, scrollTo, seeking, site, tries, way, type AtomSeen } from "./state";
+import { asking, chosenApp, finding, gatewayId, inspecting, looking, me, notice, opened, place, scrollTo, seeking, site, tries, way, type AtomSeen } from "./state";
 import { LINK_GONE, said } from "./words";
 
 /** A view an address says. */
@@ -73,6 +73,22 @@ const same = (a: Step, b: Step) => (a.about === true) === (b.about === true) && 
 let position = 0;
 /** The step shown: how far into the history, and whether it was come to by going down a stack. */
 let current: Step = {};
+/** In-memory trail of visited history positions, used by LV7 to step back cleanly without leaving gone entries behind. */
+const trail = new Map<number, { path: string; stepped: boolean }>();
+/** One-shot polite status notice carried across a programmatic `history.go(-delta)` step-up (LV7). */
+let pendingLiveNotice: string | null = null;
+/** One-shot flag suppressing stack View Transitions on live-update `history.back()`/`go()` (UX18, LV7). */
+let suppressNextMove = false;
+/** One-shot replacement after stepping back over consecutive gone entries to replace the earliest gone entry (LV7). */
+let pendingReplace: { target: View; message: string; nextWay?: AtomSeen[] } | null = null;
+
+function recordTrail(pos: number, path: string, step: Step): void {
+  trail.set(pos, { path, stepped: stepped(step) });
+  // Prune any forward positions truncated by a new push or replace.
+  for (const key of trail.keys()) {
+    if (key > pos) trail.delete(key);
+  }
+}
 
 /**
  * UX18: back from a step come to by going down a stack slides up, and forward to one slides
@@ -107,6 +123,7 @@ export function go(view: View, step: Step = {}, focus = true, direction: Move | 
     history.pushState({ ...step, from: location.pathname, pos: ++position, ...(direction === "down" ? { down: true } : {}) }, "", address);
   }
   current = stepOf(history.state);
+  recordTrail(current.pos ?? position, address, current);
   move(direction, () => {
     before?.();
     return show(view, step, focus);
@@ -127,6 +144,7 @@ export function up(view: View): void {
   }
   history.replaceState({ pos: position }, "", address);
   current = stepOf(history.state);
+  recordTrail(current.pos ?? position, address, current);
   move(view.place === "atoms" ? "up" : null, () => show(view, {}));
 }
 
@@ -159,15 +177,21 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
     history.replaceState({ pos: position }, "", "/");
     view = { place: "home" };
   }
+  const carriedNotice = pendingLiveNotice;
+  pendingLiveNotice = null;
   place.value = view.place;
   inspecting.value = step.about === true;
   looking.value = step.inside === true;
   scrollTo.value = step.scroll ?? 0;
+  const finish = (skipFocus: boolean) => {
+    if (carriedNotice !== null && notice.value === null) notice.value = { text: carriedNotice, tone: "info" };
+    shown(skipFocus);
+  };
   if (view.place === "sites") {
     if (addressOf(view) !== location.pathname) history.replaceState(history.state, "", addressOf(view));
     if (view.id === null) {
       site.value = null;
-      shown(first);
+      finish(first);
       return;
     }
     if (site.value?.id !== view.id) {
@@ -179,12 +203,12 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
         site.value = null;
         if (found === null) history.replaceState({ pos: position }, "", "/sites");
         notice.value = found === null ? { text: LINK_GONE, tone: "info" } : { text: said("network.failed"), tone: "failure" };
-        shown(first);
+        finish(first);
         return;
       }
       site.value = found;
     }
-    shown(first);
+    finish(first);
     return;
   }
   site.value = null;
@@ -200,19 +224,19 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
     if (got === "unreachable") {
       way.value = [];
       notice.value = { text: said("network.failed"), tone: "failure" };
-      shown(first);
+      finish(first);
       return;
     }
   }
   if (addressOf(view) !== location.pathname) history.replaceState(history.state, "", addressOf(view));
   if (view.place !== "atoms") {
-    shown(first);
+    finish(first);
     return;
   }
   if (view.id === null) {
     // My Atoms alone: `/atoms` is what is in it.
     way.value = mineOnly.value ? [levels.value!.mine!] : [];
-    shown(first);
+    finish(first);
     return;
   }
   const id = view.id;
@@ -231,13 +255,29 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
       looking.value = false;
       if (found === null) history.replaceState({ pos: position }, "", "/atoms");
       notice.value = found === null ? { text: LINK_GONE, tone: "info" } : { text: said("network.failed"), tone: "failure" };
-      shown(first);
+      finish(first);
       return;
     }
     way.value = found;
   }
-  shown(first);
+  finish(first);
   if (step.app !== undefined) await reopen(step.app, way.value.at(-1)!, () => now === showing);
+}
+
+/** Updates `document.title` to match the currently displayed view or renamed atom/host (UX4, LV7). */
+export function syncDocumentTitle(): void {
+  const last = way.value.at(-1);
+  const name =
+    place.value === "home"
+      ? "Home"
+      : place.value === "you"
+        ? "You"
+        : place.value === "sites"
+          ? (site.value?.name ?? "Sites")
+          : last === undefined
+            ? "Atoms"
+            : nameOf(last);
+  document.title = `${name} – Atom`;
 }
 
 /**
@@ -245,9 +285,7 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
  * person rather than loaded, a screen reader is told of it: the focus goes to its title.
  */
 function shown(first: boolean): void {
-  const last = way.value.at(-1);
-  const name = place.value === "home" ? "Home" : place.value === "you" ? "You" : place.value === "sites" ? (site.value?.name ?? "Sites") : last === undefined ? "Atoms" : nameOf(last);
-  document.title = `${name} – Atom`;
+  syncDocumentTitle();
   if (!first) setTimeout(() => document.querySelector<HTMLElement>(".main .home-title, .main .top-bar-title")?.focus({ preventScroll: true }));
 }
 
@@ -258,6 +296,7 @@ function shown(first: boolean): void {
 async function siteTo(id: string): Promise<AtomSeen | null | "unreachable"> {
   const [root, atom] = await Promise.all([api<AtomSeen>("/api/v1/urn/gateway"), api<AtomSeen & { parent_id: string | null }>(`/api/v1/atoms/${encodeURIComponent(id)}`)]);
   if (root.status === 0 || atom.status === 0) return "unreachable";
+  if (root.ok && root.data !== null) gatewayId.value = root.data.id;
   if (!root.ok || root.data === null || !atom.ok || atom.data === null) return null;
   if (atom.data.parent_id !== root.data.id) return null;
   return atom.data;
@@ -269,16 +308,133 @@ async function siteTo(id: string): Promise<AtomSeen | null | "unreachable"> {
  * above it, together. Null where one is not there or not to be seen; "unreachable" where Atom
  * was not.
  */
-async function wayTo(id: string): Promise<AtomSeen[] | null | "unreachable"> {
-  const atom = await api<AtomSeen & { path: string[] }>(`/api/v1/atoms/${encodeURIComponent(id)}`);
-  if (atom.status === 0) return "unreachable";
+export async function wayTo(id: string, passive = false): Promise<AtomSeen[] | null | "unreachable"> {
+  const opts = passive ? { passive: true } : {};
+  const atom = await api<AtomSeen & { path: string[] }>(`/api/v1/atoms/${encodeURIComponent(id)}`, opts);
+  // LV6: passive refreshes treat only 404/403 as gone; transient 429/401/5xx/0 leave the view untouched.
+  if (atom.status === 0 || atom.status >= 500 || (passive && atom.status !== 404 && atom.status !== 403 && !atom.ok)) return "unreachable";
   if (!atom.ok || atom.data === null) return null;
   const own = me.value?.directory ?? null;
   const from = own === null ? 0 : Math.max(0, atom.data.path.indexOf(own));
-  const above = await Promise.all(atom.data.path.slice(from, -1).map(each => api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(each)}`)));
-  if (above.some(one => one.status === 0)) return "unreachable";
+  const above = await Promise.all(atom.data.path.slice(from, -1).map(each => api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(each)}`, opts)));
+  if (above.some(one => one.status === 0 || one.status >= 500 || (passive && one.status !== 404 && one.status !== 403 && !one.ok))) return "unreachable";
   if (above.some(one => !one.ok || one.data === null)) return null;
   return [...above.map(one => one.data!), atom.data];
+}
+
+/** Replaces the current history pathname while keeping `trail` in sync (used for LV7 `mineOnly` transitions). */
+export function replacePath(pathname: string): void {
+  const now = stepOf(history.state);
+  const nowPos = current.pos ?? position;
+  history.replaceState(now, "", pathname);
+  current = stepOf(history.state);
+  recordTrail(nowPos, pathname, current);
+}
+
+/**
+ * LV7: steps up cleanly when the viewed atom or host disappears or loses access, without leaving
+ * the gone entry, any skipped dead ancestors, or any overlay over it behind in Back history.
+ */
+export function stepUpFromGone(target: View, gone: string | readonly string[], message: string, nextWay?: AtomSeen[]): void {
+  const targetAddress = addressOf(target);
+  const goneSet = new Set(typeof gone === "string" ? [gone] : gone);
+  const nowPos = current.pos ?? position;
+  // Walk back over consecutive gone entries to see if we arrived straight from `targetAddress`,
+  // or how many consecutive gone entries lie directly behind the current position.
+  let delta = 0;
+  let goneSteps = 0;
+  for (let p = nowPos - 1; p >= 0; p--) {
+    const entry = trail.get(p);
+    if (!entry) break;
+    if (goneSet.has(entry.path)) {
+      goneSteps++;
+      continue;
+    }
+    if (entry.path === targetAddress && !entry.stepped) {
+      delta = nowPos - p;
+    }
+    break;
+  }
+  inspecting.value = false;
+  looking.value = false;
+  opened.value = null;
+  asking.value = null;
+  if (target.place === "sites") {
+    site.value = null;
+  } else if (target.place === "atoms" && nextWay !== undefined) {
+    way.value = nextWay;
+  }
+  if (delta > 0) {
+    pendingLiveNotice = message;
+    suppressNextMove = true;
+    history.go(-delta);
+    return;
+  }
+  if (goneSteps > 0) {
+    // Step back to the earliest consecutive gone entry and replace it with `targetAddress` on popstate
+    // so neither the gone atom/ancestor nor any overlay over it remains one step behind in Back history.
+    pendingReplace = { target, message, nextWay };
+    suppressNextMove = true;
+    history.go(-goneSteps);
+    return;
+  }
+  if (target.place === "atoms" && nextWay === undefined) {
+    way.value = target.id === null && mineOnly.value && levels.value?.mine ? [levels.value.mine] : [];
+  }
+  history.replaceState({ pos: nowPos }, "", targetAddress);
+  current = stepOf(history.state);
+  recordTrail(nowPos, targetAddress, current);
+  notice.value = { text: message, tone: "info" };
+  syncDocumentTitle();
+  setTimeout(() => document.querySelector<HTMLElement>(".main .home-title, .main .top-bar-title")?.focus({ preventScroll: true }));
+}
+
+/**
+ * LV7, SH16: closes an open app whose app was revoked or no longer opens its atom, returning to
+ * the atom's view without leaving the app step behind in Back history.
+ */
+export function leaveRevokedApp(atom: AtomSeen, message: string): void {
+  const atomAddress = addressOf({ place: "atoms", id: atom.id });
+  const now = stepOf(history.state);
+  const nowPos = current.pos ?? position;
+  const prev = trail.get(nowPos - 1);
+  opened.value = null;
+  inspecting.value = false;
+  looking.value = false;
+  if (now.app !== undefined && prev !== undefined && prev.path === atomAddress && !prev.stepped) {
+    pendingLiveNotice = message;
+    suppressNextMove = true;
+    history.back();
+    return;
+  }
+  const clean: Step = { ...now };
+  delete clean.app;
+  history.replaceState(clean, "", atomAddress);
+  current = stepOf(history.state);
+  recordTrail(nowPos, atomAddress, current);
+  notice.value = { text: message, tone: "info" };
+  syncDocumentTitle();
+  setTimeout(() => document.querySelector<HTMLElement>(".main .home-title, .main .top-bar-title")?.focus({ preventScroll: true }));
+}
+
+/** LV7: leaves a stack document's `{ inside: true }` list calmly to its inspector when its last child is removed. */
+export function leaveEmptyDocumentList(atom: AtomSeen): void {
+  const atomAddress = addressOf({ place: "atoms", id: atom.id });
+  const now = stepOf(history.state);
+  const nowPos = current.pos ?? position;
+  const prev = trail.get(nowPos - 1);
+  looking.value = false;
+  if (now.inside === true && prev !== undefined && prev.path === atomAddress && !prev.stepped) {
+    // UX18, LV7: suppress stack slide transition on a live update.
+    suppressNextMove = true;
+    history.back();
+    return;
+  }
+  const clean: Step = { ...now };
+  delete clean.inside;
+  history.replaceState(clean, "", atomAddress);
+  current = stepOf(history.state);
+  recordTrail(nowPos, atomAddress, current);
 }
 
 /** Shows again the view of the address shown now, asked anew: a way to try again. */
@@ -296,19 +452,46 @@ export function follow(): void {
   if (first.pos === undefined) history.replaceState({ ...first, pos: 0 }, "", location.pathname + location.search + location.hash);
   position = first.pos ?? 0;
   current = stepOf(history.state);
+  recordTrail(position, location.pathname, current);
   window.addEventListener("popstate", event => {
     // A change a slide has not drawn yet was for the address left: this one's view is drawn instead.
     drop();
     const step = stepOf(event.state);
     position = step.pos ?? position;
+    const noSlide = suppressNextMove || pendingLiveNotice !== null;
+    suppressNextMove = false;
+    const replace = pendingReplace;
+    pendingReplace = null;
+    if (replace !== null) {
+      const targetAddress = addressOf(replace.target);
+      history.replaceState({ pos: position }, "", targetAddress);
+      current = stepOf(history.state);
+      recordTrail(position, targetAddress, current);
+      if (me.value === null) return;
+      if (replace.target.place === "sites") site.value = null;
+      else if (replace.target.place === "atoms" && replace.nextWay !== undefined) way.value = replace.nextWay;
+      pendingLiveNotice = replace.message;
+      move(null, () => show(replace.target, {}));
+      return;
+    }
     // A way back the browser drew itself (a swipe) is not drawn again (UX18).
     const drawn = (event as PopStateEvent & { hasUAVisualTransition?: boolean }).hasUAVisualTransition === true;
-    const direction = drawn ? null : moveOf(step);
+    const direction = drawn || noSlide ? null : moveOf(step);
     current = step;
+    trail.set(position, { path: location.pathname, stepped: stepped(step) });
     if (me.value === null) return;
     const view = viewOf(location.pathname);
     move(direction, () => show(view, step));
   });
+}
+
+/** Clears the in-memory history trail and invalidates any in-flight `show`/`reopen` on sign-out (SC3). */
+export function forgetTrail(): void {
+  showing++;
+  trail.clear();
+  pendingLiveNotice = null;
+  suppressNextMove = false;
+  pendingReplace = null;
 }
 
 /** The view of the address the page was opened at, with its step. */

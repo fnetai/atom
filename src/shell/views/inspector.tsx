@@ -3,9 +3,10 @@
 // what is inside it (UX13); its fields in a person's words, the type last and quiet; the source
 // asked for, and the other apps in a sheet (UX17).
 
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { isFolder } from "../kinds";
+import { focusViewTitle, onLiveNotice, scheduleRefresh, useListFocus } from "../live";
 import { nameOf } from "../names";
 import { openIn } from "../opening";
 import type { App, AtomSeen } from "../state";
@@ -32,11 +33,33 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
   const [cut, setCut] = useState(true);
   const article = useRef<HTMLElement>(null);
   useEffect(() => {
-    void api<{ apps: App[] }>(`/api/v1/apps?for=${encodeURIComponent(atom.id)}`).then(found => setApps(found.ok ? found.data!.apps : []));
+    let gone = false;
+    void api<{ apps: App[] }>(`/api/v1/apps?for=${encodeURIComponent(atom.id)}`).then(found => {
+      if (!gone) setApps(found.ok ? found.data!.apps : []);
+    });
+    // LV6, LV7: refresh apps available for this atom passively on `apps` or `reset` notices.
+    const unsub = onLiveNotice(ev => {
+      if (ev.kind !== "reset" && !ev.apps && !(ev.atoms?.includes(atom.id) ?? false)) return;
+      scheduleRefresh(`inspector-apps:${atom.id}`, async () => {
+        if (gone) return;
+        const found = await api<{ apps: App[] }>(`/api/v1/apps?for=${encodeURIComponent(atom.id)}`, { passive: true });
+        if (gone || !found.ok || !found.data) return;
+        setApps(prev => (JSON.stringify(prev) === JSON.stringify(found.data!.apps) ? prev : found.data!.apps));
+      });
+    });
+    return () => {
+      gone = true;
+      unsub();
+    };
   }, [atom.id]);
+  // Close the "Open with" sheet if no other apps remain after a live update.
+  useEffect(() => {
+    if (choosing && apps.length <= 1) choose(false);
+  }, [choosing, apps.length]);
   // UX17: the source is closed for each atom shown.
   useEffect(() => showSource(false), [atom.id]);
-  // UX13: whether the top bar cuts the atom's name.
+  // UX13: whether the top bar cuts the atom's name (re-measured on live rename too).
+  const displayName = nameOf(atom);
   useLayoutEffect(() => {
     if (!stacked) return;
     const title = document.querySelector<HTMLElement>(".main .top-bar-title");
@@ -46,7 +69,7 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
     const watching = new ResizeObserver(measure);
     watching.observe(title);
     return () => watching.disconnect();
-  }, [stacked, atom.id]);
+  }, [stacked, atom.id, displayName]);
   // UX14: a value that does not fit beside its name goes under it.
   useLayoutEffect(() => {
     const all = article.current;
@@ -69,7 +92,16 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
   });
   const open = async (app: App) => setFailure((await openIn(app, atom)) ?? "");
   const [first, ...others] = apps;
+  // LV6: recover focus if a focused Inspector control (Inside, Open in, Open with) disappears live.
+  const controlIds = [
+    ...(inside ? ["inspector:inside"] : []),
+    ...(first ? ["inspector:open"] : []),
+    ...(others.length > 0 ? ["inspector:others"] : []),
+  ];
+  useListFocus(article, controlIds, focusViewTitle);
   const fields = Object.entries(atom.doc ?? {}).filter(([key]) => key !== "name" && key !== "type");
+  // LV6: keep source string stable when `doc` did not change so text selection stays undisturbed.
+  const sourceText = useMemo(() => (atom.doc !== undefined ? JSON.stringify(atom.doc, null, 2) : ""), [atom.doc]);
   // Two apps of one name are told apart by their scope and version.
   const shared = (app: App) => apps.filter(other => other.name === app.name).length > 1;
   return (
@@ -96,7 +128,7 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
         {inside ? (
           <div class="field-row inside">
             <dt>
-              <button type="button" class="inside-open" onClick={inside.open} aria-describedby="inside-said">
+              <button type="button" class="inside-open" data-live-id="inspector:inside" onClick={inside.open} aria-describedby="inside-said">
                 Inside
               </button>
             </dt>
@@ -109,9 +141,9 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
       </dl>
       {first ? (
         <div class="inspector-open">
-          <Button onClick={() => void open(first)}>{`Open in ${asWords(first.name)}`}</Button>
+          <Button liveId="inspector:open" onClick={() => void open(first)}>{`Open in ${asWords(first.name)}`}</Button>
           {others.length > 0 ? (
-            <Button kind="plain" onClick={() => choose(true)}>
+            <Button liveId="inspector:others" kind="plain" onClick={() => choose(true)}>
               Open with…
             </Button>
           ) : null}
@@ -137,7 +169,7 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
           <Button kind="quiet" expanded={source} onClick={() => showSource(!source)}>
             {source ? "Hide source" : "Show source"}
           </Button>
-          {source ? <pre class="source">{JSON.stringify(atom.doc, null, 2)}</pre> : null}
+          {source ? <pre class="source">{sourceText}</pre> : null}
         </div>
       ) : null}
       {choosing ? (

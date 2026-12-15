@@ -48,6 +48,8 @@ export const place = signal<PlaceId>("home");
 export const way = signal<AtomSeen[]>([]);
 /** The host open in Sites (SC4, SC5): null when none is open. */
 export const site = signal<AtomSeen | null>(null);
+/** The id of the `gateway` root once known by Sites, for live watching (LV7). */
+export const gatewayId = signal<string | null>(null);
 /** On a phone, whether the last atom of the way is shown as its inspector rather than its children. */
 export const inspecting = signal(false);
 /** Where Atoms is a stack, whether the list inside a document is shown rather than its inspector (UX13). */
@@ -56,6 +58,10 @@ export const looking = signal(false);
 export const seeking = signal(false);
 /** What a view says of the address it was opened at: a link to what is not there (SC2), or that Atom could not be reached. */
 export const notice = signal<{ text: string; tone: "info" | "failure" } | null>(null);
+/** Shown on the sign-in screen when a session ended remotely (`4401` / `401` on `/api/v1/me`, LV7, LV8). */
+export const signedOutNotice = signal<string | null>(null);
+/** Number of active UX5 failure banners currently mounted, so the LV8 live-paused banner yields to them. */
+export const failureBanners = signal(0);
 /** How many times a person asked to try again: a list asks anew each time (UX5). */
 export const tries = signal(0);
 /** Where the view is to be scrolled once what it lists is there (UX5): null once done. */
@@ -93,6 +99,7 @@ export function forget(): void {
   place.value = "home";
   way.value = [];
   site.value = null;
+  gatewayId.value = null;
   inspecting.value = false;
   looking.value = false;
   opened.value = null;
