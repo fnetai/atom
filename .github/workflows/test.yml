@@ -12,6 +12,12 @@ on:
 permissions:
   contents: read
 
+# A pull request's new push makes its runs before it worth nothing: they are cancelled, so that
+# GitHub's scarce macOS runners go to what is to be merged. A push to main is never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     strategy:
