@@ -4,23 +4,27 @@
 // its ⓘ is pressed (UX11); a document opened in its first app when pressed, else at its
 // inspector, with what is inside it a step away (UX13). Wider, the way as columns, as Finder
 // walks a folder, with the inspector of the last atom beside them. A row says what a person
-// reads (UX10), and an atom is called as UX9 says (names.ts).
+// reads (UX10), and an atom is called as UX9 says (names.ts). A folder is made where MK1 to MK3
+// let it: in a stack from its More, in columns from the top bar, in an empty folder from its view;
+// a change the shell made is drawn from its answer at once (MK9).
 
 import { signal } from "@preact/signals";
 import { Fragment, type ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { again, closeStep, go, leaveEmptyDocumentList, up } from "../address";
 import { api } from "../api";
+import { focusRow, makeableIn, movedBanner, onChange, changedList, useHeld } from "../changing";
 import { levels, mineOnly } from "../first-level";
 import { isFolder } from "../kinds";
 import { focusViewTitle, onLiveNotice, scheduleRefresh, useListFocus } from "../live";
 import { MY_ATOMS, nameOf } from "../names";
 import { openIn } from "../opening";
 import { inspecting, looking, me, place, notice, openFind, scrollTo, seeking, tries, way, type App, type AtomSeen } from "../state";
-import { Banner, Empty, EmptyView, IconButton, InfoIcon, List, LiveBanner, Section, TopBar, Waiting } from "../ui/components";
+import { Banner, Button, Empty, EmptyView, IconButton, List, LiveBanner, MoreIcon, Section, TopBar, Waiting } from "../ui/components";
 import { columns, sideBar } from "../ui/layout";
 import { said } from "../words";
 import { AtomRow } from "./atom-row";
+import { listedOf, MovedBanner, MoreSheet, NewFolderSheet } from "./changes";
 import { Inspector, type Inside } from "./inspector";
 import "./atoms.css";
 
@@ -47,12 +51,55 @@ function useChildren(parent: string | null): Listed {
         setListed(prev => (prev.of === parent ? { of: parent, listed: answer.data! } : prev));
       });
     });
+    // MK9: a change the shell made is drawn from its answer, at once.
+    const untell = onChange(change => {
+      setListed(prev => {
+        if (prev.of !== parent || prev.listed === null || !("atoms" in prev.listed)) return prev;
+        const atoms = changedList(parent, prev.listed.atoms, change);
+        return atoms === null ? prev : { of: parent, listed: { ...prev.listed, atoms } };
+      });
+    });
     return () => {
       gone = true;
       unsub();
+      untell();
     };
   }, [parent, attempt]);
-  return listed.of === parent ? listed.listed : null;
+  const shown = listed.of === parent ? listed.listed : null;
+  if (parent !== null && shown !== null && "atoms" in shown) listedOf.set(parent, shown.atoms);
+  return shown;
+}
+
+/** MK3: a folder made in a stack's list, marked until the next press. */
+const marked = signal<string | null>(null);
+
+/**
+ * MK1 to MK3: New folder in the folder at the end of `path`, where it may be made and `atom.create`
+ * is held there: whether it is offered, how it is opened, and its sheet. Made, in columns it is
+ * chosen as a press chooses it; in a stack its row is in view, marked and focused.
+ */
+function useNewFolder(path: readonly AtomSeen[]) {
+  const folder = path.at(-1);
+  const makeable = makeableIn(path);
+  const held = useHeld(makeable ? folder?.id : undefined, ["atom.create"]);
+  const [open, setOpen] = useState(false);
+  useEffect(() => setOpen(false), [folder?.id]);
+  const may = makeable && held["atom.create"] === true;
+  const sheet =
+    open && folder !== undefined ? (
+      <NewFolderSheet
+        folder={folder}
+        onClose={() => setOpen(false)}
+        done={made => {
+          if (columns.value) choose(path.length, made, false);
+          else {
+            marked.value = made.id;
+            focusRow(made.id);
+          }
+        }}
+      />
+    ) : null;
+  return { may, open: () => setOpen(true), sheet };
 }
 
 /**
@@ -76,6 +123,7 @@ function focusPreviousColumn(colEl: HTMLElement | null, depth: number): void {
  * goes down it (UX18).
  */
 function choose(depth: number, atom: AtomSeen, focus: boolean): void {
+  marked.value = null;
   // One's own directory, wherever it is chosen (under System's user.directories too), is My Atoms: its way starts at it.
   const next = atom.id === me.value?.directory ? [atom] : [...way.value.slice(0, depth), atom];
   go({ place: "atoms", id: atom.id }, {}, focus, focus ? "down" : null, window.scrollY, () => (way.value = next));
@@ -146,10 +194,18 @@ function FirstLevel({ chosen, onChoose }: { chosen?: AtomSeen; onChoose: (atom: 
  * UX15: what a folder says empty: a whole view (a stack, or My Atoms shown alone in columns) is
  * designed; a column says it in one line.
  */
-function EmptyOf({ atom, whole }: { atom: AtomSeen | undefined; whole: boolean }) {
+function EmptyOf({ atom, whole, make }: { atom: AtomSeen | undefined; whole: boolean; make?: () => void }) {
   const mine = atom !== undefined && atom.id === me.value?.directory;
   if (!whole) return <Empty>{mine ? "Nothing is in My Atoms yet." : "This folder is empty."}</Empty>;
-  return mine ? <EmptyView title="My Atoms is empty">What you and your apps keep in Atom will be here.</EmptyView> : <EmptyView title="This folder is empty" />;
+  // MK3: a whole empty view offers a folder, where one may be made.
+  const action = make === undefined ? undefined : { label: "New folder", onClick: make };
+  return mine ? (
+    <EmptyView title="My Atoms is empty" action={action}>
+      What you and your apps keep in Atom will be here.
+    </EmptyView>
+  ) : (
+    <EmptyView title="This folder is empty" action={action} />
+  );
 }
 
 /** The way as crumbs: each a way to its atom; a long way keeps its end in view, and a crumb out of sight takes no focus. */
@@ -199,11 +255,25 @@ function Columns() {
     const all = columnsRef.current?.querySelectorAll<HTMLElement>(".column");
     all?.[all.length - 1]?.scrollIntoView({ inline: "end", block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   }, [last?.id, path.length]);
+  // MK3: the folder whose list is last on the way: the folder chosen last, or the parent of the document chosen last.
+  const listing = last !== undefined && !isFolder(last) ? path.slice(0, -1) : path;
+  const making = useNewFolder(listing);
   return (
     <>
-      <TopBar title={<Crumbs path={path} />} />
+      <TopBar
+        title={<Crumbs path={path} />}
+        actions={
+          making.may ? (
+            <Button kind="quiet" onClick={making.open}>
+              New folder
+            </Button>
+          ) : null
+        }
+      />
       <Notice />
+      <MovedBanner />
       <LiveBanner />
+      {making.sheet}
       <div class="atoms-columns">
         <div class="columns" ref={columnsRef}>
           {top ? null : (
@@ -212,7 +282,7 @@ function Columns() {
             </div>
           )}
           {path.map((atom, i) => (
-            <Column key={atom.id} parent={atom} depth={i + 1} />
+            <Column key={atom.id} parent={atom} depth={i + 1} make={making.may ? making.open : undefined} />
           ))}
         </div>
         <aside class="inspector-pane" aria-label="Inspector">
@@ -223,7 +293,7 @@ function Columns() {
   );
 }
 
-function Column({ parent, depth }: { parent: AtomSeen; depth: number }) {
+function Column({ parent, depth, make }: { parent: AtomSeen; depth: number; make?: () => void }) {
   const colRef = useRef<HTMLDivElement>(null);
   const listed = useChildren(parent.id);
   const childIds = listed !== null && "atoms" in listed ? listed.atoms.map(a => a.id) : [];
@@ -236,7 +306,7 @@ function Column({ parent, depth }: { parent: AtomSeen; depth: number }) {
   const whole = mineOnly.value && depth === 1 && way.value.length === 1 && listed !== null && "atoms" in listed && listed.atoms.length === 0;
   return (
     <div class={whole ? "column whole" : "column"} ref={colRef}>
-      <Children listed={listed} label={nameOf(parent)} empty={<EmptyOf atom={parent} whole={whole} />} render={atom => <AtomRow key={atom.id} atom={atom} parent={parent} state={chosen?.id === atom.id ? (last ? "focus" : "on") : undefined} onClick={() => choose(depth, atom, false)} />} />
+      <Children listed={listed} label={nameOf(parent)} empty={<EmptyOf atom={parent} whole={whole} make={whole ? make : undefined} />} render={atom => <AtomRow key={atom.id} atom={atom} parent={parent} state={chosen?.id === atom.id ? (last ? "focus" : "on") : undefined} onClick={() => choose(depth, atom, false)} />} />
     </div>
   );
 }
@@ -247,6 +317,7 @@ function Column({ parent, depth }: { parent: AtomSeen; depth: number }) {
  */
 async function press(depth: number, atom: AtomSeen): Promise<void> {
   unopened.value = null;
+  marked.value = null;
   if (isFolder(atom) || atom.doc === undefined) return choose(depth, atom, true);
   // The press is answered at once: the row is marked, and shows it waits where the answer is slow (UX5).
   pressed.value = { id: atom.id, slow: false };
@@ -318,6 +389,10 @@ function Stack() {
     if (unopened.value !== null && unopened.value.id !== here?.id) unopened.value = null;
   }, [here?.id]);
   const title = here === undefined ? "Atoms" : nameOf(here);
+  // MK3: a folder's More holds New folder and About it (UX11): a phone's top bar keeps two controls at its end.
+  const making = useNewFolder(folder ? path : []);
+  const [more, showMore] = useState(false);
+  useEffect(() => showMore(false), [here?.id]);
   return (
     <>
       <TopBar
@@ -325,15 +400,32 @@ function Stack() {
         back={back}
         actions={
           folder && !showInspector ? (
-            <IconButton label={`About ${title}`} onClick={() => go({ place: "atoms", id: here!.id }, { about: true })}>
-              <InfoIcon />
+            <IconButton label={`More for “${title}”`} onClick={() => showMore(true)}>
+              <MoreIcon />
             </IconButton>
           ) : null
         }
         search={sideBar.value ? undefined : openFind}
       />
       <Notice />
+      <MovedBanner />
       <LiveBanner />
+      {more && here !== undefined ? (
+        <MoreSheet
+          folder={here}
+          makeable={making.may}
+          onClose={() => showMore(false)}
+          onNewFolder={() => {
+            showMore(false);
+            making.open();
+          }}
+          onAbout={() => {
+            showMore(false);
+            go({ place: "atoms", id: here.id }, { about: true });
+          }}
+        />
+      ) : null}
+      {making.sheet}
       <div class="atoms-stack" ref={stackRef}>
         {here === undefined ? (
           <FirstLevel onChoose={atom => choose(0, atom, true)} />
@@ -343,7 +435,7 @@ function Stack() {
             <Inspector key={here.id} atom={here} stacked inside={folder ? undefined : insideOf(listed, () => go({ place: "atoms", id: here.id }, { inside: true }, true, "down"))} />
           </>
         ) : (
-          <Children listed={listed} label={title} empty={<EmptyOf atom={here} whole />} render={atom => <AtomRow key={atom.id} atom={atom} parent={here} state={pressed.value?.id === atom.id ? "on" : undefined} waiting={pressed.value?.id === atom.id && pressed.value.slow} onClick={() => void press(path.length, atom)} />} />
+          <Children listed={listed} label={title} empty={<EmptyOf atom={here} whole make={making.may ? making.open : undefined} />} render={atom => <AtomRow key={atom.id} atom={atom} parent={here} state={pressed.value?.id === atom.id || marked.value === atom.id ? "on" : undefined} waiting={pressed.value?.id === atom.id && pressed.value.slow} onClick={() => void press(path.length, atom)} />} />
         )}
       </div>
     </>

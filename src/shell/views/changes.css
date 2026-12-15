@@ -1,0 +1,52 @@
+/* MK6: where one is in the Move sheet, and the way up */
+.move-place {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+}
+.move-up {
+  min-height: var(--touch);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent-ink);
+}
+.move-heading {
+  font-size: var(--text-body);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.move-none {
+  margin: 0;
+  color: var(--soft);
+}
+/* MK6, MK10: a sheet's quiet line above its action, and a failure in it */
+.sheet-line {
+  margin: 0;
+  font-size: var(--text-small);
+  color: var(--soft);
+}
+.sheet-line.failure {
+  color: var(--danger);
+}
+.sheet-words {
+  margin: 0;
+}
+/* MK13: a name in a sheet's title on two lines at most, in a Banner on one */
+.sheet-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.moved-banner .banner-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}

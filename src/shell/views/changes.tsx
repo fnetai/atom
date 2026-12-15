@@ -1,0 +1,305 @@
+// MK3 to MK8, MK13 (the-shell-changes-atoms.md): the sheets that make a folder, rename, move and
+// delete an atom, and the rows of the inspector that open them. What they share is in
+// ../changing.ts; where a change leaves the view is said here, once, for every view.
+
+import { useEffect, useState } from "preact/hooks";
+import { addressOf, go, stepUpFromGone, syncDocumentTitle } from "../address";
+import { api } from "../api";
+import { announce, focusRow, makeFolder, movedBanner, moveInto, nameWrong, newFolderName, remove, rename, tell, trimmed, useHeld, type Failure } from "../changing";
+import { levels } from "../first-level";
+import { isFolder } from "../kinds";
+import { nameOf } from "../names";
+import { way, type AtomSeen } from "../state";
+import { Banner, Field, List, Row, Sheet, Waiting } from "../ui/components";
+import "./changes.css";
+
+/**
+ * MK13: a name as a sheet says it: someone's text, never the sheet's own words. Its control
+ * characters are shown as signs, and it is isolated from the words around it.
+ */
+export function asShown(name: string): string {
+  const signs = name.replace(/[\u0000-\u001f\u007f]/g, char => String.fromCodePoint(char === "\u007f" ? 0x2421 : 0x2400 + char.codePointAt(0)!));
+  const marks = signs.replace(/[\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, char => `\u2039U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}\u203a`);
+  return `\u2068${marks}\u2069`;
+}
+
+/** The atoms below a folder, as the first page answers them; null while asked. */
+function useFirstPage(id: string | null): { atoms: AtomSeen[]; next: string | null } | null {
+  const [page, setPage] = useState<{ of: string | null; page: { atoms: AtomSeen[]; next: string | null } | null }>({ of: id, page: null });
+  useEffect(() => {
+    setPage({ of: id, page: null });
+    if (id === null) return;
+    let gone = false;
+    void api<{ atoms: AtomSeen[]; next: string | null }>(`/api/v1/atoms/${encodeURIComponent(id)}/children`).then(answer => {
+      if (!gone) setPage({ of: id, page: answer.ok && answer.data !== null ? answer.data : { atoms: [], next: null } });
+    });
+    return () => {
+      gone = true;
+    };
+  }, [id]);
+  return page.of === id ? page.page : null;
+}
+
+/** MK3: a folder made in `folder`. Made, `done` says how the view takes it (chosen in columns, marked in a stack). */
+export function NewFolderSheet({ folder, onClose, done }: { folder: AtomSeen; onClose: () => void; done: (made: AtomSeen) => void }) {
+  const page = useFirstPage(folder.id);
+  const [name, setName] = useState<string | null>(null);
+  const [wrong, setWrong] = useState<string | undefined>();
+  const [busy, setBusy] = useState(false);
+  // The field is filled once the folder's first page says which names are taken.
+  useEffect(() => {
+    if (page !== null && name === null) setName(newFolderName(page.atoms.map(each => each.name)));
+  }, [page]);
+  const create = async () => {
+    const problem = nameWrong(name ?? "");
+    if (problem !== null) return setWrong(problem);
+    setBusy(true);
+    const made = await makeFolder(folder, name!);
+    setBusy(false);
+    if ("failed" in made) return setWrong(made.failed.text);
+    tell({ kind: "made", atom: made.atom, parent: folder.id });
+    announce(`“${asShown(nameOf(made.atom))}” was created.`);
+    onClose();
+    done(made.atom);
+  };
+  return (
+    <Sheet title="New folder" shown under={`In “${asShown(nameOf(folder))}”`} cancel="Cancel" focus="field" primary={{ label: "Create", onClick: () => void create(), busy }} onClose={onClose}>
+      {name === null ? (
+        <Waiting />
+      ) : (
+        <Field label="Name" value={name} error={wrong} autoComplete="off" autoCapitalize="sentences" autoCorrect="off" spellcheck={false} enterKeyHint="done" onInput={event => {
+          setName((event.target as HTMLInputElement).value);
+          setWrong(undefined);
+        }} />
+      )}
+    </Sheet>
+  );
+}
+
+/** MK5: `atom` renamed. */
+export function RenameSheet({ atom, onClose }: { atom: AtomSeen; onClose: () => void }) {
+  const shown = nameOf(atom);
+  const [base, setBase] = useState(atom);
+  const [name, setName] = useState(atom.name);
+  const [wrong, setWrong] = useState<string | undefined>();
+  const [busy, setBusy] = useState(false);
+  const same = trimmed(name) === trimmed(base.name);
+  const send = async () => {
+    const problem = nameWrong(name);
+    if (problem !== null) return setWrong(problem);
+    setBusy(true);
+    const renamed = await rename(base, shown, name);
+    setBusy(false);
+    if ("failed" in renamed) {
+      if ("atom" in renamed) setBase(renamed.atom);
+      return setWrong(renamed.failed.text);
+    }
+    tell({ kind: "renamed", atom: renamed.atom });
+    way.value = way.value.map(each => (each.id === renamed.atom.id ? renamed.atom : each));
+    syncDocumentTitle();
+    announce(`Renamed to “${asShown(nameOf(renamed.atom))}”.`);
+    onClose();
+    focusRow("inspector:rename");
+  };
+  return (
+    <Sheet title={`Rename “${asShown(shown)}”`} shown cancel="Cancel" focus="field" primary={{ label: "Rename", onClick: () => void send(), busy, disabled: same && wrong === undefined }} onClose={onClose}>
+      <Field label="Name" value={name} error={wrong} autoComplete="off" autoCapitalize="sentences" autoCorrect="off" spellcheck={false} enterKeyHint="done" onInput={event => {
+        setName((event.target as HTMLInputElement).value);
+        setWrong(undefined);
+      }} />
+    </Sheet>
+  );
+}
+
+/**
+ * MK6: `atom`, whose way is `path`, moved into a folder chosen in the sheet: beginning at the
+ * folder it is in, a way up to the top (My Atoms and the other roots one may list, never System).
+ */
+export function MoveSheet({ atom, path, onClose }: { atom: AtomSeen; path: readonly AtomSeen[]; onClose: () => void }) {
+  const [trail, setTrail] = useState<AtomSeen[]>(() => path.slice(0, -1));
+  const at = trail.at(-1) ?? null;
+  const page = useFirstPage(at?.id ?? null);
+  const held = useHeld(at?.id, ["atom.create"]);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const [busy, setBusy] = useState(false);
+  const top = at === null ? [levels.value?.mine, ...(levels.value?.others ?? [])].filter((each): each is AtomSeen => each !== undefined && each !== null) : null;
+  const folders = top ?? (page === null ? null : page.atoms.filter(each => isFolder(each) && each.doc !== undefined));
+  const parent = path.at(-2) ?? null;
+  const here = at !== null && parent !== null && at.id === parent.id;
+  const inside = at !== null && (at.id === atom.id || trail.some(each => each.id === atom.id));
+  const why = at === null ? null : here ? "" : inside ? "A folder can't go inside itself." : held["atom.create"] === false || held["atom.create"] === undefined ? `You can't add to “${asShown(nameOf(at))}”.` : null;
+  const moveHere = async () => {
+    if (at === null) return;
+    setBusy(true);
+    const moved = await moveInto(atom, at);
+    setBusy(false);
+    if ("failed" in moved) return setFailure(moved.failed);
+    tell({ kind: "moved", atom: moved.atom, from: parent?.id ?? "", to: at.id });
+    onClose();
+    // The list it was moved from, without it, and a Banner that says where it went, with the way to it.
+    const from = path.slice(0, -1);
+    const list = { place: "atoms" as const, id: parent?.id ?? null };
+    go(list, {}, true, null, window.scrollY, () => (way.value = from));
+    movedBanner.value = { text: `Moved to “${asShown(nameOf(at))}”.`, at: addressOf(list), show: () => go({ place: "atoms", id: moved.atom.id }) };
+    setTimeout(() => document.querySelector<HTMLElement>(".moved-banner .banner-action")?.focus());
+  };
+  const heading = at === null ? "All places" : nameOf(at);
+  return (
+    <Sheet
+      title={`Move “${asShown(nameOf(atom))}”`}
+      shown
+      cancel="Cancel"
+      primary={at === null ? undefined : { label: "Move here", name: `Move to “${nameOf(at)}”`, onClick: () => void moveHere(), busy, disabled: why !== null }}
+      onClose={onClose}
+    >
+      <div class="move-place">
+        {at !== null ? (
+          <button type="button" class="move-up" onClick={() => setTrail(trail.slice(0, -1))}>
+            {`‹ ${trail.length > 1 ? asShown(nameOf(trail.at(-2)!)) : "All places"}`}
+          </button>
+        ) : null}
+        <h3 class="move-heading">{at === null ? heading : asShown(heading)}</h3>
+      </div>
+      {folders === null ? (
+        <Waiting />
+      ) : folders.length === 0 ? (
+        <p class="move-none">{`No folders in “${asShown(heading)}”.`}</p>
+      ) : (
+        <List label={`Folders in ${heading}`} inset>
+          {folders.map(folder =>
+            folder.id === atom.id ? (
+              <Row key={folder.id} title={asShown(nameOf(folder))} detail="The one you are moving" kind="folder" onClick={() => {}} />
+            ) : (
+              <Row key={folder.id} title={asShown(nameOf(folder))} kind="folder" chevron onClick={() => setTrail([...trail, folder])} />
+            ),
+          )}
+        </List>
+      )}
+      {failure !== null ? <p class="sheet-line failure" role="alert">{failure.text}</p> : null}
+      {at !== null && failure === null ? (
+        why === null ? (
+          <p class="sheet-line">{`Who can see it may change to who can see “${asShown(nameOf(at))}”, unless it is shared on its own.`}</p>
+        ) : why !== "" ? (
+          <p class="sheet-line">{why}</p>
+        ) : null
+      ) : null}
+    </Sheet>
+  );
+}
+
+/** MK7: `atom`, whose way is `path`, deleted with all below it. */
+export function DeleteSheet({ atom, path, onClose }: { atom: AtomSeen; path: readonly AtomSeen[]; onClose: () => void }) {
+  const below = useFirstPage(atom.id);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const [busy, setBusy] = useState(false);
+  // A document with nothing below it: its list's first page holds none and says it is the end (P11).
+  const alone = !isFolder(atom) && below !== null && below.atoms.length === 0 && below.next === null;
+  const words = alone ? "It will be deleted for everyone who can see it. You can't undo this." : "Everything in it will be deleted too, for everyone who can see it. You can't undo this.";
+  const name = asShown(nameOf(atom));
+  const del = async () => {
+    setBusy(true);
+    const done = await remove(atom);
+    setBusy(false);
+    if ("failed" in done) return setFailure(done.failed);
+    const parent = path.at(-2) ?? null;
+    const siblings = (parent === null ? [] : (listedOf.get(parent.id) ?? [])).map(each => each.id);
+    const at = siblings.indexOf(atom.id);
+    const next = at === -1 ? null : (siblings[at + 1] ?? siblings[at - 1] ?? null);
+    tell({ kind: "deleted", id: atom.id, from: parent?.id ?? "" });
+    onClose();
+    // The list it was in, without it: the steps at its address replaced, so that Back does not lead to it.
+    stepUpFromGone({ place: "atoms", id: parent?.id ?? null }, addressOf({ place: "atoms", id: atom.id }), `“${name}” was deleted.`, path.slice(0, -1) as AtomSeen[]);
+    focusRow(next);
+  };
+  if (failure?.gone) return <GoneSheet text={failure.text} path={path} onClose={onClose} />;
+  return (
+    <Sheet title={`Delete “${name}”?`} shown cancel="Cancel" focus="cancel" primary={{ label: "Delete", danger: true, onClick: () => void del(), busy, disabled: below === null }} onClose={onClose}>
+      <p class="sheet-words">{words}</p>
+      {failure !== null ? (
+        <p class="sheet-line failure" role="alert">
+          {failure.text}
+        </p>
+      ) : null}
+    </Sheet>
+  );
+}
+
+/** MK10: the atom a sheet acts on is gone, or no longer to be seen: OK, to the list it was in. */
+function GoneSheet({ text, path, onClose }: { text: string; path: readonly AtomSeen[]; onClose: () => void }) {
+  const leave = () => {
+    onClose();
+    const parent = path.at(-2) ?? null;
+    stepUpFromGone({ place: "atoms", id: parent?.id ?? null }, addressOf({ place: "atoms", id: path.at(-1)!.id }), text, path.slice(0, -1) as AtomSeen[]);
+  };
+  return (
+    <Sheet title={text} shown primary={{ label: "OK", onClick: leave }} onClose={leave}>
+      {null}
+    </Sheet>
+  );
+}
+
+/** MK3: a folder's More, in a stack: New folder, and About it (its inspector, UX11). */
+export function MoreSheet({ folder, makeable, onNewFolder, onAbout, onClose }: { folder: AtomSeen; makeable: boolean; onNewFolder: () => void; onAbout: () => void; onClose: () => void }) {
+  return (
+    <Sheet title={`More for “${asShown(nameOf(folder))}”`} cancel="Cancel" onClose={onClose}>
+      <List label={`More for ${nameOf(folder)}`} inset>
+        {makeable ? <Row title="New folder" action="accent" onClick={onNewFolder} /> : null}
+        <Row title={`About “${asShown(nameOf(folder))}”`} action="accent" onClick={onAbout} />
+      </List>
+    </Sheet>
+  );
+}
+
+/** What each list the shell shows holds, as last drawn: for the row that takes a deleted one's place (MK9). */
+export const listedOf = new Map<string, AtomSeen[]>();
+
+/**
+ * MK8: the inspector's actions where MK1 and MK2 let them: Rename and Move to… as rows after its
+ * Open buttons, Delete apart after its source; and the sheets they open.
+ */
+export function useActions(atom: AtomSeen, path: readonly AtomSeen[], changeable: boolean) {
+  const held = useHeld(changeable ? atom.id : undefined, ["atom.edit", "atom.delete", "atom.share"]);
+  const [open, setOpen] = useState<"rename" | "move" | "delete" | null>(null);
+  useEffect(() => setOpen(null), [atom.id]);
+  const mayRename = changeable && held["atom.edit"] === true;
+  const mayMove = changeable && held["atom.delete"] === true && held["atom.share"] === true;
+  const close = () => setOpen(null);
+  return {
+    group:
+      mayRename || mayMove ? (
+        <List label="Actions" inset>
+          {mayRename ? <Row liveId="inspector:rename" title="Rename" action="accent" onClick={() => setOpen("rename")} /> : null}
+          {mayMove ? <Row liveId="inspector:move" title="Move to…" action="accent" onClick={() => setOpen("move")} /> : null}
+        </List>
+      ) : null,
+    danger: mayMove ? (
+      <List label="Delete" inset>
+        <Row liveId="inspector:delete" title="Delete" action="danger" onClick={() => setOpen("delete")} />
+      </List>
+    ) : null,
+    sheets:
+      open === "rename" ? (
+        <RenameSheet atom={atom} onClose={close} />
+      ) : open === "move" ? (
+        <MoveSheet atom={atom} path={path} onClose={close} />
+      ) : open === "delete" ? (
+        <DeleteSheet atom={atom} path={path} onClose={close} />
+      ) : null,
+  };
+}
+
+/** MK6: the Banner of a move, where its address is still the one it was said at. */
+export function MovedBanner() {
+  const said = movedBanner.value;
+  if (said === null || said.at !== location.pathname) return null;
+  return (
+    <div class="moved-banner">
+      <Banner action={{ label: "Show", onClick: () => {
+        movedBanner.value = null;
+        said.show();
+      } }}>
+        {said.text}
+      </Banner>
+    </div>
+  );
+}

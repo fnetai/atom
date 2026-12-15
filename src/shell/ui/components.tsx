@@ -580,6 +580,16 @@ export function AlertIcon({ small }: { small?: boolean } = {}) {
   );
 }
 
+/** MK3: More, an ellipsis in a circle. */
+export function MoreIcon() {
+  return (
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.75" />
+      <path d="M8 12h.01M12 12h.01M16 12h.01" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" />
+    </svg>
+  );
+}
+
 export function InfoIcon() {
   return (
     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
