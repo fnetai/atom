@@ -593,7 +593,7 @@ function DetailPane({ split, id, label, children }: { split: boolean; id: string
   return split ? (
     <>{children}</>
   ) : (
-    <Pane key={id} id={id} label={label} main>
+    <Pane key={id} id={id} label={label} main print>
       {children}
     </Pane>
   );
@@ -689,7 +689,7 @@ export default function WaitingView() {
           </EmptyView>
         ) : (
           <div class="waiting-split">
-            <Pane id="waiting:list" label="Waiting" main class="waiting-list-pane" paneRef={listRef}>
+            <Pane id="waiting:list" label="Waiting" main print={open === null} class="waiting-list-pane" paneRef={listRef}>
               {list === null && err === null ? (
                 <Spinner />
               ) : list === null && err !== null ? (
@@ -719,7 +719,7 @@ export default function WaitingView() {
                 </div>
               ) : null}
             </Pane>
-            <Pane id="waiting:detail" label={open !== null ? plainShown(open.say) : "Nothing chosen"} class="waiting-detail-pane">
+            <Pane id="waiting:detail" label={open !== null ? plainShown(open.say) : "Nothing chosen"} print={open !== null} class="waiting-detail-pane">
               {open !== null ? (
                 <AskDetail key={`${open.run.id}:${open.leg}`} ask={open} split listRef={listRef} />
               ) : seeking.value ? (
@@ -740,7 +740,7 @@ export default function WaitingView() {
   return (
     <div class="waiting-view">
       <TopBar title="Waiting" search={!wide ? openFind : undefined} />
-      <Pane id="waiting" label="Waiting" main>
+      <Pane id="waiting" label="Waiting" main print>
         <LiveBanner />
         {banner ? <Banner tone={banner.tone}>{banner.text}</Banner> : null}
         {list === null && err === null ? (

@@ -156,7 +156,7 @@ export function Home() {
     <>
       {/* UX12: on a wide screen no top bar above Home's title; on a phone a quiet one until something scrolls under it. */}
       {wide ? null : <TopBar title={scrolled ? title : ""} search={openFind} quiet={!scrolled} />}
-      <Pane id="home" label={title} main paneRef={paneRef}>
+      <Pane id="home" label={title} main print paneRef={paneRef}>
         <div class="home">
           <LiveBanner />
           <h1 class="home-title" tabindex={-1} ref={titleRef}>

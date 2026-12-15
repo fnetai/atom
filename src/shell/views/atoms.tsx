@@ -237,7 +237,7 @@ function Columns() {
     const start = (column: HTMLElement) => column.getBoundingClientRect().left - origin;
     const reach = end.getBoundingClientRect().right - origin;
     const first = all.find(column => reach - start(column) <= columns.clientWidth) ?? end;
-    columns.scrollTo({ left: start(first), behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    columns.scrollTo({ left: Math.min(start(first), columns.scrollWidth - columns.clientWidth), behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   }, [last?.id, path.length]);
   // MK3: the folder whose list is last on the way: the folder chosen last, or the parent of the document chosen last.
   const listing = last !== undefined && !isFolder(last) ? path.slice(0, -1) : path;
@@ -271,7 +271,7 @@ function Columns() {
             <Column key={atom.id} parent={atom} depth={i + 1} make={making.may ? making.open : undefined} />
           ))}
         </div>
-        <Pane id="inspector" as="aside" label="Inspector" class="inspector-pane">
+        <Pane id="inspector" as="aside" label="Inspector" print class="inspector-pane">
           {last === undefined ? <Empty>Choose an atom to see it here.</Empty> : <Inspector key={last.id} atom={last} />}
         </Pane>
       </div>
@@ -423,7 +423,7 @@ function Stack() {
         />
       ) : null}
       {making.sheet}
-      <Pane key={`${here?.id ?? ""}:${showInspector ? "about" : "list"}`} id={`atoms:${here?.id ?? ""}:${showInspector ? "about" : "list"}`} label={title} main class="atoms-stack" paneRef={stackRef}>
+      <Pane key={`${here?.id ?? ""}:${showInspector ? "about" : "list"}`} id={`atoms:${here?.id ?? ""}:${showInspector ? "about" : "list"}`} label={title} main print class="atoms-stack" paneRef={stackRef}>
         {here === undefined ? (
           <FirstLevel onChoose={atom => choose(0, atom, true)} />
         ) : showInspector ? (

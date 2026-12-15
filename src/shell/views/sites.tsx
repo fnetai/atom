@@ -594,10 +594,10 @@ function WideSites() {
       <Notice />
       <LiveBanner />
       <div class="sites-columns">
-        <Pane id="sites:hosts" label="Sites" main class="sites-list-pane">
+        <Pane id="sites:hosts" label="Sites" main print={openHost === null} class="sites-list-pane">
           <HostList hosts={hosts} chosenId={openHost?.id ?? null} wide />
         </Pane>
-        <Pane id="sites:addresses" as="section" label={openHost ? openHost.name : "Site addresses"} class="sites-detail-pane">
+        <Pane id="sites:addresses" as="section" label={openHost ? openHost.name : "Site addresses"} print={openHost !== null} class="sites-detail-pane">
           {openHost !== null ? (
             <HostAddresses key={openHost.id} host={openHost} />
           ) : hosts.state.status === "ready" && hosts.state.hosts.length > 0 ? (
@@ -623,7 +623,7 @@ function StackSites() {
       />
       <Notice />
       <LiveBanner />
-      <Pane key={openHost?.id ?? ""} id={`sites:${openHost?.id ?? ""}`} label={openHost?.name ?? "Sites"} main class="sites-stack">
+      <Pane key={openHost?.id ?? ""} id={`sites:${openHost?.id ?? ""}`} label={openHost?.name ?? "Sites"} main print class="sites-stack">
         {openHost ? <HostAddresses key={openHost.id} host={openHost} /> : <HostList hosts={hosts} chosenId={null} wide={false} />}
       </Pane>
     </>

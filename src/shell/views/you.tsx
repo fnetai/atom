@@ -11,7 +11,7 @@ export function You() {
     <>
       <TopBar title="You" search={sideBar.value ? undefined : openFind} />
       <LiveBanner />
-      <Pane id="you" label="You" main>
+      <Pane id="you" label="You" main print>
         <div class="you">
           <Avatar name={me.value?.name} />
           <p class="you-name">{me.value?.name}</p>
