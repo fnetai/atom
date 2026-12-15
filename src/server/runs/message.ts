@@ -54,7 +54,7 @@ export function message(at: Messaging): Handler {
       // RN6: the clock is read here, when the store is held: a time that has come has ended the wait, though no look saw it yet.
       const now = at.now();
       if (!waits(run, now) || run.for === undefined || !run.for.includes(said.name)) throw new AtomError("run.not_waiting");
-      const { for: _for, until: _until, ...rest } = run;
+      const { for: _for, until: _until, ask: _ask, asked_at: _askedAt, ...rest } = run;
       const next: Run = { ...rest, state: "owed", leg: run.leg + 1, again: 0, owed: now, message: { name: said.name, ...(said.data === undefined ? {} : { data: said.data }), by: asker.user, at: now } };
       try {
         return { atom: kernel.update(found.run.id, { doc: docOf(next), expecting: found.run.revision }), leg: next.leg };

@@ -8,6 +8,7 @@ import type { Change, Id, JsonObject } from "../../../contract/model";
 import type { Kernel, Place } from "../../kernel/kernel";
 import type { Scope } from "../asker";
 import { SECRET_FOLDERS } from "../atoms";
+import type { AskWatchTracker } from "./asks-watch";
 
 /** LV3: maximum readable addresses scanned when collecting served entries for a watched gateway subtree. */
 export const GATEWAY_SCAN_AT_MOST = 256;
@@ -34,6 +35,7 @@ export interface WatcherTarget {
   subtrees: Set<Id>;
   roots: boolean;
   apps: boolean;
+  asks: boolean;
   /** Current known path (root..self) for each watched atom/subtree that was readable. Dropped on revocation. */
   paths: Map<Id, Id[]>;
   /** Tracked `@scope/entry` names and flow writers served by each watched `subtrees` host under `gateway`. */
@@ -47,6 +49,7 @@ export interface Dirty {
   subtrees: Set<Id>;
   roots: boolean;
   apps: boolean;
+  asks: boolean;
   reset: boolean;
 }
 
@@ -58,7 +61,7 @@ export interface GlobalBudget {
   memberCache: Map<string, boolean>;
 }
 
-interface ConnBudget {
+export interface ConnBudget {
   cans: number;
   groups: number;
 }
@@ -79,15 +82,15 @@ export interface Folders {
 const splitPath = (path: string): Id[] => (path.length === 0 ? [] : path.split("/"));
 
 export function hasTargets(w: WatcherTarget): boolean {
-  return w.atoms.size > 0 || w.subtrees.size > 0 || w.roots || w.apps;
+  return w.atoms.size > 0 || w.subtrees.size > 0 || w.roots || w.apps || w.asks;
 }
 
 export function emptyDirty(): Dirty {
-  return { atoms: new Set(), subtrees: new Set(), roots: false, apps: false, reset: false };
+  return { atoms: new Set(), subtrees: new Set(), roots: false, apps: false, asks: false, reset: false };
 }
 
 export function isDirty(d: Dirty): boolean {
-  return d.reset || d.roots || d.apps || d.atoms.size > 0 || d.subtrees.size > 0;
+  return d.reset || d.roots || d.apps || d.asks || d.atoms.size > 0 || d.subtrees.size > 0;
 }
 
 export function newGlobalBudget(): GlobalBudget {
@@ -486,6 +489,7 @@ export function matchChanges(
   watchers: readonly WatcherTarget[],
   folders: Folders,
   global: GlobalBudget = newGlobalBudget(),
+  asksTracker?: AskWatchTracker,
 ): Map<WatcherTarget, Dirty> {
   const dirties = new Map<WatcherTarget, Dirty>();
   const conns = new Map<WatcherTarget, ConnBudget>();
@@ -502,6 +506,7 @@ export function matchChanges(
   const byRecordedPath = new Map<Id, Array<{ w: WatcherTarget; target: Id }>>();
   const rootsWatchers: WatcherTarget[] = [];
   const appsWatchers: WatcherTarget[] = [];
+  const asksWatchers: WatcherTarget[] = [];
   const gatewayWatchers: WatcherTarget[] = [];
 
   const pushMap = <K, V>(map: Map<K, V[]>, key: K, value: V) => {
@@ -520,6 +525,7 @@ export function matchChanges(
     for (const [target, path] of w.paths) indexRecordedPath(w, target, path);
     if (w.roots) rootsWatchers.push(w);
     if (w.apps) appsWatchers.push(w);
+    if (w.asks) asksWatchers.push(w);
     if (w.gatewayEntries.size > 0) gatewayWatchers.push(w);
   }
 
@@ -1303,6 +1309,11 @@ export function matchChanges(
       rescanCache.set(cacheKey, scanned);
       w.gatewayEntries.set(hostId, scanned);
     }
+  }
+
+  // AS10: live-only target-filtered asks matching (never called during `after` catch-up).
+  if (asksTracker !== undefined && asksWatchers.length > 0) {
+    asksTracker.matchLive(kernel, changes, asksWatchers, dirties, conns, global, folders);
   }
 
   // Prune recorded paths for watchers receiving `reset` (e.g., from groups/roles/budget) so a client

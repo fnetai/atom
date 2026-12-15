@@ -13,6 +13,7 @@ import type { Log, WatchEndpoint } from "../serve";
 import { sessionStandsByDigest } from "../store/sessions";
 import { tokenStandsById } from "../store/tokens";
 import { CATCHUP_MAX, sealCursor, unsealCursor } from "./cursor";
+import { createAskWatchTracker } from "./asks-watch";
 import {
   emptyDirty,
   foldersOf,
@@ -135,6 +136,7 @@ function mergeDirty(dst: Dirty, src: Dirty): void {
     dst.subtrees.clear();
     dst.roots = false;
     dst.apps = false;
+    dst.asks = false;
     return;
   }
   if (dst.reset) return;
@@ -142,6 +144,7 @@ function mergeDirty(dst: Dirty, src: Dirty): void {
   for (const id of src.subtrees) dst.subtrees.add(id);
   if (src.roots) dst.roots = true;
   if (src.apps) dst.apps = true;
+  if (src.asks) dst.asks = true;
 }
 
 function noticeJson(dirty: Dirty, cursor: string): string {
@@ -151,6 +154,7 @@ function noticeJson(dirty: Dirty, cursor: string): string {
   if (dirty.subtrees.size > 0) msg.subtrees = [...dirty.subtrees];
   if (dirty.roots) msg.roots = true;
   if (dirty.apps) msg.apps = true;
+  if (dirty.asks) msg.asks = true;
   msg.cursor = cursor;
   return JSON.stringify(msg);
 }
@@ -170,6 +174,12 @@ export function openWatch(options: WatchOptions): WatchHub {
   const allConns = new Set<ConnData>();
   /** Sockets that have completed guard + at least one `watch` (watched by the follower). */
   const activeWatchers = new Set<ConnData>();
+  /** AS10: pre-change routing snapshot for active `asks: true` session watchers (seeded 0->1, cleared 1->0). */
+  const askTracker = createAskWatchTracker();
+  const hasAsksWatchers = (): boolean => {
+    for (const w of activeWatchers) if (w.asks) return true;
+    return false;
+  };
   /** Connection count per user (includes pre-guard sockets and reserved slots during upgrade). */
   const countByUser = new Map<Id, number>();
   /** Sliding-window timestamps per user for upgrades and `watch` frames (LV10). */
@@ -274,6 +284,7 @@ export function openWatch(options: WatchOptions): WatchHub {
         nudgeTimer = null;
       }
     }
+    if (askTracker.active && !hasAsksWatchers()) askTracker.clear();
   }
 
   function ensureLookTimer(): void {
@@ -430,6 +441,7 @@ export function openWatch(options: WatchOptions): WatchHub {
 
         if (missed) {
           position = last;
+          if (askTracker.active) askTracker.seed(kernel, last);
           for (const w of liveWatchers) {
             if (!hasTargets(w)) continue;
             const d = emptyDirty();
@@ -444,7 +456,7 @@ export function openWatch(options: WatchOptions): WatchHub {
 
         const folders = foldersOf(kernel);
         const global = newGlobalBudget();
-        const matched = matchChanges(kernel, collected, liveWatchers, folders, global);
+        const matched = matchChanges(kernel, collected, liveWatchers, folders, global, askTracker);
         const endNum = collected.at(-1)!.number;
         for (const [w, dirty] of matched) {
           toNotify.push({ conn: w as ConnData, dirty, last: endNum });
@@ -507,7 +519,7 @@ export function openWatch(options: WatchOptions): WatchHub {
       return;
     }
     for (const k of Object.keys(watchRaw)) {
-      if (k !== "atoms" && k !== "subtrees" && k !== "roots" && k !== "apps") {
+      if (k !== "atoms" && k !== "subtrees" && k !== "roots" && k !== "apps" && k !== "asks") {
         closeConn(conn, CLOSE_BAD_MESSAGE, "unknown watch field");
         return;
       }
@@ -525,6 +537,13 @@ export function openWatch(options: WatchOptions): WatchHub {
     if (watchRaw.apps !== undefined && typeof watchRaw.apps !== "boolean") {
       closeConn(conn, CLOSE_BAD_MESSAGE, "invalid apps");
       return;
+    }
+    if (watchRaw.asks !== undefined) {
+      // AS10: `asks` is session-only; bearer-token connections sending `asks` close with 4400.
+      if (typeof watchRaw.asks !== "boolean" || conn.how !== "session") {
+        closeConn(conn, CLOSE_BAD_MESSAGE, "invalid asks");
+        return;
+      }
     }
     if (afterRaw !== undefined) {
       if (conn.hasWatchedOnce || typeof afterRaw !== "string") {
@@ -556,11 +575,12 @@ export function openWatch(options: WatchOptions): WatchHub {
         live = stillLive(conn);
         if (!live) return;
 
-        // Replace watched set in place (LV3).
+        // Replace watched set in place (LV3, AS10).
         conn.atoms = new Set(atoms);
         conn.subtrees = new Set(subtrees);
         conn.roots = watchRaw.roots === true;
         conn.apps = watchRaw.apps === true;
+        conn.asks = watchRaw.asks === true;
         conn.hasWatchedOnce = true;
 
         // Clear any pending notices from the previous watched set.
@@ -580,6 +600,9 @@ export function openWatch(options: WatchOptions): WatchHub {
         // LV9: 0 -> 1 watchers seeds follower position from this reading's `last`.
         if (activeWatchers.size === 0) position = last;
         activeWatchers.add(conn);
+        // AS10, LV9: seed ask routing snapshot 0 -> 1 at `last`, clear 1 -> 0.
+        if (conn.asks && !askTracker.active) askTracker.seed(kernel, last);
+        else if (!conn.asks && askTracker.active && !hasAsksWatchers()) askTracker.clear();
 
         const cursor = sealCursor(key, conn.user, last);
 
@@ -829,6 +852,7 @@ export function openWatch(options: WatchOptions): WatchHub {
       subtrees: new Set(),
       roots: false,
       apps: false,
+      asks: false,
       paths: new Map(),
       gatewayEntries: new Map(),
       since: 0,

@@ -8,6 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AtomError, type Change, type Id, type JsonObject } from "../../../contract/model";
 import type { Unpacked } from "../gateway/unpacked";
+import { ASK_BYTES, parseAsk } from "../runs/ask-schema";
+import type { AskConfig } from "../runs/roles";
 import { startProcess, type Process } from "./process";
 
 /** F11: the runs a process has on their way at once. */
@@ -38,12 +40,13 @@ export const KEEP_BYTES = 256 * 1024;
 export const TELL_BYTES = 64 * 1024;
 export const NAMES_AT_MOST = 8;
 
-/** RN2: what a leg that waits said: the names that end the wait, the time that does, and what is kept and told, each as JSON wrote it. */
+/** RN2, AS1: what a leg that waits said: the names that end the wait, the time that does, and what is kept, told and asked, each as JSON wrote it. */
 export interface Waits {
   for?: string[];
   until?: string;
   keep?: string;
   tell?: string;
+  ask?: string;
 }
 
 /** What a run came to. */
@@ -77,17 +80,17 @@ export interface Asked {
   still(): boolean;
 }
 
-/** RN1: the run a leg is of, as the leg is given it. */
+/** RN1, AS9: the run a leg is of, as the leg is given it. */
 export interface Leg {
   id: string;
   key: string;
   leg: number;
   again: number;
   kept?: unknown;
-  message?: { name: string; data?: unknown };
+  message?: { name: string; data?: unknown; by?: Id; asked?: true };
 }
 
-/** F7, TR8, TR22, RN1: one run: the flow, its params, what asked for it (what a request said, or the trigger and its time, or the trigger and the changes it was fired for), the run this leg is of, and when that run ends. */
+/** F7, TR8, TR22, RN1, AS3: one run: the flow, its params, what asked for it (what a request said, or the trigger and its time, or the trigger and the changes it was fired for), the run this leg is of, when that run ends, and the version's ask role names & direct flag. */
 export interface Call {
   flow: string;
   params: JsonObject;
@@ -96,6 +99,8 @@ export interface Call {
   run: Leg;
   /** RN2, RN13: no `until` is after this, in milliseconds. */
   ends: number;
+  /** AS3: mapped role names (never user/group IDs) and `direct` boolean for `context.wait({ ask })`. */
+  ask?: AskConfig;
 }
 
 /** RN9: a place in the process of a file, taken before anything is written: the run is asked of it, or it is given back. */
@@ -188,10 +193,10 @@ const isKept = (text: unknown, most: number): text is string => {
   }
 };
 
-/** F12, RN2: a wait as the caller writes one, held to RN2's lengths again as it comes: anything else is no message of the caller's. */
+/** F12, RN2, AS1, AS2: a wait as the caller writes one, held to RN2/AS1/AS2's rules again as it comes: anything else is no message of the caller's. */
 function waitOf(id: number, message: Record<string, unknown>): { id: number; outcome: Outcome } | null {
   const said = Object.keys(message).filter(key => key !== "id" && key !== "kind");
-  if (!said.every(key => key === "for" || key === "until" || key === "keep" || key === "tell")) return null;
+  if (!said.every(key => key === "for" || key === "until" || key === "keep" || key === "tell" || key === "ask")) return null;
   const waits: Waits = {};
   if (message.for !== undefined) {
     const names = message.for;
@@ -204,6 +209,17 @@ function waitOf(id: number, message: Record<string, unknown>): { id: number; out
     waits.until = message.until as string;
   }
   if (waits.for === undefined && waits.until === undefined) return null;
+  if (message.ask !== undefined) {
+    if (waits.for === undefined || typeof message.ask !== "string" || Buffer.byteLength(message.ask) > ASK_BYTES) return null;
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(message.ask);
+    } catch {
+      return null;
+    }
+    if (parseAsk(parsedJson, waits.for) === null) return null;
+    waits.ask = message.ask;
+  }
   for (const key of ["keep", "tell"] as const) {
     if (message[key] === undefined) continue;
     const text = message[key];
@@ -383,7 +399,7 @@ export function openFlows(at: Keeping): Flows {
         clearTimeout(late);
         resolve(outcome);
       });
-      one.process!.send({ id, flow: call.flow, params: call.params, ...(call.trigger === undefined ? { request: call.request } : { trigger: call.trigger }), run: call.run, ends: call.ends });
+      one.process!.send({ id, flow: call.flow, params: call.params, ...(call.trigger === undefined ? { request: call.request } : { trigger: call.trigger }), run: call.run, ends: call.ends, ...(call.ask === undefined ? {} : { ask: call.ask }) });
     });
   }
 

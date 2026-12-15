@@ -69,6 +69,7 @@ export const SAID: Record<string, string> = {
   "flow.busy": "That flow is busy. Try again in a moment.",
   "run.not_waiting": "That run is not waiting for this.",
   "run.too_many": "Atom keeps as many runs as it may.",
+  "ask.invalid": "Some fields need checking. Review the form and try again.",
   "app.refused": "That app cannot be let do that.",
   "app.unconsented": "Allow the app first.",
   "watch.too_many": "Too many live connections are open right now. Wait a moment, then try again.",

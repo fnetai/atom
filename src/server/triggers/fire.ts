@@ -10,6 +10,7 @@ import type { Flows } from "../flows/pool";
 import { ranBy, type Ran } from "../gateway/flow";
 import type { Held } from "../registry/places";
 import type { Runs, Unkept } from "../runs/open";
+import { askConfigOf } from "../runs/roles";
 import type { Log } from "../serve";
 import { firingsOf, isTrigger, TRIGGERS_AT_MOST, triggersOf } from "./places";
 import { cameOf, docOf, firingOf, recordOf, type Firing, type Why } from "./record";
@@ -194,10 +195,11 @@ export function openFires(at: FiringAt): Fires {
       });
     let firing: Firing;
     try {
-      // RN1: a firing is the first leg of a run.
+      // RN1, AS3: a firing is the first leg of a run.
       const first = at.runs.first();
+      const ask = kernel.reading(() => askConfigOf(kernel, ran.entry, ran.version));
       const given = { id: trigger.id, name: trigger.name, due: iso(due) };
-      const outcome = await at.flows.run({ digest: ran.digest, file: ran.file, scope: says.scope, entry: ran.entry, version: ran.version, still }, { flow: ran.flow, params: says.params, trigger: given, run: first.run, ends: first.ends });
+      const outcome = await at.flows.run({ digest: ran.digest, file: ran.file, scope: says.scope, entry: ran.entry, version: ran.version, still }, { flow: ran.flow, params: says.params, trigger: given, run: first.run, ends: first.ends, ask });
       firing = { due, began: claimed.began, took: at.now() - claimed.began, ...cameOf(outcome), ...(outcome.kind === "gone" ? { why } : {}) };
       failing.run = null;
       if (outcome.kind === "wait") {

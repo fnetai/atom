@@ -8,6 +8,9 @@ import type { Kernel } from "../../kernel/kernel";
 export const RUNS = "runs";
 export const SOURCE = "run.source";
 export const RUN = "run";
+/** AS3: private ask-role mappings under `runs` (one `run.entry` folder per registry entry, one `run.roles` atom per version). */
+export const RUN_ENTRY = "run.entry";
+export const RUN_ROLES = "run.roles";
 /** RN1: an id of a run, and a key of a leg: 22 characters of `A-Z a-z 0-9 _ -`. */
 export const ID = /^[A-Za-z0-9_-]{22}$/;
 

@@ -13,6 +13,7 @@ import { BY_CHANGE_AT_ONCE, type Flows } from "../flows/pool";
 import { ranBy, type Ran } from "../gateway/flow";
 import type { Held } from "../registry/places";
 import type { Runs, Unkept } from "../runs/open";
+import { askConfigOf } from "../runs/roles";
 import type { Log } from "../serve";
 import { LOOK_MS } from "./fire";
 import { firingsOf, isTrigger, TRIGGERS_AT_MOST, triggersOf } from "./places";
@@ -212,8 +213,6 @@ export function openFollows(at: Following): Follows {
       known = new Map();
       position = page.first - 1;
       started = position;
-      // RN16: the runs are read anew too, in this state of the store.
-      at.runs.heard.anew();
       readTriggers(root, firings);
       fresh.triggers = true;
       page = kernel.changes(position, PAGE);
@@ -221,8 +220,6 @@ export function openFollows(at: Following): Follows {
     for (let read = 0; ; ) {
       for (const change of page.changes) {
         met(change, root, firings, fresh);
-        // RN16: each change is read once: one under `runs` matches no trigger (TR17), and is heard by the runs.
-        at.runs.heard.change(change);
         position = change.number;
       }
       read += page.changes.length;
@@ -445,10 +442,11 @@ export function openFollows(at: Following): Follows {
       });
     let firing: Took;
     try {
-      // RN1: a firing is the first leg of a run.
+      // RN1, AS3: a firing is the first leg of a run.
       const first = at.runs.first();
+      const ask = kernel.reading(() => askConfigOf(kernel, ran.entry, ran.version));
       const given = { id: trigger.id, name: trigger.name, changes, missed: claimedAs.missed };
-      const outcome = await at.flows.run({ digest: ran.digest, file: ran.file, scope: one.says.scope, entry: ran.entry, version: ran.version, still }, { flow: ran.flow, params: one.says.params, trigger: given, run: first.run, ends: first.ends });
+      const outcome = await at.flows.run({ digest: ran.digest, file: ran.file, scope: one.says.scope, entry: ran.entry, version: ran.version, still }, { flow: ran.flow, params: one.says.params, trigger: given, run: first.run, ends: first.ends, ask });
       firing = { ...claimedAs, took: at.now() - claimedAs.began, ...cameOf(outcome), ...(outcome.kind === "gone" ? { why } : {}) };
       if (outcome.kind === "wait") {
         // RN3, RN4: the run and the trigger's record are written in one transaction, by nobody: a firing that returned, for what is owed (TR21). Where the run cannot be kept, the firing has failed (RN5).
