@@ -390,7 +390,15 @@ function failed(id, error) {
   }
 }
 
-/** F7, TR8, RN1, AS3: one `new Engine(context)` and one `flow(name).run(params)`; `context` holds what the run was asked by, a request or a trigger, the signal, the run this leg is of, and the way to wait. */
+/**
+ * F7: what a flow asks of a secret, answered by Atom alone: nothing, until Atom keeps secrets. A
+ * flow then never reads one from where its process happens to be (an env, a `.fnet` folder).
+ */
+async function secret() {
+  return undefined;
+}
+
+/** F7, TR8, RN1, AS3: one `new Engine(context)` and one `flow(name).run(params)`; `context` holds what the run was asked by, a request or a trigger, the signal, the run this leg is of, the way to wait, and `secret`. */
 async function run({ id, flow, params, request, trigger, run, ends, ask }) {
   const stopping = new AbortController();
   runs.set(id, stopping);
@@ -399,7 +407,7 @@ async function run({ id, flow, params, request, trigger, run, ends, ask }) {
     const askRoles = new Set(Array.isArray(ask?.roles) ? ask.roles : []);
     const askDirect = ask?.direct === true;
     const wait = waiting(id, ends, askRoles, askDirect);
-    const engine = new Engine(trigger === undefined ? { request, signal: stopping.signal, run, wait } : { trigger, signal: stopping.signal, run, wait });
+    const engine = new Engine(trigger === undefined ? { request, signal: stopping.signal, run, wait, secret } : { trigger, signal: stopping.signal, run, wait, secret });
     let asked;
     try {
       asked = engine.flow(flow);
