@@ -95,6 +95,16 @@ export function sessionOf(kernel: Kernel, token: string): Found {
   return { state: "on", user: owner, session, digest };
 }
 
+/** LV2: read-only session check by digest (no raw token retained, never writes `used`). */
+export function sessionStandsByDigest(kernel: Kernel, digest: string, now = Date.now()): boolean {
+  const session = kernel.byUrn(`session/${digest}`);
+  if (session === null || session.type !== SESSION) return false;
+  const folder = session.parent_id === null ? null : kernel.get(session.parent_id);
+  const owner = folder === null || folder.parent_id !== kernel.byUrn("sessions")?.id ? null : kernel.get(folder.name);
+  if (owner === null || owner.type !== USER || owner.doc.off === true) return false;
+  return endedAt(session, sessionNumbers(kernel).idleDays, now) === null;
+}
+
 /** A30: when a session or a token was last used is written at most once a minute. */
 export function used(kernel: Kernel, atom: Atom): void {
   const now = Date.now();

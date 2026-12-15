@@ -41,6 +41,7 @@ import { recordRoutes } from "./record/routes";
 import { openRuns, type Runs } from "./runs/open";
 import { runRoutes } from "./runs/routes";
 import { triggerRoutes } from "./triggers/routes";
+import { openWatch, type WatchHub } from "./watch/hub";
 import { proven } from "./yours/proof";
 import { AT_ONCE, KEEP_MINUTES, openUnpacked, type Unpacked } from "./gateway/unpacked";
 
@@ -71,13 +72,15 @@ export interface Started extends Serving {
   follows: Follows;
   /** RN16: the runs that wait, as this Atom looks after them. */
   runs: Runs;
+  /** LV1: the live-updates WebSocket hub and follower, for tests to inspect. */
+  watch: WatchHub;
 }
 
 /**
  * Starts Atom on `settings`. What stops it from starting leaves as a failure with its name
  * (`settings.invalid`, `store.key`, `store.*`), and nothing is left open behind it.
  */
-export interface StartOptions extends ServeOptions {
+export interface StartOptions extends Omit<ServeOptions, "watch"> {
   /** For tests: who asks a request, in place of the guest. Nothing else sets it. */
   askedBy?: (req: Request) => Asker;
   /** For tests: who asks a request under a host of the gateway, in place of its token or the guest. Nothing else sets it. */
@@ -90,6 +93,8 @@ export interface StartOptions extends ServeOptions {
   changesKept?: number;
   /** A38: whether Atom's output is a terminal, where the setup code is said; its own stdout's when not said. */
   terminal?: boolean;
+  /** For tests: live-updates timing and cap overrides (LV1 to LV10). */
+  watch?: { lookMs?: number; batchMs?: number; guardMs?: number; stallMs?: number; maxConnsPerUser?: number; maxConnsTotal?: number };
 }
 
 /** TR10: the longest a firing may take on any Atom of the store: unpacking and loading its file, and the longest run the settings let (F6, F10, F14). */
@@ -175,6 +180,17 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     const hosting = hostingOf({ kernel, names: gateway.names, asking: options.askedOnHost ?? ((req: Request) => askerOnHost(gate, req)), unpacked, flows, runs, flowSeconds: settings.flowSeconds, tls: settings.tls !== null });
     // SH1: the shell, made once in a process: its files under the names the bundler gave them.
     const shell = await shellOf();
+    // LV1, LV2: live-updates WebSocket hub; uses read-only asker resolution (passive = true, never writes `used`).
+    const watch = openWatch({
+      kernel,
+      key: key.key,
+      origin: () => gate.origin,
+      origins: settings.origins,
+      askerOf: options.askedBy ?? ((req: Request) => askerOf(gate, req, true)),
+      log,
+      now: clock,
+      ...options.watch,
+    });
     const serving = serve(kernel, settings, log, {
       routes,
       cookie: () => gate.cookie,
@@ -184,6 +200,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       byApp: req => byApp(kernel, req),
       // SH1: what is not the API at Atom's own names is the shell.
       shell: (req, path) => answerOfShell(shell, req, path),
+      watch,
     });
     gate.origin = serving.origin;
     gate.cookie = cookieNameOf(serving.origin);
@@ -213,6 +230,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       fires,
       follows: following,
       runs,
+      watch,
       async stop() {
         // TR13, RN18: no claim is begun after Atom was told to stop, and the store is closed after.
         fires.stop();

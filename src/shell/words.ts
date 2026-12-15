@@ -71,6 +71,7 @@ export const SAID: Record<string, string> = {
   "run.too_many": "Atom keeps as many runs as it may.",
   "app.refused": "That app cannot be let do that.",
   "app.unconsented": "Allow the app first.",
+  "watch.too_many": "Too many live connections are open right now. Wait a moment, then try again.",
   "password.invalid": "That password cannot be used: choose a longer one.",
   "setup.refused": "That setup code does not set Atom up.",
   "request.forged": "That did not come from this Atom's own page. Reload it and try again.",

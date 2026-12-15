@@ -1,0 +1,871 @@
+// LV1 to LV5, LV9, LV10 (the-live-updates.md): the live-updates WebSocket hub (`GET /api/v1/watch`).
+// Holds one dedicated in-process follower of the record of changes (C7), independent of
+// `triggers/follow.ts`, with zero store reads when no watcher is open, post-commit local nudges
+// batched over 100 ms, 1-second ticks for cross-Atom writes and session/token lapse reaping,
+// and strict per-user/global connection, rate, frame, backpressure, and permission budgets.
+
+import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
+import { AtomError, NAME_LIMIT, type Change, type Id } from "../../../contract/model";
+import type { Kernel } from "../../kernel/kernel";
+import type { Asker, Scope } from "../asker";
+import { guardOf, same } from "../secrets";
+import type { Log, WatchEndpoint } from "../serve";
+import { sessionStandsByDigest } from "../store/sessions";
+import { tokenStandsById } from "../store/tokens";
+import { CATCHUP_MAX, sealCursor, unsealCursor } from "./cursor";
+import {
+  emptyDirty,
+  foldersOf,
+  hasTargets,
+  isDirty,
+  matchChanges,
+  newGlobalBudget,
+  recordWatched,
+  type Dirty,
+  type WatcherTarget,
+} from "./match";
+
+/** LV10: server limits. */
+export const MAX_CONNS_PER_USER = 16;
+export const MAX_CONNS_TOTAL = 256;
+export const MAX_UPGRADES_PER_USER = 30;
+export const MAX_WATCH_PER_CONN = 20;
+export const MAX_WATCH_PER_USER = 30;
+export const RATE_WINDOW_MS = 10_000;
+export const MAX_FRAME_BYTES = 4096;
+export const MAX_ATOMS = 32;
+export const MAX_SUBTREES = 4;
+export const GUARD_TIMEOUT_MS = 5000;
+export const BATCH_MS = 100;
+export const LOOK_MS = 1000;
+export const IDLE_TIMEOUT_SECONDS = 60;
+export const BACKPRESSURE_BYTES = 64 * 1024;
+export const STALL_CLOSE_MS = 5000;
+export const FOLLOWED_AT_MOST = 10_000;
+export const RETRY_AFTER_SECONDS = 5;
+const CHANGES_PAGE = 1000;
+
+/** WebSocket close codes (LV1, LV2, LV3, LV8, LV9, LV10). */
+export const CLOSE_NORMAL = 1000;
+export const CLOSE_GOING_AWAY = 1001;
+export const CLOSE_BAD_MESSAGE = 4400;
+export const CLOSE_SESSION_ENDED = 4401;
+export const CLOSE_GUARD_FAILED = 4403;
+export const CLOSE_RATE_OR_SLOW = 4429;
+
+export interface WatchOptions {
+  kernel: Kernel;
+  key: Uint8Array;
+  origin: () => string;
+  origins: readonly string[];
+  /** LV2: read-only asker resolution (never writes `used`). */
+  askerOf: (req: Request) => Asker;
+  log: Log;
+  now?: () => number;
+  /** For tests: override timers/limits cleanly without touching production defaults. */
+  lookMs?: number;
+  batchMs?: number;
+  guardMs?: number;
+  stallMs?: number;
+  maxConnsPerUser?: number;
+  maxConnsTotal?: number;
+}
+
+export interface WatchHub extends WatchEndpoint {
+  /** Number of currently open sockets (for tests and metrics). */
+  readonly openCount: number;
+  /** Number of store follower reads performed so far (for LV9 zero-reads-at-idle tests). */
+  readonly readCount: number;
+  /** Immediately re-checks open sockets and closes any whose session/token ended (4401). */
+  reap(): void;
+  /** Runs one follower pass immediately (for tests). */
+  tickNow(): void;
+}
+
+interface ConnData extends WatcherTarget {
+  readonly how: "session" | "token";
+  readonly sessionDigest: string | undefined;
+  readonly tokenId: Id | undefined;
+  authed: boolean;
+  hasWatchedOnce: boolean;
+  guardTimer: ReturnType<typeof setTimeout> | null;
+  watchTimes: number[];
+  pending: Dirty;
+  pendingCursorNumber: number;
+  flushTimer: ReturnType<typeof setTimeout> | null;
+  stalledSince: number | null;
+  reserved: boolean;
+  closed: boolean;
+  ws: ServerWebSocket<ConnData> | null;
+}
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Well-formed UTF-8 atom id of 1 to 255 bytes with no lone surrogates (LV3, matching kernel `text()`). */
+function validId(v: unknown): v is Id {
+  if (typeof v !== "string" || v.length === 0) return false;
+  if (Buffer.byteLength(v, "utf8") > NAME_LIMIT) return false;
+  for (let i = 0; i < v.length; i++) {
+    const c = v.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const next = v.charCodeAt(i + 1);
+      if (next < 0xdc00 || next > 0xdfff) return false;
+      i++;
+    } else if (c >= 0xdc00 && c <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function pruneWindow(times: number[], now: number): number[] {
+  const cutoff = now - RATE_WINDOW_MS;
+  let i = 0;
+  while (i < times.length && times[i]! <= cutoff) i++;
+  return i > 0 ? times.slice(i) : times;
+}
+
+function mergeDirty(dst: Dirty, src: Dirty): void {
+  if (src.reset) {
+    dst.reset = true;
+    dst.atoms.clear();
+    dst.subtrees.clear();
+    dst.roots = false;
+    dst.apps = false;
+    return;
+  }
+  if (dst.reset) return;
+  for (const id of src.atoms) dst.atoms.add(id);
+  for (const id of src.subtrees) dst.subtrees.add(id);
+  if (src.roots) dst.roots = true;
+  if (src.apps) dst.apps = true;
+}
+
+function noticeJson(dirty: Dirty, cursor: string): string {
+  if (dirty.reset) return JSON.stringify({ kind: "reset", cursor });
+  const msg: Record<string, unknown> = { kind: "changed" };
+  if (dirty.atoms.size > 0) msg.atoms = [...dirty.atoms];
+  if (dirty.subtrees.size > 0) msg.subtrees = [...dirty.subtrees];
+  if (dirty.roots) msg.roots = true;
+  if (dirty.apps) msg.apps = true;
+  msg.cursor = cursor;
+  return JSON.stringify(msg);
+}
+
+/** Creates the live-updates WebSocket hub and its independent store follower (LV1–LV5, LV9, LV10). */
+export function openWatch(options: WatchOptions): WatchHub {
+  const { kernel, key, log } = options;
+  const now = options.now ?? (() => Date.now());
+  const lookMs = options.lookMs ?? LOOK_MS;
+  const batchMs = options.batchMs ?? BATCH_MS;
+  const guardMs = options.guardMs ?? GUARD_TIMEOUT_MS;
+  const stallMs = options.stallMs ?? STALL_CLOSE_MS;
+  const maxPerUser = options.maxConnsPerUser ?? MAX_CONNS_PER_USER;
+  const maxTotal = options.maxConnsTotal ?? MAX_CONNS_TOTAL;
+
+  /** All open sockets (including pre-guard sockets, counted toward LV10 caps). */
+  const allConns = new Set<ConnData>();
+  /** Sockets that have completed guard + at least one `watch` (watched by the follower). */
+  const activeWatchers = new Set<ConnData>();
+  /** Connection count per user (includes pre-guard sockets and reserved slots during upgrade). */
+  const countByUser = new Map<Id, number>();
+  /** Sliding-window timestamps per user for upgrades and `watch` frames (LV10). */
+  const upgradeTimesByUser = new Map<Id, number[]>();
+  const watchTimesByUser = new Map<Id, number[]>();
+
+  let totalCount = 0;
+  let position: number | null = null;
+  let lookTimer: ReturnType<typeof setInterval> | null = null;
+  let nudgeTimer: ReturnType<typeof setTimeout> | null = null;
+  let stopped = false;
+  let failing: string | null = null;
+  let readCount = 0;
+  /** Cached folder ids for zero-query in-memory revocation detection in `onCommit`. */
+  let authFolderIds: { sessions: Id | null; tokens: Id | null; users: Id | null } | null = null;
+
+  function refreshAuthFolderIds(): void {
+    authFolderIds = {
+      sessions: kernel.placeByUrn("sessions")?.id ?? null,
+      tokens: kernel.placeByUrn("tokens")?.id ?? null,
+      users: kernel.placeByUrn("users")?.id ?? null,
+    };
+  }
+
+  function pruneRateMaps(t: number): void {
+    for (const [u, times] of upgradeTimesByUser) {
+      const kept = pruneWindow(times, t);
+      if (kept.length === 0) upgradeTimesByUser.delete(u);
+      else upgradeTimesByUser.set(u, kept);
+    }
+    for (const [u, times] of watchTimesByUser) {
+      const kept = pruneWindow(times, t);
+      if (kept.length === 0) watchTimesByUser.delete(u);
+      else watchTimesByUser.set(u, kept);
+    }
+  }
+
+  /** Read-only liveness check inside an active `kernel.reading` (LV2). */
+  function stillLive(conn: ConnData): boolean {
+    const t = now();
+    if (conn.how === "session") return conn.sessionDigest !== undefined && sessionStandsByDigest(kernel, conn.sessionDigest, t);
+    return conn.tokenId !== undefined && tokenStandsById(kernel, conn.tokenId, t);
+  }
+
+  function incUser(user: Id): void {
+    totalCount++;
+    countByUser.set(user, (countByUser.get(user) ?? 0) + 1);
+  }
+
+  function decUser(user: Id): void {
+    totalCount = Math.max(0, totalCount - 1);
+    const n = (countByUser.get(user) ?? 1) - 1;
+    if (n <= 0) countByUser.delete(user);
+    else countByUser.set(user, n);
+  }
+
+  function clearTimers(conn: ConnData): void {
+    if (conn.guardTimer !== null) {
+      clearTimeout(conn.guardTimer);
+      conn.guardTimer = null;
+    }
+    if (conn.flushTimer !== null) {
+      clearTimeout(conn.flushTimer);
+      conn.flushTimer = null;
+    }
+  }
+
+  function closeConn(conn: ConnData, code: number, reason = ""): void {
+    if (conn.closed) return;
+    conn.closed = true;
+    clearTimers(conn);
+    conn.pending = emptyDirty();
+    try {
+      conn.ws?.close(code, reason);
+    } catch {
+      // Socket may already be closed.
+    }
+    detach(conn);
+  }
+
+  function detach(conn: ConnData): void {
+    allConns.delete(conn);
+    activeWatchers.delete(conn);
+    clearTimers(conn);
+    if (conn.reserved) {
+      conn.reserved = false;
+      decUser(conn.user);
+    }
+    if (!countByUser.has(conn.user)) pruneRateMaps(now());
+    // LV9: 1 -> 0 watchers stops follower and clears position (zero store reads when idle).
+    if (allConns.size === 0 && lookTimer !== null) {
+      clearInterval(lookTimer);
+      lookTimer = null;
+    }
+    if (activeWatchers.size === 0) {
+      position = null;
+      if (nudgeTimer !== null) {
+        clearTimeout(nudgeTimer);
+        nudgeTimer = null;
+      }
+    }
+  }
+
+  function ensureLookTimer(): void {
+    if (stopped || lookTimer !== null || allConns.size === 0) return;
+    lookTimer = setInterval(() => tick(), lookMs);
+    lookTimer.unref();
+  }
+
+  function sendOrBackpressure(conn: ConnData, payload: string, isReset: boolean): void {
+    const ws = conn.ws;
+    if (conn.closed || ws === null) return;
+    const buffered = ws.getBufferedAmount();
+    if (buffered > BACKPRESSURE_BYTES) {
+      // LV10: slow client collapses pending notices into a single reset; stall > 5 s closes 4429.
+      conn.pending = emptyDirty();
+      conn.pending.reset = true;
+      const t = now();
+      if (conn.stalledSince === null) conn.stalledSince = t;
+      else if (t - conn.stalledSince >= stallMs) {
+        closeConn(conn, CLOSE_RATE_OR_SLOW, "slow client");
+      }
+      return;
+    }
+    try {
+      const sent = ws.send(payload);
+      if (sent === -1 || ws.getBufferedAmount() > BACKPRESSURE_BYTES) {
+        if (!isReset) conn.pending.reset = true;
+        conn.stalledSince = conn.stalledSince ?? now();
+      } else {
+        conn.stalledSince = null;
+      }
+    } catch {
+      closeConn(conn, CLOSE_NORMAL);
+    }
+  }
+
+  function flushConn(conn: ConnData): void {
+    conn.flushTimer = null;
+    if (conn.closed || !isDirty(conn.pending)) return;
+    // LV2: re-check session/token liveness immediately before flushing any queued notice.
+    let live = false;
+    try {
+      live = kernel.reading(() => stillLive(conn));
+    } catch (error) {
+      handleStoreError(error);
+      // ST11: on transient store.busy, reschedule flush so `conn.pending` is never stranded.
+      if (!stopped && !conn.closed && error instanceof AtomError && error.code === "store.busy" && conn.flushTimer === null) {
+        conn.flushTimer = setTimeout(() => flushConn(conn), batchMs);
+        conn.flushTimer.unref();
+      }
+      return;
+    }
+    if (!live) {
+      closeConn(conn, CLOSE_SESSION_ENDED, "session ended");
+      return;
+    }
+    const dirty = conn.pending;
+    conn.pending = emptyDirty();
+    const cursor = sealCursor(key, conn.user, conn.pendingCursorNumber);
+    sendOrBackpressure(conn, noticeJson(dirty, cursor), dirty.reset);
+  }
+
+  function queueDirty(conn: ConnData, dirty: Dirty, cursorNumber: number): void {
+    if (conn.closed || !isDirty(dirty)) return;
+    mergeDirty(conn.pending, dirty);
+    conn.pendingCursorNumber = Math.max(conn.pendingCursorNumber, cursorNumber);
+    if (conn.flushTimer === null) {
+      conn.flushTimer = setTimeout(() => flushConn(conn), batchMs);
+      conn.flushTimer.unref();
+    }
+  }
+
+  function handleStoreError(error: unknown): void {
+    if (error instanceof AtomError && error.code === "store.too_new") {
+      stopped = true;
+      log.error("live updates stopped: the store is of a newer Atom");
+      for (const conn of [...allConns]) closeConn(conn, CLOSE_GOING_AWAY, "store too new");
+      return;
+    }
+    if (error instanceof AtomError && (error.code === "store.busy" || error.code === "store.closed")) return;
+    const line = error instanceof AtomError ? error.message : String(error);
+    if (failing === line) return;
+    failing = line;
+    log.error(`live updates follower failed: ${JSON.stringify(line)}`, error);
+  }
+
+  /** LV2: immediately reap any open sockets whose session or token has ended. */
+  function reap(): void {
+    if (stopped || allConns.size === 0) return;
+    const dead: ConnData[] = [];
+    try {
+      kernel.reading(() => {
+        for (const conn of allConns) {
+          if (!stillLive(conn)) dead.push(conn);
+        }
+      });
+    } catch (error) {
+      handleStoreError(error);
+      return;
+    }
+    for (const conn of dead) closeConn(conn, CLOSE_SESSION_ENDED, "session ended");
+  }
+
+  /** LV9, LV10: one follower pass inside a single `kernel.reading`, before any socket writes. */
+  function tick(): void {
+    if (stopped || allConns.size === 0) return;
+    const dead: ConnData[] = [];
+    const stalled: ConnData[] = [];
+    const toNotify: Array<{ conn: ConnData; dirty: Dirty; last: number }> = [];
+    const t = now();
+    pruneRateMaps(t);
+
+    for (const conn of allConns) {
+      if (conn.stalledSince !== null && t - conn.stalledSince >= stallMs) stalled.push(conn);
+    }
+    for (const conn of stalled) closeConn(conn, CLOSE_RATE_OR_SLOW, "slow client");
+    if (allConns.size === 0) return;
+
+    try {
+      kernel.reading(() => {
+        if (authFolderIds === null) refreshAuthFolderIds();
+        // LV2: check session/token liveness on every tick even on a quiet store.
+        for (const conn of allConns) {
+          if (!stillLive(conn)) dead.push(conn);
+        }
+        const liveWatchers = [...activeWatchers].filter(c => !dead.includes(c));
+        if (liveWatchers.length === 0) return;
+
+        readCount++;
+        const pos = position;
+        if (pos === null) {
+          const head = kernel.changes(0, 1);
+          position = head.last;
+          return;
+        }
+
+        // Read up to FOLLOWED_AT_MOST (10,000) changes in pages of 1,000 (C7, LV10).
+        const collected: Change[] = [];
+        let cursor = pos;
+        let last = pos;
+        let missed = false;
+        while (collected.length < FOLLOWED_AT_MOST) {
+          const page = kernel.changes(cursor, Math.min(CHANGES_PAGE, FOLLOWED_AT_MOST - collected.length));
+          last = page.last;
+          if (page.missed) {
+            missed = true;
+            break;
+          }
+          if (page.changes.length === 0) break;
+          for (const c of page.changes) collected.push(c);
+          cursor = page.changes.at(-1)!.number;
+          if (cursor >= last) break;
+        }
+
+        if (missed) {
+          position = last;
+          for (const w of liveWatchers) {
+            if (!hasTargets(w)) continue;
+            const d = emptyDirty();
+            d.reset = true;
+            toNotify.push({ conn: w, dirty: d, last });
+          }
+          return;
+        }
+
+        position = collected.length > 0 ? collected.at(-1)!.number : Math.max(pos, last);
+        if (collected.length === 0) return;
+
+        const folders = foldersOf(kernel);
+        const global = newGlobalBudget();
+        const matched = matchChanges(kernel, collected, liveWatchers, folders, global);
+        const endNum = collected.at(-1)!.number;
+        for (const [w, dirty] of matched) {
+          toNotify.push({ conn: w as ConnData, dirty, last: endNum });
+        }
+      });
+      failing = null;
+    } catch (error) {
+      handleStoreError(error);
+      return;
+    }
+
+    // All store reads are finished; now perform socket closes and writes (LV10).
+    for (const conn of dead) closeConn(conn, CLOSE_SESSION_ENDED, "session ended");
+    for (const { conn, dirty, last } of toNotify) {
+      if (!conn.closed) queueDirty(conn, dirty, last);
+    }
+  }
+
+  // LV9: post-commit local-write nudge batched over 100 ms (zero SQLite queries on normal writes);
+  // LV2: inspects committed paths in memory and reaps revoked connections immediately.
+  const pathTouches = (path: string, folderId: Id | null): boolean =>
+    folderId !== null && (path === folderId || path.startsWith(`${folderId}/`) || path.includes(`/${folderId}/`) || path.endsWith(`/${folderId}`));
+
+  const unsubscribeCommit = kernel.onCommit(paths => {
+    if (stopped || allConns.size === 0) return;
+    if (authFolderIds !== null) {
+      let mayHaveRevoked = false;
+      for (const path of paths) {
+        if (pathTouches(path, authFolderIds.sessions) || pathTouches(path, authFolderIds.tokens) || pathTouches(path, authFolderIds.users)) {
+          mayHaveRevoked = true;
+          break;
+        }
+      }
+      if (mayHaveRevoked) reap();
+    }
+    if (allConns.size === 0) return;
+    if (nudgeTimer === null) {
+      nudgeTimer = setTimeout(() => {
+        nudgeTimer = null;
+        tick();
+      }, batchMs);
+      nudgeTimer.unref();
+    }
+  });
+
+  function parseIdList(value: unknown, max: number): Id[] | null {
+    if (value === undefined) return [];
+    if (!Array.isArray(value) || value.length > max) return null;
+    const seen = new Set<Id>();
+    for (const item of value) {
+      if (!validId(item)) return null;
+      seen.add(item);
+    }
+    return [...seen];
+  }
+
+  function handleWatch(conn: ConnData, watchRaw: unknown, afterRaw: unknown): void {
+    if (!isPlainObject(watchRaw)) {
+      closeConn(conn, CLOSE_BAD_MESSAGE, "watch must be an object");
+      return;
+    }
+    for (const k of Object.keys(watchRaw)) {
+      if (k !== "atoms" && k !== "subtrees" && k !== "roots" && k !== "apps") {
+        closeConn(conn, CLOSE_BAD_MESSAGE, "unknown watch field");
+        return;
+      }
+    }
+    const atoms = parseIdList(watchRaw.atoms, MAX_ATOMS);
+    const subtrees = parseIdList(watchRaw.subtrees, MAX_SUBTREES);
+    if (atoms === null || subtrees === null) {
+      closeConn(conn, CLOSE_BAD_MESSAGE, "invalid watch ids");
+      return;
+    }
+    if (watchRaw.roots !== undefined && typeof watchRaw.roots !== "boolean") {
+      closeConn(conn, CLOSE_BAD_MESSAGE, "invalid roots");
+      return;
+    }
+    if (watchRaw.apps !== undefined && typeof watchRaw.apps !== "boolean") {
+      closeConn(conn, CLOSE_BAD_MESSAGE, "invalid apps");
+      return;
+    }
+    if (afterRaw !== undefined) {
+      if (conn.hasWatchedOnce || typeof afterRaw !== "string") {
+        closeConn(conn, CLOSE_BAD_MESSAGE, "invalid after");
+        return;
+      }
+    }
+
+    // LV10: watch rate limits (20/10s per connection, 30/10s per user).
+    const t = now();
+    conn.watchTimes = pruneWindow(conn.watchTimes, t);
+    const uTimes = pruneWindow(watchTimesByUser.get(conn.user) ?? [], t);
+    if (conn.watchTimes.length >= MAX_WATCH_PER_CONN || uTimes.length >= MAX_WATCH_PER_USER) {
+      closeConn(conn, CLOSE_RATE_OR_SLOW, "watch rate limit");
+      return;
+    }
+    conn.watchTimes.push(t);
+    uTimes.push(t);
+    watchTimesByUser.set(conn.user, uTimes);
+
+    let live = false;
+    let ackPayload = "";
+    let isReset = false;
+    let ackLast = 0;
+
+    try {
+      kernel.reading(() => {
+        if (authFolderIds === null) refreshAuthFolderIds();
+        live = stillLive(conn);
+        if (!live) return;
+
+        // Replace watched set in place (LV3).
+        conn.atoms = new Set(atoms);
+        conn.subtrees = new Set(subtrees);
+        conn.roots = watchRaw.roots === true;
+        conn.apps = watchRaw.apps === true;
+        conn.hasWatchedOnce = true;
+
+        // Clear any pending notices from the previous watched set.
+        conn.pending = emptyDirty();
+        if (conn.flushTimer !== null) {
+          clearTimeout(conn.flushTimer);
+          conn.flushTimer = null;
+        }
+
+        const head = kernel.changes(0, 1);
+        const last = head.last;
+        ackLast = last;
+        const folders = foldersOf(kernel);
+        const allReadable = recordWatched(kernel, conn, folders);
+        conn.since = last;
+
+        // LV9: 0 -> 1 watchers seeds follower position from this reading's `last`.
+        if (activeWatchers.size === 0) position = last;
+        activeWatchers.add(conn);
+
+        const cursor = sealCursor(key, conn.user, last);
+
+        if (afterRaw === undefined) {
+          ackPayload = JSON.stringify({ kind: "ready", cursor });
+          return;
+        }
+
+        // LV3: when `after` is given and any watched atom/subtree is not currently readable, reset.
+        if (!allReadable) {
+          isReset = true;
+          ackPayload = JSON.stringify({ kind: "reset", cursor });
+          return;
+        }
+
+        const unsealed = unsealCursor(key, conn.user, afterRaw);
+        if (unsealed === null || unsealed.number > last || last - unsealed.number > unsealed.cap) {
+          isReset = true;
+          ackPayload = JSON.stringify({ kind: "reset", cursor });
+          return;
+        }
+        if (unsealed.number === last) {
+          ackPayload = JSON.stringify({ kind: "ready", cursor });
+          return;
+        }
+
+        const catchup = kernel.changes(unsealed.number, CATCHUP_MAX);
+        if (catchup.missed || (catchup.changes.length === 0 && last > unsealed.number)) {
+          isReset = true;
+          ackPayload = JSON.stringify({ kind: "reset", cursor });
+          return;
+        }
+
+        // Evaluate `(unsealed.number, last]` against the newly registered watched set.
+        conn.since = unsealed.number;
+        const matched = matchChanges(kernel, catchup.changes, [conn], folders, newGlobalBudget());
+        conn.since = last;
+        const dirty = matched.get(conn);
+        if (dirty === undefined || !isDirty(dirty)) {
+          ackPayload = JSON.stringify({ kind: "ready", cursor });
+        } else {
+          isReset = dirty.reset;
+          ackPayload = noticeJson(dirty, cursor);
+        }
+      });
+    } catch (error) {
+      handleStoreError(error);
+      // ST11: never leave a client hanging indefinitely waiting for an ack on transient store.busy.
+      if (!conn.closed && error instanceof AtomError && error.code === "store.busy") {
+        closeConn(conn, CLOSE_RATE_OR_SLOW, "store busy");
+      }
+      return;
+    }
+
+    if (!live) {
+      closeConn(conn, CLOSE_SESSION_ENDED, "session ended");
+      return;
+    }
+    ensureLookTimer();
+    conn.pendingCursorNumber = Math.max(conn.pendingCursorNumber, ackLast);
+    sendOrBackpressure(conn, ackPayload, isReset);
+  }
+
+  function handleMessage(ws: ServerWebSocket<ConnData>, raw: string | Buffer): void {
+    const conn = ws.data;
+    if (conn.closed) return;
+
+    // LV1, LV2: binary frame closes 4403 if pre-guard, else 4400.
+    if (typeof raw !== "string") {
+      closeConn(conn, conn.authed ? CLOSE_BAD_MESSAGE : CLOSE_GUARD_FAILED, "text frames only");
+      return;
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      closeConn(conn, conn.authed ? CLOSE_BAD_MESSAGE : CLOSE_GUARD_FAILED, "invalid json");
+      return;
+    }
+    if (!isPlainObject(parsed)) {
+      closeConn(conn, conn.authed ? CLOSE_BAD_MESSAGE : CLOSE_GUARD_FAILED, "object expected");
+      return;
+    }
+
+    // LV2: session's first frame MUST verify `guard` in constant time.
+    if (!conn.authed) {
+      if (typeof parsed.guard !== "string" || conn.sessionDigest === undefined || !same(parsed.guard, guardOf(key, conn.sessionDigest))) {
+        closeConn(conn, CLOSE_GUARD_FAILED, "invalid guard");
+        return;
+      }
+      if (conn.guardTimer !== null) {
+        clearTimeout(conn.guardTimer);
+        conn.guardTimer = null;
+      }
+      conn.authed = true;
+      for (const k of Object.keys(parsed)) {
+        if (k !== "guard" && k !== "watch" && k !== "after") {
+          closeConn(conn, CLOSE_BAD_MESSAGE, "unknown field");
+          return;
+        }
+      }
+      if (!("watch" in parsed)) {
+        if ("after" in parsed) {
+          closeConn(conn, CLOSE_BAD_MESSAGE, "after requires watch");
+          return;
+        }
+        return;
+      }
+      handleWatch(conn, parsed.watch, parsed.after);
+      return;
+    }
+
+    // LV3: later session messages and bearer-token messages may not carry `guard`.
+    if ("guard" in parsed) {
+      closeConn(conn, CLOSE_BAD_MESSAGE, "unexpected guard");
+      return;
+    }
+    for (const k of Object.keys(parsed)) {
+      if (k !== "watch" && k !== "after") {
+        closeConn(conn, CLOSE_BAD_MESSAGE, "unknown field");
+        return;
+      }
+    }
+    if (!("watch" in parsed)) {
+      closeConn(conn, CLOSE_BAD_MESSAGE, "watch required");
+      return;
+    }
+    handleWatch(conn, parsed.watch, parsed.after);
+  }
+
+  const websocket: WebSocketHandler<unknown> = {
+    maxPayloadLength: MAX_FRAME_BYTES,
+    idleTimeout: IDLE_TIMEOUT_SECONDS,
+    sendPings: true,
+    open(ws) {
+      const conn = ws.data as ConnData;
+      conn.ws = ws as ServerWebSocket<ConnData>;
+      if (stopped) {
+        closeConn(conn, CLOSE_GOING_AWAY, "going away");
+        return;
+      }
+      allConns.add(conn);
+      if (authFolderIds === null) {
+        try {
+          kernel.reading(() => refreshAuthFolderIds());
+        } catch {
+          // Will initialize on next tick/watch.
+        }
+      }
+      ensureLookTimer();
+      if (!conn.authed) {
+        conn.guardTimer = setTimeout(() => {
+          if (!conn.authed && !conn.closed) closeConn(conn, CLOSE_GUARD_FAILED, "guard timeout");
+        }, guardMs);
+        conn.guardTimer.unref();
+      }
+    },
+    message(ws, raw) {
+      handleMessage(ws as ServerWebSocket<ConnData>, raw);
+    },
+    drain(ws) {
+      const conn = ws.data as ConnData;
+      conn.stalledSince = null;
+      if (!conn.closed && isDirty(conn.pending)) flushConn(conn);
+    },
+    error(err, ws) {
+      const conn = ws.data as ConnData;
+      log.error(`live updates socket error: ${JSON.stringify(String(err))}`, err);
+      closeConn(conn, CLOSE_NORMAL);
+    },
+    close(ws) {
+      const conn = ws.data as ConnData;
+      conn.closed = true;
+      detach(conn);
+    },
+  };
+
+  /** LV1, LV2, LV10: validates and upgrades `GET /api/v1/watch` in the exact LV1 check order. */
+  function upgrade(req: Request, server: Server<unknown> | undefined): Response | undefined {
+    // Step 4: Origin: null is refused before authentication even for an app's token (SH14, LV1).
+    const reqOrigin = req.headers.get("origin");
+    if (reqOrigin === "null") throw new AtomError("request.forged");
+
+    // Steps 5 & 6: plain HTTP check (A43) and read-only session/token lookup (W10, LV2, no `used` write).
+    const asker = options.askerOf(req);
+
+    // Step 7: Origin checks (LV2).
+    const own = options.origin();
+    if (asker.how === "session") {
+      if (reqOrigin !== own) throw new AtomError("request.forged");
+    } else if (asker.how === "token") {
+      if (reqOrigin !== null && reqOrigin !== own && !options.origins.includes(reqOrigin)) {
+        throw new AtomError("request.forged");
+      }
+    }
+
+    // Step 8: Permission checks (LV2).
+    if (asker.how === "guest") throw new AtomError("permission.denied", "atom.get");
+    if (asker.how === "token") {
+      if (asker.scope === undefined || asker.scope.atoms !== null || !asker.scope.permissions.includes("atom.get")) {
+        throw new AtomError("permission.denied", "atom.get");
+      }
+      if (!asker.scope.permissions.includes("atom.list")) {
+        throw new AtomError("permission.denied", "atom.list");
+      }
+    }
+
+    // Step 9: HEAD or incomplete/missing WebSocket upgrade headers (LV1), checked BEFORE Step 10 caps/rate limits.
+    if (
+      req.method !== "GET" ||
+      (req.headers.get("upgrade") ?? "").toLowerCase() !== "websocket" ||
+      req.headers.get("sec-websocket-key") === null ||
+      req.headers.get("sec-websocket-version") !== "13"
+    ) {
+      throw new AtomError("input.invalid", "websocket upgrade required");
+    }
+
+    // Step 10: Connection caps (counting pre-guard sockets) & per-user upgrade rate limit (LV10).
+    const t = now();
+    const uUpgrades = pruneWindow(upgradeTimesByUser.get(asker.user) ?? [], t);
+    const userConns = countByUser.get(asker.user) ?? 0;
+    if (totalCount >= maxTotal || userConns >= maxPerUser || uUpgrades.length >= MAX_UPGRADES_PER_USER) {
+      throw new AtomError("watch.too_many", String(RETRY_AFTER_SECONDS));
+    }
+
+    if (server === undefined) throw new AtomError("input.invalid", "websocket upgrade unavailable");
+
+    const data: ConnData = {
+      user: asker.user,
+      how: asker.how,
+      sessionDigest: asker.session,
+      tokenId: asker.scope?.token,
+      scope: asker.scope,
+      authed: asker.how === "token",
+      hasWatchedOnce: false,
+      guardTimer: null,
+      watchTimes: [],
+      atoms: new Set(),
+      subtrees: new Set(),
+      roots: false,
+      apps: false,
+      paths: new Map(),
+      gatewayEntries: new Map(),
+      since: 0,
+      pending: emptyDirty(),
+      pendingCursorNumber: 0,
+      flushTimer: null,
+      stalledSince: null,
+      reserved: true,
+      closed: false,
+      ws: null,
+    };
+
+    // Reserve slot before upgrading so concurrent upgrades cannot race past caps.
+    incUser(asker.user);
+    uUpgrades.push(t);
+    upgradeTimesByUser.set(asker.user, uUpgrades);
+    const upgraded = server.upgrade(req, { data });
+    if (!upgraded) {
+      data.reserved = false;
+      decUser(asker.user);
+      throw new AtomError("input.invalid", "websocket upgrade failed");
+    }
+    return undefined;
+  }
+
+  function stop(): void {
+    stopped = true;
+    unsubscribeCommit();
+    if (lookTimer !== null) {
+      clearInterval(lookTimer);
+      lookTimer = null;
+    }
+    if (nudgeTimer !== null) {
+      clearTimeout(nudgeTimer);
+      nudgeTimer = null;
+    }
+    for (const conn of [...allConns]) closeConn(conn, CLOSE_GOING_AWAY, "going away");
+  }
+
+  return {
+    upgrade,
+    websocket,
+    stop,
+    reap,
+    tickNow: tick,
+    get openCount() {
+      return allConns.size;
+    },
+    get readCount() {
+      return readCount;
+    },
+  };
+}

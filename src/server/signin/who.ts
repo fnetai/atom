@@ -14,11 +14,13 @@ import { cookieOf, type Gate, overPlainHttp } from "./gate";
 /**
  * A1, W10: who asks. A bearer token first, and then the cookie is not read; else the session
  * cookie; else the guest. A token or a session that ended or is unknown is answered so, never
- * as the guest.
+ * as the guest. LV2: read-only GET requests with `X-Atom-Passive: 1` (and `/api/v1/watch`
+ * upgrades via `passive = true`) never write `used` (A30), so open tabs do not defeat `idle_days` (A7).
  */
-export function askerOf(gate: Gate, req: Request): Asker {
+export function askerOf(gate: Gate, req: Request, passive = false): Asker {
+  const quiet = passive || (req.method === "GET" && req.headers.get("x-atom-passive") === "1");
   const authorization = req.headers.get("authorization") ?? "";
-  if (/^bearer\s/i.test(authorization)) return bearer(gate, authorization.replace(/^bearer\s+/i, "").trim());
+  if (/^bearer\s/i.test(authorization)) return bearer(gate, authorization.replace(/^bearer\s+/i, "").trim(), quiet);
   const token = cookieOf(req, gate.cookie);
   if (token === null) return guest(gate.kernel);
   // A43: over plain http from elsewhere only tokens are taken; a session's cookie would cross the network as it is.
@@ -30,7 +32,7 @@ export function askerOf(gate: Gate, req: Request): Asker {
     if (off !== undefined) gate.kernel.transaction(() => endSession(gate.kernel, off, "switched off"));
     throw new AtomError("session.ended");
   }
-  gate.kernel.transaction(() => used(gate.kernel, found.session));
+  if (!quiet) gate.kernel.transaction(() => used(gate.kernel, found.session));
   return { user: found.user.id, how: "session", session: found.digest };
 }
 
@@ -45,7 +47,7 @@ export function askerOnHost(gate: Gate, req: Request): Asker {
 }
 
 /** A31 to A33: the user of a token, with what the token may do. */
-function bearer(gate: Gate, text: string): Asker {
+function bearer(gate: Gate, text: string, quiet = false): Asker {
   const { kernel } = gate;
   const found = kernel.reading(() => tokenOf(kernel, text));
   if (found.state === "unknown") throw new AtomError("token.unknown");
@@ -61,7 +63,7 @@ function bearer(gate: Gate, text: string): Asker {
     kernel.transaction(() => forget(kernel, owner, found.token));
     throw new AtomError("token.ended");
   }
-  kernel.transaction(() => used(kernel, found.token));
+  if (!quiet) kernel.transaction(() => used(kernel, found.token));
   const { permissions, atoms } = found.token.doc;
   return {
     user: found.user.id,
