@@ -30,6 +30,9 @@
   /* An app's tile with no icon: its letter on a tint (UX12) */
   --tile: #e6f0fc;
   --on-tile: #0058b8;
+  /* A person's monogram, seen as a shape on the ground in the light and the dark (UX19) */
+  --monogram: #c7c7cc;
+  --on-monogram: #1c1c1e;
   --scrim: rgb(0 0 0 / 0.32);
   --shadow: 0 0.75rem 2.5rem rgb(0 0 0 / 0.18);
 
@@ -97,6 +100,8 @@
     --notice-failure: #3a1715;
     --tile: #10253f;
     --on-tile: #5aa9ff;
+    --monogram: #333338;
+    --on-monogram: #f2f2f7;
     --scrim: rgb(0 0 0 / 0.55);
     --shadow: 0 0.75rem 2.5rem rgb(0 0 0 / 0.6);
   }

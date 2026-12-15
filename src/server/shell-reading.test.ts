@@ -79,8 +79,16 @@ beforeAll(async () => {
   for (const [name, h] of hours) ids[name] = at(hour(h), mine, name);
   ids.folder = at(hour(11), mine, "a folder", "atom.folder");
   ids.closed = at(hour(12), mine, "closed");
+  // "closed" has a list of its own: the root owns it, and ada may only list it (W7: no time is said of it).
   const list = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: ids.closed, type: "atom.rbac" } });
   kernel.create({ parent_id: list.id, doc: { name: kernel.byUrn("user/root")!.id, type: "atom.rbac.user", role_id: kernel.byUrn("role/owner")!.id } });
+  const lister = kernel.create({ parent_id: kernel.byUrn("roles")!.id, doc: { name: "lister", type: "atom.role" } });
+  kernel.create({ parent_id: lister.id, doc: { name: kernel.byUrn("permission/atom.list")!.id, type: "atom.role.permission" } });
+  kernel.create({ parent_id: list.id, doc: { name: ids.ada, type: "atom.rbac.user", role_id: lister.id } });
+  // Mixed: three documents and four folders.
+  ids.mixed = await user("mixed@atom.test");
+  for (const [name, h] of [["one", 1], ["two", 2], ["three", 3]] as const) at(hour(h), directoryOf(ids.mixed), name);
+  for (const name of ["F1", "F2", "F3", "F4"]) at(hour(9), directoryOf(ids.mixed), name, "atom.folder");
   // Many: 120 documents; the six changed last lie past the first page (H15: 100 by name).
   ids.many = await user("many@atom.test");
   const many = directoryOf(ids.many);
@@ -90,6 +98,8 @@ beforeAll(async () => {
   for (const name of ["Work", "Recipes", "Photos"]) kernel.create({ parent_id: directoryOf(ids.folders), doc: { name, type: "atom.folder" } });
   ids.fresh = await user("fresh@atom.test");
   ids.nodir = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: "nodir@atom.test", type: "atom.user" } }).id;
+  // An empty folder of ada's, for the empty views.
+  ids.empty = kernel.create({ parent_id: mine, doc: { name: "empty", type: "atom.folder" } }).id;
   // Two apps: one with no icon, one whose icon does not load.
   await app("viewer");
   await app("editor", "dist/app/esm/broken.svg");
@@ -116,14 +126,26 @@ const visit = async (who: string, path: string) => {
 const mineRows = () => page!.evaluate<string[]>(`[...document.querySelectorAll(".home .inset .row-title")].map(t => t.textContent)`);
 
 describe.skipIf(chrome === null)("the shell's second reading (UX12, UX15, UX16, UX19)", () => {
-  test("UX12 Home: its title from the name, one title, taking the focus; In My Atoms, the six changed last of the first page, then folders; a row and All of My Atoms go where Atoms would", async () => {
+  test("UX12 Home: its title from the name, the view's h1, no top bar above it, taking the focus; In My Atoms, of the first page, documents changed last then folders, never one not got, in an inset group; See all only where there is more", async () => {
     await size(1280, 800, false);
     await visit("ada", "/");
     expect(await page!.until(`document.querySelector(".home-title")?.textContent === "ada’s Atom"`)).toBe(true);
-    // One title on a wide screen: the top bar draws none.
-    expect(await page!.evaluate<boolean>(`!document.querySelector(".main .top-bar-title")`)).toBe(true);
+    expect(await page!.evaluate<string>(`document.querySelector(".home-title").tagName`)).toBe("H1");
+    // On a wide screen no top bar above Home's title.
+    expect(await page!.evaluate<boolean>(`!document.querySelector(".main .top-bar")`)).toBe(true);
     expect(await page!.until(`document.querySelectorAll(".home .inset .row-title").length === 6`)).toBe(true);
+    expect(await page!.evaluate<string[]>(`[...document.querySelectorAll(".home .section-heading")].map(h => h.textContent)`)).toEqual(["In My Atoms", "Apps"]);
+    // The one ada may list and not get is listed to her without its time: not among them.
+    const listed = (await page!.evaluate<{ name: string; updated_at?: string }[]>(`fetch("/api/v1/atoms/${directoryOf(ids.ada!)}/children").then(r => r.json()).then(d => d.atoms)`)).find(a => a.name === "closed");
+    expect(listed?.name).toBe("closed");
+    expect(listed?.updated_at).toBeUndefined();
     expect(await mineRows()).toEqual(["bravo", "foxtrot", "delta", "hotel", "echo", "alpha"]);
+    // Each a row as UX10 draws it, with its time; in an inset group of the pane's colour and radius.
+    expect(await page!.evaluate<number>(`document.querySelectorAll(".home .inset .row .row-detail").length`)).toBe(6);
+    const inset = await page!.evaluate<string[]>(`(() => { const i = getComputedStyle(document.querySelector(".home .inset")); const p = document.createElement("span"); p.style.background = "var(--pane)"; p.style.borderRadius = "var(--radius)"; document.body.append(p); const t = getComputedStyle(p); const r = [i.backgroundColor, i.borderTopLeftRadius, t.backgroundColor, t.borderTopLeftRadius]; p.remove(); return r; })()`);
+    expect([inset[0], inset[1]]).toEqual([inset[2], inset[3]]);
+    // Its list labelled by its heading.
+    expect(await page!.evaluate<boolean>(`document.querySelector(".home .inset ul").getAttribute("aria-labelledby") === document.querySelector(".home .section-heading").id`)).toBe(true);
     // A row: where Atoms opens it, a step of the history.
     const length = await page!.evaluate<number>("history.length");
     expect(await page!.press("bravo")).toBe(true);
@@ -132,27 +154,36 @@ describe.skipIf(chrome === null)("the shell's second reading (UX12, UX15, UX16, 
     // Back to Home by its place: its title takes the focus.
     expect(await page!.press("Home")).toBe(true);
     expect(await page!.until(`document.activeElement?.classList.contains("home-title")`)).toBe(true);
-    // All of My Atoms: one's own directory; written /atoms where My Atoms is all.
-    expect(await page!.until(`[...document.querySelectorAll(".home button")].some(b => b.textContent === "All of My Atoms")`)).toBe(true);
-    expect(await page!.press("All of My Atoms")).toBe(true);
+    // See all, where My Atoms holds more than Home shows: one's own directory, written /atoms where My Atoms is all.
+    expect(await page!.until(`document.querySelector(".section-action")?.textContent === "See all"`)).toBe(true);
+    expect(await page!.press("See all")).toBe(true);
     expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".crumbs")?.textContent === "My Atoms"`)).toBe(true);
-    // For an administrator, whose first level holds more: the directory itself, not the first level.
-    await visit("root", "/");
-    expect(await page!.until(`[...document.querySelectorAll(".home button")].some(b => b.textContent === "All of My Atoms")`)).toBe(true);
-    expect(await page!.press("All of My Atoms")).toBe(true);
-    expect(await page!.until(`location.pathname === "/atoms/${atom!.kernel.byUrn("userdir/root")!.id}"`)).toBe(true);
-    // Past the first page: not among them.
+    // Past the first page: not among them; and for an administrator's first level, See all goes to the directory itself.
     await visit("many", "/");
     expect(await page!.until(`document.querySelectorAll(".home .inset .row-title").length === 6`)).toBe(true);
     expect((await mineRows()).every(name => Number(name.slice(1)) < 100)).toBe(true);
-    // Only folders: the folders, in the store's order; nothing: a line; no directory: no part.
+    const rootsOwn = atom!.kernel.byUrn("userdir/root")!.id;
+    for (let i = 0; i < 7; i++) atom!.kernel.create({ parent_id: rootsOwn, doc: { name: `root note ${i}`, type: "atom" } });
+    await visit("root", "/");
+    expect(await page!.until(`document.querySelector(".section-action")?.textContent === "See all"`)).toBe(true);
+    expect(await page!.press("See all")).toBe(true);
+    expect(await page!.until(`location.pathname === "/atoms/${rootsOwn}"`)).toBe(true);
+    // Documents first, then folders where fewer than six are not.
+    await visit("mixed", "/");
+    expect(await page!.until(`document.querySelectorAll(".home .inset .row-title").length === 6`)).toBe(true);
+    expect(await mineRows()).toEqual(["three", "two", "one", "F1", "F2", "F3"]);
+    // Only folders: in the store's order, and no See all (no more than shown).
     await visit("folders", "/");
     expect(await page!.until(`document.querySelectorAll(".home .inset .row-title").length === 3`)).toBe(true);
     expect(await mineRows()).toEqual(["Photos", "Recipes", "Work"]);
+    expect(await page!.evaluate<boolean>(`!document.querySelector(".section-action")`)).toBe(true);
+    // Nothing: its line; no apps: its line (UX15).
     await visit("fresh", "/");
     expect(await page!.until(`[...document.querySelectorAll(".home .empty")].some(e => e.textContent === "Nothing is in My Atoms yet.")`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`[...document.querySelectorAll(".home .empty")].some(e => e.textContent === "No apps yet. Apps your administrator adds will be here.")`)).toBe(true);
+    // No directory: no such part.
     await visit("nodir", "/");
-    expect(await page!.until(`document.querySelector(".home-title")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".home-title") && !document.querySelector(".waiting")`)).toBe(true);
     expect(await page!.evaluate<string[]>(`[...document.querySelectorAll(".home .section-heading")].map(h => h.textContent)`)).toEqual(["Apps"]);
   }, 60_000);
 
@@ -161,23 +192,24 @@ describe.skipIf(chrome === null)("the shell's second reading (UX12, UX15, UX16, 
     try {
       await visit("root", "/");
       expect(await page!.until(`document.querySelector(".home-title")`)).toBe(true);
-      expect(await page!.evaluate<boolean>(`!document.querySelector(".main .top-bar-title")`)).toBe(true);
+      // On a phone a quiet top bar, with no title, until something scrolls under it.
+      expect(await page!.evaluate<boolean>(`!!document.querySelector(".main .top-bar.quiet") && !document.querySelector(".main .top-bar-title")`)).toBe(true);
       // The apps are listed to who may get their entries (SH7): the root.
       expect(await page!.until(`document.querySelectorAll(".app .tile.letter").length === 2`)).toBe(true);
       const tiles = await page!.evaluate<{ name: string; letter: string; ground: string; ink: string }[]>(`[...document.querySelectorAll(".app")].map(a => { const t = a.querySelector(".tile.letter"); const s = getComputedStyle(t); return { name: a.querySelector(".app-name").textContent, letter: t.textContent, ground: s.backgroundColor, ink: s.color }; })`);
       const tokens = await page!.evaluate<{ tile: string; on: string }>(`(() => { const p = document.createElement("span"); p.style.background = "var(--tile)"; p.style.color = "var(--on-tile)"; document.body.append(p); const s = getComputedStyle(p); const r = { tile: s.backgroundColor, on: s.color }; p.remove(); return r; })()`);
       expect(tiles.map(t => [t.name, t.letter])).toEqual([
-        ["editor", "E"],
-        ["viewer", "V"],
+        ["Editor", "E"],
+        ["Viewer", "V"],
       ]);
       expect(tiles.every(t => t.ground === tokens.tile && t.ink === tokens.on)).toBe(true);
       // An app pressed: a sheet titled with its name, saying what to do next, its button and Cancel.
-      expect(await page!.press("viewer")).toBe(true);
-      expect(await page!.until(`document.querySelector(".sheet .sheet-title")?.textContent === "viewer"`)).toBe(true);
-      expect(await page!.evaluate<string>(`document.querySelector(".sheet .app-next").textContent`)).toBe("viewer opens your atoms. Choose one in Atoms, then Open in viewer.");
+      expect(await page!.press("Viewer")).toBe(true);
+      expect(await page!.until(`document.querySelector(".sheet .sheet-title")?.textContent === "Viewer"`)).toBe(true);
+      expect(await page!.evaluate<string>(`document.querySelector(".sheet .app-next").textContent`)).toBe("Choose an atom in Atoms, then Open in Viewer.");
       expect(await page!.press("Cancel")).toBe(true);
       expect(await page!.until(`!document.querySelector(".sheet")`)).toBe(true);
-      expect(await page!.press("viewer")).toBe(true);
+      expect(await page!.press("Viewer")).toBe(true);
       expect(await page!.until(`document.querySelector(".sheet")`)).toBe(true);
       expect(await page!.press("Go to My Atoms")).toBe(true);
       expect(await page!.until(`location.pathname === "/atoms/${atom!.kernel.byUrn("userdir/root")!.id}" && !document.querySelector(".sheet")`)).toBe(true);
@@ -193,7 +225,28 @@ describe.skipIf(chrome === null)("the shell's second reading (UX12, UX15, UX16, 
     const box = await page!.evaluate<{ view: number; columns: number; sign: boolean }>(`(() => { const v = document.querySelector(".empty-view").getBoundingClientRect(); const c = document.querySelector(".columns").getBoundingClientRect(); return { view: Math.round(v.width), columns: Math.round(c.width), sign: !!document.querySelector(".empty-view .empty-sign svg") }; })()`);
     expect(box.sign).toBe(true);
     expect(box.view).toBeGreaterThan(box.columns / 2);
+    // Each whole view, where Atoms is a stack: its sign at --icon-large in the quieter colour, centred, its words quiet.
+    await size(390, 844, true);
+    try {
+      const look = `(() => { const v = document.querySelector(".empty-view"); const sign = v.querySelector(".empty-sign svg"); const p = document.createElement("span"); p.style.width = "var(--icon-large)"; p.style.color = "var(--soft)"; document.body.append(p); const t = getComputedStyle(p); const ref = [t.width, t.color]; p.remove(); const s = getComputedStyle(sign); const words = v.querySelector(".empty-sentence"); return { sign: [s.width, s.color], ref, centred: getComputedStyle(v).alignItems === "center" && getComputedStyle(v).textAlign === "center", quiet: words ? getComputedStyle(words).color === ref[1] : null }; })()`;
+      for (const [who, path, title] of [
+        ["fresh", "/atoms", "My Atoms is empty"],
+        ["nodir", "/atoms", "No atoms yet"],
+        ["ada", `/atoms/${ids.empty}`, "This folder is empty"],
+        ["ada", "/sites", "No sites"],
+      ] as const) {
+        await visit(who, path);
+        expect([title, await page!.until(`document.querySelector(".empty-view .empty-title")?.textContent === ${JSON.stringify(title)}`)]).toEqual([title, true]);
+        const seen = await page!.evaluate<{ sign: string[]; ref: string[]; centred: boolean; quiet: boolean | null }>(look);
+        expect([title, seen.sign]).toEqual([title, seen.ref]);
+        expect([title, seen.centred]).toEqual([title, true]);
+        if (seen.quiet !== null) expect([title, seen.quiet]).toEqual([title, true]);
+      }
+    } finally {
+      await size(1280, 800, false);
+    }
   }, 60_000);
+
 
   test("UX16 one heading for a group: Atoms' System, Home's parts and ⌘K's groups drawn alike, each the label of its list; no view styles a group's heading of its own", async () => {
     await size(1280, 800, false);
@@ -206,8 +259,11 @@ describe.skipIf(chrome === null)("the shell's second reading (UX12, UX15, UX16, 
     expect(await page!.until(`document.querySelectorAll(".home .section-heading").length === 2`)).toBe(true);
     const home = await page!.evaluate<string[]>(`[...document.querySelectorAll(".home .section-heading")].map(${styleOf})`);
     expect(home).toEqual([system, system]);
-    expect(system).toContain("none");
-    expect(system).not.toContain("uppercase");
+    // Its style: --text-small, weight 600, --soft, no letter spacing, no capitals.
+    const want = await page!.evaluate<string>(`(() => { const p = document.createElement("span"); p.style.fontSize = "var(--text-small)"; p.style.fontWeight = "600"; p.style.color = "var(--soft)"; document.body.append(p); const s = getComputedStyle(p); const r = [s.fontSize, s.fontWeight, s.color, "normal", "none"].join(" "); p.remove(); return r; })()`);
+    expect(system).toBe(want);
+    // Home's lists labelled by their headings.
+    expect(await page!.evaluate<boolean>(`[...document.querySelectorAll(".home .section")].every(s => s.getAttribute("aria-labelledby") === s.querySelector(".section-heading").id)`)).toBe(true);
     // ⌘K's groups: a group of options in its one listbox, drawn alike.
     // ⌘K on macOS, Ctrl K elsewhere (SC6): one of the two opens it.
     await page!.evaluate(`dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true })); if (!document.querySelector(".find-box")) dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }))`);
@@ -216,9 +272,10 @@ describe.skipIf(chrome === null)("the shell's second reading (UX12, UX15, UX16, 
     expect(await page!.until(`document.querySelector('[role="listbox"] [role="group"] .section-heading')`)).toBe(true);
     const find = await page!.evaluate<string[]>(`[...document.querySelectorAll('[role="listbox"] [role="group"] .section-heading')].map(${styleOf})`);
     expect(new Set(find)).toEqual(new Set([system]));
+    expect(await page!.evaluate<boolean>(`[...document.querySelectorAll('[role="listbox"] [role="group"]')].every(g => g.getAttribute("aria-labelledby") === g.querySelector(".section-heading").id)`)).toBe(true);
     // No stylesheet of a view keeps a rule for a group's heading.
     const views = join(import.meta.dir, "..", "shell", "views");
-    const kept = readdirSync(views).filter(file => file.endsWith(".css") && /\.(list-heading|section-title|find-group-label|section-heading)\b/.test(readFileSync(join(views, file), "utf8").replace(/\.home \.section-heading \{[^}]*padding[^}]*\}/, "")));
+    const kept = readdirSync(views).filter(file => file.endsWith(".css") && /\.(list-heading|section-title|find-group-label|section-heading)\b/.test(readFileSync(join(views, file), "utf8")));
     expect(kept).toEqual([]);
   }, 60_000);
 
@@ -228,7 +285,7 @@ describe.skipIf(chrome === null)("the shell's second reading (UX12, UX15, UX16, 
       await scheme(value);
       await visit("ada", "/");
       expect(await page!.until(`document.querySelector(".avatar")`)).toBe(true);
-      const [avatar, tokens] = await page!.evaluate<[string[], string[]]>(`(() => { const a = getComputedStyle(document.querySelector(".avatar")); const p = document.createElement("span"); p.style.background = "var(--selected)"; p.style.color = "var(--ink)"; document.body.append(p); const s = getComputedStyle(p); const r = [[a.backgroundColor, a.color], [s.backgroundColor, s.color]]; p.remove(); return r; })()`);
+      const [avatar, tokens] = await page!.evaluate<[string[], string[]]>(`(() => { const a = getComputedStyle(document.querySelector(".avatar")); const p = document.createElement("span"); p.style.background = "var(--monogram)"; p.style.color = "var(--on-monogram)"; document.body.append(p); const s = getComputedStyle(p); const r = [[a.backgroundColor, a.color], [s.backgroundColor, s.color]]; p.remove(); return r; })()`);
       expect([value, avatar]).toEqual([value, tokens]);
     }
     await scheme("light");

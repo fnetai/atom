@@ -12,6 +12,7 @@ import { MY_ATOMS, nameOf, userDirectoriesId } from "../names";
 import { apps, chosenApp, closeFind, focusApp, me, type App } from "../state";
 import { AppIcon, AtomsIcon, Banner, Button, CloseIcon, Empty, FolderIcon, HomeIcon, IconButton, Row, SearchIcon, Section, SitesIcon, Waiting } from "../ui/components";
 import { said } from "../words";
+import { asWords } from "../wording";
 import "./find.css";
 
 interface SearchAtom {
@@ -200,7 +201,7 @@ export function Find() {
       items.push({
         key: `app:${app.id}`,
         group: "apps",
-        title: app.name,
+        title: asWords(app.name),
         detail: app.scope,
         icon: app.icon ? <img class="find-app-icon" src={app.icon} alt="" /> : <AppIcon />,
         open: () => {

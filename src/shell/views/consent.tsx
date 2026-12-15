@@ -5,6 +5,7 @@ import { useState } from "preact/hooks";
 import { openIn } from "../opening";
 import { asking, type App, type AtomSeen } from "../state";
 import { Button, Sheet } from "../ui/components";
+import { asWords } from "../wording";
 import "./consent.css";
 
 const IN_WORDS: Record<string, string> = {
@@ -24,7 +25,7 @@ export function Consent({ app, atom, parent }: { app: App; atom: AtomSeen; paren
     if (failed) setFailure(failed);
   };
   return (
-    <Sheet title={`Let ${app.name} into ${atom.name}?`} onClose={close}>
+    <Sheet title={`Let ${asWords(app.name)} into ${atom.name}?`} onClose={close}>
       <h2 class="consent-title">{`Let ${app.scope}/${app.name} ${app.version} into “${atom.name}”?`}</h2>
       <p>{`It may ${app.grants.map(grant => IN_WORDS[grant] ?? grant).join(", ")}, and reach what lies below it.`}</p>
       {failure ? <p role="alert">{failure}</p> : null}

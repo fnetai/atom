@@ -26,17 +26,8 @@
   border-radius: var(--radius);
   overflow: hidden;
 }
-.home .section-heading {
-  padding-left: 0;
-  padding-right: 0;
-}
-.home-more {
-  display: flex;
-  justify-content: flex-start;
-  margin-top: var(--space-2);
-}
 .app-next {
-  margin: 0 0 var(--space-4);
+  margin: 0;
 }
 .apps {
   display: grid;
@@ -75,8 +66,12 @@
   font-weight: 600;
 }
 .app-name {
+  max-width: 100%;
   font-size: var(--text-small);
   font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .home .empty {
   padding: 0;

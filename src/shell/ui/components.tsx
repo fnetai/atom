@@ -26,9 +26,9 @@ export function IconButton({ label, onClick, children }: { label: string; onClic
 }
 
 /** The bar at the top of a view: a way back where there is one, its title, what it does. */
-export function TopBar({ title, back, actions, search }: { title: ComponentChildren; back?: { label: string; onClick: () => void }; actions?: ComponentChildren; search?: () => void }) {
+export function TopBar({ title, back, actions, search, quiet }: { title: ComponentChildren; back?: { label: string; onClick: () => void }; actions?: ComponentChildren; search?: () => void; quiet?: boolean }) {
   return (
-    <header class="top-bar">
+    <header class={quiet ? "top-bar quiet" : "top-bar"}>
       <div class="top-bar-start">
         {back ? (
           <button class="back" type="button" onClick={back.onClick} aria-label={`Back to ${back.label}`}>
@@ -185,7 +185,7 @@ export function Row({
 }
 
 /** A dialog over the view: from the bottom on a phone, in the middle wider; Esc closes it. */
-export function Sheet({ title, onClose, children, shown, cancel }: { title: string; onClose: () => void; children: ComponentChildren; shown?: boolean; cancel?: string }) {
+export function Sheet({ title, onClose, children, shown, cancel, primary }: { title: string; onClose: () => void; children: ComponentChildren; shown?: boolean; cancel?: string; primary?: { label: string; onClick: () => void } }) {
   const dialog = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
@@ -204,11 +204,14 @@ export function Sheet({ title, onClose, children, shown, cancel }: { title: stri
       <div class="sheet" role="dialog" aria-modal="true" aria-label={title} ref={dialog}>
         {shown ? <h2 class="sheet-title">{title}</h2> : null}
         {children}
-        {cancel ? (
-          <div class="sheet-cancel">
-            <Button kind="quiet" onClick={onClose}>
-              {cancel}
-            </Button>
+        {cancel || primary ? (
+          <div class="sheet-actions">
+            {primary ? <Button onClick={primary.onClick}>{primary.label}</Button> : null}
+            {cancel ? (
+              <Button kind="quiet" onClick={onClose}>
+                {cancel}
+              </Button>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -268,7 +271,7 @@ export function EmptyView({ title, sign = "folder", children }: { title: string;
  * UX16: a group of rows under a heading, one style for all. Inside a listbox (⌘K, SC6) it is a
  * group of options labelled by its heading, never a second list.
  */
-export function Section({ id, title, options, children }: { id: string; title: string; options?: boolean; children: ComponentChildren }) {
+export function Section({ id, title, options, action, children }: { id: string; title: string; options?: boolean; action?: { label: string; onClick: () => void }; children: ComponentChildren }) {
   if (options)
     return (
       <div class="section" role="group" aria-labelledby={id}>
@@ -280,9 +283,16 @@ export function Section({ id, title, options, children }: { id: string; title: s
     );
   return (
     <section class="section" aria-labelledby={id}>
-      <h2 id={id} class="section-heading">
-        {title}
-      </h2>
+      <div class="section-head">
+        <h2 id={id} class="section-heading">
+          {title}
+        </h2>
+        {action ? (
+          <button type="button" class="section-action" onClick={action.onClick}>
+            {action.label}
+          </button>
+        ) : null}
+      </div>
       {children}
     </section>
   );
