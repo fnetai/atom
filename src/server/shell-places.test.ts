@@ -139,7 +139,7 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
   test("UX9 an administrator's first level: My Atoms, a root made by a person, then System with the seed's five roots in the order the roots are answered", async () => {
     await wide();
     await visit("root", "/atoms");
-    expect(await page!.until(`document.querySelector(".list-heading")?.textContent === "System"`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".section-heading")?.textContent === "System"`)).toBe(true);
     const roots = (await (await fetch(`http://127.0.0.1:${atom!.port}/api/v1/roots`, { headers: { host: `localhost:${atom!.port}`, "x-test-as": atom!.kernel.byUrn("user/root")!.id } })).json()) as { atoms: { name: string; urn: string | null }[] };
     const seeded = ["userdirs", "system", "gateway", "registry", "triggers"];
     const system = roots.atoms.filter(root => root.urn !== null && seeded.includes(root.urn)).map(root => root.name);
@@ -158,7 +158,7 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     expect([inner.types, inner.rbac]).toEqual([true, true]);
     // One who lists the registry and may not get it: it is in the middle group, with its sign and no second line.
     await visit("lister", "/atoms");
-    expect(await page!.until(`document.querySelector(".list-heading")?.textContent === "System"`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".section-heading")?.textContent === "System"`)).toBe(true);
     const groups = await page!.evaluate<string[][]>(`[...document.querySelectorAll(".first-level ul")].map(l => [...l.querySelectorAll(".row-title")].map(t => t.textContent))`);
     expect(groups).toEqual([["registry"], ["user.directories"]]);
     expect(await page!.evaluate<boolean>(`(() => { const r = [...document.querySelectorAll(".row")].find(r => r.querySelector(".row-title").textContent === "registry"); return !!r.querySelector(".kind") && !r.querySelector(".row-detail"); })()`)).toBe(true);
@@ -183,7 +183,7 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       await visit("sharer", "/atoms");
       expect(await page!.until(`[...document.querySelectorAll(".row-title")].length === 2`)).toBe(true);
       expect(await rows()).toEqual(["My Atoms", "Family"]);
-      expect(await page!.evaluate<boolean>(`!document.querySelector(".list-heading")`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`!document.querySelector(".section-heading")`)).toBe(true);
       // An atom in one's own directory, opened from a link: drawn from My Atoms, nothing above it asked.
       await visit("user", `/atoms/${ids.trip}`);
       expect(await page!.until(`document.querySelector(".top-bar-title")?.textContent === "trip" && [...document.querySelectorAll(".row-title")].some(t => t.textContent === "photo")`)).toBe(true);
@@ -192,10 +192,10 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".top-bar-title")?.textContent === "My Atoms"`)).toBe(true);
       // My Atoms empty, for one new to Atom: its own words.
       await visit("fresh", "/atoms");
-      expect(await page!.until(`document.querySelector(".empty")?.textContent === "Nothing is in My Atoms yet. What you and your apps keep in Atom will be here."`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".empty-view .empty-title")?.textContent === "My Atoms is empty" && document.querySelector(".empty-view .empty-sentence")?.textContent === "What you and your apps keep in Atom will be here."`)).toBe(true);
       // No directory, nothing to list.
       await visit("nodir", "/atoms");
-      expect(await page!.until(`document.querySelector(".empty")?.textContent === "You have no atoms here yet."`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".empty-view .empty-title")?.textContent === "No atoms yet" && document.querySelector(".empty-view .empty-sentence")?.textContent === "Atoms you keep, and atoms shared with you, will be here."`)).toBe(true);
     } finally {
       await wide();
     }
@@ -290,11 +290,11 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     await phone();
     try {
       await page!.go(`${origin}/atoms/${ids.empty}`);
-      expect(await page!.until(`document.querySelector(".atoms-stack .empty")?.textContent === "This folder is empty."`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".atoms-stack .empty-view .empty-title")?.textContent === "This folder is empty" && !document.querySelector(".atoms-stack .empty-view .empty-sentence")`)).toBe(true);
       expect(await page!.press("About empty")).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "empty"`)).toBe(true);
       await page!.evaluate("history.back()");
-      expect(await page!.until(`!document.querySelector(".inspector") && document.querySelector(".atoms-stack .empty")`)).toBe(true);
+      expect(await page!.until(`!document.querySelector(".inspector") && document.querySelector(".atoms-stack .empty-view")`)).toBe(true);
       await page!.go(`${origin}/atoms/${ids.letter}`);
       expect(await page!.until(`[...document.querySelectorAll(".atoms-stack .row-title")].some(t => t.textContent === "attachment")`)).toBe(true);
     } finally {

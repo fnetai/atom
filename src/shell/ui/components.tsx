@@ -37,9 +37,13 @@ export function TopBar({ title, back, actions, search }: { title: ComponentChild
           </button>
         ) : null}
       </div>
-      <h1 class="top-bar-title" tabindex={-1}>
-        {title}
-      </h1>
+      {title === "" || title === null || title === undefined ? (
+        <span class="top-bar-title-none" />
+      ) : (
+        <h1 class="top-bar-title" tabindex={-1}>
+          {title}
+        </h1>
+      )}
       <div class="top-bar-end">
         {actions}
         {search ? (
@@ -112,9 +116,9 @@ export function SideBar({
 }
 
 /** A list of rows, with the name a reader of the screen says. */
-export function List({ label, children }: { label: string; children: ComponentChildren }) {
+export function List({ label, labelledby, children }: { label?: string; labelledby?: string; children: ComponentChildren }) {
   return (
-    <ul class="list" aria-label={label}>
+    <ul class="list" aria-label={labelledby ? undefined : label} aria-labelledby={labelledby}>
       {children}
     </ul>
   );
@@ -181,7 +185,7 @@ export function Row({
 }
 
 /** A dialog over the view: from the bottom on a phone, in the middle wider; Esc closes it. */
-export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ComponentChildren }) {
+export function Sheet({ title, onClose, children, shown, cancel }: { title: string; onClose: () => void; children: ComponentChildren; shown?: boolean; cancel?: string }) {
   const dialog = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
@@ -198,7 +202,15 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
   return (
     <div class="scrim" onClick={event => event.target === event.currentTarget && onClose()}>
       <div class="sheet" role="dialog" aria-modal="true" aria-label={title} ref={dialog}>
+        {shown ? <h2 class="sheet-title">{title}</h2> : null}
         {children}
+        {cancel ? (
+          <div class="sheet-cancel">
+            <Button kind="quiet" onClick={onClose}>
+              {cancel}
+            </Button>
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -236,6 +248,44 @@ export function Waiting({ label = "Loading" }: { label?: string }) {
 /** What a view says where it has nothing to show. */
 export function Empty({ children }: { children: ComponentChildren }) {
   return <p class="empty">{children}</p>;
+}
+
+/**
+ * UX15: a whole view with nothing in it: the sign of what is empty, a title, and under it what
+ * is there when something is.
+ */
+export function EmptyView({ title, sign = "folder", children }: { title: string; sign?: "folder" | "atoms" | "sites"; children?: ComponentChildren }) {
+  return (
+    <div class="empty-view" role="status">
+      <span class="empty-sign">{sign === "sites" ? <SitesIcon /> : sign === "atoms" ? <AtomsIcon /> : <FolderIcon />}</span>
+      <h2 class="empty-title">{title}</h2>
+      {children ? <p class="empty-sentence">{children}</p> : null}
+    </div>
+  );
+}
+
+/**
+ * UX16: a group of rows under a heading, one style for all. Inside a listbox (⌘K, SC6) it is a
+ * group of options labelled by its heading, never a second list.
+ */
+export function Section({ id, title, options, children }: { id: string; title: string; options?: boolean; children: ComponentChildren }) {
+  if (options)
+    return (
+      <div class="section" role="group" aria-labelledby={id}>
+        <p id={id} class="section-heading" role="presentation">
+          {title}
+        </p>
+        {children}
+      </div>
+    );
+  return (
+    <section class="section" aria-labelledby={id}>
+      <h2 id={id} class="section-heading">
+        {title}
+      </h2>
+      {children}
+    </section>
+  );
 }
 
 /**

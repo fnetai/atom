@@ -237,6 +237,8 @@ describe("apps: opening an atom in an app (SH8 to SH11, SH13, SH14)", () => {
     const text = await page.text();
     expect(page.status).toBe(200);
     expect(page.headers.get("content-type")).toStartWith("text/html");
+    // UX19: the frame's page asks no scheme of its own: the light, unless the app's stylesheet asks the dark.
+    expect(text).not.toMatch(/color-scheme/);
     const here = `${atom.origin}${frame}`;
     expect(page.headers.get("content-security-policy")).toBe(
       `sandbox allow-scripts allow-downloads; default-src 'none'; script-src ${here} ${atom.origin}/api/v1/apps/frame.js; style-src ${here} 'unsafe-inline'; img-src ${here} blob: data:; connect-src ${atom.origin}; form-action 'none'; base-uri 'none'; frame-ancestors ${atom.origin}`,

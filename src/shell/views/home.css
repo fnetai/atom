@@ -7,18 +7,36 @@
   flex-direction: column;
   gap: var(--space-5);
 }
-.home-greeting {
+.home-title {
+  margin: 0;
   font-size: var(--text-large);
   font-weight: 700;
   overflow-wrap: anywhere;
 }
-.section-title {
-  margin-bottom: var(--space-3);
-  font-size: var(--text-small);
-  font-weight: 600;
-  color: var(--soft);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+.home-title:focus {
+  outline: none;
+}
+.home-title:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: var(--space-1);
+}
+/* UX12: rows in an inset group, as the inspector's fields are */
+.home .inset {
+  background: var(--pane);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.home .section-heading {
+  padding-left: 0;
+  padding-right: 0;
+}
+.home-more {
+  display: flex;
+  justify-content: flex-start;
+  margin-top: var(--space-2);
+}
+.app-next {
+  margin: 0 0 var(--space-4);
 }
 .apps {
   display: grid;
@@ -45,7 +63,16 @@
   width: 4rem;
   height: 4rem;
   border-radius: var(--radius-large);
-  background: var(--accent);
+}
+/* UX12: an app with no icon: its letter on a tint, never a blank square */
+.app .tile.letter {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--tile);
+  color: var(--on-tile);
+  font-size: var(--text-title);
+  font-weight: 600;
 }
 .app-name {
   font-size: var(--text-small);

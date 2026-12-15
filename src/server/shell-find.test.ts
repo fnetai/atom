@@ -380,7 +380,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     await typeInFind("viewer");
     expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "viewer")`)).toBe(true);
     await key("Enter");
-    expect(await page!.until(`!document.querySelector(".find-box") && location.pathname === "/" && document.querySelector(".app.chosen")?.textContent?.trim() === "viewer"`)).toBe(true);
+    expect(await page!.until(`!document.querySelector(".find-box") && location.pathname === "/" && document.querySelector(".app.chosen .app-name")?.textContent?.trim() === "viewer"`)).toBe(true);
     expect(await page!.evaluate<boolean>(`document.activeElement?.classList.contains("chosen") ?? false`)).toBe(true);
 
     // Repeat selection of the same app while already on Home still focuses it.

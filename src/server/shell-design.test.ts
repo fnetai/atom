@@ -62,6 +62,7 @@ const PAIRS: [string, string, number][] = [
   ["accent-ink", "notice", 3],
   ["danger", "notice-failure", 3],
   ["accent-ink", "notice-failure", 4.5],
+  ["on-tile", "tile", 4.5],
 ];
 
 /** Every file of a view and of the design system but the tokens. */

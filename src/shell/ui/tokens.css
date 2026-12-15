@@ -27,6 +27,9 @@
   /* A banner: something said about the view, or something that failed */
   --notice: #e6f0fc;
   --notice-failure: #fdecea;
+  /* An app's tile with no icon: its letter on a tint (UX12) */
+  --tile: #e6f0fc;
+  --on-tile: #0058b8;
   --scrim: rgb(0 0 0 / 0.32);
   --shadow: 0 0.75rem 2.5rem rgb(0 0 0 / 0.18);
 
@@ -45,6 +48,8 @@
   /* A row of a list, of two lines or one: one height in a list (UX10) */
   --row: 4.125rem;
   --row-pad: 0.75rem;
+  /* The sign of a view with nothing in it (UX15) */
+  --icon-large: 3.5rem;
   --icon-small: 1.125rem;
 
   /* Space and shape */
@@ -90,6 +95,8 @@
     --danger: #ff6b5e;
     --notice: #10253f;
     --notice-failure: #3a1715;
+    --tile: #10253f;
+    --on-tile: #5aa9ff;
     --scrim: rgb(0 0 0 / 0.55);
     --shadow: 0 0.75rem 2.5rem rgb(0 0 0 / 0.6);
   }

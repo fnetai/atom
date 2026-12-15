@@ -428,11 +428,63 @@
   height: var(--touch);
   flex: none;
   border-radius: 50%;
-  background: var(--ink);
-  color: var(--pane);
+  /* UX19: one quiet monogram in the light and the dark, never a white disc */
+  background: var(--selected);
+  color: var(--ink);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   font-size: var(--text-small);
   font-weight: 600;
+}
+
+/* UX16: the heading of a group of rows, one style for all */
+.section-heading {
+  margin: 0;
+  padding: var(--space-3) var(--space-4) var(--space-2);
+  font-size: var(--text-small);
+  font-weight: 600;
+  color: var(--soft);
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+/* UX15: a whole view with nothing in it */
+.empty-view {
+  flex: 1;
+  min-height: 50vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-6) var(--space-4);
+  text-align: center;
+}
+.empty-sign .icon {
+  width: var(--icon-large);
+  height: var(--icon-large);
+  color: var(--soft);
+}
+.empty-title {
+  margin: 0;
+  font-size: var(--text-title);
+  font-weight: 600;
+}
+.empty-sentence {
+  margin: 0;
+  max-width: var(--readable);
+  color: var(--soft);
+}
+
+/* A sheet's title, and its way out at its foot */
+.sheet-title {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-title);
+  font-weight: 600;
+}
+.sheet-cancel {
+  display: flex;
+  justify-content: center;
+  margin-top: var(--space-3);
 }
