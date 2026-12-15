@@ -30,7 +30,10 @@
 .shell.wide .main {
   min-height: 0;
   overflow: hidden;
-  container: pane / inline-size;
+}
+/* The page itself never bounces under the frame. */
+html:has(.shell.wide) {
+  overscroll-behavior: none;
 }
 /* A view of one pane: the pane takes what is under its top bar. */
 .main > .pane,
@@ -38,10 +41,22 @@
   flex: 1;
   min-width: 0;
 }
+/* A gutter kept for a pane's scroll bar, so that its rows do not move as it grows long (Safari
+   from 18.2); on both edges where the pane is the view's only one, so that what is centred in it
+   stays in the middle. */
 .shell.wide .pane {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.shell.wide .main > .pane,
+.shell.wide .waiting-view > .pane {
+  scrollbar-gutter: stable both-edges;
+}
+/* The side bar's head draws the top bar's line only beside a view that has a top bar (not Home). */
+.shell.wide:not(:has(.main .top-bar)) .side-head {
+  border-bottom-color: transparent;
 }
 .who {
   flex: 1;
@@ -61,20 +76,26 @@
 .unreached {
   padding: max(var(--space-5), env(safe-area-inset-top)) var(--space-2) 0;
 }
-/* UX20: printed, the frame lets go, so that a long pane is printed whole. */
+/* UX20: printed, the frame lets go: a view in panes prints its main pane whole (Atoms' last
+   column) and its inspector after it; the panes beside them are left out. */
 @media print {
   .shell.wide {
     display: block;
     height: auto;
     overflow: visible;
   }
-  .shell.wide .side-bar {
+  .shell.wide .side-bar,
+  .main [data-pane]:not([data-main]):not([data-pane="inspector"]) {
     display: none;
+  }
+  .shell.wide .columns > [data-pane]:last-child {
+    display: block;
   }
   .shell.wide .main,
   .shell.wide .pane,
   .shell.wide .atoms-columns,
   .shell.wide .columns {
+    display: block;
     height: auto;
     overflow: visible;
   }

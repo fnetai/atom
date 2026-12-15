@@ -497,7 +497,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
         bdiCount: rows.filter(r => !!r.querySelector('.ask-row-say bdi[dir="auto"]')).length,
         hasRunId: text.includes(${JSON.stringify(firstId)}) || text.includes(${JSON.stringify(aliceDocId)}),
         inlineButtons: rows.reduce((n, r) => n + r.querySelectorAll("button").length, 0),
-        emptyText: document.querySelector(".waiting-detail-pane .empty")?.textContent?.trim() ?? "",
+        emptyText: document.querySelector(".waiting-detail-pane .empty-sentence")?.textContent?.trim() ?? "",
         topH1: document.querySelector("h1.top-bar-title")?.textContent?.trim() ?? "",
       };
     })()`);
@@ -906,7 +906,11 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     const liveId = await triggerAsk("single_answer", { say: "Live arrival ask" });
     expect(await page!.until(`document.querySelector("#waiting-heading") && document.querySelectorAll(".side-place")[1]?.querySelector(".side-badge")?.textContent?.trim() === "1"`)).toBe(true);
     // Scroll anchored downward by the height of the newly inserted "Waiting for you" section!
-    expect(await page!.evaluate<number>(`document.querySelector('.main [data-pane="home"]').scrollTop`)).toBeGreaterThan(scrollBefore);
+    // By the section's height and no more: neither left unanchored nor anchored twice (the browser's and the shell's).
+    const grew = await page!.evaluate<number>(`document.querySelector("#waiting-heading").closest(".home > *").offsetHeight`);
+    expect(grew).toBeGreaterThan(40);
+    const moved = (await page!.evaluate<number>(`document.querySelector('.main [data-pane="home"]').scrollTop`)) - scrollBefore;
+    expect(Math.abs(moved - grew)).toBeLessThanOrEqual(2);
     // Passive refresh (`X-Atom-Passive: 1`) must NOT bump `session.doc.used`!
     expect(userSessions(aliceId).map(s => s.doc.used)).toEqual(usedBefore);
 

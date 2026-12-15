@@ -50,9 +50,16 @@ async function made(parent: Id, doc: Record<string, unknown>): Promise<Id> {
   return answer.body.id as Id;
 }
 
-async function size(width: number, height: number, mobile = false, scheme: "light" | "dark" = "light"): Promise<void> {
-  await page!.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
-  await page!.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+/**
+ * The window's size, a phone's (`touch`: its finger, no hover) or a desk's (a mouse), light; less
+ * motion asked unless `motion` says otherwise, so that what is measured is never in the middle of
+ * the side bar's move (UX21). Waits until the page has that size.
+ */
+async function size(width: number, height: number, { touch = false, motion = "reduce" }: { touch?: boolean; motion?: "reduce" | "no-preference" } = {}): Promise<void> {
+  await page!.send("Emulation.setTouchEmulationEnabled", { enabled: touch, maxTouchPoints: touch ? 5 : 1 });
+  await page!.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: touch });
+  await page!.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }, { name: "prefers-reduced-motion", value: motion }] });
+  await page!.until(`innerWidth === ${width} && innerHeight === ${height}`);
 }
 
 /** The platform the browser says it is on: SC6 and UX21 tell Apple's systems from the others by it. */
@@ -139,6 +146,7 @@ beforeAll(async () => {
   for (let i = 0; i < 30; i++) await made(ids.host, { name: `page-${i}`, type: "gateway.address", serves: { flow: { of: "@frame/ask", version: "^1.0.0", flow: "ask" } } });
   const asked = await fetch(`http://127.0.0.1:${atom.port}/page-0`, { method: "POST", headers: { host: `frame.localhost:${atom.port}`, "content-type": "application/json" }, body: "{}" });
   expect(asked.status).toBe(202);
+  ids.run = ((await asked.json()) as { run: { id: Id } }).run.id;
 
   page = await openChrome(chrome);
   // A hint is shown on focus: the page is the one with the focus, as a window in front is.
@@ -153,41 +161,61 @@ afterAll(async () => {
 });
 
 describe.skipIf(chrome === null)("the frame on a wide screen", () => {
+  const many = () => pane(`column:${ids.many}`);
+  const scrollTop = (selector: string) => page!.evaluate<number>(`document.querySelector(${JSON.stringify(selector)}).scrollTop`);
+
   test("UX20 the frame fits the window: a long column scrolls alone, the side bar and the top bar stay, the page does not scroll", async () => {
     await forgetChoice();
     await size(1280, 800);
     await page!.go(`${origin}/atoms/${ids.many}`);
-    expect(await page!.until(`document.querySelectorAll('${pane(`column:${ids.many}`)} .row').length === 100`)).toBe(true);
-    const before = { side: await box(".side-bar"), bar: await box(".main .top-bar"), first: await page!.evaluate<number>(`document.querySelector('${pane("column:top")}').scrollTop`) };
-    await page!.evaluate(`(() => { const p = document.querySelector('${pane(`column:${ids.many}`)}'); p.scrollTop = p.scrollHeight; })()`);
-    expect(await page!.until(`document.querySelector('${pane(`column:${ids.many}`)}').scrollTop > 1000`)).toBe(true);
+    expect(await page!.until(`document.querySelectorAll('${many()} .row').length === 100`)).toBe(true);
+    const before = { side: await box(".side-bar"), bar: await box(".main .top-bar"), first: await scrollTop(pane("column:top")) };
+    await page!.evaluate(`(() => { const p = document.querySelector('${many()}'); p.scrollTop = p.scrollHeight; })()`);
+    expect(await page!.until(`document.querySelector('${many()}').scrollTop > 1000`)).toBe(true);
     expect(await box(".side-bar")).toEqual(before.side);
     expect(await box(".main .top-bar")).toEqual(before.bar);
-    expect(await page!.evaluate<number>(`document.querySelector('${pane("column:top")}').scrollTop`)).toBe(before.first);
+    expect(await scrollTop(pane("column:top"))).toBe(before.first);
     expect(await page!.evaluate(`({ y: window.scrollY, tall: document.scrollingElement.scrollHeight <= innerHeight })`)).toEqual({ y: 0, tall: true });
-    // Its last row is in view, the window's height holding the frame.
-    const last = await box(`${pane(`column:${ids.many}`)} .row:last-of-type`);
-    expect(last!.bottom).toBeLessThanOrEqual(800);
-    // A pane bounces alone; a column keeps a gutter for its scroll bar.
-    expect(await page!.evaluate(`(() => { const s = getComputedStyle(document.querySelector('${pane(`column:${ids.many}`)}')); return [s.overflowY, s.overscrollBehaviorY, s.scrollbarGutter]; })()`)).toEqual(["auto", "contain", "stable"]);
+    expect(await page!.evaluate<number>(`[...document.querySelectorAll('${many()} .row')].at(-1).getBoundingClientRect().bottom`)).toBeLessThanOrEqual(800);
+    expect(await page!.evaluate(`(() => { const s = getComputedStyle(document.querySelector('${many()}')); return [s.overflowY, s.overscrollBehaviorY, s.scrollbarGutter]; })()`)).toEqual(["auto", "contain", "stable"]);
+  }, 30_000);
+
+  test("UX1, UX20 what the columns do not fill is the ground, with no line after the last; the inspector keeps the trailing edge", async () => {
+    await size(1280, 800);
+    await page!.go(`${origin}/atoms/${ids.many}`);
+    expect(await page!.until(`document.querySelectorAll('${many()} .row').length === 100`)).toBe(true);
+    const seen = await page!.evaluate<{ ground: string; columns: string; lastLine: string; lastRight: number; inspectorLeft: number; inspectorRight: number; mainRight: number }>(`(() => {
+      const columns = document.querySelector(".columns");
+      const all = columns.querySelectorAll(":scope > [data-pane]");
+      const last = all[all.length - 1];
+      const probe = document.createElement("div");
+      probe.style.background = "var(--ground)";
+      document.body.append(probe);
+      const ground = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return { ground, columns: getComputedStyle(columns).backgroundColor, lastLine: getComputedStyle(last).borderRightWidth, lastRight: last.getBoundingClientRect().right, inspectorLeft: document.querySelector(".inspector-pane").getBoundingClientRect().left, inspectorRight: document.querySelector(".inspector-pane").getBoundingClientRect().right, mainRight: document.querySelector(".main").getBoundingClientRect().right };
+    })()`);
+    expect(seen.columns).toBe(seen.ground);
+    expect(seen.lastLine).toBe("0px");
+    expect(seen.lastRight).toBeLessThan(seen.inspectorLeft);
+    expect(seen.inspectorRight).toBe(seen.mainRight);
   }, 30_000);
 
   test("UX20 a focused row's column does not move while another column scrolls; back to a scrolled column, its place is kept (UX5)", async () => {
     await size(1280, 800);
     await page!.go(`${origin}/atoms/${ids.many}`);
-    expect(await page!.until(`document.querySelectorAll('${pane(`column:${ids.many}`)} .row').length === 100`)).toBe(true);
-    await page!.evaluate(`document.querySelector('${pane(`column:${ids.many}`)} .row').focus()`);
-    const focused = await box(`${pane(`column:${ids.many}`)} .row`);
+    expect(await page!.until(`document.querySelectorAll('${many()} .row').length === 100`)).toBe(true);
+    await page!.evaluate(`document.querySelector('${many()} .row').focus()`);
+    const focused = await box(`${many()} .row`);
     const mine = await page!.evaluate<string>(`[...document.querySelectorAll('.main [data-pane^="column:"]')].map(p => p.dataset.pane).find(n => n !== "column:top" && n !== "column:${ids.many}")`);
     await page!.evaluate(`document.querySelector('${pane(mine)}').scrollTop = 30`);
-    expect(await box(`${pane(`column:${ids.many}`)} .row`)).toEqual(focused);
-    // Scrolled, left for another place, and come back to by the browser's back: the column where it was.
-    await page!.evaluate(`document.querySelector('${pane(`column:${ids.many}`)}').scrollTop = 900`);
-    expect(await page!.until(`document.querySelector('${pane(`column:${ids.many}`)}').scrollTop === 900`)).toBe(true);
+    expect(await box(`${many()} .row`)).toEqual(focused);
+    await page!.evaluate(`document.querySelector('${many()}').scrollTop = 900`);
+    expect(await page!.until(`document.querySelector('${many()}').scrollTop === 900`)).toBe(true);
     await page!.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.includes("Sites")).click()`);
     expect(await page!.until(`location.pathname === "/sites"`)).toBe(true);
     await page!.evaluate("history.back()");
-    expect(await page!.until(`document.querySelector('${pane(`column:${ids.many}`)}') && document.querySelector('${pane(`column:${ids.many}`)}').scrollTop === 900`)).toBe(true);
+    expect(await page!.until(`document.querySelector('${many()}') && document.querySelector('${many()}').scrollTop === 900`)).toBe(true);
   }, 30_000);
 
   test("UX20 the inspector scrolls on its own, its name staying at the top of its pane", async () => {
@@ -203,15 +231,20 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await page!.evaluate<number>("window.scrollY")).toBe(0);
   }, 30_000);
 
-  test("UX20 Home is one pane, its large title with it, with no top bar; the side bar still", async () => {
+  test("UX20 Home is one pane, its large title with it, with no top bar; the side bar still; the keys scroll it with the focus on nothing", async () => {
     await size(1280, 800);
     await page!.go(`${origin}/`);
     expect(await page!.until(`document.querySelector('${pane("home")} .home-title')`)).toBe(true);
     expect(await page!.evaluate<boolean>(`!!document.querySelector(".main .top-bar")`)).toBe(false);
+    // With no top bar beside it, the side bar's head draws no line.
+    expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector(".side-head")).borderBottomColor`)).toBe("rgba(0, 0, 0, 0)");
     expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector('${pane("home")}')).overflowY`)).toBe("auto");
-    await page!.evaluate(`document.querySelector('${pane("home")}').append(Object.assign(document.createElement("div"), { style: "height: 3000px" }))`);
+    await page!.evaluate(`document.querySelector('${pane("home")}').append(Object.assign(document.createElement("div"), { style: "height: 3000px; flex: none" }))`);
     const side = await box(".side-bar");
-    await page!.evaluate(`document.querySelector('${pane("home")}').scrollTop = 400`);
+    await page!.evaluate(`document.activeElement.blur()`);
+    expect(await page!.evaluate<boolean>("document.activeElement === document.body")).toBe(true);
+    await key("PageDown", "PageDown", 34);
+    expect(await page!.until(`document.querySelector('${pane("home")}').scrollTop > 300`)).toBe(true);
     expect(await page!.until(`document.querySelector(".home-title").getBoundingClientRect().top < 0`)).toBe(true);
     expect(await box(".side-bar")).toEqual(side);
     expect(await page!.evaluate<number>("window.scrollY")).toBe(0);
@@ -225,57 +258,111 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await page!.evaluate<boolean>(`!!document.querySelector(".sites-columns")`)).toBe(false);
     expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector('${pane(`sites:${ids.host}`)}')).overflowY`)).toBe("auto");
     await size(1280, 800);
-    expect(await page!.until(`document.querySelector('${pane("sites:hosts")}') && document.querySelector('${pane("sites:addresses")}')`)).toBe(true);
+    expect(await page!.until(`document.querySelector('${pane("sites:hosts")}') && document.querySelector('${pane("sites:addresses")}') && document.querySelector(".side-bar").getBoundingClientRect().width === 240`)).toBe(true);
     const hosts = await box(pane("sites:hosts"));
-    await page!.evaluate(`(() => { const p = document.querySelector('${pane("sites:addresses")}'); p.append(Object.assign(document.createElement("div"), { style: "height: 3000px" })); p.scrollTop = 600; })()`);
+    await page!.evaluate(`(() => { const p = document.querySelector('${pane("sites:addresses")}'); p.append(Object.assign(document.createElement("div"), { style: "height: 3000px; flex: none" })); p.scrollTop = 600; })()`);
     expect(await page!.until(`document.querySelector('${pane("sites:addresses")}').scrollTop === 600`)).toBe(true);
     expect(await box(pane("sites:hosts"))).toEqual(hosts);
     expect(await page!.evaluate<number>("window.scrollY")).toBe(0);
   }, 30_000);
 
-  test("UX20 with the title focused, Page Down scrolls the view's main pane; each pane that scrolls is reached by Tab", async () => {
+  test("UX20 Waiting's list and an ask each scroll on their own", async () => {
+    await size(1280, 800);
+    await page!.go(`${origin}/waiting/${ids.run}`);
+    expect(await page!.until(`document.querySelector('${pane("waiting:list")} .row') && document.querySelector('${pane("waiting:detail")} .ask-title')`)).toBe(true);
+    await page!.evaluate(`for (const id of ["waiting:list", "waiting:detail"]) document.querySelector('.main [data-pane="' + id + '"]').append(Object.assign(document.createElement("div"), { style: "height: 3000px; flex: none" }))`);
+    const list = await box(`${pane("waiting:list")} .row`);
+    await page!.evaluate(`document.querySelector('${pane("waiting:detail")}').scrollTop = 500`);
+    expect(await page!.until(`document.querySelector('${pane("waiting:detail")}').scrollTop === 500`)).toBe(true);
+    expect(await box(`${pane("waiting:list")} .row`)).toEqual(list);
+    const title = await box(`${pane("waiting:detail")} .ask-title`);
+    await page!.evaluate(`document.querySelector('${pane("waiting:list")}').scrollTop = 400`);
+    expect(await page!.until(`document.querySelector('${pane("waiting:list")}').scrollTop === 400`)).toBe(true);
+    expect(await box(`${pane("waiting:detail")} .ask-title`)).toEqual(title);
+    expect(await page!.evaluate<number>("window.scrollY")).toBe(0);
+  }, 30_000);
+
+  test("UX20 the keys that scroll scroll the view's main pane from its title; each pane that scrolls is reached by Tab", async () => {
     await size(1280, 800);
     await page!.go(`${origin}/atoms/${ids.many}`);
-    expect(await page!.until(`document.querySelectorAll('${pane(`column:${ids.many}`)} .row').length === 100`)).toBe(true);
-    await page!.evaluate(`document.querySelector('${pane(`column:${ids.many}`)}').scrollTop = 0; document.querySelector(".main .top-bar-title").focus()`);
+    expect(await page!.until(`document.querySelectorAll('${many()} .row').length === 100`)).toBe(true);
+    const at = () => scrollTop(many());
+    await page!.evaluate(`document.querySelector('${many()}').scrollTop = 0; document.querySelector(".main .top-bar-title").focus()`);
     await key("PageDown", "PageDown", 34);
-    expect(await page!.until(`document.querySelector('${pane(`column:${ids.many}`)}').scrollTop > 300`)).toBe(true);
+    expect(await page!.until(`document.querySelector('${many()}').scrollTop > 300`)).toBe(true);
     await key("Home", "Home", 36);
-    expect(await page!.until(`document.querySelector('${pane(`column:${ids.many}`)}').scrollTop === 0`)).toBe(true);
-    // Each pane holds something the focus takes, or takes it itself, named as its region.
+    expect(await page!.until(`document.querySelector('${many()}').scrollTop === 0`)).toBe(true);
+    await key(" ", "Space", 32);
+    expect(await page!.until(`document.querySelector('${many()}').scrollTop > 300`)).toBe(true);
+    await key("End", "End", 35);
+    expect(await page!.until(`(() => { const p = document.querySelector('${many()}'); return p.scrollTop + p.clientHeight >= p.scrollHeight - 1; })()`)).toBe(true);
+    const end = await at();
+    await key("ArrowUp", "ArrowUp", 38);
+    expect(await page!.until(`document.querySelector('${many()}').scrollTop < ${end}`)).toBe(true);
+    const up = await at();
+    await key("ArrowDown", "ArrowDown", 40);
+    expect(await page!.until(`document.querySelector('${many()}').scrollTop > ${up}`)).toBe(true);
+    // The other columns did not move.
+    expect(await scrollTop(pane("column:top"))).toBe(0);
     const panes = await page!.evaluate<{ name: string; reached: boolean; named: boolean }[]>(`[...document.querySelectorAll(".main [data-pane]")].map(p => ({ name: p.dataset.pane, reached: p.tabIndex === 0 || !!p.querySelector("a[href], button:not([disabled]), input, select, textarea, [tabindex='0']"), named: !!p.getAttribute("aria-label") }))`);
     expect(panes.length).toBeGreaterThan(2);
     for (const one of panes) expect(one).toEqual({ name: one.name, reached: true, named: true });
-    // An empty inspector (none chosen) is itself in the order of Tab.
     await page!.go(`${origin}/atoms`);
-    expect(await page!.until(`document.querySelector('${pane("inspector")}')`)).toBe(true);
-    expect(await page!.until(`document.querySelector('${pane("inspector")}').tabIndex === 0`)).toBe(true);
+    expect(await page!.until(`document.querySelector('${pane("inspector")}') && document.querySelector('${pane("inspector")}').tabIndex === 0`)).toBe(true);
   }, 30_000);
 
-  test("UX20 narrower, or too short, the tab bar and the page's scroll; a window too short for the side bar's places keeps its foot", async () => {
-    await size(844, 390, true);
+  test("UX1, UX20 a phone on its side keeps the tab bar and the page's scroll; a short window on a desk keeps the frame; the side bar's places scroll on their own", async () => {
+    await size(844, 390, { touch: true });
     await page!.go(`${origin}/atoms/${ids.many}`);
     expect(await page!.until(`document.querySelector(".tab-bar") && document.querySelectorAll(".atoms-stack .row").length === 100`)).toBe(true);
     expect(await page!.evaluate<boolean>(`!!document.querySelector(".side-bar")`)).toBe(false);
     await page!.evaluate("window.scrollTo(0, 600)");
     expect(await page!.until("window.scrollY === 600")).toBe(true);
-    // The side bar's places scroll on their own, its head and its foot staying.
-    await size(1280, 520);
+    // A window as short on a desk, with a mouse: the frame.
+    await size(1280, 480);
+    expect(await page!.until(`document.querySelector(".side-bar") && !document.querySelector(".tab-bar")`)).toBe(true);
+    expect(await page!.evaluate<number>("window.scrollY")).toBe(0);
+    // Its places scroll on their own, the head and the foot staying, the last place come into view.
     await page!.go(`${origin}/`);
     expect(await page!.until(`document.querySelector(".side-bar")`)).toBe(true);
     await page!.evaluate(`document.documentElement.style.fontSize = "250%"`);
     expect(await page!.until(`document.querySelector(".side-body").scrollHeight > document.querySelector(".side-body").clientHeight`)).toBe(true);
-    const foot = (await box(".side-foot"))!;
-    expect(foot.bottom).toBeLessThanOrEqual(520);
+    await page!.evaluate(`(() => { const b = document.querySelector(".side-body"); b.scrollTop = b.scrollHeight; })()`);
+    const body = (await box(".side-body"))!;
+    const last = (await box(".side-place:last-child"))!;
+    expect(last.bottom).toBeLessThanOrEqual(body.bottom + 0.5);
+    expect(last.top).toBeGreaterThanOrEqual(body.top);
+    expect((await box(".side-foot"))!.bottom).toBeLessThanOrEqual(480);
     expect((await box(".side-head"))!.top).toBe(0);
     await page!.evaluate(`document.documentElement.style.fontSize = ""`);
+  }, 30_000);
+
+  test("UX20 printed, a view in panes prints its main pane whole and its inspector after it, leaving out the panes beside them", async () => {
+    await size(1280, 800);
+    await page!.go(`${origin}/atoms/${ids.many}`);
+    expect(await page!.until(`document.querySelectorAll('${many()} .row').length === 100`)).toBe(true);
+    await page!.send("Emulation.setEmulatedMedia", { media: "print", features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    try {
+      const printed = await page!.evaluate<{ top: string; main: string; inspector: string; clipped: boolean; lastRow: number }>(`(() => {
+        const main = document.querySelector('${many()}');
+        return { top: getComputedStyle(document.querySelector('${pane("column:top")}')).display, main: getComputedStyle(main).display, inspector: getComputedStyle(document.querySelector('${pane("inspector")}')).display, clipped: main.scrollHeight > main.clientHeight + 1, lastRow: [...main.querySelectorAll(".row")].at(-1).getBoundingClientRect().bottom };
+      })()`);
+      expect(printed.top).toBe("none");
+      expect(printed.main).not.toBe("none");
+      expect(printed.inspector).not.toBe("none");
+      expect(printed.clipped).toBe(false);
+      expect(printed.lastRow).toBeGreaterThan(2000);
+    } finally {
+      await size(1280, 800);
+      await page!.send("Emulation.setEmulatedMedia", { media: "", features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    }
   }, 30_000);
 
   test("UX21 the side bar becomes a rail by its button, which stays where it was and keeps the focus, its name now the other", async () => {
     await forgetChoice();
     await platform("MacIntel");
     await size(1280, 800);
-    await page!.go(`${origin}/`);
+    await page!.go(`${origin}/atoms/${ids.many}`);
     expect(await page!.until(`document.querySelector(".side-toggle")`)).toBe(true);
     expect(await page!.evaluate<string>(`document.querySelector(".side-toggle").getAttribute("aria-label")`)).toBe("Hide side bar");
     expect(await page!.evaluate<string>(`document.querySelector(".side-toggle").getAttribute("aria-keyshortcuts")`)).toBe("Control+Meta+S");
@@ -284,9 +371,6 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await page!.until(`document.querySelector(".side-bar.rail")`)).toBe(true);
     expect(await page!.evaluate<string>(`document.activeElement.getAttribute("aria-label")`)).toBe("Show side bar");
     expect(await box(".side-toggle")).toEqual(where);
-    await Bun.sleep(400);
-    expect(await box(".side-toggle")).toEqual(where);
-    // The rail: the controls 44 by 44 and named; Waiting's count on its sign; the rail as wide as --rail-width.
     expect((await box(".side-bar"))!.width).toBeCloseTo(44 + 2 * 12, 0);
     const controls = await page!.evaluate<{ name: string; width: number; height: number }[]>(`[...document.querySelectorAll(".side-bar.rail button")].filter(b => !b.closest("[inert]")).map(b => ({ name: b.getAttribute("aria-label") || b.textContent.trim(), width: b.getBoundingClientRect().width, height: b.getBoundingClientRect().height }))`);
     expect(controls.map(c => c.name)).toEqual(["Show side bar", "Search", "Home", "Waiting, 1", "Atoms", "Sites", `You, ${ADMIN.name}`]);
@@ -296,32 +380,81 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     }
     expect(await page!.evaluate<string>(`document.querySelector(".side-bar.rail .side-badge").textContent.trim()`)).toBe("1");
     expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector(".side-bar.rail .side-badge")).position`)).toBe("absolute");
-    // Pressed again, whole again, the focus still on the button.
-    await page!.evaluate(`document.activeElement.click()`);
+    // The place one is in, told by its sign in the accent's ink, as on the tab bar.
+    const ink = await page!.evaluate<{ atoms: string; home: string; accent: string }>(`(() => {
+      const probe = document.createElement("div");
+      probe.style.color = "var(--accent-ink)";
+      document.body.append(probe);
+      const accent = getComputedStyle(probe).color;
+      probe.remove();
+      const place = name => [...document.querySelectorAll(".side-place")].find(b => b.textContent.includes(name));
+      return { atoms: getComputedStyle(place("Atoms")).color, home: getComputedStyle(place("Home")).color, accent };
+    })()`);
+    expect(ink.atoms).toBe(ink.accent);
+    expect(ink.home).not.toBe(ink.accent);
+    // The rail does not slide with a stack: it is pictured apart, as the side bar is (UX18).
+    expect(await page!.evaluate<string>(`(() => { document.documentElement.dataset.move = "down"; const name = getComputedStyle(document.querySelector(".side-bar.rail")).viewTransitionName; delete document.documentElement.dataset.move; return name; })()`)).toBe("side-bar");
+    // You, opened by the avatar, is told the same way.
+    await page!.evaluate(`document.querySelector(".side-you").click()`);
+    expect(await page!.until(`location.pathname === "/you" && document.querySelector(".side-you").getAttribute("aria-current") === "page"`)).toBe(true);
+    await page!.evaluate(`document.querySelector(".side-toggle").focus(); document.querySelector(".side-toggle").click()`);
     expect(await page!.until(`!document.querySelector(".side-bar.rail")`)).toBe(true);
     expect(await page!.evaluate<string>(`document.activeElement.getAttribute("aria-label")`)).toBe("Hide side bar");
     expect(await box(".side-toggle")).toEqual(where);
   }, 30_000);
 
-  test("UX21 the rail's controls show their names in a hint on hover and on focus; the rail never opens by hovering", async () => {
+  test("UX21 a hint names what a press would do now: shown on focus at once and on hover after a rest, hidden by a press, shown again; the rail never opens by hovering", async () => {
     await size(1280, 800);
     await page!.go(`${origin}/`);
     await page!.evaluate(`localStorage.setItem("atom.side-bar", "rail")`);
     await page!.reload();
     expect(await page!.until(`document.querySelector(".side-bar.rail")`)).toBe(true);
+    const railWidth = (await box(".side-bar"))!.width;
     await page!.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.includes("Atoms")).focus()`);
-    expect(await page!.until(`document.querySelector(".hint") && document.querySelector(".hint").textContent === "Atoms"`)).toBe(true);
-    const hint = (await box(".hint"))!;
-    expect(hint.left).toBeGreaterThanOrEqual((await box(".side-bar"))!.right);
+    expect(await page!.until(`document.querySelector(".hint")?.textContent === "Atoms"`)).toBe(true);
+    expect((await box(".hint"))!.left).toBeGreaterThanOrEqual((await box(".side-bar"))!.right);
     await page!.evaluate("document.activeElement.blur()");
     expect(await page!.until(`!document.querySelector(".hint")`)).toBe(true);
-    const sites = (await page!.evaluate<{ x: number; y: number }>(`(() => { const b = [...document.querySelectorAll(".side-place")].find(b => b.textContent.includes("Sites")).getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`))!;
+    const centre = (selector: string) => page!.evaluate<{ x: number; y: number }>(`(() => { const b = ${selector}.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+    const sites = await centre(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.includes("Sites"))`);
     await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: sites.x, y: sites.y });
-    expect(await page!.until(`document.querySelector(".hint") && document.querySelector(".hint").textContent === "Sites"`)).toBe(true);
-    expect(await page!.evaluate<boolean>(`!!document.querySelector(".side-bar.rail")`)).toBe(true);
+    // Not at once: after the pointer has rested.
+    expect(await page!.evaluate<boolean>(`!!document.querySelector(".hint")`)).toBe(false);
+    expect(await page!.until(`document.querySelector(".hint")?.textContent === "Sites"`)).toBe(true);
+    expect((await box(".side-bar"))!.width).toBe(railWidth);
+    // From one control to the next, at once.
+    const home = await centre(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.includes("Home"))`);
+    await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: home.x, y: home.y });
+    expect(await page!.until(`document.querySelector(".hint")?.textContent === "Home"`)).toBe(true);
     await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 900, y: 400 });
     expect(await page!.until(`!document.querySelector(".hint")`)).toBe(true);
-    // The rail's Search sign opens ⌘K (SC6); its avatar opens You (SC1).
+    // The key in its own quieter words.
+    await page!.evaluate(`document.querySelector(".side-search").focus()`);
+    expect(await page!.until(`document.querySelector(".hint .hint-key")`)).toBe(true);
+    // A press hides the hint; the next focus shows what a press would do now.
+    await platform("MacIntel");
+    await page!.reload();
+    expect(await page!.until(`document.querySelector(".side-bar.rail")`)).toBe(true);
+    await page!.evaluate(`document.querySelector(".side-toggle").focus()`);
+    expect(await page!.until(`document.querySelector(".hint")?.firstChild?.textContent === "Show side bar"`)).toBe(true);
+    const toggle = await centre(`document.querySelector(".side-toggle")`);
+    await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: toggle.x, y: toggle.y, button: "left", clickCount: 1 });
+    await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: toggle.x, y: toggle.y, button: "left", clickCount: 1 });
+    expect(await page!.until(`!document.querySelector(".side-bar.rail") && !document.querySelector(".hint")`)).toBe(true);
+    await page!.evaluate(`document.activeElement.blur(); document.querySelector(".side-toggle").focus()`);
+    expect(await page!.until(`document.querySelector(".hint")?.firstChild?.textContent === "Hide side bar"`)).toBe(true);
+    // Whole, the button's hint is beside the button, not at the side bar's edge.
+    const gap = (await box(".hint"))!.left - (await box(".side-toggle"))!.right;
+    expect(gap).toBeGreaterThanOrEqual(0);
+    expect(gap).toBeLessThanOrEqual(12);
+    await page!.evaluate("document.activeElement.blur()");
+  }, 30_000);
+
+  test("UX21 the rail's Search opens ⌘K and its avatar You", async () => {
+    await size(1280, 800);
+    await page!.evaluate(`localStorage.setItem("atom.side-bar", "rail")`);
+    await page!.go(`${origin}/`);
+    expect(await page!.until(`document.querySelector(".side-bar.rail")`)).toBe(true);
     await page!.evaluate(`document.querySelector(".side-search").click()`);
     expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
     await key("Escape", "Escape", 27);
@@ -330,15 +463,14 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await page!.until(`location.pathname === "/you" && document.querySelector(".you")`)).toBe(true);
   }, 30_000);
 
-  test("UX21 ⌃⌘S where the platform is Apple's, nothing on another, nothing while a sheet is open; the view takes the room in --quick", async () => {
+  test("UX21 ⌃⌘S where the platform is Apple's, nothing on another, nothing while ⌘K or a sheet is open; the view takes the room in --quick", async () => {
     await forgetChoice();
     await size(1280, 800);
     await platform("MacIntel");
-    await page!.go(`${origin}/`);
+    await page!.go(`${origin}/atoms/${ids.many}`);
     expect(await page!.until(`document.querySelector(".side-bar") && !document.querySelector(".side-bar.rail")`)).toBe(true);
     await key("s", "KeyS", 83, 2 | 4);
     expect(await page!.until(`document.querySelector(".side-bar.rail")`)).toBe(true);
-    // While ⌘K is open, the key does nothing.
     await page!.evaluate(`document.querySelector(".side-search").click()`);
     expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
     await key("s", "KeyS", 83, 2 | 4);
@@ -346,9 +478,17 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await page!.evaluate<boolean>(`!!document.querySelector(".side-bar.rail")`)).toBe(true);
     await key("Escape", "Escape", 27);
     expect(await page!.until(`!document.querySelector(".find-box")`)).toBe(true);
+    // A sheet open (New folder): the key does nothing.
+    expect(await page!.until(`[...document.querySelectorAll(".main .top-bar button")].some(b => b.textContent.trim() === "New folder")`)).toBe(true);
+    await page!.evaluate(`[...document.querySelectorAll(".main .top-bar button")].find(b => b.textContent.trim() === "New folder").click()`);
+    expect(await page!.until(`document.querySelector("dialog[open]")`)).toBe(true);
+    await key("s", "KeyS", 83, 2 | 4);
+    await Bun.sleep(100);
+    expect(await page!.evaluate<boolean>(`!!document.querySelector(".side-bar.rail")`)).toBe(true);
+    await key("Escape", "Escape", 27);
+    expect(await page!.until(`!document.querySelector("dialog[open]")`)).toBe(true);
     await key("s", "KeyS", 83, 2 | 4);
     expect(await page!.until(`!document.querySelector(".side-bar.rail")`)).toBe(true);
-    // On another platform Ctrl+Meta+S does nothing.
     await platform("Linux x86_64");
     await page!.reload();
     expect(await page!.until(`document.querySelector(".side-bar")`)).toBe(true);
@@ -356,11 +496,10 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     await key("s", "KeyS", 83, 2 | 4);
     await Bun.sleep(100);
     expect(await page!.evaluate<boolean>(`!!document.querySelector(".side-bar.rail")`)).toBe(false);
-    // The view takes the room it left in the time of --quick; at once where less motion is asked.
-    expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector(".shell.wide")).transitionDuration`)).toBe("0.16s");
-    await page!.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    await size(1280, 800, { motion: "no-preference" });
+    expect(await page!.until(`getComputedStyle(document.querySelector(".shell.wide")).transitionDuration === "0.16s"`)).toBe(true);
+    await size(1280, 800);
     expect(await page!.until(`getComputedStyle(document.querySelector(".shell.wide")).transitionDuration === "0s"`)).toBe(true);
-    await page!.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
     await platform("MacIntel");
   }, 30_000);
 
@@ -368,7 +507,6 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     await size(1280, 800);
     await page!.go(`${origin}/`);
     await page!.evaluate(`localStorage.setItem("atom.side-bar", "rail")`);
-    // Before the page's own script: what the shell draws first is noted.
     const { identifier } = await page!.send("Page.addScriptToEvaluateOnNewDocument", {
       source: `window.__whole = false; new MutationObserver(() => { if (document.querySelector(".side-bar:not(.rail)")) window.__whole = true; }).observe(document, { subtree: true, childList: true, attributes: true });`,
     });
@@ -381,16 +519,16 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await page!.until(`document.querySelector(".side-bar.rail")`)).toBe(true);
     await signIn(ADMIN);
     expect(await page!.until(`document.querySelector(".side-bar.rail")`)).toBe(true);
-    // A choice made holds at every width; with none, a rail below 1,000 pixels and whole from 1,000.
-    await size(900, 800);
+    // A choice made holds at every width; with none, a rail where whole would leave Atoms' pane narrower than 62.5 rem (below 1,240).
+    await size(1400, 800);
     expect(await page!.until(`document.querySelector(".side-bar.rail")`)).toBe(true);
     await forgetChoice();
+    await size(1200, 800);
     await page!.reload();
     expect(await page!.until(`document.querySelector(".side-bar.rail")`)).toBe(true);
-    await size(1100, 800);
+    await size(1280, 800);
     expect(await page!.until(`document.querySelector(".side-bar") && !document.querySelector(".side-bar.rail")`)).toBe(true);
-    // None with the tab bar.
-    await size(600, 800, true);
+    await size(600, 800, { touch: true });
     expect(await page!.until(`document.querySelector(".tab-bar") && !document.querySelector(".side-bar")`)).toBe(true);
   }, 60_000);
 
@@ -398,41 +536,35 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     await forgetChoice();
     await size(1180, 820);
     await page!.go(`${origin}/atoms/${ids.many}`);
-    // With no choice made, the whole side bar at 1,180: Atoms a stack beside it.
-    expect(await page!.until(`document.querySelector(".atoms-stack") && document.querySelector(".side-bar:not(.rail)")`)).toBe(true);
-    await page!.evaluate(`document.querySelector(".side-toggle").click()`);
+    // With no choice made at 1,180, a rail, and Atoms in columns beside it.
     expect(await page!.until(`document.querySelector(".atoms-columns") && document.querySelector(".side-bar.rail")`)).toBe(true);
     await page!.evaluate(`document.querySelector(".side-toggle").click()`);
-    expect(await page!.until(`document.querySelector(".atoms-stack")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".atoms-stack") && document.querySelector(".side-bar:not(.rail)")`)).toBe(true);
+    await page!.evaluate(`document.querySelector(".side-toggle").click()`);
+    expect(await page!.until(`document.querySelector(".atoms-columns")`)).toBe(true);
     await forgetChoice();
   }, 30_000);
 
-  test("UX22 the way is read from the leading edge, for Atoms and Sites; a long way cut at its beginning; a stack's title in the middle", async () => {
+  test("UX22 the way is read from the leading edge, over the rows' signs, for Atoms and Sites; a long way cut at its beginning; a stack's title in the middle", async () => {
     await forgetChoice();
     await size(1280, 800);
+    const rowsEdge = (selector: string) => page!.evaluate<number>(`(() => { const row = document.querySelector(${JSON.stringify(selector)}); return row.getBoundingClientRect().left + parseFloat(getComputedStyle(row).paddingLeft); })()`);
+    const firstWord = () => page!.evaluate<number>(`(() => { const crumb = document.querySelector(".main .crumbs .crumb"); return crumb.getBoundingClientRect().left + parseFloat(getComputedStyle(crumb).paddingLeft); })()`);
     await page!.go(`${origin}/atoms/${ids.many}`);
-    expect(await page!.until(`document.querySelector(".main .top-bar.lead .crumbs .crumb")`)).toBe(true);
-    const panes = (await box(".atoms-columns"))!;
-    const first = (await box(".main .crumbs .crumb"))!;
-    expect(first.left - panes.left).toBeGreaterThanOrEqual(0);
-    expect(first.left - panes.left).toBeLessThanOrEqual(8);
+    expect(await page!.until(`document.querySelector(".main .top-bar.lead .crumbs .crumb") && document.querySelector('${pane("column:top")} .row')`)).toBe(true);
+    await page!.evaluate(`document.querySelector(".columns").scrollLeft = 0`);
+    expect(Math.abs((await firstWord()) - (await rowsEdge(`${pane("column:top")} .row`)))).toBeLessThanOrEqual(8);
     expect(await page!.evaluate<boolean>(`document.querySelector(".main .crumbs").classList.contains("cut")`)).toBe(false);
-    // Sites with a host open: the same Crumbs, from the same edge.
     await page!.go(`${origin}/sites/${ids.host}`);
-    expect(await page!.until(`document.querySelector(".main .top-bar.lead .crumbs .crumb") && document.querySelector(".sites-columns")`)).toBe(true);
-    const sites = (await box(".sites-columns"))!;
-    const crumb = (await box(".main .crumbs .crumb"))!;
-    expect(crumb.left - sites.left).toBeGreaterThanOrEqual(0);
-    expect(crumb.left - sites.left).toBeLessThanOrEqual(8);
+    expect(await page!.until(`document.querySelector(".main .top-bar.lead .crumbs .crumb") && document.querySelector('${pane("sites:hosts")} .row')`)).toBe(true);
+    expect(Math.abs((await firstWord()) - (await rowsEdge(`${pane("sites:hosts")} .row`)))).toBeLessThanOrEqual(8);
     expect(await page!.evaluate<string>(`document.querySelector(".main .crumbs [aria-current='location']").textContent.trim()`)).toBe("frame.localhost");
-    // A long way keeps its end and cuts its beginning.
     await page!.go(`${origin}/atoms/${ids.deep}`);
     expect(await page!.until(`document.querySelector(".main .crumbs.cut")`)).toBe(true);
     const bar = (await box(".main .top-bar .crumbs"))!;
     const end = (await box(".main .crumbs [aria-current='location']"))!;
     expect(end.right).toBeLessThanOrEqual(bar.right + 0.5);
     expect(await page!.evaluate<boolean>(`document.querySelector(".main .crumbs .crumb").inert`)).toBe(true);
-    // A stack's title stays in the middle of its top bar.
     await size(820, 1180);
     await page!.go(`${origin}/atoms/${ids.many}`);
     expect(await page!.until(`document.querySelector(".atoms-stack") && document.querySelector(".main .top-bar-title")`)).toBe(true);

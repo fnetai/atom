@@ -73,3 +73,9 @@
 .home .empty {
   padding: 0;
 }
+/* AS14: Home keeps its place itself as "Waiting for you" grows or shrinks, in every browser (Safari
+   has no scroll anchoring); the browser's own anchoring would add the same distance again. */
+[data-pane="home"],
+.home {
+  overflow-anchor: none;
+}

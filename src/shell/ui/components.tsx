@@ -143,30 +143,60 @@ export function TabBar({ places }: { places: Place[] }) {
   );
 }
 
-/** UX21: what a hint says, and where: beside the control it names, at its trailing edge. */
-const hinted = signal<{ text: string; top: number; left: number } | null>(null);
+/** UX21: the hint shown: what it names, and the control it is beside. */
+const hinted = signal<{ text: string; key?: string; control: HTMLElement; beside: "control" | "bar" } | null>(null);
 
-/** UX21: a control's hint on hover and on focus: its name, and its key where it has one. */
-function hintOf(text: string | null) {
+/** How long the pointer rests on a control before its hint is shown; at once on focus, or from one hint to the next. */
+const REST = 500;
+let resting: ReturnType<typeof setTimeout> | undefined;
+/** When a hint was last hidden by the pointer leaving: moving straight to the next control shows its hint at once. */
+let left = 0;
+
+/**
+ * UX21: a control's hint on hover and on focus: what a press would do now, and its key where it
+ * has one; a press hides it, and it is shown again at the next hover or focus. `beside`: by the
+ * control itself, or by the bar it is in (a rail's, so that the rail stays whole under the pointer).
+ */
+function hintOf(text: string | null, beside: "control" | "bar", key?: string) {
   if (text === null) return {};
-  const show = (event: Event) => {
-    const control = event.currentTarget as HTMLElement;
-    const box = control.getBoundingClientRect();
-    // Beside the bar it is in, not over it: the rail stays whole under the pointer.
-    const bar = control.closest("nav")?.getBoundingClientRect() ?? box;
-    hinted.value = { text, top: box.top + box.height / 2, left: Math.max(box.right, bar.right) };
+  const show = (control: HTMLElement) => {
+    clearTimeout(resting);
+    hinted.value = { text, key, control, beside };
   };
-  const hide = () => (hinted.value = null);
-  return { onPointerEnter: show, onPointerLeave: hide, onFocus: show, onBlur: hide };
+  const hide = () => {
+    clearTimeout(resting);
+    hinted.value = null;
+  };
+  return {
+    onPointerEnter: (event: PointerEvent) => {
+      const control = event.currentTarget as HTMLElement;
+      clearTimeout(resting);
+      if (hinted.value !== null || Date.now() - left < REST) show(control);
+      else resting = setTimeout(() => show(control), REST);
+    },
+    onPointerLeave: () => {
+      if (hinted.value !== null) left = Date.now();
+      hide();
+    },
+    onFocus: (event: FocusEvent) => show(event.currentTarget as HTMLElement),
+    onBlur: hide,
+    onPointerDown: hide,
+    onKeyDown: (event: KeyboardEvent) => {
+      if (event.key === "Enter" || event.key === " " || event.key === "Escape") hide();
+    },
+  };
 }
 
-/** UX21: the hint shown, drawn over the view (a `Hint` of the design system); a reader of the screen hears the control's own name. */
+/** UX21: the hint shown, drawn over the view, where its control is when it is drawn; a reader of the screen hears the control's own name. */
 export function Hint() {
   const at = hinted.value;
-  if (at === null) return null;
+  if (at === null || !at.control.isConnected) return null;
+  const box = at.control.getBoundingClientRect();
+  const left = at.beside === "bar" ? Math.max(box.right, at.control.closest("nav")?.getBoundingClientRect().right ?? box.right) : box.right;
   return (
-    <span class="hint" aria-hidden="true" style={{ top: `${at.top}px`, left: `${at.left}px` }}>
+    <span class="hint" aria-hidden="true" style={{ top: `${box.top + box.height / 2}px`, left: `${left}px` }}>
       {at.text}
+      {at.key ? <span class="hint-key">{at.key}</span> : null}
     </span>
   );
 }
@@ -197,14 +227,14 @@ export function SideBar({
   brand: ComponentChildren;
   search?: { label: string; shortcut: string; onClick: () => void };
   places: Place[];
-  /** Who signed in: their avatar opens You (SC1). */
-  you: { name: string; onClick: () => void };
+  /** Who signed in: their avatar opens You (SC1), and says so where You is open. */
+  you: { name: string; current: boolean; onClick: () => void };
   /** What follows the avatar where the side bar is whole: the name and the way out. */
   foot: ComponentChildren;
   rail: boolean;
   toggle: SideToggle;
 }) {
-  const named = (text: string) => hintOf(rail ? text : null);
+  const named = (text: string, key?: string) => hintOf(rail ? text : null, "bar", key);
   return (
     <nav class={rail ? "side-bar rail" : "side-bar"} aria-label="Places">
       <div class="side-head">
@@ -214,7 +244,7 @@ export function SideBar({
           aria-label={toggle.label}
           aria-keyshortcuts={toggle.key?.aria}
           onClick={toggle.onClick}
-          {...hintOf(toggle.key ? `${toggle.label}  ${toggle.key.shown}` : toggle.label)}
+          {...hintOf(toggle.label, rail ? "bar" : "control", toggle.key?.shown)}
         >
           <SideBarIcon />
         </button>
@@ -224,7 +254,7 @@ export function SideBar({
       </div>
       <div class="side-body">
         {search ? (
-          <button class="side-search" type="button" onClick={search.onClick} aria-label={search.label} {...named(`${search.label}  ${search.shortcut}`)}>
+          <button class="side-search" type="button" onClick={search.onClick} aria-label={search.label} {...named(search.label, search.shortcut)}>
             <SearchIcon />
             <span class="side-search-label side-words">{search.label}</span>
             <kbd class="shortcut side-words" aria-hidden="true">
@@ -247,7 +277,7 @@ export function SideBar({
         </div>
       </div>
       <div class="side-foot">
-        <button class="side-you" type="button" aria-label={`You, ${you.name}`} onClick={you.onClick} {...named(`You, ${you.name}`)}>
+        <button class="side-you" type="button" aria-label={`You, ${you.name}`} aria-current={you.current ? "page" : undefined} onClick={you.onClick} {...named(`You, ${you.name}`)}>
           <Avatar name={you.name} />
         </button>
         <div class="side-foot-rest side-words" inert={rail} aria-hidden={rail ? "true" : undefined}>

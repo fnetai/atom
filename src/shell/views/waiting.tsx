@@ -1,6 +1,6 @@
 // AS11 to AS14 (the-asks.md): Waiting place (`/waiting`, `/waiting/<id>`).
-// Phone/tablet (< 1,000 CSS pixels): stack sliding into `/waiting/<id>` and back (UX18).
-// Desktop (>= 1,000 CSS pixels): master-detail split (`--inspector-width` list + `--readable` detail).
+// Waiting's pane narrower than 62.5 rem (a phone, a tablet; UX1): a stack sliding into `/waiting/<id>` and back (UX18).
+// Its pane 62.5 rem or wider (`columns`, UX1, UX20): a master-detail split (`--inspector-width` list + `--readable` detail), each a pane.
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
@@ -197,7 +197,7 @@ function AskDetail({ ask, split, listRef }: { ask: AskItem; split: boolean; list
     };
   }, []);
 
-  // On stack layouts (< 1,000 CSS pixels), keep TopBar quiet until `say` scrolls out of view (AS13, UX12).
+  // On stack layouts (the pane narrower than 62.5 rem), keep TopBar quiet until `say` scrolls out of view (AS13, UX12).
   useEffect(() => {
     if (split) return;
     const el = titleRef.current;
@@ -629,7 +629,7 @@ export default function WaitingView() {
     setMoreError(fail);
   };
 
-  // Stack detail view (< 1,000 CSS pixels) when an ask is open.
+  // Stack detail view (the pane narrower than 62.5 rem) when an ask is open.
   if (!split && open !== null) {
     return (
       <div class="waiting-view">
@@ -664,7 +664,7 @@ export default function WaitingView() {
     );
   }
 
-  // Desktop wide split (>= 1,000 CSS pixels).
+  // The split (the pane 62.5 rem or wider).
   if (split) {
     const linkFailed = banner?.tone === "failure" && open === null;
     const empty = !linkFailed && list !== null && list.length === 0 && open === null && !seeking.value;
@@ -719,13 +719,15 @@ export default function WaitingView() {
                 </div>
               ) : null}
             </Pane>
-            <Pane id="waiting:detail" label={open !== null ? plainShown(open.say) : "Waiting"} class="waiting-detail-pane">
+            <Pane id="waiting:detail" label={open !== null ? plainShown(open.say) : "Nothing chosen"} class="waiting-detail-pane">
               {open !== null ? (
                 <AskDetail key={`${open.run.id}:${open.leg}`} ask={open} split listRef={listRef} />
               ) : seeking.value ? (
                 <Spinner />
               ) : (
-                <Empty>Choose an item to read and answer it here.</Empty>
+                <EmptyView sign="waiting" title="Nothing chosen">
+                  Choose an item to read and answer it here.
+                </EmptyView>
               )}
             </Pane>
           </div>
@@ -734,7 +736,7 @@ export default function WaitingView() {
     );
   }
 
-  // Stack list view (< 1,000 CSS pixels).
+  // Stack list view (the pane narrower than 62.5 rem).
   return (
     <div class="waiting-view">
       <TopBar title="Waiting" search={!wide ? openFind : undefined} />

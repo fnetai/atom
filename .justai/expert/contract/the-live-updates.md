@@ -233,7 +233,7 @@ Not shown by a test: `store.busy` / `store.too_new` follower handling (follows `
 - `the-api.md`: `Origin`, `X-Atom-Guard`, `ATOM_ORIGINS`, and the secret folders (W10 to W14)
 - `the-shell-and-its-apps.md`: the shell's CSP, apps, consent, and sandboxed frames (SH1 to SH20)
 - `the-shell-screens.md`: addresses, Sites, and ⌘K (SC1 to SC13)
-- `the-shell-for-people.md`: quiet updates, focus, phone stack, and people's words (UX1 to UX19)
+- `the-shell-for-people.md`: quiet updates, focus, phone stack, and people's words, and the frame on a wide screen (UX1 to UX22)
 - `the-asks.md`: target-filtered `watch: { asks: true }` (`AS10` in `src/server/watch/asks-watch.ts`) and shell Waiting live updates (`AS14` in `src/shell/asks.ts`, `src/shell/live-sync.ts`), built
 - `the-activity.md`: session-only, target-filtered, ≥ 1 s throttled `watch: { activity: true }` (`AC6`, designed, not yet built)
 - `../where-is-atom-today.md`: step 7 and what is built or designed

@@ -115,6 +115,11 @@
 /* UX22: a view in panes side by side: its title or its crumbs from the bar's leading edge, above its panes' */
 .top-bar.lead {
   grid-template-columns: minmax(0, 1fr) minmax(max-content, auto);
+  /* The first word stands over the rows' signs: a row's inset */
+  padding-left: max(var(--space-4), env(safe-area-inset-left));
+}
+.top-bar.lead .crumbs > .crumb:first-child {
+  padding-left: 0;
 }
 .top-bar.lead .top-bar-start {
   display: none;
@@ -367,7 +372,7 @@
 }
 /* The side bar's words, which a rail cuts off and fades */
 .side-words {
-  transition: opacity var(--quick) var(--ease);
+  transition: opacity var(--quick) var(--ease), visibility 0s;
 }
 /* AS11: quiet count pill in SideBar, with a --pane ring on active rows for dark-mode contrast */
 .side-badge {
@@ -399,10 +404,11 @@
 }
 .side-foot-rest {
   flex: 1;
-  min-width: 0;
+  min-width: max-content;
   display: flex;
   align-items: center;
   gap: var(--space-3);
+  white-space: nowrap;
 }
 /* UX21: a rail: the signs alone, each with its count as on the tab bar (AS11) */
 .rail .side-words {
@@ -410,6 +416,14 @@
 }
 .rail .side-foot-rest {
   visibility: hidden;
+  transition: opacity var(--quick) var(--ease), visibility 0s var(--quick);
+}
+/* As a rail, the place one is in is told by its sign in the accent's ink, as on the tab bar, beside its ground */
+.rail .side-place[aria-current="page"] {
+  color: var(--accent-ink);
+}
+.side-you[aria-current="page"] .avatar {
+  box-shadow: 0 0 0 0.125rem var(--accent-ink);
 }
 .rail .side-search {
   border-color: transparent;
@@ -440,8 +454,18 @@
   box-shadow: var(--shadow);
   border: var(--hairline) solid var(--line);
   font-size: var(--text-small);
-  white-space: pre;
+  white-space: nowrap;
   pointer-events: none;
+  animation: hint-in var(--quick) var(--ease);
+}
+.hint-key {
+  margin-left: var(--space-2);
+  color: var(--soft);
+}
+@keyframes hint-in {
+  from {
+    opacity: 0;
+  }
 }
 
 /* UX20: a part of a view that scrolls on its own on a wide screen (the frame: views/shell.css;

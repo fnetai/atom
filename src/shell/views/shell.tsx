@@ -139,7 +139,7 @@ export function Shell() {
   useLayoutEffect(() => {
     if (!signedIn) return;
     const onKey = (event: KeyboardEvent) => {
-      if (!isMac() || !event.ctrlKey || !event.metaKey || event.altKey || event.shiftKey || event.key.toLowerCase() !== "s") return;
+      if (!isMac() || !event.ctrlKey || !event.metaKey || event.altKey || event.shiftKey || event.code !== "KeyS") return;
       if (!sideBar.value || asking.value !== null || finding.value || document.querySelector("dialog[open]") !== null) return;
       event.preventDefault();
       toggleRail();
@@ -211,7 +211,7 @@ export function Shell() {
             places={places}
             rail={railed}
             toggle={{ label: railed ? "Show side bar" : "Hide side bar", key: isMac() ? { shown: "⌃⌘S", aria: "Control+Meta+S" } : undefined, onClick: toggleRail }}
-            you={{ name: me.value.name, onClick: go("you") }}
+            you={{ name: me.value.name, current: place.value === "you" && opened.value === null, onClick: go("you") }}
             foot={
               <>
                 <span class="who">{me.value.name}</span>

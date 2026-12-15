@@ -28,6 +28,13 @@
 .column:last-child {
   border-right: 0;
 }
+/* Scrolled sideways, the columns come to rest at a column's trailing edge */
+.columns {
+  scroll-snap-type: x proximity;
+}
+.column {
+  scroll-snap-align: end;
+}
 .inspector-pane {
   flex: 0 0 var(--inspector-width);
   border-left: var(--hairline) solid var(--line);

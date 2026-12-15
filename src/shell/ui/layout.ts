@@ -1,8 +1,8 @@
 // UX1, UX20, UX21: how the shell is laid out, as signals. A phone, or a window less than 700
-// CSS pixels wide or 500 tall, is a stack with the tab bar; from there a side bar, whole or a
-// rail; Atoms (and every view split in panes) in columns where its pane, not the window, is
-// 62.5 em wide or more. Read from the browser's media queries and the window's width, kept up
-// to date as the window or the phone turns.
+// CSS pixels wide, or less than 500 tall where it is touched (a phone on its side), is a stack
+// with the tab bar; from there a side bar, whole or a rail; Atoms (and every view split in
+// panes) in columns where its pane, not the window, is 62.5 rem wide or more. Each is a query of
+// the browser's media, kept up to date as the window turns or its text is made larger.
 
 import { computed, signal, type Signal } from "@preact/signals";
 
@@ -13,11 +13,30 @@ function matching(query: string): Signal<boolean> {
   return matches;
 }
 
-/** 700 CSS pixels wide, in a window at least 500 tall: a side bar holds the places (UX1). */
-export const sideBar = matching("(min-width: 43.75em) and (min-height: 31.25em)");
+/**
+ * A length of the design system (tokens.css, written in rem), as rem; `rems` where it is not
+ * read. A media query's em is the browser's text size, a rem of the page (no stylesheet sets the
+ * root's size), so that a query of these lengths follows a larger text as the page does.
+ */
+function token(name: string, rems: number): number {
+  return parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name)) || rems;
+}
 
-/** With no choice made, the side bar is a rail below 1,000 CSS pixels and whole from 1,000 (UX21). */
-const wideWindow = matching("(min-width: 62.5em)");
+/** Where a view is split in panes: its pane 62.5 rem wide or more (UX1). */
+const SPLIT = 62.5;
+const SIDE = token("--side-width", 15);
+const RAIL = token("--touch", 2.75) + 2 * token("--space-3", 0.75);
+
+/**
+ * 700 CSS pixels wide, in a window at least 500 tall or with a fine pointer: a side bar holds
+ * the places (UX1). A short window on a desk keeps the frame; a phone on its side, the tab bar.
+ */
+export const sideBar = matching("(min-width: 43.75em) and ((min-height: 31.25em) or ((hover: hover) and (pointer: fine)))");
+
+/** Wide enough that the whole side bar leaves Atoms' pane 62.5 rem: with no choice made, the side bar is whole (UX21). */
+const roomForWhole = matching(`(min-width: ${SPLIT + SIDE}em)`);
+const roomBesideRail = matching(`(min-width: ${SPLIT + RAIL}em)`);
+const roomAlone = matching(`(min-width: ${SPLIT}em)`);
 
 /** Where the browser keeps the choice of the side bar: this browser's, never sent (UX21). */
 const KEPT_AS = "atom.side-bar";
@@ -35,8 +54,8 @@ function keptChoice(): "rail" | "whole" | null {
 /** The choice made of the side bar: read before the shell is first drawn, so that it never moves at a reload. */
 const choice = signal(keptChoice());
 
-/** UX21: the side bar is a rail: a choice made holds at every width; with none, below 1,000 pixels. */
-export const rail = computed(() => sideBar.value && (choice.value === null ? !wideWindow.value : choice.value === "rail"));
+/** UX21: the side bar is a rail: a choice made holds at every width; with none, where whole it would leave Atoms' pane narrower than 62.5 rem. */
+export const rail = computed(() => sideBar.value && (choice.value === null ? !roomForWhole.value : choice.value === "rail"));
 
 /** Makes the side bar a rail, or whole again, and keeps the choice where the browser lets it (UX21). */
 export function chooseRail(yes: boolean): void {
@@ -48,23 +67,9 @@ export function chooseRail(yes: boolean): void {
   }
 }
 
-/** The width of what the window shows, without its scroll bar: the side bar and the view share it. */
-const shown = signal(document.documentElement.clientWidth);
-window.addEventListener("resize", () => (shown.value = document.documentElement.clientWidth));
-
-/** The root's font size: a rem, in CSS pixels. */
-const rem = () => parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-
-/** A length of the design system (tokens.css, written in rem), in CSS pixels; `rems` where it is not read. */
-const token = (name: string, rems: number) => (parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name)) || rems) * rem();
-
 /**
  * UX1, UX20: a view is split in panes (Atoms' columns and inspector, Sites' hosts beside a host,
- * a list beside what is chosen in it) where its pane is 62.5 em wide or more: the window less
- * the side bar or the rail, as the container query of `.main` says it in the stylesheets (62.5rem:
- * an em of a container query is the container's, which is not the root's).
+ * a list beside what is chosen in it) where its pane is 62.5 rem wide or more: the window less
+ * the side bar or the rail, decided here (no stylesheet asks it of a container).
  */
-export const columns = computed(() => {
-  const side = !sideBar.value ? 0 : rail.value ? token("--touch", 2.75) + 2 * token("--space-3", 0.75) : token("--side-width", 15);
-  return shown.value - side >= 62.5 * rem();
-});
+export const columns = computed(() => (!sideBar.value ? roomAlone.value : rail.value ? roomBesideRail.value : roomForWhole.value));
