@@ -105,12 +105,14 @@ export type Action = "make" | "rename" | "move" | "delete";
 export interface Failure {
   text: string;
   gone?: boolean;
+  /** Atom could not be reached: the sheet's action becomes Try again (UX5). */
+  retry?: boolean;
 }
 
 /** The sentence of a failure of `action` on the atom named `name` (in the folder named `folder`, for a make or a move). */
 export function failureOf(action: Action, answer: Answer, name: string, folder?: string): Failure {
   const error: string | undefined = answer.data?.error;
-  if (answer.status === 0) return { text: said("network.failed") };
+  if (answer.status === 0) return { text: said("network.failed"), retry: true };
   switch (error) {
     case "atom.name_taken":
       return { text: `“${name}” is already used here. Choose another name.` };
@@ -190,7 +192,10 @@ export async function rename(atom: AtomSeen, shown: string, name: string): Promi
 /** MK6: `atom` moved into `folder`. */
 export async function moveInto(atom: AtomSeen, folder: AtomSeen): Promise<Done> {
   const answer = await api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(atom.id)}/move`, { method: "POST", body: { parent_id: folder.id } });
-  return answer.ok && answer.data !== null ? { atom: answer.data } : { failed: failureOf("move", answer, nameOf(atom), nameOf(folder)) };
+  if (answer.ok && answer.data !== null) return { atom: answer.data };
+  // W3 says a gone atom and a gone folder alike: which it was is asked of the atom.
+  if ((answer.data as { error?: string } | null)?.error === "atom.not_found" && !(await got(atom.id)).ok) return { failed: failureOf("rename", answer, nameOf(atom)) };
+  return { failed: failureOf("move", answer, nameOf(atom), nameOf(folder)) };
 }
 
 /** MK7: `atom` deleted, with all below it. */

@@ -45,6 +45,7 @@ export function NewFolderSheet({ folder, onClose, done }: { folder: AtomSeen; on
   const page = useFirstPage(folder.id);
   const [name, setName] = useState<string | null>(null);
   const [wrong, setWrong] = useState<string | undefined>();
+  const [retry, setRetry] = useState(false);
   const [busy, setBusy] = useState(false);
   // The field is there, focused, as the sheet opens; filled once the folder's first page says which names are taken, and selected.
   useEffect(() => {
@@ -58,6 +59,7 @@ export function NewFolderSheet({ folder, onClose, done }: { folder: AtomSeen; on
     setBusy(true);
     const made = await makeFolder(folder, name!);
     setBusy(false);
+    setRetry("failed" in made && made.failed.retry === true);
     if ("failed" in made) return setWrong(made.failed.text);
     tell({ kind: "made", atom: made.atom, parent: folder.id });
     announce(`“${asShown(nameOf(made.atom))}” was created.`);
@@ -65,7 +67,7 @@ export function NewFolderSheet({ folder, onClose, done }: { folder: AtomSeen; on
     done(made.atom);
   };
   return (
-    <Sheet title="New folder" shown under={`In “${asShown(nameOf(folder))}”`} cancel="Cancel" focus="field" primary={{ label: "Create", onClick: () => void create(), busy, disabled: name === null }} onClose={onClose}>
+    <Sheet title="New folder" shown under={`In “${asShown(nameOf(folder))}”`} cancel="Cancel" focus="field" primary={{ label: retry ? "Try again" : "Create", onClick: () => void create(), busy, disabled: name === null }} onClose={onClose}>
       <Field label="Name" value={name ?? ""} error={wrong} autoComplete="off" autoCapitalize="sentences" autoCorrect="off" spellcheck={false} enterKeyHint="done" onInput={event => {
         setName((event.target as HTMLInputElement).value);
         setWrong(undefined);
@@ -75,11 +77,12 @@ export function NewFolderSheet({ folder, onClose, done }: { folder: AtomSeen; on
 }
 
 /** MK5: `atom` renamed. */
-export function RenameSheet({ atom, onClose }: { atom: AtomSeen; onClose: () => void }) {
+export function RenameSheet({ atom, path, onClose }: { atom: AtomSeen; path: readonly AtomSeen[]; onClose: () => void }) {
   const shown = nameOf(atom);
   const [base, setBase] = useState(atom);
   const [name, setName] = useState(atom.name);
   const [wrong, setWrong] = useState<string | undefined>();
+  const [failure, setFailure] = useState<Failure | null>(null);
   const [busy, setBusy] = useState(false);
   const same = trimmed(name) === trimmed(base.name);
   const send = async () => {
@@ -90,8 +93,10 @@ export function RenameSheet({ atom, onClose }: { atom: AtomSeen; onClose: () => 
     setBusy(false);
     if ("failed" in renamed) {
       if ("atom" in renamed) setBase(renamed.atom);
+      setFailure(renamed.failed);
       return setWrong(renamed.failed.text);
     }
+    setFailure(null);
     tell({ kind: "renamed", atom: renamed.atom });
     way.value = way.value.map(each => (each.id === renamed.atom.id ? renamed.atom : each));
     syncDocumentTitle();
@@ -99,8 +104,9 @@ export function RenameSheet({ atom, onClose }: { atom: AtomSeen; onClose: () => 
     onClose();
     focusRow("inspector:rename");
   };
+  if (failure?.gone) return <GoneSheet text={failure.text} path={path} onClose={onClose} />;
   return (
-    <Sheet title={`Rename “${asShown(shown)}”`} shown cancel="Cancel" focus="field" primary={{ label: "Rename", onClick: () => void send(), busy, disabled: same && wrong === undefined }} onClose={onClose}>
+    <Sheet title={`Rename “${asShown(shown)}”`} shown cancel="Cancel" focus="field" primary={{ label: failure?.retry ? "Try again" : "Rename", onClick: () => void send(), busy, disabled: same && wrong === undefined }} onClose={onClose}>
       <Field label="Name" value={name} error={wrong} autoComplete="off" autoCapitalize="sentences" autoCorrect="off" spellcheck={false} enterKeyHint="done" onInput={event => {
         setName((event.target as HTMLInputElement).value);
         setWrong(undefined);
@@ -125,7 +131,7 @@ export function MoveSheet({ atom, path, onClose }: { atom: AtomSeen; path: reado
   const parent = path.at(-2) ?? null;
   const here = at !== null && parent !== null && at.id === parent.id;
   const inside = at !== null && (at.id === atom.id || trail.some(each => each.id === atom.id));
-  const why = at === null ? null : here ? "" : inside ? "A folder can't go inside itself." : held["atom.create"] === false || held["atom.create"] === undefined ? `You can't add to “${asShown(nameOf(at))}”.` : null;
+  const why = at === null ? null : here ? "" : inside ? "A folder can't go inside itself." : held["atom.create"] === undefined ? "" : held["atom.create"] === false ? `You can't add to “${asShown(nameOf(at))}”.` : null;
   const moveHere = async () => {
     if (at === null) return;
     setBusy(true);
@@ -142,12 +148,13 @@ export function MoveSheet({ atom, path, onClose }: { atom: AtomSeen; path: reado
     setTimeout(() => document.querySelector<HTMLElement>(".moved-banner .banner-action")?.focus());
   };
   const heading = at === null ? "All places" : nameOf(at);
+  if (failure?.gone) return <GoneSheet text={failure.text} path={path} onClose={onClose} />;
   return (
     <Sheet
       title={`Move “${asShown(nameOf(atom))}”`}
       shown
       cancel="Cancel"
-      primary={at === null ? undefined : { label: "Move here", name: `Move to “${nameOf(at)}”`, onClick: () => void moveHere(), busy, disabled: why !== null }}
+      primary={at === null ? undefined : { label: failure?.retry ? "Try again" : "Move here", name: failure?.retry ? undefined : `Move to “${nameOf(at)}”`, onClick: () => void moveHere(), busy, disabled: why !== null }}
       onClose={onClose}
     >
       <div class="move-place">
@@ -211,7 +218,7 @@ export function DeleteSheet({ atom, path, onClose }: { atom: AtomSeen; path: rea
   };
   if (failure?.gone) return <GoneSheet text={failure.text} path={path} onClose={onClose} />;
   return (
-    <Sheet title={`Delete “${name}”?`} shown cancel="Cancel" focus="cancel" primary={{ label: "Delete", danger: true, onClick: () => void del(), busy, disabled: below === null }} onClose={onClose}>
+    <Sheet title={`Delete “${name}”?`} shown cancel="Cancel" focus="cancel" primary={{ label: failure?.retry ? "Try again" : "Delete", danger: true, onClick: () => void del(), busy, disabled: below === null }} onClose={onClose}>
       <p class="sheet-words">{words}</p>
       {failure !== null ? (
         <p class="sheet-line failure" role="alert">
@@ -278,7 +285,7 @@ export function useActions(atom: AtomSeen, path: readonly AtomSeen[], changeable
     ) : null,
     sheets:
       open === "rename" ? (
-        <RenameSheet atom={atom} onClose={close} />
+        <RenameSheet atom={atom} path={path} onClose={close} />
       ) : open === "move" ? (
         <MoveSheet atom={atom} path={path} onClose={close} />
       ) : open === "delete" ? (

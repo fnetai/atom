@@ -172,6 +172,11 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       expect(await offered("bob")).toEqual([]);
       expect(await offered("cem")).toEqual(["Rename"]);
       expect(await offered("dee")).toEqual(["Rename", "Move to…", "Delete"]);
+      // One's own directory: none (A49), though Ada holds every permission on it.
+      await visit("ada", `/atoms`);
+      expect(await page!.until(`document.querySelector(".inspector-pane .inspector-name")`)).toBe(true);
+      await Bun.sleep(400);
+      expect(await actions()).toEqual([]);
       // New folder: in the columns' top bar for one who may create; never for one who may only read.
       await visit("bob", `/atoms/${ids.plans}`);
       await Bun.sleep(400);
@@ -407,5 +412,22 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
     } finally {
       await wide();
     }
+  }, 60_000);
+
+  test("MK10 an atom gone while its sheet is open: one sentence, OK, the list it was in", async () => {
+    await wide();
+    const doomed = make(ids.work!, "Doomed", "atom");
+    await visit("ada", `/atoms/${doomed}`);
+    expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Rename")`)).toBe(true);
+    expect(await page!.press("Rename")).toBe(true);
+    expect(await page!.until(`document.querySelector("dialog[open] input")`)).toBe(true);
+    atom!.kernel.remove(doomed);
+    await type("Saved");
+    await enter();
+    expect(await page!.until(`document.querySelector("dialog[open] .sheet-title")?.textContent === "What you were viewing is no longer available."`)).toBe(true);
+    expect(await page!.evaluate<string[]>(`[...document.querySelectorAll("dialog[open] button")].map(b => b.textContent)`)).toEqual(["OK"]);
+    expect(await pressIn("OK")).toBe(true);
+    expect(await gone()).toBe(true);
+    expect(await page!.until(`location.pathname === "/atoms/${ids.work}"`)).toBe(true);
   }, 60_000);
 });
