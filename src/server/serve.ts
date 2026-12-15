@@ -1,7 +1,7 @@
 // Atom over HTTP: where it listens, which requests it answers at all, and how an answer
 // looks. See .justai/expert/contract/the-api.md and who-is-asking.md (A40 to A43).
 
-import type { Server } from "bun";
+import type { Server, WebSocketHandler } from "bun";
 import { AtomError, type ErrorCode } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import { LOOPBACK, originOf, type StartSettings } from "./settings";
@@ -34,6 +34,16 @@ export type Params = Record<string, string>;
 export type Handler = (req: Request, params: Params) => Response | Promise<Response>;
 export type Routes = Record<string, Partial<Record<"GET" | "POST" | "PUT" | "PATCH" | "DELETE", Handler>>>;
 
+/** LV1: the live-updates WebSocket endpoint (`GET /api/v1/watch`), wired into `Bun.serve`. */
+export interface WatchEndpoint {
+  /** Validates and upgrades `GET /api/v1/watch`; returns `undefined` once upgraded, or a refusal `Response`. */
+  upgrade(req: Request, server: Server<unknown> | undefined): Response | undefined;
+  /** Bun WebSocket lifecycle callbacks (`open`, `message`, `close`, `drain`, bounds). */
+  websocket: WebSocketHandler<unknown>;
+  /** LV9: closes every open WebSocket with `1001` before the HTTP server stops. */
+  stop(): void;
+}
+
 export interface ServeOptions {
   /** The routes beside `/health`: the API (start.ts), and for tests their own. */
   routes?: Routes;
@@ -47,6 +57,8 @@ export interface ServeOptions {
   byApp?: (req: Request) => boolean;
   /** SH1: what a path at Atom's own names answers of the shell; null where it is the API's. */
   shell?: (req: Request, path: string) => Response | null;
+  /** LV1: the WebSocket endpoint for live updates (`GET /api/v1/watch`). */
+  watch?: WatchEndpoint;
 }
 
 /** SH8, SH11: the paths under an app's frame, and the frame page's own script, which a page of no origin reaches without a token. */
@@ -76,6 +88,7 @@ export function addressOf(req: Request): string {
 export function serve(kernel: Kernel, settings: StartSettings, log: Log, options: ServeOptions = {}): Serving {
   const routes: Routes = {
     "/health": { GET: () => health(kernel) },
+    ...(options.watch ? { "/api/v1/watch": { GET: () => failure("input.invalid") } } : {}),
     ...options.routes,
   };
 
@@ -92,7 +105,7 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     if (typeof error === "object" && error !== null) logged.add(error);
     if ((STATUS[name as ErrorCode] ?? 500) >= 500 && !again) log.error(`a request failed: ${JSON.stringify(error instanceof AtomError ? error.message : String(error))}`, error);
     // A15: a try that has to wait is told how long, in seconds.
-    if (name === "sign_in.too_many" && error instanceof AtomError && /^\d+$/.test(error.about ?? "")) {
+    if ((name === "sign_in.too_many" || name === "watch.too_many") && error instanceof AtomError && /^\d+$/.test(error.about ?? "")) {
       return answer({ error: name, wait: Number(error.about) }, 429, { "Retry-After": error.about! });
     }
     // W4: what may be seen and not done is refused with the permission that was asked for.
@@ -103,7 +116,7 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
   };
 
   let hosts = new Set<string>();
-  const guarded = (handler: Handler) => async (req: Request, params: Params, server?: Server<undefined>) => {
+  const guarded = (handler: (req: Request, params: Params, server?: Server<unknown>) => Response | undefined | Promise<Response | undefined>) => async (req: Request, params: Params, server?: Server<unknown>) => {
     // A41: what a page elsewhere points at this machine under its own name gets nothing.
     const host = req.headers.get("host")?.toLowerCase();
     // GW3: a name that is not Atom's own and that the settings let is the gateway's, whatever path a route matched.
@@ -125,32 +138,39 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
       }
     }
     // SH14: a request of no origin is refused before anything else, whatever its method, unless it carries an app's token;
-    // a browser's question before one, which carries none, is answered; the frame's files are reached by their key alone.
+    // LV1: `/api/v1/watch` refuses `Origin: null` before authentication even for an app's token (never setting ACAO: null).
     const fromNowhere = req.headers.get("origin") === "null";
-    const framePath = fromNowhere && FRAME_PATH.test(new URL(req.url).pathname);
-    const byApp = fromNowhere && !framePath && req.method !== "OPTIONS" && (options.byApp?.(req) ?? false);
+    const pathname = fromNowhere ? new URL(req.url).pathname : "";
+    const framePath = fromNowhere && FRAME_PATH.test(pathname);
+    const watchPath = fromNowhere && pathname === "/api/v1/watch";
+    const byApp = fromNowhere && !framePath && !watchPath && req.method !== "OPTIONS" && (options.byApp?.(req) ?? false);
     if (fromNowhere && !framePath && req.method !== "OPTIONS" && !byApp) return failure("request.forged", { Vary: "Origin" });
-    let answered: Response;
+    let answered: Response | undefined;
     try {
-      answered = await handler(req, params);
+      answered = await handler(req, params, server);
     } catch (error) {
       answered = failed(error);
     }
+    if (answered === undefined) return undefined as unknown as Response;
     return readableBy(req, answered, settings.origins, byApp || (fromNowhere && !framePath && req.method === "OPTIONS"));
   };
 
   // Bun gives a route the server as its second argument, and what the path names as `req.params`.
-  const bunRoutes: Record<string, Record<string, (req: Request, server: Server<undefined>) => Response | Promise<Response>>> = {};
+  const bunRoutes: Record<string, Record<string, (req: Request, server: Server<unknown>) => Response | Promise<Response>>> = {};
   for (const [path, methods] of Object.entries(routes)) {
     bunRoutes[path] = Object.fromEntries(
       Object.entries(methods).map(([method, handler]) => {
-        const answered = guarded(handler!);
-        return [method, (req: Request, server: Server<undefined>) => answered(req, (req as Request & { params?: Params }).params ?? {}, server)];
+        const invoke =
+          path === "/api/v1/watch" && method === "GET" && options.watch
+            ? (req: Request, _params: Params, server?: Server<unknown>) => options.watch!.upgrade(req, server)
+            : (req: Request, params: Params) => handler!(req, params);
+        const answered = guarded(invoke);
+        return [method, (req: Request, server: Server<unknown>) => answered(req, (req as Request & { params?: Params }).params ?? {}, server)];
       }),
     );
   }
 
-  const unmatched = (req: Request, server: Server<undefined>) => guarded(async () => {
+  const unmatched = (req: Request, server: Server<unknown>) => guarded(async () => {
     // The path only: the rest of `req.url` is made of the `Host` the request sent. Bun's
     // routes match the path as it was sent, `req.url` has it made plain (`/x/../health` is
     // `/health`), and a method a route does not take comes here too: what the routes did
@@ -183,7 +203,10 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     // HEAD is answered as GET is, as Bun answers it.
     const want = (req.method === "HEAD" ? "GET" : req.method) as keyof Routes[string];
     const route = found.find(({ methods }) => methods[want] !== undefined);
-    if (route !== undefined) return route.methods[want]!(req, route.params);
+    if (route !== undefined) {
+      if (path === "/api/v1/watch" && want === "GET" && options.watch) return options.watch.upgrade(req, server);
+      return route.methods[want]!(req, route.params);
+    }
     const allowed = new Set(found.flatMap(({ methods }) => Object.keys(methods)));
     if (allowed.has("GET")) allowed.add("HEAD");
     return failure("method.unknown", { Allow: [...allowed].join(", ") });
@@ -200,14 +223,15 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     // G19: four times the longest archive, where that is more: so that an archive too long is Atom's to refuse by name.
     maxRequestBodySize: Math.max(BODY_LIMIT, 4 * settings.filesLimit),
     ...(settings.tls ? { tls: { cert: Bun.file(settings.tls.cert), key: Bun.file(settings.tls.key) } } : {}),
+    ...(options.watch ? { websocket: options.watch.websocket } : {}),
     routes: bunRoutes,
     // Bun gives `fetch` the server as its second argument, never params.
-    fetch: (req: Request, server: Server<undefined>) => unmatched(req, server),
+    fetch: (req: Request, server: Server<unknown>) => unmatched(req, server),
     error: failed,
   });
 
   // Every address on one port: the first one chooses it when 0 is asked for.
-  const servers: Server<undefined>[] = [];
+  const servers: Server<unknown>[] = [];
   try {
     for (const address of settings.listen) {
       const port = servers.length === 0 ? settings.port : servers[0]!.port!;
@@ -241,6 +265,8 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     origin,
     urls: servers.map(server => server.url.href),
     async stop() {
+      // LV9: close open WebSockets with 1001 before stopping the HTTP servers so stop() returns promptly.
+      options.watch?.stop();
       await Promise.all(servers.map(server => server.stop()));
     },
   };
@@ -459,6 +485,7 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "run.too_many": 507,
   "app.refused": 400,
   "app.unconsented": 403,
+  "watch.too_many": 429,
   "store.busy": 503,
   "store.too_new": 503,
   "store.unsupported": 503,

@@ -271,6 +271,7 @@ export type ErrorCode =
   | "run.too_many"
   | "app.refused"
   | "app.unconsented"
+  | "watch.too_many"
   | "password.invalid"
   | "setup.refused"
   | "request.forged"

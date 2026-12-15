@@ -138,5 +138,34 @@ describe("SH21 Atom as one program", () => {
     const answer = await fetch(`http://127.0.0.1:${port}/quote/orders/7`, { method: "POST", headers: { host: `api.localhost:${port}`, "content-type": "application/json" }, body: JSON.stringify({ items: ["tea", "cake"] }) });
     expect(answer.status).toBe(200);
     expect(await answer.json()).toEqual({ total: 6, asked: ["orders", "7"], bun: "object" });
+
+    // SH21 LV1 LV3: live updates over WebSocket (`GET /api/v1/watch`) work in the compiled program.
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/api/v1/watch`, { headers: { host: `localhost:${port}`, origin, cookie } } as unknown as string[]);
+    const messages: Array<{ kind: string; atoms?: string[]; cursor: string }> = [];
+    const nextMsg = () =>
+      new Promise<{ kind: string; atoms?: string[]; cursor: string }>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("watch timeout in one-program")), 3000);
+        ws.onmessage = event => {
+          clearTimeout(timer);
+          const msg = JSON.parse(String(event.data)) as { kind: string; atoms?: string[]; cursor: string };
+          messages.push(msg);
+          resolve(msg);
+        };
+      });
+    await new Promise<void>((resolve, reject) => {
+      ws.onopen = () => resolve();
+      ws.onerror = () => reject(new Error("ws open failed in one-program"));
+    });
+    const readyP = nextMsg();
+    ws.send(JSON.stringify({ guard, watch: { atoms: [host.body.id!] } }));
+    const ready = await readyP;
+    expect(ready.kind).toBe("ready");
+    expect(ready.cursor).toHaveLength(51);
+    const changedP = nextMsg();
+    expect((await ask("POST", "/api/v1/atoms", { parent_id: host.body.id, doc: { name: "live-check", type: "gateway.address" } })).status).toBe(201);
+    const changed = await changedP;
+    expect(changed.kind).toBe("changed");
+    expect(changed.atoms).toEqual([host.body.id!]);
+    ws.close(1000);
   }, 30_000);
 });
