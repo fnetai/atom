@@ -6,8 +6,9 @@ import { useLayoutEffect } from "preact/hooks";
 import mark from "../../../assets/atom-mark.svg";
 import { go as goTo } from "../address";
 import { signOut, start } from "../session";
-import { asking, chosenApp, finding, me, opened, openFind, place, type PlaceId } from "../state";
-import { Avatar, AtomsIcon, Button, HomeIcon, PersonIcon, SideBar, SitesIcon, TabBar, type Place } from "../ui/components";
+import { asking, chosenApp, finding, me, opened, openFind, place, told, unreached, type PlaceId } from "../state";
+import { Avatar, AtomsIcon, Banner, Button, HomeIcon, PersonIcon, SideBar, SitesIcon, TabBar, Waiting, type Place } from "../ui/components";
+import { said } from "../words";
 import { sideBar } from "../ui/layout";
 import { AppView } from "./app-view";
 import { Atoms } from "./atoms";
@@ -41,6 +42,18 @@ export function Shell() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [signedIn]);
+  // UX5: until Atom has said who is signed in, neither the way to sign in nor a view: waiting, after
+  // 100 ms; and where Atom cannot be reached, that, with a way to try again.
+  if (!told.value)
+    return unreached.value ? (
+      <main class="unreached">
+        <Banner tone="failure" action={{ label: "Try again", onClick: () => void start() }}>
+          {said("network.failed")}
+        </Banner>
+      </main>
+    ) : (
+      <Waiting />
+    );
   if (me.value === null) return <SignIn signedIn={start} />;
   const wide = sideBar.value;
   const shortcut = isMac() ? "⌘K" : "Ctrl K";

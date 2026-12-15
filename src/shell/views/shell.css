@@ -25,3 +25,7 @@
   white-space: nowrap;
   font-weight: 500;
 }
+/* UX5: Atom out of reach before it said who is signed in: the sentence, with its way to try again. */
+.unreached {
+  padding: max(var(--space-5), env(safe-area-inset-top)) var(--space-2) 0;
+}

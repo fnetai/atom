@@ -34,6 +34,10 @@ export interface Opened {
 
 export type PlaceId = "home" | "atoms" | "sites" | "you";
 
+/** Whether Atom has said who is signed in, since the page was opened (UX5): until then no view is drawn. */
+export const told = signal(false);
+/** Atom could not be reached when it was asked who is signed in (UX5): said, with a way to try again. */
+export const unreached = signal(false);
 /** Who signed in, with their own directory (W15): null before, and after signing out. */
 export const me = signal<{ id: string; name: string; directory: string | null } | null>(null);
 /** The place shown. */
