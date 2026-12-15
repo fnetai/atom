@@ -14,7 +14,9 @@ summary: |
   person reads; a folder is a list; Home's "In My Atoms" and Apps; designed empty views; one
   Section; a designed dark; where Atoms is a stack a document opened at itself, in its app or at
   its inspector with "Inside" a step away; the time in full; the source asked for and the other
-  apps in a sheet; going down and up a stack seen as a slide).
+  apps in a sheet; going down and up a stack seen as a slide). Designed, not built: UX20 to UX22,
+  the frame on a wide screen (it fits the window, each pane scrolls on its own, the side bar and
+  top bar stay; the side bar collapses to a rail; the crumbs from the leading edge).
   UX5's keeping of what was typed across views is not yet checked in the browser. A
   phone shows one view at a time as a stack, with the places in a bar at the bottom; a wide
   screen shows a side bar and Atoms as columns. Text is readable without zooming (17 px on a
@@ -53,6 +55,12 @@ queries:
   - "How do I open an atom in another app?"
   - "Why does the view not slide?"
   - "view transitions"
+  - "How do I hide the side bar?"
+  - "Why does the side bar scroll away?"
+  - "Does each column scroll on its own?"
+  - "collapse the sidebar"
+  - "rail"
+  - "breadcrumbs left aligned"
   - "empty state"
   - "Why does a document open in its app on my phone?"
   - "How do I see an atom's JSON?"
@@ -140,6 +148,20 @@ a phone (390 × 844)                    a wide screen (1280 × 800)
 
 
 
+## The rules of the frame (UX20 to UX22, designed, not built)
+
+From the user's look at a running Atom on 2026-12-15: on a wide screen, scrolling a long column
+of Atoms took the whole page with it, the side bar and the way along; the side bar took room
+the columns wanted; and the way, centred, stood apart from the columns it names. Many views are
+to come (Waiting, Activity and those after them): the frame is the shell's, and holds each of
+them alike.
+
+| Rule | |
+| --- | --- |
+| UX20 | **On a wide screen the frame fits the window, and each pane scrolls on its own.** Where the shell has its side bar (UX1, 700 CSS pixels and wider), the frame is the height of what is seen of the window (`100dvh`): the side bar and a view's top bar never scroll away. A view is one pane that scrolls on its own under its top bar; a view drawn in parts side by side scrolls each part on its own: Atoms' columns each, and its inspector (UX1, UX11), and a list beside what is chosen in it (Waiting's, Activity's) alike. The page itself does not scroll. Narrower, with the tab bar, the page scrolls as one, as a phone's browser expects (its bars giving way, a tap on the status bar going to the top). What UX5 keeps of where one scrolled is kept for each pane, and a pane that keeps the focus keeps its place when another scrolls. A view that is to come is drawn into this frame, never around it. |
+| UX21 | **The side bar can be made a rail.** A button at the side bar's top, "Hide side bar" (and, as a rail, "Show side bar"), and ⌃⌘S where the keyboard has it, make the side bar a rail of the places' signs, Search's sign and the avatar, each 44 by 44 (UX3), named as before for a reader of the screen and shown its name as a hint on hover and on focus; the view takes the room it left, in the time of `--quick` (none where less motion is asked, UX4). The choice is this browser's (kept in its storage, never sent): it holds for every view and after a reload, and is forgotten with nothing else of who signed in, being no one's but the browser's. A rail is never drawn on a phone: there the places are the tab bar. |
+| UX22 | **The way along is read from the leading edge.** Where Atoms is in columns, its crumbs (the top bar's title there) start at the top bar's leading edge, above the first column, and a way longer than the bar keeps its end and cuts its beginning (as it does, UX1); a stack's title stays in the middle of its top bar, as a phone's does. |
+
 ## What it is not
 
 | | |
@@ -222,6 +244,18 @@ The views: signed out, Home, Atoms, an atom (the `system` folder: its children, 
 screen its inspector), Sites, an open site (`hello.localhost`), ⌘K, and on a phone, You. Not in
 `shell-people.test.ts` yet: a document's inspector with Inside, and the Open with sheet, at its
 three sizes (`shell-reading.test.ts` opens both at 390, and `atom-design-director` drew them).
+
+## Where UX20 to UX22 are to be tested
+
+`src/server/shell-frame.test.ts`, in a Chrome with no window: at 1,280 by 800 and 820 by 1,180,
+a column of a hundred atoms scrolled to its end with the side bar, the top bar and the other
+columns where they were, and the page's own scroll at 0; the inspector scrolled on its own;
+Home and Sites scrolled as one pane under a top bar that stays; back to a scrolled column, its
+place kept (UX5); at 390 by 844 the page's own scroll, the tab bar and no rail. UX21: the
+button's names, the rail's controls 44 by 44 and named, ⌃⌘S, the view taking the room, the
+choice kept after a reload and forgotten by nothing; none at 390. UX22: the first crumb's
+leading edge at the first column's, a long way cut at its beginning; a stack's title centred.
+`atom-design-director` draws the frame at the three sizes, light and dark, the rail among them.
 
 ## How it was first planned to be tested
 
