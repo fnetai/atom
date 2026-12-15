@@ -234,7 +234,7 @@ describe("runs: a leg that waits (RN1, RN2)", () => {
     const to = notes();
     expect((await run(on, at.path, { to, legs: [{ returns: "done" }] })).body).toBe("done");
     const [leg] = noted(to);
-    expect(leg.keys).toEqual(["request", "run", "signal", "wait"]);
+    expect(leg.keys).toEqual(["request", "run", "secret", "signal", "wait"]);
     expect(leg.wait).toBe("function");
     expect(Object.keys(leg.run).sort()).toEqual(["again", "id", "key", "leg"]);
     expect([ID.test(leg.run.id), ID.test(leg.run.key), leg.run.leg, leg.run.again]).toEqual([true, true, 1, 0]);

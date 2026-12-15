@@ -54,7 +54,7 @@ export default class Engine {
     if (name === "norun") return { walk: () => 1 };
     if (name === "none") return null;
     const flows = {
-      echo: async params => ({ params, request: context.request, keys: Object.keys(context).sort(), signal: context.signal instanceof AbortSignal }),
+      echo: async params => ({ params, request: context.request, keys: Object.keys(context).sort(), signal: context.signal instanceof AbortSignal, secret: typeof context.secret === "function" && (await context.secret("anything")) === undefined }),
       nothing: async () => undefined,
       nil: async () => null,
       count: async () => ({ count: ++count, pid: process.pid }),
@@ -189,7 +189,7 @@ describe("flows: a request runs the flow once (F7)", () => {
   test("F7 F9 the body's JSON object is the params, and the answer is what the flow returned, as JSON that nothing keeps", async () => {
     const answer = await run(main, "/echo", { body: { items: ["tea"], n: 1, deep: { a: [null] } } });
     expect(answer.status).toBe(200);
-    expect(answer.body).toEqual({ params: { items: ["tea"], n: 1, deep: { a: [null] } }, request: { method: "POST", path: [], query: {} }, keys: ["request", "run", "signal", "wait"], signal: true });
+    expect(answer.body).toEqual({ params: { items: ["tea"], n: 1, deep: { a: [null] } }, request: { method: "POST", path: [], query: {} }, keys: ["request", "run", "secret", "signal", "wait"], signal: true, secret: true });
     expect([answer.headers.get("content-type"), answer.headers.get("cache-control"), answer.headers.get("x-content-type-options")]).toEqual(["application/json", "no-store", "nosniff"]);
     // GW3: no answer under a host says what other origins may read.
     expect([...answer.headers.keys()].filter(name => name.startsWith("access-control"))).toEqual([]);

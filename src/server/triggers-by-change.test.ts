@@ -337,7 +337,7 @@ describe("triggers by a change: what matches, and when one begins (TR17, TR18)",
     // TR22: each as the record of changes says it, and nothing beside them
     const said = since(main.kernel, from).filter(change => numbers(run).includes(change.number));
     expect(run.trigger.changes).toEqual(JSON.parse(JSON.stringify(said)));
-    expect(run).toMatchObject({ keys: ["run", "signal", "trigger", "wait"], signal: true, params: { to }, trigger: { id, name: "tr17", missed: false } });
+    expect(run).toMatchObject({ keys: ["run", "secret", "signal", "trigger", "wait"], signal: true, params: { to }, trigger: { id, name: "tr17", missed: false } });
     expect(Object.keys(run.trigger).sort()).toEqual(["changes", "id", "missed", "name"]);
     // what Atom keeps of the firing lies in `firings`, and fires nothing: another look runs nothing
     await looks(main);

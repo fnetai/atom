@@ -112,6 +112,14 @@ function failed(id, error) {
   }
 }
 
+/**
+ * F7: what a flow asks of a secret, answered by Atom alone: nothing, until Atom keeps secrets. A
+ * flow then never reads one from where its process happens to be (an env, a `.fnet` folder).
+ */
+async function secret() {
+  return undefined;
+}
+
 /** F7, TR8, RN1: one `new Engine(context)` and one `flow(name).run(params)`; `context` holds what the run was asked by, a request or a trigger, the signal, the run this leg is of, and the way to wait. */
 async function run({ id, flow, params, request, trigger, run, ends }) {
   const stopping = new AbortController();
@@ -119,7 +127,7 @@ async function run({ id, flow, params, request, trigger, run, ends }) {
   let answer;
   try {
     const wait = waiting(id, ends);
-    const engine = new Engine(trigger === undefined ? { request, signal: stopping.signal, run, wait } : { trigger, signal: stopping.signal, run, wait });
+    const engine = new Engine(trigger === undefined ? { request, signal: stopping.signal, run, wait, secret } : { trigger, signal: stopping.signal, run, wait, secret });
     let asked;
     try {
       asked = engine.flow(flow);

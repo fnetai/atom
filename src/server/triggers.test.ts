@@ -335,7 +335,7 @@ describe("triggers: a firing (TR5 to TR9)", () => {
     await main.atom.fires.look();
     expect([noted(to), record(main, id)]).toEqual([[], null]);
     const due = await passes(main);
-    expect(noted(to)).toEqual([{ params: { to, full: true }, keys: ["run", "signal", "trigger", "wait"], trigger: { id, name: "tr8", due: iso(due) }, signal: true, pid: expect.any(Number) }]);
+    expect(noted(to)).toEqual([{ params: { to, full: true }, keys: ["run", "secret", "signal", "trigger", "wait"], trigger: { id, name: "tr8", due: iso(due) }, signal: true, pid: expect.any(Number) }]);
     // Looked at again within the same time, it fires nothing more.
     await main.atom.fires.look();
     main.atom.fires.read();
