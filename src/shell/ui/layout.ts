@@ -2,16 +2,37 @@
 // CSS pixels wide, or less than 500 tall where it is touched (a phone on its side), is a stack
 // with the tab bar; from there a side bar, whole or a rail; Atoms (and every view split in
 // panes) in columns where its pane, not the window, is 62.5 rem wide or more. Each is a query of
-// the browser's media, kept up to date as the window turns or its text is made larger.
+// the browser's media, kept up to date as the window turns or its text is made larger, and
+// held as the screen has them while the page is printed (UX20).
 
 import { computed, signal, type Signal } from "@preact/signals";
 
+/** Whether the page is being printed: laid out at the paper's width, which is not the screen's. */
+const printing = window.matchMedia("print");
+let printed = false;
+/** Each query and its signal, read again once printing is done. */
+const queries: [MediaQueryList, Signal<boolean>][] = [];
+
+/**
+ * A query of the screen as a signal. While the page is printed, the paper's width is not the
+ * screen's: the frame is held as the screen has it, so that the view printed is the view seen,
+ * never a stack redrawn for the paper and printed before its rows come back.
+ */
 function matching(query: string): Signal<boolean> {
   const list = window.matchMedia(query);
   const matches = signal(list.matches);
-  list.addEventListener("change", event => (matches.value = event.matches));
+  list.addEventListener("change", event => {
+    if (!printed && !printing.matches) matches.value = event.matches;
+  });
+  queries.push([list, matches]);
   return matches;
 }
+
+window.addEventListener("beforeprint", () => (printed = true));
+window.addEventListener("afterprint", () => {
+  printed = false;
+  for (const [list, matches] of queries) matches.value = list.matches;
+});
 
 /**
  * A length of the design system (tokens.css, written in rem), as rem; `rems` where it is not

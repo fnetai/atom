@@ -17,7 +17,7 @@ if (chrome === null && process.env.CI) throw new Error("UX20: CI has no Chrome t
 const lines: string[] = [];
 const log: Log = { info: line => lines.push(line), error: line => lines.push(line) };
 const ADMIN = { name: "admin@atom.test", password: "the administrator's own frame password" };
-const OTHER = { name: "other@atom.test", password: "another person's own frame password" };
+const OTHER = { name: "someone.with.a.rather.long.name@atom.test", password: "another person's own frame password" };
 
 /** A flow whose one leg waits for the administrator: Waiting's count (AS11) on the rail. */
 const FLOW_ENGINE = `export default class Engine {
@@ -239,6 +239,8 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     // With no top bar beside it, the side bar's head draws no line.
     expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector(".side-head")).borderBottomColor`)).toBe("rgba(0, 0, 0, 0)");
     expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector('${pane("home")}')).overflowY`)).toBe("auto");
+    // The view's only pane keeps its gutter on both edges, so that what is centred stays in the middle.
+    expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector('${pane("home")}')).scrollbarGutter`)).toBe("stable both-edges");
     await page!.evaluate(`document.querySelector('${pane("home")}').append(Object.assign(document.createElement("div"), { style: "height: 3000px; flex: none" }))`);
     const side = await box(".side-bar");
     await page!.evaluate(`document.activeElement.blur()`);
@@ -259,9 +261,10 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector('${pane(`sites:${ids.host}`)}')).overflowY`)).toBe("auto");
     await size(1280, 800);
     expect(await page!.until(`document.querySelector('${pane("sites:hosts")}') && document.querySelector('${pane("sites:addresses")}') && document.querySelector(".side-bar").getBoundingClientRect().width === 240`)).toBe(true);
+    // The host's addresses drawn in their pane before it is scrolled: the pane is drawn anew as Sites splits.
+    expect(await page!.until(`document.querySelector('${pane("sites:addresses")} .row, ${pane("sites:addresses")} a')`)).toBe(true);
     const hosts = await box(pane("sites:hosts"));
-    await page!.evaluate(`(() => { const p = document.querySelector('${pane("sites:addresses")}'); p.append(Object.assign(document.createElement("div"), { style: "height: 3000px; flex: none" })); p.scrollTop = 600; })()`);
-    expect(await page!.until(`document.querySelector('${pane("sites:addresses")}').scrollTop === 600`)).toBe(true);
+    expect(await page!.until(`(() => { const p = document.querySelector('${pane("sites:addresses")}'); if (!p.querySelector(".spacer")) p.append(Object.assign(document.createElement("div"), { className: "spacer", style: "height: 3000px; flex: none" })); p.scrollTop = 600; return p.scrollTop === 600; })()`)).toBe(true);
     expect(await box(pane("sites:hosts"))).toEqual(hosts);
     expect(await page!.evaluate<number>("window.scrollY")).toBe(0);
   }, 30_000);
@@ -341,10 +344,18 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     await page!.evaluate(`document.documentElement.style.fontSize = ""`);
   }, 30_000);
 
-  test("UX20 printed, a view in panes prints its main pane whole and its inspector after it, leaving out the panes beside them", async () => {
+  test("UX20 printed, a view in panes prints its main pane whole and its inspector after it, leaving out the panes beside them; the frame is held as the screen has it", async () => {
     await size(1280, 800);
     await page!.go(`${origin}/atoms/${ids.many}`);
     expect(await page!.until(`document.querySelectorAll('${many()} .row').length === 100`)).toBe(true);
+    // A real print (the paper narrower than the screen): the view never redrawn as a stack.
+    await page!.evaluate(`window.__stacked = false; new MutationObserver(() => { if (document.querySelector(".atoms-stack") || !document.querySelector(".atoms-columns")) window.__stacked = true; }).observe(document.body, { subtree: true, childList: true })`);
+    const pdf = await page!.send("Page.printToPDF", { paperWidth: 8.5, paperHeight: 11 });
+    expect(String(pdf.data).length).toBeGreaterThan(1000);
+    await Bun.sleep(300);
+    expect(await page!.evaluate<boolean>("window.__stacked")).toBe(false);
+    expect(await page!.evaluate<number>(`document.querySelectorAll('${many()} .row').length`)).toBe(100);
+    // What the print stylesheet lays out.
     await page!.send("Emulation.setEmulatedMedia", { media: "print", features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
     try {
       const printed = await page!.evaluate<{ top: string; main: string; inspector: string; clipped: boolean; lastRow: number }>(`(() => {
@@ -401,6 +412,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     // You, opened by the avatar, is told the same way.
     await page!.evaluate(`document.querySelector(".side-you").click()`);
     expect(await page!.until(`location.pathname === "/you" && document.querySelector(".side-you").getAttribute("aria-current") === "page"`)).toBe(true);
+    expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector(".side-you .avatar")).boxShadow`)).toContain(ink.accent);
     // You is drawn, its title taking the focus (UX4), before the button is pressed again.
     expect(await page!.until(`document.querySelector(".you") && document.activeElement?.matches(".top-bar-title")`)).toBe(true);
     await page!.evaluate(`document.querySelector(".side-toggle").focus(); document.querySelector(".side-toggle").click()`);
@@ -409,51 +421,79 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await box(".side-toggle")).toEqual(where);
   }, 30_000);
 
-  test("UX21 a hint names what a press would do now: shown on focus at once and on hover after a rest, hidden by a press, shown again; the rail never opens by hovering", async () => {
+  test("UX21 a hint names what a press would do now: on keyboard focus at once, on hover after a rest, from one control to the next at once; a press or Escape hides it; the rail never opens by hovering", async () => {
     await size(1280, 800);
+    await platform("MacIntel");
     await page!.go(`${origin}/`);
     await page!.evaluate(`localStorage.setItem("atom.side-bar", "rail")`);
     await page!.reload();
     expect(await page!.until(`document.querySelector(".side-bar.rail")`)).toBe(true);
     const railWidth = (await box(".side-bar"))!.width;
-    await page!.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.includes("Atoms")).focus()`);
+    const hint = () => page!.evaluate<string | null>(`document.querySelector(".hint")?.firstChild?.textContent ?? null`);
+    const centre = (selector: string) => page!.evaluate<{ x: number; y: number }>(`(() => { const b = ${selector}.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+    const place = (name: string) => `[...document.querySelectorAll(".side-place")].find(b => b.textContent.includes(${JSON.stringify(name)}))`;
+    await page!.evaluate(`${place("Atoms")}.focus()`);
     expect(await page!.until(`document.querySelector(".hint")?.textContent === "Atoms"`)).toBe(true);
     expect((await box(".hint"))!.left).toBeGreaterThanOrEqual((await box(".side-bar"))!.right);
     await page!.evaluate("document.activeElement.blur()");
     expect(await page!.until(`!document.querySelector(".hint")`)).toBe(true);
-    const centre = (selector: string) => page!.evaluate<{ x: number; y: number }>(`(() => { const b = ${selector}.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
-    const sites = await centre(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.includes("Sites"))`);
+    const sites = await centre(place("Sites"));
     await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: sites.x, y: sites.y });
     // Not at once: after the pointer has rested.
-    expect(await page!.evaluate<boolean>(`!!document.querySelector(".hint")`)).toBe(false);
+    expect(await hint()).toBe(null);
     expect(await page!.until(`document.querySelector(".hint")?.textContent === "Sites"`)).toBe(true);
     expect((await box(".side-bar"))!.width).toBe(railWidth);
-    // From one control to the next, at once.
-    const home = await centre(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.includes("Home"))`);
+    // From one control to the next, at once (well within the rest).
+    const home = await centre(place("Home"));
     await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: home.x, y: home.y });
-    expect(await page!.until(`document.querySelector(".hint")?.textContent === "Home"`)).toBe(true);
+    await Bun.sleep(80);
+    expect(await hint()).toBe("Home");
     await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 900, y: 400 });
     expect(await page!.until(`!document.querySelector(".hint")`)).toBe(true);
-    // The key in its own quieter words.
+    // The key in its own quieter words; Escape hides the hint.
     await page!.evaluate(`document.querySelector(".side-search").focus()`);
-    expect(await page!.until(`document.querySelector(".hint .hint-key")`)).toBe(true);
-    // A press hides the hint; the next focus shows what a press would do now.
-    await platform("MacIntel");
-    await page!.reload();
-    expect(await page!.until(`document.querySelector(".side-bar.rail")`)).toBe(true);
-    await page!.evaluate(`document.querySelector(".side-toggle").focus()`);
-    expect(await page!.until(`document.querySelector(".hint")?.firstChild?.textContent === "Show side bar"`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".hint .hint-key")?.textContent === "⌘K"`)).toBe(true);
+    await key("Escape", "Escape", 27);
+    expect(await page!.until(`!document.querySelector(".hint")`)).toBe(true);
+    await page!.evaluate("document.activeElement.blur()");
+    // A press with the mouse hides the hint, and the focus it gives shows none with the old name.
     const toggle = await centre(`document.querySelector(".side-toggle")`);
+    await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: toggle.x, y: toggle.y });
+    expect(await page!.until(`document.querySelector(".hint")?.firstChild?.textContent === "Show side bar"`)).toBe(true);
     await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: toggle.x, y: toggle.y, button: "left", clickCount: 1 });
     await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: toggle.x, y: toggle.y, button: "left", clickCount: 1 });
     expect(await page!.until(`!document.querySelector(".side-bar.rail") && !document.querySelector(".hint")`)).toBe(true);
-    await page!.evaluate(`document.activeElement.blur(); document.querySelector(".side-toggle").focus()`);
+    await Bun.sleep(700);
+    expect(await hint()).toBe(null);
+    // At the next hover it names what a press does now, beside the button (whole: not at the side bar's edge).
+    await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 900, y: 400 });
+    await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: toggle.x, y: toggle.y });
     expect(await page!.until(`document.querySelector(".hint")?.firstChild?.textContent === "Hide side bar"`)).toBe(true);
-    // Whole, the button's hint is beside the button, not at the side bar's edge.
+    expect(await page!.evaluate<string>(`document.querySelector(".hint .hint-key").textContent`)).toBe("⌃⌘S");
     const gap = (await box(".hint"))!.left - (await box(".side-toggle"))!.right;
     expect(gap).toBeGreaterThanOrEqual(0);
     expect(gap).toBeLessThanOrEqual(12);
-    await page!.evaluate("document.activeElement.blur()");
+    await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 900, y: 400 });
+  }, 30_000);
+
+  test("UX21 the whole side bar's way out is never cut: Sign out whole and pressable beside a long name, which shortens", async () => {
+    await forgetChoice();
+    await size(1280, 800);
+    await signIn(OTHER);
+    try {
+      expect(await page!.until(`document.querySelector(".side-bar:not(.rail) .side-foot-rest .button")`)).toBe(true);
+      const foot = await page!.evaluate<{ inside: boolean; whole: boolean; hit: boolean; said: string; nameCut: boolean }>(`(() => {
+        const out = document.querySelector(".side-foot-rest .button");
+        const bar = document.querySelector(".side-bar").getBoundingClientRect();
+        const b = out.getBoundingClientRect();
+        const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+        const who = document.querySelector(".who");
+        return { inside: b.left >= bar.left && b.right <= bar.right, whole: out.scrollWidth <= out.clientWidth, hit: hit === out || out.contains(hit), said: out.textContent.trim(), nameCut: who.scrollWidth > who.clientWidth && getComputedStyle(who).textOverflow === "ellipsis" };
+      })()`);
+      expect(foot).toEqual({ inside: true, whole: true, hit: true, said: "Sign out", nameCut: true });
+    } finally {
+      await signIn(ADMIN);
+    }
   }, 30_000);
 
   test("UX21 the rail's Search opens ⌘K and its avatar You", async () => {
@@ -493,6 +533,14 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await page!.evaluate<boolean>(`!!document.querySelector(".side-bar.rail")`)).toBe(true);
     await key("Escape", "Escape", 27);
     expect(await page!.until(`!document.querySelector("dialog[open]")`)).toBe(true);
+    await key("s", "KeyS", 83, 2 | 4);
+    expect(await page!.until(`!document.querySelector(".side-bar.rail")`)).toBe(true);
+    // The letter S where the layout gives a Latin one (Dvorak's S is on QWERTY's O), not the key where QWERTY has S.
+    await key("s", "KeyO", 79, 2 | 4);
+    expect(await page!.until(`document.querySelector(".side-bar.rail")`)).toBe(true);
+    await key("o", "KeyS", 83, 2 | 4);
+    await Bun.sleep(100);
+    expect(await page!.evaluate<boolean>(`!!document.querySelector(".side-bar.rail")`)).toBe(true);
     await key("s", "KeyS", 83, 2 | 4);
     expect(await page!.until(`!document.querySelector(".side-bar.rail")`)).toBe(true);
     await platform("Linux x86_64");
@@ -551,6 +599,25 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     await forgetChoice();
   }, 30_000);
 
+  test("UX20 scrolled sideways, the columns rest with a whole column at the leading edge; the way's end is brought into view from the first column after which the rest fit", async () => {
+    await forgetChoice();
+    await size(1280, 800);
+    await page!.go(`${origin}/atoms/${ids.deep}`);
+    expect(await page!.until(`document.querySelectorAll(".columns > .column").length >= 9`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".columns").scrollLeft > 0`)).toBe(true);
+    await Bun.sleep(200);
+    const rest = await page!.evaluate<{ snap: string; align: string; atStart: boolean; endSeen: boolean; leadingWhole: boolean }>(`(() => {
+      const columns = document.querySelector(".columns");
+      const all = [...columns.querySelectorAll(":scope > .column")];
+      const box = columns.getBoundingClientRect();
+      const seen = c => c.getBoundingClientRect();
+      const leading = all.find(c => seen(c).right > box.left + 1);
+      const end = all.at(-1);
+      return { snap: getComputedStyle(columns).scrollSnapType, align: getComputedStyle(all[0]).scrollSnapAlign, atStart: all.some(c => Math.abs(seen(c).left - box.left) <= 1), endSeen: seen(end).right <= box.left + columns.clientWidth + 1, leadingWhole: Math.abs(seen(leading).left - box.left) <= 1 };
+    })()`);
+    expect(rest).toEqual({ snap: "x", align: "start", atStart: true, endSeen: true, leadingWhole: true });
+  }, 30_000);
+
   test("UX22 the way is read from the leading edge, over the rows' signs, for Atoms and Sites; a long way cut at its beginning; a stack's title in the middle", async () => {
     await forgetChoice();
     await size(1280, 800);
@@ -559,11 +626,11 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     await page!.go(`${origin}/atoms/${ids.many}`);
     expect(await page!.until(`document.querySelector(".main .top-bar.lead .crumbs .crumb") && document.querySelector('${pane("column:top")} .row')`)).toBe(true);
     await page!.evaluate(`document.querySelector(".columns").scrollLeft = 0`);
-    expect(Math.abs((await firstWord()) - (await rowsEdge(`${pane("column:top")} .row`)))).toBeLessThanOrEqual(8);
+    expect(Math.abs((await firstWord()) - (await rowsEdge(`${pane("column:top")} .row`)))).toBeLessThanOrEqual(2);
     expect(await page!.evaluate<boolean>(`document.querySelector(".main .crumbs").classList.contains("cut")`)).toBe(false);
     await page!.go(`${origin}/sites/${ids.host}`);
     expect(await page!.until(`document.querySelector(".main .top-bar.lead .crumbs .crumb") && document.querySelector('${pane("sites:hosts")} .row')`)).toBe(true);
-    expect(Math.abs((await firstWord()) - (await rowsEdge(`${pane("sites:hosts")} .row`)))).toBeLessThanOrEqual(8);
+    expect(Math.abs((await firstWord()) - (await rowsEdge(`${pane("sites:hosts")} .row`)))).toBeLessThanOrEqual(2);
     expect(await page!.evaluate<string>(`document.querySelector(".main .crumbs [aria-current='location']").textContent.trim()`)).toBe("frame.localhost");
     await page!.go(`${origin}/atoms/${ids.deep}`);
     expect(await page!.until(`document.querySelector(".main .crumbs.cut")`)).toBe(true);

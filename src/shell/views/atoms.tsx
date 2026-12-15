@@ -1,6 +1,6 @@
 // Atoms: the atoms one may see (UX1), from Atoms' first level (UX9: My Atoms, the other roots,
-// System), or from My Atoms where that is all. Narrower than 1,000 CSS pixels, one atom at a
-// time, as a stack with a way back: a folder's list (empty, it says so), and its inspector when
+// System), or from My Atoms where that is all. Where Atoms' pane is narrower than 62.5 rem, one
+// atom at a time, as a stack with a way back: a folder's list (empty, it says so), and its inspector when
 // its ⓘ is pressed (UX11); a document opened in its first app when pressed, else at its
 // inspector, with what is inside it a step away (UX13). Wider, the way as columns, as Finder
 // walks a folder, with the inspector of the last atom beside them. A row says what a person
@@ -224,11 +224,20 @@ function Columns() {
   const path = way.value;
   const last = path.at(-1);
   const top = mineOnly.value;
-  // UX1, LV7: the column of the atom chosen is in view, however deep its way (including after a live move deeper).
+  // UX1, UX20, LV7: the column of the atom chosen is in view, however deep its way (including after
+  // a live move deeper), with a whole column at the leading edge: the first from which the rest fit.
   const columnsRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const all = columnsRef.current?.querySelectorAll<HTMLElement>(".column");
-    all?.[all.length - 1]?.scrollIntoView({ inline: "end", block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    const columns = columnsRef.current;
+    const all = columns === null ? [] : [...columns.querySelectorAll<HTMLElement>(":scope > .column")];
+    const end = all.at(-1);
+    if (columns === null || end === undefined) return;
+    // Where each column starts and the last ends, along the columns (not the page).
+    const origin = columns.getBoundingClientRect().left - columns.scrollLeft;
+    const start = (column: HTMLElement) => column.getBoundingClientRect().left - origin;
+    const reach = end.getBoundingClientRect().right - origin;
+    const first = all.find(column => reach - start(column) <= columns.clientWidth) ?? end;
+    columns.scrollTo({ left: start(first), behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   }, [last?.id, path.length]);
   // MK3: the folder whose list is last on the way: the folder chosen last, or the parent of the document chosen last.
   const listing = last !== undefined && !isFolder(last) ? path.slice(0, -1) : path;
@@ -337,7 +346,7 @@ function insideOf(listed: Listed, open: () => void): Inside | undefined {
   return { said, open };
 }
 
-/** Where Atoms' pane is narrower than 62.5 em (UX1, UX13): the first level, or one atom at a time, its list or its inspector, with the way back. */
+/** Where Atoms' pane is narrower than 62.5 rem (UX1, UX13): the first level, or one atom at a time, its list or its inspector, with the way back. */
 function Stack() {
   const stackRef = useRef<HTMLDivElement>(null);
   const path = way.value;

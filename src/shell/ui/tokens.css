@@ -135,7 +135,8 @@
   }
 }
 
-/* Wide enough for columns: a row of one or two lines read close up needs less height (still 44 and more). */
+/* A window as wide as a desk's (by the window, not a pane: ⌘K's rows and a stack's alike, as a
+   desk's are read close up with a pointer): a row of one or two lines needs less height (still 44 and more). */
 @media (min-width: 62.5em) {
   :root {
     --row: 3.5rem;

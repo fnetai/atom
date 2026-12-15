@@ -113,6 +113,11 @@ const go = (to: PlaceId) => () => {
   );
 };
 
+/** UX21: the key S: the letter where the layout gives a Latin one (Dvorak and Colemak keep S), else the key where QWERTY has it. */
+function isS(event: KeyboardEvent): boolean {
+  return /^[a-z]$/i.test(event.key) ? event.key.toLowerCase() === "s" : event.code === "KeyS";
+}
+
 /** UX21: the side bar a rail, or whole again; the focus stays on the button, its name now the other. */
 function toggleRail(): void {
   chooseRail(!rail.value);
@@ -139,7 +144,7 @@ export function Shell() {
   useLayoutEffect(() => {
     if (!signedIn) return;
     const onKey = (event: KeyboardEvent) => {
-      if (!isMac() || !event.ctrlKey || !event.metaKey || event.altKey || event.shiftKey || event.code !== "KeyS") return;
+      if (!isMac() || !event.ctrlKey || !event.metaKey || event.altKey || event.shiftKey || !isS(event)) return;
       if (!sideBar.value || asking.value !== null || finding.value || document.querySelector("dialog[open]") !== null) return;
       event.preventDefault();
       toggleRail();

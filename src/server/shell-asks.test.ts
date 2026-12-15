@@ -486,6 +486,8 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       hasRunId: boolean;
       inlineButtons: number;
       emptyText: string;
+      emptyTitle: string;
+      detailName: string;
       topH1: string;
     }>(`(() => {
       const rows = [...document.querySelectorAll(".waiting-list-pane .ask-row")];
@@ -498,6 +500,8 @@ run("Waiting in the shell (AS11 to AS14)", () => {
         hasRunId: text.includes(${JSON.stringify(firstId)}) || text.includes(${JSON.stringify(aliceDocId)}),
         inlineButtons: rows.reduce((n, r) => n + r.querySelectorAll("button").length, 0),
         emptyText: document.querySelector(".waiting-detail-pane .empty-sentence")?.textContent?.trim() ?? "",
+        emptyTitle: document.querySelector(".waiting-detail-pane .empty-title")?.textContent?.trim() ?? "",
+        detailName: document.querySelector(".waiting-detail-pane")?.getAttribute("aria-label") ?? "",
         topH1: document.querySelector("h1.top-bar-title")?.textContent?.trim() ?? "",
       };
     })()`);
@@ -510,6 +514,8 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     expect(splitInfo.hasRunId).toBe(false);
     expect(splitInfo.inlineButtons).toBe(0);
     expect(splitInfo.emptyText).toBe("Choose an item to read and answer it here.");
+    expect(splitInfo.emptyTitle).toBe("Nothing chosen");
+    expect(splitInfo.detailName).toBe("Nothing chosen");
     expect(splitInfo.topH1).toBe("Waiting");
 
     // Selecting a row in desktop split renders h2.ask-title and RETAINS focus on the chosen list row (AS12).

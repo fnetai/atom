@@ -178,7 +178,11 @@ function hintOf(text: string | null, beside: "control" | "bar", key?: string) {
       if (hinted.value !== null) left = Date.now();
       hide();
     },
-    onFocus: (event: FocusEvent) => show(event.currentTarget as HTMLElement),
+    // On focus by the keyboard, not by a press: a press gives the focus too, and hides the hint.
+    onFocus: (event: FocusEvent) => {
+      const control = event.currentTarget as HTMLElement;
+      if (control.matches(":focus-visible")) show(control);
+    },
     onBlur: hide,
     onPointerDown: hide,
     onKeyDown: (event: KeyboardEvent) => {
@@ -193,9 +197,11 @@ export function Hint() {
   if (at === null || !at.control.isConnected) return null;
   const box = at.control.getBoundingClientRect();
   const left = at.beside === "bar" ? Math.max(box.right, at.control.closest("nav")?.getBoundingClientRect().right ?? box.right) : box.right;
+  // What a press would do now: the control's own name where it changes with a press (the side bar's button).
+  const text = at.control.dataset.hint ?? at.text;
   return (
     <span class="hint" aria-hidden="true" style={{ top: `${box.top + box.height / 2}px`, left: `${left}px` }}>
-      {at.text}
+      {text}
       {at.key ? <span class="hint-key">{at.key}</span> : null}
     </span>
   );
@@ -242,6 +248,7 @@ export function SideBar({
           class="side-toggle"
           type="button"
           aria-label={toggle.label}
+          data-hint={toggle.label}
           aria-keyshortcuts={toggle.key?.aria}
           onClick={toggle.onClick}
           {...hintOf(toggle.label, rail ? "bar" : "control", toggle.key?.shown)}
