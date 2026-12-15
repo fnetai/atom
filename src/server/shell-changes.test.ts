@@ -222,7 +222,8 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       expect(await page!.until(`document.querySelector("dialog[open] .field-error")?.textContent === "A name is needed." && document.activeElement === document.querySelector("dialog[open] input")`)).toBe(true);
       await type("Notes");
       await enter();
-      expect(await page!.until(`document.querySelector("dialog[open] .field-error")?.textContent.replace(/[\u2068\u2069]/g, "") === "“Notes” is already used here. Choose another name."`)).toBe(true);
+      // The name isolated in the sheet's sentence (MK13).
+      expect(await page!.until(`document.querySelector("dialog[open] .field-error")?.textContent === "“\u2068Notes\u2069” is already used here. Choose another name."`)).toBe(true);
       expect((await sheet())!.field).toBe("Notes");
       expect(await page!.evaluate<boolean>(`document.querySelector("dialog[open] input").getAttribute("aria-invalid") === "true"`)).toBe(true);
       // Made: in its place in the API's order, marked and focused, said; the view not gone into.
@@ -286,7 +287,7 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
     await type("My report");
     await enter();
     expect(await page!.until(`document.querySelector("dialog[open] .field-error")?.textContent.includes("Someone renamed this")`)).toBe(true);
-    expect(isolates((await sheet())!.error!)).toBe("Someone renamed this “Their report” while you were here.");
+    expect((await sheet())!.error!).toBe("Someone renamed this “⁨Their report⁩” while you were here.");
     expect((await sheet())!.field).toBe("My report");
     await enter();
     expect(await gone()).toBe(true);
