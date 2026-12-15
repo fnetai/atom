@@ -36,7 +36,7 @@ export interface Opened {
   token: string;
 }
 
-export type PlaceId = "home" | "atoms" | "sites" | "you";
+export type PlaceId = "home" | "waiting" | "atoms" | "sites" | "you";
 
 /** Whether Atom has said who is signed in, since the page was opened (UX5): until then no view is drawn. */
 export const told = signal(false);
@@ -79,6 +79,14 @@ export const finding = signal(false);
 /** An app chosen in ⌘K to focus on Home (SC7), with a sequence so repeat choices refocus it. */
 export const chosenApp = signal<{ id: string; seq: number } | null>(null);
 let chosenSeq = 0;
+let beforeFind: HTMLElement | null = null;
+
+/** Returns and clears the element focused immediately before ⌘K opened (SC6, survives lazy chunk load). */
+export function takeBeforeFind(): HTMLElement | null {
+  const el = beforeFind;
+  beforeFind = null;
+  return el;
+}
 
 /** Marks an app to be focused on Home (SC7). */
 export function focusApp(id: string): void {
@@ -87,7 +95,12 @@ export function focusApp(id: string): void {
 
 /** Opens the ⌘K search box where someone is signed in and no consent sheet is up (SC6). */
 export function openFind(): void {
-  if (me.value !== null && asking.value === null) finding.value = true;
+  if (me.value !== null && asking.value === null) {
+    if (!finding.value && typeof document !== "undefined") {
+      beforeFind = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
+    finding.value = true;
+  }
 }
 
 /** Closes the ⌘K search box (SC6). */
@@ -108,6 +121,7 @@ export function forget(): void {
   asking.value = null;
   apps.value = null;
   finding.value = false;
+  beforeFind = null;
   chosenApp.value = null;
   seeking.value = false;
   notice.value = null;

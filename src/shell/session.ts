@@ -1,6 +1,7 @@
 // Who is signed in, asked of Atom, and signing out: what the shell's frame and the sign-in view use.
 
-import { forgetChanges } from "./changing";
+import { forgetShellNotices } from "./announce";
+import { forgetAsks, loadAsks } from "./asks";
 import { forgetTrail, showAddress } from "./address";
 import { api, keepGuard } from "./api";
 import { levels } from "./first-level";
@@ -18,12 +19,13 @@ function forget(): void {
   forgetState();
   forgetNames();
   forgetTrail();
-  forgetChanges();
+  forgetShellNotices();
+  forgetAsks();
   levels.value = null;
 }
 
-/** LV7, LV8: called when live updates reports 4401 (or 401 on /api/v1/me after 1006). */
-function remoteSignOut(): void {
+/** LV7, LV8, AS13: called when live updates or `POST /answer` reports session loss (`4401` / `401`). */
+export function remoteSignOut(): void {
   forget();
   keepGuard(null);
   signedOutNotice.value = said("session.ended");
@@ -52,6 +54,8 @@ export async function start(): Promise<void> {
   me.value = { ...answer.data.user, directory: answer.data.directory ?? null };
   await showAddress();
   if (me.value !== null) {
+    // AS11: populate the Waiting badge regardless of landing route (deduplicated with Home's load, SH4).
+    void loadAsks();
     startLiveSync();
     startLive(remoteSignOut);
   }
