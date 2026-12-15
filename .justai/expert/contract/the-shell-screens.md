@@ -81,8 +81,8 @@ What waits for a person (an approval, a form a run asks someone to fill) is the 
 view the shell is missing. Atom does not know today that a run waits for a person: a run
 waits for a message that whoever holds its key may send (RN6, RN7). It is to be designed
 with the Flownet CLI, whose durable `wait:` step makes such runs, and is not in this part.
-Live updates (the shell kept up to date by the record of changes) and Activity are the
-parts after.
+Live updates (the shell kept up to date by the record of changes: designed, not yet built,
+in `the-live-updates.md`) and Activity are the parts after.
 
 ```text
 https://atom.example.com/                     Home
@@ -154,7 +154,7 @@ https://atom.example.com/sites/<host id>      Sites, that host open
 | What waits for a person | Its own part, not designed: only its direction is agreed with the Flownet CLI, on 2026-12-13: a wait may say `ask` (whom, by a role an administrator maps to users or groups where a version is let run; what, as plain text; a form, in the restricted schema MCP elicitation uses, which, as the Flownet CLI reports, its `prompt:` and `form:` steps already ask through a terminal, an MCP client or an A2A agent; the atom it is about); `GET /api/v1/me/asks` lists what is asked of a person, and they answer in a session without the key, the data checked against the form in the transaction that takes it (`422` where it does not fit), the leg told who answered. Not designed as rules yet: the CLI's durable `wait:` comes first. |
 | Making or changing a site in Sites | Sites shows; a host and an address are made as atoms are (W1), and in the inspector. Forms for them come with the forms of types. |
 | Recent atoms, favourites | They are what a person keeps of their own: when they come, they are atoms in the user's folder, not the browser's storage. |
-| Live updates, Activity | The parts after. |
+| Live updates, Activity | Live updates is designed in `the-live-updates.md` (LV1 to LV10, not yet built); Activity is the part after. |
 
 ## What other rules gain
 
