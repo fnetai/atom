@@ -254,6 +254,13 @@ describe("server: the requests about atoms that change something", () => {
     grant(inner.id, users.editor!, roles.viewing!);
     expect(await ask("DELETE", `/api/v1/atoms/${top.id}`, "editor", undefined)).toMatchObject({ status: 403, body: { permission: "atom.delete" } });
     expect(kernel.get(inner.id)).not.toBeNull();
+    // The same where the atom below is one the editor may not see: refused alike, whether or not they see it.
+    const hiddenTop = folder(docs, "remove-top-hidden");
+    const hidden = folder(hiddenTop, "hidden");
+    grant(hidden.id, users.viewer!, roles.viewing!);
+    expect((await ask("GET", `/api/v1/atoms/${hidden.id}`, "editor", undefined)).status).toBe(404);
+    expect(await ask("DELETE", `/api/v1/atoms/${hiddenTop.id}`, "editor", undefined)).toMatchObject({ status: 403, body: { permission: "atom.delete" } });
+    expect(kernel.get(hidden.id)).not.toBeNull();
     grant(inner.id, users.sharer!, roles.sharing!);
     const removed = await ask("DELETE", `/api/v1/atoms/${top.id}`, "sharer", undefined);
     expect(removed).toMatchObject({ status: 200, body: { removed: top.id } });
