@@ -79,7 +79,8 @@ What waits for a person (an approval, a form a run asks someone to fill) is the 
 place of the shell: `the-asks.md` (`AS1` to `AS14`, built), coordinated with the Flownet
 CLI's durable `wait:` / `receive: { ask }` step.
 Live updates (the shell kept up to date by the record of changes, LV1 to LV10, built in
-`the-live-updates.md`) and Activity are the parts after.
+`the-live-updates.md`) and Activity (`the-activity.md`, AC1 to AC12, designed, not yet built)
+are the parts after.
 
 ```text
 https://atom.example.com/                     Home
@@ -153,7 +154,7 @@ https://atom.example.com/sites/<host id>      Sites, that host open
 | What waits for a person | Built in `the-asks.md` (AS1 to AS14), coordinated with the Flownet CLI. |
 | Making or changing a site in Sites | Sites shows; a host and an address are made as atoms are (W1), and in the inspector. Forms for them come with the forms of types. |
 | Recent atoms, favourites | They are what a person keeps of their own: when they come, they are atoms in the user's folder, not the browser's storage. |
-| Live updates, Activity | Live updates is in `the-live-updates.md` (LV1 to LV10, built); Activity is the part after. |
+| Live updates, Activity | Live updates is in `the-live-updates.md` (LV1 to LV10, built); Activity is designed in `the-activity.md` (AC1 to AC12, not yet built). |
 
 ## What other rules gain
 
@@ -214,3 +215,4 @@ All thirteen rules (SC1 to SC13) are built and tested.
 - `the-api.md`: how a request is asked (W10 to W12), the secret folders (W14)
 - `the-live-updates.md`: live updates in the shell and stepping up on live removal/revocation (LV1 to LV10)
 - `the-asks.md`: what waits for a person — server/API/watch (`AS1` to `AS10`) and Waiting view (`/waiting`, `/waiting/<id>`, `AS11` to `AS14`), built
+- `the-activity.md`: Activity — runs, triggers, processes, and cancellation (`AC1` to `AC12`, designed, not yet built)
