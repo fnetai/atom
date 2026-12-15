@@ -51,13 +51,16 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
   useLayoutEffect(() => {
     const all = article.current;
     if (all === null) return;
+    // Written, then read, then written: one layout however many fields an atom holds.
     const place = () => {
-      for (const row of all.querySelectorAll<HTMLElement>(".field-row")) {
-        row.classList.remove("under");
+      const rows = [...all.querySelectorAll<HTMLElement>(".field-row")];
+      for (const row of rows) row.classList.remove("under");
+      const under = rows.map(row => {
         const name = row.querySelector("dt");
         const value = row.querySelector("dd");
-        if (name && value && value.offsetTop > name.offsetTop + 0.5) row.classList.add("under");
-      }
+        return name !== null && value !== null && value.offsetTop > name.offsetTop + 0.5;
+      });
+      rows.forEach((row, i) => under[i] && row.classList.add("under"));
     };
     place();
     const watching = new ResizeObserver(place);

@@ -12,6 +12,10 @@
 :root[data-move] .side-bar {
   view-transition-name: side-bar;
 }
+/* A press during a slide reaches what it pressed: the pictures of the slide take no press. */
+::view-transition {
+  pointer-events: none;
+}
 ::view-transition-group(*),
 ::view-transition-old(*),
 ::view-transition-new(*) {

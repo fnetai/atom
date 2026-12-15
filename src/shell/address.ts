@@ -8,7 +8,7 @@
 import { api } from "./api";
 import { firstLevel, levels, mineOnly } from "./first-level";
 import { nameOf } from "./names";
-import { move, settle, type Move } from "./motion";
+import { drop, move, settle, type Move } from "./motion";
 import { reopen } from "./opening";
 import { asking, chosenApp, finding, inspecting, looking, me, notice, opened, place, scrollTo, seeking, site, tries, way, type AtomSeen } from "./state";
 import { LINK_GONE, said } from "./words";
@@ -32,6 +32,8 @@ export interface Step {
   scroll?: number;
   /** How far into the history this step is: back is to a smaller one, forward to a larger (UX18). */
   pos?: number;
+  /** This step was come to by going down a stack: back from it slides up, forward to it down (UX18). */
+  down?: boolean;
 }
 
 /** The view an address says; null where it says none (SC1). An address says ids, never names. */
@@ -69,14 +71,17 @@ const stepOf = (state: unknown): Step => (state !== null && typeof state === "ob
 const same = (a: Step, b: Step) => (a.about === true) === (b.about === true) && (a.inside === true) === (b.inside === true) && a.app === b.app;
 /** How far into the history the step shown is (UX18). */
 let position = 0;
-/** The step shown: how far into the history, and whether it is a view of Atoms' own (not an app, not an ⓘ). */
-let current: { pos: number | undefined; stack: boolean } = { pos: undefined, stack: false };
+/** The step shown: how far into the history, and whether it was come to by going down a stack. */
+let current: Step = {};
 
-/** UX18: back and forward between two of Atoms' own views slide as going up and down; anything else changes at once. */
-function moveOf(to: Step, view: View | null): Move | null {
-  const stack = view?.place === "atoms" && to.about !== true && to.app === undefined;
-  if (!current.stack || !stack || current.pos === undefined || to.pos === undefined || to.pos === current.pos) return null;
-  return to.pos < current.pos ? "up" : "down";
+/**
+ * UX18: back from a step come to by going down a stack slides up, and forward to one slides
+ * down; any other back or forward (a place, an app, an ⓘ, an atom opened from ⌘K) is at once.
+ */
+function moveOf(to: Step): Move | null {
+  if (current.pos === undefined || to.pos === undefined || to.pos === current.pos) return null;
+  if (to.pos < current.pos) return current.down === true ? "up" : null;
+  return to.down === true ? "down" : null;
 }
 
 /** Whether a step is over the view its address says: back closes it. */
@@ -90,6 +95,8 @@ const stepped = (step: Step) => step.about === true || step.inside === true || s
  * so that what slides away is the view as it was before the press (UX18).
  */
 export function go(view: View, step: Step = {}, focus = true, direction: Move | null = null, scroll = window.scrollY, before?: () => void): void {
+  // A change not drawn yet is made at the address it was for, before the address changes.
+  settle();
   const address = addressOf(view);
   const now = stepOf(history.state);
   if (address === location.pathname && same(now, step)) {
@@ -97,8 +104,9 @@ export function go(view: View, step: Step = {}, focus = true, direction: Move | 
   } else {
     // Where this step was scrolled, kept for the way back to it (UX5).
     history.replaceState({ ...now, scroll }, "", location.pathname);
-    history.pushState({ ...step, from: location.pathname, pos: ++position }, "", address);
+    history.pushState({ ...step, from: location.pathname, pos: ++position, ...(direction === "down" ? { down: true } : {}) }, "", address);
   }
+  current = stepOf(history.state);
   move(direction, () => {
     before?.();
     return show(view, step, focus);
@@ -118,6 +126,7 @@ export function up(view: View): void {
     return;
   }
   history.replaceState({ pos: position }, "", address);
+  current = stepOf(history.state);
   move(view.place === "atoms" ? "up" : null, () => show(view, {}));
 }
 
@@ -151,7 +160,6 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
     view = { place: "home" };
   }
   place.value = view.place;
-  current = { pos: stepOf(history.state).pos, stack: view.place === "atoms" && step.about !== true && step.app === undefined };
   inspecting.value = step.about === true;
   looking.value = step.inside === true;
   scrollTo.value = step.scroll ?? 0;
@@ -287,14 +295,19 @@ export function follow(): void {
   const first = stepOf(history.state);
   if (first.pos === undefined) history.replaceState({ ...first, pos: 0 }, "", location.pathname + location.search + location.hash);
   position = first.pos ?? 0;
+  current = stepOf(history.state);
   window.addEventListener("popstate", event => {
+    // A change a slide has not drawn yet was for the address left: this one's view is drawn instead.
+    drop();
     const step = stepOf(event.state);
     position = step.pos ?? position;
-    if (me.value === null) return;
-    const view = viewOf(location.pathname);
     // A way back the browser drew itself (a swipe) is not drawn again (UX18).
     const drawn = (event as PopStateEvent & { hasUAVisualTransition?: boolean }).hasUAVisualTransition === true;
-    move(drawn ? null : moveOf(step, view), () => show(view, step));
+    const direction = drawn ? null : moveOf(step);
+    current = step;
+    if (me.value === null) return;
+    const view = viewOf(location.pathname);
+    move(direction, () => show(view, step));
   });
 }
 

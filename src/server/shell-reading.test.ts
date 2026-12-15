@@ -297,15 +297,19 @@ describe.skipIf(chrome === null)("the shell's second reading (UX12, UX15, UX16, 
 const WATCH_MOVES = `(() => {
   window.__moves = [];
   window.__drawn = [];
+  window.__before = [];
+  window.__bars = [];
   const start = document.startViewTransition.bind(document);
   document.startViewTransition = change => {
     // What slides away is the view as it was before the press: the title the browser draws first.
     const before = document.querySelector(".main .top-bar-title")?.textContent;
     const moving = start(change);
     window.__before = [...(window.__before ?? []), before];
+    // The bars are pictured apart from the view, so that they do not slide with it.
+    window.__bars = [...(window.__bars ?? []), [".tab-bar", ".side-bar"].map(bar => document.querySelector(bar)).filter(Boolean).map(bar => getComputedStyle(bar).viewTransitionName)];
     const move = document.documentElement.dataset.move;
     window.__moves.push(move);
-    moving.ready.then(() => window.__drawn.push({ move, all: document.getAnimations().map(a => ({ on: a.effect.pseudoElement, name: a.animationName, ms: a.effect.getTiming().duration })) }), () => {});
+    moving.ready.then(() => window.__drawn.push({ move, all: document.getAnimations().map(a => ({ on: a.effect.pseudoElement, name: a.animationName, ms: a.effect.getTiming().duration, from: a.effect.getKeyframes()[0]?.transform ?? null })) }), () => {});
     return moving;
   };
 })()`;
@@ -337,13 +341,17 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
     for (let i = 0; i < 101; i++) make(ids.hundred, `h${String(i).padStart(3, "0")}`);
     ids.none = make(place, "none");
     ids.long = make(place, "A name long enough that the top bar of a phone cuts it short, eighty characters");
-    ids.fields = make(place, "fields", "atom", { updated_by: "ada", pageCount: 3, url: "https://example.test/a", done: true, due: "2027-03-02", summary: "A value long enough that it cannot sit beside its name on one line of a phone" });
+    ids.fields = make(place, "fields", "atom", { updated_by: "ada", pageCount: 3, url: "https://example.test/a", done: true, due: "2027-03-02", summary: "A value long enough that it cannot sit beside its name on one line of a phone", URLPath: "/a", line2Text: "x", jsonUri: "y", htmlApi: "z", draft: false, sent: "2027-03-02T12:00:00Z" });
     setSystemTime(new Date(2026, 5, 10, 23, 20));
     try {
       ids.june = make(place, "june");
     } finally {
       setSystemTime();
     }
+    // A document of 3,000 fields, each too long to sit beside its name on a phone.
+    const heavy: Record<string, string> = {};
+    for (let i = 0; i < 3000; i++) heavy[`f${i}`] = `${"x".repeat(40)} ${"y".repeat(40)}`;
+    ids.heavy = make(place, "heavy", "atom.note", heavy);
     // A second app named "viewer", of another scope.
     await app("viewer", undefined, "@ux17");
   }, 60_000);
@@ -359,6 +367,12 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
         await visit("root", `/atoms/${ids.place}`);
         expect(await page!.until(`[...document.querySelectorAll(".atoms-stack .row-title")].some(t => t.textContent === "memo")`)).toBe(true);
         const listTitle = await page!.evaluate<string>(`document.querySelector(".main .top-bar-title").textContent`);
+        // A document no app opens, pressed: its inspector.
+        expect(await page!.press("letter")).toBe(true);
+        expect(await page!.until(`location.pathname === "/atoms/${ids.letter}" && document.querySelector(".inspector-name")?.textContent === "letter"`)).toBe(true);
+        expect(await page!.evaluate<boolean>(`!document.querySelector(".app-view")`)).toBe(true);
+        await page!.evaluate("history.back()");
+        expect(await page!.until(`[...document.querySelectorAll(".atoms-stack .row-title")].some(t => t.textContent === "memo")`)).toBe(true);
         // Pressed: answered at once, the row marked; where the app is slow to be known, a spinner at its end.
         await page!.evaluate(`(() => { const fetched = window.fetch; window.fetch = (url, ...rest) => String(url).includes("/api/v1/apps?for=") ? new Promise(r => setTimeout(r, 400)).then(() => fetched(url, ...rest)) : fetched(url, ...rest); })()`);
         expect(await page!.press("memo")).toBe(true);
@@ -368,6 +382,9 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
         await consented();
         expect(await page!.evaluate<string>("location.pathname")).toBe(`/atoms/${ids.memo}`);
         expect(await page!.until(`document.querySelector(".app-view .back")?.getAttribute("aria-label") === ${JSON.stringify(`Back to ${listTitle}`)}`)).toBe(true);
+        // The first app of SH12's order, of those the API lists for it.
+        const first = await page!.evaluate<{ scope: string; version: string }>(`fetch("/api/v1/apps?for=${ids.memo}").then(r => r.json()).then(d => d.apps[0])`);
+        expect(await page!.evaluate<string>(`document.querySelector(".app-view .band-note").textContent`)).toStartWith(`${first.scope} ${first.version} `);
         // The band's ⓘ: the inspector, a step at the same address; its way back, the app.
         const length = await page!.evaluate<number>("history.length");
         const band = await page!.evaluate<string>(`document.querySelector(".app-view .band-title").textContent`);
@@ -412,6 +429,21 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
         await page!.go(`${origin}/atoms/${ids.long}`);
         expect(await page!.until(`document.querySelector(".inspector-name")?.textContent.startsWith("A name long")`)).toBe(true);
         expect(await page!.until(`!document.querySelector(".inspector-name").classList.contains("visually-hidden")`)).toBe(true);
+        // A press whose view is left before the apps answer is done with: Home stays Home.
+        await page!.go(`${origin}/atoms/${ids.place}`);
+        expect(await page!.until(`[...document.querySelectorAll(".atoms-stack .row-title")].some(t => t.textContent === "memo")`)).toBe(true);
+        await page!.evaluate(`(() => { const fetched = window.fetch; window.fetch = (url, ...rest) => String(url).includes("/api/v1/apps?for=") ? new Promise(r => setTimeout(r, 600)).then(() => fetched(url, ...rest)) : fetched(url, ...rest); })()`);
+        expect(await page!.press("memo")).toBe(true);
+        expect(await page!.press("Home")).toBe(true);
+        await Bun.sleep(1000);
+        expect(await page!.evaluate<[string, boolean, boolean]>(`[location.pathname, !!document.querySelector(".home"), !document.querySelector(".app-view, .consent-actions")]`)).toEqual(["/", true, true]);
+        // An app that could not open a document pressed: its inspector, saying why (UX6).
+        await page!.go(`${origin}/atoms/${ids.place}`);
+        expect(await page!.until(`[...document.querySelectorAll(".atoms-stack .row-title")].some(t => t.textContent === "memo")`)).toBe(true);
+        await page!.evaluate(`(() => { const fetched = window.fetch; window.fetch = (url, ...rest) => String(url).endsWith("/open") ? Promise.reject(new TypeError("offline")) : fetched(url, ...rest); })()`);
+        expect(await page!.press("memo")).toBe(true);
+        expect(await page!.until(`location.pathname === "/atoms/${ids.memo}" && document.querySelector(".inspector-name")?.textContent === "memo" && document.querySelector(".atoms-stack .banner.failure .banner-text")?.textContent.length > 0`)).toBe(true);
+        expect(await page!.evaluate<boolean>(`!document.querySelector(".app-view")`)).toBe(true);
       }
       // In columns: a document with atoms below it keeps its column beside its inspector, the heading drawn.
       await size(1280, 800, false);
@@ -424,7 +456,7 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
     }
   }, 120_000);
 
-  test("UX14 the inspector says the time in full, in the region's order and clock; a long value goes under its name", async () => {
+  test("UX14 the inspector says the time in full, in the region's order and clock; a long value goes under its name, at one layout however many fields", async () => {
     await size(390, 844, true);
     try {
       await language("en-GB");
@@ -447,6 +479,11 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       const placed = await page!.evaluate<Record<string, { under: boolean; align: string; below: boolean }>>(`Object.fromEntries([...document.querySelectorAll(".inspector .field-row")].map(f => { const name = f.querySelector("dt"), value = f.querySelector("dd"); return [name.textContent, { under: f.classList.contains("under"), align: getComputedStyle(value).textAlign, below: value.getBoundingClientRect().top >= name.getBoundingClientRect().bottom - 1 }]; }))`);
       expect(placed.Summary).toEqual({ under: true, align: "left", below: true });
       expect(placed.Kind).toEqual({ under: false, align: "right", below: false });
+      // 3,000 fields, each under its name: drawn, and the page free again, within a second and a half.
+      const began = Date.now();
+      await page!.go(`${origin}/atoms/${ids.heavy}`);
+      expect(await page!.until(`document.querySelectorAll(".inspector .field-row.under").length === 3000`)).toBe(true);
+      expect(Date.now() - began).toBeLessThan(1500 * (process.env.CI ? 3 : 1));
     } finally {
       await language("");
       await size(1280, 800, false);
@@ -471,7 +508,9 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       expect(await page!.evaluate<string>(`document.querySelector(".inspector pre.source").textContent`)).toContain(`"pageCount": 3`);
       // The names as words, the values as a person reads them.
       const fields = await page!.evaluate<Record<string, string>>(`Object.fromEntries([...document.querySelectorAll(".inspector .fields:not(.about) .field-row")].map(f => [f.querySelector("dt").textContent, f.querySelector("dd").textContent]))`);
-      expect(fields).toMatchObject({ "Updated by": "ada", "Page count": "3", URL: "https://example.test/a", Done: "Yes", Due: "2 March 2027", Type: "atom" });
+      expect(fields).toMatchObject({ "Updated by": "ada", "Page count": "3", URL: "https://example.test/a", Done: "Yes", Draft: "No", Due: "2 March 2027", "URL path": "/a", "Line2 text": "x", "JSON URI": "y", "HTML API": "z", Type: "atom" });
+      // A time written as ISO 8601 said with its time.
+      expect(fields.Sent).toMatch(/^2 March 2027 at \d\d:\d\d$/);
       // The other apps: a sheet titled "Open with", two of one name told apart by scope and version; Cancel closes it.
       expect(await page!.until(`[...document.querySelectorAll(".inspector button")].some(b => b.textContent === "Open with…")`)).toBe(true);
       expect(await page!.press("Open with…")).toBe(true);
@@ -536,13 +575,17 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       expect(await moves()).toEqual(["down", "up"]);
       // Each slide began from the view before it: the list's title going down, sub's going up.
       expect(await page!.evaluate<string[]>("window.__before")).toEqual([placeTitle, "sub"]);
-      const drawn = await page!.evaluate<{ move: string; all: { on: string | null; name: string; ms: number }[] }[]>("window.__drawn");
+      const drawn = await page!.evaluate<{ move: string; all: { on: string | null; name: string; ms: number; from: string | null }[] }[]>("window.__drawn");
       const of = (i: number, on: string) => drawn[i]!.all.find(a => a.on === on);
       expect([of(0, "::view-transition-new(root)")?.name, of(0, "::view-transition-old(root)")?.name, of(0, "::view-transition-new(root)")?.ms]).toEqual(["move-from-trailing", "move-to-leading", 300]);
       expect([of(1, "::view-transition-new(root)")?.name, of(1, "::view-transition-old(root)")?.name]).toEqual(["move-from-leading", "move-to-trailing"]);
-      // The tab bar moves in none of them; the top bar fades.
+      // From the trailing edge going down, from the leading edge going up.
+      // (The browser writes translateX(n) as translate(n).)
+      expect([of(0, "::view-transition-new(root)")?.from, of(1, "::view-transition-new(root)")?.from].map(t => t?.replace("translateX(", "translate("))).toEqual(["translate(100%)", "translate(-30%)"]);
+      // The tab bar is pictured apart from the view and moves in none of them; the top bar fades.
+      expect(await page!.evaluate<string[][]>("window.__bars")).toEqual([["tab-bar"], ["tab-bar"]]);
       expect(drawn.flatMap(d => d.all).some(a => /tab-bar|side-bar/.test(a.on ?? ""))).toBe(false);
-      expect(drawn[0]!.all.some(a => a.on === "::view-transition-new(top-bar)")).toBe(true);
+      expect(of(0, "::view-transition-new(top-bar)")?.name).toStartWith("-ua-view-transition-fade-in");
       // The browser's forward slides as going down.
       await page!.evaluate("history.forward()");
       expect(await page!.until(list("deep"))).toBe(true);
@@ -554,14 +597,35 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       await consented();
       expect(await page!.press("About memo")).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "memo"`)).toBe(true);
+      // Closed, the ⓘ and the app: at once too.
+      await page!.evaluate("history.back()");
+      expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
+      await page!.evaluate("history.back()");
+      expect(await page!.until(list("sub"))).toBe(true);
       expect(await page!.press("Home")).toBe(true);
       expect(await page!.until(`document.querySelector(".home")`)).toBe(true);
       expect((await moves()).length).toBe(4);
+      // Inside is going down.
+      await page!.go(`${origin}/atoms/${ids.letter}`);
+      expect(await page!.until(`document.querySelector(".inspector .field-row.inside")`)).toBe(true);
+      await page!.evaluate(WATCH_MOVES);
+      expect(await page!.press("Inside")).toBe(true);
+      expect(await page!.until(list("page 1"))).toBe(true);
+      expect(await moves()).toEqual(["down"]);
       // A press during a slide ends it and acts: down and back within 100 ms lands on the list.
       await page!.go(`${origin}/atoms/${ids.place}`);
       expect(await page!.until(list("sub"))).toBe(true);
       await page!.evaluate(WATCH_MOVES);
-      await page!.evaluate(`(() => { [...document.querySelectorAll(".atoms-stack .row")].find(r => r.textContent.startsWith("sub")).click(); setTimeout(() => document.querySelector(".main .back").click(), 50); })()`);
+      // A person's press, as the browser's input: the row, then the way back 50 ms later, during the slide.
+      const tap = async (selector: string) => {
+        const at = await page!.evaluate<{ x: number; y: number }>(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+        for (const type of ["mousePressed", "mouseReleased"]) await page!.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: 1 });
+      };
+      await page!.evaluate(`document.querySelectorAll(".atoms-stack .row").forEach(r => { if (r.textContent.startsWith("sub")) r.id = "tap-sub"; })`);
+      await tap("#tap-sub");
+      await Bun.sleep(50);
+      expect(await page!.evaluate<boolean>("!!document.documentElement.dataset.move")).toBe(true);
+      await tap(".main .back");
       expect(await page!.until(`location.pathname === "/atoms/${ids.place}" && ${list("sub")}`)).toBe(true);
       await Bun.sleep(400);
       expect(await page!.evaluate<string>("location.pathname")).toBe(`/atoms/${ids.place}`);

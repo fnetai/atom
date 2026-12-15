@@ -19,6 +19,11 @@ export function settle(): void {
   change?.();
 }
 
+/** Forgets a change a slide has not drawn yet: the browser has gone elsewhere (back, forward), whose view is drawn instead. */
+export function drop(): void {
+  pending = null;
+}
+
 /** Whether a move is to be seen: the browser draws it, more than no time is given to it, and Atoms is a stack. */
 function seen(): boolean {
   if (typeof document.startViewTransition !== "function" || columns.value) return false;
@@ -27,7 +32,6 @@ function seen(): boolean {
 
 /** Changes the view, `change` drawing it, as a move down or up the stack; with no move, at once. */
 export function move(direction: Move | null, change: () => unknown): void {
-  settle();
   moving?.skipTransition();
   if (direction === null || !seen()) {
     void change();
@@ -50,12 +54,50 @@ export function move(direction: Move | null, change: () => unknown): void {
   });
 }
 
-/** A press during a slide ends it at once (`skipTransition()`): a slide never stops a press. */
+/**
+ * A press during a slide ends it at once (`skipTransition()`): a slide never stops a press. The
+ * browser gives a press that begins during a slide to the page itself, not to what is under the
+ * finger, and the click that ends it too: that click is given to what the press ended on.
+ */
 export function pressEnds(): void {
-  const end = () => {
-    settle();
-    moving?.skipTransition();
-  };
-  window.addEventListener("pointerdown", end, { capture: true });
-  window.addEventListener("keydown", end, { capture: true });
+  const root = document.documentElement;
+  let during = false;
+  let ended: Element | null = null;
+  window.addEventListener(
+    "pointerdown",
+    event => {
+      during = moving !== null && event.target === root;
+      ended = null;
+      settle();
+      moving?.skipTransition();
+    },
+    { capture: true },
+  );
+  window.addEventListener(
+    "pointerup",
+    event => {
+      ended = during && event.target instanceof HTMLElement && event.target !== root ? event.target : null;
+      during = false;
+    },
+    { capture: true },
+  );
+  window.addEventListener(
+    "click",
+    event => {
+      const target = ended;
+      ended = null;
+      if (target === null || event.target !== root || !target.isConnected) return;
+      event.stopImmediatePropagation();
+      (target as HTMLElement).click();
+    },
+    { capture: true },
+  );
+  window.addEventListener(
+    "keydown",
+    () => {
+      settle();
+      moving?.skipTransition();
+    },
+    { capture: true },
+  );
 }

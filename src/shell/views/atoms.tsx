@@ -15,7 +15,7 @@ import { levels, mineOnly } from "../first-level";
 import { isFolder } from "../kinds";
 import { MY_ATOMS, nameOf } from "../names";
 import { openIn } from "../opening";
-import { inspecting, looking, me, notice, openFind, scrollTo, seeking, tries, way, type App, type AtomSeen } from "../state";
+import { inspecting, looking, me, place, notice, openFind, scrollTo, seeking, tries, way, type App, type AtomSeen } from "../state";
 import { Banner, Empty, EmptyView, IconButton, InfoIcon, List, Section, TopBar, Waiting } from "../ui/components";
 import { columns, sideBar } from "../ui/layout";
 import { said } from "../words";
@@ -212,9 +212,12 @@ function Column({ parent, depth }: { parent: AtomSeen; depth: number }) {
  * step of the history at its address; one that no app opens is shown at its inspector.
  */
 async function press(depth: number, atom: AtomSeen): Promise<void> {
+  unopened.value = null;
   if (isFolder(atom) || atom.doc === undefined) return choose(depth, atom, true);
   // The press is answered at once: the row is marked, and shows it waits where the answer is slow (UX5).
   pressed.value = { id: atom.id, slow: false };
+  // The view the press was made in: where another is shown by the time the apps answer, the press is done with.
+  const at = `${location.pathname} ${(history.state as { pos?: number } | null)?.pos}`;
   const slow = setTimeout(() => {
     if (pressed.value?.id === atom.id) pressed.value = { id: atom.id, slow: true };
   }, 100);
@@ -222,8 +225,12 @@ async function press(depth: number, atom: AtomSeen): Promise<void> {
     const found = await api<{ apps: App[] }>(`/api/v1/apps?for=${encodeURIComponent(atom.id)}`);
     const first = found.ok ? found.data!.apps[0] : undefined;
     // The way may have changed while the apps were asked: a press elsewhere is the one acted on.
-    if (way.value.length !== depth || pressed.value?.id !== atom.id) return;
-    if (first === undefined || (await openIn(first, atom)) !== null) choose(depth, atom, true);
+    if (way.value.length !== depth || pressed.value?.id !== atom.id || place.value !== "atoms" || `${location.pathname} ${(history.state as { pos?: number } | null)?.pos}` !== at) return;
+    const failed = first === undefined ? null : await openIn(first, atom);
+    if (first !== undefined && failed === null) return;
+    // No app opens it, or the app could not: its inspector, saying why where an app could not (UX6).
+    choose(depth, atom, true);
+    if (failed !== null) unopened.value = { id: atom.id, text: failed };
   } finally {
     clearTimeout(slow);
     if (pressed.value?.id === atom.id) pressed.value = null;
@@ -232,6 +239,8 @@ async function press(depth: number, atom: AtomSeen): Promise<void> {
 
 /** The document pressed in a stack's list whose app is being asked for, and whether it is slow to come (UX13). */
 const pressed = signal<{ id: string; slow: boolean } | null>(null);
+/** A document pressed whose app could not open it, and the sentence that says why (UX6). */
+const unopened = signal<{ id: string; text: string } | null>(null);
 
 /** UX13: what is inside a document, from the first page of its list: a count, "or more" where the page says there are more. */
 function insideOf(listed: Listed, open: () => void): Inside | undefined {
@@ -261,6 +270,10 @@ function Stack() {
         ? { label: step?.over ?? nameOf(here), onClick: closeStep }
         : { label: above === undefined ? "Atoms" : nameOf(above), onClick: () => up({ place: "atoms", id: above?.id ?? null }) };
   useScrollKept(listed, showInspector);
+  // What an app could not do is said of the document it was pressed on, and of no other.
+  useEffect(() => {
+    if (unopened.value !== null && unopened.value.id !== here?.id) unopened.value = null;
+  }, [here?.id]);
   const title = here === undefined ? "Atoms" : nameOf(here);
   return (
     <>
@@ -281,7 +294,10 @@ function Stack() {
         {here === undefined ? (
           <FirstLevel onChoose={atom => choose(0, atom, true)} />
         ) : showInspector ? (
-          <Inspector key={here.id} atom={here} stacked inside={folder ? undefined : insideOf(listed, () => go({ place: "atoms", id: here.id }, { inside: true }, true, "down"))} />
+          <>
+            {unopened.value?.id === here.id ? <Banner tone="failure">{unopened.value.text}</Banner> : null}
+            <Inspector key={here.id} atom={here} stacked inside={folder ? undefined : insideOf(listed, () => go({ place: "atoms", id: here.id }, { inside: true }, true, "down"))} />
+          </>
         ) : (
           <Children listed={listed} label={title} empty={<EmptyOf atom={here} whole />} render={atom => <AtomRow key={atom.id} atom={atom} parent={here} state={pressed.value?.id === atom.id ? "on" : undefined} waiting={pressed.value?.id === atom.id && pressed.value.slow} onClick={() => void press(path.length, atom)} />} />
         )}
