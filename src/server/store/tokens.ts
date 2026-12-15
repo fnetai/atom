@@ -79,6 +79,16 @@ export function tokenOf(kernel: Kernel, text: string): FoundToken {
   return { state: "on", user: owner, token };
 }
 
+/** LV2: read-only token check by atom id (no raw token retained, never writes `used`). */
+export function tokenStandsById(kernel: Kernel, tokenId: Id, now = Date.now()): boolean {
+  const token = kernel.get(tokenId);
+  if (token === null || token.type !== TOKEN) return false;
+  const folder = token.parent_id === null ? null : kernel.get(token.parent_id);
+  const owner = folder === null || folder.parent_id !== kernel.byUrn("tokens")?.id ? null : kernel.get(folder.name);
+  if (owner === null || owner.type !== USER || owner.doc.off === true) return false;
+  return tokenEndedAt(token, now) === null;
+}
+
 /** A32: a token ends, and is remembered as ended. Whether it ended one; one past its end is written as ended then. */
 export function endToken(kernel: Kernel, token: Atom, why: string): boolean {
   if (typeof token.doc.ended === "string") return false;

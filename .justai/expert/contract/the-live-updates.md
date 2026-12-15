@@ -9,15 +9,11 @@ tags:
   - websocket
 
 summary: |
-  The next part of step 7, designed (rules only, not yet built): keeping the shell up to date
-  as the store changes, by the record of changes (`the-record-of-changes.md`). A client opens
-  one WebSocket (`GET /api/v1/watch`) and says which places it is showing (`atoms`, `subtrees`,
-  `roots`, `apps`); Atom follows the record of changes with one shared follower for all open
-  watchers and sends only which watched places may need to be read anew, never what changed or
-  who changed it, and nothing of the secret folders or of what the watcher may not see. Views
-  refresh quietly in place without losing focus, scroll or typed text, reconnect with an opaque
-  sealed cursor and backoff, pause when a tab is hidden, and never keep an idle session alive.
-  Rules LV1 to LV10.
+  The next part of step 7: keeping the shell up to date as the store changes, by the record of
+  changes (`the-record-of-changes.md`). Part 1 (server and kernel: `GET /api/v1/watch`,
+  `X-Atom-Passive: 1`, opaque sealed cursors, permission-aware matching, independent follower,
+  and server cost bounds — rules LV1 to LV5, LV9, LV10) is built and tested; Part 2 (the shell's
+  WebSocket client and quiet in-place view updates — rules LV6 to LV8) is designed, next.
 
 queries:
   # Questions
@@ -75,10 +71,11 @@ queries:
 
 # Live updates
 
-Designed, not yet built: the rules for keeping the shell up to date as the store changes, by
-the record of changes (`the-record-of-changes.md`). Activity (what macOS's Activity Monitor is
-for what Atom runs: the processes of flows, the runs on their way and those that wait, the
-triggers and what they last came to) is the part of step 7 after this (`../where-is-atom-today.md`).
+Part 1 built (server and kernel: `GET /api/v1/watch`, `src/server/watch/`, rules LV1 to LV5,
+LV9, LV10); Part 2 designed, next (the shell's WebSocket client and quiet in-place view
+updates, rules LV6 to LV8). Activity (what macOS's Activity Monitor is for what Atom runs: the
+processes of flows, the runs on their way and those that wait, the triggers and what they last
+came to) is the part of step 7 after this (`../where-is-atom-today.md`).
 
 Today a view of the shell asks the API when it opens (SC2 in `the-shell-screens.md`) and does
 not hear of a change made elsewhere — in another tab, by an app, by the Flownet CLI, by a flow
@@ -131,13 +128,14 @@ a notice so a watcher that reconnects can catch up without re-reading everything
 
 ## The rules
 
-Decided for the new Atom (kind new). Not yet built: the tests and code follow these rules.
+Decided for the new Atom (kind new). LV1 to LV5, LV9, and LV10 are built and tested
+(`src/server/watch.test.ts`, `src/server/one-program.test.ts`); LV6 to LV8 are designed, next.
 
 ### The connection and who may watch
 
 | Rule | |
 | --- | --- |
-| LV1 | **One WebSocket keeps a client up to date.** `GET /api/v1/watch` at Atom's own names upgrades to a WebSocket (nothing under a host of the gateway, GW3). Requests are checked in this order: `Host` (A41: `421 request.misdirected`, or gateway GW3), forwarded address (A17: `400 request.forwarded`), `OPTIONS` for a named origin (`204`, W13) or another method (`405 method.unknown`, `Allow: GET, HEAD` as `serve.ts` answers; `HEAD` is refused `400 input.invalid` below as no upgrade), `Origin: null` (`403 request.forged`, SH14 — refused before authentication even for an app's token), plain HTTP from another machine with a session cookie (`403 sign_in.way_off`, A43), who asks (W10, LV2: `401` on unknown or ended session/token, clearing an ended or unknown session cookie, A8), `Origin` (LV2: `403 request.forged`), permissions (LV2: `403 permission.denied`), WebSocket upgrade headers (`400 input.invalid` where absent), and connection and upgrade rate limits (LV10: `429 watch.too_many`). Every WebSocket message in either direction is a JSON text frame; a binary frame closes the connection with `4400`. It is the one way the shell hears of changes; the shell never polls `GET /api/v1/changes` (C8). |
+| LV1 | **One WebSocket keeps a client up to date.** `GET /api/v1/watch` at Atom's own names upgrades to a WebSocket (nothing under a host of the gateway, GW3). Requests are checked in this order: `Host` (A41: `421 request.misdirected`, or gateway GW3), forwarded address (A17: `400 request.forwarded`), `Origin: null` for any method other than `OPTIONS` (`403 request.forged`, SH14 — refused before authentication even for an app's token, never setting `Access-Control-Allow-Origin: null`), `OPTIONS` for a named origin or `Origin: null` (`204`, W13) or another method (`405 method.unknown`, `Allow: GET, HEAD` as `serve.ts` answers; `HEAD` is refused `400 input.invalid` below as no upgrade), plain HTTP from another machine with a session cookie (`403 sign_in.way_off`, A43), who asks (W10, LV2: `401` on unknown or ended session/token, clearing an ended or unknown session cookie, A8), `Origin` (LV2: `403 request.forged`), permissions (LV2: `403 permission.denied`), WebSocket upgrade headers (`Upgrade: websocket`, `Sec-WebSocket-Key`, `Sec-WebSocket-Version: 13`; `400 input.invalid` where absent), and connection and upgrade rate limits (LV10: `429 watch.too_many`). Every WebSocket message in either direction is a JSON text frame; a binary frame closes the connection with `4400`. It is the one way the shell hears of changes; the shell never polls `GET /api/v1/changes` (C8). |
 | LV2 | **Only a person signed in, or a token that may read and list, may watch; watching does not keep an idle session alive.** Asked by a session, or by a token that names both `atom.get` and `atom.list` and names no atoms (A33). The guest, an atom-bound token (an app's among them, SH10), and a token missing `atom.get` are refused `403 permission.denied` naming `atom.get`; a token with `atom.get` missing `atom.list` is refused `403 permission.denied` naming `atom.list`. A session upgrade must carry `Origin` equal to Atom's own origin (W11, W13: missing, another origin even in `ATOM_ORIGINS`, or `null` is `403 request.forged`). A bearer-token upgrade refuses `Origin: null` (`403 request.forged`) and any `Origin` that is neither Atom's own nor in `ATOM_ORIGINS` (`403 request.forged`). After upgrading, a session connection must send its session guard (W11: `{ guard, ... }`) as its first message within five seconds; before a valid guard (compared in constant time), Atom accepts no watch and sends nothing, and malformed JSON, a binary frame, a missing or wrong `guard`, or five seconds passing closes the connection with `4403`. Checking the session or token at upgrade and while open — and answering read-only `GET` requests that carry `X-Atom-Passive: 1` (used by the shell's automatic refreshes, LV6) — never writes when it was last used (A30), so an open tab never keeps an idle session alive (A7). Atom re-checks session and token liveness (read-only, without retaining raw tokens in memory) immediately before sending any notice and on every 1-second tick even when the store is quiet; local session/token revocation or switching off/removing a user drops queued notices and closes matching connections immediately, and cross-Atom revocation or wall-clock lapse closes them within one second, with `4401` and no further notice. |
 
 ### Watching and what Atom sends
@@ -184,55 +182,48 @@ Decided for the new Atom (kind new). Not yet built: the tests and code follow th
 | Live keystroke merging in documents | Live updates refreshes atom lists and inspector views when an atom changes; simultaneous text merging is not part of Atom. |
 | Push notifications when Atom is closed | Watching runs while a tab is open and visible (LV8). System push notifications when the browser is closed are not here. |
 
-## What the kernel and server will need (when built)
+## In the code (Part 1 built)
 
-No new store table, index, or store format is needed. Implementation will add four small
-internal hooks to keep the follower hot path doc-free and lock-free:
+No new store table, index, or store format was added.
 
-- **Metadata-only reads on `Kernel`**: expose doc-free `place(id)`, `placeByUrn(urn)`, and
-  `isMember(user, group)` (wrapping the existing prepared statements in `src/kernel/kernel.ts`)
-  plus a budgeted permission check so the follower never reads multi-megabyte docs or exceeds
-  P14-style group-grant limits.
-- **Post-commit write hook on `Kernel`**: a callback fired only after the outermost write
-  transaction commits (`#writings === 0`, never on rollback) to schedule the 100 ms batched
-  nudge without calling `kernel.changes()` inside a transaction (C7).
-- **Read-only session and token liveness check**: check `sessionOf`/`tokenOf` by session digest
-  or token id inside `kernel.reading` without writing `used` (A30) and without holding raw
-  tokens in memory, plus an `X-Atom-Passive: 1` opt-out for read-only `GET` requests in
-  `askerOf`.
-- **WebSocket support in `src/server/serve.ts`**: `Bun.serve({ websocket })` alongside `routes`
-  and `fetch`, closing all open WebSockets with `1001` before `server.stop()`.
-
-## What other rules will gain (when built)
-
-These updates land in the implementation PR alongside the code and tests:
-
-| Rule / Document | What it gains |
+| | |
 | --- | --- |
-| W1, `the-api.md` | `GET /api/v1/watch` in the table of requests, and the WebSocket upgrade beside JSON and archives |
-| W11, W13, W22, `the-api.md` | strict `Origin` and first-frame guard for WebSocket session upgrades (W11), cross-origin rules for WebSocket upgrades (W13), `101 Switching Protocols` beside JSON answers (W22), and `429 watch.too_many` in "Failures and statuses" |
-| A30, A33, `who-is-asking.md` | `GET /api/v1/watch` and `X-Atom-Passive: 1` passive `GET` requests do not write `used` (A30); token scope `atom.get` + `atom.list` with no atoms for watching (A33) |
-| `contract/model.ts`, `failures.md`, `src/shell/words.ts` | `watch.too_many` (`429`) in `ErrorCode`, `failures.md` (with `LV1`/`LV2` clauses on `input.invalid`, `permission.denied`, `request.forged`, `sign_in.way_off`), and a sentence in people's words (UX6) |
-| `the-record-of-changes.md` | "What it is not" ("What a user may see of it", "A push") linking to `the-live-updates.md` |
-| SH2, SH3, SH4, SH16, `the-shell-and-its-apps.md` | first-frame guard (SH2), `connect-src 'self'` permitting same-origin `ws:`/`wss:` (SH3), staying within SH4's 150 KiB and 4-request Home budget, proactive app close on revocation (SH16) |
+| `src/kernel/kernel.ts` | doc-free `place(id)`, `placeByUrn(urn)`, `isMember(user, group)`, budgeted `canBudgeted(...)` with shared verdict cache and P14-style group-grant counter, and post-commit `onCommit(...)` hook (fired only after the outermost write transaction that recorded a change commits) |
+| `src/server/store/sessions.ts`, `tokens.ts`, `signin/who.ts` | read-only `sessionStandsByDigest`, `tokenStandsById`, and `X-Atom-Passive: 1` / passive `askerOf` opt-out that never writes `used` (A30, LV2) |
+| `src/server/serve.ts`, `start.ts` | `Bun.serve({ websocket })` alongside `routes` and `fetch`, `429 watch.too_many` (`Retry-After: 5`), and closing all open WebSockets with `1001` before `server.stop()` |
+| `src/server/watch/cursor.ts` | fixed-length opaque base64url cursor sealed with the installation's key (`A36`, `A37`, `A45`), 8-byte change number + 2-byte random catch-up cap (750–1,000) |
+| `src/server/watch/match.ts` | permission-aware change matcher inside one `kernel.reading` (ST18): secret-folder exclusion (W14), post-revocation path drop, P4/P18/P20/P21 RBAC rules, gateway 256-address scan + registry marks (`app:*`, `yanked:*`, `withdrawn:*`, `runs:*`), per-connection and global budgets |
+| `src/server/watch/hub.ts` | `GET /api/v1/watch` upgrade order (LV1), guard/frame/rate/connection/backpressure bounds (LV2, LV3, LV10), independent follower with 0→1 seeding and 0 reads at idle, post-commit 100 ms local nudge, 1 s cross-Atom & lapse tick, and immediate local revocation reap (LV9) |
+| `contract/model.ts`, `src/shell/words.ts` | `watch.too_many` (`429`) in `ErrorCode` and people's words (UX6) |
+
+## What other rules gained (Part 1) and will gain (Part 2)
+
+Part 1 landed the server-side updates in `the-api.md` (W1, W11, W13, W22, `429 watch.too_many`),
+`who-is-asking.md` (A30, A33), `failures.md`, `the-record-of-changes.md`, and
+`the-shell-and-its-apps.md` (SH3). Part 2 (shell client, LV6 to LV8) will update:
+
+| Rule / Document | What Part 2 adds |
+| --- | --- |
+| SH2, SH4, SH16, `the-shell-and-its-apps.md` | shell first-frame guard (SH2), staying within SH4's 150 KiB and 4-request Home budget, proactive app close on revocation (SH16) |
 | SC1, SC2, `the-shell-screens.md` | stepping up to nearest surviving readable parent without dead Back entries on live removal/revocation (LV7) |
-| UX5, `the-shell-for-people.md` | passive live refreshes do not show `Waiting` over an already-drawn view, and brief background disconnects stay silent (LV6, LV8) |
+| UX5, `the-shell-for-people.md` | passive live refreshes do not show `Waiting` over an already-drawn view, and brief background disconnects stay silent (LV6, LV8); inspector preserves its open/closed source state |
 
-## How it will be tested
+## Where it is tested
 
-When built, tests will cover every rule (`LV1` to `LV10`) in `src/server/watch.test.ts` (server and
-security rules over real WebSockets, including two Atoms sharing one SQLite store) and
-`src/server/shell-live.test.ts` (headless Chrome across Home, Atoms, Sites, ⌘K, consent sheets,
-and open apps):
+Part 1 (`LV1` to `LV5`, `LV9`, `LV10`) is tested in `src/server/watch.test.ts` and
+`src/server/one-program.test.ts` (compiled binary); Part 2 (`LV6` to `LV8`) will be tested in
+`src/server/shell-live.test.ts` (headless Chrome):
 
-| Rule | What the test must prove |
+| Rule | What the tests prove |
 | --- | --- |
-| LV1, LV2 | exact upgrade check order: wrong `Host` `421`, bad forwarded `400`, `POST` `405` (`Allow: GET, HEAD`), `HEAD` `400`, plain `GET` `400`, gateway host does not upgrade, `Origin: null` `403 request.forged` (even with an app token), plain HTTP from another host `403 sign_in.way_off`, unknown/ended session `401` clearing cookie; guest, atom-bound token, and token missing `atom.get` or `atom.list` refused `403` naming the right permission; session upgrade without `Origin` or with another origin (even in `ATOM_ORIGINS`) `403 request.forged`; missing/wrong guard, binary first frame, or 5 s timeout closes `4403`; watching and `X-Atom-Passive: 1` `GET`s never advance `session.doc.used` (A7, A30); local revocation closes `4401` immediately and drops queued notices, and cross-Atom revocation or wall-clock lapse closes `4401` within 1 s even on a quiet store |
-| LV3, LV4 | `watch` replaces previous set on same socket; `guard` on later frame, `after` on later frame, binary frame, bad shape, or > 32 `atoms` / > 4 `subtrees` (counted as sent) closes `4400`; watching nonexistent, forbidden, or secret-folder id returns normal `ready` and emits nothing; notices carry only watched target ids and fixed-length opaque `cursor` (no names, docs, `by`, `from`, `atoms` count, or change numbers); `after` with an unreadable watched atom, tampered/cross-user/replaced-key/`missed` cursor, or > 1,000 changes behind answers `reset`; cursor works across a second Atom on the same store |
-| LV5 | secret-folder writes (and grant lists named for them) emit nothing even to an administrator; hidden sibling or hidden subfolder under watched folder/subtree emits nothing on create/update/move-in/move-out-of-closed-child/deep-remove; move of visible child out of watched folder notifies old parent without destination; remove of watched ancestor notifies descendant; post-revocation path drop prevents future moves/removals/`rbac` edits on revoked atom from notifying Eve; ancestor `rbac` change does not leak across a P4 closing grant list; `rbac` grant-list create/remove, renamed grant (`was.name`), group/`members` removal, `doc.system` flip, and `My Atoms` move/rename all notify the right watchers and no others; `yanked:*`, `withdrawn:*`, `app:*`, `runs:*`, and marker disable/admin-removal notify `apps` and watched gateway `subtrees` only where `atom.get` holds on the entry (GW14) |
-| LV6, LV7 | in Chrome: create/rename/edit/move/remove in another session updates Atoms columns, crumbs, `document.title`, inspector (preserving `Fields`/`Source` tab), Home apps (without `chosenApp` stealing focus), and Sites paginated lists/`served` (without truncating pages or blanking status) in place without flashing `Waiting`, moving scroll, dropping focus to `document.body` (testing focused-row removal), or reshuffling open ⌘K results; moving under an unreadable ancestor treats atom as unavailable (SC2); phone document 0→1 child keeps inspector open; `mineOnly` flip keeps user in `My Atoms`; removing or revoking access to viewed atom/host (including from phone ⓘ inspector or open app frame) clears overlays, steps up without dead Back history, focuses title, and shows `"What you were viewing is no longer available."` (same words for both); editing an atom open in an app updates the band and frame title without reloading the frame; revoking or narrowing the app disposes and closes the frame with `“<app name>” is no longer available.`; consent sheet handles atom/app removal and grant updates; `4401` and `1006`+`401` sign out cleanly with `"You were signed out. Sign in again."` |
-| LV8, LV9 | in Chrome and server tests: Atom restart (`1001`) reconnects with backoff/jitter and `after` cursor; `4401`/`4403`/`4400`/`1009` never reconnect; `1006` checks `GET /api/v1/me` (`X-Atom-Passive: 1`) and signs out on `401`; hidden tab closes (`1000`) after 30 s, stops retrying, and catches up on return; brief disconnect (< 30 s) stays silent, sustained disconnect (> 30 s) shows `"Live updates paused — Atom can’t be reached."` with `"Try again"` and clears on reconnect; two Atoms on one store deliver cross-Atom writes within ~1 s; independent follower works without `triggers`/`firings`, seeds on 0→1 watchers, does zero reads at 0 watchers, handles `store.busy`/`store.too_new`, and `server.stop()` closes open sockets with `1001` promptly |
-| LV10 | 17th connection for one user (including pre-guard sockets), 257th in all, and 31st upgrade in 10 s for one user refused `429 watch.too_many` (`Retry-After: 5`); > 4 KiB frame closes `1009`; > 20 `watch` frames in 10 s per connection or > 30 per user closes `4429`; 500 writes within 100 ms batch into one notice; gateway `subtrees` scan capped at 256 readable addresses; > 1,000 changes on `after`, > 100 `can` / 1,000 group-grant checks per connection, or > 1,000 `can` / 10,000 group-grant checks globally across 1,000-group lists triggers `reset` without blocking; slow client > 64 KiB collapses to `reset` and closes `4429` after 5 s stalled |
+| LV1, LV2 | `watch.test.ts`: upgrade check order (`421` wrong Host, gateway host non-upgrade, `400` bad forwarded, `403 request.forged` on `Origin: null` including with an app token and no `ACAO: null`, `204` `OPTIONS`, `405` `POST` with `Allow: GET, HEAD`, `403 sign_in.way_off` plain HTTP from another host, `401` unknown/ended session clearing cookie and unknown/ended token, `403 request.forged` missing/other `Origin`, `403 permission.denied` guest/bound/missing `atom.get` or `atom.list`, `400` plain `GET`/`HEAD`/incomplete upgrade); session guard (`4403` wrong guard, binary/malformed first frame, timeout); watching and `X-Atom-Passive: 1` `GET`s never advance `session.doc.used` while non-passive `GET` and non-`GET` do; immediate `4401` on local sign-out (dropping queued notices), token end, and user off/remove (including multi-change transactions); wall-clock idle lapse closing `4401` on a quiet store. `one-program.test.ts`: `GET /api/v1/watch` end-to-end in the compiled binary |
+| LV3, LV4 | `watch.test.ts`: `watch` replacing previous set on the same socket; `4400` on `guard` on bearer token or later session frame, `after` on later frame, binary frame, > 32 `atoms` (counted as sent), > 4 `subtrees`, unknown field; silent `ready` for nonexistent/forbidden/secret-folder ids; 51-char fixed-length opaque `cursor` with no raw `Change` fields; `after` catch-up (`changed`), `after` on removed/revoked atom (`reset`), tampered/cross-user/`missed`/>1,000-behind `after` (`reset`); cursor valid across a second Atom on the same store |
+| LV5 | `watch.test.ts`: secret-folder writes (and secret-folder grant lists) emit nothing even to root; hidden sibling/subfolder creates, updates, deep removes, and moves of already-closed children emit nothing; hidden `system: true` updates and unshared-root moves emit nothing to non-admins; visible child move out notifies old parent without destination; watched ancestor remove notifies descendant; post-revocation path drop prevents future moves/removals/`rbac` edits from notifying Eve; `P4` ancestor `rbac` isolation; private `registry` `rbac` creation emits nothing to unauthorized `apps` watchers; renamed grant (`was.name`), `roles` reset (skipping empty `watch: {}`), `groups` member reset (user-scoped), `My Atoms` create/rename/move/remove, direct `rbac`/`groups` watchers, `doc.system` flip on `atoms` and `subtrees` (including simultaneous rename), and `app:*`/`yanked:*`/`withdrawn:*`/`runs:*` + `group/administrators` marker/flow-writer loss (`GW14`, `F4`, including entry with > 200 versions) |
+| LV6, LV7, LV8 | To be tested in `src/server/shell-live.test.ts` (Part 2, headless Chrome) |
+| LV9 | `watch.test.ts`: nested savepoint rollback does not fire `onCommit`; zero live-update store reads before first watcher and after `1 -> 0` close; two Atoms sharing one SQLite file deliver cross-Atom writes within ~1 s and cross-Atom cursor catches up; independent follower works on a store without `triggers`/`firings`; `server.stop()` closes open sockets with `1001` promptly |
+| LV10 | `watch.test.ts`: per-user cap (counting pre-guard sockets), global cap, and 31st upgrade in 10 s refused `429 watch.too_many` (`Retry-After: 5`, `{ error, wait: 5 }`); > 4 KiB frame closes `1009`; > 20 `watch` frames in 10 s closes `4429`; 50-write burst batches into one notice; 1,000-group grant list budget triggers `reset` without blocking; RBAC `(a)` loop respects `governing`/`isMember` budget |
+
+Not shown by a test: `store.busy` / `store.too_new` follower handling (follows `triggers/follow.ts`'s `TR13` pattern); slow-client > 64 KiB socket-buffer backpressure collapse and 5 s stall `4429` close (probed against Bun 1.4.5's `getBufferedAmount` and `drain`); 256-address gateway `subtrees` scan cap; replaced installation key (A45) cursor reset.
 
 ## Related
 

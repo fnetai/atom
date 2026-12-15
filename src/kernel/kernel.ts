@@ -254,6 +254,10 @@ export class Kernel {
   #by: string | null = null;
   /** C6: how many changes the record keeps. */
   readonly #remembers: number;
+  /** LV9: listeners notified after an outermost write transaction that recorded a change commits. */
+  readonly #onCommit = new Set<(paths: readonly string[]) => void>();
+  /** Paths touched by `#changed` in the current outermost write transaction (saved/restored across nested savepoints). */
+  #committedPaths: string[] = [];
 
   readonly #formatNow: Statement<{ user_version: number }, []>;
   readonly #get: Statement<Row, [string]>;
@@ -796,6 +800,68 @@ export class Kernel {
   }
 
   /**
+   * LV5, LV10: `can` with a shared verdict cache (`user\0list\0permission`) and a P14-style
+   * group-grant budget (`asking.left`). Returns `null` when checking the list's group grants
+   * would exceed `asking.left`, so the caller can fall back to `reset` instead of blocking.
+   */
+  canBudgeted(
+    user_id: Id,
+    permission: string,
+    atom_id: Id,
+    asking: { left: number },
+    cache?: Map<string, boolean>,
+  ): boolean | null {
+    return this.#reading(() => {
+      if (typeof asking !== "object" || asking === null || typeof asking.left !== "number" || !Number.isInteger(asking.left) || asking.left < 0) {
+        throw new AtomError("input.invalid", "asking.left: a whole number >= 0");
+      }
+      const user = text(user_id, "user_id");
+      const id = text(atom_id, "atom_id");
+      const ask = this.#asker(permission);
+      const atom = this.#place.get(id);
+      if (!atom) return false;
+      const who = this.#who();
+      if (!who) return false;
+      const list = this.#governing(who, atom.path);
+      const permission_id = ask(atom);
+      if (list === null || permission_id === null) return false;
+      const key = JSON.stringify([user, list, permission_id]);
+      const cached = cache?.get(key);
+      if (cached !== undefined) return cached;
+      const held = this.#holds(who, list, user, permission_id, asking);
+      if (held === null) return null;
+      cache?.set(key, held);
+      return held;
+    });
+  }
+
+  /** LV3, LV5: an atom's metadata without reading its doc; null where not found. */
+  place(id: Id): Place | null {
+    return this.#reading(() => this.#place.get(text(id, "id")) ?? null);
+  }
+
+  /** LV3, LV5: an atom's metadata by urn without reading its doc; null where not found. */
+  placeByUrn(urn: string): Place | null {
+    return this.#reading(() => this.#placeByUrn.get(text(urn, "urn")) ?? null);
+  }
+
+  /** LV5: whether `user_id` is a member of `group_id` (P12), without reading docs. */
+  isMember(user_id: Id, group_id: Id): boolean {
+    return this.#reading(() => {
+      const who = this.#who();
+      return who !== null && this.#isMember(who, text(group_id, "group_id"), text(user_id, "user_id"));
+    });
+  }
+
+  /** LV9: registers a callback invoked with committed paths after an outermost write transaction commits. */
+  onCommit(listener: (paths: readonly string[]) => void): () => void {
+    this.#onCommit.add(listener);
+    return () => {
+      this.#onCommit.delete(listener);
+    };
+  }
+
+  /**
    * SC8 to SC11. The atoms whose names `text` finds, best first, on which the user holds the
    * permission and on every atom above them, and of which `also` holds where it is given (what
    * a token may get, A33), each asked as the permission is, before anything is counted; at most `limit` (1 to 50, 20 when not said), and
@@ -1041,6 +1107,7 @@ export class Kernel {
     if (this.#closed) return;
     if (this.#db.inTransaction) throw new AtomError("input.invalid", "close: not inside a transaction");
     this.#closed = true;
+    this.#onCommit.clear();
     this.#db.close(true);
   }
 
@@ -1074,17 +1141,38 @@ export class Kernel {
     return this.#asking(() => {
       if (this.#readings > 0) throw new AtomError("input.invalid", "a write inside a reading");
       const inside = this.#db.inTransaction;
+      const savedLen = inside ? this.#committedPaths.length : 0;
+      if (!inside) this.#committedPaths = [];
       this.#writings++;
+      let committed: string[] | null = null;
       try {
-        return this.#inOne.immediate(() => {
+        const done = this.#inOne.immediate(() => {
           if (!inside) this.#current();
-          const done = work();
+          const result = work();
           if (!inside) this.#writeTexts();
-          return done;
+          return result;
         }) as T;
+        if (!inside && this.#committedPaths.length > 0) committed = this.#committedPaths;
+        return done;
+      } catch (error) {
+        // Restore committed paths on savepoint/transaction rollback so undone writes never notify.
+        this.#committedPaths.length = savedLen;
+        throw error;
       } finally {
         this.#writings--;
-        if (!inside) this.#texts.clear();
+        if (!inside) {
+          this.#texts.clear();
+          this.#committedPaths = [];
+        }
+        if (committed !== null && this.#onCommit.size > 0) {
+          for (const listener of this.#onCommit) {
+            try {
+              listener(committed);
+            } catch {
+              // Post-commit listeners must never turn a committed write into a failure.
+            }
+          }
+        }
       }
     });
   }
@@ -1096,6 +1184,10 @@ export class Kernel {
    * newest puts out of those the record remembers goes with it.
    */
   #changed(kind: Change["kind"], row: Row, by: string | null, more: { from?: { parent_id: string | null; path: string }; was?: { name: string; type: string }; atoms?: number } = {}): void {
+    if (this.#onCommit.size > 0) {
+      this.#committedPaths.push(row.path);
+      if (more.from !== undefined) this.#committedPaths.push(more.from.path);
+    }
     const written = this.#record.run(
       kind,
       row.id,
