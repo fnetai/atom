@@ -7,14 +7,14 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { go } from "../address";
 import { api } from "../api";
+import { askBadge } from "../asks";
 import { DIRECTORY, isFolder } from "../kinds";
 import { focusViewTitle } from "../live";
 import { MY_ATOMS, nameOf, userDirectoriesId } from "../names";
-import { apps, chosenApp, closeFind, focusApp, me, type App } from "../state";
-import { AppIcon, AtomsIcon, Banner, Button, CloseIcon, Empty, FolderIcon, HomeIcon, IconButton, Row, SearchIcon, Section, SitesIcon, Waiting } from "../ui/components";
+import { apps, chosenApp, closeFind, focusApp, me, takeBeforeFind, type App } from "../state";
+import { AppIcon, AtomsIcon, Banner, Button, CloseIcon, Empty, FolderIcon, HomeIcon, IconButton, Row, SearchIcon, Section, SitesIcon, Waiting, WaitingIcon } from "../ui/components";
 import { said } from "../words";
 import { asWords } from "../wording";
-import "./find.css";
 
 interface SearchAtom {
   id: string;
@@ -87,7 +87,7 @@ export function Find() {
 
   // Focus the input synchronously on mount; restore focus after unmount clears `inert` on `.shell` (SC6).
   useLayoutEffect(() => {
-    beforeRef.current = document.activeElement as HTMLElement | null;
+    beforeRef.current = takeBeforeFind() ?? (document.activeElement as HTMLElement | null);
     inputRef.current?.focus();
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -185,7 +185,8 @@ export function Find() {
 
   // Build flat ordered list across Places, Apps, and Atoms directly in render so `nameOf` signals re-render when resolved.
   const items: FindItem[] = [];
-  const placeEntries: Array<{ key: string; title: string; icon: ComponentChildren; open: () => void }> = [
+  const { findDetail } = askBadge();
+  const placeEntries: Array<{ key: string; title: string; detail?: string; icon: ComponentChildren; open: () => void }> = [
     {
       key: "place:home",
       title: "Home",
@@ -195,13 +196,14 @@ export function Find() {
         go({ place: "home" });
       },
     },
+    { key: "place:waiting", title: "Waiting", detail: findDetail, icon: <WaitingIcon />, open: () => go({ place: "waiting", id: null }) },
     ...(myDir !== null ? [{ key: "place:mine", title: MY_ATOMS, icon: <FolderIcon plain />, open: () => go({ place: "atoms", id: myDir }) }] : []),
     { key: "place:atoms", title: "Atoms", icon: <AtomsIcon />, open: () => go({ place: "atoms", id: null }) },
     { key: "place:sites", title: "Sites", icon: <SitesIcon />, open: () => go({ place: "sites", id: null }) },
   ];
   for (const p of placeEntries) {
     if (folded === "" || foldLocal(p.title).includes(folded)) {
-      items.push({ key: p.key, group: "places", title: p.title, icon: p.icon, open: p.open });
+      items.push({ key: p.key, group: "places", title: p.title, detail: p.detail, icon: p.icon, open: p.open });
     }
   }
   for (const app of knownApps) {

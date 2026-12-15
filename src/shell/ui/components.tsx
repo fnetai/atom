@@ -73,7 +73,7 @@ export function IconButton({ label, onClick, children }: { label: string; onClic
 }
 
 /** The bar at the top of a view: a way back where there is one, its title, what it does. */
-export function TopBar({ title, back, actions, search, quiet }: { title: ComponentChildren; back?: { label: string; onClick: () => void }; actions?: ComponentChildren; search?: () => void; quiet?: boolean }) {
+export function TopBar({ title, back, actions, search, quiet, heading = true }: { title: ComponentChildren; back?: { label: string; onClick: () => void }; actions?: ComponentChildren; search?: () => void; quiet?: boolean; heading?: boolean }) {
   return (
     <header class={quiet ? "top-bar quiet" : "top-bar"}>
       <div class="top-bar-start">
@@ -87,10 +87,12 @@ export function TopBar({ title, back, actions, search, quiet }: { title: Compone
       </div>
       {title === "" || title === null || title === undefined ? (
         <span class="top-bar-title-none" />
-      ) : (
+      ) : heading ? (
         <h1 class="top-bar-title" tabindex={-1}>
           {title}
         </h1>
+      ) : (
+        <span class="top-bar-title">{title}</span>
       )}
       <div class="top-bar-end">
         {actions}
@@ -109,16 +111,27 @@ export interface Place {
   label: string;
   icon: ComponentChildren;
   current: boolean;
+  /** AS11: quiet count pill (`1..50` or `50+`), hidden from screen readers while `ariaLabel` says it. */
+  badge?: string;
+  /** AS11: accessible label when a badge is present (e.g. `"Waiting, 3"`). */
+  ariaLabel?: string;
   onClick: () => void;
 }
 
-/** UX1: the places at the bottom of a phone's screen. */
+/** UX1, AS11: the places at the bottom of a phone's screen. */
 export function TabBar({ places }: { places: Place[] }) {
   return (
     <nav class="tab-bar" aria-label="Places">
       {places.map(place => (
-        <button key={place.id} class="tab" type="button" aria-current={place.current ? "page" : undefined} onClick={place.onClick}>
-          {place.icon}
+        <button key={place.id} class="tab" type="button" aria-label={place.ariaLabel} aria-current={place.current ? "page" : undefined} onClick={place.onClick}>
+          <span class="tab-icon">
+            {place.icon}
+            {place.badge ? (
+              <span class="tab-badge" aria-hidden="true">
+                {place.badge}
+              </span>
+            ) : null}
+          </span>
           <span>{place.label}</span>
         </button>
       ))}
@@ -126,7 +139,7 @@ export function TabBar({ places }: { places: Place[] }) {
   );
 }
 
-/** UX1: the places at the side of a wide screen, with search (SC6) and who signed in at its foot. */
+/** UX1, AS11: the places at the side of a wide screen, with search (SC6) and who signed in at its foot. */
 export function SideBar({
   brand,
   search,
@@ -152,9 +165,14 @@ export function SideBar({
       ) : null}
       <div class="side-places">
         {places.map(place => (
-          <button key={place.id} class="side-place" type="button" aria-current={place.current ? "page" : undefined} onClick={place.onClick}>
+          <button key={place.id} class="side-place" type="button" aria-label={place.ariaLabel} aria-current={place.current ? "page" : undefined} onClick={place.onClick}>
             {place.icon}
-            <span>{place.label}</span>
+            <span class="side-place-label">{place.label}</span>
+            {place.badge ? (
+              <span class="side-badge" aria-hidden="true">
+                {place.badge}
+              </span>
+            ) : null}
           </button>
         ))}
       </div>
@@ -196,7 +214,7 @@ export function Row({
   id?: string;
   /** Stable atom/row id for LV6 focus recovery when a focused row is removed live. */
   liveId?: string;
-  title: string;
+  title: ComponentChildren;
   detail?: string;
   chevron?: boolean;
   state?: "on" | "focus";
@@ -278,7 +296,7 @@ export function Sheet({
   head,
   note,
 }: {
-  title: string;
+  title: ComponentChildren;
   onClose: () => void;
   children?: ComponentChildren;
   shown?: boolean;
@@ -333,56 +351,365 @@ export function Sheet({
   }, []);
   const act = (event: Event) => {
     event.preventDefault();
+    event.stopPropagation();
     if (primary !== undefined && !primary.disabled && !primary.busy) primary.onClick();
   };
+  const content = (
+    <>
+      {shown ? <h2 class="sheet-title">{title}</h2> : null}
+      {under ? <p class="sheet-under">{under}</p> : null}
+      {head ? <div class="sheet-head">{head}</div> : null}
+      <div class="sheet-body">{children}</div>
+      {note ? <div class="sheet-note">{note}</div> : null}
+      {cancel || primary ? (
+        <div class="sheet-actions">
+          {primary ? (
+            <Button type="submit" kind={primary.danger ? "danger" : "primary"} disabled={primary.disabled} busy={primary.busy} label={primary.name}>
+              {primary.label}
+            </Button>
+          ) : null}
+          {cancel ? (
+            <Button kind="quiet" onClick={() => close.current()} cancel>
+              {cancel}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+    </>
+  );
+  const dialogLabel = label ?? (typeof title === "string" ? title : undefined);
   return (
     <dialog
       class="scrim"
       ref={dialog}
-      aria-label={label ?? title}
+      aria-label={dialogLabel}
       onCancel={event => {
         event.preventDefault();
         close.current();
       }}
       onClick={event => event.target === event.currentTarget && close.current()}
     >
-      <form class={tall ? "sheet tall" : "sheet"} method="dialog" noValidate onSubmit={act}>
-        {shown ? <h2 class="sheet-title">{title}</h2> : null}
-        {under ? <p class="sheet-under">{under}</p> : null}
-        {head ? <div class="sheet-head">{head}</div> : null}
-        <div class="sheet-body">{children}</div>
-        {note ? <div class="sheet-note">{note}</div> : null}
-        {cancel || primary ? (
-          <div class="sheet-actions">
-            {primary ? (
-              <Button type="submit" kind={primary.danger ? "danger" : "primary"} disabled={primary.disabled} busy={primary.busy} label={primary.name}>
-                {primary.label}
-              </Button>
-            ) : null}
-            {cancel ? (
-              <Button kind="quiet" onClick={() => close.current()} cancel>
-                {cancel}
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
-      </form>
+      {primary !== undefined ? (
+        <form class={tall ? "sheet tall" : "sheet"} method="dialog" noValidate onSubmit={act}>
+          {content}
+        </form>
+      ) : (
+        <div class={tall ? "sheet tall" : "sheet"}>{content}</div>
+      )}
     </dialog>
   );
 }
 
-/** A field with its label, the label read out with it; what is wrong with it said under it, and read out as it comes (MK12). */
-export function Field({ label, hidden, error, id, ...input }: { label: string; hidden?: boolean; error?: string } & InputHTMLAttributes<HTMLInputElement>) {
-  const own = id ?? `field-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+/** A field with its label, optional caption/description, and inline error with icon (MK12, AS13). */
+export function Field({
+  label,
+  hidden,
+  error,
+  description,
+  optional,
+  hint,
+  id,
+  ...input
+}: {
+  label: ComponentChildren;
+  hidden?: boolean;
+  error?: string;
+  description?: ComponentChildren;
+  optional?: boolean;
+  hint?: string;
+} & InputHTMLAttributes<HTMLInputElement>) {
+  const own = id ?? `field-${String(label).toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+  const descIds = [description ? `${own}-desc` : null, hint ? `${own}-hint` : null, error ? `${own}-error` : null].filter(Boolean).join(" ") || undefined;
   return (
     <div class="field" hidden={hidden}>
-      <label class="field-label" for={own}>
-        {label}
-      </label>
-      <input class="field-input" id={own} aria-invalid={error ? "true" : undefined} aria-describedby={error ? `${own}-error` : undefined} {...input} />
+      <div class="field-head">
+        <label class="field-label" for={own}>
+          {label}
+        </label>
+        {optional ? <span class="field-optional">Optional</span> : null}
+      </div>
+      {description ? (
+        <p class="field-desc" id={`${own}-desc`}>
+          {description}
+        </p>
+      ) : null}
+      <input class="field-input" id={own} aria-invalid={error ? "true" : undefined} aria-describedby={descIds} {...input} />
+      {hint ? (
+        <span class="field-hint" id={`${own}-hint`}>
+          {hint}
+        </span>
+      ) : null}
       <span class="field-error" id={`${own}-error`} role="status" aria-live="polite">
-        {error ?? ""}
+        {error ? (
+          <>
+            <AlertIcon small />
+            <span>{error}</span>
+          </>
+        ) : null}
       </span>
+    </div>
+  );
+}
+
+/** AS13, AS14: accessible switch (`role="switch"`, >= 44 px hit target, `--control-off` / `--accent`). */
+export function Toggle({
+  id,
+  label,
+  description,
+  checked,
+  disabled,
+  error,
+  onChange,
+}: {
+  id: string;
+  label: ComponentChildren;
+  description?: ComponentChildren;
+  checked: boolean;
+  disabled?: boolean;
+  error?: string;
+  onChange: (next: boolean) => void;
+}) {
+  const descIds = [description ? `${id}-desc` : null, error ? `${id}-error` : null].filter(Boolean).join(" ") || undefined;
+  return (
+    <div class="field">
+      <button
+        id={id}
+        type="button"
+        role="switch"
+        class={checked ? "toggle on" : "toggle"}
+        aria-checked={checked ? "true" : "false"}
+        aria-labelledby={`${id}-label`}
+        aria-invalid={error ? "true" : undefined}
+        aria-describedby={descIds}
+        disabled={disabled}
+        onClick={() => onChange(!checked)}
+      >
+        <span class="toggle-text">
+          <span class="toggle-label" id={`${id}-label`}>
+            {label}
+          </span>
+          {description ? (
+            <span class="field-desc" id={`${id}-desc`}>
+              {description}
+            </span>
+          ) : null}
+        </span>
+        <span class="toggle-track" aria-hidden="true">
+          <span class="toggle-thumb" />
+        </span>
+      </button>
+      <span class="field-error" id={`${id}-error`} role="status" aria-live="polite">
+        {error ? (
+          <>
+            <AlertIcon small />
+            <span>{error}</span>
+          </>
+        ) : null}
+      </span>
+    </div>
+  );
+}
+
+export interface ChoiceOption {
+  value: string;
+  label: ComponentChildren;
+}
+
+/** AS13, AS14: inset radio group (`<fieldset>`/`<legend>`, >= 44 px rows, `"None"` when optional). */
+export function RadioGroup({
+  id,
+  name,
+  label,
+  description,
+  optional,
+  options,
+  value,
+  disabled,
+  error,
+  onChange,
+}: {
+  id: string;
+  name: string;
+  label: ComponentChildren;
+  description?: ComponentChildren;
+  optional?: boolean;
+  options: readonly ChoiceOption[];
+  value: string | undefined;
+  disabled?: boolean;
+  error?: string;
+  onChange: (next: string | undefined) => void;
+}) {
+  const descIds = [description ? `${id}-desc` : null, error ? `${id}-error` : null].filter(Boolean).join(" ") || undefined;
+  return (
+    <fieldset
+      class="field radio-group"
+      data-field={id}
+      role="radiogroup"
+      aria-required={!optional ? "true" : undefined}
+      aria-invalid={error ? "true" : undefined}
+      aria-describedby={descIds}
+    >
+      <legend class="field-head">
+        <span class="field-label">{label}</span>
+        {optional ? <span class="field-optional">Optional</span> : null}
+      </legend>
+      {description ? (
+        <p class="field-desc" id={`${id}-desc`}>
+          {description}
+        </p>
+      ) : null}
+      <div class={error ? "radio-list invalid" : "radio-list"}>
+        {optional ? (
+          <label class="radio-row">
+            <input
+              id={`${id}-none`}
+              class="radio-input"
+              type="radio"
+              name={name}
+              checked={value === undefined}
+              disabled={disabled}
+              onChange={() => onChange(undefined)}
+            />
+            <span class="radio-dot" aria-hidden="true" />
+            <span class="radio-label soft">None</span>
+          </label>
+        ) : null}
+        {options.map((opt, idx) => (
+          <label key={opt.value} class="radio-row">
+            <input
+              id={idx === 0 && !optional ? id : `${id}-${idx}`}
+              class="radio-input"
+              type="radio"
+              name={name}
+              checked={value === opt.value}
+              disabled={disabled}
+              onChange={() => onChange(opt.value)}
+            />
+            <span class="radio-dot" aria-hidden="true" />
+            <span class="radio-label">{opt.label}</span>
+          </label>
+        ))}
+      </div>
+      <span class="field-error" id={`${id}-error`} role="status" aria-live="polite">
+        {error ? (
+          <>
+            <AlertIcon small />
+            <span>{error}</span>
+          </>
+        ) : null}
+      </span>
+    </fieldset>
+  );
+}
+
+/** AS13, AS14: choice picker (> 5 options) opening a scrollable modal `Sheet` with checkmarks (never `<select>`). */
+export function PickerField({
+  id,
+  label,
+  sheetTitle,
+  description,
+  optional,
+  options,
+  value,
+  disabled,
+  error,
+  onChange,
+}: {
+  id: string;
+  label: ComponentChildren;
+  sheetTitle: string;
+  description?: ComponentChildren;
+  optional?: boolean;
+  options: readonly ChoiceOption[];
+  value: string | undefined;
+  disabled?: boolean;
+  error?: string;
+  onChange: (next: string | undefined) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const selected = value === undefined ? undefined : options.find(o => o.value === value);
+  const descIds = [description ? `${id}-desc` : null, error ? `${id}-error` : null].filter(Boolean).join(" ") || undefined;
+  return (
+    <div class="field">
+      <div class="field-head">
+        <span class="field-label" id={`${id}-label`}>
+          {label}
+        </span>
+        {optional ? <span class="field-optional">Optional</span> : null}
+      </div>
+      {description ? (
+        <p class="field-desc" id={`${id}-desc`}>
+          {description}
+        </p>
+      ) : null}
+      <button
+        id={id}
+        type="button"
+        class={selected === undefined ? "picker-trigger placeholder" : "picker-trigger"}
+        aria-haspopup="dialog"
+        aria-expanded={open ? "true" : "false"}
+        aria-labelledby={`${id}-label ${id}-value`}
+        aria-required={!optional ? "true" : undefined}
+        aria-invalid={error ? "true" : undefined}
+        aria-describedby={descIds}
+        disabled={disabled}
+        onClick={() => setOpen(true)}
+      >
+        <span class="picker-value" id={`${id}-value`}>
+          {selected !== undefined ? selected.label : "Choose…"}
+        </span>
+        <Chevron />
+      </button>
+      <span class="field-error" id={`${id}-error`} role="status" aria-live="polite">
+        {error ? (
+          <>
+            <AlertIcon small />
+            <span>{error}</span>
+          </>
+        ) : null}
+      </span>
+      {open ? (
+        <Sheet title={<bdi dir="auto">{sheetTitle}</bdi>} label={sheetTitle} shown tall cancel="Cancel" onClose={() => setOpen(false)}>
+          <List label={sheetTitle} inset>
+            {optional ? (
+              <li class="row-item">
+                <button
+                  type="button"
+                  class="row"
+                  aria-current={value === undefined ? "true" : undefined}
+                  onClick={() => {
+                    onChange(undefined);
+                    setOpen(false);
+                  }}
+                >
+                  <span class="row-text">
+                    <span class="row-title picker-clear">Clear</span>
+                  </span>
+                  {value === undefined ? <CheckIcon /> : null}
+                </button>
+              </li>
+            ) : null}
+            {options.map(opt => (
+              <li key={opt.value} class="row-item">
+                <button
+                  type="button"
+                  class="row"
+                  aria-current={value === opt.value ? "true" : undefined}
+                  onClick={() => {
+                    onChange(opt.value);
+                    setOpen(false);
+                  }}
+                >
+                  <span class="row-text">
+                    <span class="row-title">{opt.label}</span>
+                  </span>
+                  {value === opt.value ? <CheckIcon /> : null}
+                </button>
+              </li>
+            ))}
+          </List>
+        </Sheet>
+      ) : null}
     </div>
   );
 }
@@ -415,11 +742,11 @@ export function Empty({ children }: { children: ComponentChildren }) {
  * UX15: a whole view with nothing in it: the sign of what is empty, a title, and under it what
  * is there when something is.
  */
-export function EmptyView({ title, sign = "folder", action, children }: { title: string; sign?: "folder" | "atoms" | "sites"; action?: { label: string; onClick: () => void }; children?: ComponentChildren }) {
+export function EmptyView({ title, sign = "folder", action, children }: { title: string; sign?: "folder" | "atoms" | "sites" | "waiting"; action?: { label: string; onClick: () => void }; children?: ComponentChildren }) {
   return (
     <div class="empty-view">
       <div class="empty-said" role="status">
-        <span class="empty-sign">{sign === "sites" ? <SitesIcon /> : sign === "atoms" ? <AtomsIcon /> : <FolderIcon />}</span>
+        <span class="empty-sign">{sign === "sites" ? <SitesIcon /> : sign === "atoms" ? <AtomsIcon /> : sign === "waiting" ? <WaitingIcon /> : <FolderIcon />}</span>
         <h2 class="empty-title">{title}</h2>
         {children ? <p class="empty-sentence">{children}</p> : null}
       </div>
@@ -659,6 +986,24 @@ export function CloseIcon() {
   return (
     <svg class="icon small" viewBox="0 0 24 24" aria-hidden="true">
       <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+    </svg>
+  );
+}
+
+/** AS11, AS12, AS14: inbox tray icon for Waiting place, rows, and EmptyView. */
+export function WaitingIcon({ kind }: { kind?: boolean } = {}) {
+  return (
+    <svg class={kind ? "icon kind" : "icon"} viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M4 13.5V7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v6.5M4 13.5h4.5l1.5 2.5h4l1.5-2.5H20M4 13.5V17a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  );
+}
+
+/** AS13, AS14: checkmark icon for selected options in `PickerField`. */
+export function CheckIcon() {
+  return (
+    <svg class="icon small check-icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" />
     </svg>
   );
 }

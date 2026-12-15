@@ -104,10 +104,14 @@ export function newFolderName(taken: readonly string[]): string {
  * MK13: a name as a sheet says it: someone's text, never the sheet's own words. Its control
  * characters are shown as signs, and it is isolated from the words around it.
  */
-export function asShown(name: string): string {
+/** MK13: replaces C0/C1 control and BiDi override/isolate marks with visible glyphs, without outer FSI/PDI (for use inside `<bdi dir="auto">`). */
+export function plainShown(name: string): string {
   const signs = name.replace(/[\u0000-\u001f\u007f]/g, char => String.fromCodePoint(char === "\u007f" ? 0x2421 : 0x2400 + char.codePointAt(0)!));
-  const marks = signs.replace(/[\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, char => `\u2039U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}\u203a`);
-  return `\u2068${marks}\u2069`;
+  return signs.replace(/[\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, char => `\u2039U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}\u203a`);
+}
+
+export function asShown(name: string): string {
+  return `\u2068${plainShown(name)}\u2069`;
 }
 
 // MK10: a change that fails, in a person's words.

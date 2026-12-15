@@ -48,6 +48,7 @@ async function filesBuilt(built: Required<HTMLBundle>): Promise<{ page: Uint8Arr
 export const SHELL_BUILD = {
   target: "browser",
   minify: true,
+  splitting: true,
   publicPath: "/",
   naming: { entry: "[name].[ext]", chunk: "chunk-[hash].[ext]", asset: "[name]-[hash].[ext]" },
   // Preact's production JSX (`jsx`, not `jsxDEV`), as the compiled program's shell has it.

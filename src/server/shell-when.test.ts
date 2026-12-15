@@ -3,7 +3,8 @@
 // given a clock and a region; the browser draws it in shell-reading.test.ts.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { saidDate, saidWhenFully } from "../shell/when";
+import { askAttribution, askRowTime, saidDate, saidUntil, saidUntilFully, saidWhenFully } from "../shell/when";
+import { asWords } from "../shell/wording";
 
 const was = Object.getOwnPropertyDescriptor(navigator, "language");
 const region = (language: string) => Object.defineProperty(navigator, "language", { value: language, configurable: true });
@@ -51,5 +52,72 @@ describe("UX17 a field's value as a person reads it", () => {
     expect(saidDate("2027-03-02")).toBe("2 March 2027");
     region("en-US");
     expect(saidDate("2027-03-02")).toBe("March 2, 2027");
+  });
+});
+
+describe("AS12 future deadlines and dotted field labels", () => {
+  test("AS12 saidUntil and saidUntilFully in Great Britain across all bands", () => {
+    region("en-GB");
+    // Past / clock-skew
+    expect(saidUntil(at(11, 9, 59), now)).toBe("Ending soon");
+    expect(saidUntil(at(11, 10, 0), now)).toBe("Ending soon");
+    expect(saidUntilFully(at(11, 9, 59), now)).toBe("soon");
+    // Under 60 minutes (rounded up, min 1)
+    expect(saidUntil(new Date(2026, 11, 11, 10, 0, 5).toISOString(), now)).toBe("Ends in 1 min");
+    expect(saidUntil(at(11, 10, 45), now)).toBe("Ends in 45 min");
+    expect(saidUntilFully(at(11, 10, 45), now)).toBe("in 45 min");
+    // Later today (>= 60 min)
+    expect(saidUntil(at(11, 15, 30), now)).toBe("Ends today at 15:30");
+    expect(saidUntilFully(at(11, 15, 30), now)).toBe("today at 15:30");
+    // Tomorrow (by calendar, even < 24 h)
+    expect(saidUntil(at(12, 9, 0), now)).toBe("Ends tomorrow at 09:00");
+    expect(saidUntilFully(at(12, 9, 0), now)).toBe("tomorrow at 09:00");
+    // Within 6 days: weekday + time
+    expect(saidUntil(at(14, 14, 0), now)).toBe("Ends Monday at 14:00");
+    expect(saidUntilFully(at(14, 14, 0), now)).toBe("Monday at 14:00");
+    expect(saidUntil(at(17, 14, 0), now)).toBe("Ends Thursday at 14:00");
+    expect(saidUntilFully(at(17, 14, 0), now)).toBe("Thursday at 14:00");
+    // Beyond 6 days same year: short date in list, full date with year in detail
+    expect(saidUntil(at(18, 14, 0), now)).toBe("Ends 18 Dec at 14:00");
+    expect(saidUntilFully(at(18, 14, 0), now)).toBe("18 December 2026 at 14:00");
+    // Different year: short date + year in list, full date + year in detail
+    const nextYear = new Date(2027, 0, 5, 16, 15).toISOString();
+    expect(saidUntil(nextYear, now)).toBe("Ends 5 Jan 2027 at 16:15");
+    expect(saidUntilFully(nextYear, now)).toBe("5 January 2027 at 16:15");
+    // Invalid input
+    expect(saidUntil("not a time", now)).toBe("");
+    expect(saidUntilFully("not a time", now)).toBe("");
+  });
+
+  test("AS12 saidUntil and saidUntilFully in the United States use US date order and 12-hour clock", () => {
+    region("en-US");
+    expect(plain(saidUntil(at(11, 15, 30), now))).toBe("Ends today at 3:30 PM");
+    expect(plain(saidUntil(at(18, 14, 0), now))).toBe("Ends Dec 18 at 2:00 PM");
+    expect(plain(saidUntilFully(at(18, 14, 0), now))).toBe("December 18, 2026 at 2:00 PM");
+    const nextYear = new Date(2027, 0, 5, 16, 15).toISOString();
+    expect(plain(saidUntil(nextYear, now))).toBe("Ends Jan 5, 2027 at 4:15 PM");
+    expect(plain(saidUntilFully(nextYear, now))).toBe("January 5, 2027 at 4:15 PM");
+  });
+
+  test("AS13 asWords splits dots alongside underscores, hyphens, spaces, and camelCase", () => {
+    expect(asWords("shipping.address")).toBe("Shipping address");
+    expect(asWords("max_retry-count.v2")).toBe("Max retry count v2");
+    expect(asWords("firstName")).toBe("First name");
+  });
+
+  test("AS12 askAttribution follows the 4-tier hierarchy and askRowTime switches at 7 days", () => {
+    expect(askAttribution({ source: "Billing Hook", flow: "approve", entry: "@acme/finance" })).toBe("Billing Hook");
+    expect(askAttribution({ flow: "approve_expense", entry: "@acme/finance" })).toBe("Approve expense");
+    expect(askAttribution({ flow: "main", entry: "@acme/expense-tracker" })).toBe("Expense tracker");
+    expect(askAttribution({ flow: "main" })).toBe("Main");
+
+    region("en-GB");
+    const base = { asked_at: at(11, 8, 30) };
+    // Within 7 days -> saidUntil ("Ends ...")
+    expect(askRowTime({ ...base, until: at(14, 15, 0) }, now)).toBe("Ends Monday at 15:00");
+    // Beyond 7 days -> falls back to saidWhen(asked_at)
+    expect(askRowTime({ ...base, until: at(20, 15, 0) }, now)).toBe("08:30");
+    // No until -> saidWhen(asked_at)
+    expect(askRowTime(base, now)).toBe("08:30");
   });
 });

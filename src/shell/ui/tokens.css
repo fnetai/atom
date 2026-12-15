@@ -26,6 +26,7 @@
   --on-accent: #ffffff;
   --accent-ink: #0058b8;
   --focus: #0071e3;
+  --control-off: #76767a;
   --danger: #c4261b;
   /* A banner: something said about the view, or something that failed */
   --notice: #e6f0fc;
@@ -68,6 +69,9 @@
   --radius-small: 0.5rem;
   --radius: 0.75rem;
   --radius-large: 1.25rem;
+  --radius-pill: 999rem;
+  --switch-width: 3.125rem;
+  --switch-height: 1.875rem;
   --hairline: 1px;
   --focus-ring: 0.1875rem;
 
@@ -101,6 +105,7 @@
     --on-accent: #ffffff;
     --accent-ink: #5aa9ff;
     --focus: #3d9bff;
+    --control-off: #6e6e73;
     --danger: #ff6b5e;
     --notice: #10253f;
     --notice-failure: #3a1715;

@@ -17,10 +17,11 @@ export interface WatchPayload {
   subtrees?: string[];
   roots?: boolean;
   apps?: boolean;
+  asks?: boolean;
 }
 
 export type LiveNotice =
-  | { kind: "changed"; atoms?: string[]; subtrees?: string[]; roots?: boolean; apps?: boolean }
+  | { kind: "changed"; atoms?: string[]; subtrees?: string[]; roots?: boolean; apps?: boolean; asks?: boolean }
   | { kind: "reset" };
 
 /** LV8: true when a visible tab has been disconnected past 30 seconds or stopped permanently (4400/4403/1009). */
@@ -34,11 +35,18 @@ const MAX_SUBTREES = 4;
 
 const coalescer = new Coalescer();
 const listeners = new Set<(notice: LiveNotice) => void>();
+const reconnectListeners = new Set<() => void>();
 
 /** Subscribes to incoming live invalidation notices (`changed` and `reset`). */
 export function onLiveNotice(listener: (notice: LiveNotice) => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
+}
+
+/** AS10, AS14: subscribes to reconnect `ready` frames so `/me/asks` refreshes even when `after` returns `ready`. */
+export function onLiveReconnect(listener: () => void): () => void {
+  reconnectListeners.add(listener);
+  return () => reconnectListeners.delete(listener);
 }
 
 /** Schedules a coalesced passive refresh for `key` (at most 1 in flight, >= 250 ms gap, LV6). */
@@ -93,17 +101,20 @@ export function computeWatch(): WatchPayload {
   if (trimmedSubtrees.length > 0) payload.subtrees = trimmedSubtrees;
   if (roots) payload.roots = true;
   if (apps) payload.apps = true;
+  if (me.value !== null) payload.asks = true;
   return payload;
 }
 
 function watchSignature(w: WatchPayload): string {
   const a = w.atoms ? [...w.atoms].sort().join(",") : "";
   const s = w.subtrees ? [...w.subtrees].sort().join(",") : "";
-  return `${a}|${s}|${w.roots ? 1 : 0}|${w.apps ? 1 : 0}`;
+  return `${a}|${s}|${w.roots ? 1 : 0}|${w.apps ? 1 : 0}|${w.asks ? 1 : 0}`;
 }
 
 let active = false;
 let gen = 0;
+let hasConnectedOnce = false;
+let awaitingReconnectAck = false;
 let currentWs: WebSocket | null = null;
 let firstFrameSent = false;
 let lastSentSig = "";
@@ -141,6 +152,7 @@ function closeSocket(code = 1000): void {
   currentWs = null;
   firstFrameSent = false;
   lastSentSig = "";
+  awaitingReconnectAck = hasConnectedOnce;
   if (ws !== null) {
     try {
       ws.close(code);
@@ -204,6 +216,7 @@ function connect(): void {
   currentWs = ws;
   firstFrameSent = false;
   lastSentSig = "";
+  awaitingReconnectAck = hasConnectedOnce;
 
   ws.onopen = () => {
     if (gen !== myGen || currentWs !== ws || !active) {
@@ -254,6 +267,10 @@ function connect(): void {
     }
     livePaused.value = false;
 
+    const wasReconnectAck = awaitingReconnectAck;
+    awaitingReconnectAck = false;
+    hasConnectedOnce = true;
+
     if (kind === "changed") {
       const notice: LiveNotice = {
         kind: "changed",
@@ -261,11 +278,21 @@ function connect(): void {
         ...(Array.isArray(msg.subtrees) ? { subtrees: msg.subtrees as string[] } : {}),
         ...(msg.roots === true ? { roots: true } : {}),
         ...(msg.apps === true ? { apps: true } : {}),
+        ...(msg.asks === true ? { asks: true } : {}),
       };
       for (const listener of [...listeners]) listener(notice);
+      // AS10, AS14: `runs` is never replayed in `after`, so reconnects catching up on non-ask changes also refresh `/me/asks`.
+      if (wasReconnectAck && msg.asks !== true) {
+        for (const listener of [...reconnectListeners]) listener();
+      }
     } else if (kind === "reset") {
       const notice: LiveNotice = { kind: "reset" };
       for (const listener of [...listeners]) listener(notice);
+    } else if (kind === "ready") {
+      // AS10, AS14: reconnects refresh `/me/asks` even on `ready` (never on subsequent watch-update `ready` frames).
+      if (wasReconnectAck) {
+        for (const listener of [...reconnectListeners]) listener();
+      }
     }
   };
 
@@ -402,6 +429,8 @@ export function startLive(remoteSignOut: () => void): void {
   if (active) return;
   gen++;
   active = true;
+  hasConnectedOnce = false;
+  awaitingReconnectAck = false;
   permanentStop = false;
   backoffIndex = 0;
   disconnectedAt = null;
@@ -440,6 +469,8 @@ export function startLive(remoteSignOut: () => void): void {
 export function stopLive(): void {
   gen++;
   active = false;
+  hasConnectedOnce = false;
+  awaitingReconnectAck = false;
   onRemoteSignOut = null;
   if (disposeWatchEffect !== null) {
     disposeWatchEffect();
@@ -483,7 +514,7 @@ export function retryLive(): void {
 /** Focuses the current view's title heading cleanly without jumping scroll (UX4, LV6, LV7). */
 export function focusViewTitle(): void {
   setTimeout(() => {
-    document.querySelector<HTMLElement>(".main .home-title, .main .top-bar-title")?.focus({ preventScroll: true });
+    document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main h1.top-bar-title")?.focus({ preventScroll: true });
   });
 }
 
