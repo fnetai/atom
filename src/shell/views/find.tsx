@@ -1,0 +1,372 @@
+// ⌘K (SC6, SC7 in the-shell-screens.md): one dialog over any view that finds places, apps and
+// atoms by their names. Arrow keys move through the list, Enter opens the chosen item, and Esc,
+// Cancel or a click outside closes the box and returns focus where it was. Nothing typed or found
+// is kept anywhere, also not in the browser.
+
+import type { ComponentChildren } from "preact";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { go } from "../address";
+import { api } from "../api";
+import { DIRECTORY, isFolder } from "../kinds";
+import { MY_ATOMS, nameOf, userDirectoriesId } from "../names";
+import { apps, chosenApp, closeFind, focusApp, me, type App } from "../state";
+import { AppIcon, AtomsIcon, Banner, Button, CloseIcon, Empty, FolderIcon, HomeIcon, IconButton, Row, SearchIcon, SitesIcon, Waiting } from "../ui/components";
+import { said } from "../words";
+import "./find.css";
+
+interface SearchAtom {
+  id: string;
+  name: string;
+  type: string;
+  path: string[];
+  names: string[];
+}
+
+interface FindItem {
+  key: string;
+  group: "places" | "apps" | "atoms";
+  title: string;
+  detail?: string;
+  kind?: "folder" | "document";
+  icon?: ComponentChildren;
+  open: () => void;
+}
+
+const LISTBOX_ID = "find-listbox";
+const DEBOUNCE_MS = 120;
+
+/** Case- and Turkish-i-aware local folding for instant matching of places and apps (SC9, SC7). */
+function foldLocal(text: string): string {
+  return text.normalize("NFC").replace(/[İIı]/g, "i").toLowerCase();
+}
+
+/** Display name of a search result atom via `nameOf` (UX9: never an id). */
+function atomTitle(atom: SearchAtom): string {
+  const parent_id = atom.path.length >= 2 ? atom.path[atom.path.length - 2]! : null;
+  return nameOf({ id: atom.id, name: atom.name, type: atom.type, parent_id });
+}
+
+/** Ancestor names above `atom` (SC7, UX9: one's own directory is "My Atoms", never an id). */
+function atomWay(atom: SearchAtom, userDirs: string | null): string {
+  const parts: string[] = [];
+  for (let i = 0; i < atom.path.length - 1; i++) {
+    const id = atom.path[i]!;
+    const raw = atom.names[i] ?? "";
+    if (me.value?.directory === id) {
+      parts.push(MY_ATOMS);
+    } else if (i === 1 && userDirs !== null && atom.path[0] === userDirs) {
+      parts.push(nameOf({ id, name: raw, type: DIRECTORY, parent_id: atom.path[0]! }, true));
+    } else {
+      parts.push(raw);
+    }
+  }
+  return parts.join(" › ");
+}
+
+export function Find() {
+  const [query, setQuery] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const [foundAtoms, setFoundAtoms] = useState<SearchAtom[]>([]);
+  const [more, setMore] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<{ text: string; retryable: boolean } | null>(null);
+  const [active, setActive] = useState(0);
+
+  const inputRef = useRef<HTMLInputElement>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const beforeRef = useRef<HTMLElement | null>(null);
+  const navigatedRef = useRef(false);
+
+  const dismiss = () => {
+    closeFind();
+  };
+
+  // Focus the input synchronously on mount; restore focus after unmount clears `inert` on `.shell` (SC6).
+  useLayoutEffect(() => {
+    beforeRef.current = document.activeElement as HTMLElement | null;
+    inputRef.current?.focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        dismiss();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      const before = beforeRef.current;
+      if (!navigatedRef.current && before !== null) {
+        setTimeout(() => {
+          if (!navigatedRef.current && before.isConnected) before.focus();
+        });
+      }
+    };
+  }, []);
+
+  // Ensure apps are loaded if the user opened ⌘K before visiting Home.
+  useEffect(() => {
+    if (apps.value !== null) return;
+    const who = me.value?.id ?? null;
+    let gone = false;
+    void api<{ apps: App[] }>("/api/v1/apps").then(listed => {
+      if (gone || me.value === null || me.value.id !== who) return;
+      if (listed.ok && listed.data) apps.value = listed.data.apps;
+    });
+    return () => {
+      gone = true;
+    };
+  }, []);
+
+  const trimmed = query.trim();
+
+  // SC7: search atoms via POST /api/v1/search after 120 ms rest, aborting any superseded request.
+  useEffect(() => {
+    if (trimmed === "") {
+      setFoundAtoms([]);
+      setMore(false);
+      setBusy(false);
+      setError(null);
+      return;
+    }
+    if (trimmed.length > 100 || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+      setFoundAtoms([]);
+      setMore(false);
+      setBusy(false);
+      setError({ text: said("input.invalid"), retryable: false });
+      return;
+    }
+    let gone = false;
+    let controller: AbortController | null = null;
+    const who = me.value?.id ?? null;
+    setBusy(true);
+    setError(null);
+    const delay = attempt > 0 ? 0 : DEBOUNCE_MS;
+    const timer = setTimeout(() => {
+      controller = new AbortController();
+      void api<{ atoms: SearchAtom[]; more: boolean }>("/api/v1/search", {
+        method: "POST",
+        body: { q: trimmed },
+        signal: controller.signal,
+      }).then(answer => {
+        if (gone || controller?.signal.aborted || answer.aborted || me.value === null || me.value.id !== who) return;
+        setBusy(false);
+        if (answer.ok && answer.data !== null) {
+          setFoundAtoms(answer.data.atoms);
+          setMore(answer.data.more);
+          setError(null);
+        } else {
+          setFoundAtoms([]);
+          setMore(false);
+          setError({ text: said((answer.data as { error?: string } | null)?.error), retryable: answer.status === 0 || answer.status >= 500 });
+        }
+      });
+    }, delay);
+    return () => {
+      gone = true;
+      clearTimeout(timer);
+      controller?.abort();
+    };
+  }, [trimmed, attempt]);
+
+  const folded = foldLocal(trimmed);
+  const myDir = me.value?.directory ?? null;
+  const knownApps = apps.value ?? [];
+  const userDirs = foundAtoms.some(atom => atom.path.length > 1) ? userDirectoriesId() : null;
+
+  // Build flat ordered list across Places, Apps, and Atoms directly in render so `nameOf` signals re-render when resolved.
+  const items: FindItem[] = [];
+  const placeEntries: Array<{ key: string; title: string; icon: ComponentChildren; open: () => void }> = [
+    {
+      key: "place:home",
+      title: "Home",
+      icon: <HomeIcon />,
+      open: () => {
+        chosenApp.value = null;
+        go({ place: "home" });
+      },
+    },
+    ...(myDir !== null ? [{ key: "place:mine", title: MY_ATOMS, icon: <FolderIcon plain />, open: () => go({ place: "atoms", id: myDir }) }] : []),
+    { key: "place:atoms", title: "Atoms", icon: <AtomsIcon />, open: () => go({ place: "atoms", id: null }) },
+    { key: "place:sites", title: "Sites", icon: <SitesIcon />, open: () => go({ place: "sites", id: null }) },
+  ];
+  for (const p of placeEntries) {
+    if (folded === "" || foldLocal(p.title).includes(folded)) {
+      items.push({ key: p.key, group: "places", title: p.title, icon: p.icon, open: p.open });
+    }
+  }
+  for (const app of knownApps) {
+    if (folded === "" || foldLocal(app.name).includes(folded)) {
+      items.push({
+        key: `app:${app.id}`,
+        group: "apps",
+        title: app.name,
+        detail: app.scope,
+        icon: app.icon ? <img class="find-app-icon" src={app.icon} alt="" /> : <AppIcon />,
+        open: () => {
+          focusApp(app.id);
+          go({ place: "home" }, {}, false);
+        },
+      });
+    }
+  }
+  if (trimmed !== "") {
+    for (const atom of foundAtoms) {
+      const folder = isFolder({ id: atom.id, name: atom.name, type: atom.type });
+      const way = atomWay(atom, userDirs);
+      const kindWord = folder ? "Folder" : "Document";
+      items.push({
+        key: `atom:${atom.id}`,
+        group: "atoms",
+        title: atomTitle(atom),
+        detail: way ? `${kindWord} · ${way}` : kindWord,
+        kind: folder ? "folder" : "document",
+        open: () => go({ place: "atoms", id: atom.id }),
+      });
+    }
+  }
+
+  // Reset selection to top match when the query or matched list changes (never clobbering an immediate ArrowDown on mount).
+  const firstKey = items[0]?.key ?? "";
+  const listSig = `${trimmed}\0${firstKey}\0${items.length}`;
+  const prevSig = useRef(listSig);
+  useLayoutEffect(() => {
+    if (prevSig.current !== listSig) {
+      prevSig.current = listSig;
+      setActive(0);
+    }
+  }, [listSig]);
+
+  const safeActive = items.length > 0 ? Math.min(active, items.length - 1) : -1;
+  const activeId = safeActive >= 0 ? `find-opt-${safeActive}` : undefined;
+
+  // Keep active option scrolled into view on arrow-key navigation.
+  useEffect(() => {
+    if (activeId === undefined) return;
+    const el = boxRef.current?.querySelector<HTMLElement>(`#${activeId}`);
+    el?.scrollIntoView({ block: "nearest" });
+  }, [activeId]);
+
+  const choose = (item: FindItem) => {
+    navigatedRef.current = true;
+    closeFind();
+    item.open();
+  };
+
+  const onInputKeyDown = (event: KeyboardEvent) => {
+    if (event.key === "ArrowDown") {
+      if (items.length === 0) return;
+      event.preventDefault();
+      setActive(current => (current + 1) % items.length);
+    } else if (event.key === "ArrowUp") {
+      if (items.length === 0) return;
+      event.preventDefault();
+      setActive(current => (current - 1 + items.length) % items.length);
+    } else if (event.key === "Enter") {
+      if (safeActive >= 0 && items[safeActive]) {
+        event.preventDefault();
+        choose(items[safeActive]!);
+      }
+    }
+  };
+
+  const groups: Array<{ id: "places" | "apps" | "atoms"; label: string; entries: Array<{ item: FindItem; index: number }> }> = [];
+  for (const [id, label] of [
+    ["places", "Places"],
+    ["apps", "Apps"],
+    ["atoms", "Atoms"],
+  ] as const) {
+    const entries = items.map((item, index) => ({ item, index })).filter(({ item }) => item.group === id);
+    if (entries.length > 0) groups.push({ id, label, entries });
+  }
+
+  return (
+    <div class="find-scrim" onClick={event => event.target === event.currentTarget && dismiss()}>
+      <div class="find-box" role="dialog" aria-modal="true" aria-label="Search" ref={boxRef}>
+        <div class="find-bar">
+          <div class="find-field">
+            <SearchIcon />
+            <input
+              ref={inputRef}
+              class="find-input"
+              type="search"
+              role="combobox"
+              list={undefined}
+              aria-autocomplete="list"
+              aria-expanded="true"
+              aria-controls={LISTBOX_ID}
+              aria-activedescendant={activeId}
+              aria-label="Search places, apps and atoms"
+              placeholder="Search Atom…"
+              maxLength={100}
+              autocomplete="off"
+              autocorrect="off"
+              autocapitalize="off"
+              spellcheck={false}
+              value={query}
+              onInput={event => {
+                setAttempt(0);
+                setQuery((event.target as HTMLInputElement).value);
+              }}
+              onKeyDown={onInputKeyDown}
+            />
+            {query !== "" ? (
+              <IconButton
+                label="Clear search"
+                onClick={() => {
+                  setAttempt(0);
+                  setQuery("");
+                  inputRef.current?.focus();
+                }}
+              >
+                <CloseIcon />
+              </IconButton>
+            ) : null}
+          </div>
+          <Button kind="quiet" onClick={dismiss}>
+            Cancel
+          </Button>
+        </div>
+        {error ? (
+          <Banner tone="failure" action={error.retryable ? { label: "Try again", onClick: () => setAttempt(n => n + 1) } : undefined}>
+            {error.text}
+          </Banner>
+        ) : null}
+        <div class="find-body">
+          <div id={LISTBOX_ID} role="listbox" aria-label="Search results" class="find-results">
+            {groups.map(group => (
+              <div key={group.id} class="find-group" role="group" aria-labelledby={`find-group-${group.id}`}>
+                <p id={`find-group-${group.id}`} class="find-group-label" role="presentation">
+                  {group.label}
+                </p>
+                <ul class="list" role="presentation">
+                  {group.entries.map(({ item, index }) => (
+                    <Row
+                      key={item.key}
+                      id={`find-opt-${index}`}
+                      option
+                      title={item.title}
+                      detail={item.detail}
+                      kind={item.kind}
+                      icon={item.icon}
+                      state={index === safeActive ? "focus" : undefined}
+                      onClick={() => choose(item)}
+                    />
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+          {busy ? <Waiting label="Searching" /> : null}
+          {!busy && !error && trimmed !== "" && items.length === 0 ? <Empty>{`Nothing matches “${trimmed}”.`}</Empty> : null}
+        </div>
+        {!busy && trimmed === "" ? <p class="find-hint">Type a name to search your atoms.</p> : null}
+        {!busy && more ? (
+          <p class="find-hint" role="status">
+            More matches exist — type a longer name to narrow it down.
+          </p>
+        ) : null}
+      </div>
+    </div>
+  );
+}

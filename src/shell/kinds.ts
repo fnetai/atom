@@ -9,7 +9,7 @@ export const SEED_ROOTS = ["userdirs", "system", "gateway", "registry", "trigger
 /** The type of a user's directory, and of the folder of the directories. */
 export const DIRECTORY = "atom.user.directory";
 
-const FOLDERS = new Set(["atom.folder", DIRECTORY]);
+const FOLDERS = new Set(["atom.folder", DIRECTORY, "gateway", "registry", "triggers"]);
 
 /** Whether the shell draws `atom` as a folder: a list, with a chevron, a column of its own. */
 export function isFolder(atom: AtomSeen): boolean {

@@ -1,6 +1,6 @@
 // UX1: on a phone, the place of who signed in: their name, and the way out.
 
-import { me } from "../state";
+import { me, openFind } from "../state";
 import { signOut } from "../session";
 import { Avatar, Button, TopBar } from "../ui/components";
 import "./you.css";
@@ -8,7 +8,7 @@ import "./you.css";
 export function You() {
   return (
     <>
-      <TopBar title="You" />
+      <TopBar title="You" search={openFind} />
       <div class="you">
         <Avatar name={me.value?.name} />
         <p class="you-name">{me.value?.name}</p>

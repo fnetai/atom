@@ -3,7 +3,7 @@
 
 import { useEffect, useRef } from "preact/hooks";
 import { closeStep } from "../address";
-import type { Opened } from "../state";
+import { openFind, type Opened } from "../state";
 import { TopBar } from "../ui/components";
 import "./app-view.css";
 
@@ -35,6 +35,7 @@ export function AppView({ opened: open }: { opened: Opened }) {
           </span>
         }
         back={{ label: atom.name, onClick: closeStep }}
+        search={openFind}
       />
       <p class="band-note">{`${app.scope} ${app.version} · in “${atom.name}” · Atom never asks you to sign in inside an app`}</p>
       <iframe ref={iframe} class="app-frame" sandbox="allow-scripts allow-downloads" title={`${app.name}: ${atom.name}`} referrerpolicy="no-referrer" />

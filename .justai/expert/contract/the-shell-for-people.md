@@ -58,13 +58,13 @@ desk. What worries most in such a face is that it slides, step by step, into a d
 for the program rather than for the person: small text that needs a magnifier on a phone,
 controls that need a mouse, ids and type names where a person looks for a word. These rules
 hold every view of the shell, now and later, to people. They are built, on Preact, with the
-shell's addresses and Sites (`the-shell-screens.md`); ⌘K, to come, is held to them too.
+shell's addresses, Sites and ⌘K (`the-shell-screens.md`).
 
 ```text
 a phone (390 × 844)                    a wide screen (1280 × 800)
 ┌──────────────────────┐               ┌──────────┬─────────────────────────────────┐
-│ ‹ Work          ⌘K   │               │ Atom     │ Atoms › Work › 2026        ⌘K   │
-├──────────────────────┤               │          ├──────────┬──────────┬───────────┤
+│ ‹ Work          🔍   │               │ Atom     │ Atoms › Work › 2026             │
+├──────────────────────┤               │ Search⌘K ├──────────┬──────────┬───────────┤
 │ 📁 2026            › │               │ Home     │ Notes    │ 2026   › │ Quarterly │
 │ 📄 Quarterly Report  │               │ Atoms    │ Projects›│          │ Report    │
 │ 📄 Işık Ölçümleri    │               │ Sites    │          │          │ draft · 4 │
@@ -143,7 +143,7 @@ program, `bun run build` gives the same with no option. The program is built wit
 whitespace and syntax minified, not with `--production`, which would rename the server's
 functions in its traces. Chrome is on GitHub's
 Linux and macOS runners, so UX8's check runs in CI. As measured: the page, script and
-stylesheet about 79 KB (the script about 21 KB compressed), Preact and its signals about 8.5 KB of it.
+stylesheet about 95 KB (the script about 25 KB compressed), Preact and its signals about 8.5 KB of it.
 
 ## Where it is tested
 
@@ -157,12 +157,12 @@ stylesheet about 79 KB (the script about 21 KB compressed), Preact and its signa
 | UX6 | `shell-design.test.ts`: a sentence of the shell's for every failure of the contract, none only its name. Not in a test: no id shown where a thing has a name (the views show names; the shell has no label of a type yet) |
 | UX7 | `shell-design.test.ts`: no colour and no length in pixels in a view's files or the components', only in `ui/tokens.css` |
 | UX8 | `shell-people.test.ts`, in CI on Linux and macOS (the Chrome of the runner; it fails there without one), at three sizes, the light and the dark; the pictures written to `shell-pictures/`, not kept in the repository |
-| UX9 | `src/server/shell-places.test.ts`, in Chrome: an administrator's first level, My Atoms, a root made by a person, then System with the seed's five roots in the order the roots are answered, three of them not marked `system`; a user with My Atoms alone shown it at `/atoms`, titled so, with no way back, its own address written as `/atoms` gone to and from a link; one with a shared root shown both and no System; one with nothing told so; the crumbs and the page's title from My Atoms; under System, another's directory by its user's name, a removed user's "Removed user", and "Someone else" to one who may not get `users`; an `atom.user.directory` made elsewhere "Untitled folder"; no id of the test's in what the view says; a user who may not get `user.directories` opening an atom in their own directory from a link, drawn from My Atoms, its way back called My Atoms and going to `/atoms`; a root listed and not got (the registry, to one who may only list it) in the middle group. `shell-addresses.test.ts`: the way of an atom in one's own directory from My Atoms. Not in a test: a search's way shown as My Atoms (⌘K is not built; `search.test.ts` holds the names from the directory) |
+| UX9 | `src/server/shell-places.test.ts`, in Chrome: an administrator's first level, My Atoms, a root made by a person, then System with the seed's five roots in the order the roots are answered, three of them not marked `system`; a user with My Atoms alone shown it at `/atoms`, titled so, with no way back, its own address written as `/atoms` gone to and from a link; one with a shared root shown both and no System; one with nothing told so; the crumbs and the page's title from My Atoms; under System, another's directory by its user's name, a removed user's "Removed user", and "Someone else" to one who may not get `users`; an `atom.user.directory` made elsewhere "Untitled folder"; no id of the test's in what the view says; a user who may not get `user.directories` opening an atom in their own directory from a link, drawn from My Atoms, its way back called My Atoms and going to `/atoms`; a root listed and not got (the registry, to one who may only list it) in the middle group. `shell-addresses.test.ts`: the way of an atom in one's own directory from My Atoms. `shell-find.test.ts`: a search's way shown from My Atoms, and another user's directory by its user's name |
 | UX10 | `shell-places.test.ts`, with the store's clock and the browser's set: atoms changed at 08:00 today, at 23:00 and 04:00 the day before, four and seven days before, last year and tomorrow, each said as the browser's `Intl` says it; a folder's row with no time, a chevron and the folder's sign, a document's with a time and none; the folder's sign and a chevron on the five roots of the seed and on atoms of a type ending in `.folder` (`types`, `rbac`); a row of an atom listed and not got with its sign and no second line; the rows of one list of one height; the inspector's Kind, "Document", its time as the row's, a list of plain values joined and an object by its size, and the type last as "Type"; a folder's inspector, "Folder" and no time; no type above the fields |
 | UX11 | `shell-places.test.ts`: an empty folder saying so in a column of its own and on a phone; My Atoms empty saying its own words; a document with nothing below it shown by its inspector with no column; a document with atoms below it shown by its list, on a phone and in a column; on a phone, an empty folder's ⓘ a step that back closes |
 
 The views: signed out, Home, Atoms, an atom (the `system` folder: its children, and on a wide
-screen its inspector), Sites, an open site (`hello.localhost`), and on a phone, You.
+screen its inspector), Sites, an open site (`hello.localhost`), ⌘K, and on a phone, You.
 
 ## How it was first planned to be tested
 

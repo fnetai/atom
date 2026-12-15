@@ -1,0 +1,435 @@
+// SC6, SC7 (the-shell-screens.md): ⌘K / Ctrl+K opens one dialog over any view (and via the
+// search button on the side, on a phone's top bar, and on an app's band), finds places and apps
+// at once and atoms via POST /api/v1/search after 120 ms (one search in flight, previous
+// aborted), shows My Atoms and user names (never ids or raw types), opens on Enter or click,
+// restores focus on Esc/Cancel/scrim click, and keeps nothing anywhere.
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import type { Id } from "../../contract/model";
+import type { Asker } from "./asker";
+import { archive } from "./registry/files/testing";
+import type { Log } from "./serve";
+import { readSettings } from "./settings";
+import { askerOf } from "./signin/who";
+import { start, type Started } from "./start";
+import { chromeOf, openChrome, type Page } from "./testing/chrome";
+import { SAID } from "../shell/words";
+
+const chrome = chromeOf();
+if (chrome === null && process.env.CI) throw new Error("SC6: CI has no Chrome to check ⌘K with");
+const log: Log = { info: () => {}, error: () => {} };
+const ENTRY = "dist/app/esm/index.js";
+const MODULE = "export function createApp({ container }) { return { run(props) { container.textContent = props.atom.id; return { dispose() {} }; } }; }\n";
+
+let atom: Started | undefined;
+let page: Page | undefined;
+let origin: string;
+const ids: Record<string, Id> = {};
+
+const tested = (req: Request): Asker => {
+  if (req.headers.get("authorization") !== null) return askerOf(atom!.gate, req);
+  const as = req.headers.get("x-test-as");
+  if (as !== null) return { user: as, how: "token" };
+  const cookie = req.headers.get("cookie") ?? "";
+  if (cookie.includes("as=guest")) return { user: atom!.kernel.byUrn("user/guest")!.id, how: "guest" };
+  if (cookie.includes("as=homeless")) return { user: ids.homeless!, how: "session", session: "h-session" };
+  return { user: atom!.kernel.byUrn("user/root")!.id, how: "session", session: "a-session" };
+};
+
+async function ask(method: string, path: string, body?: unknown, as = atom!.kernel.byUrn("user/root")!.id): Promise<{ status: number; body: any }> {
+  const raw = body instanceof Uint8Array;
+  const headers: Record<string, string> = { host: `localhost:${atom!.port}`, "x-test-as": as };
+  if (body !== undefined && !raw) headers["content-type"] = "application/json";
+  const answer = await fetch(`http://127.0.0.1:${atom!.port}${path}`, { method, headers, body: body === undefined ? undefined : raw ? (body as never) : JSON.stringify(body) });
+  const text = await answer.text();
+  return { status: answer.status, body: text === "" ? null : JSON.parse(text) };
+}
+
+const as = (who: "guest" | "homeless" | "root") =>
+  page!.evaluate(who === "root" ? `document.cookie = "as=; max-age=0; path=/"` : `document.cookie = "as=${who}; path=/"`);
+
+/** Types text into the active ⌘K combobox input (triggering Preact's onInput). */
+const typeInFind = (text: string) =>
+  page!.evaluate(`(() => {
+    const input = document.querySelector(".find-input");
+    if (!input) throw new Error("no .find-input");
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    set.call(input, ${JSON.stringify(text)});
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+
+/** Dispatches a keydown event on the target (window or activeElement). */
+const key = (k: string, opts: { metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean } = {}, onWindow = false) =>
+  page!.evaluate(`(${onWindow ? "window" : "(document.activeElement || window)"}).dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(k)}, metaKey: ${Boolean(opts.metaKey)}, ctrlKey: ${Boolean(opts.ctrlKey)}, shiftKey: ${Boolean(opts.shiftKey)}, bubbles: true, cancelable: true }))`);
+
+beforeAll(async () => {
+  if (chrome === null) return;
+  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log, { askedBy: tested, askedOnHost: tested });
+  origin = `http://localhost:${atom.port}`;
+  const kernel = atom.kernel;
+  const rootId = kernel.byUrn("user/root")!.id;
+  const mine = kernel.child(kernel.byUrn("userdirs")!.id, rootId)!.id;
+  ids.mine = mine;
+
+  kernel.transaction(() => {
+    ids.work = kernel.create({ parent_id: mine, doc: { name: "Work", type: "atom.folder" } }).id;
+    ids.report = kernel.create({ parent_id: ids.work, doc: { name: "Quarterly Report", type: "atom" } }).id;
+    ids.turkish = kernel.create({ parent_id: ids.work, doc: { name: "Işık Ölçümleri", type: "atom" } }).id;
+    // User with no directory (to prove `My Atoms` is omitted when `directory` is null).
+    ids.homeless = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: "homeless@atom.test", type: "atom.user" } }).id;
+    // Another user and their directory with a note inside (to prove no user id ever appears in search paths).
+    ids.otherUser = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: "ada@atom.test", type: "atom.user" } }).id;
+    ids.otherDir = kernel.create({ parent_id: kernel.byUrn("userdirs")!.id, doc: { name: ids.otherUser, type: "atom.user.directory" } }).id;
+    ids.otherNote = kernel.create({ parent_id: ids.otherDir, doc: { name: "Ada Roadmap", type: "atom" } }).id;
+    // 25 similarly named atoms to trigger `more: true` (default search limit is 20).
+    for (let i = 1; i <= 25; i++) {
+      kernel.create({ parent_id: ids.work, doc: { name: `bulk-match-${String(i).padStart(2, "0")}`, type: "atom" } });
+    }
+  }, rootId);
+
+  // Publish and allow an app (`viewer`) that opens folders.
+  const sent = archive([{ path: `package/${ENTRY}`, content: MODULE }]);
+  expect((await ask("PUT", `/api/v1/registry/@sc7/viewer/files/${sent.digest}`, sent.bytes)).status).toBeLessThan(202);
+  expect((await ask("PUT", "/api/v1/registry/@sc7/viewer/1.0.0", { kind: "fnet.flow", doc: { app: { entry: ENTRY, opens: ["atom.folder"], asks: ["atom.get"] } }, files: { build: sent.digest } })).status).toBe(201);
+  expect((await ask("PUT", "/api/v1/registry/@sc7/viewer/1.0.0/app", { app: true, opens: ["atom.folder"], grants: ["atom.get"] })).status).toBe(200);
+
+  page = await openChrome(chrome);
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await page.go(origin);
+}, 30_000);
+
+afterAll(async () => {
+  try {
+    await page?.close();
+  } finally {
+    await atom?.stop();
+  }
+});
+
+describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
+  test("SC6 opens via platform shortcut from any view (not signed out, not Shift+mod), side button, phone top bar (all views) and app band over open frame; ARIA combobox/listbox; Esc, Cancel and scrim click close and restore focus", async () => {
+    const isMac = await page!.evaluate<boolean>(`/Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)`);
+    const mod = isMac ? { metaKey: true } : { ctrlKey: true };
+    const wrongMod = isMac ? { ctrlKey: true } : { metaKey: true };
+
+    // Does not open when signed out.
+    await as("guest");
+    await page!.go(origin);
+    expect(await page!.until(`document.querySelector(".sign-in")`)).toBe(true);
+    await key("k", mod, true);
+    await Bun.sleep(50);
+    expect(await page!.evaluate<boolean>(`!document.querySelector(".find-box")`)).toBe(true);
+
+    await as("root");
+    await page!.go(origin);
+    expect(await page!.until(`document.querySelector(".home") && document.querySelector(".side-search")`)).toBe(true);
+
+    // Focus a specific button before opening via shortcut so we can verify focus restoration on Esc.
+    await page!.evaluate(`document.querySelector(".side-place")?.focus()`);
+    // Wrong modifier and Shift+modifier do NOT open the box.
+    await key("k", wrongMod, true);
+    await key("k", { ...mod, shiftKey: true }, true);
+    await Bun.sleep(50);
+    expect(await page!.evaluate<boolean>(`!document.querySelector(".find-box")`)).toBe(true);
+
+    // Platform shortcut opens the box.
+    await key("k", mod, true);
+    expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
+
+    // ARIA combobox + listbox + options structure (and background shell marked inert).
+    const aria = await page!.evaluate<{
+      dialogRole: string | null;
+      modal: string | null;
+      inputRole: string | null;
+      autocomplete: string | null;
+      expanded: string | null;
+      controls: string | null;
+      activeId: string | null;
+      listboxRole: string | null;
+      optionCount: number;
+      firstSelected: string | null;
+      secondSelected: string | null;
+      focused: boolean;
+      shellInert: boolean;
+    }>(`(() => {
+      const box = document.querySelector(".find-box");
+      const input = document.querySelector(".find-input");
+      const list = document.querySelector("#find-listbox");
+      const opts = list?.querySelectorAll('[role="option"]') ?? [];
+      return {
+        dialogRole: box?.getAttribute("role") ?? null,
+        modal: box?.getAttribute("aria-modal") ?? null,
+        inputRole: input?.getAttribute("role") ?? null,
+        autocomplete: input?.getAttribute("aria-autocomplete") ?? null,
+        expanded: input?.getAttribute("aria-expanded") ?? null,
+        controls: input?.getAttribute("aria-controls") ?? null,
+        activeId: input?.getAttribute("aria-activedescendant") ?? null,
+        listboxRole: list?.getAttribute("role") ?? null,
+        optionCount: opts.length,
+        firstSelected: opts[0]?.getAttribute("aria-selected") ?? null,
+        secondSelected: opts[1]?.getAttribute("aria-selected") ?? null,
+        focused: document.activeElement === input,
+        shellInert: Boolean(document.querySelector(".shell")?.hasAttribute("inert")),
+      };
+    })()`);
+    expect(aria).toEqual({
+      dialogRole: "dialog",
+      modal: "true",
+      inputRole: "combobox",
+      autocomplete: "list",
+      expanded: "true",
+      controls: "find-listbox",
+      activeId: "find-opt-0",
+      listboxRole: "listbox",
+      optionCount: 5, // Home, My Atoms, Atoms, Sites + viewer app
+      firstSelected: "true",
+      secondSelected: "false",
+      focused: true,
+      shellInert: true,
+    });
+
+    // Clicking INSIDE `.find-box` does NOT close it.
+    await page!.evaluate(`document.querySelector(".find-box").dispatchEvent(new MouseEvent("click", { bubbles: true }))`);
+    await Bun.sleep(30);
+    expect(await page!.evaluate<boolean>(`!!document.querySelector(".find-box")`)).toBe(true);
+
+    // Escape closes and restores focus to the sidebar button.
+    await key("Escape");
+    expect(await page!.until(`!document.querySelector(".find-box") && document.activeElement?.classList.contains("side-place")`)).toBe(true);
+
+    // Shortcut also works from Atoms and Sites.
+    await page!.go(`${origin}/sites`);
+    expect(await page!.until(`document.querySelector(".sites-columns")`)).toBe(true);
+    await key("k", mod, true);
+    expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
+    await key("Escape");
+    expect(await page!.until(`!document.querySelector(".find-box")`)).toBe(true);
+
+    // Side button opens the box; clicking the scrim closes it and restores focus to the side button.
+    await page!.evaluate(`(() => { const b = document.querySelector(".side-search"); b.focus(); b.click(); })()`);
+    expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
+    await page!.evaluate(`document.querySelector(".find-scrim").dispatchEvent(new MouseEvent("click", { bubbles: true }))`);
+    expect(await page!.until(`!document.querySelector(".find-box") && document.activeElement?.classList.contains("side-search")`)).toBe(true);
+
+    // On an app's band (AppView): search button opens the box over the open app frame.
+    await page!.go(`${origin}/atoms/${ids.work}`);
+    expect(await page!.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Open in viewer")`)).toBe(true);
+    expect(await page!.press("Open in viewer")).toBe(true);
+    await page!.until(`document.querySelector(".app-view") || document.querySelector(".consent-actions")`);
+    if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-actions")`)) expect(await page!.press("Allow")).toBe(true);
+    expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`(() => { const b = document.querySelector('.app-view button[aria-label="Search"]'); if (!b) return false; b.click(); return true; })()`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".find-box") && document.querySelector(".app-view")`)).toBe(true);
+    await key("Escape");
+    expect(await page!.until(`!document.querySelector(".find-box") && document.querySelector(".app-view")`)).toBe(true);
+
+    // On a phone: search button in the top bar works on Home, Atoms, Sites, and You.
+    await page!.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    try {
+      for (const path of ["/", "/atoms", "/sites", "/you"]) {
+        await page!.go(`${origin}${path}`);
+        expect(await page!.until(`document.querySelector('.top-bar button[aria-label="Search"]')`)).toBe(true);
+        await page!.evaluate(`document.querySelector('.top-bar button[aria-label="Search"]').click()`);
+        expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
+        await page!.press("Cancel");
+        expect(await page!.until(`!document.querySelector(".find-box")`)).toBe(true);
+      }
+    } finally {
+      await page!.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    }
+  }, 30_000);
+
+  test("SC7 finds places and apps at once (substring too), atoms after 120 ms debounce with abort of superseded searches, shows Folder/Document kind icons and My Atoms / user names, opens on Enter or click, retries offline, and keeps nothing", async () => {
+    // A user with no directory does not see `My Atoms` in Places.
+    await as("homeless");
+    await page!.go(origin);
+    expect(await page!.until(`document.querySelector(".side-search")`)).toBe(true);
+    await page!.evaluate(`document.querySelector(".side-search").click()`);
+    expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
+    const homelessPlaces = await page!.evaluate<string[]>(`[...document.querySelectorAll('[role="option"] .row-title')].map(e => e.textContent.trim())`);
+    expect(homelessPlaces).not.toContain("My Atoms");
+    expect(homelessPlaces).toContain("Home");
+    await key("Escape");
+
+    await as("root");
+    await page!.go(origin);
+    expect(await page!.until(`document.querySelector(".side-search") && document.querySelector(".app")`)).toBe(true);
+
+    // Instrument fetch on the page to verify 120 ms debounce and abort of in-flight search requests.
+    await page!.evaluate(`(() => {
+      window.__searches = [];
+      const real = window.fetch.bind(window);
+      window.fetch = (url, init) => {
+        if (typeof url === "string" && url === "/api/v1/search") {
+          const entry = { body: JSON.parse(init.body), aborted: false, at: performance.now() };
+          window.__searches.push(entry);
+          init.signal?.addEventListener("abort", () => { entry.aborted = true; });
+          if (window.__delayNextSearch) {
+            const ms = window.__delayNextSearch;
+            window.__delayNextSearch = 0;
+            return new Promise((resolve, reject) => {
+              const timer = setTimeout(() => real(url, init).then(resolve, reject), ms);
+              init.signal?.addEventListener("abort", () => { clearTimeout(timer); reject(new DOMException("Aborted", "AbortError")); });
+            });
+          }
+        }
+        return real(url, init);
+      };
+    })()`);
+
+    // Open Find and test instant substring matching for Places ("tom") and Apps ("iew") before 120 ms (0 search requests).
+    await page!.evaluate(`document.querySelector(".side-search").click()`);
+    expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
+    await typeInFind("tom");
+    expect(await page!.evaluate<string[]>(`[...document.querySelectorAll('[role="option"] .row-title')].map(e => e.textContent.trim())`)).toEqual(["My Atoms", "Atoms"]);
+    expect(await page!.evaluate<number>(`window.__searches.length`)).toBe(0);
+
+    // Clear button clears the query immediately.
+    await page!.evaluate(`document.querySelector('button[aria-label="Clear search"]').click()`);
+    expect(await page!.evaluate<string>(`document.querySelector(".find-input").value`)).toBe("");
+
+    await typeInFind("iew");
+    expect(await page!.evaluate<string[]>(`[...document.querySelectorAll('[role="option"] .row-title')].map(e => e.textContent.trim())`)).toEqual(["viewer"]);
+    expect(await page!.evaluate<number>(`window.__searches.length`)).toBe(0);
+
+    // Rapid typing within 120 ms: still 0 requests at 70 ms, then exactly one request after 120 ms for the final text.
+    const startedAt = await page!.evaluate<number>(`performance.now()`);
+    await typeInFind("q");
+    await Bun.sleep(40);
+    await typeInFind("qu");
+    await Bun.sleep(40);
+    const typedAt = await page!.evaluate<number>(`performance.now()`);
+    await typeInFind("quart");
+    await Bun.sleep(70);
+    expect(await page!.evaluate<number>(`window.__searches.length`)).toBe(0);
+    expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "Quarterly Report")`)).toBe(true);
+    const searches = await page!.evaluate<Array<{ body: { q: string }; aborted: boolean; at: number }>>(`window.__searches`);
+    expect(searches.length).toBe(1);
+    expect(searches[0]!.body.q).toBe("quart");
+    expect(searches[0]!.at - typedAt).toBeGreaterThanOrEqual(105);
+    expect(searches[0]!.at - startedAt).toBeLessThan(1000);
+
+    // Document atom result shows kind icon (`svg.icon.kind`), kind word (`Document`), and way starting at `My Atoms` — never raw type or user id.
+    const reportRow = await page!.evaluate<{ detail: string; hasKindIcon: boolean }>(`(() => {
+      const opt = document.querySelector('[role="option"]');
+      return {
+        detail: opt?.querySelector(".row-detail")?.textContent?.trim() ?? "",
+        hasKindIcon: Boolean(opt?.querySelector("svg.icon.kind")),
+      };
+    })()`);
+    expect(reportRow).toEqual({ detail: "Document · My Atoms › Work", hasKindIcon: true });
+    expect(reportRow.detail).not.toContain(ids.mine!);
+    expect(reportRow.detail).not.toContain("atom.folder");
+
+    // Folder atom result (`Work`) AND singleton seed root (`gateway`) show Folder kind icon and `Folder` word.
+    await typeInFind("Work");
+    expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "Work")`)).toBe(true);
+    const workRow = await page!.evaluate<{ detail: string; hasKindIcon: boolean }>(`(() => {
+      const opt = [...document.querySelectorAll('[role="option"]')].find(e => e.querySelector(".row-title")?.textContent?.trim() === "Work");
+      return { detail: opt?.querySelector(".row-detail")?.textContent?.trim() ?? "", hasKindIcon: Boolean(opt?.querySelector("svg.icon.kind")) };
+    })()`);
+    expect(workRow).toEqual({ detail: "Folder · My Atoms", hasKindIcon: true });
+
+    await typeInFind("gateway");
+    expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "gateway")`)).toBe(true);
+    const gwDetail = await page!.evaluate<string>(`[...document.querySelectorAll('[role="option"]')].find(e => e.querySelector(".row-title")?.textContent?.trim() === "gateway")?.querySelector(".row-detail")?.textContent?.trim() ?? ""`);
+    expect(gwDetail).toBe("Folder");
+
+    // In-flight search is aborted when a newer query is typed (and Turkish i folding finds `Işık Ölçümleri` via `işık`).
+    const beforeAbortCount = await page!.evaluate<number>(`window.__searches.length`);
+    await page!.evaluate(`window.__delayNextSearch = 600`);
+    await typeInFind("Report");
+    expect(await page!.until(`window.__searches.length === ${beforeAbortCount + 1}`)).toBe(true);
+    await typeInFind("işık");
+    expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "Işık Ölçümleri")`)).toBe(true);
+    const afterAbort = await page!.evaluate<Array<{ body: { q: string }; aborted: boolean }>>(`window.__searches`);
+    expect(afterAbort[beforeAbortCount]!.body.q).toBe("Report");
+    expect(afterAbort[beforeAbortCount]!.aborted).toBe(true);
+    expect(afterAbort[beforeAbortCount + 1]!.body.q).toBe("işık");
+
+    // Another user's directory in search results resolves to their user name (never their user id).
+    await typeInFind("Ada Roadmap");
+    expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-detail')].some(e => e.textContent.includes("ada@atom.test"))`)).toBe(true);
+    const adaDetail = await page!.evaluate<string>(`document.querySelector('[role="option"] .row-detail')?.textContent?.trim() ?? ""`);
+    expect(adaDetail).toContain("ada@atom.test");
+    expect(adaDetail).not.toContain(ids.otherUser!);
+
+    // `more: true` shows the footer hint to type a longer name (outside the listbox).
+    await typeInFind("bulk-match-");
+    expect(await page!.until(`document.querySelector(".find-hint")?.textContent?.includes("longer name")`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`!document.querySelector("#find-listbox .find-hint")`)).toBe(true);
+
+    // Enter opens the atom (`/atoms/<id>`).
+    await typeInFind("Quarterly");
+    expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "Quarterly Report")`)).toBe(true);
+    await key("Enter");
+    expect(await page!.until(`!document.querySelector(".find-box") && location.pathname === "/atoms/${ids.report}"`)).toBe(true);
+
+    // Enter on `My Atoms` opens the user's own directory.
+    await page!.evaluate(`document.querySelector(".side-search").click()`);
+    expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
+    // SC7: nothing was kept from the previous search.
+    expect(await page!.evaluate<string>(`document.querySelector(".find-input").value`)).toBe("");
+    await key("ArrowDown"); // 1 = My Atoms
+    await key("Enter");
+    expect(await page!.until(`!document.querySelector(".find-box") && location.pathname === "/atoms/${ids.mine}"`)).toBe(true);
+
+    // Enter on an app opens Home with that app focused and highlighted; selecting the same app again while already on Home refocuses it.
+    await page!.evaluate(`document.querySelector(".side-search").click()`);
+    expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
+    await typeInFind("viewer");
+    expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "viewer")`)).toBe(true);
+    await key("Enter");
+    expect(await page!.until(`!document.querySelector(".find-box") && location.pathname === "/" && document.querySelector(".app.chosen")?.textContent?.trim() === "viewer"`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`document.activeElement?.classList.contains("chosen") ?? false`)).toBe(true);
+
+    // Repeat selection of the same app while already on Home still focuses it.
+    await page!.evaluate(`document.querySelector(".side-search").click()`);
+    expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
+    await typeInFind("viewer");
+    expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "viewer")`)).toBe(true);
+    await key("Enter");
+    expect(await page!.until(`!document.querySelector(".find-box") && document.activeElement?.classList.contains("chosen")`)).toBe(true);
+
+    // ArrowDown / ArrowUp navigation and Enter on a place (`Sites`), plus mouse click on an option (`Home`).
+    await page!.evaluate(`document.querySelector(".side-search").click()`);
+    expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
+    await key("ArrowDown"); // 1 My Atoms
+    await key("ArrowDown"); // 2 Atoms
+    await key("ArrowDown"); // 3 Sites
+    expect(await page!.evaluate<string>(`document.querySelector(".find-input").getAttribute("aria-activedescendant")`)).toBe("find-opt-3");
+    await key("ArrowDown"); // 4 viewer
+    await key("ArrowUp"); // back to 3 Sites
+    expect(await page!.evaluate<string>(`document.querySelector(".find-input").getAttribute("aria-activedescendant")`)).toBe("find-opt-3");
+    await key("Enter");
+    expect(await page!.until(`!document.querySelector(".find-box") && location.pathname === "/sites"`)).toBe(true);
+
+    // Clicking an option opens it directly.
+    await page!.evaluate(`document.querySelector(".side-search").click()`);
+    expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
+    await page!.evaluate(`document.querySelector("#find-opt-0").click()`);
+    expect(await page!.until(`!document.querySelector(".find-box") && location.pathname === "/"`)).toBe(true);
+
+    // SC7: nothing kept in browser storage or URL.
+    expect(await page!.evaluate<{ local: number; session: number; search: string }>(`({ local: localStorage.length, session: sessionStorage.length, search: location.search })`)).toEqual({
+      local: 0,
+      session: 0,
+      search: "",
+    });
+
+    // Offline search shows failure banner once with Try again while still matching local places; Try again recovers online.
+    await page!.send("Network.enable");
+    await page!.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    try {
+      await page!.evaluate(`document.querySelector(".side-search").click()`);
+      expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
+      await typeInFind("Quarterly");
+      expect(await page!.until(`document.querySelector(".find-box .banner.failure .banner-text")?.textContent === ${JSON.stringify(SAID["network.failed"])}`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`!!document.querySelector(".find-box .banner-action")`)).toBe(true);
+    } finally {
+      await page!.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    }
+    expect(await page!.press("Try again")).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "Quarterly Report") && !document.querySelector(".find-box .banner")`)).toBe(true);
+  }, 30_000);
+});

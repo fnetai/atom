@@ -56,6 +56,28 @@ export const scrollTo = signal<number | null>(null);
 export const opened = signal<Opened | null>(null);
 /** A consent the shell asks for, in a sheet (SH13). */
 export const asking = signal<{ app: App; atom: AtomSeen; parent: AtomSeen | undefined } | null>(null);
+/** The apps available to who signed in (SH7, SC7): shared by Home and ⌘K. */
+export const apps = signal<App[] | null>(null);
+/** Whether the ⌘K search box is open (SC6). */
+export const finding = signal(false);
+/** An app chosen in ⌘K to focus on Home (SC7), with a sequence so repeat choices refocus it. */
+export const chosenApp = signal<{ id: string; seq: number } | null>(null);
+let chosenSeq = 0;
+
+/** Marks an app to be focused on Home (SC7). */
+export function focusApp(id: string): void {
+  chosenApp.value = { id, seq: ++chosenSeq };
+}
+
+/** Opens the ⌘K search box where someone is signed in and no consent sheet is up (SC6). */
+export function openFind(): void {
+  if (me.value !== null && asking.value === null) finding.value = true;
+}
+
+/** Closes the ⌘K search box (SC6). */
+export function closeFind(): void {
+  finding.value = false;
+}
 
 /** Forgets all of who was signed in: nothing of one user is drawn for the next in the same tab. */
 export function forget(): void {
@@ -66,6 +88,9 @@ export function forget(): void {
   inspecting.value = false;
   opened.value = null;
   asking.value = null;
+  apps.value = null;
+  finding.value = false;
+  chosenApp.value = null;
   seeking.value = false;
   notice.value = null;
   scrollTo.value = null;

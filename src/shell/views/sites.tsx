@@ -6,9 +6,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { again, go, up } from "../address";
 import { api } from "../api";
-import { notice, scrollTo, seeking, site, type AtomSeen } from "../state";
+import { notice, openFind, scrollTo, seeking, site, type AtomSeen } from "../state";
 import { AlertIcon, Banner, Button, Empty, ExternalIcon, List, Row, TopBar, Waiting } from "../ui/components";
-import { columns } from "../ui/layout";
+import { columns, sideBar } from "../ui/layout";
 import { said } from "../words";
 import "./sites.css";
 
@@ -426,7 +426,7 @@ export function Sites() {
   if (seeking.value) {
     return (
       <>
-        <TopBar title="Sites" />
+        <TopBar title="Sites" search={sideBar.value ? undefined : openFind} />
         <Waiting />
       </>
     );
@@ -486,6 +486,7 @@ function StackSites() {
       <TopBar
         title={openHost?.name ?? "Sites"}
         back={openHost ? { label: "Sites", onClick: () => up({ place: "sites", id: null }) } : undefined}
+        search={sideBar.value ? undefined : openFind}
       />
       <Notice />
       <div class="sites-stack">

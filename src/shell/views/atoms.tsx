@@ -12,9 +12,9 @@ import { api } from "../api";
 import { levels, mineOnly } from "../first-level";
 import { isFolder } from "../kinds";
 import { MY_ATOMS, nameOf } from "../names";
-import { inspecting, me, notice, scrollTo, seeking, tries, way, type AtomSeen } from "../state";
+import { inspecting, me, notice, openFind, scrollTo, seeking, tries, way, type AtomSeen } from "../state";
 import { Banner, Empty, IconButton, InfoIcon, List, Row, TopBar, Waiting } from "../ui/components";
-import { columns } from "../ui/layout";
+import { columns, sideBar } from "../ui/layout";
 import { saidWhen } from "../when";
 import { said } from "../words";
 import { Inspector } from "./inspector";
@@ -54,7 +54,7 @@ export function Atoms() {
   if (seeking.value)
     return (
       <>
-        <TopBar title="Atoms" />
+        <TopBar title="Atoms" search={sideBar.value ? undefined : openFind} />
         <Waiting />
       </>
     );
@@ -233,6 +233,7 @@ function Stack() {
             </IconButton>
           ) : null
         }
+        search={sideBar.value ? undefined : openFind}
       />
       <Notice />
       <div class="atoms-stack">

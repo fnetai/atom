@@ -26,7 +26,7 @@ export function IconButton({ label, onClick, children }: { label: string; onClic
 }
 
 /** The bar at the top of a view: a way back where there is one, its title, what it does. */
-export function TopBar({ title, back, actions }: { title: ComponentChildren; back?: { label: string; onClick: () => void }; actions?: ComponentChildren }) {
+export function TopBar({ title, back, actions, search }: { title: ComponentChildren; back?: { label: string; onClick: () => void }; actions?: ComponentChildren; search?: () => void }) {
   return (
     <header class="top-bar">
       <div class="top-bar-start">
@@ -40,7 +40,14 @@ export function TopBar({ title, back, actions }: { title: ComponentChildren; bac
       <h1 class="top-bar-title" tabindex={-1}>
         {title}
       </h1>
-      <div class="top-bar-end">{actions}</div>
+      <div class="top-bar-end">
+        {actions}
+        {search ? (
+          <IconButton label="Search" onClick={search}>
+            <SearchIcon />
+          </IconButton>
+        ) : null}
+      </div>
     </header>
   );
 }
@@ -67,11 +74,30 @@ export function TabBar({ places }: { places: Place[] }) {
   );
 }
 
-/** UX1: the places at the side of a wide screen, with who signed in at its foot. */
-export function SideBar({ brand, places, foot }: { brand: ComponentChildren; places: Place[]; foot: ComponentChildren }) {
+/** UX1: the places at the side of a wide screen, with search (SC6) and who signed in at its foot. */
+export function SideBar({
+  brand,
+  search,
+  places,
+  foot,
+}: {
+  brand: ComponentChildren;
+  search?: { label: string; shortcut: string; onClick: () => void };
+  places: Place[];
+  foot: ComponentChildren;
+}) {
   return (
     <nav class="side-bar" aria-label="Places">
       <div class="brand">{brand}</div>
+      {search ? (
+        <button class="side-search" type="button" onClick={search.onClick} aria-label={search.label}>
+          <SearchIcon />
+          <span class="side-search-label">{search.label}</span>
+          <kbd class="shortcut" aria-hidden="true">
+            {search.shortcut}
+          </kbd>
+        </button>
+      ) : null}
       <div class="side-places">
         {places.map(place => (
           <button key={place.id} class="side-place" type="button" aria-current={place.current ? "page" : undefined} onClick={place.onClick}>
@@ -94,21 +120,61 @@ export function List({ label, children }: { label: string; children: ComponentCh
   );
 }
 
-/** A row of a list: at least 44 high, the whole row pressed (UX3). */
 /**
  * A row of a list: the sign of its kind, its name and, under it, what a person reads of it
- * (UX10); a chevron where it opens a list. The rows of one list are of one height.
+ * (UX10); a chevron where it opens a list. The rows of one list are of one height. When `option`
+ * is true, renders as an ARIA `role="option"` for a combobox listbox (SC6).
  */
-export function Row({ title, detail, chevron, state, kind, onClick }: { title: string; detail?: string; chevron?: boolean; state?: "on" | "focus"; kind?: "folder" | "document"; onClick: () => void }) {
+export function Row({
+  id,
+  title,
+  detail,
+  chevron,
+  state,
+  kind,
+  icon,
+  option,
+  onClick,
+}: {
+  id?: string;
+  title: string;
+  detail?: string;
+  chevron?: boolean;
+  state?: "on" | "focus";
+  kind?: "folder" | "document";
+  icon?: ComponentChildren;
+  option?: boolean;
+  onClick: () => void;
+}) {
+  const leading = icon ?? (kind === "folder" ? <FolderIcon /> : kind === "document" ? <DocumentIcon /> : null);
+  const body = (
+    <>
+      {leading}
+      <span class="row-text">
+        <span class="row-title">{title}</span>
+        {detail ? <span class="row-detail">{detail}</span> : null}
+      </span>
+      {chevron ? <Chevron /> : null}
+    </>
+  );
+  if (option) {
+    return (
+      <li
+        id={id}
+        role="option"
+        aria-selected={state === "focus"}
+        class="row-item"
+        onMouseDown={event => event.preventDefault()}
+        onClick={onClick}
+      >
+        <div class={`row option${state ? ` ${state}` : ""}`}>{body}</div>
+      </li>
+    );
+  }
   return (
     <li class="row-item">
       <button class={`row${state ? ` ${state}` : ""}`} type="button" onClick={onClick} aria-current={state === "focus" ? "true" : undefined}>
-        {kind === "folder" ? <FolderIcon /> : kind === "document" ? <DocumentIcon /> : null}
-        <span class="row-text">
-          <span class="row-title">{title}</span>
-          {detail ? <span class="row-detail">{detail}</span> : null}
-        </span>
-        {chevron ? <Chevron /> : null}
+        {body}
       </button>
     </li>
   );
@@ -245,9 +311,9 @@ export function PersonIcon() {
   );
 }
 
-export function FolderIcon() {
+export function FolderIcon({ plain }: { plain?: boolean } = {}) {
   return (
-    <svg class="icon kind" viewBox="0 0 24 24" aria-hidden="true">
+    <svg class={plain ? "icon" : "icon kind"} viewBox="0 0 24 24" aria-hidden="true">
       <path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.4l2 2h8.6A1.5 1.5 0 0 1 21 9.5v8A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
     </svg>
   );
@@ -294,6 +360,34 @@ export function ExternalIcon() {
     <svg class="icon small" viewBox="0 0 24 24" aria-hidden="true">
       <path d="M14 5h5v5M19 5l-9 9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
       <path d="M18 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h4" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  );
+}
+
+export function SearchIcon() {
+  return (
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.75" />
+      <path d="M16 16l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
+    </svg>
+  );
+}
+
+export function AppIcon() {
+  return (
+    <svg class="icon kind" viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="4" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6" />
+      <rect x="13" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6" />
+      <rect x="4" y="13" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6" />
+      <rect x="13" y="13" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6" />
+    </svg>
+  );
+}
+
+export function CloseIcon() {
+  return (
+    <svg class="icon small" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
     </svg>
   );
 }
