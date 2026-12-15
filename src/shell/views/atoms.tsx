@@ -26,7 +26,6 @@ import { said } from "../words";
 import { AtomRow } from "./atom-row";
 import { MovedBanner, MoreSheet, NewFolderSheet } from "./changes";
 import { Inspector, type Inside } from "./inspector";
-import "./atoms.css";
 
 type Listed = { atoms: AtomSeen[]; next: string | null } | { failed: string } | null;
 

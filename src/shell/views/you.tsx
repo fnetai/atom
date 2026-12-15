@@ -3,7 +3,6 @@
 import { me, openFind } from "../state";
 import { signOut } from "../session";
 import { Avatar, Button, LiveBanner, TopBar } from "../ui/components";
-import "./you.css";
 
 export function You() {
   return (

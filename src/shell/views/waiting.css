@@ -1,0 +1,135 @@
+/* AS12, AS13, AS14: Waiting list and ask detail/form layouts (UX7: tokens only, rem only) */
+
+.waiting-view {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.waiting-stack-list {
+  width: 100%;
+  max-width: var(--readable);
+  margin: 0 auto;
+  padding: var(--space-3) var(--space-4) var(--space-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.waiting-more {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+}
+
+/* Desktop split (>= 1,000 CSS pixels): master list pane + readable detail pane */
+.waiting-split {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.waiting-list-pane {
+  width: var(--inspector-width);
+  flex: none;
+  border-right: var(--hairline) solid var(--line);
+  background: var(--pane);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+.waiting-list-pane .row:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+
+.waiting-detail-pane {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  background: var(--ground);
+}
+
+/* Ask detail & form (AS13) */
+.ask-detail {
+  width: 100%;
+  max-width: var(--readable);
+  margin: 0 auto;
+  padding: var(--space-4) var(--space-4) var(--space-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.ask-detail .banner,
+.waiting-stack-list .banner {
+  margin: 0;
+}
+
+.ask-header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.ask-from {
+  margin: 0;
+  font-size: var(--text-small);
+  font-weight: 600;
+  color: var(--soft);
+  overflow-wrap: anywhere;
+}
+
+.ask-timing {
+  margin: 0;
+  font-size: var(--text-caption);
+  color: var(--soft);
+}
+
+.ask-title {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-title);
+  font-weight: 700;
+  line-height: var(--line-height);
+  overflow-wrap: anywhere;
+}
+
+.ask-title:focus {
+  outline: none;
+}
+
+.ask-title:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: var(--space-1);
+  border-radius: var(--radius-small);
+}
+
+.ask-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.ask-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+}
+
+.ask-actions .button {
+  width: 100%;
+}
+
+@media (min-width: 43.75em) {
+  .ask-actions.few {
+    flex-direction: row-reverse;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+  .ask-actions.few .button {
+    width: auto;
+  }
+}

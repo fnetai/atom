@@ -163,6 +163,32 @@
 .tab[aria-current="page"] {
   color: var(--accent-ink);
 }
+.tab-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+/* AS11: quiet count pill anchored top-right on phone TabBar with a --pane halo */
+.tab-badge {
+  position: absolute;
+  top: calc(-1 * var(--space-1));
+  right: calc(-1 * var(--space-3));
+  min-width: 1.25rem;
+  height: 1.25rem;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: var(--text-caption);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 0 0 0.125rem var(--pane);
+}
 
 /* The places at the side of a wide screen */
 .side-bar {
@@ -236,6 +262,33 @@
 .side-place[aria-current="page"] {
   background: var(--selected);
   font-weight: 600;
+}
+.side-place-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* AS11: quiet count pill in SideBar, with a --pane ring on active rows for dark-mode contrast */
+.side-badge {
+  flex: none;
+  min-width: 1.375rem;
+  height: 1.375rem;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: var(--text-caption);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.side-place[aria-current="page"] .side-badge {
+  box-shadow: 0 0 0 0.125rem var(--pane);
 }
 .side-foot {
   margin-top: auto;
@@ -444,11 +497,33 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.field-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
 }
 .field-label {
   font-size: var(--text-small);
   font-weight: 500;
   color: var(--soft);
+  padding: 0;
+}
+.field-optional {
+  font-size: var(--text-caption);
+  color: var(--soft);
+  flex: none;
+}
+.field-desc,
+.field-hint {
+  margin: 0;
+  font-size: var(--text-caption);
+  color: var(--soft);
+  line-height: var(--line-height);
 }
 .field-input {
   min-height: var(--touch);
@@ -456,17 +531,193 @@
   border: var(--hairline) solid var(--line);
   border-radius: var(--radius-small);
   background: var(--pane);
+  color: var(--ink);
 }
 .field-input[aria-invalid="true"] {
   border-color: var(--danger);
 }
-/* MK4: what is wrong with a field, under it */
+/* MK4, AS13: what is wrong with a field, under it */
 .field-error {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
   font-size: var(--text-small);
   color: var(--danger);
 }
 .field-error:empty {
   display: none;
+}
+.field-error .icon {
+  margin-top: 0.125rem;
+}
+
+/* AS13, AS14: Toggle switch */
+.toggle {
+  width: 100%;
+  min-height: var(--touch);
+  padding: var(--space-2) var(--space-3);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius);
+  background: var(--pane);
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  text-align: left;
+}
+.toggle[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+.toggle:disabled {
+  opacity: var(--disabled);
+  cursor: default;
+}
+.toggle-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.toggle-label {
+  font-weight: 500;
+}
+.toggle-track {
+  flex: none;
+  width: var(--switch-width);
+  height: var(--switch-height);
+  border-radius: var(--radius-pill);
+  background: var(--control-off);
+  padding: 0.125rem;
+  display: inline-flex;
+  align-items: center;
+  transition: background var(--quick) var(--ease);
+}
+.toggle.on .toggle-track {
+  background: var(--accent);
+}
+.toggle-thumb {
+  width: calc(var(--switch-height) - 0.25rem);
+  height: calc(var(--switch-height) - 0.25rem);
+  border-radius: var(--radius-pill);
+  background: var(--on-accent);
+  transition: transform var(--quick) var(--ease);
+}
+.toggle.on .toggle-thumb {
+  transform: translateX(calc(var(--switch-width) - var(--switch-height)));
+}
+
+/* AS13, AS14: RadioGroup */
+.radio-group {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.radio-group > legend.field-head {
+  width: 100%;
+  padding: 0;
+  margin-bottom: var(--space-1);
+}
+.radio-list {
+  border-radius: var(--radius);
+  background: var(--pane);
+  border: var(--hairline) solid var(--line);
+  overflow: hidden;
+}
+.radio-list.invalid {
+  border-color: var(--danger);
+}
+.radio-row {
+  position: relative;
+  min-height: var(--touch);
+  padding: var(--space-2) var(--space-3);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  cursor: pointer;
+}
+.radio-row + .radio-row {
+  border-top: var(--hairline) solid var(--line);
+}
+.radio-input {
+  position: absolute;
+  opacity: 0;
+  width: var(--touch);
+  height: var(--touch);
+  margin: 0;
+  left: 0;
+}
+.radio-dot {
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: var(--radius-pill);
+  border: 0.125rem solid var(--control-off);
+  background: var(--pane);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.radio-input:checked + .radio-dot {
+  border-color: var(--accent);
+  background: var(--accent);
+  box-shadow: inset 0 0 0 0.25rem var(--pane);
+}
+.radio-input:focus-visible + .radio-dot {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: 0.125rem;
+}
+.radio-input:disabled ~ .radio-label,
+.radio-input:disabled + .radio-dot {
+  opacity: var(--disabled);
+}
+.radio-label {
+  flex: 1;
+  min-width: 0;
+}
+.radio-label.soft {
+  color: var(--soft);
+}
+
+/* AS13, AS14: PickerField */
+.picker-trigger {
+  width: 100%;
+  min-height: var(--touch);
+  padding: 0 var(--space-3);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-small);
+  background: var(--pane);
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  text-align: left;
+}
+.picker-trigger.placeholder {
+  color: var(--soft);
+}
+.picker-trigger[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+.picker-trigger:disabled {
+  opacity: var(--disabled);
+  cursor: default;
+}
+.picker-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.picker-clear {
+  color: var(--soft);
+}
+.check-icon {
+  color: var(--accent-ink);
 }
 
 /* Waiting, nothing to show, who signed in */
@@ -485,6 +736,11 @@
   border: var(--focus-ring) solid var(--line);
   border-top-color: var(--accent);
   animation: spin var(--spin) linear infinite;
+}
+/* AS14: spinner inside a primary button uses --on-accent */
+.button.primary .spinner {
+  border-color: color-mix(in srgb, var(--on-accent) 30%, transparent);
+  border-top-color: var(--on-accent);
 }
 @keyframes spin {
   to {

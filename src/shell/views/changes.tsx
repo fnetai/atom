@@ -11,7 +11,6 @@ import { isFolder } from "../kinds";
 import { nameOf } from "../names";
 import { way, type AtomSeen } from "../state";
 import { Banner, Chevron, Field, List, Row, Sheet, Waiting } from "../ui/components";
-import "./changes.css";
 
 /** MK4: what is wrong with a name said under its field, which keeps the focus. */
 function keepField(say: (text: string) => void, text: string): void {
