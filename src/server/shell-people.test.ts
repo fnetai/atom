@@ -108,9 +108,10 @@ async function tabbing(count: number): Promise<{ reached: number; unshown: strin
       const all = [...document.querySelectorAll("button, a[href], input, select, textarea")];
       return { key: String(all.indexOf(el)) + ":" + (el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 20), outline: getComputedStyle(el).outlineStyle };
     })()`);
-    if (focused === null || focused.key.startsWith("-1:")) continue;
-    seen.add(focused.key);
-    if (focused.outline === "none") unshown.push(focused.key);
+    if (focused === null) continue;
+    // A pane that takes the focus itself (UX20) is no control to count, but its focus is to be seen (UX4).
+    if (!focused.key.startsWith("-1:")) seen.add(focused.key);
+    if (focused.outline === "none" && !unshown.includes(focused.key)) unshown.push(focused.key);
   }
   return { reached: seen.size, unshown };
 }
