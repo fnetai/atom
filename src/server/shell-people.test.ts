@@ -63,7 +63,8 @@ const MEASURE = (phone: boolean) => `(() => {
     if (el.closest(".row-title, .field-input, .empty, .field-row, .you-name, .inspector-quiet, .address-name") && size < (${phone} ? 17 : 15)) out.bodySmall.push(text.slice(0, 30) + " " + size);
   }
   const controls = [...document.querySelectorAll("button, a[href], input, select, textarea")].filter(shown);
-  out.controls = controls.length;
+  // Roving-tabindex tabs (role=tab with tabindex=-1) are reached by Arrow keys, not Tab (AC9).
+  out.controls = controls.filter(el => el.getAttribute("tabindex") !== "-1").length;
   // Also measure ARIA combobox options (role=option) for UX3 touch targets and overlaps (not Tab-stopped).
   const touchables = [...controls, ...[...document.querySelectorAll('[role="option"]')].filter(shown)];
   const boxes = touchables.map(el => ({ el, r: el.getBoundingClientRect() }));
@@ -101,7 +102,9 @@ async function tabbing(count: number): Promise<{ reached: number; unshown: strin
       const el = document.activeElement;
       if (!el || el === document.body) return null;
       const all = [...document.querySelectorAll("button, a[href], input, select, textarea")];
-      return { key: String(all.indexOf(el)) + ":" + (el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 20), outline: getComputedStyle(el).outlineStyle };
+      const idx = all.indexOf(el);
+      if (idx === -1) return null;
+      return { key: String(idx) + ":" + (el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 20), outline: getComputedStyle(el).outlineStyle };
     })()`);
     if (focused === null) continue;
     seen.add(focused.key);
@@ -218,7 +221,14 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
         await check("find");
         await page.evaluate(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))`);
         expect(await until(`!document.querySelector(".find-box")`)).toBe(true);
+        // Activity place (AC8): 5th place on both TabBar and SideBar.
+        expect(await press("Activity")).toBe(true);
+        expect(await until(`document.querySelector(".activity-view")`)).toBe(true);
+        await check("activity");
         if (size.mobile) {
+          // AC8: on a phone, You is in Home's top bar beside Search (`[Search] [Avatar]`).
+          expect(await press("Home")).toBe(true);
+          expect(await until(`document.querySelector(".home-title")`)).toBe(true);
           expect(await press("You")).toBe(true);
           expect(await until(`document.querySelector(".you")`)).toBe(true);
           await check("you");

@@ -1,0 +1,137 @@
+/* AC8 to AC12: Activity scope bar, filter bar, tones, and static process rows. */
+.activity-sticky {
+  flex: none;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: color-mix(in srgb, var(--pane) 92%, transparent);
+  backdrop-filter: saturate(1.8) blur(1.25rem);
+  border-bottom: var(--hairline) solid var(--line);
+}
+.activity-sticky .top-bar {
+  position: static;
+  background: transparent;
+  backdrop-filter: none;
+  border-bottom: 0;
+}
+@media (max-height: 31.1875em) {
+  .shell.narrow .activity-sticky {
+    display: contents;
+  }
+  .shell.narrow .activity-sticky .top-bar {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: color-mix(in srgb, var(--pane) 92%, transparent);
+    backdrop-filter: saturate(1.8) blur(1.25rem);
+    border-bottom: var(--hairline) solid var(--line);
+  }
+  .shell.narrow .activity-sticky .activity-scope {
+    background: var(--pane);
+    border-bottom: var(--hairline) solid var(--line);
+  }
+}
+.activity-scope {
+  padding: var(--space-2) var(--space-4) var(--space-3);
+  display: flex;
+  justify-content: center;
+}
+.activity-scope.lead {
+  justify-content: flex-start;
+}
+.segmented {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  width: 100%;
+  max-width: var(--inspector-width);
+  padding: var(--space-1);
+  border-radius: var(--radius);
+  background: var(--ground);
+  box-shadow: inset 0 0 0 var(--hairline) var(--line);
+  gap: var(--space-1);
+}
+.segmented-tab {
+  min-width: 0;
+  min-height: var(--touch);
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--soft);
+  font-size: var(--text-small);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.segmented-tab.active {
+  background: var(--raised);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 var(--hairline) var(--line);
+}
+.activity-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  font-size: var(--text-small);
+  color: var(--soft);
+}
+.activity-filter-bar .section-action {
+  padding-right: 0;
+}
+.activity-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.activity-status-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--text-small);
+  font-weight: 600;
+}
+.activity-timing {
+  margin: 0;
+  font-size: var(--text-caption);
+  color: var(--soft);
+}
+.act-icon-wrap {
+  display: inline-flex;
+  flex: none;
+}
+.act-tone-accent {
+  color: var(--accent-ink);
+}
+.act-tone-soft {
+  color: var(--soft);
+}
+.act-tone-danger,
+.row-detail.act-tone-danger {
+  color: var(--danger);
+}
+.row.focus .act-tone-accent,
+.row.focus .act-tone-soft,
+.row.focus .act-tone-danger {
+  color: var(--on-accent);
+}
+.process-row {
+  min-height: var(--row);
+  padding: var(--row-pad) var(--space-4);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.process-meta {
+  font-size: var(--text-small);
+  color: var(--soft);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex: none;
+}

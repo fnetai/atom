@@ -37,7 +37,8 @@ export interface Opened {
   token: string;
 }
 
-export type PlaceId = "home" | "waiting" | "atoms" | "sites" | "you";
+export type PlaceId = "home" | "waiting" | "atoms" | "sites" | "activity" | "you";
+export type ActivityTab = "runs" | "triggers" | "processes";
 
 /** Whether Atom has said who is signed in, since the page was opened (UX5): until then no view is drawn. */
 export const told = signal(false);
@@ -53,6 +54,10 @@ export const way = signal<AtomSeen[]>([]);
 export const site = signal<AtomSeen | null>(null);
 /** The id of the `gateway` root once known by Sites, for live watching (LV7). */
 export const gatewayId = signal<string | null>(null);
+/** AC8: current Activity segment and open run/trigger id. */
+export const activity = signal<{ tab: ActivityTab; id: string | null }>({ tab: "runs", id: null });
+/** AC8: plain-shown title of an open Activity run or trigger for `document.title`. */
+export const activityTitle = signal<string | null>(null);
 /** On a phone, whether the last atom of the way is shown as its inspector rather than its children. */
 export const inspecting = signal(false);
 /** Where Atoms is a stack, whether the list inside a document is shown rather than its inspector (UX13). */
@@ -116,6 +121,8 @@ export function forget(): void {
   way.value = [];
   site.value = null;
   gatewayId.value = null;
+  activity.value = { tab: "runs", id: null };
+  activityTitle.value = null;
   inspecting.value = false;
   looking.value = false;
   opened.value = null;

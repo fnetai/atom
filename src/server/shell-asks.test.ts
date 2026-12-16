@@ -352,7 +352,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
         homeHeadings: [...document.querySelectorAll(".section-heading")].map(e => e.textContent.trim()),
       };
     })()`);
-    expect(emptyDesktop.places).toEqual(["Home", "Waiting", "Atoms", "Sites"]);
+    expect(emptyDesktop.places).toEqual(["Home", "Waiting", "Atoms", "Sites", "Activity"]);
     expect(emptyDesktop.waitingLabel).toBe("Waiting");
     expect(emptyDesktop.hasBadge).toBe(false);
     expect(emptyDesktop.homeHeadings).not.toContain("Waiting for you");
@@ -366,7 +366,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     await resize(page!, 390, 844, true, "light");
     expect(await page!.until(`document.querySelectorAll(".tab").length === 5`)).toBe(true);
     const phoneTabs = await page!.evaluate<string[]>(`[...document.querySelectorAll(".tab")].map(b => b.textContent.trim())`);
-    expect(phoneTabs).toEqual(["Home", "Waiting", "Atoms", "Sites", "You"]);
+    expect(phoneTabs).toEqual(["Home", "Waiting", "Atoms", "Sites", "Activity"]);
 
     // Create 4 asks for Alice with staggered deadlines.
     const now = Date.now();

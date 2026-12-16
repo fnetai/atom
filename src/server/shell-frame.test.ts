@@ -388,7 +388,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await box(".side-toggle")).toEqual(where);
     expect((await box(".side-bar"))!.width).toBeCloseTo(44 + 2 * 12, 0);
     const controls = await page!.evaluate<{ name: string; width: number; height: number }[]>(`[...document.querySelectorAll(".side-bar.rail button")].filter(b => !b.closest("[inert]")).map(b => ({ name: b.getAttribute("aria-label") || b.textContent.trim(), width: b.getBoundingClientRect().width, height: b.getBoundingClientRect().height }))`);
-    expect(controls.map(c => c.name)).toEqual(["Show side bar", "Search", "Home", "Waiting, 1", "Atoms", "Sites", `You, ${ADMIN.name}`]);
+    expect(controls.map(c => c.name)).toEqual(["Show side bar", "Search", "Home", "Waiting, 1", "Atoms", "Sites", "Activity", `You, ${ADMIN.name}`]);
     for (const control of controls) {
       expect(control.width).toBeGreaterThanOrEqual(44);
       expect(control.height).toBeGreaterThanOrEqual(44);

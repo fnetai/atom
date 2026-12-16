@@ -25,7 +25,7 @@ afterAll(async () => {
 
 describe("the shell (SH1, SH3, SH4)", () => {
   test("SH1 SH3 SC1 a path that is not the API's answers the shell's page, whatever Accept says, keeping to itself: the shell's addresses among them", async () => {
-    for (const path of ["/", "/files", "/shell", "/apix", "/a/b/c", "/waiting", "/waiting/x", "/atoms", "/atoms/0123456789abcdefghjkmnpqrs", "/sites", "/sites/x", "/you"]) {
+    for (const path of ["/", "/files", "/shell", "/apix", "/a/b/c", "/waiting", "/waiting/x", "/atoms", "/atoms/0123456789abcdefghjkmnpqrs", "/sites", "/sites/x", "/activity", "/activity/runs/x", "/activity/triggers", "/activity/triggers/x", "/activity/processes", "/you"]) {
       const page = await fetch(`http://127.0.0.1:${atom.port}${path}`, { headers: { host: `localhost:${atom.port}`, accept: "application/json" } });
       const text = await page.text();
       expect([path, page.status, page.headers.get("content-type"), page.headers.get("cache-control")]).toEqual([path, 200, "text/html; charset=utf-8", "no-cache"]);

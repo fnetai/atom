@@ -349,6 +349,10 @@ class WsClient {
     });
   }
 
+  drain(): void {
+    this.queue.length = 0;
+  }
+
   async expectNone(waitMs = 300): Promise<void> {
     if (this.queue.length > 0) throw new Error(`unexpected ws message: ${JSON.stringify(this.queue[0])}`);
     await new Promise<void>((resolve, reject) => {
@@ -1325,8 +1329,9 @@ describe("Activity AC6 & AC7: watch: { activity: true } live updates & older sto
     await viewerWs.expectNone(450);
 
     // 4. Editing `run.roles` (`PUT .../runs` without changing flow/file? Wait: `PUT .../runs` writes `runs:` mark too; edit `run.roles` directly to verify skip!).
-    // Wait for admin throttle window to pass first.
-    await new Promise(r => setTimeout(r, 400));
+    // Wait for any throttled follow-up notice from step 3's process startup + run write to settle and drain it first.
+    await new Promise(r => setTimeout(r, 450));
+    adminWs.drain();
     env.kernel.transaction(() => {
       const runs = env.kernel.byUrn("runs")!;
       const entryFolder = env.kernel.child(runs.id, env.entry) ?? env.kernel.create({ parent_id: runs.id, doc: { name: env.entry, type: "run.entry" } });
@@ -1566,13 +1571,22 @@ describe("Activity AC6 & AC7: watch: { activity: true } live updates & older sto
     expect(exitNotice.activity).toBe(true);
     await viewerWs.expectNone(450);
 
-    // Dropping `activity: true` cancels any pending activity timer!
+    // Dropping `activity: true` cancels any pending throttled activity timer!
+    // First trigger one notice to stamp `lastActivitySent`, then immediately trigger a second write that queues on the throttle timer before unwatching.
+    await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: { parent_id: env.triggers, doc: { name: "stamp-throttle", type: "trigger", every: 60, runs: { of: PKG, version: "1.0.0", flow: "steps" } } },
+    });
+    expect((await adminWs.next()).activity).toBe(true);
     await http(env.atom, "POST", A, {
       token: adminToken,
       body: { parent_id: env.triggers, doc: { name: "before-unwatch", type: "trigger", every: 60, runs: { of: PKG, version: "1.0.0", flow: "steps" } } },
     });
+    env.atom.watch.tickNow();
     adminWs.send({ watch: {} });
-    expect((await adminWs.next()).kind).toBe("ready");
+    let msg = await adminWs.next();
+    if (msg.kind === "changed") msg = await adminWs.next();
+    expect(msg.kind).toBe("ready");
     await adminWs.expectNone(450);
 
     adminWs.close();
