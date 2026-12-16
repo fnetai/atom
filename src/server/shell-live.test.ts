@@ -338,7 +338,6 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       5000,
       "inspector alpha ready",
     );
-    await Bun.sleep(50);
     await p.evaluate(`([...document.querySelectorAll('.inspector button')].find(b => b.textContent === "Show source"))?.click()`);
     await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.inspector pre.source'))`), Boolean, 3000, "source shown");
     await p.evaluate(`(() => {

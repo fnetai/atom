@@ -61,7 +61,10 @@ function registryVersionOf(atom: AtomSeen, path: readonly AtomSeen[]): { scope: 
  * the top bar cuts the name, and is kept for readers of the screen either way (UX13).
  */
 export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: Inside; stacked?: boolean }) {
-  const [source, showSource] = useState(false);
+  // UX17: the source is closed for each atom shown (keyed synchronously by atom.id so no post-paint effect can stomp a fast click).
+  const [sourceFor, setSourceFor] = useState<string | null>(null);
+  const source = sourceFor === atom.id;
+  const showSource = (open: boolean) => setSourceFor(open ? atom.id : null);
   const [apps, setApps] = useState<App[]>([]);
   const [choosing, choose] = useState(false);
   const [failure, setFailure] = useState("");
@@ -95,8 +98,6 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
   const path = way.value.at(-1)?.id === atom.id ? way.value : [atom];
   const actions = useActions(atom, path, changeable(path));
   const regVersion = registryVersionOf(atom, path);
-  // UX17: the source is closed for each atom shown.
-  useEffect(() => showSource(false), [atom.id]);
   // UX13: whether the top bar cuts the atom's name (re-measured on live rename too).
   const displayName = nameOf(atom);
   useLayoutEffect(() => {
