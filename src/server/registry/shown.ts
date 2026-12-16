@@ -6,7 +6,10 @@ import { within, type Asker } from "../asker";
 import { readable } from "../atoms";
 import { RUN } from "../gateway/places";
 import { plainRoles, readRunRoles, type RunRoles } from "../runs/roles";
+import { isActiveAdministrator } from "../activity/access";
 import { isAdministrator } from "../store/users";
+import { shownRunSecrets } from "../vault/bindings";
+import { VAULT_READ } from "../vault/places";
 import { marked } from "./places";
 import { runsOf, type Runs } from "./runs";
 
@@ -35,8 +38,20 @@ export function canSeeRunRoles(kernel: Kernel, asker: Asker, version: Atom): boo
   return asker.how !== "guest" && isAdministrator(kernel, asker.user) && (asker.scope === undefined || within(kernel, asker.scope, RUN, version));
 }
 
-export function shownVersion(version: Atom, marks: { yanked: boolean; withdrawn: boolean; runs: Runs | null; runRoles?: RunRoles | null }): JsonObject {
+/** VT5, G12: whether the caller may see private `runs.secrets` (admin session, or unbound admin token naming `vault.read`). */
+export function canSeeRunSecrets(kernel: Kernel, asker: Asker): boolean {
+  const whole =
+    asker.how === "session" ||
+    (asker.how === "token" && asker.scope !== undefined && asker.scope.atoms === null && asker.scope.permissions.includes(VAULT_READ));
+  return whole && isActiveAdministrator(kernel, asker.user);
+}
+
+export function shownVersion(
+  version: Atom,
+  marks: { yanked: boolean; withdrawn: boolean; runs: Runs | null; runRoles?: RunRoles | null; runSecrets?: JsonObject | null },
+): JsonObject {
   const runRoles = marks.runRoles ?? null;
+  const runSecrets = marks.runSecrets ?? null;
   return {
     id: version.id,
     version: version.name,
@@ -44,7 +59,7 @@ export function shownVersion(version: Atom, marks: { yanked: boolean; withdrawn:
     files: (version.doc.files ?? {}) as JsonObject,
     yanked: marks.yanked,
     withdrawn: marks.withdrawn,
-    // F2, AS3: what an administrator let run of it; private `roles`/`direct` are included only when `canSeeRunRoles` passed.
+    // F2, AS3, VT5: what an administrator let run of it; private `roles`/`direct` and `secrets` are included only when authorized.
     runs:
       marks.runs === null
         ? false
@@ -53,16 +68,18 @@ export function shownVersion(version: Atom, marks: { yanked: boolean; withdrawn:
             flows: [...marks.runs.flows],
             ...(runRoles?.roles !== undefined ? { roles: plainRoles(runRoles.roles) } : {}),
             ...(runRoles?.direct === true ? { direct: true } : {}),
+            ...(runSecrets !== null ? { secrets: runSecrets } : {}),
           },
     published_at: version.created_at,
     published_by: version.created_by,
   };
 }
 
-/** G4, G6, G14, G15, AS3: a version with its scope and its entry, and its marks as they are now. */
+/** G4, G6, G14, G15, AS3, VT5: a version with its scope and its entry, and its marks as they are now. */
 export function shownWhole(kernel: Kernel, asker: Asker, scope: Atom, entry: Atom, version: Atom): JsonObject {
   const runs = runsOf(kernel, entry.id, version.name)?.runs ?? null;
   const runRoles = runs !== null && canSeeRunRoles(kernel, asker, version) ? readRunRoles(kernel, entry.id, version.name) : null;
-  const marks = { yanked: marked(kernel, entry.id, "yanked", version.name), withdrawn: marked(kernel, entry.id, "withdrawn", version.name), runs, runRoles };
+  const runSecrets = runs !== null && canSeeRunSecrets(kernel, asker) ? shownRunSecrets(kernel, entry.id, version.name) : null;
+  const marks = { yanked: marked(kernel, entry.id, "yanked", version.name), withdrawn: marked(kernel, entry.id, "withdrawn", version.name), runs, runRoles, runSecrets };
   return { scope: shownScope(kernel, asker, scope), entry: shownEntry(entry), version: shownVersion(version, marks) };
 }

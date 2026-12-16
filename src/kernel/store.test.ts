@@ -749,6 +749,7 @@ describe("kernel: store", () => {
       4: "a92bc2d9e06fef207012f6344b9e18ed7caaffcdaa00226f6d458c650ff874b7",
       5: "b63858b655535355ed907719079e3f948cc9aed85e8b1d34893274522b7fdc20",
       6: "d5a887fe5bf332cb3e54ae1a5ead6c9f5a430dda7e158413949552ac387ca94b",
+      7: "d5a887fe5bf332cb3e54ae1a5ead6c9f5a430dda7e158413949552ac387ca94b",
     };
     const now = Object.fromEntries(Object.entries(STEPS).map(([format, steps]) => [format, createHash("sha256").update(JSON.stringify(steps)).digest("hex")]));
     expect(now).toEqual(onMain);
@@ -892,6 +893,7 @@ describe("kernel: store", () => {
       () => open.can(user, "atom.get", atom.id),
       () => open.childrenAs(user, "atom.get", null),
       () => open.transaction(() => 1),
+      () => open.tryTransaction(() => 1),
       () => open.reading(() => 1),
     ]) {
       expect(codeOf(work)).toBe("store.too_new");
@@ -922,6 +924,7 @@ describe("kernel: store", () => {
       () => kernel.can(user, "atom.get", id),
       () => kernel.childrenAs(user, "atom.get", null),
       () => kernel.transaction(() => 1),
+      () => kernel.tryTransaction(() => 1),
       () => kernel.reading(() => 1),
       () => kernel.pragma("synchronous"),
     ]) {
@@ -1520,5 +1523,60 @@ describe("kernel: store", () => {
       { number: 1, kind: "created", id: made.id, parent_id: notes.id, path: made.path, name: "after", type: "atom", revision: 1, at: made.created_at, by: kernel.byUrn("user/root")!.id },
     ]);
     kernel.close();
+  });
+
+  test("VT7 tryTransaction fails immediately on store.busy, restores busy_timeout before onCommit, and handles errors and nesting", () => {
+    const file = newFile();
+    const kernel = Kernel.open(file);
+    try {
+      expect(kernel.pragma("busy_timeout")).toBe(5000);
+
+      // 1. Success with by = undefined records by: null and restores busy_timeout BEFORE onCommit runs.
+      const observedTimeouts: unknown[] = [];
+      const stop = kernel.onCommit(() => {
+        observedTimeouts.push(kernel.pragma("busy_timeout"));
+      });
+      const created = kernel.tryTransaction(() => kernel.create({ parent_id: null, doc: { name: "try-ok", type: "atom" } }));
+      stop();
+      expect(observedTimeouts).toEqual([5000]);
+      expect(kernel.pragma("busy_timeout")).toBe(5000);
+      expect(kernel.changes().changes.at(-1)?.by).toBeNull();
+      expect(kernel.get(created.id)?.name).toBe("try-ok");
+
+      // 2. Contended write lock fails immediately with store.busy and restores busy_timeout.
+      const locker = new Database(file);
+      locker.run("BEGIN IMMEDIATE");
+      try {
+        const started = Date.now();
+        expect(codeOf(() => kernel.tryTransaction(() => kernel.create({ parent_id: null, doc: { name: "try-busy", type: "atom" } })))).toBe("store.busy");
+        expect(Date.now() - started).toBeLessThan(1000);
+      } finally {
+        locker.run("ROLLBACK");
+        locker.close(true);
+      }
+      expect(kernel.pragma("busy_timeout")).toBe(5000);
+
+      // 3. Caller error rolls back, rethrows as-is, and restores busy_timeout.
+      const boom = new Error("caller-boom");
+      expect(() =>
+        kernel.tryTransaction(() => {
+          kernel.create({ parent_id: null, doc: { name: "try-rolled", type: "atom" } });
+          throw boom;
+        }),
+      ).toThrow(boom);
+      expect(kernel.child(null, "try-rolled")).toBeNull();
+      expect(kernel.pragma("busy_timeout")).toBe(5000);
+
+      // 4. Nested tryTransaction inside an active transaction succeeds without altering busy_timeout.
+      kernel.transaction(() => {
+        const nested = kernel.tryTransaction(() => kernel.create({ parent_id: null, doc: { name: "try-nested", type: "atom" } }));
+        expect(nested.name).toBe("try-nested");
+        expect(kernel.pragma("busy_timeout")).toBe(5000);
+      });
+      expect(kernel.child(null, "try-nested")?.name).toBe("try-nested");
+      expect(kernel.pragma("busy_timeout")).toBe(5000);
+    } finally {
+      kernel.close();
+    }
   });
 });

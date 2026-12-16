@@ -19,6 +19,7 @@ import { addressAsLeft, type Gateway } from "./gateway/written";
 import { AppRefusal } from "./apps/refusal";
 import { TriggerRefusal } from "./triggers/refusal";
 import { triggerAsLeft } from "./triggers/written";
+import { VaultRefusal } from "./vault/refusal";
 import { readConfig, readDoc } from "../kernel/rules";
 
 /** W9: a body about an atom, and any other. */
@@ -53,6 +54,8 @@ const KEPT = [
   "triggers", "firings",
   // RN3, RN19: where Atom keeps the runs that wait.
   "runs",
+  // VT1, VT13: the vault of secrets.
+  "vault",
 ] as const;
 
 const SIGN_IN_SETTINGS = "settings/sign-in";
@@ -119,6 +122,8 @@ export function changing(kernel: Kernel, asker: Asker, work: () => Response): Re
     if (error instanceof TriggerRefusal) return failure(error.code, {}, error.said);
     // SH5, SH6: and an app's.
     if (error instanceof AppRefusal) return failure(error.code, {}, error.said);
+    // VT3, VT5: and the vault's (safe identifier fields only, never a value).
+    if (error instanceof VaultRefusal) return failure(error.code, {}, error.said);
     return failure(error.code);
   }
 }

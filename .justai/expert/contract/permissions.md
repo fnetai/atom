@@ -102,11 +102,11 @@ question about a permission is answered from them.
 The words in the last column are urns: `permissions`, `roles`, `users`, `groups`, `rbac`.
 The permissions of the seed are `atom.get`, `atom.list`, `atom.create`, `atom.edit`,
 `atom.delete`, `atom.share`, the same six as `system.*`, `address.open`, which opens an
-address of the gateway (GW7 in `the-gateway.md`) and is asked as it is named, and two that
+address of the gateway (GW7 in `the-gateway.md`) and is asked as it is named, and five that
 no role holds: `app.grant` (to let a version open atoms, `the-shell-and-its-apps.md`), `flow.run`, which is what a token of an administrator names to let a
 version run, to write an address that runs a flow (F1, F2 in `the-flows-atom-runs.md`), to
-write a trigger (TR4 in `the-triggers.md`), and to cancel a run (AC3 in `the-activity.md`); and `changes.read`, which is what a token of
-an administrator names to read the record of changes (C8 in `the-record-of-changes.md`).
+write a trigger (TR4 in `the-triggers.md`), and to cancel a run (AC3 in `the-activity.md`); `changes.read`, which is what a token of
+an administrator names to read the record of changes (C8 in `the-record-of-changes.md`); and `vault.read` and `vault.write`, which an unbound token of an administrator names to list, write, remove, or bind secrets of the vault (VT3, VT5, VT13 in `the-vault.md`).
 
 ## The rule
 

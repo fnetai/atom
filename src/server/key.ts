@@ -14,11 +14,11 @@ import type { StartSettings } from "./settings";
 export const FINGERPRINT_TEXT = "atom: the key of the installation";
 
 /** A45: the folders whose content depends on the key. While they are empty, nothing is sealed with it. */
-const SEALED_IN = ["sign-in", "idps"] as const;
+const SEALED_IN = ["sign-in", "idps", "vault"] as const;
 
-/** A45: the ways to sign in that a replaced key makes gone, and the field of a provider that was sealed with it (A36). */
+/** A45, VT2: what a replaced key makes gone: ways to sign in, vault versions, and the field of a provider sealed with it (A36). */
 // A45: the recovery codes of an app go with it: they are the second step of an app that is gone.
-const GONE_WITH_THE_KEY = ["atom.user.password", "atom.user.totp", "atom.user.recovery"] as const;
+const GONE_WITH_THE_KEY = ["atom.user.password", "atom.user.totp", "atom.user.recovery", "vault.version"] as const;
 const PROVIDER = "atom.idp";
 const PROVIDER_SECRET = "client_secret";
 

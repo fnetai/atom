@@ -6,6 +6,7 @@ import { AtomError, type ErrorCode } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import { LOOPBACK, originOf, type StartSettings } from "./settings";
 import { nameUnder } from "./gateway/names";
+import { VaultRefusal } from "./vault/refusal";
 
 /**
  * W9: the longest body Bun takes at all, before Atom sees the request: four times the
@@ -67,6 +68,8 @@ const FRAME_PATH = /^\/api\/v1\/apps\/([^/]+\/frames\/|frame\.js$)/;
 const ASK_PATH = /^\/api\/v1\/(me\/asks(\/[^/]+)?|runs\/[^/]+\/answer)$/;
 /** AC1 to AC5: Activity read routes and manual cancel route refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
 const ACTIVITY_PATH = /^\/api\/v1\/(activity\/(runs(\/[^/]+)?|triggers(\/[^/]+)?|processes)|runs\/[^/]+\/cancel)$/;
+/** VT3: Vault routes refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
+const VAULT_PATH = /^\/api\/v1\/vault(\/|$)/;
 
 /** GW3: what answers the requests that come under a name which is not Atom's own. */
 export interface Hosting {
@@ -114,6 +117,8 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     }
     // W4: what may be seen and not done is refused with the permission that was asked for.
     if (name === "permission.denied" && error instanceof AtomError && error.about !== undefined) return failure(name, {}, { permission: error.about });
+    // VT3, VT5: vault refusals carry safe identifiers (never a secret value).
+    if (error instanceof VaultRefusal) return failure(error.code, {}, error.said);
     // A8: a session that ended or is unknown clears the cookie.
     if ((name === "session.ended" || name === "session.unknown") && options.cookie) return failure(name, { "Set-Cookie": cleared(options.cookie()) });
     return failure(name);
@@ -150,7 +155,8 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     const watchPath = fromNowhere && pathname === "/api/v1/watch";
     const askPath = fromNowhere && ASK_PATH.test(pathname);
     const activityPath = fromNowhere && ACTIVITY_PATH.test(pathname);
-    if (askPath || activityPath) return failure("request.forged", { Vary: "Origin" });
+    const vaultPath = fromNowhere && VAULT_PATH.test(pathname);
+    if (askPath || activityPath || vaultPath) return failure("request.forged", { Vary: "Origin" });
     const byApp = fromNowhere && !framePath && !watchPath && req.method !== "OPTIONS" && (options.byApp?.(req) ?? false);
     if (fromNowhere && !framePath && req.method !== "OPTIONS" && !byApp) return failure("request.forged", { Vary: "Origin" });
     let answered: Response | undefined;
@@ -496,6 +502,8 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "app.refused": 400,
   "app.unconsented": 403,
   "watch.too_many": 429,
+  "vault.full": 409,
+  "vault.bound": 409,
   "store.busy": 503,
   "store.too_new": 503,
   "store.unsupported": 503,

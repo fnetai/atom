@@ -11,6 +11,9 @@ export const RUN = "run";
 /** AS3: private ask-role mappings under `runs` (one `run.entry` folder per registry entry, one `run.roles` atom per version). */
 export const RUN_ENTRY = "run.entry";
 export const RUN_ROLES = "run.roles";
+/** VT5: private secret bindings under `runs` (one `run.secrets` folder named `secrets:<version>` per version under `run.entry`, containing `run.secret` atoms). */
+export const RUN_SECRETS = "run.secrets";
+export const RUN_SECRET = "run.secret";
 /** RN1: an id of a run, and a key of a leg: 22 characters of `A-Z a-z 0-9 _ -`. */
 export const ID = /^[A-Za-z0-9_-]{22}$/;
 

@@ -390,15 +390,39 @@ function failed(id, error) {
   }
 }
 
+/** VT6: a secret name of Flownet's declared form (`doc.secrets`). */
+const SECRET_NAME = /^[a-z][a-z0-9_]{0,63}$/;
+/** VT6: pending `context.secret` requests per active run id (FIFO on the single ordered IPC channel). */
+const secretQueues = new Map();
+
 /**
- * F7: what a flow asks of a secret, answered by Atom alone: nothing, until Atom keeps secrets. A
- * flow then never reads one from where its process happens to be (an env, a `.fnet` folder).
+ * F7, VT6: what a flow asks of a secret, answered by Atom alone over IPC at the moment of the
+ * read; a name not of Flownet's form or for a run not on its way answers `undefined`.
  */
-async function secret() {
-  return undefined;
+function secretOf(id) {
+  return function secret(name) {
+    if (typeof name !== "string" || !SECRET_NAME.test(name) || !runs.has(id) || gone) {
+      return Promise.resolve(undefined);
+    }
+    return new Promise((resolve, reject) => {
+      let queue = secretQueues.get(id);
+      if (queue === undefined) {
+        queue = [];
+        secretQueues.set(id, queue);
+      }
+      queue.push({ resolve, reject });
+      try {
+        process.send({ kind: "secret", id, name });
+      } catch {
+        queue.pop();
+        if (queue.length === 0) secretQueues.delete(id);
+        resolve(undefined);
+      }
+    });
+  };
 }
 
-/** F7, TR8, RN1, AS3: one `new Engine(context)` and one `flow(name).run(params)`; `context` holds what the run was asked by, a request or a trigger, the signal, the run this leg is of, the way to wait, and `secret`. */
+/** F7, TR8, RN1, AS3, VT6: one `new Engine(context)` and one `flow(name).run(params)`; `context` holds what the run was asked by, a request or a trigger, the signal, the run this leg is of, the way to wait, and `secret`. */
 async function run({ id, flow, params, request, trigger, run, ends, ask }) {
   const stopping = new AbortController();
   runs.set(id, stopping);
@@ -407,6 +431,7 @@ async function run({ id, flow, params, request, trigger, run, ends, ask }) {
     const askRoles = new Set(Array.isArray(ask?.roles) ? ask.roles : []);
     const askDirect = ask?.direct === true;
     const wait = waiting(id, ends, askRoles, askDirect);
+    const secret = secretOf(id);
     const engine = new Engine(trigger === undefined ? { request, signal: stopping.signal, run, wait, secret } : { trigger, signal: stopping.signal, run, wait, secret });
     let asked;
     try {
@@ -424,16 +449,36 @@ async function run({ id, flow, params, request, trigger, run, ends, ask }) {
     answer = failed(id, error);
   }
   runs.delete(id);
+  const pending = secretQueues.get(id);
+  if (pending !== undefined) {
+    secretQueues.delete(id);
+    for (const entry of pending) entry.resolve(undefined);
+  }
   process.send(answer);
   rest();
 }
 
 process.on("disconnect", () => {
   gone = true;
+  for (const pending of secretQueues.values()) {
+    for (const entry of pending) entry.resolve(undefined);
+  }
+  secretQueues.clear();
   rest();
 });
 process.on("message", message => {
   if (message === null || typeof message !== "object") return;
+  // VT6: Atom's answer to a `context.secret(name)` read.
+  if (message.secret !== undefined) {
+    const queue = secretQueues.get(message.secret);
+    const entry = queue?.shift();
+    if (queue !== undefined && queue.length === 0) secretQueues.delete(message.secret);
+    if (entry !== undefined) {
+      if (message.failed === true) entry.reject(new Error("secret read limit exceeded"));
+      else entry.resolve(typeof message.value === "string" ? message.value : undefined);
+    }
+    return;
+  }
   // F10: a run is told to stop.
   if (message.stop !== undefined) runs.get(message.stop)?.abort();
   else void run(message);

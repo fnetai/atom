@@ -12,7 +12,8 @@ import { heldBy, placeOf } from "./places";
 import { readRange, satisfies } from "./ranges";
 import { runsOf } from "./runs";
 import { readRunRoles } from "../runs/roles";
-import { canSeeRunRoles, shownEntry, shownScope, shownVersion, shownWhole } from "./shown";
+import { shownRunSecrets } from "../vault/bindings";
+import { canSeeRunRoles, canSeeRunSecrets, shownEntry, shownScope, shownVersion, shownWhole } from "./shown";
 import { order, readVersion } from "./versions";
 
 /** G13: a page of versions has 20 unless said, and at most 100. */
@@ -70,7 +71,8 @@ function listed(kernel: Kernel, asker: Asker, scope: Atom, entry: Atom, page: Re
     bytes += weight(atom);
     const runs = held.runs.has(name) ? (runsOf(kernel, entry.id, name)?.runs ?? null) : null;
     const runRoles = runs !== null && canSeeRunRoles(kernel, asker, atom) ? readRunRoles(kernel, entry.id, name) : null;
-    versions.push(shownVersion(atom, { yanked: held.yanked.has(name), withdrawn: held.withdrawn.has(name), runs, runRoles }));
+    const runSecrets = runs !== null && canSeeRunSecrets(kernel, asker) ? shownRunSecrets(kernel, entry.id, name) : null;
+    versions.push(shownVersion(atom, { yanked: held.yanked.has(name), withdrawn: held.withdrawn.has(name), runs, runRoles, runSecrets }));
   }
   return answer({ scope: shownScope(kernel, asker, scope), entry: shownEntry(entry), versions, next });
 }
