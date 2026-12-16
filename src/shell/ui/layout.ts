@@ -29,9 +29,14 @@ function matching(query: string): Signal<boolean> {
 }
 
 window.addEventListener("beforeprint", () => (printed = true));
+/** Reads each query again as the screen has it: at once, and on the next frame, where a browser tells the paper's width going after `afterprint`. */
+function readAgain(): void {
+  for (const [list, matches] of queries) matches.value = list.matches;
+}
 window.addEventListener("afterprint", () => {
   printed = false;
-  for (const [list, matches] of queries) matches.value = list.matches;
+  readAgain();
+  requestAnimationFrame(readAgain);
 });
 
 /**

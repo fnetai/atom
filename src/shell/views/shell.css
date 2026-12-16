@@ -80,8 +80,8 @@ html:has(.shell.wide) {
 .unreached {
   padding: max(var(--space-5), env(safe-area-inset-top)) var(--space-2) 0;
 }
-/* UX20: printed, the frame lets go: a view in panes prints its main pane whole (Atoms' last
-   column) and its inspector after it; the panes beside them are left out. */
+/* UX20: printed, the frame lets go, and a view prints what is open in it whole (a pane marked
+   `data-print`, and Atoms' last column): the panes beside it are left out. */
 @media print {
   .shell.wide {
     display: block;
@@ -89,17 +89,21 @@ html:has(.shell.wide) {
     overflow: visible;
   }
   .shell.wide .side-bar,
-  .main [data-pane]:not([data-main]):not([data-pane="inspector"]) {
+  .main [data-pane]:not([data-print]) {
     display: none;
   }
   .shell.wide .columns > [data-pane]:last-child {
     display: block;
   }
   .shell.wide .main,
-  .shell.wide .pane,
   .shell.wide .atoms-columns,
   .shell.wide .columns {
     display: block;
+    width: auto;
+    height: auto;
+    overflow: visible;
+  }
+  .shell.wide .pane {
     height: auto;
     overflow: visible;
   }

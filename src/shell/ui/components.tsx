@@ -144,7 +144,7 @@ export function TabBar({ places }: { places: Place[] }) {
 }
 
 /** UX21: the hint shown: what it names, and the control it is beside. */
-const hinted = signal<{ text: string; key?: string; control: HTMLElement; beside: "control" | "bar" } | null>(null);
+const hinted = signal<{ text: string; key?: string; control: HTMLElement } | null>(null);
 
 /** How long the pointer rests on a control before its hint is shown; at once on focus, or from one hint to the next. */
 const REST = 500;
@@ -154,14 +154,13 @@ let left = 0;
 
 /**
  * UX21: a control's hint on hover and on focus: what a press would do now, and its key where it
- * has one; a press hides it, and it is shown again at the next hover or focus. `beside`: by the
- * control itself, or by the bar it is in (a rail's, so that the rail stays whole under the pointer).
+ * has one; a press hides it, and it is shown again at the next hover or focus by the keyboard.
  */
-function hintOf(text: string | null, beside: "control" | "bar", key?: string) {
+function hintOf(text: string | null, key?: string) {
   if (text === null) return {};
   const show = (control: HTMLElement) => {
     clearTimeout(resting);
-    hinted.value = { text, key, control, beside };
+    hinted.value = { text, key, control };
   };
   const hide = () => {
     clearTimeout(resting);
@@ -191,17 +190,31 @@ function hintOf(text: string | null, beside: "control" | "bar", key?: string) {
   };
 }
 
-/** UX21: the hint shown, drawn over the view, where its control is when it is drawn; a reader of the screen hears the control's own name. */
-export function Hint() {
+/**
+ * UX21: the hint shown, drawn over the view; a reader of the screen hears the control's own name.
+ * Its words and its place are read after the side bar is drawn (a layout effect), so that a
+ * press or a key that makes the bar a rail leaves no hint with the old name or in the old place:
+ * `rail` is given so that it is drawn again when the bar changes (a component of signals is drawn
+ * again only when its props or its signals do).
+ */
+export function Hint({ rail }: { rail: boolean }) {
   const at = hinted.value;
+  const ref = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const hint = ref.current;
+    if (hint === null || at === null) return;
+    const box = at.control.getBoundingClientRect();
+    // Beside the rail as a rail (it stays whole under the pointer), else beside the control.
+    const bar = at.control.closest(".side-bar.rail")?.getBoundingClientRect();
+    hint.style.top = `${box.top + box.height / 2}px`;
+    hint.style.left = `${Math.max(box.right, bar?.right ?? box.right)}px`;
+    // What a press would do now: the control's own name where it changes with a press (the side bar's button).
+    hint.firstChild!.textContent = at.control.dataset.hint ?? at.text;
+  }, [at, rail]);
   if (at === null || !at.control.isConnected) return null;
-  const box = at.control.getBoundingClientRect();
-  const left = at.beside === "bar" ? Math.max(box.right, at.control.closest("nav")?.getBoundingClientRect().right ?? box.right) : box.right;
-  // What a press would do now: the control's own name where it changes with a press (the side bar's button).
-  const text = at.control.dataset.hint ?? at.text;
   return (
-    <span class="hint" aria-hidden="true" style={{ top: `${box.top + box.height / 2}px`, left: `${left}px` }}>
-      {text}
+    <span class="hint" aria-hidden="true" ref={ref}>
+      <span>{at.text}</span>
       {at.key ? <span class="hint-key">{at.key}</span> : null}
     </span>
   );
@@ -240,7 +253,7 @@ export function SideBar({
   rail: boolean;
   toggle: SideToggle;
 }) {
-  const named = (text: string, key?: string) => hintOf(rail ? text : null, "bar", key);
+  const named = (text: string, key?: string) => hintOf(rail ? text : null, key);
   return (
     <nav class={rail ? "side-bar rail" : "side-bar"} aria-label="Places">
       <div class="side-head">
@@ -251,7 +264,7 @@ export function SideBar({
           data-hint={toggle.label}
           aria-keyshortcuts={toggle.key?.aria}
           onClick={toggle.onClick}
-          {...hintOf(toggle.label, rail ? "bar" : "control", toggle.key?.shown)}
+          {...hintOf(toggle.label, toggle.key?.shown)}
         >
           <SideBarIcon />
         </button>
@@ -291,7 +304,7 @@ export function SideBar({
           {foot}
         </div>
       </div>
-      <Hint />
+      <Hint rail={rail} />
     </nav>
   );
 }
@@ -306,6 +319,7 @@ export function Pane({
   id,
   label,
   main,
+  print,
   as = "div",
   class: name,
   paneRef,
@@ -314,6 +328,8 @@ export function Pane({
   id: string;
   label: string;
   main?: boolean;
+  /** Printed: what is open in the view (UX20); a pane without it is left out of a print. */
+  print?: boolean;
   as?: "div" | "aside" | "section";
   class?: string;
   paneRef?: RefObject<HTMLDivElement | null>;
@@ -337,7 +353,7 @@ export function Pane({
   }, []);
   const Tag = as;
   return (
-    <Tag class={name === undefined ? "pane" : `pane ${name}`} ref={ref} role={as === "div" ? "region" : undefined} aria-label={label} data-pane={id} data-main={main ? "" : undefined}>
+    <Tag class={name === undefined ? "pane" : `pane ${name}`} ref={ref} role={as === "div" ? "region" : undefined} aria-label={label} data-pane={id} data-main={main ? "" : undefined} data-print={print ? "" : undefined}>
       {children}
     </Tag>
   );

@@ -9,8 +9,12 @@
 /* UX1, UX20: the columns, each scrolling on its own, a gutter kept for its scroll bar so that its
    rows do not move as it grows long; what they do not fill is the ground, with no line after the
    last; the inspector keeps the trailing edge however short the way. */
+/* A whole number of columns wide, the inspector taking what is left: the end of its scroll is
+   always a column's start, and nothing scrolls where all the columns fit. */
 .columns {
-  flex: 1;
+  flex: none;
+  width: calc(100% - var(--inspector-width));
+  width: round(down, calc(100% - var(--inspector-width)), var(--column-width));
   min-width: 0;
   display: flex;
   overflow-x: auto;
@@ -35,13 +39,10 @@
 .column {
   scroll-snap-align: start;
 }
-/* Room after the last column, so that the way's end can be seen with a whole column at the leading edge */
-.columns::after {
-  content: "";
-  flex: 0 0 var(--column-width);
-}
+
+/* The inspector takes the room the whole columns leave, at the trailing edge */
 .inspector-pane {
-  flex: 0 0 var(--inspector-width);
+  flex: 1 0 var(--inspector-width);
   border-left: var(--hairline) solid var(--line);
   background: var(--ground);
   overflow-y: auto;

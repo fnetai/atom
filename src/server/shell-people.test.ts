@@ -90,12 +90,17 @@ const MEASURE = (phone: boolean) => `(() => {
   return out;
 })()`;
 
-/** Presses Tab as often as there are controls and more: which were reached, and whether each showed its focus. */
+/**
+ * Presses Tab as often as there are controls, and panes that take the focus themselves (UX20: a
+ * pane with nothing in it to focus is in the order of Tab), and more: which controls were reached
+ * (a pane reached is not counted: it is no control), and whether each showed its focus.
+ */
 async function tabbing(count: number): Promise<{ reached: number; unshown: string[] }> {
   await page.evaluate("document.activeElement?.blur(); window.scrollTo(0, 0)");
+  const panes = await page.evaluate<number>(`document.querySelectorAll('[data-pane][tabindex="0"]').length`);
   const seen = new Set<string>();
   const unshown: string[] = [];
-  for (let i = 0; i < count + 2; i++) {
+  for (let i = 0; i < count + panes + 2; i++) {
     await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
     await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
     const focused = await page.evaluate<{ key: string; outline: string } | null>(`(() => {
@@ -106,7 +111,7 @@ async function tabbing(count: number): Promise<{ reached: number; unshown: strin
       if (idx === -1) return null;
       return { key: String(idx) + ":" + (el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 20), outline: getComputedStyle(el).outlineStyle };
     })()`);
-    if (focused === null) continue;
+    if (focused === null || focused.key.startsWith("-1:")) continue;
     seen.add(focused.key);
     if (focused.outline === "none") unshown.push(focused.key);
   }

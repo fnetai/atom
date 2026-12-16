@@ -132,6 +132,7 @@ beforeAll(async () => {
   let parent = mine;
   for (let i = 0; i < 8; i++) parent = kernel.create({ parent_id: parent, doc: { name: `A folder with a rather long name, step ${i + 1}`, type: "atom.folder" } }).id;
   ids.deep = parent;
+  ids.deepDoc = kernel.create({ parent_id: parent, doc: { name: "A document at the end of the way", type: "atom" } }).id;
 
   // A flow that asks the administrator, and a site that serves it: Sites' hosts and Waiting's count.
   const sent = archive([
@@ -180,11 +181,9 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await page!.evaluate(`(() => { const s = getComputedStyle(document.querySelector('${many()}')); return [s.overflowY, s.overscrollBehaviorY, s.scrollbarGutter]; })()`)).toEqual(["auto", "contain", "stable"]);
   }, 30_000);
 
-  test("UX1, UX20 what the columns do not fill is the ground, with no line after the last; the inspector keeps the trailing edge", async () => {
+  test("UX1, UX20 what the columns do not fill is the ground, with no line after the last; the inspector takes what the whole columns leave, at the trailing edge", async () => {
     await size(1280, 800);
-    await page!.go(`${origin}/atoms/${ids.many}`);
-    expect(await page!.until(`document.querySelectorAll('${many()} .row').length === 100`)).toBe(true);
-    const seen = await page!.evaluate<{ ground: string; columns: string; lastLine: string; lastRight: number; inspectorLeft: number; inspectorRight: number; mainRight: number }>(`(() => {
+    const seen = () => page!.evaluate<{ ground: string; columns: string; lastLine: string; lastRight: number; stripRight: number; inspectorLeft: number; inspectorRight: number; inspectorWidth: number; mainRight: number }>(`(() => {
       const columns = document.querySelector(".columns");
       const all = columns.querySelectorAll(":scope > [data-pane]");
       const last = all[all.length - 1];
@@ -193,12 +192,26 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
       document.body.append(probe);
       const ground = getComputedStyle(probe).backgroundColor;
       probe.remove();
-      return { ground, columns: getComputedStyle(columns).backgroundColor, lastLine: getComputedStyle(last).borderRightWidth, lastRight: last.getBoundingClientRect().right, inspectorLeft: document.querySelector(".inspector-pane").getBoundingClientRect().left, inspectorRight: document.querySelector(".inspector-pane").getBoundingClientRect().right, mainRight: document.querySelector(".main").getBoundingClientRect().right };
+      const inspector = document.querySelector(".inspector-pane").getBoundingClientRect();
+      return { ground, columns: getComputedStyle(columns).backgroundColor, lastLine: getComputedStyle(last).borderRightWidth, lastRight: last.getBoundingClientRect().right, stripRight: columns.getBoundingClientRect().right, inspectorLeft: inspector.left, inspectorRight: inspector.right, inspectorWidth: inspector.width, mainRight: document.querySelector(".main").getBoundingClientRect().right };
     })()`);
-    expect(seen.columns).toBe(seen.ground);
-    expect(seen.lastLine).toBe("0px");
-    expect(seen.lastRight).toBeLessThan(seen.inspectorLeft);
-    expect(seen.inspectorRight).toBe(seen.mainRight);
+    // The first level alone: the ground after its column, within the strip, the inspector after the strip.
+    await page!.go(`${origin}/atoms`);
+    expect(await page!.until(`document.querySelector('${pane("column:top")} .row')`)).toBe(true);
+    const first = await seen();
+    expect(first.columns).toBe(first.ground);
+    expect(first.lastLine).toBe("0px");
+    expect(first.lastRight).toBeLessThan(first.stripRight - 100);
+    expect(Math.abs(first.stripRight - first.inspectorLeft)).toBeLessThanOrEqual(1);
+    expect(first.inspectorRight).toBe(first.mainRight);
+    // The strip full: no ground before the inspector, which takes what is left, at least its own width.
+    await page!.go(`${origin}/atoms/${ids.many}`);
+    expect(await page!.until(`document.querySelectorAll('${many()} .row').length === 100`)).toBe(true);
+    const full = await seen();
+    expect(full.lastLine).toBe("0px");
+    expect(Math.abs(full.lastRight - full.inspectorLeft)).toBeLessThanOrEqual(1);
+    expect(full.inspectorRight).toBe(full.mainRight);
+    expect(full.inspectorWidth).toBeGreaterThanOrEqual(352);
   }, 30_000);
 
   test("UX20 a focused row's column does not move while another column scrolls; back to a scrolled column, its place is kept (UX5)", async () => {
@@ -373,6 +386,48 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     }
   }, 30_000);
 
+  test("UX20 printed, a view prints what is open in it: a host's addresses beside the hosts, an ask beside the list", async () => {
+    await size(1280, 800);
+    const printedPanes = async () => {
+      await page!.send("Emulation.setEmulatedMedia", { media: "print", features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+      try {
+        return await page!.evaluate<Record<string, string>>(`Object.fromEntries([...document.querySelectorAll(".main [data-pane]")].map(p => [p.dataset.pane, getComputedStyle(p).display]))`);
+      } finally {
+        await page!.send("Emulation.setEmulatedMedia", { media: "", features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+      }
+    };
+    await page!.go(`${origin}/sites/${ids.host}`);
+    expect(await page!.until(`document.querySelectorAll('${pane("sites:addresses")} a').length >= 30`)).toBe(true);
+    await page!.send("Page.printToPDF", { paperWidth: 8.5, paperHeight: 11 });
+    await Bun.sleep(300);
+    expect(await page!.evaluate<number>(`document.querySelectorAll('${pane("sites:addresses")} a').length`)).toBeGreaterThanOrEqual(30);
+    const sites = await printedPanes();
+    expect(sites["sites:hosts"]).toBe("none");
+    expect(sites["sites:addresses"]).not.toBe("none");
+    await page!.go(`${origin}/waiting/${ids.run}`);
+    expect(await page!.until(`document.querySelector('${pane("waiting:detail")} .ask-title')`)).toBe(true);
+    await page!.send("Page.printToPDF", { paperWidth: 8.5, paperHeight: 11 });
+    await Bun.sleep(300);
+    expect(await page!.evaluate<boolean>(`!!document.querySelector('${pane("waiting:detail")} .ask-title')`)).toBe(true);
+    const waiting = await printedPanes();
+    expect(waiting["waiting:list"]).toBe("none");
+    expect(waiting["waiting:detail"]).not.toBe("none");
+    // With nothing chosen, the list.
+    await page!.go(`${origin}/waiting`);
+    expect(await page!.until(`document.querySelector('${pane("waiting:list")} .row')`)).toBe(true);
+    const list = await printedPanes();
+    expect(list["waiting:list"]).not.toBe("none");
+    expect(list["waiting:detail"]).toBe("none");
+    // A view of one pane prints it: Home, You, and Atoms as a stack on a phone.
+    await size(390, 844, { touch: true });
+    for (const [path, id] of [["/", "home"], ["/you", "you"], [`/atoms/${ids.many}`, `atoms:${ids.many}:list`]] as const) {
+      await page!.go(`${origin}${path}`);
+      expect(await page!.until(`document.querySelector('${pane(id)}')`)).toBe(true);
+      expect([path, (await printedPanes())[id]]).toEqual([path, expect.not.stringMatching(/^none$/)]);
+    }
+    await size(1280, 800);
+  }, 30_000);
+
   test("UX21 the side bar becomes a rail by its button, which stays where it was and keeps the focus, its name now the other", async () => {
     await forgetChoice();
     await platform("MacIntel");
@@ -543,6 +598,25 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await page!.evaluate<boolean>(`!!document.querySelector(".side-bar.rail")`)).toBe(true);
     await key("s", "KeyS", 83, 2 | 4);
     expect(await page!.until(`!document.querySelector(".side-bar.rail")`)).toBe(true);
+    // A layout with no Latin letters (Russian): the key where QWERTY has S.
+    await key("ы", "KeyS", 83, 2 | 4);
+    expect(await page!.until(`document.querySelector(".side-bar.rail")`)).toBe(true);
+    await key("ы", "KeyS", 83, 2 | 4);
+    expect(await page!.until(`!document.querySelector(".side-bar.rail")`)).toBe(true);
+    // With the button's hint up, the key leaves it naming what a press would do now, beside the rail.
+    const toggle = await page!.evaluate<{ x: number; y: number }>(`(() => { const b = document.querySelector(".side-toggle").getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+    await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: toggle.x, y: toggle.y });
+    expect(await page!.until(`document.querySelector(".hint")?.firstChild?.textContent === "Hide side bar"`)).toBe(true);
+    await key("s", "KeyS", 83, 2 | 4);
+    expect(await page!.until(`document.querySelector(".side-bar.rail") && document.querySelector(".hint")?.firstChild?.textContent === "Show side bar"`)).toBe(true);
+    expect((await box(".hint"))!.left).toBeGreaterThanOrEqual((await box(".side-bar"))!.right);
+    await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 900, y: 400 });
+    await key("s", "KeyS", 83, 2 | 4);
+    expect(await page!.until(`!document.querySelector(".side-bar.rail")`)).toBe(true);
+    // The side bar's head is the height of the view's top bar, its line continuing the top bar's.
+    const head = (await box(".side-head"))!;
+    const bar = (await box(".main .top-bar"))!;
+    expect(Math.abs(head.bottom - bar.bottom)).toBeLessThanOrEqual(0.5);
     await platform("Linux x86_64");
     await page!.reload();
     expect(await page!.until(`document.querySelector(".side-bar")`)).toBe(true);
@@ -599,24 +673,35 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     await forgetChoice();
   }, 30_000);
 
-  test("UX20 scrolled sideways, the columns rest with a whole column at the leading edge; the way's end is brought into view from the first column after which the rest fit", async () => {
-    await forgetChoice();
-    await size(1280, 800);
-    await page!.go(`${origin}/atoms/${ids.deep}`);
-    expect(await page!.until(`document.querySelectorAll(".columns > .column").length >= 9`)).toBe(true);
-    expect(await page!.until(`document.querySelector(".columns").scrollLeft > 0`)).toBe(true);
-    await Bun.sleep(200);
-    const rest = await page!.evaluate<{ snap: string; align: string; atStart: boolean; endSeen: boolean; leadingWhole: boolean }>(`(() => {
+  test("UX20 the columns are a whole number of columns wide: a deep way rests with a whole column at the leading edge, its sign seen; where all fit, nothing scrolls", async () => {
+    const rest = () => page!.evaluate<{ snap: string; align: string; leadingWhole: boolean; signSeen: boolean; endSeen: boolean; whole: boolean }>(`(() => {
       const columns = document.querySelector(".columns");
       const all = [...columns.querySelectorAll(":scope > .column")];
       const box = columns.getBoundingClientRect();
       const seen = c => c.getBoundingClientRect();
       const leading = all.find(c => seen(c).right > box.left + 1);
+      const sign = leading.querySelector(".row .icon");
       const end = all.at(-1);
-      return { snap: getComputedStyle(columns).scrollSnapType, align: getComputedStyle(all[0]).scrollSnapAlign, atStart: all.some(c => Math.abs(seen(c).left - box.left) <= 1), endSeen: seen(end).right <= box.left + columns.clientWidth + 1, leadingWhole: Math.abs(seen(leading).left - box.left) <= 1 };
+      const width = parseFloat(getComputedStyle(all[0]).width);
+      return { snap: getComputedStyle(columns).scrollSnapType, align: getComputedStyle(all[0]).scrollSnapAlign, leadingWhole: Math.abs(seen(leading).left - box.left) <= 1, signSeen: sign !== null && sign.getBoundingClientRect().left >= box.left, endSeen: seen(end).right <= box.left + columns.clientWidth + 1, whole: Math.abs(columns.clientWidth / width - Math.round(columns.clientWidth / width)) < 0.01 };
     })()`);
-    expect(rest).toEqual({ snap: "x", align: "start", atStart: true, endSeen: true, leadingWhole: true });
-  }, 30_000);
+    const want = { snap: "x", align: "start", leadingWhole: true, signSeen: true, endSeen: true, whole: true };
+    for (const [width, height, choice] of [[1280, 800, "whole"], [1280, 800, "rail"], [1180, 820, null], [1068, 800, "rail"]] as const) {
+      await forgetChoice();
+      if (choice !== null) await page!.evaluate(`localStorage.setItem("atom.side-bar", "${choice}")`);
+      await size(width, height);
+      await page!.go(`${origin}/atoms/${ids.deepDoc}`);
+      expect(await page!.until(`document.querySelectorAll(".columns > .column").length >= 9 && document.querySelector(".columns").scrollLeft > 0`)).toBe(true);
+      await Bun.sleep(200);
+      expect([width, choice, await rest()]).toEqual([width, choice, want]);
+    }
+    // All the columns fit: no scroll, no sideways scroll bar.
+    await forgetChoice();
+    await size(1280, 800);
+    await page!.go(`${origin}/atoms/${ids.many}`);
+    expect(await page!.until(`document.querySelectorAll('${many()} .row').length === 100`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`(() => { const c = document.querySelector(".columns"); return c.scrollWidth === c.clientWidth; })()`)).toBe(true);
+  }, 60_000);
 
   test("UX22 the way is read from the leading edge, over the rows' signs, for Atoms and Sites; a long way cut at its beginning; a stack's title in the middle", async () => {
     await forgetChoice();

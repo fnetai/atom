@@ -159,7 +159,7 @@ function DetailPane({ split, id, label, children }: { split: boolean; id: string
   return split ? (
     <>{children}</>
   ) : (
-    <Pane key={id} id={id} label={label} main>
+    <Pane key={id} id={id} label={label} main print>
       {children}
     </Pane>
   );
@@ -938,7 +938,7 @@ export default function ActivityView() {
           }}
           search={!wide ? openFind : undefined}
         />
-        <Pane id={`activity:run:${openId}`} label="Activity" main>
+        <Pane id={`activity:run:${openId}`} label="Activity" main print>
           {activeRunError.value ? (
             <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadRunDetail(openId) }}>
               {activeRunError.value}
@@ -967,7 +967,7 @@ export default function ActivityView() {
           back={{ label: "Triggers", onClick: () => up({ place: "activity", tab: "triggers", id: null }, true) }}
           search={!wide ? openFind : undefined}
         />
-        <Pane id={`activity:trigger:${openId}`} label="Triggers" main>
+        <Pane id={`activity:trigger:${openId}`} label="Triggers" main print>
           {activeTriggerError.value ? (
             <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadTriggerDetail(openId) }}>
               {activeTriggerError.value}
@@ -1124,7 +1124,7 @@ export default function ActivityView() {
           <LiveBanner />
           {banner ? <Banner tone={banner.tone}>{banner.text}</Banner> : null}
           {bothFailed ? (
-            <Pane id="activity:runs" label="Runs" main>
+            <Pane id="activity:runs" label="Runs" main print>
               <div class="activity-stack">
                 <Banner
                   tone="failure"
@@ -1147,12 +1147,12 @@ export default function ActivityView() {
               {err}
             </Banner>
           ) : emptyWhole ? (
-            <Pane id="activity:runs" label="Runs" main>
+            <Pane id="activity:runs" label="Runs" main print>
               {emptyView}
             </Pane>
           ) : (
             <div class="activity-split">
-              <Pane id="activity:runs:list" label="Runs" main class="activity-list-pane" paneRef={listRef}>
+              <Pane id="activity:runs:list" label="Runs" main print={open === null} class="activity-list-pane" paneRef={listRef}>
                 {list === null && err === null ? (
                   <Spinner />
                 ) : list === null && err !== null ? (
@@ -1169,7 +1169,7 @@ export default function ActivityView() {
                 )}
                 {loadMoreBlock}
               </Pane>
-              <Pane id="activity:runs:detail" label={open ? plainShown(runTitle(open)) : "Run details"} class="activity-detail-pane">
+              <Pane id="activity:runs:detail" label={open ? plainShown(runTitle(open)) : "Run details"} print={open !== null} class="activity-detail-pane">
                 {open ? (
                   <RunDetail key={open.run.id} run={open} split />
                 ) : activeRunLoading.value ? (
@@ -1193,7 +1193,7 @@ export default function ActivityView() {
     }
 
     return (
-      <Pane id="activity:runs" label="Runs" main>
+      <Pane id="activity:runs" label="Runs" main print>
         <LiveBanner />
         {banner ? <Banner tone={banner.tone}>{banner.text}</Banner> : null}
         {list === null && err === null ? (
@@ -1245,7 +1245,7 @@ export default function ActivityView() {
           <LiveBanner />
           {banner ? <Banner tone={banner.tone}>{banner.text}</Banner> : null}
           {bothFailed ? (
-            <Pane id="activity:triggers" label="Triggers" main>
+            <Pane id="activity:triggers" label="Triggers" main print>
               <div class="activity-stack">
                 <Banner
                   tone="failure"
@@ -1268,12 +1268,12 @@ export default function ActivityView() {
               {err}
             </Banner>
           ) : emptyWhole ? (
-            <Pane id="activity:triggers" label="Triggers" main>
+            <Pane id="activity:triggers" label="Triggers" main print>
               {emptyView}
             </Pane>
           ) : (
             <div class="activity-split">
-              <Pane id="activity:triggers:list" label="Triggers" main class="activity-list-pane" paneRef={listRef}>
+              <Pane id="activity:triggers:list" label="Triggers" main print={open === null} class="activity-list-pane" paneRef={listRef}>
                 {list === null && err === null ? (
                   <Spinner />
                 ) : list === null && err !== null ? (
@@ -1296,7 +1296,7 @@ export default function ActivityView() {
                 )}
                 {loadMoreBlock}
               </Pane>
-              <Pane id="activity:triggers:detail" label={open ? plainShown(open.trigger.name) : "Trigger details"} class="activity-detail-pane">
+              <Pane id="activity:triggers:detail" label={open ? plainShown(open.trigger.name) : "Trigger details"} print={open !== null} class="activity-detail-pane">
                 {open ? (
                   <TriggerDetail key={open.trigger.id} item={open} split />
                 ) : activeTriggerLoading.value ? (
@@ -1320,7 +1320,7 @@ export default function ActivityView() {
     }
 
     return (
-      <Pane id="activity:triggers" label="Triggers" main>
+      <Pane id="activity:triggers" label="Triggers" main print>
         <LiveBanner />
         {banner ? <Banner tone={banner.tone}>{banner.text}</Banner> : null}
         {list === null && err === null ? (
@@ -1354,7 +1354,7 @@ export default function ActivityView() {
     const snap = processesData.value;
     const err = processesError.value;
     return (
-      <Pane id="activity:processes" label="Processes" main>
+      <Pane id="activity:processes" label="Processes" main print>
         <LiveBanner />
         {banner ? <Banner tone={banner.tone}>{banner.text}</Banner> : null}
         {snap === null && err === null ? (

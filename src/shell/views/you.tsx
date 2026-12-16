@@ -13,7 +13,7 @@ export function You() {
     <>
       <TopBar title="You" back={wide ? undefined : { label: "Home", onClick: () => up({ place: "home" }, true) }} search={wide ? undefined : openFind} />
       <LiveBanner />
-      <Pane id="you" label="You" main>
+      <Pane id="you" label="You" main print>
         <div class="you">
           <Avatar name={me.value?.name} />
           <p class="you-name">{me.value?.name}</p>
