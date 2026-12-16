@@ -65,11 +65,11 @@ queries:
 
 # The shell and its apps
 
-It is the first part of step 7 (`../where-is-atom-today.md`). What comes after it: the
-screens of the shell drawn whole (what waits, the sites, search); the shell kept up to date as the store changes, by the record of changes
-(`the-record-of-changes.md`); and Activity, what macOS's Activity Monitor is for what Atom
-runs: the processes of the flows, the runs on their way and those that wait, the triggers
-and what they last came to, with a way to end what has to stop.
+It is the first part of step 7 (`../where-is-atom-today.md`). The parts that followed it in step 7
+are now built too: the screens of the shell (addresses, Sites, ⌘K search, `the-shell-screens.md`),
+live updates by the record of changes (`the-live-updates.md`), making, renaming, moving and deleting
+atoms (`the-shell-changes-atoms.md`), Waiting for people's asks (`the-asks.md`), Activity for runs,
+triggers and live processes (`the-activity.md`), and the Vault for sealed flow secrets (`the-vault.md`).
 
 
 ```text
@@ -207,10 +207,10 @@ shell), `session.ts` (who is signed in, signing out), `api.ts` (the API, with th
 browser's history, and lazy non-Home route loaders: SC1 to SC3 in `the-shell-screens.md`), `first-level.ts`, `names.ts`, `kinds.ts`
 and `when.ts` (Atoms' first level, what an atom is called, its kind and when it changed: UX9 to
 UX11, AS12), `opening.ts` (opening an atom in an app), `live.ts`, `live-sync.ts` and `live-sync-apps.ts` (live updates over `GET /api/v1/watch`, LV6 to LV8 in `the-live-updates.md`; the last for an open app or consent sheet), `wording.ts` (a name as words, UX6 and UX17), `motion.ts` (the slides of a stack, UX18), `panes.ts` (where each pane was scrolled, and the keys that scroll the main pane: UX5, UX20),
-`words.ts` (a sentence for every failure, UX6), `activity-data.ts` and `activity-words.ts` (Activity's store and plain-English vocabulary, AC8 to AC12), `ui/` (the design system: `tokens.css`,
+`words.ts` (a sentence for every failure, UX6), `activity-data.ts` and `activity-words.ts` (Activity's store and plain-English vocabulary, AC8 to AC12), `vault-data.ts` (Vault's store and requests, VT9, VT11), `ui/` (the design system: `tokens.css`,
 `base.css`, `components.tsx`, `sheet.tsx`, `field.tsx`, `empty-view.tsx`, `icons.tsx`, `segmented.tsx`, `form-controls.tsx`, `crumbs.tsx`, `layout.ts`), and modules for the views under `views/` with
-their stylesheets beside them (`shell` the frame, `sign-in`, `home`, `home-app-sheet`, `waiting`, `ask-row`, `atoms`, `atom-row`, `changes`, `sites`, `activity`, `find`,
-`inspector`, `consent`, `app-view`, `you`). Non-Home views (`sign-in`, `home-app-sheet`, `waiting`, `atoms`, `sites`, `activity`, `you`, `app-view`, `find`, and the consent sheet `consent`), and what Home does not need for first paint (`ui/sheet.tsx`, `ui/field.tsx`, `ui/form-controls.tsx`, `ui/crumbs.tsx`, `ui/empty-view.tsx`, `ui/icons.tsx`, `ui/segmented.tsx`, `address-routes.ts`, `first-level.ts`, `asks-more.ts`, `opening.ts`, `when-fully.ts`, `ask-words.ts`, `activity-data.ts`, `activity-words.ts`, `live-sync.ts`, `live-sync-apps.ts`), are loaded only with what uses them (the views by dynamic `import()` in `views/shell.tsx` and `views/home.tsx`, `address-routes.ts` by `address.ts`, `live-sync.ts` by `session.ts`, `live-sync-apps.ts` by `live-sync.ts`; with their stylesheets statically imported in `shell.tsx` so CSS stays in one stylesheet) and `SHELL_BUILD` enables `splitting: true` and `bun run build` (`SH21`) uses `--splitting --minify-whitespace --minify-syntax --public-path /` so both dev mode and the compiled single binary embed and serve the entry bundle and all lazy view chunks under their content digests while keeping what Home needs within SH4's 150 KiB budget and keeping server function names readable in error stack traces; its own
+their stylesheets beside them (`shell` the frame, `sign-in`, `home`, `home-app-sheet`, `waiting`, `ask-row`, `atoms`, `atom-row`, `changes`, `sites`, `activity`, `vault`, `version-runs`, `proof-fields`, `find`,
+`inspector`, `consent`, `app-view`, `you`). Non-Home views (`sign-in`, `home-app-sheet`, `waiting`, `atoms`, `sites`, `activity`, `vault`, `version-runs`, `proof-fields`, `you`, `app-view`, `find`, and the consent sheet `consent`), and what Home does not need for first paint (`ui/sheet.tsx`, `ui/field.tsx`, `ui/form-controls.tsx`, `ui/crumbs.tsx`, `ui/empty-view.tsx`, `ui/icons.tsx`, `ui/segmented.tsx`, `address-routes.ts`, `first-level.ts`, `asks-more.ts`, `opening.ts`, `when-fully.ts`, `ask-words.ts`, `activity-data.ts`, `activity-words.ts`, `vault-data.ts`, `live-sync.ts`, `live-sync-apps.ts`), are loaded only with what uses them (the views by dynamic `import()` in `views/shell.tsx` and `views/home.tsx`, `views/version-runs.tsx` by `views/inspector.tsx`, `address-routes.ts` by `address.ts`, `opening.ts` by `address-routes.ts`, `live-sync.ts` by `session.ts`, `live-sync-apps.ts` by `live-sync.ts`; with their stylesheets statically imported in `shell.tsx` so CSS stays in one stylesheet) and `SHELL_BUILD` enables `splitting: true` and `bun run build` (`SH21`) uses `--splitting --minify-whitespace --minify-syntax --public-path /` so both dev mode and the compiled single binary embed and serve the entry bundle and all lazy view chunks under their content digests while keeping what Home needs within SH4's 150 KiB budget and keeping server function names readable in error stack traces; its own
 `tsconfig.json` says the DOM and Preact's JSX, and `bun run typecheck` checks it as a project of
 its own. `src/server/shell/files.ts` imports the page: built as one program, the import is
 the list of what Bun's bundler made of it, inside the program; run from its code, Atom has
@@ -227,7 +227,7 @@ users have signed in, which a home cloud keeps few.
 
 | Rule | The test shows |
 | --- | --- |
-| SH1, SH3, SH4 | the page for any path that is not the API's (including `/waiting*` and `/activity*`), whatever `Accept` says, with its policy; the API's paths `404`; `405` for another method; the script, the stylesheet and the icons under the bundler's names, kept for good, with no policy of their own but a picture's sandbox; a file's name the same for the same content built in one place and another when it changes (a page built twice); a name that is none of them, or one below Atom's root, the page; what Home needs at most 150 KiB |
+| SH1, SH3, SH4 | the page for any path that is not the API's (including `/waiting*`, `/activity*`, and `/vault*`), whatever `Accept` says, with its policy; the API's paths `404`; `405` for another method; the script, the stylesheet and the icons under the bundler's names, kept for good, with no policy of their own but a picture's sandbox; a file's name the same for the same content built in one place and another when it changes (a page built twice); a name that is none of them, or one below Atom's root, the page; what Home needs at most 150 KiB |
 | SH5, SH6, SH19 | each shape `doc.app` refuses, by field; letting by an administrator, with `app.grant` on a token; what is let among what the version says; a version that says no app; an archive without the entry; the mark, and taking it back |
 | SH7, SH12 | the list to who signed in; the nearest type first, the administrator's choice, the one let first; a choice taken from another app; a version taken back; an atom not got, or secret, `404`; the icon as a picture alone |
 | SH8, SH9, SH11 | the frame page and its policy, no `color-scheme` of its own, the script after the element, the module to a page of no origin with `ACAO: *`, an unknown key and file `404`, the frame script from no origin |
@@ -259,4 +259,5 @@ refused the frame script itself. Not shown by a test: the shell's speed, which i
 - `the-live-updates.md`: live updates in the shell and proactive app closing on revocation (LV1 to LV10)
 - `the-asks.md`: Waiting in the shell, Home's shared `/api/v1/me/asks` budget, and code-split lazy views (AS11 to AS14, SH4)
 - `the-activity.md`: Activity in the shell, lazy-loaded within SH4's 150 KiB budget (AC8 to AC12, built)
+- `the-vault.md`: Vault under System (`/vault`, `/vault/<name>`) and registry version secret bindings, lazy-loaded within SH4's 150 KiB budget (VT9, VT11, built)
 - `../where-is-atom-today.md`: the parts of step 7

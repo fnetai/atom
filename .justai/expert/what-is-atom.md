@@ -7,7 +7,7 @@ tags:
 summary: |
   Atom is a small home cloud OS: on top of the system one already has, it keeps everything
   one owns as atoms in one tree, runs the flows that work on them, and serves one's sites;
-  the apps that open atoms by their type come with its interface (step 7, designed). At its
+  the apps that open atoms by their type come with its interface (step 7, built). At its
   core it is a small content management system with one kind of record, the atom. Any atom can
   hold others, a type is an atom, and the one who uses it builds the structure, the way
   everyone builds folders on a disk. It says: say what you want to keep and where; the schema
@@ -50,7 +50,7 @@ queries:
 everything one owns as atoms in one tree, runs the flows that work on them, and serves one's
 sites, on one's own machine or wherever one puts it. An OS in the way a layer on top of
 another is one (an overlay OS): its own files (atoms), its own programs (flows, and the apps
-that open atoms by their type, `contract/the-shell-and-its-apps.md`, designed), its own
+that open atoms by their type, `contract/the-shell-and-its-apps.md`, built), its own
 processes, which it starts and ends. Small, because it is one process on Bun, not a system one
 installs a machine with. Its home first: on one's own machine, as one's own cloud; anywhere
 else as well.

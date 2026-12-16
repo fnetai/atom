@@ -5,7 +5,7 @@
 **Atom is a small home cloud OS.** It runs on top of the system you already have, keeps
 everything you own as atoms in one tree, runs the flows that work on them, and serves your
 sites, on your own machine or wherever you put it. The apps that open your atoms, each by
-their type, come with its interface, which is begun.
+their type, come with its interface.
 
 At its core it is a small content management system that asks one thing: what do you want
 to keep, and where. The schema and the hierarchy are not your problem.
@@ -34,7 +34,11 @@ the shell (its page) on [Preact](https://preactjs.com) and its signals, bundled 
 | The record of changes: what was made, changed, moved and removed, by whom, kept by the store and read by the administrators | here: `src/kernel/`, `src/server/record/` ([the record of changes](.justai/expert/contract/the-record-of-changes.md)) |
 | A trigger by a change: a flow run when atoms of a place change, given the changes, each once | here: `src/server/triggers/follow.ts` ([the triggers by a change](.justai/expert/contract/the-triggers-by-a-change.md)) |
 | A run that waits: a flow waits for a message or a time, is kept as an atom between its legs, and goes on after a restart, in whichever Atom is there | here: `src/server/runs/` ([the runs that wait](.justai/expert/contract/the-runs-that-wait.md)) |
-| The interface, begun: the shell at Atom's own address (signing in, Home, Atoms, Sites, ⌘K), made for people on a phone first, and apps that open atoms of their types, each in a sandboxed frame with a token for the place it opened | here: `src/server/apps/`, `src/server/shell/`, `src/shell/` ([the shell and its apps](.justai/expert/contract/the-shell-and-its-apps.md), [its screens](.justai/expert/contract/the-shell-screens.md)) |
+| The interface: the shell at Atom's own address (signing in, Home, Atoms, Sites, ⌘K, making and editing atoms), made for people on a phone first, and apps that open atoms of their types, each in a sandboxed frame with a token for the place it opened | here: `src/server/apps/`, `src/server/shell/`, `src/shell/` ([the shell and its apps](.justai/expert/contract/the-shell-and-its-apps.md), [its screens](.justai/expert/contract/the-shell-screens.md)) |
+| Live updates: one WebSocket that keeps the shell up to date quietly as the store changes | here: `src/server/watch/`, `src/shell/live.ts` ([live updates](.justai/expert/contract/the-live-updates.md)) |
+| Waiting (Asks): approvals and forms from flows that wait for a person to answer | here: `src/server/runs/asks.ts`, `src/shell/views/waiting.tsx` ([the asks](.justai/expert/contract/the-asks.md)) |
+| Activity: active and recent runs, cooperative cancellation, triggers, and this Atom's live flow processes | here: `src/server/activity/`, `src/shell/views/activity.tsx` ([activity](.justai/expert/contract/the-activity.md)) |
+| The vault: sealed secrets kept by Atom and bound to the flows it runs, never read back | here: `src/server/vault/`, `src/shell/views/vault.tsx` ([the vault](.justai/expert/contract/the-vault.md)) |
 
 ## Working on it
 
@@ -57,6 +61,7 @@ reaches `main`.
 | `contract/` | the rules, as tests, and the `Model` they are written against |
 | `src/kernel/` | the kernel |
 | `src/server/` | the server: how Atom starts and whom it answers |
+| `src/shell/` | the shell: Atom's own interface, on Preact and its signals |
 | `bench/` | the measurements |
 | `seed/` | the system atoms every Atom starts with |
 | `oracle/` | the old Atom, to ask what it did |
