@@ -1,0 +1,170 @@
+// DI9, DI10: update availability check (`GET /api/v1/system/update`, passive) and one-step update
+// sheet (`POST /api/v1/system/update`, with A27 proof) for administrators in System and You's foot.
+// Lazily loaded only by Atoms and You (SH4: zero bytes in Home).
+
+import { signal } from "@preact/signals";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { onSignOutClean } from "./announce";
+import { api, type Answer } from "./api";
+import { me } from "./state";
+import type { ProofPayload } from "./vault-data";
+import { Banner } from "./ui/components";
+import { Sheet } from "./ui/sheet";
+import { said } from "./words";
+import { ProofFields, proofIssueForCode, useProofState, type ProofIssue } from "./views/proof-fields";
+
+export interface SystemUpdateInfo {
+  available: { version: string; channel: string; changes: string } | null;
+  notice?: "release.expired";
+  message?: string;
+}
+
+/** DI7, UX6: shell sentence-case wording for freshness lapse notice. */
+export const FRESHNESS_NOTICE_TEXT = "Cannot tell whether up to date.";
+
+const cachedUpdate = signal<SystemUpdateInfo | null>(null);
+let cachedForUser: string | null = null;
+let cachedDenied = false;
+
+onSignOutClean(() => {
+  cachedUpdate.value = null;
+  cachedForUser = null;
+  cachedDenied = false;
+});
+
+export function fetchSystemUpdate(signal?: AbortSignal): Promise<Answer<SystemUpdateInfo>> {
+  return api<SystemUpdateInfo>("/api/v1/system/update", { passive: true, signal });
+}
+
+export function postSystemUpdate(proof: ProofPayload): Promise<Answer<{ updated: boolean; from: string; to: string }>> {
+  return api("/api/v1/system/update", { method: "POST", body: proof });
+}
+
+/** Hook returning cached update availability for active administrators (null for non-admins or when current). */
+export function useSystemUpdate(enabled = true): SystemUpdateInfo | null {
+  const userId = me.value?.id ?? null;
+
+  useEffect(() => {
+    if (userId === null) {
+      cachedUpdate.value = null;
+      cachedForUser = null;
+      cachedDenied = false;
+      return;
+    }
+    if (!enabled) return;
+    if (cachedForUser === userId && (cachedDenied || cachedUpdate.value !== null)) return;
+    const ctrl = new AbortController();
+    void fetchSystemUpdate(ctrl.signal).then(res => {
+      if (ctrl.signal.aborted) return;
+      cachedForUser = userId;
+      if (res.ok && res.data !== null) {
+        cachedDenied = false;
+        cachedUpdate.value = res.data;
+      } else {
+        if (res.status === 403) cachedDenied = true;
+        cachedUpdate.value = null;
+      }
+    });
+    return () => ctrl.abort();
+  }, [userId, enabled]);
+
+  return userId !== null && cachedForUser === userId ? cachedUpdate.value : null;
+}
+
+/** DI9, DI10: modal sheet showing what changed (strictly as plain text) and applying an update with A27 proof. */
+export function UpdateSheet({
+  available,
+  notice,
+  onClose,
+}: {
+  available: { version: string; channel: string; changes: string };
+  notice?: "release.expired";
+  onClose: () => void;
+}) {
+  const proof = useProofState();
+  const mounted = useRef(true);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<string | null>(null);
+  const [issue, setIssue] = useState<ProofIssue | undefined>(undefined);
+  const [formErr, setFormErr] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  // UX4, MK12: when completion removes the primary button, move keyboard focus cleanly to Close.
+  useEffect(() => {
+    if (done === null) return;
+    setTimeout(() => {
+      document.querySelector<HTMLElement>("dialog[open] .sheet-cancel")?.focus();
+    });
+  }, [done]);
+
+  const submit = async () => {
+    if (busy || done !== null) return;
+    const missing = proof.missingIssue();
+    if (missing !== null) {
+      setIssue(missing);
+      return;
+    }
+    const payload = proof.payload();
+    if (payload === null) return;
+    setBusy(true);
+    setIssue(undefined);
+    setFormErr(undefined);
+    const res = await postSystemUpdate(payload);
+    if (!mounted.current) return;
+    setBusy(false);
+    if (res.ok) {
+      proof.clear();
+      setDone(
+        res.data?.updated === false
+          ? "avioos is already up to date."
+          : `Updating to avioos ${available.version}. Atom is restarting.`,
+      );
+      return;
+    }
+    if (res.status > 0 && payload.proof !== undefined) proof.clearTicket();
+    const code = res.status === 0 ? "network.failed" : (res.data as { error?: string } | null)?.error;
+    const text = said(code);
+    const pErr = proofIssueForCode(proof, code, text);
+    if (pErr !== null) setIssue(pErr);
+    else setFormErr(text);
+  };
+
+  return (
+    <Sheet
+      title={`Update to avioos ${available.version}`}
+      shown
+      focus="cancel"
+      cancel={done !== null ? "Close" : "Cancel"}
+      primary={done !== null ? undefined : { label: busy ? "Updating…" : `Update to ${available.version}`, onClick: () => void submit(), busy }}
+      onClose={() => {
+        proof.clear();
+        onClose();
+      }}
+    >
+      {available.changes.trim() !== "" ? <p class="update-changes">{available.changes}</p> : null}
+      {notice === "release.expired" ? <Banner tone="info">{FRESHNESS_NOTICE_TEXT}</Banner> : null}
+      {done !== null ? (
+        <Banner tone="info">{done}</Banner>
+      ) : (
+        <>
+          {formErr !== undefined ? <Banner tone="failure">{formErr}</Banner> : null}
+          <ProofFields
+            state={proof}
+            issue={issue}
+            disabled={busy}
+            onClearError={() => {
+              setIssue(undefined);
+              setFormErr(undefined);
+            }}
+          />
+        </>
+      )}
+    </Sheet>
+  );
+}

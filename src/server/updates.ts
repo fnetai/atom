@@ -1,0 +1,313 @@
+// DI9, DI10: `/api/v1/system/update` routes and daily installation-wide update checker.
+// - `GET /api/v1/system/update`: active administrator (session or unbound token naming `system.get`),
+//   honors `X-Atom-Passive: 1`, returns `{ available: null | { version, channel, changes } }` (and
+//   optional `notice: "release.expired"`). Never exposes version or update status on `/health`.
+// - `POST /api/v1/system/update`: active administrator session ONLY (no tokens), with `X-Atom-Guard`
+//   and A27 proof in the same request; refused with `409 update.homebrew`, `409 update.managed`, or
+//   `409 update.remote` when not a self-updatable loopback-only installation; answers `202` and
+//   triggers asynchronous restart so Atom closes its store cleanly on SIGTERM.
+
+import { userInfo } from "node:os";
+import { AtomError, type Id, type JsonObject } from "../../contract/model";
+import { trustRootsForChannel, type TrustRoots } from "../cli/keys";
+import type { EnvMap } from "../cli/paths";
+import { listProfiles, type ProfileEnv } from "../cli/profiles";
+import type { ReleaseTarget } from "../cli/release";
+import { defaultCommandRunner, type CommandRunner, type ServiceContext } from "../cli/service";
+import { isHomebrewPath, isManagedInstall, performUpdate, restartRunningService } from "../cli/update";
+import {
+  checkForUpdate,
+  readInstallChannel,
+  readUpdatesEnabled,
+  UPDATE_CHECK_INTERVAL_MS,
+  type UpdateCheckResult,
+} from "../cli/updates";
+import { versionInfo, type VersionInfo } from "../cli/version";
+import type { Kernel } from "../kernel/kernel";
+import { isActiveAdministrator } from "./activity/access";
+import type { Asker } from "./asker";
+import type { AskerOf } from "./atoms";
+import { bodyOf, OTHER_BODY_LIMIT, type Guard } from "./changes";
+import { onlyKeys } from "./registry/asked";
+import { answer, type Log, type Routes } from "./serve";
+import { LOOPBACK, type StartSettings } from "./settings";
+
+const PROOF_KEYS = ["current", "code", "proof"] as const;
+
+export interface UpdatesOptions {
+  env?: EnvMap;
+  platform?: NodeJS.Platform;
+  arch?: string;
+  target?: ReleaseTarget;
+  execPath?: string;
+  uid?: number;
+  user?: string;
+  version?: VersionInfo;
+  roots?: TrustRoots;
+  ca?: string;
+  now?: () => Date;
+  runner?: CommandRunner;
+  fetchBytes?: (url: string, maxBytes: number) => Promise<Uint8Array>;
+  isHomebrew?: boolean;
+  isManaged?: boolean;
+  /** Override daily schedule delay in tests. */
+  scheduleMs?: number;
+  /** Override async restart callback in tests. */
+  onRestart?: () => void;
+}
+
+export interface UpdatesController {
+  check(): Promise<UpdateCheckResult>;
+  hasTimer(): boolean;
+  stop(): void;
+}
+
+/**
+ * DI10: returns true ONLY when Atom's start settings answer this machine alone:
+ * loopback listen addresses only, no `front`, no `hosts`, and no `origin`.
+ */
+export function isLocalOnlySettings(settings: StartSettings): boolean {
+  const loopbackOnly = settings.listen.length > 0 && settings.listen.every(addr => (LOOPBACK as readonly string[]).includes(addr));
+  return loopbackOnly && settings.front.length === 0 && settings.hosts.length === 0 && settings.origin === null;
+}
+
+/** DI9: starts the daily (at most once/24h) unref'd update check when updates are enabled and keys are configured. */
+export function openUpdates(settings: StartSettings, log: Log, options: UpdatesOptions = {}): UpdatesController {
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const ver = options.version ?? versionInfo();
+  const now = options.now ?? (() => new Date());
+  const roots = options.roots ?? trustRootsForChannel(ver.channel);
+
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let inflight: Promise<UpdateCheckResult> | null = null;
+  let failedUntilMs = 0;
+
+  const check = async (): Promise<UpdateCheckResult> => {
+    if (!settings.updates || !readUpdatesEnabled(env, platform)) {
+      return { available: null, verified: null, checkedAt: null, fromCache: true };
+    }
+    if (roots.release === "") {
+      // Built-in signing keys not configured yet: never hit the network or fail loudly.
+      return { available: null, verified: null, checkedAt: null, fromCache: true };
+    }
+    if (now().getTime() < failedUntilMs) {
+      return { available: null, verified: null, checkedAt: null, fromCache: true };
+    }
+    if (inflight !== null) return await inflight;
+    inflight = checkForUpdate({
+      env,
+      platform,
+      currentVersion: ver.version,
+      binaryChannel: ver.channel,
+      settingEnabled: settings.updates,
+      roots,
+      now,
+      ca: options.ca,
+      fetchBytes: options.fetchBytes,
+    })
+      .then(res => {
+        failedUntilMs = 0;
+        return res;
+      })
+      .catch(error => {
+        // Short 60s backoff on network/feed errors so offline shell loads never stall repeatedly.
+        failedUntilMs = now().getTime() + 60_000;
+        throw error;
+      })
+      .finally(() => {
+        inflight = null;
+      });
+    return await inflight;
+  };
+
+  const scheduleNext = (delayMs: number) => {
+    if (stopped || !settings.updates || !readUpdatesEnabled(env, platform) || roots.release === "") return;
+    timer = setTimeout(() => {
+      timer = null;
+      if (stopped) return;
+      void check()
+        .catch(error => {
+          const msg = error instanceof Error ? error.message : String(error);
+          log.info(`update check skipped: ${msg}`);
+        })
+        .finally(() => {
+          scheduleNext(options.scheduleMs ?? UPDATE_CHECK_INTERVAL_MS);
+        });
+    }, Math.max(10, delayMs));
+    timer.unref();
+  };
+
+  // DI9, DI14: hold NO timer at all when updates are disabled or unconfigured.
+  if (settings.updates && readUpdatesEnabled(env, platform) && roots.release !== "") {
+    // Schedule first check slightly after startup (or immediately via `options.scheduleMs`), never blocking start().
+    scheduleNext(options.scheduleMs ?? 60_000);
+  }
+
+  return {
+    check,
+    hasTimer: () => timer !== null,
+    stop() {
+      stopped = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    },
+  };
+}
+
+export interface UpdateRoutesAt {
+  kernel: Kernel;
+  settings: StartSettings;
+  updates: UpdatesController;
+  askerOf: AskerOf;
+  passiveAskerOf: AskerOf;
+  guard: Guard;
+  proof: (req: Request, user: Id, body: JsonObject) => Promise<void>;
+  options?: UpdatesOptions;
+}
+
+/** DI9: active administrator via session or unbound token naming `system.get`. */
+function requireUpdateReadAdmin(kernel: Kernel, asker: Asker): void {
+  const allowed =
+    asker.how === "session" ||
+    (asker.how === "token" &&
+      asker.scope !== undefined &&
+      asker.scope.atoms === null &&
+      asker.scope.permissions.includes("system.get"));
+  if (!allowed || !kernel.reading(() => isActiveAdministrator(kernel, asker.user))) {
+    throw new AtomError("permission.denied", "system.get");
+  }
+}
+
+/** DI9, DI10: `GET` and `POST /api/v1/system/update`. */
+export function updateRoutes(at: UpdateRoutesAt): Routes {
+  const opts = at.options ?? {};
+  const env = opts.env ?? process.env;
+  const platform = opts.platform ?? process.platform;
+  const ver = opts.version ?? versionInfo();
+  const execPath = opts.execPath ?? process.execPath;
+  const uid = opts.uid ?? (process.getuid ? process.getuid() : 0);
+  const user = opts.user ?? (() => {
+    try {
+      return userInfo().username;
+    } catch {
+      return env.USER ?? "user";
+    }
+  })();
+  const runner = opts.runner ?? defaultCommandRunner;
+  let updateInFlight = false;
+
+  return {
+    "/api/v1/system/update": {
+      GET: async req => {
+        const passive = req.headers.get("x-atom-passive") === "1";
+        const asker = (passive ? at.passiveAskerOf : at.askerOf)(req);
+        requireUpdateReadAdmin(at.kernel, asker);
+        let result: UpdateCheckResult;
+        try {
+          result = await at.updates.check();
+        } catch {
+          result = { available: null, verified: null, checkedAt: null, fromCache: true };
+        }
+        return answer({
+          available: result.available,
+          ...(result.notice !== undefined ? { notice: result.notice, message: result.message } : {}),
+        });
+      },
+
+      POST: async req => {
+        // DI10: active administrator's session ONLY (no token, A34).
+        const asker = at.askerOf(req);
+        if (asker.how !== "session") throw new AtomError("session.unknown");
+        at.guard(req, asker);
+        if (!at.kernel.reading(() => isActiveAdministrator(at.kernel, asker.user))) {
+          throw new AtomError("permission.denied", "system.edit");
+        }
+
+        // DI10: check deployment guards before consuming A27 proof (e.g. single-use TOTP code).
+        const homebrew = opts.isHomebrew ?? isHomebrewPath(execPath, env);
+        if (homebrew) throw new AtomError("update.homebrew");
+        const managed = opts.isManaged ?? (isManagedInstall(env) || (!at.settings.keyInEnvironment && !at.settings.updates));
+        if (managed) throw new AtomError("update.managed");
+        if (!isLocalOnlySettings(at.settings)) throw new AtomError("update.remote");
+
+        const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
+        onlyKeys(body, PROOF_KEYS);
+        await at.proof(req, asker.user, body);
+
+        // Re-verify active administrator status and active session after async A27 proof (argon2id yield).
+        const afterProof = at.passiveAskerOf(req);
+        if (
+          afterProof.how !== "session" ||
+          afterProof.user !== asker.user ||
+          !at.kernel.reading(() => isActiveAdministrator(at.kernel, asker.user))
+        ) {
+          throw new AtomError("permission.denied", "system.edit");
+        }
+
+        if (updateInFlight) throw new AtomError("store.busy");
+        updateInFlight = true;
+        let outcome;
+        try {
+          const channel = readInstallChannel(env, platform, ver.channel);
+          const profileEnv: ProfileEnv = { env, platform, channel };
+          const serviceCtx: ServiceContext = { env, platform, execPath, uid, user, runner };
+
+          outcome = await performUpdate({
+            env,
+            platform,
+            arch: opts.arch,
+            target: opts.target,
+            execPath,
+            currentVersion: ver.version,
+            binaryChannel: ver.channel,
+            serviceCtx,
+            profileEnv,
+            roots: opts.roots,
+            ca: opts.ca,
+            now: opts.now,
+            fetchBytes: opts.fetchBytes,
+            isHomebrew: false,
+            isManaged: false,
+            deferRestart: true,
+          });
+
+          if (outcome.updated) {
+            // DI10: start asynchronous restart without waiting for it so `202` flushes and Atom closes its store on signal.
+            // Restart OTHER running local profiles first so restarting self does not cut short sibling restarts!
+            const restartTimer = setTimeout(() => {
+              if (opts.onRestart) {
+                opts.onRestart();
+                return;
+              }
+              const locals = listProfiles(profileEnv).filter(p => p.kind === "local");
+              const isSelf = (p: (typeof locals)[number]) =>
+                (at.settings.socket !== null && p.settings.socket === at.settings.socket) ||
+                (at.settings.store !== ":memory:" && p.settings.store === at.settings.store);
+              const others = locals.filter(p => !isSelf(p));
+              const selfProfiles = locals.filter(p => isSelf(p));
+              for (const p of [...others, ...selfProfiles]) {
+                restartRunningService(serviceCtx, p);
+              }
+            }, 50);
+            restartTimer.unref();
+          }
+        } finally {
+          updateInFlight = false;
+        }
+
+        return answer(
+          {
+            updated: outcome.updated,
+            from: outcome.from,
+            to: outcome.to,
+          },
+          202,
+        );
+      },
+    },
+  };
+}

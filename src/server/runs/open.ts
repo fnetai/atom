@@ -684,8 +684,15 @@ export function openRuns(at: RunsAt): Runs {
       const began = at.now();
       return { run: { id: chance(), key: chance(), leg: 1, again: 0 }, began, ends: began + at.days * DAY_MS };
     },
-    keep,
-    wrote: atom => memory.put(atom),
+    keep(keeping, waits) {
+      const res = keep(keeping, waits);
+      if (res === null) scheduleRunLook(0);
+      return res;
+    },
+    wrote: atom => {
+      memory.put(atom);
+      scheduleRunLook(0);
+    },
     sync,
     sortedAsks: () => memory.sortedAsks(),
     sortedRuns: (scope, bucket, source) => memory.sortedRuns(scope, bucket, source),
@@ -710,10 +717,14 @@ export function openRuns(at: RunsAt): Runs {
         const all = memory.all();
         // RN8, RN9: the legs that are owed, those owed longest first; one whose file has no place is passed over.
         let begun = 0;
+        let skippedBusy = false;
         for (const one of all.filter(one => owes(one, now) && (one.tried === undefined || now - one.tried >= APART_MS)).sort((a, b) => since(a) - since(b))) {
           if (begun >= AT_A_LOOK) break;
           const leg = begin(one);
-          if (leg === null) continue;
+          if (leg === null) {
+            skippedBusy = true;
+            continue;
+          }
           if (leg !== "seen") legs.push(leg);
           begun++;
         }
@@ -722,7 +733,10 @@ export function openRuns(at: RunsAt): Runs {
         for (const one of all.filter(one => one.state === "running" && !mine.has(one.id) && one.on !== undefined && now - one.on > at.longest)) {
           if (lost >= AT_A_LOOK) break;
           const leg = begin(one);
-          if (leg === null) continue;
+          if (leg === null) {
+            skippedBusy = true;
+            continue;
+          }
           if (leg !== "seen") legs.push(leg);
           lost++;
         }
@@ -740,7 +754,9 @@ export function openRuns(at: RunsAt): Runs {
         }
         folders(folder);
         failing = null;
+        lastLookBackoff = skippedBusy;
       } catch (error) {
+        lastLookBackoff = true;
         failed(error);
       }
       await Promise.all(legs);
@@ -748,10 +764,101 @@ export function openRuns(at: RunsAt): Runs {
     known: () => memory.all().length,
     stop() {
       stopped = true;
-      clearInterval(looking);
+      unsubCommit?.();
+      if (looking !== null) {
+        clearTimeout(looking);
+        looking = null;
+        lookingAt = null;
+      }
+      if (lookingInterval !== null) {
+        clearInterval(lookingInterval);
+        lookingInterval = null;
+      }
     },
   };
-  const looking = setInterval(() => void runs.look(), at.lookMs ?? LOOK_MS);
-  looking.unref();
+
+  // DI14: event-driven when no explicit test interval is supplied — hold ZERO timers when `memory`
+  // holds no runs; wake on `keep()`/`wrote()`/relevant commits and sleep until next run deadline.
+  const eventDriven = at.lookMs === undefined;
+  let looking: ReturnType<typeof setTimeout> | null = null;
+  let lookingAt: number | null = null;
+  let lookingInterval: ReturnType<typeof setInterval> | null = null;
+  let unsubCommit: (() => void) | null = null;
+  let lastLookBackoff = false;
+
+  const nextRunDelay = (): number | null => {
+    const all = memory.all();
+    if (all.length === 0) return null;
+    if (lastLookBackoff) return LOOK_MS;
+    const now = at.now();
+    let liveCount = 0;
+    let earliest = Infinity;
+    for (const one of all) {
+      if (owes(one, now)) {
+        liveCount++;
+        const retryAt = one.tried === undefined ? now : one.tried + APART_MS;
+        earliest = Math.min(earliest, Math.max(10, retryAt - now));
+      } else if (!isOver(one.state)) {
+        liveCount++;
+        if (one.state === "running") {
+          const lostAt = (one.on ?? now) + at.longest;
+          earliest = Math.min(earliest, Math.max(LOOK_MS, lostAt - now));
+        }
+        if (one.until !== undefined) earliest = Math.min(earliest, Math.max(10, one.until - now));
+        earliest = Math.min(earliest, Math.max(10, one.ends - now));
+      } else if (one.over !== undefined) {
+        earliest = Math.min(earliest, Math.max(10, one.over + KEPT_OVER_MS - now));
+      }
+    }
+    if (!Number.isFinite(earliest)) return null;
+    // RN16: keep 1s sweep cadence when > AT_A_LOOK live runs exist; otherwise cap sleep at 60s.
+    const cap = liveCount > AT_A_LOOK ? LOOK_MS : 60_000;
+    return Math.max(10, Math.min(earliest, cap));
+  };
+
+  const scheduleRunLook = (delayOverride?: number) => {
+    if (stopped || !eventDriven) return;
+    const rawDelay = delayOverride !== undefined ? delayOverride : nextRunDelay();
+    if (rawDelay === null) {
+      if (looking !== null) {
+        clearTimeout(looking);
+        looking = null;
+        lookingAt = null;
+      }
+      return;
+    }
+    const delay = Math.max(10, rawDelay);
+    const targetAt = Date.now() + delay;
+    // Never postpone an already-scheduled earlier timer (prevents starvation under sustained commits).
+    if (looking !== null && lookingAt !== null && targetAt >= lookingAt) return;
+    if (looking !== null) {
+      clearTimeout(looking);
+      looking = null;
+      lookingAt = null;
+    }
+    lookingAt = targetAt;
+    looking = setTimeout(() => {
+      looking = null;
+      lookingAt = null;
+      if (stopped) return;
+      void runs.look().finally(() => scheduleRunLook());
+    }, delay);
+    looking.unref();
+  };
+
+  if (eventDriven) {
+    // `sync()` already ran once at startup above; schedule only if runs already exist in `memory`.
+    scheduleRunLook();
+    unsubCommit = kernel.onCommit(paths => {
+      if (stopped) return;
+      // Only wake when commits touch `runs` (or when live runs exist that might be invalidated by a revocation/removal).
+      const runsRoot = root;
+      const touchesRuns = runsRoot !== null && paths.some(p => p.split("/")[0] === runsRoot);
+      if (touchesRuns || memory.all().length > 0) scheduleRunLook(50);
+    });
+  } else {
+    lookingInterval = setInterval(() => void runs.look(), at.lookMs);
+    lookingInterval.unref();
+  }
   return runs;
 }

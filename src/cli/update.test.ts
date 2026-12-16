@@ -1,0 +1,385 @@
+// DI10, DI13 (.justai/expert/contract/the-distribution.md):
+// One-step atomic update (hard link -> stage -> SHA-256 re-verify -> rename -> restart),
+// rollback (with and without --store + typed confirmation, incompatible format stop),
+// Homebrew & managed refusal, and clean uninstall (keeping data/keys unless confirmed,
+// symlink-safe, never touching files outside dataDir/keysDir).
+
+import { afterAll, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildReleaseMetadata } from "../../scripts/release/build-release";
+import { FORMAT } from "../kernel/store";
+import { memoryKeychain } from "../server/keychain";
+import { dispatch, type DispatchContext } from "./dispatch";
+import { EXIT_FAIL, EXIT_OK } from "./errors";
+import { generateTestKeyPair, type TrustRoots } from "./keys";
+import { keyFilePath, launchdPlistPath, profileDir } from "./paths";
+import { RELEASE_TARGETS } from "./release";
+import type { PromptIO } from "./prompt";
+import type { CommandRunner } from "./service";
+
+const tmpRoot = realpathSync(mkdtempSync(join(tmpdir(), "av-upd-")));
+afterAll(() => rmSync(tmpRoot, { recursive: true, force: true }));
+
+function scriptedIO(lines: string[]): PromptIO {
+  const queue = [...lines];
+  return {
+    isTTY: true,
+    async readLine() {
+      return queue.shift() ?? "";
+    },
+    async readAll() {
+      return Buffer.from(queue.shift() ?? "", "utf8");
+    },
+  };
+}
+
+function mockRunner(handler?: (cmd: string, args: string[]) => { exitCode: number; stdout?: string; stderr?: string }): {
+  runner: CommandRunner;
+  calls: Array<{ cmd: string; args: string[] }>;
+} {
+  const calls: Array<{ cmd: string; args: string[] }> = [];
+  const runner: CommandRunner = (cmd, args) => {
+    calls.push({ cmd, args });
+    if (handler) {
+      const res = handler(cmd, args);
+      return { exitCode: res.exitCode, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
+    }
+    return { exitCode: 0, stdout: "", stderr: "" };
+  };
+  return { runner, calls };
+}
+
+function buildTestRelease(
+  dir: string,
+  version: string,
+  payloadTag: string,
+  rk: { privateHex: string },
+  fk: { privateHex: string },
+  feedBase: string,
+) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  for (const target of RELEASE_TARGETS) {
+    const bin = new TextEncoder().encode(`#!/bin/sh\necho '${payloadTag}-${version}-${target}'\n`);
+    writeFileSync(join(dir, `avioos-${target}.gz`), Bun.gzipSync(bin));
+  }
+  const built = buildReleaseMetadata({
+    dir,
+    version,
+    channel: "stable",
+    baseUrl: `${feedBase}/v${version}`,
+    changes: `Release ${version} notes`,
+    releasePrivateKey: rk.privateHex,
+    freshnessPrivateKey: fk.privateHex,
+  });
+  writeFileSync(join(dir, "release.json"), built.releaseBytes);
+  writeFileSync(join(dir, "release.json.sig"), built.releaseSig);
+  writeFileSync(join(dir, "fresh.json"), built.freshBytes);
+  writeFileSync(join(dir, "fresh.json.sig"), built.freshSig);
+  return built;
+}
+
+describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
+  test("DI10 update hard-links previous, verifies SHA-256, renames atomically, restarts running profiles; rollback restores previous & --store requires confirmation", async () => {
+    const home = join(tmpRoot, "u1");
+    const binDir = join(home, "bin");
+    const relDir = join(home, "rel-2-0-0");
+    mkdirSync(binDir, { recursive: true, mode: 0o755 });
+    const execPath = join(binDir, "avioos");
+    const prevPath = join(binDir, "avioos.previous");
+    writeFileSync(execPath, "#!/bin/sh\necho v1-binary\n", { mode: 0o755 });
+    const origIno = statSync(execPath).ino;
+
+    const rk = generateTestKeyPair();
+    const fk = generateTestKeyPair();
+    const ok = generateTestKeyPair();
+    const roots: TrustRoots = { release: rk.publicHex, freshness: fk.publicHex, offline: ok.publicHex };
+    const feedBase = "https://releases.avioos.test";
+    buildTestRelease(relDir, "2.0.0", "v2-binary", rk, fk, feedBase);
+
+    const fetchBytes = async (url: string): Promise<Uint8Array> => {
+      if (url.endsWith("/stable/release.json")) return new Uint8Array(readFileSync(join(relDir, "release.json")));
+      if (url.endsWith("/stable/release.json.sig")) return new Uint8Array(readFileSync(join(relDir, "release.json.sig")));
+      if (url.endsWith("/stable/fresh.json")) return new Uint8Array(readFileSync(join(relDir, "fresh.json")));
+      if (url.endsWith("/stable/fresh.json.sig")) return new Uint8Array(readFileSync(join(relDir, "fresh.json.sig")));
+      const asset = url.split("/").pop()!;
+      return new Uint8Array(readFileSync(join(relDir, asset)));
+    };
+
+    const env = { HOME: home, XDG_DATA_HOME: join(home, "data"), XDG_CONFIG_HOME: join(home, "config"), USER: "alice" };
+    const runningSet = new Set(["default"]);
+    const mock = mockRunner((cmd, args) => {
+      if (cmd === "launchctl" && args[0] === "print") {
+        const isDefault = args[1]?.endsWith(".default");
+        return isDefault && runningSet.has("default")
+          ? { exitCode: 0, stdout: "state = running\npid = 1234\n" }
+          : { exitCode: 113, stderr: "not found" };
+      }
+      if (cmd === "launchctl" && args[0] === "bootout" && args[1]?.endsWith(".default")) {
+        runningSet.delete("default");
+      }
+      if (cmd === "launchctl" && args[0] === "bootstrap") {
+        runningSet.add("default");
+      }
+      return { exitCode: 0 };
+    });
+
+    const baseCtx: DispatchContext = {
+      env,
+      platform: "darwin",
+      target: "darwin-arm64",
+      execPath,
+      uid: 501,
+      version: { version: "1.0.0", channel: "stable", commit: "abc1234" },
+      runner: mock.runner,
+      roots,
+      fetchBytes,
+      isHomebrew: false,
+      isManaged: false,
+      isPortFree: async () => true,
+      probeVersion: () => "1.0.0",
+    };
+
+    // Create default (running) and work (stopped) profiles, and configure custom feed.
+    expect((await dispatch(["profile", "create", "default", "--json"], baseCtx)).exitCode).toBe(EXIT_OK);
+    expect((await dispatch(["profile", "create", "work", "--json"], baseCtx)).exitCode).toBe(EXIT_OK);
+    expect((await dispatch(["feed", feedBase, "--json"], baseCtx)).exitCode).toBe(EXIT_OK);
+
+    // 1. Homebrew and managed installs refused (`update.homebrew`, `update.managed`).
+    const hb = await dispatch(["update", "--json"], { ...baseCtx, isHomebrew: true });
+    expect(hb.exitCode).toBe(EXIT_FAIL);
+    expect(hb.stdout).toBe("");
+    expect(JSON.parse(hb.stderr).error).toBe("update.homebrew");
+
+    const mg = await dispatch(["update", "--json"], { ...baseCtx, isManaged: true });
+    expect(mg.exitCode).toBe(EXIT_FAIL);
+    expect(JSON.parse(mg.stderr).error).toBe("update.managed");
+
+    // 2. One-step atomic update: hard-links old binary, writes & renames new binary (new inode!), restarts ONLY running profile.
+    const upd = await dispatch(["update", "--json"], baseCtx);
+    expect(upd.exitCode).toBe(EXIT_OK);
+    expect(JSON.parse(upd.stdout)).toEqual({ updated: true, from: "1.0.0", to: "2.0.0" });
+    expect(existsSync(prevPath)).toBe(true);
+    expect(statSync(prevPath).ino).toBe(origIno); // hard link to original inode!
+    expect(statSync(execPath).ino).not.toBe(origIno); // atomic rename, never overwritten in place!
+    expect(readFileSync(execPath, "utf8")).toContain("v2-binary-2.0.0-darwin-arm64");
+    expect(readFileSync(prevPath, "utf8")).toContain("v1-binary");
+    expect(mock.calls.some(c => c.cmd === "launchctl" && c.args[0] === "kickstart" && c.args[1] === "-k" && c.args[2] === "gui/501/com.avioos.default")).toBe(true);
+    expect(mock.calls.some(c => c.cmd === "launchctl" && c.args[0] === "kickstart" && c.args[2]?.endsWith(".work"))).toBe(false);
+
+    // 3. Already up to date -> exit 0, updated: false.
+    const noop = await dispatch(["update", "--json"], {
+      ...baseCtx,
+      version: { version: "2.0.0", channel: "stable", commit: "def5678" },
+    });
+    expect(noop.exitCode).toBe(EXIT_OK);
+    expect(JSON.parse(noop.stdout)).toEqual({ updated: false, from: "2.0.0", to: "2.0.0" });
+
+    // 4. Rollback without --store when store format is newer than older binary supports -> stops incompatible profile and keeps store.
+    const defDir = profileDir("default", env, "darwin");
+    const storePath = join(defDir, "atom.db");
+    const db = new Database(storePath);
+    db.run(`PRAGMA user_version = ${FORMAT + 1}`);
+    db.close();
+    const copyPath = `${storePath}.format-${FORMAT}.copy`;
+    const copyDb = new Database(copyPath);
+    copyDb.run(`PRAGMA user_version = ${FORMAT}`);
+    copyDb.close();
+
+    const rbCtx: DispatchContext = {
+      ...baseCtx,
+      version: { version: "2.0.0", channel: "stable", commit: "def5678" },
+      previousMaxFormat: FORMAT,
+    };
+    const rbKeep = await dispatch(["rollback", "--json"], rbCtx);
+    expect(rbKeep.exitCode).toBe(EXIT_OK);
+    expect(JSON.parse(rbKeep.stdout)).toEqual({ from: "2.0.0", to: "1.0.0", store: "kept" });
+    expect(readFileSync(execPath, "utf8")).toContain("v1-binary");
+    // Stopped incompatible profile via bootout!
+    expect(mock.calls.some(c => c.cmd === "launchctl" && c.args[0] === "bootout" && c.args[1] === "gui/501/com.avioos.default")).toBe(true);
+
+    // 5. Rollback --store requires typed confirmation (`rollback`) or `--yes` with `--json`.
+    const rbNoYes = await dispatch(["rollback", "--store", "--json"], rbCtx);
+    expect(rbNoYes.exitCode).toBe(EXIT_FAIL);
+    expect(JSON.parse(rbNoYes.stderr).error).toBe("confirm.missing");
+
+    const rbWrongTyped = await dispatch(["rollback", "--store"], { ...rbCtx, io: scriptedIO(["wrong"]) });
+    expect(rbWrongTyped.exitCode).toBe(EXIT_FAIL);
+    expect(rbWrongTyped.stderr).toContain("confirm.missing");
+
+    // Re-mark `default` as running before `rollback --store` to verify stop -> restore -> startService lifecycle.
+    runningSet.add("default");
+    const rbStore = await dispatch(["rollback", "--store"], { ...rbCtx, io: scriptedIO(["rollback"]) });
+    expect(rbStore.exitCode).toBe(EXIT_OK);
+    expect(rbStore.stdout).toContain("put back");
+    // Verify store format was restored from backup copy AND previously running service was re-bootstrapped!
+    const verifyDb = new Database(storePath, { readonly: true });
+    const fmtRow = verifyDb.query<{ user_version: number }, []>("PRAGMA user_version").get();
+    verifyDb.close();
+    expect(fmtRow?.user_version).toBe(FORMAT);
+    expect(runningSet.has("default")).toBe(true);
+    expect(mock.calls.some(c => c.cmd === "launchctl" && c.args[0] === "bootstrap")).toBe(true);
+
+    // 6. Security guards: feed rejects query/fragment/newline, --store-format prints FORMAT, symlinked execPath refused.
+    expect((await dispatch(["feed", "https://example.com/dl?x=1", "--json"], baseCtx)).exitCode).toBe(EXIT_FAIL);
+    expect((await dispatch(["feed", "https://example.com/dl#frag", "--json"], baseCtx)).exitCode).toBe(EXIT_FAIL);
+    expect((await dispatch(["feed", "https://example.com/dl\nline", "--json"], baseCtx)).exitCode).toBe(EXIT_FAIL);
+    const fmtProbe = await dispatch(["--store-format"], baseCtx);
+    expect(fmtProbe.exitCode).toBe(EXIT_OK);
+    expect(fmtProbe.stdout.trim()).toBe(String(FORMAT));
+
+    const symLinkBin = join(binDir, "avioos-sym");
+    symlinkSync(execPath, symLinkBin);
+    const symUpd = await dispatch(["update", "--json"], { ...baseCtx, execPath: symLinkBin });
+    expect(symUpd.exitCode).toBe(EXIT_FAIL);
+    expect(JSON.parse(symUpd.stderr).error).toBe("settings.invalid");
+  });
+});
+
+describe("DI13: clean uninstall (keeps data unless confirmed, symlink-safe, leaves Homebrew alone)", () => {
+  test("DI13 uninstall keeps folders & keys by default, removes them only after `remove` / `--yes`, follows no symlinks, and leaves external stores & Homebrew binaries alone", async () => {
+    const home = join(tmpRoot, "un1");
+    const binDir = join(home, "bin");
+    mkdirSync(binDir, { recursive: true, mode: 0o755 });
+    const execPath = join(binDir, "avioos");
+    const prevPath = join(binDir, "avioos.previous");
+    writeFileSync(execPath, "bin", { mode: 0o755 });
+    writeFileSync(prevPath, "prev", { mode: 0o755 });
+
+    const env = { HOME: home, XDG_DATA_HOME: join(home, "data"), XDG_CONFIG_HOME: join(home, "config"), USER: "bob" };
+    const kc = memoryKeychain({ default: "ab".repeat(32) });
+    const mock = mockRunner();
+    const ctx: DispatchContext = {
+      env,
+      platform: "darwin",
+      execPath,
+      uid: 501,
+      version: { version: "1.0.0", channel: "stable", commit: "abc1234" },
+      keychain: kc,
+      runner: mock.runner,
+      isHomebrew: false,
+      isPortFree: async () => true,
+    };
+
+    // Create default profile + start its service so plist exists.
+    expect((await dispatch(["profile", "create", "default", "--json"], ctx)).exitCode).toBe(EXIT_OK);
+    expect((await dispatch(["start", "--json"], ctx)).exitCode).toBe(EXIT_OK);
+    const plist = launchdPlistPath("default", env);
+    expect(existsSync(plist)).toBe(true);
+    const defDir = profileDir("default", env, "darwin");
+
+    // 1. Plain `avioos uninstall`: removes service, binary, and avioos.previous, but KEEPS profile folder & key.
+    const un1 = await dispatch(["uninstall", "--json"], ctx);
+    expect(un1.exitCode).toBe(EXIT_OK);
+    const u1Json = JSON.parse(un1.stdout) as { removed: string[]; kept: string[] };
+    expect(existsSync(plist)).toBe(false);
+    expect(existsSync(execPath)).toBe(false);
+    expect(existsSync(prevPath)).toBe(false);
+    expect(existsSync(defDir)).toBe(true);
+    expect(kc.get("default")).toBe("ab".repeat(32));
+    expect(u1Json.kept).toContain(defDir);
+    expect(u1Json.kept).toContain("keychain:default");
+
+    // 2. Homebrew uninstall: leaves binary alone and tells user to run `brew uninstall avioos`.
+    writeFileSync(execPath, "hb-bin", { mode: 0o755 });
+    const unHb = await dispatch(["uninstall"], { ...ctx, isHomebrew: true });
+    expect(unHb.exitCode).toBe(EXIT_OK);
+    expect(unHb.stdout).toContain("brew uninstall avioos");
+    expect(existsSync(execPath)).toBe(true);
+
+    // 3. `uninstall --remove-data` requires typed `remove` (or `--yes` with `--json`).
+    const noConfirm = await dispatch(["uninstall", "--remove-data", "--json"], ctx);
+    expect(noConfirm.exitCode).toBe(EXIT_FAIL);
+    expect(JSON.parse(noConfirm.stderr).error).toBe("confirm.missing");
+
+    const badWord = await dispatch(["uninstall", "--remove-data"], { ...ctx, io: scriptedIO(["yes"]) });
+    expect(badWord.exitCode).toBe(EXIT_FAIL);
+    expect(existsSync(defDir)).toBe(true);
+
+    // Plant an external store referenced by a profile AND a symlink inside profile dir pointing outside -> neither outside file is deleted!
+    const outsideDir = join(home, "outside");
+    mkdirSync(outsideDir, { recursive: true, mode: 0o700 });
+    const preciousFile = join(outsideDir, "precious.txt");
+    writeFileSync(preciousFile, "keep-me");
+    const externalStore = join(outsideDir, "external.db");
+    writeFileSync(externalStore, "ext-db");
+    symlinkSync(outsideDir, join(defDir, "link-out"));
+
+    const settingsFile = join(defDir, "settings.json");
+    const settingsObj = JSON.parse(readFileSync(settingsFile, "utf8")) as Record<string, unknown>;
+    settingsObj.store = externalStore;
+    writeFileSync(settingsFile, JSON.stringify(settingsObj), { mode: 0o600 });
+
+    // Confirm with `remove` (and Linux key file test on a second profile).
+    const fullUn = await dispatch(["uninstall", "--remove-data", "--yes", "--json"], ctx);
+    expect(fullUn.exitCode).toBe(EXIT_OK);
+    const fullJson = JSON.parse(fullUn.stdout) as { removed: string[]; kept: string[] };
+    expect(existsSync(defDir)).toBe(false);
+    expect(kc.get("default")).toBeNull();
+    expect(existsSync(preciousFile)).toBe(true); // symlink NOT followed!
+    expect(existsSync(externalStore)).toBe(true); // external store NOT deleted!
+    expect(fullJson.kept).toContain(externalStore);
+    expect(existsSync(execPath)).toBe(false);
+    expect(lstatSync(outsideDir).isDirectory()).toBe(true);
+
+    // Verify Linux XDG key file removal too.
+    const linHome = join(tmpRoot, "un-lin");
+    mkdirSync(linHome, { recursive: true, mode: 0o700 });
+    const linEnv = { HOME: linHome, XDG_DATA_HOME: join(linHome, "d"), XDG_CONFIG_HOME: join(linHome, "c"), USER: "bob" };
+    const linBin = join(linHome, "avioos");
+    writeFileSync(linBin, "bin", { mode: 0o755 });
+    const linCtx: DispatchContext = {
+      env: linEnv,
+      platform: "linux",
+      execPath: linBin,
+      version: { version: "1.0.0", channel: "stable", commit: "abc1234" },
+      runner: mockRunner().runner,
+      isHomebrew: false,
+      isPortFree: async () => true,
+    };
+    expect((await dispatch(["profile", "create", "default", "--json"], linCtx)).exitCode).toBe(EXIT_OK);
+    const linKey = keyFilePath("default", linEnv);
+    writeFileSync(linKey, `${"cc".repeat(32)}\n`, { mode: 0o600 });
+    chmodSync(linKey, 0o600);
+    const linRm = await dispatch(["uninstall", "--remove-data"], { ...linCtx, io: scriptedIO(["remove"]) });
+    expect(linRm.exitCode).toBe(EXIT_OK);
+    expect(existsSync(linKey)).toBe(false);
+    expect(existsSync(linBin)).toBe(false);
+
+    // Verify symlinked dataDir is NEVER traversed during `uninstall --remove-data` (DI13).
+    const symHome = join(tmpRoot, "un-sym-data");
+    const symOutside = join(symHome, "real-outside");
+    const symDataParent = join(symHome, "xdg-data");
+    mkdirSync(join(symOutside, "profiles", "default"), { recursive: true, mode: 0o700 });
+    mkdirSync(symDataParent, { recursive: true, mode: 0o700 });
+    const sentinel = join(symOutside, "profiles", "default", "sentinel.txt");
+    writeFileSync(sentinel, "never-delete");
+    symlinkSync(symOutside, join(symDataParent, "avioos"));
+    const symBin = join(symHome, "avioos");
+    writeFileSync(symBin, "bin", { mode: 0o755 });
+    const symUn = await dispatch(["uninstall", "--remove-data", "--yes", "--json"], {
+      env: { HOME: symHome, XDG_DATA_HOME: symDataParent, XDG_CONFIG_HOME: join(symHome, "xdg-cfg"), USER: "bob" },
+      platform: "linux",
+      execPath: symBin,
+      version: { version: "1.0.0", channel: "stable", commit: "abc1234" },
+      runner: mockRunner().runner,
+      isHomebrew: false,
+    });
+    expect(symUn.exitCode).toBe(EXIT_OK);
+    expect(existsSync(sentinel)).toBe(true);
+  });
+});

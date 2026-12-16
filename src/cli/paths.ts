@@ -98,3 +98,18 @@ export function systemdUnitPath(name: string, env: EnvMap = process.env): string
 export function channelFilePath(env: EnvMap = process.env, platform: NodeJS.Platform = process.platform): string {
   return join(dataDir(env, platform), "channel");
 }
+
+/** DI9: installation-wide update-check toggle (`<dataDir>/updates`, `"on"` or `"off"`). */
+export function updatesFilePath(env: EnvMap = process.env, platform: NodeJS.Platform = process.platform): string {
+  return join(dataDir(env, platform), "updates");
+}
+
+/** DI9: installation-wide update feed URL override (`<dataDir>/feed`). */
+export function feedFilePath(env: EnvMap = process.env, platform: NodeJS.Platform = process.platform): string {
+  return join(dataDir(env, platform), "feed");
+}
+
+/** DI9: installation-wide daily update cache (`<dataDir>/update-cache.json`). */
+export function updateCachePath(env: EnvMap = process.env, platform: NodeJS.Platform = process.platform): string {
+  return join(dataDir(env, platform), "update-cache.json");
+}

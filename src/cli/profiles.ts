@@ -67,16 +67,55 @@ export interface ProfileEnv {
   isPortFree?: (port: number) => Promise<boolean>;
 }
 
-/** Ensures a directory exists with 0700 mode owned by the current user. */
+/** Ensures a directory exists with 0700 mode owned by the current user, refusing symlinks. */
 export function ensurePrivateDir(dir: string): void {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const st = statSync(dir);
-  if ((st.mode & 0o077) !== 0) chmodSync(dir, 0o700);
+  const target = resolve(dir);
+  let existed = false;
+  try {
+    const existing = lstatSync(target);
+    existed = true;
+    if (existing.isSymbolicLink() || !existing.isDirectory()) {
+      throw new CliError("settings.invalid", `${target} is not a real directory`, { exitCode: EXIT_FAIL });
+    }
+    if (process.getuid && existing.uid !== process.getuid()) {
+      throw new CliError("settings.invalid", `${target} belongs to another user`, { exitCode: EXIT_FAIL });
+    }
+  } catch (error) {
+    if ((error as { code?: unknown }).code !== "ENOENT") throw error;
+  }
+  if (!existed) {
+    mkdirSync(target, { recursive: true, mode: 0o700 });
+  }
+  const st = lstatSync(target);
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new CliError("settings.invalid", `${target} is not a real directory`, { exitCode: EXIT_FAIL });
+  }
+  if (process.getuid && st.uid !== process.getuid()) {
+    throw new CliError("settings.invalid", `${target} belongs to another user`, { exitCode: EXIT_FAIL });
+  }
+  if ((st.mode & 0o077) !== 0) chmodSync(target, 0o700);
 }
 
-/** Atomically writes a file with 0600 permissions (no loose-mode overwrite window, never follows existing symlink). */
+/** Atomically writes a file with 0600 permissions (no loose-mode overwrite window, never follows existing symlinks). */
 export function writePrivateFile(path: string, content: string): void {
-  const tmp = `${path}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+  const target = resolve(path);
+  const parent = dirname(target);
+  const parentStat = lstatSync(parent);
+  if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
+    throw new CliError("settings.invalid", `${parent} is not a real directory`, { exitCode: EXIT_FAIL });
+  }
+  if (process.getuid && parentStat.uid !== process.getuid()) {
+    throw new CliError("settings.invalid", `${parent} belongs to another user`, { exitCode: EXIT_FAIL });
+  }
+  try {
+    const existing = lstatSync(target);
+    if (existing.isSymbolicLink() || !existing.isFile()) {
+      throw new CliError("settings.invalid", `${target} is not a regular file`, { exitCode: EXIT_FAIL });
+    }
+  } catch (error) {
+    if ((error as { code?: unknown }).code !== "ENOENT") throw error;
+  }
+  const tmp = `${target}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
   let fd: number | null = null;
   try {
     fd = openSync(tmp, "wx", 0o600);
@@ -85,7 +124,7 @@ export function writePrivateFile(path: string, content: string): void {
     closeSync(fd);
     fd = null;
     chmodSync(tmp, 0o600);
-    renameSync(tmp, path);
+    renameSync(tmp, target);
   } catch (error) {
     if (fd !== null) {
       try {
@@ -103,18 +142,41 @@ export function writePrivateFile(path: string, content: string): void {
   }
 }
 
-/** Reads an owner-only file (verifying owner and no group/other permissions). */
+/** Reads an owner-only regular file (refusing symlinks on parent or leaf, verifying owner and 0600-style mode). */
 export function readOwnerOnlyFile(path: string, label: string): string | null {
+  const target = resolve(path);
+  let parentStat;
+  try {
+    parentStat = lstatSync(dirname(target));
+  } catch (error) {
+    if ((error as { code?: unknown }).code === "ENOENT") return null;
+    throw new CliError("settings.invalid", `${label} parent cannot be inspected`, { exitCode: EXIT_FAIL, cause: error });
+  }
+  if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
+    throw new CliError("settings.invalid", `${label} parent is not a real directory`, { exitCode: EXIT_FAIL });
+  }
+  let leafStat;
+  try {
+    leafStat = lstatSync(target);
+  } catch (error) {
+    if ((error as { code?: unknown }).code === "ENOENT") return null;
+    throw new CliError("settings.invalid", `${label} cannot be inspected`, { exitCode: EXIT_FAIL, cause: error });
+  }
+  if (leafStat.isSymbolicLink() || !leafStat.isFile()) {
+    throw new CliError("settings.invalid", `${label} is not a regular file`, { exitCode: EXIT_FAIL });
+  }
   let fd: number;
   try {
-    fd = openSync(path, "r");
+    fd = openSync(target, "r");
   } catch (error) {
     if ((error as { code?: unknown }).code === "ENOENT") return null;
     throw new CliError("settings.invalid", `${label} cannot be read`, { exitCode: EXIT_FAIL, cause: error });
   }
   try {
     const st = fstatSync(fd);
-    if (!st.isFile()) throw new CliError("settings.invalid", `${label} is not a file`, { exitCode: EXIT_FAIL });
+    if (!st.isFile() || st.dev !== leafStat.dev || st.ino !== leafStat.ino) {
+      throw new CliError("settings.invalid", `${label} is not a regular file`, { exitCode: EXIT_FAIL });
+    }
     if (process.getuid && st.uid !== process.getuid()) {
       throw new CliError("settings.invalid", `${label} belongs to another user`, { exitCode: EXIT_FAIL });
     }
@@ -476,22 +538,28 @@ export function listProfiles(ctx: ProfileEnv): Profile[] {
   return out;
 }
 
-/** Safely deletes a directory tree without following symlinks, verifying it sits directly inside a real `expectedParent`. */
+/** Safely deletes a directory tree without following symlinks, verifying both `expectedParent` and its parent are real directories. */
 export function removeDirNoFollow(dir: string, expectedParent: string): void {
   const resolvedParent = resolve(expectedParent);
+  const resolvedGrandParent = dirname(resolvedParent);
   const resolvedDir = resolve(dir);
   if (dirname(resolvedDir) !== resolvedParent) {
     throw new CliError("settings.invalid", `refusing to remove path outside ${resolvedParent}`, { exitCode: EXIT_FAIL });
   }
-  let parentStat;
-  try {
-    parentStat = lstatSync(resolvedParent);
-  } catch (error) {
-    if ((error as { code?: unknown }).code === "ENOENT") return;
-    throw error;
-  }
-  if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
-    throw new CliError("settings.invalid", `refusing to remove through non-directory parent ${resolvedParent}`, { exitCode: EXIT_FAIL });
+  for (const ancestor of [resolvedGrandParent, resolvedParent]) {
+    let ancStat;
+    try {
+      ancStat = lstatSync(ancestor);
+    } catch (error) {
+      if ((error as { code?: unknown }).code === "ENOENT") return;
+      throw error;
+    }
+    if (ancStat.isSymbolicLink() || !ancStat.isDirectory()) {
+      throw new CliError("settings.invalid", `refusing to remove through non-directory parent ${ancestor}`, { exitCode: EXIT_FAIL });
+    }
+    if (process.getuid && ancStat.uid !== process.getuid()) {
+      throw new CliError("settings.invalid", `refusing to remove inside directory owned by another user: ${ancestor}`, { exitCode: EXIT_FAIL });
+    }
   }
   let st;
   try {
@@ -508,32 +576,43 @@ export function removeDirNoFollow(dir: string, expectedParent: string): void {
   rmSync(resolvedDir, { recursive: true, force: true });
 }
 
-/** DI3: removes only this local profile's own key from keychain or `$XDG_CONFIG_HOME/avioos/keys/` (never another profile's key or symlinks). */
-export function removeLocalProfileKey(ctx: ProfileEnv, profile: LocalProfile): void {
+/** DI3: removes only this local profile's own key from keychain or `$XDG_CONFIG_HOME/avioos/keys/` (never another profile's key or symlinks). Returns true if removed. */
+export function removeLocalProfileKey(ctx: ProfileEnv, profile: LocalProfile): boolean {
   const keyLoc = profile.settings.key_file;
-  if (typeof keyLoc !== "string" || keyLoc === "") return;
+  if (typeof keyLoc !== "string" || keyLoc === "") return false;
   if (keyLoc.startsWith("keychain:")) {
     const account = keyLoc.slice("keychain:".length);
     // DI3: removing one profile never removes another profile's key.
-    if (account !== profile.name) return;
+    if (account !== profile.name) return false;
     if (ctx.keychain !== undefined) {
       ctx.keychain.remove(account);
-    } else if (ctx.platform === "darwin") {
-      macKeychain().remove(account);
+      return true;
     }
-    return;
+    if (ctx.platform === "darwin") {
+      macKeychain().remove(account);
+      return true;
+    }
+    return false;
   }
-  // Only delete this profile's own key file inside our managed keys dir (never follow symlinks or delete another profile's key).
+  // Only delete this profile's own key file inside our managed keys dir (never follow symlinks on configDir, keysDir, or leaf).
   const managedKeys = resolve(keysDir(ctx.env));
+  const managedConfig = dirname(managedKeys);
   const expectedKey = resolve(keyFilePath(profile.name, ctx.env));
   const resolvedKey = resolve(keyLoc);
-  if (resolvedKey !== expectedKey) return;
+  if (resolvedKey !== expectedKey) return false;
   try {
-    const dirStat = lstatSync(managedKeys);
-    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return;
+    for (const anc of [managedConfig, managedKeys]) {
+      const ancStat = lstatSync(anc);
+      if (ancStat.isSymbolicLink() || !ancStat.isDirectory()) return false;
+      if (process.getuid && ancStat.uid !== process.getuid()) return false;
+    }
     const st = lstatSync(resolvedKey);
-    if (st.isFile() && !st.isSymbolicLink()) rmSync(resolvedKey, { force: true });
+    if (st.isFile() && !st.isSymbolicLink()) {
+      rmSync(resolvedKey, { force: true });
+      return true;
+    }
   } catch {
     // Already gone.
   }
+  return false;
 }

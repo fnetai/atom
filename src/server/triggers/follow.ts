@@ -227,8 +227,9 @@ export function openFollows(at: Following): Follows {
       page = kernel.changes(position, PAGE);
     }
     for (const one of known.values()) if (one.inStep) one.through = Math.max(one.through, position);
+    moreChanges = position !== page.last;
     // TR18: read to the newest, in one state with the triggers, without meeting a trigger's own last change.
-    if (position !== page.last) return;
+    if (moreChanges) return;
     // What was followed before a trigger was known (it came among the first 1,000, or its type came to be a trigger's) was not
     // asked of it: its own last change may lie there. Looked for once, for all such triggers together.
     const late = [...known.values()].filter(one => one.begins === null && one.since > started);
@@ -502,7 +503,9 @@ export function openFollows(at: Following): Follows {
           if (written.length > 0) kernel.reading(() => written.forEach(one => sync(one, firings)));
         }
         failing = null;
+        lastLookFailed = false;
       } catch (error) {
+        lastLookFailed = true;
         failed(error);
       }
       // TR8: started one after another, none waiting for another's run.
@@ -521,10 +524,59 @@ export function openFollows(at: Following): Follows {
     },
     stop() {
       stopped = true;
-      clearInterval(looking);
+      unsubCommit?.();
+      if (looking !== null) {
+        clearTimeout(looking);
+        looking = null;
+      }
+      if (lookingInterval !== null) {
+        clearInterval(lookingInterval);
+        lookingInterval = null;
+      }
     },
   };
-  const looking = setInterval(() => void follows.look(), at.lookMs ?? LOOK_MS);
-  looking.unref();
+
+  // DI14: event-driven when no explicit test interval is supplied — hold ZERO timers while idle,
+  // wake on `kernel.onCommit`, and continue scheduling while triggers have pending/behind work,
+  // unread changes beyond FOLLOWED_AT_MOST, or a retryable look error (`store.busy`).
+  const eventDriven = at.lookMs === undefined;
+  let looking: ReturnType<typeof setTimeout> | null = null;
+  let lookingInterval: ReturnType<typeof setInterval> | null = null;
+  let unsubCommit: (() => void) | null = null;
+  let moreChanges = false;
+  let lastLookFailed = false;
+
+  const hasPendingWork = (): boolean => {
+    if (moreChanges || lastLookFailed) return true;
+    for (const one of known.values()) {
+      if (one.pending.length > 0 || !one.inStep) return true;
+    }
+    return false;
+  };
+
+  const scheduleFollow = (delayMs: number) => {
+    if (stopped || !eventDriven || looking !== null) return;
+    looking = setTimeout(() => {
+      looking = null;
+      if (stopped) return;
+      void follows.look().finally(() => {
+        if (!stopped && hasPendingWork()) scheduleFollow(LOOK_MS);
+      });
+    }, delayMs);
+    looking.unref();
+  };
+
+  if (eventDriven) {
+    // Prime `known` once on start so we know whether any change triggers exist without holding a timer.
+    follows.read();
+    if (hasPendingWork()) scheduleFollow(LOOK_MS);
+    unsubCommit = kernel.onCommit(() => {
+      if (stopped) return;
+      scheduleFollow(50);
+    });
+  } else {
+    lookingInterval = setInterval(() => void follows.look(), at.lookMs);
+    lookingInterval.unref();
+  }
   return follows;
 }

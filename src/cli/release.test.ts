@@ -788,7 +788,11 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     expect(dockerfile).not.toContain("AVIOOS_PLAIN_HTTP=");
     expect(dockerfile).not.toContain("AVIOOS_ORIGIN=");
 
-    // DI6 workflow secret boundaries:
+    // DI6 workflow syntax and secret boundaries:
+    for (const wfFile of ["test.yml", "dev-release.yml", "refresh-freshness.yml", "release.yml"]) {
+      const parsed = Bun.YAML.parse(readFileSync(join(repoRoot, ".github/workflows", wfFile), "utf8"));
+      expect(parsed).toBeTruthy();
+    }
     const stripYamlComments = (s: string) => s.split("\n").filter(line => !/^\s*#/.test(line)).join("\n");
 
     const testWf = stripYamlComments(readFileSync(join(repoRoot, ".github/workflows/test.yml"), "utf8"));
