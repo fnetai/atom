@@ -730,4 +730,94 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     const title = (await box(".main .top-bar-title"))!;
     expect(Math.abs(title.left + title.width / 2 - (top.left + top.width / 2))).toBeLessThan(2);
   }, 30_000);
+
+  test("UX4, UX20 arrow keys on a focused Atoms row move between rows and columns with roving focus, scrolling only to keep the focused row in view; title/body arrows still scroll the main pane", async () => {
+    await forgetChoice();
+    await size(1280, 800);
+    await page!.go(`${origin}/atoms/${ids.many}`);
+    expect(await page!.until(`document.querySelectorAll('${many()} .row').length === 100`)).toBe(true);
+
+    // Roving tabindex: exactly one row in the 100-item column has tabindex="0"; the rest have "-1".
+    const rovingInit = await page!.evaluate<{ zero: number; minusOne: number; firstTab: string | null }>(`(() => {
+      const rows = [...document.querySelectorAll('${many()} .row')];
+      return {
+        zero: rows.filter(r => r.getAttribute("tabindex") === "0").length,
+        minusOne: rows.filter(r => r.getAttribute("tabindex") === "-1").length,
+        firstTab: rows[0]?.getAttribute("tabindex") ?? null,
+      };
+    })()`);
+    expect(rovingInit).toEqual({ zero: 1, minusOne: 99, firstTab: "0" });
+
+    // Focus row 0: ArrowDown moves focus to exact row 1 ("Note 001", roving tabindex follows) without scrolling the column while row 1 is in view.
+    await page!.evaluate(`document.querySelector('${many()}').scrollTop = 0; document.querySelector('${many()} .row').focus()`);
+    const firstTitle = await page!.evaluate<string>(`document.activeElement.querySelector(".row-title").textContent`);
+    expect(firstTitle).toBe("Note 000");
+    await key("ArrowDown", "ArrowDown", 40);
+    const secondTitle = await page!.evaluate<string>(`document.activeElement.querySelector(".row-title").textContent`);
+    expect(secondTitle).toBe("Note 001");
+    expect(await scrollTop(many())).toBe(0);
+    expect(await page!.evaluate<string | null>(`document.activeElement.getAttribute("tabindex")`)).toBe("0");
+    expect(await page!.evaluate<number>(`document.querySelectorAll('${many()} .row[tabindex="0"]').length`)).toBe(1);
+
+    // ArrowUp returns focus to row 0.
+    await key("ArrowUp", "ArrowUp", 38);
+    expect(await page!.evaluate<string>(`document.activeElement.querySelector(".row-title").textContent`)).toBe(firstTitle);
+
+    // End moves focus to the last row and scrolls the column to bring it into view; Home returns to the top.
+    await key("End", "End", 35);
+    const lastTitle = await page!.evaluate<string>(`[...document.querySelectorAll('${many()} .row-title')].at(-1).textContent`);
+    expect(await page!.evaluate<string>(`document.activeElement.querySelector(".row-title").textContent`)).toBe(lastTitle);
+    expect(await scrollTop(many())).toBeGreaterThan(200);
+    await key("Home", "Home", 36);
+    expect(await page!.evaluate<string>(`document.activeElement.querySelector(".row-title").textContent`)).toBe(firstTitle);
+    expect(await scrollTop(many())).toBe(0);
+
+    // ArrowLeft moves focus from the `Many` column to its chosen parent row in the preceding column; ArrowRight moves back into `Many`.
+    await key("ArrowLeft", "ArrowLeft", 37);
+    expect(await page!.evaluate<boolean>(`document.activeElement.closest('[data-pane]')?.dataset.pane !== 'column:${ids.many}' && document.activeElement.querySelector(".row-title")?.textContent === "Many"`)).toBe(true);
+    await key("ArrowRight", "ArrowRight", 39);
+    expect(await page!.evaluate<boolean>(`document.activeElement.closest('[data-pane]')?.dataset.pane === 'column:${ids.many}'`)).toBe(true);
+
+    // ArrowLeft twice reaches column:top (`My Atoms`); ArrowDown to another root and ArrowRight opens that root's column and focuses its first child!
+    await key("ArrowLeft", "ArrowLeft", 37);
+    await key("ArrowLeft", "ArrowLeft", 37);
+    expect(await page!.evaluate<string | null>(`document.activeElement.closest('[data-pane]')?.dataset.pane ?? null`)).toBe("column:top");
+    const topFirst = await page!.evaluate<string>(`document.activeElement.querySelector(".row-title").textContent`);
+    await key("ArrowDown", "ArrowDown", 40);
+    const topSecond = await page!.evaluate<{ title: string; id: string }>(`({ title: document.activeElement.querySelector(".row-title").textContent, id: document.activeElement.dataset.liveId })`);
+    expect(topSecond.title).not.toBe(topFirst);
+    await key("ArrowRight", "ArrowRight", 39);
+    expect(await page!.until(`document.activeElement?.closest?.('[data-pane]')?.dataset.pane === 'column:${topSecond.id}' && document.activeElement === document.querySelector('[data-pane="column:${topSecond.id}"] .row')`)).toBe(true);
+
+    // UX20 preserved: on `Many`, focusing the title OR nothing and pressing ArrowDown still scrolls the main pane.
+    await page!.go(`${origin}/atoms/${ids.many}`);
+    expect(await page!.until(`document.querySelectorAll('${many()} .row').length === 100`)).toBe(true);
+    await page!.evaluate(`document.querySelector('${many()}').scrollTop = 0; document.querySelector(".main .top-bar-title").focus()`);
+    await key("ArrowDown", "ArrowDown", 40);
+    expect(await page!.until(`document.querySelector('${many()}').scrollTop > 0`)).toBe(true);
+    await page!.evaluate(`document.querySelector('${many()}').scrollTop = 0; document.activeElement?.blur()`);
+    await key("ArrowDown", "ArrowDown", 40);
+    expect(await page!.until(`document.querySelector('${many()}').scrollTop > 0`)).toBe(true);
+
+    // Stack mode (820x1180): ArrowDown/ArrowUp moves focus between rows with roving tabindex="0", without hijacking Inspector action rows.
+    await size(820, 1180);
+    await page!.go(`${origin}/atoms/${ids.many}`);
+    expect(await page!.until(`document.querySelectorAll('.atoms-stack .row').length === 100`)).toBe(true);
+    await page!.evaluate(`document.querySelector('.atoms-stack .row').focus()`);
+    expect(await page!.evaluate<string>(`document.activeElement.querySelector(".row-title").textContent`)).toBe("Note 000");
+    await key("ArrowDown", "ArrowDown", 40);
+    expect(await page!.evaluate<string>(`document.activeElement.querySelector(".row-title").textContent`)).toBe("Note 001");
+    expect(await page!.evaluate<string | null>(`document.activeElement.getAttribute("tabindex")`)).toBe("0");
+    expect(await page!.evaluate<number>(`document.querySelectorAll('.atoms-stack .row[tabindex="0"]').length`)).toBe(1);
+    await key("ArrowUp", "ArrowUp", 38);
+    expect(await page!.evaluate<string>(`document.activeElement.querySelector(".row-title").textContent`)).toBe("Note 000");
+    expect(await page!.evaluate<string | null>(`document.activeElement.getAttribute("tabindex")`)).toBe("0");
+
+    // Stack Inspector action rows (`inspector:rename`) are NOT hijacked by Stack's list arrow handler.
+    await page!.go(`${origin}/atoms/${ids.deepDoc}`);
+    expect(await page!.until(`document.querySelector('[data-live-id="inspector:rename"]') !== null`)).toBe(true);
+    await page!.evaluate(`document.querySelector('[data-live-id="inspector:rename"]').focus()`);
+    await key("ArrowDown", "ArrowDown", 40);
+    expect(await page!.evaluate<string | null>(`document.activeElement?.getAttribute("data-live-id") ?? null`)).toBe("inspector:rename");
+  }, 45_000);
 });

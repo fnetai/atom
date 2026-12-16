@@ -13,6 +13,7 @@ import type { ComponentChildren, RefObject } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { again, closeStep, go, up } from "../address";
 import { leaveEmptyDocumentList } from "../address-routes";
+import { onSignOutClean } from "../announce";
 import { api } from "../api";
 import { asShown, focusRow, listedOf, makeableIn, marked, onChange, changedList, sheetOpen, useHeld } from "../changing";
 import { levels, mineOnly } from "../first-level";
@@ -319,6 +320,148 @@ function useScrollKept(listed: Listed, shown: unknown): void {
 }
 
 /**
+ * Pending ArrowRight into a newly chosen folder's column: once that column renders its rows,
+ * if keyboard focus is still on the folder row that triggered it, move focus into its first row.
+ */
+let pendingArrowInto: { targetId: string; fromId: string } | null = null;
+onSignOutClean(() => {
+  pendingArrowInto = null;
+});
+
+/**
+ * UX4, UX20: roving tabindex and arrow-key navigation for Atoms row lists (Columns and Stack).
+ * - Exactly one row per list carries `tabindex="0"` (the focused/roving row, else the chosen row,
+ *   else the first); all others carry `tabindex="-1"` so Tab steps between columns rather than
+ *   through every row.
+ * - With a row focused, ArrowDown / ArrowUp / Home / End move focus within the list and scroll only
+ *   as needed (`scrollIntoView({ block: "nearest" })`) rather than scrolling the column on its own.
+ * - In Columns, ArrowLeft / ArrowRight (flipped in RTL) move between adjacent columns; ArrowLeft
+ *   prefers the chosen parent row, ArrowRight prefers the child column's roving row or opens an
+ *   unchosen folder (never leaving Atoms for Vault) and moves focus into its first child once loaded.
+ * - When focus is on the view's title or on nothing, arrow keys are left to `scrollKeys()` (UX20).
+ */
+function useRowArrows(
+  containerRef: RefObject<HTMLDivElement | null>,
+  rowIds: readonly string[],
+  chosenId: string | null,
+  inColumns: boolean,
+  enabled: boolean,
+  scopeKey: string,
+): (id: string) => number {
+  const [rovingId, setRovingId] = useState<string | null>(chosenId);
+
+  useEffect(() => {
+    setRovingId(chosenId);
+  }, [scopeKey, chosenId]);
+
+  const activeId =
+    rovingId !== null && rowIds.includes(rovingId)
+      ? rovingId
+      : chosenId !== null && rowIds.includes(chosenId)
+        ? chosenId
+        : (rowIds[0] ?? null);
+
+  const containerEl = enabled ? containerRef.current : null;
+  useLayoutEffect(() => {
+    const container = enabled ? containerRef.current : null;
+    if (container === null) return;
+    const onFocusIn = (event: FocusEvent) => {
+      const row = (event.target as HTMLElement | null)?.closest<HTMLElement>(".row[data-live-id]") ?? null;
+      if (row !== null && container.contains(row) && row.dataset.liveId) {
+        if (pendingArrowInto !== null && row.dataset.liveId !== pendingArrowInto.fromId) {
+          pendingArrowInto = null;
+        }
+        setRovingId(row.dataset.liveId);
+      } else if (pendingArrowInto !== null) {
+        pendingArrowInto = null;
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const row = (event.target as HTMLElement | null)?.closest<HTMLElement>(".row[data-live-id]") ?? null;
+      if (row === null || !container.contains(row)) return;
+
+      const focusRowEl = (el: HTMLElement) => {
+        if (el.dataset.liveId && container.contains(el)) setRovingId(el.dataset.liveId);
+        el.focus({ preventScroll: true });
+        el.scrollIntoView({ block: "nearest", inline: "nearest" });
+      };
+
+      if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Home" || event.key === "End") {
+        const rows = [...container.querySelectorAll<HTMLElement>(".row[data-live-id]")];
+        const idx = rows.indexOf(row);
+        if (idx === -1) return;
+        event.preventDefault();
+        pendingArrowInto = null;
+        if (event.key === "ArrowDown" && idx < rows.length - 1) focusRowEl(rows[idx + 1]!);
+        else if (event.key === "ArrowUp" && idx > 0) focusRowEl(rows[idx - 1]!);
+        else if (event.key === "Home" && rows.length > 0) focusRowEl(rows[0]!);
+        else if (event.key === "End" && rows.length > 0) focusRowEl(rows[rows.length - 1]!);
+        return;
+      }
+
+      if (!inColumns) return;
+      const rtl = getComputedStyle(container).direction === "rtl";
+      const prevKey = rtl ? "ArrowRight" : "ArrowLeft";
+      const nextKey = rtl ? "ArrowLeft" : "ArrowRight";
+
+      if (event.key === prevKey) {
+        event.preventDefault();
+        pendingArrowInto = null;
+        const col = container.closest<HTMLElement>(".column");
+        const prevCol = col?.previousElementSibling as HTMLElement | null;
+        // Prefer the chosen parent row in the preceding column before any grazed roving row.
+        const target =
+          prevCol?.querySelector<HTMLElement>(".row.focus, .row.on") ??
+          prevCol?.querySelector<HTMLElement>('.row[tabindex="0"]') ??
+          prevCol?.querySelector<HTMLElement>(".row[data-live-id]") ??
+          null;
+        if (target !== null) {
+          target.focus({ preventScroll: true });
+          target.scrollIntoView({ block: "nearest", inline: "nearest" });
+        }
+        return;
+      }
+
+      if (event.key === nextKey) {
+        event.preventDefault();
+        const col = container.closest<HTMLElement>(".column");
+        const nextCol = col?.nextElementSibling as HTMLElement | null;
+        const isChosen = row.classList.contains("focus") || row.classList.contains("on");
+        const id = row.dataset.liveId;
+        if (isChosen && nextCol !== null) {
+          const target =
+            nextCol.querySelector<HTMLElement>('.row[tabindex="0"]') ??
+            nextCol.querySelector<HTMLElement>(".row.focus, .row.on") ??
+            nextCol.querySelector<HTMLElement>(".row[data-live-id]") ??
+            null;
+          if (target !== null) {
+            pendingArrowInto = null;
+            target.focus({ preventScroll: true });
+            target.scrollIntoView({ block: "nearest", inline: "nearest" });
+          } else if (id && id !== "system:vault" && nextCol.querySelector(".waiting") !== null) {
+            pendingArrowInto = { targetId: id, fromId: id };
+          }
+          return;
+        }
+        if (!isChosen && row.querySelector(".chevron") !== null && id && id !== "system:vault") {
+          pendingArrowInto = { targetId: id, fromId: id };
+          row.click();
+        }
+      }
+    };
+    container.addEventListener("focusin", onFocusIn);
+    container.addEventListener("keydown", onKeyDown);
+    return () => {
+      container.removeEventListener("focusin", onFocusIn);
+      container.removeEventListener("keydown", onKeyDown);
+    };
+  }, [inColumns, enabled, containerEl, rowIds.length > 0]);
+
+  return (id: string) => (id === activeId ? 0 : -1);
+}
+
+/**
  * UX9: Atoms' first level: My Atoms, then the other roots one may list, then, under "System",
  * the roots of the seed; a group with nothing in it is not drawn; with nothing at all, it says so.
  */
@@ -327,6 +470,7 @@ function FirstLevel({ chosen, onChoose }: { chosen?: AtomSeen; onChoose: (atom: 
   const at = levels.value;
   const allIds = at === null ? [] : [...(at.mine ? [at.mine.id] : []), ...at.others.map(a => a.id), ...at.system.map(a => a.id), ...(at.vault ? ["system:vault"] : [])];
   useListFocus(ref, allIds, focusViewTitle);
+  const tabIndexFor = useRowArrows(ref, allIds, chosen?.id ?? null, columns.value, allIds.length > 0, "first-level");
   // UX5, UX20: in columns, its column goes back to where it was scrolled once the first level is there.
   useLayoutEffect(() => {
     if (at !== null) putBackPane(ref.current?.closest<HTMLElement>("[data-pane]") ?? null);
@@ -338,7 +482,15 @@ function FirstLevel({ chosen, onChoose }: { chosen?: AtomSeen; onChoose: (atom: 
         Atoms you keep, and atoms shared with you, will be here.
       </EmptyView>
     );
-  const row = (atom: AtomSeen) => <AtomRow key={atom.id} atom={atom} state={chosen?.id === atom.id ? (way.value.length === 1 ? "focus" : "on") : undefined} onClick={() => onChoose(atom)} />;
+  const row = (atom: AtomSeen) => (
+    <AtomRow
+      key={atom.id}
+      atom={atom}
+      state={chosen?.id === atom.id ? (way.value.length === 1 ? "focus" : "on") : undefined}
+      tabIndex={tabIndexFor(atom.id)}
+      onClick={() => onChoose(atom)}
+    />
+  );
   const openVault = () => go({ place: "vault", name: null }, {}, true, !columns.value ? "down" : null, scrolled());
   return (
     <div class="first-level" ref={ref}>
@@ -348,7 +500,7 @@ function FirstLevel({ chosen, onChoose }: { chosen?: AtomSeen; onChoose: (atom: 
         <Section id="system-heading" title="System">
           <List labelledby="system-heading">
             {at.system.map(row)}
-            {at.vault ? <Row key="system:vault" icon={<VaultIcon />} title="Vault" detail="Secrets for flows" chevron liveId="system:vault" onClick={openVault} /> : null}
+            {at.vault ? <Row key="system:vault" icon={<VaultIcon />} title="Vault" detail="Secrets for flows" chevron liveId="system:vault" tabIndex={tabIndexFor("system:vault")} onClick={openVault} /> : null}
           </List>
         </Section>
       ) : null}
@@ -385,6 +537,9 @@ function Columns() {
   const path = way.value;
   const last = path.at(-1);
   const top = mineOnly.value;
+  useEffect(() => () => {
+    pendingArrowInto = null;
+  }, []);
   // UX1, UX20, LV7: the column of the atom chosen is in view, however deep its way (including after
   // a live move deeper), with a whole column at the leading edge: the first from which the rest fit.
   const columnsRef = useRef<HTMLDivElement>(null);
@@ -450,9 +605,25 @@ function Column({ parent, depth, make }: { parent: AtomSeen; depth: number; make
   const childIds = listed !== null && "atoms" in listed ? listed.atoms.map(a => a.id) : [];
   useListFocus(colRef, childIds, () => focusPreviousColumn(colRef.current, depth));
   const chosen = way.value[depth];
+  const hidden = depth === way.value.length && !isFolder(parent) && listed !== null && "atoms" in listed && listed.atoms.length === 0 && listed.next === null;
+  const tabIndexFor = useRowArrows(colRef, childIds, chosen?.id ?? null, true, !hidden && childIds.length > 0, parent.id);
+  // UX4: if ArrowRight opened this folder's column, move focus into its first row once loaded (only if focus is still on the folder row).
+  useEffect(() => {
+    if (pendingArrowInto === null || pendingArrowInto.targetId !== parent.id || listed === null) return;
+    const pending = pendingArrowInto;
+    pendingArrowInto = null;
+    if (!("atoms" in listed) || listed.atoms.length === 0) return;
+    const active = document.activeElement as HTMLElement | null;
+    if (active?.dataset.liveId !== pending.fromId) return;
+    const first = colRef.current?.querySelector<HTMLElement>(".row[data-live-id]") ?? null;
+    if (first !== null) {
+      first.focus({ preventScroll: true });
+      first.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }, [parent.id, listed]);
   const last = depth === way.value.length - 1;
   // UX11: an atom other than a folder, chosen last with nothing below it, is the inspector beside: no column.
-  if (depth === way.value.length && !isFolder(parent) && listed !== null && "atoms" in listed && listed.atoms.length === 0 && listed.next === null) return null;
+  if (hidden) return null;
   // UX15: My Atoms shown alone, and empty, is drawn across the columns.
   const whole = mineOnly.value && depth === 1 && way.value.length === 1 && listed !== null && "atoms" in listed && listed.atoms.length === 0 && listed.next === null;
   return (
@@ -462,7 +633,16 @@ function Column({ parent, depth, make }: { parent: AtomSeen; depth: number; make
         label={nameOf(parent)}
         empty={<EmptyOf atom={parent} whole={whole} make={whole ? make : undefined} />}
         onMore={() => void loadMore()}
-        render={atom => <AtomRow key={atom.id} atom={atom} parent={parent} state={chosen?.id === atom.id ? (last ? "focus" : "on") : undefined} onClick={() => choose(depth, atom, false)} />}
+        render={atom => (
+          <AtomRow
+            key={atom.id}
+            atom={atom}
+            parent={parent}
+            state={chosen?.id === atom.id ? (last ? "focus" : "on") : undefined}
+            tabIndex={tabIndexFor(atom.id)}
+            onClick={() => choose(depth, atom, false)}
+          />
+        )}
       />
     </Pane>
   );
@@ -525,6 +705,7 @@ function Stack() {
   const showInspector = here !== undefined && (folder ? inspecting.value : !looking.value);
   const childIds = here !== undefined && !showInspector && listed !== null && "atoms" in listed ? listed.atoms.map(a => a.id) : [];
   useListFocus(stackRef, childIds, focusViewTitle);
+  const stackTabIndexFor = useRowArrows(stackRef, childIds, marked.value, false, here !== undefined && !showInspector && childIds.length > 0, here?.id ?? "");
   // LV7: if a document's `{ inside: true }` list loses its last child, transition calmly to its inspector.
   useEffect(() => {
     if (here !== undefined && !folder && looking.value && listed !== null && "atoms" in listed && listed.atoms.length === 0 && listed.next === null) {
@@ -604,7 +785,17 @@ function Stack() {
             label={title}
             empty={<EmptyOf atom={here} whole make={making.may ? making.open : undefined} />}
             onMore={() => void loadMore()}
-            render={atom => <AtomRow key={atom.id} atom={atom} parent={here} state={pressed.value?.id === atom.id || marked.value === atom.id ? "on" : undefined} waiting={pressed.value?.id === atom.id && pressed.value.slow} onClick={() => void press(path.length, atom)} />}
+            render={atom => (
+              <AtomRow
+                key={atom.id}
+                atom={atom}
+                parent={here}
+                state={pressed.value?.id === atom.id || marked.value === atom.id ? "on" : undefined}
+                waiting={pressed.value?.id === atom.id && pressed.value.slow}
+                tabIndex={stackTabIndexFor(atom.id)}
+                onClick={() => void press(path.length, atom)}
+              />
+            )}
           />
         )}
       </Pane>
