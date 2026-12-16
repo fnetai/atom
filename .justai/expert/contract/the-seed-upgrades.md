@@ -8,7 +8,7 @@ tags:
 
 summary: |
   How a store that was started with an older seed gains what a newer seed has (rules SU1 to SU9,
-  designed, not built). The seed has revisions, and each of its atoms says the revision it came
+  built). The seed has revisions, and each of its atoms says the revision it came
   in and the last one that changed it. A store keeps the revision it has, inferred once for older
   stores from what no request removes. At start, once the key matches, a store behind the seed is
   brought to it in one transaction: a seed atom is found by its urn or place and must be of the
@@ -42,7 +42,7 @@ queries:
   - "Change a type in the seed"
 
   # Symptoms
-  - "the seed: made, put back, gained, not made again"
+  - "the seed: made, put back, given keys, not made again"
   - "a permission missing on an old store"
 ---
 
@@ -67,7 +67,7 @@ answers it.
 | **An upgrade never fails because of what people did.** | An upgrade that fails stops Atom from starting (SU6). Atoms people removed or put away are said and passed over, so that no store is left unable to start. |
 | **No new format for a revision, unless an older Atom would misserve it.** | The revision is one more value in the store's table (beside `key_fingerprint`), which an older Atom ignores. A revision that adds what an older Atom would serve as plain atoms or let be removed (a secret folder, a kept folder) comes with a format of the store, as the vault came with format 7 (SU8). |
 
-## The rules (designed, not built)
+## The rules (SU1 to SU9, built)
 
 | Rule | |
 | --- | --- |
@@ -90,17 +90,21 @@ answers it.
 | Upgrading what is not in the seed | Atoms people made, and the atoms Atom makes as it runs (runs, firings, sessions, versions of secrets), are not the seed's, and no upgrade reads them. |
 | Removing a seed atom | Revisions 3 and 5 removed atoms (the `fnet.*` scopes and services, `atom.storage.provider`, the old gateway application): a store from before keeps them (SU5 f). A later seed that wants an atom gone says so in a rule of its own, with what happens to what lies under it. |
 
-## What other rules will say
+## What other rules say
 
 | | What it says |
 | --- | --- |
 | A52 (`who-is-asking.md`) | a store no server has started gets the seed and its revision (SU2); a store with a fingerprint is brought to the seed's revision (SU5, SU6), never given the seed whole again; a store without a fingerprint that holds users or anything sealed is not given the seed whole, and its revision is inferred (SU2) |
 | S1 to S5 (`the-snapshot.md`) | the seed says `revision`, and its atoms `since` and `changed`, which the loader does not read |
 | ST2, ST11 (`the-store-and-its-upgrades.md`) | the store's table holds `seed_revision`; the section on the system atoms' own upgrade says SU1 to SU9, no longer that it is open |
-| TR14, C8, RN19, SH20, VT13, and the sections of `the-registry.md`, `the-gateway.md`, `the-flows-atom-runs.md` | a store started before the part gains it (SU9) |
+| TR14, C8, RN19 (and AS3), SH20, VT13, and the sections of `the-registry.md`, `the-gateway.md`, `the-flows-atom-runs.md` | a store started before the part gains it (SU9) |
 | `open-questions.md` | the row on a changed seed atom and a newer seed is answered here |
 
-## Where it is to be tested
+## How it is done
+
+`seed/system.yaml` carries `revision: 12`, `since` and `changed` per atom derived from `main`'s twelve first-parent states, and each atom's type in `dependsOn` (except `system`, `types`, and `atom.type`); `seed/widenings.yaml` records historical role widenings (`role/owner` + `permission/address.open`, revision 5, `GW7`/`W16`); `src/server/fixtures/seed-revision.json` stores per-atom canonical digests, formats per revision, and `settings/sign-in` for `SU8`. `src/kernel/kernel.ts` adds `seedRevision()` and `setSeedRevision()` on the `store` table (no new format). `src/server/seed/upgrade.ts` implements synchronous transactional fresh seed loading (`loadSeedFresh`), `SU3` inference (`inferRevision`), and `SU4`–`SU7` upgrades (`upgradeSeed`), wired in `src/server/start.ts` around `keyOfStore`. `src/server/seed/check.ts` implements the `SU1`/`SU8` validator (`validateSeed`).
+
+## Where it is tested
 
 `src/server/seed-upgrades.test.ts`:
 - **SU1, SU8:** the seed's revisions in range, and against `seed-revision.json`, an atom added or changed without its marks or without a higher `revision` refused; `changed` on people's kinds refused; a renamed, retyped or moved atom refused; a urn a request could give refused; a new sign-in key that is on refused; a role permission for an earlier role not in `widenings.yaml` refused; a changed urn refused; a seed atom whose type is not in its `dependsOn` refused; a new secret or kept folder without a higher format refused.
@@ -124,7 +128,7 @@ answers it.
 ## Related
 
 - `the-snapshot.md`: the seed and its loading (S1 to S5)
-- `who-is-asking.md`: A44 (ways of signing in), A45 (the fingerprint), A49 (a directory put away), A52 (the seed loaded once)
+- `who-is-asking.md`: A44 (ways of signing in), A45 (the fingerprint), A49 (a directory put away), A52 (the seed at start)
 - `permissions.md`: P12, P17, P18; `the-api.md`: W14, W17, W18; `the-types.md`: T11 (what a request cannot remove)
 - `the-store-and-its-upgrades.md`: the store's own upgrades (ST1 to ST18; ST4, ST5, ST11)
 - `open-questions.md`: what this answers

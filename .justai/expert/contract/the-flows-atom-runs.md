@@ -259,12 +259,12 @@ flow's value, what goes to the log, where a request may come from), the permissi
 
 ## A store started before this
 
-The permission `flow.run` comes with the seed, which is loaded into a store once (A52). A
-store that a server started before the seed had it has none: an administrator lets a version
-run and writes its address there in a session, and a token does neither, as it cannot name a
-permission there is not (`400 permission.unknown` when such a token is made, A33).
-Everything else of this part asks nothing of the seed but what the registry and the gateway
-need.
+The permission `flow.run` comes with the seed (revision 6). A store that a server started
+before the seed had it gains `flow.run` at the next start of an Atom whose seed has it
+(`the-seed-upgrades.md`, SU5, SU9). Only a store where `flow.run` is absent (for example,
+removed by an administrator) refuses a token naming it with `400 permission.unknown` (A33)
+while sessions still let a version run and write its address. Everything else of this part
+asks nothing of the seed but what the registry and the gateway need.
 
 ## What is not here
 

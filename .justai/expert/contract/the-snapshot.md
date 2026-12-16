@@ -82,4 +82,6 @@ the same parent.
 | S5 | A reference a type has by what it extends is a reference too. | new |
 
 The loader is `contract/snapshot.ts`. It uses the model only, so one piece of code loads
-the seed into the old Atom and into the new one.
+the seed into the old Atom and into the new one. `seed/system.yaml` also carries `revision`,
+and its atoms carry `since` and `changed` for seed upgrades (`the-seed-upgrades.md`, SU1); the
+snapshot loader reads none of those fields.

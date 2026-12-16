@@ -341,11 +341,11 @@ Said in their own chapters, with the files of a version:
   `atom.gateway.path`, which were in the seed only because it was taken from the old Atom.
   `role/public`, which the seed has without a permission and nothing grants, stays as it is.
 
-The seed is loaded into a store once, when a server first starts on it (A52), and no request
-makes a urn that is Atom's (W18). So a store that a server started before the seed had these
-has no `gateway`, and cannot get one, until there is a way to load a newer seed into a
-store (`open-questions.md`): a host cannot be made there (its type is not there,
-`type.unknown`), and every name but Atom's own will be `421` or `404`.
+A store that a server started before the seed had the gateway (revision 5) gains `gateway`,
+its types, its grant list, `address.open`, and `role/visitor` at the next start of an Atom
+whose seed has them (`the-seed-upgrades.md`, SU5, SU9), while leaving any old layout atoms
+untouched (SU5 f). Only a store where `gateway` or its types were removed answers
+`type.unknown`, `421`, or `404`.
 
 ## The two parts of step 5 after this one
 

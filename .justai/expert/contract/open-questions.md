@@ -6,11 +6,12 @@ tags:
   - design
 
 summary: |
-  What is not decided about Atom yet: the shape of an id, a changed seed atom, who made the
+  What is not decided about Atom yet: the shape of an id, who made the
   seed atoms, a history of an atom, what happens to what names a removed atom, what the time of
   an answer tells, making another's folder hard to remove, who may change a role, being shut
   out by another, a flood of passkey challenges, the order names are listed in, and search over what atoms hold (search by
-  name is built in `the-shell-screens.md`). What Atom asks of a flow it runs
+  name is built in `the-shell-screens.md`; seed upgrades and changed seed atoms are built in
+  `the-seed-upgrades.md`). What Atom asks of a flow it runs
   is built (`the-flows-atom-runs.md`); what is still open of it is said there.
 
 queries:
@@ -49,7 +50,7 @@ Not decided. Each is settled in this folder, as rules, before code is written fo
 | Question | Known so far |
 | --- | --- |
 | What does an id look like? | The old ids are 8 characters, made from a counter and a secret. The kernel gives 12 random characters of digits and letters, so that two stores never give the same id. R4 says only what an id has to do; the shape is not part of the contract yet. |
-| What happens to a seed atom that someone changed, when a newer seed is loaded? | The old tool overwrites it. Designed in `the-seed-upgrades.md` (SU1 to SU9), not built. |
+| What happens to a seed atom that someone changed, when a newer seed is loaded? | Built in `the-seed-upgrades.md` (SU1 to SU9): Atom's own definitions changed by a later seed revision take the seed's doc (keeping name, type and system mark); settings gain missing keys; what people own or removed is never changed or made again. |
 | Is there a history of an atom? | The old schema had a history table and removed it. An atom says who made it, who changed it last and how many times it changed (R12). What happened in what order is in the record of changes (`the-record-of-changes.md`, C1 to C9): which atom, what happened to it and who asked, for the last hundred thousand changes, read by the administrators. It does not hold what an atom was before a change, and it forgets, the sooner the more is written: whether Atom keeps earlier docs of an atom, a record of who changed what that lasts (an audit), which token wrote, and a limit on how much a user writes, are not decided. |
 | What happens to what names an atom, when the atom is removed? | A grant names a user or a group, a membership names a user, a role's permission names a permission: each by the id in its name. Removing the atom leaves them behind, pointing at nothing. P9 removes the grant list of what is removed, and no more; for a removed user, its grant in the list of its directory goes (A50), and its other grants and memberships stay. This belongs with the types: a type says which of its places hold the id of another atom. |
 | How much can the time of an answer tell? | A request about an atom does the same asking whether the atom is there or not (the folders of signing in are looked up, a permission is asked), so that a read the user may not do takes about as long as one of an atom that does not exist; no answer is made to take a fixed time. Under a host of the gateway it is the same (GW4): as many permissions are asked of a name nobody made as of an address that may not be opened, but asking a grant list takes longer the more grants it holds (about 1.5 ms for a thousand grants to groups), so a private address with a long list of its own can be told from none by the time of its refusal. A subtree closes the folders of signing in (P23): nothing in them is read, so neither the length of its pages nor their time tells what is in them. A list of the children of `rbac`, or a subtree of it, still leaves out after paging the grant lists named for what is in those folders: none is there today, and when signing in makes one, it will have to be closed as the folders are, and its changes left out of what is read of the record of changes (`the-record-of-changes.md`, C8). |

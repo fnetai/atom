@@ -218,12 +218,16 @@ program, one for each system and processor; so what Atom reads when it runs is i
    of it as it was written beside it (`<file>.format-<n>.copy`), which the log names: "the
    store was brought to format 7; as it was before, it is in …" (ST5, ST6 in
    `contract/the-store-and-its-upgrades.md`, which says how to go back). One that no server
-   has started yet, which has no fingerprint of a key, is given the seed
-   (`seed/system.yaml`, A52).
+   has started yet (no key fingerprint, no `seed_revision`, no user other than `root` and the
+   guest, and nothing sealed) is given the seed (`seed/system.yaml`, A52, SU2) and its
+   revision in one transaction.
 3. The key of the installation is found (A37), or made for a store that holds nothing
    sealed with one, and checked against the store's fingerprint (A45). A key that cannot be
    found or does not match stops Atom with `store.key`.
-4. Atom listens. Without a certificate, on `127.0.0.1` and `::1` only; on a system without
+4. Once the key matches, a store whose `seed_revision` is behind the seed (or inferred for a
+   store started before SU2) is brought forward to the seed's revision in one immediate
+   transaction (`contract/the-seed-upgrades.md`, SU2 to SU7).
+5. Atom listens. Without a certificate, on `127.0.0.1` and `::1` only; on a system without
    IPv6 it says `not listening on ::1: this system has no IPv6` and goes on with
    `127.0.0.1`. A port that is taken on either address, also by another Atom, stops it with
    `settings.invalid`: Atom never shares its port.
@@ -455,10 +459,10 @@ with a password and three tokens for programs. The password and the tokens are w
 files `password`, `token`, `token-that-runs` and `token-that-reads` there, which only their
 owner can read, and are not shown. The third names `changes.read` and nothing else: with it
 a program reads the record of changes ("Trying the record of changes"). A folder that was
-set up before this token was made does not get it: its store was started before the seed
-had that permission, and keeps the seed it has (A52), so no token can name it. The start
-says so ("no token that reads what changed was made"), and the record is read there in the
-administrator's session. The second token names what the first does and `flow.run` too: with it a
+set up before this token was made gets it at the next start once the store upgrades to the
+seed that has `changes.read` (SU5, SU9); only if the permission was removed does the start
+say "no token that reads what changed was made" (and the record is still read in the
+administrator's session). The second token names what the first does and `flow.run` too: with it a
 program lets a version run and writes an address that runs a flow ("Trying a flow"), so
 whoever holds it can have this Atom run what they publish, as the account it was started as.
 It is kept apart so that the token to publish with is no more than that; a folder that was
@@ -515,11 +519,10 @@ above). `npm pack`, `bun pm pack` and `git archive` write what is taken, the tar
 tar as GNU tar writes it by itself is not; nor one that carries more than a path and times
 in its pax headers, as a system's own `tar` does for files that have attributes.
 
-A store that was started before the seed had the folders of the archives (any store made
-while a version could not have files, an earlier `~/atom-try` among them) answers `500
-store.failed` to an archive sent: start on a new folder. The same goes for the gateway: a
-store started before the seed had it (2026-12-13) has no `gateway` and none of its types, so
-`GET /api/v1/urn/gateway` answers `404` there and a host cannot be made (`type.unknown`).
+A store that was started before the seed had `uploads` and `archives` (revision 4) or
+`gateway` and its types (revision 5) gains them automatically at the next start
+(`contract/the-seed-upgrades.md`, SU5, SU9). Only if those folders or types were removed
+does an archive upload answer `500 store.failed` or `GET /api/v1/urn/gateway` answer `404`.
 
 The first publish of a name makes its scope and its entry, and whoever makes a scope owns
 it (G9). The same publish sent again answers `200` with the version; another doc under

@@ -330,11 +330,10 @@ folder goes with the store.
   provider type, were of the old API, and were in the seed only because it was taken from
   the old Atom.
 
-The seed is loaded into a store once, when a server first starts on it (A52). So a store
-that was started before the seed had the registry keeps the old layout, which nothing reads,
-and has no `registry`: its registry requests are `500 store.failed`. One started after that and before the seed had `uploads` and `archives`, as any store made while a version could not have files, publishes and reads as before, and answers `500 store.failed` to an archive sent and to a publish that names one. The log says what the store has not,
-until the seed is loaded into it again, for which there is no command yet
-(`open-questions.md`, a newer seed).
+A store that was started before the seed had the registry (revision 3) or `uploads` and
+`archives` (revision 4) gains them at the next start of an Atom whose seed has them
+(`the-seed-upgrades.md`, SU5, SU9), while keeping any old layout atoms it already held
+(SU5 f). Only a store whose registry folders were missing or removed still answers `500 store.failed`.
 
 ## What is not here
 

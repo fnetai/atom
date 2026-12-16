@@ -245,19 +245,27 @@ describe("server: starting", () => {
     await second.stop();
   });
 
-  test("A52 the seed is loaded before the key is looked for: a start the key stops has loaded it all the same", async () => {
+  test("A52 SU2 the seed is loaded before the key on a new store; a fingerprintless store with sealed data is not given the seed whole", async () => {
+    // 1. New store (nothing sealed): a start stopped by the key still loaded the seed first (A52).
+    const fresh = join(folder, "before-key-fresh.db");
+    const refusedFresh = await running({ ATOM_STORE: fresh, ATOM_KEY: "not-a-valid-key" }).then(() => null, error => error);
+    expect((refusedFresh as AtomError).code).toBe("store.key");
+    const afterFresh = Kernel.open(fresh);
+    expect(afterFresh.byUrn("settings/sign-in")).not.toBeNull();
+    afterFresh.close();
+
+    // 2. Fingerprintless store holding something sealed (SU2, SU6): never given the seed whole; key mismatch stops before upgrade.
     const store = join(folder, "before-key.db");
     const kernel = Kernel.open(store);
     await loadSnapshot(asModel(kernel), await readSnapshot(SEED));
     kernel.remove(kernel.byUrn("settings/sign-in")!.id);
-    // Something sealed, no fingerprint, no key: the key stops this start.
     kernel.create({ parent_id: kernel.byUrn("sign-in")!.id, doc: { name: "a-password", type: "atom.user.password" } });
     kernel.close();
 
     const refused = await running({ ATOM_STORE: store, XDG_CONFIG_HOME: join(folder, "config-before-key") }).then(() => null, error => error);
     expect((refused as AtomError).code).toBe("store.key");
     const after = Kernel.open(store);
-    expect(after.byUrn("settings/sign-in")).not.toBeNull();
+    expect(after.byUrn("settings/sign-in")).toBeNull();
     after.close();
   });
 

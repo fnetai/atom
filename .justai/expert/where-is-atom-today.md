@@ -32,8 +32,9 @@ summary: |
   `/api/v1/runs/<id>/answer`, `watch: { asks: true }`, and Waiting in the shell) and Activity
   (`contract/the-activity.md`, AC1 to AC12: doc-free runs list/detail, cooperative
   admin-only cancellation, batched triggers, local processes, `watch: { activity: true }`, and
-  Activity as the shell's fifth place), and the Vault (VT1 to VT13, `contract/the-vault.md`,
-  store format 7, server and shell) are built.
+  Activity as the shell's fifth place), the Vault (VT1 to VT13, `contract/the-vault.md`,
+  store format 7, server and shell), and seed upgrades (SU1 to SU9, `contract/the-seed-upgrades.md`,
+  bringing stores started on older seeds forward automatically at start) are built.
 
 queries:
   # Questions
@@ -41,6 +42,7 @@ queries:
   - "Is Activity built yet?"
   - "Can a flow ask a person for approval yet?"
   - "Can a flow in Atom read a secret yet?"
+  - "Are seed upgrades built yet?"
   - "Can I sign in to Atom with a passkey yet?"
   - "Can I sign in to Atom with Google yet?"
   - "Has Atom been tried against a real OpenID provider?"
@@ -137,6 +139,7 @@ queries:
 | What waits for a person (Asks): `context.wait({ ..., ask })` with MCP elicitation flat forms, private `run.roles` via `PUT .../runs`, decoupled multi-Atom `runs.sync()`, session-only `GET /api/v1/me/asks`, `GET /api/v1/me/asks/<id>`, `POST /api/v1/runs/<id>/answer` (`422 ask.invalid`, `{ name, data?, by, asked: true }`), target-filtered `watch: { asks: true }`, and the shell's Waiting place (`/waiting`, `/waiting/<id>`), count badge, ⌘K entry, MCP forms, and conditional Home `"Waiting for you"` section | exists (`contract/the-asks.md`, AS1 to AS14; `src/server/runs/asks.ts`, `roles.ts`, `ask-schema.ts`, `src/server/watch/asks-watch.ts`, `src/shell/asks.ts`, `src/shell/views/waiting.tsx`, `src/server/asks.test.ts`, `src/server/shell-asks.test.ts`) |
 | Activity: doc-free bucketed runs list (`GET /api/v1/activity/runs`) and O(1) detail (`/runs/<id>`, address runs admin-only, trigger runs for `triggers` viewers), administrator-only cooperative cancellation (`POST /api/v1/runs/<id>/cancel`, `409 run.over`), batched trigger firing summaries (`GET /api/v1/activity/triggers*`), read-only local flow processes (`GET /api/v1/activity/processes`, admin `system.get`), throttled session-only `watch: { activity: true }`, and Activity as the shell's fifth place (`Home · Waiting · Atoms · Sites · Activity`, phone `You` in Home's top bar, `SegmentedControl` for Runs/Triggers/Processes, Filter & Cancel sheets, and scoped passive live updates) | exists (`contract/the-activity.md`, AC1 to AC12; `src/server/activity/`, `src/server/watch/activity-watch.ts`, `src/server/flows/pool.ts`, `src/server/runs/open.ts`, `memory.ts`, `src/shell/views/activity.tsx`, `activity-data.ts`, `activity-words.ts`, `ui/segmented.tsx`, `ui/empty-view.tsx`, `src/server/activity.test.ts`, `src/server/shell-activity.test.ts`, `src/server/one-program.test.ts`) |
 | The vault: sealed secrets under `vault` (AES-256-GCM with `HMAC-SHA-256(key, "atom vault\n")` and per-secret/version AAD), 10-version rotation (`409 vault.full`, `409 vault.bound`), admin + proof & unbound `vault.read`/`vault.write` token routes (`GET /api/v1/vault`, `PUT /api/v1/vault/:name`, `DELETE /api/v1/vault/:name`, `DELETE /api/v1/vault/:name/versions/:n`), private bindings under `runs/<entry>/secrets:<version>` via `PUT .../runs` `secrets`, `context.secret(name)` over IPC with per-version process isolation, throttled last-read recording (`tryTransaction`), out-of-process leak guard (4 forms, ≥ 8 chars), A45 key replacement, store format 7, and the shell's Vault under System (`/vault`, `/vault/<name>`, masked multiline value field, rotation/delete sheets with A27 proof) plus registry version `Flow runs` & MK13-isolated `secretsSaid` binding sheets | exists (`contract/the-vault.md`, VT1 to VT13; `src/server/vault/`, `src/server/flows/pool.ts`, `caller.mjs`, `let.ts`, `src/kernel/store.ts`, `src/shell/vault-data.ts`, `src/shell/views/vault.tsx`, `version-runs.tsx`, `proof-fields.tsx`, `src/server/vault.test.ts`, `src/server/shell-vault.test.ts`) |
+| The seed's upgrades: versioned `seed/system.yaml` (`revision: 12`, `since`/`changed`, type `dependsOn`), `seed/widenings.yaml`, `src/server/fixtures/seed-revision.json`, `seed_revision` in the store table with `SU3` inference for older stores, synchronous one-transaction forward upgrade after key check (`SU4`–`SU7`), and `SU8` seed-change validation test | exists (`contract/the-seed-upgrades.md`, SU1 to SU9; `src/server/seed/upgrade.ts`, `check.ts`, `src/server/seed-upgrades.test.ts`) |
 | Everything after | not yet — step 7 continues; next: the user's choice |
 
 ## Where it goes

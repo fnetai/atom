@@ -37,7 +37,7 @@ const DIRECTORY = "atom.user.directory";
 const MEMBER = "atom.group.member";
 
 /** W17: the folders of the seed, and what the administrators rest on, by their urns. */
-const KEPT = [
+export const KEPT = [
   "system", "users", "groups", "roles", "permissions", "rbac", "types", "services", "apps", "userdirs", "settings",
   // A34, A44: which ways are on, and the numbers of sessions: changed in place, never moved or removed.
   "settings/sign-in",
@@ -61,7 +61,7 @@ const KEPT = [
 const SIGN_IN_SETTINGS = "settings/sign-in";
 
 /** W18: the urns that name what Atom finds by them. */
-const ATOMS_URNS = ["type/", "role/", "group/", "user/", "permission/", "rbac/", "service/", "app/", "userdir/", "settings/", "session/", "token/", "passkey/", "idp/", "registry/", "run/", "frame/"] as const;
+export const ATOMS_URNS = ["type/", "role/", "group/", "user/", "permission/", "rbac/", "service/", "app/", "userdir/", "settings/", "session/", "token/", "passkey/", "idp/", "registry/", "run/", "frame/"] as const;
 
 /** W11: what a change asked with a session carries against forgery; nothing to check by default. */
 export type Guard = (req: Request, asker: Asker) => void;

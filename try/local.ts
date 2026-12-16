@@ -96,8 +96,7 @@ try {
   // A store that is set up gives no setup code: without its token file, a token is made by signing in.
   if (!existsSync(files.token) && existsSync(`${files.store}.setup`)) await setUp(atom.origin);
   // A folder that was set up before one of these tokens was made gets it now, where the password is still kept.
-  // F1, F2: one that also names `flow.run`. C8: one that names `changes.read` alone; a store
-  // started before the seed had that permission can make none (`permission.unknown`).
+  // F1, F2: one that also names `flow.run`. C8: one that names `changes.read` alone (older stores gain it on start via SU5/SU9; only if removed does token creation fail `permission.unknown`).
   for (const [file, name, permissions, what] of [
     [files.runs, "try, and run", RUNS, "runs"],
     [files.reads, "try, and read what changed", READS, "reads what changed"],

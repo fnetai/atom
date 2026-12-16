@@ -1,0 +1,1404 @@
+{
+  "revision": 12,
+  "format": 7,
+  "formats": {
+    "1": 1,
+    "2": 2,
+    "3": 2,
+    "4": 2,
+    "5": 2,
+    "6": 2,
+    "7": 2,
+    "8": 3,
+    "9": 3,
+    "10": 3,
+    "11": 6,
+    "12": 7
+  },
+  "atoms": {
+    "0": {
+      "parent_id": null,
+      "name": "user.directories",
+      "type": "atom.user.directory.folder",
+      "urn": "userdirs",
+      "since": 1,
+      "digest": "c9cd0841d5d2437f03fe594fec1485a864ff535d97107825ada1add887f7bd3c"
+    },
+    "1": {
+      "parent_id": null,
+      "name": "system",
+      "type": "atom.system.folder",
+      "urn": "system",
+      "since": 1,
+      "digest": "628743d8737bca67ca5f2c210b3bd3f88d3fd91feab4b21a4c229dfcb40447fe"
+    },
+    "2": {
+      "parent_id": "1",
+      "name": "types",
+      "type": "atom.type.folder",
+      "urn": "types",
+      "since": 1,
+      "digest": "b9dc40c95a04973f902b7300a73b46394b23d3cc7d076c94851867a269dd2595"
+    },
+    "3": {
+      "parent_id": "1",
+      "name": "rbac",
+      "type": "atom.rbac.folder",
+      "urn": "rbac",
+      "since": 1,
+      "digest": "20957688be4684a210aa6886dab065a2f995d83b5500e0337b032353e47e8f79"
+    },
+    "4": {
+      "parent_id": "1",
+      "name": "groups",
+      "type": "atom.group.folder",
+      "urn": "groups",
+      "since": 1,
+      "digest": "fb5008973cdbec2b4077816ac84e2ab7eb6e9a1ad0bb44eb10788483a798d275"
+    },
+    "5": {
+      "parent_id": "1",
+      "name": "roles",
+      "type": "atom.role.folder",
+      "urn": "roles",
+      "since": 1,
+      "digest": "c25834a667249c6b4f816a5f3f665dd63b8c9b76d9c07331eba4cf52cc7bc6e2"
+    },
+    "6": {
+      "parent_id": "1",
+      "name": "services",
+      "type": "atom.service.folder",
+      "urn": "services",
+      "since": 1,
+      "digest": "a2b02a91d2e12f96f7ec8c2acc2ac49e83126ce28446edc689ba04eb8a16da48"
+    },
+    "7": {
+      "parent_id": "0",
+      "name": "52",
+      "type": "atom.user.directory",
+      "urn": "userdir/root",
+      "since": 1,
+      "digest": "668426769cc4e8511d96a03853c3c6615dacf9b6ace8a56426ac33c755e736c1"
+    },
+    "8": {
+      "parent_id": "1",
+      "name": "permissions",
+      "type": "atom.permission.folder",
+      "urn": "permissions",
+      "since": 1,
+      "digest": "234e543e1b5807b0f79f8e79f0e1f99a156280ae616313a79db9a9f3ee434a6b"
+    },
+    "9": {
+      "parent_id": "1",
+      "name": "applications",
+      "type": "atom.application.folder",
+      "urn": "apps",
+      "since": 1,
+      "digest": "a0fe461d8106981a0003b008c632e17a4bdf8cd4e6ef005cf588d9fa260c9d1b"
+    },
+    "10": {
+      "parent_id": "1",
+      "name": "users",
+      "type": "atom.user.folder",
+      "urn": "users",
+      "since": 1,
+      "digest": "cf67e070cf52529e45f67c477973f90ca826d76dd45bf8bf1e15e82db160dad5"
+    },
+    "11": {
+      "parent_id": "8",
+      "name": "system.list",
+      "type": "atom.permission",
+      "urn": "permission/system.list",
+      "since": 1,
+      "digest": "0e888492db8b846da8c5c1e1ef30bf82a08f8500407136f3cf4f9ee8312fbf1e"
+    },
+    "12": {
+      "parent_id": "8",
+      "name": "system.get",
+      "type": "atom.permission",
+      "urn": "permission/system.get",
+      "since": 1,
+      "digest": "882e268eade861ac9b0731b6eb34615e29c19635c4e991ff1a0d5eeebe86e877"
+    },
+    "13": {
+      "parent_id": "8",
+      "name": "system.delete",
+      "type": "atom.permission",
+      "urn": "permission/system.delete",
+      "since": 1,
+      "digest": "35f0e7c2d45578b3895e2a975cd5db323f2215b3e61d61ee2054d82e5adeda15"
+    },
+    "14": {
+      "parent_id": "8",
+      "name": "atom.get",
+      "type": "atom.permission",
+      "urn": "permission/atom.get",
+      "since": 1,
+      "digest": "cddcd1ae7bca2dd77270e5e6715fc4c66f48b9097f0afe4a830317a0eeee7819"
+    },
+    "15": {
+      "parent_id": "8",
+      "name": "atom.share",
+      "type": "atom.permission",
+      "urn": "permission/atom.share",
+      "since": 1,
+      "digest": "987fa1ba88d12281a7b4242c52d2a634d783ebda64b5b3170980da621a7b575b"
+    },
+    "16": {
+      "parent_id": "8",
+      "name": "system.create",
+      "type": "atom.permission",
+      "urn": "permission/system.create",
+      "since": 1,
+      "digest": "715f1ab9c18cc2d989cd628055c5095f447f1a08d536e207492d28c74488c160"
+    },
+    "17": {
+      "parent_id": "5",
+      "name": "viewer",
+      "type": "atom.role",
+      "urn": "role/viewer",
+      "since": 1,
+      "digest": "f1fddeb6ef5be0e40a5625418572bb654bac63dffd9da136c027cbff73bd98bc"
+    },
+    "18": {
+      "parent_id": "5",
+      "name": "owner",
+      "type": "atom.role",
+      "urn": "role/owner",
+      "since": 1,
+      "digest": "98730118397cba747c2c73aeeb5573b3c22e38e7ec2bf16189fba03f1aea2360"
+    },
+    "19": {
+      "parent_id": "2",
+      "name": "atom.type",
+      "type": "atom.type",
+      "urn": "type/atom.type",
+      "since": 1,
+      "digest": "bd8ebf44cc9705a652370ed71bd852b685de25984e707c0d80689f5002fb0dea"
+    },
+    "20": {
+      "parent_id": "2",
+      "name": "atom.user.directory",
+      "type": "atom.type",
+      "urn": "type/atom.user.directory",
+      "since": 1,
+      "digest": "03fb3ce42176eaa9d609a1870ad635c08b69399bec419eb49792e079c40f2c3c"
+    },
+    "22": {
+      "parent_id": "2",
+      "name": "atom.permission",
+      "type": "atom.type",
+      "urn": "type/atom.permission",
+      "since": 1,
+      "digest": "f04c534390d13ca8db0fb33141017cb51b7c22076b6df999bc8641b3969d3e5a"
+    },
+    "24": {
+      "parent_id": "2",
+      "name": "atom",
+      "type": "atom.type",
+      "urn": "type/atom",
+      "since": 1,
+      "digest": "229458926ffa73f9866b53474effb0bfe47d69a2d5741faf91e5a9ad8612d017"
+    },
+    "25": {
+      "parent_id": "2",
+      "name": "atom.user.directory.folder",
+      "type": "atom.type",
+      "urn": "type/atom.user.directory.folder",
+      "since": 1,
+      "digest": "872e7a22d455a623e0be8f1ccbbb81529dd588a3fef25d07cd2eab35aeedce7c"
+    },
+    "26": {
+      "parent_id": "2",
+      "name": "atom.user",
+      "type": "atom.type",
+      "urn": "type/atom.user",
+      "since": 1,
+      "digest": "8c970388ae0ce6fcd5e324b8114155141962125d374b0d857a7460fca8be4198"
+    },
+    "28": {
+      "parent_id": "2",
+      "name": "atom.permission.folder",
+      "type": "atom.type",
+      "urn": "type/atom.permission.folder",
+      "since": 1,
+      "digest": "d84a0a561e0e4a57b1fbdbaee12e166a5b1e237d7917459bd898c3d4b95fa13d"
+    },
+    "30": {
+      "parent_id": "2",
+      "name": "fnet.package.version",
+      "type": "atom.type",
+      "urn": "type/fnet.package.version",
+      "since": 1,
+      "changed": 3,
+      "digest": "1f68a0b05e74eb4352b4c4c3d2d695989d2df311a72dcabeba0eba6c7be54cf1"
+    },
+    "31": {
+      "parent_id": "2",
+      "name": "atom.type.folder",
+      "type": "atom.type",
+      "urn": "type/atom.type.folder",
+      "since": 1,
+      "digest": "1fd5a07e171f2c093706f88eb11ba7883b969bb5e911384cd0421c7189b91e74"
+    },
+    "32": {
+      "parent_id": "2",
+      "name": "fnet.node",
+      "type": "atom.type",
+      "urn": "type/fnet.node",
+      "since": 1,
+      "changed": 3,
+      "digest": "f79a52da7f30eb9b61becaad9601c2dfd5cac2a055b6ca2b09949a5f09220a5b"
+    },
+    "33": {
+      "parent_id": "2",
+      "name": "atom.service.folder",
+      "type": "atom.type",
+      "urn": "type/atom.service.folder",
+      "since": 1,
+      "digest": "13fdc6940ca92320c09f86b13e9eddcd2f87d5d70f8fb261249fac39a8535c28"
+    },
+    "34": {
+      "parent_id": "2",
+      "name": "fnet.node.version",
+      "type": "atom.type",
+      "urn": "type/fnet.node.version",
+      "since": 1,
+      "changed": 3,
+      "digest": "7f7b4f86195ef8b3ab24e7bde60b642caafdaaced1aef9f306abfaca58b37db5"
+    },
+    "35": {
+      "parent_id": "2",
+      "name": "atom.role.permission",
+      "type": "atom.type",
+      "urn": "type/atom.role.permission",
+      "since": 1,
+      "digest": "794bdaf5c6e407ec62322080999326dc3619823144d6d8d5dd1b7983ed4bb310"
+    },
+    "36": {
+      "parent_id": "2",
+      "name": "atom.role.folder",
+      "type": "atom.type",
+      "urn": "type/atom.role.folder",
+      "since": 1,
+      "digest": "04419a35a2641082cb867e520e9a3b6499ca9e38cf696a5827553f1ff06cbf5b"
+    },
+    "37": {
+      "parent_id": "2",
+      "name": "fnet.flow.version",
+      "type": "atom.type",
+      "urn": "type/fnet.flow.version",
+      "since": 1,
+      "changed": 3,
+      "digest": "19bcf5da542c2e2c30650bae23d0d4a970fe8039e43b133946d5d5d6a6ca59e9"
+    },
+    "38": {
+      "parent_id": "2",
+      "name": "fnet.form.version",
+      "type": "atom.type",
+      "urn": "type/fnet.form.version",
+      "since": 1,
+      "changed": 3,
+      "digest": "c2b72ba6c5833b9b159313c1916fa34799cfe7b04861e1459f5b0eba0c6f7352"
+    },
+    "39": {
+      "parent_id": "2",
+      "name": "atom.role",
+      "type": "atom.type",
+      "urn": "type/atom.role",
+      "since": 1,
+      "digest": "43e0f3d724ac410c0809ec6020edb881fae265c6deae0a705237c30fb57b0600"
+    },
+    "40": {
+      "parent_id": "2",
+      "name": "fnet.form",
+      "type": "atom.type",
+      "urn": "type/fnet.form",
+      "since": 1,
+      "changed": 3,
+      "digest": "5f2a18d487481ce7ec7455677453b17369af3a38051cae360f5b13ede29880a0"
+    },
+    "41": {
+      "parent_id": "2",
+      "name": "atom.group.member",
+      "type": "atom.type",
+      "urn": "type/atom.group.member",
+      "since": 1,
+      "digest": "8dbc94f61e6e2365c7427927897cafd61a0f90af63c9f77f921c4148097653b8"
+    },
+    "42": {
+      "parent_id": "2",
+      "name": "atom.rbac.user",
+      "type": "atom.type",
+      "urn": "type/atom.rbac.user",
+      "since": 1,
+      "digest": "55c9d4795afc8b269591563dff9c8506de2fe5667eae6f67c8b73769ee82d182"
+    },
+    "43": {
+      "parent_id": "2",
+      "name": "fnet.flow",
+      "type": "atom.type",
+      "urn": "type/fnet.flow",
+      "since": 1,
+      "changed": 3,
+      "digest": "658852eafedaf3c5f5718860ba7eaf19bfa320798d457dc525c71235249162de"
+    },
+    "45": {
+      "parent_id": "2",
+      "name": "atom.rbac",
+      "type": "atom.type",
+      "urn": "type/atom.rbac",
+      "since": 1,
+      "digest": "831d69deeaffa0ef3eb9713dd71bd0e468b279eb15545da140fc06b222f5258f"
+    },
+    "46": {
+      "parent_id": "2",
+      "name": "atom.folder",
+      "type": "atom.type",
+      "urn": "type/atom.folder",
+      "since": 1,
+      "digest": "9b35420289969a7240c86b3be68343f3bc0143ab3bebb47eef6b63e9c232fb16"
+    },
+    "47": {
+      "parent_id": "2",
+      "name": "atom.system.folder",
+      "type": "atom.type",
+      "urn": "type/atom.system.folder",
+      "since": 1,
+      "digest": "874cb5472b9a74d067885adcf0e64df18c463f0e99730e85e4f4740dc54e9b33"
+    },
+    "48": {
+      "parent_id": "2",
+      "name": "atom.rbac.folder",
+      "type": "atom.type",
+      "urn": "type/atom.rbac.folder",
+      "since": 1,
+      "digest": "94956cab1a6bc63d9ae0cb8881028c1379efc7b0276f58d987b71476a6a74a74"
+    },
+    "49": {
+      "parent_id": "2",
+      "name": "atom.user.idp",
+      "type": "atom.type",
+      "urn": "type/atom.user.idp",
+      "since": 1,
+      "digest": "1338c4d024275bf59bec6808a703b362de5f20d890c2a1d60d7c47b146f9a550"
+    },
+    "50": {
+      "parent_id": "5",
+      "name": "editor",
+      "type": "atom.role",
+      "urn": "role/editor",
+      "since": 1,
+      "digest": "b631072709089393dd0b9057fed218d0e948b8d4fab6fdf5d9f8582b9b040c67"
+    },
+    "51": {
+      "parent_id": "5",
+      "name": "public",
+      "type": "atom.role",
+      "urn": "role/public",
+      "since": 1,
+      "digest": "c19966869ad6c13666f3424034f3a73525724278a72d78858d21e4154d06198e"
+    },
+    "52": {
+      "parent_id": "10",
+      "name": "root",
+      "type": "atom.user",
+      "urn": "user/root",
+      "since": 1,
+      "digest": "45f852fbc689c016f20ae2422715e42bc1d9c92e42014941bd8f6f78089e0a0a"
+    },
+    "53": {
+      "parent_id": "10",
+      "name": "guest",
+      "type": "atom.user",
+      "urn": "user/guest",
+      "since": 1,
+      "digest": "c9ff55449aea06749af719bc219e38ad680f2f3e97b4e416e8988e89abc513b7"
+    },
+    "54": {
+      "parent_id": "2",
+      "name": "atom.group.folder",
+      "type": "atom.type",
+      "urn": "type/atom.group.folder",
+      "since": 1,
+      "digest": "d55f896b5cb88edda4bf7e2c0e5e7b11b56020bb91ea2e85cb4da06c67cffa84"
+    },
+    "56": {
+      "parent_id": "2",
+      "name": "atom.group.member.folder",
+      "type": "atom.type",
+      "urn": "type/atom.group.member.folder",
+      "since": 1,
+      "digest": "e60fb0bf05ac1267caa7b7c41465f4e39a2fcb16147578452b43205e7ab9587e"
+    },
+    "59": {
+      "parent_id": "2",
+      "name": "atom.rbac.group",
+      "type": "atom.type",
+      "urn": "type/atom.rbac.group",
+      "since": 1,
+      "digest": "c9a3ff1cde5955a42c39b6fc4fd116493113a6acd4ff3dad115598acccbfea61"
+    },
+    "60": {
+      "parent_id": "2",
+      "name": "atom.application",
+      "type": "atom.type",
+      "urn": "type/atom.application",
+      "since": 1,
+      "digest": "012e29d970b6725714a847c57fec67e6f865232f43105bee2d4da008ea5e14c9"
+    },
+    "61": {
+      "parent_id": "2",
+      "name": "fnet.package",
+      "type": "atom.type",
+      "urn": "type/fnet.package",
+      "since": 1,
+      "changed": 3,
+      "digest": "2c12fd4283ee63bc50d74207b0aaadf2c4dfa9b96ebca83b531ccab4d2622e05"
+    },
+    "63": {
+      "parent_id": "2",
+      "name": "atom.user.idp.folder",
+      "type": "atom.type",
+      "urn": "type/atom.user.idp.folder",
+      "since": 1,
+      "digest": "2359dbcf890c10c2ef1ce9beb79d9e18c23b2aa4dc7fa61fc2abeed6179aa63c"
+    },
+    "64": {
+      "parent_id": "2",
+      "name": "atom.service",
+      "type": "atom.type",
+      "urn": "type/atom.service",
+      "since": 1,
+      "digest": "01fcf082748a7fc27bcc2f3e4c2a2016df9db377e932f06084e2b9ce48fde17a"
+    },
+    "65": {
+      "parent_id": "2",
+      "name": "atom.user.folder",
+      "type": "atom.type",
+      "urn": "type/atom.user.folder",
+      "since": 1,
+      "digest": "366c30b22134550abb859dc23c92702913332a29c7e06ef84636315c03b29b94"
+    },
+    "66": {
+      "parent_id": "2",
+      "name": "atom.group",
+      "type": "atom.type",
+      "urn": "type/atom.group",
+      "since": 1,
+      "digest": "cf499552e5b6cc356a41c67a8e96fd97961d19fd88d1a6640c9dde93ee3e17b8"
+    },
+    "68": {
+      "parent_id": "9",
+      "name": "atom",
+      "type": "atom.application",
+      "urn": "app/atom",
+      "since": 1,
+      "digest": "e8e7c43c6a9ca26db0b6ac12cb591b1339c321300d94c7324da2caeec072a60b"
+    },
+    "73": {
+      "parent_id": "3",
+      "name": "0",
+      "type": "atom.rbac",
+      "urn": "rbac/userdirs",
+      "since": 1,
+      "digest": "0123e988a663b2980f6a76afbbe0c59bcf9f01c301f8cead6532c34f328a58d6"
+    },
+    "74": {
+      "parent_id": "3",
+      "name": "1",
+      "type": "atom.rbac",
+      "urn": "rbac/system",
+      "since": 1,
+      "digest": "0e4a9ea27ee8cc4ef3f756e14bf36a1d4a5c8b68b1896e2af10775eeac32e9b2"
+    },
+    "75": {
+      "parent_id": "4",
+      "name": "administrators",
+      "type": "atom.group",
+      "urn": "group/administrators",
+      "since": 1,
+      "digest": "e57414291fce811133aaab7c6331c143298d1a0669374bdde33cc0f2e7cbf9e9"
+    },
+    "76": {
+      "parent_id": "4",
+      "name": "unauthenticated",
+      "type": "atom.group",
+      "urn": "group/unauthenticated",
+      "since": 1,
+      "digest": "aa233cdeb5530c07049455eaecef2f8881c39069f0af06790e328f6df024d8d9"
+    },
+    "77": {
+      "parent_id": "8",
+      "name": "atom.edit",
+      "type": "atom.permission",
+      "urn": "permission/atom.edit",
+      "since": 1,
+      "digest": "0009cb365f8576d06a558f36823c0646c4421a796e665fec1fef155beb273dbf"
+    },
+    "78": {
+      "parent_id": "8",
+      "name": "atom.list",
+      "type": "atom.permission",
+      "urn": "permission/atom.list",
+      "since": 1,
+      "digest": "2da4baa772da907d2428973aeb44102d860c27613ae831a2693ed286e4440043"
+    },
+    "81": {
+      "parent_id": "4",
+      "name": "authenticated",
+      "type": "atom.group",
+      "urn": "group/authenticated",
+      "since": 1,
+      "digest": "d1090e030c04fd9c36a1a203841d05b95dd504cadcc119a6e204bcc563a6390f"
+    },
+    "82": {
+      "parent_id": "2",
+      "name": "atom.application.folder",
+      "type": "atom.type",
+      "urn": "type/atom.application.folder",
+      "since": 1,
+      "digest": "9c37eefbe01beab044a3a80f09f69decd2bbe5119e438944daa4666c59902f52"
+    },
+    "84": {
+      "parent_id": "2",
+      "name": "fnet.resource",
+      "type": "atom.type",
+      "urn": "type/fnet.resource",
+      "since": 1,
+      "changed": 3,
+      "digest": "dfb3befc6010147e3816bc274a21322ae2717fe40ae4a473a9c33fadd61e03bf"
+    },
+    "86": {
+      "parent_id": "2",
+      "name": "fnet.resource.version",
+      "type": "atom.type",
+      "urn": "type/fnet.resource.version",
+      "since": 1,
+      "changed": 3,
+      "digest": "163164191795fd8f9750c26ac8c7e541e29debfd219d289df26dfde08651f572"
+    },
+    "87": {
+      "parent_id": "8",
+      "name": "system.share",
+      "type": "atom.permission",
+      "urn": "permission/system.share",
+      "since": 1,
+      "digest": "9d71f2b986644f40e2b3813d861f896af316fec2351b36ab97465a2ec2d4a0c0"
+    },
+    "88": {
+      "parent_id": "8",
+      "name": "system.edit",
+      "type": "atom.permission",
+      "urn": "permission/system.edit",
+      "since": 1,
+      "digest": "0d022c352b6d7cbd3bf11be590ae5bc3ce63e9e8d06576ff17e96406db408edc"
+    },
+    "89": {
+      "parent_id": "8",
+      "name": "atom.delete",
+      "type": "atom.permission",
+      "urn": "permission/atom.delete",
+      "since": 1,
+      "digest": "7bcfb70a610b5c47607d7eaaf3f5c63ee9a969cce8abd98366497d19f45ef90e"
+    },
+    "90": {
+      "parent_id": "8",
+      "name": "atom.create",
+      "type": "atom.permission",
+      "urn": "permission/atom.create",
+      "since": 1,
+      "digest": "5e18d0bbef3601dad4541d551f4d34bf54b2c9575a089a2e8f2cf70877dcbb4e"
+    },
+    "91": {
+      "parent_id": "18",
+      "name": "87",
+      "type": "atom.role.permission",
+      "urn": null,
+      "since": 1,
+      "digest": "5999a34931a57572370e118b25654d778207b52bcbe81ff62c79d60730878588"
+    },
+    "92": {
+      "parent_id": "18",
+      "name": "16",
+      "type": "atom.role.permission",
+      "urn": null,
+      "since": 1,
+      "digest": "19bcb0576511d1ca060e7560051e3f1b46ac156018bb5ae121213a12de2e8614"
+    },
+    "93": {
+      "parent_id": "18",
+      "name": "13",
+      "type": "atom.role.permission",
+      "urn": null,
+      "since": 1,
+      "digest": "5eb76b047161bd3138db8cdc9fe376726915fe89c4b9d9125efe4fc3dadfc5f5"
+    },
+    "94": {
+      "parent_id": "18",
+      "name": "88",
+      "type": "atom.role.permission",
+      "urn": null,
+      "since": 1,
+      "digest": "ccfcba77f9c11ed22d04de0419676e84dfa49ae77b2f742742eb9bbc328270c3"
+    },
+    "95": {
+      "parent_id": "18",
+      "name": "77",
+      "type": "atom.role.permission",
+      "urn": null,
+      "since": 1,
+      "digest": "e7c21106df121d692bebc8800d6bcef643d32e0d886b9ebeb3802423a63b4fba"
+    },
+    "96": {
+      "parent_id": "18",
+      "name": "15",
+      "type": "atom.role.permission",
+      "urn": null,
+      "since": 1,
+      "digest": "dbc27a87d16688749446abbdf021f17aff46c3a14d2b4609f501df5a04c88792"
+    },
+    "97": {
+      "parent_id": "18",
+      "name": "11",
+      "type": "atom.role.permission",
+      "urn": null,
+      "since": 1,
+      "digest": "4716c4fc81ffd68c99c18135ee2440de03b33792f0bd527d6e3e04ccb6257563"
+    },
+    "98": {
+      "parent_id": "18",
+      "name": "78",
+      "type": "atom.role.permission",
+      "urn": null,
+      "since": 1,
+      "digest": "3824134b799c81961d484c5c2a4409d24a4daf14883faaf9924588340cb698d4"
+    },
+    "99": {
+      "parent_id": "74",
+      "name": "75",
+      "type": "atom.rbac.group",
+      "urn": null,
+      "since": 1,
+      "digest": "b57dac33fcb7a82a47ae257f10a9dc4eea01604c106147605114f3f8bc353cdd"
+    },
+    "100": {
+      "parent_id": "74",
+      "name": "52",
+      "type": "atom.rbac.user",
+      "urn": null,
+      "since": 1,
+      "digest": "891bf1728b739d7e3c7b438f00b8aef1feafbb528f19992454f0667b0806d5ba"
+    },
+    "101": {
+      "parent_id": "73",
+      "name": "52",
+      "type": "atom.rbac.user",
+      "urn": null,
+      "since": 1,
+      "digest": "891bf1728b739d7e3c7b438f00b8aef1feafbb528f19992454f0667b0806d5ba"
+    },
+    "102": {
+      "parent_id": "73",
+      "name": "75",
+      "type": "atom.rbac.group",
+      "urn": null,
+      "since": 1,
+      "digest": "b57dac33fcb7a82a47ae257f10a9dc4eea01604c106147605114f3f8bc353cdd"
+    },
+    "104": {
+      "parent_id": "81",
+      "name": "members",
+      "type": "atom.group.member.folder",
+      "urn": "group/authenticated/members",
+      "since": 1,
+      "digest": "2c0cb96a2302f306bfbba578d4e4ba852a02cc097cbc4cc1e7f19e8390ee48f2"
+    },
+    "105": {
+      "parent_id": "75",
+      "name": "members",
+      "type": "atom.group.member.folder",
+      "urn": "group/administrators/members",
+      "since": 1,
+      "digest": "21c047b33f426f62130c5f51328fb41500603885fce1e953474cde95abfd0c84"
+    },
+    "106": {
+      "parent_id": "76",
+      "name": "members",
+      "type": "atom.group.member.folder",
+      "urn": "group/unauthenticated/members",
+      "since": 1,
+      "digest": "317e7b038cc000976083c79600d4395a657a23668b7adbc615089a1ef0932435"
+    },
+    "107": {
+      "parent_id": "68",
+      "name": "legacy",
+      "type": "atom.folder",
+      "urn": null,
+      "since": 1,
+      "digest": "3526d63fbaa5db0ea249b61c5814c069689eda92e250c009d7ff9303c9613610"
+    },
+    "108": {
+      "parent_id": "18",
+      "name": "90",
+      "type": "atom.role.permission",
+      "urn": null,
+      "since": 1,
+      "digest": "9632e6086fa912284a62cd41a93aa990549cd0991d2dd8c684779a2ed9159a79"
+    },
+    "109": {
+      "parent_id": "18",
+      "name": "12",
+      "type": "atom.role.permission",
+      "urn": null,
+      "since": 1,
+      "digest": "e301d7996339b6dd59a6ef82f5df0368ce4f48836bd54f4d40150ccb5ffccb4d"
+    },
+    "110": {
+      "parent_id": "18",
+      "name": "89",
+      "type": "atom.role.permission",
+      "urn": null,
+      "since": 1,
+      "digest": "47050921fdb14d4e80960559f933560dadd50a36a454b9b8c8a04678a3a47995"
+    },
+    "111": {
+      "parent_id": "18",
+      "name": "14",
+      "type": "atom.role.permission",
+      "urn": null,
+      "since": 1,
+      "digest": "92fda5d0d6c7473fbf28bb2ae5e127c6868feda31fa6ac4d65e6801fb748892e"
+    },
+    "112": {
+      "parent_id": "107",
+      "name": "entity-template",
+      "type": "atom",
+      "urn": null,
+      "since": 1,
+      "digest": "1d634c06d4893c2b18e899aad928551b354c6bc549157f0ea838d1678bd46b07"
+    },
+    "113": {
+      "parent_id": "107",
+      "name": "entity-schema",
+      "type": "atom",
+      "urn": null,
+      "since": 1,
+      "digest": "0c58409b66558e6ef76d9d975b00af4dadb0f35ca530025523cee61207e709d7"
+    },
+    "114": {
+      "parent_id": "106",
+      "name": "53",
+      "type": "atom.group.member",
+      "urn": null,
+      "since": 1,
+      "digest": "c9f6b98e947427162c22425639cfc03d08f52c3969e848ec825acd2b10087e4f"
+    },
+    "115": {
+      "parent_id": "105",
+      "name": "52",
+      "type": "atom.group.member",
+      "urn": null,
+      "since": 1,
+      "digest": "3257fa256559e59d7de0722c00889ad6dce96cf5499555a72b8eb26aaa92d77e"
+    },
+    "116": {
+      "parent_id": "2",
+      "name": "atom.user.password",
+      "type": "atom.type",
+      "urn": "type/atom.user.password",
+      "since": 2,
+      "digest": "419d42d49d6d35e87570593e4c9e18eb23e34408aaf2254a4b6c14e88cebc66a"
+    },
+    "117": {
+      "parent_id": "2",
+      "name": "atom.user.passkey",
+      "type": "atom.type",
+      "urn": "type/atom.user.passkey",
+      "since": 2,
+      "digest": "86c7f802cba532d0b70137aec0ba884508985216306a776059172b5c63a8035e"
+    },
+    "118": {
+      "parent_id": "2",
+      "name": "atom.user.totp",
+      "type": "atom.type",
+      "urn": "type/atom.user.totp",
+      "since": 2,
+      "digest": "6ee41200c7d167feff8c5352b639756a0fc93d1b6d9e5f46fcc50c11f76be648"
+    },
+    "119": {
+      "parent_id": "2",
+      "name": "atom.user.recovery",
+      "type": "atom.type",
+      "urn": "type/atom.user.recovery",
+      "since": 2,
+      "digest": "37d5d7b1c492b1b143eb37e59da44c31c05335e8da6188bc02ef0b916928c9bf"
+    },
+    "120": {
+      "parent_id": "2",
+      "name": "atom.user.session",
+      "type": "atom.type",
+      "urn": "type/atom.user.session",
+      "since": 2,
+      "digest": "99bd9d4d7a39edf806c3332fe4999b6e7274ee79f5d96f116c22df2f5d3f012c"
+    },
+    "121": {
+      "parent_id": "2",
+      "name": "atom.user.token",
+      "type": "atom.type",
+      "urn": "type/atom.user.token",
+      "since": 2,
+      "digest": "56de758983a683de6ac75dbc27d69c7137b662abe0d2dc29d750d227d7222975"
+    },
+    "122": {
+      "parent_id": "2",
+      "name": "atom.idp",
+      "type": "atom.type",
+      "urn": "type/atom.idp",
+      "since": 2,
+      "digest": "c6e0bb6fa6a2d6b41affe9bb8fa7ff12578eb9a8279ced72b1ad0379edb98db4"
+    },
+    "123": {
+      "parent_id": "2",
+      "name": "atom.settings",
+      "type": "atom.type",
+      "urn": "type/atom.settings",
+      "since": 2,
+      "digest": "846a1fa3718a8512c2f74f2eea7fed7ca10760390e942741edcfd4bcc9cb20d7"
+    },
+    "124": {
+      "parent_id": "1",
+      "name": "sign-in",
+      "type": "atom.folder",
+      "urn": "sign-in",
+      "since": 2,
+      "digest": "f3342857fcba5204dfd2d59b35a228cb091faf6aa20618ed10b631d312f47fb9"
+    },
+    "125": {
+      "parent_id": "1",
+      "name": "sessions",
+      "type": "atom.folder",
+      "urn": "sessions",
+      "since": 2,
+      "digest": "3336743eeadc7a98b77289a1b312f0e772c9acfb5a7c84017674f6b26932d405"
+    },
+    "126": {
+      "parent_id": "1",
+      "name": "tokens",
+      "type": "atom.folder",
+      "urn": "tokens",
+      "since": 2,
+      "digest": "810f9b650c973695ebdd672df7e1ab129390ee64dd0f8a8f6a55c36c5f82f828"
+    },
+    "127": {
+      "parent_id": "1",
+      "name": "idps",
+      "type": "atom.folder",
+      "urn": "idps",
+      "since": 2,
+      "digest": "8188d05e679f524debf6521c72c291d97f313346edcb5d4b69e4d96f8bb53a72"
+    },
+    "128": {
+      "parent_id": "1",
+      "name": "settings",
+      "type": "atom.folder",
+      "urn": "settings",
+      "since": 2,
+      "digest": "e38bd8d84fefdedb3822b2818a8805bfbfc391957047b5f6cb0e217da8b57e60"
+    },
+    "129": {
+      "parent_id": "128",
+      "name": "sign-in",
+      "type": "atom.settings",
+      "urn": "settings/sign-in",
+      "since": 2,
+      "digest": "f19bb349a24aecb06d1ab9e630f692e3260c8f12cac8ef12ea638e6a1952b39c"
+    },
+    "130": {
+      "parent_id": "104",
+      "name": "52",
+      "type": "atom.group.member",
+      "urn": null,
+      "since": 2,
+      "digest": "3257fa256559e59d7de0722c00889ad6dce96cf5499555a72b8eb26aaa92d77e"
+    },
+    "131": {
+      "parent_id": "3",
+      "name": "7",
+      "type": "atom.rbac",
+      "urn": "rbac/userdir/root",
+      "since": 2,
+      "digest": "0dd3b755bad818ff54b7df3081484aaa937b44b1b4f61102d4fbf94895561800"
+    },
+    "132": {
+      "parent_id": "131",
+      "name": "52",
+      "type": "atom.rbac.user",
+      "urn": null,
+      "since": 2,
+      "digest": "891bf1728b739d7e3c7b438f00b8aef1feafbb528f19992454f0667b0806d5ba"
+    },
+    "133": {
+      "parent_id": "131",
+      "name": "75",
+      "type": "atom.rbac.group",
+      "urn": null,
+      "since": 2,
+      "digest": "b57dac33fcb7a82a47ae257f10a9dc4eea01604c106147605114f3f8bc353cdd"
+    },
+    "134": {
+      "parent_id": "2",
+      "name": "registry",
+      "type": "atom.type",
+      "urn": "type/registry",
+      "since": 3,
+      "digest": "4ff817964619f52fd3c751c7460ce3c09bfe15c67e677facf5815986a50eee44"
+    },
+    "135": {
+      "parent_id": "2",
+      "name": "registry.scope",
+      "type": "atom.type",
+      "urn": "type/registry.scope",
+      "since": 3,
+      "digest": "f80fa48e888704033ae754ae2edbd02e363c44e40c12657749bd12e6848e3153"
+    },
+    "136": {
+      "parent_id": "2",
+      "name": "registry.entry",
+      "type": "atom.type",
+      "urn": "type/registry.entry",
+      "since": 3,
+      "digest": "3259561c183fa6759c5c1f79f6a093d2a07dd0081d3871d0cd9afd1f29a8cb3e"
+    },
+    "137": {
+      "parent_id": "2",
+      "name": "registry.version",
+      "type": "atom.type",
+      "urn": "type/registry.version",
+      "since": 3,
+      "digest": "b0f98185b44eaf0a6eaed13621c94acf5b0a5ee46d55623ce4f59abb5e7de1b9"
+    },
+    "138": {
+      "parent_id": null,
+      "name": "registry",
+      "type": "registry",
+      "urn": "registry",
+      "since": 3,
+      "digest": "680c22a0ce166f162c749fb38fbdabf6c42952598ebd744ce7211fec4c51d18e"
+    },
+    "139": {
+      "parent_id": "3",
+      "name": "138",
+      "type": "atom.rbac",
+      "urn": "rbac/registry",
+      "since": 3,
+      "digest": "db08aeb18c82c50b63a8313a7473f885aa4a29e9ac51cedce126a979aab076e6"
+    },
+    "140": {
+      "parent_id": "139",
+      "name": "75",
+      "type": "atom.rbac.group",
+      "urn": null,
+      "since": 3,
+      "digest": "b57dac33fcb7a82a47ae257f10a9dc4eea01604c106147605114f3f8bc353cdd"
+    },
+    "141": {
+      "parent_id": "5",
+      "name": "publisher",
+      "type": "atom.role",
+      "urn": "role/publisher",
+      "since": 3,
+      "digest": "2670d9d9641576535a86e3d7e541c1d038936280f102a6dfedcc05ac5ea4147f"
+    },
+    "142": {
+      "parent_id": "141",
+      "name": "90",
+      "type": "atom.role.permission",
+      "urn": null,
+      "since": 3,
+      "digest": "9632e6086fa912284a62cd41a93aa990549cd0991d2dd8c684779a2ed9159a79"
+    },
+    "143": {
+      "parent_id": "141",
+      "name": "14",
+      "type": "atom.role.permission",
+      "urn": null,
+      "since": 3,
+      "digest": "92fda5d0d6c7473fbf28bb2ae5e127c6868feda31fa6ac4d65e6801fb748892e"
+    },
+    "144": {
+      "parent_id": "2",
+      "name": "registry.mark",
+      "type": "atom.type",
+      "urn": "type/registry.mark",
+      "since": 3,
+      "digest": "983d6417d8d2ad7f0e1177aa211d28b34a19cb2ed13f7e9d5906c1e4e861d915"
+    },
+    "145": {
+      "parent_id": "1",
+      "name": "uploads",
+      "type": "atom.folder",
+      "urn": "uploads",
+      "since": 4,
+      "digest": "dea05701c5df7f8a3fdaedc1d9c1ac8ae64951b0ce35bcfef011ad640b7b6e84"
+    },
+    "146": {
+      "parent_id": "1",
+      "name": "archives",
+      "type": "atom.folder",
+      "urn": "archives",
+      "since": 4,
+      "digest": "f8f738ca4375aeeeaccdfd08d2252e021c7e50ae688bf96aa4d10e12a6707f79"
+    },
+    "147": {
+      "parent_id": "2",
+      "name": "registry.uploads",
+      "type": "atom.type",
+      "urn": "type/registry.uploads",
+      "since": 4,
+      "digest": "e44e5c9229ab9afe0f1a40e331753570955fd6fd19deb75010bf642a194af562"
+    },
+    "148": {
+      "parent_id": "2",
+      "name": "registry.archive",
+      "type": "atom.type",
+      "urn": "type/registry.archive",
+      "since": 4,
+      "digest": "4d7a5d6e4471b67e413faff3a786cc451c099ee11092a5ac70a48517813c3bef"
+    },
+    "149": {
+      "parent_id": "2",
+      "name": "gateway",
+      "type": "atom.type",
+      "urn": "type/gateway",
+      "since": 5,
+      "digest": "fc60f8deb25cc35cc7ca8ca90a54747aa2383e30e6689d0204ab8f89cf1e18f4"
+    },
+    "150": {
+      "parent_id": "2",
+      "name": "gateway.host",
+      "type": "atom.type",
+      "urn": "type/gateway.host",
+      "since": 5,
+      "digest": "751cb9c756fb48ceac80de405f409477e483fe8c3d60471a71166d2754662cf2"
+    },
+    "151": {
+      "parent_id": "2",
+      "name": "gateway.address",
+      "type": "atom.type",
+      "urn": "type/gateway.address",
+      "since": 5,
+      "digest": "62ea54aff1c6b59290b866784a7f48b41b619bf3afbfd18b8cf4aae51510a253"
+    },
+    "152": {
+      "parent_id": null,
+      "name": "gateway",
+      "type": "gateway",
+      "urn": "gateway",
+      "since": 5,
+      "digest": "9fa6c7a0af3ec2d2ce32c56ce93b6d4e343d85e533341c1bc7dbb6deb84a7091"
+    },
+    "153": {
+      "parent_id": "8",
+      "name": "address.open",
+      "type": "atom.permission",
+      "urn": "permission/address.open",
+      "since": 5,
+      "digest": "fa7ed7e8e15c5ec688d638d3cf1ac01b4f1b5d510f7d65c7048e66c1f8cf6ebf"
+    },
+    "154": {
+      "parent_id": "5",
+      "name": "visitor",
+      "type": "atom.role",
+      "urn": "role/visitor",
+      "since": 5,
+      "digest": "e745a6ad5a88b854928ac7318f39921da5f52905de00fb1f040c2287bcabd4e9"
+    },
+    "155": {
+      "parent_id": "154",
+      "name": "153",
+      "type": "atom.role.permission",
+      "urn": null,
+      "since": 5,
+      "digest": "6aded270b192ac5ba7c4e05819268d97c44e621490ae8977a8da2062004ab34f"
+    },
+    "156": {
+      "parent_id": "18",
+      "name": "153",
+      "type": "atom.role.permission",
+      "urn": null,
+      "since": 5,
+      "digest": "6aded270b192ac5ba7c4e05819268d97c44e621490ae8977a8da2062004ab34f"
+    },
+    "157": {
+      "parent_id": "3",
+      "name": "152",
+      "type": "atom.rbac",
+      "urn": "rbac/gateway",
+      "since": 5,
+      "digest": "6c79450d55472367f81369bc705dcee5da5d494c8373a701f401c5ddbeae620a"
+    },
+    "158": {
+      "parent_id": "157",
+      "name": "75",
+      "type": "atom.rbac.group",
+      "urn": null,
+      "since": 5,
+      "digest": "b57dac33fcb7a82a47ae257f10a9dc4eea01604c106147605114f3f8bc353cdd"
+    },
+    "159": {
+      "parent_id": "157",
+      "name": "76",
+      "type": "atom.rbac.group",
+      "urn": null,
+      "since": 5,
+      "digest": "4caa498b82eead3df833ce264119b90a88ec712c2389ab40527a0a2a40951e02"
+    },
+    "160": {
+      "parent_id": "157",
+      "name": "81",
+      "type": "atom.rbac.group",
+      "urn": null,
+      "since": 5,
+      "digest": "4fad17da956f59874736dffe080350bb9930bb4f035f435d31af8a8889cf84f5"
+    },
+    "161": {
+      "parent_id": "8",
+      "name": "flow.run",
+      "type": "atom.permission",
+      "urn": "permission/flow.run",
+      "since": 6,
+      "digest": "8bd25398c38c13f062a29f55a3e5fb18ec2f1aa32dec112e78beed3c17c03e96"
+    },
+    "162": {
+      "parent_id": "2",
+      "name": "triggers",
+      "type": "atom.type",
+      "urn": "type/triggers",
+      "since": 7,
+      "digest": "fdd2f686f2254a548eb3b3cad1304cdfb89b3fac2b6afc09325c2008179a80fb"
+    },
+    "163": {
+      "parent_id": "2",
+      "name": "trigger",
+      "type": "atom.type",
+      "urn": "type/trigger",
+      "since": 7,
+      "digest": "9119154292bf2ca0e9bf288fab2306b478d04643ab0c124ec2977bd4a0636ec3"
+    },
+    "164": {
+      "parent_id": "2",
+      "name": "trigger.firing",
+      "type": "atom.type",
+      "urn": "type/trigger.firing",
+      "since": 7,
+      "digest": "bdfee20628845360e95910f224800ab2ca75e2506cd49d777c4b687f4c85a4f2"
+    },
+    "165": {
+      "parent_id": null,
+      "name": "triggers",
+      "type": "triggers",
+      "urn": "triggers",
+      "since": 7,
+      "digest": "370dfb18e70d5e06e383ad576e0f64e3e238a404cd9adc26e4fd9ab015a82217"
+    },
+    "166": {
+      "parent_id": "1",
+      "name": "firings",
+      "type": "atom.folder",
+      "urn": "firings",
+      "since": 7,
+      "digest": "8796ba495aa9e8f8a1930f8f57fbb2241f866894430164cb0d3070decba00a99"
+    },
+    "167": {
+      "parent_id": "3",
+      "name": "165",
+      "type": "atom.rbac",
+      "urn": "rbac/triggers",
+      "since": 7,
+      "digest": "5cf98ab5c926e279ed338222c37b9858ebc7c534cc86cb1e754e367a630ec728"
+    },
+    "168": {
+      "parent_id": "167",
+      "name": "75",
+      "type": "atom.rbac.group",
+      "urn": null,
+      "since": 7,
+      "digest": "b57dac33fcb7a82a47ae257f10a9dc4eea01604c106147605114f3f8bc353cdd"
+    },
+    "169": {
+      "parent_id": "8",
+      "name": "changes.read",
+      "type": "atom.permission",
+      "urn": "permission/changes.read",
+      "since": 8,
+      "digest": "a24404c6e9ee3c118d08850f53455a756ada2872368931524dfb8c1048cecc3a"
+    },
+    "170": {
+      "parent_id": "2",
+      "name": "runs",
+      "type": "atom.type",
+      "urn": "type/runs",
+      "since": 9,
+      "changed": 11,
+      "digest": "9ae9df6a7394566c1ff1ac9a11bbfe278e9c438fb92e8713416c69835642712d"
+    },
+    "171": {
+      "parent_id": "2",
+      "name": "run.source",
+      "type": "atom.type",
+      "urn": "type/run.source",
+      "since": 9,
+      "digest": "4b8ae320081d77413c00f9533b94cc35292a31e910ee803d9f2c225f3d3c55b5"
+    },
+    "172": {
+      "parent_id": "2",
+      "name": "run",
+      "type": "atom.type",
+      "urn": "type/run",
+      "since": 9,
+      "digest": "161a54e3b4920d3f7421a3122e967d33156d3162df93fc2ad1ae70a3fb4cc04c"
+    },
+    "173": {
+      "parent_id": "1",
+      "name": "runs",
+      "type": "runs",
+      "urn": "runs",
+      "since": 9,
+      "digest": "175c481303277f54b7251bb7af8ec82312dc11a8b036618484f4c9e3b566a1d0"
+    },
+    "174": {
+      "parent_id": "8",
+      "name": "app.grant",
+      "type": "atom.permission",
+      "urn": "permission/app.grant",
+      "since": 10,
+      "digest": "5e060b20db10b676325a317d18427780c9f80e782fdb2fe0ee1c575ed0698576"
+    },
+    "175": {
+      "parent_id": "2",
+      "name": "app.choice",
+      "type": "atom.type",
+      "urn": "type/app.choice",
+      "since": 10,
+      "digest": "a60081f3df105fc46fda39df7e1b8e36e1f611b761e43201058caf658046c208"
+    },
+    "176": {
+      "parent_id": "2",
+      "name": "app.consent",
+      "type": "atom.type",
+      "urn": "type/app.consent",
+      "since": 10,
+      "digest": "5bd81facec590851f9e00bbd30cdf150ccad3be74999e0494470de12044e6c4a"
+    },
+    "177": {
+      "parent_id": "2",
+      "name": "atom.user.frame",
+      "type": "atom.type",
+      "urn": "type/atom.user.frame",
+      "since": 10,
+      "digest": "af60fa8cd873ce5387707f803a018419939c80c9e1f22d967ce0670e31f633ad"
+    },
+    "178": {
+      "parent_id": "2",
+      "name": "run.entry",
+      "type": "atom.type",
+      "urn": "type/run.entry",
+      "since": 11,
+      "changed": 12,
+      "digest": "c09c756120f4bcf778f69974c382af655c175a1e2221aac9787b9c72f52ead15"
+    },
+    "179": {
+      "parent_id": "2",
+      "name": "run.roles",
+      "type": "atom.type",
+      "urn": "type/run.roles",
+      "since": 11,
+      "digest": "f1172d8b39504c5ec38ff7d8b974ba245e0d2da0178dc323fbeccbe5a01e1eab"
+    },
+    "180": {
+      "parent_id": "2",
+      "name": "vault",
+      "type": "atom.type",
+      "urn": "type/vault",
+      "since": 12,
+      "digest": "e0f33bdda7d68a7524cb337d558db55aacd32428f5065373350aab514835260f"
+    },
+    "181": {
+      "parent_id": "2",
+      "name": "vault.secret",
+      "type": "atom.type",
+      "urn": "type/vault.secret",
+      "since": 12,
+      "digest": "412da338055a6e70f274c39c4fddd05697bd02b75b5574431a0dce09168dc556"
+    },
+    "182": {
+      "parent_id": "2",
+      "name": "vault.version",
+      "type": "atom.type",
+      "urn": "type/vault.version",
+      "since": 12,
+      "digest": "ba3f2e14cd641ce901d15399cdde1fb6e627ab683e6c57590fb3863ef3ecf932"
+    },
+    "183": {
+      "parent_id": "1",
+      "name": "vault",
+      "type": "vault",
+      "urn": "vault",
+      "since": 12,
+      "digest": "90a8fc8a5b607a6b23e50e57ce9e0d815bd00952d9b7b023e83bb2c96dd85bbb"
+    },
+    "184": {
+      "parent_id": "8",
+      "name": "vault.read",
+      "type": "atom.permission",
+      "urn": "permission/vault.read",
+      "since": 12,
+      "digest": "4be8d1c4d9fedb346d4103a321d8e8d9bc63669b7b10171a8bcfee52cf3f3e7b"
+    },
+    "185": {
+      "parent_id": "8",
+      "name": "vault.write",
+      "type": "atom.permission",
+      "urn": "permission/vault.write",
+      "since": 12,
+      "digest": "ffdf7fb980d57baaffa19577379bba54c3ee353d1fac8bd1e57b6cc33904571c"
+    },
+    "186": {
+      "parent_id": "2",
+      "name": "run.secrets",
+      "type": "atom.type",
+      "urn": "type/run.secrets",
+      "since": 12,
+      "digest": "e0580ac3f0070584191260354ae771b91411662304b29fb5ffcef8d24334bb2d"
+    },
+    "187": {
+      "parent_id": "2",
+      "name": "run.secret",
+      "type": "atom.type",
+      "urn": "type/run.secret",
+      "since": 12,
+      "digest": "3b47d85f8c04693a3d8f61aa16f545dd2522f54073c0bcf6793c78e6fc044473"
+    }
+  },
+  "signInSettings": {
+    "name": "sign-in",
+    "type": "atom.settings",
+    "system": true,
+    "ways": {
+      "password": true,
+      "passkey": true,
+      "totp": true,
+      "provider": false
+    },
+    "session": {
+      "idle_days": 14,
+      "latest_days": 90
+    },
+    "tries": {
+      "free": 5,
+      "first_wait_seconds": 1,
+      "longest_wait_seconds": 900
+    }
+  }
+}
