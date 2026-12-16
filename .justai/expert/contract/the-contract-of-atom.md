@@ -70,6 +70,7 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | [The hierarchy](the-hierarchy.md) | H1 to H20 | `contract/rules/hierarchy.ts` |
 | [Permissions](permissions.md) | P1 to P23 | `contract/rules/permissions.ts` |
 | [The snapshot](the-snapshot.md) | S1 to S5 | `contract/rules/snapshot.ts` |
+| [The seed's upgrades](the-seed-upgrades.md) | SU1 to SU7 (designed, not built) | `src/server/seed-upgrades.test.ts` when built |
 | [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST18 | `src/kernel/store.test.ts` (all but ST8) |
 | [Who is asking](who-is-asking.md) | A1 to A56 | `src/server/*.test.ts` for A1 to A56 (A56 in `src/server/system.test.ts`), but A35's snapshot (ST8, not built) |
 | [The API](the-api.md) | W1 to W23 | `src/server/*.test.ts` for W1 to W19, W21 to W23; W20 when a second version of the API comes |
