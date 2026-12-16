@@ -4,7 +4,8 @@
 // link to open the site in another tab (never framed).
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { addressOf, again, go, stepUpFromGone, syncDocumentTitle, up } from "../address";
+import { addressOf, again, go, syncDocumentTitle, up } from "../address";
+import { stepUpFromGone } from "../address-routes";
 import { api } from "../api";
 import { focusViewTitle, onLiveNotice, sameAtom, scheduleRefresh, useListFocus } from "../live";
 import { gatewayId, me, notice, openFind, scrollTo, seeking, site, type AtomSeen } from "../state";

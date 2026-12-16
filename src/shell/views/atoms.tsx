@@ -11,7 +11,8 @@
 import { signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { again, closeStep, go, leaveEmptyDocumentList, up } from "../address";
+import { again, closeStep, go, up } from "../address";
+import { leaveEmptyDocumentList } from "../address-routes";
 import { api } from "../api";
 import { asShown, focusRow, listedOf, makeableIn, marked, onChange, changedList, sheetOpen, useHeld } from "../changing";
 import { levels, mineOnly } from "../first-level";

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
-import { SHELL_BUILD, SHELL_POLICY } from "./shell/files";
+import { SHELL_BUILD, SHELL_POLICY, shellOf } from "./shell/files";
 import { start, type Started } from "./start";
 
 const log: Log = { info: () => {}, error: () => {} };
@@ -95,9 +95,17 @@ describe("the shell (SH1, SH3, SH4)", () => {
       collectRefs(new TextDecoder().decode(bytes));
     }
     expect(sent).toBeLessThanOrEqual(150 * 1024);
-    // SH3 + SH4: every dynamic import chunk is root-absolute, served as JS with immutable cache headers (never HTML fallback).
+    // SH1, SH4: single bundled stylesheet (never orphaned view CSS emitted outside index.html).
+    const bundledCss = [...(await shellOf()).files.keys()].filter(file => file.endsWith(".css"));
+    expect(bundledCss).toEqual(names.filter(name => name.endsWith(".css")));
+    // SH3 + SH4: every direct and transitive lazy chunk is root-absolute, served as JS with immutable cache headers (never HTML fallback).
     expect(lazyChunks.size).toBeGreaterThanOrEqual(4);
-    for (const chunk of lazyChunks) {
+    const seenLazy = new Set<string>();
+    const lazyQueue = [...lazyChunks];
+    while (lazyQueue.length > 0) {
+      const chunk = lazyQueue.shift()!;
+      if (seenLazy.has(chunk)) continue;
+      seenLazy.add(chunk);
       expect(chunk).toMatch(/^\/chunk-[a-z0-9]{8}\.js$/);
       const file = await get(chunk);
       expect([chunk, file.status, file.headers.get("content-type"), file.headers.get("cache-control"), file.headers.get("x-content-type-options")]).toEqual([
@@ -107,7 +115,13 @@ describe("the shell (SH1, SH3, SH4)", () => {
         "public, max-age=31536000, immutable",
         "nosniff",
       ]);
-      expect((await file.arrayBuffer()).byteLength).toBeGreaterThan(0);
+      const body = new Uint8Array(await file.arrayBuffer());
+      expect(body.byteLength).toBeGreaterThan(0);
+      const code = new TextDecoder().decode(body);
+      for (const m of code.matchAll(/(?:import|export)[^"]*from\s*"([^"]+)"|import\("([^"]+)"\)/g)) {
+        const dep = m[1] ?? m[2];
+        if (dep !== undefined && !seenStatic.has(dep) && !seenLazy.has(dep)) lazyQueue.push(dep);
+      }
     }
     // A name that is none of them is a path like any other: the page. A file asked by another method: 405.
     const none = await get("/chunk-00000000.js");

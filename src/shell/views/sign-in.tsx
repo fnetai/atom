@@ -4,9 +4,9 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import mark from "../../../assets/atom-mark.svg";
 import { api } from "../api";
 import { signedOutNotice } from "../state";
-import { Banner, Button, Field } from "../ui/components";
+import { Banner, Button } from "../ui/components";
+import { Field } from "../ui/field";
 import { said } from "../words";
-import "./sign-in.css";
 
 /** The form: a name and a password, then the code of a second step where one is asked. */
 export function SignIn({ signedIn }: { signedIn: () => Promise<void> }) {

@@ -2,7 +2,8 @@
 // cooperative cancellation, and passive live refreshes (registers sign-out cleanup via announce.ts).
 
 import { signal } from "@preact/signals";
-import { replacePath, stepUpFromGone, syncDocumentTitle } from "./address";
+import { replacePath, syncDocumentTitle } from "./address";
+import { stepUpFromGone } from "./address-routes";
 import { onSignOutClean, plainShown } from "./announce";
 import { api } from "./api";
 import { focusViewTitle } from "./live";
