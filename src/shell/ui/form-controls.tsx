@@ -3,7 +3,8 @@
 
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
-import { AlertIcon, Chevron, List, Sheet } from "./components";
+import { AlertIcon, Chevron, List } from "./components";
+import { Sheet } from "./sheet";
 
 export interface ChoiceOption {
   value: string;

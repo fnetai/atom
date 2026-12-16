@@ -3,7 +3,8 @@
 // ../changing.ts; where a change leaves the view is said here, once, for every view.
 
 import { useEffect, useState } from "preact/hooks";
-import { addressOf, go, stepUpFromGone, syncDocumentTitle } from "../address";
+import { addressOf, go, syncDocumentTitle } from "../address";
+import { stepUpFromGone } from "../address-routes";
 import { api } from "../api";
 import { announce, asShown, focusRow, listedOf, makeFolder, movedBanner, moveInto, nameWrong, newFolderName, remove, rename, sheetOpen, tell, trimmed, useHeld, type Failure } from "../changing";
 import { levels, mineOnly } from "../first-level";
@@ -11,7 +12,9 @@ import { isFolder } from "../kinds";
 import { nameOf } from "../names";
 import { scrolled } from "../panes";
 import { way, type AtomSeen } from "../state";
-import { Banner, Chevron, Field, List, Row, Sheet, Waiting } from "../ui/components";
+import { Banner, Chevron, List, Row, Waiting } from "../ui/components";
+import { Field } from "../ui/field";
+import { Sheet } from "../ui/sheet";
 
 /** MK4: what is wrong with a name said under its field, which keeps the focus. */
 function keepField(say: (text: string) => void, text: string): void {

@@ -2,6 +2,7 @@
 // are (SH7). An app pressed says what to do next, in a sheet; an app without an icon shows its
 // letter on a tile.
 
+import type { ComponentType } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { go } from "../address";
 import { api } from "../api";
@@ -9,9 +10,10 @@ import { asksError, asksList, asksNext, loadAsks } from "../asks";
 import { isFolder } from "../kinds";
 import { onLiveNotice, scheduleRefresh, useListFocus } from "../live";
 import { apps, chosenApp, me, openFind, type App, type AtomSeen } from "../state";
-import { Avatar, Banner, Empty, IconButton, List, LiveBanner, Pane, SearchIcon, Section, Sheet, TopBar, Waiting } from "../ui/components";
+import { Avatar, Banner, Empty, IconButton, List, LiveBanner, Pane, SearchIcon, Section, TopBar, Waiting } from "../ui/components";
 import { columns, sideBar } from "../ui/layout";
 import { asWords } from "../wording";
+import { said } from "../words";
 import { AskRow } from "./ask-row";
 import { AtomRow } from "./atom-row";
 import "./home.css";
@@ -62,6 +64,7 @@ export function Home() {
   const paneRef = useRef<HTMLDivElement | null>(null);
   const [mine, setMine] = useState<{ shown: AtomSeen[]; more: boolean } | null>(null);
   const [asked, ask] = useState<App | null>(null);
+  const [sheetFailed, setSheetFailed] = useState<App | null>(null);
   const [scrolled, setScrolled] = useState(false);
   const directory = me.value?.directory ?? null;
   useEffect(() => {
@@ -223,6 +226,21 @@ export function Home() {
                 </div>
               )}
               <Section id="apps-heading" title="Apps">
+                {sheetFailed ? (
+                  <Banner
+                    tone="failure"
+                    action={{
+                      label: "Try again",
+                      onClick: () => {
+                        const retry = sheetFailed;
+                        setSheetFailed(null);
+                        ask(retry);
+                      },
+                    }}
+                  >
+                    {said("network.failed")}
+                  </Banner>
+                ) : null}
                 {known!.length === 0 ? (
                   <Empty>No apps yet. Apps your administrator adds will be here.</Empty>
                 ) : (
@@ -239,6 +257,7 @@ export function Home() {
                         aria-label={asWords(app.name)}
                         onClick={() => {
                           chosenApp.value = null;
+                          setSheetFailed(null);
                           ask(app);
                         }}
                       >
@@ -248,28 +267,54 @@ export function Home() {
                     ))}
                   </div>
                 )}
+                {asked ? (
+                  <LazyAppSheet
+                    app={asked}
+                    directory={directory}
+                    onClose={() => ask(null)}
+                    onFail={() => {
+                      const failed = asked;
+                      ask(null);
+                      setSheetFailed(failed);
+                    }}
+                  />
+                ) : null}
               </Section>
             </>
           )}
         </div>
       </Pane>
-      {asked ? (
-        <Sheet
-          title={asWords(asked.name)}
-          shown
-          cancel="Cancel"
-          primary={{
-            label: directory === null ? "Go to Atoms" : "Go to My Atoms",
-            onClick: () => {
-              ask(null);
-              go({ place: "atoms", id: directory });
-            },
-          }}
-          onClose={() => ask(null)}
-        >
-          <p class="app-next">{`Choose an atom in Atoms, then Open in ${asWords(asked.name)}.`}</p>
-        </Sheet>
-      ) : null}
     </>
   );
+}
+
+type AppSheetProps = { app: App; directory: string | null; onClose: () => void };
+let cachedAppSheet: ComponentType<AppSheetProps> | null = null;
+function LazyAppSheet({ onFail, ...props }: AppSheetProps & { onFail: () => void }) {
+  const [Comp, setComp] = useState<ComponentType<AppSheetProps> | null>(() => cachedAppSheet);
+  useEffect(() => {
+    if (cachedAppSheet !== null) return;
+    let gone = false;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        gone = true;
+        props.onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    void import("./home-app-sheet").then(
+      m => {
+        cachedAppSheet = m.HomeAppSheet;
+        if (!gone) setComp(() => m.HomeAppSheet);
+      },
+      () => {
+        if (!gone) onFail();
+      },
+    );
+    return () => {
+      gone = true;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, []);
+  return Comp ? <Comp {...props} /> : <Waiting />;
 }

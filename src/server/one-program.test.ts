@@ -134,9 +134,14 @@ describe("SH21 Atom as one program", () => {
     }
     // SH4: compiled single-binary Home payload (HTML + CSS + entry JS + any statically imported shared JS) stays within 150 KiB.
     expect(sent).toBeLessThanOrEqual(150 * 1024);
-    // SH21 + SH3: every dynamic import chunk is root-absolute and embedded inside the binary (not HTML fallback).
+    // SH21 + SH3: every direct and transitive dynamic import chunk is root-absolute and embedded inside the binary (not HTML fallback).
     expect(lazyChunks.size).toBeGreaterThanOrEqual(4);
-    for (const chunk of lazyChunks) {
+    const seenLazy = new Set<string>();
+    const lazyQueue = [...lazyChunks];
+    while (lazyQueue.length > 0) {
+      const chunk = lazyQueue.shift()!;
+      if (seenLazy.has(chunk)) continue;
+      seenLazy.add(chunk);
       expect(chunk).toMatch(/^\/[a-z0-9-]+-[a-z0-9]{8}\.js$/);
       const answer = await fetch(`${origin}${chunk}`);
       expect([chunk, answer.status, answer.headers.get("content-type"), answer.headers.get("cache-control"), answer.headers.get("x-content-type-options")]).toEqual([
@@ -146,7 +151,13 @@ describe("SH21 Atom as one program", () => {
         "public, max-age=31536000, immutable",
         "nosniff",
       ]);
-      expect((await answer.bytes()).length).toBeGreaterThan(0);
+      const body = await answer.bytes();
+      expect(body.length).toBeGreaterThan(0);
+      const code = decoder.decode(body);
+      for (const match of code.matchAll(/(?:import|export)[^"]*from\s*"([^"]+)"|import\("([^"]+)"\)/g)) {
+        const dep = match[1] ?? match[2];
+        if (dep !== undefined && !seenStatic.has(dep) && !seenLazy.has(dep)) lazyQueue.push(dep);
+      }
     }
   });
 

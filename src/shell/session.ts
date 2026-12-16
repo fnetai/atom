@@ -4,24 +4,77 @@ import { forgetShellNotices } from "./announce";
 import { forgetAsks, loadAsks } from "./asks";
 import { forgetTrail, showAddress } from "./address";
 import { api, keepGuard } from "./api";
-import { levels } from "./first-level";
-import { startLive, stopLive } from "./live";
-import { startLiveSync, stopLiveSync } from "./live-sync";
+import { onLiveReconnect, startLive, stopLive } from "./live";
 import { forgetNames } from "./names";
 import { forget as forgetState, me, signedOutNotice, told, unreached } from "./state";
 import { said } from "./words";
 
+let liveSyncMod: typeof import("./live-sync") | null = null;
+let liveSyncGen = 0;
+let liveSyncRetryCleanup: (() => void) | null = null;
+
+function clearLiveSyncRetry(): void {
+  liveSyncRetryCleanup?.();
+  liveSyncRetryCleanup = null;
+}
+
+function loadLiveSync(gen: number, alsoStartWs: boolean): void {
+  if (liveSyncMod !== null) {
+    clearLiveSyncRetry();
+    liveSyncMod.startLiveSync();
+    if (alsoStartWs) startLive(remoteSignOut);
+    return;
+  }
+  void import("./live-sync").then(
+    mod => {
+      liveSyncMod = mod;
+      if (liveSyncGen === gen && me.value !== null) {
+        clearLiveSyncRetry();
+        mod.startLiveSync();
+        if (alsoStartWs) startLive(remoteSignOut);
+      }
+    },
+    () => {
+      if (liveSyncGen !== gen || me.value === null) return;
+      if (alsoStartWs) startLive(remoteSignOut);
+      if (liveSyncRetryCleanup === null) {
+        const retry = () => {
+          if (liveSyncGen !== gen || me.value === null) return clearLiveSyncRetry();
+          clearLiveSyncRetry();
+          loadLiveSync(gen, false);
+        };
+        const unsubWs = onLiveReconnect(() => retry());
+        window.addEventListener("online", retry);
+        liveSyncRetryCleanup = () => {
+          unsubWs();
+          window.removeEventListener("online", retry);
+        };
+      }
+    },
+  );
+}
+
+function beginLive(): void {
+  clearLiveSyncRetry();
+  loadLiveSync(++liveSyncGen, true);
+}
+
+function endLiveSync(): void {
+  liveSyncGen++;
+  clearLiveSyncRetry();
+  liveSyncMod?.stopLiveSync();
+}
+
 /** Forgets all of who was signed in, what was asked for them among it. */
 function forget(): void {
   stopLive();
-  stopLiveSync();
+  endLiveSync();
   keepGuard(null);
   forgetState();
   forgetNames();
   forgetTrail();
   forgetShellNotices();
   forgetAsks();
-  levels.value = null;
 }
 
 /** LV7, LV8, AS13: called when live updates or `POST /answer` reports session loss (`4401` / `401`). */
@@ -56,15 +109,14 @@ export async function start(): Promise<void> {
   if (me.value !== null) {
     // AS11: populate the Waiting badge regardless of landing route (deduplicated with Home's load, SH4).
     void loadAsks();
-    startLiveSync();
-    startLive(remoteSignOut);
+    beginLive();
   }
 }
 
 /** Signing out forgets everything of who was signed in, and shows the way to sign in at `/` (SC3). */
 export async function signOut(): Promise<void> {
   stopLive();
-  stopLiveSync();
+  endLiveSync();
   await api("/api/v1/sign-out", { method: "POST" });
   forget();
   signedOutNotice.value = null;

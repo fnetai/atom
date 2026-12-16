@@ -2,9 +2,10 @@
 // `apps`, Atoms' first level and `way`, an open app frame, and an open consent sheet up to date
 // quietly in place (or stepping up calmly when what is viewed disappears or loses access).
 
-import { addressOf, replacePath, stepUpFromGone, syncDocumentTitle, wayTo } from "./address";
+import { addressOf, replacePath, syncDocumentTitle } from "./address";
+import { stepUpFromGone, wayTo } from "./address-routes";
 import { api } from "./api";
-import { refreshAsksPassive } from "./asks";
+import { refreshAsksPassive } from "./asks-more";
 import { firstLevel, levels, mineOnly } from "./first-level";
 import { focusViewTitle, onLiveNotice, onLiveReconnect, sameAtom, scheduleRefresh, type LiveNotice } from "./live";
 import { apps, asking, me, notice, opened, place, way, type App, type AtomSeen } from "./state";

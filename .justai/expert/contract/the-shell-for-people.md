@@ -235,13 +235,13 @@ What these changed in rules already built, applied when they were built (the rul
 
 `src/shell/`: Preact (`preact`) and `@preact/signals` (with `@preact/signals-core`, which
 `bun.lock` holds at its version), bundled by Bun with the shell (no server code imports them);
-`ui/` the design system (tokens in `tokens.css`, `base.css`, components in `components.tsx` and
-`form-controls.tsx`: `Button`, `IconButton`, `TopBar`, `TabBar`, `SideBar`, `List`, `Row`, `Sheet`,
-`Field`, `Toggle`, `RadioGroup`, `PickerField`, `Waiting`, `Empty`, `Section`,
+`ui/` the design system (tokens in `tokens.css`, `base.css`, core components in `components.tsx`:
+`Button`, `IconButton`, `TopBar`, `TabBar`, `SideBar`, `List`, `Row`, `Waiting`, `Empty`, `Section`,
 `Banner`, `Avatar`, `Pane` and `Hint` (UX20, UX21) and icons (`WaitingIcon`, `ActivityIcon`,
-`CheckIcon`, `SideBarIcon`), lazy-loaded `empty-view.tsx` (`EmptyView`), `icons.tsx` (view-only
-icons), `segmented.tsx` (`SegmentedControl`, AC9), and `crumbs.tsx` (`Crumbs`, UX22, loaded with
-Atoms and Sites alone), and
+`CheckIcon`, `SideBarIcon`), plus lazy-loaded `sheet.tsx` (`Sheet`), `field.tsx` (`Field`),
+`form-controls.tsx` (`Toggle`, `RadioGroup`, `PickerField`), `empty-view.tsx` (`EmptyView`),
+`icons.tsx` (view-only icons), `segmented.tsx` (`SegmentedControl`, AC9), and `crumbs.tsx`
+(`Crumbs`, UX22, loaded with Atoms and Sites alone), and
 `layout.ts`, the signals of the screen's width, of the rail (its choice kept in the browser's
 `localStorage` as `atom.side-bar`) and of whether a view's pane is wide enough for columns);
 `panes.ts` where each pane was scrolled, kept in a step of the history and put back, and the
@@ -262,11 +262,13 @@ shortens server function names in error stack traces, so identifiers stay unmini
 lazy view chunk imports root-absolute under SH3). Chrome is on GitHub's
 Linux and macOS runners, so UX8's check runs in CI. As measured (2026-12-16, with the frame and Activity, as the
 compiled program serves it, by `one-program.test.ts`): the page, Home's script and the stylesheet
-153,287 bytes of SH4's 153,600; Preact and its signals about 8.5 KB of it. What only a view that
-is not Home uses is loaded with it: the views (`waiting`, `atoms`, `sites`, `activity`, `you`,
-`app-view`, `find`, and the consent sheet), `ui/crumbs.tsx`, `ui/empty-view.tsx`, `ui/icons.tsx`,
-`ui/segmented.tsx`, `opening.ts` (dynamic import in `address.ts`), `when-fully.ts`,
-`ask-words.ts`, `activity-data.ts`, `activity-words.ts`, and `live-sync-apps.ts`.
+138,273 bytes of SH4's 153,600 (15,327 bytes / 15.0 KiB of room); Preact and its signals about
+8.5 KB of it. What Home does not need on first paint is loaded lazily with what uses it: the
+non-Home views (`sign-in`, `waiting`, `atoms`, `sites`, `activity`, `you`, `app-view`, `find`,
+`home-app-sheet`, and the consent sheet), `ui/sheet.tsx`, `ui/field.tsx`, `ui/form-controls.tsx`,
+`ui/crumbs.tsx`, `ui/empty-view.tsx`, `ui/icons.tsx`, `ui/segmented.tsx`, `address-routes.ts`,
+`first-level.ts`, `asks-more.ts`, `opening.ts`, `when-fully.ts`, `ask-words.ts`,
+`activity-data.ts`, `activity-words.ts`, `live-sync.ts`, and `live-sync-apps.ts`.
 
 ## Where it is tested
 

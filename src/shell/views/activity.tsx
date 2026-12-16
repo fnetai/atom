@@ -59,7 +59,8 @@ import {
   type StatusIconKind,
   type Tone,
 } from "../activity-words";
-import { canGoBackTo, go, refocusPending, stepUpFromGone, up } from "../address";
+import { canGoBackTo, go, refocusPending, up } from "../address";
+import { stepUpFromGone } from "../address-routes";
 import { announce, asShown, plainShown } from "../announce";
 import { onLiveNotice, onLiveReconnect, scheduleRefresh, useListFocus } from "../live";
 import { putBack } from "../panes";
@@ -76,7 +77,6 @@ import {
   Pane,
   Row,
   Section,
-  Sheet,
   TopBar,
   Waiting as Spinner,
   WaitingIcon,
@@ -84,6 +84,7 @@ import {
 import { EmptyView } from "../ui/empty-view";
 import { columns, sideBar } from "../ui/layout";
 import { SegmentedControl, type SegmentOption } from "../ui/segmented";
+import { Sheet } from "../ui/sheet";
 import { saidWhen } from "../when";
 import { saidUntilFully, saidWhenFully } from "../when-fully";
 import { asWords } from "../wording";

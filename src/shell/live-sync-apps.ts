@@ -2,7 +2,8 @@
 // date in place, or closed when what they show is gone; apart from live-sync.ts so that Home,
 // with neither open, does not load it (SH4).
 
-import { addressOf, leaveRevokedApp, stepUpFromGone, syncDocumentTitle, wayTo } from "./address";
+import { addressOf, syncDocumentTitle } from "./address";
+import { leaveRevokedApp, stepUpFromGone, wayTo } from "./address-routes";
 import { api } from "./api";
 import { firstLevel, levels, mineOnly } from "./first-level";
 import { sameAtom, scheduleRefresh } from "./live";
