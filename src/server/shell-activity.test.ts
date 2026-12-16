@@ -517,7 +517,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
 
     // Offline cancel failure (status === 0): keeps sheet open with .sheet-line.failure and "Try again" (MK10).
     await page.send("Network.enable");
-    await page.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+    await page.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
     try {
       await page.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
       expect(await page.until(`document.querySelector("dialog[open] .sheet-line.failure") && document.querySelector('dialog[open] button.danger')?.textContent.trim() === "Try again"`)).toBe(true);
@@ -694,7 +694,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     // 5. Offline deep link keeps `/activity/runs/<id>` with failure banner and "Try again", recovering when online (AC12, UX5).
     const retryRunId = await startRunAt("plain-wait");
     await page.send("Network.enable");
-    await page.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+    await page.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
     try {
       await page.evaluate(`history.pushState(null, "", "/activity/runs/${retryRunId}"); window.dispatchEvent(new PopStateEvent("popstate"));`);
       expect(await page.until(`location.pathname === "/activity/runs/${retryRunId}" && !!document.querySelector(".banner.failure")`)).toBe(true);

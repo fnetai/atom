@@ -286,7 +286,7 @@ export async function loadRunDetail(id: string): Promise<void> {
   const epoch = sessionEpoch;
   const gen = ++runDetailGen;
   activeRunError.value = null;
-  activeRunLoading.value = true;
+  activeRunLoading.value = activeRun.value?.run.id !== id;
   const res = await api<{ run: ActivityRunItem }>(`/api/v1/activity/runs/${encodeURIComponent(id)}`);
   if (epoch !== sessionEpoch || gen !== runDetailGen || me.value?.id !== who) return;
   if (place.value !== "activity" || activity.value.tab !== "runs" || activity.value.id !== id) return;
@@ -306,8 +306,11 @@ export async function loadRunDetail(id: string): Promise<void> {
     return;
   }
   if (!res.ok || res.data?.run == null) {
-    activeRun.value = null;
-    activeRunError.value = said(errorCodeOf(res));
+    // Keep already-shown detail (and any open Cancel sheet) intact if a background revalidation fails transiently.
+    if (activeRun.value?.run.id !== id) {
+      activeRun.value = null;
+      activeRunError.value = said(errorCodeOf(res));
+    }
     return;
   }
   activeRun.value = res.data.run;
@@ -372,7 +375,7 @@ export async function loadTriggerDetail(id: string): Promise<void> {
   const epoch = sessionEpoch;
   const gen = ++triggerDetailGen;
   activeTriggerError.value = null;
-  activeTriggerLoading.value = true;
+  activeTriggerLoading.value = activeTrigger.value?.trigger.id !== id;
   const res = await api<{ trigger: ActivityTriggerItem }>(`/api/v1/activity/triggers/${encodeURIComponent(id)}`);
   if (epoch !== sessionEpoch || gen !== triggerDetailGen || me.value?.id !== who) return;
   if (place.value !== "activity" || activity.value.tab !== "triggers" || activity.value.id !== id) return;
@@ -392,8 +395,11 @@ export async function loadTriggerDetail(id: string): Promise<void> {
     return;
   }
   if (!res.ok || res.data?.trigger == null) {
-    activeTrigger.value = null;
-    activeTriggerError.value = said(errorCodeOf(res));
+    // Keep already-shown trigger detail intact if a background revalidation fails transiently.
+    if (activeTrigger.value?.trigger.id !== id) {
+      activeTrigger.value = null;
+      activeTriggerError.value = said(errorCodeOf(res));
+    }
     return;
   }
   activeTrigger.value = res.data.trigger;

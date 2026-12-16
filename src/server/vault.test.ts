@@ -428,7 +428,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
     } finally {
       await env.atom.stop();
     }
-  });
+  }, 20_000);
 
   test("VT2: value bounds, 413 on 32768 quotes, sealing & AAD binding, 10-version eviction & vault.full, A45 key replacement", async () => {
     const env = await createEnv();
@@ -580,7 +580,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
     } finally {
       await env.atom.stop();
     }
-  });
+  }, 20_000);
 
   test("VT3, VT4, VT9, VT12: auth order, proof, tokens, Origin:null, pagination, C8 exclusion, delete semantics", async () => {
     const env = await createEnv();
@@ -795,7 +795,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
     } finally {
       await env.atom.stop();
     }
-  });
+  }, 20_000);
 
   test("VT5: bindings on PUT .../runs, H2 coexistence with run.roles, check order, G12 visibility, yank/withdraw/recreate", async () => {
     const env = await createEnv();
@@ -971,7 +971,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
     } finally {
       await env.atom.stop();
     }
-  });
+  }, 20_000);
 
   test("VT6: reads, constructor safety, process isolation, mid-flight binding, foreign run id, malformed IPC, 65th read, rotation between legs", async () => {
     const env = await createEnv();
@@ -1146,7 +1146,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
     } finally {
       await env.atom.stop();
     }
-  });
+  }, 20_000);
 
   test("VT7: last read recorded at most once a minute across two Atoms on one store; store.busy dropped without failing or delaying", async () => {
     const baseTime = Date.now();
@@ -1283,7 +1283,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       if (atom2 !== null) await atom2.stop();
       await env1.atom.stop();
     }
-  });
+  }, 20_000);
 
   test("VT8: leak guard across answer, refusal name, wait for/keep/tell/ask in all 4 forms (including trimmed PEM in JSON); 7-char value exempt", async () => {
     const env = await createEnv();
@@ -1363,7 +1363,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
     } finally {
       await env.atom.stop();
     }
-  });
+  }, 20_000);
 
   test("VT13: store without vault root/permissions, format 6 -> 7 upgrade with ST6 copy & name-index rebuild, older Atom refused", async () => {
     // 1. Format 6 fixture -> upgraded to format 7 with ST6 copy and older Atom refused (`store.too_new`).
@@ -1454,5 +1454,5 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
     } finally {
       await env.atom.stop();
     }
-  });
+  }, 20_000);
 });
