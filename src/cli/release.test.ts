@@ -796,21 +796,27 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     expect(testWf).not.toContain("APPLE_");
 
     const devWf = stripYamlComments(readFileSync(join(repoRoot, ".github/workflows/dev-release.yml"), "utf8"));
+    expect(devWf).toContain("vars.DEV_RELEASE_ENABLED == 'true'");
     expect(devWf).toContain("environment: dev-release");
     expect(devWf).toContain("--splitting --minify-whitespace --minify-syntax --public-path /");
     expect(devWf).toContain("apk add --no-cache libgcc libstdc++");
     expect(devWf).toContain("secrets.AVIOOS_DEV_SIGNING_KEY");
+    expect(devWf).toContain("secrets.AVIOOS_DEV_FRESHNESS_SIGNING_KEY");
     expect(devWf).not.toContain("AVIOOS_RELEASE_SIGNING_KEY");
+    expect(devWf).not.toContain("AVIOOS_FRESHNESS_SIGNING_KEY");
     expect(devWf).not.toContain("APPLE_DEVELOPER_ID");
 
     const freshWf = stripYamlComments(readFileSync(join(repoRoot, ".github/workflows/refresh-freshness.yml"), "utf8"));
+    expect(freshWf).toContain("vars.FRESHNESS_ENABLED == 'true'");
     expect(freshWf).toContain("environment: freshness");
     expect(freshWf).toContain("secrets.AVIOOS_FRESHNESS_SIGNING_KEY");
+    expect(freshWf).toContain("secrets.AVIOOS_DEV_FRESHNESS_SIGNING_KEY");
     expect(freshWf).not.toContain("AVIOOS_RELEASE_SIGNING_KEY");
     expect(freshWf).not.toContain("AVIOOS_DEV_SIGNING_KEY");
     expect(freshWf).not.toContain("APPLE_DEVELOPER_ID");
 
     const relWf = stripYamlComments(readFileSync(join(repoRoot, ".github/workflows/release.yml"), "utf8"));
+    expect(relWf).toContain("vars.RELEASE_ENABLED == 'true'");
     expect(relWf).toContain('tags:\n      - "v*"');
     expect(relWf).not.toContain("pull_request");
     expect(relWf).toContain("environment: release");

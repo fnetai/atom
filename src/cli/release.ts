@@ -56,8 +56,8 @@ export interface KeyRotationStatement {
   generation: number;
   /** ISO 8601 timestamp when the rotation was signed. */
   issued: string;
-  /** Which key is rotated (`"release"` for stable/beta, `"freshness"`, or `"dev"`). */
-  kind: "release" | "freshness" | "dev";
+  /** Which key is rotated (`"release"` / `"freshness"` for stable/beta, `"dev"` / `"dev-freshness"` for dev). */
+  kind: "release" | "freshness" | "dev" | "dev-freshness";
   /** New 32-byte Ed25519 public key (64 lowercase hex chars). */
   key: string;
 }
@@ -231,7 +231,7 @@ export function verifyKeyRotation(signed: unknown, offlinePublicKeyHex: string):
   const s = parsed as Record<string, unknown>;
   if (typeof s.generation !== "number" || !Number.isSafeInteger(s.generation) || s.generation < 1) return null;
   if (typeof s.issued !== "string" || Number.isNaN(Date.parse(s.issued))) return null;
-  if (s.kind !== "release" && s.kind !== "freshness" && s.kind !== "dev") return null;
+  if (s.kind !== "release" && s.kind !== "freshness" && s.kind !== "dev" && s.kind !== "dev-freshness") return null;
   if (typeof s.key !== "string" || !ED25519_KEY_HEX_RE.test(s.key)) return null;
   return { generation: s.generation, issued: s.issued, kind: s.kind, key: s.key };
 }
@@ -269,6 +269,7 @@ export function resolveEffectiveKeys(
   let releaseGen = base.releaseGen;
   let freshnessGen = base.freshnessGen;
   const wantReleaseKind = channel === "dev" ? "dev" : "release";
+  const wantFreshnessKind = channel === "dev" ? "dev-freshness" : "freshness";
 
   if (Array.isArray(rotations)) {
     if (rotations.length > MAX_ROTATIONS) {
@@ -280,7 +281,7 @@ export function resolveEffectiveKeys(
       if (verified.kind === wantReleaseKind && verified.generation > releaseGen) {
         releaseGen = verified.generation;
         release = verified.key;
-      } else if (verified.kind === "freshness" && verified.generation > freshnessGen) {
+      } else if (verified.kind === wantFreshnessKind && verified.generation > freshnessGen) {
         freshnessGen = verified.generation;
         freshness = verified.key;
       }

@@ -39,6 +39,14 @@ export const BUILTIN_OFFLINE_PUBLIC_KEY = "";
 export const BUILTIN_DEV_RELEASE_PUBLIC_KEY = "";
 export const BUILTIN_DEV_RELEASE_KEY_GENERATION = 0;
 
+/**
+ * Built-in freshness public key for `dev` releases ONLY (DI6).
+ * Strictly separate from `BUILTIN_FRESHNESS_PUBLIC_KEY` so the `dev-release` workflow never has
+ * access to the key that signs `stable` and `beta` `fresh.json`.
+ */
+export const BUILTIN_DEV_FRESHNESS_PUBLIC_KEY = "";
+export const BUILTIN_DEV_FRESHNESS_KEY_GENERATION = 0;
+
 export interface TrustRoots {
   /** Release signing public key for this binary's channel (`release` for stable/beta, `dev` for dev). */
   release: string;
@@ -57,8 +65,8 @@ export function trustRootsForChannel(channel: ReleaseChannel): TrustRoots {
   return {
     release: channel === "dev" ? BUILTIN_DEV_RELEASE_PUBLIC_KEY : BUILTIN_RELEASE_PUBLIC_KEY,
     releaseGeneration: channel === "dev" ? BUILTIN_DEV_RELEASE_KEY_GENERATION : BUILTIN_RELEASE_KEY_GENERATION,
-    freshness: BUILTIN_FRESHNESS_PUBLIC_KEY,
-    freshnessGeneration: BUILTIN_FRESHNESS_KEY_GENERATION,
+    freshness: channel === "dev" ? BUILTIN_DEV_FRESHNESS_PUBLIC_KEY : BUILTIN_FRESHNESS_PUBLIC_KEY,
+    freshnessGeneration: channel === "dev" ? BUILTIN_DEV_FRESHNESS_KEY_GENERATION : BUILTIN_FRESHNESS_KEY_GENERATION,
     offline: BUILTIN_OFFLINE_PUBLIC_KEY,
   };
 }

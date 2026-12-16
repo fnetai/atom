@@ -8,6 +8,8 @@ name: release
 # - The signing, notarization, publish, and container jobs run inside the protected `release`
 #   environment, which requires manual human approval before accessing signing secrets or
 #   Apple Developer ID credentials.
+# - Gated on repository variable `RELEASE_ENABLED == 'true'` so workflows skip cleanly until
+#   the signing environments and secrets are configured.
 on:
   push:
     tags:
@@ -18,6 +20,7 @@ permissions:
 
 jobs:
   meta:
+    if: vars.RELEASE_ENABLED == 'true'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.parse.outputs.version }}

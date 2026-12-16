@@ -153,14 +153,15 @@ if (import.meta.main) {
   }
 
   const keyEnvName = channel === "dev" ? "AVIOOS_DEV_SIGNING_KEY" : "AVIOOS_RELEASE_SIGNING_KEY";
+  const freshEnvName = channel === "dev" ? "AVIOOS_DEV_FRESHNESS_SIGNING_KEY" : "AVIOOS_FRESHNESS_SIGNING_KEY";
   const releasePrivateKey = process.env[keyEnvName];
-  const freshnessPrivateKey = process.env.AVIOOS_FRESHNESS_SIGNING_KEY;
+  const freshnessPrivateKey = process.env[freshEnvName];
   if (!releasePrivateKey) {
     console.error(`Missing required signing secret in environment: ${keyEnvName}`);
     process.exit(1);
   }
   if (!freshnessPrivateKey) {
-    console.error("Missing required signing secret in environment: AVIOOS_FRESHNESS_SIGNING_KEY");
+    console.error(`Missing required signing secret in environment: ${freshEnvName}`);
     process.exit(1);
   }
 

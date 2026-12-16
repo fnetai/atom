@@ -46,9 +46,10 @@ if (import.meta.main) {
     console.error("Usage: bun scripts/release/sign-fresh.ts --release <release.json> --channel <stable|beta|dev> [--out-fresh fresh.json] [--out-sig fresh.json.sig]");
     process.exit(2);
   }
-  const freshnessPrivateKey = process.env.AVIOOS_FRESHNESS_SIGNING_KEY;
+  const freshEnvName = channel === "dev" ? "AVIOOS_DEV_FRESHNESS_SIGNING_KEY" : "AVIOOS_FRESHNESS_SIGNING_KEY";
+  const freshnessPrivateKey = process.env[freshEnvName];
   if (!freshnessPrivateKey) {
-    console.error("Missing required signing secret in environment: AVIOOS_FRESHNESS_SIGNING_KEY");
+    console.error(`Missing required signing secret in environment: ${freshEnvName}`);
     process.exit(1);
   }
 
