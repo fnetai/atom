@@ -267,23 +267,23 @@ export function Home() {
                     ))}
                   </div>
                 )}
+                {asked ? (
+                  <LazyAppSheet
+                    app={asked}
+                    directory={directory}
+                    onClose={() => ask(null)}
+                    onFail={() => {
+                      const failed = asked;
+                      ask(null);
+                      setSheetFailed(failed);
+                    }}
+                  />
+                ) : null}
               </Section>
             </>
           )}
         </div>
       </Pane>
-      {asked ? (
-        <LazyAppSheet
-          app={asked}
-          directory={directory}
-          onClose={() => ask(null)}
-          onFail={() => {
-            const failed = asked;
-            ask(null);
-            setSheetFailed(failed);
-          }}
-        />
-      ) : null}
     </>
   );
 }
@@ -316,5 +316,5 @@ function LazyAppSheet({ onFail, ...props }: AppSheetProps & { onFail: () => void
       window.removeEventListener("keydown", onKey);
     };
   }, []);
-  return Comp ? <Comp {...props} /> : null;
+  return Comp ? <Comp {...props} /> : <Waiting />;
 }
