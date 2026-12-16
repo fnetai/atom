@@ -1,0 +1,304 @@
+// DI5: launchd (macOS) and systemd --user (Linux) service management for local avioos profiles.
+// Uses injectable `CommandRunner` and `uid` so tests strictly operate inside temporary homes and
+// never touch the user's real ~/Library/LaunchAgents or host launchctl/systemctl.
+
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { CliError, EXIT_FAIL, EXIT_USAGE } from "./errors";
+import {
+  launchAgentsDir,
+  launchdLabel,
+  launchdPlistPath,
+  systemdUnitName,
+  systemdUnitPath,
+  systemdUserDir,
+  validateProfileName,
+  type EnvMap,
+} from "./paths";
+import type { LocalProfile } from "./profiles";
+
+export interface CommandResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}
+
+export type CommandRunner = (cmd: string, args: string[]) => CommandResult;
+
+export interface ServiceContext {
+  env: EnvMap;
+  platform: NodeJS.Platform;
+  /** Whole path to the `avioos` executable (`process.execPath` when compiled). */
+  execPath: string;
+  /** Numeric user ID for macOS `gui/<uid>`. */
+  uid: number;
+  /** Username for Linux `loginctl enable-linger <user>`. */
+  user: string;
+  runner: CommandRunner;
+}
+
+export function defaultCommandRunner(cmd: string, args: string[]): CommandResult {
+  try {
+    const ran = Bun.spawnSync([cmd, ...args], { stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+    return {
+      exitCode: ran.exitCode,
+      stdout: ran.stdout.toString(),
+      stderr: ran.stderr.toString(),
+    };
+  } catch (error) {
+    return {
+      exitCode: 127,
+      stdout: "",
+      stderr: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+function assertNoControlChars(value: string, label: string): void {
+  if (value === "" || /[\0\r\n]/.test(value)) {
+    throw new CliError("input.invalid", `${label} must not be empty or contain control characters`, { exitCode: EXIT_USAGE });
+  }
+}
+
+function xmlEscape(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+/**
+ * DI5: renders the macOS launchd plist for `com.avioos.<profile>`.
+ * Runs `<execPath> serve` with ONLY `AVIOOS_SETTINGS=<profile>/settings.json` in EnvironmentVariables
+ * (never any key, token, password, or other `AVIOOS_` variable), `RunAtLoad`, and `KeepAlive` on failure.
+ */
+export function renderLaunchdPlist(profile: LocalProfile, execPath: string): string {
+  assertNoControlChars(execPath, "executable path");
+  assertNoControlChars(profile.settingsPath, "settings path");
+  const label = launchdLabel(profile.name);
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${xmlEscape(label)}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${xmlEscape(execPath)}</string>
+    <string>serve</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>AVIOOS_SETTINGS</key>
+    <string>${xmlEscape(profile.settingsPath)}</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>/dev/null</string>
+  <key>StandardErrorPath</key>
+  <string>/dev/null</string>
+</dict>
+</plist>
+`;
+}
+
+/** Escapes a systemd `ExecStart=` argument (doubles `$` to prevent env expansion, plus `\`, `"`, `%`). */
+function systemdExecQuote(value: string): string {
+  const escaped = value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%").replace(/\$/g, "$$$$");
+  return `"${escaped}"`;
+}
+
+/** Escapes a systemd `Environment=` assignment (no `$` expansion in `Environment=`, escapes `\`, `"`, `%`). */
+function systemdEnvQuote(value: string): string {
+  const escaped = value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%");
+  return `"${escaped}"`;
+}
+
+/**
+ * DI5: renders the Linux systemd user unit `avioos@<profile>.service`.
+ * Sets ONLY `AVIOOS_SETTINGS=<profile>/settings.json` in the service environment (never any key,
+ * token, password, or other `AVIOOS_` variable), and sends stdout/stderr to null (never journald).
+ */
+export function renderSystemdUnit(profile: LocalProfile, execPath: string): string {
+  validateProfileName(profile.name);
+  assertNoControlChars(execPath, "executable path");
+  assertNoControlChars(profile.settingsPath, "settings path");
+  return `[Unit]
+Description=avioos (${profile.name})
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=${systemdExecQuote(execPath)} serve
+Environment=${systemdEnvQuote(`AVIOOS_SETTINGS=${profile.settingsPath}`)}
+StandardOutput=null
+StandardError=null
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
+`;
+}
+
+export interface ServiceStartResult {
+  unit: string;
+  unitPath: string;
+  /** On Linux when `loginctl enable-linger` could not be enabled, warns that the service stops at logout (DI5). */
+  lingerWarning?: string;
+}
+
+export interface ServiceStatus {
+  running: boolean;
+  pid?: number;
+}
+
+/** DI5: installs and starts the user service for `profile`. Never requires sudo. */
+export function startService(ctx: ServiceContext, profile: LocalProfile): ServiceStartResult {
+  if (ctx.platform === "darwin") {
+    const label = launchdLabel(profile.name);
+    const plistPath = launchdPlistPath(profile.name, ctx.env);
+    mkdirSync(launchAgentsDir(ctx.env), { recursive: true, mode: 0o755 });
+    writeFileSync(plistPath, renderLaunchdPlist(profile, ctx.execPath), { mode: 0o644 });
+    chmodSync(plistPath, 0o644);
+    const domain = `gui/${ctx.uid}`;
+    // Unload any previous definition quietly before bootstrapping the fresh plist.
+    const unloaded = ctx.runner("launchctl", ["bootout", `${domain}/${label}`]);
+    ctx.runner("launchctl", ["enable", `${domain}/${label}`]);
+    let boot = ctx.runner("launchctl", ["bootstrap", domain, plistPath]);
+    if (
+      unloaded.exitCode === 0 &&
+      boot.exitCode !== 0 &&
+      /Input\/output error|already in progress/i.test(boot.stderr)
+    ) {
+      // macOS launchd bootout can unload asynchronously; retry once briefly on transient EIO/EINPROGRESS.
+      const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+      Atomics.wait(sleepBuf, 0, 0, 200);
+      boot = ctx.runner("launchctl", ["bootstrap", domain, plistPath]);
+    }
+    if (boot.exitCode !== 0) {
+      throw new CliError("server.failed", `launchctl bootstrap failed: ${boot.stderr.trim() || `exit ${boot.exitCode}`}`, { exitCode: EXIT_FAIL });
+    }
+    const kick = ctx.runner("launchctl", ["kickstart", `${domain}/${label}`]);
+    if (kick.exitCode !== 0) {
+      throw new CliError("server.failed", `launchctl kickstart failed: ${kick.stderr.trim() || `exit ${kick.exitCode}`}`, { exitCode: EXIT_FAIL });
+    }
+    return { unit: label, unitPath: plistPath };
+  }
+
+  if (ctx.platform === "linux") {
+    const unit = systemdUnitName(profile.name);
+    const unitPath = systemdUnitPath(profile.name, ctx.env);
+    mkdirSync(systemdUserDir(ctx.env), { recursive: true, mode: 0o755 });
+    writeFileSync(unitPath, renderSystemdUnit(profile, ctx.execPath), { mode: 0o644 });
+    chmodSync(unitPath, 0o644);
+    const reload = ctx.runner("systemctl", ["--user", "daemon-reload"]);
+    if (reload.exitCode !== 0) {
+      throw new CliError("server.failed", `systemctl daemon-reload failed: ${reload.stderr.trim() || `exit ${reload.exitCode}`}`, { exitCode: EXIT_FAIL });
+    }
+    const enable = ctx.runner("systemctl", ["--user", "enable", "--now", unit]);
+    if (enable.exitCode !== 0) {
+      throw new CliError("server.failed", `systemctl enable --now failed: ${enable.stderr.trim() || `exit ${enable.exitCode}`}`, { exitCode: EXIT_FAIL });
+    }
+    // DI5: enable lingering so user service survives logout; if disallowed, warn clearly.
+    let lingerWarning: string | undefined;
+    const lingerArgs = ctx.user && !ctx.user.startsWith("-") ? ["enable-linger", "--", ctx.user] : ["enable-linger"];
+    const linger = ctx.runner("loginctl", lingerArgs);
+    if (linger.exitCode !== 0) {
+      lingerWarning = "Could not enable lingering (loginctl enable-linger); the service will stop at logout.";
+    }
+    return { unit, unitPath, ...(lingerWarning !== undefined ? { lingerWarning } : {}) };
+  }
+
+  throw new CliError("system.unsupported", `service management is supported on macOS and Linux (not ${ctx.platform})`, { exitCode: EXIT_FAIL });
+}
+
+/** DI5: stops the user service and removes its agent/unit so it does not start at login. */
+export function stopService(ctx: ServiceContext, profile: LocalProfile): { unit: string; removedUnit: boolean } {
+  if (ctx.platform === "darwin") {
+    const label = launchdLabel(profile.name);
+    const plistPath = launchdPlistPath(profile.name, ctx.env);
+    ctx.runner("launchctl", ["bootout", `gui/${ctx.uid}/${label}`]);
+    const existed = existsSync(plistPath);
+    if (existed) rmSync(plistPath, { force: true });
+    return { unit: label, removedUnit: existed };
+  }
+
+  if (ctx.platform === "linux") {
+    const unit = systemdUnitName(profile.name);
+    const unitPath = systemdUnitPath(profile.name, ctx.env);
+    ctx.runner("systemctl", ["--user", "disable", "--now", unit]);
+    const existed = existsSync(unitPath);
+    if (existed) {
+      rmSync(unitPath, { force: true });
+      ctx.runner("systemctl", ["--user", "daemon-reload"]);
+    }
+    return { unit, removedUnit: existed };
+  }
+
+  throw new CliError("system.unsupported", `service management is supported on macOS and Linux (not ${ctx.platform})`, { exitCode: EXIT_FAIL });
+}
+
+/** DI5: checks whether the user service is currently running and extracts its PID if available. */
+export function queryServiceStatus(ctx: ServiceContext, profile: LocalProfile): ServiceStatus {
+  if (ctx.platform === "darwin") {
+    const label = launchdLabel(profile.name);
+    const res = ctx.runner("launchctl", ["print", `gui/${ctx.uid}/${label}`]);
+    if (res.exitCode !== 0) return { running: false };
+    const pidMatch = /^\s*pid\s*=\s*(\d+)\s*$/im.exec(res.stdout);
+    const running = /^\s*state\s*=\s*running\s*$/im.test(res.stdout) || pidMatch !== null;
+    const pid = pidMatch !== null ? Number(pidMatch[1]) : undefined;
+    return running ? { running: true, ...(pid !== undefined && pid > 0 ? { pid } : {}) } : { running: false };
+  }
+
+  if (ctx.platform === "linux") {
+    const unit = systemdUnitName(profile.name);
+    const res = ctx.runner("systemctl", ["--user", "show", "-p", "ActiveState", "-p", "MainPID", unit]);
+    if (res.exitCode !== 0) return { running: false };
+    const active = /^ActiveState=active$/m.test(res.stdout);
+    const pidMatch = /^MainPID=(\d+)$/m.exec(res.stdout);
+    const pid = pidMatch !== null ? Number(pidMatch[1]) : undefined;
+    return active ? { running: true, ...(pid !== undefined && pid > 0 ? { pid } : {}) } : { running: false };
+  }
+
+  return { running: false };
+}
+
+/** DI5: opens a URL in the system browser (strictly origin only — never setup code or token in URL!). */
+export function openInBrowser(ctx: Pick<ServiceContext, "platform" | "runner">, origin: string): void {
+  const url = new URL(origin);
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new CliError("input.invalid", "can only open http or https origins", { exitCode: EXIT_USAGE });
+  }
+  // DI5: never carry path, query, or hash (so setup codes or tokens can never end up in process argv).
+  const safeOrigin = `${url.origin}/`;
+  const cmd = ctx.platform === "darwin" ? "open" : "xdg-open";
+  if (ctx.platform === "linux" && ctx.runner === defaultCommandRunner) {
+    // On Linux, xdg-open often spawns a browser inheriting stdio pipes; detach so `avioos open` returns immediately.
+    try {
+      const child = Bun.spawn([cmd, safeOrigin], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+      child.unref();
+      return;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      throw new CliError("server.failed", `could not open browser via ${cmd}: ${msg}`, { exitCode: EXIT_FAIL });
+    }
+  }
+  const res = ctx.runner(cmd, [safeOrigin]);
+  if (res.exitCode !== 0) {
+    throw new CliError("server.failed", `could not open browser via ${cmd}: ${res.stderr.trim() || `exit ${res.exitCode}`}`, { exitCode: EXIT_FAIL });
+  }
+}
+
+/** Ensures parent directory exists for tests inspecting unit paths. */
+export function serviceUnitDirectory(ctx: Pick<ServiceContext, "env" | "platform">): string {
+  return ctx.platform === "darwin" ? launchAgentsDir(ctx.env) : dirname(systemdUnitPath("default", ctx.env));
+}

@@ -51,7 +51,7 @@ const first = (cookies: string[], name: string) => cookies.find(cookie => cookie
 async function signIn(name: string, password = PASSWORD): Promise<Session> {
   const answer = await ask("POST", "/api/v1/sign-in/password", { body: { name, password } });
   expect([name, answer.status]).toEqual([name, 200]);
-  return { cookie: first(answer.cookies, `atom-session-${atom.port}`)!, guard: answer.body.guard };
+  return { cookie: first(answer.cookies, `avioos-session-${atom.port}`)!, guard: answer.body.guard };
 }
 
 /** The code of an app now, or of the step after the last one taken. */
@@ -100,7 +100,7 @@ function laterCode(secret: string, steps = 1): string {
 }
 
 beforeAll(async () => {
-  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_FRONT: "127.0.0.1" }), log);
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), log);
   kernel = atom.kernel;
   const code = lines.findLast(line => line.startsWith("the setup code: "))!.slice("the setup code: ".length);
   const setup = await ask("POST", "/api/v1/setup", { body: { code, name: "admin@atom.test", password: ADMIN_PASSWORD } });
@@ -217,7 +217,7 @@ describe("server: the second step", () => {
     kernel.update(otherApp.id, { doc: { ...otherApp.doc, secret: app.doc.secret! } });
     const step = await ask("POST", "/api/v1/sign-in/password", { body: { name: "plain@atom.test", password: PASSWORD } });
     for (const code of [laterCode(secret), laterCode(theirs.secret), codeAt(Buffer.alloc(20), stepOf(Date.now()) + 1)]) {
-      expect((await ask("POST", "/api/v1/sign-in/step", { body: { handle: step.body.handle, code }, cookie: first(step.cookies, `atom-step-${atom.port}`) })).status).toBe(401);
+      expect((await ask("POST", "/api/v1/sign-in/step", { body: { handle: step.body.handle, code }, cookie: first(step.cookies, `avioos-step-${atom.port}`) })).status).toBe(401);
     }
     kernel.update(otherApp.id, { doc: otherApp.doc });
   });
@@ -228,28 +228,28 @@ describe("server: the second step", () => {
     const asked = await ask("POST", "/api/v1/sign-in/password", { body: { name: "codes@atom.test", password: PASSWORD } });
     expect(asked).toMatchObject({ status: 401, body: { error: "sign_in.step_required" } });
     expect(typeof asked.body.handle).toBe("string");
-    expect(first(asked.cookies, `atom-session-${atom.port}`)).toBeUndefined();
-    const browser = first(asked.cookies, `atom-step-${atom.port}`)!;
-    expect(asked.cookies.find(c => c.startsWith("atom-step-"))).toContain("HttpOnly");
+    expect(first(asked.cookies, `avioos-session-${atom.port}`)).toBeUndefined();
+    const browser = first(asked.cookies, `avioos-step-${atom.port}`)!;
+    expect(asked.cookies.find(c => c.startsWith("avioos-step-"))).toContain("HttpOnly");
     // A wrong password is refused as before, with no handle.
     expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "codes@atom.test", password: "not the password" } })).body).toEqual({ error: "sign_in.refused" });
     // Another browser, or no handle, or a handle of nothing: refused.
     expect(await ask("POST", "/api/v1/sign-in/step", { body: { handle: asked.body.handle, code: laterCode(secret) } })).toMatchObject({ status: 401, body: { error: "sign_in.refused" } });
-    expect(await ask("POST", "/api/v1/sign-in/step", { body: { handle: asked.body.handle, code: laterCode(secret) }, cookie: `atom-step-${atom.port}=elsewhere` })).toMatchObject({ status: 401 });
+    expect(await ask("POST", "/api/v1/sign-in/step", { body: { handle: asked.body.handle, code: laterCode(secret) }, cookie: `avioos-step-${atom.port}=elsewhere` })).toMatchObject({ status: 401 });
     expect(await ask("POST", "/api/v1/sign-in/step", { body: { handle: "nothing", code: laterCode(secret) }, cookie: browser })).toMatchObject({ status: 401 });
     // The step makes the session, says how, and clears the step's cookie.
     const stepped = await ask("POST", "/api/v1/sign-in/step", { body: { handle: asked.body.handle, code: laterCode(secret) }, cookie: browser });
     expect(stepped.status).toBe(200);
-    const made = { cookie: first(stepped.cookies, `atom-session-${atom.port}`)!, guard: stepped.body.guard };
+    const made = { cookie: first(stepped.cookies, `avioos-session-${atom.port}`)!, guard: stepped.body.guard };
     expect((await ask("GET", "/api/v1/me", { session: made })).body.session.how).toBe("password+totp");
-    expect(stepped.cookies.find(c => c.startsWith("atom-step-"))).toContain("Max-Age=0");
+    expect(stepped.cookies.find(c => c.startsWith("avioos-step-"))).toContain("Max-Age=0");
     // A22: that code is not taken twice, and the handle is gone. Each code after is of a step of its
     // own: the clock is moved on half a minute or more for each.
     const base = Date.now();
     const stepIn = async (handle: string, cookie: string | undefined) => (await ask("POST", "/api/v1/sign-in/step", { body: { handle, code: codeOf(secret) }, cookie })).status;
     const password = async () => {
       const asked = await ask("POST", "/api/v1/sign-in/password", { body: { name: "codes@atom.test", password: PASSWORD } });
-      return { handle: asked.body.handle as string, cookie: first(asked.cookies, `atom-step-${atom.port}`) };
+      return { handle: asked.body.handle as string, cookie: first(asked.cookies, `avioos-step-${atom.port}`) };
     };
     try {
       from = "127.0.32.1";
@@ -291,11 +291,11 @@ describe("server: the second step", () => {
     const { recovery } = await withApp(session);
     const step = async () => {
       const asked = await ask("POST", "/api/v1/sign-in/password", { body: { name: "lost@atom.test", password: PASSWORD } });
-      return (code: string) => ask("POST", "/api/v1/sign-in/step", { body: { handle: asked.body.handle, code }, cookie: first(asked.cookies, `atom-step-${atom.port}`) });
+      return (code: string) => ask("POST", "/api/v1/sign-in/step", { body: { handle: asked.body.handle, code }, cookie: first(asked.cookies, `avioos-step-${atom.port}`) });
     };
     const used = await (await step())(recovery[0]!.replace(/-/g, "").toUpperCase());
     expect(used.status).toBe(200);
-    const made = { cookie: first(used.cookies, `atom-session-${atom.port}`)!, guard: used.body.guard };
+    const made = { cookie: first(used.cookies, `avioos-session-${atom.port}`)!, guard: used.body.guard };
     expect((await ask("GET", "/api/v1/me", { session: made })).body.session.how).toBe("password+recovery");
     expect((await (await step())(recovery[0]!)).status).toBe(401);
     expect((await ask("GET", "/api/v1/me/ways", { session })).body.ways.find((w: { kind: string }) => w.kind === "recovery").left).toBe(9);
@@ -319,7 +319,7 @@ describe("server: the second step", () => {
       from = `127.0.31.${round + 1}`;
       const asked = await ask("POST", "/api/v1/sign-in/password", { body: { name: "guess@atom.test", password: PASSWORD } });
       if (asked.status === 429) break;
-      for (let i = 0; i < 2; i++) await ask("POST", "/api/v1/sign-in/step", { body: { handle: asked.body.handle, code: wrong }, cookie: first(asked.cookies, `atom-step-${atom.port}`) });
+      for (let i = 0; i < 2; i++) await ask("POST", "/api/v1/sign-in/step", { body: { handle: asked.body.handle, code: wrong }, cookie: first(asked.cookies, `avioos-step-${atom.port}`) });
     }
     from = "127.0.31.99";
     expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "guess@atom.test", password: PASSWORD } })).status).toBe(429);
@@ -335,9 +335,9 @@ describe("server: the second step", () => {
     };
     try {
       const asked = await ask("POST", "/api/v1/sign-in/password", { body: { name: "plain@atom.test", password: PASSWORD } });
-      const stepped = await ask("POST", "/api/v1/sign-in/step", { body: { handle: asked.body.handle, code: codeIn(2) }, cookie: first(asked.cookies, `atom-step-${atom.port}`) });
+      const stepped = await ask("POST", "/api/v1/sign-in/step", { body: { handle: asked.body.handle, code: codeIn(2) }, cookie: first(asked.cookies, `avioos-step-${atom.port}`) });
       expect(stepped.status).toBe(200);
-      const session = { cookie: first(stepped.cookies, `atom-session-${atom.port}`)!, guard: stepped.body.guard };
+      const session = { cookie: first(stepped.cookies, `avioos-session-${atom.port}`)!, guard: stepped.body.guard };
       const next = "plain's next password";
       expect(await ask("PUT", "/api/v1/me/password", { session, body: { password: next, current: PASSWORD } })).toMatchObject({ status: 401, body: { error: "sign_in.again" } });
       // A code taken already is no proof.
@@ -375,7 +375,7 @@ describe("server: the second step", () => {
     kernel.update(settings.id, { doc: { ...settings.doc, ways: { ...(settings.doc.ways as object), totp: false } } });
     try {
       const fresh = await ask("POST", "/api/v1/sign-in/password", { body: { name: "admin@atom.test", password: ADMIN_PASSWORD } });
-      const admin = { cookie: first(fresh.cookies, `atom-session-${atom.port}`)!, guard: fresh.body.guard };
+      const admin = { cookie: first(fresh.cookies, `avioos-session-${atom.port}`)!, guard: fresh.body.guard };
       expect(await ask("POST", "/api/v1/me/ways/app", { session: admin, body: { current: ADMIN_PASSWORD } })).toMatchObject({ status: 403, body: { error: "sign_in.way_off" } });
     expect(await ask("POST", "/api/v1/me/ways/app/confirm", { session: admin, body: { code: "000000" } })).toMatchObject({ status: 403, body: { error: "sign_in.way_off" } });
       expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "lost@atom.test", password: PASSWORD } })).body.error).toBe("sign_in.step_required");
@@ -405,7 +405,7 @@ describe("server: the second step", () => {
     expect(confirmed.status).toBe(200);
     const step = async (with_: string) => {
       const asked = await ask("POST", "/api/v1/sign-in/password", { body: { name: "edge@atom.test", password: PASSWORD } });
-      return (await ask("POST", "/api/v1/sign-in/step", { body: { handle: asked.body.handle, code: with_ }, cookie: first(asked.cookies, `atom-step-${atom.port}`) })).status;
+      return (await ask("POST", "/api/v1/sign-in/step", { body: { handle: asked.body.handle, code: with_ }, cookie: first(asked.cookies, `avioos-step-${atom.port}`) })).status;
     };
     expect(await step(code)).toBe(401);
     forgive("edge@atom.test");
@@ -426,7 +426,7 @@ describe("server: the second step", () => {
   test("W12 A43 A44 a step is Atom's own, is not taken over plain http from elsewhere, nor once passwords are off", async () => {
     const asked = await ask("POST", "/api/v1/sign-in/password", { body: { name: "edge@atom.test", password: PASSWORD } });
     const step = (headers: Record<string, string> = {}) =>
-      ask("POST", "/api/v1/sign-in/step", { body: { handle: asked.body.handle, code: laterCode(secrets["edge@atom.test"] ?? "") }, cookie: first(asked.cookies, `atom-step-${atom.port}`), headers });
+      ask("POST", "/api/v1/sign-in/step", { body: { handle: asked.body.handle, code: laterCode(secrets["edge@atom.test"] ?? "") }, cookie: first(asked.cookies, `avioos-step-${atom.port}`), headers });
     expect(await step({ origin: "https://elsewhere.example" })).toMatchObject({ status: 403, body: { error: "request.forged" } });
     expect(await step({ "x-forwarded-for": "192.0.2.10" })).toMatchObject({ status: 403, body: { error: "sign_in.way_off" } });
     const settings = kernel.byUrn("settings/sign-in")!;
@@ -460,9 +460,9 @@ describe("server: the second step", () => {
     setSystemTime(new Date(base + 9 * 60_000));
     expect((await ask("POST", "/api/v1/me/ways/app/confirm", { session, body: { code: codeOf(added.body.secret) } })).status).toBe(200);
     const asked = await ask("POST", "/api/v1/sign-in/password", { body: { name: "partial@atom.test", password: PASSWORD } });
-    expect(asked.cookies.find(c => c.startsWith("atom-step-"))).toContain("Max-Age=300");
+    expect(asked.cookies.find(c => c.startsWith("avioos-step-"))).toContain("Max-Age=300");
     setSystemTime(new Date(base + 13 * 60_000));
-    expect((await ask("POST", "/api/v1/sign-in/step", { body: { handle: asked.body.handle, code: codeOf(added.body.secret) }, cookie: first(asked.cookies, `atom-step-${atom.port}`) })).status).toBe(200);
+    expect((await ask("POST", "/api/v1/sign-in/step", { body: { handle: asked.body.handle, code: codeOf(added.body.secret) }, cookie: first(asked.cookies, `avioos-step-${atom.port}`) })).status).toBe(200);
     // At most ten of one user wait: past that, that user's that waited longest goes.
     atom.gate.steps.clear();
     const handles: string[] = [];
@@ -505,7 +505,7 @@ describe("server: the second step", () => {
   });
 
   test("A16 a browser that signed in as a user is marked, and its tries of that name are counted apart", async () => {
-    const markName = `atom-known-${atom.port}`;
+    const markName = `avioos-known-${atom.port}`;
     from = "127.0.35.1";
     const signed = await ask("POST", "/api/v1/sign-in/password", { body: { name: "nobody@atom.test", password: PASSWORD } });
     const set = signed.cookies.find(c => c.startsWith(`${markName}=`))!;
@@ -557,7 +557,7 @@ describe("server: the second step", () => {
     atom.gate.names.clear(`name ${digestOf("nobody@atom.test")} known`);
     // A proof (A27) asked in the marked browser is counted with it too.
     from = "127.0.35.6";
-    const session = { cookie: first(signed.cookies, `atom-session-${atom.port}`)!, guard: signed.body.guard };
+    const session = { cookie: first(signed.cookies, `avioos-session-${atom.port}`)!, guard: signed.body.guard };
     expect((await ask("PUT", "/api/v1/me/password", { session, body: { password: PASSWORD, current: PASSWORD } })).status).toBe(429);
     expect((await ask("PUT", "/api/v1/me/password", { session, cookie: mark, body: { password: PASSWORD, current: PASSWORD } })).status).toBe(200);
     // A new password makes the marks given before it count as none.
@@ -568,11 +568,11 @@ describe("server: the second step", () => {
   test("A16 A21 with a second step, the marked browser's step is counted as its password was; a second step added makes older marks none", async () => {
     from = "127.0.37.1";
     const signed = await ask("POST", "/api/v1/sign-in/password", { body: { name: "second@atom.test", password: PASSWORD } });
-    const before = first(signed.cookies, `atom-known-${atom.port}`)!;
-    const { secret } = await withApp({ cookie: first(signed.cookies, `atom-session-${atom.port}`)!, guard: signed.body.guard });
+    const before = first(signed.cookies, `avioos-known-${atom.port}`)!;
+    const { secret } = await withApp({ cookie: first(signed.cookies, `avioos-session-${atom.port}`)!, guard: signed.body.guard });
     const asked = await ask("POST", "/api/v1/sign-in/password", { body: { name: "second@atom.test", password: PASSWORD } });
-    const stepped = await ask("POST", "/api/v1/sign-in/step", { body: { handle: asked.body.handle, code: laterCode(secret) }, cookie: first(asked.cookies, `atom-step-${atom.port}`) });
-    const mark = first(stepped.cookies, `atom-known-${atom.port}`)!;
+    const stepped = await ask("POST", "/api/v1/sign-in/step", { body: { handle: asked.body.handle, code: laterCode(secret) }, cookie: first(asked.cookies, `avioos-step-${atom.port}`) });
+    const mark = first(stepped.cookies, `avioos-known-${atom.port}`)!;
     setSystemTime(new Date(Date.now() + 60_000));
     forgive("second@atom.test");
     for (let i = 0; i < 5; i++) {
@@ -583,7 +583,7 @@ describe("server: the second step", () => {
     expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "second@atom.test", password: PASSWORD }, cookie: before })).status).toBe(429);
     const marked = await ask("POST", "/api/v1/sign-in/password", { body: { name: "second@atom.test", password: PASSWORD }, cookie: mark });
     expect(marked.body.error).toBe("sign_in.step_required");
-    const step = await ask("POST", "/api/v1/sign-in/step", { body: { handle: marked.body.handle, code: codeOf(secret) }, cookie: `${first(marked.cookies, `atom-step-${atom.port}`)}; ${mark}` });
+    const step = await ask("POST", "/api/v1/sign-in/step", { body: { handle: marked.body.handle, code: codeOf(secret) }, cookie: `${first(marked.cookies, `avioos-step-${atom.port}`)}; ${mark}` });
     expect(step.status).toBe(200);
     // The step that held clears the marked count only: elsewhere, the name is still held out.
     from = "127.0.37.3";
@@ -593,8 +593,8 @@ describe("server: the second step", () => {
   test("A16 A22 confirming an app in the marked browser is counted with its mark", async () => {
     from = "127.0.40.1";
     const signed = await ask("POST", "/api/v1/sign-in/password", { body: { name: "marked@atom.test", password: PASSWORD } });
-    const mark = first(signed.cookies, `atom-known-${atom.port}`)!;
-    const session = { cookie: first(signed.cookies, `atom-session-${atom.port}`)!, guard: signed.body.guard };
+    const mark = first(signed.cookies, `avioos-known-${atom.port}`)!;
+    const session = { cookie: first(signed.cookies, `avioos-session-${atom.port}`)!, guard: signed.body.guard };
     const added = await ask("POST", "/api/v1/me/ways/app", { session, cookie: mark, body: { current: PASSWORD } });
     forgive("marked@atom.test");
     for (let i = 0; i < 5; i++) {

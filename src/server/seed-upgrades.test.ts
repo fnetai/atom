@@ -434,7 +434,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
       const files = newFilesDir("fresh");
       const firstLog = captureLog();
       const a1 = await start(
-        readSettings({ ATOM_STORE: store, ATOM_KEY: TEST_KEY, ATOM_FILES: files, ATOM_PORT: "0" }),
+        readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
         firstLog.log,
         { fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
       );
@@ -447,7 +447,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
 
       const secondLog = captureLog();
       const a2 = await start(
-        readSettings({ ATOM_STORE: store, ATOM_KEY: TEST_KEY, ATOM_FILES: files, ATOM_PORT: "0" }),
+        readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
         secondLog.log,
         { fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
       );
@@ -482,7 +482,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
 
       const cap = captureLog();
       const atom = await start(
-        readSettings({ ATOM_STORE: store, ATOM_KEY: TEST_KEY, ATOM_FILES: files, ATOM_PORT: "0" }),
+        readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
         cap.log,
         { fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
       );
@@ -520,7 +520,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
 
       const cap = captureLog();
       const atom = await start(
-        readSettings({ ATOM_STORE: store, ATOM_KEY: TEST_KEY, ATOM_FILES: files, ATOM_PORT: "0" }),
+        readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
         cap.log,
         { fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
       );
@@ -548,7 +548,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
 
       const cap = captureLog();
       const atom = await start(
-        readSettings({ ATOM_STORE: store, ATOM_KEY: TEST_KEY, ATOM_FILES: files, ATOM_PORT: "0" }),
+        readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
         cap.log,
         { fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
       );
@@ -572,7 +572,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
         const files = newFilesDir(fixture);
         const cap = captureLog();
         const atom = await start(
-          readSettings({ ATOM_STORE: file, ATOM_KEY: TEST_KEY, ATOM_FILES: files, ATOM_PORT: "0" }),
+          readSettings({ AVIOOS_STORE: file, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
           cap.log,
           { fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
         );
@@ -1042,11 +1042,11 @@ describe("seed upgrades (SU1 to SU9)", () => {
       })();
 
       const [a1, a2] = await Promise.all([
-        start(readSettings({ ATOM_STORE: file, ATOM_KEY: TEST_KEY, ATOM_FILES: files1, ATOM_PORT: "0" }), log1.log, {
+        start(readSettings({ AVIOOS_STORE: file, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files1, AVIOOS_PORT: "0" }), log1.log, {
           fires: { readMs: 60_000, lookMs: 60_000 },
           flows: { lookMs: 60_000 },
         }),
-        start(readSettings({ ATOM_STORE: file, ATOM_KEY: TEST_KEY, ATOM_FILES: files2, ATOM_PORT: "0" }), log2.log, {
+        start(readSettings({ AVIOOS_STORE: file, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files2, AVIOOS_PORT: "0" }), log2.log, {
           fires: { readMs: 60_000, lookMs: 60_000 },
           flows: { lookMs: 60_000 },
         }),
@@ -1073,7 +1073,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
       const store = newStorePath("older-atom");
       const files = newFilesDir("older-atom");
       const aNew = await start(
-        readSettings({ ATOM_STORE: store, ATOM_KEY: TEST_KEY, ATOM_FILES: files, ATOM_PORT: "0" }),
+        readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
         captureLog().log,
         { fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
       );
@@ -1082,7 +1082,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
 
       const cap = captureLog();
       const aOld = await start(
-        readSettings({ ATOM_STORE: store, ATOM_KEY: TEST_KEY, ATOM_FILES: files, ATOM_PORT: "0" }),
+        readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
         cap.log,
         { seed: seedAtRevision(11), fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
       );
@@ -1117,7 +1117,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
       let caught: unknown;
       try {
         await start(
-          readSettings({ ATOM_STORE: file, ATOM_KEY: TEST_KEY, ATOM_FILES: files, ATOM_PORT: "0" }),
+          readSettings({ AVIOOS_STORE: file, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
           captureLog().log,
           { seed: brokenSeed, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
         );
@@ -1144,7 +1144,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
       let caught: unknown;
       try {
         await start(
-          readSettings({ ATOM_STORE: file, ATOM_KEY: WRONG_KEY, ATOM_FILES: files, ATOM_PORT: "0" }),
+          readSettings({ AVIOOS_STORE: file, AVIOOS_KEY: WRONG_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
           captureLog().log,
           { fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
         );
@@ -1193,7 +1193,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
       const file = copyFixtureWithKey("format-6.sqlite");
       const files = newFilesDir("su9-vault");
       const atom = await start(
-        readSettings({ ATOM_STORE: file, ATOM_KEY: TEST_KEY, ATOM_FILES: files, ATOM_PORT: "0" }),
+        readSettings({ AVIOOS_STORE: file, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
         captureLog().log,
         { fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
       );

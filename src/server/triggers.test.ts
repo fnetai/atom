@@ -100,7 +100,7 @@ async function ask(on: Server, method: string, path: string, more: { name?: stri
 /** A server whose triggers are read and looked at by hand, with a version published and let run. */
 async function served(settings: Record<string, string> = {}, files: string | null = null, fires: { readMs?: number; lookMs?: number } = { readMs: 3_600_000, lookMs: 3_600_000 }, publishes = true, clock: () => number = now): Promise<Server> {
   let kernel!: Kernel;
-  const atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_FLOW_SECONDS: "2", ...(files === null ? {} : { ATOM_STORE: join(files, "atom.db"), ATOM_KEY_FILE: join(files, "atom.key"), ATOM_FILES: join(files, "files") }), ...settings }), log, {
+  const atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FLOW_SECONDS: "2", ...(files === null ? {} : { AVIOOS_STORE: join(files, "atom.db"), AVIOOS_KEY_FILE: join(files, "atom.key"), AVIOOS_FILES: join(files, "files") }), ...settings }), log, {
     askedBy: tested(() => kernel),
     askedOnHost: tested(() => kernel),
     flows: { now: clock, readyMs: 1500 },
@@ -591,7 +591,7 @@ describe("triggers: a firing (TR5 to TR9)", () => {
   });
 
   test("TR9 a run that outlasted the next time leaves the record to the firing after it", async () => {
-    const one = await served({ ATOM_FLOW_SECONDS: "10" });
+    const one = await served({ AVIOOS_FLOW_SECONDS: "10" });
     try {
       const to = notes();
       const id = await made(one, "tr9-long", to, {}, { flow: "wait", params: { to, ms: 1200 } });
@@ -618,7 +618,7 @@ describe("triggers: a firing (TR5 to TR9)", () => {
   });
 
   test("TR8 TR12 a firing takes a place as a request's run does: where there is none it is busy, and it is not tried again", async () => {
-    const one = await served({ ATOM_FLOWS: "1", ATOM_FLOW_SECONDS: "10" });
+    const one = await served({ AVIOOS_FLOWS: "1", AVIOOS_FLOW_SECONDS: "10" });
     try {
       const to = notes();
       // Another file's process has a run on its way, and Atom keeps one process.
@@ -892,8 +892,8 @@ describe("triggers: firing stops as Atom does, the request, and the seed (TR10, 
 
   test("TR13 TR9 TR10 an Atom that stops while a run is on its way writes no record of its end; asked later, that firing is lost", async () => {
     const store = mkdtempSync(join(tmpdir(), "atom-triggers-stop-"));
-    const first = await served({ ATOM_FLOW_SECONDS: "2" }, store);
-    const second = await served({ ATOM_FLOW_SECONDS: "2" }, store, undefined, false);
+    const first = await served({ AVIOOS_FLOW_SECONDS: "2" }, store);
+    const second = await served({ AVIOOS_FLOW_SECONDS: "2" }, store, undefined, false);
     try {
       const to = notes();
       const id = await made(first, "tr13-stops", to, {}, { flow: "wait", params: { to, ms: 600 } });

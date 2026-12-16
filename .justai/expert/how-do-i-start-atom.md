@@ -7,10 +7,11 @@ tags:
   - operations
 
 summary: |
-  `bun run start` starts Atom as a server; `bun run build` makes it one program, `atom`, that
-  starts with nothing beside it and no Bun installed. Its start settings come from the environment
-  (ATOM_STORE, ATOM_PORT, ATOM_LISTEN, ATOM_HOSTS, ATOM_CERT, ...) or a JSON file of its
-  owner named by ATOM_SETTINGS. On first start a store gets the seed and a key of the
+  `bun run start` starts Atom as a server (`avioos serve`); `bun run build` makes it one program,
+  `avioos`, that starts with nothing beside it and no Bun installed, and also manages local and
+  remote profiles (DI1 to DI5, DI8). Its start settings come from the environment (AVIOOS_STORE,
+  AVIOOS_PORT, AVIOOS_LISTEN, AVIOOS_HOSTS, AVIOOS_CERT, AVIOOS_SOCKET, ...) or a JSON file of
+  its owner named by AVIOOS_SETTINGS. On first start a store gets the seed and a key of the
   installation, kept beside the user's config, never in the store. It listens on port 4280
   of this machine unless told otherwise, answers only a Host it knows, and stops on SIGINT
   or SIGTERM. A store whose administrators cannot sign in has a setup code that makes the
@@ -35,11 +36,11 @@ queries:
   - "How do I get a token to publish with?"
   - "How do I upload the files of a version?"
   - "How do I raise the archive size limit?"
-  - "ATOM_FILES ATOM_FILES_LIMIT ATOM_FILES_UNPACKED_LIMIT ATOM_FILES_FREE"
-  - "ATOM_GATEWAY_HOSTS"
-  - "ATOM_GATEWAY_UNPACKED_LIMIT"
-  - "ATOM_FLOWS ATOM_FLOW_SECONDS"
-  - "ATOM_RUNS ATOM_RUN_DAYS"
+  - "AVIOOS_FILES AVIOOS_FILES_LIMIT AVIOOS_FILES_UNPACKED_LIMIT AVIOOS_FILES_FREE"
+  - "AVIOOS_GATEWAY_HOSTS"
+  - "AVIOOS_GATEWAY_UNPACKED_LIMIT"
+  - "AVIOOS_FLOWS AVIOOS_FLOW_SECONDS"
+  - "AVIOOS_RUNS AVIOOS_RUN_DAYS"
   - "How do I try a run that waits?"
   - "How do I open Atom in a browser?"
   - "How do I try an app in Atom?"
@@ -118,15 +119,15 @@ queries:
   # Noun/keyword phrases
   - "bun run start"
   - "start settings"
-  - "ATOM_STORE"
-  - "ATOM_PORT"
-  - "ATOM_LISTEN"
-  - "ATOM_HOSTS"
-  - "ATOM_CERT ATOM_CERT_KEY"
-  - "ATOM_KEY ATOM_KEY_FILE ATOM_KEY_REPLACED"
-  - "ATOM_SETTINGS"
-  - "ATOM_ORIGIN ATOM_ORIGINS"
-  - "ATOM_FRONT ATOM_PLAIN_HTTP"
+  - "AVIOOS_STORE"
+  - "AVIOOS_PORT"
+  - "AVIOOS_LISTEN"
+  - "AVIOOS_HOSTS"
+  - "AVIOOS_CERT AVIOOS_CERT_KEY"
+  - "AVIOOS_KEY AVIOOS_KEY_FILE AVIOOS_KEY_REPLACED"
+  - "AVIOOS_SETTINGS"
+  - "AVIOOS_ORIGIN AVIOOS_ORIGINS"
+  - "AVIOOS_FRONT AVIOOS_PLAIN_HTTP"
   - "~/.config/atom key file"
   - "GET /health"
   - "setup code"
@@ -138,8 +139,8 @@ queries:
   - "src/server/changes.ts"
   - "who asks a request"
   - "no administrator can sign in: the setup code is in"
-  - "the session cookie is atom-session-"
-  - "atom-session-<port>"
+  - "the session cookie is avioos-session-"
+  - "avioos-session-<port>"
   - "Sign out of Atom"
   - "X-Forwarded-For behind a front server"
   - "X-Atom-Guard"
@@ -153,21 +154,21 @@ queries:
   - "Check that Atom is up"
 
   # Symptoms
-  - "atom: settings.invalid: origins (ATOM_ORIGINS)"
-  - "atom: settings.invalid"
-  - "atom: store.key: no key was found for this store"
-  - "atom: store.key: the key in ATOM_KEY is not the key of this store"
+  - "avioos: settings.invalid: origins (AVIOOS_ORIGINS)"
+  - "avioos: settings.invalid"
+  - "avioos: store.key: no key was found for this store"
+  - "avioos: store.key: the key in AVIOOS_KEY is not the key of this store"
   - "421 request.misdirected"
   - "not listening on ::1: this system has no IPv6"
   - "settings.invalid: 127.0.0.1 port 4280: Failed to start server. Is port 4280 in use?"
-  - "ATOM_KEY_REPLACED is not said for this store"
+  - "AVIOOS_KEY_REPLACED is not said for this store"
 ---
 
 # How do I start Atom?
 
 ```sh
 bun install                             # once: the shell's Preact, which it is built of
-ATOM_STORE=./atom.db bun run start      # bun --no-env-file src/server/main.ts
+AVIOOS_STORE=./atom.db bun run start    # bun --no-env-file src/cli/main.ts serve
 ```
 
 Run from its code, Atom builds the shell when it starts, of Preact and its signals in
@@ -176,30 +177,30 @@ leaves them out (and Atom then says `The shell did not build: ResolveMessage: Co
 The program of `bun run build` needs none of them.
 
 Atom says where it listens and which address to open (`http://localhost:4280`). A store in
-memory is `ATOM_STORE=:memory:`; it and its key go when Atom stops. Atom stops on `SIGINT`
+memory is `AVIOOS_STORE=:memory:`; it and its key go when Atom stops. Atom stops on `SIGINT`
 and `SIGTERM`, after the requests it is answering.
 
 ## Atom as one program
 
 ```sh
 bun run build                           # bun build --compile, reading nothing of where it starts
-ATOM_STORE=./atom.db ./atom
+AVIOOS_STORE=./atom.db ./avioos serve
 ```
 
 Atom runs on Linux and on macOS 15 (Sequoia) or later (A56): elsewhere it does not start, and
-says why (`atom: system.unsupported: Atom runs on macOS 15 (Sequoia) or later; this is Darwin …`).
+says why (`avioos: system.unsupported: Atom runs on macOS 15 (Sequoia) or later; this is Darwin …`).
 The floor is the oldest macOS Apple still updates, decided on 2026-12-14: an old system is not let
 hold Atom back. macOS 13 could not hold the index of names in any case (its SQLite is 3.39;
 SC13 needs 3.43, which macOS 14 and 15 have).
 
-`atom` is one file, about 90 MB, for the system and processor it was built on (Bun's
+`avioos` is one file, about 90 MB, for the system and processor it was built on (Bun's
 `--target` builds it for another). It needs nothing of the repository and no Bun installed:
 the seed and the shell are inside it, and it starts the processes of flows as itself
-(SH21 in `contract/the-shell-and-its-apps.md`). It is set as `bun run start` is, by its
-environment alone: a `.env` or `bunfig.toml` in the folder it starts in is not read, and
+(SH21 in `contract/the-shell-and-its-apps.md`, DI1 in `contract/the-distribution.md`). `avioos serve` is set as `bun run start` is, by its
+`AVIOOS_` environment alone: a `.env` or `bunfig.toml` in the folder it starts in is not read, and
 `BUN_BE_BUN` or `BUN_OPTIONS` left in the environment act on it, so start it with its own.
 A running Atom starts the processes of its flows from the file it was started from: after
-`atom` is replaced by another version, start Atom again.
+`avioos` is replaced by another version, start Atom again.
 
 `--target` builds it for another system: `bun-linux-x64`, `bun-linux-arm64` (and their
 `-musl` builds for Alpine), `bun-darwin-x64`, `bun-darwin-arm64`. Building for another
@@ -234,7 +235,7 @@ program, one for each system and processor; so what Atom reads when it runs is i
 
 ## The start settings
 
-Each is read from the environment, or from the file `ATOM_SETTINGS` names, by the name in
+Each is read from the environment, or from the file `AVIOOS_SETTINGS` names, by the name in
 the second column; the environment wins. The file is JSON, and is refused when someone other
 than its owner can write it, or when it names something else. A list is written with commas
 in the environment and as an array in the file; yes and no as `yes`/`no` (or `true`/`false`,
@@ -242,45 +243,49 @@ in the environment and as an array in the file; yes and no as `yes`/`no` (or `tr
 
 | Environment | File | Says | Without it |
 | --- | --- | --- | --- |
-| `ATOM_STORE` | `store` | the store file, or `:memory:` | Atom does not start |
-| `ATOM_PORT` | `port` | the port; `0` lets the system choose | `4280` |
-| `ATOM_LISTEN` | `listen` | the addresses Atom listens on, as IP addresses, never names | `127.0.0.1`, `::1` |
-| `ATOM_HOSTS` | `hosts` | more names Atom answers in `Host`, as `Host` carries them (`atom.example.org`, `atom.example.org:8443`) | only `localhost`, `127.0.0.1` and `[::1]`, with the port |
-| `ATOM_CERT`, `ATOM_CERT_KEY` | `cert`, `cert_key` | the certificate and its key, as PEM files: Atom speaks `https` (A40) | plain `http` |
-| `ATOM_KEY_FILE` | `key_file` | another file for the key of the installation | below |
-| `ATOM_PLAIN_HTTP` | `plain_http` | plain `http` is answered from other machines (A43) | no |
-| `ATOM_FRONT` | `front` | the addresses of the front server whose forwarded headers count (A43) | none |
-| `ATOM_ORIGIN` | `origin` | Atom's own origin (A42) | `http://localhost:<port>`, `https` with a certificate; needed when Atom listens elsewhere |
-| `ATOM_ORIGINS` | `origins` | the other origins that may read answers (W13); never `*` or `null` | none |
-| `ATOM_FILES` | `files` | the folder of the registry's archives (G21); one that is there has to be its owner's alone (0700) | the store file's name with `.files`; in memory for a store in memory |
-| `ATOM_FILES_LIMIT` | `files_limit` | the longest archive, in whole mebibytes, 1 to 1024 (G19) | `10` |
-| `ATOM_FILES_UNPACKED_LIMIT` | `files_unpacked_limit` | the most an archive unpacks to, in whole mebibytes, 1 to 65536 (G18) | `128` |
-| `ATOM_FILES_FREE` | `files_free` | the room the disk of the archives has to have left for an upload to be taken, in whole mebibytes, 0 to 1048576 (G21) | `1024` |
-| `ATOM_GATEWAY_HOSTS` | `gateway_hosts` | the names a host of the gateway may have (GW2): names, and `*.<name>` for every name that is one label more, in lower case and without a port; never one of Atom's own names, of its origin or of `ATOM_ORIGINS` | `*.localhost` where Atom listens on this machine only and has no certificate; elsewhere none; `"gateway_hosts": []` in the file lets none on this machine either |
-| `ATOM_GATEWAY_UNPACKED_LIMIT` | `gateway_unpacked_limit` | all that the gateway keeps unpacked of the archives it serves files from, in whole mebibytes, up to 1048576 and never less than four times `ATOM_FILES_UNPACKED_LIMIT` (GW12) | `1024`, or four times `ATOM_FILES_UNPACKED_LIMIT` where that is more |
-| `ATOM_FLOWS` | `flows` | how many processes of flows Atom keeps at once, a whole number from 1 to 256: one more takes the place of the one asked longest ago that has no run on its way (F6 in `contract/the-flows-atom-runs.md`). An idle process of a small file was measured at some 5 MiB of memory of its own on Linux, and 30 MiB with what it shares with the others | `8` |
-| `ATOM_FLOW_SECONDS` | `flow_seconds` | how long a run of a flow may take, in whole seconds from 1 to 240; at its end the request is `504 flow.timeout` (F10) | `30` |
-| `ATOM_RUNS` | `runs` | how many runs that wait Atom keeps at most, those that are over among them, a whole number from 1 to 100000; one address or trigger has a tenth of it; where there are so many and none is over, a first leg that waits is `507 run.too_many` (RN14 in `contract/the-runs-that-wait.md`). It is also what bounds the room the runs take in the store: some 150 KB of a visitor's own for each run of a public address, and what its flow keeps beside (RN17) | `10000` |
-| `ATOM_RUN_DAYS` | `run_days` | how many days a run that waits lives at most, a whole number from 1 to 365; at its end it is over, `expired` (RN13) | `30` |
-| `ATOM_KEY` | | the key of the installation, as 64 hex digits; Atom takes it out of its environment once read | the key file |
-| `ATOM_RECOVER` | | an administrator who lost its second step is let back in, for this one start: its name, and the stamp Atom says when the name is given alone (`root:<16 hex digits>`); the setup code it gives sets its password and removes its second step (A55) | no |
-| `ATOM_KEY_REPLACED` | | the key was replaced on purpose, for this one start of this one store: the first 16 hex digits of the store's fingerprint, or `none`, as the refusal shows them (A45) | no |
-| `ATOM_SETTINGS` | | the file of settings | none |
+| `AVIOOS_STORE` | `store` | the store file, or `:memory:` | Atom does not start |
+| `AVIOOS_PORT` | `port` | the port; `0` lets the system choose | `4280` |
+| `AVIOOS_LISTEN` | `listen` | the addresses Atom listens on, as IP addresses, never names | `127.0.0.1`, `::1` |
+| `AVIOOS_HOSTS` | `hosts` | more names Atom answers in `Host`, as `Host` carries them (`atom.example.org`, `atom.example.org:8443`) | only `localhost`, `127.0.0.1` and `[::1]`, with the port |
+| `AVIOOS_CERT`, `AVIOOS_CERT_KEY` | `cert`, `cert_key` | the certificate and its key, as PEM files: Atom speaks `https` (A40) | plain `http` |
+| `AVIOOS_KEY_FILE` | `key_file` | another file for the key of the installation, or `keychain:<profile>` on macOS (DI3) | below |
+| `AVIOOS_KEY_IN_ENVIRONMENT` | `key_in_environment` | whether `AVIOOS_KEY` is accepted from the environment (DI12) | yes |
+| `AVIOOS_SOCKET` | `socket` | Unix socket path answered as this machine alongside the TCP listener (0600, inside an owner-only folder, DI8) | none |
+| `AVIOOS_LOGS` | `logs` | folder for daily rotated server logs (`YYYY-MM-DD.log`, 0600, seven kept, DI5) | stderr only |
+| `AVIOOS_UPDATES` | `updates` | whether this Atom runs the daily update check (DI9, DI12; parsed now, check wired in Part 3) | yes |
+| `AVIOOS_PLAIN_HTTP` | `plain_http` | plain `http` is answered from other machines (A43) | no |
+| `AVIOOS_FRONT` | `front` | the addresses of the front server whose forwarded headers count (A43) | none |
+| `AVIOOS_ORIGIN` | `origin` | Atom's own origin (A42) | `http://localhost:<port>`, `https` with a certificate; needed when Atom listens elsewhere |
+| `AVIOOS_ORIGINS` | `origins` | the other origins that may read answers (W13); never `*` or `null` | none |
+| `AVIOOS_FILES` | `files` | the folder of the registry's archives (G21); one that is there has to be its owner's alone (0700) | the store file's name with `.files`; in memory for a store in memory |
+| `AVIOOS_FILES_LIMIT` | `files_limit` | the longest archive, in whole mebibytes, 1 to 1024 (G19) | `10` |
+| `AVIOOS_FILES_UNPACKED_LIMIT` | `files_unpacked_limit` | the most an archive unpacks to, in whole mebibytes, 1 to 65536 (G18) | `128` |
+| `AVIOOS_FILES_FREE` | `files_free` | the room the disk of the archives has to have left for an upload to be taken, in whole mebibytes, 0 to 1048576 (G21) | `1024` |
+| `AVIOOS_GATEWAY_HOSTS` | `gateway_hosts` | the names a host of the gateway may have (GW2): names, and `*.<name>` for every name that is one label more, in lower case and without a port; never one of Atom's own names, of its origin or of `AVIOOS_ORIGINS` | `*.localhost` where Atom listens on this machine only and has no certificate; elsewhere none; `"gateway_hosts": []` in the file lets none on this machine either |
+| `AVIOOS_GATEWAY_UNPACKED_LIMIT` | `gateway_unpacked_limit` | all that the gateway keeps unpacked of the archives it serves files from, in whole mebibytes, up to 1048576 and never less than four times `AVIOOS_FILES_UNPACKED_LIMIT` (GW12) | `1024`, or four times `AVIOOS_FILES_UNPACKED_LIMIT` where that is more |
+| `AVIOOS_FLOWS` | `flows` | how many processes of flows Atom keeps at once, a whole number from 1 to 256: one more takes the place of the one asked longest ago that has no run on its way (F6 in `contract/the-flows-atom-runs.md`). An idle process of a small file was measured at some 5 MiB of memory of its own on Linux, and 30 MiB with what it shares with the others | `8` |
+| `AVIOOS_FLOW_SECONDS` | `flow_seconds` | how long a run of a flow may take, in whole seconds from 1 to 240; at its end the request is `504 flow.timeout` (F10) | `30` |
+| `AVIOOS_RUNS` | `runs` | how many runs that wait Atom keeps at most, those that are over among them, a whole number from 1 to 100000; one address or trigger has a tenth of it; where there are so many and none is over, a first leg that waits is `507 run.too_many` (RN14 in `contract/the-runs-that-wait.md`). It is also what bounds the room the runs take in the store: some 150 KB of a visitor's own for each run of a public address, and what its flow keeps beside (RN17) | `10000` |
+| `AVIOOS_RUN_DAYS` | `run_days` | how many days a run that waits lives at most, a whole number from 1 to 365; at its end it is over, `expired` (RN13) | `30` |
+| `AVIOOS_KEY` | | the key of the installation, as 64 hex digits; Atom takes it out of its environment once read | the key file |
+| `AVIOOS_RECOVER` | | an administrator who lost its second step is let back in, for this one start: its name, and the stamp Atom says when the name is given alone (`root:<16 hex digits>`); the setup code it gives sets its password and removes its second step (A55) | no |
+| `AVIOOS_KEY_REPLACED` | | the key was replaced on purpose, for this one start of this one store: the first 16 hex digits of the store's fingerprint, or `none`, as the refusal shows them (A45) | no |
+| `AVIOOS_SETTINGS` | | the file of settings | none |
 
-`ATOM_KEY` and `ATOM_KEY_REPLACED` are never in the file: a key in a file is the key file,
+`AVIOOS_KEY` and `AVIOOS_KEY_REPLACED` are never in the file: a key in a file is the key file,
 and a replaced key is said for one start and not kept.
 
 Listening on an address that is not this machine's needs a certificate, a front server, or
-`ATOM_PLAIN_HTTP=yes`, and an origin; otherwise Atom does not start (A43). Atom answers only
-the names it knows in `Host` (below), so the name others reach it by goes in `ATOM_HOSTS`
-too, as `Host` carries it: `ATOM_ORIGIN=https://atom.example.org` and
-`ATOM_HOSTS=atom.example.org`. Over plain `http` from elsewhere only tokens are taken.
+`AVIOOS_PLAIN_HTTP=yes`, and an origin; otherwise Atom does not start (A43). Atom answers only
+the names it knows in `Host` (below), so the name others reach it by goes in `AVIOOS_HOSTS`
+too, as `Host` carries it: `AVIOOS_ORIGIN=https://atom.example.org` and
+`AVIOOS_HOSTS=atom.example.org`. Over plain `http` from elsewhere only tokens are taken.
 
-`ATOM_FRONT` decides whose forwarded address is believed (A17): only `X-Forwarded-For`
+`AVIOOS_FRONT` decides whose forwarded address is believed (A17): only `X-Forwarded-For`
 from one of those addresses, to which the front server has to add the address it was asked
-from (as `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for` does); and `ATOM_ORIGIN` the
+from (as `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for` does); and `AVIOOS_ORIGIN` the
 origin a browser's change has to come from (W11) and the name of the session cookie (A10).
-`ATOM_ORIGINS` names the other origins whose pages may read Atom's answers (W13), as a
+`AVIOOS_ORIGINS` names the other origins whose pages may read Atom's answers (W13), as a
 browser sends them (`https://app.example.org`): each is told so by its own name, never with
 the cookie, so a page there asks with a token (A31 to A34); Atom does not start when one
 cannot be. An `http` origin is taken, but name only origins served over `https`: script put
@@ -289,10 +294,13 @@ pages may.
 
 ## The key of the installation
 
-32 bytes, never in the store (A37). Atom looks for it in `ATOM_KEY`, then in its file. Atom
-takes `ATOM_KEY` out of its environment once read; the system still shows the environment a
-process was started with to its own user (`ps eww`), so a key file is the better place on a
-machine others share.
+32 bytes, never in the store (A37). Atom looks for it in `AVIOOS_KEY` (unless
+`AVIOOS_KEY_IN_ENVIRONMENT=no`, DI12), then in the macOS login keychain when `AVIOOS_KEY_FILE`
+is `keychain:<profile>` (DI3, passed strictly on stdin to `/usr/bin/security -i`), then in its
+key file (`$XDG_CONFIG_HOME/avioos/keys/<profile>.key` for a managed profile on Linux or a dev
+macOS build, or by default below). Atom takes `AVIOOS_KEY` out of its environment once read; the
+system still shows the environment a process was started with to its own user (`ps eww`), so a
+keychain entry or key file is the better place on a machine others share.
 
 ```
 $XDG_CONFIG_HOME/atom/<store file name>-<16 hex digits>.key     (~/.config/atom/ without XDG_CONFIG_HOME)
@@ -307,14 +315,14 @@ there already keeps what it allows.
 The store keeps the key's fingerprint, an HMAC of a fixed text (A45). So:
 
 - **A new store** gets a key at its first start, and its fingerprint.
-- **A store moved to another folder or machine** needs its key: give it as `ATOM_KEY`, or
+- **A store moved to another folder or machine** needs its key: give it as `AVIOOS_KEY`, or
   copy the key file to the name of the new folder. Without it Atom does not start
   (`store.key: no key was found for this store`). The kernel opened alone, without the
   server, opens the store all the same.
 - **A key that was lost** cannot be had back. The refusal says how to replace it:
-  `ATOM_KEY_REPLACED=<the first 16 hex digits of the store's fingerprint>` starts Atom once
+  `AVIOOS_KEY_REPLACED=<the first 16 hex digits of the store's fingerprint>` starts Atom once
   with a new key, given, or made when none is found; for a store without a fingerprint,
-  `ATOM_KEY_REPLACED=none` starts it with a key made, as a key given there is simply taken.
+  `AVIOOS_KEY_REPLACED=none` starts it with a key made, as a key given there is simply taken.
   The passwords, the authenticator apps with their recovery codes, and the client secrets of
   providers in the store count as gone, and the store takes the new fingerprint; passkeys,
   sessions and tokens stay. When the key found matches, or is found for a store without a
@@ -326,9 +334,9 @@ The store keeps the key's fingerprint, an HMAC of a fixed text (A45). So:
 ## Whom Atom answers
 
 Atom answers a request as itself, with the API, only when its `Host` is `localhost`,
-`127.0.0.1` or `[::1]` with Atom's port, or one of `ATOM_HOSTS` exactly (A41), with a
+`127.0.0.1` or `[::1]` with Atom's port, or one of `AVIOOS_HOSTS` exactly (A41), with a
 certificate or without, wherever it listens. A request under a name the start settings let
-the gateway answer (`ATOM_GATEWAY_HOSTS`: on this machine, unless said, every name that is
+the gateway answer (`AVIOOS_GATEWAY_HOSTS`: on this machine, unless said, every name that is
 one label under `localhost`, as `hello.localhost`) is the gateway's, on any port it says: it
 is answered by what an atom says is served under that name, a file of a published version
 or a redirect, and by `404` `{"error":"address.unknown"}` where nothing is (see "Trying the gateway" below, and
@@ -362,8 +370,8 @@ A new name makes the first user, an administrator; `root`, or another administra
 gives that one a password again. The answer is a session, as signing in gives one.
 
 An administrator who lost its authenticator app and its recovery codes is let back in from
-this machine: start Atom with `ATOM_RECOVER=<its name>`, and it stops and says the value to
-start with, `ATOM_RECOVER=<its name>:<16 hex digits>`; start once with that, and take the
+this machine: start Atom with `AVIOOS_RECOVER=<its name>`, and it stops and says the value to
+start with, `AVIOOS_RECOVER=<its name>:<16 hex digits>`; start once with that, and take the
 setup code it gives as above, with that name and a new password. Its second step is gone
 with its recovery codes, and its sessions end; the answer lists its tokens and passkeys,
 which stay, to look at. Until the code is taken, each start with the value gives a new
@@ -373,7 +381,7 @@ gives nothing (A55). Take it away from the environment all the same.
 ## Signing in
 
 `POST /api/v1/sign-in/password` with `{ "name", "password" }` answers the session as a cookie
-(`atom-session-<port>` on this machine, `__Host-atom-session` over TLS) and `{ user, guard,
+(`avioos-session-<port>` on this machine, `__Host-avioos-session` over TLS) and `{ user, guard,
 ends }`. For a user with a second step it answers `401 sign_in.step_required` with a
 `handle` instead, and `POST /api/v1/sign-in/step` with `{ "handle", "code" }`, from the same
 browser within five minutes, gives the session; the code is one of the user's app or a
@@ -388,7 +396,7 @@ sends the browser to Atom's origin (A23). `GET /api/v1/me` says who is signed in
 and gives the guard again. `POST /api/v1/sign-out`, with the guard, ends the session. After five failed tries
 of a name, or from an address, the next waits a second, then twice as long each time, up to
 fifteen minutes (A15); the answer says how long, as `wait` and `Retry-After`. A browser that
-signed in as a user keeps a mark of it (`atom-known-<port>`, or `__Host-atom-known` over
+signed in as a user keeps a mark of it (`avioos-known-<port>`, or `__Host-avioos-known` over
 TLS, for a year), and its tries of that
 name are counted apart, so that someone guessing the name elsewhere does not hold that
 browser out (A16). A password
@@ -514,7 +522,7 @@ curl -s -H "$H" -o back.tgz $A/@acme/login/1.3.0/files/build                    
 An archive waits an hour for a version of that name by the user who sent it; it is read as
 it comes, and one that holds a link, a path out of it, or two paths that are one, is refused
 (`files.invalid`, G18). It is at most 10 MiB, and unpacks to at most 128 MiB, unless the
-start settings say otherwise (`ATOM_FILES_LIMIT`, `ATOM_FILES_UNPACKED_LIMIT`, in the table
+start settings say otherwise (`AVIOOS_FILES_LIMIT`, `AVIOOS_FILES_UNPACKED_LIMIT`, in the table
 above). `npm pack`, `bun pm pack` and `git archive` write what is taken, the tar of POSIX. A
 tar as GNU tar writes it by itself is not; nor one that carries more than a path and times
 in its pax headers, as a system's own `tar` does for files that have attributes.
@@ -538,7 +546,7 @@ password>" }` (A31), and the scope's id is in the answer that made the scope.
 ## Trying the gateway
 
 The gateway answers under names that are not Atom's own; on this machine, unless
-`ATOM_GATEWAY_HOSTS` says otherwise, under every name that is one label under `localhost`.
+`AVIOOS_GATEWAY_HOSTS` says otherwise, under every name that is one label under `localhost`.
 A host and an address are atoms, made by the requests about atoms
 (`contract/the-gateway.md`). An address serves the files of a published version, or a
 redirect. With the Atom of "Trying it on this machine":
@@ -573,7 +581,7 @@ the archive, and it says so, `"nothing":"folder"`, once a path was asked (`tar t
 digest and the sum of its own bytes; it can be removed at any time, and is made again when a
 file is next asked for. A page that answers `429`
 `{"error":"files.busy"}` is of an archive that cannot be unpacked now: too much was unpacked
-within the last ten minutes for the limit (`ATOM_GATEWAY_UNPACKED_LIMIT`), or two archives are
+within the last ten minutes for the limit (`AVIOOS_GATEWAY_UNPACKED_LIMIT`), or two archives are
 being unpacked; `Retry-After` says when to ask again.
 
 What is under `gateway` is public unless a grant list says otherwise. An address
@@ -897,8 +905,11 @@ up and its store does not answer.
 | `src/server/oidc.ts` | OpenID Connect as Atom speaks it to a provider: its discovery and keys, the code with PKCE, and its ID token, checked (A23, A26) |
 | `src/server/throttle.ts` | how often and how many at once a sign-in is tried (A14, A15) |
 | `src/server/secrets.ts` | tokens, digests, what the key makes of a password, a session's guard and a browser's mark, and sealing (A36) |
-| `src/server/start.ts` | the order of a start, and the seed (A52) |
-| `src/server/main.ts` | `bun run start` |
+| `src/server/keychain.ts` | macOS login keychain storage via `/usr/bin/security -i` stdin (DI3) |
+| `src/server/logs.ts` | daily rotated log files (`YYYY-MM-DD.log`, 0600 inside 0700, 7 kept, DI5) |
+| `src/server/start.ts` | the order of a start, Unix socket probe, and the seed (A52, DI8) |
+| `src/server/main.ts` | thin entrypoint delegating to `src/cli/serve.ts` |
+| `src/cli/` | the `avioos` CLI (`main.ts`, `serve.ts`, `dispatch.ts`, `profiles.ts`, `client.ts`, `login.ts`, `service.ts`, `prompt.ts`, `paths.ts`, `errors.ts`, `version.ts`; `bun run start` runs `src/cli/main.ts serve`, DI1 to DI5, DI8) |
 
 In `signin/` and `yours/`, each request is a function of its own, named for what it does
 (`signInWithPassword`, `endOneSession`, `addPasskey`, `whoAsks`), made of the gate it works

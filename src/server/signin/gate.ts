@@ -89,10 +89,10 @@ export interface Challenge {
   session?: string;
 }
 
-/** A10: `__Host-atom-session` over TLS; on this machine over http, one name for each port. */
+/** A10, DI2: `__Host-avioos-session` over TLS; on this machine over http, one name for each port. */
 export function cookieNameOf(origin: string): string {
   const url = new URL(origin);
-  return url.protocol === "https:" ? "__Host-atom-session" : `atom-session-${url.port || "80"}`;
+  return url.protocol === "https:" ? "__Host-avioos-session" : `avioos-session-${url.port || "80"}`;
 }
 
 export function gateOf(kernel: Kernel, key: Buffer, origin: string, plainHttp = false): Gate {

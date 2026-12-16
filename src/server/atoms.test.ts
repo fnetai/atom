@@ -52,7 +52,7 @@ function grant(atom_id: Id, user: Id, role_id: Id): void {
 
 beforeAll(async () => {
   let guestId: Id;
-  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log, {
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
     askedBy: req => {
       const as = req.headers.get("x-test-as");
       return as === null ? { user: guestId, how: "guest" } : { user: as, how: "token" };

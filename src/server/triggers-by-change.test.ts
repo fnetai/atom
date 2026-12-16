@@ -95,8 +95,8 @@ async function ask(on: Server, method: string, path: string, more: { as?: Id; bo
 /** A server whose record of changes is followed by hand, with a version published and let run, and two folders. */
 async function served(files: string | null = null, publishes = true, more: { changesKept?: number; settings?: Record<string, string> } = {}): Promise<Server> {
   let kernel!: Kernel;
-  const where = files === null ? {} : { ATOM_STORE: join(files, "atom.db"), ATOM_KEY_FILE: join(files, "atom.key"), ATOM_FILES: join(files, "files") };
-  const atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_FLOW_SECONDS: "5", ...where, ...more.settings }), log, {
+  const where = files === null ? {} : { AVIOOS_STORE: join(files, "atom.db"), AVIOOS_KEY_FILE: join(files, "atom.key"), AVIOOS_FILES: join(files, "files") };
+  const atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FLOW_SECONDS: "5", ...where, ...more.settings }), log, {
     askedBy: tested(() => kernel),
     askedOnHost: tested(() => kernel),
     flows: { now, readyMs: 1500 },
@@ -819,7 +819,7 @@ describe("triggers by a change: a firing (TR19 to TR22)", () => {
   });
 
   test("TR19 TR20 the record of a trigger whose firing is on its way is not written on for what was read without a match, of whichever writing the firing is", async () => {
-    const one = await served(null, true, { changesKept: 60, settings: { ATOM_FLOW_SECONDS: "10" } });
+    const one = await served(null, true, { changesKept: 60, settings: { AVIOOS_FLOW_SECONDS: "10" } });
     try {
       const to = notes();
       const waits = { flow: "wait", params: { to, ms: 900 } };
@@ -952,7 +952,7 @@ describe("triggers by a change: what is kept, asked, and what bounds it (TR23, T
   });
 
   test("TR24 F11 firings by a change take eight of the sixteen places of a process at most: at a look the ninth trigger of a file waits, and a ninth firing is busy", async () => {
-    const one = await served(null, true, { settings: { ATOM_FLOW_SECONDS: "10" } });
+    const one = await served(null, true, { settings: { AVIOOS_FLOW_SECONDS: "10" } });
     try {
       // eight, by its number: half of the sixteen places a process has (F11)
       expect(BY_CHANGE_AT_ONCE).toBe(8);

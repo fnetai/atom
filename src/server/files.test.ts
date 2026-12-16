@@ -100,7 +100,7 @@ const waitingOf = (user: string): { digest: string; for: string; until: number }
 const archiveOf = (digest: string) => kernel.child(kernel.byUrn("archives")!.id, digest);
 
 beforeAll(async () => {
-  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log, { askedBy });
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy });
   kernel = atom.kernel;
   clock = Date.now();
   atom.archives.now = () => clock;
@@ -470,7 +470,7 @@ describe("server: the files of a version", () => {
 
   test("G21 archives are kept beside the store, by their digest, for their owner alone; an upload is refused when the disk runs short", async () => {
     const folder = mkdtempSync(join(tmpdir(), "atom-files-"));
-    const settings = () => readSettings({ ATOM_STORE: join(folder, "atom.db"), ATOM_KEY_FILE: join(folder, "atom.key"), ATOM_PORT: "0" });
+    const settings = () => readSettings({ AVIOOS_STORE: join(folder, "atom.db"), AVIOOS_KEY_FILE: join(folder, "atom.key"), AVIOOS_PORT: "0" });
     let disk = await start(settings(), log, { askedBy });
     try {
       // The folder is the store's name with `.files`, made at the start, for its owner alone.
@@ -576,10 +576,10 @@ describe("server: the files of a version", () => {
       chmodSync(files, 0o700);
       // Nor on what is no folder.
       writeFileSync(join(folder, "a-file"), "");
-      const onFile = await start(readSettings({ ATOM_STORE: join(folder, "atom.db"), ATOM_KEY_FILE: join(folder, "atom.key"), ATOM_PORT: "0", ATOM_FILES: join(folder, "a-file") }), log, { askedBy }).then(started => started.stop().then(() => "started"), error => (error instanceof AtomError ? error.code : String(error)));
+      const onFile = await start(readSettings({ AVIOOS_STORE: join(folder, "atom.db"), AVIOOS_KEY_FILE: join(folder, "atom.key"), AVIOOS_PORT: "0", AVIOOS_FILES: join(folder, "a-file") }), log, { askedBy }).then(started => started.stop().then(() => "started"), error => (error instanceof AtomError ? error.code : String(error)));
       expect(onFile).toBe("settings.invalid");
       mkdirSync(join(folder, "elsewhere"), { mode: 0o700 });
-      disk = await start(readSettings({ ATOM_STORE: join(folder, "atom.db"), ATOM_KEY_FILE: join(folder, "atom.key"), ATOM_PORT: "0", ATOM_FILES: join(folder, "elsewhere") }), log, { askedBy });
+      disk = await start(readSettings({ AVIOOS_STORE: join(folder, "atom.db"), AVIOOS_KEY_FILE: join(folder, "atom.key"), AVIOOS_PORT: "0", AVIOOS_FILES: join(folder, "elsewhere") }), log, { askedBy });
       // The folder the start settings name is the one that is asked: the archive this store names is not in it.
       expect((await fetched("@disk/pkg", "1.0.0", "diskRoot", undefined, disk)).body).toEqual({ error: "server.failed" });
     } finally {

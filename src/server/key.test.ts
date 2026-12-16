@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { AtomError } from "../../contract/model";
 import { Kernel } from "../kernel/kernel";
 import { fingerprintOf, keyOfStore, replacing } from "./key";
+import { KEYCHAIN_SERVICE, macKeychain, memoryKeychain, SECURITY_DUPLICATE, SECURITY_NOT_FOUND } from "./keychain";
 import { readSettings, type StartSettings } from "./settings";
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { asModel } from "../kernel/kernel";
@@ -19,7 +20,7 @@ let stores = 0;
 /** A store of its own in the folder, with its key file in a config folder of its own. */
 function place(env: Record<string, string> = {}): StartSettings {
   stores++;
-  return readSettings({ ATOM_STORE: join(folder, `store-${stores}.db`), XDG_CONFIG_HOME: join(folder, `config-${stores}`), ...env });
+  return readSettings({ AVIOOS_STORE: join(folder, `store-${stores}.db`), XDG_CONFIG_HOME: join(folder, `config-${stores}`), ...env });
 }
 
 async function seeded(settings: StartSettings): Promise<Kernel> {
@@ -63,9 +64,9 @@ describe("server: the key of the installation", () => {
     kernel.close();
   });
 
-  test("A37 a key from ATOM_KEY, and a store in memory has its key in memory only", async () => {
+  test("A37 a key from AVIOOS_KEY, and a store in memory has its key in memory only", async () => {
     const key = "0f".repeat(32);
-    const settings = place({ ATOM_KEY: key });
+    const settings = place({ AVIOOS_KEY: key });
     const kernel = await seeded(settings);
     const had = keyOfStore(kernel, settings);
     expect(had.from).toBe("environment");
@@ -73,7 +74,7 @@ describe("server: the key of the installation", () => {
     expect(existsSync(settings.keyFile!)).toBe(false);
     kernel.close();
 
-    const memory = readSettings({ ATOM_STORE: ":memory:" });
+    const memory = readSettings({ AVIOOS_STORE: ":memory:" });
     const inMemory = Kernel.open(":memory:");
     expect(keyOfStore(inMemory, memory).from).toBe("memory");
     expect(inMemory.keyFingerprint()).not.toBeNull();
@@ -96,7 +97,7 @@ describe("server: the key of the installation", () => {
   });
 
   test("A45 a store without a fingerprint gets the one of the key found; one that holds a way to sign in and no key found is refused", async () => {
-    const found = place({ ATOM_KEY: "22".repeat(32) });
+    const found = place({ AVIOOS_KEY: "22".repeat(32) });
     const withWay = await seeded(found);
     addWay(withWay, "atom.user.password", "a-password");
     const had = keyOfStore(withWay, found);
@@ -105,7 +106,7 @@ describe("server: the key of the installation", () => {
     withWay.close();
 
     // Said `none`, left behind from another store, it replaces nothing where a key is found.
-    const leftOver = place({ ATOM_KEY: "23".repeat(32), ATOM_KEY_REPLACED: "none" });
+    const leftOver = place({ AVIOOS_KEY: "23".repeat(32), AVIOOS_KEY_REPLACED: "none" });
     const keyed = await seeded(leftOver);
     const kept = addWay(keyed, "atom.user.password", "a-password");
     expect(keyOfStore(keyed, leftOver).forgotten).toBe(0);
@@ -172,7 +173,7 @@ describe("server: the key of the installation", () => {
     rmSync(settings.keyFile!);
 
     const refusal = refusedBy(() => keyOfStore(kernel, settings));
-    expect(refusal.message).toContain(`ATOM_KEY_REPLACED=${replacing(kernel.keyFingerprint())}`);
+    expect(refusal.message).toContain(`AVIOOS_KEY_REPLACED=${replacing(kernel.keyFingerprint())}`);
     expect(existsSync(settings.keyFile!)).toBe(false);
 
     const had = keyOfStore(kernel, { ...settings, keyReplaced: replacing(kernel.keyFingerprint()) });
@@ -205,10 +206,68 @@ describe("server: the key of the installation", () => {
     kernel.close();
 
     // Not a key also where any key would have been taken: a store without a fingerprint.
-    const fresh = place({ ATOM_KEY: "ab".repeat(31) + "zz" });
+    const fresh = place({ AVIOOS_KEY: "ab".repeat(31) + "zz" });
     const unkeyed = await seeded(fresh);
     expect(refusedBy(() => keyOfStore(unkeyed, fresh)).code).toBe("store.key");
     expect(unkeyed.keyFingerprint()).toBeNull();
     unkeyed.close();
+  });
+
+  test("DI3 macOS keychain backend passes key strictly over stdin to security -i, handles exit 44/45, and integrates with keyOfStore", async () => {
+    const calls: Array<{ args: string[]; stdin?: string }> = [];
+    const items = new Map<string, string>();
+    const kc = macKeychain((args, stdin) => {
+      calls.push({ args, stdin });
+      if (args[0] === "-i" && stdin) {
+        const match = /^add-generic-password -s (\S+) -a (\S+) -w ([0-9a-fA-F]{64})\n$/.exec(stdin);
+        if (!match) return { exitCode: 1, stdout: "", stderr: "bad stdin" };
+        const [, svc, acct, hex] = match;
+        expect(svc).toBe(KEYCHAIN_SERVICE);
+        if (items.has(acct!)) return { exitCode: SECURITY_DUPLICATE, stdout: "", stderr: "dup" };
+        items.set(acct!, hex!);
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+      if (args[0] === "find-generic-password") {
+        const acct = args[args.indexOf("-a") + 1]!;
+        const val = items.get(acct);
+        if (val === undefined) return { exitCode: SECURITY_NOT_FOUND, stdout: "", stderr: "not found" };
+        return { exitCode: 0, stdout: `${val}\n`, stderr: "" };
+      }
+      if (args[0] === "delete-generic-password") {
+        const acct = args[args.indexOf("-a") + 1]!;
+        if (!items.delete(acct)) return { exitCode: SECURITY_NOT_FOUND, stdout: "", stderr: "not found" };
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+      return { exitCode: 1, stdout: "", stderr: "unexpected" };
+    });
+
+    const settings = readSettings({ AVIOOS_STORE: join(folder, "kc-store.db"), AVIOOS_KEY_FILE: "keychain:work" }, { platform: "darwin" });
+    const kernel = await seeded(settings);
+    try {
+      const made = keyOfStore(kernel, settings, kc);
+      expect(made.from).toBe("made");
+      const hex = made.key.toString("hex");
+      // DI3: secret key NEVER appeared in any command argv!
+      for (const call of calls) {
+        expect(call.args.join(" ")).not.toContain(hex);
+      }
+      expect(calls.some(c => c.args[0] === "-i" && c.stdin?.includes(hex))).toBe(true);
+
+      const again = keyOfStore(kernel, settings, kc);
+      expect(again.from).toBe("keychain");
+      expect(again.key.equals(made.key)).toBe(true);
+
+      expect(kc.add("work", hex)).toBe(false);
+      expect(kc.remove("work")).toBe(true);
+      expect(kc.remove("work")).toBe(false);
+      expect(kc.get("work")).toBeNull();
+    } finally {
+      kernel.close();
+    }
+
+    const mem = memoryKeychain();
+    expect(mem.get("default")).toBeNull();
+    expect(mem.add("default", "ab".repeat(32))).toBe(true);
+    expect(mem.get("default")).toBe("ab".repeat(32));
   });
 });

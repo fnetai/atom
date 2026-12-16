@@ -122,10 +122,10 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11)", () => {
   beforeAll(async () => {
     atom = await start(
       readSettings({
-        ATOM_STORE: ":memory:",
-        ATOM_PORT: "0",
-        ATOM_GATEWAY_HOSTS: HOST,
-        ATOM_FLOW_SECONDS: "5",
+        AVIOOS_STORE: ":memory:",
+        AVIOOS_PORT: "0",
+        AVIOOS_GATEWAY_HOSTS: HOST,
+        AVIOOS_FLOW_SECONDS: "5",
       }),
       log,
     );

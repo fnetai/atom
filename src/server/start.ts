@@ -8,6 +8,7 @@ import { Kernel } from "../kernel/kernel";
 import { FORMAT, PLAN } from "../kernel/store";
 import { loadSeedFresh, upgradeSeed } from "./seed/upgrade";
 import { keyOfStore, type KeyFrom } from "./key";
+import type { KeychainStore } from "./keychain";
 import type { Asker } from "./asker";
 import { cookieNameOf, gateOf, guarded, type Gate } from "./signin/gate";
 import { signInRoutes } from "./signin/routes";
@@ -20,7 +21,7 @@ import { tidy } from "./registry/files/waiting";
 import { registryRoutes } from "./registry/routes";
 import { atomRoutes } from "./atoms";
 import { changeRoutes } from "./changes";
-import { serve, type Log, type Routes, type ServeOptions, type Serving } from "./serve";
+import { prepareSocket, serve, type Log, type Routes, type ServeOptions, type Serving } from "./serve";
 import { ownNames, type StartSettings } from "./settings";
 import { namesOf } from "./gateway/names";
 import type { Gateway } from "./gateway/written";
@@ -104,12 +105,16 @@ export interface StartOptions extends Omit<ServeOptions, "watch"> {
   watch?: { lookMs?: number; batchMs?: number; activityThrottleMs?: number; guardMs?: number; stallMs?: number; maxConnsPerUser?: number; maxConnsTotal?: number };
   /** For tests: a seed snapshot in place of `seed/system.yaml` (SU1 to SU9). */
   seed?: Snapshot;
+  /** For tests: injectable keychain backend so tests never touch the host's login keychain (DI3). */
+  keychain?: KeychainStore;
 }
 
 /** TR10: the longest a firing may take on any Atom of the store: unpacking and loading its file, and the longest run the settings let (F6, F10, F14). */
 const LONGEST_FIRING_MS = READY_MS + FLOW_SECONDS_AT_MOST * 1000 + 15_000;
 
 export async function start(settings: StartSettings, log: Log, options: StartOptions = {}): Promise<Started> {
+  // DI8: probe and clean any stale Unix socket before opening the store; an active socket stops start immediately.
+  if (settings.socket !== null) await prepareSocket(settings.socket);
   // SC12: the secret folders are kept out of the index of names: no search answers them, nor spends anything on them.
   const kernel = Kernel.open(settings.store, { unindexed: SECRET_FOLDERS, ...(options.changesKept === undefined ? {} : { plan: { ...PLAN, kept: options.changesKept } }) });
   try {
@@ -120,8 +125,8 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     // gets the seed whole and its revision in one transaction.
     loadSeedFresh(kernel, seed, log);
 
-    const key = keyOfStore(kernel, settings);
-    if (key.from === "made") log.info(`a key was made for this store: ${settings.keyFile}`);
+    const key = keyOfStore(kernel, settings, options.keychain);
+    if (key.from === "made") log.info(`a key was made for this store: ${settings.keychain !== null ? `keychain:${settings.keychain}` : settings.keyFile}`);
     if (key.from === "memory") log.info("the store is in memory, and so is its key");
     if (key.forgotten > 0) log.info(`the key was replaced: ${key.forgotten} passwords, second steps, provider secrets and vault versions are gone`);
 

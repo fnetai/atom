@@ -55,7 +55,7 @@ const versionOf = (scope: string, name: string, version: string) => kernel.child
 
 beforeAll(async () => {
   let guestId: Id;
-  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log, {
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
     askedBy: req => {
       const as = req.headers.get("x-test-as");
       if (as === null) return { user: guestId, how: "guest" };

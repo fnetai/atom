@@ -56,7 +56,7 @@ const as = (user: Id) => ({ as: user, session: `session-of-${user}` });
 const names = async (q: string, who: Id = alice) => (await ask({ q }, as(who))).body.atoms.map((found: { name: string }) => found.name);
 
 beforeAll(async () => {
-  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log, { askedBy: tested, flows: { now: () => clockMs } });
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested, flows: { now: () => clockMs } });
   kernel = atom.kernel;
   root = kernel.byUrn("user/root")!.id;
   alice = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: "alice@atom.test", type: "atom.user" } }).id;
@@ -314,7 +314,7 @@ describe("an index made wrong answers no secret (SC10)", () => {
     const folder = mkdtempSync(join(tmpdir(), "atom-search-"));
     try {
       const file = join(folder, "atom.db");
-      const other = await start(readSettings({ ATOM_STORE: file, ATOM_PORT: "0", ATOM_KEY_FILE: join(folder, "atom.key") }), log, { askedBy: tested });
+      const other = await start(readSettings({ AVIOOS_STORE: file, AVIOOS_PORT: "0", AVIOOS_KEY_FILE: join(folder, "atom.key") }), log, { askedBy: tested });
       try {
         const k = other.kernel;
         const session = k.create({ parent_id: k.byUrn("sessions")!.id, doc: { name: "a1b2c3d4e5f60718", type: "atom" } });

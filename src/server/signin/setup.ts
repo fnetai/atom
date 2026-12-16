@@ -50,7 +50,7 @@ function staysOf(kernel: Kernel, user: Id): { tokens: { id: Id; name: unknown; m
 }
 
 /**
- * A55: what `ATOM_RECOVER` says of the administrator it names, past its name: the first 16 hex
+ * A55, DI2: what `AVIOOS_RECOVER` says of the administrator it names, past its name: the first 16 hex
  * digits of a digest of how it signs in now, so that the value is good for that state alone,
  * and one left behind after it was taken gives nothing.
  */
@@ -78,11 +78,11 @@ export function setupCodeFor(gate: Gate, store: string, log: Log, terminal = Boo
     const administrator = user !== null && gate.kernel.reading(() => administrators(gate.kernel)).includes(user.id);
     const stamp = administrator ? gate.kernel.reading(() => recoveryStamp(gate.kernel, user!.id)) : null;
     if (said === null) {
-      if (stamp === null) throw new AtomError("settings.invalid", "ATOM_RECOVER names no administrator");
-      throw new AtomError("settings.invalid", `ATOM_RECOVER is said with how ${name} signs in now: start once with ATOM_RECOVER=${name}:${stamp}`);
+      if (stamp === null) throw new AtomError("settings.invalid", "AVIOOS_RECOVER names no administrator");
+      throw new AtomError("settings.invalid", `AVIOOS_RECOVER is said with how ${name} signs in now: start once with AVIOOS_RECOVER=${name}:${stamp}`);
     }
     // One left behind, or said for a state that is no longer, gives nothing, and stops nothing.
-    if (stamp === null || !same(said, stamp)) log.info("ATOM_RECOVER is said for what the store no longer has: nothing is given");
+    if (stamp === null || !same(said, stamp)) log.info("AVIOOS_RECOVER is said for what the store no longer has: nothing is given");
     else recovering = user;
   }
   const file = store === ":memory:" ? null : `${store}.setup`;

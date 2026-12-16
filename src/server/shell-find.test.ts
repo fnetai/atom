@@ -64,7 +64,7 @@ const key = (k: string, opts: { metaKey?: boolean; ctrlKey?: boolean; shiftKey?:
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log, { askedBy: tested, askedOnHost: tested });
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested, askedOnHost: tested });
   origin = `http://localhost:${atom.port}`;
   const kernel = atom.kernel;
   const rootId = kernel.byUrn("user/root")!.id;

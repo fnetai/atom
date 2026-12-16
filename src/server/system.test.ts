@@ -30,12 +30,12 @@ describe("the systems Atom runs on (A56)", () => {
     writeFileSync(preload, 'import os from "node:os";\nObject.defineProperty(process, "platform", { value: "darwin" });\nos.release = () => "23.6.0";\n');
     const store = join(folder, "never.sqlite");
     const ran = Bun.spawnSync([process.execPath, "--preload", preload, join(import.meta.dir, "main.ts")], {
-      env: { PATH: process.env.PATH ?? "", ATOM_STORE: store, ATOM_PORT: "0" },
+      env: { PATH: process.env.PATH ?? "", AVIOOS_STORE: store, AVIOOS_PORT: "0" },
       stdout: "pipe",
       stderr: "pipe",
     });
     expect(ran.exitCode).toBe(1);
-    expect(ran.stderr.toString().trim()).toBe("atom: system.unsupported: Atom runs on macOS 15 (Sequoia) or later; this is Darwin 23.6.0");
+    expect(ran.stderr.toString().trim()).toBe("avioos: system.unsupported: Atom runs on macOS 15 (Sequoia) or later; this is Darwin 23.6.0");
     expect(ran.stdout.toString()).toBe("");
     expect(Bun.file(store).size).toBe(0);
   });

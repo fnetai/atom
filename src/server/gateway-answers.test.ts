@@ -87,7 +87,7 @@ function listed(on: Atom | Id, ...grants: [Id, string, ("user" | "group")?][]): 
 }
 
 beforeAll(async () => {
-  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log, { askedBy: tested(() => kernel), askedOnHost: tested(() => kernel) });
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested(() => kernel), askedOnHost: tested(() => kernel) });
   kernel = atom.kernel;
   gateway = kernel.byUrn("gateway")!;
   users.root = kernel.byUrn("user/root")!.id;
@@ -139,7 +139,7 @@ describe("server: the gateway answers", () => {
   });
 
   test("GW3, W13 under a host no other origin is answered about, though the settings name it", async () => {
-    const other = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_ORIGINS: "https://app.example.com" }), log);
+    const other = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_ORIGINS: "https://app.example.com" }), log);
     try {
       const k = other.kernel;
       k.create({ parent_id: k.byUrn("gateway")!.id, doc: { name: "w13.localhost", type: "gateway.host", serves: to("/served") } }, k.byUrn("user/root")!.id);
@@ -166,7 +166,7 @@ describe("server: the gateway answers", () => {
   });
 
   test("GW2, GW3 a name of Atom's own is never the gateway's, on any port, whatever the store holds", async () => {
-    const other = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_HOSTS: "atom.example.com:8443", ATOM_ORIGINS: "https://app.example.com", ATOM_GATEWAY_HOSTS: "*.example.com" }), log);
+    const other = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_HOSTS: "atom.example.com:8443", AVIOOS_ORIGINS: "https://app.example.com", AVIOOS_GATEWAY_HOSTS: "*.example.com" }), log);
     try {
       const k = other.kernel;
       const root = k.byUrn("user/root")!.id;
@@ -187,7 +187,7 @@ describe("server: the gateway answers", () => {
 
   test("GW3, GW7 on a host a request is asked by its token or by the guest, and its cookie is not read", async () => {
     // Atom as it asks by itself: a real token and a real session.
-    const real = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log);
+    const real = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log);
     try {
       const k = real.kernel;
       const root = k.byUrn("user/root")!.id;
@@ -479,7 +479,7 @@ describe("server: the gateway answers", () => {
     // The Host, then where it comes from, then who asks, then the address.
     const forwarded = { "x-forwarded-for": "203.0.113.9" };
     expect((await ask("gw15.example.com", "/", { headers: forwarded })).status).toBe(421);
-    const real = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log);
+    const real = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log);
     try {
       const unknown = { authorization: "Bearer atom_nothing" };
       expect((await ask("nobody.localhost", "/", { on: real, headers: { ...forwarded, ...unknown } })).body).toEqual({ error: "request.forwarded" });

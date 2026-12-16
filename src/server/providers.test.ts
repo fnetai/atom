@@ -170,8 +170,8 @@ async function ask(method: string, path: string, options: { body?: unknown; sess
 }
 
 const first = (cookies: string[], name: string) => cookies.find(cookie => cookie.startsWith(`${name}=`))?.split(";")[0];
-const sessionCookie = () => `atom-session-${atom.port}`;
-const providerCookie = () => `atom-provider-${atom.port}`;
+const sessionCookie = () => `avioos-session-${atom.port}`;
+const providerCookie = () => `avioos-provider-${atom.port}`;
 
 async function signIn(name: string, password = PASSWORD): Promise<Session> {
   const answer = await ask("POST", "/api/v1/sign-in/password", { body: { name, password } });
@@ -219,7 +219,7 @@ function setWays(ways: Record<string, boolean>): () => void {
 
 beforeAll(async () => {
   provider = await new Provider().ready();
-  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_FRONT: "127.0.0.1" }), log);
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), log);
   kernel = atom.kernel;
   const code = lines.findLast(line => line.startsWith("the setup code: "))!.slice("the setup code: ".length);
   const setup = await ask("POST", "/api/v1/setup", { body: { code, name: "admin@atom.test", password: ADMIN_PASSWORD } });
@@ -453,7 +453,7 @@ describe("server: OpenID providers", () => {
     expect(signed.location).toBe(`${atom.origin}/`);
     expect(signed.cookies.find(c => c.startsWith(providerCookie()))).toContain("Max-Age=0");
     // A16: the browser is marked too.
-    expect(signed.cookies.some(c => c.startsWith(`atom-known-${atom.port}=`))).toBe(true);
+    expect(signed.cookies.some(c => c.startsWith(`avioos-known-${atom.port}=`))).toBe(true);
     const made = await sessionOf(signed);
     const me = await ask("GET", "/api/v1/me", { session: made });
     expect(me.body.user).toEqual({ id: ids["linked@atom.test"], name: "linked@atom.test" });
@@ -840,8 +840,8 @@ describe("server: OpenID providers", () => {
 describe("server: OpenID providers, what the rules say of them", () => {
   test("A44 providers are off in the seed; A10 A23 the provider's cookie is named as the session's", () => {
     expect(seededWays).toEqual({ password: true, passkey: true, totp: true, provider: false });
-    expect(providerCookieOf({ cookie: "__Host-atom-session" })).toBe("__Host-atom-provider");
-    expect(providerCookieOf({ cookie: "atom-session-4280" })).toBe("atom-provider-4280");
+    expect(providerCookieOf({ cookie: "__Host-avioos-session" })).toBe("__Host-avioos-provider");
+    expect(providerCookieOf({ cookie: "avioos-session-4280" })).toBe("avioos-provider-4280");
   });
 
   test("A42 where a provider sends the browser back is Atom's origin, whatever Host the request said", async () => {

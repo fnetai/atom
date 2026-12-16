@@ -2,13 +2,14 @@
 // from its environment or from a file of its owner; never from the store, and no request
 // changes them. See .justai/expert/how-do-i-start-atom.md for each of them.
 
-import { closeSync, fstatSync, openSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isIP } from "node:net";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { AtomError } from "../../contract/model";
 import { isPattern, withoutPort } from "./gateway/names";
+import { PROFILE_NAME_RE } from "./keychain";
 
 /** Where Atom listens when nothing else is said. */
 export const DEFAULT_PORT = 4280;
@@ -29,8 +30,10 @@ export interface StartSettings {
   hosts: string[];
   /** A40: the certificate and its key, as files. */
   tls: { cert: string; key: string } | null;
-  /** A37: where the key of the installation is kept; null for a store in memory. */
+  /** A37: where the key of the installation is kept; null for a store in memory or macOS keychain. */
   keyFile: string | null;
+  /** DI3: macOS login keychain account (`avioos` service) when `key_file` is `keychain:<profile>`; null otherwise. */
+  keychain: string | null;
   /** A37: the key given in the environment, as 64 hex digits; taken out of the environment once read. */
   key: string | null;
   /**
@@ -69,6 +72,14 @@ export interface StartSettings {
   runs: number;
   /** RN13: how many days a run lives at most. */
   runDays: number;
+  /** DI8: Unix domain socket path for local CLI access; null when unset. */
+  socket: string | null;
+  /** DI5: directory for daily rotated logs (`YYYY-MM-DD.log`, 7 kept); null when unset. */
+  logs: string | null;
+  /** DI9, DI12: whether daily installation update checks are enabled (`AVIOOS_UPDATES`). */
+  updates: boolean;
+  /** DI12: whether `AVIOOS_KEY` in the environment is accepted (`AVIOOS_KEY_IN_ENVIRONMENT`). */
+  keyInEnvironment: boolean;
 }
 
 /** G19, G18, G21: what the archives are held to when nothing is said, in mebibytes. */
@@ -90,51 +101,131 @@ const MIB = 1024 * 1024;
 type Environment = Record<string, string | undefined>;
 
 /** What the file of settings may name, and how. The key itself and a replaced key are not kept in a file (A47). */
-const IN_FILE = ["store", "port", "listen", "hosts", "cert", "cert_key", "key_file", "plain_http", "front", "origin", "origins", "files", "files_limit", "files_unpacked_limit", "files_free", "gateway_hosts", "gateway_unpacked_limit", "flows", "flow_seconds", "runs", "run_days"] as const;
+const IN_FILE = [
+  "store",
+  "port",
+  "listen",
+  "hosts",
+  "cert",
+  "cert_key",
+  "key_file",
+  "plain_http",
+  "front",
+  "origin",
+  "origins",
+  "files",
+  "files_limit",
+  "files_unpacked_limit",
+  "files_free",
+  "gateway_hosts",
+  "gateway_unpacked_limit",
+  "flows",
+  "flow_seconds",
+  "runs",
+  "run_days",
+  "socket",
+  "logs",
+  "updates",
+  "key_in_environment",
+] as const;
 type InFile = (typeof IN_FILE)[number];
 
-/** The environment's name for each setting a file may hold too. */
+/** The environment's name for each setting a file may hold too (DI2). */
 const IN_ENVIRONMENT: Record<InFile, string> = {
-  store: "ATOM_STORE",
-  port: "ATOM_PORT",
-  listen: "ATOM_LISTEN",
-  hosts: "ATOM_HOSTS",
-  cert: "ATOM_CERT",
-  cert_key: "ATOM_CERT_KEY",
-  key_file: "ATOM_KEY_FILE",
-  plain_http: "ATOM_PLAIN_HTTP",
-  front: "ATOM_FRONT",
-  origin: "ATOM_ORIGIN",
-  origins: "ATOM_ORIGINS",
-  files: "ATOM_FILES",
-  files_limit: "ATOM_FILES_LIMIT",
-  files_unpacked_limit: "ATOM_FILES_UNPACKED_LIMIT",
-  files_free: "ATOM_FILES_FREE",
-  gateway_hosts: "ATOM_GATEWAY_HOSTS",
-  gateway_unpacked_limit: "ATOM_GATEWAY_UNPACKED_LIMIT",
-  flows: "ATOM_FLOWS",
-  flow_seconds: "ATOM_FLOW_SECONDS",
-  runs: "ATOM_RUNS",
-  run_days: "ATOM_RUN_DAYS",
+  store: "AVIOOS_STORE",
+  port: "AVIOOS_PORT",
+  listen: "AVIOOS_LISTEN",
+  hosts: "AVIOOS_HOSTS",
+  cert: "AVIOOS_CERT",
+  cert_key: "AVIOOS_CERT_KEY",
+  key_file: "AVIOOS_KEY_FILE",
+  plain_http: "AVIOOS_PLAIN_HTTP",
+  front: "AVIOOS_FRONT",
+  origin: "AVIOOS_ORIGIN",
+  origins: "AVIOOS_ORIGINS",
+  files: "AVIOOS_FILES",
+  files_limit: "AVIOOS_FILES_LIMIT",
+  files_unpacked_limit: "AVIOOS_FILES_UNPACKED_LIMIT",
+  files_free: "AVIOOS_FILES_FREE",
+  gateway_hosts: "AVIOOS_GATEWAY_HOSTS",
+  gateway_unpacked_limit: "AVIOOS_GATEWAY_UNPACKED_LIMIT",
+  flows: "AVIOOS_FLOWS",
+  flow_seconds: "AVIOOS_FLOW_SECONDS",
+  runs: "AVIOOS_RUNS",
+  run_days: "AVIOOS_RUN_DAYS",
+  socket: "AVIOOS_SOCKET",
+  logs: "AVIOOS_LOGS",
+  updates: "AVIOOS_UPDATES",
+  key_in_environment: "AVIOOS_KEY_IN_ENVIRONMENT",
 };
 
 /**
- * A47. Reads the start settings from `env` and from the file `ATOM_SETTINGS` names; what
- * the environment says wins. `ATOM_KEY` is taken out of `env` once it is read (A37). A
- * setting that cannot be is `settings.invalid`, with what was wrong.
+ * DI2: old `ATOM_*` setting names from A47, A37, A45, and A55. Any of these present in the
+ * environment stops Atom with `settings.invalid` naming each old name and its `AVIOOS_` replacement
+ * (never any value). Other `ATOM_*` names (oracle, contend, bench) are not looked at.
  */
-export function readSettings(env: Environment = process.env): StartSettings {
-  // A37: out of the environment Atom gives to what it starts. Bun.spawn without `env` still
+export const OLD_SETTINGS_ENV: Readonly<Record<string, string>> = {
+  ATOM_SETTINGS: "AVIOOS_SETTINGS",
+  ATOM_KEY: "AVIOOS_KEY",
+  ATOM_KEY_REPLACED: "AVIOOS_KEY_REPLACED",
+  ATOM_RECOVER: "AVIOOS_RECOVER",
+  ATOM_STORE: "AVIOOS_STORE",
+  ATOM_PORT: "AVIOOS_PORT",
+  ATOM_LISTEN: "AVIOOS_LISTEN",
+  ATOM_HOSTS: "AVIOOS_HOSTS",
+  ATOM_CERT: "AVIOOS_CERT",
+  ATOM_CERT_KEY: "AVIOOS_CERT_KEY",
+  ATOM_KEY_FILE: "AVIOOS_KEY_FILE",
+  ATOM_PLAIN_HTTP: "AVIOOS_PLAIN_HTTP",
+  ATOM_FRONT: "AVIOOS_FRONT",
+  ATOM_ORIGIN: "AVIOOS_ORIGIN",
+  ATOM_ORIGINS: "AVIOOS_ORIGINS",
+  ATOM_FILES: "AVIOOS_FILES",
+  ATOM_FILES_LIMIT: "AVIOOS_FILES_LIMIT",
+  ATOM_FILES_UNPACKED_LIMIT: "AVIOOS_FILES_UNPACKED_LIMIT",
+  ATOM_FILES_FREE: "AVIOOS_FILES_FREE",
+  ATOM_GATEWAY_HOSTS: "AVIOOS_GATEWAY_HOSTS",
+  ATOM_GATEWAY_UNPACKED_LIMIT: "AVIOOS_GATEWAY_UNPACKED_LIMIT",
+  ATOM_FLOWS: "AVIOOS_FLOWS",
+  ATOM_FLOW_SECONDS: "AVIOOS_FLOW_SECONDS",
+  ATOM_RUNS: "AVIOOS_RUNS",
+  ATOM_RUN_DAYS: "AVIOOS_RUN_DAYS",
+};
+
+/**
+ * A47, DI2. Reads the start settings from `env` and from the file `AVIOOS_SETTINGS` names; what
+ * the environment says wins. `AVIOOS_KEY` (and any old `ATOM_KEY`) is taken out of `env` once it
+ * is read (A37, DI2). A setting that cannot be is `settings.invalid`, with what was wrong.
+ */
+export function readSettings(env: Environment = process.env, options: { platform?: NodeJS.Platform } = {}): StartSettings {
+  // A37, DI2: out of the environment Atom gives to what it starts. Bun.spawn without `env` still
   // passes on the environment the process was started with, so everything Atom starts is
   // given its environment explicitly.
-  const key = env.ATOM_KEY;
+  const key = env.AVIOOS_KEY;
+  delete env.AVIOOS_KEY;
+  const hadOldKey = env.ATOM_KEY !== undefined;
   delete env.ATOM_KEY;
 
-  const file = env.ATOM_SETTINGS ? readFile(env.ATOM_SETTINGS) : {};
+  // DI2: refuse any old ATOM_ start setting by name alone, never its value.
+  const oldFound: string[] = [];
+  for (const [oldName, replacement] of Object.entries(OLD_SETTINGS_ENV)) {
+    const present = oldName === "ATOM_KEY" ? hadOldKey : env[oldName] !== undefined;
+    if (present) oldFound.push(`${oldName} (use ${replacement})`);
+  }
+  if (oldFound.length > 0) {
+    throw new AtomError("settings.invalid", `old settings are no longer read: ${oldFound.join(", ")}`);
+  }
+
+  const file = env.AVIOOS_SETTINGS ? readFile(env.AVIOOS_SETTINGS) : {};
   const said = (name: InFile): unknown => {
     const fromEnvironment = env[IN_ENVIRONMENT[name]];
     return fromEnvironment !== undefined && fromEnvironment !== "" ? fromEnvironment : file[name];
   };
+
+  const keyInEnvironment = yesOrNo(said("key_in_environment") ?? true, "key_in_environment");
+  if (!keyInEnvironment && key !== undefined && key !== "") {
+    throw invalid("AVIOOS_KEY", "is not allowed when key_in_environment (AVIOOS_KEY_IN_ENVIRONMENT) is no");
+  }
 
   const store = readStore(said("store"));
   const port = readPort(said("port"));
@@ -168,14 +259,28 @@ export function readSettings(env: Environment = process.env): StartSettings {
   const gatewayUnpackedLimit = mebibytes(said("gateway_unpacked_limit"), "gateway_unpacked_limit", Math.max(GATEWAY_UNPACKED_LIMIT_MIB, (4 * filesUnpackedLimit) / MIB), 1, 1_048_576);
   if (gatewayUnpackedLimit < 4 * filesUnpackedLimit) throw invalid("gateway_unpacked_limit", "is less than four times what one archive may unpack to (files_unpacked_limit)");
 
-  const keyReplaced = readReplaced(env.ATOM_KEY_REPLACED);
+  const keyReplaced = readReplaced(env.AVIOOS_KEY_REPLACED);
   // A55: said for one start, in the environment only, as a replaced key is (A47).
-  const recover = env.ATOM_RECOVER === undefined || env.ATOM_RECOVER.trim() === "" ? null : env.ATOM_RECOVER.trim();
+  const recover = env.AVIOOS_RECOVER === undefined || env.AVIOOS_RECOVER.trim() === "" ? null : env.AVIOOS_RECOVER.trim();
   const keyFileSaid = said("key_file");
-  const keyFile = keyFileSaid !== undefined ? readPath(keyFileSaid, "key_file") : store === ":memory:" ? null : defaultKeyFile(store, env);
+  const platform = options.platform ?? process.platform;
+  let keyFile: string | null;
+  let keychain: string | null = null;
+  if (keyFileSaid !== undefined) {
+    const parsedKey = readKeyLocation(keyFileSaid, platform);
+    keyFile = parsedKey.keyFile;
+    keychain = parsedKey.keychain;
+  } else {
+    keyFile = store === ":memory:" ? null : defaultKeyFile(store, env);
+  }
   // G21: beside the store, by its name; a store in memory keeps its archives in memory unless a folder is said.
   const filesSaid = said("files");
   const files = filesSaid !== undefined ? readPath(filesSaid, "files") : store === ":memory:" ? null : `${store}.files`;
+  const socketSaid = said("socket");
+  const socket = socketSaid === undefined ? null : readSocket(socketSaid, platform);
+  const logsSaid = said("logs");
+  const logs = logsSaid === undefined ? null : readLogsDir(logsSaid);
+  const updates = yesOrNo(said("updates") ?? true, "updates");
 
   return {
     store,
@@ -185,6 +290,7 @@ export function readSettings(env: Environment = process.env): StartSettings {
     hosts,
     tls,
     keyFile,
+    keychain,
     key: key === undefined || key === "" ? null : key,
     keyReplaced,
     recover,
@@ -202,6 +308,10 @@ export function readSettings(env: Environment = process.env): StartSettings {
     flowSeconds: whole(said("flow_seconds"), "flow_seconds", FLOW_SECONDS, 1, FLOW_SECONDS_AT_MOST),
     runs: whole(said("runs"), "runs", RUNS, 1, 100_000),
     runDays: whole(said("run_days"), "run_days", RUN_DAYS, 1, 365),
+    socket,
+    logs,
+    updates,
+    keyInEnvironment,
   };
 }
 
@@ -232,7 +342,8 @@ export function defaultKeyFile(store: string, env: Environment = process.env): s
   } catch (error) {
     throw invalid("store", `its folder ${dirname(store)} is not there`, error);
   }
-  const config = env.XDG_CONFIG_HOME ? env.XDG_CONFIG_HOME : join(env.HOME ? env.HOME : homedir(), ".config");
+  const xdgConfig = env.XDG_CONFIG_HOME;
+  const config = xdgConfig !== undefined && isAbsolute(xdgConfig) ? xdgConfig : join(env.HOME ? env.HOME : homedir(), ".config");
   const of = createHash("sha256").update(folder).digest("hex").slice(0, 16);
   return join(resolve(config), "atom", `${basename(store)}-${of}.key`);
 }
@@ -244,14 +355,14 @@ function readFile(path: string): Partial<Record<InFile, unknown>> {
   try {
     handle = openSync(path, "r");
     const stat = fstatSync(handle);
-    if (!stat.isFile()) throw invalid("ATOM_SETTINGS", `${path} is not a file`);
+    if (!stat.isFile()) throw invalid("AVIOOS_SETTINGS", `${path} is not a file`);
     // A47: a file of its owner. Who else can write it could decide how Atom is reached.
-    if (process.getuid && stat.uid !== process.getuid()) throw invalid("ATOM_SETTINGS", `${path} belongs to another user`);
-    if ((stat.mode & 0o022) !== 0) throw invalid("ATOM_SETTINGS", `${path} can be written by others than its owner`);
+    if (process.getuid && stat.uid !== process.getuid()) throw invalid("AVIOOS_SETTINGS", `${path} belongs to another user`);
+    if ((stat.mode & 0o022) !== 0) throw invalid("AVIOOS_SETTINGS", `${path} can be written by others than its owner`);
     text = readFileSync(handle, "utf8");
   } catch (error) {
     if (error instanceof AtomError) throw error;
-    throw invalid("ATOM_SETTINGS", `${path} cannot be read`, error);
+    throw invalid("AVIOOS_SETTINGS", `${path} cannot be read`, error);
   } finally {
     if (handle !== null) closeSync(handle);
   }
@@ -259,11 +370,11 @@ function readFile(path: string): Partial<Record<InFile, unknown>> {
   try {
     parsed = JSON.parse(text);
   } catch (error) {
-    throw invalid("ATOM_SETTINGS", `${path} is not JSON`, error);
+    throw invalid("AVIOOS_SETTINGS", `${path} is not JSON`, error);
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw invalid("ATOM_SETTINGS", `${path} is not a JSON object`);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw invalid("AVIOOS_SETTINGS", `${path} is not a JSON object`);
   for (const name of Object.keys(parsed)) {
-    if (!(IN_FILE as readonly string[]).includes(name)) throw invalid("ATOM_SETTINGS", `${path} names ${JSON.stringify(name)}, which is not a setting a file can hold`);
+    if (!(IN_FILE as readonly string[]).includes(name)) throw invalid("AVIOOS_SETTINGS", `${path} names ${JSON.stringify(name)}, which is not a setting a file can hold`);
   }
   return parsed as Partial<Record<InFile, unknown>>;
 }
@@ -277,6 +388,65 @@ function readStore(value: unknown): string {
 function readPath(value: unknown, name: string): string {
   if (typeof value !== "string" || value === "" || value.includes("\0")) throw invalid(name, "is not a path");
   return resolve(value);
+}
+
+/** DI3: key_file may name a file path or (on macOS) `keychain:<profile>`. */
+function readKeyLocation(value: unknown, platform: NodeJS.Platform): { keyFile: string | null; keychain: string | null } {
+  if (typeof value === "string" && value.startsWith("keychain:")) {
+    if (platform !== "darwin") throw invalid("key_file", "keychain storage is only available on macOS");
+    const account = value.slice("keychain:".length);
+    if (!PROFILE_NAME_RE.test(account)) throw invalid("key_file", `${JSON.stringify(value)} is not a valid keychain profile name`);
+    return { keyFile: null, keychain: account };
+  }
+  return { keyFile: readPath(value, "key_file"), keychain: null };
+}
+
+/** DI8: maximum UTF-8 byte length of a Unix socket path (`sun_path` minus NUL). */
+export function maxSocketPathBytes(platform: NodeJS.Platform = process.platform): number {
+  return platform === "darwin" ? 103 : 107;
+}
+
+/** DI8: socket path must lie in an existing folder writable by its owner alone, fit `sun_path`, and not point at a non-socket file. */
+function readSocket(value: unknown, platform: NodeJS.Platform): string {
+  const path = readPath(value, "socket");
+  const maxBytes = maxSocketPathBytes(platform);
+  if (Buffer.byteLength(path, "utf8") > maxBytes) {
+    throw invalid("socket", `${path} exceeds Unix socket path limit of ${maxBytes} bytes`);
+  }
+  const parent = dirname(path);
+  let dirStat;
+  try {
+    dirStat = statSync(parent);
+  } catch (error) {
+    throw invalid("socket", `its folder ${parent} is not there`, error);
+  }
+  if (!dirStat.isDirectory()) throw invalid("socket", `${parent} is not a folder`);
+  if (process.getuid && dirStat.uid !== process.getuid()) throw invalid("socket", `${parent} belongs to another user`);
+  if ((dirStat.mode & 0o022) !== 0) throw invalid("socket", `${parent} can be written by others than its owner`);
+  try {
+    const existing = lstatSync(path);
+    if (!existing.isSocket()) throw invalid("socket", `${path} already exists and is not a socket`);
+    if (process.getuid && existing.uid !== process.getuid()) throw invalid("socket", `${path} belongs to another user`);
+  } catch (error) {
+    if (error instanceof AtomError) throw error;
+    if ((error as { code?: unknown }).code !== "ENOENT") throw invalid("socket", `${path} cannot be inspected`, error);
+  }
+  return path;
+}
+
+/** DI5: logs folder, if it already exists, must be a directory owned by this user and inaccessible to others (0700). */
+function readLogsDir(value: unknown): string {
+  const path = readPath(value, "logs");
+  try {
+    const st = lstatSync(path);
+    if (st.isSymbolicLink() || !st.isDirectory()) throw invalid("logs", `${path} is not a folder`);
+    if (process.getuid && st.uid !== process.getuid()) throw invalid("logs", `${path} belongs to another user`);
+    if ((st.mode & 0o077) !== 0) throw invalid("logs", `${path} is accessible to others than its owner`);
+  } catch (error) {
+    if (error instanceof AtomError) throw error;
+    if ((error as { code?: unknown }).code !== "ENOENT") throw invalid("logs", `${path} cannot be inspected`, error);
+  }
+  return path;
 }
 
 function readPort(value: unknown): number {
@@ -359,7 +529,7 @@ function readTls(cert: unknown, key: unknown): StartSettings["tls"] {
 }
 
 /** An origin as a browser sends it: a scheme, a host and a port, nothing else. Never `*` or `null` (W13). */
-function readOrigin(value: unknown, name: string): string {
+export function readOrigin(value: unknown, name: string): string {
   if (typeof value !== "string") throw invalid(name, "is not an origin");
   if (value === "*" || value === "null") throw invalid(name, `${value} is never an origin Atom names`);
   let url: URL;
@@ -377,7 +547,7 @@ function readOrigin(value: unknown, name: string): string {
 function readReplaced(value: string | undefined): string | null {
   if (value === undefined || value === "") return null;
   if (value === "none" || /^[0-9a-f]{16}$/.test(value)) return value;
-  throw invalid("ATOM_KEY_REPLACED", "is not the beginning of the store's fingerprint (16 hex digits, as the refusal shows it) or none");
+  throw invalid("AVIOOS_KEY_REPLACED", "is not the beginning of the store's fingerprint (16 hex digits, as the refusal shows it) or none");
 }
 
 function list(value: unknown, name: string): string[] {

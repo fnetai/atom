@@ -2,6 +2,8 @@
 // looks. See .justai/expert/contract/the-api.md and who-is-asking.md (A40 to A43).
 
 import type { Server, WebSocketHandler } from "bun";
+import { chmodSync, lstatSync, rmSync } from "node:fs";
+import { createConnection } from "node:net";
 import { AtomError, type ErrorCode } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import { LOOPBACK, originOf, type StartSettings } from "./settings";
@@ -27,6 +29,8 @@ export interface Serving {
   origin: string;
   /** Where it listens, as URLs. */
   urls: string[];
+  /** DI8: Unix domain socket path when listening on a local socket; null otherwise. */
+  socket: string | null;
   stop(): Promise<void>;
 }
 
@@ -82,6 +86,57 @@ export interface Hosting {
 /** A17: the address each request came from, as the server found it. */
 const addresses = new WeakMap<Request, string>();
 
+/**
+ * DI8: checks an existing Unix socket file before listening.
+ * - If a socket answers, another Atom for this profile is already running -> stops start (`settings.invalid`).
+ * - If a socket refuses connection (`ECONNREFUSED`), it was left by a crash -> removed before listening.
+ * - Any existing non-socket file is refused (`settings.invalid`).
+ */
+export async function prepareSocket(path: string): Promise<void> {
+  let st;
+  try {
+    st = lstatSync(path);
+  } catch (error) {
+    if ((error as { code?: unknown }).code === "ENOENT") return;
+    throw new AtomError("settings.invalid", `socket ${path} cannot be inspected`, error);
+  }
+  if (!st.isSocket()) throw new AtomError("settings.invalid", `socket ${path} already exists and is not a socket`);
+  if (process.getuid && st.uid !== process.getuid()) {
+    throw new AtomError("settings.invalid", `socket ${path} belongs to another user`);
+  }
+  const origDev = st.dev;
+  const origIno = st.ino;
+
+  const active = await new Promise<boolean>((resolve, reject) => {
+    const conn = createConnection(path);
+    const timer = setTimeout(() => {
+      conn.destroy();
+      resolve(true);
+    }, 1000);
+    conn.once("connect", () => {
+      clearTimeout(timer);
+      conn.destroy();
+      resolve(true);
+    });
+    conn.once("error", (err: NodeJS.ErrnoException) => {
+      clearTimeout(timer);
+      conn.destroy();
+      if (err.code === "ECONNREFUSED" || err.code === "ENOENT") resolve(false);
+      else reject(new AtomError("settings.invalid", `socket ${path} cannot be probed: ${err.message}`, err));
+    });
+  });
+
+  if (active) throw new AtomError("settings.invalid", `socket ${path} is already answering (profile already running)`);
+  // Re-verify (dev, ino) before unlinking so a concurrent start's freshly bound socket is never removed.
+  try {
+    const after = lstatSync(path);
+    if (after.dev === origDev && after.ino === origIno && after.isSocket()) {
+      rmSync(path, { force: true });
+    }
+  } catch (error) {
+    if ((error as { code?: unknown }).code !== "ENOENT") throw error;
+  }
+}
 /** A17: the address a request came from: its connection's, or what a named front server says. */
 export function addressOf(req: Request): string {
   return addresses.get(req) ?? "unknown";
@@ -125,6 +180,7 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
   };
 
   let hosts = new Set<string>();
+  let unixServer: Server<unknown> | null = null;
   const guarded = (handler: (req: Request, params: Params, server?: Server<unknown>) => Response | undefined | Promise<Response | undefined>) => async (req: Request, params: Params, server?: Server<unknown>) => {
     // A41: what a page elsewhere points at this machine under its own name gets nothing.
     const host = req.headers.get("host")?.toLowerCase();
@@ -132,8 +188,11 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     const under = host === undefined || hosts.has(host) || options.gateway === undefined ? null : nameUnder(host);
     const hosting = under !== null && options.gateway!.lets(under) ? options.gateway! : null;
     if (host === undefined || (!hosts.has(host) && hosting === null)) return failure("request.misdirected", { Vary: "Origin" });
-    // A17: the address is the connection's; a forwarded one only from a front server the settings name.
-    const address = addressFrom(req, server?.requestIP(req)?.address ?? null, settings.front);
+    // A17, DI8: the address is the connection's; on the Unix domain socket `requestIP` is null,
+    // which means this machine (`127.0.0.1`), and forwarded headers are never trusted over it.
+    const onSocket = unixServer !== null && server === unixServer;
+    const rawIp = server?.requestIP(req)?.address ?? null;
+    const address = addressFrom(req, onSocket ? "127.0.0.1" : rawIp, onSocket ? [] : settings.front);
     // W13: an answer of the API says that it differs by `Origin`; under a host of the gateway none does (GW3).
     if (address === null) return failure("request.forwarded", hosting === null ? { Vary: "Origin" } : {});
     addresses.set(req, address);
@@ -271,17 +330,56 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
   const origin = originOf(settings, port);
   if (settings.origins.includes(origin)) {
     for (const server of servers) server.stop(true);
-    throw new AtomError("settings.invalid", `origins (ATOM_ORIGINS) names Atom's own origin, ${origin}`);
+    throw new AtomError("settings.invalid", `origins (AVIOOS_ORIGINS) names Atom's own origin, ${origin}`);
+  }
+
+  // DI8: second `Bun.serve` on the profile's Unix socket sharing the exact same handler and routes.
+  // Wrap bind in umask 0o177 so the socket inode is atomically created 0600 (no bind->chmod race window).
+  let unixInode: { dev: number; ino: number } | null = null;
+  if (settings.socket !== null) {
+    try {
+      const prevUmask = process.umask(0o177);
+      try {
+        unixServer = Bun.serve({
+          unix: settings.socket,
+          development: false,
+          maxRequestBodySize: Math.max(BODY_LIMIT, 4 * settings.filesLimit),
+          ...(options.watch ? { websocket: options.watch.websocket } : {}),
+          routes: bunRoutes,
+          fetch: (req: Request, server: Server<unknown>) => unmatched(req, server),
+          error: failed,
+        });
+      } finally {
+        process.umask(prevUmask);
+      }
+      servers.push(unixServer);
+      chmodSync(settings.socket, 0o600);
+      const sockStat = lstatSync(settings.socket);
+      unixInode = { dev: sockStat.dev, ino: sockStat.ino };
+    } catch (error) {
+      for (const server of servers) server.stop(true);
+      if (unixServer !== null) rmSync(settings.socket, { force: true });
+      throw new AtomError("settings.invalid", `socket ${settings.socket}: ${(error as Error).message}`, error);
+    }
   }
 
   return {
     port,
     origin,
-    urls: servers.map(server => server.url.href),
+    urls: servers.filter(s => s !== unixServer).map(server => server.url.href),
+    socket: settings.socket,
     async stop() {
       // LV9: close open WebSockets with 1001 before stopping the HTTP servers so stop() returns promptly.
       options.watch?.stop();
       await Promise.all(servers.map(server => server.stop()));
+      if (settings.socket !== null && unixInode !== null) {
+        try {
+          const cur = lstatSync(settings.socket);
+          if (cur.dev === unixInode.dev && cur.ino === unixInode.ino) rmSync(settings.socket, { force: true });
+        } catch {
+          // Already removed.
+        }
+      }
     },
   };
 }
@@ -505,6 +603,9 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "search.too_many": 429,
   "vault.full": 409,
   "vault.bound": 409,
+  "update.homebrew": 409,
+  "update.managed": 409,
+  "update.remote": 409,
   "store.busy": 503,
   "store.too_new": 503,
   "store.unsupported": 503,

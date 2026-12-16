@@ -76,7 +76,7 @@ const said = (opens: string[] = ["order", "atom.folder"], asks: string[] = ["ato
 const letOpen = (name: string, version: string, body: unknown, more: { as?: Id; token?: Partial<Scope> } = {}) => ask("PUT", `${R}/${name}/${version}/app`, { as: root, ...more, body });
 
 beforeAll(async () => {
-  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log, { askedBy: tested, askedOnHost: tested });
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested, askedOnHost: tested });
   kernel = atom.kernel;
   root = kernel.byUrn("user/root")!.id;
   alice = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: "alice@atom.test", type: "atom.user" } }).id;

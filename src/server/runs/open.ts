@@ -37,9 +37,9 @@ export interface RunsAt {
   flows: Flows;
   log: Log;
   now(): number;
-  /** RN14: how many runs are kept at most (`ATOM_RUNS`). */
+  /** RN14: how many runs are kept at most (`AVIOOS_RUNS`). */
   most: number;
-  /** RN13: how many days a run lives at most (`ATOM_RUN_DAYS`). */
+  /** RN13: how many days a run lives at most (`AVIOOS_RUN_DAYS`). */
   days: number;
   /** RN11: how long a leg may be on its way at most, in milliseconds: one that is longer was lost. */
   longest: number;

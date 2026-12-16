@@ -137,7 +137,7 @@ const press = (text: string) => page.press(text);
 beforeAll(async () => {
   if (chrome === null) return;
   mkdirSync(PICTURES, { recursive: true });
-  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log, { askedBy: tested });
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested });
   origin = `http://localhost:${atom.port}`;
   // A site with files, a redirect and an unmet version so Sites draws healthy and problem rows (UX8).
   const rootId = atom.kernel.byUrn("user/root")!.id;
