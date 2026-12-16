@@ -91,8 +91,8 @@ const MEASURE = (phone: boolean) => `(() => {
 
 /**
  * Presses Tab as often as there are controls, and panes that take the focus themselves (UX20: a
- * pane with nothing in it to focus is in the order of Tab), and more: which controls were reached,
- * and whether each showed its focus.
+ * pane with nothing in it to focus is in the order of Tab), and more: which controls were reached
+ * (a pane reached is not counted: it is no control), and whether each showed its focus.
  */
 async function tabbing(count: number): Promise<{ reached: number; unshown: string[] }> {
   await page.evaluate("document.activeElement?.blur(); window.scrollTo(0, 0)");
@@ -108,7 +108,7 @@ async function tabbing(count: number): Promise<{ reached: number; unshown: strin
       const all = [...document.querySelectorAll("button, a[href], input, select, textarea")];
       return { key: String(all.indexOf(el)) + ":" + (el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 20), outline: getComputedStyle(el).outlineStyle };
     })()`);
-    if (focused === null) continue;
+    if (focused === null || focused.key.startsWith("-1:")) continue;
     seen.add(focused.key);
     if (focused.outline === "none") unshown.push(focused.key);
   }
