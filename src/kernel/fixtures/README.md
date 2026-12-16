@@ -10,6 +10,7 @@ by the Atom of that time, and `../store.test.ts` and `../kernel.test.ts` open a 
 | `format-3.sqlite` | 3 | commit `9271151` | 165 atoms: the seed (159), and a root folder `notes` that holds `first` (changed once, with the urn `note/first`), `Quarterly Report`, `Ağaç çizimleri` and `leaf` (moved there out of `inner`, which was then removed); an atom `0123456789abcdef` in the secret folder `sessions`. The fingerprint of a key that never was, and its record of changes (170). It has no index of names: that came with format 4, and is built when it is opened, without the atom in `sessions` |
 | `format-4.sqlite` | 4 | commit `f9e45dc` | the same atoms and record as the store of format 3, written by the kernel of format 4, with its index of names built for no folder kept out, the atom in `sessions` among what it holds, as the script opens the store without a list (its full-text table keeps a copy of the names, which format 5 does not) |
 | `format-5.sqlite` | 5 | commit `56aaa25` | the same atoms and record, written by the kernel of format 5: its full-text table keeps no copy of the names, and its keys are folded as format 5 folded (no composing, I alone as i) |
+| `format-6.sqlite` | 6 | commit `a0ed3e4` | the same script's atoms on the seed of that commit (167 atoms), written by the kernel of format 6: its keys folded with composing and Turkish's I, ı, İ and i as one; it has no `vault`, which came with format 7 |
 
 A fixture is never written again. A new format gets a new file, made by the Atom that
 writes that format, with a script like these (run in a checkout of that commit). The store of
@@ -89,3 +90,4 @@ db.close(true);
 
 The store of format 4 was made by the same script, with the kernel of f9e45dc.
 The store of format 5 was made by the same script, with the kernel of 56aaa25.
+The store of format 6 was made by the same script, with the kernel of a0ed3e4.

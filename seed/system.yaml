@@ -2044,6 +2044,7 @@ atoms:
         - type: type
           childs:
             - name: run.roles
+            - name: run.secrets
           parents:
             - name: runs
     urn: type/run.entry
@@ -2063,6 +2064,124 @@ atoms:
           parents:
             - name: run.entry
     urn: type/run.roles
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '180'
+    parent_id: '2'
+    doc:
+      name: vault
+      type: atom.type
+      system: true
+    config:
+      validations:
+        - type: type
+          childs:
+            - name: vault.secret
+        - type: count
+          count: 1
+          scope: global
+    urn: type/vault
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '181'
+    parent_id: '2'
+    doc:
+      name: vault.secret
+      type: atom.type
+      system: true
+    config:
+      validations:
+        - type: type
+          childs:
+            - name: vault.version
+          parents:
+            - name: vault
+    urn: type/vault.secret
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '182'
+    parent_id: '2'
+    doc:
+      name: vault.version
+      type: atom.type
+      system: true
+    config:
+      validations:
+        - type: type
+          childs: []
+          parents:
+            - name: vault.secret
+    urn: type/vault.version
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '183'
+    parent_id: '1'
+    doc:
+      name: vault
+      type: vault
+      system: true
+    config: null
+    urn: vault
+    dependsOn:
+      - '1'
+      - '180'
+    deferredDependsOn: []
+  - id: '184'
+    parent_id: '8'
+    doc:
+      name: vault.read
+      type: atom.permission
+      system: true
+    config: null
+    urn: permission/vault.read
+    dependsOn:
+      - '8'
+    deferredDependsOn: []
+  - id: '185'
+    parent_id: '8'
+    doc:
+      name: vault.write
+      type: atom.permission
+      system: true
+    config: null
+    urn: permission/vault.write
+    dependsOn:
+      - '8'
+    deferredDependsOn: []
+  - id: '186'
+    parent_id: '2'
+    doc:
+      name: run.secrets
+      type: atom.type
+      system: true
+    config:
+      validations:
+        - type: type
+          childs:
+            - name: run.secret
+          parents:
+            - name: run.entry
+    urn: type/run.secrets
+    dependsOn:
+      - '2'
+    deferredDependsOn: []
+  - id: '187'
+    parent_id: '2'
+    doc:
+      name: run.secret
+      type: atom.type
+      system: true
+    config:
+      validations:
+        - type: type
+          childs: []
+          parents:
+            - name: run.secrets
+    urn: type/run.secret
     dependsOn:
       - '2'
     deferredDependsOn: []
