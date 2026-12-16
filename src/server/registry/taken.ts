@@ -5,6 +5,7 @@
 // administrators alone, it keeps its number from being published again.
 
 import { forgetApp } from "../apps/consent";
+import { clearVersionSecrets } from "../vault/bindings";
 import { AtomError, type Atom, type JsonObject } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
 import { within, type Asker } from "../asker";
@@ -72,10 +73,11 @@ export function withdraw(at: Registry): Handler {
       const { scope, entry, version } = named(at.kernel, asker, params);
       const may = asker.how !== "guest" && isAdministrator(at.kernel, asker.user) && (asker.scope === undefined || within(at.kernel, asker.scope, "atom.delete", version));
       if (!may) throw new AtomError("permission.denied", "atom.delete");
-      // G15, G21: its archives are its no more, once: they go when no other version and no waiting upload names them.
+      // G15, G21, VT5: its archives are its no more, and its secret bindings go in the same transaction.
       if (mark(at.kernel, asker, entry, version, "withdrawn", true)) {
         for (const held of Object.values((version.doc.files ?? {}) as Record<string, { digest: string }>)) release(at.kernel, held.digest);
       }
+      clearVersionSecrets(at.kernel, entry.id, version.name);
       return answer(shownWhole(at.kernel, asker, scope, entry, version));
     });
     // G21: the bytes of an archive nothing names any more go, once the transaction has held.

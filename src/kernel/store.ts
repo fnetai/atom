@@ -10,7 +10,7 @@ import { newKey } from "./mark";
 import { readConfig, readDoc } from "./rules";
 
 /** The format of the store this Atom writes. ST4. */
-export const FORMAT = 6;
+export const FORMAT = 7;
 
 /**
  * ST5, ST7. The steps from one format to the next, by the format they lead to. A step is
@@ -111,6 +111,12 @@ export const STEPS: Record<number, string[]> = {
     // one. A change of the folding is a format: an Atom of the folding before, with the store
     // open, would write keys folded its way into an index built this way; ST12 stops it. The index
     // is built anew when the store is opened.
+    `delete from store where name = 'name_index'`,
+  ],
+  7: [
+    // VT13, SC12: `vault` joins the secret folders kept out of the index of names. Bringing a store
+    // to format 7 stops an older Atom from serving `vault` as plain atoms or rebuilding the index
+    // with it (ST12). The index is built anew when the store is opened.
     `delete from store where name = 'name_index'`,
   ],
 };

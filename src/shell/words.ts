@@ -74,6 +74,8 @@ export const SAID: Record<string, string> = {
   "app.refused": "That app cannot be let do that.",
   "app.unconsented": "Allow the app first.",
   "watch.too_many": "Too many live connections are open right now. Wait a moment, then try again.",
+  "vault.full": "This secret already has ten versions and every one is held by a flow. Move a flow off an older version first.",
+  "vault.bound": "A flow is still using this secret. Remove its binding before deleting it.",
   "password.invalid": "That password cannot be used: choose a longer one.",
   "setup.refused": "That setup code does not set Atom up.",
   "request.forged": "That did not come from this Atom's own page. Reload it and try again.",

@@ -407,6 +407,18 @@ export class Kernel {
    * it is by nobody: what is to be by nobody is written outside it.
    */
   transaction<T>(work: () => T, by?: Id): T {
+    return this.#runTransaction(work, by, false);
+  }
+
+  /**
+   * VT7: a best-effort transaction that fails immediately with `store.busy` when another
+   * connection holds the write lock (`PRAGMA busy_timeout = 0`), rather than delaying the caller.
+   */
+  tryTransaction<T>(work: () => T, by?: Id): T {
+    return this.#runTransaction(work, by, true);
+  }
+
+  #runTransaction<T>(work: () => T, by: Id | undefined, tryNow: boolean): T {
     // What the work itself throws is the caller's, and leaves as it came. The failures
     // of the operations inside it have their names already.
     let theirs: { error: unknown } | null = null;
@@ -423,7 +435,7 @@ export class Kernel {
         } finally {
           this.#by = before;
         }
-      });
+      }, tryNow);
     } catch (error) {
       // What comes out here is their error, as it came or with a name put on it on the
       // way; or, when undoing the transaction failed too, the failure of the store, which
@@ -1154,7 +1166,7 @@ export class Kernel {
   }
 
   /** What an operation checks and what it writes, as one; inside another, as a part that holds or goes as a whole. */
-  #writing<T>(work: () => T): T {
+  #writing<T>(work: () => T, tryNow = false): T {
     return this.#asking(() => {
       if (this.#readings > 0) throw new AtomError("input.invalid", "a write inside a reading");
       const inside = this.#db.inTransaction;
@@ -1163,12 +1175,30 @@ export class Kernel {
       this.#writings++;
       let committed: string[] | null = null;
       try {
-        const done = this.#inOne.immediate(() => {
-          if (!inside) this.#current();
-          const result = work();
-          if (!inside) this.#writeTexts();
-          return result;
-        }) as T;
+        let prevTimeout: number | null = null;
+        if (tryNow && !inside) {
+          const row = this.#db.query("PRAGMA busy_timeout").get() as Record<string, unknown> | null;
+          prevTimeout = row ? Number(Object.values(row)[0]) : 5000;
+          this.#db.run("PRAGMA busy_timeout = 0");
+        }
+        let done: T;
+        try {
+          done = this.#inOne.immediate(() => {
+            if (!inside) this.#current();
+            const result = work();
+            if (!inside) this.#writeTexts();
+            return result;
+          }) as T;
+        } finally {
+          // Restore busy_timeout before `#onCommit` listeners run.
+          if (prevTimeout !== null && !this.#closed) {
+            try {
+              this.#db.run(`PRAGMA busy_timeout = ${prevTimeout}`);
+            } catch {
+              // Store closed while unwinding.
+            }
+          }
+        }
         if (!inside && this.#committedPaths.length > 0) committed = this.#committedPaths;
         return done;
       } catch (error) {

@@ -43,6 +43,8 @@ import { runRoutes } from "./runs/routes";
 import { activityRoutes } from "./activity/routes";
 import { triggerRoutes } from "./triggers/routes";
 import { openWatch, type WatchHub } from "./watch/hub";
+import { hasVersionSecrets, readSecretForLeg, recordSecretRead } from "./vault/bindings";
+import { vaultRoutes } from "./vault/routes";
 import { proven } from "./yours/proof";
 import { AT_ONCE, KEEP_MINUTES, openUnpacked, type Unpacked } from "./gateway/unpacked";
 
@@ -118,7 +120,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     const key = keyOfStore(kernel, settings);
     if (key.from === "made") log.info(`a key was made for this store: ${settings.keyFile}`);
     if (key.from === "memory") log.info("the store is in memory, and so is its key");
-    if (key.forgotten > 0) log.info(`the key was replaced: ${key.forgotten} passwords, second steps and provider secrets are gone`);
+    if (key.forgotten > 0) log.info(`the key was replaced: ${key.forgotten} passwords, second steps, provider secrets and vault versions are gone`);
 
     // The origin and the cookie are known once the port is: before any request is answered.
     const gate = gateOf(kernel, key.key, "http://localhost:0", settings.plainHttp);
@@ -143,7 +145,8 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       now: () => Date.now(),
     };
     tidy(kernel, archives.files, archives.now(), archives.uploadMs);
-    // F5, F6: the processes of the flows Atom runs: in `running`, beside what is unpacked; looked at every ten seconds.
+    // F5, F6, VT6 to VT8: the processes of the flows Atom runs: in `running`, beside what is unpacked; looked at every ten seconds.
+    const clock = options.flows?.now ?? (() => Date.now());
     const flows = openFlows({
       most: settings.flows,
       seconds: settings.flowSeconds,
@@ -151,12 +154,15 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       unpacked,
       still: (entry, version, digest, file) => kernel.reading(() => stillRuns(kernel, entry, version, digest, file)),
       readyMs: options.flows?.readyMs ?? READY_MS,
-      now: options.flows?.now ?? (() => Date.now()),
+      now: clock,
+      log,
+      hasSecrets: (entry, version) => kernel.reading(() => hasVersionSecrets(kernel, entry, version)),
+      secret: (entry, version, name, runId, leg) => readSecretForLeg(kernel, key.key, entry, version, name, runId, leg, clock()),
+      recordRead: task => recordSecretRead(kernel, task),
     });
     const looking = setInterval(() => flows.look(), options.flows?.lookMs ?? LOOK_MS);
     looking.unref();
     // RN16, AS4: the runs that wait: made when a first leg waits, and looked after from when Atom has started, with their own change-record cursor (`sync()`).
-    const clock = options.flows?.now ?? (() => Date.now());
     const runs = openRuns({ kernel, flows, log, now: clock, most: settings.runs, days: settings.runDays, longest: LONGEST_FIRING_MS, lookMs: options.fires?.lookMs });
     // GW2: the names the gateway may answer, and never one of Atom's own.
     const gateway: Gateway = { names: namesOf(settings.gatewayHosts, ownNames(settings)) };
@@ -173,6 +179,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       runRoutes({ kernel, key: key.key, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), runs, now: clock }),
       activityRoutes({ kernel, key: key.key, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), runs, flows, now: clock, longest: LONGEST_FIRING_MS }),
       flowRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
+      vaultRoutes({ kernel, key: key.key, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), proof: (req, user, body) => proven(gate, req, user, body) }),
       appRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
       searchRoutes(kernel, asking, (req, asker) => guarded(gate, req, asker)),
       options.routes ?? {},

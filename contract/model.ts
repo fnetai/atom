@@ -274,6 +274,8 @@ export type ErrorCode =
   | "app.refused"
   | "app.unconsented"
   | "watch.too_many"
+  | "vault.full"
+  | "vault.bound"
   | "password.invalid"
   | "setup.refused"
   | "request.forged"

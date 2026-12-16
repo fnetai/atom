@@ -9,7 +9,7 @@
 import type { Change, Id } from "../../../contract/model";
 import type { Kernel, Place } from "../../kernel/kernel";
 import { isActiveAdministrator } from "../activity/access";
-import { RUN, RUN_ENTRY, RUN_ROLES, runsOf, SOURCE } from "../runs/places";
+import { RUN, RUN_ENTRY, RUN_ROLES, RUN_SECRET, RUN_SECRETS, runsOf, SOURCE } from "../runs/places";
 import { firingsOf } from "../triggers/places";
 import type { ConnBudget, Dirty, Folders, GlobalBudget, WatcherTarget } from "./match";
 
@@ -210,8 +210,8 @@ export function createActivityWatchTracker(): ActivityWatchTracker {
 
       // 1. Changes inside `runs` (W14 secret folder, handled strictly for `activity: true` here).
       if (runsRoot !== null && change.path.includes(runsRoot)) {
-        // AC6: skip `run.entry` and `run.roles` completely (zero notices on ask-role edits).
-        if (change.type === RUN_ENTRY || change.type === RUN_ROLES) continue;
+        // AC6, VT11: skip `run.entry`, `run.roles`, `run.secrets`, and `run.secret` completely (zero notices on ask-role or vault-binding/read edits).
+        if (change.type === RUN_ENTRY || change.type === RUN_ROLES || change.type === RUN_SECRETS || change.type === RUN_SECRET) continue;
         if (change.type === RUN) {
           const folderPlace = change.parent_id !== null ? getPlace(change.parent_id) : null;
           if (folderPlace !== null && folderPlace.type === SOURCE) {

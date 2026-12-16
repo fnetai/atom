@@ -10,6 +10,10 @@ import { AtomError, type Change, type Id, type JsonObject } from "../../../contr
 import type { Unpacked } from "../gateway/unpacked";
 import { ASK_BYTES, parseAsk } from "../runs/ask-schema";
 import type { AskConfig } from "../runs/roles";
+import type { Log } from "../serve";
+import type { LegSecretResult, ReadRecordTask } from "../vault/bindings";
+import { findLeakedSecret, leakForms, type GivenSecret } from "../vault/leak";
+import { DECLARED_NAME, READS_AT_MOST } from "../vault/places";
 import { startProcess, type Process } from "./process";
 
 /** F11: the runs a process has on their way at once. */
@@ -160,6 +164,14 @@ export interface Keeping {
   /** F6: whether a version that may run still says this archive and this file. */
   still(entry: Id, version: string, digest: string, file: string): boolean;
   now(): number;
+  /** VT8: Atom's log for leak-guard failures (logs only the secret's name, never its value). */
+  log?: Log;
+  /** VT6: whether `(entry, version)` has vault secrets bound (isolates its process from other versions). */
+  hasSecrets?: (entry: Id, version: string) => boolean;
+  /** VT6: resolves and unseals one bound secret for an active leg. */
+  secret?: (entry: Id, version: string, name: string, runId: string, leg: number) => LegSecretResult | null;
+  /** VT7: best-effort last-read record write (dropped on `store.busy` without delaying the read). */
+  recordRead?: (task: ReadRecordTask) => void;
 }
 
 export interface Flows {
@@ -168,7 +180,7 @@ export interface Flows {
   /** RN9: takes a place in the process of the file, started when there is none; or says why there is none (`gone`, `unloadable`, `busy`). */
   take(asked: Asked, byChange?: boolean): Taken | Outcome;
   /** F11: whether the process of this file is not started again yet. */
-  held(asked: Pick<Asked, "digest" | "file">): boolean;
+  held(asked: Pick<Asked, "digest" | "file"> & Partial<Pick<Asked, "entry" | "version">>): boolean;
   /** F6: a look at the processes: those not asked for long, and those no version says any more, are ended. */
   look(): void;
   /** How many processes there are. */
@@ -187,10 +199,30 @@ interface HeldRecord {
   sources: Map<string, { entry: Id; version: string }>;
 }
 
+interface ActiveRun {
+  /** How the run is settled, or null once its time passed (F10) or its 65th secret read failed it (VT6). */
+  settle: ((outcome: Outcome) => void) | null;
+  entry: Id;
+  version: string;
+  runId: string;
+  leg: number;
+  /** VT6: how many `context.secret` reads this leg has made (max 64; 65th fails the leg). */
+  reads: number;
+  /** VT8: secret values given to this leg (in up to 4 leak-check forms each), dropped when the leg ends. */
+  given: GivenSecret[];
+  /** F10, VT6: optional kill timer started after sending `{ stop }`, cleared when the leg or process ends. */
+  stopTimer: ReturnType<typeof setTimeout> | null;
+  clearLate: () => void;
+}
+
 interface Kept {
   key: string;
   digest: string;
   file: string;
+  /** VT6: true when this process belongs solely to one `(entry, version)` that has secrets bound. */
+  isolated: boolean;
+  entry: Id | null;
+  version: string | null;
   process: Process | null;
   /** Whether it loaded the file, or what came of unpacking it. */
   loaded: Promise<"ready" | Outcome>;
@@ -198,8 +230,8 @@ interface Kept {
   said: boolean;
   /** The requests that wait for it to load. */
   waiting: number;
-  /** The runs on their way: how each is answered, or nothing when its time passed (F10). */
-  runs: Map<number, ((outcome: Outcome) => void) | null>;
+  /** The runs on their way, by IPC id. */
+  runs: Map<number, ActiveRun>;
   /** AC5: when the process began loading. */
   started: number;
   /** When a run was last asked of it. */
@@ -217,8 +249,32 @@ interface Kept {
   byChange: number;
 }
 
-const keyOf = (asked: Pick<Asked, "digest" | "file">): string => `${asked.digest} ${asked.file}`;
+const keyOf = (asked: Pick<Asked, "digest" | "file"> & Partial<Pick<Asked, "entry" | "version">>, isolated = false): string =>
+  isolated && asked.entry !== undefined && asked.version !== undefined
+    ? `i\0${asked.digest}\0${asked.file}\0${asked.entry}\0${asked.version}`
+    : `s\0${asked.digest}\0${asked.file}`;
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** VT6, F12: a secret read message from Atom's caller: `{ kind: "secret", id, name }`, nothing else. */
+function secretRequestOf(message: Record<string, unknown>): { id: number; name: string } | null {
+  if (!Number.isSafeInteger(message.id) || typeof message.name !== "string" || !DECLARED_NAME.test(message.name)) return null;
+  return Object.keys(message).sort().join(" ") === "id kind name" ? { id: message.id as number, name: message.name } : null;
+}
+
+/** VT8: all text fields a leg may send back out through Atom. */
+function outcomeTexts(outcome: Outcome): string[] {
+  if (outcome.kind === "value") return [outcome.text];
+  if (outcome.kind === "refused") return outcome.name === undefined ? [] : [outcome.name];
+  if (outcome.kind === "wait") {
+    const texts: string[] = [];
+    if (outcome.for !== undefined) texts.push(...outcome.for);
+    if (outcome.keep !== undefined) texts.push(outcome.keep);
+    if (outcome.tell !== undefined) texts.push(outcome.tell);
+    if (outcome.ask !== undefined) texts.push(outcome.ask);
+    return texts;
+  }
+  return [];
+}
 
 /** F12: a message as Atom's caller writes one of a run: its id and what it came to; anything else is none. */
 export function answerOf(message: unknown): { id: number; outcome: Outcome } | null {
@@ -379,7 +435,11 @@ export function openFlows(at: Keeping): Flows {
   function exited(one: Kept): void {
     one.ended = true;
     forget(one);
-    for (const answer of one.runs.values()) answer?.({ kind: "failed" });
+    for (const active of one.runs.values()) {
+      active.clearLate();
+      active.given.length = 0;
+      active.settle?.({ kind: "failed" });
+    }
     one.runs.clear();
     notifyExit(one);
     // A process Atom ended itself is not counted; one that never loaded is held by what found that (F6).
@@ -393,8 +453,59 @@ export function openFlows(at: Keeping): Flows {
     }
   }
 
-  /** F12: what is no message of the caller's ends the process, counted as one that ended by itself. */
+  /** F12, VT6, VT8: what is no message of the caller's ends the process, counted as one that ended by itself. */
   function heard(one: Kept, message: unknown): void {
+    // VT6: secret read request from Atom's caller.
+    if (isObject(message) && message.kind === "secret") {
+      const req = secretRequestOf(message);
+      if (req === null) {
+        one.ended = true;
+        forget(one);
+        one.process?.end();
+        return;
+      }
+      const active = one.runs.get(req.id);
+      if (active === undefined || active.settle === null) {
+        one.process?.send({ secret: req.id });
+        return;
+      }
+      active.reads++;
+      if (active.reads > READS_AT_MOST) {
+        const settle = active.settle;
+        active.settle = null;
+        active.given.length = 0;
+        active.clearLate();
+        settle({ kind: "failed" });
+        one.process?.send({ secret: req.id, failed: true });
+        one.process?.send({ stop: req.id });
+        const stopTimer = setTimeout(() => {
+          if (one.runs.has(req.id)) end(one);
+        }, STOP_MS);
+        stopTimer.unref?.();
+        active.stopTimer = stopTimer;
+        return;
+      }
+      // VT6: secrets are answered only in a process dedicated to the run's version alone.
+      if (!one.isolated || one.entry !== active.entry || one.version !== active.version) {
+        one.process?.send({ secret: req.id });
+        return;
+      }
+      const found = at.secret?.(active.entry, active.version, req.name, active.runId, active.leg) ?? null;
+      if (found === null) {
+        one.process?.send({ secret: req.id });
+        return;
+      }
+      // VT8: record leak-guard forms for the life of this leg (deduplicated, bounded by READS_AT_MOST).
+      const forms = leakForms(found.value);
+      if (forms.length > 0 && !active.given.some(g => g.name === found.secretName && g.forms[0] === forms[0])) {
+        active.given.push({ name: found.secretName, forms });
+      }
+      one.process?.send({ secret: req.id, value: found.value });
+      // VT7: record last read without failing or delaying the read.
+      if (found.record !== null) at.recordRead?.(found.record);
+      return;
+    }
+
     const answer = answerOf(message);
     if (answer === null) {
       one.ended = true;
@@ -403,9 +514,28 @@ export function openFlows(at: Keeping): Flows {
       return;
     }
     // An answer to no run that is on its way is thrown away; one to a run whose time passed has nobody to tell.
-    const settle = one.runs.get(answer.id);
+    const active = one.runs.get(answer.id);
     one.runs.delete(answer.id);
-    settle?.(answer.outcome);
+    if (active === undefined) return;
+    active.clearLate();
+    if (active.settle === null) {
+      active.given.length = 0;
+      return;
+    }
+    const settle = active.settle;
+    active.settle = null;
+    // VT8: guard against accidentally sending back a secret value given to this leg.
+    const given = active.given;
+    active.given = [];
+    if (given.length > 0) {
+      const leaked = findLeakedSecret(given, outcomeTexts(answer.outcome));
+      if (leaked !== null) {
+        at.log?.error(`a flow leg failed because its output held vault secret ${JSON.stringify(leaked)}`);
+        settle({ kind: "failed" });
+        return;
+      }
+    }
+    settle(answer.outcome);
   }
 
   /** F5, F6: the file out of its archive (GW12), a process started with it, and its word that it loaded, within ten seconds. */
@@ -466,9 +596,29 @@ export function openFlows(at: Keeping): Flows {
     return { kind: "unloadable" };
   }
 
-  function begin(asked: Asked): Kept {
+  function begin(asked: Asked, isolated: boolean): Kept {
     const now = at.now();
-    const one: Kept = { key: keyOf(asked), digest: asked.digest, file: asked.file, process: null, loaded: Promise.resolve("ready"), said: false, waiting: 0, runs: new Map(), started: now, asked: now, sources: new Map(), byAtom: false, ended: false, notifiedExit: false, ids: 0, byChange: 0 };
+    const one: Kept = {
+      key: keyOf(asked, isolated),
+      digest: asked.digest,
+      file: asked.file,
+      isolated,
+      entry: isolated ? asked.entry : null,
+      version: isolated ? asked.version : null,
+      process: null,
+      loaded: Promise.resolve("ready"),
+      said: false,
+      waiting: 0,
+      runs: new Map(),
+      started: now,
+      asked: now,
+      sources: new Map(),
+      byAtom: false,
+      ended: false,
+      notifiedExit: false,
+      ids: 0,
+      byChange: 0,
+    };
     kept.set(one.key, one);
     emitLifecycle("started");
     one.loaded = load(one, asked);
@@ -477,35 +627,56 @@ export function openFlows(at: Keeping): Flows {
     return one;
   }
 
-  /** F10, AC3: the run is sent, and has its time; optionally registers its IPC id for cooperative cancel abort. */
-  function sent(one: Kept, call: Call, onId?: (id: number) => void): Promise<Outcome> {
+  /** F10, AC3, VT6, VT8: the run is sent, and has its time; optionally registers its IPC id for cooperative cancel abort. */
+  function sent(one: Kept, asked: Asked, call: Call, onId?: (id: number) => void): Promise<Outcome> {
     const id = ++one.ids;
     onId?.(id);
     return new Promise<Outcome>(resolve => {
       const late = setTimeout(() => {
-        if (!one.runs.has(id)) return;
+        const active = one.runs.get(id);
+        if (active === undefined || active.settle === null) return;
         // Its time is over: the request is answered, whatever the run returns after, and the run is told to stop.
-        one.runs.set(id, null);
-        resolve({ kind: "timeout" });
+        const settle = active.settle;
+        active.settle = null;
+        active.given.length = 0;
+        settle({ kind: "timeout" });
         one.process!.send({ stop: id });
         // A second later a run that has not ended ends with its process, and with every run on its way in it.
-        setTimeout(() => {
+        const stopTimer = setTimeout(() => {
           if (one.runs.has(id)) end(one);
         }, STOP_MS);
+        stopTimer.unref?.();
+        active.stopTimer = stopTimer;
       }, at.seconds * 1000);
-      one.runs.set(id, outcome => {
-        clearTimeout(late);
-        resolve(outcome);
-      });
+      const record: ActiveRun = {
+        settle: outcome => resolve(outcome),
+        entry: asked.entry,
+        version: asked.version,
+        runId: call.run.id,
+        leg: call.run.leg,
+        reads: 0,
+        given: [],
+        stopTimer: null,
+        clearLate: () => {
+          clearTimeout(late);
+          if (record.stopTimer !== null) {
+            clearTimeout(record.stopTimer);
+            record.stopTimer = null;
+          }
+        },
+      };
+      one.runs.set(id, record);
       one.process!.send({ id, flow: call.flow, params: call.params, ...(call.trigger === undefined ? { request: call.request } : { trigger: call.trigger }), run: call.run, ends: call.ends, ...(call.ask === undefined ? {} : { ask: call.ask }) });
     });
   }
 
-  /** F6, F11, RN9: a place in the process of the file, one started for it where there is none: counted from here on, as a request that waits for its file to load is. */
+  /** F6, F11, RN9, VT6: a place in the process of the file, one started for it where there is none: counted from here on, as a request that waits for its file to load is. */
   function take(asked: Asked, byChange: boolean): Taken | Outcome {
-    const key = keyOf(asked);
     // F4, F6: asked again here, as the request's body was read since the address and its version were found: what may run no more starts nothing.
     if (!asked.still()) return { kind: "gone" };
+    // VT6: a version with bound secrets runs in a process of its own (keyed by digest, file, entry, version).
+    const isolated = at.hasSecrets?.(asked.entry, asked.version) ?? false;
+    const key = keyOf(asked, isolated);
     if ((heldUntil.get(key)?.until ?? 0) > at.now()) return { kind: "unloadable" };
     let one = kept.get(key);
     if (one === undefined) {
@@ -515,7 +686,7 @@ export function openFlows(at: Keeping): Flows {
         if (idle === undefined) return { kind: "busy" };
         end(idle);
       }
-      one = begin(asked);
+      one = begin(asked, isolated);
     }
     // F11: sixteen at once, those that wait for it to load among them.
     if (one.runs.size + one.waiting >= RUNS_AT_ONCE) return { kind: "busy" };
@@ -580,7 +751,7 @@ export function openFlows(at: Keeping): Flows {
           if (!asked.still()) return { kind: "gone" };
           // It ended between its loading and this run (it was ended, or ended by itself).
           if (process.ended || aborted) return { kind: "failed" };
-          return await sent(process, call, id => {
+          return await sent(process, asked, call, id => {
             ipcId = id;
           });
         } finally {
@@ -596,7 +767,11 @@ export function openFlows(at: Keeping): Flows {
       return "kind" in taken ? taken : taken.run(call);
     },
     take: (asked, byChange = false) => take(asked, byChange),
-    held: asked => (heldUntil.get(keyOf(asked))?.until ?? 0) > at.now(),
+    held: asked => {
+      const isolated =
+        asked.entry !== undefined && asked.version !== undefined && (at.hasSecrets?.(asked.entry, asked.version) ?? false);
+      return (heldUntil.get(keyOf(asked, isolated))?.until ?? 0) > at.now();
+    },
     look() {
       const now = at.now();
       if (pruneHeld(now)) emitLifecycle("cooldown_ended");
@@ -609,6 +784,18 @@ export function openFlows(at: Keeping): Flows {
         // F6: no version that may run says its archive and its file any more.
         for (const [name, source] of one.sources) if (!at.still(source.entry, source.version, one.digest, one.file)) one.sources.delete(name);
         if (one.sources.size === 0) {
+          end(one);
+          continue;
+        }
+        // VT6: when a version is given secrets, the shared process it ran in is ended at the next look.
+        if (!one.isolated && at.hasSecrets !== undefined) {
+          if ([...one.sources.values()].some(source => at.hasSecrets!(source.entry, source.version))) {
+            end(one);
+            continue;
+          }
+        }
+        // VT6: an idle isolated process whose version no longer has secrets bound is ended.
+        if (one.isolated && one.runs.size === 0 && one.waiting === 0 && one.entry !== null && one.version !== null && !(at.hasSecrets?.(one.entry, one.version) ?? false)) {
           end(one);
           continue;
         }
