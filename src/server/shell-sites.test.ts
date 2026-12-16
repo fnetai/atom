@@ -90,7 +90,7 @@ beforeAll(async () => {
   const letRun = await fetch(`${origin}/api/v1/registry/@sites/api/1.0.0/runs`, {
     method: "PUT",
     headers: { "content-type": "application/json", origin, cookie: adminCookie, "x-atom-guard": guard },
-    body: JSON.stringify({ runs: true, file: FLOW_FILE, flows: ["main"], current: ADMIN.password }),
+    body: JSON.stringify({ runs: true, file: FLOW_FILE, flows: ["main", "ask"], current: ADMIN.password }),
   });
   expect(letRun.status).toBe(200);
 
@@ -109,6 +109,7 @@ beforeAll(async () => {
     kernel.create({ parent_id: ids.alpha, doc: { name: "zebra", type: "gateway.address", serves: { redirect: { to: "/docs/", status: 301 } } } });
     const apiDir = kernel.create({ parent_id: ids.alpha, doc: { name: "api", type: "gateway.address" } });
     const v1 = kernel.create({ parent_id: apiDir.id, doc: { name: "v1", type: "gateway.address", serves: { flow: { of: "@sites/api", version: "1.0.0", flow: "main" } } } });
+    kernel.create({ parent_id: apiDir.id, doc: { name: "review", type: "gateway.address", serves: { flow: { of: "@sites/api", version: "^1.0.0", flow: "ask" } } } });
     // Make `v1` private (only administrators hold owner; no visitor role).
     const v1List = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: v1.id, type: "atom.rbac" } });
     kernel.create({ parent_id: v1List.id, doc: { name: kernel.byUrn("group/administrators")!.id, type: "atom.rbac.group", role_id: kernel.byUrn("role/owner")!.id } });
@@ -186,7 +187,7 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     const nestedUnderApi = await page!.evaluate<string[]>(
       `[...document.querySelectorAll(".address-tree > .address-item > .address-children > .address-item:first-child > .address-children > .address-item > .address-row .address-name")].map(el => el.textContent.trim())`,
     );
-    expect(nestedUnderApi).toEqual(["v1"]);
+    expect(nestedUnderApi).toEqual(["review", "v1"]);
 
     const rows = await page!.evaluate<Array<{ name: string; configured: string; live: string; problem: boolean; href: string | null; target: string | null; rel: string | null }>>(`
       [...document.querySelectorAll(".address-row")].map(row => {
@@ -206,9 +207,11 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     const byLabel = Object.fromEntries(rows.map(r => [r.name, r]));
     const port = atom!.port;
 
-    // Root `/`: files, live version 1.2.0, public, new-tab link with Atom's scheme and port.
-    expect(byLabel["/"]!.configured).toContain("@sites/web");
-    expect(byLabel["/"]!.live).toContain("Serving 1.2.0");
+    // Root `/`: files, live version 1.2.0, public, new-tab link with Atom's scheme and port, version in people's words (UX6).
+    expect(byLabel["/"]!.configured).toContain("Files from @sites/web");
+    expect(byLabel["/"]!.configured).toContain("version 1.0.0 or newer");
+    expect(byLabel["/"]!.configured).not.toContain("^1.0.0");
+    expect(byLabel["/"]!.live).toContain("Serving version 1.2.0");
     expect(byLabel["/"]!.live).toContain("Public");
     expect(byLabel["/"]!.problem).toBe(false);
     expect(byLabel["/"]!.href).toBe(`http://alpha.localhost:${port}/`);
@@ -218,32 +221,76 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     // `api` container: no serves, no open link.
     expect(byLabel["api"]!.href).toBeNull();
 
-    // `v1` nested flow: running 1.0.0 (main), private.
-    expect(byLabel["v1"]!.configured).toContain("Flow");
-    expect(byLabel["v1"]!.configured).toContain("@sites/api");
-    expect(byLabel["v1"]!.live).toContain("Running 1.0.0");
+    // `v1` nested default flow: running version 1.0.0 (omits raw `main`), private.
+    expect(byLabel["v1"]!.configured).toContain("Runs flow from @sites/api");
+    expect(byLabel["v1"]!.configured).toContain("version 1.0.0");
+    expect(byLabel["v1"]!.configured).not.toContain("main");
+    expect(byLabel["v1"]!.live).toContain("Running version 1.0.0");
+    expect(byLabel["v1"]!.live).not.toContain("(main)");
     expect(byLabel["v1"]!.live).toContain("Private");
     expect(byLabel["v1"]!.problem).toBe(false);
     expect(byLabel["v1"]!.href).toBe(`http://alpha.localhost:${port}/api/v1`);
 
+    // `review` nested named flow (`ask`, `^1.0.0`): rendered in people's words with no raw `(^1.0.0)` or bare `ask` (UX6).
+    expect(byLabel["review"]!.configured).toContain("Runs Ask flow from @sites/api");
+    expect(byLabel["review"]!.configured).toContain("version 1.0.0 or newer");
+    expect(byLabel["review"]!.configured).not.toContain("^1.0.0");
+    expect(byLabel["review"]!.configured).not.toContain("ask");
+    expect(byLabel["review"]!.live).toContain("Running Ask flow, version 1.0.0");
+    expect(byLabel["review"]!.live).not.toContain("(ask)");
+    expect(byLabel["review"]!.problem).toBe(false);
+    expect(byLabel["review"]!.href).toBe(`http://alpha.localhost:${port}/api/review`);
+
     // `broken`: files with unmatched range -> why none (`nothing: "version"`).
     expect(byLabel["broken"]!.problem).toBe(true);
     expect(byLabel["broken"]!.live).toContain("no matching version");
+    expect(byLabel["broken"]!.configured).not.toContain("^9.0.0");
 
     // `withdrawn`: withdrawn version -> why none (`nothing: "archive"`).
     expect(byLabel["withdrawn"]!.problem).toBe(true);
     expect(byLabel["withdrawn"]!.live).toContain("withdrawn");
 
-    // `zebra`: redirect 301 -> /docs/.
-    expect(byLabel["zebra"]!.configured).toContain("→ /docs/");
-    expect(byLabel["zebra"]!.live).toContain("Permanent redirect (301)");
+    // `zebra`: redirect 301 -> /docs/ in people's words (no raw HTTP status code).
+    expect(byLabel["zebra"]!.configured).toContain("Redirects to /docs/");
+    expect(byLabel["zebra"]!.live).toContain("Permanent redirect");
+    expect(byLabel["zebra"]!.live).not.toContain("301");
     expect(byLabel["zebra"]!.live).toContain("Public");
     expect(byLabel["zebra"]!.problem).toBe(false);
     expect(byLabel["zebra"]!.href).toBe(`http://alpha.localhost:${port}/zebra`);
 
     // `ışık`: Unicode path segment percent-encoded cleanly in both served query and href.
-    expect(byLabel["ışık"]!.live).toContain("Serving 1.2.0");
+    expect(byLabel["ışık"]!.live).toContain("Serving version 1.2.0");
     expect(byLabel["ışık"]!.href).toBe(`http://alpha.localhost:${port}/${encodeURIComponent("ışık")}`);
+
+    // Nested address cards stay inset inside their immediate parent card (left, right, bottom) with their own border, and links stay contained.
+    const cardGeometry = await page!.evaluate<{ insetLeft: boolean; insetRight: boolean; insetBottom: boolean; hasBorders: boolean; linksContained: boolean }>(`(() => {
+      const rootCard = document.querySelector(".address-tree");
+      const nested = [...document.querySelectorAll(".address-children")];
+      const insetLeft = nested.length >= 2 && nested.every(el => {
+        const parent = el.parentElement.closest(".address-children, .address-tree").getBoundingClientRect();
+        return el.getBoundingClientRect().left > parent.left + 4;
+      });
+      const insetRight = nested.length >= 2 && nested.every(el => {
+        const parent = el.parentElement.closest(".address-children, .address-tree").getBoundingClientRect();
+        return el.getBoundingClientRect().right < parent.right - 4;
+      });
+      const insetBottom = nested.length >= 2 && nested.every(el => {
+        const parent = el.parentElement.closest(".address-children, .address-tree").getBoundingClientRect();
+        return el.getBoundingClientRect().bottom <= parent.bottom - 4;
+      });
+      const hasBorders = [rootCard, ...nested].every(el => {
+        const s = getComputedStyle(el);
+        return parseFloat(s.borderTopWidth) > 0 && parseFloat(s.borderRightWidth) > 0 && parseFloat(s.borderBottomWidth) > 0 && parseFloat(s.borderLeftWidth) > 0;
+      });
+      const links = [...document.querySelectorAll(".address-tree a.site-open")];
+      const linksContained = links.length > 0 && links.every(a => {
+        const b = a.getBoundingClientRect();
+        const box = a.closest(".address-children, .address-tree").getBoundingClientRect();
+        return b.right <= box.right + 0.5 && b.left >= box.left - 0.5;
+      });
+      return { insetLeft, insetRight, insetBottom, hasBorders, linksContained };
+    })()`);
+    expect(cardGeometry).toEqual({ insetLeft: true, insetRight: true, insetBottom: true, hasBorders: true, linksContained: true });
 
     // The shell never frames a site.
     expect(await page!.evaluate<number>(`document.querySelectorAll("iframe").length`)).toBe(0);

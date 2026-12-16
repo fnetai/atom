@@ -521,7 +521,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     // Open live.localhost -> add a child address -> appears in tree; rename host -> document.title updates; delete host -> steps up to /sites with VIEW_GONE.
     await p.evaluate(`document.querySelector('[data-live-id="${hostId}"]')?.click()`);
     await waitFor(() => p.evaluate<string>(`location.pathname`), path => path === `/sites/${hostId}`, 5000, "at live.localhost");
-    await waitFor(() => p.evaluate<string>(`document.querySelector('.address-live')?.textContent ?? ""`), t => t.includes("Serving 1.0.0"), 5000, "serving 1.0.0");
+    await waitFor(() => p.evaluate<string>(`document.querySelector('.address-live')?.textContent ?? ""`), t => t.includes("Serving version 1.0.0"), 5000, "serving version 1.0.0");
 
     await adminAsk("POST", "/api/v1/atoms", {
       parent_id: hostId,
@@ -529,11 +529,11 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     });
     await waitFor(() => p.evaluate<string[]>(`[...document.querySelectorAll('.address-name')].map(e => e.textContent)`), list => list.includes("docs"), 5000, "docs address live");
 
-    // Publish a newer matching version (`1.1.0`) while the host is open -> live `served` updates from `Serving 1.0.0` to `Serving 1.1.0`!
+    // Publish a newer matching version (`1.1.0`) while the host is open -> live `served` updates from `Serving version 1.0.0` to `Serving version 1.1.0`!
     const web2 = archive([{ path: "package/dist/index.html", content: "<!doctype html><title>v1.1</title>" }]);
     expect((await adminAsk("PUT", `/api/v1/registry/@live/site/files/${web2.digest}`, web2.bytes)).status).toBeLessThan(202);
     expect((await adminAsk("PUT", "/api/v1/registry/@live/site/1.1.0", { kind: "fnet.flow", files: { build: web2.digest } })).status).toBe(201);
-    await waitFor(() => p.evaluate<string>(`document.querySelector('.address-live')?.textContent ?? ""`), t => t.includes("Serving 1.1.0"), 5000, "served updated live to 1.1.0");
+    await waitFor(() => p.evaluate<string>(`document.querySelector('.address-live')?.textContent ?? ""`), t => t.includes("Serving version 1.1.0"), 5000, "served updated live to 1.1.0");
 
     const hostAtom = (await adminAsk("GET", `/api/v1/atoms/${hostId}`)).body;
     expect(

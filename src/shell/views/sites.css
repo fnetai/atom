@@ -41,17 +41,22 @@
 }
 .address-tree {
   background: var(--pane);
+  border: var(--hairline) solid var(--line);
   border-radius: var(--radius);
   overflow: hidden;
 }
 .address-children {
-  margin-left: var(--space-4);
-  border-left: var(--hairline) solid var(--line);
-  border-top: var(--hairline) solid var(--line);
+  margin: 0 var(--space-3) var(--space-3) var(--space-4);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-small);
+  background: var(--pane);
+  overflow: hidden;
 }
 .address-children.flat {
-  margin-left: 0;
-  border-left: 0;
+  margin: 0;
+  border: 0;
+  border-top: var(--hairline) solid var(--line);
+  border-radius: 0;
 }
 .address-item + .address-item {
   border-top: var(--hairline) solid var(--line);
@@ -107,14 +112,7 @@
   margin: 0;
   font-size: var(--text-small);
   color: var(--soft);
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1) var(--space-2);
   overflow-wrap: anywhere;
-}
-.address-extra {
-  font-family: var(--mono);
-  font-size: var(--text-caption);
 }
 
 .site-open {
