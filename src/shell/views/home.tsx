@@ -9,7 +9,7 @@ import { asksError, asksList, asksNext, loadAsks } from "../asks";
 import { isFolder } from "../kinds";
 import { onLiveNotice, scheduleRefresh, useListFocus } from "../live";
 import { apps, chosenApp, me, openFind, type App, type AtomSeen } from "../state";
-import { Banner, Empty, List, LiveBanner, Pane, Section, Sheet, TopBar, Waiting } from "../ui/components";
+import { Avatar, Banner, Empty, IconButton, List, LiveBanner, Pane, SearchIcon, Section, Sheet, TopBar, Waiting } from "../ui/components";
 import { columns, sideBar } from "../ui/layout";
 import { asWords } from "../wording";
 import { AskRow } from "./ask-row";
@@ -154,8 +154,24 @@ export function Home() {
   }, [chosen?.id, chosen?.seq, known, mine !== null, asksSettled]);
   return (
     <>
-      {/* UX12: on a wide screen no top bar above Home's title; on a phone a quiet one until something scrolls under it. */}
-      {wide ? null : <TopBar title={scrolled ? title : ""} search={openFind} quiet={!scrolled} />}
+      {/* UX12, AC8: on a wide screen no top bar above Home's title; on a phone a quiet one with [Search] [Avatar] -> /you. */}
+      {wide ? null : (
+        <TopBar
+          title={scrolled ? title : ""}
+          heading={false}
+          quiet={!scrolled}
+          actions={
+            <>
+              <IconButton label="Search" onClick={openFind}>
+                <SearchIcon />
+              </IconButton>
+              <IconButton label={me.value?.name ? `You, ${me.value.name}` : "You"} onClick={() => go({ place: "you" }, {}, true, "down")}>
+                <Avatar name={me.value?.name} compact />
+              </IconButton>
+            </>
+          }
+        />
+      )}
       <Pane id="home" label={title} main print paneRef={paneRef}>
         <div class="home">
           <LiveBanner />

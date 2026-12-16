@@ -74,7 +74,7 @@ const PAGE_KEPT = 0.875;
 /** Whether the focus is on the view's title or on nothing: there the keys that scroll scroll its main pane. */
 function onTitle(): boolean {
   const focus = document.activeElement;
-  return focus === null || focus === document.body || focus === document.documentElement || focus.matches(".top-bar-title, .home-title");
+  return focus === null || focus === document.body || focus === document.documentElement || focus.matches(".top-bar-title, .home-title, .ask-title, .activity-title");
 }
 
 /** Where a key that scrolls takes the pane; null where the key is not one. */

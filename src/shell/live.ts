@@ -18,10 +18,11 @@ export interface WatchPayload {
   roots?: boolean;
   apps?: boolean;
   asks?: boolean;
+  activity?: boolean;
 }
 
 export type LiveNotice =
-  | { kind: "changed"; atoms?: string[]; subtrees?: string[]; roots?: boolean; apps?: boolean; asks?: boolean }
+  | { kind: "changed"; atoms?: string[]; subtrees?: string[]; roots?: boolean; apps?: boolean; asks?: boolean; activity?: boolean }
   | { kind: "reset" };
 
 /** LV8: true when a visible tab has been disconnected past 30 seconds or stopped permanently (4400/4403/1009). */
@@ -35,7 +36,7 @@ const MAX_SUBTREES = 4;
 
 const coalescer = new Coalescer();
 const listeners = new Set<(notice: LiveNotice) => void>();
-const reconnectListeners = new Set<() => void>();
+const reconnectListeners = new Set<(reconnect: boolean) => void>();
 
 /** Subscribes to incoming live invalidation notices (`changed` and `reset`). */
 export function onLiveNotice(listener: (notice: LiveNotice) => void): () => void {
@@ -43,8 +44,8 @@ export function onLiveNotice(listener: (notice: LiveNotice) => void): () => void
   return () => listeners.delete(listener);
 }
 
-/** AS10, AS14: subscribes to reconnect `ready` frames so `/me/asks` refreshes even when `after` returns `ready`. */
-export function onLiveReconnect(listener: () => void): () => void {
+/** AS10, AS14, AC12: subscribes to WebSocket open/reconnect acks (`reconnect === true` on reconnect, `false` on initial open). */
+export function onLiveReconnect(listener: (reconnect: boolean) => void): () => void {
   reconnectListeners.add(listener);
   return () => reconnectListeners.delete(listener);
 }
@@ -102,13 +103,14 @@ export function computeWatch(): WatchPayload {
   if (roots) payload.roots = true;
   if (apps) payload.apps = true;
   if (me.value !== null) payload.asks = true;
+  if (me.value !== null && open === null && view === "activity") payload.activity = true;
   return payload;
 }
 
 function watchSignature(w: WatchPayload): string {
   const a = w.atoms ? [...w.atoms].sort().join(",") : "";
   const s = w.subtrees ? [...w.subtrees].sort().join(",") : "";
-  return `${a}|${s}|${w.roots ? 1 : 0}|${w.apps ? 1 : 0}|${w.asks ? 1 : 0}`;
+  return `${a}|${s}|${w.roots ? 1 : 0}|${w.apps ? 1 : 0}|${w.asks ? 1 : 0}|${w.activity ? 1 : 0}`;
 }
 
 let active = false;
@@ -268,6 +270,7 @@ function connect(): void {
     livePaused.value = false;
 
     const wasReconnectAck = awaitingReconnectAck;
+    const firstConnect = !hasConnectedOnce;
     awaitingReconnectAck = false;
     hasConnectedOnce = true;
 
@@ -279,19 +282,20 @@ function connect(): void {
         ...(msg.roots === true ? { roots: true } : {}),
         ...(msg.apps === true ? { apps: true } : {}),
         ...(msg.asks === true ? { asks: true } : {}),
+        ...(msg.activity === true ? { activity: true } : {}),
       };
       for (const listener of [...listeners]) listener(notice);
-      // AS10, AS14: `runs` is never replayed in `after`, so reconnects catching up on non-ask changes also refresh `/me/asks`.
-      if (wasReconnectAck && msg.asks !== true) {
-        for (const listener of [...reconnectListeners]) listener();
+      // AS10, AS14, AC6, AC12: `runs` and `firings` are never replayed in `after`, so reconnects catching up on other changes also refresh asks/activity.
+      if (wasReconnectAck && (msg.asks !== true || msg.activity !== true)) {
+        for (const listener of [...reconnectListeners]) listener(true);
       }
     } else if (kind === "reset") {
       const notice: LiveNotice = { kind: "reset" };
       for (const listener of [...listeners]) listener(notice);
     } else if (kind === "ready") {
-      // AS10, AS14: reconnects refresh `/me/asks` even on `ready` (never on subsequent watch-update `ready` frames).
-      if (wasReconnectAck) {
-        for (const listener of [...reconnectListeners]) listener();
+      // AS10, AS14, AC6, AC12: refresh on reconnect `ready` (and initial WS open when Activity is active).
+      if (wasReconnectAck || (firstConnect && place.value === "activity")) {
+        for (const listener of [...reconnectListeners]) listener(wasReconnectAck);
       }
     }
   };
@@ -514,7 +518,10 @@ export function retryLive(): void {
 /** Focuses the current view's title heading cleanly without jumping scroll (UX4, LV6, LV7). */
 export function focusViewTitle(): void {
   setTimeout(() => {
-    document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main h1.top-bar-title")?.focus({ preventScroll: true });
+    const target =
+      document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main .activity-title") ??
+      document.querySelector<HTMLElement>(".main h1.top-bar-title");
+    target?.focus({ preventScroll: true });
   });
 }
 

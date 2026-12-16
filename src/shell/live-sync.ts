@@ -152,7 +152,8 @@ function handleNotice(ev: LiveNotice): void {
 export function startLiveSync(): void {
   if (unsubscribe !== null) return;
   unsubscribe = onLiveNotice(handleNotice);
-  unsubReconnect = onLiveReconnect(() => {
+  unsubReconnect = onLiveReconnect(reconnect => {
+    if (!reconnect) return;
     const who = me.value?.id;
     if (who) scheduleRefresh("asks", () => refreshAsksPassive(who));
   });

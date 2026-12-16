@@ -36,7 +36,6 @@ import {
   Banner,
   Button,
   Empty,
-  EmptyView,
   Field,
   List,
   LiveBanner,
@@ -46,6 +45,7 @@ import {
   TopBar,
   Waiting as Spinner,
 } from "../ui/components";
+import { EmptyView } from "../ui/empty-view";
 import { PickerField, RadioGroup, Toggle, type ChoiceOption } from "../ui/form-controls";
 import { columns, sideBar } from "../ui/layout";
 import { saidUntilFully, saidWhenFully } from "../when-fully";

@@ -290,5 +290,5 @@ message taken once. `bun test` runs the tests on macOS and on Linux.
 - `the-record-of-changes.md`: how an Atom hears of what another wrote (C7)
 - `the-gateway.md`: an address, and who may open it (GW7)
 - `the-asks.md`: what waits for a person — `context.wait({ ..., ask })`, `/api/v1/me/asks`, `/api/v1/runs/<id>/answer`, and Waiting in the shell (AS1 to AS14, built)
-- `the-activity.md`: Activity — runs list/detail, cooperative cancellation, triggers, processes, and `watch: { activity: true }` (Part 1 AC1 to AC7 built; Part 2 AC8 to AC12 designed, next)
+- `the-activity.md`: Activity — runs list/detail, cooperative cancellation, triggers, processes, `watch: { activity: true }`, and Activity in the shell (AC1 to AC12, built)
 - `../where-is-atom-today.md`: the parts of step 6

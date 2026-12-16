@@ -383,6 +383,7 @@ export function Row({
   title,
   detail,
   chevron,
+  checked,
   state,
   kind,
   icon,
@@ -396,8 +397,10 @@ export function Row({
   /** Stable atom/row id for LV6 focus recovery when a focused row is removed live. */
   liveId?: string;
   title: ComponentChildren;
-  detail?: string;
+  detail?: ComponentChildren;
   chevron?: boolean;
+  /** AC10: selected choice in a filter/option sheet (trailing check in `--accent-ink` + `aria-current="true"`). */
+  checked?: boolean;
   state?: "on" | "focus";
   kind?: "folder" | "document";
   icon?: ComponentChildren;
@@ -418,7 +421,7 @@ export function Row({
         <span class="row-title">{title}</span>
         {detail ? <span class="row-detail">{detail}</span> : null}
       </span>
-      {waiting ? <span class="spinner" aria-hidden="true" /> : chevron && !action ? <Chevron /> : null}
+      {waiting ? <span class="spinner" aria-hidden="true" /> : checked ? <CheckIcon /> : chevron && !action ? <Chevron /> : null}
     </>
   );
   if (option) {
@@ -437,7 +440,7 @@ export function Row({
   }
   return (
     <li class="row-item">
-      <button class={`row${state ? ` ${state}` : ""}${action ? ` action ${action}` : ""}`} type="button" data-live-id={liveId} onClick={disabled ? undefined : onClick} aria-disabled={disabled ? "true" : undefined} aria-current={state === "focus" ? "true" : undefined} aria-busy={waiting ? "true" : undefined}>
+      <button class={`row${state ? ` ${state}` : ""}${action ? ` action ${action}` : ""}`} type="button" data-live-id={liveId} onClick={disabled ? undefined : onClick} aria-disabled={disabled ? "true" : undefined} aria-current={state === "focus" || checked ? "true" : undefined} aria-busy={waiting ? "true" : undefined}>
         {body}
       </button>
     </li>
@@ -657,27 +660,6 @@ export function Empty({ children }: { children: ComponentChildren }) {
 }
 
 /**
- * UX15: a whole view with nothing in it: the sign of what is empty, a title, and under it what
- * is there when something is.
- */
-export function EmptyView({ title, sign = "folder", action, children }: { title: string; sign?: "folder" | "atoms" | "sites" | "waiting"; action?: { label: string; onClick: () => void }; children?: ComponentChildren }) {
-  return (
-    <div class="empty-view">
-      <div class="empty-said" role="status">
-        <span class="empty-sign">{sign === "sites" ? <SitesIcon /> : sign === "atoms" ? <AtomsIcon /> : sign === "waiting" ? <WaitingIcon /> : <FolderIcon />}</span>
-        <h2 class="empty-title">{title}</h2>
-        {children ? <p class="empty-sentence">{children}</p> : null}
-      </div>
-      {action ? (
-        <Button kind="plain" onClick={action.onClick}>
-          {action.label}
-        </Button>
-      ) : null}
-    </div>
-  );
-}
-
-/**
  * UX16: a group of rows under a heading, one style for all. Inside a listbox (⌘K, SC6) it is a
  * group of options labelled by its heading, never a second list.
  */
@@ -762,8 +744,8 @@ export function LiveBanner() {
   );
 }
 
-/** The initials of who signed in, in a circle. */
-export function Avatar({ name }: { name: string | undefined }) {
+/** The initials of who signed in, in a circle; `compact` for phone Home's top bar (AC8). */
+export function Avatar({ name, compact }: { name: string | undefined; compact?: boolean }) {
   const initials =
     String(name ?? "?")
       .replace(/@.*/, "")
@@ -773,7 +755,7 @@ export function Avatar({ name }: { name: string | undefined }) {
       .map(part => part[0]!.toUpperCase())
       .join("") || "?";
   return (
-    <span class="avatar" aria-hidden="true">
+    <span class={compact ? "avatar compact" : "avatar"} aria-hidden="true">
       {initials}
     </span>
   );
@@ -808,15 +790,6 @@ export function AtomsIcon() {
   );
 }
 
-export function PersonIcon() {
-  return (
-    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-      <circle cx="12" cy="8.5" r="3.5" fill="none" stroke="currentColor" stroke-width="1.75" />
-      <path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
-    </svg>
-  );
-}
-
 export function FolderIcon({ plain }: { plain?: boolean } = {}) {
   return (
     <svg class={plain ? "icon" : "icon kind"} viewBox="0 0 24 24" aria-hidden="true">
@@ -842,16 +815,6 @@ export function AlertIcon({ small }: { small?: boolean } = {}) {
   );
 }
 
-/** MK3: More, an ellipsis in a circle. */
-export function MoreIcon() {
-  return (
-    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-      <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.75" />
-      <path d="M8 12h.01M12 12h.01M16 12h.01" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" />
-    </svg>
-  );
-}
-
 export function InfoIcon() {
   return (
     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -871,39 +834,11 @@ export function SitesIcon() {
   );
 }
 
-export function ExternalIcon() {
-  return (
-    <svg class="icon small" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M14 5h5v5M19 5l-9 9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-      <path d="M18 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h4" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
-    </svg>
-  );
-}
-
 export function SearchIcon() {
   return (
     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
       <circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.75" />
       <path d="M16 16l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
-    </svg>
-  );
-}
-
-export function AppIcon() {
-  return (
-    <svg class="icon kind" viewBox="0 0 24 24" aria-hidden="true">
-      <rect x="4" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6" />
-      <rect x="13" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6" />
-      <rect x="4" y="13" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6" />
-      <rect x="13" y="13" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6" />
-    </svg>
-  );
-}
-
-export function CloseIcon() {
-  return (
-    <svg class="icon small" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
     </svg>
   );
 }
@@ -923,6 +858,24 @@ export function WaitingIcon({ kind }: { kind?: boolean } = {}) {
   return (
     <svg class={kind ? "icon kind" : "icon"} viewBox="0 0 24 24" aria-hidden="true">
       <path d="M4 13.5V7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v6.5M4 13.5h4.5l1.5 2.5h4l1.5-2.5H20M4 13.5V17a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  );
+}
+
+/** AC8, AC9: pulse waveform icon for Activity place and EmptyView. */
+export function ActivityIcon() {
+  return (
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M3 12h4l2.5-6.5L14 18.5 16.5 12H21" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  );
+}
+
+/** AC10: trailing check mark for checked sheet rows. */
+export function CheckIcon() {
+  return (
+    <svg class="icon small check-icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" />
     </svg>
   );
 }
