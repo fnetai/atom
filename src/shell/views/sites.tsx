@@ -8,7 +8,9 @@ import { addressOf, again, go, stepUpFromGone, syncDocumentTitle, up } from "../
 import { api } from "../api";
 import { focusViewTitle, onLiveNotice, sameAtom, scheduleRefresh, useListFocus } from "../live";
 import { gatewayId, me, notice, openFind, scrollTo, seeking, site, type AtomSeen } from "../state";
-import { AlertIcon, Banner, Button, Empty, EmptyView, ExternalIcon, List, LiveBanner, Pane, Row, TopBar, Waiting } from "../ui/components";
+import { AlertIcon, Banner, Button, Empty, List, LiveBanner, Pane, Row, TopBar, Waiting } from "../ui/components";
+import { EmptyView } from "../ui/empty-view";
+import { ExternalIcon } from "../ui/icons";
 import { Crumbs } from "../ui/crumbs";
 import { putBack } from "../panes";
 import { columns, sideBar } from "../ui/layout";

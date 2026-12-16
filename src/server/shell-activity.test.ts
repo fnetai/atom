@@ -1,0 +1,796 @@
+// AC8 to AC12 (the-activity.md): Activity in the shell, verified in headless Chrome with real
+// password sign-in sessions, real flows, triggers, process pool, and live WebSocket updates.
+// Covers 390x844 (phone), 820x1180 (tablet), and 1280x800 (desktop) in light and dark schemes.
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import type { Id } from "../../contract/model";
+import { LINK_GONE, VIEW_GONE } from "../shell/words";
+import {
+  durationSummary,
+  filterWords,
+  firingOutcomeInfo,
+  processSourceHeadline,
+  runRowTime,
+  runStateInfo,
+  runTitle,
+  scheduleSummary,
+  stepSummary,
+  whySentence,
+} from "../shell/activity-words";
+import { archive } from "./registry/files/testing";
+import { runOf } from "./runs/places";
+import type { Log } from "./serve";
+import { readSettings } from "./settings";
+import { start, type Started } from "./start";
+import { chromeOf, openChrome, type Page } from "./testing/chrome";
+import { firingsOf, triggersOf } from "./triggers/places";
+
+const chrome = chromeOf();
+if (chrome === null && process.env.CI) throw new Error("AC8: CI has no Chrome to check Activity with");
+
+const lines: string[] = [];
+const log: Log = { info: line => lines.push(line), error: line => lines.push(line) };
+const ADMIN = { name: "admin@atom.test", password: "the administrator's own activity password" };
+const VIEWER = { name: "viewer@atom.test", password: "viewer's own activity shell password" };
+const PLAIN = { name: "plain@atom.test", password: "plain's own activity shell password" };
+
+const PKG = "@acme/act-shell";
+const FLOW_ENGINE = `export default class Engine {
+  constructor(context) { this.context = context; }
+  flow(name) {
+    return {
+      run: async (params = {}) => {
+        const msg = this.context.run?.message;
+        if (name === "fail_run") {
+          if (msg) throw new Error("boom in leg 2");
+          return this.context.wait({
+            for: ["go"],
+            ask: { of: "approver", say: "Run step 2", answers: [{ name: "go", label: "Go" }] },
+          });
+        }
+        if (msg) return { ok: true, msg };
+        if (name === "wait_ask") {
+          return this.context.wait({
+            for: ["approve"],
+            until: params.until,
+            ask: {
+              of: "approver",
+              say: params.say ?? "Approve deployment?",
+              answers: [{ name: "approve", label: "Approve" }],
+            },
+          });
+        }
+        if (name === "wait_plain") {
+          return this.context.wait({
+            for: ["continue_work"],
+            until: params.until,
+          });
+        }
+        if (name === "slow_wait") {
+          await new Promise(r => setTimeout(r, params.ms ?? 30));
+          return this.context.wait({ for: ["go"] });
+        }
+        if (name === "quick_ok") {
+          return { ok: true };
+        }
+        return { ok: true };
+      },
+    };
+  }
+}\n`;
+
+let atom: Started | undefined;
+let page: Page | undefined;
+let origin: string;
+let adminCookie = "";
+let adminGuard = "";
+let adminId: Id;
+let viewerId: Id;
+let plainId: Id;
+let hostId: Id;
+let watchedFolderId: Id;
+let timeTriggerId: Id;
+let changeTriggerId: Id;
+let pausedTriggerId: Id;
+let invalidTriggerId: Id;
+let waitingTriggerId: Id;
+
+async function waitFor<T>(fn: () => Promise<T>, pred: (v: T) => boolean, ms = 8000, label = "condition"): Promise<T> {
+  const deadline = Date.now() + ms;
+  let last: T;
+  for (;;) {
+    last = await fn();
+    if (pred(last)) return last;
+    if (Date.now() >= deadline) throw new Error(`Timed out waiting for ${label}; last=${JSON.stringify(last)}`);
+    await Bun.sleep(40);
+  }
+}
+
+async function apiAs(cookie: string, guard: string, method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> {
+  const raw = body instanceof Uint8Array;
+  const headers: Record<string, string> = { host: `localhost:${atom!.port}`, origin, cookie };
+  if (method !== "GET") headers["x-atom-guard"] = guard;
+  if (body !== undefined && !raw) headers["content-type"] = "application/json";
+  const res = await fetch(`http://127.0.0.1:${atom!.port}${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : raw ? (body as never) : JSON.stringify(body),
+  });
+  const text = await res.text();
+  return { status: res.status, body: text === "" ? null : JSON.parse(text) };
+}
+
+const adminApi = (method: string, path: string, body?: unknown) => apiAs(adminCookie, adminGuard, method, path, body);
+
+async function startRunAt(addrPath: string, params: Record<string, unknown> = {}): Promise<string> {
+  const res = await fetch(`http://127.0.0.1:${atom!.port}/${addrPath}`, {
+    method: "POST",
+    headers: { host: `act.localhost:${atom!.port}`, "content-type": "application/json" },
+    body: JSON.stringify(params),
+  });
+  if (res.status !== 202) throw new Error(`startRunAt(${addrPath}) -> ${res.status}: ${await res.text()}`);
+  const body = (await res.json()) as { run: { id: string } };
+  return body.run.id;
+}
+
+async function resize(p: Page, width: number, height: number, mobile: boolean, scheme: "light" | "dark" = "light"): Promise<void> {
+  await p.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
+  await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+}
+
+async function browserSignIn(p: Page, creds: { name: string; password: string }): Promise<void> {
+  await p.go(`${origin}/`);
+  expect(await p.until(`document.querySelector(".sign-in") || document.querySelector(".home-title")`)).toBe(true);
+  if (await p.evaluate<boolean>(`!!document.querySelector(".home-title")`)) {
+    await p.go(`${origin}/you`);
+    expect(await p.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Sign out")`)).toBe(true);
+    await p.press("Sign out");
+    expect(await p.until(`document.querySelector(".sign-in")`)).toBe(true);
+  }
+  await p.evaluate(`(() => {
+    const inputs = [...document.querySelectorAll(".sign-in input")];
+    const set = (el, v) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    set(inputs[0], ${JSON.stringify(creds.name)});
+    set(inputs[1], ${JSON.stringify(creds.password)});
+  })()`);
+  expect(await p.press("Sign in")).toBe(true);
+  expect(await p.until(`document.querySelector(".home-title")`)).toBe(true);
+}
+
+beforeAll(async () => {
+  if (chrome === null) return;
+  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log, {
+    watch: { batchMs: 30, lookMs: 200 },
+  });
+  origin = `http://localhost:${atom.port}`;
+  const k = atom.kernel;
+
+  // Bootstrap administrator session.
+  const code = lines.findLast(l => l.startsWith("the setup code: "))!.slice("the setup code: ".length).trim();
+  const setupRes = await fetch(`http://127.0.0.1:${atom.port}/api/v1/setup`, {
+    method: "POST",
+    headers: { host: `localhost:${atom.port}`, origin, "content-type": "application/json" },
+    body: JSON.stringify({ code, name: ADMIN.name, password: ADMIN.password }),
+  });
+  expect(setupRes.status).toBe(201);
+  adminCookie = setupRes.headers.getSetCookie().map(s => s.split(";")[0]!).join("; ");
+  adminGuard = ((await setupRes.json()) as { guard: string }).guard;
+  const meRes = await apiAs(adminCookie, "", "GET", "/api/v1/me");
+  adminId = meRes.body.user.id;
+
+  // Create VIEWER (can read/list triggers, not admin) and PLAIN (no triggers access, not admin).
+  const createUser = async (creds: { name: string; password: string }): Promise<Id> => {
+    const users = k.byUrn("users")!;
+    const u = await adminApi("POST", "/api/v1/atoms", { parent_id: users.id, doc: { name: creds.name, type: "atom.user" } });
+    expect(u.status).toBe(201);
+    const id = u.body.id as Id;
+    const pw = await adminApi("PUT", `/api/v1/users/${id}/password`, { password: creds.password, current: ADMIN.password });
+    expect(pw.status).toBe(200);
+    return id;
+  };
+  viewerId = await createUser(VIEWER);
+  plainId = await createUser(PLAIN);
+
+  // Grant VIEWER read+list on `triggers` via a custom role (preserving administrators owner access).
+  const permsRoot = k.byUrn("permissions")!;
+  const rolesRoot = k.byUrn("roles")!;
+  const rbacRoot = k.byUrn("rbac")!;
+  const adminsGroup = k.byUrn("group/administrators")!;
+  const ownerRole = k.byUrn("role/owner")!;
+  const readerRole = k.create({ parent_id: rolesRoot.id, doc: { name: "activity-viewer", type: "atom.role" } });
+  for (const p of ["atom.get", "atom.list"]) {
+    const permAtom = k.child(permsRoot.id, p)!;
+    k.create({ parent_id: readerRole.id, doc: { name: permAtom.id, type: "atom.role.permission" } });
+  }
+  const triggersRoot = triggersOf(k)!;
+  let tRbac = k.child(rbacRoot.id, triggersRoot.id);
+  if (tRbac === null) {
+    tRbac = k.create({ parent_id: rbacRoot.id, doc: { name: triggersRoot.id, type: "atom.rbac" } });
+    k.create({ parent_id: tRbac.id, doc: { name: adminsGroup.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+  }
+  k.create({ parent_id: tRbac.id, doc: { name: viewerId, type: "atom.rbac.user", role_id: readerRole.id } });
+
+  // Publish test flow package and allow it to run with `approver` role mapped to adminId.
+  const bundle = archive([
+    { path: "package/package.json", content: JSON.stringify({ name: PKG, version: "1.0.0" }) },
+    { path: "package/dist/host/esm/index.js", content: FLOW_ENGINE },
+  ]);
+  const up = await adminApi("PUT", `/api/v1/registry/${PKG}/files/${bundle.digest}`, bundle.bytes);
+  expect([200, 201]).toContain(up.status);
+  const pub = await adminApi("PUT", `/api/v1/registry/${PKG}/1.0.0`, {
+    kind: "fnet.flow",
+    files: { build: bundle.digest },
+  });
+  expect(pub.status).toBe(201);
+  const allow = await adminApi("PUT", `/api/v1/registry/${PKG}/1.0.0/runs`, {
+    runs: true,
+    file: "package/dist/host/esm/index.js",
+    flows: ["wait_ask", "wait_plain", "slow_wait", "fail_run", "quick_ok"],
+    roles: { approver: [`user:${adminId}`] },
+    current: ADMIN.password,
+  });
+  expect(allow.status).toBe(200);
+
+  // Create gateway host & addresses (including one with BiDi override + control char in name for MK13).
+  const gw = k.byUrn("gateway")!;
+  const host = await adminApi("POST", "/api/v1/atoms", {
+    parent_id: gw.id,
+    doc: { name: "act.localhost", type: "gateway.host", host: "act.localhost" },
+  });
+  expect(host.status).toBe(201);
+  hostId = host.body.id;
+
+  const mkAddr = async (name: string, flow: string) => {
+    const res = await adminApi("POST", "/api/v1/atoms", {
+      parent_id: hostId,
+      doc: { name, type: "gateway.address", serves: { flow: { of: PKG, version: "1.0.0", flow } } },
+    });
+    expect(res.status).toBe(201);
+    return res.body.id as Id;
+  };
+  await mkAddr("deploy-ask", "wait_ask");
+  await mkAddr("plain-wait", "wait_plain");
+  await mkAddr("fail-addr", "fail_run");
+  await mkAddr("quick-addr", "quick_ok");
+  await mkAddr("second-wait", "wait_plain");
+
+  // Create watched folder + triggers (time, change, paused, invalid, waiting-firing).
+  watchedFolderId = k.create({ parent_id: null, doc: { name: "Watched", type: "atom.folder" } }).id;
+  const wRbac = k.create({ parent_id: rbacRoot.id, doc: { name: watchedFolderId, type: "atom.rbac" } });
+  k.create({ parent_id: wRbac.id, doc: { name: adminsGroup.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+
+  const mkTrigger = (name: string, doc: Record<string, unknown>): Id =>
+    k.create({ parent_id: triggersRoot.id, doc: { name, type: "trigger", ...doc } }, adminId).id;
+
+  timeTriggerId = mkTrigger("Hourly\u202e\u0007sync", {
+    every: 3600,
+    runs: { of: PKG, version: "1.0.0", flow: "quick_ok" },
+  });
+  changeTriggerId = mkTrigger("On folder edit", {
+    on: { under: watchedFolderId, kinds: ["created", "updated"] },
+    runs: { of: PKG, version: "1.0.0", flow: "quick_ok" },
+  });
+  pausedTriggerId = mkTrigger("Paused nightly", {
+    every: 86_400,
+    at: 10_800,
+    off: true,
+    runs: { of: PKG, version: "1.0.0", flow: "quick_ok" },
+  });
+  invalidTriggerId = mkTrigger("Broken trigger", {
+    every: "not-a-real-interval",
+    runs: { of: PKG, version: "1.0.0", flow: "quick_ok" },
+  });
+  waitingTriggerId = mkTrigger("Approval watcher", {
+    every: 3600,
+    runs: { of: PKG, version: "1.0.0", flow: "wait_plain" },
+  });
+
+  // Seed firing records for changeTrigger (with missed: true) and waitingTrigger (pointing to a real waiting run).
+  const triggerRunId = await startRunAt("plain-wait");
+  const firingsRoot = firingsOf(k)!;
+  const changeTrigAtom = k.get(changeTriggerId)!;
+  k.create({
+    parent_id: firingsRoot.id,
+    doc: {
+      name: changeTriggerId,
+      type: "atom.document",
+      of: changeTrigAtom.revision,
+      after: 999_999,
+      began: new Date(Date.now() - 30_000).toISOString(),
+      took: 42,
+      came: "returned",
+      missed: true,
+      taken: { from: 999_997, to: 999_999, count: 3 },
+    },
+  });
+  k.create({
+    parent_id: firingsRoot.id,
+    doc: {
+      name: waitingTriggerId,
+      type: "atom.document",
+      began: new Date(Date.now() - 10_000).toISOString(),
+      due: new Date(Date.now() - 10_000).toISOString(),
+      took: 18,
+      came: "waiting",
+      run: triggerRunId,
+    },
+  });
+
+  page = await openChrome(chrome);
+}, 30_000);
+
+afterAll(async () => {
+  await page?.close();
+  await atom?.stop();
+});
+
+describe("Activity in the shell (AC8 to AC12)", () => {
+  test("AC8 AC9 navigation parity, phone Home [Search] [Avatar] -> /you, ⌘K, non-admin empty, and ARIA SegmentedControl light & dark", async () => {
+    if (!page) return;
+
+    // 1. Plain non-admin (0 runs, 0 triggers): whole Activity empty, NO scope bar, NO Filter button, /activity/processes -> silent /activity.
+    await resize(page, 1280, 800, false, "light");
+    await browserSignIn(page, PLAIN);
+
+    // Home makes zero /api/v1/activity/* requests (AC8, SH4).
+    const desktopNav = await page.evaluate<{ places: string[]; activityBadge: boolean }>(`(() => {
+      const btns = [...document.querySelectorAll(".side-place")];
+      const act = btns.find(b => b.textContent.trim() === "Activity");
+      return { places: btns.map(b => b.textContent.trim().replace(/\\d+\\+?$/, "").trim()), activityBadge: !!act?.querySelector(".side-badge") };
+    })()`);
+    expect(desktopNav.places).toEqual(["Home", "Waiting", "Atoms", "Sites", "Activity"]);
+    expect(desktopNav.activityBadge).toBe(false);
+
+    // ⌘K Places contains Activity (no count) and navigates to /activity.
+    await page.evaluate(`document.querySelector(".side-search").click()`);
+    expect(await page.until(`document.querySelector(".find-box")`)).toBe(true);
+    const actOption = await page.evaluate<{ found: boolean; detail: string | null }>(`(() => {
+      const opt = [...document.querySelectorAll('[role="option"]')].find(o => o.querySelector(".row-title")?.textContent.trim() === "Activity");
+      return { found: !!opt, detail: opt?.querySelector(".row-detail")?.textContent ?? null };
+    })()`);
+    expect(actOption).toEqual({ found: true, detail: null });
+    await page.evaluate(`[...document.querySelectorAll('[role="option"]')].find(o => o.querySelector(".row-title")?.textContent.trim() === "Activity").click()`);
+    expect(await page.until(`location.pathname === "/activity" && document.querySelector(".empty-title")?.textContent === "No activity yet"`)).toBe(true);
+    expect(await page.evaluate<string>(`document.title`)).toBe("Activity – Atom");
+    // No scope bar and no Filter button on non-admin whole Activity empty.
+    expect(await page.evaluate<boolean>(`!document.querySelector('[role="tablist"]') && !document.querySelector('button[aria-label^="Filter"]')`)).toBe(true);
+
+    // Visiting /activity/processes as non-admin silently resolves via replaceState to /activity with zero error banner (AC8).
+    await page.go(`${origin}/activity/processes`);
+    expect(await page.until(`location.pathname === "/activity" && document.querySelector(".empty-title")?.textContent === "No activity yet"`)).toBe(true);
+    expect(await page.evaluate<boolean>(`!document.querySelector(".banner.failure")`)).toBe(true);
+
+    // 2. Non-admin with triggers access (VIEWER): sees 2-segment scope bar `Runs · Triggers` (no Processes).
+    await browserSignIn(page, VIEWER);
+    await page.go(`${origin}/activity`);
+    expect(await page.until(`document.querySelectorAll('[role="tab"]').length === 2`)).toBe(true);
+    const viewerTabs = await page.evaluate<string[]>(`[...document.querySelectorAll('[role="tab"]')].map(t => t.textContent.trim())`);
+    expect(viewerTabs).toEqual(["Runs", "Triggers"]);
+
+    // 3. Phone (390x844): 5-place TabBar (`Home · Waiting · Atoms · Sites · Activity`), Home TopBar `[Search] [Avatar]` -> `/you` + `‹ Home`.
+    await resize(page, 390, 844, true, "light");
+    await page.go(`${origin}/`);
+    expect(await page.until(`document.querySelector(".tab-bar") && document.querySelector(".home-title")`)).toBe(true);
+    const phoneState = await page.evaluate<{ tabs: string[]; topEnd: string[]; avatarSize: number }>(`(() => {
+      const tabs = [...document.querySelectorAll(".tab-bar .tab")].map(b => b.textContent.trim());
+      const topBtns = [...document.querySelectorAll(".top-bar-end button")];
+      const av = document.querySelector(".top-bar-end .avatar.compact");
+      return {
+        tabs,
+        topEnd: topBtns.map(b => b.getAttribute("aria-label") || ""),
+        avatarSize: av ? Math.round(av.getBoundingClientRect().width) : 0,
+      };
+    })()`);
+    expect(phoneState.tabs).toEqual(["Home", "Waiting", "Atoms", "Sites", "Activity"]);
+    expect(phoneState.topEnd).toEqual(["Search", `You, ${VIEWER.name}`]);
+    expect(phoneState.avatarSize).toBe(32);
+
+    // Tap Avatar -> /you with ‹ Home back button and TabBar visible with no aria-current="page".
+    await page.evaluate(`document.querySelector('.top-bar-end button[aria-label^="You"]').click()`);
+    expect(await page.until(`location.pathname === "/you" && document.querySelector(".you")`)).toBe(true);
+    expect(await page.evaluate<boolean>(`!!document.querySelector('.top-bar .back[aria-label="Back to Home"]') && !!document.querySelector(".tab-bar") && !document.querySelector('.tab-bar [aria-current="page"]')`)).toBe(true);
+    await page.evaluate(`document.querySelector('.top-bar .back').click()`);
+    expect(await page.until(`location.pathname === "/" && document.querySelector(".home-title")`)).toBe(true);
+
+    // 4. Admin on desktop (1280x800), light & dark: 3-segment SegmentedControl ARIA + keyboard navigation (focus stays on tab!) + --ground/--raised contrast.
+    await resize(page, 1280, 800, false, "dark");
+    await browserSignIn(page, ADMIN);
+    await page.go(`${origin}/activity`);
+    expect(await page.until(`document.querySelectorAll('[role="tab"]').length === 3`)).toBe(true);
+    const segCheck = await page.evaluate<{
+      tabs: string[];
+      ariaLabel: string | null;
+      selectedTabIndex: number;
+      otherTabIndex: number;
+      panelMatches: boolean;
+      trackBg: string;
+      activeBg: string;
+    }>(`(() => {
+      const list = document.querySelector('[role="tablist"]');
+      const tabs = [...document.querySelectorAll('[role="tab"]')];
+      const panel = document.querySelector('[role="tabpanel"]');
+      return {
+        tabs: tabs.map(t => t.textContent.trim()),
+        ariaLabel: list?.getAttribute("aria-label") ?? null,
+        selectedTabIndex: tabs[0]?.tabIndex ?? -99,
+        otherTabIndex: tabs[1]?.tabIndex ?? -99,
+        panelMatches: !!panel && panel.id === tabs[0]?.getAttribute("aria-controls") && panel.getAttribute("aria-labelledby") === tabs[0]?.id,
+        trackBg: getComputedStyle(list).backgroundColor,
+        activeBg: getComputedStyle(tabs[0]).backgroundColor,
+      };
+    })()`);
+    expect(segCheck.tabs).toEqual(["Runs", "Triggers", "Processes"]);
+    expect(segCheck.ariaLabel).toBe("Activity sections");
+    expect(segCheck.selectedTabIndex).toBe(0);
+    expect(segCheck.otherTabIndex).toBe(-1);
+    expect(segCheck.panelMatches).toBe(true);
+    // In dark mode, --ground (#000000) and --raised (#2c2c2e) MUST be distinct so active segment stays elevated (AC9, UX19).
+    expect(segCheck.activeBg).not.toBe(segCheck.trackBg);
+
+    // Keyboard navigation: ArrowRight -> Triggers, End -> Processes, Home -> Runs — focus stays on active tab!
+    await page.evaluate(`document.querySelector('#activity-tab-runs').focus()`);
+    await page.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }))`);
+    expect(await page.until(`location.pathname === "/activity/triggers" && document.activeElement?.id === "activity-tab-triggers"`)).toBe(true);
+    expect(await page.evaluate<string>(`document.title`)).toBe("Triggers – Activity – Atom");
+
+    await page.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }))`);
+    expect(await page.until(`location.pathname === "/activity/processes" && document.activeElement?.id === "activity-tab-processes"`)).toBe(true);
+    expect(await page.evaluate<string>(`document.title`)).toBe("Processes – Activity – Atom");
+
+    await page.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }))`);
+    expect(await page.until(`location.pathname === "/activity" && document.activeElement?.id === "activity-tab-runs"`)).toBe(true);
+  }, 40_000);
+
+  test("AC10 Runs grouping, Filter sheet, BiDi sanitization, Run detail, Waiting handoff, and Cancel confirmation sheet (200, 409, offline)", async () => {
+    if (!page) return;
+    await resize(page, 1280, 800, false, "light");
+
+    // Start real runs: ask-waiting, second-waiting, and failing run (answer triggers leg 2 throw).
+    const askRunId = await startRunAt("deploy-ask");
+    const bidiRunId = await startRunAt("second-wait");
+    const failRunId = await startRunAt("fail-addr");
+    const ansRes = await adminApi("POST", `/api/v1/runs/${failRunId}/answer`, { name: "go" });
+    expect(ansRes.status).toBe(202);
+
+    // Wait for failRunId to reach failed state on leg 2.
+    await waitFor(
+      async () => (await adminApi("GET", `/api/v1/activity/runs/${failRunId}`)).body?.run?.state,
+      s => s === "failed",
+      8000,
+      "failRunId failed",
+    );
+
+    await page.go(`${origin}/activity`);
+    expect(await page.until(`document.querySelectorAll(".activity-list-pane .row").length >= 3`)).toBe(true);
+
+    // "In progress" and "Recent" sections appear on All runs; no raw run IDs leak.
+    const listCheck = await page.evaluate<{ sections: string[]; hasRawId: boolean }>(`(() => {
+      const sections = [...document.querySelectorAll(".activity-list-pane .section-heading")].map(e => e.textContent.trim());
+      const allText = document.querySelector(".activity-list-pane").textContent;
+      return {
+        sections,
+        hasRawId: allText.includes(${JSON.stringify(askRunId)}),
+      };
+    })()`);
+    expect(listCheck.sections).toEqual(["In progress", "Recent"]);
+    expect(listCheck.hasRawId).toBe(false);
+
+    // Filter button opens "Show runs" sheet with Row checked; filtering to Problems shows flat list + quiet filter bar.
+    expect(await page.press("Filter")).toBe(true);
+    expect(await page.until(`document.querySelector("dialog[open] .sheet-title")?.textContent === "Show runs"`)).toBe(true);
+    expect(await page.evaluate<boolean>(`document.querySelector('dialog[open] .row[aria-current="true"] .row-title')?.textContent.trim() === "All runs"`)).toBe(true);
+    expect(await page.press("Problems")).toBe(true);
+    expect(await page.until(`!document.querySelector("dialog[open]") && document.querySelector(".activity-filter-bar")?.textContent.includes("Showing problems")`)).toBe(true);
+    // Flat list (no In progress / Recent headings when filtered).
+    expect(await page.evaluate<number>(`document.querySelectorAll(".activity-list-pane .section-heading").length`)).toBe(0);
+    // Reset via quiet filter bar "Show all".
+    expect(await page.press("Show all")).toBe(true);
+    expect(await page.until(`document.querySelectorAll(".activity-list-pane .section-heading").length === 2`)).toBe(true);
+
+    // Select askRunId in split view: keeps keyboard focus on list row (UX4), shows "Open in Waiting" and "Cancel run".
+    await page.evaluate(`(() => { const b = document.querySelector('[data-live-id="${askRunId}"]'); b.focus(); b.click(); })()`);
+    expect(await page.until(`location.pathname === "/activity/runs/${askRunId}" && document.querySelector(".activity-detail .activity-title")`)).toBe(true);
+    expect(await page.evaluate<string | null>(`document.activeElement?.getAttribute("data-live-id")`)).toBe(askRunId);
+    expect(await page.evaluate<string>(`document.title`)).toBe("deploy-ask – Atom");
+    expect(await page.evaluate<boolean>(`document.querySelector(".activity-detail").textContent.includes("Open in Waiting") && document.querySelector(".activity-detail").textContent.includes("Cancel run")`)).toBe(true);
+
+    // Open in Waiting -> /waiting/<id>, Back returns to /activity/runs/<id>.
+    expect(await page.press("Open in Waiting")).toBe(true);
+    expect(await page.until(`location.pathname === "/waiting/${askRunId}" && document.querySelector(".ask-detail")`)).toBe(true);
+    await page.evaluate(`history.back()`);
+    expect(await page.until(`location.pathname === "/activity/runs/${askRunId}" && document.querySelector(".activity-detail")`)).toBe(true);
+
+    // Open Cancel run sheet: focus="cancel" -> "Keep waiting" has focus, NOT "Cancel run"!
+    expect(await page.press("Cancel run")).toBe(true);
+    expect(await page.until(`document.querySelector("dialog[open]")`)).toBe(true);
+    const sheetInfo = await page.evaluate<{ title: string; focused: string; words: string }>(`({
+      title: document.querySelector("dialog[open] .sheet-title")?.textContent ?? "",
+      focused: document.activeElement?.textContent?.trim() ?? "",
+      words: document.querySelector("dialog[open] .sheet-words")?.textContent ?? "",
+    })`);
+    expect(sheetInfo.title).toContain("deploy-ask");
+    expect(sheetInfo.focused).toBe("Keep waiting");
+    expect(sheetInfo.words).toContain("pending approval or form");
+
+    // Offline cancel failure (status === 0): keeps sheet open with .sheet-line.failure and "Try again" (MK10).
+    await page.send("Network.enable");
+    await page.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+    try {
+      await page.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
+      expect(await page.until(`document.querySelector("dialog[open] .sheet-line.failure") && document.querySelector('dialog[open] button.danger')?.textContent.trim() === "Try again"`)).toBe(true);
+    } finally {
+      await page.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    }
+
+    // Now confirm Cancel run -> 200 updates state immediately, removes Cancel run row, focuses heading, announces "Run cancelled.".
+    await page.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
+    expect(await page.until(`!document.querySelector("dialog[open]") && document.querySelector(".activity-status-line")?.textContent.includes("Cancelled")`)).toBe(true);
+    expect(await page.evaluate<boolean>(`!document.querySelector(".activity-detail").textContent.includes("Cancel run") && !document.querySelector(".activity-detail").textContent.includes("Open in Waiting")`)).toBe(true);
+    expect(await page.evaluate<boolean>(`document.activeElement?.classList.contains("activity-title")`)).toBe(true);
+    expect(await page.evaluate<string>(`document.querySelector(".shell-said")?.textContent ?? ""`)).toBe("Run cancelled.");
+
+    // 409 run.over: open Cancel sheet on bidiRunId, cancel bidiRunId server-side while sheet is open, then press Cancel run -> calm info banner.
+    await page.evaluate(`document.querySelector('[data-live-id="${bidiRunId}"]')?.click()`);
+    expect(await page.until(`location.pathname === "/activity/runs/${bidiRunId}" && !!document.querySelector(".activity-detail")?.textContent?.includes("Cancel run")`)).toBe(true);
+    expect(await page.press("Cancel run")).toBe(true);
+    expect(await page.until(`document.querySelector("dialog[open]")`)).toBe(true);
+    // End bidiRunId directly via API (before clicking Cancel in sheet, race test: click immediately).
+    const ended = await adminApi("POST", `/api/v1/runs/${bidiRunId}/cancel`, {});
+    expect(ended.status).toBe(200);
+    // Whether live-close (AC12) or 409 click closes the sheet, it must close calmly with "This run has already ended." and focus the heading!
+    if (await page.evaluate<boolean>(`!!document.querySelector("dialog[open]")`)) {
+      await page.evaluate(`document.querySelector('dialog[open] button.danger')?.click()`);
+    }
+    expect(await page.until(`!document.querySelector("dialog[open]") && document.querySelector(".banner.info")?.textContent.includes("This run has already ended.")`)).toBe(true);
+  }, 40_000);
+
+  test("AC11 Triggers (invalid, missed, Open run -> ‹ Trigger name) and non-interactive Processes", async () => {
+    if (!page) return;
+
+    // Phone stack (390x844): open Triggers, check invalid trigger, open waitingTrigger -> Open run -> ‹ Approval watcher back button!
+    await resize(page, 390, 844, true, "light");
+    await page.go(`${origin}/activity/triggers`);
+    expect(await page.until(`document.querySelectorAll(".activity-stack .row").length >= 5`)).toBe(true);
+
+    // Filter button is NOT shown on Triggers (AC10).
+    expect(await page.evaluate<boolean>(`!document.querySelector('button[aria-label^="Filter"]')`)).toBe(true);
+
+    // Invalid trigger shows "Trigger setting cannot be used" and danger icon; BiDi + control chars in trigger name are sanitized inside <bdi dir="auto">.
+    const invalidOk = await page.evaluate<boolean>(`(() => {
+      const row = document.querySelector('[data-live-id="${invalidTriggerId}"]');
+      const bidiRow = document.querySelector('[data-live-id="${timeTriggerId}"] .row-title bdi');
+      const bidiText = bidiRow?.textContent ?? "";
+      return (
+        !!row &&
+        row.textContent.includes("Broken trigger") &&
+        row.textContent.includes("Trigger setting cannot be used") &&
+        !!row.querySelector(".act-tone-danger") &&
+        bidiText.includes("Hourly") &&
+        bidiText.includes("U+202E") &&
+        bidiText.includes("\\u2407") &&
+        !bidiText.includes("\\u202e") &&
+        !bidiText.includes("\\u0007")
+      );
+    })()`);
+    expect(invalidOk).toBe(true);
+
+    // Change trigger detail shows missed info banner and watched folder.
+    await page.evaluate(`document.querySelector('[data-live-id="${changeTriggerId}"]').click()`);
+    expect(await page.until(`location.pathname === "/activity/triggers/${changeTriggerId}" && document.querySelector(".activity-detail")`)).toBe(true);
+    expect(await page.evaluate<string>(`document.title`)).toBe("On folder edit – Atom");
+    const changeText = await page.evaluate<string>(`document.querySelector(".activity-detail").textContent`);
+    expect(changeText).toContain("Some earlier changes may have been missed.");
+    expect(changeText).toContain("Watched");
+    // Scope bar omitted on pushed stack detail (AC9).
+    expect(await page.evaluate<boolean>(`!document.querySelector('[role="tablist"]')`)).toBe(true);
+
+    // Back to Triggers -> open waitingTrigger -> Open run -> back button reads "‹ Approval watcher"!
+    await page.evaluate(`document.querySelector(".top-bar .back").click()`);
+    expect(await page.until(`location.pathname === "/activity/triggers" && document.querySelector('[data-live-id="${waitingTriggerId}"]')`)).toBe(true);
+    await page.evaluate(`document.querySelector('[data-live-id="${waitingTriggerId}"]').click()`);
+    expect(await page.until(`location.pathname === "/activity/triggers/${waitingTriggerId}" && !!document.querySelector(".activity-detail")?.textContent?.includes("Open run")`)).toBe(true);
+    expect(await page.press("Open run")).toBe(true);
+    expect(await page.until(`location.pathname.startsWith("/activity/runs/") && document.querySelector(".top-bar .back")?.getAttribute("aria-label") === "Back to Approval watcher"`)).toBe(true);
+    await page.evaluate(`document.querySelector(".top-bar .back").click()`);
+    expect(await page.until(`location.pathname === "/activity/triggers/${waitingTriggerId}"`)).toBe(true);
+
+    // Processes on desktop (1280x800): single readable pane, Section "On this Atom", non-interactive static <li> items (0 buttons inside list).
+    await resize(page, 1280, 800, false, "light");
+    // Trigger quick_ok so at least one live process is warm in pool!
+    const quickRes = await fetch(`http://127.0.0.1:${atom!.port}/quick-addr`, {
+      method: "POST",
+      headers: { host: `act.localhost:${atom!.port}`, "content-type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    expect(quickRes.status).toBe(200);
+
+    await page.go(`${origin}/activity/processes`);
+    expect(await page.until(`document.querySelector("#processes-heading")?.textContent.trim() === "On this Atom"`)).toBe(true);
+    // Leading-edge TopBar + scope bar aligned consistently on Processes too; NO Filter button; ZERO buttons inside process list.
+    const procCheck = await page.evaluate<{
+      leadTop: boolean;
+      leadScope: boolean;
+      hasFilter: boolean;
+      items: number;
+      buttonsInList: number;
+      text: string;
+    }>(`(() => {
+      const list = document.querySelector('ul[aria-labelledby="processes-heading"]');
+      return {
+        leadTop: !!document.querySelector(".top-bar.lead"),
+        leadScope: !!document.querySelector(".activity-scope.lead"),
+        hasFilter: !!document.querySelector('button[aria-label^="Filter"]'),
+        items: list ? list.querySelectorAll("li.process-row").length : 0,
+        buttonsInList: list ? list.querySelectorAll("button, a").length : -1,
+        text: list ? list.textContent : "",
+      };
+    })()`);
+    expect(procCheck.leadTop).toBe(true);
+    expect(procCheck.leadScope).toBe(true);
+    expect(procCheck.hasFilter).toBe(false);
+    expect(procCheck.items).toBeGreaterThanOrEqual(1);
+    expect(procCheck.buttonsInList).toBe(0);
+    expect(procCheck.text).toContain(PKG);
+    expect(procCheck.text).toMatch(/\d+ of \d+ runs/);
+  }, 40_000);
+
+  test("AC12 live arrival, live 404 step-up (VIEW_GONE), stale & offline deep links, and sign-out filter reset", async () => {
+    if (!page) return;
+    await resize(page, 1280, 800, false, "light");
+
+    // 1. Live arrival on /activity without reload (via watch: { activity: true }).
+    await page.go(`${origin}/activity`);
+    expect(await page.until(`document.querySelector(".activity-list-pane .row")`)).toBe(true);
+    const liveRunId = await startRunAt("plain-wait");
+    expect(await page.until(`!!document.querySelector('[data-live-id="${liveRunId}"]')`)).toBe(true);
+
+    // 2. Live disappearance of open run (404 on passive refresh) steps up cleanly to /activity with VIEW_GONE (LV7).
+    await page.evaluate(`document.querySelector('[data-live-id="${liveRunId}"]').click()`);
+    expect(await page.until(`location.pathname === "/activity/runs/${liveRunId}" && document.querySelector(".activity-detail")`)).toBe(true);
+    const foundRun = runOf(atom!.kernel, liveRunId);
+    expect(foundRun).not.toBeNull();
+    atom!.kernel.remove(foundRun!.run.id);
+    expect(await page.until(`location.pathname === "/activity" && document.querySelector(".banner.info")?.textContent === ${JSON.stringify(VIEW_GONE)}`)).toBe(true);
+
+    // 3. Direct deep link to missing run & missing trigger -> replace URL with LINK_GONE (SC2, W3).
+    await page.go(`${origin}/activity/runs/01ZZZZZZZZZZZZZZZZZZZZZZZZ`);
+    expect(await page.until(`location.pathname === "/activity" && document.querySelector(".banner.info")?.textContent === ${JSON.stringify(LINK_GONE)}`)).toBe(true);
+
+    await page.go(`${origin}/activity/triggers/01ZZZZZZZZZZZZZZZZZZZZZZZZ`);
+    expect(await page.until(`location.pathname === "/activity/triggers" && document.querySelector(".banner.info")?.textContent === ${JSON.stringify(LINK_GONE)}`)).toBe(true);
+
+    // 4. Sign-out resets Runs filter; signing in from /activity/triggers lands on /activity/triggers (SC3, AC12).
+    await page.go(`${origin}/activity`);
+    expect(await page.until(`document.querySelector('button[aria-label^="Filter"]')`)).toBe(true);
+    expect(await page.press("Filter")).toBe(true);
+    expect(await page.until(`document.querySelector("dialog[open]")`)).toBe(true);
+    expect(await page.press("Active")).toBe(true);
+    expect(await page.until(`document.querySelector(".activity-filter-bar")?.textContent.includes("Showing active runs")`)).toBe(true);
+
+    // Sign out from SideBar, open /activity/triggers, sign back in -> lands on /activity/triggers, and /activity has filter reset to All runs!
+    expect(await page.press("Sign out")).toBe(true);
+    expect(await page.until(`document.querySelector(".sign-in")`)).toBe(true);
+    await page.go(`${origin}/activity/triggers`);
+    expect(await page.until(`document.querySelector(".sign-in")`)).toBe(true);
+    await page.evaluate(`(() => {
+      const inputs = [...document.querySelectorAll(".sign-in input")];
+      const set = (el, v) => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      set(inputs[0], ${JSON.stringify(ADMIN.name)});
+      set(inputs[1], ${JSON.stringify(ADMIN.password)});
+    })()`);
+    expect(await page.press("Sign in")).toBe(true);
+    expect(await page.until(`location.pathname === "/activity/triggers" && document.querySelector("#activity-tab-triggers[aria-selected='true']")`)).toBe(true);
+
+    // Returning to Runs shows filter was cleared back to All runs.
+    await page.evaluate(`document.querySelector("#activity-tab-runs").click()`);
+    expect(await page.until(`location.pathname === "/activity" && !document.querySelector(".activity-filter-bar")`)).toBe(true);
+
+    // 5. Offline deep link keeps `/activity/runs/<id>` with failure banner and "Try again", recovering when online (AC12, UX5).
+    const retryRunId = await startRunAt("plain-wait");
+    await page.send("Network.enable");
+    await page.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+    try {
+      await page.evaluate(`history.pushState(null, "", "/activity/runs/${retryRunId}"); window.dispatchEvent(new PopStateEvent("popstate"));`);
+      expect(await page.until(`location.pathname === "/activity/runs/${retryRunId}" && !!document.querySelector(".banner.failure")`)).toBe(true);
+    } finally {
+      await page.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    }
+    expect(await page.press("Try again")).toBe(true);
+    expect(await page.until(`location.pathname === "/activity/runs/${retryRunId}" && !!document.querySelector(".activity-detail .activity-title")`)).toBe(true);
+
+    // 6. Live admin demotion while viewing /activity/processes (403 on passive refresh) silently redirects to /activity and hides Processes (AC12).
+    // Promote VIEWER temporarily to administrator, sign in as VIEWER, open /activity/processes, then demote VIEWER live!
+    const adminsMembers = atom!.kernel.child(atom!.kernel.byUrn("group/administrators")!.id, "members")!;
+    const viewerAdminMember = atom!.kernel.create({ parent_id: adminsMembers.id, doc: { name: viewerId, type: "atom.group.member" } });
+    try {
+      await browserSignIn(page, VIEWER);
+      await page.go(`${origin}/activity/processes`);
+      expect(await page.until(`location.pathname === "/activity/processes" && document.querySelectorAll('[role="tab"]').length === 3`)).toBe(true);
+      atom!.kernel.remove(viewerAdminMember.id);
+      expect(await page.until(`location.pathname === "/activity" && document.querySelectorAll('[role="tab"]').length === 2`)).toBe(true);
+      expect(await page.evaluate<boolean>(`!document.querySelector(".banner.failure")`)).toBe(true);
+      // Navigating Back to /activity/processes after live demotion must NOT serve stale cached processesData (Security Must-Fix #2).
+      await page.go(`${origin}/activity/processes`);
+      expect(await page.until(`location.pathname === "/activity" && document.querySelectorAll('[role="tab"]').length === 2`)).toBe(true);
+    } finally {
+      if (atom!.kernel.get(viewerAdminMember.id) !== null) atom!.kernel.remove(viewerAdminMember.id);
+    }
+
+    // 7. Tablet (820x1180) stack detail navigation focuses `<h1 class="activity-title">` cleanly (UX4, AC10) and `ArrowLeft` switches tabs with `focus=false`.
+    await resize(page, 820, 1180, false, "light");
+    await browserSignIn(page, ADMIN);
+    const tabletRunId = await startRunAt("plain-wait");
+    await page.go(`${origin}/activity`);
+    expect(await page.until(`!!document.querySelector('[data-live-id="${tabletRunId}"]')`)).toBe(true);
+    await page.evaluate(`document.querySelector('#activity-tab-runs').focus()`);
+    await page.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }))`);
+    expect(await page.until(`location.pathname === "/activity/processes" && document.activeElement?.id === "activity-tab-processes"`)).toBe(true);
+    await page.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }))`);
+    expect(await page.until(`location.pathname === "/activity" && document.activeElement?.id === "activity-tab-runs"`)).toBe(true);
+    await page.evaluate(`document.querySelector('[data-live-id="${tabletRunId}"]').click()`);
+    expect(await page.until(`location.pathname === "/activity/runs/${tabletRunId}" && document.activeElement?.tagName === "H1" && document.activeElement?.classList.contains("activity-title")`)).toBe(true);
+  }, 55_000);
+});
+
+describe("Activity plain-English vocabulary (AC10, AC11, UX6)", () => {
+  test("all 13 run & firing states, all 7 why sentences, schedules, steps, and process headlines", () => {
+    expect(runStateInfo("running")).toEqual({ label: "Running", tone: "accent", icon: "running" });
+    expect(runStateInfo("owed")).toEqual({ label: "Resuming", tone: "accent", icon: "running" });
+    expect(runStateInfo("waiting")).toEqual({ label: "Waiting", tone: "accent", icon: "waiting" });
+    expect(runStateInfo("returned")).toEqual({ label: "Finished", tone: "soft", icon: "finished" });
+    expect(runStateInfo("cancelled")).toEqual({ label: "Cancelled", tone: "soft", icon: "cancelled" });
+    expect(runStateInfo("failed")).toEqual({ label: "Failed", tone: "danger", icon: "problem" });
+    expect(runStateInfo("refused")).toEqual({ label: "Refused", tone: "danger", icon: "problem" });
+    expect(runStateInfo("timeout")).toEqual({ label: "Timed out", tone: "danger", icon: "problem" });
+    expect(runStateInfo("unloadable")).toEqual({ label: "Could not start", tone: "danger", icon: "problem" });
+    expect(runStateInfo("lost")).toEqual({ label: "Interrupted", tone: "danger", icon: "problem" });
+    expect(runStateInfo("nothing")).toEqual({ label: "Stopped", tone: "danger", icon: "problem" });
+    expect(runStateInfo("expired")).toEqual({ label: "Expired", tone: "danger", icon: "problem" });
+    expect(firingOutcomeInfo("nothing")).toEqual({ label: "Did not run", tone: "danger", icon: "problem" });
+    expect(firingOutcomeInfo("busy")).toEqual({ label: "Skipped (busy)", tone: "danger", icon: "problem" });
+
+    expect(whySentence("legs")).toBe("Stopped after reaching the step limit.");
+    expect(whySentence("writer")).toBe("Its author is no longer an administrator or lost access.");
+    expect(whySentence("version")).toBe("No allowed version matches this flow.");
+    expect(whySentence("flow")).toBe("This flow is no longer allowed to run.");
+    expect(whySentence("entry")).toBe("The package is unavailable.");
+    expect(whySentence("trigger")).toBe("The trigger was changed or paused.");
+    expect(whySentence("place")).toBe("The watched folder is no longer available.");
+    expect(whySentence(undefined)).toBeNull();
+
+    expect(runTitle({ source: { name: "hourly" }, flow: "sync", entry: "@a/pkg" })).toBe("hourly");
+    expect(runTitle({ source: { name: "" }, flow: "send_email", entry: "@a/pkg" })).toBe("Send email");
+    expect(runTitle({ source: { name: "" }, flow: "main", entry: "@a/billing-bot" })).toBe("Billing bot");
+    expect(runTitle({ source: { name: "" } })).toBe("Run");
+
+    const now = new Date("2026-06-10T12:00:00Z");
+    expect(runRowTime({ state: "waiting", until: "2026-06-11T12:00:00Z", updated: "2026-06-10T11:00:00Z" }, now)).toContain("Ends");
+    expect(runRowTime({ state: "waiting", until: "2026-06-25T12:00:00Z", updated: "2026-06-10T11:00:00Z" }, now)).not.toContain("Ends");
+
+    expect(stepSummary(2, 0)).toBe("2");
+    expect(stepSummary(2, 1)).toBe("2 · 1 retry");
+    expect(stepSummary(3, 4)).toBe("3 · 4 retries");
+    expect(durationSummary(42)).toBe("42 ms");
+    expect(durationSummary(1250)).toBe("1.3 s");
+    expect(durationSummary(120_000)).toBe("2 min");
+    expect(scheduleSummary({ every: 60 })).toBe("Every minute");
+    expect(scheduleSummary({ every: 3600 })).toBe("Every hour");
+    expect(scheduleSummary({ every: 86_400 })).toBe("Every day");
+    expect(scheduleSummary({ every: 604_800 })).toBe("Every week");
+    expect(scheduleSummary({ every: 300 })).toBe("Every 5 minutes");
+
+    expect(processSourceHeadline([{ entry: "@a/one", version: "1.0.0" }], "index.js")).toEqual({ entry: "@a/one", version: "1.0.0", extra: undefined });
+    expect(processSourceHeadline([{ entry: "@a/one", version: "1.0.0" }, { entry: "@a/two", version: "2.0.0" }], "index.js")).toEqual({ entry: "@a/one", version: "1.0.0", extra: 1 });
+    expect(processSourceHeadline([], "dist/index.js")).toEqual({ removedFile: "dist/index.js" });
+
+    expect(filterWords("all")).toEqual({ bar: "", aria: "Filter runs" });
+    expect(filterWords("active")).toEqual({ bar: "Showing active runs", aria: "Filter runs, showing active runs" });
+    expect(filterWords("problems")).toEqual({ bar: "Showing problems", aria: "Filter runs, showing problems" });
+  });
+});

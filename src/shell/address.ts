@@ -8,12 +8,12 @@
 import { api } from "./api";
 import { activeAsk, activeAskGone, asksList, clearAskDraftsForRun, fetchAskById, loadAsks } from "./asks";
 import { firstLevel, levels, mineOnly } from "./first-level";
+import { focusViewTitle } from "./live";
 import { nameOf } from "./names";
 import { movedBanner, sheetOpen } from "./announce";
 import { drop, move, settle, type Move } from "./motion";
-import { reopen } from "./opening";
 import { scrolled, scrollsOf, type Scrolls } from "./panes";
-import { asking, chosenApp, finding, gatewayId, inspecting, looking, me, notice, opened, place, scrollTo, seeking, site, tries, way, type AtomSeen } from "./state";
+import { activity, activityTitle, asking, chosenApp, finding, gatewayId, inspecting, looking, me, notice, opened, place, scrollTo, seeking, site, tries, way, type ActivityTab, type AtomSeen } from "./state";
 import { ASK_LINK_GONE, LINK_GONE, said } from "./words";
 
 /** A view an address says. */
@@ -22,7 +22,8 @@ export type View =
   | { place: "you" }
   | { place: "waiting"; id: string | null }
   | { place: "atoms"; id: string | null }
-  | { place: "sites"; id: string | null };
+  | { place: "sites"; id: string | null }
+  | { place: "activity"; tab: ActivityTab; id: string | null };
 
 /** What a step of the history holds beside its address. */
 export interface Step {
@@ -49,6 +50,19 @@ export function viewOf(path: string): View | null {
   const parts = path.replace(/\/+$/, "").split("/").slice(1);
   if (parts.length === 0) return { place: "home" };
   if (parts.length === 1 && parts[0] === "you") return { place: "you" };
+  if (parts[0] === "activity") {
+    if (parts.length === 1) return { place: "activity", tab: "runs", id: null };
+    if (parts.length === 2 && (parts[1] === "triggers" || parts[1] === "processes")) return { place: "activity", tab: parts[1], id: null };
+    if (parts.length === 3 && (parts[1] === "runs" || parts[1] === "triggers")) {
+      try {
+        const id = decodeURIComponent(parts[2]!);
+        return id === "" ? null : { place: "activity", tab: parts[1], id };
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
   if ((parts[0] !== "atoms" && parts[0] !== "sites" && parts[0] !== "waiting") || parts.length > 2) return null;
   const kind = parts[0];
   if (parts.length === 1) return { place: kind, id: null };
@@ -64,6 +78,11 @@ export function viewOf(path: string): View | null {
 export function addressOf(view: View): string {
   if (view.place === "home") return "/";
   if (view.place === "you") return "/you";
+  if (view.place === "activity") {
+    if (view.tab === "processes") return "/activity/processes";
+    if (view.tab === "triggers") return view.id === null ? "/activity/triggers" : `/activity/triggers/${encodeURIComponent(view.id)}`;
+    return view.id === null ? "/activity" : `/activity/runs/${encodeURIComponent(view.id)}`;
+  }
   if (view.place === "atoms" && view.id !== null && view.id === me.value?.directory && mineOnly.value) return "/atoms";
   return view.id === null ? `/${view.place}` : `/${view.place}/${encodeURIComponent(view.id)}`;
 }
@@ -73,6 +92,7 @@ export function here(): View {
   if (place.value === "waiting") return { place: "waiting", id: activeAsk.value?.run.id ?? null };
   if (place.value === "atoms") return { place: "atoms", id: way.value.at(-1)?.id ?? null };
   if (place.value === "sites") return { place: "sites", id: site.value?.id ?? null };
+  if (place.value === "activity") return { place: "activity", tab: activity.value.tab, id: activity.value.id };
   return { place: place.value };
 }
 
@@ -143,7 +163,7 @@ export function go(view: View, step: Step = {}, focus = true, direction: Move | 
  * Goes up, to a view above the one shown: back, where the shell came from there, so that the
  * browser's back and the shell's agree; else the step shown now becomes that view.
  */
-export function up(view: View): void {
+export function up(view: View, slide?: boolean): void {
   settle();
   const address = addressOf(view);
   const now = stepOf(history.state);
@@ -154,7 +174,8 @@ export function up(view: View): void {
   history.replaceState({ pos: position }, "", address);
   current = stepOf(history.state);
   recordTrail(current.pos ?? position, address, current);
-  move(view.place === "atoms" || view.place === "waiting" ? "up" : null, () => show(view, {}));
+  const upSlide = slide ?? (view.place === "atoms" || view.place === "waiting" || view.place === "activity");
+  move(upSlide ? "up" : null, () => show(view, {}));
 }
 
 /** Goes back a step where this one is of the history, else to the view with no such step. */
@@ -199,6 +220,17 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
     if (carriedNotice !== null && notice.value === null) notice.value = { text: carriedNotice, tone: "info" };
     shown(skipFocus);
   };
+  if (view.place === "activity") {
+    site.value = null;
+    activeAsk.value = null;
+    activeAskGone.value = false;
+    if (activity.value.tab !== view.tab || activity.value.id !== view.id) activityTitle.value = null;
+    activity.value = { tab: view.tab, id: view.id };
+    if (addressOf(view) !== location.pathname) history.replaceState(history.state, "", addressOf(view));
+    finish(first);
+    return;
+  }
+  activityTitle.value = null;
   if (view.place === "waiting") {
     site.value = null;
     if (addressOf(view) !== location.pathname) history.replaceState(history.state, "", addressOf(view));
@@ -325,7 +357,7 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
     way.value = found;
   }
   finish(first);
-  if (step.app !== undefined) await reopen(step.app, way.value.at(-1)!, () => now === showing);
+  if (step.app !== undefined) await import("./opening").then(m => m.reopen(step.app!, way.value.at(-1)!, () => now === showing));
 }
 
 /** Truncates plain-text `say` cleanly for `document.title` (AS11). */
@@ -345,13 +377,21 @@ export function syncDocumentTitle(): void {
         ? activeAsk.value !== null
           ? titleSay(activeAsk.value.say)
           : "Waiting"
-        : place.value === "you"
-          ? "You"
-          : place.value === "sites"
-            ? (site.value?.name ?? "Sites")
-            : last === undefined
-              ? "Atoms"
-              : nameOf(last);
+        : place.value === "activity"
+          ? activity.value.id !== null && activityTitle.value !== null
+            ? activityTitle.value
+            : activity.value.tab === "triggers"
+              ? "Triggers – Activity"
+              : activity.value.tab === "processes"
+                ? "Processes – Activity"
+                : "Activity"
+          : place.value === "you"
+            ? "You"
+            : place.value === "sites"
+              ? (site.value?.name ?? "Sites")
+              : last === undefined
+                ? "Atoms"
+                : nameOf(last);
   document.title = `${name} – Atom`;
 }
 
@@ -360,7 +400,9 @@ let pendingFocus = false;
 /** Focuses the active view title once a lazy-loaded view mounts after navigation (UX4, SH4). */
 export function refocusPending(): void {
   if (!pendingFocus) return;
-  const target = document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main h1.top-bar-title");
+  const target =
+    document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main .activity-title") ??
+    document.querySelector<HTMLElement>(".main h1.top-bar-title");
   if (target) {
     pendingFocus = false;
     target.focus({ preventScroll: true });
@@ -461,6 +503,9 @@ export function stepUpFromGone(target: View, gone: string | readonly string[], m
   asking.value = null;
   if (target.place === "sites") {
     site.value = null;
+  } else if (target.place === "activity") {
+    activity.value = { tab: target.tab, id: target.id };
+    activityTitle.value = null;
   } else if (target.place === "atoms" && nextWay !== undefined) {
     way.value = nextWay;
   }
@@ -486,7 +531,7 @@ export function stepUpFromGone(target: View, gone: string | readonly string[], m
   recordTrail(nowPos, targetAddress, current);
   notice.value = { text: message, tone: "info" };
   syncDocumentTitle();
-  setTimeout(() => document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main h1.top-bar-title")?.focus({ preventScroll: true }));
+  focusViewTitle();
 }
 
 /**
@@ -514,7 +559,7 @@ export function leaveRevokedApp(atom: AtomSeen, message: string): void {
   recordTrail(nowPos, atomAddress, current);
   notice.value = { text: message, tone: "info" };
   syncDocumentTitle();
-  setTimeout(() => document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main h1.top-bar-title")?.focus({ preventScroll: true }));
+  focusViewTitle();
 }
 
 /** LV7: leaves a stack document's `{ inside: true }` list calmly to its inspector when its last child is removed. */
@@ -571,7 +616,10 @@ export function follow(): void {
       recordTrail(position, targetAddress, current);
       if (me.value === null) return;
       if (replace.target.place === "sites") site.value = null;
-      else if (replace.target.place === "atoms" && replace.nextWay !== undefined) way.value = replace.nextWay;
+      else if (replace.target.place === "activity") {
+        activity.value = { tab: replace.target.tab, id: replace.target.id };
+        activityTitle.value = null;
+      } else if (replace.target.place === "atoms" && replace.nextWay !== undefined) way.value = replace.nextWay;
       pendingLiveNotice = replace.message;
       move(null, () => show(replace.target, {}));
       return;

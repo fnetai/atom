@@ -1,0 +1,31 @@
+// UX15, SH4: EmptyView separated from components.tsx so Home, which never renders it, does not load it.
+
+import type { ComponentChildren } from "preact";
+import { ActivityIcon, AtomsIcon, Button, FolderIcon, SitesIcon, WaitingIcon } from "./components";
+
+export function EmptyView({
+  title,
+  sign = "folder",
+  action,
+  children,
+}: {
+  title: string;
+  sign?: "folder" | "atoms" | "sites" | "waiting" | "activity";
+  action?: { label: string; onClick: () => void };
+  children?: ComponentChildren;
+}) {
+  return (
+    <div class="empty-view">
+      <div class="empty-said" role="status">
+        <span class="empty-sign">{sign === "sites" ? <SitesIcon /> : sign === "atoms" ? <AtomsIcon /> : sign === "waiting" ? <WaitingIcon /> : sign === "activity" ? <ActivityIcon /> : <FolderIcon />}</span>
+        <h2 class="empty-title">{title}</h2>
+        {children ? <p class="empty-sentence">{children}</p> : null}
+      </div>
+      {action ? (
+        <Button kind="plain" onClick={action.onClick}>
+          {action.label}
+        </Button>
+      ) : null}
+    </div>
+  );
+}

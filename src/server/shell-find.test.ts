@@ -181,7 +181,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
       controls: "find-listbox",
       activeId: "find-opt-0",
       listboxRole: "listbox",
-      optionCount: 6, // Home, Waiting, My Atoms, Atoms, Sites + viewer app
+      optionCount: 7, // Home, Waiting, My Atoms, Atoms, Sites, Activity + viewer app
       firstSelected: "true",
       secondSelected: "false",
       focused: true,
@@ -226,7 +226,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     // On a phone: search button in the top bar works on Home, Atoms, Sites, and You.
     await page!.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     try {
-      for (const path of ["/", "/waiting", "/atoms", "/sites", "/you"]) {
+      for (const path of ["/", "/waiting", "/atoms", "/sites", "/activity", "/you"]) {
         await page!.go(`${origin}${path}`);
         expect(await page!.until(`document.querySelector('.top-bar button[aria-label="Search"]')`)).toBe(true);
         await page!.evaluate(`document.querySelector('.top-bar button[aria-label="Search"]').click()`);

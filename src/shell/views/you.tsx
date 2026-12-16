@@ -1,15 +1,17 @@
-// UX1, SC1: the place of who signed in: their name, and the way out. On a phone it is a place of
-// the tab bar; on a wide screen the avatar at the foot of the side bar, or of the rail, opens it.
+// UX1, SC1, AC8: the place of who signed in: their name, and the way out. On a phone it opens
+// from the avatar in Home's top bar; on a wide screen the avatar at the foot of the side bar, or of the rail, opens it.
 
+import { up } from "../address";
 import { me, openFind } from "../state";
 import { signOut } from "../session";
 import { Avatar, Button, LiveBanner, Pane, TopBar } from "../ui/components";
 import { sideBar } from "../ui/layout";
 
 export function You() {
+  const wide = sideBar.value;
   return (
     <>
-      <TopBar title="You" search={sideBar.value ? undefined : openFind} />
+      <TopBar title="You" back={wide ? undefined : { label: "Home", onClick: () => up({ place: "home" }, true) }} search={wide ? undefined : openFind} />
       <LiveBanner />
       <Pane id="you" label="You" main print>
         <div class="you">

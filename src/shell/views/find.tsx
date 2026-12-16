@@ -12,7 +12,8 @@ import { DIRECTORY, isFolder } from "../kinds";
 import { focusViewTitle } from "../live";
 import { MY_ATOMS, nameOf, userDirectoriesId } from "../names";
 import { apps, chosenApp, closeFind, focusApp, me, takeBeforeFind, type App } from "../state";
-import { AppIcon, AtomsIcon, Banner, Button, CloseIcon, Empty, FolderIcon, HomeIcon, IconButton, Row, SearchIcon, Section, SitesIcon, Waiting, WaitingIcon } from "../ui/components";
+import { ActivityIcon, AtomsIcon, Banner, Button, Empty, FolderIcon, HomeIcon, IconButton, Row, SearchIcon, Section, SitesIcon, Waiting, WaitingIcon } from "../ui/components";
+import { AppIcon, CloseIcon } from "../ui/icons";
 import { said } from "../words";
 import { asWords } from "../wording";
 
@@ -200,6 +201,7 @@ export function Find() {
     ...(myDir !== null ? [{ key: "place:mine", title: MY_ATOMS, icon: <FolderIcon plain />, open: () => go({ place: "atoms", id: myDir }) }] : []),
     { key: "place:atoms", title: "Atoms", icon: <AtomsIcon />, open: () => go({ place: "atoms", id: null }) },
     { key: "place:sites", title: "Sites", icon: <SitesIcon />, open: () => go({ place: "sites", id: null }) },
+    { key: "place:activity", title: "Activity", icon: <ActivityIcon />, open: () => go({ place: "activity", tab: "runs", id: null }) },
   ];
   for (const p of placeEntries) {
     if (folded === "" || foldLocal(p.title).includes(folded)) {

@@ -37,7 +37,9 @@ html:has(.shell.wide) {
 }
 /* A view of one pane: the pane takes what is under its top bar. */
 .main > .pane,
-.waiting-view > .pane {
+.waiting-view > .pane,
+.activity-view > .pane,
+.activity-panel > .pane {
   flex: 1;
   min-width: 0;
 }
@@ -51,7 +53,9 @@ html:has(.shell.wide) {
   scrollbar-gutter: stable;
 }
 .shell.wide .main > .pane,
-.shell.wide .waiting-view > .pane {
+.shell.wide .waiting-view > .pane,
+.shell.wide .activity-view > .pane,
+.shell.wide .activity-panel > .pane {
   scrollbar-gutter: stable both-edges;
 }
 /* The side bar's head draws the top bar's line only beside a view that has a top bar (not Home). */

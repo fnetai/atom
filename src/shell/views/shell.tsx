@@ -11,12 +11,13 @@ import { go as goTo, refocusPending } from "../address";
 import { askBadge } from "../asks";
 import { signOut, start } from "../session";
 import { asking, chosenApp, closeFind, finding, me, opened, openFind, place, takeBeforeFind, told, unreached, type PlaceId } from "../state";
-import { AtomsIcon, Banner, Button, HomeIcon, PersonIcon, SideBar, SitesIcon, TabBar, Waiting, WaitingIcon, type Place } from "../ui/components";
+import { ActivityIcon, AtomsIcon, Banner, Button, HomeIcon, SideBar, SitesIcon, TabBar, Waiting, WaitingIcon, type Place } from "../ui/components";
 import { said } from "../words";
 import { chooseRail, rail, sideBar } from "../ui/layout";
 import { scrollKeys } from "../panes";
 import { Home } from "./home";
 import { SignIn } from "./sign-in";
+import "./activity.css";
 import "./app-view.css";
 import "./ask-row.css";
 import "./atoms.css";
@@ -93,6 +94,7 @@ function lazyView<P extends object = Record<string, never>>(load: () => Promise<
 const WaitingView = lazyView(() => import("./waiting").then(m => m.default));
 const Atoms = lazyView(() => import("./atoms").then(m => m.Atoms));
 const Sites = lazyView(() => import("./sites").then(m => m.Sites));
+const ActivityView = lazyView(() => import("./activity").then(m => m.default));
 const You = lazyView(() => import("./you").then(m => m.You));
 const AppView = lazyView(() => import("./app-view").then(m => m.AppView));
 const Find = lazyView(() => import("./find").then(m => m.Find), true);
@@ -109,7 +111,9 @@ const go = (to: PlaceId) => () => {
         ? { place: "sites", id: null }
         : to === "waiting"
           ? { place: "waiting", id: null }
-          : { place: to },
+          : to === "activity"
+            ? { place: "activity", tab: "runs", id: null }
+            : { place: to },
   );
 };
 
@@ -183,8 +187,8 @@ export function Shell() {
     },
     { id: "atoms", label: "Atoms", icon: <AtomsIcon />, current: place.value === "atoms" || opened.value !== null, onClick: go("atoms") },
     { id: "sites", label: "Sites", icon: <SitesIcon />, current: place.value === "sites" && opened.value === null, onClick: go("sites") },
+    { id: "activity", label: "Activity", icon: <ActivityIcon />, current: place.value === "activity" && opened.value === null, onClick: go("activity") },
   ];
-  if (!wide) places.push({ id: "you", label: "You", icon: <PersonIcon />, current: place.value === "you", onClick: go("you") });
   const railed = rail.value;
   const view =
     opened.value !== null ? (
@@ -195,6 +199,8 @@ export function Shell() {
       <Atoms />
     ) : place.value === "sites" ? (
       <Sites />
+    ) : place.value === "activity" ? (
+      <ActivityView />
     ) : place.value === "you" ? (
       <You />
     ) : (
