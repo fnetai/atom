@@ -150,10 +150,12 @@ written against and which a store that is not in the process will need.
 | `name`, `type`, `system` | what the doc says, repeated so that it can be found and ordered without reading the doc; the kernel writes them with every doc |
 
 `store` holds the little the store has to know about itself: the key the marks of pages
-are sealed with (`mark_key`), and, once a server has given it one, the fingerprint of the
-key of the installation (`key_fingerprint`, A45; `keyFingerprint` and `setKeyFingerprint`).
-An upgrade copy keeps the fingerprint and not the mark key (ST15), so that a store put back
-from a copy still knows which key is its own.
+are sealed with (`mark_key`), the fingerprint of the key of the installation once a server
+has given it one (`key_fingerprint`, A45; `keyFingerprint` and `setKeyFingerprint`), and the
+revision of the seed the store has (`seed_revision`, SU2 in `contract/the-seed-upgrades.md`;
+`seedRevision` and `setSeedRevision`).
+An upgrade copy keeps the fingerprint and `seed_revision`, and not the mark key (ST15), so
+that a store put back from a copy still knows which key and seed revision are its own.
 
 `change` holds the record of what changed (`contract/the-record-of-changes.md`), since
 format 3: one row for each operation that held, written in the transaction of the

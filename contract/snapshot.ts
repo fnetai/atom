@@ -18,10 +18,16 @@ export interface SnapshotAtom {
   dependsOn: string[];
   /** References that may point forward; they are filled in after every atom exists. */
   deferredDependsOn: string[];
+  /** SU1: the seed revision this atom came in (not read by the snapshot loader). */
+  since?: number;
+  /** SU1: the last seed revision that changed this atom's doc, config or urn (not read by the snapshot loader). */
+  changed?: number;
 }
 
 export interface Snapshot {
   version: string;
+  /** SU1: the revision of the seed (not read by the snapshot loader). */
+  revision?: number;
   atoms: SnapshotAtom[];
 }
 
@@ -32,7 +38,7 @@ export interface LoadResult {
   atoms: Map<string, Atom>;
 }
 
-interface RefPath {
+export interface RefPath {
   name: string;
   deferred: boolean;
 }
@@ -102,7 +108,7 @@ export async function loadSnapshot(model: Model, snapshot: Snapshot): Promise<Lo
  * extends (S5, T2: eight at most, ending where a type is not in the file or comes again), and by
  * its own config.
  */
-function refPaths(atom: SnapshotAtom, types: Map<string, SnapshotAtom>): RefPath[] {
+export function refPaths(atom: SnapshotAtom, types: Map<string, SnapshotAtom>): RefPath[] {
   const type = types.get(atom.doc.type as string);
   if (!type) throw new Error(`Snapshot: the type '${atom.doc.type}' of '${atom.doc.name}' is not in the snapshot`);
   const chain = [type];
@@ -120,7 +126,7 @@ function asPaths(value: unknown): JsonObject[] {
   return Array.isArray(value) ? (value as JsonObject[]) : [];
 }
 
-function order(atoms: SnapshotAtom[]): string[] {
+export function order(atoms: SnapshotAtom[]): string[] {
   const byId = new Map(atoms.map(a => [a.id, a]));
   const sorted: string[] = [];
   const seen = new Set<string>();
@@ -134,7 +140,7 @@ function order(atoms: SnapshotAtom[]): string[] {
   return sorted;
 }
 
-function getIn(doc: JsonObject, path: string): unknown {
+export function getIn(doc: JsonObject, path: string): unknown {
   let at: unknown = doc;
   for (const key of path.split(".")) {
     if (at === null || typeof at !== "object") return undefined;
@@ -143,7 +149,7 @@ function getIn(doc: JsonObject, path: string): unknown {
   return at;
 }
 
-function setIn(doc: JsonObject, path: string, value: string): void {
+export function setIn(doc: JsonObject, path: string, value: string): void {
   const keys = path.split(".");
   let at = doc;
   for (const key of keys.slice(0, -1)) at = at[key] as JsonObject;

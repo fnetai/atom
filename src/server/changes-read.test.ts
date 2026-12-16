@@ -355,9 +355,9 @@ describe("server: a store of an earlier format", () => {
       // what the store held before is not in the record
       const record = older.kernel.changes(0, 1000);
       expect(record.changes.some(change => change.name === "notes" || change.name === "first")).toBe(false);
-      // a store that had its fingerprint keeps the seed it has (A52): no atom of the seed is made anew
-      expect(said.some(line => line.startsWith("the seed:"))).toBe(false);
-      expect(older.kernel.byUrn("permission/changes.read")).toBeNull();
+      // SU3, SU5, SU9: a store from an earlier seed revision is brought forward (not loaded whole again), gaining `changes.read`.
+      expect(said.some(line => line.startsWith("the seed: revision 7 (inferred) to "))).toBe(true);
+      expect(older.kernel.byUrn("permission/changes.read")).not.toBeNull();
     } finally {
       await older.stop();
       rmSync(folder, { recursive: true, force: true });

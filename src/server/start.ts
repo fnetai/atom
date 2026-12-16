@@ -2,10 +2,11 @@
 // when it has never been started as a server (A52), its key is found (A45), and then it
 // answers (A40, A41). Nothing is answered before the store and its key are known.
 
-import { loadSnapshot, snapshotOf } from "../../contract/snapshot";
+import { snapshotOf, type Snapshot } from "../../contract/snapshot";
 import seedText from "../../seed/system.yaml" with { type: "text" };
-import { asModel, Kernel } from "../kernel/kernel";
+import { Kernel } from "../kernel/kernel";
 import { FORMAT, PLAN } from "../kernel/store";
+import { loadSeedFresh, upgradeSeed } from "./seed/upgrade";
 import { keyOfStore, type KeyFrom } from "./key";
 import type { Asker } from "./asker";
 import { cookieNameOf, gateOf, guarded, type Gate } from "./signin/gate";
@@ -98,6 +99,8 @@ export interface StartOptions extends Omit<ServeOptions, "watch"> {
   terminal?: boolean;
   /** For tests: live-updates timing and cap overrides (LV1 to LV10, AC6). */
   watch?: { lookMs?: number; batchMs?: number; activityThrottleMs?: number; guardMs?: number; stallMs?: number; maxConnsPerUser?: number; maxConnsTotal?: number };
+  /** For tests: a seed snapshot in place of `seed/system.yaml` (SU1 to SU9). */
+  seed?: Snapshot;
 }
 
 /** TR10: the longest a firing may take on any Atom of the store: unpacking and loading its file, and the longest run the settings let (F6, F10, F14). */
@@ -109,18 +112,18 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
   try {
     // ST6: a store of an earlier format was brought to this one, and a copy of it as it was lies beside it: Atom says where.
     if (kernel.copy !== null) log.info(`the store was brought to format ${FORMAT}; as it was before, it is in ${kernel.copy}: keep it as carefully as the store, and remove it when nobody will go back to it`);
-    // A52: a store that no server has started yet has no fingerprint. Loading the seed
-    // again creates only what is missing (S3), so a start stopped half way is finished
-    // by the next one; once the store has a fingerprint, the seed is not loaded again.
-    if (kernel.keyFingerprint() === null) {
-      const loaded = await loadSnapshot(asModel(kernel), snapshotOf(SEED_TEXT, "seed/system.yaml"));
-      if (loaded.created + loaded.updated > 0) log.info(`the seed: ${loaded.created} atoms made, ${loaded.updated} changed`);
-    }
+    const seed = options.seed ?? snapshotOf(SEED_TEXT, "seed/system.yaml");
+    // A52, SU2: a store that no server has started yet (no fingerprint, no seed_revision, no other users, nothing sealed)
+    // gets the seed whole and its revision in one transaction.
+    loadSeedFresh(kernel, seed, log);
 
     const key = keyOfStore(kernel, settings);
     if (key.from === "made") log.info(`a key was made for this store: ${settings.keyFile}`);
     if (key.from === "memory") log.info("the store is in memory, and so is its key");
     if (key.forgotten > 0) log.info(`the key was replaced: ${key.forgotten} passwords, second steps, provider secrets and vault versions are gone`);
+
+    // SU2 to SU7: once the key is found and matches, bring a store behind the seed forward in one transaction.
+    upgradeSeed(kernel, seed, log);
 
     // The origin and the cookie are known once the port is: before any request is answered.
     const gate = gateOf(kernel, key.key, "http://localhost:0", settings.plainHttp);

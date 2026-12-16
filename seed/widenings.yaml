@@ -1,0 +1,8 @@
+# SU8: permissions added to a role from an earlier seed revision, each with the rule that wants it.
+widenings:
+  - id: '156'
+    role: role/owner
+    permission: permission/address.open
+    revision: 5
+    rule: GW7, W16
+    why: role/owner holds address.open so an owner can grant role/visitor

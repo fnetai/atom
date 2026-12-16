@@ -201,6 +201,9 @@ export const STATEMENTS = {
   // ST2: the fingerprint of the key of the installation, which a server keeps here (A45).
   fingerprint: "select value from store where name = 'key_fingerprint'",
   setFingerprint: "insert into store (name, value) values ('key_fingerprint', ?1) on conflict (name) do update set value = excluded.value",
+  // ST2, SU2: the revision of the seed the store has, which a server keeps here.
+  seedRevision: "select value from store where name = 'seed_revision'",
+  setSeedRevision: "insert into store (name, value) values ('seed_revision', ?1) on conflict (name) do update set value = excluded.value",
   // C1, C2: what the record says of one operation that held.
   record: `insert into change (kind, id, parent_id, path, name, type, revision, at, by, from_parent, from_path, was_name, was_type, atoms)
            values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)`,
@@ -283,6 +286,8 @@ export class Kernel {
   readonly #listedBelow: Statement<{ name: string }, [string, string, string, string, number]>;
   readonly #fingerprint: Statement<{ value: string }, []>;
   readonly #setFingerprint: Statement<unknown, [string]>;
+  readonly #seedRevision: Statement<{ value: string }, []>;
+  readonly #setSeedRevision: Statement<unknown, [string]>;
   readonly #listsFor: Statement<{ id: string; name: string }, [string, string]>;
   readonly #grant: Statement<{ doc: string }, [string, string, string]>;
   readonly #grantsOfKind: Statement<{ name: string }, [string, string, number]>;
@@ -351,6 +356,8 @@ export class Kernel {
     this.#listedBelow = db.prepare(STATEMENTS.listedBelow);
     this.#fingerprint = db.prepare(STATEMENTS.fingerprint);
     this.#setFingerprint = db.prepare(STATEMENTS.setFingerprint);
+    this.#seedRevision = db.prepare(STATEMENTS.seedRevision);
+    this.#setSeedRevision = db.prepare(STATEMENTS.setSeedRevision);
     this.#listsFor = db.prepare(STATEMENTS.listsFor);
     this.#grant = db.prepare(STATEMENTS.grant);
     this.#grantsOfKind = db.prepare(STATEMENTS.grantsOfKind);
@@ -796,6 +803,28 @@ export class Kernel {
   setKeyFingerprint(fingerprint: string): void {
     this.#writing(() => {
       this.#setFingerprint.run(text(fingerprint, "fingerprint"));
+    });
+  }
+
+  /** ST2, SU2. The revision of the seed the store has, when there is one. */
+  seedRevision(): number | null {
+    return this.#reading(() => {
+      const value = this.#seedRevision.get()?.value;
+      if (value === undefined) return null;
+      if (!/^(0|[1-9]\d*)$/.test(value)) throw new AtomError("store.failed", "seed_revision in store is not a whole number");
+      const n = Number(value);
+      if (!Number.isSafeInteger(n)) throw new AtomError("store.failed", "seed_revision in store is out of range");
+      return n;
+    });
+  }
+
+  /** ST2, SU2. */
+  setSeedRevision(revision: number): void {
+    this.#writing(() => {
+      if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) {
+        throw new AtomError("input.invalid", "revision: a whole number, 0 or more");
+      }
+      this.#setSeedRevision.run(String(revision));
     });
   }
 

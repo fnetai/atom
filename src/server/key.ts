@@ -166,8 +166,8 @@ function syncFolder(folder: string): void {
   }
 }
 
-/** A45: whether anything in the store depends on the key: a way to sign in, a provider. */
-function holdsSealed(kernel: Kernel): boolean {
+/** A45: whether anything in the store depends on the key: a way to sign in, a provider, or a vault secret. */
+export function holdsSealed(kernel: Kernel): boolean {
   return SEALED_IN.some(urn => {
     const folder = kernel.byUrn(urn);
     return folder !== null && kernel.children(folder.id, { limit: 1 }).atoms.length > 0;
