@@ -23,9 +23,9 @@ import { openIn } from "../opening";
 import { Crumbs, type Crumb } from "../ui/crumbs";
 import { putBack, putBackPane, scrolled } from "../panes";
 import { inspecting, looking, me, place, notice, openFind, scrollTo, seeking, tries, way, type App, type AtomSeen } from "../state";
-import { Banner, Button, Empty, IconButton, InfoIcon, List, LiveBanner, Pane, Section, TopBar, Waiting } from "../ui/components";
+import { Banner, Button, Empty, IconButton, InfoIcon, List, LiveBanner, Pane, Row, Section, TopBar, Waiting } from "../ui/components";
 import { EmptyView } from "../ui/empty-view";
-import { MoreIcon } from "../ui/icons";
+import { MoreIcon, VaultIcon } from "../ui/icons";
 import { columns, sideBar } from "../ui/layout";
 import { said } from "../words";
 import { AtomRow } from "./atom-row";
@@ -171,27 +171,31 @@ function useScrollKept(listed: Listed, shown: unknown): void {
 function FirstLevel({ chosen, onChoose }: { chosen?: AtomSeen; onChoose: (atom: AtomSeen) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const at = levels.value;
-  const allIds = at === null ? [] : [...(at.mine ? [at.mine.id] : []), ...at.others.map(a => a.id), ...at.system.map(a => a.id)];
+  const allIds = at === null ? [] : [...(at.mine ? [at.mine.id] : []), ...at.others.map(a => a.id), ...at.system.map(a => a.id), ...(at.vault ? ["system:vault"] : [])];
   useListFocus(ref, allIds, focusViewTitle);
   // UX5, UX20: in columns, its column goes back to where it was scrolled once the first level is there.
   useLayoutEffect(() => {
     if (at !== null) putBackPane(ref.current?.closest<HTMLElement>("[data-pane]") ?? null);
   }, [at !== null]);
   if (at === null) return <Waiting />;
-  if (at.mine === null && at.others.length === 0 && at.system.length === 0)
+  if (at.mine === null && at.others.length === 0 && at.system.length === 0 && !at.vault)
     return (
       <EmptyView title="No atoms yet" sign="atoms">
         Atoms you keep, and atoms shared with you, will be here.
       </EmptyView>
     );
   const row = (atom: AtomSeen) => <AtomRow key={atom.id} atom={atom} state={chosen?.id === atom.id ? (way.value.length === 1 ? "focus" : "on") : undefined} onClick={() => onChoose(atom)} />;
+  const openVault = () => go({ place: "vault", name: null }, {}, true, !columns.value ? "down" : null, scrolled());
   return (
     <div class="first-level" ref={ref}>
       {at.mine ? <List label={MY_ATOMS}>{[row(at.mine)]}</List> : null}
       {at.others.length > 0 ? <List label="Other atoms">{at.others.map(row)}</List> : null}
-      {at.system.length > 0 ? (
+      {at.system.length > 0 || at.vault ? (
         <Section id="system-heading" title="System">
-          <List labelledby="system-heading">{at.system.map(row)}</List>
+          <List labelledby="system-heading">
+            {at.system.map(row)}
+            {at.vault ? <Row key="system:vault" icon={<VaultIcon />} title="Vault" detail="Secrets for flows" chevron liveId="system:vault" onClick={openVault} /> : null}
+          </List>
         </Section>
       ) : null}
     </div>

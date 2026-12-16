@@ -519,7 +519,7 @@ export function retryLive(): void {
 export function focusViewTitle(): void {
   setTimeout(() => {
     const target =
-      document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main .activity-title") ??
+      document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title") ??
       document.querySelector<HTMLElement>(".main h1.top-bar-title");
     target?.focus({ preventScroll: true });
   });

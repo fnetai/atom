@@ -37,7 +37,7 @@ export interface Opened {
   token: string;
 }
 
-export type PlaceId = "home" | "waiting" | "atoms" | "sites" | "activity" | "you";
+export type PlaceId = "home" | "waiting" | "atoms" | "sites" | "activity" | "vault" | "you";
 export type ActivityTab = "runs" | "triggers" | "processes";
 
 /** Whether Atom has said who is signed in, since the page was opened (UX5): until then no view is drawn. */
@@ -58,6 +58,8 @@ export const gatewayId = signal<string | null>(null);
 export const activity = signal<{ tab: ActivityTab; id: string | null }>({ tab: "runs", id: null });
 /** AC8: plain-shown title of an open Activity run or trigger for `document.title`. */
 export const activityTitle = signal<string | null>(null);
+/** VT11: selected secret name in Vault (`/vault/<name>`), null on the list (`/vault`). */
+export const vaultSecret = signal<string | null>(null);
 /** On a phone, whether the last atom of the way is shown as its inspector rather than its children. */
 export const inspecting = signal(false);
 /** Where Atoms is a stack, whether the list inside a document is shown rather than its inspector (UX13). */
@@ -123,6 +125,7 @@ export function forget(): void {
   gatewayId.value = null;
   activity.value = { tab: "runs", id: null };
   activityTitle.value = null;
+  vaultSecret.value = null;
   inspecting.value = false;
   looking.value = false;
   opened.value = null;

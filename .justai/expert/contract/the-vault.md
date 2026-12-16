@@ -9,8 +9,8 @@ tags:
 
 summary: |
   The vault: secrets Atom keeps and gives to the flows it runs, so that a flow needs no
-  environment and no file of keys near its process. Rules VT1 to VT10, VT12 and VT13 built
-  (Vault server, store format 7); VT11 (Vault in the shell) designed, not built. A
+  environment and no file of keys near its process. Rules VT1 to VT13 built (Vault server,
+  store format 7, and Vault in the shell). A
   secret is kept sealed with the key of the installation, under a folder no request about atoms
   reaches; its value is written and never read back by a request; it has versions, and a new one
   rotates it; an administrator writes it, with proof, and binds a flow's declared name to it
@@ -35,6 +35,8 @@ queries:
   - "Which flow read a secret, and when?"
   - "Why can't I delete a secret?"
   - "What happens to the secrets when the key of the installation is replaced?"
+  - "Where is Vault in the shell?"
+  - "/vault"
 
   # Noun/keyword phrases
   - "vault"
@@ -86,7 +88,7 @@ its names, and nothing else.
 | **Every read said, never the value.** | Who used which key, and when, is what one asks after a leak; the value is what must never be said. |
 | **A guard against a mistake, said as one.** | Atom looks for a value it gave in what a leg sends back through it (VT8), outside the process, so that a flow that echoes a key by mistake fails instead of handing it to the one who asked. It cannot stop code that means to send a key out, encoded, cut or over the network, and does not claim to. |
 
-## The rules (VT1 to VT10, VT12, VT13 built; VT11 designed)
+## The rules (VT1 to VT13, built)
 
 | Rule | |
 | --- | --- |
@@ -180,8 +182,7 @@ its names, and nothing else.
 - VT13: a store started before the seed had the vault; a store of format 6 brought to 7 with its
   copy and its index of names built again; an older Atom refusing the store.
 
-`src/server/shell-vault.test.ts` for VT9 and VT11 (the value never drawn in clear before "Show"
-is pressed, the field emptied when its sheet closes), with `atom-design-director`.
+`src/server/shell-vault.test.ts` (built, VT9 and VT11): Vault under System for administrators and restricted view for non-administrators; multiline masked-until-"Show" value field (never `type="password"`, `autocomplete="off"`, `spellcheck="false"`, `autocorrect="off"`, `autocapitalize="off"`, emptied on close and not kept in UX5); VT8 <8-character note; secret inspector (versions, bindings, reads, rotation `holding_older` notice, remove version, delete secret with `focus="cancel"` and `vault.bound` refusal); registry version `Flow runs` section & sheet with `doc.secrets`, MK13-isolated `doc.secretsSaid`, `PickerField` binding/pinning (zero `<select>`), A27 proof, Activity silence, and phone/desktop layout checks.
 
 ## Related
 

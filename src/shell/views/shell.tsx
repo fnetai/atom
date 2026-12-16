@@ -27,6 +27,7 @@ import "./inspector.css";
 import "./shell.css";
 import "./sign-in.css";
 import "./sites.css";
+import "./vault.css";
 import "./waiting.css";
 import "./you.css";
 
@@ -99,6 +100,7 @@ const WaitingView = lazyView(() => import("./waiting").then(m => m.default));
 const Atoms = lazyView(() => import("./atoms").then(m => m.Atoms));
 const Sites = lazyView(() => import("./sites").then(m => m.Sites));
 const ActivityView = lazyView(() => import("./activity").then(m => m.default));
+const VaultView = lazyView(() => import("./vault").then(m => m.Vault));
 const You = lazyView(() => import("./you").then(m => m.You));
 const AppView = lazyView(() => import("./app-view").then(m => m.AppView));
 const Find = lazyView(() => import("./find").then(m => m.Find), "quiet");
@@ -117,7 +119,9 @@ const go = (to: PlaceId) => () => {
           ? { place: "waiting", id: null }
           : to === "activity"
             ? { place: "activity", tab: "runs", id: null }
-            : { place: to },
+            : to === "vault"
+              ? { place: "vault", name: null }
+              : { place: to },
   );
 };
 
@@ -189,7 +193,7 @@ export function Shell() {
       ariaLabel: waitingNav.ariaLabel,
       onClick: go("waiting"),
     },
-    { id: "atoms", label: "Atoms", icon: <AtomsIcon />, current: place.value === "atoms" || opened.value !== null, onClick: go("atoms") },
+    { id: "atoms", label: "Atoms", icon: <AtomsIcon />, current: place.value === "atoms" || place.value === "vault" || opened.value !== null, onClick: go("atoms") },
     { id: "sites", label: "Sites", icon: <SitesIcon />, current: place.value === "sites" && opened.value === null, onClick: go("sites") },
     { id: "activity", label: "Activity", icon: <ActivityIcon />, current: place.value === "activity" && opened.value === null, onClick: go("activity") },
   ];
@@ -205,6 +209,8 @@ export function Shell() {
       <Sites />
     ) : place.value === "activity" ? (
       <ActivityView />
+    ) : place.value === "vault" ? (
+      <VaultView />
     ) : place.value === "you" ? (
       <You />
     ) : (

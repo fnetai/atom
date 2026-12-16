@@ -67,7 +67,7 @@ export function Sheet({
     const shown = dialog.current;
     if (shown === null) return;
     if (!shown.open) shown.showModal();
-    const field = shown.querySelector<HTMLInputElement>("input");
+    const field = shown.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
     if (focus === "field" && field !== null) {
       field.focus();
       field.select();

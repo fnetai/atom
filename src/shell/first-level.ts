@@ -16,6 +16,8 @@ export interface Levels {
   others: AtomSeen[];
   /** The roots of the seed one may list (System). */
   system: AtomSeen[];
+  /** VT11: whether the signed-in user may list the vault (`GET /api/v1/vault`). */
+  vault: boolean;
 }
 
 export const levels = signal<Levels | null>(null);
@@ -23,7 +25,7 @@ export const levels = signal<Levels | null>(null);
 /** Whether the first level holds My Atoms alone: then `/atoms` is what is in it. */
 export const mineOnly = computed(() => {
   const at = levels.value;
-  return at !== null && at.mine !== null && at.others.length === 0 && at.system.length === 0;
+  return at !== null && at.mine !== null && at.others.length === 0 && at.system.length === 0 && !at.vault;
 });
 
 registerMineOnly(() => mineOnly.value);
@@ -35,15 +37,17 @@ onSignOutClean(() => {
 export async function firstLevel(passive = false): Promise<Levels | "unreachable"> {
   const directory = me.value?.directory ?? null;
   const opts = passive ? { passive: true } : {};
-  const [roots, mine] = await Promise.all([
+  const [roots, mine, vault] = await Promise.all([
     api<{ atoms: AtomSeen[] }>("/api/v1/roots", opts),
     directory === null ? null : api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(directory)}`, opts),
+    api("/api/v1/vault?limit=1", { passive: true }),
   ]);
   if (roots.status === 0 || mine?.status === 0) return "unreachable";
   if (passive && (!roots.ok || (mine !== null && !mine.ok && mine.status !== 404))) return "unreachable";
   const all = roots.ok ? roots.data!.atoms : [];
   const seeded = (atom: AtomSeen) => atom.urn !== undefined && atom.urn !== null && SEED_ROOTS.includes(atom.urn);
-  const found: Levels = { mine: mine?.ok ? mine.data! : null, others: all.filter(atom => !seeded(atom)), system: all.filter(seeded) };
+  const canVault = vault.ok ? true : vault.status === 0 ? (levels.value?.vault ?? false) : false;
+  const found: Levels = { mine: mine?.ok ? mine.data! : null, others: all.filter(atom => !seeded(atom)), system: all.filter(seeded), vault: canVault };
   levels.value = found;
   return found;
 }

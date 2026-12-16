@@ -10,7 +10,7 @@ import { nameOf } from "./names";
 import { movedBanner, sheetOpen } from "./announce";
 import { drop, move, settle, type Move } from "./motion";
 import { scrolled, scrollsOf, type Scrolls } from "./panes";
-import { activity, activityTitle, asking, chosenApp, finding, inspecting, looking, me, notice, opened, place, scrollTo, seeking, site, tries, way, type ActivityTab, type AtomSeen } from "./state";
+import { activity, activityTitle, asking, chosenApp, finding, inspecting, looking, me, notice, opened, place, scrollTo, seeking, site, tries, vaultSecret, way, type ActivityTab, type AtomSeen } from "./state";
 import { said } from "./words";
 
 /** A view an address says. */
@@ -20,7 +20,8 @@ export type View =
   | { place: "waiting"; id: string | null }
   | { place: "atoms"; id: string | null }
   | { place: "sites"; id: string | null }
-  | { place: "activity"; tab: ActivityTab; id: string | null };
+  | { place: "activity"; tab: ActivityTab; id: string | null }
+  | { place: "vault"; name: string | null };
 
 /** What a step of the history holds beside its address. */
 export interface Step {
@@ -66,6 +67,15 @@ export function viewOf(path: string): View | null {
     }
     return null;
   }
+  if (parts[0] === "vault" && parts.length <= 2) {
+    if (parts.length === 1) return { place: "vault", name: null };
+    try {
+      const name = decodeURIComponent(parts[1]!);
+      return name === "" ? null : { place: "vault", name };
+    } catch {
+      return null;
+    }
+  }
   if ((parts[0] !== "atoms" && parts[0] !== "sites" && parts[0] !== "waiting") || parts.length > 2) return null;
   const kind = parts[0];
   if (parts.length === 1) return { place: kind, id: null };
@@ -86,6 +96,7 @@ export function addressOf(view: View): string {
     if (view.tab === "triggers") return view.id === null ? "/activity/triggers" : `/activity/triggers/${encodeURIComponent(view.id)}`;
     return view.id === null ? "/activity" : `/activity/runs/${encodeURIComponent(view.id)}`;
   }
+  if (view.place === "vault") return view.name === null ? "/vault" : `/vault/${encodeURIComponent(view.name)}`;
   if (view.place === "atoms" && view.id !== null && view.id === me.value?.directory && isMineOnly()) return "/atoms";
   return view.id === null ? `/${view.place}` : `/${view.place}/${encodeURIComponent(view.id)}`;
 }
@@ -96,6 +107,7 @@ export function here(): View {
   if (place.value === "atoms") return { place: "atoms", id: way.value.at(-1)?.id ?? null };
   if (place.value === "sites") return { place: "sites", id: site.value?.id ?? null };
   if (place.value === "activity") return { place: "activity", tab: activity.value.tab, id: activity.value.id };
+  if (place.value === "vault") return { place: "vault", name: vaultSecret.value };
   return { place: place.value };
 }
 
@@ -177,7 +189,7 @@ export function up(view: View, slide?: boolean): void {
   history.replaceState({ pos: position }, "", address);
   current = stepOf(history.state);
   recordTrail(current.pos ?? position, address, current);
-  const upSlide = slide ?? (view.place === "atoms" || view.place === "waiting" || view.place === "activity");
+  const upSlide = slide ?? (view.place === "atoms" || view.place === "waiting" || view.place === "activity" || view.place === "vault");
   move(upSlide ? "up" : null, () => show(view, {}));
 }
 
@@ -244,6 +256,17 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
     if (carriedNotice !== null && notice.value === null) notice.value = { text: carriedNotice, tone: "info" };
     shown(skipFocus);
   };
+  if (view.place === "vault") {
+    site.value = null;
+    activeAsk.value = null;
+    activeAskGone.value = false;
+    activityTitle.value = null;
+    vaultSecret.value = view.name;
+    if (addressOf(view) !== location.pathname) history.replaceState(history.state, "", addressOf(view));
+    finish(first);
+    return;
+  }
+  vaultSecret.value = null;
   if (view.place === "activity") {
     site.value = null;
     activeAsk.value = null;
@@ -329,7 +352,11 @@ export function syncDocumentTitle(): void {
               : activity.value.tab === "processes"
                 ? "Processes – Activity"
                 : "Activity"
-          : place.value === "you"
+          : place.value === "vault"
+            ? vaultSecret.value !== null
+              ? `${titleSay(vaultSecret.value)} – Vault`
+              : "Vault"
+            : place.value === "you"
             ? "You"
             : place.value === "sites"
               ? (site.value?.name ?? "Sites")
@@ -345,7 +372,7 @@ let pendingFocus = false;
 export function refocusPending(): void {
   if (!pendingFocus) return;
   const target =
-    document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main .activity-title") ??
+    document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title") ??
     document.querySelector<HTMLElement>(".main h1.top-bar-title");
   if (target) {
     pendingFocus = false;
