@@ -2,6 +2,7 @@
 
 import type { ComponentChildren } from "preact";
 import { ActivityIcon, AtomsIcon, Button, FolderIcon, SitesIcon, WaitingIcon } from "./components";
+import { VaultIcon } from "./icons";
 
 export function EmptyView({
   title,
@@ -10,14 +11,14 @@ export function EmptyView({
   children,
 }: {
   title: string;
-  sign?: "folder" | "atoms" | "sites" | "waiting" | "activity";
+  sign?: "folder" | "atoms" | "sites" | "waiting" | "activity" | "vault";
   action?: { label: string; onClick: () => void };
   children?: ComponentChildren;
 }) {
   return (
     <div class="empty-view">
       <div class="empty-said" role="status">
-        <span class="empty-sign">{sign === "sites" ? <SitesIcon /> : sign === "atoms" ? <AtomsIcon /> : sign === "waiting" ? <WaitingIcon /> : sign === "activity" ? <ActivityIcon /> : <FolderIcon />}</span>
+        <span class="empty-sign">{sign === "sites" ? <SitesIcon /> : sign === "atoms" ? <AtomsIcon /> : sign === "waiting" ? <WaitingIcon /> : sign === "activity" ? <ActivityIcon /> : sign === "vault" ? <VaultIcon /> : <FolderIcon />}</span>
         <h2 class="empty-title">{title}</h2>
         {children ? <p class="empty-sentence">{children}</p> : null}
       </div>

@@ -146,7 +146,7 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     expect(system.sort()).toEqual(["gateway", "registry", "system", "triggers", "user.directories"]);
     const first = await rows(".column");
     expect(first.slice(0, 2)).toEqual(["My Atoms", "Family"]);
-    expect(first.slice(2)).toEqual(roots.atoms.filter(root => root.urn !== null && seeded.includes(root.urn)).map(root => root.name));
+    expect(first.slice(2)).toEqual([...roots.atoms.filter(root => root.urn !== null && seeded.includes(root.urn)).map(root => root.name), "Vault"]);
     // Three of the five are not marked system, and are under System all the same; all five have a folder's sign and a chevron.
     expect(["gateway", "registry", "triggers"].map(urn => atom!.kernel.byUrn(urn)!.system)).toEqual([false, false, false]);
     const signs = await page!.evaluate<Record<string, string>>(`Object.fromEntries([...document.querySelectorAll(".column .row")].map(r => [r.querySelector(".row-title").textContent, (r.querySelector(".kind path").getAttribute("d").startsWith("M3 7.5") ? "folder" : "document") + (r.querySelector(".chevron") ? ">" : "")]))`);

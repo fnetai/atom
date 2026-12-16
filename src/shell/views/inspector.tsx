@@ -4,6 +4,7 @@
 // asked for, and the other apps in a sheet (UX17); where it may be changed, Rename and Move to…
 // after its Open buttons and Delete after its source (MK8).
 
+import type { ComponentType } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { isFolder } from "../kinds";
@@ -23,6 +24,36 @@ import { useActions } from "./changes";
 export interface Inside {
   said: string;
   open: () => void;
+}
+
+/** VT11: lazily loaded Flow runs & secrets panel for registry version atoms (`registry/@scope/entry/<version>`). */
+let cachedVersionRuns: ComponentType<{ scope: string; entry: string; version: AtomSeen }> | null = null;
+function LazyVersionRuns(props: { scope: string; entry: string; version: AtomSeen }) {
+  const [Comp, setComp] = useState<ComponentType<{ scope: string; entry: string; version: AtomSeen }> | null>(() => cachedVersionRuns);
+  useEffect(() => {
+    if (cachedVersionRuns !== null) {
+      if (Comp === null) setComp(() => cachedVersionRuns);
+      return;
+    }
+    let gone = false;
+    void import("./version-runs").then(m => {
+      cachedVersionRuns = m.VersionRuns;
+      if (!gone) setComp(() => cachedVersionRuns);
+    });
+    return () => {
+      gone = true;
+    };
+  }, []);
+  return Comp !== null ? <Comp {...props} /> : null;
+}
+
+/** Extracts `(scope, entry)` when `atom` is a registry version atom under `System → registry`. */
+function registryVersionOf(atom: AtomSeen, path: readonly AtomSeen[]): { scope: string; entry: string } | null {
+  if (path.length !== 4 || path[0]?.urn !== "registry" || path[3]?.id !== atom.id) return null;
+  if (atom.type !== "registry.version" && !atom.type.endsWith(".version")) return null;
+  const scope = path[1]?.name;
+  const entry = path[2]?.name;
+  return scope && entry ? { scope, entry } : null;
 }
 
 /**
@@ -63,6 +94,7 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
   // MK1, MK2, MK8: what may be done to it, from its way.
   const path = way.value.at(-1)?.id === atom.id ? way.value : [atom];
   const actions = useActions(atom, path, changeable(path));
+  const regVersion = registryVersionOf(atom, path);
   // UX17: the source is closed for each atom shown.
   useEffect(() => showSource(false), [atom.id]);
   // UX13: whether the top bar cuts the atom's name (re-measured on live rename too).
@@ -175,6 +207,7 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
       )}
       {failure ? <Banner tone="failure">{failure}</Banner> : null}
       {actions.group}
+      {regVersion !== null ? <LazyVersionRuns scope={regVersion.scope} entry={regVersion.entry} version={atom} /> : null}
       <dl class="fields">
         {fields.map(([key, value]) => (
           <div key={key} class="field-row">
