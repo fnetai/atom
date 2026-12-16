@@ -8,7 +8,9 @@ import { addressOf, again, go, stepUpFromGone, syncDocumentTitle, up } from "../
 import { api } from "../api";
 import { focusViewTitle, onLiveNotice, sameAtom, scheduleRefresh, useListFocus } from "../live";
 import { gatewayId, me, notice, openFind, scrollTo, seeking, site, type AtomSeen } from "../state";
-import { AlertIcon, Banner, Button, Empty, EmptyView, ExternalIcon, List, LiveBanner, Row, TopBar, Waiting } from "../ui/components";
+import { AlertIcon, Banner, Button, Empty, EmptyView, ExternalIcon, List, LiveBanner, Pane, Row, TopBar, Waiting } from "../ui/components";
+import { Crumbs } from "../ui/crumbs";
+import { putBack } from "../panes";
 import { columns, sideBar } from "../ui/layout";
 import { said, VIEW_GONE } from "../words";
 
@@ -533,11 +535,11 @@ function useHostTree(host: SiteAtom): { state: TreeState; loadMore: () => void; 
   return { state, loadMore, reload };
 }
 
-/** UX5: once the list of hosts is there, restore scroll position when returning to it. */
+/** UX5, UX20: once the list of hosts is there, each pane goes back to where it was scrolled (the page, on a phone). */
 function useScrollKept(ready: boolean, shown: unknown): void {
   useLayoutEffect(() => {
     if (!ready || scrollTo.value === null) return;
-    window.scrollTo(0, scrollTo.value);
+    putBack(scrollTo.value);
     scrollTo.value = null;
   }, [ready, shown]);
 }
@@ -575,19 +577,15 @@ function WideSites() {
   return (
     <>
       <TopBar
+        lead
         title={
           openHost ? (
-            <span class="site-crumbs">
-              <button type="button" class="site-crumb" onClick={() => go({ place: "sites", id: null })}>
-                Sites
-              </button>
-              <span class="site-crumb-gap" aria-hidden="true">
-                ›
-              </span>
-              <span class="site-crumb-here" aria-current="location">
-                {openHost.name}
-              </span>
-            </span>
+            <Crumbs
+              items={[
+                { key: "sites", label: "Sites", onClick: () => go({ place: "sites", id: null }) },
+                { key: openHost.id, label: openHost.name, current: true },
+              ]}
+            />
           ) : (
             "Sites"
           )
@@ -596,16 +594,16 @@ function WideSites() {
       <Notice />
       <LiveBanner />
       <div class="sites-columns">
-        <div class="sites-list-pane">
+        <Pane id="sites:hosts" label="Sites" main print={openHost === null} class="sites-list-pane">
           <HostList hosts={hosts} chosenId={openHost?.id ?? null} wide />
-        </div>
-        <section class="sites-detail-pane" aria-label={openHost ? openHost.name : "Site addresses"}>
+        </Pane>
+        <Pane id="sites:addresses" as="section" label={openHost ? openHost.name : "Site addresses"} print={openHost !== null} class="sites-detail-pane">
           {openHost !== null ? (
             <HostAddresses key={openHost.id} host={openHost} />
           ) : hosts.state.status === "ready" && hosts.state.hosts.length > 0 ? (
             <Empty>Choose a site to see its addresses here.</Empty>
           ) : null}
-        </section>
+        </Pane>
       </div>
     </>
   );
@@ -625,9 +623,9 @@ function StackSites() {
       />
       <Notice />
       <LiveBanner />
-      <div class="sites-stack">
+      <Pane key={openHost?.id ?? ""} id={`sites:${openHost?.id ?? ""}`} label={openHost?.name ?? "Sites"} main print class="sites-stack">
         {openHost ? <HostAddresses key={openHost.id} host={openHost} /> : <HostList hosts={hosts} chosenId={null} wide={false} />}
-      </div>
+      </Pane>
     </>
   );
 }

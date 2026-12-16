@@ -1,7 +1,8 @@
 // UX18: moving through a stack is seen. Going down slides the new view in from the trailing
 // edge, going up from the leading edge (ui/motion.css), with the browser's View Transitions
 // where it has them; without them, where less motion is asked (`--push` 0), or where Atoms is
-// in columns, the view changes at once. A press during a slide ends it at once, and acts.
+// in columns (by its pane's width, UX1), the view changes at once. The side bar, whole or a
+// rail, does not move. A press during a slide ends it at once, and acts.
 
 import { columns } from "./ui/layout";
 

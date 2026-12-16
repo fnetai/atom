@@ -1,34 +1,3 @@
-.crumbs {
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  overflow: hidden;
-  white-space: nowrap;
-  max-width: 100%;
-}
-.crumb {
-  flex: none;
-  min-height: var(--touch);
-  min-width: var(--touch);
-  padding: 0 var(--space-1);
-  border: 0;
-  background: none;
-  font: inherit;
-  font-weight: 500;
-  color: var(--soft);
-  cursor: pointer;
-}
-.crumb[aria-current="location"] {
-  color: var(--ink);
-}
-/* A way cut at its start fades there, so the cut reads as more before. */
-.crumbs.cut {
-  mask-image: linear-gradient(to right, transparent, black 3rem);
-}
-.crumb-gap {
-  flex: none;
-  color: var(--soft);
-}
 .atoms-stack {
   flex: 1;
 }
@@ -37,20 +6,43 @@
   display: flex;
   min-height: 0;
 }
+/* UX1, UX20: the columns, each scrolling on its own, a gutter kept for its scroll bar so that its
+   rows do not move as it grows long; what they do not fill is the ground, with no line after the
+   last; the inspector keeps the trailing edge however short the way. */
+/* A whole number of columns wide, the inspector taking what is left: the end of its scroll is
+   always a column's start, and nothing scrolls where all the columns fit. */
 .columns {
-  flex: 1;
+  flex: none;
+  width: calc(100% - var(--inspector-width));
+  width: round(down, calc(100% - var(--inspector-width)), var(--column-width));
   min-width: 0;
   display: flex;
   overflow-x: auto;
-  background: var(--pane);
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  background: var(--ground);
 }
 .column {
   flex: 0 0 var(--column-width);
   border-right: var(--hairline) solid var(--line);
+  background: var(--pane);
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
+.column:last-child {
+  border-right: 0;
+}
+/* UX20: scrolled sideways, the columns come to rest with a whole column at the leading edge */
+.columns {
+  scroll-snap-type: x proximity;
+}
+.column {
+  scroll-snap-align: start;
+}
+
+/* The inspector takes the room the whole columns leave, at the trailing edge */
 .inspector-pane {
-  flex: 0 0 var(--inspector-width);
+  flex: 1 0 var(--inspector-width);
   border-left: var(--hairline) solid var(--line);
   background: var(--ground);
   overflow-y: auto;

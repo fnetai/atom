@@ -1,6 +1,6 @@
 // Atoms: the atoms one may see (UX1), from Atoms' first level (UX9: My Atoms, the other roots,
-// System), or from My Atoms where that is all. Narrower than 1,000 CSS pixels, one atom at a
-// time, as a stack with a way back: a folder's list (empty, it says so), and its inspector when
+// System), or from My Atoms where that is all. Where Atoms' pane is narrower than 62.5 rem, one
+// atom at a time, as a stack with a way back: a folder's list (empty, it says so), and its inspector when
 // its ⓘ is pressed (UX11); a document opened in its first app when pressed, else at its
 // inspector, with what is inside it a step away (UX13). Wider, the way as columns, as Finder
 // walks a folder, with the inspector of the last atom beside them. A row says what a person
@@ -9,7 +9,7 @@
 // a change the shell made is drawn from its answer at once (MK9).
 
 import { signal } from "@preact/signals";
-import { Fragment, type ComponentChildren } from "preact";
+import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { again, closeStep, go, leaveEmptyDocumentList, up } from "../address";
 import { api } from "../api";
@@ -19,8 +19,10 @@ import { isFolder } from "../kinds";
 import { focusViewTitle, onLiveNotice, scheduleRefresh, useListFocus } from "../live";
 import { MY_ATOMS, nameOf } from "../names";
 import { openIn } from "../opening";
+import { Crumbs, type Crumb } from "../ui/crumbs";
+import { putBack, putBackPane, scrolled } from "../panes";
 import { inspecting, looking, me, place, notice, openFind, scrollTo, seeking, tries, way, type App, type AtomSeen } from "../state";
-import { Banner, Button, Empty, EmptyView, IconButton, InfoIcon, List, LiveBanner, MoreIcon, Section, TopBar, Waiting } from "../ui/components";
+import { Banner, Button, Empty, EmptyView, IconButton, InfoIcon, List, LiveBanner, MoreIcon, Pane, Section, TopBar, Waiting } from "../ui/components";
 import { columns, sideBar } from "../ui/layout";
 import { said } from "../words";
 import { AtomRow } from "./atom-row";
@@ -125,7 +127,7 @@ function choose(depth: number, atom: AtomSeen, focus: boolean): void {
   marked.value = null;
   // One's own directory, wherever it is chosen (under System's user.directories too), is My Atoms: its way starts at it.
   const next = atom.id === me.value?.directory ? [atom] : [...way.value.slice(0, depth), atom];
-  go({ place: "atoms", id: atom.id }, {}, focus, focus ? "down" : null, window.scrollY, () => (way.value = next));
+  go({ place: "atoms", id: atom.id }, {}, focus, focus ? "down" : null, scrolled(), () => (way.value = next));
 }
 
 export function Atoms() {
@@ -149,12 +151,12 @@ function Notice() {
   );
 }
 
-/** UX5: once a list is there, the page goes back to where it was scrolled when it was left. */
+/** UX5, UX20: once a list is there, each pane goes back to where it was scrolled when it was left (the page, on a phone). */
 function useScrollKept(listed: Listed, shown: unknown): void {
   // Before the list is painted: no jump is seen. Again where the list comes back from over it (the inspector).
   useLayoutEffect(() => {
     if (listed === null || scrollTo.value === null) return;
-    window.scrollTo(0, scrollTo.value);
+    putBack(scrollTo.value);
     scrollTo.value = null;
   }, [listed, shown]);
 }
@@ -168,6 +170,10 @@ function FirstLevel({ chosen, onChoose }: { chosen?: AtomSeen; onChoose: (atom: 
   const at = levels.value;
   const allIds = at === null ? [] : [...(at.mine ? [at.mine.id] : []), ...at.others.map(a => a.id), ...at.system.map(a => a.id)];
   useListFocus(ref, allIds, focusViewTitle);
+  // UX5, UX20: in columns, its column goes back to where it was scrolled once the first level is there.
+  useLayoutEffect(() => {
+    if (at !== null) putBackPane(ref.current?.closest<HTMLElement>("[data-pane]") ?? null);
+  }, [at !== null]);
   if (at === null) return <Waiting />;
   if (at.mine === null && at.others.length === 0 && at.system.length === 0)
     return (
@@ -207,40 +213,10 @@ function EmptyOf({ atom, whole, make }: { atom: AtomSeen | undefined; whole: boo
   );
 }
 
-/** The way as crumbs: each a way to its atom; a long way keeps its end in view, and a crumb out of sight takes no focus. */
-function Crumbs({ path }: { path: AtomSeen[] }) {
-  const crumbs = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => {
-    const bar = crumbs.current;
-    if (!bar) return;
-    const left = bar.getBoundingClientRect().left;
-    for (const crumb of bar.querySelectorAll<HTMLElement>(".crumb")) crumb.inert = crumb.getBoundingClientRect().left < left - 0.5;
-    const first = bar.querySelector(".crumb");
-    bar.classList.toggle("cut", first !== null && first.getBoundingClientRect().left < left - 0.5);
-  });
-  // Where My Atoms is all, the way starts at it: there is no first level above it.
-  const top = mineOnly.value;
-  return (
-    <span class="crumbs" ref={crumbs}>
-      {top ? null : (
-        <button type="button" class="crumb" onClick={() => go({ place: "atoms", id: null })}>
-          Atoms
-        </button>
-      )}
-      {path.map((atom, i) => (
-        <Fragment key={atom.id}>
-          {top && i === 0 ? null : (
-            <span class="crumb-gap" aria-hidden="true">
-              {" › "}
-            </span>
-          )}
-          <button type="button" class="crumb" aria-current={i === path.length - 1 ? "location" : undefined} onClick={() => go({ place: "atoms", id: atom.id })}>
-            {nameOf(atom)}
-          </button>
-        </Fragment>
-      ))}
-    </span>
-  );
+/** UX22: the way as crumbs, from the leading edge: Atoms, then each atom on it; where My Atoms is all, the way starts at it. */
+function crumbsOf(path: AtomSeen[]): Crumb[] {
+  const steps: Crumb[] = path.map((atom, i) => ({ key: atom.id, label: nameOf(atom), current: i === path.length - 1, onClick: () => go({ place: "atoms", id: atom.id }) }));
+  return mineOnly.value ? steps : [{ key: "atoms", label: "Atoms", onClick: () => go({ place: "atoms", id: null }) }, ...steps];
 }
 
 /** A wide screen: the first level, a column for each atom on the way, and the inspector of the last. */
@@ -248,11 +224,20 @@ function Columns() {
   const path = way.value;
   const last = path.at(-1);
   const top = mineOnly.value;
-  // UX1, LV7: the column of the atom chosen is in view, however deep its way (including after a live move deeper).
+  // UX1, UX20, LV7: the column of the atom chosen is in view, however deep its way (including after
+  // a live move deeper), with a whole column at the leading edge: the first from which the rest fit.
   const columnsRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const all = columnsRef.current?.querySelectorAll<HTMLElement>(".column");
-    all?.[all.length - 1]?.scrollIntoView({ inline: "end", block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    const columns = columnsRef.current;
+    const all = columns === null ? [] : [...columns.querySelectorAll<HTMLElement>(":scope > .column")];
+    const end = all.at(-1);
+    if (columns === null || end === undefined) return;
+    // Where each column starts and the last ends, along the columns (not the page).
+    const origin = columns.getBoundingClientRect().left - columns.scrollLeft;
+    const start = (column: HTMLElement) => column.getBoundingClientRect().left - origin;
+    const reach = end.getBoundingClientRect().right - origin;
+    const first = all.find(column => reach - start(column) <= columns.clientWidth) ?? end;
+    columns.scrollTo({ left: Math.min(start(first), columns.scrollWidth - columns.clientWidth), behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   }, [last?.id, path.length]);
   // MK3: the folder whose list is last on the way: the folder chosen last, or the parent of the document chosen last.
   const listing = last !== undefined && !isFolder(last) ? path.slice(0, -1) : path;
@@ -260,7 +245,8 @@ function Columns() {
   return (
     <>
       <TopBar
-        title={<Crumbs path={path} />}
+        lead
+        title={<Crumbs items={crumbsOf(path)} />}
         actions={
           making.may ? (
             <Button kind="quiet" onClick={making.open}>
@@ -274,19 +260,20 @@ function Columns() {
       <LiveBanner />
       {making.sheet}
       <div class="atoms-columns">
-        <div class="columns" ref={columnsRef}>
+        {/* UX20: the view's main pane is its last column. */}
+        <div class="columns" ref={columnsRef} data-main="last">
           {top ? null : (
-            <div class="column">
+            <Pane id="column:top" label="Atoms" class="column">
               <FirstLevel chosen={path[0]} onChoose={atom => choose(0, atom, false)} />
-            </div>
+            </Pane>
           )}
           {path.map((atom, i) => (
             <Column key={atom.id} parent={atom} depth={i + 1} make={making.may ? making.open : undefined} />
           ))}
         </div>
-        <aside class="inspector-pane" aria-label="Inspector">
+        <Pane id="inspector" as="aside" label="Inspector" print class="inspector-pane">
           {last === undefined ? <Empty>Choose an atom to see it here.</Empty> : <Inspector key={last.id} atom={last} />}
-        </aside>
+        </Pane>
       </div>
     </>
   );
@@ -295,6 +282,10 @@ function Columns() {
 function Column({ parent, depth, make }: { parent: AtomSeen; depth: number; make?: () => void }) {
   const colRef = useRef<HTMLDivElement>(null);
   const listed = useChildren(parent.id);
+  // UX5, UX20: the column goes back to where it was scrolled once its list is there.
+  useLayoutEffect(() => {
+    if (listed !== null) putBackPane(colRef.current);
+  }, [listed !== null]);
   const childIds = listed !== null && "atoms" in listed ? listed.atoms.map(a => a.id) : [];
   useListFocus(colRef, childIds, () => focusPreviousColumn(colRef.current, depth));
   const chosen = way.value[depth];
@@ -304,9 +295,9 @@ function Column({ parent, depth, make }: { parent: AtomSeen; depth: number; make
   // UX15: My Atoms shown alone, and empty, is drawn across the columns.
   const whole = mineOnly.value && depth === 1 && way.value.length === 1 && listed !== null && "atoms" in listed && listed.atoms.length === 0;
   return (
-    <div class={whole ? "column whole" : "column"} ref={colRef}>
+    <Pane id={`column:${parent.id}`} label={nameOf(parent)} class={whole ? "column whole" : "column"} paneRef={colRef}>
       <Children listed={listed} label={nameOf(parent)} empty={<EmptyOf atom={parent} whole={whole} make={whole ? make : undefined} />} render={atom => <AtomRow key={atom.id} atom={atom} parent={parent} state={chosen?.id === atom.id ? (last ? "focus" : "on") : undefined} onClick={() => choose(depth, atom, false)} />} />
-    </div>
+    </Pane>
   );
 }
 
@@ -355,7 +346,7 @@ function insideOf(listed: Listed, open: () => void): Inside | undefined {
   return { said, open };
 }
 
-/** Narrower than 1,000 CSS pixels: the first level, or one atom at a time, its list or its inspector, with the way back. */
+/** Where Atoms' pane is narrower than 62.5 rem (UX1, UX13): the first level, or one atom at a time, its list or its inspector, with the way back. */
 function Stack() {
   const stackRef = useRef<HTMLDivElement>(null);
   const path = way.value;
@@ -432,7 +423,7 @@ function Stack() {
         />
       ) : null}
       {making.sheet}
-      <div class="atoms-stack" ref={stackRef}>
+      <Pane key={`${here?.id ?? ""}:${showInspector ? "about" : "list"}`} id={`atoms:${here?.id ?? ""}:${showInspector ? "about" : "list"}`} label={title} main print class="atoms-stack" paneRef={stackRef}>
         {here === undefined ? (
           <FirstLevel onChoose={atom => choose(0, atom, true)} />
         ) : showInspector ? (
@@ -443,7 +434,7 @@ function Stack() {
         ) : (
           <Children listed={listed} label={title} empty={<EmptyOf atom={here} whole make={making.may ? making.open : undefined} />} render={atom => <AtomRow key={atom.id} atom={atom} parent={here} state={pressed.value?.id === atom.id || marked.value === atom.id ? "on" : undefined} waiting={pressed.value?.id === atom.id && pressed.value.slow} onClick={() => void press(path.length, atom)} />} />
         )}
-      </div>
+      </Pane>
     </>
   );
 }

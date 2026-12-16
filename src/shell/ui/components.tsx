@@ -1,7 +1,8 @@
 // UX7: the design system's components. A view is made of these; each keeps UX2's sizes, UX3's
 // 44 by 44 to touch and UX4's names and focus, so that a view keeps them by being made of them.
 
-import type { ComponentChildren, InputHTMLAttributes } from "preact";
+import { signal } from "@preact/signals";
+import type { ComponentChildren, InputHTMLAttributes, RefObject } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { focusViewTitle, livePaused, retryLive } from "../live";
 import { failureBanners, notice } from "../state";
@@ -71,10 +72,14 @@ export function IconButton({ label, onClick, children }: { label: string; onClic
   );
 }
 
-/** The bar at the top of a view: a way back where there is one, its title, what it does. */
-export function TopBar({ title, back, actions, search, quiet, heading = true }: { title: ComponentChildren; back?: { label: string; onClick: () => void }; actions?: ComponentChildren; search?: () => void; quiet?: boolean; heading?: boolean }) {
+/**
+ * The bar at the top of a view: a way back where there is one, its title, what it does. A stack's
+ * title is in the middle, as a phone's; `lead`: a view in panes side by side, its title or its
+ * crumbs from the bar's leading edge, above the leading edge of its panes (UX22).
+ */
+export function TopBar({ title, back, actions, search, quiet, heading = true, lead }: { title: ComponentChildren; back?: { label: string; onClick: () => void }; actions?: ComponentChildren; search?: () => void; quiet?: boolean; heading?: boolean; lead?: boolean }) {
   return (
-    <header class={quiet ? "top-bar quiet" : "top-bar"}>
+    <header class={`top-bar${quiet ? " quiet" : ""}${lead ? " lead" : ""}`}>
       <div class="top-bar-start">
         {back ? (
           <button class="back" type="button" onClick={back.onClick} aria-label={`Back to ${back.label}`}>
@@ -138,47 +143,224 @@ export function TabBar({ places }: { places: Place[] }) {
   );
 }
 
-/** UX1, AS11: the places at the side of a wide screen, with search (SC6) and who signed in at its foot. */
+/** UX21: the hint shown: what it names, and the control it is beside. */
+const hinted = signal<{ text: string; key?: string; control: HTMLElement } | null>(null);
+
+/** How long the pointer rests on a control before its hint is shown; at once on focus, or from one hint to the next. */
+const REST = 500;
+let resting: ReturnType<typeof setTimeout> | undefined;
+/** When a hint was last hidden by the pointer leaving: moving straight to the next control shows its hint at once. */
+let left = 0;
+
+/**
+ * UX21: a control's hint on hover and on focus: what a press would do now, and its key where it
+ * has one; a press hides it, and it is shown again at the next hover or focus by the keyboard.
+ */
+function hintOf(text: string | null, key?: string) {
+  if (text === null) return {};
+  const show = (control: HTMLElement) => {
+    clearTimeout(resting);
+    hinted.value = { text, key, control };
+  };
+  const hide = () => {
+    clearTimeout(resting);
+    hinted.value = null;
+  };
+  return {
+    onPointerEnter: (event: PointerEvent) => {
+      const control = event.currentTarget as HTMLElement;
+      clearTimeout(resting);
+      if (hinted.value !== null || Date.now() - left < REST) show(control);
+      else resting = setTimeout(() => show(control), REST);
+    },
+    onPointerLeave: () => {
+      if (hinted.value !== null) left = Date.now();
+      hide();
+    },
+    // On focus by the keyboard, not by a press: a press gives the focus too, and hides the hint.
+    onFocus: (event: FocusEvent) => {
+      const control = event.currentTarget as HTMLElement;
+      if (control.matches(":focus-visible")) show(control);
+    },
+    onBlur: hide,
+    onPointerDown: hide,
+    onKeyDown: (event: KeyboardEvent) => {
+      if (event.key === "Enter" || event.key === " " || event.key === "Escape") hide();
+    },
+  };
+}
+
+/**
+ * UX21: the hint shown, drawn over the view; a reader of the screen hears the control's own name.
+ * Its words and its place are read after the side bar is drawn (a layout effect), so that a
+ * press or a key that makes the bar a rail leaves no hint with the old name or in the old place:
+ * `rail` is given so that it is drawn again when the bar changes (a component of signals is drawn
+ * again only when its props or its signals do).
+ */
+export function Hint({ rail }: { rail: boolean }) {
+  const at = hinted.value;
+  const ref = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const hint = ref.current;
+    if (hint === null || at === null) return;
+    const box = at.control.getBoundingClientRect();
+    // Beside the rail as a rail (it stays whole under the pointer), else beside the control.
+    const bar = at.control.closest(".side-bar.rail")?.getBoundingClientRect();
+    hint.style.top = `${box.top + box.height / 2}px`;
+    hint.style.left = `${Math.max(box.right, bar?.right ?? box.right)}px`;
+    // What a press would do now: the control's own name where it changes with a press (the side bar's button).
+    hint.firstChild!.textContent = at.control.dataset.hint ?? at.text;
+  }, [at, rail]);
+  if (at === null || !at.control.isConnected) return null;
+  return (
+    <span class="hint" aria-hidden="true" ref={ref}>
+      <span>{at.text}</span>
+      {at.key ? <span class="hint-key">{at.key}</span> : null}
+    </span>
+  );
+}
+
+/** UX21: the button that makes the side bar a rail, and whole again. */
+export interface SideToggle {
+  /** "Hide side bar", or as a rail "Show side bar". */
+  label: string;
+  /** The key that does it, shown in its hint where there is one (⌃⌘S on Apple's systems). */
+  key?: { shown: string; aria: string };
+  onClick: () => void;
+}
+
+/**
+ * UX1, UX21, AS11: the places at the side of a wide screen, with search (SC6) and who signed in
+ * at its foot; `rail`: their signs alone, each with its count where it has one and its name in a
+ * hint, nothing of the side bar lost but its words.
+ */
 export function SideBar({
   brand,
   search,
   places,
+  you,
   foot,
+  rail,
+  toggle,
 }: {
   brand: ComponentChildren;
   search?: { label: string; shortcut: string; onClick: () => void };
   places: Place[];
+  /** Who signed in: their avatar opens You (SC1), and says so where You is open. */
+  you: { name: string; current: boolean; onClick: () => void };
+  /** What follows the avatar where the side bar is whole: the name and the way out. */
   foot: ComponentChildren;
+  rail: boolean;
+  toggle: SideToggle;
 }) {
+  const named = (text: string, key?: string) => hintOf(rail ? text : null, key);
   return (
-    <nav class="side-bar" aria-label="Places">
-      <div class="brand">{brand}</div>
-      {search ? (
-        <button class="side-search" type="button" onClick={search.onClick} aria-label={search.label}>
-          <SearchIcon />
-          <span class="side-search-label">{search.label}</span>
-          <kbd class="shortcut" aria-hidden="true">
-            {search.shortcut}
-          </kbd>
+    <nav class={rail ? "side-bar rail" : "side-bar"} aria-label="Places">
+      <div class="side-head">
+        <button
+          class="side-toggle"
+          type="button"
+          aria-label={toggle.label}
+          data-hint={toggle.label}
+          aria-keyshortcuts={toggle.key?.aria}
+          onClick={toggle.onClick}
+          {...hintOf(toggle.label, toggle.key?.shown)}
+        >
+          <SideBarIcon />
         </button>
-      ) : null}
-      <div class="side-places">
-        {places.map(place => (
-          <button key={place.id} class="side-place" type="button" aria-label={place.ariaLabel} aria-current={place.current ? "page" : undefined} onClick={place.onClick}>
-            {place.icon}
-            <span class="side-place-label">{place.label}</span>
-            {place.badge ? (
-              <span class="side-badge" aria-hidden="true">
-                {place.badge}
-              </span>
-            ) : null}
-          </button>
-        ))}
+        <div class="brand side-words" aria-hidden={rail ? "true" : undefined}>
+          {brand}
+        </div>
       </div>
-      <div class="side-foot">{foot}</div>
+      <div class="side-body">
+        {search ? (
+          <button class="side-search" type="button" onClick={search.onClick} aria-label={search.label} {...named(search.label, search.shortcut)}>
+            <SearchIcon />
+            <span class="side-search-label side-words">{search.label}</span>
+            <kbd class="shortcut side-words" aria-hidden="true">
+              {search.shortcut}
+            </kbd>
+          </button>
+        ) : null}
+        <div class="side-places">
+          {places.map(place => (
+            <button key={place.id} class="side-place" type="button" aria-label={place.ariaLabel} aria-current={place.current ? "page" : undefined} onClick={place.onClick} {...named(place.label)}>
+              {place.icon}
+              <span class="side-place-label side-words">{place.label}</span>
+              {place.badge ? (
+                <span class="side-badge" aria-hidden="true">
+                  {place.badge}
+                </span>
+              ) : null}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div class="side-foot">
+        <button class="side-you" type="button" aria-label={`You, ${you.name}`} aria-current={you.current ? "page" : undefined} onClick={you.onClick} {...named(`You, ${you.name}`)}>
+          <Avatar name={you.name} />
+        </button>
+        <div class="side-foot-rest side-words" inert={rail} aria-hidden={rail ? "true" : undefined}>
+          {foot}
+        </div>
+      </div>
+      <Hint rail={rail} />
     </nav>
   );
 }
+
+/**
+ * UX20: a part of a view that scrolls on its own on a wide screen, named as its region; one with
+ * nothing in it to focus is itself in the order of Tab, so that its keys can scroll it. `id`
+ * names it for where it was scrolled (UX5); `main`: the view's main pane, which the keys that
+ * scroll scroll while the focus is on the view's title or on nothing.
+ */
+export function Pane({
+  id,
+  label,
+  main,
+  print,
+  as = "div",
+  class: name,
+  paneRef,
+  children,
+}: {
+  id: string;
+  label: string;
+  main?: boolean;
+  /** Printed: what is open in the view (UX20); a pane without it is left out of a print. */
+  print?: boolean;
+  as?: "div" | "aside" | "section";
+  class?: string;
+  paneRef?: RefObject<HTMLDivElement | null>;
+  children: ComponentChildren;
+}) {
+  const own = useRef<HTMLDivElement | null>(null);
+  const ref = paneRef ?? own;
+  useLayoutEffect(() => {
+    const pane = ref.current;
+    if (pane === null) return;
+    // Changed only where it is to change: a change of the pane's own `tabindex` is heard too.
+    const order = () => {
+      const empty = pane.querySelector(FOCUSABLE) === null;
+      if (empty && pane.getAttribute("tabindex") !== "0") pane.setAttribute("tabindex", "0");
+      else if (!empty && pane.hasAttribute("tabindex")) pane.removeAttribute("tabindex");
+    };
+    order();
+    const watching = new MutationObserver(order);
+    watching.observe(pane, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled", "inert", "tabindex"] });
+    return () => watching.disconnect();
+  }, []);
+  const Tag = as;
+  return (
+    <Tag class={name === undefined ? "pane" : `pane ${name}`} ref={ref} role={as === "div" ? "region" : undefined} aria-label={label} data-pane={id} data-main={main ? "" : undefined} data-print={print ? "" : undefined}>
+      {children}
+    </Tag>
+  );
+}
+
+/** What may take the focus in a pane: where there is none, the pane itself does (UX20). */
+const FOCUSABLE = "a[href], button:not([disabled]), input:not([disabled]), select, textarea, iframe, summary, [contenteditable], [tabindex]:not([tabindex='-1'])";
 
 /** A list of rows, with the name a reader of the screen says. */
 /** A list of rows; `inset`, a group with its corners rounded, set in from the view's edges (UX12, UX17). */
@@ -722,6 +904,16 @@ export function CloseIcon() {
   return (
     <svg class="icon small" viewBox="0 0 24 24" aria-hidden="true">
       <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+    </svg>
+  );
+}
+
+/** UX21: the side bar's button: a window with its side bar. */
+export function SideBarIcon() {
+  return (
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="3.5" y="5" width="17" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6" />
+      <path d="M9.5 5v14" fill="none" stroke="currentColor" stroke-width="1.6" />
     </svg>
   );
 }

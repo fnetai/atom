@@ -6,6 +6,7 @@
 import { go, here } from "./address";
 import { api } from "./api";
 import { nameOf } from "./names";
+import { scrolled } from "./panes";
 import { asking, me, opened, way, type App, type AtomSeen } from "./state";
 import { asWords } from "./wording";
 import { appGone, said } from "./words";
@@ -15,7 +16,7 @@ export async function openIn(app: App, atom: AtomSeen, consent?: string): Promis
   const who = me.value?.id ?? null;
   if (who === null) return null;
   // Where the list it was pressed in was scrolled, before the app is drawn over it (UX5).
-  const scroll = window.scrollY;
+  const scroll = scrolled();
   // The band's way back is named for where it goes: the list the atom was pressed in, else the atom (UX13).
   const list = way.value.at(-1);
   const failed = await open(app, atom, nameOf(list !== undefined && list.id !== atom.id ? list : atom), consent);

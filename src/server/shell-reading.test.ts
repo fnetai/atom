@@ -340,7 +340,7 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
     ids.hundred = make(place, "hundred");
     for (let i = 0; i < 101; i++) make(ids.hundred, `h${String(i).padStart(3, "0")}`);
     ids.none = make(place, "none");
-    ids.long = make(place, "A name long enough that the top bar of a phone cuts it short, eighty characters");
+    ids.long = make(place, "A name long enough that the top bar of a phone, or of a tablet beside the rail (UX21), cuts it short, well over a hundred characters");
     ids.fields = make(place, "fields", "atom", { updated_by: "ada", pageCount: 3, url: "https://example.test/a", done: true, due: "2027-03-02", summary: "A value long enough that it cannot sit beside its name on one line of a phone", URLPath: "/a", line2Text: "x", jsonUri: "y", htmlApi: "z", draft: false, sent: "2027-03-02T12:00:00Z" });
     setSystemTime(new Date(2026, 5, 10, 23, 20));
     try {

@@ -486,6 +486,8 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       hasRunId: boolean;
       inlineButtons: number;
       emptyText: string;
+      emptyTitle: string;
+      detailName: string;
       topH1: string;
     }>(`(() => {
       const rows = [...document.querySelectorAll(".waiting-list-pane .ask-row")];
@@ -497,7 +499,9 @@ run("Waiting in the shell (AS11 to AS14)", () => {
         bdiCount: rows.filter(r => !!r.querySelector('.ask-row-say bdi[dir="auto"]')).length,
         hasRunId: text.includes(${JSON.stringify(firstId)}) || text.includes(${JSON.stringify(aliceDocId)}),
         inlineButtons: rows.reduce((n, r) => n + r.querySelectorAll("button").length, 0),
-        emptyText: document.querySelector(".waiting-detail-pane .empty")?.textContent?.trim() ?? "",
+        emptyText: document.querySelector(".waiting-detail-pane .empty-sentence")?.textContent?.trim() ?? "",
+        emptyTitle: document.querySelector(".waiting-detail-pane .empty-title")?.textContent?.trim() ?? "",
+        detailName: document.querySelector(".waiting-detail-pane")?.getAttribute("aria-label") ?? "",
         topH1: document.querySelector("h1.top-bar-title")?.textContent?.trim() ?? "",
       };
     })()`);
@@ -510,6 +514,8 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     expect(splitInfo.hasRunId).toBe(false);
     expect(splitInfo.inlineButtons).toBe(0);
     expect(splitInfo.emptyText).toBe("Choose an item to read and answer it here.");
+    expect(splitInfo.emptyTitle).toBe("Nothing chosen");
+    expect(splitInfo.detailName).toBe("Nothing chosen");
     expect(splitInfo.topH1).toBe("Waiting");
 
     // Selecting a row in desktop split renders h2.ask-title and RETAINS focus on the chosen list row (AS12).
@@ -891,22 +897,26 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     // Capture Alice's session `used` timestamp BEFORE passive live refresh.
     const usedBefore = userSessions(aliceId).map(s => s.doc.used);
 
-    // Home scroll anchoring when "Waiting for you" arrives live while scrolled down (AS14).
+    // Home scroll anchoring when "Waiting for you" arrives live while scrolled down (AS14): Home's pane, on a wide screen (UX20).
     await page!.evaluate(`(() => {
       const spacer = document.createElement("div");
       spacer.id = "scroll-spacer";
       spacer.style.height = "1600px";
       document.querySelector(".home")?.appendChild(spacer);
-      window.scrollTo(0, 220);
+      document.querySelector('.main [data-pane="home"]').scrollTop = 220;
     })()`);
-    const scrollBefore = await page!.evaluate<number>(`window.scrollY`);
+    const scrollBefore = await page!.evaluate<number>(`document.querySelector('.main [data-pane="home"]').scrollTop`);
     expect(scrollBefore).toBeGreaterThan(100);
 
     // Trigger an ask while Alice is on Home: badge and Home "Waiting for you" appear quietly in place via watch: { asks: true }!
     const liveId = await triggerAsk("single_answer", { say: "Live arrival ask" });
     expect(await page!.until(`document.querySelector("#waiting-heading") && document.querySelectorAll(".side-place")[1]?.querySelector(".side-badge")?.textContent?.trim() === "1"`)).toBe(true);
     // Scroll anchored downward by the height of the newly inserted "Waiting for you" section!
-    expect(await page!.evaluate<number>(`window.scrollY`)).toBeGreaterThan(scrollBefore);
+    // By the section's height and no more: neither left unanchored nor anchored twice (the browser's and the shell's).
+    const grew = await page!.evaluate<number>(`document.querySelector("#waiting-heading").closest(".home > *").offsetHeight`);
+    expect(grew).toBeGreaterThan(40);
+    const moved = (await page!.evaluate<number>(`document.querySelector('.main [data-pane="home"]').scrollTop`)) - scrollBefore;
+    expect(Math.abs(moved - grew)).toBeLessThanOrEqual(2);
     // Passive refresh (`X-Atom-Passive: 1`) must NOT bump `session.doc.used`!
     expect(userSessions(aliceId).map(s => s.doc.used)).toEqual(usedBefore);
 

@@ -9,6 +9,7 @@ import { announce, asShown, focusRow, listedOf, makeFolder, movedBanner, moveInt
 import { levels, mineOnly } from "../first-level";
 import { isFolder } from "../kinds";
 import { nameOf } from "../names";
+import { scrolled } from "../panes";
 import { way, type AtomSeen } from "../state";
 import { Banner, Chevron, Field, List, Row, Sheet, Waiting } from "../ui/components";
 
@@ -138,7 +139,7 @@ export function MoveSheet({ atom, path, onClose }: { atom: AtomSeen; path: reado
     // The list it was moved from, without it, and a Banner that says where it went, with the way to it.
     const from = path.slice(0, -1);
     const list = { place: "atoms" as const, id: parent?.id ?? null };
-    go(list, {}, true, null, window.scrollY, () => (way.value = from));
+    go(list, {}, true, null, scrolled(), () => (way.value = from));
     movedBanner.value = { text: `Moved to “${asShown(nameOf(at))}”.`, at: addressOf(list), show: () => go({ place: "atoms", id: moved.atom.id }) };
     setTimeout(() => document.querySelector<HTMLElement>(".moved-banner .banner-action")?.focus());
   };

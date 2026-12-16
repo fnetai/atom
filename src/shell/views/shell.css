@@ -3,9 +3,19 @@
   min-height: 100vh;
   min-height: 100dvh;
 }
+/* UX20: on a wide screen the frame is the height of what is seen of the window: the side bar and
+   a view's top bar never scroll away; the page does not scroll, each pane does on its own, and a
+   pane scrolled past its end bounces alone. UX21: the side bar a rail, the view taking the room. */
 .shell.wide {
   display: grid;
   grid-template-columns: var(--side-width) minmax(0, 1fr);
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  transition: grid-template-columns var(--quick) var(--ease);
+}
+.shell.wide.rail {
+  grid-template-columns: var(--rail-width) minmax(0, 1fr);
 }
 .shell.narrow {
   display: flex;
@@ -17,6 +27,37 @@
   display: flex;
   flex-direction: column;
 }
+.shell.wide .main {
+  min-height: 0;
+  overflow: hidden;
+}
+/* The page itself never bounces under the frame. */
+html:has(.shell.wide) {
+  overscroll-behavior: none;
+}
+/* A view of one pane: the pane takes what is under its top bar. */
+.main > .pane,
+.waiting-view > .pane {
+  flex: 1;
+  min-width: 0;
+}
+/* A gutter kept for a pane's scroll bar, so that its rows do not move as it grows long (Safari
+   from 18.2); on both edges where the pane is the view's only one, so that what is centred in it
+   stays in the middle. */
+.shell.wide .pane {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.shell.wide .main > .pane,
+.shell.wide .waiting-view > .pane {
+  scrollbar-gutter: stable both-edges;
+}
+/* The side bar's head draws the top bar's line only beside a view that has a top bar (not Home). */
+.shell.wide:not(:has(.main .top-bar)) .side-head {
+  border-bottom-color: transparent;
+}
 .who {
   flex: 1;
   min-width: 0;
@@ -25,7 +66,41 @@
   white-space: nowrap;
   font-weight: 500;
 }
+/* MK9: what the shell says to a reader of the screen takes no room below the frame (UX20). */
+.shell-said {
+  position: fixed;
+  top: 0;
+  left: 0;
+}
 /* UX5: Atom out of reach before it said who is signed in: the sentence, with its way to try again. */
 .unreached {
   padding: max(var(--space-5), env(safe-area-inset-top)) var(--space-2) 0;
+}
+/* UX20: printed, the frame lets go, and a view prints what is open in it whole (a pane marked
+   `data-print`, and Atoms' last column): the panes beside it are left out. */
+@media print {
+  .shell.wide {
+    display: block;
+    height: auto;
+    overflow: visible;
+  }
+  .shell.wide .side-bar,
+  .main [data-pane]:not([data-print]) {
+    display: none;
+  }
+  .shell.wide .columns > [data-pane]:last-child {
+    display: block;
+  }
+  .shell.wide .main,
+  .shell.wide .atoms-columns,
+  .shell.wide .columns {
+    display: block;
+    width: auto;
+    height: auto;
+    overflow: visible;
+  }
+  .shell.wide .pane {
+    height: auto;
+    overflow: visible;
+  }
 }

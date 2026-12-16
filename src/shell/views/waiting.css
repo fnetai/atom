@@ -25,7 +25,7 @@
   padding: var(--space-2) 0;
 }
 
-/* Desktop split (>= 1,000 CSS pixels): master list pane + readable detail pane */
+/* The split (its pane 62.5 rem or wider, UX1): master list pane + readable detail pane, each scrolling on its own (UX20) */
 .waiting-split {
   flex: 1;
   display: flex;

@@ -1,7 +1,8 @@
 // AS11 to AS14 (the-asks.md): Waiting place (`/waiting`, `/waiting/<id>`).
-// Phone/tablet (< 1,000 CSS pixels): stack sliding into `/waiting/<id>` and back (UX18).
-// Desktop (>= 1,000 CSS pixels): master-detail split (`--inspector-width` list + `--readable` detail).
+// Waiting's pane narrower than 62.5 rem (a phone, a tablet; UX1): a stack sliding into `/waiting/<id>` and back (UX18).
+// Its pane 62.5 rem or wider (`columns`, UX1, UX20): a master-detail split (`--inspector-width` list + `--readable` detail), each a pane.
 
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { again, canGoBackTo, go, replacePath, show, syncDocumentTitle, up } from "../address";
 import { api } from "../api";
@@ -39,6 +40,7 @@ import {
   Field,
   List,
   LiveBanner,
+  Pane,
   Row,
   Section,
   TopBar,
@@ -46,9 +48,10 @@ import {
 } from "../ui/components";
 import { PickerField, RadioGroup, Toggle, type ChoiceOption } from "../ui/form-controls";
 import { columns, sideBar } from "../ui/layout";
-import { saidUntilFully, saidWhenFully } from "../when";
+import { saidUntilFully, saidWhenFully } from "../when-fully";
 import { asWords } from "../wording";
-import { ASK_ANSWER_SENT, ASK_GONE_OPEN, askIssueSentence, said } from "../words";
+import { askIssueSentence } from "../ask-words";
+import { ASK_ANSWER_SENT, ASK_GONE_OPEN, said } from "../words";
 import { AskRow } from "./ask-row";
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
@@ -194,7 +197,7 @@ function AskDetail({ ask, split, listRef }: { ask: AskItem; split: boolean; list
     };
   }, []);
 
-  // On stack layouts (< 1,000 CSS pixels), keep TopBar quiet until `say` scrolls out of view (AS13, UX12).
+  // On stack layouts (the pane narrower than 62.5 rem), keep TopBar quiet until `say` scrolls out of view (AS13, UX12).
   useEffect(() => {
     if (split) return;
     const el = titleRef.current;
@@ -403,82 +406,99 @@ function AskDetail({ ask, split, listRef }: { ask: AskItem; split: boolean; list
           search={!wide ? openFind : undefined}
         />
       ) : null}
-      <div class="ask-detail">
-        {!split ? <LiveBanner /> : null}
-        {gone ? (
-          <Banner tone="info" action={{ label: "Back to Waiting", onClick: dismissGone }}>
-            {ASK_GONE_OPEN}
-          </Banner>
-        ) : null}
-        <div class="ask-header">
-          <p class="ask-from">
-            <bdi dir="auto">{plainShown(askAttribution(ask.from))}</bdi>
-          </p>
-          <p class="ask-timing">
-            Asked {saidWhenFully(ask.asked_at)}
-            {untilText ? ` · Ends ${untilText}` : ""}
-          </p>
-          {split ? (
-            <h2 class="ask-title" tabindex={-1} ref={titleRef}>
-              <bdi dir="auto">{plainShown(ask.say)}</bdi>
-            </h2>
-          ) : (
-            <h1 class="ask-title" tabindex={-1} ref={titleRef}>
-              <bdi dir="auto">{plainShown(ask.say)}</bdi>
-            </h1>
-          )}
-        </div>
+      <DetailPane split={split} id={`waiting:${runId}`} label={plainShown(ask.say)}>
+        <div class="ask-detail">
+          {!split ? <LiveBanner /> : null}
+          {gone ? (
+            <Banner tone="info" action={{ label: "Back to Waiting", onClick: dismissGone }}>
+              {ASK_GONE_OPEN}
+            </Banner>
+          ) : null}
+          <div class="ask-header">
+            <p class="ask-from">
+              <bdi dir="auto">{plainShown(askAttribution(ask.from))}</bdi>
+            </p>
+            <p class="ask-timing">
+              Asked {saidWhenFully(ask.asked_at)}
+              {untilText ? ` · Ends ${untilText}` : ""}
+            </p>
+            {split ? (
+              <h2 class="ask-title" tabindex={-1} ref={titleRef}>
+                <bdi dir="auto">{plainShown(ask.say)}</bdi>
+              </h2>
+            ) : (
+              <h1 class="ask-title" tabindex={-1} ref={titleRef}>
+                <bdi dir="auto">{plainShown(ask.say)}</bdi>
+              </h1>
+            )}
+          </div>
 
-        {ask.about ? (
-          <Section id="ask-about-heading" title="About">
-            <List labelledby="ask-about-heading" inset>
-              <Row
-                title={<bdi dir="auto">{plainShown(nameOf(ask.about))}</bdi>}
-                detail={isFolder(ask.about) ? "Folder" : "Document"}
-                kind={isFolder(ask.about) ? "folder" : "document"}
-                chevron
-                onClick={() => go({ place: "atoms", id: ask.about!.id }, {}, true, !split ? "down" : null)}
-              />
-            </List>
-          </Section>
-        ) : null}
+          {ask.about ? (
+            <Section id="ask-about-heading" title="About">
+              <List labelledby="ask-about-heading" inset>
+                <Row
+                  title={<bdi dir="auto">{plainShown(nameOf(ask.about))}</bdi>}
+                  detail={isFolder(ask.about) ? "Folder" : "Document"}
+                  kind={isFolder(ask.about) ? "folder" : "document"}
+                  chevron
+                  onClick={() => go({ place: "atoms", id: ask.about!.id }, {}, true, !split ? "down" : null)}
+                />
+              </List>
+            </Section>
+          ) : null}
 
-        <form class="ask-form" ref={formRef} noValidate onSubmit={onFormSubmit}>
-          {ask.form
-            ? Object.entries(ask.form.properties).map(([key, prop]) => {
-                const fieldId = `ask-field-${key}`;
-                const required = requiredSet.has(key);
-                const labelText = plainShown(prop.title ?? asWords(key));
-                const labelNode = <bdi dir="auto">{labelText}</bdi>;
-                const descNode = prop.description ? <bdi dir="auto">{plainShown(prop.description)}</bdi> : undefined;
-                const error = Object.hasOwn(fieldErrors, key) ? fieldErrors[key] : undefined;
-                const val = Object.hasOwn(values, key) ? values[key] : undefined;
+          <form class="ask-form" ref={formRef} noValidate onSubmit={onFormSubmit}>
+            {ask.form
+              ? Object.entries(ask.form.properties).map(([key, prop]) => {
+                  const fieldId = `ask-field-${key}`;
+                  const required = requiredSet.has(key);
+                  const labelText = plainShown(prop.title ?? asWords(key));
+                  const labelNode = <bdi dir="auto">{labelText}</bdi>;
+                  const descNode = prop.description ? <bdi dir="auto">{plainShown(prop.description)}</bdi> : undefined;
+                  const error = Object.hasOwn(fieldErrors, key) ? fieldErrors[key] : undefined;
+                  const val = Object.hasOwn(values, key) ? values[key] : undefined;
 
-                if (prop.type === "boolean") {
-                  return (
-                    <Toggle
-                      key={key}
-                      id={fieldId}
-                      label={labelNode}
-                      description={descNode}
-                      checked={val === true}
-                      disabled={locked}
-                      error={error}
-                      onChange={next => updateValue(key, next)}
-                    />
-                  );
-                }
-
-                const options = choiceOptions(prop);
-                if (options !== null) {
-                  const current = typeof val === "string" ? val : undefined;
-                  if (options.length <= 5) {
+                  if (prop.type === "boolean") {
                     return (
-                      <RadioGroup
+                      <Toggle
                         key={key}
                         id={fieldId}
-                        name={`ask-${runId}-${key}`}
                         label={labelNode}
+                        description={descNode}
+                        checked={val === true}
+                        disabled={locked}
+                        error={error}
+                        onChange={next => updateValue(key, next)}
+                      />
+                    );
+                  }
+
+                  const options = choiceOptions(prop);
+                  if (options !== null) {
+                    const current = typeof val === "string" ? val : undefined;
+                    if (options.length <= 5) {
+                      return (
+                        <RadioGroup
+                          key={key}
+                          id={fieldId}
+                          name={`ask-${runId}-${key}`}
+                          label={labelNode}
+                          description={descNode}
+                          optional={!required}
+                          options={options}
+                          value={current}
+                          disabled={locked}
+                          error={error}
+                          onChange={next => updateValue(key, next)}
+                        />
+                      );
+                    }
+                    return (
+                      <PickerField
+                        key={key}
+                        id={fieldId}
+                        label={labelNode}
+                        sheetTitle={labelText}
                         description={descNode}
                         optional={!required}
                         options={options}
@@ -489,25 +509,39 @@ function AskDetail({ ask, split, listRef }: { ask: AskItem; split: boolean; list
                       />
                     );
                   }
-                  return (
-                    <PickerField
-                      key={key}
-                      id={fieldId}
-                      label={labelNode}
-                      sheetTitle={labelText}
-                      description={descNode}
-                      optional={!required}
-                      options={options}
-                      value={current}
-                      disabled={locked}
-                      error={error}
-                      onChange={next => updateValue(key, next)}
-                    />
-                  );
-                }
 
-                if (prop.type === "number" || prop.type === "integer") {
-                  const nonNeg = prop.minimum !== undefined && prop.minimum >= 0;
+                  if (prop.type === "number" || prop.type === "integer") {
+                    const nonNeg = prop.minimum !== undefined && prop.minimum >= 0;
+                    return (
+                      <Field
+                        key={key}
+                        id={fieldId}
+                        label={labelNode}
+                        description={descNode}
+                        optional={!required}
+                        hint={numberHint(prop)}
+                        type="text"
+                        inputMode={nonNeg ? (prop.type === "integer" ? "numeric" : "decimal") : undefined}
+                        aria-required={required ? "true" : undefined}
+                        value={val === undefined ? "" : String(val)}
+                        disabled={locked}
+                        error={error}
+                        onInput={e => updateValue(key, (e.target as HTMLInputElement).value)}
+                      />
+                    );
+                  }
+
+                  const inputType =
+                    prop.format === "email"
+                      ? "email"
+                      : prop.format === "uri"
+                        ? "url"
+                        : prop.format === "date"
+                          ? "date"
+                          : prop.format === "date-time"
+                            ? "datetime-local"
+                            : "text";
+
                   return (
                     <Field
                       key={key}
@@ -515,9 +549,8 @@ function AskDetail({ ask, split, listRef }: { ask: AskItem; split: boolean; list
                       label={labelNode}
                       description={descNode}
                       optional={!required}
-                      hint={numberHint(prop)}
-                      type="text"
-                      inputMode={nonNeg ? (prop.type === "integer" ? "numeric" : "decimal") : undefined}
+                      hint={prop.format === "date-time" ? localTimezoneCaption() : undefined}
+                      type={inputType as "text"}
                       aria-required={required ? "true" : undefined}
                       value={val === undefined ? "" : String(val)}
                       disabled={locked}
@@ -525,61 +558,44 @@ function AskDetail({ ask, split, listRef }: { ask: AskItem; split: boolean; list
                       onInput={e => updateValue(key, (e.target as HTMLInputElement).value)}
                     />
                   );
-                }
+                })
+              : null}
 
-                const inputType =
-                  prop.format === "email"
-                    ? "email"
-                    : prop.format === "uri"
-                      ? "url"
-                      : prop.format === "date"
-                        ? "date"
-                        : prop.format === "date-time"
-                          ? "datetime-local"
-                          : "text";
+            {topError ? <Banner tone="failure">{topError}</Banner> : null}
 
+            <div class={actionsClass}>
+              {ask.answers.map((ans, index) => {
+                const kind = count >= 4 ? "plain" : index === 0 ? "primary" : "plain";
+                const isBusy = submitting === ans.name;
                 return (
-                  <Field
-                    key={key}
-                    id={fieldId}
-                    label={labelNode}
-                    description={descNode}
-                    optional={!required}
-                    hint={prop.format === "date-time" ? localTimezoneCaption() : undefined}
-                    type={inputType as "text"}
-                    aria-required={required ? "true" : undefined}
-                    value={val === undefined ? "" : String(val)}
-                    disabled={locked}
-                    error={error}
-                    onInput={e => updateValue(key, (e.target as HTMLInputElement).value)}
-                  />
+                  <Button
+                    key={ans.name}
+                    type={count === 1 ? "submit" : "button"}
+                    kind={kind}
+                    disabled={locked && !isBusy}
+                    busy={isBusy}
+                    onClick={count === 1 ? undefined : () => void submitAnswer(ans)}
+                  >
+                    <bdi dir="auto">{plainShown(answerLabel(ans, count, ask.form !== undefined))}</bdi>
+                  </Button>
                 );
-              })
-            : null}
-
-          {topError ? <Banner tone="failure">{topError}</Banner> : null}
-
-          <div class={actionsClass}>
-            {ask.answers.map((ans, index) => {
-              const kind = count >= 4 ? "plain" : index === 0 ? "primary" : "plain";
-              const isBusy = submitting === ans.name;
-              return (
-                <Button
-                  key={ans.name}
-                  type={count === 1 ? "submit" : "button"}
-                  kind={kind}
-                  disabled={locked && !isBusy}
-                  busy={isBusy}
-                  onClick={count === 1 ? undefined : () => void submitAnswer(ans)}
-                >
-                  <bdi dir="auto">{plainShown(answerLabel(ans, count, ask.form !== undefined))}</bdi>
-                </Button>
-              );
-            })}
-          </div>
-        </form>
-      </div>
+              })}
+            </div>
+          </form>
+        </div>
+      </DetailPane>
     </>
+  );
+}
+
+/** UX20: an ask shown alone (a stack) is its own pane under its top bar; beside the list it is in the list's detail pane. */
+function DetailPane({ split, id, label, children }: { split: boolean; id: string; label: string; children: ComponentChildren }) {
+  return split ? (
+    <>{children}</>
+  ) : (
+    <Pane key={id} id={id} label={label} main print>
+      {children}
+    </Pane>
   );
 }
 
@@ -613,7 +629,7 @@ export default function WaitingView() {
     setMoreError(fail);
   };
 
-  // Stack detail view (< 1,000 CSS pixels) when an ask is open.
+  // Stack detail view (the pane narrower than 62.5 rem) when an ask is open.
   if (!split && open !== null) {
     return (
       <div class="waiting-view">
@@ -648,13 +664,13 @@ export default function WaitingView() {
     );
   }
 
-  // Desktop wide split (>= 1,000 CSS pixels).
+  // The split (the pane 62.5 rem or wider).
   if (split) {
     const linkFailed = banner?.tone === "failure" && open === null;
     const empty = !linkFailed && list !== null && list.length === 0 && open === null && !seeking.value;
     return (
       <div class="waiting-view">
-        <TopBar title="Waiting" />
+        <TopBar title="Waiting" lead />
         <LiveBanner />
         {banner ? (
           <Banner tone={banner.tone} action={banner.tone === "failure" ? { label: "Try again", onClick: () => void again() } : undefined}>
@@ -673,7 +689,7 @@ export default function WaitingView() {
           </EmptyView>
         ) : (
           <div class="waiting-split">
-            <div class="waiting-list-pane" ref={listRef}>
+            <Pane id="waiting:list" label="Waiting" main print={open === null} class="waiting-list-pane" paneRef={listRef}>
               {list === null && err === null ? (
                 <Spinner />
               ) : list === null && err !== null ? (
@@ -702,55 +718,59 @@ export default function WaitingView() {
                   </Button>
                 </div>
               ) : null}
-            </div>
-            <div class="waiting-detail-pane">
+            </Pane>
+            <Pane id="waiting:detail" label={open !== null ? plainShown(open.say) : "Nothing chosen"} print={open !== null} class="waiting-detail-pane">
               {open !== null ? (
                 <AskDetail key={`${open.run.id}:${open.leg}`} ask={open} split listRef={listRef} />
               ) : seeking.value ? (
                 <Spinner />
               ) : (
-                <Empty>Choose an item to read and answer it here.</Empty>
+                <EmptyView sign="waiting" title="Nothing chosen">
+                  Choose an item to read and answer it here.
+                </EmptyView>
               )}
-            </div>
+            </Pane>
           </div>
         )}
       </div>
     );
   }
 
-  // Stack list view (< 1,000 CSS pixels).
+  // Stack list view (the pane narrower than 62.5 rem).
   return (
     <div class="waiting-view">
       <TopBar title="Waiting" search={!wide ? openFind : undefined} />
-      <LiveBanner />
-      {banner ? <Banner tone={banner.tone}>{banner.text}</Banner> : null}
-      {list === null && err === null ? (
-        <Spinner />
-      ) : list === null && err !== null ? (
-        <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadAsks() }}>
-          {err}
-        </Banner>
-      ) : list!.length === 0 ? (
-        <EmptyView sign="waiting" title="Nothing is waiting for you">
-          Approvals and forms from flows will appear here.
-        </EmptyView>
-      ) : (
-        <div class="waiting-stack-list" ref={listRef}>
-          <List label="Waiting" inset>
-            {list!.map(ask => (
-              <AskRow key={ask.run.id} ask={ask} onClick={() => go({ place: "waiting", id: ask.run.id }, {}, true, "down")} />
-            ))}
-          </List>
-          {next !== null ? (
-            <div class="waiting-more">
-              {moreError ? <Banner tone="failure">{moreError}</Banner> : null}
-              <Button kind="plain" busy={loadingMore} onClick={() => void handleLoadMore()}>
-                Load more
-              </Button>
-            </div>
-          ) : null}
-        </div>
-      )}
+      <Pane id="waiting" label="Waiting" main print>
+        <LiveBanner />
+        {banner ? <Banner tone={banner.tone}>{banner.text}</Banner> : null}
+        {list === null && err === null ? (
+          <Spinner />
+        ) : list === null && err !== null ? (
+          <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadAsks() }}>
+            {err}
+          </Banner>
+        ) : list!.length === 0 ? (
+          <EmptyView sign="waiting" title="Nothing is waiting for you">
+            Approvals and forms from flows will appear here.
+          </EmptyView>
+        ) : (
+          <div class="waiting-stack-list" ref={listRef}>
+            <List label="Waiting" inset>
+              {list!.map(ask => (
+                <AskRow key={ask.run.id} ask={ask} onClick={() => go({ place: "waiting", id: ask.run.id }, {}, true, "down")} />
+              ))}
+            </List>
+            {next !== null ? (
+              <div class="waiting-more">
+                {moreError ? <Banner tone="failure">{moreError}</Banner> : null}
+                <Button kind="plain" busy={loadingMore} onClick={() => void handleLoadMore()}>
+                  Load more
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        )}
+      </Pane>
     </div>
   );
 }

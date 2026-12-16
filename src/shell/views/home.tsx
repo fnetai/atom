@@ -9,7 +9,7 @@ import { asksError, asksList, asksNext, loadAsks } from "../asks";
 import { isFolder } from "../kinds";
 import { onLiveNotice, scheduleRefresh, useListFocus } from "../live";
 import { apps, chosenApp, me, openFind, type App, type AtomSeen } from "../state";
-import { Banner, Empty, List, LiveBanner, Section, Sheet, TopBar, Waiting } from "../ui/components";
+import { Banner, Empty, List, LiveBanner, Pane, Section, Sheet, TopBar, Waiting } from "../ui/components";
 import { columns, sideBar } from "../ui/layout";
 import { asWords } from "../wording";
 import { AskRow } from "./ask-row";
@@ -59,6 +59,7 @@ export function Home() {
   const listRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const prevWaitingHeight = useRef<number | null>(null);
+  const paneRef = useRef<HTMLDivElement | null>(null);
   const [mine, setMine] = useState<{ shown: AtomSeen[]; more: boolean } | null>(null);
   const [asked, ask] = useState<App | null>(null);
   const [scrolled, setScrolled] = useState(false);
@@ -135,8 +136,11 @@ export function Home() {
     const h = waitingRef.current?.offsetHeight ?? 0;
     const prev = prevWaitingHeight.current;
     prevWaitingHeight.current = h;
-    if (prev !== null && prev !== h && window.scrollY > 0) {
-      window.scrollBy(0, h - prev);
+    // UX20: against Home's pane where it scrolls on its own (a wide screen), else the page's.
+    const pane = sideBar.value ? paneRef.current : null;
+    if (prev !== null && prev !== h && (pane ? pane.scrollTop : window.scrollY) > 0) {
+      if (pane) pane.scrollBy(0, h - prev);
+      else window.scrollBy(0, h - prev);
     }
   }, [ready, waitingKey, waitingMore, waitingErr]);
   // SC7: Enter on an app in ⌘K shows Home with that app focused and in view (also on repeat selection).
@@ -152,85 +156,87 @@ export function Home() {
     <>
       {/* UX12: on a wide screen no top bar above Home's title; on a phone a quiet one until something scrolls under it. */}
       {wide ? null : <TopBar title={scrolled ? title : ""} search={openFind} quiet={!scrolled} />}
-      <div class="home">
-        <LiveBanner />
-        <h1 class="home-title" tabindex={-1} ref={titleRef}>
-          {title}
-        </h1>
-        {!ready ? (
-          <Waiting />
-        ) : (
-          <>
-            <div ref={waitingRef}>
-              {waitingShown.length > 0 ? (
-                <Section
-                  id="waiting-heading"
-                  title="Waiting for you"
-                  action={waitingMore ? { label: "See all", onClick: () => go({ place: "waiting", id: null }) } : undefined}
-                >
-                  <List labelledby="waiting-heading" inset>
-                    {waitingShown.map(ask => (
-                      <AskRow
-                        key={ask.run.id}
-                        ask={ask}
-                        onClick={() => go({ place: "waiting", id: ask.run.id }, {}, true, !columns.value ? "down" : null)}
-                      />
-                    ))}
-                  </List>
-                </Section>
-              ) : waitingErr !== null ? (
-                <Section id="waiting-heading" title="Waiting for you">
-                  <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadAsks() }}>
-                    {waitingErr}
-                  </Banner>
-                </Section>
-              ) : null}
-            </div>
-            {directory === null || mine === null ? null : (
-              <div ref={mineRef}>
-                <Section id="mine-heading" title="In My Atoms" action={mine.more ? { label: "See all", onClick: () => go({ place: "atoms", id: directory }) } : undefined}>
-                  {mine.shown.length === 0 ? (
-                    <Empty>Nothing is in My Atoms yet.</Empty>
-                  ) : (
-                    <List labelledby="mine-heading" inset>
-                      {mine.shown.map(atom => (
-                        <AtomRow key={atom.id} atom={atom} onClick={() => go({ place: "atoms", id: atom.id })} />
+      <Pane id="home" label={title} main print paneRef={paneRef}>
+        <div class="home">
+          <LiveBanner />
+          <h1 class="home-title" tabindex={-1} ref={titleRef}>
+            {title}
+          </h1>
+          {!ready ? (
+            <Waiting />
+          ) : (
+            <>
+              <div ref={waitingRef}>
+                {waitingShown.length > 0 ? (
+                  <Section
+                    id="waiting-heading"
+                    title="Waiting for you"
+                    action={waitingMore ? { label: "See all", onClick: () => go({ place: "waiting", id: null }) } : undefined}
+                  >
+                    <List labelledby="waiting-heading" inset>
+                      {waitingShown.map(ask => (
+                        <AskRow
+                          key={ask.run.id}
+                          ask={ask}
+                          onClick={() => go({ place: "waiting", id: ask.run.id }, {}, true, !columns.value ? "down" : null)}
+                        />
                       ))}
                     </List>
-                  )}
-                </Section>
+                  </Section>
+                ) : waitingErr !== null ? (
+                  <Section id="waiting-heading" title="Waiting for you">
+                    <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadAsks() }}>
+                      {waitingErr}
+                    </Banner>
+                  </Section>
+                ) : null}
               </div>
-            )}
-            <Section id="apps-heading" title="Apps">
-              {known!.length === 0 ? (
-                <Empty>No apps yet. Apps your administrator adds will be here.</Empty>
-              ) : (
-                <div class="apps" ref={listRef}>
-                  {known!.map(app => (
-                    <button
-                      key={app.id}
-                      data-app={app.id}
-                      data-live-id={`app:${app.id}`}
-                      class={chosen?.id === app.id ? "app chosen" : "app"}
-                      type="button"
-                      aria-current={chosen?.id === app.id ? "true" : undefined}
-                      title={`${app.scope}/${app.name} ${app.version}`}
-                      aria-label={asWords(app.name)}
-                      onClick={() => {
-                        chosenApp.value = null;
-                        ask(app);
-                      }}
-                    >
-                      <Tile app={app} />
-                      <span class="app-name">{asWords(app.name)}</span>
-                    </button>
-                  ))}
+              {directory === null || mine === null ? null : (
+                <div ref={mineRef}>
+                  <Section id="mine-heading" title="In My Atoms" action={mine.more ? { label: "See all", onClick: () => go({ place: "atoms", id: directory }) } : undefined}>
+                    {mine.shown.length === 0 ? (
+                      <Empty>Nothing is in My Atoms yet.</Empty>
+                    ) : (
+                      <List labelledby="mine-heading" inset>
+                        {mine.shown.map(atom => (
+                          <AtomRow key={atom.id} atom={atom} onClick={() => go({ place: "atoms", id: atom.id })} />
+                        ))}
+                      </List>
+                    )}
+                  </Section>
                 </div>
               )}
-            </Section>
-          </>
-        )}
-      </div>
+              <Section id="apps-heading" title="Apps">
+                {known!.length === 0 ? (
+                  <Empty>No apps yet. Apps your administrator adds will be here.</Empty>
+                ) : (
+                  <div class="apps" ref={listRef}>
+                    {known!.map(app => (
+                      <button
+                        key={app.id}
+                        data-app={app.id}
+                        data-live-id={`app:${app.id}`}
+                        class={chosen?.id === app.id ? "app chosen" : "app"}
+                        type="button"
+                        aria-current={chosen?.id === app.id ? "true" : undefined}
+                        title={`${app.scope}/${app.name} ${app.version}`}
+                        aria-label={asWords(app.name)}
+                        onClick={() => {
+                          chosenApp.value = null;
+                          ask(app);
+                        }}
+                      >
+                        <Tile app={app} />
+                        <span class="app-name">{asWords(app.name)}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </Section>
+            </>
+          )}
+        </div>
+      </Pane>
       {asked ? (
         <Sheet
           title={asWords(asked.name)}

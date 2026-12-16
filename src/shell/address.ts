@@ -12,6 +12,7 @@ import { nameOf } from "./names";
 import { movedBanner, sheetOpen } from "./announce";
 import { drop, move, settle, type Move } from "./motion";
 import { reopen } from "./opening";
+import { scrolled, scrollsOf, type Scrolls } from "./panes";
 import { asking, chosenApp, finding, gatewayId, inspecting, looking, me, notice, opened, place, scrollTo, seeking, site, tries, way, type AtomSeen } from "./state";
 import { ASK_LINK_GONE, LINK_GONE, said } from "./words";
 
@@ -35,8 +36,8 @@ export interface Step {
   app?: string;
   /** The address of the step this one was gone to from, by the shell. */
   from?: string;
-  /** Where the page was scrolled when it was left (UX5). */
-  scroll?: number;
+  /** Where each pane was scrolled when it was left, the page on a phone (UX5, UX20). */
+  scroll?: Scrolls;
   /** How far into the history this step is: back is to a smaller one, forward to a larger (UX18). */
   pos?: number;
   /** This step was come to by going down a stack: back from it slides up, forward to it down (UX18). */
@@ -118,7 +119,7 @@ const stepped = (step: Step) => step.about === true || step.inside === true || s
  * kept for the way back to it (UX5). `before`: what changes with the view, made inside the move,
  * so that what slides away is the view as it was before the press (UX18).
  */
-export function go(view: View, step: Step = {}, focus = true, direction: Move | null = null, scroll = window.scrollY, before?: () => void): void {
+export function go(view: View, step: Step = {}, focus = true, direction: Move | null = null, scroll: Scrolls = scrolled(), before?: () => void): void {
   // A change not drawn yet is made at the address it was for, before the address changes.
   settle();
   const address = addressOf(view);
@@ -193,7 +194,7 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
   place.value = view.place;
   inspecting.value = step.about === true;
   looking.value = step.inside === true;
-  scrollTo.value = step.scroll ?? 0;
+  scrollTo.value = scrollsOf(step.scroll);
   const finish = (skipFocus: boolean) => {
     if (carriedNotice !== null && notice.value === null) notice.value = { text: carriedNotice, tone: "info" };
     shown(skipFocus);

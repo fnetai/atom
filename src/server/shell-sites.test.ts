@@ -268,8 +268,8 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     })()`);
     expect(await page!.until(`document.querySelector(".address-tree") && location.pathname === "/sites/${ids.alpha}"`)).toBe(true);
 
-    // History: click the `.site-crumb` button -> `/sites`, back -> `/sites/<alpha>`, forward -> `/sites`.
-    expect(await page!.evaluate<boolean>(`(() => { const b = document.querySelector(".site-crumb"); if (!b) return false; b.click(); return true; })()`)).toBe(true);
+    // History: click the first crumb (the design system's `Crumbs`, UX22) -> `/sites`, back -> `/sites/<alpha>`, forward -> `/sites`.
+    expect(await page!.evaluate<boolean>(`(() => { const b = document.querySelector(".main .crumbs button.crumb"); if (!b) return false; b.click(); return true; })()`)).toBe(true);
     expect(await page!.until(`location.pathname === "/sites" && !document.querySelector(".address-tree")`)).toBe(true);
     await page!.evaluate("history.back()");
     expect(await page!.until(`location.pathname === "/sites/${ids.alpha}" && document.querySelector(".address-tree")`)).toBe(true);

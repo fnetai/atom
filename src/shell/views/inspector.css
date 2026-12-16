@@ -104,3 +104,15 @@
 .fields.about {
   margin-bottom: var(--space-2);
 }
+/* UX20: beside the columns, the inspector's name and its Open in stay at the top of its pane as its fields scroll. */
+.inspector-top {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: calc(-1 * var(--space-5)) calc(-1 * var(--space-4)) 0;
+  padding: var(--space-5) var(--space-4) var(--space-3);
+  background: var(--ground);
+}

@@ -77,6 +77,8 @@
 
   /* Layout: the side bar, a column, the inspector */
   --side-width: 15rem;
+  /* UX21: the side bar as a rail: its signs, each 44 by 44, and its edges */
+  --rail-width: calc(var(--touch) + 2 * var(--space-3));
   /* Three columns and the inspector fit beside the side bar at 1,280 CSS pixels (UX1) */
   --column-width: 14rem;
   --inspector-width: 22rem;
@@ -133,7 +135,8 @@
   }
 }
 
-/* Wide enough for columns: a row of one or two lines read close up needs less height (still 44 and more). */
+/* A window as wide as a desk's (by the window, not a pane: ⌘K's rows and a stack's alike, as a
+   desk's are read close up with a pointer): a row of one or two lines needs less height (still 44 and more). */
 @media (min-width: 62.5em) {
   :root {
     --row: 3.5rem;
