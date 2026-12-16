@@ -75,6 +75,22 @@ beforeAll(async () => {
     ids.work = kernel.create({ parent_id: mine, doc: { name: "Work", type: "atom.folder" } }).id;
     ids.report = kernel.create({ parent_id: ids.work, doc: { name: "Quarterly Report", type: "atom" } }).id;
     ids.turkish = kernel.create({ parent_id: ids.work, doc: { name: "Işık Ölçümleri", type: "atom" } }).id;
+    // SR9: searchable note type and atoms for text passage, MK13 RTL override + markup, and near match
+    const types = kernel.byUrn("types")!;
+    kernel.create({
+      parent_id: types.id,
+      doc: { name: "sr9.note", type: "atom.type", paths: [{ name: "body", type: "string", optional: true, search: true }] },
+    });
+    ids.bidiFolder = kernel.create({ parent_id: ids.work, doc: { name: "Dir\u202eSafe", type: "atom.folder" } }).id;
+    ids.bidiNote = kernel.create({
+      parent_id: ids.bidiFolder,
+      doc: { name: "Field Journal", type: "sr9.note", body: "Intro \u202e<b>lantern</b> harbor notes" },
+    }).id;
+    // Multi-tier query "beacon": name match, text match, and near match together under single "Atoms" heading
+    ids.beaconName = kernel.create({ parent_id: ids.work, doc: { name: "beacon tower", type: "atom" } }).id;
+    ids.beaconText = kernel.create({ parent_id: ids.work, doc: { name: "harbor log", type: "sr9.note", body: "watch the beacon light at dusk" } }).id;
+    ids.beaconNear = kernel.create({ parent_id: ids.work, doc: { name: "baecon", type: "atom" } }).id;
+    ids.nearAtom = kernel.create({ parent_id: ids.work, doc: { name: "compass", type: "atom" } }).id;
     // User with no directory (to prove `My Atoms` is omitted when `directory` is null).
     ids.homeless = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: "homeless@atom.test", type: "atom.user" } }).id;
     // Another user and their directory with a note inside (to prove no user id ever appears in search paths).
@@ -434,5 +450,146 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     }
     expect(await page!.press("Try again")).toBe(true);
     expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "Quarterly Report") && !document.querySelector(".find-box .banner")`)).toBe(true);
+    await key("Escape");
+    expect(await page!.until(`!document.querySelector(".find-box")`)).toBe(true);
+  }, 30_000);
+
+  test("SR9 marks matched ranges on name, passage under way (MK13 RTL override as sign with marks on right chars, never markup), and near; reads reason aloud; no extra headings; contrast in light and dark; nothing kept", async () => {
+    await as("root");
+    await page!.go(origin);
+    expect(await page!.until(`document.querySelector(".side-search")`)).toBe(true);
+    await page!.evaluate(`document.querySelector(".side-search").click()`);
+    expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
+
+    // 1. Name match: mark on matched piece, `<bdi dir="auto">`, screen-reader "in the name"
+    await typeInFind("quart");
+    expect(await page!.until(`document.querySelector('[role="option"] .row-title mark.mark')?.textContent === "Quart"`)).toBe(true);
+    const nameCheck = await page!.evaluate<{ markText: string; bdiDir: string | null; srText: string; headings: string[] }>(`(() => {
+      const opt = document.querySelector('[aria-labelledby="find-group-atoms"] [role="option"]');
+      return {
+        markText: opt?.querySelector(".row-title mark.mark")?.textContent ?? "",
+        bdiDir: opt?.querySelector(".row-title bdi")?.getAttribute("dir") ?? null,
+        srText: opt?.querySelector(".visually-hidden")?.textContent?.trim() ?? "",
+        headings: [...document.querySelectorAll(".find-results .section-heading")].map(e => e.textContent.trim()),
+      };
+    })()`);
+    expect(nameCheck).toEqual({ markText: "Quart", bdiDir: "auto", srText: "in the name", headings: ["Atoms"] });
+
+    // 2. Text match: passage under the way, RTL override (\u202e) shown as ‹U+202E› in BOTH ancestor way and passage, marks STILL on "lantern", <b> never parsed as HTML, "in the text" before passage
+    await typeInFind("lantern");
+    expect(await page!.until(`document.querySelector('[aria-labelledby="find-group-atoms"] .find-passage mark.mark')?.textContent === "lantern"`)).toBe(true);
+    const textCheck = await page!.evaluate<{
+      detailText: string;
+      passageText: string;
+      markTexts: string[];
+      hasRawBTag: boolean;
+      bdiDir: string | null;
+      detailBdiCount: number;
+      srText: string;
+      srBeforePassage: boolean;
+      headings: string[];
+      underWay: boolean;
+    }>(`(() => {
+      const opt = document.querySelector('[aria-labelledby="find-group-atoms"] [role="option"]');
+      const detail = opt?.querySelector(".row-detail");
+      const passage = opt?.querySelector(".find-passage");
+      const sr = opt?.querySelector(".visually-hidden");
+      return {
+        detailText: detail?.textContent ?? "",
+        passageText: passage?.textContent ?? "",
+        markTexts: [...(passage?.querySelectorAll("mark.mark") ?? [])].map(m => m.textContent ?? ""),
+        hasRawBTag: Boolean(passage?.querySelector("b")),
+        bdiDir: passage?.querySelector("bdi")?.getAttribute("dir") ?? null,
+        detailBdiCount: detail?.querySelectorAll('bdi[dir="auto"]').length ?? 0,
+        srText: sr?.textContent?.trim() ?? "",
+        srBeforePassage: Boolean(sr && passage && (sr.compareDocumentPosition(passage) & Node.DOCUMENT_POSITION_FOLLOWING)),
+        headings: [...document.querySelectorAll(".find-results .section-heading")].map(e => e.textContent.trim()),
+        underWay: Boolean(detail && passage && (detail.compareDocumentPosition(passage) & Node.DOCUMENT_POSITION_FOLLOWING)),
+      };
+    })()`);
+    expect(textCheck.detailText).toContain("‹U+202E›");
+    expect(textCheck.detailText).not.toContain("\u202e");
+    expect(textCheck.detailBdiCount).toBeGreaterThanOrEqual(3);
+    expect(textCheck.passageText).toContain("‹U+202E›");
+    expect(textCheck.passageText).not.toContain("\u202e");
+    expect(textCheck.passageText).toContain("<b>lantern</b>");
+    expect(textCheck.markTexts).toEqual(["lantern"]);
+    expect(textCheck.hasRawBTag).toBe(false);
+    expect(textCheck.bdiDir).toBe("auto");
+    expect(textCheck.srText).toBe("in the text");
+    expect(textCheck.srBeforePassage).toBe(true);
+    expect(textCheck.headings).toEqual(["Atoms"]);
+    expect(textCheck.underWay).toBe(true);
+
+    // 3. Combined name + text + near under single "Atoms" heading: verify order and WCAG AA (>= 4.5:1) contrast on BOTH focused (.row.focus) and unfocused rows in light & dark mode!
+    await typeInFind("beacon");
+    expect(await page!.until(`document.querySelectorAll('[aria-labelledby="find-group-atoms"] [role="option"]').length === 3`)).toBe(true);
+    const combined = await page!.evaluate<{ reasons: string[]; headings: string[]; marks: string[] }>(`(() => {
+      const opts = [...document.querySelectorAll('[aria-labelledby="find-group-atoms"] [role="option"]')];
+      return {
+        reasons: opts.map(o => o.querySelector(".visually-hidden")?.textContent?.trim() ?? ""),
+        headings: [...document.querySelectorAll(".find-results .section-heading")].map(e => e.textContent.trim()),
+        marks: opts.map(o => o.querySelector("mark.mark")?.textContent ?? ""),
+      };
+    })()`);
+    expect(combined).toEqual({ reasons: ["in the name", "in the text", "near"], headings: ["Atoms"], marks: ["beacon", "beacon", "baecon"] });
+
+    // Compute real WCAG AA contrast ratio (>= 4.5) in Chrome for BOTH focused row (opt 0) and unfocused row (opt 1) in light and dark mode
+    const markContrasts = async () =>
+      page!.evaluate<{ focused: number; unfocused: number; focusedBg: string; unfocusedBg: string }>(`(() => {
+        const parse = (rgb) => {
+          const m = rgb.match(/\\d+/g).map(Number);
+          return m.slice(0, 3);
+        };
+        const lum = ([r, g, b]) => {
+          const ch = (v) => { const s = v / 255; return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); };
+          return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b);
+        };
+        const ratio = (a, b) => {
+          const la = lum(parse(a)), lb = lum(parse(b));
+          return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+        };
+        const opts = [...document.querySelectorAll('[aria-labelledby="find-group-atoms"] [role="option"]')];
+        const m0 = getComputedStyle(opts[0].querySelector("mark.mark"));
+        const m1 = getComputedStyle(opts[1].querySelector("mark.mark"));
+        return {
+          focused: ratio(m0.color, m0.backgroundColor),
+          unfocused: ratio(m1.color, m1.backgroundColor),
+          focusedBg: m0.backgroundColor,
+          unfocusedBg: m1.backgroundColor,
+        };
+      })()`);
+    await page!.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
+    const lightRatios = await markContrasts();
+    await page!.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
+    const darkRatios = await markContrasts();
+    await page!.send("Emulation.setEmulatedMedia", { features: [] });
+    expect(lightRatios.focused).toBeGreaterThanOrEqual(4.5);
+    expect(lightRatios.unfocused).toBeGreaterThanOrEqual(4.5);
+    expect(darkRatios.focused).toBeGreaterThanOrEqual(4.5);
+    expect(darkRatios.unfocused).toBeGreaterThanOrEqual(4.5);
+    expect(lightRatios.unfocusedBg).not.toBe(darkRatios.unfocusedBg);
+
+    // 4. Near match alone: "comapss" (swap typo for "compass") marks "compass", says "near", under single Atoms heading
+    await typeInFind("comapss");
+    expect(await page!.until(`document.querySelector('[aria-labelledby="find-group-atoms"] .row-title mark.mark')?.textContent === "compass"`)).toBe(true);
+    const nearCheck = await page!.evaluate<{ markText: string; srText: string; headings: string[] }>(`(() => {
+      const opt = document.querySelector('[aria-labelledby="find-group-atoms"] [role="option"]');
+      return {
+        markText: opt?.querySelector(".row-title mark.mark")?.textContent ?? "",
+        srText: opt?.querySelector(".visually-hidden")?.textContent?.trim() ?? "",
+        headings: [...document.querySelectorAll(".find-results .section-heading")].map(e => e.textContent.trim()),
+      };
+    })()`);
+    expect(nearCheck).toEqual({ markText: "compass", srText: "near", headings: ["Atoms"] });
+
+    // Nothing of passages or ranges kept in storage or URL
+    await key("Escape");
+    expect(await page!.until(`!document.querySelector(".find-box")`)).toBe(true);
+    const kept = await page!.evaluate<{ stored: string; search: string }>(
+      `({ stored: [localStorage, sessionStorage].flatMap(store => Object.keys(store).map(key => key + "=" + store.getItem(key))).join("\\n"), search: location.search })`,
+    );
+    expect(kept.search).toBe("");
+    for (const leaked of ["lantern", "compas", "harbor"]) expect(kept.stored).not.toContain(leaked);
   }, 30_000);
 });

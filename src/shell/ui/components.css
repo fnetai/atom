@@ -494,6 +494,9 @@
 .sheet .list.inset {
   background: var(--sheet-group);
 }
+.row-item {
+  position: relative;
+}
 .row-item + .row-item {
   border-top: var(--hairline) solid var(--line);
 }
@@ -571,6 +574,25 @@
 }
 .row.focus .kind {
   color: var(--on-accent);
+}
+/* SR9: matched piece of text inside a search result */
+.mark {
+  background: var(--mark);
+  color: var(--on-mark);
+  font-weight: 600;
+  border-radius: var(--space-1);
+  padding: 0 var(--hairline);
+}
+.row.focus .mark {
+  background: var(--mark-focus);
+  color: var(--on-mark-focus);
+}
+@media (forced-colors: active) {
+  .mark,
+  .row.focus .mark {
+    background: Mark;
+    color: MarkText;
+  }
 }
 
 /* A dialog over the view */

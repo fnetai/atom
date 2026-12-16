@@ -50,7 +50,7 @@ queries:
   - "token-that-reads"
   - "How do I read the record of changes on my machine?"
   - "no token that reads what changed was made"
-  - "the store was brought to format 7"
+  - "the store was brought to format 8"
   - "Which systems does Atom run on?"
   - "Atom runs on macOS 15 (Sequoia) or later"
   - "Where is the copy of my store from before the upgrade?"
@@ -216,7 +216,7 @@ program, one for each system and processor; so what Atom reads when it runs is i
    `settings.invalid` and what was wrong.
 2. The store is opened. One of an earlier format is brought to this one first, with a copy
    of it as it was written beside it (`<file>.format-<n>.copy`), which the log names: "the
-   store was brought to format 7; as it was before, it is in …" (ST5, ST6 in
+   store was brought to format 8; as it was before, it is in …" (ST5, ST6 in
    `contract/the-store-and-its-upgrades.md`, which says how to go back). One that no server
    has started yet (no key fingerprint, no `seed_revision`, no user other than `root` and the
    guest, and nothing sealed) is given the seed (`seed/system.yaml`, A52, SU2) and its

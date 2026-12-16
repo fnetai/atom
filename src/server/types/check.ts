@@ -29,7 +29,7 @@ function withBase(kernel: Kernel, chain: TypeDef[]): TypeDef[] {
 
 /** T2, T3: the paths asked of an atom: its chain's, and, for an atom that is not a type, its own. */
 function pathsFor(chain: TypeDef[], type: string, config: JsonObject | null) {
-  const own = type === TYPE ? [] : readPaths(config?.paths, () => true);
+  const own = type === TYPE ? [] : readPaths(config?.paths, () => true, "lenient");
   return [...chain.flatMap(link => link.paths), ...(typeof own === "string" ? [] : own)];
 }
 
@@ -86,7 +86,7 @@ function typesOnUpdateAsked(kernel: Kernel, atom: Atom, doc: JsonObject, config:
     // T7: an atom already of a counted type, or of one that extends it, is counted there already.
     checkCount(kernel, chain, atom.type);
   }
-  if (isType) checkWrittenType(kernel, { id: atom.id, doc, config }, !isTypeAtom(kernel, atom.parent_id, atom.type));
+  if (isType) checkWrittenType(kernel, { id: atom.id, doc, config, urn: atom.urn }, !isTypeAtom(kernel, atom.parent_id, atom.type));
 }
 
 /** T8: an atom moved: T6 against its new parent; a type in use stays under `types`; an atom moved in as a type, T10. */
@@ -102,7 +102,7 @@ function typesOnMoveAsked(kernel: Kernel, atom: Atom, to: Atom | null): void {
   const def = typeNamed(kernel, atom.type);
   checkPlace(kernel, atom.type, def === null ? [] : chainOf(kernel, def), to);
   if (to !== null && isTypeAtom(kernel, to.id, atom.type) && !isTypeAtom(kernel, atom.parent_id, atom.type)) {
-    checkWrittenType(kernel, { id: atom.id, doc: atom.doc, config: atom.config }, true);
+    checkWrittenType(kernel, { id: atom.id, doc: atom.doc, config: atom.config, urn: atom.urn }, true);
   }
 }
 

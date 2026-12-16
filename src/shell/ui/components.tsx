@@ -382,6 +382,7 @@ export function Row({
   liveId,
   title,
   detail,
+  below,
   chevron,
   checked,
   state,
@@ -399,6 +400,8 @@ export function Row({
   liveId?: string;
   title: ComponentChildren;
   detail?: ComponentChildren;
+  /** SR9: optional secondary content below the detail line (e.g. search passage and screen-reader match kind). */
+  below?: ComponentChildren;
   chevron?: boolean;
   /** AC10: selected choice in a filter/option sheet (trailing check in `--accent-ink` + `aria-current="true"`). */
   checked?: boolean;
@@ -423,6 +426,7 @@ export function Row({
       <span class="row-text">
         <span class="row-title">{title}</span>
         {detail ? <span class="row-detail">{detail}</span> : null}
+        {below}
       </span>
       {waiting ? <span class="spinner" aria-hidden="true" /> : checked ? <CheckIcon /> : chevron && !action ? <Chevron /> : null}
     </>
@@ -472,6 +476,11 @@ export function Waiting({ label = "Loading" }: { label?: string }) {
 /** What a view says where it has nothing to show. */
 export function Empty({ children }: { children: ComponentChildren }) {
   return <p class="empty">{children}</p>;
+}
+
+/** SR9: marks a matched piece of text in search results using its own contrast-checked tokens (UX4). */
+export function Mark({ children }: { children: ComponentChildren }) {
+  return <mark class="mark">{children}</mark>;
 }
 
 /**

@@ -100,6 +100,16 @@
   flex: none;
   border-radius: var(--radius-small);
 }
+/* SR9: passage under the atom's way for text matches (already bounded to <= 160 code points by SR8) */
+.find-passage {
+  margin-top: var(--space-1);
+  font-size: var(--text-small);
+  color: var(--soft);
+  overflow-wrap: anywhere;
+}
+.row.focus .find-passage {
+  color: var(--on-accent);
+}
 .find-hint {
   flex: none;
   margin: 0;

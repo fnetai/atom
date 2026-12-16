@@ -70,6 +70,9 @@ const PAIRS: [string, string, number][] = [
   ["accent-ink", "notice-failure", 4.5],
   ["on-tile", "tile", 4.5],
   ["on-monogram", "monogram", 4.5],
+  ["on-mark", "mark", 4.5],
+  ["on-mark-focus", "mark-focus", 4.5],
+  ["mark-focus", "accent", 3],
   ["control-off", "pane", 3],
   ["on-accent", "control-off", 3],
 ];
