@@ -9,7 +9,7 @@
 // a change the shell made is drawn from its answer at once (MK9).
 
 import { signal } from "@preact/signals";
-import type { ComponentChildren } from "preact";
+import type { ComponentChildren, RefObject } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { again, closeStep, go, up } from "../address";
 import { leaveEmptyDocumentList } from "../address-routes";
@@ -32,32 +32,118 @@ import { AtomRow } from "./atom-row";
 import { MovedBanner, MoreSheet, NewFolderSheet } from "./changes";
 import { Inspector, type Inside } from "./inspector";
 
-type Listed = { atoms: AtomSeen[]; next: string | null } | { failed: string } | null;
+/** LV6: paginated lists re-read up to the pages already loaded, capped at 5 pages. */
+const MAX_REFRESH_PAGES = 5;
 
-/** The atoms below `parent`, as they come: never another parent's, while its own are asked. Null: none asked (the first level). */
-function useChildren(parent: string | null): Listed {
-  const [listed, setListed] = useState<{ of: string | null; listed: Listed }>({ of: parent, listed: null });
+type Listed =
+  | { atoms: AtomSeen[]; next: string | null; loadingMore: boolean; moreError: string | null }
+  | { failed: string }
+  | null;
+
+type ChildrenPage = { atoms: AtomSeen[]; next: string | null; error?: string };
+
+/** H14: code-point order matching the store's own ordering of children. */
+const byAtomOrder = (a: AtomSeen, b: AtomSeen): number => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/** The atoms below `parent`, a page at a time (H14, H15): never another parent's, while its own are asked. Null: none asked (the first level). */
+function useChildren(
+  parent: string | null,
+  paneRef: RefObject<HTMLDivElement | null>,
+  onEmptyFocus?: () => void,
+): { listed: Listed; loadMore: () => Promise<void> } {
+  const [state, setState] = useState<{ of: string | null; listed: Listed }>({ of: parent, listed: null });
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const pagesRef = useRef(1);
+  const loadingMoreRef = useRef(false);
+  const loadMoreSeqRef = useRef(0);
+  const genRef = useRef(0);
+  const emptyFocusRef = useRef(onEmptyFocus);
+  emptyFocusRef.current = onEmptyFocus;
   const attempt = tries.value;
   useEffect(() => {
-    setListed({ of: parent, listed: null });
+    const gen = ++genRef.current;
+    pagesRef.current = 1;
+    loadingMoreRef.current = false;
+    loadMoreSeqRef.current++;
+    setState({ of: parent, listed: null });
     if (parent === null) return;
     let gone = false;
-    void api(`/api/v1/atoms/${encodeURIComponent(parent)}/children`).then(answer => {
-      if (!gone) setListed({ of: parent, listed: answer.ok ? (answer.data as { atoms: AtomSeen[]; next: string | null }) : { failed: said(answer.data?.error) } });
+    void api<ChildrenPage>(`/api/v1/atoms/${encodeURIComponent(parent)}/children`).then(answer => {
+      if (gone || genRef.current !== gen) return;
+      setState({
+        of: parent,
+        listed:
+          answer.ok && answer.data !== null
+            ? { atoms: answer.data.atoms, next: answer.data.next, loadingMore: false, moreError: null }
+            : { failed: said(answer.data?.error) },
+      });
     });
-    // LV6: quietly refresh in place on live notices (never flashing Waiting or wiping on failure).
+    // LV6: quietly refresh in place on live notices up to the pages already loaded (at most 5 pages, never flashing Waiting or wiping on failure).
     const unsub = onLiveNotice(ev => {
       if (ev.kind !== "reset" && !(ev.atoms?.includes(parent) ?? false)) return;
       scheduleRefresh(`children:${parent}`, async () => {
-        if (gone) return;
-        const answer = await api<{ atoms: AtomSeen[]; next: string | null }>(`/api/v1/atoms/${encodeURIComponent(parent)}/children`, { passive: true });
-        if (gone || !answer.ok || answer.data === null) return;
-        setListed(prev => (prev.of === parent ? { of: parent, listed: answer.data! } : prev));
+        if (gone || genRef.current !== gen || loadingMoreRef.current) return;
+        const seq = loadMoreSeqRef.current;
+        const targetPages = Math.max(1, Math.min(MAX_REFRESH_PAGES, pagesRef.current));
+        const collected: AtomSeen[] = [];
+        const seen = new Set<string>();
+        let cursor: string | null = null;
+        let nextCursor: string | null = null;
+        let pagesRead = 0;
+        for (let page = 0; page < targetPages; page++) {
+          const url: string =
+            cursor === null
+              ? `/api/v1/atoms/${encodeURIComponent(parent)}/children`
+              : `/api/v1/atoms/${encodeURIComponent(parent)}/children?after=${encodeURIComponent(cursor)}`;
+          const answer = await api<ChildrenPage>(url, { passive: true });
+          if (gone || genRef.current !== gen || !answer.ok || answer.data === null) return;
+          pagesRead++;
+          for (const item of answer.data.atoms) {
+            if (!seen.has(item.id)) {
+              seen.add(item.id);
+              collected.push(item);
+            }
+          }
+          nextCursor = answer.data.next;
+          if (nextCursor === null) break;
+          cursor = nextCursor;
+        }
+        if (gone || genRef.current !== gen || loadingMoreRef.current || loadMoreSeqRef.current !== seq) return;
+        pagesRef.current = Math.max(1, pagesRead);
+        // UX4: if a live refresh collapses `next` to null while keyboard focus is on this pane's "Load more", recover focus cleanly.
+        const container = paneRef.current;
+        const focusedMore =
+          nextCursor === null &&
+          container !== null &&
+          document.activeElement instanceof HTMLElement &&
+          container.querySelector(".atoms-more")?.contains(document.activeElement) === true;
+        setState(prev =>
+          prev.of === parent
+            ? {
+                of: parent,
+                listed: {
+                  atoms: collected,
+                  next: nextCursor,
+                  loadingMore: false,
+                  moreError: null,
+                },
+              }
+            : prev,
+        );
+        if (focusedMore && container !== null) {
+          setTimeout(() => {
+            if (genRef.current !== gen || !container.isConnected) return;
+            const target = [...container.querySelectorAll<HTMLElement>("[data-live-id]")].at(-1) ?? null;
+            if (target !== null && target.isConnected) target.focus({ preventScroll: true });
+            else emptyFocusRef.current?.();
+          });
+        }
       });
     });
     // MK9: a change the shell made is drawn from its answer, at once.
     const untell = onChange(change => {
-      setListed(prev => {
+      setState(prev => {
         if (prev.of !== parent || prev.listed === null || !("atoms" in prev.listed)) return prev;
         const atoms = changedList(parent, prev.listed.atoms, change);
         return atoms === null ? prev : { of: parent, listed: { ...prev.listed, atoms } };
@@ -65,13 +151,81 @@ function useChildren(parent: string | null): Listed {
     });
     return () => {
       gone = true;
+      genRef.current++;
       unsub();
       untell();
     };
   }, [parent, attempt]);
-  const shown = listed.of === parent ? listed.listed : null;
+
+  const loadMore = async () => {
+    if (parent === null || loadingMoreRef.current) return;
+    const cur = stateRef.current;
+    if (cur.of !== parent || cur.listed === null || !("atoms" in cur.listed) || cur.listed.next === null) return;
+    const cursor = cur.listed.next;
+    const gen = genRef.current;
+    loadingMoreRef.current = true;
+    loadMoreSeqRef.current++;
+    setState(prev =>
+      prev.of === parent && prev.listed !== null && "atoms" in prev.listed
+        ? { of: parent, listed: { ...prev.listed, loadingMore: true, moreError: null } }
+        : prev,
+    );
+    const answer = await api<ChildrenPage>(
+      `/api/v1/atoms/${encodeURIComponent(parent)}/children?after=${encodeURIComponent(cursor)}`,
+    );
+    if (genRef.current !== gen) return;
+    loadingMoreRef.current = false;
+    if (!answer.ok || answer.data === null) {
+      setState(prev =>
+        prev.of === parent && prev.listed !== null && "atoms" in prev.listed
+          ? { of: parent, listed: { ...prev.listed, loadingMore: false, moreError: said(answer.data?.error) } }
+          : prev,
+      );
+      return;
+    }
+    // UX4: check focus *after* the request so a slow fetch never steals focus if the user moved elsewhere (e.g. another column or ⌘K).
+    const container = paneRef.current;
+    const focusStillOnMore =
+      container !== null &&
+      document.activeElement instanceof HTMLElement &&
+      container.querySelector(".atoms-more")?.contains(document.activeElement) === true;
+    const incoming = answer.data.atoms;
+    const nextCursor = answer.data.next;
+    let firstAddedId: string | null = null;
+    pagesRef.current = Math.min(MAX_REFRESH_PAGES, pagesRef.current + 1);
+    loadMoreSeqRef.current++;
+    setState(prev => {
+      if (prev.of !== parent || prev.listed === null || !("atoms" in prev.listed)) return prev;
+      const seen = new Set(prev.listed.atoms.map(a => a.id));
+      const added = incoming.filter(a => !seen.has(a.id));
+      firstAddedId = added[0]?.id ?? null;
+      return {
+        of: parent,
+        listed: {
+          atoms: [...prev.listed.atoms, ...added].sort(byAtomOrder),
+          next: nextCursor,
+          loadingMore: false,
+          moreError: null,
+        },
+      };
+    });
+    // UX4: when the last page finishes and "Load more" unmounts, keep keyboard focus inside the list (or fallback) rather than body.
+    if (focusStillOnMore && nextCursor === null && container !== null) {
+      setTimeout(() => {
+        if (genRef.current !== gen || !container.isConnected) return;
+        const target =
+          (firstAddedId !== null ? container.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(firstAddedId)}"]`) : null) ??
+          [...container.querySelectorAll<HTMLElement>("[data-live-id]")].at(-1) ??
+          null;
+        if (target !== null && target.isConnected) target.focus({ preventScroll: true });
+        else emptyFocusRef.current?.();
+      });
+    }
+  };
+
+  const shown = state.of === parent ? state.listed : null;
   if (parent !== null && shown !== null && "atoms" in shown) listedOf.set(parent, shown.atoms);
-  return shown;
+  return { listed: shown, loadMore };
 }
 
 
@@ -288,7 +442,7 @@ function Columns() {
 
 function Column({ parent, depth, make }: { parent: AtomSeen; depth: number; make?: () => void }) {
   const colRef = useRef<HTMLDivElement>(null);
-  const listed = useChildren(parent.id);
+  const { listed, loadMore } = useChildren(parent.id, colRef, () => focusPreviousColumn(colRef.current, depth));
   // UX5, UX20: the column goes back to where it was scrolled once its list is there.
   useLayoutEffect(() => {
     if (listed !== null) putBackPane(colRef.current);
@@ -298,12 +452,18 @@ function Column({ parent, depth, make }: { parent: AtomSeen; depth: number; make
   const chosen = way.value[depth];
   const last = depth === way.value.length - 1;
   // UX11: an atom other than a folder, chosen last with nothing below it, is the inspector beside: no column.
-  if (depth === way.value.length && !isFolder(parent) && listed !== null && "atoms" in listed && listed.atoms.length === 0) return null;
+  if (depth === way.value.length && !isFolder(parent) && listed !== null && "atoms" in listed && listed.atoms.length === 0 && listed.next === null) return null;
   // UX15: My Atoms shown alone, and empty, is drawn across the columns.
-  const whole = mineOnly.value && depth === 1 && way.value.length === 1 && listed !== null && "atoms" in listed && listed.atoms.length === 0;
+  const whole = mineOnly.value && depth === 1 && way.value.length === 1 && listed !== null && "atoms" in listed && listed.atoms.length === 0 && listed.next === null;
   return (
     <Pane id={`column:${parent.id}`} label={nameOf(parent)} class={whole ? "column whole" : "column"} paneRef={colRef}>
-      <Children listed={listed} label={nameOf(parent)} empty={<EmptyOf atom={parent} whole={whole} make={whole ? make : undefined} />} render={atom => <AtomRow key={atom.id} atom={atom} parent={parent} state={chosen?.id === atom.id ? (last ? "focus" : "on") : undefined} onClick={() => choose(depth, atom, false)} />} />
+      <Children
+        listed={listed}
+        label={nameOf(parent)}
+        empty={<EmptyOf atom={parent} whole={whole} make={whole ? make : undefined} />}
+        onMore={() => void loadMore()}
+        render={atom => <AtomRow key={atom.id} atom={atom} parent={parent} state={chosen?.id === atom.id ? (last ? "focus" : "on") : undefined} onClick={() => choose(depth, atom, false)} />}
+      />
     </Pane>
   );
 }
@@ -359,7 +519,7 @@ function Stack() {
   const path = way.value;
   const here = path.at(-1);
   const top = mineOnly.value;
-  const listed = useChildren(here?.id ?? null);
+  const { listed, loadMore } = useChildren(here?.id ?? null, stackRef, focusViewTitle);
   const folder = here !== undefined && isFolder(here);
   // UX11, UX13: a folder is its list, its inspector a step over it; a document is its inspector, the list inside it a step over it.
   const showInspector = here !== undefined && (folder ? inspecting.value : !looking.value);
@@ -439,14 +599,32 @@ function Stack() {
             <Inspector key={here.id} atom={here} stacked inside={folder ? undefined : insideOf(listed, () => go({ place: "atoms", id: here.id }, { inside: true }, true, "down"))} />
           </>
         ) : (
-          <Children listed={listed} label={title} empty={<EmptyOf atom={here} whole make={making.may ? making.open : undefined} />} render={atom => <AtomRow key={atom.id} atom={atom} parent={here} state={pressed.value?.id === atom.id || marked.value === atom.id ? "on" : undefined} waiting={pressed.value?.id === atom.id && pressed.value.slow} onClick={() => void press(path.length, atom)} />} />
+          <Children
+            listed={listed}
+            label={title}
+            empty={<EmptyOf atom={here} whole make={making.may ? making.open : undefined} />}
+            onMore={() => void loadMore()}
+            render={atom => <AtomRow key={atom.id} atom={atom} parent={here} state={pressed.value?.id === atom.id || marked.value === atom.id ? "on" : undefined} waiting={pressed.value?.id === atom.id && pressed.value.slow} onClick={() => void press(path.length, atom)} />}
+          />
         )}
       </Pane>
     </>
   );
 }
 
-function Children({ listed, label, empty, render }: { listed: Listed; label: string; empty: ComponentChildren; render: (atom: AtomSeen) => ComponentChildren }) {
+function Children({
+  listed,
+  label,
+  empty,
+  onMore,
+  render,
+}: {
+  listed: Listed;
+  label: string;
+  empty: ComponentChildren;
+  onMore: () => void;
+  render: (atom: AtomSeen) => ComponentChildren;
+}) {
   if (listed === null) return <Waiting />;
   // Where the banner above says Atom cannot be reached, a list that could not be asked says nothing more;
   // else Atom out of reach is said with a way to try again (UX5), another failure in its sentence.
@@ -460,6 +638,19 @@ function Children({ listed, label, empty, render }: { listed: Listed; label: str
       <Empty>{listed.failed}</Empty>
     );
   }
-  if (listed.atoms.length === 0) return <>{empty}</>;
-  return <List label={label}>{listed.atoms.map(render)}</List>;
+  if (listed.atoms.length === 0 && listed.next === null) return <>{empty}</>;
+  return (
+    <>
+      {listed.atoms.length > 0 ? <List label={label}>{listed.atoms.map(render)}</List> : null}
+      {listed.next !== null ? (
+        <div class="atoms-more">
+          {listed.atoms.length > 0 ? <p class="atoms-more-note">{listed.atoms.length} shown</p> : null}
+          {listed.moreError ? <Banner tone="failure">{listed.moreError}</Banner> : null}
+          <Button kind="plain" busy={listed.loadingMore} onClick={onMore}>
+            Load more
+          </Button>
+        </div>
+      ) : null}
+    </>
+  );
 }

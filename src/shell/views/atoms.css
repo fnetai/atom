@@ -57,3 +57,21 @@
   flex: 1;
   display: flex;
 }
+.atoms-more {
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+}
+.atoms-more .banner {
+  margin: 0;
+  align-self: stretch;
+}
+.atoms-more-note {
+  margin: 0;
+  font-size: var(--text-small);
+  color: var(--soft);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
