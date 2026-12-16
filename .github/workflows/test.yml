@@ -24,7 +24,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    # The macOS leg runs on fnetai's own macOS lane (one fresh VM per job; justai-pro/runner) when
+    # RUNNER_MACOS is set — and only for what that lane's gate takes: push, workflow_dispatch,
+    # schedule, and pull requests from this repository's own branches. A fork's pull request, or
+    # RUNNER_MACOS unset, stays on GitHub-hosted, as before.
+    runs-on: ${{ matrix.os == 'macos-latest' && (contains(fromJSON('["push","workflow_dispatch","schedule"]'), github.event_name) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.RUNNER_MACOS || matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
