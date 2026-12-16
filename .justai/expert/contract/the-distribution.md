@@ -12,7 +12,10 @@ summary: |
   How avioos (the product; Atom is its engine) is installed, run, updated and removed, on
   macOS and Linux, on a person's machine and on a server they own (rules DI1 to DI14; Part 1 —
   DI1 to DI5 and DI8 — built and tested in `src/cli/`, `src/server/keychain.ts`, and
-  `src/server/logs.ts`; Parts 2 and 3 — DI6, DI7, DI9 to DI14 — designed, not built yet). One
+  `src/server/logs.ts`; Part 2 — DI6, DI7, DI11, DI12 — built and tested with ephemeral test
+  keys in `src/cli/keys.ts`, `src/cli/release.ts`, `scripts/release/`, `install.sh`,
+  `packaging/homebrew/avioos.rb`, `Dockerfile`, and `.github/workflows/` ahead of real signing
+  key setup; Part 3 — DI9, DI10, DI13, DI14 — designed, not built yet). One
   program, `avioos`: `avioos serve` is an Atom, and every other command manages or speaks to one
   (over a Unix socket for a local profile). Profiles: each a whole Atom of its own, its key kept
   apart from its folder, or a remote one reached by a token. Releases on GitHub: stable and beta
@@ -99,7 +102,7 @@ The same program serves all three.
 | **The way back is kept, and keeps what was revoked revoked.** | The program before is always kept. A store put back to before an update would bring back tokens removed and passwords changed since, so that is done only when asked, after saying so. |
 | **Light, as a measured bound.** | A feature not in use holds no process and, as its looks are made to wait for something to look at, no timer; an idle Atom's processor time is measured against a bound in CI. |
 
-## The rules (DI1 to DI5 and DI8 built; DI6, DI7 and DI9 to DI14 designed)
+## The rules (DI1 to DI8, DI11, DI12 built with test keys; DI9, DI10, DI13, DI14 designed)
 
 | Rule | |
 | --- | --- |

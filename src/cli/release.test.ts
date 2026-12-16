@@ -1,0 +1,825 @@
+// DI6, DI7, DI9, DI11, DI12, DI14 (.justai/expert/contract/the-distribution.md):
+// Release manifest signing & verification, freshness attestations, offline key rotation,
+// channel isolation (dev vs stable/beta), SHA-256 & unpacked size verification, bounded HTTPS fetches,
+// `install.sh` (including cut-short safety & checksum verification), Homebrew formula, Dockerfile,
+// and GitHub Actions workflow secret boundaries.
+// All cryptographic tests strictly use ephemeral Ed25519 keys generated in memory / temp dirs.
+
+import { afterAll, describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { buildReleaseMetadata } from "../../scripts/release/build-release";
+import { renderHomebrewFormula } from "../../scripts/release/render-homebrew";
+import { createSignedFreshness } from "../../scripts/release/sign-fresh";
+import { dispatch, type DispatchContext } from "./dispatch";
+import { CliError, EXIT_FAIL, EXIT_OK, EXIT_USAGE, type CliCode } from "./errors";
+import { generateTestKeyPair, type TrustRoots } from "./keys";
+import {
+  compareVersions,
+  fetchBoundedHttps,
+  MAX_FRESH_WINDOW_MS,
+  RELEASE_TARGETS,
+  sha256Hex,
+  signBytes,
+  signKeyRotation,
+  verifyAndUnpackArtifact,
+  verifyFreshness,
+  verifyRelease,
+  type ReleaseTarget,
+} from "./release";
+
+const repoRoot = realpathSync(join(dirname(import.meta.path), "../.."));
+const tmpRoot = realpathSync(mkdtempSync(join(tmpdir(), "av-rel-")));
+afterAll(() => rmSync(tmpRoot, { recursive: true, force: true }));
+
+function makeArtifactDir(label: string, payloadSeed = "avioos-binary-bytes"): {
+  dir: string;
+  rawByTarget: Record<ReleaseTarget, Uint8Array>;
+  gzByTarget: Record<ReleaseTarget, Uint8Array>;
+} {
+  const dir = join(tmpRoot, label);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const rawByTarget = {} as Record<ReleaseTarget, Uint8Array>;
+  const gzByTarget = {} as Record<ReleaseTarget, Uint8Array>;
+  for (const target of RELEASE_TARGETS) {
+    const raw = new TextEncoder().encode(`#!/bin/sh\necho "${payloadSeed}-${target}"\n`);
+    const gz = Bun.gzipSync(raw);
+    writeFileSync(join(dir, `avioos-${target}.gz`), gz);
+    rawByTarget[target] = raw;
+    gzByTarget[target] = gz;
+  }
+  return { dir, rawByTarget, gzByTarget };
+}
+
+function expectCliError(fn: () => unknown, code: CliCode): CliError {
+  try {
+    fn();
+  } catch (err) {
+    expect(err).toBeInstanceOf(CliError);
+    expect((err as CliError).code).toBe(code);
+    return err as CliError;
+  }
+  throw new Error(`Expected CliError(${code}) to be thrown`);
+}
+
+describe("DI6 & DI7: release.json + fresh.json signing, verification, rotation, and channel isolation", () => {
+  test("DI6 DI7 signed release.json & fresh.json taken; bad/wrong-length sig, malformed key, older version, wrong channel, and bad SHA-256 refused", () => {
+    const releaseKey = generateTestKeyPair();
+    const freshnessKey = generateTestKeyPair();
+    const offlineKey = generateTestKeyPair();
+    const roots: TrustRoots = {
+      release: releaseKey.publicHex,
+      freshness: freshnessKey.publicHex,
+      offline: offlineKey.publicHex,
+    };
+
+    const { dir, rawByTarget, gzByTarget } = makeArtifactDir("valid-1-0-0");
+    const now = new Date("2026-12-16T12:00:00.000Z");
+    const built = buildReleaseMetadata({
+      dir,
+      version: "1.0.0",
+      channel: "stable",
+      baseUrl: "https://github.com/fnetai/atom/releases/download/v1.0.0",
+      changes: "Initial stable release",
+      releasePrivateKey: releaseKey.privateHex,
+      freshnessPrivateKey: freshnessKey.privateHex,
+      now,
+    });
+
+    // 1. Valid signed release.json + fresh.json taken.
+    const verified = verifyRelease(built.releaseBytes, built.releaseSig, {
+      currentVersion: "0.9.0",
+      channel: "stable",
+      roots,
+      freshBytes: built.freshBytes,
+      freshSig: built.freshSig,
+      now,
+    });
+    expect(verified.manifest.version).toBe("1.0.0");
+    expect(verified.manifest.channel).toBe("stable");
+    expect(verified.freshness.fresh).toBe(true);
+    expect(verified.freshness.notice).toBeUndefined();
+
+    // 2. Artifact SHA-256 & unpacked_size verification passes, and tampered bytes fail `release.digest` BEFORE unpacking.
+    const entry = verified.manifest.files["darwin-arm64"]!;
+    const unpacked = verifyAndUnpackArtifact(gzByTarget["darwin-arm64"], entry);
+    expect(unpacked).toEqual(rawByTarget["darwin-arm64"]);
+
+    const tamperedGz = new Uint8Array(gzByTarget["darwin-arm64"]);
+    tamperedGz[tamperedGz.length - 1]! ^= 0xff;
+    expectCliError(() => verifyAndUnpackArtifact(tamperedGz, entry), "release.digest");
+    expectCliError(() => verifyAndUnpackArtifact(gzByTarget["darwin-arm64"], { ...entry, unpacked_size: entry.unpacked_size + 1 }), "release.digest");
+
+    // 3. Bad signature refused (`release.unsigned`).
+    const badSig = "00".repeat(64);
+    expectCliError(
+      () => verifyRelease(built.releaseBytes, badSig, { currentVersion: "0.9.0", channel: "stable", roots, now }),
+      "release.unsigned",
+    );
+
+    // 4. Wrong-length signature refused (`release.unsigned`).
+    expectCliError(
+      () => verifyRelease(built.releaseBytes, built.releaseSig.trim().slice(0, 60), { currentVersion: "0.9.0", channel: "stable", roots, now }),
+      "release.unsigned",
+    );
+
+    // 5. Malformed public key refused (`release.unsigned`).
+    expectCliError(
+      () => verifyRelease(built.releaseBytes, built.releaseSig, {
+        currentVersion: "0.9.0",
+        channel: "stable",
+        roots: { ...roots, release: "not-a-valid-key" },
+        now,
+      }),
+      "release.unsigned",
+    );
+
+    // 6. Older or equal version refused (`release.not_newer`).
+    expectCliError(
+      () => verifyRelease(built.releaseBytes, built.releaseSig, { currentVersion: "1.0.0", channel: "stable", roots, now }),
+      "release.not_newer",
+    );
+    expectCliError(
+      () => verifyRelease(built.releaseBytes, built.releaseSig, { currentVersion: "1.1.0", channel: "stable", roots, now }),
+      "release.not_newer",
+    );
+
+    // 7. Another channel refused (`release.channel`).
+    expectCliError(
+      () => verifyRelease(built.releaseBytes, built.releaseSig, { currentVersion: "0.9.0", channel: "beta", roots, now }),
+      "release.channel",
+    );
+
+    // 8. `fresh.json` expired: standalone verifyFreshness fails as not fresh, while verifyRelease STILL takes the newer release and sets notice `release.expired`.
+    const pastExpiry = new Date(now.getTime() + MAX_FRESH_WINDOW_MS + 60_000);
+    const expiredFresh = verifyFreshness(built.freshBytes, built.freshSig, built.releaseBytes, "stable", freshnessKey.publicHex, pastExpiry);
+    expect(expiredFresh.fresh).toBe(false);
+    expect(expiredFresh.notice).toBe("release.expired");
+
+    const stillTaken = verifyRelease(built.releaseBytes, built.releaseSig, {
+      currentVersion: "0.9.0",
+      channel: "stable",
+      roots,
+      freshBytes: built.freshBytes,
+      freshSig: built.freshSig,
+      now: pastExpiry,
+    });
+    expect(stillTaken.manifest.version).toBe("1.0.0");
+    expect(stillTaken.freshness.fresh).toBe(false);
+    expect(stillTaken.freshness.notice).toBe("release.expired");
+
+    // 9. `fresh.json` signed by the RELEASE key is NOT taken as fresh!
+    const forgedFreshSig = signBytes(built.freshBytes, releaseKey.privateHex);
+    const wrongKeyFresh = verifyFreshness(built.freshBytes, forgedFreshSig, built.releaseBytes, "stable", freshnessKey.publicHex, now);
+    expect(wrongKeyFresh.fresh).toBe(false);
+    expect(wrongKeyFresh.notice).toBe("release.expired");
+
+    // 10. `release.json` signed by the FRESHNESS key is refused (`release.unsigned`).
+    const releaseSignedByFreshness = signBytes(built.releaseBytes, freshnessKey.privateHex);
+    expectCliError(
+      () => verifyRelease(built.releaseBytes, releaseSignedByFreshness, {
+        currentVersion: "0.9.0",
+        channel: "stable",
+        roots,
+        freshBytes: built.freshBytes,
+        freshSig: built.freshSig,
+        now,
+      }),
+      "release.unsigned",
+    );
+
+    // 11. `release.json` with a bad release signature whose `fresh.json` verifies and names it is STILL refused (`release.unsigned`).
+    expectCliError(
+      () => verifyRelease(built.releaseBytes, badSig, {
+        currentVersion: "0.9.0",
+        channel: "stable",
+        roots,
+        freshBytes: built.freshBytes,
+        freshSig: built.freshSig,
+        now,
+      }),
+      "release.unsigned",
+    );
+
+    // 12. `fresh.json` naming a different `release.json` is not fresh.
+    const otherBytes = new TextEncoder().encode('{"different":true}\n');
+    const mismatchedFresh = verifyFreshness(built.freshBytes, built.freshSig, otherBytes, "stable", freshnessKey.publicHex, now);
+    expect(mismatchedFresh.fresh).toBe(false);
+    expect(mismatchedFresh.notice).toBe("release.expired");
+    expect(mismatchedFresh.message).toBe("cannot tell whether up to date");
+
+    // 13. `fresh.json` with `expires` > 7 days ahead is refused as fresh.
+    const farFutureFresh = new TextEncoder().encode(
+      JSON.stringify({
+        release_sha256: sha256Hex(built.releaseBytes),
+        channel: "stable",
+        expires: new Date(now.getTime() + MAX_FRESH_WINDOW_MS + 3600_000).toISOString(),
+      }),
+    );
+    const farFutureSig = signBytes(farFutureFresh, freshnessKey.privateHex);
+    expect(verifyFreshness(farFutureFresh, farFutureSig, built.releaseBytes, "stable", freshnessKey.publicHex, now).fresh).toBe(false);
+
+    // 14. > 64 KiB `release.json`, > 512B `.sig`, path-traversal `asset`, and non-https file URL refused.
+    const oversized = new Uint8Array(64 * 1024 + 10);
+    expectCliError(
+      () => verifyRelease(oversized, built.releaseSig, { currentVersion: "0.9.0", channel: "stable", roots, now }),
+      "release.unsigned",
+    );
+    expectCliError(
+      () => verifyRelease(built.releaseBytes, "a".repeat(600), { currentVersion: "0.9.0", channel: "stable", roots, now }),
+      "release.unsigned",
+    );
+    const badAssetBytes = new TextEncoder().encode(
+      JSON.stringify({
+        ...built.manifest,
+        files: { "darwin-arm64": { ...entry, asset: "../evil.gz" } },
+      }),
+    );
+    expectCliError(
+      () => verifyRelease(badAssetBytes, signBytes(badAssetBytes, releaseKey.privateHex), { currentVersion: "0.9.0", channel: "stable", roots, now }),
+      "release.unsigned",
+    );
+    const httpUrlBytes = new TextEncoder().encode(
+      JSON.stringify({
+        ...built.manifest,
+        files: { "darwin-arm64": { ...entry, url: "http://evil.example/avioos-darwin-arm64.gz" } },
+      }),
+    );
+    expectCliError(
+      () => verifyRelease(httpUrlBytes, signBytes(httpUrlBytes, releaseKey.privateHex), { currentVersion: "0.9.0", channel: "stable", roots, now }),
+      "remote.insecure",
+    );
+
+    // 15. Decompression bomb blocked at `unpacked_size` via `maxOutputLength` (DI7).
+    const bigRaw = new Uint8Array(200_000).fill(0x41);
+    const bigGz = Bun.gzipSync(bigRaw);
+    expectCliError(
+      () =>
+        verifyAndUnpackArtifact(bigGz, {
+          asset: "avioos-linux-x64.gz",
+          url: "https://github.com/fnetai/atom/releases/download/v1.0.0/avioos-linux-x64.gz",
+          sha256: sha256Hex(bigGz),
+          size: bigGz.byteLength,
+          unpacked_size: 1024,
+        }),
+      "release.digest",
+    );
+  });
+
+  test("DI7 offline key rotation followed by a program several releases behind; dev & stable keys strictly isolated; `avioos channel dev` refused", async () => {
+    const oldReleaseKey = generateTestKeyPair();
+    const newReleaseKey = generateTestKeyPair();
+    const oldFreshnessKey = generateTestKeyPair();
+    const newFreshnessKey = generateTestKeyPair();
+    const devKey = generateTestKeyPair();
+    const offlineKey = generateTestKeyPair();
+    const rogueKey = generateTestKeyPair();
+
+    const oldProgramRoots: TrustRoots = {
+      release: oldReleaseKey.publicHex,
+      freshness: oldFreshnessKey.publicHex,
+      offline: offlineKey.publicHex,
+    };
+    const devProgramRoots: TrustRoots = {
+      release: devKey.publicHex,
+      freshness: oldFreshnessKey.publicHex,
+      offline: offlineKey.publicHex,
+    };
+
+    const now = new Date("2026-12-16T12:00:00.000Z");
+    const relRotation = signKeyRotation(
+      { generation: 1, issued: now.toISOString(), kind: "release", key: newReleaseKey.publicHex },
+      offlineKey.privateHex,
+    );
+    const freshRotation = signKeyRotation(
+      { generation: 1, issued: now.toISOString(), kind: "freshness", key: newFreshnessKey.publicHex },
+      offlineKey.privateHex,
+    );
+
+    const { dir } = makeArtifactDir("rotated-1-5-0");
+    const rotated = buildReleaseMetadata({
+      dir,
+      version: "1.5.0",
+      channel: "stable",
+      baseUrl: "https://github.com/fnetai/atom/releases/download/v1.5.0",
+      changes: "Release after key rotation",
+      releasePrivateKey: newReleaseKey.privateHex,
+      freshnessPrivateKey: newFreshnessKey.privateHex,
+      rotations: [relRotation, freshRotation],
+      now,
+    });
+
+    // Program from 1.0.0 (several releases behind, carrying old keys) verifies 1.5.0 via offline-signed rotations!
+    const ok = verifyRelease(rotated.releaseBytes, rotated.releaseSig, {
+      currentVersion: "1.0.0",
+      channel: "stable",
+      roots: oldProgramRoots,
+      freshBytes: rotated.freshBytes,
+      freshSig: rotated.freshSig,
+      now,
+    });
+    expect(ok.manifest.version).toBe("1.5.0");
+    expect(ok.effectiveKeys.rotatedRelease).toBe(true);
+    expect(ok.effectiveKeys.rotatedFreshness).toBe(true);
+    expect(ok.freshness.fresh).toBe(true);
+
+    // Rotation downgrade attack: a newer binary built with gen 2 key MUST reject a gen 1 rotation to compromised gen 1 key!
+    const gen2Key = generateTestKeyPair();
+    const gen2Roots: TrustRoots = {
+      release: gen2Key.publicHex,
+      releaseGeneration: 2,
+      freshness: newFreshnessKey.publicHex,
+      freshnessGeneration: 1,
+      offline: offlineKey.publicHex,
+    };
+    expectCliError(
+      () =>
+        verifyRelease(rotated.releaseBytes, rotated.releaseSig, {
+          currentVersion: "1.0.0",
+          channel: "stable",
+          roots: gen2Roots,
+          now,
+        }),
+      "release.unsigned",
+    );
+
+    // Superseded built-in release key MUST be rejected when a valid higher-generation rotation is present in release.json!
+    const supersededSig = signBytes(rotated.releaseBytes, oldReleaseKey.privateHex);
+    expectCliError(
+      () =>
+        verifyRelease(rotated.releaseBytes, supersededSig, {
+          currentVersion: "1.0.0",
+          channel: "stable",
+          roots: oldProgramRoots,
+          now,
+        }),
+      "release.unsigned",
+    );
+
+    // Cross-channel rotation (`kind: "dev"` on stable) does NOT authorize a stable release!
+    const devRot = signKeyRotation(
+      { generation: 5, issued: now.toISOString(), kind: "dev", key: rogueKey.publicHex },
+      offlineKey.privateHex,
+    );
+    const crossChanBuilt = buildReleaseMetadata({
+      dir,
+      version: "1.7.0",
+      channel: "stable",
+      baseUrl: "https://github.com/fnetai/atom/releases/download/v1.7.0",
+      changes: "Cross-channel rotation attempt",
+      releasePrivateKey: rogueKey.privateHex,
+      freshnessPrivateKey: oldFreshnessKey.privateHex,
+      rotations: [devRot],
+      now,
+    });
+    expectCliError(
+      () =>
+        verifyRelease(crossChanBuilt.releaseBytes, crossChanBuilt.releaseSig, {
+          currentVersion: "1.0.0",
+          channel: "stable",
+          roots: oldProgramRoots,
+          now,
+        }),
+      "release.unsigned",
+    );
+
+    // A rotation signed by a rogue key (NOT the offline key) is refused (`release.unsigned`).
+    const fakeRotation = signKeyRotation(
+      { generation: 2, issued: now.toISOString(), kind: "release", key: rogueKey.publicHex },
+      rogueKey.privateHex,
+    );
+    const rogueBuilt = buildReleaseMetadata({
+      dir,
+      version: "1.6.0",
+      channel: "stable",
+      baseUrl: "https://github.com/fnetai/atom/releases/download/v1.6.0",
+      changes: "Forged rotation",
+      releasePrivateKey: rogueKey.privateHex,
+      freshnessPrivateKey: oldFreshnessKey.privateHex,
+      rotations: [fakeRotation],
+      now,
+    });
+    expectCliError(
+      () => verifyRelease(rogueBuilt.releaseBytes, rogueBuilt.releaseSig, {
+        currentVersion: "1.0.0",
+        channel: "stable",
+        roots: oldProgramRoots,
+        now,
+      }),
+      "release.unsigned",
+    );
+
+    // Channel isolation: dev program refuses stable's key, and stable program refuses dev's key.
+    const { dir: devDir } = makeArtifactDir("dev-1-5-0");
+    const devBuilt = buildReleaseMetadata({
+      dir: devDir,
+      version: "1.5.0-dev.42",
+      channel: "dev",
+      baseUrl: "https://github.com/fnetai/atom/releases/download/dev-42",
+      changes: "Dev build 42",
+      releasePrivateKey: devKey.privateHex,
+      freshnessPrivateKey: oldFreshnessKey.privateHex,
+      now,
+    });
+    // Dev program takes dev build:
+    expect(
+      verifyRelease(devBuilt.releaseBytes, devBuilt.releaseSig, {
+        currentVersion: "1.5.0-dev.10",
+        channel: "dev",
+        roots: devProgramRoots,
+        freshBytes: devBuilt.freshBytes,
+        freshSig: devBuilt.freshSig,
+        now,
+      }).manifest.version,
+    ).toBe("1.5.0-dev.42");
+    // Stable program refuses dev-signed manifest:
+    expectCliError(
+      () => verifyRelease(devBuilt.releaseBytes, devBuilt.releaseSig, {
+        currentVersion: "1.0.0",
+        channel: "stable",
+        roots: oldProgramRoots,
+        now,
+      }),
+      "release.unsigned",
+    );
+    // Dev program refuses stable-signed manifest:
+    expectCliError(
+      () => verifyRelease(rotated.releaseBytes, rotated.releaseSig, {
+        currentVersion: "1.0.0-dev.1",
+        channel: "dev",
+        roots: devProgramRoots,
+        now,
+      }),
+      "release.unsigned",
+    );
+
+    // `avioos channel dev` refused (`release.channel`), while `stable` <-> `beta` succeeds.
+    const home = join(tmpRoot, "ch-home");
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    const stableCtx: DispatchContext = {
+      env: { HOME: home, XDG_DATA_HOME: join(home, "d"), XDG_CONFIG_HOME: join(home, "c") },
+      platform: "linux",
+      version: { version: "1.0.0", channel: "stable", commit: "abc1234" },
+    };
+    const badCh = await dispatch(["channel", "dev", "--json"], stableCtx);
+    expect(badCh.exitCode).toBe(EXIT_FAIL);
+    expect(badCh.stdout).toBe("");
+    expect(JSON.parse(badCh.stderr).error).toBe("release.channel");
+
+    const unknownCh = await dispatch(["channel", "nightly", "--json"], stableCtx);
+    expect(unknownCh.exitCode).toBe(EXIT_USAGE);
+    expect(unknownCh.stdout).toBe("");
+    expect(JSON.parse(unknownCh.stderr).error).toBe("input.invalid");
+
+    const okBeta = await dispatch(["channel", "beta", "--json"], stableCtx);
+    expect(okBeta.exitCode).toBe(EXIT_OK);
+    expect(JSON.parse(okBeta.stdout)).toEqual({ done: true, channel: "beta" });
+
+    const readBeta = await dispatch(["channel", "--json"], stableCtx);
+    expect(readBeta.exitCode).toBe(EXIT_OK);
+    expect(JSON.parse(readBeta.stdout)).toEqual({ done: true, channel: "beta" });
+
+    const devCtx: DispatchContext = { ...stableCtx, version: { version: "1.0.0-dev.5", channel: "dev", commit: "abc1234" } };
+    const readDev = await dispatch(["channel", "--json"], devCtx);
+    expect(readDev.exitCode).toBe(EXIT_OK);
+    expect(JSON.parse(readDev.stdout)).toEqual({ done: true, channel: "dev" });
+    const devSwitch = await dispatch(["channel", "stable", "--json"], devCtx);
+    expect(devSwitch.exitCode).toBe(EXIT_FAIL);
+    expect(devSwitch.stdout).toBe("");
+    expect(JSON.parse(devSwitch.stderr).error).toBe("release.channel");
+
+    // Semver ordering: dev < beta < stable for same base version.
+    expect(compareVersions("1.0.0", "1.0.0-beta.2")).toBeGreaterThan(0);
+    expect(compareVersions("1.0.0-beta.2", "1.0.0-beta.1")).toBeGreaterThan(0);
+    expect(compareVersions("1.0.0-beta.1", "1.0.0-dev.99")).toBeGreaterThan(0);
+    expect(compareVersions("1.0.0-dev.2", "0.0.0-dev")).toBeGreaterThan(0);
+  });
+
+  test("DI7 DI9 DI14 bounded HTTPS fetch (plain http refused, User-Agent: avioos, byte cap), fresh.json re-signing, and >10% size growth check", async () => {
+    // Plain http:// refused immediately.
+    await expect(fetchBoundedHttps("http://example.com/release.json", { maxBytes: 1024 })).rejects.toMatchObject({
+      code: "remote.insecure",
+    });
+
+    // Real HTTPS fixture server: verifies User-Agent: avioos (no version/telemetry) and byte cap.
+    const fixturesDir = join(repoRoot, "src/server/fixtures");
+    const certPath = join(fixturesDir, "localhost.cert.pem");
+    const keyPath = join(fixturesDir, "localhost.key.pem");
+    const caPem = readFileSync(certPath, "utf8");
+    let seenUa = "";
+    const srv = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      tls: { cert: Bun.file(certPath), key: Bun.file(keyPath) },
+      fetch(req) {
+        seenUa = req.headers.get("user-agent") ?? "";
+        const u = new URL(req.url);
+        if (u.pathname === "/big") return new Response("x".repeat(4096));
+        if (u.pathname === "/downgrade") return new Response(null, { status: 302, headers: { Location: "http://127.0.0.1/plain" } });
+        if (u.pathname === "/badloc") return new Response(null, { status: 302, headers: { Location: "http://[::1" } });
+        if (u.pathname === "/loop") return new Response(null, { status: 302, headers: { Location: "/loop" } });
+        if (u.pathname === "/stall") {
+          return new Response(
+            new ReadableStream({
+              start(ctrl) {
+                ctrl.enqueue(new TextEncoder().encode("part"));
+                // Never close or send next chunk -> triggers stallTimeoutMs.
+              },
+            }),
+          );
+        }
+        return new Response('{"ok":true}');
+      },
+    });
+    try {
+      const bytes = await fetchBoundedHttps(`https://127.0.0.1:${srv.port}/ok`, { maxBytes: 1024, ca: caPem });
+      expect(new TextDecoder().decode(bytes)).toBe('{"ok":true}');
+      expect(seenUa).toBe("avioos");
+
+      await expect(fetchBoundedHttps(`https://127.0.0.1:${srv.port}/big`, { maxBytes: 1024, ca: caPem })).rejects.toMatchObject({
+        code: "release.digest",
+      });
+      await expect(fetchBoundedHttps(`https://127.0.0.1:${srv.port}/downgrade`, { maxBytes: 1024, ca: caPem })).rejects.toMatchObject({
+        code: "remote.insecure",
+      });
+      await expect(fetchBoundedHttps(`https://127.0.0.1:${srv.port}/badloc`, { maxBytes: 1024, ca: caPem })).rejects.toMatchObject({
+        code: "remote.insecure",
+      });
+      await expect(fetchBoundedHttps(`https://127.0.0.1:${srv.port}/loop`, { maxBytes: 1024, ca: caPem })).rejects.toMatchObject({
+        code: "server.failed",
+      });
+      await expect(
+        fetchBoundedHttps(`https://127.0.0.1:${srv.port}/stall`, { maxBytes: 1024, stallTimeoutMs: 60, ca: caPem }),
+      ).rejects.toMatchObject({ code: "server.failed" });
+    } finally {
+      srv.stop(true);
+    }
+
+    // `sign-fresh.ts` re-signs fresh.json using ONLY freshness key and rejects > 7d windows.
+    const fk = generateTestKeyPair();
+    const rk = generateTestKeyPair();
+    const { dir: d1 } = makeArtifactDir("size-v1", "small");
+    const v1 = buildReleaseMetadata({
+      dir: d1,
+      version: "1.0.0",
+      channel: "stable",
+      baseUrl: "https://github.com/fnetai/atom/releases/download/v1.0.0",
+      changes: "Initial",
+      releasePrivateKey: rk.privateHex,
+      freshnessPrivateKey: fk.privateHex,
+    });
+    const reSigned = createSignedFreshness(v1.releaseBytes, "stable", fk.privateHex);
+    expect(verifyFreshness(reSigned.freshBytes, reSigned.freshSig, v1.releaseBytes, "stable", fk.publicHex).fresh).toBe(true);
+    expect(() => createSignedFreshness(v1.releaseBytes, "stable", fk.privateHex, new Date(), MAX_FRESH_WINDOW_MS + 1000)).toThrow();
+
+    // DI14: > 10% unpacked size growth without explaining size in changes throws; with explanation passes.
+    const { dir: d2 } = makeArtifactDir("size-v2", "much-larger-payload-".repeat(20));
+    expect(() =>
+      buildReleaseMetadata({
+        dir: d2,
+        version: "1.1.0",
+        channel: "stable",
+        baseUrl: "https://github.com/fnetai/atom/releases/download/v1.1.0",
+        changes: "Minor fixes",
+        releasePrivateKey: rk.privateHex,
+        freshnessPrivateKey: fk.privateHex,
+        previousManifest: v1.manifest,
+      }),
+    ).toThrow(/DI14 size growth/);
+
+    const v2Ok = buildReleaseMetadata({
+      dir: d2,
+      version: "1.1.0",
+      channel: "stable",
+      baseUrl: "https://github.com/fnetai/atom/releases/download/v1.1.0",
+      changes: "Minor fixes; binary size grew due to updated runtime",
+      releasePrivateKey: rk.privateHex,
+      freshnessPrivateKey: fk.privateHex,
+      previousManifest: v1.manifest,
+    });
+    expect(v2Ok.sizeAlerts.length).toBeGreaterThan(0);
+  });
+});
+
+describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflow boundaries", () => {
+  test("DI11 install.sh is wrapped in main(), cut-short script runs nothing, refuses world-writable dir, verifies SHA-256, and installs cleanly", async () => {
+    const scriptPath = join(repoRoot, "install.sh");
+    const scriptText = readFileSync(scriptPath, "utf8");
+    expect(scriptText.trimEnd().endsWith('main "$@"')).toBe(true);
+    expect(scriptText).toContain("--proto '=https'");
+    expect(scriptText).toContain("--tlsv1.2");
+    expect(scriptText).toContain("sysctl.proc_translated");
+    expect(scriptText).toContain("-musl");
+
+    // 1. Cut-short download runs NOTHING (syntax error before closing `}` of `main()`).
+    const truncatedPath = join(tmpRoot, "install-truncated.sh");
+    writeFileSync(truncatedPath, scriptText.slice(0, Math.floor(scriptText.length * 0.6)));
+    const truncDir = join(tmpRoot, "trunc-bin");
+    const truncRun = Bun.spawnSync(["sh", truncatedPath], {
+      env: { ...process.env, AVIOOS_INSTALL_DIR: truncDir, AVIOOS_DOWNLOAD_BASE: "https://example.invalid" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(truncRun.exitCode).not.toBe(0);
+    expect(existsSync(join(truncDir, "avioos"))).toBe(false);
+
+    // 2. Refuses writing into a directory writable by group/others OR a symlink directory.
+    const openBin = join(tmpRoot, "open-bin");
+    mkdirSync(openBin, { recursive: true, mode: 0o777 });
+    chmodSync(openBin, 0o777);
+    const openRun = Bun.spawnSync(["sh", scriptPath], {
+      env: { ...process.env, AVIOOS_INSTALL_DIR: openBin, AVIOOS_DOWNLOAD_BASE: "https://example.invalid" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(openRun.exitCode).not.toBe(0);
+    expect(openRun.stderr.toString()).toContain("writable by others");
+
+    const symTarget = join(tmpRoot, "sym-target");
+    mkdirSync(symTarget, { recursive: true, mode: 0o755 });
+    const symBin = join(tmpRoot, "sym-bin");
+    symlinkSync(symTarget, symBin);
+    const symRun = Bun.spawnSync(["sh", scriptPath], {
+      env: { ...process.env, AVIOOS_INSTALL_DIR: `${symBin}/`, AVIOOS_DOWNLOAD_BASE: "https://example.invalid" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(symRun.exitCode).not.toBe(0);
+    expect(symRun.stderr.toString()).toContain("symlink directory");
+
+    // 3. Refuses unpinned moving release tag (`stable`) and tag path-traversal (`v1.0.0/../../evil`).
+    const movingRun = Bun.spawnSync(["sh", scriptPath], {
+      env: { ...process.env, AVIOOS_VERSION: "stable", AVIOOS_INSTALL_DIR: join(tmpRoot, "mv-bin") },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(movingRun.exitCode).not.toBe(0);
+    expect(movingRun.stderr.toString()).toContain("refusing unpinned release tag");
+
+    const traversalRun = Bun.spawnSync(["sh", scriptPath], {
+      env: { ...process.env, AVIOOS_VERSION: "v1.0.0/../../evil", AVIOOS_INSTALL_DIR: join(tmpRoot, "tr-bin") },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(traversalRun.exitCode).not.toBe(0);
+    expect(traversalRun.stderr.toString()).toContain("refusing unpinned release tag");
+
+    // 4. End-to-end install over local HTTPS server (verified with CURL_CA_BUNDLE) + bad-SHA refusal.
+    const fixturesDir = join(repoRoot, "src/server/fixtures");
+    const certPath = join(fixturesDir, "localhost.cert.pem");
+    const keyPath = join(fixturesDir, "localhost.key.pem");
+    const { dir: relDir } = makeArtifactDir("inst-v1", "installed-ok");
+    const rk = generateTestKeyPair();
+    const fk = generateTestKeyPair();
+    const built = buildReleaseMetadata({
+      dir: relDir,
+      version: "1.0.0",
+      channel: "stable",
+      baseUrl: "https://localhost:443/dl",
+      changes: "test",
+      releasePrivateKey: rk.privateHex,
+      freshnessPrivateKey: fk.privateHex,
+    });
+    writeFileSync(join(relDir, "SHA256SUMS"), built.sha256sums);
+
+    let corruptSums = false;
+    const srv = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      tls: { cert: Bun.file(certPath), key: Bun.file(keyPath) },
+      fetch(req) {
+        const name = new URL(req.url).pathname.replace(/^\/+/, "");
+        if (name === "SHA256SUMS" && corruptSums) {
+          return new Response(`${"0".repeat(64)}  avioos-darwin-arm64.gz\n${"0".repeat(64)}  avioos-darwin-x64.gz\n${"0".repeat(64)}  avioos-linux-x64.gz\n${"0".repeat(64)}  avioos-linux-arm64.gz\n${"0".repeat(64)}  avioos-linux-x64-musl.gz\n${"0".repeat(64)}  avioos-linux-arm64-musl.gz\n`);
+        }
+        const f = join(relDir, name);
+        if (!existsSync(f)) return new Response("not found", { status: 404 });
+        return new Response(Bun.file(f));
+      },
+    });
+    try {
+      const runAsync = async (cmd: string[], env: Record<string, string | undefined>) => {
+        const proc = Bun.spawn(cmd, { env, stdout: "pipe", stderr: "pipe" });
+        const [stdout, stderr, exitCode] = await Promise.all([
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+          proc.exited,
+        ]);
+        return { exitCode, stdout, stderr };
+      };
+      const installBin = join(tmpRoot, "clean-bin");
+      const okRun = await runAsync(["sh", scriptPath], {
+        ...process.env,
+        AVIOOS_INSTALL_DIR: installBin,
+        AVIOOS_DOWNLOAD_BASE: `https://127.0.0.1:${srv.port}`,
+        CURL_CA_BUNDLE: certPath,
+        PATH: "/usr/bin:/bin:/usr/sbin",
+      });
+      expect(okRun.exitCode).toBe(0);
+      expect(existsSync(join(installBin, "avioos"))).toBe(true);
+      expect(okRun.stdout).toContain("avioos start");
+      expect(okRun.stdout).toContain("export PATH=");
+      const execOut = Bun.spawnSync([join(installBin, "avioos")], { stdout: "pipe", stderr: "pipe" });
+      expect(execOut.stdout.toString()).toContain("installed-ok");
+
+      // Bad checksum refused without overwriting installed binary.
+      corruptSums = true;
+      const badBin = join(tmpRoot, "bad-sha-bin");
+      const badRun = await runAsync(["sh", scriptPath], {
+        ...process.env,
+        AVIOOS_INSTALL_DIR: badBin,
+        AVIOOS_DOWNLOAD_BASE: `https://127.0.0.1:${srv.port}`,
+        CURL_CA_BUNDLE: certPath,
+      });
+      expect(badRun.exitCode).not.toBe(0);
+      expect(badRun.stderr).toContain("SHA-256 mismatch");
+      expect(existsSync(join(badBin, "avioos"))).toBe(false);
+    } finally {
+      srv.stop(true);
+    }
+  });
+
+  test("DI6 DI11 DI12 Homebrew formula, Dockerfile, entitlements, and workflow secret boundaries match contract", () => {
+    const rk = generateTestKeyPair();
+    const fk = generateTestKeyPair();
+    const { dir } = makeArtifactDir("brew-v1");
+    const built = buildReleaseMetadata({
+      dir,
+      version: "1.2.3",
+      channel: "stable",
+      baseUrl: "https://github.com/fnetai/atom/releases/download/v1.2.3",
+      changes: "test",
+      releasePrivateKey: rk.privateHex,
+      freshnessPrivateKey: fk.privateHex,
+    });
+    const formula = renderHomebrewFormula(built.manifest);
+    expect(formula).toContain('version "1.2.3"');
+    expect(formula).toContain(built.manifest.files["darwin-arm64"]!.sha256);
+    expect(formula).toContain(built.manifest.files["linux-x64"]!.sha256);
+    expect(formula).toContain('bin.install binary => "avioos"');
+    expect(formula).toContain("avioos start");
+    expect(formula).not.toContain("service do"); // DI11: never starts a service automatically.
+    // Reject Ruby string injection in manifest URLs.
+    expect(() =>
+      renderHomebrewFormula({
+        ...built.manifest,
+        files: {
+          ...built.manifest.files,
+          "darwin-arm64": { ...built.manifest.files["darwin-arm64"]!, url: 'https://example.com/#{system("id")}' },
+        },
+      }),
+    ).toThrow();
+
+    // DI6 entitlements: ONLY com.apple.security.cs.allow-jit.
+    const entitlements = readFileSync(join(repoRoot, "scripts/release/entitlements.plist"), "utf8");
+    expect(entitlements).toContain("com.apple.security.cs.allow-jit");
+    expect(entitlements.match(/<key>/g)?.length).toBe(1);
+
+    // DI12 Dockerfile: distroless nonroot, uid 65532, SH4 splitting flags, AVIOOS_UPDATES=no, AVIOOS_KEY_IN_ENVIRONMENT=no, no listen/plain_http/origin defaults.
+    const dockerfile = readFileSync(join(repoRoot, "Dockerfile"), "utf8");
+    expect(dockerfile).toContain("FROM --platform=$BUILDPLATFORM");
+    expect(dockerfile).toContain("--splitting --minify-whitespace --minify-syntax --public-path /");
+    expect(dockerfile).toContain("gcr.io/distroless/base-debian12:nonroot");
+    expect(dockerfile).toContain("USER nonroot:nonroot");
+    expect(dockerfile).toContain("AVIOOS_UPDATES=no");
+    expect(dockerfile).toContain("AVIOOS_KEY_IN_ENVIRONMENT=no");
+    expect(dockerfile).not.toContain("AVIOOS_LISTEN=");
+    expect(dockerfile).not.toContain("AVIOOS_PLAIN_HTTP=");
+    expect(dockerfile).not.toContain("AVIOOS_ORIGIN=");
+
+    // DI6 workflow secret boundaries:
+    const stripYamlComments = (s: string) => s.split("\n").filter(line => !/^\s*#/.test(line)).join("\n");
+
+    const testWf = stripYamlComments(readFileSync(join(repoRoot, ".github/workflows/test.yml"), "utf8"));
+    expect(testWf).not.toContain("SIGNING_KEY");
+    expect(testWf).not.toContain("APPLE_");
+
+    const devWf = stripYamlComments(readFileSync(join(repoRoot, ".github/workflows/dev-release.yml"), "utf8"));
+    expect(devWf).toContain("environment: dev-release");
+    expect(devWf).toContain("--splitting --minify-whitespace --minify-syntax --public-path /");
+    expect(devWf).toContain("apk add --no-cache libgcc libstdc++");
+    expect(devWf).toContain("secrets.AVIOOS_DEV_SIGNING_KEY");
+    expect(devWf).not.toContain("AVIOOS_RELEASE_SIGNING_KEY");
+    expect(devWf).not.toContain("APPLE_DEVELOPER_ID");
+
+    const freshWf = stripYamlComments(readFileSync(join(repoRoot, ".github/workflows/refresh-freshness.yml"), "utf8"));
+    expect(freshWf).toContain("environment: freshness");
+    expect(freshWf).toContain("secrets.AVIOOS_FRESHNESS_SIGNING_KEY");
+    expect(freshWf).not.toContain("AVIOOS_RELEASE_SIGNING_KEY");
+    expect(freshWf).not.toContain("AVIOOS_DEV_SIGNING_KEY");
+    expect(freshWf).not.toContain("APPLE_DEVELOPER_ID");
+
+    const relWf = stripYamlComments(readFileSync(join(repoRoot, ".github/workflows/release.yml"), "utf8"));
+    expect(relWf).toContain('tags:\n      - "v*"');
+    expect(relWf).not.toContain("pull_request");
+    expect(relWf).toContain("environment: release");
+    expect(relWf).toContain("--splitting --minify-whitespace --minify-syntax --public-path /");
+    expect(relWf).toContain("apk add --no-cache libgcc libstdc++");
+    expect(relWf).toContain("com.avioos.avioos");
+    expect(relWf).toContain("scripts/release/entitlements.plist");
+    expect(relWf).toContain('NOTARY_STATUS}" != "Accepted"');
+    expect(relWf).toContain("--latest=false");
+    expect(relWf).toContain("cosign sign");
+  });
+});

@@ -11,10 +11,11 @@ import { readDailyLogs } from "../server/logs";
 import { clientFor, probeProfileHealth, seg, throwApiError, type ProfileClient } from "./client";
 import { asCliError, CliError, EXIT_FAIL, EXIT_OK, EXIT_STOPPED, EXIT_USAGE } from "./errors";
 import { createUserToken, listUserTokens, loginProfile, revokeUserToken } from "./login";
-import { DEFAULT_PROFILE, profilesDir, type EnvMap } from "./paths";
+import { DEFAULT_PROFILE, channelFilePath, dataDir, profilesDir, type EnvMap } from "./paths";
 import {
   addRemoteProfile,
   createLocalProfile,
+  ensurePrivateDir,
   listProfiles,
   loadProfile,
   readOwnerOnlyFile,
@@ -22,11 +23,13 @@ import {
   removeDirNoFollow,
   removeLocalProfileKey,
   resolveProfile,
+  writePrivateFile,
   type LocalProfile,
   type Profile,
   type ProfileEnv,
 } from "./profiles";
 import { readVaultSecretValue, systemPromptIO, type PromptIO } from "./prompt";
+import { validateChannelSwitch } from "./release";
 import {
   defaultCommandRunner,
   openInBrowser,
@@ -172,6 +175,7 @@ Commands:
   get <id or path>             Read an atom
   search <q>                   Search atoms by name and text
   vault set <name>             Write a vault secret (no echo at TTY, or stdin <= 32 KiB)
+  channel [stable|beta]        Show or switch the release channel (never to/from dev)
   --version                    Show version, channel, and commit
 `;
 
@@ -662,6 +666,30 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
       // DI8: never print, log, or return the secret value anywhere (including --json).
       const out = { profile: profile.name, done: true as const, name: saved.name ?? secretName, version: saved.version };
       return json ? jsonOut(out) : ok(`Saved secret ${out.name} (version ${out.version}).\n`);
+    }
+
+    // `avioos channel [stable|beta]` — DI1, DI9: switch installation channel (refusing dev as `release.channel`).
+    if (cmd === "channel") {
+      if (rest.length > 1) {
+        throw new CliError("input.invalid", "usage: avioos channel [stable|beta]", { exitCode: EXIT_USAGE });
+      }
+      const chPath = channelFilePath(env, platform);
+      const currentStored = ver.channel === "dev" ? null : readOwnerOnlyFile(chPath, "channel file")?.trim() ?? null;
+      const effectiveCurrent =
+        ver.channel === "dev"
+          ? "dev"
+          : currentStored === "stable" || currentStored === "beta"
+            ? currentStored
+            : ver.channel;
+      if (rest.length === 0) {
+        const out = { done: true as const, channel: effectiveCurrent };
+        return json ? jsonOut(out) : ok(`${effectiveCurrent}\n`);
+      }
+      const nextChannel = validateChannelSwitch(ver.channel, rest[0]!);
+      ensurePrivateDir(dataDir(env, platform));
+      writePrivateFile(chPath, `${nextChannel}\n`);
+      const out = { done: true as const, channel: nextChannel };
+      return json ? jsonOut(out) : ok(`Switched installation channel to ${nextChannel}.\n`);
     }
 
     throw new CliError("input.invalid", `unknown command ${JSON.stringify(cmd)}`, { exitCode: EXIT_USAGE });

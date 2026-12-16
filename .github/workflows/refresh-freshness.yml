@@ -1,0 +1,85 @@
+name: refresh-freshness
+
+# DI6: re-signs `fresh.json` + `fresh.json.sig` for each active channel (`stable`, `beta`, `dev`)
+# well before the 7-day expiry window.
+#
+# Security boundary (DI6):
+# - Runs inside the `freshness` environment (restricted to `main`), using ONLY the freshness key.
+# - Never accesses release keys, dev keys, or Apple Developer ID credentials.
+# - Alerts via a GitHub issue if re-signing fails. Note: GitHub disables scheduled workflows on
+#   public repositories after 60 days without activity; re-enable the schedule if quiet.
+on:
+  schedule:
+    - cron: "0 4 */2 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: refresh-freshness
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    environment: freshness
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - name: Re-sign fresh.json for active channels
+        id: resign
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AVIOOS_FRESHNESS_SIGNING_KEY: ${{ secrets.AVIOOS_FRESHNESS_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${AVIOOS_FRESHNESS_SIGNING_KEY:-}" ]; then
+            echo "Missing required secret: AVIOOS_FRESHNESS_SIGNING_KEY" >&2
+            exit 1
+          fi
+          mkdir -p fresh-work
+          for channel in stable beta dev; do
+            if ! gh release view "${channel}" >/dev/null 2>&1; then
+              echo "Channel release '${channel}' does not exist yet; skipping."
+              continue
+            fi
+            rm -rf "fresh-work/${channel}"
+            mkdir -p "fresh-work/${channel}"
+            gh release download "${channel}" -p release.json -D "fresh-work/${channel}"
+            # Validate downloaded release.json size, JSON structure, and channel before re-signing freshness.
+            bun -e '
+              import { readFileSync } from "node:fs";
+              const bytes = readFileSync(process.argv[1]);
+              if (bytes.byteLength === 0 || bytes.byteLength > 65536) throw new Error("release.json size out of bounds");
+              const parsed = JSON.parse(bytes.toString("utf8"));
+              if (parsed.channel !== process.argv[2]) throw new Error(`channel mismatch: ${parsed.channel} != ${process.argv[2]}`);
+            ' "fresh-work/${channel}/release.json" "${channel}"
+            bun scripts/release/sign-fresh.ts \
+              --release "fresh-work/${channel}/release.json" \
+              --channel "${channel}" \
+              --out-fresh "fresh-work/${channel}/fresh.json" \
+              --out-sig "fresh-work/${channel}/fresh.json.sig"
+            gh release upload "${channel}" --clobber \
+              "fresh-work/${channel}/fresh.json" \
+              "fresh-work/${channel}/fresh.json.sig"
+          done
+      - name: Alert on freshness re-signing failure (DI6)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TITLE="Release freshness re-signing failed"
+          EXISTING="$(gh issue list --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number // empty')"
+          BODY="Workflow run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} failed to re-sign \`fresh.json\`. Installations will show \`release.expired\` if freshness is not renewed within 7 days."
+          if [ -n "${EXISTING}" ]; then
+            gh issue comment "${EXISTING}" --body "${BODY}"
+          else
+            gh issue create --title "${TITLE}" --body "${BODY}"
+          fi

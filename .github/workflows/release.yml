@@ -1,0 +1,381 @@
+name: release
+
+# DI6, DI11, DI12: builds, signs, notarizes, and publishes stable (vMAJOR.MINOR.PATCH) and beta
+# (vMAJOR.MINOR.PATCH-beta.N) releases of avioos.
+#
+# Security boundary (DI6):
+# - Triggered ONLY by a v* tag push, NEVER by pull_request or branch push.
+# - The signing, notarization, publish, and container jobs run inside the protected `release`
+#   environment, which requires manual human approval before accessing signing secrets or
+#   Apple Developer ID credentials.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.parse.outputs.version }}
+      channel: ${{ steps.parse.outputs.channel }}
+      tag: ${{ steps.parse.outputs.tag }}
+      commit: ${{ steps.parse.outputs.commit }}
+    steps:
+      - id: parse
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          if [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            CHANNEL="stable"
+          elif [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]; then
+            CHANNEL="beta"
+          else
+            echo "Invalid release tag '${TAG}'. Expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-beta.N." >&2
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
+          echo "commit=${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: meta
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: linux-x64
+            bun_target: bun-linux-x64
+            os: ubuntu-latest
+            musl: false
+          - target: linux-x64-musl
+            bun_target: bun-linux-x64-musl
+            os: ubuntu-latest
+            musl: true
+            alpine_platform: linux/amd64
+          - target: linux-arm64
+            bun_target: bun-linux-arm64
+            os: ubuntu-24.04-arm
+            musl: false
+          - target: linux-arm64-musl
+            bun_target: bun-linux-arm64-musl
+            os: ubuntu-24.04-arm
+            musl: true
+            alpine_platform: linux/arm64
+          - target: darwin-arm64
+            bun_target: bun-darwin-arm64
+            os: macos-latest
+            musl: false
+          - target: darwin-x64
+            bun_target: bun-darwin-x64
+            os: macos-15-intel
+            musl: false
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - name: Compile avioos (${{ matrix.target }})
+        env:
+          TARGET: ${{ matrix.target }}
+          BUN_TARGET: ${{ matrix.bun_target }}
+          AVIOOS_VERSION: ${{ needs.meta.outputs.version }}
+          AVIOOS_CHANNEL: ${{ needs.meta.outputs.channel }}
+          AVIOOS_COMMIT: ${{ needs.meta.outputs.commit }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          bun build --compile --target="${BUN_TARGET}" \
+            --splitting --minify-whitespace --minify-syntax --public-path / \
+            --no-compile-autoload-dotenv \
+            --no-compile-autoload-bunfig \
+            --no-compile-autoload-tsconfig \
+            --no-compile-autoload-package-json \
+            --define "__AVIOOS_VERSION__=\"${AVIOOS_VERSION}\"" \
+            --define "__AVIOOS_CHANNEL__=\"${AVIOOS_CHANNEL}\"" \
+            --define "__AVIOOS_COMMIT__=\"${AVIOOS_COMMIT}\"" \
+            src/cli/main.ts --outfile "dist/avioos-${TARGET}"
+          chmod 0755 "dist/avioos-${TARGET}"
+      - name: Smoke-test native binary
+        if: ${{ !matrix.musl }}
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          "./dist/avioos-${TARGET}" --version --json
+      - name: Smoke-test musl binary in Alpine container
+        if: ${{ matrix.musl }}
+        env:
+          TARGET: ${{ matrix.target }}
+          ALPINE_PLATFORM: ${{ matrix.alpine_platform }}
+        run: |
+          set -euo pipefail
+          docker run --rm --platform "${ALPINE_PLATFORM}" \
+            -v "${PWD}/dist:/dist:ro" \
+            alpine:3.21 sh -eu -c 'apk add --no-cache libgcc libstdc++ >/dev/null && "/dist/avioos-$1" --version --json' -- "${TARGET}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.target }}
+          path: dist/avioos-${{ matrix.target }}
+          retention-days: 1
+
+  sign-macos:
+    needs: [meta, build]
+    environment: release
+    runs-on: macos-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        target: [darwin-arm64, darwin-x64]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin-${{ matrix.target }}
+          path: dist
+      - name: Sign with Developer ID and notarize (DI6)
+        env:
+          TARGET: ${{ matrix.target }}
+          APPLE_DEVELOPER_ID_CERT_P12: ${{ secrets.APPLE_DEVELOPER_ID_CERT_P12 }}
+          APPLE_DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
+          APPLE_DEVELOPER_ID_IDENTITY: ${{ secrets.APPLE_DEVELOPER_ID_IDENTITY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_NOTARY_PRIVATE_KEY: ${{ secrets.APPLE_NOTARY_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          for var in APPLE_DEVELOPER_ID_CERT_P12 APPLE_DEVELOPER_ID_CERT_PASSWORD APPLE_DEVELOPER_ID_IDENTITY APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID APPLE_NOTARY_PRIVATE_KEY; do
+            if [ -z "${!var:-}" ]; then
+              echo "Missing required release secret: ${var}" >&2
+              exit 1
+            fi
+          done
+
+          BIN="dist/avioos-${TARGET}"
+          chmod 0755 "${BIN}"
+
+          KEYCHAIN="${RUNNER_TEMP}/release-signing.keychain-db"
+          KC_PASS="$(openssl rand -hex 24)"
+          CERT_FILE="${RUNNER_TEMP}/dev-id.p12"
+          NOTARY_KEY="${RUNNER_TEMP}/notary-key.p8"
+          ZIP="${RUNNER_TEMP}/avioos-${TARGET}.zip"
+          trap 'security delete-keychain "${KEYCHAIN}" 2>/dev/null || true; rm -f "${KEYCHAIN}" "${CERT_FILE}" "${NOTARY_KEY}" "${ZIP}"' EXIT
+
+          printf '%s' "${APPLE_DEVELOPER_ID_CERT_P12}" | base64 --decode > "${CERT_FILE}"
+          printf '%s' "${APPLE_NOTARY_PRIVATE_KEY}" > "${NOTARY_KEY}"
+
+          security create-keychain -p "${KC_PASS}" "${KEYCHAIN}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN}"
+          security unlock-keychain -p "${KC_PASS}" "${KEYCHAIN}"
+          security import "${CERT_FILE}" -P "${APPLE_DEVELOPER_ID_CERT_PASSWORD}" -T /usr/bin/codesign -t cert -f pkcs12 -k "${KEYCHAIN}"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -k "${KC_PASS}" "${KEYCHAIN}"
+          security list-keychains -d user -s "${KEYCHAIN}"
+
+          # DI6: Hardened Runtime, secure timestamp, identifier com.avioos.avioos, allow-jit entitlement ONLY.
+          codesign --force --sign "${APPLE_DEVELOPER_ID_IDENTITY}" \
+            --keychain "${KEYCHAIN}" \
+            --options runtime \
+            --timestamp \
+            --identifier com.avioos.avioos \
+            --entitlements scripts/release/entitlements.plist \
+            "${BIN}"
+          codesign --verify --strict --verbose=2 "${BIN}"
+
+          # Notarize bare executable inside a temporary zip (bare Mach-O binaries cannot be stapled).
+          # Verify `.status == "Accepted"` explicitly since notarytool exits 0 even on `Invalid`.
+          ditto -c -k --keepParent "${BIN}" "${ZIP}"
+          NOTARY_OUT="$(xcrun notarytool submit "${ZIP}" \
+            --key "${NOTARY_KEY}" \
+            --key-id "${APPLE_NOTARY_KEY_ID}" \
+            --issuer "${APPLE_NOTARY_ISSUER_ID}" \
+            --output-format json \
+            --wait)"
+          NOTARY_STATUS="$(printf '%s' "${NOTARY_OUT}" | jq -r '.status // empty')"
+          NOTARY_ID="$(printf '%s' "${NOTARY_OUT}" | jq -r '.id // empty')"
+          if [ "${NOTARY_STATUS}" != "Accepted" ]; then
+            echo "Notarization failed with status '${NOTARY_STATUS}' (id: ${NOTARY_ID})" >&2
+            if [ -n "${NOTARY_ID}" ]; then
+              xcrun notarytool log "${NOTARY_ID}" \
+                --key "${NOTARY_KEY}" \
+                --key-id "${APPLE_NOTARY_KEY_ID}" \
+                --issuer "${APPLE_NOTARY_ISSUER_ID}" || true
+            fi
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-${{ matrix.target }}
+          path: dist/avioos-${{ matrix.target }}
+          retention-days: 1
+
+  publish:
+    needs: [meta, build, sign-macos]
+    environment: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - name: Download all 6 targets
+        run: mkdir -p release-in release-out
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-darwin-arm64
+          path: release-in
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-darwin-x64
+          path: release-in
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin-linux-x64
+          path: release-in
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin-linux-arm64
+          path: release-in
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin-linux-x64-musl
+          path: release-in
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin-linux-arm64-musl
+          path: release-in
+      - name: Gzip binaries and sign release.json + fresh.json (DI6, DI7, DI14)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          CHANNEL: ${{ needs.meta.outputs.channel }}
+          AVIOOS_RELEASE_SIGNING_KEY: ${{ secrets.AVIOOS_RELEASE_SIGNING_KEY }}
+          AVIOOS_FRESHNESS_SIGNING_KEY: ${{ secrets.AVIOOS_FRESHNESS_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          for target in darwin-arm64 darwin-x64 linux-x64 linux-arm64 linux-x64-musl linux-arm64-musl; do
+            gzip -9 -n -c "release-in/avioos-${target}" > "release-out/avioos-${target}.gz"
+          done
+          cp install.sh release-out/install.sh
+
+          # Read annotated tag message as release changes text when available, falling back to version title.
+          CHANGES_FILE="${RUNNER_TEMP}/changes.txt"
+          TAG_MSG="$(git for-each-ref --format='%(contents)' "refs/tags/${TAG}" | sed '/^[[:space:]]*$/d' || true)"
+          if [ -n "${TAG_MSG}" ]; then
+            printf '%s\n' "${TAG_MSG}" > "${CHANGES_FILE}"
+          else
+            printf 'avioos %s\n' "${VERSION}" > "${CHANGES_FILE}"
+          fi
+
+          # Fetch previous channel manifest (if any) to enforce DI14's 10% size-growth bound.
+          PREV_ARGS=()
+          if gh release download "${CHANNEL}" -p release.json -D "${RUNNER_TEMP}/prev" 2>/dev/null; then
+            PREV_ARGS=(--previous-manifest "${RUNNER_TEMP}/prev/release.json")
+          fi
+
+          ROT_ARGS=()
+          if [ -f scripts/release/rotations.json ]; then
+            ROT_ARGS=(--rotations-file scripts/release/rotations.json)
+          fi
+
+          BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          bun scripts/release/build-release.ts \
+            --dir release-out \
+            --version "${VERSION}" \
+            --channel "${CHANNEL}" \
+            --base-url "${BASE_URL}" \
+            --changes-file "${CHANGES_FILE}" \
+            "${PREV_ARGS[@]}" \
+            "${ROT_ARGS[@]}"
+
+          if [ "${CHANNEL}" = "stable" ]; then
+            bun scripts/release/render-homebrew.ts \
+              --manifest release-out/release.json \
+              --out release-out/avioos.rb
+          fi
+      - name: Publish versioned GitHub Release and update channel pointer
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          CHANNEL: ${{ needs.meta.outputs.channel }}
+        run: |
+          set -euo pipefail
+          TAG_FLAGS=()
+          PTR_FLAGS=(--latest=false)
+          if [ "${CHANNEL}" = "beta" ]; then
+            TAG_FLAGS+=(--prerelease --latest=false)
+            PTR_FLAGS+=(--prerelease)
+          else
+            TAG_FLAGS+=(--latest)
+          fi
+
+          gh release create "${TAG}" release-out/* \
+            --title "avioos ${VERSION}" \
+            --generate-notes \
+            "${TAG_FLAGS[@]}"
+
+          # Update the channel's stable pointer release (`.../releases/download/<channel>/release.json`),
+          # explicitly keeping `--latest=false` so `/releases/latest` always resolves to a pinned `v*` tag (DI11).
+          if ! gh release view "${CHANNEL}" >/dev/null 2>&1; then
+            gh release create "${CHANNEL}" \
+              --title "avioos ${CHANNEL} channel" \
+              --notes "Latest ${CHANNEL} channel metadata pointer." \
+              "${PTR_FLAGS[@]}"
+          fi
+          gh release upload "${CHANNEL}" --clobber \
+            release-out/release.json \
+            release-out/release.json.sig \
+            release-out/fresh.json \
+            release-out/fresh.json.sig
+
+  container:
+    needs: [meta, publish]
+    environment: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - id: bun_ver
+        run: echo "version=$(tr -d '[:space:]' < .bun-version)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@v3
+      - name: Build, push, and sign distroless nonroot image (DI12)
+        id: build_image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/fnetai/avioos:${{ needs.meta.outputs.version }}
+            ghcr.io/fnetai/avioos:${{ needs.meta.outputs.channel }}
+          build-args: |
+            BUN_VERSION=${{ steps.bun_ver.outputs.version }}
+            AVIOOS_VERSION=${{ needs.meta.outputs.version }}
+            AVIOOS_CHANNEL=${{ needs.meta.outputs.channel }}
+            AVIOOS_COMMIT=${{ needs.meta.outputs.commit }}
+      - name: Sign container image digest with cosign (DI12)
+        env:
+          IMAGE_DIGEST: ${{ steps.build_image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          cosign sign --yes "ghcr.io/fnetai/avioos@${IMAGE_DIGEST}"
