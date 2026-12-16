@@ -115,7 +115,9 @@ jobs:
         if: ${{ !matrix.musl }}
         env:
           TARGET: ${{ matrix.target }}
-        run: "./dist/avioos-${TARGET}" --version --json
+        run: |
+          set -euo pipefail
+          "./dist/avioos-${TARGET}" --version --json
       - name: Smoke-test musl binary in Alpine container
         if: ${{ matrix.musl }}
         env:
