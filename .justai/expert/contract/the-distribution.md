@@ -10,12 +10,11 @@ tags:
 
 summary: |
   How avioos (the product; Atom is its engine) is installed, run, updated and removed, on
-  macOS and Linux, on a person's machine and on a server they own (rules DI1 to DI14; Part 1 —
-  DI1 to DI5 and DI8 — built and tested in `src/cli/`, `src/server/keychain.ts`, and
-  `src/server/logs.ts`; Part 2 — DI6, DI7, DI11, DI12 — built and tested with ephemeral test
-  keys in `src/cli/keys.ts`, `src/cli/release.ts`, `scripts/release/`, `install.sh`,
-  `packaging/homebrew/avioos.rb`, `Dockerfile`, and `.github/workflows/` ahead of real signing
-  key setup; Part 3 — DI9, DI10, DI13, DI14 — designed, not built yet). One
+  macOS and Linux, on a person's machine and on a server they own (rules DI1 to DI14, built and
+  tested across Parts 1–3 in `src/cli/`, `src/server/{keychain,logs,updates}.ts`,
+  `src/shell/update-data.tsx`, `scripts/release/`, `scripts/check-idle.ts`, `install.sh`,
+  `packaging/homebrew/avioos.rb`, `Dockerfile`, and `.github/workflows/`; verified with
+  ephemeral test keys ahead of real signing key and Developer ID setup). One
   program, `avioos`: `avioos serve` is an Atom, and every other command manages or speaks to one
   (over a Unix socket for a local profile). Profiles: each a whole Atom of its own, its key kept
   apart from its folder, or a remote one reached by a token. Releases on GitHub: stable and beta
@@ -102,7 +101,7 @@ The same program serves all three.
 | **The way back is kept, and keeps what was revoked revoked.** | The program before is always kept. A store put back to before an update would bring back tokens removed and passwords changed since, so that is done only when asked, after saying so. |
 | **Light, as a measured bound.** | A feature not in use holds no process and, as its looks are made to wait for something to look at, no timer; an idle Atom's processor time is measured against a bound in CI. |
 
-## The rules (DI1 to DI8, DI11, DI12 built with test keys; DI9, DI10, DI13, DI14 designed)
+## The rules (DI1 to DI14, built and tested with test keys ahead of real signing key setup)
 
 | Rule | |
 | --- | --- |
@@ -119,7 +118,7 @@ The same program serves all three.
 | DI11 | **Installed in one line, or by Homebrew.** `install.sh`, from the release of a version (never a moving tag), puts the program for the machine (arm64 on a Mac whose shell runs under Rosetta, `-musl` where the C library is musl) in `~/.local/bin/avioos` after checking its SHA-256 against the release's `SHA256SUMS`: it is as trustworthy as HTTPS to github.com, and every update after it is verified as DI7 says. The script is one function called on its last line, so that a download cut short runs nothing; it fetches with `curl --proto '=https' --tlsv1.2 -fsSL`, makes `~/.local/bin` (0755) when it is not there and writes into no folder that others than its owner can write, edits no file of the shell, and, when `~/.local/bin` is not on the path (it never is on macOS, and on Linux only where the distribution adds it), says the line to add to the shell's profile. The release key's public half and the SHA-256 of each program are also in the repository's README, for a person who checks by hand. `brew install fnetai/tap/avioos` installs through Homebrew. Neither starts a service without being asked: `avioos start` does. |
 | DI12 | **On a server, a container.** `ghcr.io/fnetai/avioos:<version>`, and `:<channel>`, is the Linux program on `gcr.io/distroless/base-debian12` (the C library and its loader, which the program needs; no shell, nothing else), run as distroless's `nonroot` (uid 65532), which owns `/data`, running `avioos serve` with its store and archives in a volume (`/data`) and its settings from the environment (DI2). Its key is a file the runner mounts as a secret (`AVIOOS_KEY_FILE`, for example `/run/secrets/avioos_key`), never in `/data`, and never in the environment: the image sets `AVIOOS_KEY_IN_ENVIRONMENT=no`, under which `AVIOOS_KEY` stops Atom (`settings.invalid`). It sets no `listen`, `plain_http` or origin of its own, so it starts only with settings that A42 and A43 accept. Each image is signed, and named by its digest where the documents show one. It is updated by its tag, its store upgraded at start as any (ST5); the update check (DI9) is off in it (`AVIOOS_UPDATES=no` in the image): what runs it updates it. |
 | DI13 | **Removed cleanly.** `avioos uninstall` stops and removes the service of every local profile and removes the program and `avioos.previous`, keeping every profile's folder and key, and says where they are; `avioos uninstall --remove-data` removes each profile's folder and its key too, following no link and removing nothing outside the data folder and the keys' places (a store or files the settings name elsewhere are named, not removed), only after the person types `remove` (or, with `--json`, with `--yes`). A program Homebrew installed is removed by `brew uninstall`: `avioos uninstall` removes the services and, if asked, the data, and says so. Nothing else of avioos is left on the machine. |
-| DI14 | **Light, as a measured bound.** An Atom that is idle (no request, no run, no trigger due, no run that waits, no watcher) uses less than 0.1 s of processor time in a minute, from 30 seconds after it starts, and starts no process; a feature not in use holds no process, and its looks wait for something to look at instead of running on a timer (F6, RN16, TR, TR15: today they run every one to ten seconds whatever there is). The update check is one request a day for the installation. Each release's `release.json` says each program's size, and a release more than 10% larger than the same program of the release before says why in what changed. |
+| DI14 | **Light, as a measured bound.** An Atom that is idle (no request, no run, no trigger due, no run that waits, no watcher) uses less than 0.1 s of processor time in a minute, from 30 seconds after it starts, and starts no process; a feature not in use holds no process, and its looks wait for something to look at instead of running on a timer (F6, RN16, TR, TR15). The update check is one request a day for the installation. Each release's `release.json` says each program's size, and a release more than 10% larger than the same program of the release before says why in what changed. |
 
 ## Not in this part
 

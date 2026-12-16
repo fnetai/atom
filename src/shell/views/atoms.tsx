@@ -32,6 +32,7 @@ import { said } from "../words";
 import { AtomRow } from "./atom-row";
 import { MovedBanner, MoreSheet, NewFolderSheet } from "./changes";
 import { Inspector, type Inside } from "./inspector";
+import { UpdateSheet, useSystemUpdate } from "../update-data";
 
 /** LV6: paginated lists re-read up to the pages already loaded, capped at 5 pages. */
 const MAX_REFRESH_PAGES = 5;
@@ -439,12 +440,12 @@ function useRowArrows(
             pendingArrowInto = null;
             target.focus({ preventScroll: true });
             target.scrollIntoView({ block: "nearest", inline: "nearest" });
-          } else if (id && id !== "system:vault" && nextCol.querySelector(".waiting") !== null) {
+          } else if (id && !id.startsWith("system:") && nextCol.querySelector(".waiting") !== null) {
             pendingArrowInto = { targetId: id, fromId: id };
           }
           return;
         }
-        if (!isChosen && row.querySelector(".chevron") !== null && id && id !== "system:vault") {
+        if (!isChosen && row.querySelector(".chevron") !== null && id && !id.startsWith("system:")) {
           pendingArrowInto = { targetId: id, fromId: id };
           row.click();
         }
@@ -468,7 +469,19 @@ function useRowArrows(
 function FirstLevel({ chosen, onChoose }: { chosen?: AtomSeen; onChoose: (atom: AtomSeen) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const at = levels.value;
-  const allIds = at === null ? [] : [...(at.mine ? [at.mine.id] : []), ...at.others.map(a => a.id), ...at.system.map(a => a.id), ...(at.vault ? ["system:vault"] : [])];
+  const update = useSystemUpdate(at?.vault === true);
+  const [updateOpen, setUpdateOpen] = useState(false);
+  const hasUpdate = update !== null && update.available !== null;
+  const allIds =
+    at === null
+      ? []
+      : [
+          ...(at.mine ? [at.mine.id] : []),
+          ...at.others.map(a => a.id),
+          ...at.system.map(a => a.id),
+          ...(at.vault ? ["system:vault"] : []),
+          ...(hasUpdate ? ["system:update"] : []),
+        ];
   useListFocus(ref, allIds, focusViewTitle);
   const tabIndexFor = useRowArrows(ref, allIds, chosen?.id ?? null, columns.value, allIds.length > 0, "first-level");
   // UX5, UX20: in columns, its column goes back to where it was scrolled once the first level is there.
@@ -476,7 +489,7 @@ function FirstLevel({ chosen, onChoose }: { chosen?: AtomSeen; onChoose: (atom: 
     if (at !== null) putBackPane(ref.current?.closest<HTMLElement>("[data-pane]") ?? null);
   }, [at !== null]);
   if (at === null) return <Waiting />;
-  if (at.mine === null && at.others.length === 0 && at.system.length === 0 && !at.vault)
+  if (at.mine === null && at.others.length === 0 && at.system.length === 0 && !at.vault && !hasUpdate)
     return (
       <EmptyView title="No atoms yet" sign="atoms">
         Atoms you keep, and atoms shared with you, will be here.
@@ -496,14 +509,27 @@ function FirstLevel({ chosen, onChoose }: { chosen?: AtomSeen; onChoose: (atom: 
     <div class="first-level" ref={ref}>
       {at.mine ? <List label={MY_ATOMS}>{[row(at.mine)]}</List> : null}
       {at.others.length > 0 ? <List label="Other atoms">{at.others.map(row)}</List> : null}
-      {at.system.length > 0 || at.vault ? (
+      {at.system.length > 0 || at.vault || hasUpdate ? (
         <Section id="system-heading" title="System">
           <List labelledby="system-heading">
             {at.system.map(row)}
             {at.vault ? <Row key="system:vault" icon={<VaultIcon />} title="Vault" detail="Secrets for flows" chevron liveId="system:vault" tabIndex={tabIndexFor("system:vault")} onClick={openVault} /> : null}
+            {hasUpdate && update.available ? (
+              <Row
+                key="system:update"
+                icon={<InfoIcon />}
+                title={`avioos ${update.available.version} is out`}
+                detail="Update available"
+                chevron
+                liveId="system:update"
+                tabIndex={tabIndexFor("system:update")}
+                onClick={() => setUpdateOpen(true)}
+              />
+            ) : null}
           </List>
         </Section>
       ) : null}
+      {updateOpen && update?.available ? <UpdateSheet available={update.available} notice={update.notice} onClose={() => setUpdateOpen(false)} /> : null}
     </div>
   );
 }

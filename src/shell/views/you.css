@@ -9,3 +9,17 @@
   font-weight: 600;
   overflow-wrap: anywhere;
 }
+.you-foot {
+  margin-top: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: var(--space-2);
+  color: var(--soft);
+  font-size: var(--text-small);
+}
+.update-changes {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}

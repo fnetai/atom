@@ -48,6 +48,7 @@ import { triggerRoutes } from "./triggers/routes";
 import { openWatch, type WatchHub } from "./watch/hub";
 import { hasVersionSecrets, readSecretForLeg, recordSecretRead } from "./vault/bindings";
 import { vaultRoutes } from "./vault/routes";
+import { openUpdates, updateRoutes, type UpdatesController, type UpdatesOptions } from "./updates";
 import { proven } from "./yours/proof";
 import { AT_ONCE, KEEP_MINUTES, openUnpacked, type Unpacked } from "./gateway/unpacked";
 
@@ -82,6 +83,8 @@ export interface Started extends Serving {
   watch: WatchHub;
   /** SR5: background text-index sweeper for type search-path changes. */
   sweeper: Sweeper;
+  /** DI9: daily installation-wide update checker. */
+  updates: UpdatesController;
 }
 
 /**
@@ -107,6 +110,8 @@ export interface StartOptions extends Omit<ServeOptions, "watch"> {
   seed?: Snapshot;
   /** For tests: injectable keychain backend so tests never touch the host's login keychain (DI3). */
   keychain?: KeychainStore;
+  /** For tests: injectable update check/apply options (DI9, DI10). */
+  updates?: UpdatesOptions;
 }
 
 /** TR10: the longest a firing may take on any Atom of the store: unpacking and loading its file, and the longest run the settings let (F6, F10, F14). */
@@ -117,6 +122,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
   if (settings.socket !== null) await prepareSocket(settings.socket);
   // SC12: the secret folders are kept out of the index of names: no search answers them, nor spends anything on them.
   const kernel = Kernel.open(settings.store, { unindexed: SECRET_FOLDERS, ...(options.changesKept === undefined ? {} : { plan: { ...PLAN, kept: options.changesKept } }) });
+  let cleanup: Array<() => void> = [];
   try {
     // ST6: a store of an earlier format was brought to this one, and a copy of it as it was lies beside it: Atom says where.
     if (kernel.copy !== null) log.info(`the store was brought to format ${FORMAT}; as it was before, it is in ${kernel.copy}: keep it as carefully as the store, and remove it when nobody will go back to it`);
@@ -171,12 +177,40 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       secret: (entry, version, name, runId, leg) => readSecretForLeg(kernel, key.key, entry, version, name, runId, leg, clock()),
       recordRead: task => recordSecretRead(kernel, task),
     });
-    const looking = setInterval(() => flows.look(), options.flows?.lookMs ?? LOOK_MS);
-    looking.unref();
+    // F6, DI14: hold the flow-pool look timer ONLY while at least one flow process or cooldown is active.
+    const flowLookMs = options.flows?.lookMs ?? LOOK_MS;
+    let flowTimer: ReturnType<typeof setInterval> | null = null;
+    const syncFlowTimer = () => {
+      const snap = flows.snapshot();
+      const needed = snap.processes.length > 0 || snap.held.length > 0;
+      if (needed && flowTimer === null) {
+        flowTimer = setInterval(() => {
+          flows.look();
+          syncFlowTimer();
+        }, flowLookMs);
+        flowTimer.unref();
+      } else if (!needed && flowTimer !== null) {
+        clearInterval(flowTimer);
+        flowTimer = null;
+      }
+    };
+    const stopFlowLifecycle = flows.onLifecycle(syncFlowTimer);
+    cleanup.push(() => {
+      stopFlowLifecycle();
+      if (flowTimer !== null) {
+        clearInterval(flowTimer);
+        flowTimer = null;
+      }
+    });
+    // DI9: daily installation-wide update check (no timer when updates are off or keys unconfigured).
+    const updates = openUpdates(settings, log, options.updates);
+    cleanup.push(() => updates.stop());
     // RN16, AS4: the runs that wait: made when a first leg waits, and looked after from when Atom has started, with their own change-record cursor (`sync()`).
     const runs = openRuns({ kernel, flows, log, now: clock, most: settings.runs, days: settings.runDays, longest: LONGEST_FIRING_MS, lookMs: options.fires?.lookMs });
+    cleanup.push(() => runs.stop());
     // GW2: the names the gateway may answer, and never one of Atom's own.
     const gateway: Gateway = { names: namesOf(settings.gatewayHosts, ownNames(settings)) };
+    const passiveAsking = options.askedBy ?? ((req: Request) => askerOf(gate, req, true));
     const routes = merged(
       atomRoutes(kernel, asking),
       changeRoutes(kernel, asking, gateway, (req, asker) => guarded(gate, req, asker)),
@@ -191,6 +225,16 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       activityRoutes({ kernel, key: key.key, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), runs, flows, now: clock, longest: LONGEST_FIRING_MS }),
       flowRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
       vaultRoutes({ kernel, key: key.key, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), proof: (req, user, body) => proven(gate, req, user, body) }),
+      updateRoutes({
+        kernel,
+        settings,
+        updates,
+        askerOf: asking,
+        passiveAskerOf: passiveAsking,
+        guard: (req, asker) => guarded(gate, req, asker),
+        proof: (req, user, body) => proven(gate, req, user, body),
+        options: options.updates,
+      }),
       appRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
       searchRoutes(kernel, asking, (req, asker) => guarded(gate, req, asker), options.flows?.now),
       options.routes ?? {},
@@ -231,7 +275,9 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       setupCodeFor(gate, settings.store, log, options.terminal ?? Boolean(process.stdout.isTTY), settings.recover);
     } catch (error) {
       await serving.stop();
-      clearInterval(looking);
+      stopFlowLifecycle();
+      if (flowTimer !== null) clearInterval(flowTimer);
+      updates.stop();
       runs.stop();
       throw error;
     }
@@ -255,20 +301,33 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       runs,
       watch,
       sweeper,
+      updates,
       async stop() {
-        // TR13, RN18, SR5: stop background workers before closing the store.
+        // TR13, RN18, SR5, DI9: stop background workers before closing the store.
+        updates.stop();
         sweeper.stop();
         fires.stop();
         following.stop();
         runs.stop();
         await serving.stop();
         // F6: when Atom stops, every process is ended.
-        clearInterval(looking);
+        stopFlowLifecycle();
+        if (flowTimer !== null) {
+          clearInterval(flowTimer);
+          flowTimer = null;
+        }
         await flows.stop();
         kernel.close();
       },
     };
   } catch (error) {
+    for (const fn of cleanup.reverse()) {
+      try {
+        fn();
+      } catch {
+        // Ignore cleanup failure on startup error.
+      }
+    }
     kernel.close();
     throw error;
   }

@@ -10,6 +10,7 @@ import type { KeychainStore } from "../server/keychain";
 import { readDailyLogs } from "../server/logs";
 import { clientFor, probeProfileHealth, seg, throwApiError, type ProfileClient } from "./client";
 import { asCliError, CliError, EXIT_FAIL, EXIT_OK, EXIT_STOPPED, EXIT_USAGE } from "./errors";
+import type { TrustRoots } from "./keys";
 import { createUserToken, listUserTokens, loginProfile, revokeUserToken } from "./login";
 import { DEFAULT_PROFILE, channelFilePath, dataDir, profilesDir, type EnvMap } from "./paths";
 import {
@@ -29,7 +30,7 @@ import {
   type ProfileEnv,
 } from "./profiles";
 import { readVaultSecretValue, systemPromptIO, type PromptIO } from "./prompt";
-import { validateChannelSwitch } from "./release";
+import { validateChannelSwitch, type ReleaseTarget } from "./release";
 import {
   defaultCommandRunner,
   openInBrowser,
@@ -39,11 +40,17 @@ import {
   type CommandRunner,
   type ServiceContext,
 } from "./service";
+import { performUninstall } from "./uninstall";
+import { FORMAT } from "../kernel/store";
+import { findLatestStoreCopy, performRollback, performUpdate, precheckRollback, probePreviousFormat } from "./update";
+import { readFeedUrl, readUpdatesEnabled, writeFeedUrl, writeUpdatesEnabled } from "./updates";
 import { versionInfo, type ReleaseChannel, type VersionInfo } from "./version";
 
 export interface DispatchContext {
   env?: EnvMap;
   platform?: NodeJS.Platform;
+  arch?: string;
+  target?: ReleaseTarget;
   execPath?: string;
   uid?: number;
   user?: string;
@@ -54,6 +61,15 @@ export interface DispatchContext {
   isPortFree?: (port: number) => Promise<boolean>;
   /** Injected handler for `avioos serve` in tests; defaults to running the real server. */
   serve?: (env: EnvMap) => Promise<number>;
+  /** Optional overrides for update/rollback/uninstall tests (DI9, DI10, DI13). */
+  roots?: TrustRoots;
+  ca?: string;
+  now?: () => Date;
+  fetchBytes?: (url: string, maxBytes: number) => Promise<Uint8Array>;
+  isHomebrew?: boolean;
+  isManaged?: boolean;
+  probeVersion?: (binPath: string) => string;
+  previousMaxFormat?: number;
 }
 
 export interface DispatchResult {
@@ -69,7 +85,7 @@ interface ParsedArgs {
   profile?: string;
 }
 
-const BOOLEAN_FLAGS = new Set(["json", "help", "h", "version", "V", "remove-data", "yes"]);
+const BOOLEAN_FLAGS = new Set(["json", "help", "h", "version", "V", "remove-data", "yes", "store"]);
 const VALUE_FLAGS = new Set([
   "profile",
   "token-file",
@@ -176,6 +192,11 @@ Commands:
   search <q>                   Search atoms by name and text
   vault set <name>             Write a vault secret (no echo at TTY, or stdin <= 32 KiB)
   channel [stable|beta]        Show or switch the release channel (never to/from dev)
+  updates [on|off]             Show or toggle daily update checks for this installation
+  feed [<url>|default]         Show or set the HTTPS release feed URL
+  update                       Download, verify, and apply the latest release
+  rollback [--store]           Roll back to avioos.previous (with --store to restore pre-upgrade copies)
+  uninstall [--remove-data]    Remove services and program (--remove-data removes folders and keys)
   --version                    Show version, channel, and commit
 `;
 
@@ -274,6 +295,11 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
 
   const profileEnv: ProfileEnv = { env, platform, channel, keychain: ctx.keychain, isPortFree: ctx.isPortFree };
   const serviceCtx: ServiceContext = { env, platform, execPath, uid, user, runner };
+
+  // Internal store-format probe used by `avioos rollback` to query `avioos.previous`.
+  if (argv.length === 1 && argv[0] === "--store-format") {
+    return ok(`${FORMAT}\n`);
+  }
 
   // Detect `--json` early even if argument parsing fails, so failures respect `--json` on stderr.
   const wantsJsonEarly = argv.includes("--json");
@@ -690,6 +716,154 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
       writePrivateFile(chPath, `${nextChannel}\n`);
       const out = { done: true as const, channel: nextChannel };
       return json ? jsonOut(out) : ok(`Switched installation channel to ${nextChannel}.\n`);
+    }
+
+    // `avioos updates [on|off]` — DI9: installation-wide daily update check toggle (never edits AVIOOS_UPDATES).
+    if (cmd === "updates") {
+      if (rest.length > 1) throw new CliError("input.invalid", "usage: avioos updates [on|off]", { exitCode: EXIT_USAGE });
+      if (rest.length === 0) {
+        const enabled = readUpdatesEnabled(env, platform);
+        const out = { done: true as const, updates: enabled ? ("on" as const) : ("off" as const) };
+        return json ? jsonOut(out) : ok(`${out.updates}\n`);
+      }
+      const mode = rest[0]!.toLowerCase();
+      if (mode !== "on" && mode !== "off") {
+        throw new CliError("input.invalid", "usage: avioos updates [on|off]", { exitCode: EXIT_USAGE });
+      }
+      writeUpdatesEnabled(env, platform, mode === "on");
+      const out = { done: true as const, updates: mode as "on" | "off" };
+      return json ? jsonOut(out) : ok(`Update checks turned ${mode}.\n`);
+    }
+
+    // `avioos feed [<url>|default]` — DI9: installation-wide HTTPS update feed URL.
+    if (cmd === "feed") {
+      if (rest.length > 1) throw new CliError("input.invalid", "usage: avioos feed [<url>|default]", { exitCode: EXIT_USAGE });
+      if (rest.length === 0) {
+        const feed = readFeedUrl(env, platform);
+        const out = { done: true as const, feed };
+        return json ? jsonOut(out) : ok(`${feed}\n`);
+      }
+      const nextFeed = writeFeedUrl(env, platform, rest[0]!);
+      const out = { done: true as const, feed: nextFeed };
+      return json ? jsonOut(out) : ok(`Update feed set to ${nextFeed}.\n`);
+    }
+
+    // `avioos update` — DI1, DI10: verified atomic update + restart of running local profiles.
+    if (cmd === "update") {
+      if (rest.length > 0) throw new CliError("input.invalid", "usage: avioos update", { exitCode: EXIT_USAGE });
+      const outcome = await performUpdate({
+        env,
+        platform,
+        arch: ctx.arch,
+        target: ctx.target,
+        execPath,
+        currentVersion: ver.version,
+        binaryChannel: ver.channel,
+        serviceCtx,
+        profileEnv,
+        roots: ctx.roots,
+        ca: ctx.ca,
+        now: ctx.now,
+        fetchBytes: ctx.fetchBytes,
+        isHomebrew: ctx.isHomebrew,
+        isManaged: ctx.isManaged,
+      });
+      const out = {
+        updated: outcome.updated,
+        from: outcome.from,
+        to: outcome.to,
+        ...(outcome.notice !== undefined ? { notice: outcome.notice, message: outcome.message } : {}),
+      };
+      if (json) return jsonOut(out);
+      const noticeLine = outcome.notice !== undefined ? `Note: ${outcome.message}\n` : "";
+      if (!outcome.updated) return ok(`${noticeLine}Already up to date (${outcome.from}).\n`);
+      return ok(`${noticeLine}Updated avioos from ${outcome.from} to ${outcome.to}.\n`);
+    }
+
+    // `avioos rollback [--store]` — DI1, DI10: put `avioos.previous` back; `--store` requires typed confirmation.
+    if (cmd === "rollback") {
+      if (rest.length > 0) throw new CliError("input.invalid", "usage: avioos rollback [--store]", { exitCode: EXIT_USAGE });
+      const restoreStore = flags.get("store") === true;
+      // Validate Homebrew, managed, and `avioos.previous` BEFORE prompting for confirmation.
+      const prevPath = precheckRollback({ env, execPath, isHomebrew: ctx.isHomebrew, isManaged: ctx.isManaged });
+      const prevMaxFmt = ctx.previousMaxFormat ?? probePreviousFormat(prevPath, serviceCtx.runner);
+      if (restoreStore) {
+        if (json) {
+          if (flags.get("yes") !== true) {
+            throw new CliError("confirm.missing", "pass --yes with --json to confirm putting pre-upgrade stores back", { exitCode: EXIT_FAIL });
+          }
+        } else {
+          const copies = listProfiles(profileEnv)
+            .filter((p): p is LocalProfile => p.kind === "local")
+            .map(p => ({ name: p.name, copy: findLatestStoreCopy(p.settings.store, prevMaxFmt) }))
+            .filter(item => item.copy !== null);
+          const copySummary =
+            copies.length > 0
+              ? copies.map(c => `  - ${c.name}: format ${c.copy!.format} backup from ${c.copy!.mtime.toISOString()}`).join("\n")
+              : "  (no pre-upgrade store backup copies found)";
+          const prompt =
+            `Warning: putting the store back will permanently lose everything written since the copy was made, ` +
+            `and tokens and sessions ended, passwords changed, and users and secrets removed since will come back as they were then.\n` +
+            `${copySummary}\n` +
+            `Type "rollback" to continue: `;
+          const typed = (await io.readLine(prompt, { echo: true })).trim();
+          if (typed !== "rollback") {
+            throw new CliError("confirm.missing", "confirmation did not match; nothing was rolled back", { exitCode: EXIT_FAIL });
+          }
+        }
+      }
+      const outcome = performRollback({
+        env,
+        platform,
+        execPath,
+        currentVersion: ver.version,
+        serviceCtx,
+        profileEnv,
+        restoreStore,
+        probeVersion: ctx.probeVersion,
+        previousMaxFormat: prevMaxFmt,
+        isHomebrew: ctx.isHomebrew,
+        isManaged: ctx.isManaged,
+      });
+      const out = { from: outcome.from, to: outcome.to, store: outcome.store };
+      if (json) return jsonOut(out);
+      const stoppedNote =
+        outcome.stoppedIncompatible.length > 0
+          ? ` Stopped profiles with newer store format: ${outcome.stoppedIncompatible.join(", ")} (re-run with --store to restore backup).`
+          : "";
+      return ok(`Rolled back avioos from ${outcome.from} to ${outcome.to} (store: ${outcome.store}).${stoppedNote}\n`);
+    }
+
+    // `avioos uninstall [--remove-data]` — DI1, DI13: remove services and program; `--remove-data` requires typed `remove`.
+    if (cmd === "uninstall") {
+      if (rest.length > 0) throw new CliError("input.invalid", "usage: avioos uninstall [--remove-data]", { exitCode: EXIT_USAGE });
+      const removeData = flags.get("remove-data") === true;
+      if (removeData) {
+        if (json) {
+          if (flags.get("yes") !== true) {
+            throw new CliError("confirm.missing", "pass --yes with --json to confirm removing all profile data and keys", { exitCode: EXIT_FAIL });
+          }
+        } else {
+          const typed = (await io.readLine('Type "remove" to permanently delete all avioos profile folders and keys: ', { echo: true })).trim();
+          if (typed !== "remove") {
+            throw new CliError("confirm.missing", "confirmation did not match; nothing was removed", { exitCode: EXIT_FAIL });
+          }
+        }
+      }
+      const outcome = performUninstall({
+        env,
+        platform,
+        execPath,
+        serviceCtx,
+        profileEnv,
+        removeData,
+        isHomebrew: ctx.isHomebrew,
+      });
+      const out = { removed: outcome.removed, kept: outcome.kept };
+      if (json) return jsonOut(out);
+      const hbNote = outcome.homebrew ? "\nProgram was installed via Homebrew; remove it with: brew uninstall avioos" : "";
+      const keptNote = outcome.kept.length > 0 ? `\nKept:\n${outcome.kept.map(k => `  ${k}`).join("\n")}` : "";
+      return ok(`Uninstalled avioos.${hbNote}${keptNote}\n`);
     }
 
     throw new CliError("input.invalid", `unknown command ${JSON.stringify(cmd)}`, { exitCode: EXIT_USAGE });

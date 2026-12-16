@@ -14,7 +14,7 @@ import { askConfigOf } from "../runs/roles";
 import type { Log } from "../serve";
 import { firingsOf, isTrigger, TRIGGERS_AT_MOST, triggersOf } from "./places";
 import { cameOf, docOf, firingOf, recordOf, type Firing, type Why } from "./record";
-import { dueBy, saidOf, type ByTime } from "./said";
+import { dueBy, nextAfter, saidOf, type ByTime } from "./said";
 
 /** TR5: how often an Atom reads the triggers, and how often it looks whether one is due. */
 export const READ_MS = 10_000;
@@ -265,24 +265,122 @@ export function openFires(at: FiringAt): Fires {
         });
         // TR13: what failed of a look's claims before did not fail now: it is said anew if it comes back.
         failing.look = null;
+        lastLookFailed = false;
         // TR8: started one after another, none waiting for another's run.
         await Promise.all(claims.map(claimed => fire(claimed)));
       } catch (error) {
         // What the store did not take was not seen to: it is tried at the next look.
         if (claims.length === 0) for (const id of due) before.has(id) ? seen.set(id, before.get(id)!) : seen.delete(id);
+        lastLookFailed = true;
         failed(error, "look");
       }
     },
     stop() {
       stopped = true;
-      clearInterval(reading);
-      clearInterval(looking);
+      unsubCommit?.();
+      if (reading !== null) {
+        clearInterval(reading);
+        reading = null;
+      }
+      if (looking !== null) {
+        clearTimeout(looking);
+        looking = null;
+      }
+      if (lookingInterval !== null) {
+        clearInterval(lookingInterval);
+        lookingInterval = null;
+      }
+      if (readNudge !== null) {
+        clearTimeout(readNudge);
+        readNudge = null;
+      }
     },
   };
-  const reading = setInterval(() => fires.read(), at.readMs ?? READ_MS);
-  const looking = setInterval(() => void fires.look(), at.lookMs ?? LOOK_MS);
-  reading.unref();
-  looking.unref();
-  fires.read();
+
+  // DI14: event-driven idle scheduling when no explicit test interval is requested:
+  // hold NO timer when there are no time-based triggers, wake on relevant commits (`triggers`/`types`),
+  // and sleep directly until the earliest due trigger when triggers exist.
+  const eventDriven = at.readMs === undefined && at.lookMs === undefined;
+  let reading: ReturnType<typeof setInterval> | null = null;
+  let looking: ReturnType<typeof setTimeout> | null = null;
+  let lookingInterval: ReturnType<typeof setInterval> | null = null;
+  let readNudge: ReturnType<typeof setTimeout> | null = null;
+  let lastLookFailed = false;
+
+  const scheduleNextLook = () => {
+    if (stopped || !eventDriven) return;
+    if (looking !== null) {
+      clearTimeout(looking);
+      looking = null;
+    }
+    if (read.size === 0) return;
+    if (lastLookFailed) {
+      // Back off to `LOOK_MS` (1s) after `store.busy` / look failure instead of spinning at 10ms.
+      looking = setTimeout(() => {
+        looking = null;
+        if (stopped) return;
+        void fires.look().finally(scheduleNextLook);
+      }, LOOK_MS);
+      looking.unref();
+      return;
+    }
+    const now = at.now();
+    let earliest = Infinity;
+    for (const [id, when] of read) {
+      if (dueBy(when, now) > (seen.get(id) ?? -Infinity)) {
+        earliest = 0;
+        break;
+      }
+      const wait = nextAfter(when, now) - now;
+      if (wait < earliest) earliest = wait;
+    }
+    if (!Number.isFinite(earliest)) return;
+    looking = setTimeout(() => {
+      looking = null;
+      if (stopped) return;
+      void fires.look().finally(scheduleNextLook);
+    }, Math.max(10, Math.min(earliest, 60_000)));
+    looking.unref();
+  };
+
+  let unsubCommit: (() => void) | null = null;
+  if (eventDriven) {
+    let watchedRoots: { triggers: Id | null; types: Id | null } = {
+      triggers: triggersOf(kernel)?.id ?? null,
+      types: kernel.byUrn("types")?.id ?? null,
+    };
+    const isRelevantCommit = (paths: readonly string[]): boolean => {
+      if (watchedRoots.triggers === null) {
+        watchedRoots = {
+          triggers: triggersOf(kernel)?.id ?? null,
+          types: kernel.byUrn("types")?.id ?? null,
+        };
+      }
+      const { triggers, types } = watchedRoots;
+      if (triggers === null && types === null) return true;
+      return paths.some(p => {
+        const rootId = p.split("/")[0];
+        return rootId === triggers || rootId === types;
+      });
+    };
+    unsubCommit = kernel.onCommit(paths => {
+      if (stopped || readNudge !== null || !isRelevantCommit(paths)) return;
+      readNudge = setTimeout(() => {
+        readNudge = null;
+        if (stopped) return;
+        fires.read();
+        scheduleNextLook();
+      }, 20);
+      readNudge.unref();
+    });
+    fires.read();
+    scheduleNextLook();
+  } else {
+    reading = setInterval(() => fires.read(), at.readMs ?? READ_MS);
+    lookingInterval = setInterval(() => void fires.look(), at.lookMs ?? LOOK_MS);
+    reading.unref();
+    lookingInterval.unref();
+    fires.read();
+  }
   return fires;
 }
