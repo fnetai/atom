@@ -126,7 +126,7 @@ const SITE = {
 };
 
 beforeAll(async () => {
-  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log, { askedBy: tested(() => kernel), askedOnHost: tested(() => kernel) });
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested(() => kernel), askedOnHost: tested(() => kernel) });
   kernel = atom.kernel;
   users.root = kernel.byUrn("user/root")!.id;
   users.guest = kernel.byUrn("user/guest")!.id;
@@ -541,7 +541,7 @@ describe("server: the gateway serves files", () => {
 
   test("GW12 on disk: one file for an archive, no name of it a name on disk, made again when it is missing, read again when it is there", async () => {
     const folder = mkdtempSync(join(tmpdir(), "atom-gateway-"));
-    const settings = (more: Record<string, string> = {}) => readSettings({ ATOM_STORE: join(folder, "atom.db"), ATOM_KEY_FILE: join(folder, "atom.key"), ATOM_PORT: "0", ...more });
+    const settings = (more: Record<string, string> = {}) => readSettings({ AVIOOS_STORE: join(folder, "atom.db"), AVIOOS_KEY_FILE: join(folder, "atom.key"), AVIOOS_PORT: "0", ...more });
     let disk = await start(settings(), log, { askedBy: tested(() => disk.kernel), askedOnHost: tested(() => disk.kernel) });
     const unpacked = join(folder, "atom.db.files", "unpacked");
     try {
@@ -614,7 +614,7 @@ describe("server: the gateway serves files", () => {
       // Without the room the start settings ask of the disk, none is made: 507, an answer and not a fault; one that is there is still read.
       await disk.stop();
       const lines: string[] = [];
-      disk = await start(settings({ ATOM_FILES_FREE: "1048576" }), { info: () => {}, error: line => void lines.push(line) }, { askedBy: tested(() => disk.kernel), askedOnHost: tested(() => disk.kernel) });
+      disk = await start(settings({ AVIOOS_FILES_FREE: "1048576" }), { info: () => {}, error: line => void lines.push(line) }, { askedBy: tested(() => disk.kernel), askedOnHost: tested(() => disk.kernel) });
       expect((await ask("disk.localhost", "/", { on: disk })).text).toBe("on disk");
       disk.unpacked.drop(digest);
       expect(existsSync(one)).toBe(false);
@@ -732,22 +732,22 @@ describe("server: the gateway serves files", () => {
 
   test("GW12 all that is unpacked is held to a limit, and no more is unpacked than can be kept", async () => {
     // The settings: at most 1,048,576 MiB, and never less than four times what one archive may unpack to, so that a quarter of it holds any one archive.
-    expect(readSettings({ ATOM_STORE: ":memory:" }).gatewayUnpackedLimit).toBe(1024 * 1024 * 1024);
-    expect(readSettings({ ATOM_STORE: ":memory:", ATOM_GATEWAY_UNPACKED_LIMIT: "2048" }).gatewayUnpackedLimit).toBe(2048 * 1024 * 1024);
-    expect(readSettings({ ATOM_STORE: ":memory:", ATOM_FILES_UNPACKED_LIMIT: "256" }).gatewayUnpackedLimit).toBe(1024 * 1024 * 1024);
-    expect(readSettings({ ATOM_STORE: ":memory:", ATOM_FILES_UNPACKED_LIMIT: "4096" }).gatewayUnpackedLimit).toBe(4 * 4096 * 1024 * 1024);
+    expect(readSettings({ AVIOOS_STORE: ":memory:" }).gatewayUnpackedLimit).toBe(1024 * 1024 * 1024);
+    expect(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_GATEWAY_UNPACKED_LIMIT: "2048" }).gatewayUnpackedLimit).toBe(2048 * 1024 * 1024);
+    expect(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_FILES_UNPACKED_LIMIT: "256" }).gatewayUnpackedLimit).toBe(1024 * 1024 * 1024);
+    expect(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_FILES_UNPACKED_LIMIT: "4096" }).gatewayUnpackedLimit).toBe(4 * 4096 * 1024 * 1024);
     const invalid = (env: Record<string, string>) => {
       try {
-        readSettings({ ATOM_STORE: ":memory:", ...env });
+        readSettings({ AVIOOS_STORE: ":memory:", ...env });
         return "started";
       } catch (error) {
         return (error as { code?: string }).code;
       }
     };
-    const wrong: Record<string, string>[] = [{ ATOM_GATEWAY_UNPACKED_LIMIT: "0" }, { ATOM_GATEWAY_UNPACKED_LIMIT: "1048577" }, { ATOM_GATEWAY_UNPACKED_LIMIT: "x" }, { ATOM_GATEWAY_UNPACKED_LIMIT: "511" }, { ATOM_GATEWAY_UNPACKED_LIMIT: "64", ATOM_FILES_UNPACKED_LIMIT: "64" }, { ATOM_GATEWAY_UNPACKED_LIMIT: "255", ATOM_FILES_UNPACKED_LIMIT: "64" }];
+    const wrong: Record<string, string>[] = [{ AVIOOS_GATEWAY_UNPACKED_LIMIT: "0" }, { AVIOOS_GATEWAY_UNPACKED_LIMIT: "1048577" }, { AVIOOS_GATEWAY_UNPACKED_LIMIT: "x" }, { AVIOOS_GATEWAY_UNPACKED_LIMIT: "511" }, { AVIOOS_GATEWAY_UNPACKED_LIMIT: "64", AVIOOS_FILES_UNPACKED_LIMIT: "64" }, { AVIOOS_GATEWAY_UNPACKED_LIMIT: "255", AVIOOS_FILES_UNPACKED_LIMIT: "64" }];
     for (const env of wrong) expect({ env, is: invalid(env) }).toEqual({ env, is: "settings.invalid" });
-    expect(invalid({ ATOM_GATEWAY_UNPACKED_LIMIT: "256", ATOM_FILES_UNPACKED_LIMIT: "64" })).toBe("started");
-    expect(invalid({ ATOM_GATEWAY_UNPACKED_LIMIT: "512" })).toBe("started");
+    expect(invalid({ AVIOOS_GATEWAY_UNPACKED_LIMIT: "256", AVIOOS_FILES_UNPACKED_LIMIT: "64" })).toBe("started");
+    expect(invalid({ AVIOOS_GATEWAY_UNPACKED_LIMIT: "512" })).toBe("started");
 
     // The keeping itself, with a clock of the test's: archives of one file of 10 KiB each (each unpacks to 11,776 bytes: a header, the file, the end), and room for four.
     const archives = openFiles(null);
@@ -916,7 +916,7 @@ describe("server: the gateway serves files", () => {
 
     // Over HTTP: no more can be unpacked now is 429, with how long to wait, and not a fault that is logged.
     const lines: string[] = [];
-    const small = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_FILES_UNPACKED_LIMIT: "1", ATOM_GATEWAY_UNPACKED_LIMIT: "4" }), { info: () => {}, error: line => void lines.push(line) }, { askedBy: tested(() => small.kernel), askedOnHost: tested(() => small.kernel) });
+    const small = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FILES_UNPACKED_LIMIT: "1", AVIOOS_GATEWAY_UNPACKED_LIMIT: "4" }), { info: () => {}, error: line => void lines.push(line) }, { askedBy: tested(() => small.kernel), askedOnHost: tested(() => small.kernel) });
     try {
       users.smallRoot = small.kernel.byUrn("user/root")!.id;
       // Five scopes, each with an archive that unpacks to a little less than a quarter of the limit.

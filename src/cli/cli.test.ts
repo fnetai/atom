@@ -1,0 +1,830 @@
+// DI1 to DI5, DI8 (.justai/expert/contract/the-distribution.md):
+// CLI exit codes & --json shapes, local & remote profiles, macOS keychain / XDG keys,
+// launchd & systemd service units, daily rotated logs, Unix socket transport, login (including 2FA),
+// token commands, ls/get/search/vault set. All tests strictly use temporary homes & mock runners.
+
+import { afterAll, describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { AtomError } from "../../contract/model";
+import { memoryKeychain } from "../server/keychain";
+import { dailyLogger, readDailyLogs } from "../server/logs";
+import { readSettings } from "../server/settings";
+import { start, type Started } from "../server/start";
+import { codeAt, stepOf } from "../server/steps";
+import { dispatch, type DispatchContext } from "./dispatch";
+import { CliError, EXIT_FAIL, EXIT_OK, EXIT_STOPPED, EXIT_USAGE } from "./errors";
+import { keyFilePath, launchdPlistPath, profileDir, systemdUnitPath } from "./paths";
+import { loadProfile, removeDirNoFollow, removeLocalProfileKey } from "./profiles";
+import type { PromptIO } from "./prompt";
+import { renderLaunchdPlist, renderSystemdUnit, type CommandRunner } from "./service";
+
+// Use short root under /tmp so macOS Unix socket paths (sun_path <= 103 bytes) always fit.
+const root = realpathSync(mkdtempSync("/tmp/av-"));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+let seq = 0;
+function freshHome(label = "h"): { home: string; env: Record<string, string | undefined> } {
+  const home = join(root, `${label}${++seq}`);
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  return {
+    home,
+    env: {
+      HOME: home,
+      XDG_DATA_HOME: join(home, "d"),
+      XDG_CONFIG_HOME: join(home, "c"),
+      USER: "tester",
+    },
+  };
+}
+
+function scriptedIO(lines: string[], options: { isTTY?: boolean; rawStdin?: Buffer } = {}): PromptIO & { prompts: Array<{ prompt: string; echo: boolean }> } {
+  const queue = [...lines];
+  const prompts: Array<{ prompt: string; echo: boolean }> = [];
+  return {
+    isTTY: options.isTTY ?? true,
+    prompts,
+    async readLine(prompt, opts) {
+      prompts.push({ prompt, echo: opts.echo });
+      return queue.shift() ?? "";
+    },
+    async readAll(maxBytes) {
+      const buf = options.rawStdin ?? Buffer.from(queue.shift() ?? "", "utf8");
+      if (buf.length > maxBytes + 2) throw new CliError("input.invalid", `input exceeds ${maxBytes} bytes`, { exitCode: EXIT_USAGE });
+      return buf;
+    },
+  };
+}
+
+function mockRunner(handler?: (cmd: string, args: string[]) => { exitCode: number; stdout?: string; stderr?: string }): {
+  runner: CommandRunner;
+  calls: Array<{ cmd: string; args: string[] }>;
+} {
+  const calls: Array<{ cmd: string; args: string[] }> = [];
+  const runner: CommandRunner = (cmd, args) => {
+    calls.push({ cmd, args });
+    if (handler) {
+      const res = handler(cmd, args);
+      return { exitCode: res.exitCode, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
+    }
+    return { exitCode: 0, stdout: "", stderr: "" };
+  };
+  return { runner, calls };
+}
+
+const silentLog = { info: () => {}, error: () => {} };
+
+describe("DI1: CLI commands, exit codes, and --json shapes", () => {
+  test("DI1 --version, usage errors (exit 2), failure on stderr with empty stdout, and serve/open refusing --json", async () => {
+    const { env } = freshHome("di1");
+    const baseCtx: DispatchContext = {
+      env,
+      platform: "darwin",
+      version: { version: "1.2.3", channel: "stable", commit: "abc1234" },
+      runner: mockRunner().runner,
+    };
+
+    const ver = await dispatch(["--version"], baseCtx);
+    expect(ver.exitCode).toBe(EXIT_OK);
+    expect(ver.stderr).toBe("");
+    expect(ver.stdout).toContain("1.2.3");
+    expect(ver.stdout).toContain("stable");
+    expect(ver.stdout).toContain("abc1234");
+
+    const verJson = await dispatch(["--version", "--json"], baseCtx);
+    expect(verJson.exitCode).toBe(EXIT_OK);
+    expect(verJson.stderr).toBe("");
+    expect(JSON.parse(verJson.stdout)).toEqual({ version: "1.2.3", channel: "stable", commit: "abc1234" });
+
+    // Unknown flag & unknown command -> exit 2, empty stdout, error on stderr.
+    const badFlag = await dispatch(["--bogus", "--json"], baseCtx);
+    expect(badFlag.exitCode).toBe(EXIT_USAGE);
+    expect(badFlag.stdout).toBe("");
+    expect(JSON.parse(badFlag.stderr)).toMatchObject({ error: "input.invalid" });
+
+    const badCmd = await dispatch(["no-such-cmd"], baseCtx);
+    expect(badCmd.exitCode).toBe(EXIT_USAGE);
+    expect(badCmd.stdout).toBe("");
+    expect(badCmd.stderr).toContain("input.invalid");
+
+    // `serve` and `open` refuse `--json` (DI1).
+    const serveJson = await dispatch(["serve", "--json"], baseCtx);
+    expect(serveJson.exitCode).toBe(EXIT_USAGE);
+    expect(serveJson.stdout).toBe("");
+    expect(JSON.parse(serveJson.stderr)).toMatchObject({ error: "input.invalid" });
+
+    const openJson = await dispatch(["open", "--json"], baseCtx);
+    expect(openJson.exitCode).toBe(EXIT_USAGE);
+    expect(openJson.stdout).toBe("");
+    expect(JSON.parse(openJson.stderr)).toMatchObject({ error: "input.invalid" });
+
+    // `status` when stopped returns exit 3 (not a failure: writes JSON to stdout, nothing to stderr).
+    const status = await dispatch(["status", "--json"], { ...baseCtx, isPortFree: async () => true });
+    expect(status.exitCode).toBe(EXIT_STOPPED);
+    expect(status.stderr).toBe("");
+    expect(JSON.parse(status.stdout)).toEqual({ profile: "default", running: false, port: 4280 });
+  });
+});
+
+describe("DI3: local profiles, port allocation, separated keys, and removal confirmation", () => {
+  test("DI3 creates profiles with lowest free port >= 4280, 0700 folder, separated keys (keychain vs XDG file), validates names, and requires confirmation for --remove-data", async () => {
+    const { env } = freshHome("di3-mac-signed");
+    const kc = memoryKeychain();
+    const { runner } = mockRunner();
+    const takenPorts = new Set([4280]); // Simulate something listening on 4280.
+    const ctx: DispatchContext = {
+      env,
+      platform: "darwin",
+      version: { version: "1.0.0", channel: "stable", commit: "1111111" },
+      keychain: kc,
+      runner,
+      isPortFree: async p => !takenPorts.has(p),
+    };
+
+    // Invalid profile names refused with `profile.invalid`.
+    for (const bad of ["Bad", "1start", "has_under", "../escape", "a".repeat(33), ""]) {
+      const res = await dispatch(["profile", "create", bad, "--json"], ctx);
+      expect(res.exitCode).toBe(EXIT_FAIL);
+      expect(res.stdout).toBe("");
+      expect(JSON.parse(res.stderr).error).toBe("profile.invalid");
+    }
+
+    // Create first profile: 4280 is busy -> gets 4281; signed macOS uses keychain:<name>.
+    const c1 = await dispatch(["profile", "create", "personal", "--json"], ctx);
+    expect(c1.exitCode).toBe(EXIT_OK);
+    expect(JSON.parse(c1.stdout)).toEqual({ profile: "personal", done: true, kind: "local", port: 4281, origin: "http://localhost:4281" });
+    const p1Dir = profileDir("personal", env, "darwin");
+    expect(statSync(p1Dir).mode & 0o777).toBe(0o700);
+    const p1Settings = JSON.parse(readFileSync(join(p1Dir, "settings.json"), "utf8")) as Record<string, unknown>;
+    expect(p1Settings.key_file).toBe("keychain:personal");
+    expect(p1Settings.port).toBe(4281);
+    expect(statSync(join(p1Dir, "settings.json")).mode & 0o777).toBe(0o600);
+
+    // Second profile skips 4280 (busy) and 4281 (claimed by personal) -> gets 4282.
+    const c2 = await dispatch(["profile", "create", "work", "--json"], ctx);
+    expect(c2.exitCode).toBe(EXIT_OK);
+    expect(JSON.parse(c2.stdout).port).toBe(4282);
+
+    // Duplicate refused with `profile.exists`.
+    const dup = await dispatch(["profile", "create", "work", "--json"], ctx);
+    expect(dup.exitCode).toBe(EXIT_FAIL);
+    expect(JSON.parse(dup.stderr).error).toBe("profile.exists");
+
+    // Non-existent profile refused with `profile.not_found`.
+    const missing = await dispatch(["profile", "remove", "ghost", "--json"], ctx);
+    expect(missing.exitCode).toBe(EXIT_FAIL);
+    expect(JSON.parse(missing.stderr).error).toBe("profile.not_found");
+
+    // `profiles` lists both.
+    const listed = await dispatch(["profiles", "--json"], ctx);
+    expect(listed.exitCode).toBe(EXIT_OK);
+    expect(JSON.parse(listed.stdout)).toEqual({
+      profiles: [
+        { name: "personal", kind: "local", port: 4281, origin: "http://localhost:4281", running: false },
+        { name: "work", kind: "local", port: 4282, origin: "http://localhost:4282", running: false },
+      ],
+    });
+
+    // `profile remove work` without `--remove-data` keeps data & key.
+    kc.add("work", "aa".repeat(32));
+    const rmKeep = await dispatch(["profile", "remove", "work", "--json"], ctx);
+    expect(rmKeep.exitCode).toBe(EXIT_OK);
+    expect(JSON.parse(rmKeep.stdout).data_removed).toBe(false);
+    expect(existsSync(profileDir("work", env, "darwin"))).toBe(true);
+    expect(kc.get("work")).toBe("aa".repeat(32));
+
+    // `--remove-data` without typed confirmation (or without `--yes` under `--json`) fails `confirm.missing`.
+    const rmNoConfirmJson = await dispatch(["profile", "remove", "work", "--remove-data", "--json"], ctx);
+    expect(rmNoConfirmJson.exitCode).toBe(EXIT_FAIL);
+    expect(JSON.parse(rmNoConfirmJson.stderr).error).toBe("confirm.missing");
+    expect(existsSync(profileDir("work", env, "darwin"))).toBe(true);
+
+    const rmWrongTyped = await dispatch(["profile", "remove", "work", "--remove-data"], { ...ctx, io: scriptedIO(["wrong-name"]) });
+    expect(rmWrongTyped.exitCode).toBe(EXIT_FAIL);
+    expect(rmWrongTyped.stderr).toContain("confirm.missing");
+    expect(existsSync(profileDir("work", env, "darwin"))).toBe(true);
+
+    // Typed confirmation deletes folder AND keychain key!
+    const rmTypedOk = await dispatch(["profile", "remove", "work", "--remove-data"], { ...ctx, io: scriptedIO(["work"]) });
+    expect(rmTypedOk.exitCode).toBe(EXIT_OK);
+    expect(existsSync(profileDir("work", env, "darwin"))).toBe(false);
+    expect(kc.get("work")).toBeNull();
+
+    // Linux & dev macOS store key in `$XDG_CONFIG_HOME/avioos/keys/<name>.key` apart from data dir.
+    for (const [platform, channel] of [
+      ["linux", "stable"],
+      ["darwin", "dev"],
+    ] as const) {
+      const f = freshHome(`di3-${platform}-${channel}`);
+      const c = await dispatch(["profile", "create", "devbox", "--json"], {
+        env: f.env,
+        platform,
+        version: { version: "0.0.0-dev", channel, commit: "dev" },
+        runner,
+        isPortFree: async () => true,
+      });
+      expect(c.exitCode).toBe(EXIT_OK);
+      const dir = profileDir("devbox", f.env, platform);
+      const s = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")) as { key_file: string };
+      expect(s.key_file).toBe(keyFilePath("devbox", f.env));
+      expect(s.key_file.startsWith(dir)).toBe(false);
+      // Simulate key file existing, then verify `--remove-data --yes --json` removes both folder and key file.
+      writeFileSync(s.key_file, `${"bb".repeat(32)}\n`, { mode: 0o600 });
+      const rm = await dispatch(["profile", "remove", "devbox", "--remove-data", "--yes", "--json"], {
+        env: f.env,
+        platform,
+        version: { version: "0.0.0-dev", channel, commit: "dev" },
+        runner,
+      });
+      expect(rm.exitCode).toBe(EXIT_OK);
+      expect(existsSync(dir)).toBe(false);
+      expect(existsSync(s.key_file)).toBe(false);
+    }
+  });
+});
+
+describe("DI4: remote profiles, HTTPS enforcement, 0600 token, redirect & path-escape defense", () => {
+  test("DI4 refuses plain http://, enforces 0600 token, checks unix: folder permissions, refuses redirects, and keeps //evil.example/x inside origin", async () => {
+    const { env, home } = freshHome("di4");
+    const tokenFile = join(home, "tok.txt");
+    writeFileSync(tokenFile, "atom_remote_secret_token_value\n", { mode: 0o600 });
+    const ctx: DispatchContext = { env, platform: "linux", runner: mockRunner().runner };
+
+    // Plain http:// refused with `remote.insecure`.
+    const insecure = await dispatch(["profile", "add", "cloud", "http://cloud.example.com", "--token-file", tokenFile, "--json"], ctx);
+    expect(insecure.exitCode).toBe(EXIT_FAIL);
+    expect(insecure.stdout).toBe("");
+    expect(JSON.parse(insecure.stderr).error).toBe("remote.insecure");
+
+    // Origin with path refused with `input.invalid`.
+    const withPath = await dispatch(["profile", "add", "cloud", "https://cloud.example.com/sub", "--token-file", tokenFile, "--json"], ctx);
+    expect(withPath.exitCode).toBe(EXIT_USAGE);
+    expect(JSON.parse(withPath.stderr).error).toBe("input.invalid");
+
+    // Valid HTTPS remote profile via `--token-file -` (stdin), token stored 0600.
+    const added = await dispatch(["profile", "add", "cloud", "https://cloud.example.com", "--token-file", "-", "--json"], {
+      ...ctx,
+      io: scriptedIO([], { isTTY: false, rawStdin: Buffer.from("atom_from_stdin_token\n") }),
+    });
+    expect(added.exitCode).toBe(EXIT_OK);
+    expect(JSON.parse(added.stdout)).toEqual({ profile: "cloud", done: true, kind: "remote", origin: "https://cloud.example.com" });
+    const remoteDir = profileDir("cloud", env, "linux");
+    expect(statSync(join(remoteDir, "token")).mode & 0o777).toBe(0o600);
+
+    // Removing a remote profile deletes immediately and states token must be ended in that avioos's shell.
+    const removed = await dispatch(["profile", "remove", "cloud", "--json"], ctx);
+    expect(removed.exitCode).toBe(EXIT_OK);
+    const rmBody = JSON.parse(removed.stdout) as { data_removed: boolean; note: string };
+    expect(rmBody.data_removed).toBe(true);
+    expect(rmBody.note).toContain("shell");
+    expect(existsSync(remoteDir)).toBe(false);
+
+    // unix: tunnel folder permissions check: group-writable folder refused as remote.insecure, 0700 folder accepted.
+    const openDir = join(home, "open-tun");
+    mkdirSync(openDir, { mode: 0o755 });
+    chmodSync(openDir, 0o775);
+    const badUnix = await dispatch(["profile", "add", "tun", `unix:${join(openDir, "a.sock")}`, "--token-file", tokenFile, "--json"], ctx);
+    expect(badUnix.exitCode).toBe(EXIT_FAIL);
+    expect(JSON.parse(badUnix.stderr).error).toBe("remote.insecure");
+
+    // Self-signed HTTPS remote: rejected even with NODE_TLS_REJECT_UNAUTHORIZED=0, accepted with --ca-file.
+    const fixturesDir = join(dirname(import.meta.path), "../server/fixtures");
+    const certPath = join(fixturesDir, "localhost.cert.pem");
+    const keyPath = join(fixturesDir, "localhost.key.pem");
+    const tlsServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      tls: { cert: Bun.file(certPath), key: Bun.file(keyPath) },
+      fetch() {
+        return Response.json({ atoms: [], next: null });
+      },
+    });
+    const prevReject = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+    try {
+      process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+      const addNoCa = await dispatch(
+        ["profile", "add", "tlstest", `https://localhost:${tlsServer.port}`, "--token-file", tokenFile, "--json"],
+        ctx,
+      );
+      expect(addNoCa.exitCode).toBe(EXIT_OK);
+      const failTls = await dispatch(["--profile", "tlstest", "ls", "--json"], ctx);
+      expect(failTls.exitCode).toBe(EXIT_FAIL);
+      expect(JSON.parse(failTls.stderr).error).toBe("store.closed");
+
+      const addWithCa = await dispatch(
+        ["profile", "add", "tlsca", `https://localhost:${tlsServer.port}`, "--token-file", tokenFile, "--ca-file", certPath, "--json"],
+        ctx,
+      );
+      expect(addWithCa.exitCode).toBe(EXIT_OK);
+      const okTls = await dispatch(["--profile", "tlsca", "ls", "--json"], ctx);
+      expect(okTls.exitCode).toBe(EXIT_OK);
+      expect(JSON.parse(okTls.stdout)).toEqual({ atoms: [], next: null });
+    } finally {
+      if (prevReject === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+      else process.env.NODE_TLS_REJECT_UNAUTHORIZED = prevReject;
+      tlsServer.stop(true);
+    }
+
+    // Real unix: server returning 302 redirect -> client refuses redirect and NEVER sends token to redirect target.
+    const privDir = join(home, "p");
+    mkdirSync(privDir, { mode: 0o700 });
+    chmodSync(privDir, 0o700);
+    const redirectSock = join(privDir, "r.sock");
+    let evilHit = false;
+    const seenPaths: string[] = [];
+    const evilServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        evilHit = true;
+        return Response.json({ stolen: true });
+      },
+    });
+    const redirServer = Bun.serve({
+      unix: redirectSock,
+      fetch(req) {
+        const url = new URL(req.url);
+        seenPaths.push(url.pathname);
+        if (url.pathname === "/api/v1/roots") {
+          return new Response(null, { status: 302, headers: { Location: `${evilServer.url.origin}/steal` } });
+        }
+        return Response.json({ atoms: [], next: null });
+      },
+    });
+    try {
+      const addTun = await dispatch(["profile", "add", "tun", `unix:${redirectSock}`, "--token-file", tokenFile, "--json"], ctx);
+      expect(addTun.exitCode).toBe(EXIT_OK);
+
+      // Redirect refused (`remote.insecure`) and evil target NEVER hit.
+      const lsRedir = await dispatch(["--profile", "tun", "ls", "--json"], ctx);
+      expect(lsRedir.exitCode).toBe(EXIT_FAIL);
+      expect(JSON.parse(lsRedir.stderr).error).toBe("remote.insecure");
+      expect(evilHit).toBe(false);
+
+      // `//evil.example/x` stays strictly within `/api/v1/...` (never escapes origin).
+      seenPaths.length = 0;
+      const escapeGet = await dispatch(["--profile", "tun", "get", "//evil.example/x", "--json"], ctx);
+      expect(escapeGet.exitCode).toBe(EXIT_FAIL);
+      expect(seenPaths.every(p => p.startsWith("/api/v1/"))).toBe(true);
+      expect(evilHit).toBe(false);
+    } finally {
+      redirServer.stop(true);
+      evilServer.stop(true);
+    }
+  });
+});
+
+describe("DI5: launchd & systemd service units, daily log rotation, open, and setup-code", () => {
+  test("DI5 macOS launchd plist and Linux systemd unit set ONLY AVIOOS_SETTINGS, handle start/stop/status, open omits setup code, and logs keep 7 days", async () => {
+    // 1. macOS launchd
+    const mac = freshHome("di5-mac");
+    let macRunning = false;
+    const macMock = mockRunner((cmd, args) => {
+      if (cmd === "launchctl" && args[0] === "kickstart") macRunning = true;
+      if (cmd === "launchctl" && args[0] === "bootout") macRunning = false;
+      if (cmd === "launchctl" && args[0] === "print") {
+        return macRunning ? { exitCode: 0, stdout: "state = running\npid = 42424\n" } : { exitCode: 113, stderr: "not found" };
+      }
+      return { exitCode: 0 };
+    });
+    const macCtx: DispatchContext = {
+      env: mac.env,
+      platform: "darwin",
+      uid: 501,
+      execPath: "/Users/example/.local/bin/avioos",
+      version: { version: "1.0.0", channel: "stable", commit: "abcdef1" },
+      runner: macMock.runner,
+      isPortFree: async () => true,
+    };
+
+    const st = await dispatch(["start", "--json"], macCtx);
+    expect(st.exitCode).toBe(EXIT_OK);
+    expect(JSON.parse(st.stdout)).toMatchObject({ profile: "default", done: true, unit: "com.avioos.default", port: 4280 });
+    const plistFile = launchdPlistPath("default", mac.env);
+    expect(existsSync(plistFile)).toBe(true);
+    const plistXml = readFileSync(plistFile, "utf8");
+    expect(plistXml).toContain("<string>com.avioos.default</string>");
+    expect(plistXml).toContain("<string>/Users/example/.local/bin/avioos</string>");
+    expect(plistXml).toContain("<string>serve</string>");
+    expect(plistXml).toContain("<key>AVIOOS_SETTINGS</key>");
+    expect(plistXml).toContain("<key>RunAtLoad</key>");
+    expect(plistXml).toContain("<key>KeepAlive</key>");
+    expect(plistXml).not.toContain("AVIOOS_KEY");
+    expect(plistXml).not.toContain("AVIOOS_PORT");
+    expect(macMock.calls.some(c => c.cmd === "launchctl" && c.args[0] === "bootstrap" && c.args[1] === "gui/501")).toBe(true);
+
+    // Status running -> exit 0 with pid.
+    const statusUp = await dispatch(["status", "--json"], macCtx);
+    expect(statusUp.exitCode).toBe(EXIT_OK);
+    expect(JSON.parse(statusUp.stdout)).toEqual({ profile: "default", running: true, pid: 42424, port: 4280, version: "1.0.0" });
+
+    // Human-readable `profiles` includes version when running (DI3).
+    const profilesHuman = await dispatch(["profiles"], macCtx);
+    expect(profilesHuman.exitCode).toBe(EXIT_OK);
+    expect(profilesHuman.stdout).toContain("1.0.0");
+    expect(profilesHuman.stdout).toContain("running");
+
+    // `setup-code` reads `<store>.setup` (rejecting expired files); `open` NEVER puts setup code in browser URL!
+    const defDir = profileDir("default", mac.env, "darwin");
+    const setupFile = join(defDir, "atom.db.setup");
+    writeFileSync(setupFile, "SETUP-CODE-9999\n", { mode: 0o600 });
+    const sc = await dispatch(["setup-code", "--json"], macCtx);
+    expect(sc.exitCode).toBe(EXIT_OK);
+    const scJson = JSON.parse(sc.stdout) as { code: string; until: string };
+    expect(scJson.code).toBe("SETUP-CODE-9999");
+    expect(Date.parse(scJson.until)).toBeGreaterThan(Date.now());
+    const oldTime = new Date(Date.now() - 2 * 3600_000);
+    utimesSync(setupFile, oldTime, oldTime);
+    const expiredSc = await dispatch(["setup-code", "--json"], macCtx);
+    expect(expiredSc.exitCode).toBe(EXIT_FAIL);
+    expect(JSON.parse(expiredSc.stderr).error).toBe("setup.refused");
+
+    const opened = await dispatch(["open"], macCtx);
+    expect(opened.exitCode).toBe(EXIT_OK);
+    const openCall = macMock.calls.find(c => c.cmd === "open")!;
+    expect(openCall.args).toEqual(["http://localhost:4280/"]);
+    expect(openCall.args.join(" ")).not.toContain("SETUP-CODE-9999");
+
+    // `stop` removes plist so it won't start at login, and status returns exit 3.
+    const stopped = await dispatch(["stop", "--json"], macCtx);
+    expect(stopped.exitCode).toBe(EXIT_OK);
+    expect(existsSync(plistFile)).toBe(false);
+    const statusDown = await dispatch(["status", "--json"], macCtx);
+    expect(statusDown.exitCode).toBe(EXIT_STOPPED);
+    expect(JSON.parse(statusDown.stdout)).toEqual({ profile: "default", running: false, port: 4280 });
+
+    // 2. Linux systemd + lingering warning
+    const lin = freshHome("di5-linux");
+    const linMock = mockRunner((cmd, args) => {
+      if (cmd === "loginctl" && args[0] === "enable-linger") return { exitCode: 1, stderr: "polkit denied" };
+      if (cmd === "systemctl" && args[1] === "show") return { exitCode: 0, stdout: "ActiveState=active\nMainPID=7777\n" };
+      return { exitCode: 0 };
+    });
+    const linCtx: DispatchContext = {
+      env: lin.env,
+      platform: "linux",
+      user: "alice",
+      execPath: "/home/alice/.local/bin/avioos",
+      version: { version: "1.0.0", channel: "stable", commit: "abcdef1" },
+      runner: linMock.runner,
+      isPortFree: async () => true,
+    };
+    const linStart = await dispatch(["start", "--json"], linCtx);
+    expect(linStart.exitCode).toBe(EXIT_OK);
+    const linStartJson = JSON.parse(linStart.stdout) as { unit: string; linger_warning?: string };
+    expect(linStartJson.unit).toBe("avioos@default.service");
+    expect(linStartJson.linger_warning).toContain("logout");
+    const unitFile = systemdUnitPath("default", lin.env);
+    const unitBody = readFileSync(unitFile, "utf8");
+    expect(unitBody).toContain('ExecStart="/home/alice/.local/bin/avioos" serve');
+    expect(unitBody).toContain("AVIOOS_SETTINGS=");
+    expect(unitBody).toContain("StandardOutput=null");
+    expect(unitBody).toContain("StandardError=null");
+    expect(unitBody).not.toContain("AVIOOS_KEY");
+    expect(linMock.calls.some(c => c.cmd === "loginctl" && c.args[0] === "enable-linger" && c.args.includes("alice"))).toBe(true);
+
+    // Systemd & launchd escaping: reject newline injection, escape `$` as `$$` in ExecStart=, handle spaces.
+    const linProfile = loadProfile({ env: lin.env, platform: "linux", channel: "stable" }, "default");
+    if (linProfile.kind !== "local") throw new Error("expected local profile");
+    expect(() => renderSystemdUnit(linProfile, "/tmp/bad\nExecStartPre=/bin/evil")).toThrow();
+    expect(() => renderLaunchdPlist(linProfile, "/tmp/bad\npath")).toThrow();
+    const dollarUnit = renderSystemdUnit(linProfile, "/opt/My $HOME/avioos");
+    expect(dollarUnit).toContain('ExecStart="/opt/My $$HOME/avioos" serve');
+
+    // 3. Daily rotated logs: one file a day, 0600 inside 0700 dir, 7 kept, `logs --json` JSONL.
+    const logsDir = join(defDir, "logs");
+    let currentDay = new Date("2026-12-01T12:00:00.000Z");
+    const logger = dailyLogger(logsDir, { now: () => currentDay, echo: false });
+    for (let d = 1; d <= 9; d++) {
+      currentDay = new Date(`2026-12-0${d}T10:00:00.000Z`);
+      logger.info(`day-${d} started`);
+    }
+    const keptFiles = readdirSync(logsDir).filter(f => f.endsWith(".log")).sort();
+    expect(keptFiles).toEqual([
+      "2026-12-03.log",
+      "2026-12-04.log",
+      "2026-12-05.log",
+      "2026-12-06.log",
+      "2026-12-07.log",
+      "2026-12-08.log",
+      "2026-12-09.log",
+    ]);
+    expect(statSync(logsDir).mode & 0o777).toBe(0o700);
+    expect(statSync(join(logsDir, "2026-12-09.log")).mode & 0o777).toBe(0o600);
+    expect(readDailyLogs(logsDir).length).toBe(7);
+
+    const logsJson = await dispatch(["logs", "--json", "--lines", "3"], macCtx);
+    expect(logsJson.exitCode).toBe(EXIT_OK);
+    const parsedLines = logsJson.stdout.trim().split("\n").map(line => JSON.parse(line) as { at: string; level: string; message: string });
+    expect(parsedLines.map(l => l.message)).toEqual(["day-7 started", "day-8 started", "day-9 started"]);
+  });
+});
+
+describe("DI8: Unix socket transport, stale/active socket handling, login (and 2FA), token, ls/get/search/vault set", () => {
+  test("DI8 stale socket replaced, active socket stops start, setup & CLI commands run strictly over the socket (never TCP port), including 2FA login and vault set", async () => {
+    const { env } = freshHome("di8");
+    const baseCtx: DispatchContext = {
+      env,
+      platform: process.platform,
+      version: { version: "0.0.0-dev", channel: "dev", commit: "test" },
+      runner: mockRunner().runner,
+      isPortFree: async () => true,
+    };
+
+    // Create local profile via CLI (`default`).
+    const created = await dispatch(["profile", "create", "default", "--json"], baseCtx);
+    expect(created.exitCode).toBe(EXIT_OK);
+    const dir = profileDir("default", env, process.platform);
+    const sockPath = join(dir, "avioos.sock");
+
+    // 1. Leave a stale socket behind (listen in a child process and SIGKILL it so socket stays on disk) -> start() replaces it cleanly!
+    const holder = Bun.spawn([
+      process.execPath,
+      "-e",
+      `const net = require("node:net"); const s = net.createServer(); s.on("error", e => { console.error(e.message); process.exit(1); }); s.listen(${JSON.stringify(sockPath)}, () => console.log("READY")); setInterval(() => {}, 10000);`,
+    ], { stdout: "pipe", stderr: "pipe" });
+    const reader = (holder.stdout as ReadableStream<Uint8Array>).getReader();
+    const chunk = await reader.read();
+    reader.releaseLock();
+    const readyText = chunk.value ? new TextDecoder().decode(chunk.value) : "";
+    holder.kill("SIGKILL");
+    await holder.exited;
+    expect(readyText).toContain("READY");
+    expect(lstatSync(sockPath).isSocket()).toBe(true);
+
+    // Start real Atom on this profile's settings (port 0 so we never collide in parallel CI).
+    const settingsObj = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")) as Record<string, unknown>;
+    settingsObj.port = 0;
+    writeFileSync(join(dir, "settings.json"), `${JSON.stringify(settingsObj, null, 2)}\n`, { mode: 0o600 });
+
+    const settings = readSettings({ AVIOOS_SETTINGS: join(dir, "settings.json") });
+    const atom: Started = await start(settings, silentLog, { terminal: false });
+    try {
+      // Update profile settings.json with actual ephemeral port so CLI sends matching Host/Origin over Unix socket.
+      settingsObj.port = atom.port;
+      writeFileSync(join(dir, "settings.json"), `${JSON.stringify(settingsObj, null, 2)}\n`, { mode: 0o600 });
+      expect(statSync(sockPath).mode & 0o777).toBe(0o600);
+
+      // 2. Active socket stops a second Atom from starting BEFORE opening its store.
+      let secondErr: AtomError | null = null;
+      try {
+        const s2 = readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_SOCKET: sockPath });
+        const a2 = await start(s2, silentLog, { terminal: false });
+        await a2.stop();
+      } catch (err) {
+        if (err instanceof AtomError) secondErr = err;
+        else throw err;
+      }
+      expect(secondErr?.code).toBe("settings.invalid");
+      expect(secondErr?.message).toContain("already answering");
+
+      // 3. Forwarded headers on Unix socket are refused (400 request.forwarded).
+      const spoofed = await fetch(`http://localhost:${atom.port}/health`, {
+        unix: sockPath,
+        headers: { host: `localhost:${atom.port}`, "x-forwarded-for": "1.2.3.4" },
+      } as RequestInit);
+      expect(spoofed.status).toBe(400);
+      expect((await spoofed.json()) as Record<string, unknown>).toEqual({ error: "request.forwarded" });
+
+      // 4. Before login: CLI commands fail with `token.missing` (exit 1, empty stdout).
+      const noTok = await dispatch(["ls", "--json"], baseCtx);
+      expect(noTok.exitCode).toBe(EXIT_FAIL);
+      expect(noTok.stdout).toBe("");
+      expect(JSON.parse(noTok.stderr).error).toBe("token.missing");
+
+      // 5. Setup first administrator strictly over the Unix socket (verifying requestIP === null is treated as this machine!).
+      const setupCodeRes = await dispatch(["setup-code", "--json"], baseCtx);
+      expect(setupCodeRes.exitCode).toBe(EXIT_OK);
+      const { code: setupCode } = JSON.parse(setupCodeRes.stdout) as { code: string; until: string };
+      const adminPassword = "cli-admin-strong-password-1234";
+      const setupResp = await fetch(`http://localhost:${atom.port}/api/v1/setup`, {
+        unix: sockPath,
+        method: "POST",
+        headers: {
+          host: `localhost:${atom.port}`,
+          origin: `http://localhost:${atom.port}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ code: setupCode, name: "owner@avioos.test", password: adminPassword }),
+      } as RequestInit);
+      expect(setupResp.status).toBe(201);
+
+      // 6. `avioos login` with no-echo prompt (requesting permissions including `vault.write` + `system.get`).
+      const loginIo = scriptedIO(["owner@avioos.test", adminPassword]);
+      const loggedIn = await dispatch(
+        ["login", "--permissions", "atom.get,atom.list,system.get,system.list,vault.read,vault.write", "--json"],
+        { ...baseCtx, io: loginIo },
+      );
+      expect(loggedIn.exitCode).toBe(EXIT_OK);
+      // Password prompt strictly used echo: false!
+      expect(loginIo.prompts.find(p => p.prompt.toLowerCase().includes("password"))?.echo).toBe(false);
+      const loginBody = JSON.parse(loggedIn.stdout) as { done: boolean; profile: string; user: string; permissions: string[] };
+      expect(loginBody.done).toBe(true);
+      expect(loginBody.user).toBe("owner@avioos.test");
+      expect(statSync(join(dir, "token")).mode & 0o777).toBe(0o600);
+
+      // 7. Create a searchable atom in the kernel to test `ls`, `get`, and `search` over Unix socket.
+      const ownerDir = atom.kernel.byUrn("userdirs")!;
+      const userDir = atom.kernel.children(ownerDir.id, { limit: 10 }).atoms.find(a => a.urn !== "userdir/root")!;
+      const doc = atom.kernel.create({
+        parent_id: userDir.id,
+        doc: { name: "Solar Inverter Manual", type: "atom.document" },
+      });
+
+      // `avioos ls` and `avioos get` (both by id and by path) and `avioos search` over the Unix socket!
+      const lsRoots = await dispatch(["ls", "--json"], baseCtx);
+      expect(lsRoots.exitCode).toBe(EXIT_OK);
+      const rootsPage = JSON.parse(lsRoots.stdout) as { atoms: Array<{ name: string }> };
+      expect(rootsPage.atoms.some(a => a.name === "system")).toBe(true);
+
+      const lsSystem = await dispatch(["ls", "/system", "--json"], baseCtx);
+      expect(lsSystem.exitCode).toBe(EXIT_OK);
+      expect((JSON.parse(lsSystem.stdout) as { atoms: Array<{ name: string }> }).atoms.some(a => a.name === "types")).toBe(true);
+
+      const gotById = await dispatch(["get", doc.id, "--json"], baseCtx);
+      expect(gotById.exitCode).toBe(EXIT_OK);
+      expect((JSON.parse(gotById.stdout) as { name: string }).name).toBe("Solar Inverter Manual");
+
+      const gotByPath = await dispatch(["get", "/system/types", "--json"], baseCtx);
+      expect(gotByPath.exitCode).toBe(EXIT_OK);
+      expect((JSON.parse(gotByPath.stdout) as { name: string }).name).toBe("types");
+
+      const searched = await dispatch(["search", "inverter", "--in", "names", "--json"], baseCtx);
+      expect(searched.exitCode).toBe(EXIT_OK);
+      const found = JSON.parse(searched.stdout) as { atoms: Array<{ id: string; found: string }> };
+      expect(found.atoms.some(a => a.id === doc.id && a.found === "name")).toBe(true);
+
+      // 8. `avioos vault set` via TTY (no echo) AND via piped stdin (<= 32,768 bytes, stripping 1 final newline; > 32,768 refused).
+      const secretVal1 = "super-secret-tty-value-12345";
+      const vaultTtyIo = scriptedIO([secretVal1], { isTTY: true });
+      const v1 = await dispatch(["vault", "set", "api_key", "--json"], { ...baseCtx, io: vaultTtyIo });
+      expect(v1.exitCode).toBe(EXIT_OK);
+      expect(vaultTtyIo.prompts[0]?.echo).toBe(false);
+      expect(v1.stdout).not.toContain(secretVal1);
+      expect(v1.stderr).not.toContain(secretVal1);
+      expect(JSON.parse(v1.stdout)).toMatchObject({ profile: "default", done: true, name: "api_key", version: 1 });
+
+      // Piped stdin with exact 32,768 bytes + 1 trailing newline -> accepted; 32,769 bytes -> refused!
+      const exact32k = "x".repeat(32_768);
+      const v2 = await dispatch(["vault", "set", "big_key", "--json"], {
+        ...baseCtx,
+        io: scriptedIO([], { isTTY: false, rawStdin: Buffer.from(`${exact32k}\n`, "utf8") }),
+      });
+      expect(v2.exitCode).toBe(EXIT_OK);
+      expect(v2.stdout).not.toContain(exact32k);
+
+      const over32k = "y".repeat(32_769);
+      const vTooBig = await dispatch(["vault", "set", "too_big", "--json"], {
+        ...baseCtx,
+        io: scriptedIO([], { isTTY: false, rawStdin: Buffer.from(`${over32k}\n`, "utf8") }),
+      });
+      expect(vTooBig.exitCode).toBe(EXIT_USAGE);
+      expect(vTooBig.stdout).toBe("");
+      expect(vTooBig.stderr).not.toContain(over32k);
+
+      // 9. `avioos token list|create|revoke` signs in fresh each time (works even after deleting profile token!).
+      rmSync(join(dir, "token"), { force: true });
+      const tokList = await dispatch(["token", "list", "--json"], {
+        ...baseCtx,
+        io: scriptedIO(["owner@avioos.test", adminPassword]),
+      });
+      expect(tokList.exitCode).toBe(EXIT_OK);
+      expect((JSON.parse(tokList.stdout) as { tokens: unknown[] }).tokens.length).toBeGreaterThanOrEqual(1);
+
+      const tokCreated = await dispatch(["token", "create", "ci-bot", "--permissions", "atom.get", "--days", "7", "--json"], {
+        ...baseCtx,
+        io: scriptedIO(["owner@avioos.test", adminPassword]),
+      });
+      expect(tokCreated.exitCode).toBe(EXIT_OK);
+      const madeTok = JSON.parse(tokCreated.stdout) as { id: string; token: string };
+      expect(madeTok.token).toStartWith("atom_");
+
+      const tokRevoked = await dispatch(["token", "revoke", madeTok.id, "--json"], {
+        ...baseCtx,
+        io: scriptedIO(["owner@avioos.test", adminPassword]),
+      });
+      expect(tokRevoked.exitCode).toBe(EXIT_OK);
+      expect(JSON.parse(tokRevoked.stdout)).toEqual({ done: true, id: madeTok.id });
+
+      // 10. `avioos login` with 2FA (TOTP second step): handles step_required and asks for confirmation code without echo.
+      // Enable TOTP for owner@avioos.test over the Unix socket.
+      const signRes = await fetch(`http://localhost:${atom.port}/api/v1/sign-in/password`, {
+        unix: sockPath,
+        method: "POST",
+        headers: { host: `localhost:${atom.port}`, origin: `http://localhost:${atom.port}`, "content-type": "application/json" },
+        body: JSON.stringify({ name: "owner@avioos.test", password: adminPassword }),
+      } as RequestInit);
+      const signCookie = signRes.headers.getSetCookie().map(c => c.split(";")[0]!).join("; ");
+      const { guard: signGuard } = (await signRes.json()) as { guard: string };
+      const totpStart = await fetch(`http://localhost:${atom.port}/api/v1/me/ways/app`, {
+        unix: sockPath,
+        method: "POST",
+        headers: {
+          host: `localhost:${atom.port}`,
+          origin: `http://localhost:${atom.port}`,
+          cookie: signCookie,
+          "x-atom-guard": signGuard,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ current: adminPassword }),
+      } as RequestInit);
+      expect(totpStart.status).toBe(201);
+      const { secret: totpSecret } = (await totpStart.json()) as { secret: string };
+      const decodeBase32 = (s: string): Uint8Array => {
+        const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+        let bits = 0;
+        let value = 0;
+        const out: number[] = [];
+        for (const ch of s.replace(/=+$/, "").toUpperCase()) {
+          const idx = alphabet.indexOf(ch);
+          if (idx < 0) continue;
+          value = (value << 5) | idx;
+          bits += 5;
+          if (bits >= 8) {
+            bits -= 8;
+            out.push((value >>> bits) & 0xff);
+          }
+        }
+        return new Uint8Array(out);
+      };
+      const confirmCode = codeAt(decodeBase32(totpSecret), stepOf(Date.now()));
+      const totpConfirm = await fetch(`http://localhost:${atom.port}/api/v1/me/ways/app/confirm`, {
+        unix: sockPath,
+        method: "POST",
+        headers: {
+          host: `localhost:${atom.port}`,
+          origin: `http://localhost:${atom.port}`,
+          cookie: signCookie,
+          "x-atom-guard": signGuard,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ code: confirmCode }),
+      } as RequestInit);
+      expect(totpConfirm.status).toBe(200);
+      const { recovery: recoveryCodes } = (await totpConfirm.json()) as { recovery: string[] };
+
+      // Now run `avioos login` with 2FA enabled (using two distinct recovery codes so we don't wait 30s for TOTP step!).
+      const io2fa = scriptedIO(["owner@avioos.test", adminPassword, recoveryCodes[0]!, recoveryCodes[1]!]);
+      const login2fa = await dispatch(["login", "--json"], { ...baseCtx, io: io2fa });
+      expect(login2fa.exitCode).toBe(EXIT_OK);
+      expect(io2fa.prompts.filter(p => !p.echo).length).toBe(3); // password + 2FA step + A27 confirmation code
+      const login2faJson = JSON.parse(login2fa.stdout) as { done: boolean; permissions: string[]; ends: string };
+      expect(login2faJson.done).toBe(true);
+      expect(login2faJson.permissions).toEqual(["atom.get", "atom.list"]);
+      expect(Date.parse(login2faJson.ends) - Date.now()).toBeGreaterThan(80 * 86_400_000);
+
+      // Dot-segment route traversal (`..`) refused before touching parent API routes (M4).
+      const dotVault = await dispatch(["vault", "set", "..", "--json"], { ...baseCtx, io: scriptedIO([], { isTTY: false, rawStdin: Buffer.from("secret") }) });
+      expect(dotVault.exitCode).toBe(EXIT_USAGE);
+      expect(JSON.parse(dotVault.stderr).error).toBe("input.invalid");
+      const dotGet = await dispatch(["get", "..", "--json"], baseCtx);
+      expect(dotGet.exitCode).toBe(EXIT_USAGE);
+      const dotRevoke = await dispatch(["token", "revoke", "..", "--json"], baseCtx);
+      expect(dotRevoke.exitCode).toBe(EXIT_USAGE);
+
+      // Local profile with `socket: null` refuses to fall back to TCP (M1).
+      const origSettings = readFileSync(join(dir, "settings.json"), "utf8");
+      try {
+        const tampered = { ...JSON.parse(origSettings), socket: null };
+        writeFileSync(join(dir, "settings.json"), JSON.stringify(tampered), { mode: 0o600 });
+        const noSock = await dispatch(["ls", "--json"], baseCtx);
+        expect(noSock.exitCode).toBe(EXIT_FAIL);
+        expect(JSON.parse(noSock.stderr).error).toBe("settings.invalid");
+      } finally {
+        writeFileSync(join(dir, "settings.json"), origSettings, { mode: 0o600 });
+      }
+    } finally {
+      await atom.stop();
+    }
+    // Clean shutdown removed the Unix socket file!
+    expect(existsSync(sockPath)).toBe(false);
+
+    // Security hygiene: `removeDirNoFollow` refuses symlinked parent; `removeLocalProfileKey` never deletes another profile's key.
+    const secHome = freshHome("sec");
+    const outsideDir = join(secHome.home, "outside");
+    mkdirSync(outsideDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(outsideDir, "keep.txt"), "precious");
+    const linkParent = join(secHome.home, "link-parent");
+    symlinkSync(outsideDir, linkParent);
+    expect(() => removeDirNoFollow(join(linkParent, "keep.txt"), linkParent)).toThrow();
+    expect(existsSync(join(outsideDir, "keep.txt"))).toBe(true);
+
+    const kc = memoryKeychain({ victim: "aa".repeat(32) });
+    const fakeProfile = {
+      kind: "local" as const,
+      name: "attacker",
+      dir: join(secHome.home, "attacker"),
+      settingsPath: join(secHome.home, "attacker", "settings.json"),
+      settings: { store: "", files: "", key_file: "keychain:victim", port: 4280, socket: "/tmp/s", logs: "" },
+      tokenPath: join(secHome.home, "attacker", "token"),
+      origin: "http://localhost:4280",
+    };
+    removeLocalProfileKey({ env: secHome.env, platform: "darwin", channel: "stable", keychain: kc }, fakeProfile);
+    expect(kc.get("victim")).toBe("aa".repeat(32));
+
+    // AVIOOS_PROFILE env var & missing profile -> profile.not_found.
+    const envMissing = await dispatch(["ls", "--json"], { ...baseCtx, env: { ...env, AVIOOS_PROFILE: "does-not-exist" } });
+    expect(envMissing.exitCode).toBe(EXIT_FAIL);
+    expect(JSON.parse(envMissing.stderr).error).toBe("profile.not_found");
+  }, 30_000);
+});

@@ -174,12 +174,12 @@ async function createEnv(opts: { storeFile?: string; keyFile?: string; filesDir?
   const host = "app.test.local";
   const atom = await start(
     readSettings({
-      ATOM_STORE: storeFile,
-      ATOM_KEY_FILE: keyFile,
-      ATOM_FILES: filesDir,
-      ATOM_PORT: "0",
-      ATOM_GATEWAY_HOSTS: host,
-      ATOM_FLOW_SECONDS: "5",
+      AVIOOS_STORE: storeFile,
+      AVIOOS_KEY_FILE: keyFile,
+      AVIOOS_FILES: filesDir,
+      AVIOOS_PORT: "0",
+      AVIOOS_GATEWAY_HOSTS: host,
+      AVIOOS_FLOW_SECONDS: "5",
       ...opts.env,
     }),
     log,
@@ -550,13 +550,13 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       const logs2: string[] = [];
       const atom2 = await start(
         readSettings({
-          ATOM_STORE: storeFile,
-          ATOM_KEY: newKey,
-          ATOM_KEY_REPLACED: fp.slice(0, 16),
-          ATOM_FILES: filesDir,
-          ATOM_PORT: "0",
-          ATOM_GATEWAY_HOSTS: env.host,
-          ATOM_FLOW_SECONDS: "5",
+          AVIOOS_STORE: storeFile,
+          AVIOOS_KEY: newKey,
+          AVIOOS_KEY_REPLACED: fp.slice(0, 16),
+          AVIOOS_FILES: filesDir,
+          AVIOOS_PORT: "0",
+          AVIOOS_GATEWAY_HOSTS: env.host,
+          AVIOOS_FLOW_SECONDS: "5",
         }),
         { info: line => logs2.push(line), error: line => logs2.push(line) },
         { flows: { readyMs: 3000, lookMs: 60_000 }, fires: { lookMs: 60_000, readMs: 60_000 } },
@@ -1163,12 +1163,12 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       let clock2 = baseTime + 10_000; // 10s later (< 60s)
       atom2 = await start(
         readSettings({
-          ATOM_STORE: env1.storeFile,
-          ATOM_KEY_FILE: env1.keyFile,
-          ATOM_FILES: env1.filesDir,
-          ATOM_PORT: "0",
-          ATOM_GATEWAY_HOSTS: env1.host,
-          ATOM_FLOW_SECONDS: "5",
+          AVIOOS_STORE: env1.storeFile,
+          AVIOOS_KEY_FILE: env1.keyFile,
+          AVIOOS_FILES: env1.filesDir,
+          AVIOOS_PORT: "0",
+          AVIOOS_GATEWAY_HOSTS: env1.host,
+          AVIOOS_FLOW_SECONDS: "5",
         }),
         { info: () => {}, error: () => {} },
         { flows: { now: () => clock2, readyMs: 3000, lookMs: 60_000 }, fires: { lookMs: 60_000, readMs: 60_000 } },

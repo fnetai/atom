@@ -8,6 +8,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { dirname } from "node:path";
 import { AtomError, type Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
+import { macKeychain, type KeychainStore } from "./keychain";
 import type { StartSettings } from "./settings";
 
 /** The fixed text whose HMAC with the key is the fingerprint. Changing it would make every key not match. */
@@ -27,7 +28,7 @@ export function fingerprintOf(key: Uint8Array): string {
 }
 
 /** How the key of a start was had: for the log, never the key itself. */
-export type KeyFrom = "environment" | "file" | "made" | "memory";
+export type KeyFrom = "environment" | "file" | "keychain" | "made" | "memory";
 
 export interface KeyOfStore {
   key: Buffer;
@@ -44,8 +45,9 @@ export interface KeyOfStore {
  * has none and holds nothing sealed. A key that cannot be found or does not match stops
  * Atom from starting with `store.key`, unless the settings say it was replaced on purpose.
  */
-export function keyOfStore(kernel: Kernel, settings: StartSettings): KeyOfStore {
-  const found = findKey(settings);
+export function keyOfStore(kernel: Kernel, settings: StartSettings, keychain?: KeychainStore): KeyOfStore {
+  const store = keychain ?? (settings.keychain !== null ? macKeychain() : undefined);
+  const found = findKey(settings, store);
   const kept = kernel.keyFingerprint();
 
   if (found !== null && kept !== null && same(kept, fingerprintOf(found.key))) {
@@ -63,9 +65,9 @@ export function keyOfStore(kernel: Kernel, settings: StartSettings): KeyOfStore 
   if (settings.keyReplaced !== null) {
     // For this store only: a value said for another store, or left behind, replaces nothing.
     if (settings.keyReplaced !== replacing(kept)) {
-      throw new AtomError("store.key", `ATOM_KEY_REPLACED=${settings.keyReplaced} is not said for this store, whose fingerprint begins ${replacing(kept)}`);
+      throw new AtomError("store.key", `AVIOOS_KEY_REPLACED=${settings.keyReplaced} is not said for this store, whose fingerprint begins ${replacing(kept)}`);
     }
-    const had = found ?? makeKey(settings);
+    const had = found ?? makeKey(settings, store);
     let forgotten = 0;
     kernel.transaction(() => {
       forgotten = forget(kernel);
@@ -76,7 +78,7 @@ export function keyOfStore(kernel: Kernel, settings: StartSettings): KeyOfStore 
 
   if (kept === null) {
     if (!holdsSealed(kernel)) {
-      const made = makeKey(settings);
+      const made = makeKey(settings, store);
       kernel.setKeyFingerprint(fingerprintOf(made.key));
       return { key: made.key, from: made.from, fingerprinted: true, forgotten: 0 };
     }
@@ -84,21 +86,28 @@ export function keyOfStore(kernel: Kernel, settings: StartSettings): KeyOfStore 
   }
 
   if (found === null) throw new AtomError("store.key", `no key was found for this store${where(settings)}${toReplace(kept)}`);
-  throw new AtomError("store.key", `the key ${found.from === "environment" ? "in ATOM_KEY" : `in ${settings.keyFile}`} is not the key of this store${toReplace(kept)}`);
+  const source = found.from === "environment" ? "in AVIOOS_KEY" : found.from === "keychain" ? `in keychain (${settings.keychain})` : `in ${settings.keyFile}`;
+  throw new AtomError("store.key", `the key ${source} is not the key of this store${toReplace(kept)}`);
 }
 
-/** A45: what ATOM_KEY_REPLACED has to say for this store: the beginning of its fingerprint, or `none`. */
+/** A45, DI2: what AVIOOS_KEY_REPLACED has to say for this store: the beginning of its fingerprint, or `none`. */
 export function replacing(kept: string | null): string {
   return kept === null ? "none" : kept.slice(0, 16);
 }
 
 function toReplace(kept: string | null): string {
-  return `; a key replaced on purpose is said with ATOM_KEY_REPLACED=${replacing(kept)}, and what was sealed with the old one is gone`;
+  return `; a key replaced on purpose is said with AVIOOS_KEY_REPLACED=${replacing(kept)}, and what was sealed with the old one is gone`;
 }
 
-/** A37: the key from the environment, or from its file; null when there is none. */
-export function findKey(settings: StartSettings): { key: Buffer; from: KeyFrom } | null {
-  if (settings.key !== null) return { key: fromHex(settings.key, "ATOM_KEY"), from: "environment" };
+/** A37, DI3: the key from the environment, keychain, or its file; null when there is none. */
+export function findKey(settings: StartSettings, keychain?: KeychainStore): { key: Buffer; from: KeyFrom } | null {
+  if (settings.key !== null) return { key: fromHex(settings.key, "AVIOOS_KEY"), from: "environment" };
+  if (settings.keychain !== null) {
+    const store = keychain ?? macKeychain();
+    const hex = store.get(settings.keychain);
+    if (hex === null) return null;
+    return { key: fromHex(hex, `keychain:${settings.keychain}`), from: "keychain" };
+  }
   if (settings.keyFile === null) return null;
 
   let handle: number;
@@ -120,9 +129,19 @@ export function findKey(settings: StartSettings): { key: Buffer; from: KeyFrom }
   }
 }
 
-/** A37: 32 bytes from the system's generator, written where the key is kept; for a store in memory, kept in memory only. */
-function makeKey(settings: StartSettings): { key: Buffer; from: KeyFrom } {
+/** A37, DI3: 32 bytes from the system's generator, written to keychain or key file; for a store in memory, kept in memory only. */
+function makeKey(settings: StartSettings, keychain?: KeychainStore): { key: Buffer; from: KeyFrom } {
   const key = randomBytes(32);
+  if (settings.keychain !== null) {
+    const store = keychain ?? macKeychain();
+    const added = store.add(settings.keychain, key.toString("hex"));
+    if (!added) {
+      const there = findKey(settings, store);
+      if (there !== null) return there;
+      throw new AtomError("store.key", `keychain:${settings.keychain} cannot be written`);
+    }
+    return { key, from: "made" };
+  }
   if (settings.keyFile === null) return { key, from: "memory" };
 
   try {
@@ -224,5 +243,6 @@ function same(a: string, b: string): boolean {
 }
 
 function where(settings: StartSettings): string {
-  return settings.keyFile === null ? " (ATOM_KEY)" : ` (ATOM_KEY, or ${settings.keyFile})`;
+  if (settings.keychain !== null) return ` (AVIOOS_KEY, or keychain:${settings.keychain})`;
+  return settings.keyFile === null ? " (AVIOOS_KEY)" : ` (AVIOOS_KEY, or ${settings.keyFile})`;
 }

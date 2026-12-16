@@ -169,7 +169,7 @@ const first = (cookies: string[], name: string) => cookies.find(cookie => cookie
 async function signIn(name: string, password = PASSWORD): Promise<Session> {
   const answer = await ask("POST", "/api/v1/sign-in/password", { body: { name, password } });
   expect([name, answer.status]).toEqual([name, 200]);
-  return { cookie: first(answer.cookies, `atom-session-${atom.port}`)!, guard: answer.body.guard };
+  return { cookie: first(answer.cookies, `avioos-session-${atom.port}`)!, guard: answer.body.guard };
 }
 
 /** A passkey made on the device for the user of the session, with its password as proof. */
@@ -183,12 +183,12 @@ async function addPasskey(session: Session, device: Device, name = "my laptop"):
 async function passkeySignIn(device: Device, change: Parameters<Device["get"]>[1] = {}, cookie?: string): Promise<Answer> {
   const challenged = await ask("POST", "/api/v1/sign-in/passkey/challenge", { body: {} });
   expect(challenged.status).toBe(200);
-  const browser = cookie ?? first(challenged.cookies, `atom-passkey-${atom.port}`);
+  const browser = cookie ?? first(challenged.cookies, `avioos-passkey-${atom.port}`);
   return ask("POST", "/api/v1/sign-in/passkey", { body: await device.get(challenged.body, change), cookie: browser });
 }
 
 beforeAll(async () => {
-  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_FRONT: "127.0.0.1" }), log);
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), log);
   kernel = atom.kernel;
   const code = lines.findLast(line => line.startsWith("the setup code: "))!.slice("the setup code: ".length);
   const setup = await ask("POST", "/api/v1/setup", { body: { code, name: "admin@atom.test", password: ADMIN_PASSWORD } });
@@ -258,11 +258,11 @@ describe("server: passkeys", () => {
       const signed = await passkeySignIn(device);
       expect([kind, signed.status]).toEqual([kind, 200]);
       expect(signed.body.user).toEqual({ id: ids["keys@atom.test"], name: "keys@atom.test" });
-      const made = { cookie: first(signed.cookies, `atom-session-${atom.port}`)!, guard: signed.body.guard };
+      const made = { cookie: first(signed.cookies, `avioos-session-${atom.port}`)!, guard: signed.body.guard };
       expect((await ask("GET", "/api/v1/me", { session: made })).body.session.how).toBe("passkey");
       // The challenge's cookie is cleared, and the browser marked (A16).
-      expect(signed.cookies.find(c => c.startsWith("atom-passkey-"))).toContain("Max-Age=0");
-      expect(first(signed.cookies, `atom-known-${atom.port}`)).toBeDefined();
+      expect(signed.cookies.find(c => c.startsWith("avioos-passkey-"))).toContain("Max-Age=0");
+      expect(first(signed.cookies, `avioos-known-${atom.port}`)).toBeDefined();
     }
     const ways = (await ask("GET", "/api/v1/me/ways", { session })).body.ways.filter((w: { kind: string }) => w.kind === "passkey");
     expect(ways.map((w: { name: string }) => w.name).sort()).toEqual(["a ES256 key", "a EdDSA key", "a RS256 key"]);
@@ -282,23 +282,23 @@ describe("server: passkeys", () => {
     expect(challenged.body.allowCredentials).toEqual([]);
     expect(challenged.body.userVerification).toBe("required");
     expect(challenged.body.rpId).toBe("localhost");
-    const cookie = challenged.cookies.find(c => c.startsWith("atom-passkey-"))!;
+    const cookie = challenged.cookies.find(c => c.startsWith("avioos-passkey-"))!;
     for (const part of ["HttpOnly", "Secure", "SameSite=Strict", "Max-Age=300"]) expect(cookie).toContain(part);
-    const browser = first(challenged.cookies, `atom-passkey-${atom.port}`)!;
+    const browser = first(challenged.cookies, `avioos-passkey-${atom.port}`)!;
     const answered = await device.get(challenged.body);
     // Another browser, or none: refused, and the challenge is spent.
-    expect((await ask("POST", "/api/v1/sign-in/passkey", { body: answered, cookie: `atom-passkey-${atom.port}=elsewhere` })).status).toBe(401);
+    expect((await ask("POST", "/api/v1/sign-in/passkey", { body: answered, cookie: `avioos-passkey-${atom.port}=elsewhere` })).status).toBe(401);
     expect((await ask("POST", "/api/v1/sign-in/passkey", { body: answered, cookie: browser })).status).toBe(401);
     // Good once.
     const again = await ask("POST", "/api/v1/sign-in/passkey/challenge", { body: {} });
     const once = await device.get(again.body);
-    const browser2 = first(again.cookies, `atom-passkey-${atom.port}`)!;
+    const browser2 = first(again.cookies, `avioos-passkey-${atom.port}`)!;
     expect((await ask("POST", "/api/v1/sign-in/passkey", { body: once, cookie: browser2 })).status).toBe(200);
     expect((await ask("POST", "/api/v1/sign-in/passkey", { body: once, cookie: browser2 })).status).toBe(401);
     // Five minutes.
     const late = await ask("POST", "/api/v1/sign-in/passkey/challenge", { body: {} });
     setSystemTime(new Date(Date.now() + 6 * 60_000));
-    expect((await ask("POST", "/api/v1/sign-in/passkey", { body: await device.get(late.body), cookie: first(late.cookies, `atom-passkey-${atom.port}`) })).status).toBe(401);
+    expect((await ask("POST", "/api/v1/sign-in/passkey", { body: await device.get(late.body), cookie: first(late.cookies, `avioos-passkey-${atom.port}`) })).status).toBe(401);
   });
 
   test("A19 an answer is refused for another origin, relying party, type or challenge, without the user verified, signed by another key, of another user, or with a counter that does not grow", async () => {
@@ -432,7 +432,7 @@ describe("server: passkeys", () => {
     // A challenge given to add a passkey does not sign in, whatever cookie comes with it.
     const toAdd = await ask("POST", "/api/v1/me/ways/passkey/options", { session, body: { current: PASSWORD } });
     const signing = await ask("POST", "/api/v1/sign-in/passkey/challenge", { body: {} });
-    expect((await ask("POST", "/api/v1/sign-in/passkey", { body: await device.get({ challenge: toAdd.body.challenge, rpId: "localhost" }), cookie: first(signing.cookies, `atom-passkey-${atom.port}`) })).status).toBe(401);
+    expect((await ask("POST", "/api/v1/sign-in/passkey", { body: await device.get({ challenge: toAdd.body.challenge, rpId: "localhost" }), cookie: first(signing.cookies, `avioos-passkey-${atom.port}`) })).status).toBe(401);
     // From another origin, or for another relying party, or without the user verified: refused.
     for (const change of [{ origin: "https://elsewhere.example" }, { rpId: "elsewhere.example" }, { flags: 0x41 }]) {
       const fresh = await new Device().ready();
@@ -521,7 +521,7 @@ describe("server: passkeys", () => {
     const free = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
     const port = free.port!;
     free.stop(true);
-    const bare = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: String(port), ATOM_ORIGIN: `http://127.0.0.1:${port}` }), log, { terminal: false });
+    const bare = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: String(port), AVIOOS_ORIGIN: `http://127.0.0.1:${port}` }), log, { terminal: false });
     try {
       const asked = await fetch(`http://127.0.0.1:${port}/api/v1/sign-in/passkey/challenge`, { method: "POST", headers: { host: `127.0.0.1:${port}`, origin: `http://127.0.0.1:${port}`, "content-type": "application/json" }, body: "{}" });
       expect([asked.status, await asked.json()]).toEqual([403, { error: "sign_in.way_off" }]);
@@ -533,7 +533,7 @@ describe("server: passkeys", () => {
       };
       const code = lines.findLast(line => line.startsWith("the setup code: "))!.slice("the setup code: ".length);
       const made = await bareAsk("POST", "/api/v1/setup", { code, name: "admin@atom.test", password: ADMIN_PASSWORD });
-      const session = { cookie: first(made.cookies, `atom-session-${port}`)!, guard: made.body.guard };
+      const session = { cookie: first(made.cookies, `avioos-session-${port}`)!, guard: made.body.guard };
       const { keepPasskey } = await import("./store/passkeys");
       bare.kernel.transaction(() => keepPasskey(bare.kernel, made.body.user.id, { id: Uint8Array.of(1, 2, 3), key: { jwk: {}, alg: -7 } as never, counter: 0, label: "a key" }));
       expect((await bareAsk("PUT", "/api/v1/sign-in/settings", { ways: { password: false }, current: ADMIN_PASSWORD }, session)).body.error).toBe("input.invalid");

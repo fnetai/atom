@@ -16,7 +16,7 @@ let atom: Started;
 const get = (path: string, method = "GET") => fetch(`http://127.0.0.1:${atom.port}${path}`, { method, headers: { host: `localhost:${atom.port}` } });
 
 beforeAll(async () => {
-  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log);
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log);
 });
 
 afterAll(async () => {

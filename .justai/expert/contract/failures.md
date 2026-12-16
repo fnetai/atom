@@ -117,6 +117,19 @@ queries:
   - "type.refused"
   - "password.invalid"
   - "request.forwarded"
+  - "update.homebrew"
+  - "update.managed"
+  - "update.remote"
+  - "profile.invalid"
+  - "profile.exists"
+  - "profile.not_found"
+  - "remote.insecure"
+  - "release.unsigned"
+  - "release.not_newer"
+  - "release.channel"
+  - "release.digest"
+  - "confirm.missing"
+  - "token.missing"
 
   # Imperative/task forms
   - "Find the rule behind an error of Atom"
@@ -170,7 +183,7 @@ The server's own, of how Atom starts and of what it answers about a request:
 
 | Name | When | Rule |
 | --- | --- | --- |
-| `settings.invalid` | a start setting that cannot be: no store, a port that is not one or is taken on an address, an address that is not an IP address, a host not as `Host` carries it, an origin that is not one or is `*`, `null` or Atom's own among the others, a certificate without its key, a replaced key not said as A45 says, a file of settings that others can write or that names what is not a setting; another address than this machine's without a certificate, a front server or plain `http` said, or without an origin. `ATOM_RECOVER` said by a name alone, of an administrator (the refusal says the value to start with) or of none; Atom does not start; a folder of archives that is not a folder, is another user's, or that others can open or write (G21); `ATOM_FLOWS` or `ATOM_FLOW_SECONDS` that is no whole number in its range | A40 to A43, A45, A47, W13, A55, G21, F14 |
+| `settings.invalid` | a start setting that cannot be: no store, a port that is not one or is taken on an address, an address that is not an IP address, a host not as `Host` carries it, an origin that is not one or is `*`, `null` or Atom's own among the others, a certificate without its key, a replaced key not said as A45 says, a file of settings that others can write or that names what is not a setting; another address than this machine's without a certificate, a front server or plain `http` said, or without an origin; an old `ATOM_` start-setting name in the environment (DI2); a `socket` path whose parent folder is missing or writable by others, or where another Atom is already listening (DI8); a `logs` folder that is not a folder, is another user's, or is accessible to others (DI5); `AVIOOS_KEY` when `AVIOOS_KEY_IN_ENVIRONMENT=no` (DI12); `AVIOOS_RECOVER` said by a name alone, of an administrator (the refusal says the value to start with) or of none; Atom does not start; a folder of archives that is not a folder, is another user's, or that others can open or write (G21); `AVIOOS_FLOWS` or `AVIOOS_FLOW_SECONDS` that is no whole number in its range | A40 to A43, A45, A47, W13, A55, G21, F14, DI2, DI5, DI8, DI12 |
 | `store.key` | the key of the installation cannot be found or read, is not 64 hex digits, can be read by others than its owner, or is not the key of the store; a replacement that names a fingerprint the store does not have: said for another store, or left behind when the key is lost again. Atom does not start | A37, A45 |
 | `request.misdirected` | a request whose `Host` is not one Atom answers to, nor a name the start settings let the gateway answer: `421` | A41, GW3 |
 | `path.unknown` | a path Atom has nothing at: `404` | W5 |
@@ -206,11 +219,11 @@ The server's own, of how Atom starts and of what it answers about a request:
 | `flow.unloadable` | a request to an address that runs a flow whose file does not load, whose default export is nothing `new` makes, or that did not say within ten seconds that it loaded; whose process is not started again yet (a minute after it did not load, or ended by itself three times within a minute); or that has no flow of the name asked: `502`, not logged | F6, F9, F11 in `the-flows-atom-runs.md` |
 | `flow.failed` | a run that failed without one of the statuses F9 takes, returned what JSON cannot write or more than 1 MiB of it, read secrets more than 64 times in one leg (VT6), sent out a vault secret given to that leg (VT8: logged as Atom's own failure with the secret's name, never its value), or ended with its process: `502`, not logged (except VT8), and with nothing of what the failure said | F9, F10, F11, VT6, VT8 |
 | `flow.refused` | a run whose failure says a `status` of 400, 403, 404, 409, 410 or 422: answered with that status, and with the failure's own `name` where that is 1 to 64 of `a` to `z`, digits, `.`, `_` and `-` | F9 |
-| `flow.timeout` | a run that had not ended in its time (thirty seconds unless `ATOM_FLOW_SECONDS` says another): `504`, not logged | F10 |
-| `flow.busy` | one more run than a process has places (sixteen), or one more process than Atom keeps (`ATOM_FLOWS`) while each has a run on its way, with `Retry-After: 1`: `429` | F6, F11 |
+| `flow.timeout` | a run that had not ended in its time (thirty seconds unless `AVIOOS_FLOW_SECONDS` says another): `504`, not logged | F10 |
+| `flow.busy` | one more run than a process has places (sixteen), or one more process than Atom keeps (`AVIOOS_FLOWS`) while each has a run on its way, with `Retry-After: 1`: `429` | F6, F11 |
 | `run.not_waiting` | a message or ask answer for a run that does not wait for its name: it waits for others or for a time alone, its time has come, a leg of it is owed or on its way, or it is over: `409`. The message or answer is not kept for later | RN6, AS7 |
 | `run.over` | cancelling a run (`POST /api/v1/runs/<id>/cancel`) that is already over or past its `ends`: `409`, not logged (W5) | AC3, AC7 |
-| `run.too_many` | a first leg that waits where as many runs are kept as may be (`ATOM_RUNS`, and a tenth of it for one address or trigger) and none that is over makes room: `507`, without `Retry-After`, not logged. The leg ran: asking again runs it again | RN5, RN14 |
+| `run.too_many` | a first leg that waits where as many runs are kept as may be (`AVIOOS_RUNS`, and a tenth of it for one address or trigger) and none that is over makes room: `507`, without `Retry-After`, not logged. The leg ran: asking again runs it again | RN5, RN14 |
 | `ask.invalid` | an answer to a waiting ask (`POST /api/v1/runs/<id>/answer`) whose `data` does not satisfy `ask.form` (or supplies `data` where `ask.form` is absent or the answer sets `form: false`): `422`, with `issues: [{ path, code }]`, writing nothing | AS8 |
 | `app.refused` | a version's `doc.app`, a mark that lets it open atoms, or a user's choice of it, that is not as it may be: `400`, with the `field` (`app`, `app.entry`, `app.opens`, `app.asks`, `app.icon`, `opens`, `grants`, `defaults`, `default_for`) | SH5, SH6, SH15 |
 | `app.unconsented` | opening an atom in an app that needs the user's consent, which none covers and the request does not give: `403`, and no token is made | SH13 |
@@ -224,6 +237,9 @@ The server's own, of how Atom starts and of what it answers about a request:
 | `setup.refused` | no setup code now, one taken already, one asked from elsewhere than this machine, a name of a user who is not an administrator, or, for a code that lets one administrator back in, another's name: `403` | A38, A39, A55 |
 | `request.forged` | a request from a browser that is not Atom's own, a change with a session without its guard, or a provider's start a browser says comes from another site; a browser's request to an address that runs a flow from another origin than the host it asks; a `GET /api/v1/watch` WebSocket upgrade from `Origin: null` or a disallowed `Origin`; or an ask, Activity/cancel, or Vault route (`GET /api/v1/me/asks`, `/me/asks/<id>`, `POST /api/v1/runs/<id>/answer`, `GET /api/v1/activity/*`, `POST /api/v1/runs/<id>/cancel`, `/api/v1/vault*`) from `Origin: null` (including `OPTIONS`): `403` | W11, W12, A23, F8, LV1, LV2, AS5, AS7, AC1, AC2, AC3, AC4, AC5, VT3 |
 | `request.forwarded` | a request that says it was forwarded, on a connection from no front server the settings name: `400` | A17 |
+| `update.homebrew` | asking an Atom installed through Homebrew to update itself (`POST /api/v1/system/update` or `avioos update`): `409` | DI10 |
+| `update.managed` | asking a managed Atom (such as the container) to update itself: `409` | DI10, DI12 |
+| `update.remote` | asking an Atom reached from elsewhere to update itself through the shell (`POST /api/v1/system/update`): `409` | DI10 |
 | `server.failed` | something without a name of its own failed while a request was answered: `500`; what it was is in the log | W5 |
 
 A read of something that is not there is `null` in the kernel: that is an answer, not a
@@ -238,3 +254,20 @@ file or the name of an atom. What is shown to someone who asks from outside is t
 the failure; what else is shown is decided where the request is answered.
 
 The list grows (not permitted, a type that refuses its atom). A name, once given, is not reused for something else.
+
+## The command line
+
+The `avioos` command (`src/cli/`, DI1) has failures of its own that are not in the `Model`'s `ErrorCode`. On a failure nothing is written to standard output, the failure's name is written to standard error (as `{ "error": <name>, ... }` with `--json`), and the command exits `1` (`2` for `input.invalid`):
+
+| Name | When | Rule |
+| --- | --- | --- |
+| `profile.invalid` | a profile name that does not match `^[a-z][a-z0-9-]{0,31}$` | DI3 |
+| `profile.exists` | creating or adding a profile whose name is already taken | DI3, DI4 |
+| `profile.not_found` | naming a profile (other than auto-created `default`) that does not exist | DI3 |
+| `remote.insecure` | adding a remote profile over plain `http`, an unsafe `unix:` socket, or receiving a `3xx` redirect from a remote Atom | DI4 |
+| `release.unsigned` | a `release.json` whose signature does not verify against the program's release key | DI7 |
+| `release.not_newer` | a `release.json` whose version is not newer than the running program | DI7 |
+| `release.channel` | a `release.json` for another channel, or switching to or from `dev` with `avioos channel` | DI7, DI9 |
+| `release.digest` | a downloaded program whose SHA-256 does not match the verified `release.json` | DI7 |
+| `confirm.missing` | a destructive command (`profile remove --remove-data`, `rollback --store`, `uninstall --remove-data`) without the typed confirmation (or `--yes` with `--json`) | DI3, DI10, DI13 |
+| `token.missing` | a command that speaks to an Atom when the profile has no stored token yet (`avioos login`) | DI8 |

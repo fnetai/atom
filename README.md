@@ -39,12 +39,13 @@ the shell (its page) on [Preact](https://preactjs.com) and its signals, bundled 
 | Waiting (Asks): approvals and forms from flows that wait for a person to answer | here: `src/server/runs/asks.ts`, `src/shell/views/waiting.tsx` ([the asks](.justai/expert/contract/the-asks.md)) |
 | Activity: active and recent runs, cooperative cancellation, triggers, and this Atom's live flow processes | here: `src/server/activity/`, `src/shell/views/activity.tsx` ([activity](.justai/expert/contract/the-activity.md)) |
 | The vault: sealed secrets kept by Atom and bound to the flows it runs, never read back | here: `src/server/vault/`, `src/shell/views/vault.tsx` ([the vault](.justai/expert/contract/the-vault.md)) |
+| Distribution (Part 1): the `avioos` single-program CLI, `AVIOOS_` settings, local and remote profiles, Unix socket transport, and launchd/systemd user services | here: `src/cli/`, `src/server/keychain.ts`, `src/server/logs.ts` ([the distribution](.justai/expert/contract/the-distribution.md)) |
 
 ## Working on it
 
 ```sh
 bun install    # the shell's Preact, and types; the server itself has no dependencies
-ATOM_STORE=./atom.db bun run start   # Atom on http://localhost:4280
+AVIOOS_STORE=./atom.db bun run start   # Atom on http://localhost:4280
 bun try/local.ts ~/atom-try   # an Atom to try things against: an administrator and a token in that folder
 bun test                  # the contract, against the kernel and the server
 bun run typecheck
@@ -61,6 +62,7 @@ reaches `main`.
 | `contract/` | the rules, as tests, and the `Model` they are written against |
 | `src/kernel/` | the kernel |
 | `src/server/` | the server: how Atom starts and whom it answers |
+| `src/cli/` | the `avioos` CLI: profiles, services, and API commands |
 | `src/shell/` | the shell: Atom's own interface, on Preact and its signals |
 | `bench/` | the measurements |
 | `seed/` | the system atoms every Atom starts with |

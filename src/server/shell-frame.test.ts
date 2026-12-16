@@ -109,7 +109,7 @@ const pane = (id: string) => `.main [data-pane="${id}"]`;
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log, { watch: { batchMs: 30, lookMs: 200 } });
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { watch: { batchMs: 30, lookMs: 200 } });
   origin = `http://localhost:${atom.port}`;
   const code = lines.findLast(line => line.startsWith("the setup code: "))!.slice("the setup code: ".length).trim();
   const setup = await fetch(`http://127.0.0.1:${atom.port}/api/v1/setup`, { method: "POST", headers: { host: `localhost:${atom.port}`, origin, "content-type": "application/json" }, body: JSON.stringify({ code, name: ADMIN.name, password: ADMIN.password }) });

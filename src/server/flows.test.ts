@@ -70,7 +70,7 @@ async function ask(method: string, path: string, options: { body?: unknown; sess
 async function signIn(name: string, password = PASSWORD): Promise<Session> {
   const answer = await ask("POST", "/api/v1/sign-in/password", { body: { name, password } });
   expect([name, answer.status]).toEqual([name, 200]);
-  const cookie = answer.headers.getSetCookie().find(set => !/^(__Host-)?atom-known/.test(set))!;
+  const cookie = answer.headers.getSetCookie().find(set => !/^(__Host-)?avioos-known/.test(set))!;
   return { cookie: cookie.split(";")[0]!, guard: answer.body.guard };
 }
 
@@ -139,7 +139,7 @@ const administers = (user: Id, is: boolean) => {
 };
 
 beforeAll(async () => {
-  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_FRONT: "127.0.0.1" }), log);
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), log);
   kernel = atom.kernel;
   const code = lines.findLast(line => line.startsWith("the setup code: "))!.slice("the setup code: ".length);
   const setup = await ask("POST", "/api/v1/setup", { body: { code, name: "admin@atom.test", password: ADMIN_PASSWORD } });

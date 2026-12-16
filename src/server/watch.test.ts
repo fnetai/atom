@@ -197,10 +197,10 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
 
   beforeAll(async () => {
     const settings = readSettings({
-      ATOM_STORE: ":memory:",
-      ATOM_PORT: "0",
-      ATOM_ORIGINS: "https://other.example",
-      ATOM_GATEWAY_HOSTS: "site.localhost",
+      AVIOOS_STORE: ":memory:",
+      AVIOOS_PORT: "0",
+      AVIOOS_ORIGINS: "https://other.example",
+      AVIOOS_GATEWAY_HOSTS: "site.localhost",
     });
     atom = await start(settings, log, {
       flows: { now: () => now },
@@ -234,7 +234,7 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     const badFwd = await fetch(httpUrl("/api/v1/watch"), { headers: { host, "x-forwarded-for": "1.2.3.4" } });
     expect([badFwd.status, await errOf(badFwd)]).toEqual([400, "request.forwarded"]);
 
-    // POST -> 405 with Allow: GET, HEAD; OPTIONS from ATOM_ORIGINS -> 204.
+    // POST -> 405 with Allow: GET, HEAD; OPTIONS from AVIOOS_ORIGINS -> 204.
     const post = await fetch(httpUrl("/api/v1/watch"), { method: "POST", headers: { host } });
     expect([post.status, await errOf(post), post.headers.get("allow")]).toEqual([405, "method.unknown", "GET, HEAD"]);
     const opt = await fetch(httpUrl("/api/v1/watch"), { method: "OPTIONS", headers: { host, origin: "https://other.example" } });
@@ -251,7 +251,7 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     const unkTok = await fetch(httpUrl("/api/v1/watch"), { headers: { host, authorization: "Bearer atom_bad" } });
     expect([unkTok.status, await errOf(unkTok)]).toEqual([401, "token.unknown"]);
 
-    // Session Origin checks: missing Origin or ATOM_ORIGINS origin refused 403 request.forged.
+    // Session Origin checks: missing Origin or AVIOOS_ORIGINS origin refused 403 request.forged.
     const noOrigin = await fetch(httpUrl("/api/v1/watch"), { headers: { host, cookie: aliceSess.cookie } });
     expect([noOrigin.status, await errOf(noOrigin)]).toEqual([403, "request.forged"]);
     const otherOrigin = await fetch(httpUrl("/api/v1/watch"), { headers: { host, origin: "https://other.example", cookie: aliceSess.cookie } });
@@ -636,10 +636,10 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     let a: Started | undefined;
     let b: Started | undefined;
     try {
-      a = await start(readSettings({ ATOM_STORE: storePath, ATOM_KEY_FILE: keyPath, ATOM_PORT: "0" }), log, {
+      a = await start(readSettings({ AVIOOS_STORE: storePath, AVIOOS_KEY_FILE: keyPath, AVIOOS_PORT: "0" }), log, {
         watch: { batchMs: 25, lookMs: 120 },
       });
-      b = await start(readSettings({ ATOM_STORE: storePath, ATOM_KEY_FILE: keyPath, ATOM_PORT: "0" }), log, {
+      b = await start(readSettings({ AVIOOS_STORE: storePath, AVIOOS_KEY_FILE: keyPath, AVIOOS_PORT: "0" }), log, {
         watch: { batchMs: 25, lookMs: 120 },
       });
       const u = createUser(a, "multi@atom.test");
@@ -694,7 +694,7 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
   });
 
   test("LV10 connection caps (including pre-guard), frame > 4 KiB 1009, watch rate 4429, 100 ms batching, and 1000-group-grant budget reset", async () => {
-    const capped = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log, {
+    const capped = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
       watch: { batchMs: 40, lookMs: 200, guardMs: 5000, maxConnsPerUser: 2, maxConnsTotal: 3 },
     });
     try {
@@ -975,7 +975,7 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
 
     // 9. Separate Atom: A43 plain HTTP, `1 -> 0` zero store reads, `> 1000` behind & `missed` `after`, and 31st upgrade -> 429.
     const small = await start(
-      readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_HOSTS: "remote.example", ATOM_ORIGIN: "http://remote.example", ATOM_FRONT: "127.0.0.1" }),
+      readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_HOSTS: "remote.example", AVIOOS_ORIGIN: "http://remote.example", AVIOOS_FRONT: "127.0.0.1" }),
       log,
       { changesKept: 60, watch: { batchMs: 20, lookMs: 80, maxConnsPerUser: 40, maxConnsTotal: 50 } },
     );
@@ -985,7 +985,7 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
       const uTok = makeTokenFor(small, u.id, ["atom.get", "atom.list"]);
       const sHost = `localhost:${small.port}`;
 
-      // A43: plain HTTP session from non-loopback address (forwarded by ATOM_FRONT) refused 403 sign_in.way_off.
+      // A43: plain HTTP session from non-loopback address (forwarded by AVIOOS_FRONT) refused 403 sign_in.way_off.
       const plainRemote = await fetch(`http://127.0.0.1:${small.port}/api/v1/watch`, {
         headers: { host: "remote.example", origin: "http://remote.example", cookie: uSess.cookie, "x-forwarded-for": "203.0.113.5" },
       });

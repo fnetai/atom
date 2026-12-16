@@ -51,7 +51,7 @@ async function ask(method: string, path: string, options: { body?: unknown; sess
   if (options.token !== undefined) headers.authorization = `Bearer ${options.token}`;
   const answer = await fetch(`http://127.0.0.1:${on.port}${path}`, { method, headers, body: options.body === undefined ? undefined : JSON.stringify(options.body) });
   const text = await answer.text();
-  return { status: answer.status, body: text === "" ? null : JSON.parse(text), cookie: answer.headers.getSetCookie().filter(set => !/^(__Host-)?atom-known/.test(set)).join(", ") || null };
+  return { status: answer.status, body: text === "" ? null : JSON.parse(text), cookie: answer.headers.getSetCookie().filter(set => !/^(__Host-)?avioos-known/.test(set)).join(", ") || null };
 }
 
 async function signIn(name: string, password = PASSWORD, on?: Started): Promise<Session> {
@@ -84,7 +84,7 @@ async function setUp(on: Started): Promise<Id> {
 }
 
 beforeAll(async () => {
-  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_FRONT: "127.0.0.1" }), log);
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), log);
   kernel = atom.kernel;
   ids.seeded = String(last());
   ids.admin = await setUp(atom);
@@ -346,7 +346,7 @@ describe("server: a store of an earlier format", () => {
     const db = new Database(file);
     db.run("update store set value = ? where name = 'key_fingerprint'", [fingerprint]);
     db.close(true);
-    const settings = { ATOM_STORE: file, ATOM_KEY_FILE: join(folder, "atom.key"), ATOM_PORT: "0", ATOM_KEY_REPLACED: fingerprint.slice(0, 16) };
+    const settings = { AVIOOS_STORE: file, AVIOOS_KEY_FILE: join(folder, "atom.key"), AVIOOS_PORT: "0", AVIOOS_KEY_REPLACED: fingerprint.slice(0, 16) };
     const older = await start(readSettings(settings), { info: line => said.push(line), error: line => said.push(line) });
     try {
       const copy = `${file}.format-2.copy`;
@@ -511,7 +511,7 @@ describe("server: the record of changes, read", () => {
     expect(kernel.byUrn("permission/changes.read")).toMatchObject({ type: "atom.permission", name: "changes.read", system: true });
 
     // A store whose seed has no such permission: an Atom started on it does not load the seed again (A52).
-    const older = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_FRONT: "127.0.0.1" }), log);
+    const older = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), log);
     try {
       older.kernel.remove(older.kernel.byUrn("permission/changes.read")!.id);
       await setUp(older);

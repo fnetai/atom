@@ -92,7 +92,7 @@ async function another(origin: string, file: string, name: string, permissions: 
 }
 
 try {
-  const atom = await start(readSettings({ ATOM_STORE: files.store, ATOM_KEY_FILE: files.key, ATOM_PORT: portSaid }), log, { terminal: false });
+  const atom = await start(readSettings({ AVIOOS_STORE: files.store, AVIOOS_KEY_FILE: files.key, AVIOOS_PORT: portSaid }), log, { terminal: false });
   // A store that is set up gives no setup code: without its token file, a token is made by signing in.
   if (!existsSync(files.token) && existsSync(`${files.store}.setup`)) await setUp(atom.origin);
   // A folder that was set up before one of these tokens was made gets it now, where the password is still kept.

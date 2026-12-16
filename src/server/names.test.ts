@@ -13,7 +13,7 @@ const log: Log = { info: () => {}, error: () => {} };
 let atom: Started;
 
 beforeAll(async () => {
-  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log);
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log);
 });
 
 afterAll(async () => {

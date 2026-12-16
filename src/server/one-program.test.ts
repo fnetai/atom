@@ -38,30 +38,30 @@ async function listening(out: ReadableStream<Uint8Array>): Promise<string> {
     text += decoder.decode(piece, { stream: true });
     said.push(...text.split("\n").slice(0, -1));
     text = text.slice(text.lastIndexOf("\n") + 1);
-    const line = said.find(line => line.startsWith("atom: listening on "));
-    const open = said.find(line => line.startsWith("atom: open "));
-    if (line !== undefined && open !== undefined) return open.slice("atom: open ".length);
+    const line = said.find(line => line.startsWith("avioos: listening on "));
+    const open = said.find(line => line.startsWith("avioos: open "));
+    if (line !== undefined && open !== undefined) return open.slice("avioos: open ".length);
   }
   throw new Error(`Atom ended before it listened: ${said.join("\n")}`);
 }
 
 beforeAll(async () => {
   folder = mkdtempSync(join(tmpdir(), "atom-one-"));
-  program = join(folder, "atom");
+  program = join(folder, "avioos");
   // The build script as package.json says it, run by this Bun, into this folder.
   const script = ((await Bun.file(join(ROOT, "package.json")).json()) as { scripts: { build: string } }).scripts.build.split(" ");
-  expect([script[0], script.at(-2), script.at(-1)]).toEqual(["bun", "--outfile", "atom"]);
+  expect([script[0], script.at(-2), script.at(-1)]).toEqual(["bun", "--outfile", "avioos"]);
   const built = Bun.spawnSync([process.execPath, ...script.slice(1, -1), program], { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
   if (built.exitCode !== 0) throw new Error(`The build failed: ${built.stderr.toString()}`);
-  // Files that Bun reads where a program it built starts, unless it was built not to: here, the one would stop Atom (`ATOM_RUNS` is
+  // Files that Bun reads where a program it built starts, unless it was built not to: here, the one would stop Atom (`AVIOOS_RUNS` is
   // no number) and the other would run a file of the folder inside it. Atom reads neither.
-  writeFileSync(join(folder, ".env"), "ATOM_RUNS=none\n");
+  writeFileSync(join(folder, ".env"), "AVIOOS_RUNS=none\n");
   writeFileSync(join(folder, "bunfig.toml"), 'preload = ["./before.js"]\n');
   writeFileSync(join(folder, "before.js"), 'require("node:fs").writeFileSync("ran-before", "");\n');
   // Started from a folder of its own, with nothing of the repository's environment: what it reads is inside it.
-  atom = Bun.spawn([program], {
+  atom = Bun.spawn([program, "serve"], {
     cwd: folder,
-    env: { ATOM_STORE: join(folder, "atom.db"), ATOM_KEY_FILE: join(folder, "atom.key"), ATOM_PORT: "0" },
+    env: { AVIOOS_STORE: join(folder, "atom.db"), AVIOOS_KEY_FILE: join(folder, "atom.key"), AVIOOS_PORT: "0" },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -80,8 +80,15 @@ afterAll(async () => {
 });
 
 describe("SH21 Atom as one program", () => {
-  test("SH21 it starts with nothing beside it and loads the seed it holds", async () => {
-    expect(said.some(line => /^atom: the seed: \d+ atoms made/.test(line))).toBe(true);
+  test("SH21 DI1 it starts with nothing beside it, reports --version, and loads the seed it holds", async () => {
+    expect(said.some(line => /^avioos: the seed: \d+ atoms made/.test(line))).toBe(true);
+    const ver = Bun.spawnSync([program, "--version", "--json"], { cwd: folder, stdout: "pipe", stderr: "pipe" });
+    expect(ver.exitCode).toBe(0);
+    expect(ver.stderr.toString()).toBe("");
+    const parsed = JSON.parse(ver.stdout.toString()) as { version: string; channel: string; commit: string };
+    expect(typeof parsed.version).toBe("string");
+    expect(["stable", "beta", "dev"]).toContain(parsed.channel);
+    expect(typeof parsed.commit).toBe("string");
     const health = await fetch(`${origin}/health`);
     expect(health.status).toBe(200);
     expect(await health.json()).toEqual({ up: true, store: true });

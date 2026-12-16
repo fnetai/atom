@@ -54,7 +54,7 @@ function grant(atomId: Id, who: Id, roleId: Id): void {
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log, { askedBy: tested });
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested });
   origin = `http://localhost:${atom.port}`;
   const kernel = atom.kernel;
   ids.root = kernel.byUrn("user/root")!.id;

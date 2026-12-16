@@ -131,8 +131,8 @@ const servers: Server[] = [];
 /** A server whose runs, triggers and changes are looked at by hand, with a version published and let run, and a host. */
 async function served(settings: Record<string, string> = {}, files: string | null = null, publishes = true): Promise<Server> {
   let kernel!: Kernel;
-  const where = files === null ? {} : { ATOM_STORE: join(files, "atom.db"), ATOM_KEY_FILE: join(files, "atom.key"), ATOM_FILES: join(files, "files") };
-  const atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_FLOW_SECONDS: "5", ATOM_GATEWAY_HOSTS: "api.localhost", ...where, ...settings }), log, {
+  const where = files === null ? {} : { AVIOOS_STORE: join(files, "atom.db"), AVIOOS_KEY_FILE: join(files, "atom.key"), AVIOOS_FILES: join(files, "files") };
+  const atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FLOW_SECONDS: "5", AVIOOS_GATEWAY_HOSTS: "api.localhost", ...where, ...settings }), log, {
     askedBy: tested(() => kernel),
     askedOnHost: tested(() => kernel),
     flows: { now, readyMs: 1500 },
@@ -350,7 +350,7 @@ describe("runs: the run that is kept, and what is answered (RN3, RN4, RN5)", () 
   });
 
   test("RN5 RN14 where there are so many runs the first leg has failed, though it ran: 507 run.too_many without Retry-After and in no log; a tenth for one address, and a run that is over makes room after a minute", async () => {
-    const on = await served({ ATOM_RUNS: "20" });
+    const on = await served({ AVIOOS_RUNS: "20" });
     const at = await address(on);
     const to = notes();
     const begin = () => run(on, at.path, { to, legs: [{ wait: { for: "paid", key: true } }, { returns: "paid for" }] });
@@ -377,7 +377,7 @@ describe("runs: the run that is kept, and what is answered (RN3, RN4, RN5)", () 
   });
 
   test("RN14 so many in all: where no run is over, one more cannot be kept, at any address", async () => {
-    const on = await served({ ATOM_RUNS: "3" });
+    const on = await served({ AVIOOS_RUNS: "3" });
     // A tenth of three, rounded down, is none: one at the least.
     const first = await waiting(on);
     expect((await run(on, first.at.path, { legs: [{ wait: { for: "a" } }] })).status).toBe(507);
@@ -388,7 +388,7 @@ describe("runs: the run that is kept, and what is answered (RN3, RN4, RN5)", () 
   });
 
   test("RN14 of the runs that are over, the one over longest makes room; of two over at one time, the one whose id is first by its bytes; and where that one is gone already, the next that this Atom knows", async () => {
-    const on = await served({ ATOM_RUNS: "20" });
+    const on = await served({ AVIOOS_RUNS: "20" });
     const at = await address(on);
     const over = async (at_: number): Promise<string> => {
       const made = await run(on, at.path, { ahead, legs: [{ wait: { in: 0 } }, { returns: 1 }] });
@@ -423,7 +423,7 @@ describe("runs: the run that is kept, and what is answered (RN3, RN4, RN5)", () 
   });
 
   test("RN5 TR9 a firing whose run cannot be kept has failed, and says so in the trigger's record", async () => {
-    const on = await served({ ATOM_RUNS: "1" });
+    const on = await served({ AVIOOS_RUNS: "1" });
     const to = notes();
     const made = await ask(on, "POST", A, { as: on.root, body: { parent_id: on.kernel.byUrn("triggers")!.id, doc: { name: "each", type: "trigger", every: 60, runs: { of: SHOP, flow: "steps", params: { to, legs: [{ wait: { for: "never" } }] } } } } });
     on.atom.fires.read();
@@ -693,8 +693,8 @@ describe("runs: the next leg (RN9 to RN12)", () => {
 
   test("RN11 RN18 a leg that was lost with its Atom is begun again by another, told so and with a key of its own; an Atom does not take its own leg for lost; lost a fourth time, the run is over", async () => {
     const files = store();
-    const first = await served({ ATOM_FLOW_SECONDS: "240" }, files);
-    const second = await served({ ATOM_FLOW_SECONDS: "240" }, files, false);
+    const first = await served({ AVIOOS_FLOW_SECONDS: "240" }, files);
+    const second = await served({ AVIOOS_FLOW_SECONDS: "240" }, files, false);
     const to = notes();
     const made = await waiting(first, [{ wait: { for: "go", key: true } }, { ms: 1500, returns: "late" }], { to });
     await tell(first, made.id, { name: "go", key: made.key });
@@ -762,7 +762,7 @@ describe("runs: the next leg (RN9 to RN12)", () => {
   });
 
   test("RN12 what a leg came to is written to the run: a refusal with its status and name, a failure, a time that passed, and a value that is too long", async () => {
-    const on = await served({ ATOM_FLOW_SECONDS: "1" });
+    const on = await served({ AVIOOS_FLOW_SECONDS: "1" });
     const next = async (leg: unknown) => {
       const made = await waiting(on, [{ wait: { in: 0 } }, leg]);
       await on.atom.runs.look();
@@ -903,8 +903,8 @@ describe("runs: several Atoms and one run (RN9, RN11, RN12)", () => {
 });
 
 describe("runs: what bounds them (RN13, RN14, RN16, RN19)", () => {
-  test("RN13 a run ends: expired at its end, by a look; ATOM_RUN_DAYS says how long it lives; and where the 10,000th leg waits, the run is over", async () => {
-    const on = await served({ ATOM_RUN_DAYS: "2" });
+  test("RN13 a run ends: expired at its end, by a look; AVIOOS_RUN_DAYS says how long it lives; and where the 10,000th leg waits, the run is over", async () => {
+    const on = await served({ AVIOOS_RUN_DAYS: "2" });
     const made = await waiting(on);
     const { run } = kept(on, made.id);
     expect(run.ends - run.began).toBe(2 * DAY);
@@ -954,10 +954,10 @@ describe("runs: what bounds them (RN13, RN14, RN16, RN19)", () => {
   });
 
   test("RN19 A47 the two settings are whole numbers in their range, or Atom does not start", () => {
-    const read = (settings: Record<string, string>) => readSettings({ ATOM_STORE: ":memory:", ...settings });
+    const read = (settings: Record<string, string>) => readSettings({ AVIOOS_STORE: ":memory:", ...settings });
     expect([read({}).runs, read({}).runDays]).toEqual([10_000, 30]);
-    expect([read({ ATOM_RUNS: "1" }).runs, read({ ATOM_RUNS: "100000" }).runs, read({ ATOM_RUN_DAYS: "1" }).runDays, read({ ATOM_RUN_DAYS: "365" }).runDays]).toEqual([1, 100_000, 1, 365]);
-    const wrongs: Record<string, string>[] = [{ ATOM_RUNS: "0" }, { ATOM_RUNS: "100001" }, { ATOM_RUNS: "1.5" }, { ATOM_RUNS: "many" }, { ATOM_RUN_DAYS: "0" }, { ATOM_RUN_DAYS: "366" }];
+    expect([read({ AVIOOS_RUNS: "1" }).runs, read({ AVIOOS_RUNS: "100000" }).runs, read({ AVIOOS_RUN_DAYS: "1" }).runDays, read({ AVIOOS_RUN_DAYS: "365" }).runDays]).toEqual([1, 100_000, 1, 365]);
+    const wrongs: Record<string, string>[] = [{ AVIOOS_RUNS: "0" }, { AVIOOS_RUNS: "100001" }, { AVIOOS_RUNS: "1.5" }, { AVIOOS_RUNS: "many" }, { AVIOOS_RUN_DAYS: "0" }, { AVIOOS_RUN_DAYS: "366" }];
     for (const wrong of wrongs) {
       expect(() => read(wrong)).toThrow("settings.invalid");
     }

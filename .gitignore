@@ -9,6 +9,7 @@ node_modules
 *.part
 # ST7: the stores of earlier formats are kept
 !src/kernel/fixtures/*.sqlite
-# SH21: Atom built as one program (`bun run build`)
+# SH21, DI1: Atom built as one program (`bun run build`)
 /atom
+/avioos
 /shell-pictures

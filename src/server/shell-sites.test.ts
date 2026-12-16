@@ -35,7 +35,7 @@ const tested = (req: Request): Asker => {
   if (cookie.includes("as=guest")) return { user: atom!.kernel.byUrn("user/guest")!.id, how: "guest" };
   if (cookie.includes("as=nobody")) return { user: ids.nobody!, how: "session", session: "n-session" };
   if (cookie.includes("as=partial")) return { user: ids.partial!, how: "session", session: "p-session" };
-  if (cookie.includes("atom-session")) return askerOf(atom!.gate, req);
+  if (cookie.includes("avioos-session")) return askerOf(atom!.gate, req);
   return { user: atom!.kernel.byUrn("user/root")!.id, how: "session", session: "a-session" };
 };
 
@@ -55,7 +55,7 @@ const as = (who: "guest" | "nobody" | "partial" | "root") =>
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0" }), log, { askedBy: tested, askedOnHost: tested });
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested, askedOnHost: tested });
   origin = `http://localhost:${atom.port}`;
   const kernel = atom.kernel;
   const rootId = kernel.byUrn("user/root")!.id;

@@ -45,7 +45,7 @@ async function ask(method: string, path: string, options: { body?: unknown; cook
   if (options.cookie) headers.cookie = options.cookie;
   const answer = await fetch(`http://127.0.0.1:${atom.port}${path}`, { method, headers, body: options.body === undefined ? undefined : JSON.stringify(options.body) });
   const text = await answer.text();
-  return { status: answer.status, body: text === "" ? null : JSON.parse(text), cookie: answer.headers.getSetCookie().filter(set => !/^(__Host-)?atom-known/.test(set)).join(", ") || null, mark: answer.headers.getSetCookie().find(set => /^(__Host-)?atom-known/.test(set)) ?? null };
+  return { status: answer.status, body: text === "" ? null : JSON.parse(text), cookie: answer.headers.getSetCookie().filter(set => !/^(__Host-)?avioos-known/.test(set)).join(", ") || null, mark: answer.headers.getSetCookie().find(set => /^(__Host-)?avioos-known/.test(set)) ?? null };
 }
 
 /** The cookie a browser sends back: its name and value. */
@@ -59,7 +59,7 @@ function codeFromLog(): string {
 }
 
 beforeAll(async () => {
-  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_FRONT: "127.0.0.1" }), log);
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), log);
   kernel = atom.kernel;
   origin = atom.origin;
 });
@@ -92,7 +92,7 @@ describe("server: signing in", () => {
     expect(taken.status).toBe(201);
     expect(taken.body.user.name).toBe("first@atom.test");
     // A16: setting up is a sign-in, and marks the browser.
-    expect(taken.mark).toStartWith(`atom-known-${atom.port}=`);
+    expect(taken.mark).toStartWith(`avioos-known-${atom.port}=`);
     const user = taken.body.user.id;
     expect(kernel.child(kernel.byUrn("group/administrators/members")!.id, user)).not.toBeNull();
     expect(kernel.child(kernel.byUrn("group/authenticated/members")!.id, user)).not.toBeNull();
@@ -122,7 +122,7 @@ describe("server: signing in", () => {
     const signed = await ask("POST", "/api/v1/sign-in/password", { body: { name: "first@atom.test", password: PASSWORD } });
     expect(signed.status).toBe(200);
     const cookie = signed.cookie!;
-    expect(cookie).toStartWith(`atom-session-${atom.port}=`);
+    expect(cookie).toStartWith(`avioos-session-${atom.port}=`);
     for (const part of ["HttpOnly", "Secure", "SameSite=Lax", "Path=/"]) expect(cookie).toContain(part);
     expect(cookie).not.toContain("Domain");
     expect(cookie).not.toContain("Max-Age");
@@ -130,10 +130,10 @@ describe("server: signing in", () => {
     const sessions = kernel.subtree(kernel.byUrn("sessions")!.id, { limit: 1000 }).atoms;
     expect(JSON.stringify(sessions)).not.toContain(token);
     expect(sessions.some(session => session.urn === `session/${new Bun.CryptoHasher("sha256").update(token).digest("hex")}`)).toBe(true);
-    expect(cookieNameOf("https://atom.test")).toBe("__Host-atom-session");
+    expect(cookieNameOf("https://atom.test")).toBe("__Host-avioos-session");
     // A16: and the browser's mark, named as the session is.
-    expect(markCookieOf({ cookie: cookieNameOf("https://atom.test") })).toBe("__Host-atom-known");
-    expect(signed.mark).toStartWith(`atom-known-${atom.port}=`);
+    expect(markCookieOf({ cookie: cookieNameOf("https://atom.test") })).toBe("__Host-avioos-known");
+    expect(signed.mark).toStartWith(`avioos-known-${atom.port}=`);
   });
 
   test("A1 W10 W15 a request with a session is asked by its user; /me says how, and gives the guard", async () => {
@@ -181,8 +181,8 @@ describe("server: signing in", () => {
     const ended = await ask("GET", "/api/v1/me", { cookie });
     expect(ended).toMatchObject({ status: 401, body: { error: "session.ended" } });
     expect(ended.cookie).toContain("Max-Age=0");
-    expect(await ask("GET", "/api/v1/me", { cookie: `atom-session-${atom.port}=${"A".repeat(43)}` })).toMatchObject({ status: 401, body: { error: "session.unknown" } });
-    expect(await ask("GET", "/api/v1/me", { cookie: `atom-session-${atom.port}=not-a-token` })).toMatchObject({ status: 401, body: { error: "session.unknown" } });
+    expect(await ask("GET", "/api/v1/me", { cookie: `avioos-session-${atom.port}=${"A".repeat(43)}` })).toMatchObject({ status: 401, body: { error: "session.unknown" } });
+    expect(await ask("GET", "/api/v1/me", { cookie: `avioos-session-${atom.port}=not-a-token` })).toMatchObject({ status: 401, body: { error: "session.unknown" } });
 
     for (const [field, when] of [["used", "2000-01-01T00:00:00.000Z"], ["ends", "2000-01-01T00:00:00.000Z"]] as const) {
       const again = await ask("POST", "/api/v1/sign-in/password", { body: { name: "first@atom.test", password: PASSWORD } });
@@ -326,7 +326,7 @@ describe("server: signing in", () => {
   });
 
   test("A10 on this machine, Atom says that other servers on localhost receive the cookie", () => {
-    expect(lines.some(line => line.startsWith(`the session cookie is atom-session-${atom.port}: other servers on localhost receive it`))).toBe(true);
+    expect(lines.some(line => line.startsWith(`the session cookie is avioos-session-${atom.port}: other servers on localhost receive it`))).toBe(true);
   });
 
   test("W10 W18 a session that ended is not the guest for the requests about atoms either; session/ and token/ are Atom's urns", async () => {
@@ -340,7 +340,7 @@ describe("server: signing in", () => {
     expect(await ask("GET", `/api/v1/atoms/${kernel.byUrn("users")!.id}`, { cookie })).toMatchObject({ status: 401, body: { error: "session.ended" } });
     // Who asks is found before what is asked: a body that is not JSON, with an ended session, is the session's answer.
     expect(await ask("POST", "/api/v1/atoms", { cookie, headers: { ...guard, "content-type": "text/plain" }, body: "x" })).toMatchObject({ status: 401, body: { error: "session.ended" } });
-    const unknown = await ask("GET", "/api/v1/roots", { cookie: `atom-session-${atom.port}=${"B".repeat(43)}` });
+    const unknown = await ask("GET", "/api/v1/roots", { cookie: `avioos-session-${atom.port}=${"B".repeat(43)}` });
     expect(unknown).toMatchObject({ status: 401, body: { error: "session.unknown" } });
     expect(unknown.cookie).toContain("Max-Age=0");
     // A1: only a bearer token is a token.
@@ -353,7 +353,7 @@ describe("server: signing in", () => {
     const first = kernel.child(kernel.byUrn("users")!.id, "first@atom.test")!;
     const elsewhere = kernel.create({ parent_id: null, doc: { name: first.id, type: "atom.folder" } });
     kernel.create({ parent_id: elsewhere.id, doc: { name: "fake", type: "atom.user.session", began: new Date().toISOString(), used: new Date().toISOString(), ends: new Date(Date.now() + 86_400_000).toISOString(), how: "password" }, urn: `session/${digest}` });
-    expect((await ask("GET", "/api/v1/me", { cookie: `atom-session-${atom.port}=${token}` })).body).toEqual({ error: "session.unknown" });
+    expect((await ask("GET", "/api/v1/me", { cookie: `avioos-session-${atom.port}=${token}` })).body).toEqual({ error: "session.unknown" });
     kernel.remove(elsewhere.id);
   });
 
@@ -453,7 +453,7 @@ describe("server: signing in", () => {
 
   test("A15 over TLS from elsewhere, an IPv6 address is counted by its /64", async () => {
     const fixtures = join(import.meta.dir, "fixtures");
-    const tls = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_FRONT: "127.0.0.1", ATOM_CERT: join(fixtures, "localhost.cert.pem"), ATOM_CERT_KEY: join(fixtures, "localhost.key.pem") }), log);
+    const tls = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1", AVIOOS_CERT: join(fixtures, "localhost.cert.pem"), AVIOOS_CERT_KEY: join(fixtures, "localhost.key.pem") }), log);
     const attempt = (address: string, name: string) =>
       fetch(`https://127.0.0.1:${tls.port}/api/v1/sign-in/password`, {
         method: "POST",
@@ -505,11 +505,11 @@ describe("server: the setup code of a store in a file", () => {
       headers: { host: `localhost:${port}`, "content-type": "application/json", ...headers },
       body: JSON.stringify(body),
     });
-  const place = (name: string) => ({ ATOM_STORE: join(folder, name), ATOM_PORT: "0", XDG_CONFIG_HOME: join(folder, "config") });
+  const place = (name: string) => ({ AVIOOS_STORE: join(folder, name), AVIOOS_PORT: "0", XDG_CONFIG_HOME: join(folder, "config") });
 
   test("A38 written for its owner alone, said only to a terminal, and gone once taken; a new start gives a new one; taken once by two at once", async () => {
     const env = place("setup.db");
-    const file = `${env.ATOM_STORE}.setup`;
+    const file = `${env.AVIOOS_STORE}.setup`;
     const first = await start(readSettings({ ...env }), log, { terminal: false });
     // A17: without a front server named, a forwarded address is refused.
     const forwarded = await fetch(`http://127.0.0.1:${first.port}/api/v1/me`, { headers: { host: `localhost:${first.port}`, "x-forwarded-for": "192.0.2.9" } });
@@ -541,8 +541,8 @@ describe("server: the setup code of a store in a file", () => {
     // Over TLS, where A43 does not turn the setup code off: still only from this machine.
     const env = place("elsewhere.db");
     const fixtures = join(import.meta.dir, "fixtures");
-    const atom = await start(readSettings({ ...env, ATOM_FRONT: "127.0.0.1", ATOM_CERT: join(fixtures, "localhost.cert.pem"), ATOM_CERT_KEY: join(fixtures, "localhost.key.pem") }), log, { terminal: false });
-    const code = readFileSync(`${env.ATOM_STORE}.setup`, "utf8").trim();
+    const atom = await start(readSettings({ ...env, AVIOOS_FRONT: "127.0.0.1", AVIOOS_CERT: join(fixtures, "localhost.cert.pem"), AVIOOS_CERT_KEY: join(fixtures, "localhost.key.pem") }), log, { terminal: false });
+    const code = readFileSync(`${env.AVIOOS_STORE}.setup`, "utf8").trim();
     const answer = await fetch(`https://127.0.0.1:${atom.port}/api/v1/setup`, {
       method: "POST",
       headers: { host: `localhost:${atom.port}`, "content-type": "application/json", "x-forwarded-for": "192.0.2.77" },
@@ -555,8 +555,8 @@ describe("server: the setup code of a store in a file", () => {
 
   test("A38 A39 the code is good for an hour, said to a terminal; its tries count; a loopback name in Host; not for a user who is not an administrator", async () => {
     const env = place("rules.db");
-    const atom = await start(readSettings({ ...env, ATOM_HOSTS: "atom.test" }), log, { terminal: true });
-    const code = readFileSync(`${env.ATOM_STORE}.setup`, "utf8").trim();
+    const atom = await start(readSettings({ ...env, AVIOOS_HOSTS: "atom.test" }), log, { terminal: true });
+    const code = readFileSync(`${env.AVIOOS_STORE}.setup`, "utf8").trim();
     expect(lines.some(line => line === `the setup code: ${code}`)).toBe(true);
     expect(Math.abs(atom.gate.setup!.until - (Date.now() + 3_600_000))).toBeLessThan(60_000);
     // Past its hour, it is taken by nobody.
@@ -581,8 +581,8 @@ describe("server: the setup code of a store in a file", () => {
 
   test("A43 over plain http from elsewhere, passwords, the setup code and sessions are off; tokens are taken", async () => {
     const env = place("plain.db");
-    const atom = await start(readSettings({ ...env, ATOM_LISTEN: "127.0.0.1", ATOM_PLAIN_HTTP: "yes", ATOM_FRONT: "127.0.0.1" }), log);
-    const code = readFileSync(`${env.ATOM_STORE}.setup`, "utf8").trim();
+    const atom = await start(readSettings({ ...env, AVIOOS_LISTEN: "127.0.0.1", AVIOOS_PLAIN_HTTP: "yes", AVIOOS_FRONT: "127.0.0.1" }), log);
+    const code = readFileSync(`${env.AVIOOS_STORE}.setup`, "utf8").trim();
     const elsewhere = { "x-forwarded-for": "192.0.2.50" };
     const setupAway = await post(atom.port, "/api/v1/setup", { code, name: "root", password: PASSWORD }, elsewhere);
     expect([setupAway.status, await setupAway.json()]).toEqual([403, { error: "sign_in.way_off" }]);
@@ -605,7 +605,7 @@ describe("server: the setup code of a store in a file", () => {
     expect((await me({ authorization: `Bearer ${token}`, ...elsewhere })).status).toBe(200);
     await atom.stop();
     // Through a front server that speaks http to its clients, the same.
-    const fronted = await start(readSettings({ ...place("plain-front.db"), ATOM_LISTEN: "0.0.0.0", ATOM_FRONT: "127.0.0.1", ATOM_ORIGIN: "http://atom.test", ATOM_HOSTS: "atom.test" }), log, { terminal: false });
+    const fronted = await start(readSettings({ ...place("plain-front.db"), AVIOOS_LISTEN: "0.0.0.0", AVIOOS_FRONT: "127.0.0.1", AVIOOS_ORIGIN: "http://atom.test", AVIOOS_HOSTS: "atom.test" }), log, { terminal: false });
     const through = await post(fronted.port, "/api/v1/sign-in/password", { name: "root", password: PASSWORD }, { host: "atom.test", origin: "http://atom.test", "x-forwarded-for": "203.0.113.9" });
     expect([through.status, await through.json()]).toEqual([403, { error: "sign_in.way_off" }]);
     await fronted.stop();
@@ -614,7 +614,7 @@ describe("server: the setup code of a store in a file", () => {
   test("A39 the setup code gives an administrator a password again", async () => {
     const env = place("root.db");
     const atom = await start(readSettings({ ...env }), log, { terminal: false });
-    const code = readFileSync(`${env.ATOM_STORE}.setup`, "utf8").trim();
+    const code = readFileSync(`${env.AVIOOS_STORE}.setup`, "utf8").trim();
     expect((await post(atom.port, "/api/v1/setup", { code, name: "root", password: PASSWORD })).status).toBe(201);
     expect((await post(atom.port, "/api/v1/sign-in/password", { name: "root", password: PASSWORD })).status).toBe(200);
     // Not to a user who is not one.
@@ -625,11 +625,11 @@ describe("server: the setup code of a store in a file", () => {
   test("A55 an administrator who lost its second step is let back in from this machine, said for one start", async () => {
     const env = place("recover.db");
     let atom = await start(readSettings({ ...env }), log, { terminal: false });
-    const code = readFileSync(`${env.ATOM_STORE}.setup`, "utf8").trim();
+    const code = readFileSync(`${env.AVIOOS_STORE}.setup`, "utf8").trim();
     const made = await post(atom.port, "/api/v1/setup", { code, name: "root", password: PASSWORD });
     expect(made.status).toBe(201);
     // A second administrator, and an app as root's second step.
-    const cookie = made.headers.getSetCookie().find(set => set.startsWith("atom-session-"))!.split(";")[0]!;
+    const cookie = made.headers.getSetCookie().find(set => set.startsWith("avioos-session-"))!.split(";")[0]!;
     const { guard } = (await made.json()) as { guard: string };
     const as = { cookie, "x-atom-guard": guard };
     const users = atom.kernel.byUrn("users")!.id;
@@ -639,7 +639,7 @@ describe("server: the setup code of a store in a file", () => {
     // The other administrator signs in; root makes a token for a program.
     expect((await fetch(`http://127.0.0.1:${atom.port}/api/v1/users/${otherId}/password`, { method: "PUT", headers: { host: `localhost:${atom.port}`, "content-type": "application/json", ...as }, body: JSON.stringify({ password: PASSWORD, current: PASSWORD }) })).status).toBe(200);
     const otherSigned = await post(atom.port, "/api/v1/sign-in/password", { name: "other@atom.test", password: PASSWORD });
-    const otherCookie = otherSigned.headers.getSetCookie().find(set => set.startsWith("atom-session-"))!.split(";")[0]!;
+    const otherCookie = otherSigned.headers.getSetCookie().find(set => set.startsWith("avioos-session-"))!.split(";")[0]!;
     const { token } = (await (await post(atom.port, "/api/v1/me/tokens", { name: "a program", permissions: ["atom.get"], current: PASSWORD }, as)).json()) as { token: string };
     // And one ended, which does not stay; and a passkey, which does.
     const ended = (await (await post(atom.port, "/api/v1/me/tokens", { name: "ended", permissions: ["atom.get"], current: PASSWORD }, as)).json()) as { id: string };
@@ -657,42 +657,42 @@ describe("server: the setup code of a store in a file", () => {
     await atom.stop();
     // Without it, no code: root has a way to sign in.
     atom = await start(readSettings({ ...env }), log, { terminal: false });
-    expect(existsSync(`${env.ATOM_STORE}.setup`)).toBe(false);
+    expect(existsSync(`${env.AVIOOS_STORE}.setup`)).toBe(false);
     await atom.stop();
     // Naming no administrator, Atom does not start, and lets go of its port.
     const free = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
     const port = String(free.port);
     free.stop(true);
     for (const recover of ["nobody@atom.test", "guest"]) {
-      const refused = await start(readSettings({ ...env, ATOM_PORT: port, ATOM_RECOVER: recover }), log, { terminal: false }).catch(error => error);
+      const refused = await start(readSettings({ ...env, AVIOOS_PORT: port, AVIOOS_RECOVER: recover }), log, { terminal: false }).catch(error => error);
       expect(refused.code).toBe("settings.invalid");
     }
-    const after = await start(readSettings({ ...env, ATOM_PORT: port }), log, { terminal: false });
+    const after = await start(readSettings({ ...env, AVIOOS_PORT: port }), log, { terminal: false });
     expect(after.port).toBe(Number(port));
     await after.stop();
     // Said by its name alone, Atom says the value to start with, bound to how root signs in now, and does not start.
-    const told = await start(readSettings({ ...env, ATOM_RECOVER: "root" }), log, { terminal: false }).catch(error => error);
+    const told = await start(readSettings({ ...env, AVIOOS_RECOVER: "root" }), log, { terminal: false }).catch(error => error);
     expect(told.code).toBe("settings.invalid");
-    const recover = /ATOM_RECOVER=(root:[0-9a-f]{16})/.exec(told.message)![1]!;
-    const withColon = await start(readSettings({ ...env, ATOM_RECOVER: "ops:admin" }), log, { terminal: false }).catch(error => error);
-    expect(withColon.message).toMatch(/ATOM_RECOVER=ops:admin:[0-9a-f]{16}/);
+    const recover = /AVIOOS_RECOVER=(root:[0-9a-f]{16})/.exec(told.message)![1]!;
+    const withColon = await start(readSettings({ ...env, AVIOOS_RECOVER: "ops:admin" }), log, { terminal: false }).catch(error => error);
+    expect(withColon.message).toMatch(/AVIOOS_RECOVER=ops:admin:[0-9a-f]{16}/);
     // A value with a stamp that names no administrator, or a stamp of nothing, gives nothing and stops nothing.
     for (const value of ["nobody@atom.test:0123456789abcdef", "guest:0123456789abcdef", "root:", "root:0123456789abcdef"]) {
       lines.length = 0;
-      const started = await start(readSettings({ ...env, ATOM_RECOVER: value }), log, { terminal: false });
-      expect([value, existsSync(`${env.ATOM_STORE}.setup`), lines.some(line => line.includes("nothing is given"))]).toEqual([value, false, true]);
+      const started = await start(readSettings({ ...env, AVIOOS_RECOVER: value }), log, { terminal: false });
+      expect([value, existsSync(`${env.AVIOOS_STORE}.setup`), lines.some(line => line.includes("nothing is given"))]).toEqual([value, false, true]);
       await started.stop();
     }
     // A code said for one start and not taken is gone at the next start without it.
-    await (await start(readSettings({ ...env, ATOM_RECOVER: recover }), log, { terminal: false })).stop();
-    expect(existsSync(`${env.ATOM_STORE}.setup`)).toBe(true);
+    await (await start(readSettings({ ...env, AVIOOS_RECOVER: recover }), log, { terminal: false })).stop();
+    expect(existsSync(`${env.AVIOOS_STORE}.setup`)).toBe(true);
     await (await start(readSettings({ ...env }), log, { terminal: false })).stop();
-    expect(existsSync(`${env.ATOM_STORE}.setup`)).toBe(false);
+    expect(existsSync(`${env.AVIOOS_STORE}.setup`)).toBe(false);
     // Said for root: a code for root alone.
     lines.length = 0;
-    atom = await start(readSettings({ ...env, ATOM_RECOVER: recover }), log, { terminal: false });
+    atom = await start(readSettings({ ...env, AVIOOS_RECOVER: recover }), log, { terminal: false });
     expect(lines.some(line => line.includes("root is let back in from this machine"))).toBe(true);
-    const again = readFileSync(`${env.ATOM_STORE}.setup`, "utf8").trim();
+    const again = readFileSync(`${env.AVIOOS_STORE}.setup`, "utf8").trim();
     expect((await post(atom.port, "/api/v1/setup", { code: again, name: "other@atom.test", password: "another long password" })).status).toBe(403);
     const back = await post(atom.port, "/api/v1/setup", { code: again, name: "root", password: "root's new password" });
     expect(back.status).toBe(201);
@@ -716,23 +716,23 @@ describe("server: the setup code of a store in a file", () => {
     expect(recoveryStamp(atom.kernel, root)).not.toBe(stamp);
     atom.kernel.remove(app.id);
     // The cookie is named by the port, which a new start chose anew.
-    const me = await fetch(`http://127.0.0.1:${atom.port}/api/v1/me`, { headers: { host: `localhost:${atom.port}`, cookie: `atom-session-${atom.port}=${cookie.split("=")[1]}` } });
+    const me = await fetch(`http://127.0.0.1:${atom.port}/api/v1/me`, { headers: { host: `localhost:${atom.port}`, cookie: `avioos-session-${atom.port}=${cookie.split("=")[1]}` } });
     expect(((await me.json()) as { error: string }).error).toBe("session.ended");
     expect((await post(atom.port, "/api/v1/sign-in/password", { name: "root", password: "root's new password" })).status).toBe(200);
     // Its token stays; the other administrator's session stays.
     const asked = (headers: Record<string, string>) => fetch(`http://127.0.0.1:${atom.port}/api/v1/me`, { headers: { host: `localhost:${atom.port}`, ...headers } });
     expect((await asked({ authorization: `Bearer ${token}` })).status).toBe(200);
-    expect(((await (await asked({ cookie: `atom-session-${atom.port}=${otherCookie.split("=")[1]}` })).json()) as { user: { name: string } }).user.name).toBe("other@atom.test");
+    expect(((await (await asked({ cookie: `avioos-session-${atom.port}=${otherCookie.split("=")[1]}` })).json()) as { user: { name: string } }).user.name).toBe("other@atom.test");
     // Good once.
     expect((await post(atom.port, "/api/v1/setup", { code: again, name: "root", password: "root's newer password" })).status).toBe(403);
     await atom.stop();
     // And the next start without it gives none; nor one with it left behind, which stops nothing.
     atom = await start(readSettings({ ...env }), log, { terminal: false });
-    expect(existsSync(`${env.ATOM_STORE}.setup`)).toBe(false);
+    expect(existsSync(`${env.AVIOOS_STORE}.setup`)).toBe(false);
     await atom.stop();
     lines.length = 0;
-    atom = await start(readSettings({ ...env, ATOM_RECOVER: recover }), log, { terminal: false });
-    expect(existsSync(`${env.ATOM_STORE}.setup`)).toBe(false);
+    atom = await start(readSettings({ ...env, AVIOOS_RECOVER: recover }), log, { terminal: false });
+    expect(existsSync(`${env.AVIOOS_STORE}.setup`)).toBe(false);
     expect(lines.some(line => line.includes("nothing is given"))).toBe(true);
     await atom.stop();
   });

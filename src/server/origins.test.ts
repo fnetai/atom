@@ -22,7 +22,7 @@ async function ask(method: string, path: string, headers: Record<string, string>
 }
 
 beforeAll(async () => {
-  atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_ORIGINS: `${NAMED}, https://other.example` }), log);
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_ORIGINS: `${NAMED}, https://other.example` }), log);
 });
 
 afterAll(async () => {
@@ -92,7 +92,7 @@ describe("server: other origins", () => {
     const code = lines.findLast(line => line.startsWith("the setup code: "))!.slice("the setup code: ".length);
     const setup = await ask("POST", "/api/v1/setup", { origin: atom.origin }, { code, name: "admin@atom.test", password: "a long enough password" });
     expect(setup.status).toBe(201);
-    const cookie = setup.headers.getSetCookie().find(set => set.startsWith("atom-session-"))!.split(";")[0]!;
+    const cookie = setup.headers.getSetCookie().find(set => set.startsWith("avioos-session-"))!.split(";")[0]!;
     const { guard } = (await setup.json()) as { guard: string };
     const changed = await ask("POST", "/api/v1/atoms", { origin: NAMED, cookie, "x-atom-guard": guard }, { parent_id: null, doc: { name: "from-the-app", type: "atom.folder" } });
     expect(changed.status).toBe(403);
@@ -103,11 +103,11 @@ describe("server: other origins", () => {
     const free = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
     const port = free.port!;
     free.stop(true);
-    const refused = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: String(port), ATOM_ORIGINS: `http://localhost:${port}` }), log).catch(error => error);
+    const refused = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: String(port), AVIOOS_ORIGINS: `http://localhost:${port}` }), log).catch(error => error);
     expect(refused.code).toBe("settings.invalid");
     expect(refused.message).toContain("own origin");
     // And it let go of the port.
-    const after = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: String(port) }), log);
+    const after = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: String(port) }), log);
     expect(after.port).toBe(port);
     await after.stop();
   });

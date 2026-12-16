@@ -122,7 +122,7 @@ async function ask(on: Server, method: string, path: string, more: { name?: stri
 /** A server of its own, with a version published and let run, and a host. */
 async function served(settings: Record<string, string> = {}, files: string | null = null, lookMs?: number): Promise<Server> {
   let kernel!: Kernel;
-  const atom = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ATOM_FLOW_SECONDS: "1", ...(files === null ? {} : { ATOM_FILES: files }), ...settings }), log, { askedBy: tested(() => kernel), askedOnHost: tested(() => kernel), flows: { now, readyMs: 1500, lookMs } });
+  const atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FLOW_SECONDS: "1", ...(files === null ? {} : { AVIOOS_FILES: files }), ...settings }), log, { askedBy: tested(() => kernel), askedOnHost: tested(() => kernel), flows: { now, readyMs: 1500, lookMs } });
   kernel = atom.kernel;
   const root = kernel.byUrn("user/root")!.id;
   const on: Server = { atom, kernel, root, entry: "", host: "" };
@@ -538,7 +538,7 @@ describe("flows: the process (F5, F6)", () => {
   });
 
   test("F4 F6 what may run no more starts nothing: it is asked again after the request's body was read, and once the file loaded", async () => {
-    const one = await served({ ATOM_FLOW_SECONDS: "5" });
+    const one = await served({ AVIOOS_FLOW_SECONDS: "5" });
     try {
       await address(one, "count", "count");
       const taken = (runs: boolean) => ask(one, "PUT", `${R}/${SHOP}/1.0.0/runs`, { as: one.root, body: runs ? { runs: true, file: FILE, flows: FLOWS } : { runs: false } });
@@ -610,7 +610,7 @@ describe("flows: the process (F5, F6)", () => {
   });
 
   test("F6 there are at most as many processes as the settings say: one more takes the place of the one asked longest ago that has no run on its way", async () => {
-    const two = await served({ ATOM_FLOWS: "2", ATOM_FLOW_SECONDS: "5" });
+    const two = await served({ AVIOOS_FLOWS: "2", AVIOOS_FLOW_SECONDS: "5" });
     try {
       await publish(two, "2.0.0", "package/second.js");
       await publish(two, "3.0.0", "package/third.js");
@@ -771,7 +771,7 @@ describe("flows: a run has a time (F10)", () => {
   }, 30_000);
 
   test("F10 Atom keeps the connection for the time of a run, past the ten seconds the server gives a request without a body", async () => {
-    const long = await served({ ATOM_FLOW_SECONDS: "20" });
+    const long = await served({ AVIOOS_FLOW_SECONDS: "20" });
     try {
       await address(long, "wait", "wait");
       // The server ends a request that has no body, and that it was told nothing of, between ten and twelve seconds after it came.
@@ -956,12 +956,12 @@ describe("flows: the order, and what unpacking answers (F13)", () => {
 });
 
 describe("flows: the settings (F14)", () => {
-  test("F14 A47 ATOM_FLOWS and ATOM_FLOW_SECONDS are whole numbers within their ranges; out of them, Atom does not start", () => {
-    const read = (more: Record<string, string>) => readSettings({ ATOM_STORE: ":memory:", ...more });
+  test("F14 A47 AVIOOS_FLOWS and AVIOOS_FLOW_SECONDS are whole numbers within their ranges; out of them, Atom does not start", () => {
+    const read = (more: Record<string, string>) => readSettings({ AVIOOS_STORE: ":memory:", ...more });
     expect([read({}).flows, read({}).flowSeconds]).toEqual([8, 30]);
-    expect([read({ ATOM_FLOWS: "1" }).flows, read({ ATOM_FLOWS: "256" }).flows]).toEqual([1, 256]);
-    expect([read({ ATOM_FLOW_SECONDS: "1" }).flowSeconds, read({ ATOM_FLOW_SECONDS: "240" }).flowSeconds]).toEqual([1, 240]);
-    for (const [name, value] of [["ATOM_FLOWS", "0"], ["ATOM_FLOWS", "257"], ["ATOM_FLOWS", "1.5"], ["ATOM_FLOWS", "eight"], ["ATOM_FLOWS", "-1"], ["ATOM_FLOW_SECONDS", "0"], ["ATOM_FLOW_SECONDS", "241"], ["ATOM_FLOW_SECONDS", "3600"], ["ATOM_FLOW_SECONDS", "30s"], ["ATOM_FLOW_SECONDS", " 30"]] as const) {
+    expect([read({ AVIOOS_FLOWS: "1" }).flows, read({ AVIOOS_FLOWS: "256" }).flows]).toEqual([1, 256]);
+    expect([read({ AVIOOS_FLOW_SECONDS: "1" }).flowSeconds, read({ AVIOOS_FLOW_SECONDS: "240" }).flowSeconds]).toEqual([1, 240]);
+    for (const [name, value] of [["AVIOOS_FLOWS", "0"], ["AVIOOS_FLOWS", "257"], ["AVIOOS_FLOWS", "1.5"], ["AVIOOS_FLOWS", "eight"], ["AVIOOS_FLOWS", "-1"], ["AVIOOS_FLOW_SECONDS", "0"], ["AVIOOS_FLOW_SECONDS", "241"], ["AVIOOS_FLOW_SECONDS", "3600"], ["AVIOOS_FLOW_SECONDS", "30s"], ["AVIOOS_FLOW_SECONDS", " 30"]] as const) {
       let thrown: unknown;
       try {
         read({ [name]: value });

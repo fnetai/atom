@@ -22,7 +22,7 @@ const lines: string[] = [];
 const log: Log = { info: line => lines.push(line), error: line => lines.push(line) };
 
 async function running(env: Record<string, string> = {}, routes?: Parameters<typeof start>[2]): Promise<Started> {
-  return start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ...env }), log, routes);
+  return start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", ...env }), log, routes);
 }
 
 /** A request to `address` that says `host` in its Host header. */
@@ -76,7 +76,7 @@ describe("server: listening and answering", () => {
 
   test("A41 a port that is taken stops Atom, on either address, also when another Atom has it", async () => {
     const first = await running();
-    const second = await running({ ATOM_PORT: String(first.port) }).then(() => null, error => error);
+    const second = await running({ AVIOOS_PORT: String(first.port) }).then(() => null, error => error);
     expect((second as AtomError).code).toBe("settings.invalid");
     await first.stop();
 
@@ -84,7 +84,7 @@ describe("server: listening and answering", () => {
     if (!ipv6) return;
     const holder = Bun.serve({ hostname: "::1", port: 0, reusePort: false, fetch: () => new Response("another") });
     try {
-      const refused = await running({ ATOM_PORT: String(holder.port) }).then(() => null, error => error);
+      const refused = await running({ AVIOOS_PORT: String(holder.port) }).then(() => null, error => error);
       expect((refused as AtomError).code).toBe("settings.invalid");
       // Nothing of Atom stays listening on 127.0.0.1 behind it.
       expect(await fetch(`http://127.0.0.1:${holder.port}/health`).then(() => "answered", () => "refused")).toBe("refused");
@@ -105,7 +105,7 @@ describe("server: listening and answering", () => {
 
   test("A40 with a certificate and its key Atom speaks https", async () => {
     const fixtures = join(import.meta.dir, "fixtures");
-    const atom = await running({ ATOM_CERT: join(fixtures, "localhost.cert.pem"), ATOM_CERT_KEY: join(fixtures, "localhost.key.pem") });
+    const atom = await running({ AVIOOS_CERT: join(fixtures, "localhost.cert.pem"), AVIOOS_CERT_KEY: join(fixtures, "localhost.key.pem") });
     expect(atom.urls[0]).toStartWith("https://");
     expect(atom.origin).toBe(`https://localhost:${atom.port}`);
     const answer = await fetch(`https://127.0.0.1:${atom.port}/health`, { headers: { host: `localhost:${atom.port}` }, tls: { rejectUnauthorized: false } });
@@ -115,7 +115,7 @@ describe("server: listening and answering", () => {
   });
 
   test("A41 a Host that is not a loopback name with Atom's port, nor a name the settings give, gets nothing", async () => {
-    const atom = await running({ ATOM_HOSTS: "atom.test" });
+    const atom = await running({ AVIOOS_HOSTS: "atom.test" });
     for (const host of [`localhost:${atom.port}`, `127.0.0.1:${atom.port}`, `[::1]:${atom.port}`, `LOCALHOST:${atom.port}`, "atom.test"]) {
       expect((await ask(atom, "/health", host)).status).toBe(200);
     }
@@ -230,7 +230,7 @@ describe("server: listening and answering", () => {
 describe("server: starting", () => {
   test("A52 a store no server has started gets the seed; one that has a fingerprint is not given it again", async () => {
     const store = join(folder, "seeded.db");
-    const env = { ATOM_STORE: store, XDG_CONFIG_HOME: join(folder, "config") };
+    const env = { AVIOOS_STORE: store, XDG_CONFIG_HOME: join(folder, "config") };
     const first = await running(env);
     expect(first.kernel.byUrn("settings/sign-in")).not.toBeNull();
     expect(first.keyFrom).toBe("made");
@@ -248,7 +248,7 @@ describe("server: starting", () => {
   test("A52 SU2 the seed is loaded before the key on a new store; a fingerprintless store with sealed data is not given the seed whole", async () => {
     // 1. New store (nothing sealed): a start stopped by the key still loaded the seed first (A52).
     const fresh = join(folder, "before-key-fresh.db");
-    const refusedFresh = await running({ ATOM_STORE: fresh, ATOM_KEY: "not-a-valid-key" }).then(() => null, error => error);
+    const refusedFresh = await running({ AVIOOS_STORE: fresh, AVIOOS_KEY: "not-a-valid-key" }).then(() => null, error => error);
     expect((refusedFresh as AtomError).code).toBe("store.key");
     const afterFresh = Kernel.open(fresh);
     expect(afterFresh.byUrn("settings/sign-in")).not.toBeNull();
@@ -262,7 +262,7 @@ describe("server: starting", () => {
     kernel.create({ parent_id: kernel.byUrn("sign-in")!.id, doc: { name: "a-password", type: "atom.user.password" } });
     kernel.close();
 
-    const refused = await running({ ATOM_STORE: store, XDG_CONFIG_HOME: join(folder, "config-before-key") }).then(() => null, error => error);
+    const refused = await running({ AVIOOS_STORE: store, XDG_CONFIG_HOME: join(folder, "config-before-key") }).then(() => null, error => error);
     expect((refused as AtomError).code).toBe("store.key");
     const after = Kernel.open(store);
     expect(after.byUrn("settings/sign-in")).toBeNull();
@@ -282,7 +282,7 @@ describe("server: starting", () => {
     half.create({ parent_id: null, doc: { name: "system", type: "atom.folder", system: true } });
     half.close();
 
-    const atom = await running({ ATOM_STORE: store, XDG_CONFIG_HOME: join(folder, "config-half") });
+    const atom = await running({ AVIOOS_STORE: store, XDG_CONFIG_HOME: join(folder, "config-half") });
     expect(atom.kernel.byUrn("rbac")).not.toBeNull();
     expect(atom.kernel.byUrn("settings/sign-in")).not.toBeNull();
     await atom.stop();
@@ -290,11 +290,11 @@ describe("server: starting", () => {
 
   test("A45 a store whose key does not match does not start, and nothing listens", async () => {
     const store = join(folder, "keyed.db");
-    const env = { ATOM_STORE: store, XDG_CONFIG_HOME: join(folder, "config-keyed") };
+    const env = { AVIOOS_STORE: store, XDG_CONFIG_HOME: join(folder, "config-keyed") };
     await (await running(env)).stop();
     const closed = spyOn(Kernel.prototype, "close");
     try {
-      const refused = await running({ ...env, ATOM_KEY: "44".repeat(32) }).then(
+      const refused = await running({ ...env, AVIOOS_KEY: "44".repeat(32) }).then(
         () => null,
         error => error,
       );

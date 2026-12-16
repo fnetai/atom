@@ -273,14 +273,14 @@ async function openEnv(opts: {
   const dir = opts.dir ?? tempDir();
   ahead = 0;
   const settings = readSettings({
-    ATOM_STORE: join(dir, "store.sqlite"),
-    ATOM_FILES: join(dir, "files"),
-    ATOM_PORT: "0",
-    ATOM_GATEWAY_HOSTS: "site.example.test",
-    ATOM_FLOW_SECONDS: String(opts.flowSeconds ?? 30),
-    ATOM_RUN_DAYS: "7",
-    ATOM_RUNS: "1000",
-    ATOM_PLAIN_HTTP: "1",
+    AVIOOS_STORE: join(dir, "store.sqlite"),
+    AVIOOS_FILES: join(dir, "files"),
+    AVIOOS_PORT: "0",
+    AVIOOS_GATEWAY_HOSTS: "site.example.test",
+    AVIOOS_FLOW_SECONDS: String(opts.flowSeconds ?? 30),
+    AVIOOS_RUN_DAYS: "7",
+    AVIOOS_RUNS: "1000",
+    AVIOOS_PLAIN_HTTP: "1",
   });
   const atom = await start(settings, log, {
     flows: { now: clock, readyMs: opts.readyMs ?? 5000, lookMs: 60_000 },
@@ -949,14 +949,14 @@ describe("Activity AC3: POST /api/v1/runs/<id>/cancel — atomic & cooperative w
     const sharedDir = tempDir("atom-activity-multi-");
     const envA = await openEnv({ dir: sharedDir });
     const settingsB = readSettings({
-      ATOM_STORE: join(sharedDir, "store.sqlite"),
-      ATOM_FILES: join(sharedDir, "files"),
-      ATOM_PORT: "0",
-      ATOM_GATEWAY_HOSTS: "site.example.test",
-      ATOM_FLOW_SECONDS: "30",
-      ATOM_RUN_DAYS: "7",
-      ATOM_RUNS: "1000",
-      ATOM_PLAIN_HTTP: "1",
+      AVIOOS_STORE: join(sharedDir, "store.sqlite"),
+      AVIOOS_FILES: join(sharedDir, "files"),
+      AVIOOS_PORT: "0",
+      AVIOOS_GATEWAY_HOSTS: "site.example.test",
+      AVIOOS_FLOW_SECONDS: "30",
+      AVIOOS_RUN_DAYS: "7",
+      AVIOOS_RUNS: "1000",
+      AVIOOS_PLAIN_HTTP: "1",
     });
     const atomB = await start(settingsB, log, {
       flows: { now: clock, readyMs: 5000, lookMs: 60_000 },
@@ -1406,10 +1406,10 @@ describe("Activity AC6 & AC7: watch: { activity: true } live updates & older sto
   test("AC7: older store without runs/triggers/firings returns 200 empty on lists, 404 on detail/cancel, and empty processes", async () => {
     const dir = tempDir("atom-activity-old-");
     const settings = readSettings({
-      ATOM_STORE: join(dir, "store.sqlite"),
-      ATOM_FILES: join(dir, "files"),
-      ATOM_PORT: "0",
-      ATOM_PLAIN_HTTP: "1",
+      AVIOOS_STORE: join(dir, "store.sqlite"),
+      AVIOOS_FILES: join(dir, "files"),
+      AVIOOS_PORT: "0",
+      AVIOOS_PLAIN_HTTP: "1",
     });
     const atom = await start(settings, log, { flows: { now: clock, lookMs: 60_000 }, fires: { readMs: 60_000, lookMs: 60_000 } });
     try {

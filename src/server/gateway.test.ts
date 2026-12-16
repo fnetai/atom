@@ -27,7 +27,7 @@ type Answer = { status: number; body: any };
 /** A server whose requests are asked by whom the test says, the guest when it says nobody. */
 async function started(env: Record<string, string> = {}): Promise<Started> {
   let guestId: Id;
-  const made = await start(readSettings({ ATOM_STORE: ":memory:", ATOM_PORT: "0", ...env }), log, {
+  const made = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", ...env }), log, {
     askedBy: req => {
       if (req.headers.get("x-test-ended") !== null) throw new AtomError("token.ended");
       const as = req.headers.get("x-test-as");
@@ -250,30 +250,30 @@ describe("server: the gateway's atoms", () => {
 
   test("GW2 the start settings say the names, and never one of Atom's own", async () => {
     // Unsaid: `*.localhost` where Atom answers this machine only and has no certificate; elsewhere none.
-    expect(readSettings({ ATOM_STORE: ":memory:" }).gatewayHosts).toEqual(["*.localhost"]);
-    expect(readSettings({ ATOM_STORE: ":memory:", ATOM_LISTEN: "0.0.0.0", ATOM_PLAIN_HTTP: "yes", ATOM_ORIGIN: "http://atom.example.com" }).gatewayHosts).toEqual([]);
+    expect(readSettings({ AVIOOS_STORE: ":memory:" }).gatewayHosts).toEqual(["*.localhost"]);
+    expect(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_LISTEN: "0.0.0.0", AVIOOS_PLAIN_HTTP: "yes", AVIOOS_ORIGIN: "http://atom.example.com" }).gatewayHosts).toEqual([]);
     const cert = new URL("./fixtures/localhost.cert.pem", import.meta.url).pathname;
     const key = new URL("./fixtures/localhost.key.pem", import.meta.url).pathname;
-    expect(readSettings({ ATOM_STORE: ":memory:", ATOM_CERT: cert, ATOM_CERT_KEY: key }).gatewayHosts).toEqual([]);
-    expect(readSettings({ ATOM_STORE: ":memory:", ATOM_GATEWAY_HOSTS: "*.apps.example.com, www.example.com" }).gatewayHosts).toEqual(["*.apps.example.com", "www.example.com"]);
+    expect(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_CERT: cert, AVIOOS_CERT_KEY: key }).gatewayHosts).toEqual([]);
+    expect(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_GATEWAY_HOSTS: "*.apps.example.com, www.example.com" }).gatewayHosts).toEqual(["*.apps.example.com", "www.example.com"]);
 
     const invalid = (env: Record<string, string>) => {
       try {
-        readSettings({ ATOM_STORE: ":memory:", ...env });
+        readSettings({ AVIOOS_STORE: ":memory:", ...env });
         return "started";
       } catch (error) {
         return (error as { code?: string }).code;
       }
     };
-    for (const said of ["*", "localhost.", "Hello.localhost", "*.localhost:4280", "https://x.example.com", "*.*.example.com", "127.0.0.1"]) expect({ said, is: invalid({ ATOM_GATEWAY_HOSTS: said }) }).toEqual({ said, is: "settings.invalid" });
+    for (const said of ["*", "localhost.", "Hello.localhost", "*.localhost:4280", "https://x.example.com", "*.*.example.com", "127.0.0.1"]) expect({ said, is: invalid({ AVIOOS_GATEWAY_HOSTS: said }) }).toEqual({ said, is: "settings.invalid" });
     // A name of Atom's own, of its origin, or of an origin that may read its answers, whatever the port.
-    expect(invalid({ ATOM_GATEWAY_HOSTS: "atom.example.com", ATOM_HOSTS: "atom.example.com:8443" })).toBe("settings.invalid");
-    expect(invalid({ ATOM_GATEWAY_HOSTS: "atom.example.com", ATOM_ORIGIN: "https://atom.example.com:8443" })).toBe("settings.invalid");
-    expect(invalid({ ATOM_GATEWAY_HOSTS: "app.example.com", ATOM_ORIGINS: "https://app.example.com:444" })).toBe("settings.invalid");
+    expect(invalid({ AVIOOS_GATEWAY_HOSTS: "atom.example.com", AVIOOS_HOSTS: "atom.example.com:8443" })).toBe("settings.invalid");
+    expect(invalid({ AVIOOS_GATEWAY_HOSTS: "atom.example.com", AVIOOS_ORIGIN: "https://atom.example.com:8443" })).toBe("settings.invalid");
+    expect(invalid({ AVIOOS_GATEWAY_HOSTS: "app.example.com", AVIOOS_ORIGINS: "https://app.example.com:444" })).toBe("settings.invalid");
     expect(ownNames({ hosts: ["atom.example.com:8443"], origin: "https://id.example.com:444", origins: ["https://app.example.com"] })).toEqual(["localhost", "127.0.0.1", "[::1]", "atom.example.com", "id.example.com", "app.example.com"]);
 
     // Under a pattern such a name stays what it was: no host is made by it, on any port.
-    const other = await started({ ATOM_GATEWAY_HOSTS: "*.example.com", ATOM_HOSTS: "atom.example.com:8443", ATOM_ORIGINS: "https://app.example.com" });
+    const other = await started({ AVIOOS_GATEWAY_HOSTS: "*.example.com", AVIOOS_HOSTS: "atom.example.com:8443", AVIOOS_ORIGINS: "https://app.example.com" });
     try {
       const root = other.kernel.byUrn("user/root")!.id;
       const under = other.kernel.byUrn("gateway")!.id;
@@ -286,7 +286,7 @@ describe("server: the gateway's atoms", () => {
   });
 
   test("GW17 whether the gateway may answer a name is asked of anyone, as a request under it would tell", async () => {
-    const other = await started({ ATOM_GATEWAY_HOSTS: "*.example.com, www.other.com", ATOM_HOSTS: "atom.example.com:8443" });
+    const other = await started({ AVIOOS_GATEWAY_HOSTS: "*.example.com, www.other.com", AVIOOS_HOSTS: "atom.example.com:8443" });
     try {
       const lets = (name: string, as?: string, token?: Partial<Scope>) => ask("GET", `/api/v1/gateway/lets?name=${encodeURIComponent(name)}`, as, undefined, token, other);
       const root = other.kernel.byUrn("user/root")!.id;

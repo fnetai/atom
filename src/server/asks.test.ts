@@ -226,7 +226,7 @@ async function signIn(atom: Started, name: string, password = PASSWORD): Promise
   });
   expect([name, res.status, res.body]).toEqual([name, 200, expect.any(Object)]);
   const cookies = res.headers.getSetCookie().map(c => c.split(";")[0]!);
-  const sessionCookie = cookies.find(c => !/^(__Host-)?atom-known/.test(c))!;
+  const sessionCookie = cookies.find(c => !/^(__Host-)?avioos-known/.test(c))!;
   return { cookie: sessionCookie, guard: res.body.guard };
 }
 
@@ -294,14 +294,14 @@ function grantRead(atom: Started, targetId: Id, subjectId: Id, isGroup = false):
 }
 
 async function openEnv(settings: Record<string, string> = {}, dir: string | null = null, withHost = true): Promise<Env> {
-  const where = dir === null ? {} : { ATOM_STORE: join(dir, "atom.db"), ATOM_KEY_FILE: join(dir, "atom.key"), ATOM_FILES: join(dir, "files") };
+  const where = dir === null ? {} : { AVIOOS_STORE: join(dir, "atom.db"), AVIOOS_KEY_FILE: join(dir, "atom.key"), AVIOOS_FILES: join(dir, "files") };
   const atom = await start(
     readSettings({
-      ATOM_STORE: ":memory:",
-      ATOM_PORT: "0",
-      ATOM_FLOW_SECONDS: "5",
-      ATOM_GATEWAY_HOSTS: "api.localhost",
-      ATOM_ORIGINS: "https://other.example",
+      AVIOOS_STORE: ":memory:",
+      AVIOOS_PORT: "0",
+      AVIOOS_FLOW_SECONDS: "5",
+      AVIOOS_GATEWAY_HOSTS: "api.localhost",
+      AVIOOS_ORIGINS: "https://other.example",
       ...where,
       ...settings,
     }),
