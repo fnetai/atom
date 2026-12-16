@@ -293,7 +293,7 @@ changes what a mark holds also gives the store a new `mark_key` in its steps.) N
 that is on `main`; a test keeps the fingerprint of each. Then write a store with the Atom
 of the format before, put it in `src/kernel/fixtures/`, and add the format to the lists in
 `store.test.ts` and `kernel.test.ts`. The formats so far: 1 the table of atoms; 2 the count
-of an atom's changes, one atom to a urn, and the table `store`; 3 the table `change`; 4 the index of names (`name_key`, `name_text`, `name_row`, and `name_index` in `store`); 5 the full-text table without a copy of the names; 6 the folding that composes first and knows Turkish's i (a change of the folding is a format). To change an index: put it in `DERIVED` under a new
+of an atom's changes, one atom to a urn, and the table `store`; 3 the table `change`; 4 the index of names (`name_key`, `name_text`, `name_row`, and `name_index` in `store`); 5 the full-text table without a copy of the names; 6 the folding that composes first and knows Turkish's i (a change of the folding is a format); 7 `vault` excluded from the name index (VT13 in `contract/the-vault.md`, fixture `format-6.sqlite`). To change an index: put it in `DERIVED` under a new
 name and its old name in `RETIRED`; that is not a format.
 
 Opening a store goes in this order:
