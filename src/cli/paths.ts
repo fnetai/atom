@@ -93,3 +93,8 @@ export function systemdUnitName(name: string): string {
 export function systemdUnitPath(name: string, env: EnvMap = process.env): string {
   return join(systemdUserDir(env), systemdUnitName(name));
 }
+
+/** DI9: installation-wide channel file (`<dataDir>/channel`). */
+export function channelFilePath(env: EnvMap = process.env, platform: NodeJS.Platform = process.platform): string {
+  return join(dataDir(env, platform), "channel");
+}

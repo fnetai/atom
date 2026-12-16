@@ -39,7 +39,27 @@ the shell (its page) on [Preact](https://preactjs.com) and its signals, bundled 
 | Waiting (Asks): approvals and forms from flows that wait for a person to answer | here: `src/server/runs/asks.ts`, `src/shell/views/waiting.tsx` ([the asks](.justai/expert/contract/the-asks.md)) |
 | Activity: active and recent runs, cooperative cancellation, triggers, and this Atom's live flow processes | here: `src/server/activity/`, `src/shell/views/activity.tsx` ([activity](.justai/expert/contract/the-activity.md)) |
 | The vault: sealed secrets kept by Atom and bound to the flows it runs, never read back | here: `src/server/vault/`, `src/shell/views/vault.tsx` ([the vault](.justai/expert/contract/the-vault.md)) |
-| Distribution (Part 1): the `avioos` single-program CLI, `AVIOOS_` settings, local and remote profiles, Unix socket transport, and launchd/systemd user services | here: `src/cli/`, `src/server/keychain.ts`, `src/server/logs.ts` ([the distribution](.justai/expert/contract/the-distribution.md)) |
+| Distribution (Parts 1–2): the `avioos` single-program CLI, `AVIOOS_` settings, local and remote profiles, Unix socket transport, launchd/systemd user services, Ed25519 release/freshness verification, `install.sh`, Homebrew formula, distroless container, and release workflows | here: `src/cli/`, `scripts/release/`, `install.sh`, `packaging/homebrew/`, `Dockerfile`, `.github/workflows/` ([the distribution](.justai/expert/contract/the-distribution.md)) |
+
+## Installing avioos
+
+Once the first signed release is published (DI6, DI11, DI12):
+
+- **macOS & Linux (`install.sh`):**
+  ```sh
+  curl --proto '=https' --tlsv1.2 -fsSL https://github.com/fnetai/atom/releases/download/v<version>/install.sh | sh
+  avioos start
+  ```
+- **Homebrew:**
+  ```sh
+  brew install fnetai/tap/avioos
+  avioos start
+  ```
+- **Container (`ghcr.io/fnetai/avioos`):** distroless `nonroot` image running `avioos serve` with `/data` owned by `65532`, `AVIOOS_UPDATES=no`, and `AVIOOS_KEY_IN_ENVIRONMENT=no` (mount the installation key via `AVIOOS_KEY_FILE`, e.g. `/run/secrets/avioos_key`, and pass explicit TLS/origin settings per A42–A43).
+
+### Release verification keys & checksums (DI11)
+
+The Ed25519 release public key and per-target `SHA256SUMS` for manual verification will be published here with the first signed release (not yet generated).
 
 ## Working on it
 
