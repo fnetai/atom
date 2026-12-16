@@ -391,6 +391,7 @@ export function Row({
   waiting,
   action,
   disabled,
+  tabIndex,
   onClick,
 }: {
   id?: string;
@@ -411,6 +412,8 @@ export function Row({
   action?: "accent" | "danger";
   /** Shown and not pressable: in `--soft`, read as not pressable (MK6). */
   disabled?: boolean;
+  /** UX4: roving tabindex (0 / -1) for arrow-key navigated lists. */
+  tabIndex?: number;
   onClick: () => void;
 }) {
   const leading = action ? null : (icon ?? (kind === "folder" ? <FolderIcon /> : kind === "document" ? <DocumentIcon /> : null));
@@ -440,7 +443,7 @@ export function Row({
   }
   return (
     <li class="row-item">
-      <button class={`row${state ? ` ${state}` : ""}${action ? ` action ${action}` : ""}`} type="button" data-live-id={liveId} onClick={disabled ? undefined : onClick} aria-disabled={disabled ? "true" : undefined} aria-current={state === "focus" || checked ? "true" : undefined} aria-busy={waiting ? "true" : undefined}>
+      <button class={`row${state ? ` ${state}` : ""}${action ? ` action ${action}` : ""}`} type="button" tabIndex={tabIndex} data-live-id={liveId} onClick={disabled ? undefined : onClick} aria-disabled={disabled ? "true" : undefined} aria-current={state === "focus" || checked ? "true" : undefined} aria-busy={waiting ? "true" : undefined}>
         {body}
       </button>
     </li>

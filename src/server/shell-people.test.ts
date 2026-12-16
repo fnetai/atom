@@ -63,7 +63,7 @@ const MEASURE = (phone: boolean) => `(() => {
     if (el.closest(".row-title, .field-input, .empty, .field-row, .you-name, .inspector-quiet, .address-name") && size < (${phone} ? 17 : 15)) out.bodySmall.push(text.slice(0, 30) + " " + size);
   }
   const controls = [...document.querySelectorAll("button, a[href], input, select, textarea")].filter(shown);
-  // Roving-tabindex tabs (role=tab with tabindex=-1) are reached by Arrow keys, not Tab (AC9).
+  // Roving-tabindex controls (Activity role=tab and Atoms list rows with tabindex=-1) are reached by Arrow keys, not Tab (AC9, UX4).
   out.controls = controls.filter(el => el.getAttribute("tabindex") !== "-1").length;
   // Also measure ARIA combobox options (role=option) for UX3 touch targets and overlaps (not Tab-stopped).
   const touchables = [...controls, ...[...document.querySelectorAll('[role="option"]')].filter(shown)];

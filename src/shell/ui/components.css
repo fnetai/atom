@@ -540,6 +540,13 @@
 .row.focus .chevron {
   color: var(--on-accent);
 }
+.row:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+.row.focus:focus-visible {
+  outline-color: var(--on-accent);
+}
 .row-text {
   flex: 1;
   min-width: 0;
