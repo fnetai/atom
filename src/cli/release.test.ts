@@ -6,15 +6,16 @@
 // All cryptographic tests strictly use ephemeral Ed25519 keys generated in memory / temp dirs.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { buildReleaseMetadata } from "../../scripts/release/build-release";
+import { makeReleaseKeys } from "../../scripts/release/make-keys";
 import { renderHomebrewFormula } from "../../scripts/release/render-homebrew";
 import { createSignedFreshness } from "../../scripts/release/sign-fresh";
 import { dispatch, type DispatchContext } from "./dispatch";
 import { CliError, EXIT_FAIL, EXIT_OK, EXIT_USAGE, type CliCode } from "./errors";
-import { generateTestKeyPair, type TrustRoots } from "./keys";
+import { generateTestKeyPair, parseEd25519PrivateKey, type TrustRoots } from "./keys";
 import {
   compareVersions,
   fetchBoundedHttps,
@@ -831,5 +832,82 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     expect(relWf).toContain('NOTARY_STATUS}" != "Accepted"');
     expect(relWf).toContain("--latest=false");
     expect(relWf).toContain("cosign sign");
+  });
+
+  test("DI6 make-keys.ts writes 5 Ed25519 keys (0700 dir, 0600 files), refuses non-empty/symlink dir, and never prints private keys", async () => {
+    const scratch = join(tmpRoot, "make-keys-scratch");
+    const outDir = join(scratch, "keys");
+    mkdirSync(scratch, { recursive: true, mode: 0o700 });
+    try {
+      const proc = Bun.spawn(["bun", join(repoRoot, "scripts/release/make-keys.ts"), outDir], {
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const stdout = await new Response(proc.stdout).text();
+      const stderr = await new Response(proc.stderr).text();
+      expect(await proc.exited).toBe(0);
+      expect(stderr).toBe("");
+
+      // Folder is 0700 and every key file is 0600 valid 64-hex Ed25519 private key.
+      expect(lstatSync(outDir).mode & 0o777).toBe(0o700);
+      const expectedFiles = ["release.key", "freshness.key", "dev.key", "dev-freshness.key", "offline.key"];
+      for (const f of expectedFiles) {
+        const p = join(outDir, f);
+        expect(lstatSync(p).mode & 0o777).toBe(0o600);
+        const privHex = readFileSync(p, "utf8").trim();
+        expect(privHex).toMatch(/^[0-9a-f]{64}$/);
+        // Private key bytes must NEVER appear on stdout!
+        expect(stdout).not.toContain(privHex);
+        // Must parse cleanly with src/cli/keys.ts.
+        expect(() => parseEd25519PrivateKey(privHex, f)).not.toThrow();
+      }
+      // Public keys are printed in src/cli/keys.ts constant format.
+      expect(stdout).toContain("BUILTIN_RELEASE_PUBLIC_KEY");
+      expect(stdout).toContain("BUILTIN_FRESHNESS_PUBLIC_KEY");
+      expect(stdout).toContain("BUILTIN_OFFLINE_PUBLIC_KEY");
+      expect(stdout).toContain("BUILTIN_DEV_RELEASE_PUBLIC_KEY");
+      expect(stdout).toContain("BUILTIN_DEV_FRESHNESS_PUBLIC_KEY");
+
+      // Refuses non-empty folder.
+      expect(() => makeReleaseKeys(outDir)).toThrow(/not empty/i);
+
+      // Refuses symlink target.
+      const symTarget = join(scratch, "empty-real");
+      mkdirSync(symTarget, { mode: 0o700 });
+      const symLink = join(scratch, "sym-keys");
+      symlinkSync(symTarget, symLink);
+      expect(() => makeReleaseKeys(symLink)).toThrow(/not a real directory/i);
+
+      // Generated keys actually sign and verify with buildReleaseMetadata + verifyRelease.
+      const relPriv = readFileSync(join(outDir, "release.key"), "utf8").trim();
+      const freshPriv = readFileSync(join(outDir, "freshness.key"), "utf8").trim();
+      const relPubMatch = stdout.match(/BUILTIN_RELEASE_PUBLIC_KEY = "([0-9a-f]{64})"/);
+      const freshPubMatch = stdout.match(/BUILTIN_FRESHNESS_PUBLIC_KEY = "([0-9a-f]{64})"/);
+      const offPubMatch = stdout.match(/BUILTIN_OFFLINE_PUBLIC_KEY = "([0-9a-f]{64})"/);
+      expect(relPubMatch).not.toBeNull();
+      expect(freshPubMatch).not.toBeNull();
+      expect(offPubMatch).not.toBeNull();
+      const { dir } = makeArtifactDir("make-keys-verify");
+      const built = buildReleaseMetadata({
+        dir,
+        version: "1.0.0",
+        channel: "stable",
+        baseUrl: "https://github.com/fnetai/atom/releases/download/v1.0.0",
+        changes: "First release",
+        releasePrivateKey: relPriv,
+        freshnessPrivateKey: freshPriv,
+      });
+      const verified = verifyRelease(built.releaseBytes, built.releaseSig, {
+        currentVersion: "0.9.0",
+        channel: "stable",
+        roots: { release: relPubMatch![1]!, freshness: freshPubMatch![1]!, offline: offPubMatch![1]! },
+        freshBytes: built.freshBytes,
+        freshSig: built.freshSig,
+      });
+      expect(verified.manifest.version).toBe("1.0.0");
+      expect(verified.freshness.fresh).toBe(true);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
   });
 });
