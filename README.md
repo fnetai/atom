@@ -38,7 +38,7 @@ the shell (its page) on [Preact](https://preactjs.com) and its signals, bundled 
 | Live updates: one WebSocket that keeps the shell up to date quietly as the store changes | here: `src/server/watch/`, `src/shell/live.ts` ([live updates](.justai/expert/contract/the-live-updates.md)) |
 | Waiting (Asks): approvals and forms from flows that wait for a person to answer | here: `src/server/runs/asks.ts`, `src/shell/views/waiting.tsx` ([the asks](.justai/expert/contract/the-asks.md)) |
 | Activity: active and recent runs, cooperative cancellation, triggers, and this Atom's live flow processes | here: `src/server/activity/`, `src/shell/views/activity.tsx` ([activity](.justai/expert/contract/the-activity.md)) |
-| The vault: sealed secrets kept by Atom and bound to the flows it runs, never read back | here: `src/server/vault/`, `src/shell/views/vault.tsx` ([the vault](.justai/expert/contract/the-vault.md)) |
+| The vault: sealed secrets kept by Atom and bound to the flows it runs, with audited session-only reveal | here: `src/server/vault/`, `src/shell/views/vault.tsx` ([the vault](.justai/expert/contract/the-vault.md)) |
 | Distribution: the `avioos` single-program CLI, `AVIOOS_` settings, local and remote profiles, Unix socket transport, launchd/systemd user services, Ed25519 release/freshness verification, `install.sh`, Homebrew formula, distroless container, release workflows, daily update check, one-step `update`/`rollback`, clean `uninstall`, and idle CPU/process bound | here: `src/cli/`, `src/server/updates.ts`, `src/shell/update-data.tsx`, `scripts/release/`, `scripts/check-idle.ts`, `install.sh`, `packaging/homebrew/`, `Dockerfile`, `.github/workflows/` ([the distribution](.justai/expert/contract/the-distribution.md)) |
 
 ## Installing avioos

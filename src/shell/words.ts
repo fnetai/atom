@@ -77,6 +77,8 @@ export const SAID: Record<string, string> = {
   "search.too_many": "Too many searches just now. Wait a moment, then try again.",
   "vault.full": "This secret already has ten versions and every one is held by a flow. Move a flow off an older version first.",
   "vault.bound": "A flow is still using this secret. Remove its binding before deleting it.",
+  "vault.gone": "This secret version can no longer be opened with this Atom's key. Write a new version to replace it.",
+  "vault.too_many": "Too many secret reveals just now. Wait a moment, then try again.",
   "update.homebrew": "This avioos was installed with Homebrew. Run brew upgrade avioos to update it.",
   "update.managed": "This avioos is updated by the container or service that runs it.",
   "update.remote": "Updates from the browser are only for an avioos reached on this machine. Run avioos update on the server.",

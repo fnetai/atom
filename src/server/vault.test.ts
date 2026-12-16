@@ -17,7 +17,14 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
+import { newProof } from "./signin/proof";
+import { digestOf } from "./secrets";
+import { RevealRate } from "./vault/rate";
 import { sealVault, unsealVault } from "./vault/seal";
+import { vaultRoutes } from "./vault/routes";
+import { serve } from "./serve";
+import { askerOf } from "./signin/who";
+import { guarded, overPlainHttp } from "./signin/gate";
 
 const tempRoot = mkdtempSync(join(tmpdir(), "atom-vault-test-"));
 afterAll(() => rmSync(tempRoot, { recursive: true, force: true }));
@@ -1455,4 +1462,631 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       await env.atom.stop();
     }
   }, 20_000);
+
+  test("VT14: session-only active-admin reveal with fresh A27 proof, exact check order, demoted creator, plain HTTP, post-proof revocation", async () => {
+    const env = await createEnv();
+    try {
+      const pemValue = "-----BEGIN TEST KEY-----\nVT14-LINE-ONE\nVT14-LINE-TWO\n-----END TEST KEY-----\n";
+      expect((await env.ask("PUT", "/api/v1/vault/reveal_sec", { session: env.admin, body: { value: pemValue, current: PASSWORD } })).status).toBe(201);
+
+      // 1. Origin: null refused before auth on POST and OPTIONS with no ACAO (W13, VAULT_PATH).
+      for (const method of ["POST", "OPTIONS"] as const) {
+        const nullOrigin = await env.ask(method, "/api/v1/vault/reveal_sec/versions/1/reveal", {
+          session: env.admin,
+          headers: { origin: "null" },
+          body: method === "POST" ? { current: PASSWORD } : undefined,
+        });
+        expect(nullOrigin.status).toBe(403);
+        expect(nullOrigin.body.error).toBe("request.forged");
+        expect(nullOrigin.headers.get("access-control-allow-origin")).toBeNull();
+      }
+
+      // 2. Guest -> 401 session.unknown (A34).
+      const guest = await env.ask("POST", "/api/v1/vault/reveal_sec/versions/1/reveal", { body: { current: PASSWORD } });
+      expect(guest.status).toBe(401);
+      expect(guest.body.error).toBe("session.unknown");
+
+      // 3. Invalid bearer token -> 401 token.unknown, ended bearer token -> 401 token.ended (W10).
+      const badTok = await env.ask("POST", "/api/v1/vault/reveal_sec/versions/1/reveal", {
+        token: "not-a-valid-token",
+        body: { current: PASSWORD },
+      });
+      expect(badTok.status).toBe(401);
+      expect(badTok.body.error).toBe("token.unknown");
+
+      const revokableTok = await env.makeToken(env.admin, ["vault.read"], null, "to-end");
+      const toksList = await env.ask("GET", "/api/v1/me/tokens", { session: env.admin });
+      const tokId = (toksList.body.tokens as Array<{ id: string; name: string }>).find(t => t.name === "to-end")!.id;
+      expect((await env.ask("DELETE", `/api/v1/me/tokens/${tokId}`, { session: env.admin })).status).toBe(200);
+      const endedTokRes = await env.ask("POST", "/api/v1/vault/reveal_sec/versions/1/reveal", {
+        token: revokableTok,
+        body: { current: PASSWORD },
+      });
+      expect(endedTokRes.status).toBe(401);
+      expect(endedTokRes.body.error).toBe("token.ended");
+
+      // 4. Valid admin bearer tokens (even unbound vault.read + vault.write) -> 401 session.unknown (A34)!
+      const readWriteTok = await env.makeToken(env.admin, ["vault.read", "vault.write"], null, "admin-rw");
+      const tokRes = await env.ask("POST", "/api/v1/vault/reveal_sec/versions/1/reveal", {
+        token: readWriteTok,
+        body: { current: PASSWORD },
+      });
+      expect(tokRes.status).toBe(401);
+      expect(tokRes.body.error).toBe("session.unknown");
+
+      // 5. Missing CSRF guard -> 403 request.forged (W11).
+      const noGuard = await env.ask("POST", "/api/v1/vault/reveal_sec/versions/1/reveal", {
+        session: env.admin,
+        skipGuard: true,
+        body: { current: PASSWORD },
+      });
+      expect(noGuard.status).toBe(403);
+      expect(noGuard.body.error).toBe("request.forged");
+
+      // 6. Non-admin (alice) -> 403 permission.denied naming vault.read BEFORE reading :name or :n!
+      const nonAdminBadName = await env.ask("POST", "/api/v1/vault/BAD-NAME!/versions/0/reveal", {
+        session: env.other,
+        body: { current: OTHER_PASS },
+      });
+      expect(nonAdminBadName.status).toBe(403);
+      expect(nonAdminBadName.body).toEqual({ error: "permission.denied", permission: "vault.read" });
+
+      // 7. Demoted former administrator who originally created the secret -> 403 permission.denied naming vault.read!
+      const adminsMembers = env.kernel.byUrn("group/administrators/members")!;
+      const aliceMember = env.kernel.create({
+        parent_id: adminsMembers.id,
+        doc: { name: env.other.userId, type: "atom.group.member", user_id: env.other.userId },
+      });
+      const alicePut = await env.ask("PUT", "/api/v1/vault/alice_own", {
+        session: env.other,
+        body: { value: "alice-created-secret-value-1111", current: OTHER_PASS },
+      });
+      expect(alicePut.status).toBe(201);
+      // Demote alice.
+      env.kernel.remove(aliceMember.id);
+      const demotedReveal = await env.ask("POST", "/api/v1/vault/alice_own/versions/1/reveal", {
+        session: env.other,
+        body: { current: OTHER_PASS },
+      });
+      expect(demotedReveal.status).toBe(403);
+      expect(demotedReveal.body).toEqual({ error: "permission.denied", permission: "vault.read" });
+
+      // 8. Input validation after admin check: invalid :name, :n, extra body key, missing Content-Type -> 400; > 64 KiB -> 413.
+      expect((await env.ask("POST", "/api/v1/vault/BAD/versions/1/reveal", { session: env.admin, body: { current: PASSWORD } })).status).toBe(400);
+      expect((await env.ask("POST", "/api/v1/vault/reveal_sec/versions/0/reveal", { session: env.admin, body: { current: PASSWORD } })).status).toBe(400);
+      expect((await env.ask("POST", "/api/v1/vault/reveal_sec/versions/1/reveal", { session: env.admin, body: { current: PASSWORD, extra: 1 } })).status).toBe(400);
+      const noCt = await env.ask("POST", "/api/v1/vault/reveal_sec/versions/1/reveal", {
+        session: env.admin,
+        rawBody: JSON.stringify({ current: PASSWORD }),
+      });
+      expect(noCt.status).toBe(400);
+      expect(noCt.body.error).toBe("input.invalid");
+      const tooLarge = await env.ask("POST", "/api/v1/vault/reveal_sec/versions/1/reveal", {
+        session: env.admin,
+        body: { current: "x".repeat(66_000) },
+      });
+      expect(tooLarge.status).toBe(413);
+      expect(tooLarge.body.error).toBe("request.too_large");
+
+      // 9. Missing secret/version: 401 sign_in.again BEFORE proof, 404 atom.not_found AFTER proof!
+      const missingNoProof = await env.ask("POST", "/api/v1/vault/no_such_secret/versions/1/reveal", {
+        session: env.admin,
+        body: {},
+      });
+      expect(missingNoProof.status).toBe(401);
+      expect(missingNoProof.body.error).toBe("sign_in.again");
+
+      const missingAfterProof = await env.ask("POST", "/api/v1/vault/no_such_secret/versions/1/reveal", {
+        session: env.admin,
+        body: { current: PASSWORD },
+      });
+      expect(missingAfterProof.status).toBe(404);
+      expect(missingAfterProof.body.error).toBe("atom.not_found");
+
+      const missingVerAfterProof = await env.ask("POST", "/api/v1/vault/reveal_sec/versions/9/reveal", {
+        session: env.admin,
+        body: { current: PASSWORD },
+      });
+      expect(missingVerAfterProof.status).toBe(404);
+      expect(missingVerAfterProof.body.error).toBe("atom.not_found");
+
+      // 10. Successful reveal with fresh password proof (preserves multiline PEM, Cache-Control: no-store, nosniff).
+      const logsBefore = env.logs.length;
+      const ok1 = await env.ask("POST", "/api/v1/vault/reveal_sec/versions/1/reveal", {
+        session: env.admin,
+        body: { current: PASSWORD },
+      });
+      expect(ok1.status).toBe(200);
+      expect(ok1.headers.get("cache-control")).toBe("no-store");
+      expect(ok1.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(ok1.body.name).toBe("reveal_sec");
+      expect(ok1.body.version).toBe(1);
+      expect(ok1.body.value).toBe(pemValue);
+      expect(typeof ok1.body.revealed_at).toBe("string");
+      expect(ok1.body.revealed_by).toEqual({ id: env.admin.userId, name: "root" });
+      expect(ok1.body.reveal_count).toBe(1);
+
+      // 11. Single-use passkey proof ticket succeeds once, replay fails 401 sign_in.again!
+      const adminSessionDigest = digestOf(env.admin.cookie.split("=")[1]!);
+      const ticket = newProof(env.atom.gate, env.admin.userId, adminSessionDigest).proof;
+      const ok2 = await env.ask("POST", "/api/v1/vault/reveal_sec/versions/1/reveal", {
+        session: env.admin,
+        body: { proof: ticket },
+      });
+      expect(ok2.status).toBe(200);
+      expect(ok2.body.value).toBe(pemValue);
+      expect(ok2.body.reveal_count).toBe(2);
+
+      const replay = await env.ask("POST", "/api/v1/vault/reveal_sec/versions/1/reveal", {
+        session: env.admin,
+        body: { proof: ticket },
+      });
+      expect(replay.status).toBe(401);
+      expect(replay.body.error).toBe("sign_in.again");
+
+      // 12. Metadata-only log line emitted; zero plaintext, ciphertext, or password in logs, GET /api/v1/vault, search, or C8!
+      const vaultRootForLog = env.kernel.byUrn("vault")!;
+      const revSecAtom = env.kernel.child(vaultRootForLog.id, "reveal_sec")!;
+      const revVerAtom = env.kernel.child(revSecAtom.id, "1")!;
+      const sealedText = String(revVerAtom.doc.sealed ?? "");
+      const newLogs = env.logs.slice(logsBefore).join("\n");
+      expect(newLogs).toContain("vault secret revealed:");
+      expect(newLogs).toContain("reveal_sec");
+      expect(newLogs).toContain("version=1");
+      expect(newLogs).toContain(`by=${env.admin.userId}`);
+      expect(newLogs).not.toContain("VT14-LINE-ONE");
+      expect(newLogs).not.toContain(PASSWORD);
+      expect(newLogs).not.toContain(sealedText);
+      expect(env.errors.join("\n")).not.toContain("VT14-LINE-ONE");
+
+      const listed = await env.ask("GET", "/api/v1/vault", { session: env.admin });
+      expect(listed.status).toBe(200);
+      expect(listed.text).not.toContain("VT14-LINE-ONE");
+      const searchRes = await env.ask("POST", "/api/v1/search", { session: env.admin, body: { q: "VT14-LINE-ONE" } });
+      expect(searchRes.status).toBe(200);
+      expect(searchRes.body.atoms).toEqual([]);
+      const c8 = await env.ask("GET", "/api/v1/changes?after=0&limit=1000", { session: env.admin });
+      expect(c8.status).toBe(200);
+      expect(c8.text).not.toContain("VT14-LINE-ONE");
+      expect((c8.body.changes as Array<{ type: string }>).some(c => c.type === "vault.version")).toBe(false);
+    } finally {
+      await env.atom.stop();
+    }
+
+    // 13. Plain HTTP from non-loopback refused BEFORE askerOf (403 sign_in.way_off) even without cookie or with bearer!
+    const plainEnv = await createEnv({ env: { AVIOOS_FRONT: "127.0.0.1", AVIOOS_PLAIN_HTTP: "1" } });
+    try {
+      const noCookieRemote = await plainEnv.ask("POST", "/api/v1/vault/any/versions/1/reveal", {
+        headers: { "x-forwarded-for": "203.0.113.10" },
+        body: {},
+      });
+      expect(noCookieRemote.status).toBe(403);
+      expect(noCookieRemote.body.error).toBe("sign_in.way_off");
+
+      const bearerRemote = await plainEnv.ask("POST", "/api/v1/vault/any/versions/1/reveal", {
+        token: "fake-bearer",
+        headers: { "x-forwarded-for": "203.0.113.10" },
+        body: {},
+      });
+      expect(bearerRemote.status).toBe(403);
+      expect(bearerRemote.body.error).toBe("sign_in.way_off");
+    } finally {
+      await plainEnv.atom.stop();
+    }
+
+    // 14. Post-proof sign-out and demotion inside the BEGIN IMMEDIATE transaction (Set-Cookie clear + 403).
+    const raceEnv = await createEnv();
+    let customServer: ReturnType<typeof serve> | null = null;
+    try {
+      expect((await raceEnv.ask("PUT", "/api/v1/vault/race_sec", { session: raceEnv.admin, body: { value: "race-secret-val-1111", current: PASSWORD } })).status).toBe(201);
+      // Create a second admin ("bob") so we can revoke bob's session and demote bob mid-proof.
+      const usersFolder = raceEnv.kernel.byUrn("users")!.id;
+      const bobAtom = raceEnv.kernel.create({ parent_id: usersFolder, doc: { name: "bob", type: "atom.user" } });
+      expect((await raceEnv.ask("PUT", `/api/v1/users/${bobAtom.id}/password`, { session: raceEnv.admin, body: { password: OTHER_PASS, current: PASSWORD } })).status).toBe(200);
+      const adminsMembers = raceEnv.kernel.byUrn("group/administrators/members")!;
+      const bobMember = raceEnv.kernel.create({ parent_id: adminsMembers.id, doc: { name: bobAtom.id, type: "atom.group.member", user_id: bobAtom.id } });
+      const bobSignIn = await raceEnv.ask("POST", "/api/v1/sign-in/password", { body: { name: "bob", password: OTHER_PASS } });
+      const bobCookie = (bobSignIn.headers.get("set-cookie") ?? "").split(";")[0]!;
+      const bobMe = await raceEnv.ask("GET", "/api/v1/me", { headers: { cookie: bobCookie } });
+      const bobGuard = bobMe.body.guard as string;
+
+      let midProofHook: () => void = () => {};
+      const customRoutes = vaultRoutes({
+        kernel: raceEnv.kernel,
+        key: raceEnv.atom.key,
+        askerOf: req => askerOf(raceEnv.atom.gate, req),
+        guard: (req, asker) => guarded(raceEnv.atom.gate, req, asker),
+        plainHttp: req => overPlainHttp(raceEnv.atom.gate, req),
+        proof: async () => {
+          midProofHook();
+        },
+      });
+      customServer = serve(
+        raceEnv.kernel,
+        readSettings({ AVIOOS_STORE: raceEnv.storeFile, AVIOOS_KEY_FILE: raceEnv.keyFile, AVIOOS_FILES: raceEnv.filesDir, AVIOOS_PORT: "0" }),
+        { info: () => {}, error: () => {} },
+        { routes: customRoutes, cookie: () => raceEnv.atom.gate.cookie },
+      );
+
+      // (a) Mid-proof demotion -> 403 permission.denied naming vault.read!
+      midProofHook = () => {
+        raceEnv.kernel.remove(bobMember.id);
+      };
+      const demotedRes = await fetch(`http://127.0.0.1:${customServer.port}/api/v1/vault/race_sec/versions/1/reveal`, {
+        method: "POST",
+        headers: {
+          host: `localhost:${customServer.port}`,
+          origin: raceEnv.atom.origin,
+          cookie: bobCookie,
+          "x-atom-guard": bobGuard,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ current: OTHER_PASS }),
+      });
+      expect(demotedRes.status).toBe(403);
+      expect(await demotedRes.json()).toEqual({ error: "permission.denied", permission: "vault.read" });
+
+      // Re-promote bob, then (b) mid-proof sign-out -> 401 session.ended WITH Set-Cookie clear!
+      raceEnv.kernel.create({ parent_id: adminsMembers.id, doc: { name: bobAtom.id, type: "atom.group.member", user_id: bobAtom.id } });
+      midProofHook = () => {
+        const sessionsRoot = raceEnv.kernel.byUrn("sessions")!;
+        const bobSessFolder = raceEnv.kernel.child(sessionsRoot.id, bobAtom.id)!;
+        for (const s of raceEnv.kernel.children(bobSessFolder.id).atoms) {
+          raceEnv.kernel.update(s.id, { doc: { ...s.doc, ended: new Date().toISOString(), why: "test" } });
+        }
+      };
+      const endedRes = await fetch(`http://127.0.0.1:${customServer.port}/api/v1/vault/race_sec/versions/1/reveal`, {
+        method: "POST",
+        headers: {
+          host: `localhost:${customServer.port}`,
+          origin: raceEnv.atom.origin,
+          cookie: bobCookie,
+          "x-atom-guard": bobGuard,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ current: OTHER_PASS }),
+      });
+      expect(endedRes.status).toBe(401);
+      expect(await endedRes.json()).toEqual({ error: "session.ended" });
+      expect(endedRes.headers.get("set-cookie")).toContain("Max-Age=0");
+
+      // (c) Missing vault folder -> 500 store.failed (checked before reading params/body).
+      const vaultRoot = raceEnv.kernel.byUrn("vault");
+      if (vaultRoot !== null) raceEnv.kernel.remove(vaultRoot.id);
+      const missingVaultRes = await raceEnv.ask("POST", "/api/v1/vault/race_sec/versions/1/reveal", {
+        session: raceEnv.admin,
+        body: { current: PASSWORD },
+      });
+      expect(missingVaultRes.status).toBe(500);
+      expect(missingVaultRes.body.error).toBe("store.failed");
+    } finally {
+      if (customServer !== null) await customServer.stop();
+      await raceEnv.atom.stop();
+    }
+  }, 30_000);
+
+  test("VT15: atomic audit + reveal_count + removed admin name:null, 410 vault.gone on unopenable version vs A45 404, 503 store.busy fail-closed", async () => {
+    const baseTime = Date.now();
+    const env = await createEnv({ initialNow: baseTime });
+    try {
+      const secretVal = "vt15-audited-secret-value-9999";
+      expect((await env.ask("PUT", "/api/v1/vault/audit_sec", { session: env.admin, body: { value: secretVal, current: PASSWORD } })).status).toBe(201);
+
+      // Before reveal: revealed_at: null, revealed_by: null, reveal_count: 0.
+      const before = await env.ask("GET", "/api/v1/vault", { session: env.admin });
+      const verBefore = (before.body.secrets as any[]).find(s => s.name === "audit_sec").versions[0];
+      expect(verBefore.revealed_at).toBeNull();
+      expect(verBefore.revealed_by).toBeNull();
+      expect(verBefore.reveal_count).toBe(0);
+
+      // Promote a temporary admin ("carol"), have carol reveal once, verify audit, then remove carol -> name: null!
+      const usersFolder = env.kernel.byUrn("users")!.id;
+      const carolAtom = env.kernel.create({ parent_id: usersFolder, doc: { name: "carol", type: "atom.user" } });
+      expect((await env.ask("PUT", `/api/v1/users/${carolAtom.id}/password`, { session: env.admin, body: { password: OTHER_PASS, current: PASSWORD } })).status).toBe(200);
+      const adminsMembers = env.kernel.byUrn("group/administrators/members")!;
+      env.kernel.create({ parent_id: adminsMembers.id, doc: { name: carolAtom.id, type: "atom.group.member", user_id: carolAtom.id } });
+      const carolSign = await env.ask("POST", "/api/v1/sign-in/password", { body: { name: "carol", password: OTHER_PASS } });
+      const carolCookie = (carolSign.headers.get("set-cookie") ?? "").split(";")[0]!;
+      const carolMe = await env.ask("GET", "/api/v1/me", { headers: { cookie: carolCookie } });
+      const carol: Session = { cookie: carolCookie, guard: carolMe.body.guard as string, userId: carolAtom.id };
+
+      const rev1 = await env.ask("POST", "/api/v1/vault/audit_sec/versions/1/reveal", {
+        session: carol,
+        body: { current: OTHER_PASS },
+      });
+      expect(rev1.status).toBe(200);
+      expect(rev1.body.value).toBe(secretVal);
+      expect(rev1.body.revealed_at).toBe(new Date(baseTime).toISOString());
+      expect(rev1.body.revealed_by).toEqual({ id: carolAtom.id, name: "carol" });
+      expect(rev1.body.reveal_count).toBe(1);
+
+      // Verify GET /api/v1/vault shows carol's name; after removing carol, shows name: null!
+      const after1 = await env.ask("GET", "/api/v1/vault", { session: env.admin });
+      const verAfter1 = (after1.body.secrets as any[]).find(s => s.name === "audit_sec").versions[0];
+      expect(verAfter1.revealed_at).toBe(new Date(baseTime).toISOString());
+      expect(verAfter1.revealed_by).toEqual({ id: carolAtom.id, name: "carol" });
+      expect(verAfter1.reveal_count).toBe(1);
+
+      env.kernel.remove(carolAtom.id);
+      const afterRemove = await env.ask("GET", "/api/v1/vault", { session: env.admin });
+      const verRemoved = (afterRemove.body.secrets as any[]).find(s => s.name === "audit_sec").versions[0];
+      expect(verRemoved.revealed_by).toEqual({ id: carolAtom.id, name: null });
+
+      // Corrupt a surviving version's doc.sealed -> 410 vault.gone, zero error log, zero audit written!
+      expect((await env.ask("PUT", "/api/v1/vault/gone_sec", { session: env.admin, body: { value: "will-be-corrupted-1111", current: PASSWORD } })).status).toBe(201);
+      const vaultRoot = env.kernel.byUrn("vault")!;
+      const goneSec = env.kernel.child(vaultRoot.id, "gone_sec")!;
+      const goneVer = env.kernel.child(goneSec.id, "1")!;
+      env.kernel.update(goneVer.id, { doc: { ...goneVer.doc, sealed: "corrupted-not-valid-ciphertext" } });
+
+      const errBefore = env.errors.length;
+      const goneRes = await env.ask("POST", "/api/v1/vault/gone_sec/versions/1/reveal", {
+        session: env.admin,
+        body: { current: PASSWORD },
+      });
+      expect(goneRes.status).toBe(410);
+      expect(goneRes.body).toEqual({ error: "vault.gone" });
+      expect(env.errors.length).toBe(errBefore);
+      const goneListed = (await env.ask("GET", "/api/v1/vault", { session: env.admin })).body.secrets.find((s: any) => s.name === "gone_sec").versions[0];
+      expect(goneListed.revealed_at).toBeNull();
+      expect(goneListed.reveal_count).toBe(0);
+
+      // Fail closed on busy store: hold BEGIN IMMEDIATE lock -> 503 store.busy and ZERO plaintext!
+      const locker = new Database(env.storeFile);
+      locker.run("BEGIN IMMEDIATE");
+      try {
+        const busyRes = await env.ask("POST", "/api/v1/vault/audit_sec/versions/1/reveal", {
+          session: env.admin,
+          body: { current: PASSWORD },
+        });
+        expect(busyRes.status).toBe(503);
+        expect(busyRes.body).toEqual({ error: "store.busy" });
+        expect(busyRes.text).not.toContain(secretVal);
+      } finally {
+        locker.run("ROLLBACK");
+        locker.close(true);
+      }
+
+      // A45 startup key replacement deletes vault.version atoms -> 404 atom.not_found on reveal!
+      const fp = env.kernel.keyFingerprint()!;
+      const { storeFile, filesDir } = env;
+      await env.atom.stop();
+      const atomAfterA45 = await start(
+        readSettings({
+          AVIOOS_STORE: storeFile,
+          AVIOOS_KEY: "cd".repeat(32),
+          AVIOOS_KEY_REPLACED: fp.slice(0, 16),
+          AVIOOS_FILES: filesDir,
+          AVIOOS_PORT: "0",
+          AVIOOS_GATEWAY_HOSTS: env.host,
+          AVIOOS_FLOW_SECONDS: "5",
+        }),
+        { info: () => {}, error: () => {} },
+        { flows: { readyMs: 3000, lookMs: 60_000 }, fires: { lookMs: 60_000, readMs: 60_000 } },
+      );
+      try {
+        // Recover admin password via the A55 setup code printed on restart, sign in, and verify versions === [] and reveal === 404.
+        const recoverRes = await fetch(`http://127.0.0.1:${atomAfterA45.port}/api/v1/setup`, {
+          method: "POST",
+          headers: { host: `localhost:${atomAfterA45.port}`, "content-type": "application/json" },
+          body: JSON.stringify({ code: atomAfterA45.gate.setup!.code, name: "root", password: PASSWORD }),
+        });
+        expect(recoverRes.status).toBe(201);
+        const signAfter = await fetch(`http://127.0.0.1:${atomAfterA45.port}/api/v1/sign-in/password`, {
+          method: "POST",
+          headers: { host: `localhost:${atomAfterA45.port}`, "content-type": "application/json" },
+          body: JSON.stringify({ name: "root", password: PASSWORD }),
+        });
+        expect(signAfter.status).toBe(200);
+        const cookieAfter = (signAfter.headers.get("set-cookie") ?? "").split(";")[0]!;
+        const meAfter = (await (
+          await fetch(`http://127.0.0.1:${atomAfterA45.port}/api/v1/me`, {
+            headers: { host: `localhost:${atomAfterA45.port}`, cookie: cookieAfter },
+          })
+        ).json()) as { guard: string };
+        const guardAfter = meAfter.guard;
+
+        const listAfterA45 = (await (
+          await fetch(`http://127.0.0.1:${atomAfterA45.port}/api/v1/vault`, {
+            headers: { host: `localhost:${atomAfterA45.port}`, cookie: cookieAfter },
+          })
+        ).json()) as { secrets: Array<{ name: string; versions: unknown[] }> };
+        const auditAfterA45 = listAfterA45.secrets.find(s => s.name === "audit_sec")!;
+        expect(auditAfterA45.versions).toEqual([]);
+
+        const revAfterA45 = await fetch(`http://127.0.0.1:${atomAfterA45.port}/api/v1/vault/audit_sec/versions/1/reveal`, {
+          method: "POST",
+          headers: {
+            host: `localhost:${atomAfterA45.port}`,
+            cookie: cookieAfter,
+            "x-atom-guard": guardAfter,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ current: PASSWORD }),
+        });
+        expect(revAfterA45.status).toBe(404);
+        expect(((await revAfterA45.json()) as { error: string }).error).toBe("atom.not_found");
+      } finally {
+        await atomAfterA45.stop();
+      }
+    } finally {
+      try {
+        await env.atom.stop();
+      } catch {
+        // already stopped before A45 restart
+      }
+    }
+  }, 30_000);
+
+  test("VT16: per-user 10/min sliding rate limit, one-shot reserve/commit/release handle, pre-proof ticket preservation, and window recovery", async () => {
+    // 1. Unit tests for RevealRate one-shot handle, concurrency cap, idempotent release, and clock skew.
+    let now = 1_000_000;
+    const rate = new RevealRate(() => now);
+    const slots = [];
+    for (let i = 0; i < 10; i++) slots.push(rate.reserve("u1"));
+    // 11th concurrent in-flight reservation is rejected with wait=1.
+    let errCode = "";
+    let errAbout = "";
+    try {
+      rate.reserve("u1");
+    } catch (e) {
+      if (e instanceof AtomError) {
+        errCode = e.code;
+        errAbout = e.about ?? "";
+      }
+    }
+    expect(errCode).toBe("vault.too_many");
+    expect(errAbout).toBe("1");
+
+    // Releasing one slot twice is idempotent and frees exactly one slot.
+    slots[0]!.release();
+    slots[0]!.release();
+    const tenth = rate.reserve("u1");
+    expect(() => rate.reserve("u1")).toThrow();
+
+    // Commit remaining 10 slots, calling release() afterward (like `finally`) never undercounts!
+    tenth.commit();
+    tenth.release();
+    for (let i = 1; i < 10; i++) {
+      slots[i]!.commit();
+      slots[i]!.release();
+    }
+    // 11th rejected with 60s wait; advancing 60_001 ms allows again.
+    try {
+      rate.reserve("u1");
+    } catch (e) {
+      expect(e).toBeInstanceOf(AtomError);
+      expect((e as AtomError).code).toBe("vault.too_many");
+      expect(Number((e as AtomError).about)).toBe(60);
+    }
+    now += 60_001;
+    const afterWindow = rate.reserve("u1");
+    afterWindow.commit();
+    afterWindow.release();
+
+    // Backward clock skew drops future-skewed stamps cleanly.
+    now -= 10_000;
+    const afterSkew = rate.reserve("u1");
+    afterSkew.commit();
+    afterSkew.release();
+
+    // Map pruning above maxUsers NEVER evicts an entry with inFlight > 0!
+    const smallRate = new RevealRate(() => now, 4);
+    const activeSlots = [];
+    for (let i = 0; i < 10; i++) activeSlots.push(smallRate.reserve("active-admin"));
+    // Insert > 4 completed users to force pruning while active-admin has inFlight === 10.
+    for (let i = 0; i < 6; i++) {
+      const s = smallRate.reserve(`other-${i}`);
+      s.commit();
+      s.release();
+    }
+    // active-admin was NOT evicted, so an 11th reservation is still refused with 429 vault.too_many!
+    expect(() => smallRate.reserve("active-admin")).toThrow();
+    for (const s of activeSlots) s.release();
+
+    // 2. End-to-end HTTP test: 10 reveals (including post-proof 404/410) succeed, 11th returns 429 with Retry-After + wait,
+    // concurrent requests racing past async proof never exceed 10/min,
+    // single-use passkey proof ticket is preserved when rate-limited, and succeeds once window clears!
+    const startMs = Date.now();
+    const env = await createEnv({ initialNow: startMs });
+    try {
+      const val = "vt16-rate-limited-secret-7777";
+      expect((await env.ask("PUT", "/api/v1/vault/rate_sec", { session: env.admin, body: { value: val, current: PASSWORD } })).status).toBe(201);
+
+      // Failed proof (wrong password) releases its reservation and consumes ZERO reveal slots!
+      const badProof = await env.ask("POST", "/api/v1/vault/rate_sec/versions/1/reveal", {
+        session: env.admin,
+        body: { current: "wrong-password" },
+      });
+      expect(badProof.status).toBe(401);
+      expect(badProof.body.error).toBe("sign_in.again");
+
+      // Post-proof 404 counts toward the 10/min cap (consumes slot #1), then 9 successful reveals consume slots #2..#10!
+      const adminSessionDigest = digestOf(env.admin.cookie.split("=")[1]!);
+      const t404 = newProof(env.atom.gate, env.admin.userId, adminSessionDigest).proof;
+      const missingCounted = await env.ask("POST", "/api/v1/vault/no_such_rate_sec/versions/1/reveal", {
+        session: env.admin,
+        body: { proof: t404 },
+      });
+      expect(missingCounted.status).toBe(404);
+
+      for (let i = 0; i < 9; i++) {
+        const ticket = newProof(env.atom.gate, env.admin.userId, adminSessionDigest).proof;
+        const ok = await env.ask("POST", "/api/v1/vault/rate_sec/versions/1/reveal", {
+          session: env.admin,
+          body: { proof: ticket },
+        });
+        expect(ok.status).toBe(200);
+        expect(ok.body.reveal_count).toBe(i + 1);
+      }
+
+      // 11th with a fresh single-use ticket -> 429 vault.too_many BEFORE spending the ticket!
+      const preservedTicket = newProof(env.atom.gate, env.admin.userId, adminSessionDigest).proof;
+      const errBefore429 = env.errors.length;
+      const limited = await env.ask("POST", "/api/v1/vault/rate_sec/versions/1/reveal", {
+        session: env.admin,
+        body: { proof: preservedTicket },
+      });
+      expect(limited.status).toBe(429);
+      expect(limited.body.error).toBe("vault.too_many");
+      expect(typeof limited.body.wait).toBe("number");
+      expect(limited.body.wait).toBeGreaterThanOrEqual(1);
+      expect(limited.headers.get("retry-after")).toBe(String(limited.body.wait));
+      expect(env.errors.length).toBe(errBefore429);
+
+      // Advance clock past 60 s -> THE SAME preserved ticket succeeds (`200`)!
+      env.advance(61_000);
+      const recovered = await env.ask("POST", "/api/v1/vault/rate_sec/versions/1/reveal", {
+        session: env.admin,
+        body: { proof: preservedTicket },
+      });
+      expect(recovered.status).toBe(200);
+      expect(recovered.body.value).toBe(val);
+      expect(recovered.body.reveal_count).toBe(10);
+
+      // Concurrent HTTP burst across an async proof delay (deterministic on any CPU core count):
+      // 12 overlapping requests -> exactly 10 succeed (200) and 2 are refused with 429 vault.too_many!
+      const burstRoutes = vaultRoutes({
+        kernel: env.kernel,
+        key: env.atom.key,
+        askerOf: req => askerOf(env.atom.gate, req),
+        guard: (req, asker) => guarded(env.atom.gate, req, asker),
+        plainHttp: req => overPlainHttp(env.atom.gate, req),
+        now: () => startMs + 200_000,
+        proof: async () => {
+          await Bun.sleep(30);
+        },
+      });
+      const burstServer = serve(
+        env.kernel,
+        readSettings({ AVIOOS_STORE: env.storeFile, AVIOOS_KEY_FILE: env.keyFile, AVIOOS_FILES: env.filesDir, AVIOOS_PORT: "0" }),
+        { info: () => {}, error: () => {} },
+        { routes: burstRoutes, cookie: () => env.atom.gate.cookie },
+      );
+      try {
+        const burst = await Promise.all(
+          Array.from({ length: 12 }, async () => {
+            const res = await fetch(`http://127.0.0.1:${burstServer.port}/api/v1/vault/rate_sec/versions/1/reveal`, {
+              method: "POST",
+              headers: {
+                host: `localhost:${burstServer.port}`,
+                origin: env.atom.origin,
+                cookie: env.admin.cookie,
+                "x-atom-guard": env.admin.guard,
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({ current: PASSWORD }),
+            });
+            return { status: res.status, body: (await res.json()) as { error?: string } };
+          }),
+        );
+        expect(burst.filter(r => r.status === 200).length).toBe(10);
+        expect(burst.filter(r => r.status === 429 && r.body.error === "vault.too_many").length).toBe(2);
+      } finally {
+        await burstServer.stop();
+      }
+    } finally {
+      await env.atom.stop();
+    }
+  }, 30_000);
 });

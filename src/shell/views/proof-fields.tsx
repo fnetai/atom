@@ -1,4 +1,4 @@
-// A27, VT9: reusable proof fields for administrator mutations inside sheets (vault writes/removes
+// A27, VT9, VT17: reusable proof fields for administrator mutations and secret reveals inside sheets
 // and letting a registry version run). Kept strictly in local component state, never persisted.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
@@ -21,6 +21,7 @@ export interface ProofState {
   hasPassword: boolean;
   hasTotp: boolean;
   hasPasskey: boolean;
+  hasAnyWay: boolean;
   setCurrent: (v: string) => void;
   setCode: (v: string) => void;
   setProof: (v: string | null) => void;
@@ -52,6 +53,7 @@ export function useProofState(): ProofState {
   const hasPassword = ways === null || ways.some(w => w.kind === "password");
   const hasTotp = ways !== null && ways.some(w => w.kind === "app");
   const hasPasskey = ways !== null && ways.some(w => w.kind === "passkey");
+  const hasAnyWay = ways === null || hasPassword || hasPasskey;
 
   const clearTicket = () => setProof(null);
   const clear = () => {
@@ -74,7 +76,7 @@ export function useProofState(): ProofState {
     return null;
   };
 
-  return { current, code, proof, hasPassword, hasTotp, hasPasskey, setCurrent, setCode, setProof, clearTicket, clear, payload, missingIssue };
+  return { current, code, proof, hasPassword, hasTotp, hasPasskey, hasAnyWay, setCurrent, setCode, setProof, clearTicket, clear, payload, missingIssue };
 }
 
 /** Routes a proof-related server failure code (`sign_in.again`, `sign_in.step_required`, `sign_in.too_many`) to the right field. */
@@ -195,6 +197,11 @@ export function ProofFields({
                 onClearError();
               }}
             />
+          ) : null}
+          {!state.hasAnyWay ? (
+            <p class="vault-reveal-note">
+              Confirming your identity here requires a password or passkey on your account. Add one under You to continue.
+            </p>
           ) : null}
           {state.hasPasskey ? (
             <div class="vault-passkey-row">

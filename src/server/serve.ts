@@ -168,8 +168,8 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     const again = typeof error === "object" && error !== null && logged.has(error);
     if (typeof error === "object" && error !== null) logged.add(error);
     if ((STATUS[name as ErrorCode] ?? 500) >= 500 && !again) log.error(`a request failed: ${JSON.stringify(error instanceof AtomError ? error.message : String(error))}`, error);
-    // A15, LV1, SR11: a request that has to wait is told how long, in seconds.
-    if ((name === "sign_in.too_many" || name === "watch.too_many" || name === "search.too_many") && error instanceof AtomError && /^\d+$/.test(error.about ?? "")) {
+    // A15, LV1, SR11, VT16: a request that has to wait is told how long, in seconds.
+    if ((name === "sign_in.too_many" || name === "watch.too_many" || name === "search.too_many" || name === "vault.too_many") && error instanceof AtomError && /^\d+$/.test(error.about ?? "")) {
       return answer({ error: name, wait: Number(error.about) }, 429, { "Retry-After": error.about! });
     }
     // W4: what may be seen and not done is refused with the permission that was asked for.
@@ -606,6 +606,8 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "search.too_many": 429,
   "vault.full": 409,
   "vault.bound": 409,
+  "vault.gone": 410,
+  "vault.too_many": 429,
   "update.homebrew": 409,
   "update.managed": 409,
   "update.remote": 409,

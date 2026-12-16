@@ -347,5 +347,5 @@ shell may meet (UX6).
 - `the-shell-changes-atoms.md`: making, renaming, moving and deleting atoms (MK1 to MK13)
 - `the-asks.md`: what waits for a person — Waiting view, `/waiting`, `/waiting/<id>`, and Home's "Waiting for you" (AS1 to AS14, built)
 - `the-activity.md`: Activity — fifth place, phone You in Home's top bar, `SegmentedControl`, and Runs/Triggers/Processes views (AC1 to AC12, built)
-- `the-vault.md`: Vault under System, masked multiline secret value field, and version secret bindings (VT9, VT11, built)
+- `the-vault.md`: Vault under System, masked multiline secret value field, audited auto-hiding reveal/copy sheets, and version secret bindings (VT9, VT11, VT17, built)
 - `the-distribution.md`: update notices in System and You's foot and one-step update sheet with A27 proof (DI9, DI10, built)
