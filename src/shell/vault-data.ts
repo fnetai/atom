@@ -190,9 +190,9 @@ function toBase64Url(buf: ArrayBuffer): string {
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-/** A27: obtains a single-use passkey proof ticket for the active session. */
-export async function obtainPasskeyProof(): Promise<{ proof: string; until: string } | { error: string }> {
-  if (typeof navigator === "undefined" || !("credentials" in navigator) || typeof PublicKeyCredential === "undefined") {
+/** A27: obtains a single-use passkey proof ticket for the active session (abortable on unmount). */
+export async function obtainPasskeyProof(signal?: AbortSignal): Promise<{ proof: string; until: string } | { error: string }> {
+  if (typeof navigator === "undefined" || typeof navigator.credentials?.get !== "function" || typeof PublicKeyCredential === "undefined") {
     return { error: "Passkeys are not supported in this browser." };
   }
   const optRes = await api<{
@@ -200,8 +200,9 @@ export async function obtainPasskeyProof(): Promise<{ proof: string; until: stri
     rpId?: string;
     timeout?: number;
     userVerification?: UserVerificationRequirement;
-    allowCredentials?: Array<{ id: string; type: PublicKeyCredentialType }>;
-  }>("/api/v1/me/proof/passkey/options", { method: "POST", body: {} });
+    allowCredentials?: Array<{ id: string; type: PublicKeyCredentialType; transports?: AuthenticatorTransport[] }>;
+  }>("/api/v1/me/proof/passkey/options", { method: "POST", body: {}, signal });
+  if (signal?.aborted) return { error: "Passkey verification was cancelled." };
   if (!optRes.ok || optRes.data === null) return { error: vaultFailureText(optRes) };
   try {
     const publicKey: PublicKeyCredentialRequestOptions = {
@@ -209,13 +210,18 @@ export async function obtainPasskeyProof(): Promise<{ proof: string; until: stri
       ...(optRes.data.rpId ? { rpId: optRes.data.rpId } : {}),
       ...(optRes.data.timeout ? { timeout: optRes.data.timeout } : {}),
       ...(optRes.data.userVerification ? { userVerification: optRes.data.userVerification } : {}),
-      allowCredentials: (optRes.data.allowCredentials ?? []).map(c => ({ id: fromBase64Url(c.id), type: c.type })),
+      allowCredentials: (optRes.data.allowCredentials ?? []).map(c => ({
+        id: fromBase64Url(c.id),
+        type: c.type,
+        ...(c.transports ? { transports: c.transports } : {}),
+      })),
     };
-    const cred = (await navigator.credentials.get({ publicKey })) as PublicKeyCredential | null;
-    if (cred === null) return { error: "Passkey verification was cancelled." };
+    const cred = (await navigator.credentials.get({ publicKey, ...(signal ? { signal } : {}) })) as PublicKeyCredential | null;
+    if (signal?.aborted || cred === null) return { error: "Passkey verification was cancelled." };
     const resp = cred.response as AuthenticatorAssertionResponse;
     const verifyRes = await api<{ proof: string; until: string }>("/api/v1/me/proof/passkey", {
       method: "POST",
+      signal,
       body: {
         id: cred.id,
         rawId: toBase64Url(cred.rawId),
@@ -223,10 +229,11 @@ export async function obtainPasskeyProof(): Promise<{ proof: string; until: stri
           clientDataJSON: toBase64Url(resp.clientDataJSON),
           authenticatorData: toBase64Url(resp.authenticatorData),
           signature: toBase64Url(resp.signature),
-          ...(resp.userHandle ? { userHandle: toBase64Url(resp.userHandle) } : {}),
+          ...(resp.userHandle && resp.userHandle.byteLength > 0 ? { userHandle: toBase64Url(resp.userHandle) } : {}),
         },
       },
     });
+    if (signal?.aborted) return { error: "Passkey verification was cancelled." };
     if (!verifyRes.ok || verifyRes.data === null) return { error: vaultFailureText(verifyRes) };
     return verifyRes.data;
   } catch {

@@ -192,14 +192,6 @@
   -webkit-text-security: disc;
 }
 
-@supports not (-webkit-text-security: disc) {
-  .vault-value.masked {
-    color: transparent;
-    text-shadow: 0 0 0.55em var(--ink);
-    caret-color: var(--ink);
-  }
-}
-
 .vault-value:focus-visible {
   outline: var(--focus-ring) solid var(--focus);
   outline-offset: var(--hairline);
@@ -323,9 +315,15 @@
 }
 
 @media print {
+  dialog.scrim {
+    display: none !important;
+  }
   .vault-layout {
     display: block;
     height: auto;
     overflow: visible;
+  }
+  .vault-list-pane {
+    border-inline-end: 0;
   }
 }

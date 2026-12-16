@@ -1,9 +1,12 @@
 // VT9, VT11 (the-vault.md): Vault and version secret bindings in the shell, verified in headless
 // Chrome with real password sign-in sessions, real A27 proof, real flow reads, and MK13 isolation.
-// Never prints any secret value anywhere.
+// Every VT9 and VT11 clause is tested so breaking field clearing, masking, secretsSaid isolation,
+// or non-admin restriction fails the suite. Never prints any secret value anywhere.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import type { Id } from "../../contract/model";
+import { SAID } from "../shell/words";
 import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
@@ -35,12 +38,16 @@ export default class Engine {
 }
 `;
 
+const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
+
 let atom: Started | undefined;
 let page: Page | undefined;
 let origin: string;
 let adminCookie = "";
 let adminGuard = "";
+let viewerId: Id;
 let versionAtomId: Id;
+let noSaidVersionId: Id;
 
 async function apiReq(
   method: string,
@@ -145,14 +152,16 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11)", () => {
       body: { parent_id: usersId, doc: { name: VIEWER.name, type: "atom.user" } },
     });
     expect(mkViewer.status).toBe(201);
-    const setPw = await apiReq("PUT", `/api/v1/users/${mkViewer.body.id}/password`, {
+    viewerId = mkViewer.body.id as Id;
+    const setPw = await apiReq("PUT", `/api/v1/users/${viewerId}/password`, {
       cookie: adminCookie,
       guard: adminGuard,
       body: { password: VIEWER.password, current: ADMIN.password },
     });
     expect(setPw.status).toBe(200);
 
-    // Publish a flow version declaring `secrets` and `secretsSaid` (with BiDi RLO + BEL control char + >200 chars).
+    // Publish 1.0.0 declaring `secrets` and `secretsSaid` (with BiDi RLO + BEL control char + >200 chars),
+    // and 1.1.0 declaring `secrets` with NO `secretsSaid` property at all.
     const arc = archive([{ path: FILE, content: FLOW_ENGINE }]);
     const up = await apiReq("PUT", `/api/v1/registry/${PKG}/files/${arc.digest}`, {
       cookie: adminCookie,
@@ -160,6 +169,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11)", () => {
       rawBody: arc.bytes,
     });
     expect([200, 201]).toContain(up.status);
+    // 26-char prefix (including \u202E and \x07) + 220 'x's = 246 code points -> clipped to 200 code points (174 'x's).
     const longNote = "Used for\u202E outbound\x07 calls " + "x".repeat(220);
     const pub = await apiReq("PUT", `/api/v1/registry/${PKG}/1.0.0`, {
       cookie: adminCookie,
@@ -176,6 +186,34 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11)", () => {
     });
     expect([200, 201]).toContain(pub.status);
     versionAtomId = pub.body.version.id as Id;
+
+    const pubNoSaid = await apiReq("PUT", `/api/v1/registry/${PKG}/1.1.0`, {
+      cookie: adminCookie,
+      guard: adminGuard,
+      body: {
+        kind: "fnet.flow",
+        doc: {
+          secrets: ["api_key"],
+          entries: { host: { file: FILE, flows: ["main"] } },
+        },
+        files: { build: arc.digest },
+      },
+    });
+    expect([200, 201]).toContain(pubNoSaid.status);
+    noSaidVersionId = pubNoSaid.body.version.id as Id;
+
+    // Grant viewer read-only access (atom.get + atom.list, no vault or registry.runs) to registry/@acme
+    // so we can verify non-admin registry version view hides bound vault secret names and edit controls.
+    const regAtom = atom.kernel.byUrn("registry")!;
+    const rbacRoot = atom.kernel.byUrn("rbac")!.id;
+    const readerRole = atom.kernel.create({ parent_id: atom.kernel.byUrn("roles")!.id, doc: { name: "registry-reader", type: "atom.role" } }).id;
+    atom.kernel.create({ parent_id: readerRole, doc: { name: atom.kernel.byUrn("permission/atom.get")!.id, type: "atom.role.permission" } });
+    atom.kernel.create({ parent_id: readerRole, doc: { name: atom.kernel.byUrn("permission/atom.list")!.id, type: "atom.role.permission" } });
+    const regList = atom.kernel.child(rbacRoot, regAtom.id) ?? atom.kernel.create({ parent_id: rbacRoot, doc: { name: regAtom.id, type: "atom.rbac" } });
+    atom.kernel.create({ parent_id: regList.id, doc: { name: viewerId, type: "atom.rbac.user", role_id: readerRole } });
+    const scopeAtom = atom.kernel.child(regAtom.id, "@acme")!;
+    const scopeList = atom.kernel.child(rbacRoot, scopeAtom.id);
+    if (scopeList) atom.kernel.create({ parent_id: scopeList.id, doc: { name: viewerId, type: "atom.rbac.user", role_id: readerRole } });
 
     // Create gateway host & flow address so we can trigger a real VT7 read.
     const gwRoot = atom.kernel.byUrn("gateway")!.id;
@@ -207,22 +245,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11)", () => {
     await atom?.stop();
   });
 
-  test("VT11: non-admin does not see Vault under System and sees calm restricted view at /vault", async () => {
-    const p = page!;
-    await setViewport(p, 1280, 800, "light");
-    await browserSignIn(p, VIEWER);
-
-    await p.go(`${origin}/atoms`);
-    expect(await p.until(`document.querySelector(".atoms-columns") !== null`)).toBe(true);
-    expect(await p.evaluate<boolean>(`document.querySelector('[data-live-id="system:vault"]') !== null`)).toBe(false);
-
-    await p.go(`${origin}/vault`);
-    expect(await p.until(`document.body.textContent.includes("Vault is restricted")`)).toBe(true);
-    // UX5, UX15: desktop restricted screen renders once in a single whole pane (never duplicated side-by-side).
-    expect(await p.evaluate<number>(`document.querySelectorAll(".empty-view").length`)).toBe(1);
-  });
-
-  test("VT9, VT11: admin Vault lifecycle — masked multiline field, Show/Hide, cleared on close, rotation, bindings, MK13 secretsSaid, and deletes", async () => {
+  test("VT9, VT11: admin Vault lifecycle, masking, clearing, MK13 secretsSaid, bindings, rotation, deletes, and non-admin isolation", async () => {
     const p = page!;
     await setViewport(p, 1280, 800, "light");
     await browserSignIn(p, ADMIN);
@@ -230,7 +253,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11)", () => {
     const secretV1 = "-----BEGIN TEST KEY-----\nDUMMY_LINE_ONE_1111\n-----END TEST KEY-----";
     const secretV2 = "-----BEGIN TEST KEY-----\nDUMMY_LINE_TWO_2222\n-----END TEST KEY-----";
 
-    // 1. Open Atoms -> see "Vault" under System -> click opens /vault with EmptyView ("No secrets yet") once, moving focus off document.body!
+    // 1. Open Atoms -> see "Vault" under System -> click opens /vault with single EmptyView ("No secrets yet") and focuses off body!
     await p.go(`${origin}/atoms`);
     expect(await p.until(`document.querySelector('[data-live-id="system:vault"]') !== null`)).toBe(true);
     await p.evaluate(`document.querySelector('[data-live-id="system:vault"]').click()`);
@@ -238,7 +261,8 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11)", () => {
     expect(await p.evaluate<number>(`document.querySelectorAll(".empty-view").length`)).toBe(1);
     expect(await p.until(`document.activeElement !== document.body`)).toBe(true);
 
-    // 2. Open "New secret" sheet: verify VT9 attributes, masking before Show, Show/Hide toggle, VT8 <8-char note, and clearing on close!
+    // 2. Open "New secret" sheet: verify VT9 attributes, type="password" scope, masking before Show, Show/Hide toggle,
+    // VT8 8-char boundary, DOM .value zeroing, and clearing on close!
     expect(await p.press("New secret")).toBe(true);
     expect(await p.until(`document.querySelector("dialog[open] #vault-secret-value") !== null`)).toBe(true);
 
@@ -250,7 +274,10 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11)", () => {
       autocorrect: string | null;
       autocapitalize: string | null;
       maskedBefore: string;
+      showLabelBefore: string;
       showPressedBefore: string | null;
+      passwordInputs: string[];
+      hasUsernameAnchor: boolean;
       hasSelect: boolean;
     }>(`(() => {
       const el = document.querySelector("dialog[open] #vault-secret-value");
@@ -263,7 +290,10 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11)", () => {
         autocorrect: el.getAttribute("autocorrect"),
         autocapitalize: el.getAttribute("autocapitalize"),
         maskedBefore: getComputedStyle(el).webkitTextSecurity,
+        showLabelBefore: btn.textContent.trim(),
         showPressedBefore: btn.getAttribute("aria-pressed"),
+        passwordInputs: [...document.querySelectorAll('dialog[open] input[type="password"]')].map(i => i.id),
+        hasUsernameAnchor: document.querySelector('dialog[open] input[autocomplete="username"][hidden]') !== null,
         hasSelect: document.querySelector("dialog[open] select") !== null,
       };
     })()`);
@@ -274,24 +304,39 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11)", () => {
     expect(fieldCheck.autocorrect).toBe("off");
     expect(fieldCheck.autocapitalize).toBe("off");
     expect(fieldCheck.maskedBefore).toBe("disc");
+    expect(fieldCheck.showLabelBefore).toBe("Show");
     expect(fieldCheck.showPressedBefore).toBe("false");
+    // Only the A27 proof field uses type="password", anchored to a hidden username input.
+    expect(fieldCheck.passwordInputs).toEqual(["vault-proof-password"]);
+    expect(fieldCheck.hasUsernameAnchor).toBe(true);
     expect(fieldCheck.hasSelect).toBe(false);
 
-    // VT8 short-value warning appears for < 8 chars.
+    // VT8 8-char boundary: 7 chars & padded 7 chars trigger short-value warning; 8 chars clears it!
     await setInputValue(p, "dialog[open] #vault-secret-value", "1234567");
     expect(await p.until(`document.querySelector("dialog[open] #vault-value-hint").textContent.includes("fewer than 8 characters")`)).toBe(true);
+    await setInputValue(p, "dialog[open] #vault-secret-value", "  1234567  ");
+    expect(await p.evaluate<boolean>(`document.querySelector("dialog[open] #vault-value-hint").textContent.includes("fewer than 8 characters")`)).toBe(true);
+    await setInputValue(p, "dialog[open] #vault-secret-value", "12345678");
+    expect(await p.until(`!document.querySelector("dialog[open] #vault-value-hint").textContent.includes("fewer than 8 characters")`)).toBe(true);
 
-    // Toggle Show -> unmasked; toggle Hide -> masked again.
+    // Toggle Show -> unmasked + aria-pressed="true" + "Hide"; keep Show ON while typing & cancelling to prove re-open resets to masked + empty!
     await p.evaluate(`document.querySelector("dialog[open] .vault-toggle-btn").click()`);
     expect(await p.evaluate<string>(`getComputedStyle(document.querySelector("dialog[open] #vault-secret-value")).webkitTextSecurity`)).toBe("none");
     expect(await p.evaluate<string>(`document.querySelector("dialog[open] .vault-toggle-btn").textContent.trim()`)).toBe("Hide");
+    expect(await p.evaluate<string>(`document.querySelector("dialog[open] .vault-toggle-btn").getAttribute("aria-pressed")`)).toBe("true");
+    // Also verify Hide re-masks, then press Show again before Cancel.
     await p.evaluate(`document.querySelector("dialog[open] .vault-toggle-btn").click()`);
     expect(await p.evaluate<string>(`getComputedStyle(document.querySelector("dialog[open] #vault-secret-value")).webkitTextSecurity`)).toBe("disc");
+    expect(await p.evaluate<string>(`document.querySelector("dialog[open] .vault-toggle-btn").textContent.trim()`)).toBe("Show");
+    expect(await p.evaluate<string>(`document.querySelector("dialog[open] .vault-toggle-btn").getAttribute("aria-pressed")`)).toBe("false");
+    await p.evaluate(`document.querySelector("dialog[open] .vault-toggle-btn").click()`);
 
-    // Close sheet -> value is emptied and NOT kept in UX5 / storage / history!
+    // Capture detached DOM textarea ref before Cancel: verify DOM .value is explicitly zeroed and nothing is kept in UX5 / storage / history!
     await setInputValue(p, "dialog[open] #vault-secret-value", "unsaved-secret-should-clear-9999");
+    await p.evaluate(`window.__vaultTa = document.querySelector("dialog[open] #vault-secret-value")`);
     await p.evaluate(`document.querySelector("dialog[open] .sheet-cancel").click()`);
     expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+    expect(await p.evaluate<string>(`window.__vaultTa.value`)).toBe("");
     const leakedInState = await p.evaluate<boolean>(`(() => {
       const needle = "unsaved-secret-should-clear-9999";
       const h = JSON.stringify(history.state ?? "");
@@ -301,33 +346,52 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11)", () => {
     })()`);
     expect(leakedInState).toBe(false);
 
-    // Re-open "New secret" -> field is empty!
+    // Re-open "New secret" -> field is empty AND reset to masked ("disc", "Show", aria-pressed="false")!
     expect(await p.press("New secret")).toBe(true);
     expect(await p.until(`document.querySelector("dialog[open] #vault-secret-value") !== null`)).toBe(true);
     expect(await p.evaluate<string>(`document.querySelector("dialog[open] #vault-secret-value").value`)).toBe("");
+    expect(await p.evaluate<string>(`getComputedStyle(document.querySelector("dialog[open] #vault-secret-value")).webkitTextSecurity`)).toBe("disc");
+    expect(await p.evaluate<string>(`document.querySelector("dialog[open] .vault-toggle-btn").getAttribute("aria-pressed")`)).toBe("false");
 
-    // 3. Save `service_key` (multiline PEM) with description and A27 proof.
+    // 3. Save `service_key` (multiline PEM) with description and A27 proof, plus `api_key` (same name as declared secret, to test zero pre-selection) and `solo_key` (to test sole-version removal).
     await setInputValue(p, "dialog[open] #vault-secret-name", "service_key");
     await setInputValue(p, "dialog[open] #vault-secret-desc", "Outbound signing key");
     await setInputValue(p, "dialog[open] #vault-secret-value", secretV1);
     await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
     await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
     expect(await p.until(`document.querySelector("dialog[open]") === null && location.pathname === "/vault/service_key"`)).toBe(true);
-    expect(await p.until(`document.body.textContent.includes("Outbound signing key") && document.body.textContent.includes("v1")`)).toBe(true);
-    // Secret value NEVER appears anywhere in the page!
+
+    // Verify list row ITSELF shows name, description, current version (v1), and "Never read"!
+    expect(await p.until(`document.querySelector('[data-live-id="vault:service_key"]') !== null`)).toBe(true);
+    const listRowText1 = await p.evaluate<string>(`document.querySelector('[data-live-id="vault:service_key"]').textContent`);
+    expect(listRowText1).toContain("service_key");
+    expect(listRowText1).toContain("Outbound signing key");
+    expect(listRowText1).toContain("v1");
+    expect(listRowText1).toContain("Never read");
     expect(await p.evaluate<boolean>(`document.body.textContent.includes("DUMMY_LINE_ONE_1111")`)).toBe(false);
 
-    // 4. Open registry version `1.0.0` in Atoms -> verify `doc.secrets`, MK13-isolated `doc.secretsSaid`, and bind `api_key` to `service_key` (v1)!
+    // Seed `api_key` (exact name match with declared secret!) and `solo_key` via API for VT11 suggestion & sole-version checks.
+    expect((await apiReq("PUT", "/api/v1/vault/api_key", { cookie: adminCookie, guard: adminGuard, body: { value: "dummy-decoy-matching-name", current: ADMIN.password } })).status).toBe(201);
+    expect((await apiReq("PUT", "/api/v1/vault/solo_key", { cookie: adminCookie, guard: adminGuard, body: { value: "dummy-solo-secret-value", current: ADMIN.password } })).status).toBe(201);
+
+    // 4a. Check version 1.1.0 (NO `doc.secretsSaid` property at all) renders declared name alone with no publisher note!
+    await p.go(`${origin}/atoms/${noSaidVersionId}`);
+    expect(await p.until(`document.querySelector('[data-declared-secret="api_key"]') !== null`)).toBe(true);
+    expect(await p.evaluate<boolean>(`document.querySelector('[data-declared-secret="api_key"] .runs-publisher-note') !== null`)).toBe(false);
+
+    // 4b. Open registry version `1.0.0` in Atoms -> verify `doc.secrets`, MK13-isolated + 200-char clipped `doc.secretsSaid`, and zero pre-selection!
     await p.go(`${origin}/atoms/${versionAtomId}`);
     expect(await p.until(`document.querySelector(".runs-section") !== null && document.querySelector('[data-declared-secret="api_key"]') !== null`)).toBe(true);
-    const noteInfo = await p.evaluate<{ text: string; hasBdi: boolean; hasRawBidi: boolean; hasRawBel: boolean; otherHasNote: boolean }>(`(() => {
+    const noteInfo = await p.evaluate<{ text: string; bdiText: string; hasBdi: boolean; hasRawBidi: boolean; hasRawBel: boolean; otherHasNote: boolean }>(`(() => {
       const item = document.querySelector('[data-declared-secret="api_key"]');
       const note = item.querySelector(".runs-publisher-note");
+      const bdi = note ? note.querySelector('bdi[dir="auto"]') : null;
       const other = document.querySelector('[data-declared-secret="other_key"]');
       const text = note ? note.textContent : "";
       return {
         text,
-        hasBdi: note !== null && note.querySelector('bdi[dir="auto"]') !== null,
+        bdiText: bdi ? bdi.textContent : "",
+        hasBdi: bdi !== null,
         hasRawBidi: text.includes("\\u202E"),
         hasRawBel: text.includes("\\u0007"),
         otherHasNote: other.querySelector(".runs-publisher-note") !== null,
@@ -338,15 +402,23 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11)", () => {
     expect(noteInfo.hasRawBel).toBe(false);
     expect(noteInfo.text).toContain("\u2039U+202E\u203A");
     expect(noteInfo.text).toContain("\u2407");
+    // 200-char clip verified: original had 26 prefix chars + 220 'x's -> clipped to 200 chars (174 'x's), plus 7 extra chars for \u202E -> ‹U+202E› = 207!
+    expect([...noteInfo.bdiText].length).toBe(207);
+    expect(noteInfo.bdiText.endsWith("x".repeat(174))).toBe(true);
+    expect(noteInfo.bdiText.includes("x".repeat(175))).toBe(false);
     expect(noteInfo.otherHasNote).toBe(false);
     // Invalid / BiDi-bearing / `__proto__` entries in `doc.secrets` are filtered out cleanly.
     expect(await p.evaluate<number>(`document.querySelectorAll("[data-declared-secret]").length`)).toBe(2);
 
-    // Open "Let run…" sheet, pick `service_key` and pin `v1` via PickerField (zero <select>!), enter proof, save!
+    // Open "Let run…" sheet: even though a vault secret literally named `api_key` exists, BOTH pickers MUST start at "Choose…" (never suggested/pre-selected)!
     expect(await p.until(`document.body.textContent.includes("Let run…")`)).toBe(true);
     expect(await p.press("Let run…")).toBe(true);
     expect(await p.until(`document.querySelector("dialog[open] #runs-secret-api_key:not([disabled])") !== null`)).toBe(true);
     expect(await p.evaluate<boolean>(`document.querySelector("dialog[open] select") !== null`)).toBe(false);
+    expect(await p.evaluate<string>(`document.querySelector("dialog[open] #runs-secret-api_key").textContent.trim()`)).toBe("Choose…");
+    expect(await p.evaluate<string>(`document.querySelector("dialog[open] #runs-secret-other_key").textContent.trim()`)).toBe("Choose…");
+
+    // Pick `service_key` and pin `v1` via PickerField, enter proof, save!
     await p.evaluate(`document.querySelector("dialog[open] #runs-secret-api_key").click()`);
     expect(await p.until(`document.querySelectorAll("dialog[open]").length === 2`)).toBe(true);
     await p.evaluate(`(() => {
@@ -356,7 +428,6 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11)", () => {
       btn.click();
     })()`);
     expect(await p.until(`document.querySelectorAll("dialog[open]").length === 1 && document.querySelector("dialog[open] #runs-secret-ver-api_key") !== null`)).toBe(true);
-    // Pin to v1.
     await p.evaluate(`document.querySelector("dialog[open] #runs-secret-ver-api_key").click()`);
     expect(await p.until(`document.querySelectorAll("dialog[open]").length === 2`)).toBe(true);
     await p.evaluate(`(() => {
@@ -369,42 +440,110 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11)", () => {
     await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
     await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
     expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector('[data-declared-secret="api_key"]').textContent.includes("service_key (v1)")`)).toBe(true);
+    expect(await p.evaluate<string>(`document.querySelector('[data-declared-secret="other_key"]').textContent`)).toContain("Not bound");
 
-    // 5. Trigger a real flow run so VT7 records a read, and check Activity shows NO secret name or value!
+    // 5. Trigger a real flow run: verify multiline PEM integrity via SHA-256 digest!
     const runRes = await apiReq("POST", "/run", { host: HOST, body: { name: "api_key" } });
     expect(runRes.status).toBe(200);
     expect(runRes.body.present).toBe(true);
+    expect(runRes.body.digest).toBe(sha256(secretV1));
 
+    // Check Activity (/activity AND /activity/processes) using real `.activity-view` selector:
+    // VT7 read created ZERO Activity run items, and live Processes shows `@acme/vault-ui` with NO secret name or value!
     await p.go(`${origin}/activity`);
-    expect(await p.until(`document.querySelector(".activity-main, .activity-layout, .empty-view") !== null`)).toBe(true);
+    expect(await p.until(`document.querySelector(".activity-view .empty-view") !== null`)).toBe(true);
+    expect(await p.evaluate<boolean>(`document.body.textContent.includes("service_key") || document.body.textContent.includes("DUMMY_LINE_ONE_1111")`)).toBe(false);
+    await p.go(`${origin}/activity/processes`);
+    expect(await p.until(`document.querySelector(".activity-view") !== null && document.body.textContent.includes("vault-ui")`)).toBe(true);
     expect(await p.evaluate<boolean>(`document.body.textContent.includes("service_key") || document.body.textContent.includes("DUMMY_LINE_ONE_1111")`)).toBe(false);
 
-    // 6. Back to /vault/service_key: verify list row never shows "Invalid Date" (saidWhen), binding & read record are shown, rotate to v2, see `holding_older` banner!
-    await p.go(`${origin}/vault/service_key`);
-    expect(await p.until(`document.body.textContent.includes("@acme/vault-ui") && document.body.textContent.includes("Pinned to v1") && document.body.textContent.includes("leg 1")`)).toBe(true);
-    expect(await p.evaluate<boolean>(`document.querySelector('[data-live-id="vault:service_key"]')?.textContent?.includes("Invalid Date") ?? true`)).toBe(false);
-    expect(await p.evaluate<boolean>(`document.querySelector('[data-live-id="vault:service_key"]')?.textContent?.includes("Last read ") ?? false`)).toBe(true);
+    // 6. Non-admin check WHILE `service_key` exists and is bound to `1.0.0`:
+    // (a) no Vault under System; (b) `/vault`, `/vault/service_key`, `/vault/no_such_secret` all show identical single-pane "Vault is restricted";
+    // (c) `/atoms/${versionAtomId}` shows NO bound secret name, NO "Not bound", and NO admin run controls!
+    await browserSignIn(p, VIEWER);
+    await p.go(`${origin}/atoms`);
+    expect(await p.until(`document.querySelector(".atoms-columns") !== null`)).toBe(true);
+    expect(await p.evaluate<boolean>(`document.querySelector('[data-live-id="system:vault"]') !== null`)).toBe(false);
+    for (const vpath of ["/vault", "/vault/service_key", "/vault/no_such_secret"]) {
+      await p.go(`${origin}${vpath}`);
+      expect(await p.until(`document.body.textContent.includes("Vault is restricted")`)).toBe(true);
+      expect(await p.evaluate<number>(`document.querySelectorAll(".empty-view").length`)).toBe(1);
+      expect(await p.evaluate<boolean>(`document.body.textContent.includes("service_key")`)).toBe(false);
+    }
+    await p.go(`${origin}/atoms/${versionAtomId}`);
+    expect(await p.until(`document.querySelector('[data-declared-secret="api_key"]') !== null`)).toBe(true);
+    const viewerVersionText = await p.evaluate<string>(`document.querySelector(".runs-section").textContent`);
+    expect(viewerVersionText).not.toContain("service_key");
+    expect(viewerVersionText).not.toContain("Bound to");
+    expect(viewerVersionText).not.toContain("Not bound");
+    expect(viewerVersionText).not.toContain("Let run");
+    expect(viewerVersionText).not.toContain("Edit runs");
+    expect(viewerVersionText).not.toContain("Stop running");
 
+    // Sign back in as ADMIN for rotation, navigation-clears-sheet, bound refusals, phone layout, and deletes!
+    await browserSignIn(p, ADMIN);
+
+    // 7. Navigate `/vault` -> click `service_key` (tests list row metadata + in-Vault navigation):
+    await p.go(`${origin}/vault`);
+    expect(await p.until(`document.querySelector('[data-live-id="vault:service_key"]') !== null`)).toBe(true);
+    const rowAfterRead = await p.evaluate<string>(`document.querySelector('[data-live-id="vault:service_key"]').textContent`);
+    expect(rowAfterRead).toContain("v1");
+    expect(rowAfterRead).toContain("Last read ");
+    expect(rowAfterRead).not.toContain("Invalid Date");
+    expect(rowAfterRead).toContain("Outbound signing key");
+    await p.evaluate(`document.querySelector('[data-live-id="vault:service_key"]').click()`);
+    expect(await p.until(`location.pathname === "/vault/service_key" && document.body.textContent.includes("@acme/vault-ui") && document.body.textContent.includes("Pinned to v1") && document.body.textContent.includes("leg 1")`)).toBe(true);
+
+    // VT9: open `New version`, type a secret, press `history.back()` (popstate -> `/vault`) -> sheet closes & DOM textarea is cleared!
     expect(await p.press("New version")).toBe(true);
     expect(await p.until(`document.querySelector("dialog[open] #vault-secret-value") !== null`)).toBe(true);
     expect(await p.evaluate<string>(`getComputedStyle(document.querySelector("dialog[open] #vault-secret-value")).webkitTextSecurity`)).toBe("disc");
+    await setInputValue(p, "dialog[open] #vault-secret-value", "nav-back-clears-version-sheet");
+    await p.evaluate(`window.__verTa = document.querySelector("dialog[open] #vault-secret-value")`);
+    await p.evaluate(`history.back()`);
+    expect(await p.until(`location.pathname === "/vault" && document.querySelector("dialog[open]") === null`)).toBe(true);
+    expect(await p.evaluate<string>(`window.__verTa.value`)).toBe("");
+
+    // Click back into `service_key` and rotate to v2 -> verify `New version` starts empty, `holding_older` banner names entry/version/name/v1, and Versions list shows v2 Current + v1!
+    await p.evaluate(`document.querySelector('[data-live-id="vault:service_key"]').click()`);
+    expect(await p.until(`location.pathname === "/vault/service_key"`)).toBe(true);
+    expect(await p.press("New version")).toBe(true);
+    expect(await p.until(`document.querySelector("dialog[open] #vault-secret-value") !== null`)).toBe(true);
+    expect(await p.evaluate<string>(`document.querySelector("dialog[open] #vault-secret-value").value`)).toBe("");
     await setInputValue(p, "dialog[open] #vault-secret-value", secretV2);
     await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
     await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
-    expect(await p.until(`document.querySelector("dialog[open]") === null && document.body.textContent.includes("Saved version 2") && document.body.textContent.includes("still holds an older version")`)).toBe(true);
-    expect(await p.evaluate<boolean>(`document.body.textContent.includes("DUMMY_LINE_TWO_2222")`)).toBe(false);
+    expect(await p.until(`document.querySelector("dialog[open]") === null && document.body.textContent.includes("Saved version 2")`)).toBe(true);
+    const afterRotText = await p.evaluate<string>(`document.querySelector(".vault-detail-pane").textContent`);
+    expect(afterRotText).toContain("@acme/vault-ui");
+    expect(afterRotText).toContain("1.0.0");
+    expect(afterRotText).toContain("api_key");
+    expect(afterRotText).toContain("on v1");
+    expect(afterRotText).toContain("Current");
+    expect(afterRotText).not.toContain("DUMMY_LINE_TWO_2222");
+    expect(await p.evaluate<string>(`document.querySelector('[data-live-id="vault:service_key"]').textContent`)).toContain("v2");
 
-    // 7. Attempt Delete secret while bound -> Cancel has initial focus (MK7), submitting shows vault.bound calmly!
+    // 8. Attempt Remove version 1 while pinned -> Cancel focused (MK7), submitting shows exact SAID["vault.bound"] text and keeps v1!
+    await p.evaluate(`document.querySelector('button[aria-label="Remove version 1"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open] .sheet-cancel") !== null`)).toBe(true);
+    expect(await p.evaluate<boolean>(`document.activeElement?.classList.contains("sheet-cancel")`)).toBe(true);
+    await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
+    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open] .vault-sheet-error")?.textContent?.includes(${JSON.stringify(SAID["vault.bound"])}) ?? false`)).toBe(true);
+    await p.evaluate(`document.querySelector("dialog[open] .sheet-cancel").click()`);
+    expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector('button[aria-label="Remove version 1"]') !== null`)).toBe(true);
+
+    // Attempt Delete secret while bound -> Cancel focused (MK7), submitting shows exact SAID["vault.bound"] text!
     expect(await p.press("Delete secret")).toBe(true);
     expect(await p.until(`document.querySelector("dialog[open] .sheet-cancel") !== null`)).toBe(true);
     expect(await p.evaluate<boolean>(`document.activeElement?.classList.contains("sheet-cancel")`)).toBe(true);
     await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
     await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
-    expect(await p.until(`document.querySelector("dialog[open] .vault-sheet-error") !== null`)).toBe(true);
+    expect(await p.until(`document.querySelector("dialog[open] .vault-sheet-error")?.textContent?.includes(${JSON.stringify(SAID["vault.bound"])}) ?? false`)).toBe(true);
     await p.evaluate(`document.querySelector("dialog[open] .sheet-cancel").click()`);
     expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
 
-    // 8. Check phone viewport (390x844, dark) -> no horizontal overflow, Back button works, >= 44px touch targets!
+    // 9. Phone viewport (390x844, dark): no horizontal overflow, Back button says "Vault", touch targets >= 44px!
     await setViewport(p, 390, 844, "dark");
     await p.go(`${origin}/vault/service_key`);
     expect(await p.until(`document.querySelector(".vault-title") !== null`)).toBe(true);
@@ -422,15 +561,28 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11)", () => {
     expect(phoneMetrics.backLabel).toContain("Vault");
     expect(phoneMetrics.minBtnHeight).toBeGreaterThanOrEqual(43.5);
 
-    // 9. Stop running on version `1.0.0`, then remove v1 and delete `service_key`!
+    // 10. Removing the ONLY version of `solo_key` warns it deletes the secret too, redirects to `/vault`, and Back doesn't return to `/vault/solo_key`!
     await setViewport(p, 1280, 800, "light");
+    await p.go(`${origin}/vault`);
+    expect(await p.until(`document.querySelector('[data-live-id="vault:solo_key"]') !== null`)).toBe(true);
+    await p.evaluate(`document.querySelector('[data-live-id="vault:solo_key"]').click()`);
+    expect(await p.until(`location.pathname === "/vault/solo_key" && document.querySelector('button[aria-label="Remove version 1"]') !== null`)).toBe(true);
+    await p.evaluate(`document.querySelector('button[aria-label="Remove version 1"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open]")?.textContent?.includes("only version left") ?? false`)).toBe(true);
+    await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
+    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open]") === null && location.pathname === "/vault" && document.querySelector('[data-live-id="vault:solo_key"]') === null`)).toBe(true);
+
+    // 11. Stop running on `1.0.0`, remove `v1`, then delete `service_key` (via `/vault` -> click `service_key` to exercise `canGoBackTo("/vault")`!) and verify Back never returns to `/vault/service_key`!
     await p.go(`${origin}/atoms/${versionAtomId}`);
     expect(await p.until(`document.body.textContent.includes("Stop running")`)).toBe(true);
     expect(await p.press("Stop running")).toBe(true);
     expect(await p.until(`document.body.textContent.includes("Not allowed to run.")`)).toBe(true);
 
-    await p.go(`${origin}/vault/service_key`);
-    expect(await p.until(`document.querySelector('button[aria-label="Remove version 1"]') !== null`)).toBe(true);
+    await p.go(`${origin}/vault`);
+    expect(await p.until(`document.querySelector('[data-live-id="vault:service_key"]') !== null`)).toBe(true);
+    await p.evaluate(`document.querySelector('[data-live-id="vault:service_key"]').click()`);
+    expect(await p.until(`location.pathname === "/vault/service_key" && document.querySelector('button[aria-label="Remove version 1"]') !== null`)).toBe(true);
     await p.evaluate(`document.querySelector('button[aria-label="Remove version 1"]').click()`);
     expect(await p.until(`document.querySelector("dialog[open] #vault-proof-password") !== null`)).toBe(true);
     await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
@@ -441,7 +593,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11)", () => {
     expect(await p.until(`document.querySelector("dialog[open] #vault-proof-password") !== null`)).toBe(true);
     await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
     await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
-    expect(await p.until(`document.querySelector("dialog[open]") === null && location.pathname === "/vault" && document.body.textContent.includes("No secrets yet")`)).toBe(true);
+    expect(await p.until(`document.querySelector("dialog[open]") === null && location.pathname === "/vault" && document.querySelector('[data-live-id="vault:service_key"]') === null`)).toBe(true);
 
     // MK7: pressing Back after deleting a secret does NOT return to `/vault/service_key`!
     await p.evaluate(`history.back()`);
@@ -451,5 +603,5 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11)", () => {
     // Final invariant: neither secret value ever appeared in server logs!
     expect(lines.join("\n")).not.toContain("DUMMY_LINE_ONE_1111");
     expect(lines.join("\n")).not.toContain("DUMMY_LINE_TWO_2222");
-  }, 15_000);
+  }, 20_000);
 });

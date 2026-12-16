@@ -158,10 +158,12 @@ function NewSecretSheet({
     proof.clear();
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true;
+    const el = textareaRef.current;
     return () => {
       mounted.current = false;
+      if (el !== null) el.value = "";
       clearAll();
     };
   }, []);
@@ -318,10 +320,12 @@ function NewVersionSheet({
     proof.clear();
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true;
+    const el = textareaRef.current;
     return () => {
       mounted.current = false;
+      if (el !== null) el.value = "";
       clearAll();
     };
   }, []);
@@ -783,9 +787,13 @@ export function Vault() {
   const listRef = useRef<HTMLDivElement>(null);
   const paneRef = useRef<HTMLDivElement>(null);
 
-  // VT9, MK11: close and clear any open Vault sheet whenever the selected secret changes (including popstate).
-  useEffect(() => {
-    setSheet(null);
+  // VT9, MK11: close and clear any open Vault sheet synchronously when the selected secret changes (including popstate).
+  const prevSelected = useRef(selectedName);
+  useLayoutEffect(() => {
+    if (prevSelected.current !== selectedName) {
+      prevSelected.current = selectedName;
+      setSheet(null);
+    }
   }, [selectedName]);
 
   useEffect(() => {
@@ -863,11 +871,13 @@ export function Vault() {
     }
   };
 
+  const shownName = state.status === "ready" ? selectedName : null;
+
   const crumbs: Crumb[] = [
     { key: "atoms", label: "Atoms", onClick: () => go({ place: "atoms", id: null }) },
-    { key: "vault", label: "Vault", current: selectedName === null, onClick: () => go({ place: "vault", name: null }) },
-    ...(selectedName !== null
-      ? [{ key: `secret:${selectedName}`, label: <bdi dir="auto">{plainShown(selectedName)}</bdi>, current: true }]
+    { key: "vault", label: "Vault", current: shownName === null, onClick: () => go({ place: "vault", name: null }) },
+    ...(shownName !== null
+      ? [{ key: `secret:${shownName}`, label: <bdi dir="auto">{plainShown(shownName)}</bdi>, current: true }]
       : []),
   ];
 
@@ -881,9 +891,9 @@ export function Vault() {
 
   const topBar = wide ? (
     <TopBar lead title={<Crumbs items={crumbs} />} actions={newBtn} />
-  ) : selectedName !== null ? (
+  ) : shownName !== null ? (
     <TopBar
-      title={<bdi dir="auto">{plainShown(selectedName)}</bdi>}
+      title={<bdi dir="auto">{plainShown(shownName)}</bdi>}
       back={{ label: "Vault", onClick: () => up({ place: "vault", name: null }, true) }}
       search={sideBar.value ? undefined : openFind}
     />

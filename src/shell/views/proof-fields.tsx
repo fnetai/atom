@@ -1,7 +1,8 @@
 // A27, VT9: reusable proof fields for administrator mutations inside sheets (vault writes/removes
 // and letting a registry version run). Kept strictly in local component state, never persisted.
 
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { me } from "../state";
 import { listMyWays, obtainPasskeyProof, type ProofPayload, type UserWay } from "../vault-data";
 import { AlertIcon, Button } from "../ui/components";
 import { Field } from "../ui/field";
@@ -97,12 +98,31 @@ export function ProofFields({
 }) {
   const [checkingPasskey, setCheckingPasskey] = useState(false);
   const [passkeyErr, setPasskeyErr] = useState<string | undefined>();
+  const abortRef = useRef<AbortController | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const el = rootRef.current;
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+      // Clear DOM password/code inputs synchronously on unmount so detached nodes never retain credentials.
+      const pw = el?.querySelector<HTMLInputElement>("#vault-proof-password");
+      if (pw) pw.value = "";
+      const otp = el?.querySelector<HTMLInputElement>("#vault-proof-code");
+      if (otp) otp.value = "";
+    };
+  }, []);
 
   const runPasskey = async () => {
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
     setCheckingPasskey(true);
     setPasskeyErr(undefined);
     onClearError();
-    const res = await obtainPasskeyProof();
+    const res = await obtainPasskeyProof(ac.signal);
+    if (ac.signal.aborted) return;
     setCheckingPasskey(false);
     if ("error" in res) setPasskeyErr(res.error);
     else state.setProof(res.proof);
@@ -114,7 +134,7 @@ export function ProofFields({
     issue !== undefined && passwordErr === undefined && codeErr === undefined ? issue.text : undefined;
 
   return (
-    <div class="vault-proof">
+    <div class="vault-proof" ref={rootRef}>
       <p class="vault-proof-title">Confirm it’s you</p>
       {state.proof !== null ? (
         <div class="vault-proof-done-row">
@@ -135,19 +155,31 @@ export function ProofFields({
       ) : (
         <>
           {state.hasPassword ? (
-            <Field
-              label="Current password"
-              id="vault-proof-password"
-              type="password"
-              value={state.current}
-              autoComplete="current-password"
-              disabled={disabled}
-              error={passwordErr}
-              onInput={event => {
-                state.setCurrent((event.target as HTMLInputElement).value);
-                onClearError();
-              }}
-            />
+            <>
+              {/* Anchor `current-password` to the signed-in user so password managers never hijack preceding secret text fields. */}
+              <input
+                type="text"
+                autoComplete="username"
+                value={me.value?.name ?? ""}
+                hidden
+                readOnly
+                tabIndex={-1}
+                aria-hidden="true"
+              />
+              <Field
+                label="Current password"
+                id="vault-proof-password"
+                type="password"
+                value={state.current}
+                autoComplete="current-password"
+                disabled={disabled}
+                error={passwordErr}
+                onInput={event => {
+                  state.setCurrent((event.target as HTMLInputElement).value);
+                  onClearError();
+                }}
+              />
+            </>
           ) : null}
           {state.hasTotp ? (
             <Field
