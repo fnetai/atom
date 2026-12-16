@@ -310,4 +310,64 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       await wide();
     }
   }, 30_000);
+
+  test("H14 H15 LV6 a folder with more than 100 atoms pages through all of them in columns and in a stack, keeps loaded pages on live updates, and keeps focus when Load more finishes", async () => {
+    const k = atom!.kernel;
+    const rootDir = k.child(k.byUrn("userdirs")!.id, k.byUrn("user/root")!.id)!.id;
+    const big = k.create({ parent_id: rootDir, doc: { name: "many-notes", type: "atom.folder" } });
+    for (let i = 0; i < 250; i++) {
+      k.create({ parent_id: big.id, doc: { name: `Note ${String(i).padStart(3, "0")}`, type: "atom" } });
+    }
+    try {
+      await wide();
+      await visit("root", `/atoms/${big.id}`);
+      // Page 1: first 100 atoms, visible count/more indicator, and Load more button.
+      expect(await page!.until(`document.querySelectorAll(".column:last-child .row").length === 100 && document.querySelector(".column:last-child .atoms-more-note")?.textContent?.includes("100 shown")`)).toBe(true);
+      expect(await page!.evaluate<string>(`[...document.querySelectorAll(".column:last-child .row-title")][0].textContent`)).toBe("Note 000");
+      expect(await page!.evaluate<string>(`[...document.querySelectorAll(".column:last-child .row-title")].at(-1).textContent`)).toBe("Note 099");
+
+      // Load page 2 -> 200 atoms, keeping keyboard focus on "Load more" (UX4: busy, not disabled).
+      await page!.evaluate(`(() => { const b = document.querySelector(".column:last-child .atoms-more button"); b.focus(); b.click(); })()`);
+      expect(await page!.until(`document.querySelectorAll(".column:last-child .row").length === 200 && document.querySelector(".column:last-child .atoms-more-note")?.textContent?.includes("200 shown")`)).toBe(true);
+      expect(await page!.evaluate<string>(`[...document.querySelectorAll(".column:last-child .row-title")].at(-1).textContent`)).toBe("Note 199");
+      expect(await page!.evaluate<boolean>(`document.activeElement === document.querySelector(".column:last-child .atoms-more button")`)).toBe(true);
+
+      // Offline error on Load more keeps the 200 rows intact, keeps focus on "Load more", and shows a failure banner.
+      await page!.send("Network.enable");
+      await page!.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+      try {
+        await page!.evaluate(`(() => { const b = document.querySelector(".column:last-child .atoms-more button"); b.focus(); b.click(); })()`);
+        expect(await page!.until(`document.querySelector(".column:last-child .atoms-more .banner.failure") !== null`)).toBe(true);
+        expect(await page!.evaluate<number>(`document.querySelectorAll(".column:last-child .row").length`)).toBe(200);
+        expect(await page!.evaluate<boolean>(`document.activeElement === document.querySelector(".column:last-child .atoms-more button")`)).toBe(true);
+      } finally {
+        await page!.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+      }
+
+      // Focus Load more button and load page 3 (final page) -> 250 rows, Load more unmounts, focus lands on Note 200 (not document.body).
+      await page!.evaluate(`(() => { const b = document.querySelector(".column:last-child .atoms-more button"); b.focus(); b.click(); })()`);
+      expect(await page!.until(`document.querySelectorAll(".column:last-child .row").length === 250 && document.querySelector(".column:last-child .atoms-more") === null`)).toBe(true);
+      expect(await page!.evaluate<string>(`[...document.querySelectorAll(".column:last-child .row-title")].at(-1).textContent`)).toBe("Note 249");
+      expect(await page!.until(`document.activeElement?.querySelector?.(".row-title")?.textContent === "Note 200"`)).toBe(true);
+
+      // LV6: live addition updates quietly in place across all loaded pages without truncating back to 100 or disturbing focus.
+      k.create({ parent_id: big.id, doc: { name: "Note 250", type: "atom" } });
+      expect(await page!.until(`document.querySelectorAll(".column:last-child .row").length === 251`)).toBe(true);
+      expect(await page!.evaluate<string>(`[...document.querySelectorAll(".column:last-child .row-title")].at(-1).textContent`)).toBe("Note 250");
+      expect(await page!.evaluate<string | null>(`document.activeElement?.querySelector?.(".row-title")?.textContent ?? null`)).toBe("Note 200");
+
+      // Phone stack also pages through children cleanly.
+      await phone();
+      try {
+        await page!.go(`${origin}/atoms/${big.id}`);
+        expect(await page!.until(`document.querySelectorAll(".atoms-stack .row").length === 100 && document.querySelector(".atoms-stack .atoms-more-note")?.textContent?.includes("100 shown")`)).toBe(true);
+        expect(await page!.press("Load more")).toBe(true);
+        expect(await page!.until(`document.querySelectorAll(".atoms-stack .row").length === 200`)).toBe(true);
+      } finally {
+        await wide();
+      }
+    } finally {
+      k.remove(big.id);
+    }
+  }, 45_000);
 });
