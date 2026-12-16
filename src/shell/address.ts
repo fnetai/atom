@@ -5,16 +5,13 @@
 // back closes them. Going up a stack by its
 // way back takes the step the browser's back would, and never adds one.
 
-import { api } from "./api";
-import { activeAsk, activeAskGone, asksList, clearAskDraftsForRun, fetchAskById, loadAsks } from "./asks";
-import { firstLevel, levels, mineOnly } from "./first-level";
-import { focusViewTitle } from "./live";
+import { activeAsk, activeAskGone, asksList, loadAsks } from "./asks";
 import { nameOf } from "./names";
 import { movedBanner, sheetOpen } from "./announce";
 import { drop, move, settle, type Move } from "./motion";
 import { scrolled, scrollsOf, type Scrolls } from "./panes";
-import { activity, activityTitle, asking, chosenApp, finding, gatewayId, inspecting, looking, me, notice, opened, place, scrollTo, seeking, site, tries, way, type ActivityTab, type AtomSeen } from "./state";
-import { ASK_LINK_GONE, LINK_GONE, said } from "./words";
+import { activity, activityTitle, asking, chosenApp, finding, inspecting, looking, me, notice, opened, place, scrollTo, seeking, site, tries, way, type ActivityTab, type AtomSeen } from "./state";
+import { said } from "./words";
 
 /** A view an address says. */
 export type View =
@@ -43,6 +40,12 @@ export interface Step {
   pos?: number;
   /** This step was come to by going down a stack: back from it slides up, forward to it down (UX18). */
   down?: boolean;
+}
+
+/** SH4: registered by lazily loaded `first-level.ts` once Atoms has been loaded. */
+let isMineOnly = (): boolean => false;
+export function registerMineOnly(fn: () => boolean): void {
+  isMineOnly = fn;
 }
 
 /** The view an address says; null where it says none (SC1). An address says ids, never names. */
@@ -83,7 +86,7 @@ export function addressOf(view: View): string {
     if (view.tab === "triggers") return view.id === null ? "/activity/triggers" : `/activity/triggers/${encodeURIComponent(view.id)}`;
     return view.id === null ? "/activity" : `/activity/runs/${encodeURIComponent(view.id)}`;
   }
-  if (view.place === "atoms" && view.id !== null && view.id === me.value?.directory && mineOnly.value) return "/atoms";
+  if (view.place === "atoms" && view.id !== null && view.id === me.value?.directory && isMineOnly()) return "/atoms";
   return view.id === null ? `/${view.place}` : `/${view.place}/${encodeURIComponent(view.id)}`;
 }
 
@@ -186,6 +189,27 @@ export function closeStep(): void {
 }
 
 let showing = 0;
+let cachedRoutes: typeof import("./address-routes") | null = null;
+
+/** SH4: loads `address-routes.ts` once (synchronous once cached so UX18 slides never flicker). */
+async function loadRoutes(now: number, who: string | null, first: boolean, finish: (skipFocus: boolean) => void, onFail?: () => void): Promise<typeof import("./address-routes") | null> {
+  if (cachedRoutes !== null) return cachedRoutes;
+  seeking.value = true;
+  try {
+    cachedRoutes = await import("./address-routes");
+  } catch {
+    if (now !== showing || me.value?.id !== who) return null;
+    pendingFocus = false;
+    seeking.value = false;
+    onFail?.();
+    notice.value = { text: said("network.failed"), tone: "failure" };
+    finish(first);
+    return null;
+  }
+  if (now !== showing || me.value?.id !== who) return null;
+  seeking.value = false;
+  return cachedRoutes;
+}
 
 /**
  * Shows the view an address says, with what its step holds. What it shows is asked anew (SC2):
@@ -248,34 +272,11 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
       finish(first);
       return;
     }
-    // AS5, AS13, AS14: deep link past page 1 (or cold open) fetches single ask via GET /api/v1/me/asks/<id>.
     activeAsk.value = null;
     activeAskGone.value = false;
-    seeking.value = true;
-    const found = await fetchAskById(view.id);
-    if (now !== showing || me.value === null || me.value.id !== who) return;
-    pendingFocus = false;
-  seeking.value = false;
-    if (found === "unreachable") {
-      // AS14, SC2: keep `/waiting/<id>` URL when Atom is unreachable so "Try again" retries the link.
-      notice.value = { text: said("network.failed"), tone: "failure" };
-      finish(first);
-      return;
-    }
-    if (found === null) {
-      // AS14, SC2: stale deep link replaces URL with `/waiting`, clears any draft, and shows one calm info banner.
-      clearAskDraftsForRun(view.id);
-      history.replaceState({ pos: position }, "", "/waiting");
-      current = stepOf(history.state);
-      recordTrail(current.pos ?? position, "/waiting", current);
-      if (asksList.value === null) void loadAsks();
-      notice.value = { text: ASK_LINK_GONE, tone: "info" };
-      finish(first);
-      return;
-    }
-    activeAsk.value = found;
-    activeAskGone.value = false;
-    finish(first);
+    const routes = cachedRoutes ?? (await loadRoutes(now, who, first, finish));
+    if (routes === null || me.value === null) return;
+    await routes.showWaitingDetail(view.id, now, who, first, finish);
     return;
   }
   activeAsk.value = null;
@@ -287,77 +288,20 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
       finish(first);
       return;
     }
-    if (site.value?.id !== view.id) {
-      seeking.value = true;
-      const found = await siteTo(view.id);
-      if (now !== showing || me.value === null || me.value.id !== who) return;
-      pendingFocus = false;
-  seeking.value = false;
-      if (found === "unreachable" || found === null) {
-        site.value = null;
-        if (found === null) history.replaceState({ pos: position }, "", "/sites");
-        notice.value = found === null ? { text: LINK_GONE, tone: "info" } : { text: said("network.failed"), tone: "failure" };
-        finish(first);
-        return;
-      }
-      site.value = found;
-    }
-    finish(first);
+    const routes = cachedRoutes ?? (await loadRoutes(now, who, first, finish, () => { site.value = null; }));
+    if (routes === null || me.value === null) return;
+    await routes.showSiteDetail(view.id, now, who, first, finish);
     return;
   }
   site.value = null;
-  // UX9: Atoms' first level, asked anew where it is shown, and once before an atom of it; the way
-  // to that atom asked with it, not after it (UX5).
-  let early: Promise<AtomSeen[] | null | "unreachable"> | undefined;
-  if (view.place === "atoms" && (view.id === null || levels.value === null)) {
-    seeking.value = true;
-    if (view.id !== null && way.value.every(atom => atom.id !== view.id)) early = wayTo(view.id);
-    const got = await firstLevel();
-    if (now !== showing || me.value?.id !== who) return;
-    pendingFocus = false;
-  seeking.value = false;
-    if (got === "unreachable") {
-      way.value = [];
-      notice.value = { text: said("network.failed"), tone: "failure" };
-      finish(first);
-      return;
-    }
+  if (view.place === "atoms") {
+    const routes = cachedRoutes ?? (await loadRoutes(now, who, first, finish, () => { way.value = []; }));
+    if (routes === null) return;
+    await routes.showAtoms(view, step, now, who, first, finish);
+    return;
   }
   if (addressOf(view) !== location.pathname) history.replaceState(history.state, "", addressOf(view));
-  if (view.place !== "atoms") {
-    finish(first);
-    return;
-  }
-  if (view.id === null) {
-    // My Atoms alone: `/atoms` is what is in it.
-    way.value = mineOnly.value ? [levels.value!.mine!] : [];
-    finish(first);
-    return;
-  }
-  const id = view.id;
-  const known = way.value.findIndex(atom => atom.id === id);
-  if (known !== -1) way.value = way.value.slice(0, known + 1);
-  else {
-    seeking.value = true;
-    const found = await (early ?? wayTo(id));
-    // A later showing (another click, back again), or another who signed in, is the one drawn.
-    if (now !== showing || me.value?.id !== who) return;
-    pendingFocus = false;
-  seeking.value = false;
-    if (found === "unreachable" || found === null) {
-      // The first level, saying so: where it is My Atoms alone, what is in it (UX9).
-      way.value = found === null && mineOnly.value ? [levels.value!.mine!] : [];
-      inspecting.value = false;
-      looking.value = false;
-      if (found === null) history.replaceState({ pos: position }, "", "/atoms");
-      notice.value = found === null ? { text: LINK_GONE, tone: "info" } : { text: said("network.failed"), tone: "failure" };
-      finish(first);
-      return;
-    }
-    way.value = found;
-  }
   finish(first);
-  if (step.app !== undefined) await import("./opening").then(m => m.reopen(step.app!, way.value.at(-1)!, () => now === showing));
 }
 
 /** Truncates plain-text `say` cleanly for `document.title` (AS11). */
@@ -423,39 +367,6 @@ function shown(first: boolean): void {
   }
 }
 
-/**
- * SC4, SC5: a host under `gateway` that the one who signed in may get; null where none is there,
- * it is not a host under `gateway`, or it may not be seen; "unreachable" where Atom was not.
- */
-async function siteTo(id: string): Promise<AtomSeen | null | "unreachable"> {
-  const [root, atom] = await Promise.all([api<AtomSeen>("/api/v1/urn/gateway"), api<AtomSeen & { parent_id: string | null }>(`/api/v1/atoms/${encodeURIComponent(id)}`)]);
-  if (root.status === 0 || atom.status === 0) return "unreachable";
-  if (root.ok && root.data !== null) gatewayId.value = root.data.id;
-  if (!root.ok || root.data === null || !atom.ok || atom.data === null) return null;
-  if (atom.data.parent_id !== root.data.id) return null;
-  return atom.data;
-}
-
-/**
- * The way to an atom, from a root down, or from one's own directory for an atom in it (UX9:
- * what is above it is neither drawn nor asked): the atom asked first, for its path, then each
- * above it, together. Null where one is not there or not to be seen; "unreachable" where Atom
- * was not.
- */
-export async function wayTo(id: string, passive = false): Promise<AtomSeen[] | null | "unreachable"> {
-  const opts = passive ? { passive: true } : {};
-  const atom = await api<AtomSeen & { path: string[] }>(`/api/v1/atoms/${encodeURIComponent(id)}`, opts);
-  // LV6: passive refreshes treat only 404/403 as gone; transient 429/401/5xx/0 leave the view untouched.
-  if (atom.status === 0 || atom.status >= 500 || (passive && atom.status !== 404 && atom.status !== 403 && !atom.ok)) return "unreachable";
-  if (!atom.ok || atom.data === null) return null;
-  const own = me.value?.directory ?? null;
-  const from = own === null ? 0 : Math.max(0, atom.data.path.indexOf(own));
-  const above = await Promise.all(atom.data.path.slice(from, -1).map(each => api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(each)}`, opts)));
-  if (above.some(one => one.status === 0 || one.status >= 500 || (passive && one.status !== 404 && one.status !== 403 && !one.ok))) return "unreachable";
-  if (above.some(one => !one.ok || one.data === null)) return null;
-  return [...above.map(one => one.data!), atom.data];
-}
-
 /** Returns true when the immediately preceding in-tab history entry matches `pathname` (non-stepped). */
 export function canGoBackTo(pathname: string): boolean {
   const nowPos = current.pos ?? position;
@@ -473,114 +384,28 @@ export function replacePath(pathname: string, cleanStep = false): void {
   recordTrail(nowPos, pathname, current);
 }
 
-/**
- * LV7: steps up cleanly when the viewed atom or host disappears or loses access, without leaving
- * the gone entry, any skipped dead ancestors, or any overlay over it behind in Back history.
- */
-export function stepUpFromGone(target: View, gone: string | readonly string[], message: string, nextWay?: AtomSeen[]): void {
-  const targetAddress = addressOf(target);
-  const goneSet = new Set(typeof gone === "string" ? [gone] : gone);
-  const nowPos = current.pos ?? position;
-  // Walk back over consecutive gone entries to see if we arrived straight from `targetAddress`,
-  // or how many consecutive gone entries lie directly behind the current position.
-  let delta = 0;
-  let goneSteps = 0;
-  for (let p = nowPos - 1; p >= 0; p--) {
-    const entry = trail.get(p);
-    if (!entry) break;
-    if (goneSet.has(entry.path)) {
-      goneSteps++;
-      continue;
-    }
-    if (entry.path === targetAddress && !entry.stepped) {
-      delta = nowPos - p;
-    }
-    break;
-  }
-  inspecting.value = false;
-  looking.value = false;
-  opened.value = null;
-  asking.value = null;
-  if (target.place === "sites") {
-    site.value = null;
-  } else if (target.place === "activity") {
-    activity.value = { tab: target.tab, id: target.id };
-    activityTitle.value = null;
-  } else if (target.place === "atoms" && nextWay !== undefined) {
-    way.value = nextWay;
-  }
-  if (delta > 0) {
-    pendingLiveNotice = message;
-    suppressNextMove = true;
-    history.go(-delta);
-    return;
-  }
-  if (goneSteps > 0) {
-    // Step back to the earliest consecutive gone entry and replace it with `targetAddress` on popstate
-    // so neither the gone atom/ancestor nor any overlay over it remains one step behind in Back history.
-    pendingReplace = { target, message, nextWay };
-    suppressNextMove = true;
-    history.go(-goneSteps);
-    return;
-  }
-  if (target.place === "atoms" && nextWay === undefined) {
-    way.value = target.id === null && mineOnly.value && levels.value?.mine ? [levels.value.mine] : [];
-  }
-  history.replaceState({ pos: nowPos }, "", targetAddress);
-  current = stepOf(history.state);
-  recordTrail(nowPos, targetAddress, current);
-  notice.value = { text: message, tone: "info" };
-  syncDocumentTitle();
-  focusViewTitle();
-}
-
-/**
- * LV7, SH16: closes an open app whose app was revoked or no longer opens its atom, returning to
- * the atom's view without leaving the app step behind in Back history.
- */
-export function leaveRevokedApp(atom: AtomSeen, message: string): void {
-  const atomAddress = addressOf({ place: "atoms", id: atom.id });
-  const now = stepOf(history.state);
-  const nowPos = current.pos ?? position;
-  const prev = trail.get(nowPos - 1);
-  opened.value = null;
-  inspecting.value = false;
-  looking.value = false;
-  if (now.app !== undefined && prev !== undefined && prev.path === atomAddress && !prev.stepped) {
-    pendingLiveNotice = message;
-    suppressNextMove = true;
-    history.back();
-    return;
-  }
-  const clean: Step = { ...now };
-  delete clean.app;
-  history.replaceState(clean, "", atomAddress);
-  current = stepOf(history.state);
-  recordTrail(nowPos, atomAddress, current);
-  notice.value = { text: message, tone: "info" };
-  syncDocumentTitle();
-  focusViewTitle();
-}
-
-/** LV7: leaves a stack document's `{ inside: true }` list calmly to its inspector when its last child is removed. */
-export function leaveEmptyDocumentList(atom: AtomSeen): void {
-  const atomAddress = addressOf({ place: "atoms", id: atom.id });
-  const now = stepOf(history.state);
-  const nowPos = current.pos ?? position;
-  const prev = trail.get(nowPos - 1);
-  looking.value = false;
-  if (now.inside === true && prev !== undefined && prev.path === atomAddress && !prev.stepped) {
-    // UX18, LV7: suppress stack slide transition on a live update.
-    suppressNextMove = true;
-    history.back();
-    return;
-  }
-  const clean: Step = { ...now };
-  delete clean.inside;
-  history.replaceState(clean, "", atomAddress);
-  current = stepOf(history.state);
-  recordTrail(nowPos, atomAddress, current);
-}
+/** Internal bridge for lazily loaded `address-routes.ts` (SH4). */
+export const _nav = {
+  trail,
+  stepOf,
+  recordTrail,
+  position: () => position,
+  nowPos: () => current.pos ?? position,
+  syncCurrent: () => (current = stepOf(history.state)),
+  isCurrent: (now: number) => now === showing,
+  clearPendingFocus: () => {
+    pendingFocus = false;
+  },
+  setPendingLiveNotice: (msg: string | null) => {
+    pendingLiveNotice = msg;
+  },
+  setSuppressNextMove: (v: boolean) => {
+    suppressNextMove = v;
+  },
+  setPendingReplace: (r: { target: View; message: string; nextWay?: AtomSeen[] } | null) => {
+    pendingReplace = r;
+  },
+};
 
 /** Shows again the view of the address shown now, asked anew: a way to try again. */
 export const again = (): Promise<void> => {

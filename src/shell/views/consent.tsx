@@ -4,7 +4,8 @@
 import { useState } from "preact/hooks";
 import { openIn } from "../opening";
 import { asking, type App, type AtomSeen } from "../state";
-import { Button, Sheet } from "../ui/components";
+import { Button } from "../ui/components";
+import { Sheet } from "../ui/sheet";
 import { asWords } from "../wording";
 
 const IN_WORDS: Record<string, string> = {

@@ -16,7 +16,6 @@ import { said } from "../words";
 import { chooseRail, rail, sideBar } from "../ui/layout";
 import { scrollKeys } from "../panes";
 import { Home } from "./home";
-import { SignIn } from "./sign-in";
 import "./activity.css";
 import "./app-view.css";
 import "./ask-row.css";
@@ -26,12 +25,15 @@ import "./consent.css";
 import "./find.css";
 import "./inspector.css";
 import "./shell.css";
+import "./sign-in.css";
 import "./sites.css";
 import "./waiting.css";
 import "./you.css";
 
 /** SH4: lazy-loads non-Home views on demand so what Home needs stays comfortably within 150 KiB. */
-function lazyView<P extends object = Record<string, never>>(load: () => Promise<ComponentType<P>>, quiet = false): ComponentType<P> {
+function lazyView<P extends object = Record<string, never>>(load: () => Promise<ComponentType<P>>, mode?: "quiet" | "unreached"): ComponentType<P> {
+  const quiet = mode === "quiet";
+  const unreachedWrap = mode === "unreached";
   let cached: ComponentType<P> | null = null;
   let pending: Promise<ComponentType<P>> | null = null;
   return function LazyView(props: P) {
@@ -81,23 +83,25 @@ function lazyView<P extends object = Record<string, never>>(load: () => Promise<
     if (Comp !== null) return <Comp {...props} />;
     if (quiet) return null;
     if (failed) {
-      return (
+      const banner = (
         <Banner tone="failure" action={{ label: "Try again", onClick: () => setAttempt(a => a + 1) }}>
           {said("network.failed")}
         </Banner>
       );
+      return unreachedWrap ? <main class="unreached">{banner}</main> : banner;
     }
     return <Waiting />;
   };
 }
 
+const SignIn = lazyView<ComponentProps<typeof import("./sign-in").SignIn>>(() => import("./sign-in").then(m => m.SignIn), "unreached");
 const WaitingView = lazyView(() => import("./waiting").then(m => m.default));
 const Atoms = lazyView(() => import("./atoms").then(m => m.Atoms));
 const Sites = lazyView(() => import("./sites").then(m => m.Sites));
 const ActivityView = lazyView(() => import("./activity").then(m => m.default));
 const You = lazyView(() => import("./you").then(m => m.You));
 const AppView = lazyView(() => import("./app-view").then(m => m.AppView));
-const Find = lazyView(() => import("./find").then(m => m.Find), true);
+const Find = lazyView(() => import("./find").then(m => m.Find), "quiet");
 /** SH13: the sheet that asks consent, only when an app asks it. */
 const Consent = lazyView<ComponentProps<typeof import("./consent").Consent>>(() => import("./consent").then(m => m.Consent));
 

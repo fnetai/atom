@@ -3,6 +3,8 @@
 // `/atoms` is shown.
 
 import { computed, signal } from "@preact/signals";
+import { registerMineOnly } from "./address";
+import { onSignOutClean } from "./announce";
 import { api } from "./api";
 import { SEED_ROOTS } from "./kinds";
 import { me, type AtomSeen } from "./state";
@@ -22,6 +24,11 @@ export const levels = signal<Levels | null>(null);
 export const mineOnly = computed(() => {
   const at = levels.value;
   return at !== null && at.mine !== null && at.others.length === 0 && at.system.length === 0;
+});
+
+registerMineOnly(() => mineOnly.value);
+onSignOutClean(() => {
+  levels.value = null;
 });
 
 /** Asks the first level anew; "unreachable" where Atom was not. Passive refreshes never wipe existing levels on error (LV6). */
