@@ -25,6 +25,7 @@ export interface PathRule {
   type: string;
   ref: boolean;
   optional: boolean;
+  search?: boolean;
 }
 
 export interface Placing {
@@ -53,8 +54,17 @@ export function partsOf(name: unknown): string[] | null {
   return parts.every(part => part !== "") ? parts : null;
 }
 
-/** T3, T10: the entries of `paths`, or what is wrong with them. */
-export function readPaths(value: unknown, kindOrType: (entry: { type: string; ref: boolean }) => boolean): PathRule[] | string {
+/**
+ * T3, T10, SR4: the entries of `paths`, or what is wrong with them.
+ * `searchMode`: `"none"` for an atom's own `config.paths` (any `search` refused); `"strict"` for
+ * a written type (only boolean, only on `string` or `list` without `ref`); `"lenient"` for
+ * reading pre-existing types from the store (ignores invalid `search` from earlier formats).
+ */
+export function readPaths(
+  value: unknown,
+  kindOrType: (entry: { type: string; ref: boolean }) => boolean,
+  searchMode: "none" | "strict" | "lenient" = "none",
+): PathRule[] | string {
   if (value === undefined || value === null) return [];
   if (!Array.isArray(value)) return "paths: a list";
   if (value.length > PATHS_AT_MOST) return `paths: at most ${PATHS_AT_MOST}`;
@@ -65,8 +75,16 @@ export function readPaths(value: unknown, kindOrType: (entry: { type: string; re
     if (parts === null) return "paths: a name of keys joined by dots";
     if (typeof entry.type !== "string" || entry.type === "") return `paths: ${entry.name}: a type`;
     for (const flag of ["ref", "optional", "deferred"]) if (entry[flag] !== undefined && typeof entry[flag] !== "boolean") return `paths: ${entry.name}: ${flag} true or false`;
-    const rule = { name: String(entry.name), parts, type: entry.type, ref: entry.ref === true, optional: entry.optional === true };
+    const rule: PathRule = { name: String(entry.name), parts, type: entry.type, ref: entry.ref === true, optional: entry.optional === true };
     if (!kindOrType(rule)) return `paths: ${entry.name}: ${rule.ref ? "a type there is" : "a kind"}`;
+    if (entry.search !== undefined) {
+      if (searchMode === "none") return `paths: ${entry.name}: search is only for types`;
+      if (searchMode === "strict") {
+        if (typeof entry.search !== "boolean") return `paths: ${entry.name}: search true or false`;
+        if (rule.ref || (rule.type !== "string" && rule.type !== "list")) return `paths: ${entry.name}: search only on string or list without ref`;
+      }
+      if (entry.search === true && !rule.ref && (rule.type === "string" || rule.type === "list")) rule.search = true;
+    }
     rules.push(rule);
   }
   return rules;
@@ -125,7 +143,7 @@ export function sizeOf(value: Json | undefined): number {
  */
 export function readType(kernel: Kernel, types: Atom, atom: Atom): TypeDef | null {
   if (atom.type !== TYPE || atom.parent_id !== types.id) return null;
-  const read = shapeOf(atom.doc, atom.config, name => typeThere(kernel, types, name));
+  const read = shapeOf(atom.doc, atom.config, name => typeThere(kernel, types, name), false);
   return typeof read === "string" ? null : { name: atom.name, atom, ...read };
 }
 
@@ -187,9 +205,14 @@ export function allTypes(kernel: Kernel): Atom[] {
 }
 
 /** T10: what a type atom's doc and config say, or what is wrong with them; `exists` says whether a type is there. */
-export function shapeOf(doc: JsonObject, config: JsonObject | null, exists: (name: string) => boolean): Omit<TypeDef, "name" | "atom"> | string {
+export function shapeOf(
+  doc: JsonObject,
+  config: JsonObject | null,
+  exists: (name: string) => boolean,
+  strictSearch = true,
+): Omit<TypeDef, "name" | "atom"> | string {
   if (sizeOf(doc) > TYPE_BYTES_AT_MOST || sizeOf(config) > TYPE_BYTES_AT_MOST) return `a type's doc and config are each at most ${TYPE_BYTES_AT_MOST} bytes`;
-  const paths = readPaths(doc.paths, rule => (rule.ref ? exists(rule.type) : (KINDS as readonly string[]).includes(rule.type)));
+  const paths = readPaths(doc.paths, rule => (rule.ref ? exists(rule.type) : (KINDS as readonly string[]).includes(rule.type)), strictSearch ? "strict" : "lenient");
   if (typeof paths === "string") return paths;
   const extended = doc.extends === undefined || doc.extends === null ? null : doc.extends;
   if (extended !== null && (typeof extended !== "string" || !exists(extended))) return "extends: a type there is";

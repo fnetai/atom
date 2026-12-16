@@ -6,13 +6,14 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { go } from "../address";
+import { plainShown } from "../announce";
 import { api } from "../api";
 import { askBadge } from "../asks";
 import { DIRECTORY, isFolder } from "../kinds";
 import { focusViewTitle } from "../live";
 import { MY_ATOMS, nameOf, userDirectoriesId } from "../names";
 import { apps, chosenApp, closeFind, focusApp, me, takeBeforeFind, type App } from "../state";
-import { ActivityIcon, AtomsIcon, Banner, Button, Empty, FolderIcon, HomeIcon, IconButton, Row, SearchIcon, Section, SitesIcon, Waiting, WaitingIcon } from "../ui/components";
+import { ActivityIcon, AtomsIcon, Banner, Button, Empty, FolderIcon, HomeIcon, IconButton, Mark, Row, SearchIcon, Section, SitesIcon, Waiting, WaitingIcon } from "../ui/components";
 import { AppIcon, CloseIcon } from "../ui/icons";
 import { said } from "../words";
 import { asWords } from "../wording";
@@ -23,16 +24,51 @@ interface SearchAtom {
   type: string;
   path: string[];
   names: string[];
+  found: "name" | "text" | "near";
+  matched: [number, number][];
+  passage?: string;
 }
 
 interface FindItem {
   key: string;
   group: "places" | "apps" | "atoms";
-  title: string;
-  detail?: string;
+  title: ComponentChildren;
+  detail?: ComponentChildren;
+  below?: ComponentChildren;
   kind?: "folder" | "document";
   icon?: ComponentChildren;
   open: () => void;
+}
+
+const FOUND_WORDS: Record<SearchAtom["found"], string> = {
+  name: "in the name",
+  text: "in the text",
+  near: "near",
+};
+
+/**
+ * SR9: cuts untrusted text at the server's UTF-16 ranges first, then applies MK13 control/BiDi
+ * sign replacement to each piece, wraps matched pieces in `Mark`, and isolates the whole string
+ * inside `<bdi dir="auto">`. Nothing of the text is ever markup.
+ */
+function Marked({ text, ranges }: { text: string; ranges: readonly [number, number][] }) {
+  const valid = Array.isArray(ranges)
+    ? ranges
+        .filter((r): r is [number, number] => Array.isArray(r) && Number.isInteger(r[0]) && Number.isInteger(r[1]))
+        .sort((a, b) => a[0] - b[0] || a[1] - b[1])
+    : [];
+  const pieces: ComponentChildren[] = [];
+  let at = 0;
+  for (const [rawStart, rawEnd] of valid) {
+    const start = Math.max(at, Math.min(text.length, rawStart));
+    const end = Math.max(start, Math.min(text.length, rawEnd));
+    if (end <= start) continue;
+    if (start > at) pieces.push(plainShown(text.slice(at, start)));
+    pieces.push(<Mark>{plainShown(text.slice(start, end))}</Mark>);
+    at = end;
+  }
+  if (at < text.length) pieces.push(plainShown(text.slice(at)));
+  return <bdi dir="auto">{pieces}</bdi>;
 }
 
 const LISTBOX_ID = "find-listbox";
@@ -49,8 +85,8 @@ function atomTitle(atom: SearchAtom): string {
   return nameOf({ id: atom.id, name: atom.name, type: atom.type, parent_id });
 }
 
-/** Ancestor names above `atom` (SC7, UX9: one's own directory is "My Atoms", never an id). */
-function atomWay(atom: SearchAtom, userDirs: string | null): string {
+/** Ancestor names above `atom`, each MK13-sanitized and isolated in `<bdi dir="auto">` (SC7, UX9, MK13). */
+function atomWay(atom: SearchAtom, userDirs: string | null): ComponentChildren | null {
   const parts: string[] = [];
   for (let i = 0; i < atom.path.length - 1; i++) {
     const id = atom.path[i]!;
@@ -63,7 +99,13 @@ function atomWay(atom: SearchAtom, userDirs: string | null): string {
       parts.push(raw);
     }
   }
-  return parts.join(" › ");
+  if (parts.length === 0) return null;
+  return parts.map((part, idx) => (
+    <>
+      {idx > 0 ? " › " : null}
+      <bdi dir="auto">{plainShown(part)}</bdi>
+    </>
+  ));
 }
 
 export function Find() {
@@ -168,7 +210,7 @@ export function Find() {
         } else {
           setFoundAtoms([]);
           setMore(false);
-          setError({ text: said((answer.data as { error?: string } | null)?.error), retryable: answer.status === 0 || answer.status >= 500 });
+          setError({ text: said((answer.data as { error?: string } | null)?.error), retryable: answer.status === 0 || answer.status === 429 || answer.status >= 500 });
         }
       });
     }, delay);
@@ -228,11 +270,32 @@ export function Find() {
       const folder = isFolder({ id: atom.id, name: atom.name, type: atom.type });
       const way = atomWay(atom, userDirs);
       const kindWord = folder ? "Folder" : "Document";
+      const shownTitle = atomTitle(atom);
+      const markTitle = (atom.found === "name" || atom.found === "near") && shownTitle === atom.name;
+      const reason = FOUND_WORDS[atom.found] ?? FOUND_WORDS.name;
       items.push({
         key: `atom:${atom.id}`,
         group: "atoms",
-        title: atomTitle(atom),
-        detail: way ? `${kindWord} · ${way}` : kindWord,
+        title: markTitle ? <Marked text={shownTitle} ranges={atom.matched} /> : <bdi dir="auto">{plainShown(shownTitle)}</bdi>,
+        detail: way ? (
+          <>
+            {kindWord}
+            {" · "}
+            {way}
+          </>
+        ) : (
+          kindWord
+        ),
+        below: (
+          <>
+            <span class="visually-hidden">{` ${reason} `}</span>
+            {atom.found === "text" && atom.passage ? (
+              <span class="find-passage">
+                <Marked text={atom.passage} ranges={atom.matched} />
+              </span>
+            ) : null}
+          </>
+        ),
         kind: folder ? "folder" : "document",
         open: () => go({ place: "atoms", id: atom.id }),
       });
@@ -357,6 +420,7 @@ export function Find() {
                       option
                       title={item.title}
                       detail={item.detail}
+                      below={item.below}
                       kind={item.kind}
                       icon={item.icon}
                       state={index === safeActive ? "focus" : undefined}
@@ -368,7 +432,11 @@ export function Find() {
             ))}
           </div>
           {busy ? <Waiting label="Searching" /> : null}
-          {!busy && !error && trimmed !== "" && items.length === 0 ? <Empty>{`Nothing matches “${trimmed}”.`}</Empty> : null}
+          {!busy && !error && trimmed !== "" && items.length === 0 ? (
+            <Empty>
+              Nothing matches “<bdi dir="auto">{plainShown(trimmed)}</bdi>”.
+            </Empty>
+          ) : null}
         </div>
         {!busy && trimmed === "" ? <p class="find-hint">Type a name to search your atoms.</p> : null}
         {!busy && more ? (

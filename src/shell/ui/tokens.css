@@ -37,6 +37,11 @@
   /* A person's monogram, seen as a shape on the ground in the light and the dark (UX19) */
   --monogram: #c7c7cc;
   --on-monogram: #1c1c1e;
+  /* SR9: a matched piece of text in search results, contrast-checked in light and dark (UX4) */
+  --mark: #fde68a;
+  --on-mark: #1c1c1e;
+  --mark-focus: #ffffff;
+  --on-mark-focus: #0058b8;
   --scrim: rgb(0 0 0 / 0.32);
   --shadow: 0 0.75rem 2.5rem rgb(0 0 0 / 0.18);
 
@@ -115,6 +120,10 @@
     --on-tile: #5aa9ff;
     --monogram: #333338;
     --on-monogram: #f2f2f7;
+    --mark: #5c4500;
+    --on-mark: #f2f2f7;
+    --mark-focus: #ffffff;
+    --on-mark-focus: #004a9e;
     --scrim: rgb(0 0 0 / 0.55);
     --shadow: 0 0.75rem 2.5rem rgb(0 0 0 / 0.6);
   }

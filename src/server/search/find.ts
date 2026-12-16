@@ -1,32 +1,86 @@
-// SC8 to SC11 (the-shell-screens.md): `POST /api/v1/search` with `{ q, limit? }` finds atoms by
-// their names, best first, among what the one who asks may see as Files shows it. A person's
-// request: a session with its guard, or a token of theirs that names `atom.get` and no atoms;
-// never the guest, never an app's token (SH18), which is told nothing above its place.
+// SC8 to SC11, SR1 to SR8, SR11, SR12 (the-shell-screens.md, the-search.md):
+// `POST /api/v1/search` with `{ q, limit?, in? }` finds atoms by name, text, or both, best first,
+// among what the one who asks may see as Files shows it. A person's request: a session with its
+// guard, or a token of theirs that names `atom.get` and no atoms; never the guest, never an app's
+// token (SH18), which is told nothing above its place. Rate-limited per user per Atom (SR11).
 
-import { AtomError, type Atom, type Id, type JsonObject } from "../../../contract/model";
+import { AtomError, type FoundAtom, type FoundHow, type Id, type JsonObject, type MatchRange, type SearchIn } from "../../../contract/model";
+import { strip, wordsOf } from "../../kernel/fold";
 import type { Kernel, Place } from "../../kernel/kernel";
+import { buildPassage, type SearchPath } from "../../kernel/text";
 import type { Asker } from "../asker";
 import { SECRET_FOLDERS, type AskerOf } from "../atoms";
 import { bodyOf, type Guard, OTHER_BODY_LIMIT } from "../changes";
 import { directoryOf } from "../directory";
 import { answer, type Handler } from "../serve";
 
-/** What a search answers of an atom: what it is, and the names of the atoms on its way. */
+/** SR11: at most ten searches a second per user per Atom, across all sessions and tokens. */
+export const SEARCHES_PER_SECOND = 10;
+const SEARCH_WINDOW_MS = 1000;
+const USERS_COUNTED_AT_MOST = 100_000;
+
+/** What a search answers of an atom: its identity, way, how it was found, matched UTF-16 ranges, and passage for text. */
 interface Seen {
   id: Id;
   name: string;
   type: string;
   path: Id[];
   names: string[];
+  found: FoundHow;
+  matched: MatchRange[];
+  passage?: string;
 }
 
-/** SC8: the body, `{ q, limit? }`; anything else is `input.invalid`. */
-function saidBy(body: JsonObject): { q: string; limit: number | undefined } {
-  const keys = Object.keys(body);
-  if (!keys.every(key => key === "q" || key === "limit") || typeof body.q !== "string" || (body.limit !== undefined && typeof body.limit !== "number")) {
-    throw new AtomError("input.invalid", "{ q, limit? }: the text looked for, and how many at most");
+/** SR11: sliding-window per-user rate limiter (one per Atom instance). */
+export class SearchRate {
+  readonly #stamps = new Map<Id, number[]>();
+  readonly #now: () => number;
+
+  constructor(now: () => number = () => Date.now()) {
+    this.#now = now;
   }
-  return { q: body.q, limit: body.limit as number | undefined };
+
+  /** Refuses with `search.too_many` and wait seconds when the user already made 10 searches in the last second. */
+  take(user: Id): void {
+    const now = this.#now();
+    const cutoff = now - SEARCH_WINDOW_MS;
+    const prev = this.#stamps.get(user);
+    // Drop expired entries and any future-skewed entries if the wall clock stepped backward.
+    const kept = prev === undefined ? [] : prev.filter(at => at > cutoff && at <= now);
+    if (kept.length >= SEARCHES_PER_SECOND) {
+      this.#stamps.delete(user);
+      this.#stamps.set(user, kept);
+      const wait = Math.max(1, Math.ceil((kept[0]! + SEARCH_WINDOW_MS - now) / 1000));
+      throw new AtomError("search.too_many", String(wait));
+    }
+    kept.push(now);
+    this.#stamps.delete(user);
+    this.#stamps.set(user, kept);
+    if (this.#stamps.size > USERS_COUNTED_AT_MOST) {
+      for (const [key, list] of this.#stamps) {
+        if (this.#stamps.size <= USERS_COUNTED_AT_MOST / 2) break;
+        if (list.length === 0 || list[list.length - 1]! <= cutoff || this.#stamps.size > USERS_COUNTED_AT_MOST) {
+          this.#stamps.delete(key);
+        } else {
+          break;
+        }
+      }
+    }
+  }
+}
+
+/** SC8, SR6: the body, `{ q, limit?, in? }`; anything else is `input.invalid`. */
+function saidBy(body: JsonObject): { q: string; limit: number | undefined; in: SearchIn } {
+  const keys = Object.keys(body);
+  if (
+    !keys.every(key => key === "q" || key === "limit" || key === "in") ||
+    typeof body.q !== "string" ||
+    (body.limit !== undefined && typeof body.limit !== "number") ||
+    (body.in !== undefined && body.in !== "names" && body.in !== "text" && body.in !== "all")
+  ) {
+    throw new AtomError("input.invalid", "{ q, limit?, in? }: the text looked for, how many at most, and where to look");
+  }
+  return { q: body.q, limit: body.limit as number | undefined, in: (body.in as SearchIn | undefined) ?? "all" };
 }
 
 /** SC8: who may search: a person, in a session or by a token of theirs that names atom.get and no atoms. */
@@ -38,45 +92,77 @@ function searching(asker: Asker): void {
 }
 
 /**
- * The names of the atoms on each found atom's way, each atom read once. SC8: the way of an atom
- * in the asker's own directory starts at that directory: nothing above what was asked is named.
+ * Resolves ancestor names (without reading ancestor docs) and, for text matches, extracts the
+ * bounded SR8 passage and UTF-16 `matched` ranges from the already-read `atom.doc` (SR11).
  */
-function namesOf(kernel: Kernel, atoms: Atom[], own: Id | undefined): Seen[] {
+function seenOf(kernel: Kernel, atoms: FoundAtom[], own: Id | undefined, qWords: readonly string[]): Seen[] {
   const known = new Map<Id, string>(atoms.map(atom => [atom.id, atom.name]));
+  const pathsByType = new Map<string, SearchPath[]>();
+  const pathsFor = (type: string): SearchPath[] => {
+    let cached = pathsByType.get(type);
+    if (cached === undefined) {
+      cached = kernel.searchPathsOf(type);
+      pathsByType.set(type, cached);
+    }
+    return cached;
+  };
+
   return atoms.map(atom => {
     const at = own === undefined ? -1 : atom.path.indexOf(own);
     const path = at === -1 ? atom.path : atom.path.slice(at);
     const names = path.map(id => {
       let name = known.get(id);
       if (name === undefined) {
-        name = kernel.get(id)?.name ?? "";
+        name = kernel.place(id)?.name ?? "";
         known.set(id, name);
       }
       return name;
     });
-    return { id: atom.id, name: atom.name, type: atom.type, path, names };
+    if (atom.found === "text") {
+      const { passage, matched } = buildPassage(atom.doc, pathsFor(atom.type), qWords);
+      return { id: atom.id, name: atom.name, type: atom.type, path, names, found: "text", matched, passage };
+    }
+    return { id: atom.id, name: atom.name, type: atom.type, path, names, found: atom.found, matched: atom.matched };
   });
 }
 
 /** `POST /api/v1/search`. */
-export function search(kernel: Kernel, askerOf: AskerOf, guard: Guard): Handler {
+export function search(kernel: Kernel, askerOf: AskerOf, guard: Guard, now?: () => number): Handler {
+  const rate = new SearchRate(now);
   return async req => {
     const asker = askerOf(req);
     searching(asker);
     // W11: a session's search comes from Atom's own pages, with the guard.
     guard(req, asker);
     const said = saidBy(await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large"));
+    // SR11: ten searches a second per user per Atom, across all sessions and tokens.
+    rate.take(asker.user);
     const found = kernel.reading(() => {
-      // SC10: nothing at or below a secret folder, whatever the index holds; A33: of a token, what it
-      // may get, on the atom and every atom on its way, as Files would show it (a system atom where
-      // it names system.get). Asked inside the search, before anything is counted.
-      const secret = new Set(SECRET_FOLDERS.map(urn => kernel.byUrn(urn)?.id).filter((id): id is Id => id !== undefined));
+      // SC10, SR12, W14: nothing at or below a secret folder (nor a grant list governing one under `rbac`),
+      // whatever the index holds; A33: of a token, what it may get, on the atom and every atom on its way.
+      const secretPlaces = SECRET_FOLDERS.map(urn => kernel.placeByUrn(urn)).filter((place): place is Place => place !== null);
+      const secretIds = new Set(secretPlaces.map(place => place.id));
+      const rbac = kernel.placeByUrn("rbac");
+      const underSecret = (path: string): boolean => secretPlaces.some(folder => path === folder.path || path.startsWith(`${folder.path}/`));
+      const governedSecret = (place: Place): boolean => {
+        if (rbac === null) return false;
+        const prefix = `${rbac.path}/`;
+        if (!place.path.startsWith(prefix)) return false;
+        const rest = place.path.slice(prefix.length);
+        const listId = rest.includes("/") ? rest.slice(0, rest.indexOf("/")) : rest;
+        const list = listId === place.id ? place : kernel.place(listId);
+        if (list === null || list.type !== "atom.rbac") return false;
+        const target = kernel.place(list.name);
+        return target !== null && underSecret(target.path);
+      };
       const scope = asker.scope;
-      const also = (place: Place): boolean => !secret.has(place.id) && (scope === undefined || scope.permissions.includes(place.system ? "system.get" : "atom.get"));
-      // SC10, UX9: the asker's own directory, found here from who asks, never from the request.
+      const also = (place: Place): boolean =>
+        !secretIds.has(place.id) && !governedSecret(place) && (scope === undefined || scope.permissions.includes(place.system ? "system.get" : "atom.get"));
+      // SC10, UX9, SR3: the asker's own directory, found here from who asks, never from the request.
       const own = directoryOf(kernel, asker.user)?.id;
-      const { atoms, more } = kernel.findAs(asker.user, "atom.get", said.q, said.limit, also, own);
-      return { atoms: namesOf(kernel, atoms, own), more };
+      const { atoms, more } = kernel.findAs(asker.user, "atom.get", said.q, said.limit, also, own, said.in);
+      const qWords = wordsOf(strip(said.q.trim()));
+      return { atoms: seenOf(kernel, atoms, own, qWords), more };
     });
     return answer(found);
   };

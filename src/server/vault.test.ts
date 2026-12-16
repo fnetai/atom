@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AtomError, type Id } from "../../contract/model";
 import { Kernel } from "../kernel/kernel";
-import { formatOf, STEPS } from "../kernel/store";
+import { FORMAT, formatOf, STEPS } from "../kernel/store";
 import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
@@ -1373,7 +1373,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
 
     const k7 = Kernel.open(upgraded, { unindexed: ["sign-in", "sessions", "tokens", "idps", "uploads", "archives", "firings", "runs", "vault"] });
     try {
-      expect(k7.pragma("user_version")).toBe(7);
+      expect(k7.pragma("user_version")).toBe(FORMAT);
       expect(k7.copy).not.toBeNull();
       expect(existsSync(k7.copy!)).toBe(true);
       const copyDb = new Database(k7.copy!, { readonly: true });

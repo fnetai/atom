@@ -122,9 +122,22 @@ export interface Changes {
   missed: boolean;
 }
 
+/** SR6: where a search looks: names, text, or both. */
+export type SearchIn = "names" | "text" | "all";
+/** SR6: how an atom was found by search. */
+export type FoundHow = "name" | "text" | "near";
+/** SR6: a `[start, end)` range in UTF-16 code units of the matched string. */
+export type MatchRange = [number, number];
+
+/** SC8, SR6: an atom a search found, with how it was found and the ranges that matched. */
+export interface FoundAtom extends Atom {
+  found: FoundHow;
+  matched: MatchRange[];
+}
+
 /** SC8: the atoms a search found, best first, and whether there may be more. */
 export interface Found {
-  atoms: Atom[];
+  atoms: FoundAtom[];
   more: boolean;
 }
 
@@ -186,14 +199,15 @@ export interface Model {
    */
   subtreeAs(user_id: Id, permission: string, id: Id, page?: PageRequest, also?: string, closing?: Id[]): Promise<PageAs>;
   /**
-   * SC8 to SC11: the atoms whose names hold `text` (by SC9's folding and tiers), on which the
-   * user holds the permission and on every atom above them, outside the folders kept out of the
-   * index of names; best first, at most `limit` (1 to 50, 20 when not said), and whether there
-   * may be more. At most 1,000 names are read. `from`, the user's own directory where the caller
-   * found one (UX9): for an atom in it, what is above it is not asked. The kernel's alone: the
-   * old Atom has no search.
+   * SC8 to SC11, SR1 to SR3, SR6, SR7, SR11: the atoms found by their names and/or text, on which
+   * the user holds the permission and on every atom above them, outside the folders kept out of the
+   * index; best first, at most `limit` (1 to 50, 20 when not said), and whether there may be more.
+   * At most 1,000 index rows are read. `from`, the user's own directory where the caller found one
+   * (UX9, SR3): for an atom in it, what is above it is not asked, and it comes first within each
+   * tier. `within`: `"names"`, `"text"`, or `"all"` (default `"all"`). The kernel's alone: the old
+   * Atom has no search.
    */
-  findAs(user_id: Id, permission: string, text: string, limit?: number, from?: Id): Promise<Found>;
+  findAs(user_id: Id, permission: string, text: string, limit?: number, from?: Id, within?: SearchIn): Promise<Found>;
 
   close(): Promise<void>;
 }
@@ -274,6 +288,7 @@ export type ErrorCode =
   | "app.refused"
   | "app.unconsented"
   | "watch.too_many"
+  | "search.too_many"
   | "vault.full"
   | "vault.bound"
   | "password.invalid"

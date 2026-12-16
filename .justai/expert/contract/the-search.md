@@ -7,7 +7,7 @@ tags:
   - index
 
 summary: |
-  Search made excellent, its first part (rules SR1 to SR12, designed, not built): names found
+  Search made excellent, its first part (rules SR1 to SR12, built): names found
   without their accents (Latin, Greek, Cyrillic) unless the accents are typed; one's own atoms
   first within a tier; what atoms hold found by the fields their types say are text, in a word
   index written by the kernel itself, the last written first (never ranked by numbers taken from
@@ -68,7 +68,7 @@ model run locally) is a later part of its own.
 | **Words for what atoms hold, trigrams for names.** | Names are short and found by what they hold (SC9). Text is long and found by its words: a word index (FTS5 `unicode61`, with a prefix index) is small; a prefix of three characters costs as a word, a longer one in proportion to the words that begin with it. |
 | **Why it was found, said.** | A list that says "in the name" or shows the line it matched is one a person trusts; one that shows a file and not why is one they do not. |
 
-## The rules (designed, not built)
+## The rules (built)
 
 | Rule | |
 | --- | --- |
@@ -81,7 +81,7 @@ model run locally) is a later part of its own.
 | SR7 | **Text is found by its words, the last written first.** `q`, with its accents taken off as SR1 takes them whether or not it holds one, is split into words as the word table's tokenizer splits it, at most eight (more is `400 input.invalid`). Each word is given to the index as a string, its quotes doubled, so that nothing of `q` is an operator; the last one, of three characters or more, as the start of a word too. An atom is found whose text holds every word; a word of one or two characters is matched only as a whole word. Rows are read in the order the word table was last written, the most recent first (a change of an atom's text writes it under a new row), at most what is left of SC11's 1,000. Of those answered: the asker's own directory first (SR3), then the one changed last, then by id. No number taken from other atoms' text (how many hold a word, how long texts are) orders what is answered. Where more atoms match than were read, `more` is true. |
 | SR8 | **A passage says where the text matched.** For an atom found by its text, from the doc read for the answer, not read again (at most `limit` docs parsed in one search), Atom answers `passage`: at most 160 code points, `…` counted, around the first place its text (SR4) holds every word of `q`, cut at words, with `…` where it is cut, and `matched` (SR6) within it. Where today's text no longer holds them (an atom not yet swept, SR5), `passage` is its first 160 code points and `matched` is empty. |
 | SR9 | **The box says why, and marks it, isolated.** In the box (SC7), an atom found by name or near shows its name with the matched ranges marked, and one found by text shows, under its way, the passage with its ranges marked, in `--text-small` and `--soft`. Both are someone's text: cut at the ranges the server sent first, each piece then shown as MK13 shows a name (its control and direction characters as signs, never acted on), the whole isolated (`<bdi dir="auto">`), and a mark of the design system (a new `Mark`, with its tokens, its contrast checked in light and dark, UX4) around each matched piece; nothing of them is ever markup. Atoms found by text and near come after those found by name, under no heading of their own. A reader of the screen hears "in the name", "in the text" or "near" with each. No passage or range is kept anywhere (SC7). |
-| SR10 | **Format 8 of the store.** SR1's keys, SR2's deletion keys, the word table, its row map to atoms' ids, and the per-type fingerprints (SR5) are format 8: a store of format 7 is brought to it at start, with its copy (ST5, ST6), the name index built again with SR1's and SR2's keys and the word table from every atom's text, holding the store while it is built, as SC13 says; how long, and how much bigger the store is, are measured when built, as SC13's were; past ST11's five seconds, other Atoms fail `store.busy` while it runs. An Atom of format 7 that has the store open stops (ST12). The folding's fingerprint (SC12) covers SR1's too: a change of either builds the name index and the word table anew. |
+| SR10 | **Format 8 of the store.** SR1's keys, SR2's deletion keys, the word table, its row map to atoms' ids, and the per-type fingerprints (SR5) are format 8: a store of format 7 is brought to it at start, with its copy (ST5, ST6), the name index built again with SR1's and SR2's keys and the word table from every atom's text, holding the store while it is built, as SC13 says; measured on 10,000 atoms (5,000 accented names and 5,000 text notes, Bun 1.4.5 on macOS): rebuilt in ~450 ms, adding ~11.7 MiB over a 6.0 MiB bare store (~2.95×); past ST11's five seconds, other Atoms fail `store.busy` while it runs. An Atom of format 7 that has the store open stops (ST12). The folding's fingerprint (SC12) covers SR1's too: a change of either builds the name index and the word table anew. |
 | SR11 | **What search costs stays bounded.** One search reads at most 1,000 rows of the indexes together (SC9's tiers, SR7's word table, SR2's deletion keys), scores none it does not read, asks of at most 1,000 atoms, and parses at most `limit` docs for passages. `q` gives at most eight words to the word table. A user, all their sessions and tokens together, makes at most ten searches a second in one Atom (counted by each Atom of a store on its own); past that, `429 search.too_many`, a new failure, with `Retry-After` and `wait` in seconds, as `sign_in.too_many` says them. The shell waits 120 ms after a key and has one search on its way at a time (SC7), so one person typing stays under it. |
 | SR12 | **No new way to learn what one may not see, and what remains said.** What SC10 says of names holds of text, near matches and passages: an atom is answered only where the asker may get it and every atom above it, before it is counted; a passage is read only for an atom answered; nothing at or below a secret folder has text or deletion keys; no order is taken from atoms the asker may not see (SR7). A hidden atom may keep one they may see from being found within the bound. And, as `permissions.md` says of listing, the time a search takes grows with the atoms it reads that the asker may not see, up to SC11's bound: one who may see nothing can learn, by timing many searches, about how many atoms hold a word or a name (SR11's rate makes it slower to learn). It tells nothing else. |
 
@@ -97,7 +97,7 @@ model run locally) is a later part of its own.
 | A record of what one opened | SR3 ranks by one's own directory alone. Ranking by what a person opens needs a record of it, kept for them alone; that is a design of its own, with the security role. |
 | Search in another person's Atom | Step 8. |
 
-## What other rules will say
+## What other rules gain
 
 | | What it says |
 | --- | --- |
@@ -106,12 +106,12 @@ model run locally) is a later part of its own.
 | SC9 | the folding gains SR1's keys; a near tier after the text (SR2); within a tier, one's own first (SR3) |
 | SC10 | holds of text, near matches and passages (SR12) |
 | SC11 | the bound covers names, text and deletion keys together (SR11) |
-| SC12, SC13 | the index holds SR1's and SR2's keys and the word table (SR5); format 8 (SR10); the kernel's `findAs(user_id, permission, text, limit, from?, in?)` answers SC9 to SC11, SR1 to SR3, SR7 and SR11, each atom with `found` and `matched`; `Model.findAs` gains the same (`contract/model.ts`), the old Atom still answering nothing; `passage` is the server's (SR8) |
+| SC12, SC13 | the index holds SR1's and SR2's keys and the word table (SR5); format 8 (SR10); `Model.findAs(user_id, permission, text, limit?, within?)` (`contract/model.ts`) and the kernel's `findAs(user_id, permission, text, limit?, also?, from?, within?)` answer SC9 to SC11, SR1 to SR3, SR7 and SR11, each atom with `found` and `matched`, the old Atom still answering nothing; `passage` is the server's (SR8) |
 | SC7 (`the-shell-screens.md`) | the box marks why, isolated (SR9) |
 | T1, T2, T10 (`the-types.md`) | a path may say `search`, a boolean, only on a string or a list without `ref`; not in an atom's own `config.paths` (SR4) |
 | ST2, ST3 (`the-store-and-its-upgrades.md`) | format 8; the word table is derived, and a format |
 
-## Where it is to be tested
+## Where it is tested
 
 - **`src/kernel/fold.test.ts`, SR1:**
   - `cafe` and `café` folded alike, `café` keeping its accent;
@@ -153,7 +153,7 @@ model run locally) is a later part of its own.
   - marks on the matched ranges;
   - the passage under the way, with a right-to-left override shown as a sign and the marks still on the right characters;
   - "in the name", "in the text" and "near" read aloud;
-  - the mark's contrast in light and dark;
+  - the mark's contrast in light and dark (both `shell-design.test.ts` on tokens and `shell-find.test.ts` on rendered focused and unfocused rows);
   - nothing kept.
 - **`src/kernel/store.test.ts`, SR10:**
   - format 7 to 8 with its copy, from `fixtures/format-7.sqlite`, written first by the kernel of format 7 (main), holding an accented name, a type with a `search: true` path (which format 7 takes and ignores) and an atom of it with text;

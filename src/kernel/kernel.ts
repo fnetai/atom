@@ -21,16 +21,37 @@ import {
   type Change,
   type Changes,
   type Found,
+  type FoundAtom,
+  type FoundHow,
   type Id,
   type JsonObject,
+  type MatchRange,
   type Model,
   type NewAtom,
   type Page,
   type PageAs,
   type PageRequest,
+  type SearchIn,
 } from "../../contract/model";
 import { nameOf, unopened } from "./failures";
-import { fold, FOLDING } from "./fold";
+import {
+  delKeysOfName,
+  delKeysOfWord,
+  fold,
+  FOLDING,
+  hasAccents,
+  isOneEdit,
+  mapRange,
+  mapText,
+  nameWordSpans,
+  NEAR_QUERY_MAX,
+  NEAR_QUERY_MIN,
+  NEAR_WORD_MAX,
+  NEAR_WORD_MIN,
+  strip,
+  WORD_BREAKS,
+  wordsOf,
+} from "./fold";
 import { Marks } from "./mark";
 import {
   asked,
@@ -50,6 +71,18 @@ import {
   textOrNull,
 } from "./rules";
 import { openStore, tooNew, type StoreOptions } from "./store";
+import {
+  extractText,
+  fingerprintOfPaths,
+  ftsQueryOfWords,
+  SEARCH_WORDS_MAX,
+  searchPathsFromDoc,
+  SWEEP_ATOMS_LIMIT,
+  SWEEP_DOC_BYTES,
+  SWEEP_TEXT_BYTES,
+  TYPE_CHAIN_MAX,
+  type SearchPath,
+} from "./text";
 
 // A type and not an interface, so that a row can be bound to a statement as it is.
 type Row = {
@@ -130,13 +163,13 @@ interface NameIndex {
   fold: string;
 }
 
-/** SC8, SC11: what a search looks for, how many it answers, and how many names it reads at most. */
+/** SC8, SC11: what a search looks for, how many it answers, and how many index rows it reads at most. */
 const FIND_TEXT_MOST = 100;
 const FIND_LIMIT = 20;
 const FIND_LIMIT_MOST = 50;
 export const FIND_READS = 1000;
-/** SC9: where a word begins: after one of these. */
-const WORD_BREAKS = new Set([" ", ".", "_", "-"]);
+const ATOM_TYPE = "atom.type";
+const BASE_TYPE = "atom";
 
 const inSubtree = (n: number) => `(path = ?${n} or (path >= ?${n + 1} and path < ?${n + 2}))`;
 
@@ -216,20 +249,39 @@ export const STATEMENTS = {
   firstChange: "select min(number) as n from change",
   // P22: the atoms of a subtree that have a grant list of their own: the names of the lists under ?1, at most ?5.
   listedBelow: `select name from atom where coalesce(parent_id, '') = ?1 and type = 'atom.rbac' and name in (select id from atom where ${inSubtree(2)}) order by name limit ?5`,
-  // SC12: what finds an atom by its name, written with the name, removed with the atom.
+  // SC12, SR1, SR2: what finds an atom by its name, written with the name, removed with the atom.
   nameKeyPut: "insert or ignore into name_key (word, key, id) values (?1, ?2, ?3)",
-  nameTextPut: "insert into name_text (name) values (?1)",
+  nameTextPut: "insert into name_text (name, plain) values (?1, ?2)",
   nameRowPut: "insert into name_row (id, row) values (?1, ?2)",
   nameRowOf: "select row from name_row where id = ?1",
   nameKeyDrop: "delete from name_key where word = ?1 and key = ?2 and id = ?3",
   nameTextDrop: "delete from name_text where rowid = ?1",
   nameRowDrop: "delete from name_row where id = ?1",
-  // SC9, SC11: the tiers, each in the order of its index, at most ?n read. A name that is ?1;
-  // one that begins with ?1 (after ?1, before ?2); one with a word that does; one that holds ?1.
-  findEqual: "select id from name_key where word = 0 and key = ?1 limit ?2",
-  findBegins: "select id from name_key where word = 0 and key > ?1 and key < ?2 order by key limit ?3",
-  findWords: "select id from name_key where word = 1 and key >= ?1 and key < ?2 order by key limit ?3",
-  findHolds: "select r.id as id from name_text t join name_row r indexed by atom_ix_name_row on r.row = t.rowid where name_text match ?1 limit ?2",
+  nameDelPut: "insert or ignore into name_del (del, id) values (?1, ?2)",
+  nameDelDrop: "delete from name_del where del = ?1 and id = ?2",
+  // SR5: the word table of atoms' text, its row map, and per-type fingerprints.
+  atomTextPut: "insert into atom_text (body) values (?1)",
+  atomTextDrop: "delete from atom_text where rowid = ?1",
+  atomTextRowPut: "insert into atom_text_row (id, row) values (?1, ?2)",
+  atomTextRowOf: "select row from atom_text_row where id = ?1",
+  atomTextRowDrop: "delete from atom_text_row where id = ?1",
+  bodyTextedBelow: `select id from atom_text_row where id in (select id from atom where ${inSubtree(1)})`,
+  bodyOf: "select id, path, type, doc, urn from atom where id = ?1",
+  typeChild: "select id, name, type, doc, urn from atom indexed by atom_ix_kind where coalesce(parent_id, '') = ?1 and type = 'atom.type' and name = ?2",
+  typeChildren: "select id, name, type, doc, urn from atom indexed by atom_ix_kind where coalesce(parent_id, '') = ?1 and type = 'atom.type' and name > ?2 order by name limit ?3",
+  typeSearchGet: "select fingerprint from type_search where type = ?1",
+  typeSearchPut: "insert into type_search (type, fingerprint) values (?1, ?2) on conflict (type) do update set fingerprint = excluded.fingerprint",
+  typeSearchDrop: "delete from type_search where type = ?1",
+  typeSearchList: "select type, fingerprint from type_search where type > ?1 order by type limit ?2",
+  sweepSlice: "select id, revision, path, urn, doc, updated_at from atom indexed by atom_ix_type_at where type = ?1 and (updated_at, id) > (?2, ?3) order by updated_at asc, id asc limit ?4",
+  sweepCheck: "select revision, path, urn, type from atom where id = ?1",
+  // SC9, SC11, SR1, SR2, SR7: the tiers, each in the order of its index, at most ?n read.
+  findEqual: "select id from name_key where word = ?1 and key = ?2 limit ?3",
+  findBegins: "select id from name_key where word = ?1 and key > ?2 and key < ?3 order by key limit ?4",
+  findWords: "select id from name_key where word = ?1 and key >= ?2 and key < ?3 order by key limit ?4",
+  findHolds: "select r.id as id from name_text t cross join name_row r indexed by atom_ix_name_row on r.row = t.rowid where name_text match ?1 limit ?2",
+  findNear: "select id from name_del where del in (select value from json_each(?1)) limit ?2",
+  findText: "select r.id as id from atom_text t cross join atom_text_row r indexed by atom_ix_text_row on r.row = t.rowid where atom_text match ?1 order by t.rowid desc limit ?2",
   nameIndex: "select value from store where name = 'name_index'",
   // SC12: the ids below an atom whose names are in the full-text table, to take them out of it.
   textedBelow: `select id from name_row where id in (select id from atom where ${inSubtree(1)})`,
@@ -262,6 +314,12 @@ export class Kernel {
   readonly #onCommit = new Set<(paths: readonly string[]) => void>();
   /** Paths touched by `#changed` in the current outermost write transaction (saved/restored across nested savepoints). */
   #committedPaths: string[] = [];
+  /** SR5: listeners notified after an outermost write transaction that touched a type commits. */
+  readonly #onTypeChange = new Set<() => void>();
+  /** SR5: whether the current outermost write transaction touched a type atom (saved/restored across savepoints). */
+  #typesTouched = false;
+  /** SR5: in-memory cursor for chunked sweeping of a type whose search paths changed. */
+  #sweepCursor: { type: string; fingerprint: string; updated_at: string; id: string } | null = null;
 
   readonly #formatNow: Statement<{ user_version: number }, []>;
   readonly #get: Statement<Row, [string]>;
@@ -303,22 +361,43 @@ export class Kernel {
   readonly #lastChange: Statement<{ n: number | null }, []>;
   readonly #firstChange: Statement<{ n: number | null }, []>;
   readonly #nameKeyPut: Statement<unknown, [number, string, string]>;
-  readonly #nameTextPut: Statement<unknown, [string]>;
+  readonly #nameTextPut: Statement<unknown, [string, string]>;
   readonly #nameRowPut: Statement<unknown, [string, number]>;
   readonly #nameRowOf: Statement<{ row: number }, [string]>;
   readonly #nameKeyDrop: Statement<unknown, [number, string, string]>;
   readonly #nameTextDrop: Statement<unknown, [number]>;
   readonly #nameRowDrop: Statement<unknown, [string]>;
-  readonly #findEqual: Statement<{ id: string }, [string, number]>;
-  readonly #findBegins: Statement<{ id: string }, [string, string, number]>;
-  readonly #findWords: Statement<{ id: string }, [string, string, number]>;
+  readonly #nameDelPut: Statement<unknown, [string, string]>;
+  readonly #nameDelDrop: Statement<unknown, [string, string]>;
+  readonly #atomTextPut: Statement<unknown, [string]>;
+  readonly #atomTextDrop: Statement<unknown, [number]>;
+  readonly #atomTextRowPut: Statement<unknown, [string, number]>;
+  readonly #atomTextRowOf: Statement<{ row: number }, [string]>;
+  readonly #atomTextRowDrop: Statement<unknown, [string]>;
+  readonly #bodyTextedBelow: Statement<{ id: string }, [string, string, string]>;
+  readonly #bodyOf: Statement<{ id: string; path: string; type: string; doc: string; urn: string | null }, [string]>;
+  readonly #typeChild: Statement<{ id: string; name: string; type: string; doc: string; urn: string | null }, [string, string]>;
+  readonly #typeChildren: Statement<{ id: string; name: string; type: string; doc: string; urn: string | null }, [string, string, number]>;
+  readonly #typeSearchGet: Statement<{ fingerprint: string }, [string]>;
+  readonly #typeSearchPut: Statement<unknown, [string, string]>;
+  readonly #typeSearchDrop: Statement<unknown, [string]>;
+  readonly #typeSearchList: Statement<{ type: string; fingerprint: string }, [string, number]>;
+  readonly #sweepSlice: Statement<{ id: string; revision: number; path: string; urn: string | null; doc: string; updated_at: string }, [string, string, string, number]>;
+  readonly #sweepCheck: Statement<{ revision: number; path: string; urn: string | null; type: string }, [string]>;
+  readonly #findEqual: Statement<{ id: string }, [number, string, number]>;
+  readonly #findBegins: Statement<{ id: string }, [number, string, string, number]>;
+  readonly #findWords: Statement<{ id: string }, [number, string, string, number]>;
   readonly #findHolds: Statement<{ id: string }, [string, number]>;
+  readonly #findNear: Statement<{ id: string }, [string, number]>;
+  readonly #findText: Statement<{ id: string }, [string, number]>;
   readonly #nameIndexNow: Statement<{ value: string }, []>;
   readonly #textedBelow: Statement<{ id: string }, [string, string, string]>;
   readonly #nameOf: Statement<{ id: string; path: string; name: string; urn: string | null }, [string]>;
   readonly #seen: Statement<Place & { updated_at: string }, [string]>;
-  /** SC12: the atoms whose row in the full-text table is to be written anew when the outermost transaction ends. */
+  /** SC12: the atoms whose row in `name_text` is to be written anew when the outermost transaction ends. */
   readonly #texts = new Set<Id>();
+  /** SR5: the atoms whose row in `atom_text` is to be written anew when the outermost transaction ends. */
+  readonly #bodyTexts = new Set<Id>();
   /** SC12: the list of folders kept out of the index of names as the store has it, and the text it was read from. */
   #listRead: { text: string | null; list: readonly string[] } = { text: null, list: [] };
   readonly #subtreeNames: Statement<{ id: string; path: string; name: string; urn: string | null }, [string, string, string]>;
@@ -379,10 +458,29 @@ export class Kernel {
     this.#nameKeyDrop = db.prepare(STATEMENTS.nameKeyDrop);
     this.#nameTextDrop = db.prepare(STATEMENTS.nameTextDrop);
     this.#nameRowDrop = db.prepare(STATEMENTS.nameRowDrop);
+    this.#nameDelPut = db.prepare(STATEMENTS.nameDelPut);
+    this.#nameDelDrop = db.prepare(STATEMENTS.nameDelDrop);
+    this.#atomTextPut = db.prepare(STATEMENTS.atomTextPut);
+    this.#atomTextDrop = db.prepare(STATEMENTS.atomTextDrop);
+    this.#atomTextRowPut = db.prepare(STATEMENTS.atomTextRowPut);
+    this.#atomTextRowOf = db.prepare(STATEMENTS.atomTextRowOf);
+    this.#atomTextRowDrop = db.prepare(STATEMENTS.atomTextRowDrop);
+    this.#bodyTextedBelow = db.prepare(STATEMENTS.bodyTextedBelow);
+    this.#bodyOf = db.prepare(STATEMENTS.bodyOf);
+    this.#typeChild = db.prepare(STATEMENTS.typeChild);
+    this.#typeChildren = db.prepare(STATEMENTS.typeChildren);
+    this.#typeSearchGet = db.prepare(STATEMENTS.typeSearchGet);
+    this.#typeSearchPut = db.prepare(STATEMENTS.typeSearchPut);
+    this.#typeSearchDrop = db.prepare(STATEMENTS.typeSearchDrop);
+    this.#typeSearchList = db.prepare(STATEMENTS.typeSearchList);
+    this.#sweepSlice = db.prepare(STATEMENTS.sweepSlice);
+    this.#sweepCheck = db.prepare(STATEMENTS.sweepCheck);
     this.#findEqual = db.prepare(STATEMENTS.findEqual);
     this.#findBegins = db.prepare(STATEMENTS.findBegins);
     this.#findWords = db.prepare(STATEMENTS.findWords);
     this.#findHolds = db.prepare(STATEMENTS.findHolds);
+    this.#findNear = db.prepare(STATEMENTS.findNear);
+    this.#findText = db.prepare(STATEMENTS.findText);
     this.#subtreeNames = db.prepare(STATEMENTS.subtreeNames);
     this.#textedBelow = db.prepare(STATEMENTS.textedBelow);
     this.#nameIndexNow = db.prepare(STATEMENTS.nameIndex);
@@ -511,6 +609,7 @@ export class Kernel {
       };
       this.#insert.run(row);
       if (this.#indexed(row.path, urn)) this.#index(id, row.name);
+      if (this.#touchesTypes(parent_id, row.type, urn)) this.#typesTouched = true;
       this.#changed("created", row, maker);
       return toAtom(row);
     });
@@ -602,10 +701,12 @@ export class Kernel {
         }
       }
 
-      // SC12: an atom that comes to name a folder kept out of the index of names, or stops naming
-      // one, takes what is below it out of the index or into it, as a remove would take it out.
-      const listedNow = urn !== null && this.#unindexed.includes(urn);
-      const listedBefore = row.urn !== null && this.#unindexed.includes(row.urn);
+      // SC12, SR12: read the store's live secret-folder list (`#listed()`), and unindex the
+      // subtree *before* `#write.run` overwrites `name` so simultaneous rename + secret-URN toggle
+      // drops the old `row.name` keys without leaving orphans in `name_key` or `name_del`.
+      const listed = this.#listed();
+      const listedNow = urn !== null && listed.includes(urn);
+      const listedBefore = row.urn !== null && listed.includes(row.urn);
       const wasIndexed = this.#indexed(row.path, row.urn);
       const updated: Row = {
         ...row,
@@ -619,17 +720,22 @@ export class Kernel {
         updated_at: later(row.updated_at),
         updated_by: maker ?? row.updated_by,
       };
-      this.#write.run(updated.name, updated.type, updated.system, updated.doc, config, urn, updated.revision, updated.updated_at, updated.updated_by, id);
-      const isIndexed = this.#indexed(row.path, urn);
       const renamed = updated.name !== row.name;
       if (listedNow !== listedBefore) {
         const { lower: under, upper: over } = below(row.path);
         this.#unindexBelow(row.path, under, over);
+        this.#write.run(updated.name, updated.type, updated.system, updated.doc, config, urn, updated.revision, updated.updated_at, updated.updated_by, id);
         for (const atom of this.#subtreeNames.iterate(row.path, under, over)) if (this.#indexed(atom.path, atom.urn)) this.#index(atom.id, atom.name);
       } else {
-        if (wasIndexed && (!isIndexed || renamed)) this.#unindex(id, row.name);
-        if (isIndexed && (!wasIndexed || renamed)) this.#index(id, updated.name);
+        this.#write.run(updated.name, updated.type, updated.system, updated.doc, config, urn, updated.revision, updated.updated_at, updated.updated_by, id);
+        const isIndexed = this.#indexed(row.path, urn);
+        if (wasIndexed && (!isIndexed || renamed)) this.#unindexName(id, row.name);
+        if (isIndexed && (!wasIndexed || renamed)) this.#indexName(id, updated.name);
+        // SR5: every revision-bumping write on an indexed (or formerly indexed) atom keeps `atom_text`
+        // current so a concurrent sweep batch that skips this atom by `revision` never leaves stale text.
+        if (wasIndexed || isIndexed) this.#touchBodyText(id);
       }
+      if (this.#touchesTypes(row.parent_id, row.type, row.urn) || this.#touchesTypes(row.parent_id, updated.type, urn)) this.#typesTouched = true;
       // C2: what it was, where its name or its type is another now.
       const was = updated.name !== row.name || updated.type !== row.type ? { name: row.name, type: row.type } : undefined;
       this.#changed("updated", updated, maker, { was });
@@ -675,6 +781,11 @@ export class Kernel {
       const updated_at = later(row.updated_at);
       const updated_by = maker ?? row.updated_by;
       this.#reparent.run(to, revision, updated_at, updated_by, id);
+      // SR5: `move` increments `revision` on the moved atom; if a sweep skips it by revision, keep `atom_text` current.
+      if (this.#indexed(path, row.urn) && (this.#atomTextRowOf.get(id) !== null || this.#searchPathsOf(row.type).length > 0)) {
+        this.#touchBodyText(id);
+      }
+      if (this.#touchesTypes(row.parent_id, row.type, row.urn) || this.#touchesTypes(to, row.type, row.urn)) this.#typesTouched = true;
       const moved: Row = { ...row, parent_id: to, path, revision, updated_at, updated_by };
       this.#changed("moved", moved, maker, { from: { parent_id: row.parent_id, path: row.path } });
       return toAtom(moved);
@@ -701,6 +812,10 @@ export class Kernel {
         }
       }
 
+      const typesFolder = this.#placeByUrn.get("types");
+      if (this.#touchesTypes(row.parent_id, row.type, row.urn) || (typesFolder !== null && isAtOrUnder(typesFolder.path, row.path))) {
+        this.#typesTouched = true;
+      }
       this.#unindexBelow(row.path, lower, upper);
       this.#delete.run(row.path, lower, upper);
       // C2, C4: one change for all that went. Its time is the clock's, and after the atom's last, as any change's is (R10).
@@ -919,43 +1034,192 @@ export class Kernel {
     };
   }
 
+  /** SR5: registers a callback invoked after an outermost write transaction that touched a type commits. */
+  onTypeChange(listener: () => void): () => void {
+    this.#onTypeChange.add(listener);
+    return () => {
+      this.#onTypeChange.delete(listener);
+    };
+  }
+
+  /** SR4, SR5: the effective `search: true` paths of `typeName` and what it extends, as the store has them now. */
+  searchPathsOf(typeName: string): SearchPath[] {
+    return this.#reading(() => this.#searchPathsOf(text(typeName, "type")));
+  }
+
+  /** SR5: type names whose current search-path fingerprint differs from `type_search`, in name order. */
+  sweepPending(): string[] {
+    return this.#reading(() => this.#pendingSweepTypes().map(entry => entry.type));
+  }
+
   /**
-   * SC8 to SC11. The atoms whose names `text` finds, best first, on which the user holds the
-   * permission and on every atom above them, and of which `also` holds where it is given (what
-   * a token may get, A33), each asked as the permission is, before anything is counted; at most `limit` (1 to 50, 20 when not said), and
-   * whether there may be more. At most FIND_READS names are read, best first by tier; an atom
-   * that may not be seen is left out as one that is not there. `from` (SC10, UX9): the user's
-   * own directory, found by the server from the user, never from a request: for an atom in it,
-   * the atoms above it are not asked, by the user nor by `also`.
+   * SR5: runs one bounded sweep batch (<= 1,000 atoms, <= 4 MiB of text, <= 64 MiB of docs read
+   * before the write transaction begins, oldest first). Skips atoms whose revision changed, that
+   * were removed, retyped, or moved below a secret folder between read and write. Updates
+   * `type_search` with the fingerprint the text was read with once the type's end is reached.
    */
-  findAs(user_id: Id, permission: string, sought: string, limit?: number, also?: (place: Place) => boolean, from?: Id): Found {
+  sweepBatch(options?: { beforeWrite?: () => void }): { type: string | null; swept: number; more: boolean } {
+    // Phase 1: read candidate batch and prepare folded/stripped text outside any write lock.
+    const plan = this.#reading(() => {
+      const pending = this.#pendingSweepTypes();
+      if (pending.length === 0) {
+        this.#sweepCursor = null;
+        return null;
+      }
+      // Continue the type we already have a cursor for if it is still pending with the same fingerprint.
+      const chosen =
+        this.#sweepCursor !== null
+          ? pending.find(entry => entry.type === this.#sweepCursor!.type && entry.fingerprint === this.#sweepCursor!.fingerprint) ?? pending[0]!
+          : pending[0]!;
+      if (this.#sweepCursor === null || this.#sweepCursor.type !== chosen.type || this.#sweepCursor.fingerprint !== chosen.fingerprint) {
+        this.#sweepCursor = { type: chosen.type, fingerprint: chosen.fingerprint, updated_at: "", id: "" };
+      }
+
+      const prepared: { id: string; revision: number; folded: string }[] = [];
+      let scanned = 0;
+      let docBytes = 0;
+      let textBytes = 0;
+      let lastAt = this.#sweepCursor.updated_at;
+      let lastId = this.#sweepCursor.id;
+      let reachedEnd = true;
+
+      // Stream rows with `.iterate()` so SQLite stops as soon as 1,000 atoms, 64 MiB of docs, or 4 MiB of text is reached.
+      for (const row of this.#sweepSlice.iterate(chosen.type, this.#sweepCursor.updated_at, this.#sweepCursor.id, SWEEP_ATOMS_LIMIT + 1)) {
+        if (scanned >= SWEEP_ATOMS_LIMIT) {
+          reachedEnd = false;
+          break;
+        }
+        const docSize = Buffer.byteLength(row.doc, "utf8");
+        if (scanned > 0 && docBytes + docSize > SWEEP_DOC_BYTES) {
+          reachedEnd = false;
+          break;
+        }
+        const indexedNow = this.#indexed(row.path, row.urn);
+        if (!indexedNow) {
+          // SR12: never queue secret-folder rows into `prepared` (if the folder is un-secreted before Phase 2,
+          // `update()` indexes its real text without bumping revision, and Phase 2 must not overwrite it with empty text).
+          docBytes += docSize;
+          scanned++;
+          lastAt = row.updated_at;
+          lastId = row.id;
+          continue;
+        }
+        const folded = chosen.paths.length > 0 ? strip(extractText(JSON.parse(row.doc) as JsonObject, chosen.paths)) : "";
+        const textSize = Buffer.byteLength(folded, "utf8");
+        if (scanned > 0 && textBytes + textSize > SWEEP_TEXT_BYTES) {
+          reachedEnd = false;
+          break;
+        }
+        docBytes += docSize;
+        textBytes += textSize;
+        scanned++;
+        prepared.push({ id: row.id, revision: row.revision, folded });
+        lastAt = row.updated_at;
+        lastId = row.id;
+      }
+
+      return {
+        type: chosen.type,
+        fingerprint: chosen.fingerprint,
+        prepared,
+        lastAt,
+        lastId,
+        reachedEnd,
+        otherPending: pending.length > 1,
+      };
+    });
+
+    if (plan === null) return { type: null, swept: 0, more: false };
+    options?.beforeWrite?.();
+
+    // Phase 2: short immediate write transaction applying only unchanged, still-indexed atoms.
+    let swept = 0;
+    this.#writing(() => {
+      for (const item of plan.prepared) {
+        const now = this.#sweepCheck.get(item.id);
+        if (!now || now.revision !== item.revision || now.type !== plan.type || !this.#indexed(now.path, now.urn)) continue;
+        const existing = this.#atomTextRowOf.get(item.id);
+        if (existing) {
+          this.#atomTextDrop.run(existing.row);
+          this.#atomTextRowDrop.run(item.id);
+        }
+        if (item.folded.length > 0) {
+          const put = this.#atomTextPut.run(item.folded) as { lastInsertRowid: number | bigint };
+          this.#atomTextRowPut.run(item.id, Number(put.lastInsertRowid));
+        }
+        swept++;
+      }
+      if (plan.reachedEnd) {
+        // Record the exact fingerprint the swept text was read with: if the type changed again
+        // while this sweep ran, the stored fingerprint will differ from the new one and trigger another sweep.
+        if (plan.fingerprint === "") this.#typeSearchDrop.run(plan.type);
+        else this.#typeSearchPut.run(plan.type, plan.fingerprint);
+      }
+    });
+
+    // Advance/clear cursor only after Phase 2's transaction has committed cleanly.
+    this.#sweepCursor = plan.reachedEnd ? null : { type: plan.type, fingerprint: plan.fingerprint, updated_at: plan.lastAt, id: plan.lastId };
+
+    const more = !plan.reachedEnd || plan.otherPending || this.sweepPending().length > 0;
+    return { type: plan.type, swept, more };
+  }
+
+  /** SR5: sweeps all pending types in bounded transactions, yielding between each so other requests run. */
+  async sweep(): Promise<number> {
+    let total = 0;
+    for (;;) {
+      if (this.#closed) return total;
+      const step = this.sweepBatch();
+      total += step.swept;
+      if (!step.more) return total;
+      await Bun.sleep(0);
+    }
+  }
+
+  /**
+   * SC8 to SC11, SR1 to SR3, SR6, SR7, SR11, SR12. Finds atoms by name and/or text, best first,
+   * on which the user holds the permission and on every atom above them, and of which `also` holds
+   * where given (A33), each asked before anything is counted; at most `limit` (1 to 50, 20 when
+   * not said), and whether there may be more. At most FIND_READS index rows are read across all
+   * tiers together. `from` (SC10, UX9, SR3): the user's own directory, found by the server from
+   * who asks, never from a request. `within` (SR6): `"names"`, `"text"`, or `"all"` (default).
+   */
+  findAs(
+    user_id: Id,
+    permission: string,
+    sought: string,
+    limit?: number,
+    also?: (place: Place) => boolean,
+    from?: Id,
+    within: SearchIn = "all",
+  ): Found {
     return this.#reading(() => {
       const user = text(user_id, "user_id");
       if (typeof sought !== "string") throw new AtomError("input.invalid", "text: what is looked for");
+      if (within !== "names" && within !== "text" && within !== "all") throw new AtomError("input.invalid", "in: names, text or all");
       const said = sought.trim();
       const length = [...said].length;
       if (length < 1 || length > FIND_TEXT_MOST) throw new AtomError("input.invalid", `text: 1 to ${FIND_TEXT_MOST} characters`);
       // A control character is in no name a person types, and SQLite's full-text query ends at a NUL.
       if (/[\u0000-\u001f\u007f]/.test(said)) throw new AtomError("input.invalid", "text: no control characters");
+      const strippedQ = strip(said);
+      const qWords = wordsOf(strippedQ);
+      // SR7: more than eight words is refused, with `in: "names"` too.
+      if (qWords.length > SEARCH_WORDS_MAX) throw new AtomError("input.invalid", `text: at most ${SEARCH_WORDS_MAX} words`);
       const most = whole(limit, FIND_LIMIT, 1, FIND_LIMIT_MOST, "limit");
       const own = from === undefined ? undefined : text(from, "from");
       const ask = this.#asker(permission);
       const who = this.#who();
       if (!who) return { atoms: [], more: false };
+      // Lone UTF-16 surrogates match no valid UTF-8 atom name or text; avoid SQLite U+FFFD substitution.
+      if (!said.isWellFormed()) return { atoms: [], more: false };
 
-      // Inside a transaction, what it wrote is in the full-text table before it is read. The
+      // Inside a transaction, what it wrote is in the full-text tables before they are read. The
       // marks stay: a part that is undone takes these rows with it, and they are written again at the end.
-      if (this.#texts.size > 0 && this.#db.inTransaction && this.#writings > 0) this.#writeTexts(false);
-      const q = fold(said);
-      const end = q + "\u{10FFFF}";
-      // The phrase as one, its quotes doubled: nothing of it is an operator of the index.
-      const phrase = `"${q.replaceAll('"', '""')}"`;
-      const tiers: ((left: number) => { id: string }[])[] = [
-        left => this.#findEqual.all(q, left),
-        left => this.#findBegins.all(q, end, left),
-        left => this.#findWords.all(q, end, left),
-      ];
-      if (length >= 3) tiers.push(left => this.#findHolds.all(phrase, left));
+      if (this.#db.inTransaction && this.#writings > 0) {
+        if (this.#texts.size > 0) this.#writeTexts(false);
+        if (this.#bodyTexts.size > 0) this.#writeBodyTexts(false);
+      }
 
       const may = new Map<Id, boolean>();
       const visible = (place: Place): boolean => {
@@ -972,7 +1236,13 @@ export class Kernel {
             const at = id === place.id ? place : this.#place.get(id);
             const list = at ? this.#governing(who, at.path) : null;
             const permission_id = at ? ask(at) : null;
-            answer = at !== null && at !== undefined && list !== null && permission_id !== null && this.#holds(who, list, user, permission_id) === true && (also === undefined || also(at));
+            answer =
+              at !== null &&
+              at !== undefined &&
+              list !== null &&
+              permission_id !== null &&
+              this.#holds(who, list, user, permission_id) === true &&
+              (also === undefined || also(at));
             may.set(id, answer);
           }
           if (!answer) {
@@ -984,32 +1254,137 @@ export class Kernel {
         return holds;
       };
 
-      const found: (Place & { updated_at: string })[] = [];
+      const isOwn = (place: Place): boolean => own !== undefined && place.path.split(SEPARATOR).includes(own);
+      const compareNameTier = (a: Place & { updated_at: string }, b: Place & { updated_at: string }) =>
+        (isOwn(a) ? 0 : 1) - (isOwn(b) ? 0 : 1) ||
+        [...a.name].length - [...b.name].length ||
+        (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0) ||
+        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+      const compareTextTier = (a: Place & { updated_at: string }, b: Place & { updated_at: string }) =>
+        (isOwn(a) ? 0 : 1) - (isOwn(b) ? 0 : 1) ||
+        (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0) ||
+        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+      const accented = hasAccents(said);
+      const qComp = accented ? fold(said) : strippedQ;
+      const qCompLen = [...qComp].length;
+
+      type Hit = { place: Place & { updated_at: string }; found: FoundHow; matched: MatchRange[] };
+      const found: Hit[] = [];
       const taken = new Set<Id>();
       let left = FIND_READS;
       let stopped = false;
-      for (const tier of tiers) {
-        // One more than is left: whether this tier goes on past what may be read.
-        const read = tier(left + 1);
-        if (read.length > left) {
-          stopped = true;
-          read.length = left;
+
+      // 1. SC9 + SR1 + SR3: name tiers (unless `in === "text"`).
+      if (within !== "text") {
+        const wWhole = accented ? 0 : 2;
+        const wWord = accented ? 1 : 3;
+        const end = qComp + "\u{10FFFF}";
+        const col = accented ? "name" : "plain";
+        const phrase = `${col} : "${qComp.replaceAll('"', '""')}"`;
+        const tiers: { kind: "equal" | "begins" | "word" | "holds"; read: (n: number) => { id: string }[] }[] = [
+          { kind: "equal", read: n => this.#findEqual.all(wWhole, qComp, n) },
+          { kind: "begins", read: n => this.#findBegins.all(wWhole, qComp, end, n) },
+          { kind: "word", read: n => this.#findWords.all(wWord, qComp, end, n) },
+        ];
+        if (qCompLen >= 3) tiers.push({ kind: "holds", read: n => this.#findHolds.all(phrase, n) });
+
+        for (const tier of tiers) {
+          if (left <= 0) {
+            stopped = true;
+            break;
+          }
+          const read = tier.read(left + 1);
+          if (read.length > left) {
+            stopped = true;
+            read.length = left;
+          }
+          left -= read.length;
+          const these: (Place & { updated_at: string })[] = [];
+          for (const { id } of read) {
+            if (taken.has(id)) continue;
+            taken.add(id);
+            const row = this.#seen.get(id);
+            if (row && visible(row)) these.push(row);
+          }
+          these.sort(compareNameTier);
+          for (const row of these) {
+            found.push({ place: row, found: "name", matched: matchInName(row.name, qComp, !accented, tier.kind) });
+          }
+          if (found.length > most || stopped) break;
         }
-        left -= read.length;
-        const these: (Place & { updated_at: string })[] = [];
-        for (const { id } of read) {
-          if (taken.has(id)) continue;
-          taken.add(id);
-          // What is looked at has no doc: only the atoms answered are read whole.
-          const row = this.#seen.get(id);
-          if (row && visible(row)) these.push(row);
-        }
-        // SC9: within a tier, the shorter name, then the one changed last, then by id.
-        these.sort((a, b) => [...a.name].length - [...b.name].length || (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0) || (a.id < b.id ? -1 : 1));
-        found.push(...these);
-        if (found.length > most || stopped) break;
       }
-      const atoms = found.slice(0, most).map(place => toAtom(this.#get.get(place.id)!));
+
+      // 2. SR7 + SR3: text word index (unless `in === "names"`), newest written first.
+      if (within !== "names" && qWords.length > 0 && found.length <= most && !stopped) {
+        if (left <= 0) {
+          stopped = true;
+        } else {
+          const query = ftsQueryOfWords(qWords);
+          const read = this.#findText.all(query, left + 1);
+          if (read.length > left) {
+            stopped = true;
+            read.length = left;
+          }
+          left -= read.length;
+          const these: (Place & { updated_at: string })[] = [];
+          for (const { id } of read) {
+            if (taken.has(id)) continue;
+            taken.add(id);
+            const row = this.#seen.get(id);
+            if (row && visible(row)) these.push(row);
+          }
+          these.sort(compareTextTier);
+          for (const row of these) {
+            found.push({ place: row, found: "text", matched: [] });
+          }
+        }
+      }
+
+      // 3. SR2 + SR3: near tier (one typo on a single word of 4..24 chars), after name and text.
+      if (
+        within !== "text" &&
+        found.length <= most &&
+        !stopped &&
+        qCompLen >= NEAR_QUERY_MIN &&
+        qCompLen <= NEAR_QUERY_MAX &&
+        ![...qComp].some(ch => WORD_BREAKS.has(ch))
+      ) {
+        const qNearChars = [...strippedQ];
+        if (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX) {
+          if (left <= 0) {
+            stopped = true;
+          } else {
+            const keys = delKeysOfWord(strippedQ);
+            const read = this.#findNear.all(JSON.stringify(keys), left + 1);
+            if (read.length > left) {
+              stopped = true;
+              read.length = left;
+            }
+            left -= read.length;
+            const these: { place: Place & { updated_at: string }; matched: MatchRange[] }[] = [];
+            for (const { id } of read) {
+              if (taken.has(id)) continue;
+              taken.add(id);
+              const row = this.#seen.get(id);
+              if (!row) continue;
+              const matched = matchNearInName(row.name, qNearChars);
+              if (matched.length === 0) continue;
+              if (visible(row)) these.push({ place: row, matched });
+            }
+            these.sort((a, b) => compareNameTier(a.place, b.place));
+            for (const hit of these) {
+              found.push({ place: hit.place, found: "near", matched: hit.matched });
+            }
+          }
+        }
+      }
+
+      const atoms: FoundAtom[] = found.slice(0, most).map(hit => ({
+        ...toAtom(this.#get.get(hit.place.id)!),
+        found: hit.found,
+        matched: hit.matched,
+      }));
       return { atoms, more: found.length > most || stopped };
     });
   }
@@ -1166,6 +1541,7 @@ export class Kernel {
     if (this.#db.inTransaction) throw new AtomError("input.invalid", "close: not inside a transaction");
     this.#closed = true;
     this.#onCommit.clear();
+    this.#onTypeChange.clear();
     this.#db.close(true);
   }
 
@@ -1200,9 +1576,16 @@ export class Kernel {
       if (this.#readings > 0) throw new AtomError("input.invalid", "a write inside a reading");
       const inside = this.#db.inTransaction;
       const savedLen = inside ? this.#committedPaths.length : 0;
-      if (!inside) this.#committedPaths = [];
+      const savedTypesTouched = inside ? this.#typesTouched : false;
+      const savedTexts = inside ? new Set(this.#texts) : null;
+      const savedBodyTexts = inside ? new Set(this.#bodyTexts) : null;
+      if (!inside) {
+        this.#committedPaths = [];
+        this.#typesTouched = false;
+      }
       this.#writings++;
       let committed: string[] | null = null;
+      let typesChanged = false;
       try {
         let prevTimeout: number | null = null;
         if (tryNow && !inside) {
@@ -1215,7 +1598,10 @@ export class Kernel {
           done = this.#inOne.immediate(() => {
             if (!inside) this.#current();
             const result = work();
-            if (!inside) this.#writeTexts();
+            if (!inside) {
+              this.#writeTexts();
+              this.#writeBodyTexts();
+            }
             return result;
           }) as T;
         } finally {
@@ -1229,21 +1615,42 @@ export class Kernel {
           }
         }
         if (!inside && this.#committedPaths.length > 0) committed = this.#committedPaths;
+        if (!inside && this.#typesTouched) typesChanged = true;
         return done;
       } catch (error) {
-        // Restore committed paths on savepoint/transaction rollback so undone writes never notify.
+        // Restore committed paths, type-change flag, and pending FTS5 sets on savepoint rollback so undone writes leave nothing behind.
         this.#committedPaths.length = savedLen;
+        this.#typesTouched = savedTypesTouched;
+        if (savedTexts !== null) {
+          this.#texts.clear();
+          for (const id of savedTexts) this.#texts.add(id);
+        }
+        if (savedBodyTexts !== null) {
+          this.#bodyTexts.clear();
+          for (const id of savedBodyTexts) this.#bodyTexts.add(id);
+        }
         throw error;
       } finally {
         this.#writings--;
         if (!inside) {
           this.#texts.clear();
+          this.#bodyTexts.clear();
           this.#committedPaths = [];
+          this.#typesTouched = false;
         }
         if (committed !== null && this.#onCommit.size > 0) {
           for (const listener of this.#onCommit) {
             try {
               listener(committed);
+            } catch {
+              // Post-commit listeners must never turn a committed write into a failure.
+            }
+          }
+        }
+        if (typesChanged && this.#onTypeChange.size > 0) {
+          for (const listener of this.#onTypeChange) {
+            try {
+              listener();
             } catch {
               // Post-commit listeners must never turn a committed write into a failure.
             }
@@ -1372,43 +1779,62 @@ export class Kernel {
     return true;
   }
 
-  /** SC9: the keys of a name: folded whole (word 0), and folded from each start of a word in it (word 1). */
+  /** SC9, SR1: keys of a name: folded (word 0, 1) and accent-stripped (word 2, 3). */
   #keysOf(name: string): [number, string][] {
-    const key = fold(name);
-    const keys: [number, string][] = [[0, key]];
-    const chars = [...key];
-    for (let i = 1; i < chars.length; i++) {
-      if (WORD_BREAKS.has(chars[i - 1]!) && !WORD_BREAKS.has(chars[i]!)) keys.push([1, chars.slice(i).join("")]);
-    }
+    const add = (base: number, key: string, out: [number, string][]) => {
+      out.push([base, key]);
+      const chars = [...key];
+      for (let i = 1; i < chars.length; i++) {
+        if (WORD_BREAKS.has(chars[i - 1]!) && !WORD_BREAKS.has(chars[i]!)) out.push([base + 1, chars.slice(i).join("")]);
+      }
+    };
+    const keys: [number, string][] = [];
+    add(0, fold(name), keys);
+    add(2, strip(name), keys);
     return keys;
   }
 
-  /** SC12: the name of an atom into the index: its keys, and its row in the full-text table. */
-  #index(id: Id, name: string): void {
+  /** SC12, SR1, SR2: name keys, deletion keys, and `name_text` row of an atom into the index. */
+  #indexName(id: Id, name: string): void {
     for (const [word, key] of this.#keysOf(name)) this.#nameKeyPut.run(word, key, id);
+    for (const del of delKeysOfName(name)) this.#nameDelPut.run(del, id);
     // Its row in the full-text table is written when the outermost transaction ends: SQLite's
     // full-text table writes what it holds at every savepoint, which each operation is.
     this.#texts.add(id);
   }
 
-  /** SC12: the name of an atom out of the index. */
-  #unindex(id: Id, name: string): void {
+  /** SR5, SR7: marks an atom's body text dirty at the end of `#bodyTexts` to preserve last-written order within a transaction. */
+  #touchBodyText(id: Id): void {
+    this.#bodyTexts.delete(id);
+    this.#bodyTexts.add(id);
+  }
+
+  /** SC12, SR5: name and body text of an atom into the index. */
+  #index(id: Id, name: string): void {
+    this.#indexName(id, name);
+    this.#touchBodyText(id);
+  }
+
+  /** SC12, SR1, SR2: name keys, deletion keys, and `name_text` row of an atom out of the index. */
+  #unindexName(id: Id, name: string): void {
     for (const [word, key] of this.#keysOf(name)) this.#nameKeyDrop.run(word, key, id);
+    for (const del of delKeysOfName(name)) this.#nameDelDrop.run(del, id);
     this.#texts.add(id);
   }
 
-  /** SC12: the names of an atom and of everything below it out of the index, before they go. */
+  /** SC12, SR5: the names and body texts of an atom and everything below it out of the index, before they go. */
   #unindexBelow(path: string, lower: string, upper: string): void {
     for (const { id } of this.#textedBelow.iterate(path, lower, upper)) this.#texts.add(id);
-    for (const atom of this.#subtreeNames.iterate(path, lower, upper)) for (const [word, key] of this.#keysOf(atom.name)) this.#nameKeyDrop.run(word, key, atom.id);
+    for (const { id } of this.#bodyTextedBelow.iterate(path, lower, upper)) this.#bodyTexts.add(id);
+    for (const atom of this.#subtreeNames.iterate(path, lower, upper)) {
+      for (const [word, key] of this.#keysOf(atom.name)) this.#nameKeyDrop.run(word, key, atom.id);
+      for (const del of delKeysOfName(atom.name)) this.#nameDelDrop.run(del, atom.id);
+    }
   }
 
   /**
-   * SC12: the rows of the full-text table of the atoms marked, written as the store has them
-   * now, at the end of the outermost transaction: what was undone inside it is not written.
-   * This holds where every write is the kernel's own (`#writing`, `transaction`): a raw SQLite
-   * transaction around the kernel's operations, which nothing in Atom opens, would leave them
-   * for the next write.
+   * SC12: the rows of `name_text` of the atoms marked, written as the store has them now, at the
+   * end of the outermost transaction: what was undone inside it is not written.
    */
   #writeTexts(clear = true): void {
     for (const id of this.#texts) {
@@ -1419,8 +1845,8 @@ export class Kernel {
       }
       const atom = this.#nameOf.get(id);
       if (atom && this.#indexed(atom.path, atom.urn)) {
-        // Folded as the kernel folds (SC9): the full-text table finds by that folding, its own on top changing nothing.
-        const put = this.#nameTextPut.run(fold(atom.name)) as { lastInsertRowid: number | bigint };
+        // Folded (SC9) and accent-stripped (SR1).
+        const put = this.#nameTextPut.run(fold(atom.name), strip(atom.name)) as { lastInsertRowid: number | bigint };
         this.#nameRowPut.run(id, Number(put.lastInsertRowid));
       }
     }
@@ -1428,17 +1854,160 @@ export class Kernel {
   }
 
   /**
-   * SC12, SC13. The index of names as the store keeps it, for the folders it keeps out: built
-   * anew, holding the store, where it was never built (a store brought to format 4) or was
-   * built for other folders than those said now.
+   * SR5: the rows of `atom_text` of the atoms marked, written as the store has them now, at the
+   * end of the outermost transaction (savepoint-safe like `#writeTexts`).
+   */
+  #writeBodyTexts(clear = true): void {
+    if (this.#bodyTexts.size === 0) return;
+    const pathsByType = new Map<string, SearchPath[]>();
+    const pathsFor = (typeName: string): SearchPath[] => {
+      let cached = pathsByType.get(typeName);
+      if (cached === undefined) {
+        cached = this.#searchPathsOf(typeName);
+        pathsByType.set(typeName, cached);
+      }
+      return cached;
+    };
+    for (const id of this.#bodyTexts) {
+      const found = this.#atomTextRowOf.get(id);
+      if (found) {
+        this.#atomTextDrop.run(found.row);
+        this.#atomTextRowDrop.run(id);
+      }
+      const atom = this.#bodyOf.get(id);
+      if (atom && this.#indexed(atom.path, atom.urn)) {
+        const paths = pathsFor(atom.type);
+        if (paths.length > 0) {
+          const body = strip(extractText(JSON.parse(atom.doc) as JsonObject, paths));
+          if (body.length > 0) {
+            const put = this.#atomTextPut.run(body) as { lastInsertRowid: number | bigint };
+            this.#atomTextRowPut.run(id, Number(put.lastInsertRowid));
+          }
+        }
+      }
+    }
+    if (clear) this.#bodyTexts.clear();
+  }
+
+  /** SR5: whether an atom change could affect any type's search paths. */
+  #touchesTypes(parent_id: Id | null, type: string, urn: string | null): boolean {
+    if (urn === "types") return true;
+    if (type !== ATOM_TYPE || parent_id === null) return false;
+    const types = this.#placeByUrn.get("types");
+    return types !== null && parent_id === types.id;
+  }
+
+  /** SR4, SR5: effective `search: true` paths of `typeName` and its `extends` chain, in order. */
+  #searchPathsOf(typeName: string): SearchPath[] {
+    const types = this.#placeByUrn.get("types");
+    if (!types) return [];
+    const collected: SearchPath[] = [];
+    const seenPaths = new Set<string>();
+    const seenTypes = new Set<string>();
+    let currentName: string | null = typeName;
+    for (let depth = 0; currentName !== null && depth <= TYPE_CHAIN_MAX; depth++) {
+      if (seenTypes.has(currentName)) break;
+      seenTypes.add(currentName);
+      const row = this.#typeChild.get(types.id, currentName);
+      if (!row) break;
+      // SR4, SR5: Atom's own types (urn starting with `type/`) mark none and inherit none.
+      if (row.urn !== null && row.urn.startsWith("type/")) {
+        if (depth === 0) return [];
+        const doc = JSON.parse(row.doc) as JsonObject;
+        currentName = typeof doc.extends === "string" && doc.extends !== BASE_TYPE ? doc.extends : null;
+        continue;
+      }
+      const doc = JSON.parse(row.doc) as JsonObject;
+      for (const path of searchPathsFromDoc(doc)) {
+        if (!seenPaths.has(path.name)) {
+          seenPaths.add(path.name);
+          collected.push(path);
+        }
+      }
+      currentName = typeof doc.extends === "string" && doc.extends !== BASE_TYPE ? doc.extends : null;
+    }
+    return collected;
+  }
+
+  /** SR5: effective search paths of every type currently under `types`. */
+  #allTypeSearchPaths(): Map<string, SearchPath[]> {
+    const result = new Map<string, SearchPath[]>();
+    const types = this.#placeByUrn.get("types");
+    if (!types) return result;
+    const rawByName = new Map<string, { urn: string | null; doc: JsonObject }>();
+    let after = "";
+    for (;;) {
+      const batch = this.#typeChildren.all(types.id, after, PAGE_LIMIT);
+      if (batch.length === 0) break;
+      for (const row of batch) {
+        rawByName.set(row.name, { urn: row.urn, doc: JSON.parse(row.doc) as JsonObject });
+        after = row.name;
+      }
+      if (batch.length < PAGE_LIMIT) break;
+    }
+    for (const typeName of rawByName.keys()) {
+      const collected: SearchPath[] = [];
+      const seenPaths = new Set<string>();
+      const seenTypes = new Set<string>();
+      let currentName: string | null = typeName;
+      for (let depth = 0; currentName !== null && depth <= TYPE_CHAIN_MAX; depth++) {
+        if (seenTypes.has(currentName)) break;
+        seenTypes.add(currentName);
+        const entry = rawByName.get(currentName);
+        if (!entry) break;
+        if (entry.urn !== null && entry.urn.startsWith("type/")) {
+          if (depth === 0) break;
+          currentName = typeof entry.doc.extends === "string" && entry.doc.extends !== BASE_TYPE ? entry.doc.extends : null;
+          continue;
+        }
+        for (const path of searchPathsFromDoc(entry.doc)) {
+          if (!seenPaths.has(path.name)) {
+            seenPaths.add(path.name);
+            collected.push(path);
+          }
+        }
+        currentName = typeof entry.doc.extends === "string" && entry.doc.extends !== BASE_TYPE ? entry.doc.extends : null;
+      }
+      result.set(typeName, collected);
+    }
+    return result;
+  }
+
+  /** SR5: types whose current effective search-path fingerprint differs from `type_search`. */
+  #pendingSweepTypes(): { type: string; paths: SearchPath[]; fingerprint: string }[] {
+    const current = this.#allTypeSearchPaths();
+    const stored = new Map<string, string>();
+    let after = "";
+    for (;;) {
+      const batch = this.#typeSearchList.all(after, PAGE_LIMIT);
+      if (batch.length === 0) break;
+      for (const row of batch) {
+        stored.set(row.type, row.fingerprint);
+        after = row.type;
+      }
+      if (batch.length < PAGE_LIMIT) break;
+    }
+    const allNames = new Set<string>([...current.keys(), ...stored.keys()]);
+    const pending: { type: string; paths: SearchPath[]; fingerprint: string }[] = [];
+    for (const name of [...allNames].sort()) {
+      const paths = current.get(name) ?? [];
+      const fp = fingerprintOfPaths(paths);
+      const kept = stored.get(name) ?? "";
+      if (fp !== kept) pending.push({ type: name, paths, fingerprint: fp });
+    }
+    return pending;
+  }
+
+  /**
+   * SC12, SC13, SR10. The indexes of names and text as the store keeps them, for the folders kept
+   * out and the current folding/accent-stripping fingerprint: built anew, holding the store, where
+   * never built (an upgraded store) or built for other folders or another folding.
    */
   #settleNames(said: readonly string[] | undefined): void {
     const stored = (): NameIndex | null => {
       const row = this.#db.prepare<{ value: string }, []>(STATEMENTS.nameIndex).get();
       return row ? (JSON.parse(row.value) as NameIndex) : null;
     };
-    // The folders said, or the store's; and the folding of this Atom, which wrote and finds the keys.
-    // A list kept as a list, as an earlier build kept it, is the folders.
     const foldersOf = (now: NameIndex | string[] | null): string[] | undefined => (Array.isArray(now) ? now : now?.folders);
     const want = (now: NameIndex | null): NameIndex => ({ folders: said === undefined ? (foldersOf(now) ?? []) : [...new Set(said)].sort(), fold: FOLDING });
     const same = (a: NameIndex | null, b: NameIndex) => a !== null && JSON.stringify(a.folders) === JSON.stringify(b.folders) && a.fold === b.fold;
@@ -1453,13 +2022,39 @@ export class Kernel {
         if (same(now, next)) return;
         this.#db.prepare(STATEMENTS.setNameIndex).run(JSON.stringify(next));
         this.#db.run("delete from name_key");
-        // The whole table at once: a row at a time, a million take seconds.
+        this.#db.run("delete from name_del");
+        // The whole full-text tables at once: a row at a time, a million take seconds.
         this.#db.run("insert into name_text (name_text) values ('delete-all')");
         this.#db.run("delete from name_row");
-        for (const row of this.#db.query<{ id: string; path: string; name: string; urn: string | null }, []>("select id, path, name, urn from atom").iterate()) {
-          if (this.#indexed(row.path, row.urn)) this.#index(row.id, row.name);
+        this.#db.run("insert into atom_text (atom_text) values ('delete-all')");
+        this.#db.run("delete from atom_text_row");
+        this.#db.run("delete from type_search");
+
+        const pathsByType = this.#allTypeSearchPaths();
+        for (const [typeName, paths] of pathsByType) {
+          const fp = fingerprintOfPaths(paths);
+          if (fp !== "") this.#typeSearchPut.run(typeName, fp);
+        }
+
+        // SR5: build the word table in oldest-first order so the last written stays the last changed.
+        for (const row of this.#db
+          .query<{ id: string; path: string; name: string; type: string; doc: string; urn: string | null }, []>(
+            "select id, path, name, type, doc, urn from atom order by updated_at asc, id asc",
+          )
+          .iterate()) {
+          if (!this.#indexed(row.path, row.urn)) continue;
+          this.#indexName(row.id, row.name);
+          const paths = pathsByType.get(row.type);
+          if (paths && paths.length > 0) {
+            const body = strip(extractText(JSON.parse(row.doc) as JsonObject, paths));
+            if (body.length > 0) {
+              const put = this.#atomTextPut.run(body) as { lastInsertRowid: number | bigint };
+              this.#atomTextRowPut.run(row.id, Number(put.lastInsertRowid));
+            }
+          }
         }
         this.#writeTexts();
+        this.#bodyTexts.clear();
       })
       .immediate();
   }
@@ -1820,7 +2415,48 @@ export function asModel(kernel: Kernel): Model {
     namesOfChildren: async (parent_id, limit, after) => kernel.namesOfChildren(parent_id, limit, after),
     childrenAs: async (user_id, permission, parent_id, page, also) => kernel.childrenAs(user_id, permission, parent_id, page, also),
     subtreeAs: async (user_id, permission, id, page, also, closing) => kernel.subtreeAs(user_id, permission, id, page, also, closing),
-    findAs: async (user_id, permission, text, limit, from) => kernel.findAs(user_id, permission, text, limit, undefined, from),
+    findAs: async (user_id, permission, text, limit, from, within) => kernel.findAs(user_id, permission, text, limit, undefined, from, within),
     close: async () => kernel.close(),
   };
+}
+
+/** SR6: maps a name-tier match (`needle` in folded or stripped form) back to UTF-16 ranges in `name`. */
+function matchInName(name: string, needle: string, stripped: boolean, tier: "equal" | "begins" | "word" | "holds"): MatchRange[] {
+  if (tier === "equal") return name.length > 0 ? [[0, name.length]] : [];
+  const mapped = mapText(name, stripped);
+  if (tier === "begins") {
+    const r = mapRange(mapped, 0, needle.length);
+    return r === null ? [] : [r];
+  }
+  if (tier === "word") {
+    let prevBreak = false;
+    for (let i = 0; i < mapped.text.length; ) {
+      const cp = mapped.text.codePointAt(i)!;
+      const ch = String.fromCodePoint(cp);
+      const isBreak = WORD_BREAKS.has(ch);
+      if (i > 0 && prevBreak && !isBreak && mapped.text.startsWith(needle, i)) {
+        const r = mapRange(mapped, i, i + needle.length);
+        return r === null ? [] : [r];
+      }
+      prevBreak = isBreak;
+      i += cp > 0xffff ? 2 : 1;
+    }
+  }
+  const at = mapped.text.indexOf(needle);
+  if (at === -1) return [];
+  const r = mapRange(mapped, at, at + needle.length);
+  return r === null ? [] : [r];
+}
+
+/** SR2, SR6: verifies a candidate name has a word (3..25 chars) within 1 edit of `qNearChars`, returning its UTF-16 range in `name`. */
+function matchNearInName(name: string, qNearChars: readonly string[]): MatchRange[] {
+  const mapped = mapText(name, true);
+  for (const span of nameWordSpans(mapped.text)) {
+    if (span.chars.length < NEAR_WORD_MIN || span.chars.length > NEAR_WORD_MAX) continue;
+    if (isOneEdit(span.chars, qNearChars)) {
+      const r = mapRange(mapped, span.start, span.end);
+      return r === null ? [] : [r];
+    }
+  }
+  return [];
 }

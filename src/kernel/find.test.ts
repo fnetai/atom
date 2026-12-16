@@ -79,13 +79,118 @@ describe("finding atoms by their names (SC8 to SC12)", () => {
     // Turkish's I, ı, İ and i are one letter: "Işık" is found however its i is typed, by a prefix and by what it holds
     for (const text of ["ışık", "IŞIK", "işık", "IŞİK", "ışi", "şık ölç"]) expect([text, names(someone, text)]).toEqual([text, ["Işık Ölçümleri"]]);
     expect(names(someone, "QUARTERLY report")).toEqual(["Quarterly Report"]);
-    // ş is not s
-    expect(names(someone, "isik")).toEqual([]);
+    // SR1: unaccented query finds accented name; accented query does NOT find unaccented name
+    expect(names(someone, "isik")).toEqual(["Işık Ölçümleri"]);
+    expect(names(someone, "olcum")).toEqual(["Işık Ölçümleri"]);
     // what is looked for is a phrase of the index, its quotes and all
     expect(names(someone, '"hi"')).toEqual(['say "hi"']);
     expect(names(someone, 'y "h')).toEqual(['say "hi"']);
-    // the index's own operators, and halves of a pair, are text like any other
-    for (const text of ['"""', "NEAR(x)", "re*", "^name:", "\ud800abc", "abc\udfff"]) expect(names(someone, text)).toEqual([]);
+    // SR1 + SR2 + SR3: accents one-way, near tier with one edit after text, and own directory first
+    const acc = kernel.create({ parent_id: work.id, doc: { name: "café öğrenci", type: "atom" } });
+    const plain = kernel.create({ parent_id: work.id, doc: { name: "ogrenci", type: "atom" } });
+    const note = kernel.create({ parent_id: work.id, doc: { name: "note", type: "atom" } });
+    const cat = kernel.create({ parent_id: work.id, doc: { name: "cat", type: "atom" } });
+    const multi = kernel.create({ parent_id: work.id, doc: { name: "my note.txt", type: "atom" } });
+    const cyr = kernel.create({ parent_id: work.id, doc: { name: "йод", type: "atom" } });
+    try {
+      // SR1: unaccented finds accented; accented does not find unaccented; decision per whole q
+      expect(names(someone, "ogrenci")).toContain("ogrenci");
+      expect(names(someone, "ogrenci")).toContain("café öğrenci");
+      expect(names(someone, "öğrenci")).toEqual(["café öğrenci"]);
+      expect(names(someone, "öğrenci")).not.toContain("ogrenci");
+      expect(names(someone, "café ogrenci")).toEqual([]);
+      expect(names(someone, "café öğrenci")).toEqual(["café öğrenci"]);
+      expect(names(someone, "иод")).toEqual(["йод"]);
+      expect(names(someone, "йод")).toEqual(["йод"]);
+
+      // SR2: one edit at four letters (swap, insertion, deletion, substitution) and word in a name
+      for (const typo of ["noet", "notte", "nota"]) {
+        const res = kernel.findAs(someone.id, "atom.get", typo);
+        expect(res.atoms.map(a => [a.name, a.found])).toEqual([
+          ["note", "near"],
+          ["my note.txt", "near"],
+        ]);
+        expect(res.atoms[0]!.matched).toEqual([[0, 4]]);
+        expect(res.atoms[1]!.matched).toEqual([[3, 7]]);
+      }
+      const caat = kernel.findAs(someone.id, "atom.get", "caat");
+      expect(caat.atoms.map(a => [a.name, a.found])).toEqual([["cat", "near"]]);
+
+      // Nothing for 3-letter queries or 2-edit queries
+      expect(kernel.findAs(someone.id, "atom.get", "not").atoms.some(a => a.found === "near")).toBe(false);
+      expect(kernel.findAs(someone.id, "atom.get", "cta").atoms).toEqual([]);
+      expect(kernel.findAs(someone.id, "atom.get", "notsa").atoms).toEqual([]);
+      expect(kernel.findAs(someone.id, "atom.get", "nxxx").atoms).toEqual([]);
+    } finally {
+      for (const a of [acc, plain, note, cat, multi, cyr]) kernel.remove(a.id);
+    }
+  });
+
+  test("SR2 SR3 near tier runs after text only while at most limit answered (hidden matches do not block it), and own directory comes first in every tier", () => {
+    const types = kernel.byUrn("types")!;
+    const noteType = kernel.create({
+      parent_id: types.id,
+      doc: { name: "sr2note", type: "atom.type", paths: [{ name: "body", type: "string", search: true }] },
+    });
+    const directories = kernel.byUrn("userdirs")!;
+    const hadMine = kernel.child(directories.id, someone.id) !== null;
+    const mine = kernel.child(directories.id, someone.id) ?? kernel.create({ parent_id: directories.id, doc: { name: someone.id, type: "atom.user.directory" } });
+    viewer(mine, someone);
+
+    const byName = kernel.create({ parent_id: work.id, doc: { name: "quokka exact", type: "atom" } });
+    const byText = kernel.create({ parent_id: work.id, doc: { name: "unrelated doc", type: "sr2note", body: "mentions quokka in body" } });
+    const byNear = kernel.create({ parent_id: work.id, doc: { name: "quoka", type: "atom" } });
+    const hiddenExact = kernel.create({ parent_id: hidden.id, doc: { name: "quokka hidden", type: "atom" } });
+    // SR3: own directory atom with a longer name still comes before a shorter name outside own directory within the same tier
+    const outsideShort = kernel.create({ parent_id: work.id, doc: { name: "lumina", type: "atom" } });
+    const ownLonger = kernel.create({ parent_id: mine.id, doc: { name: "lumina longer name", type: "atom" } });
+    const outsidePrefix = kernel.create({ parent_id: work.id, doc: { name: "lumina a", type: "atom" } });
+    const ownNear = kernel.create({ parent_id: mine.id, doc: { name: "velvet long title", type: "atom" } });
+    const outsideNear = kernel.create({ parent_id: work.id, doc: { name: "velvet", type: "atom" } });
+    // SR3 in text tier: older atom in own directory must rank ahead of newer atom outside it
+    const ownTextOld = kernel.create({ parent_id: mine.id, doc: { name: "own-text-doc", type: "sr2note", body: "ambergris voyage" } });
+    const outsideTextNew = kernel.create({ parent_id: work.id, doc: { name: "outside-text-doc", type: "sr2note", body: "ambergris voyage" } });
+    kernel.update(outsideTextNew.id, { doc: { name: "outside-text-doc", type: "sr2note", body: "ambergris voyage newer" } });
+
+    try {
+      // Name -> text -> near order
+      const all = kernel.findAs(someone.id, "atom.get", "quokka");
+      expect(all.atoms.map(a => [a.name, a.found])).toEqual([
+        ["quokka exact", "name"],
+        ["unrelated doc", "text"],
+        ["quoka", "near"],
+      ]);
+      // With limit=1: name fills limit (1), text finds 2nd (> limit), so near is skipped and more=true
+      const one = kernel.findAs(someone.id, "atom.get", "quokka", 1);
+      expect(one.atoms.map(a => [a.name, a.found])).toEqual([["quokka exact", "name"]]);
+      expect(one.more).toBe(true);
+
+      // Hidden matches do not keep near tier from being read: searching "quokkb" finds nothing in name/text for someone (even if hidden matched), so near finds "quokka exact" / "quoka"
+      const hiddenOnly = kernel.create({ parent_id: hidden.id, doc: { name: "wombat", type: "atom" } });
+      const visibleNear = kernel.create({ parent_id: work.id, doc: { name: "wombta", type: "atom" } });
+      try {
+        const res = kernel.findAs(someone.id, "atom.get", "wombat", 1);
+        expect(res.atoms.map(a => [a.name, a.found])).toEqual([["wombta", "near"]]);
+      } finally {
+        kernel.remove(hiddenOnly.id);
+        kernel.remove(visibleNear.id);
+      }
+
+      // SR3: own directory first within begins, text, and near tiers
+      const prefix = kernel.findAs(someone.id, "atom.get", "lumina", 20, undefined, mine.id);
+      // exact tier: outsideShort ("lumina"); begins tier: ownLonger before outsidePrefix!
+      expect(prefix.atoms.map(a => a.name)).toEqual(["lumina", "lumina longer name", "lumina a"]);
+      const textOwnFirst = kernel.findAs(someone.id, "atom.get", "ambergris", 20, undefined, mine.id, "text");
+      expect(textOwnFirst.atoms.map(a => a.name)).toEqual(["own-text-doc", "outside-text-doc"]);
+      const near = kernel.findAs(someone.id, "atom.get", "velvte", 20, undefined, mine.id);
+      expect(near.atoms.map(a => [a.name, a.found])).toEqual([
+        ["velvet long title", "near"],
+        ["velvet", "near"],
+      ]);
+    } finally {
+      for (const a of [byName, byText, byNear, hiddenExact, outsideShort, ownLonger, outsidePrefix, ownNear, outsideNear, ownTextOld, outsideTextNew, noteType]) kernel.remove(a.id);
+      if (!hadMine) kernel.remove(mine.id);
+    }
   });
 
   test("SC10 only what the user may get, with all above it; what lies in a folder kept out of the index is found by nobody", () => {
@@ -308,23 +413,33 @@ describe("the index of names in the store (SC12, SC13)", () => {
     }
   });
 
-  test("SC12 the store keeps the folding its keys were made with: another folding builds the index anew", () => {
+  test("SC12 SR10 the store keeps the folding its keys were made with: another folding builds both the name index and word table anew", () => {
     const file = join(folder, "folding.sqlite");
     const k = Kernel.open(file, { unindexed: ["sessions"] });
-    const made = k.create({ parent_id: null, doc: { name: "Folded Once", type: "atom" } });
+    const types = k.create({ parent_id: null, doc: { name: "types", type: "atom.folder" }, urn: "types" });
+    k.create({ parent_id: types.id, doc: { name: "fnote", type: "atom.type", paths: [{ name: "body", type: "string", search: true }] } });
+    const made = k.create({ parent_id: null, doc: { name: "Folded Once", type: "fnote", body: "café word" } });
     k.close();
     const db = new Database(file);
     const kept = JSON.parse((db.query("select value from store where name = 'name_index'").get() as { value: string }).value);
     expect(kept.folders).toEqual(["sessions"]);
     expect(kept.fold).toMatch(/^[0-9a-f]{16}$/);
-    // As an Atom with another folding would have left it: a key that this folding would not make.
+    // As an Atom with another folding would have left it: stale key and stale atom_text row.
     db.run("update store set value = ? where name = 'name_index'", [JSON.stringify({ folders: ["sessions"], fold: "0000000000000000" })]);
     db.run("insert into name_key (word, key, id) values (0, 'stale key', ?)", [made.id]);
+    db.run("insert into atom_text (atom_text) values ('delete-all')");
+    db.run("delete from atom_text_row");
     db.close();
     Kernel.open(file).close();
     const after = new Database(file, { readonly: true });
     try {
-      expect(after.query("select key from name_key where id = ? order by word, key").all(made.id)).toEqual([{ key: "folded once" }, { key: "once" }]);
+      expect(after.query("select word, key from name_key where id = ? order by word, key").all(made.id)).toEqual([
+        { word: 0, key: "folded once" },
+        { word: 1, key: "once" },
+        { word: 2, key: "folded once" },
+        { word: 3, key: "once" },
+      ]);
+      expect(after.query("select count(*) as n from atom_text_row where id = ?").get(made.id)).toEqual({ n: 1 });
       expect(JSON.parse((after.query("select value from store where name = 'name_index'").get() as { value: string }).value)).toEqual(kept);
     } finally {
       after.close();

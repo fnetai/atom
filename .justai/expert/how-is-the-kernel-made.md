@@ -179,30 +179,23 @@ of the newest (`first`, `last`), each a search in the key. `changes` is one of t
 `kernel.transaction` (`input.invalid`): there it would give numbers that are not there when
 the transaction is undone.
 
-`name_key`, `name_text` and `name_row` are the index of names (SC12 in
-`contract/the-shell-screens.md`), since format 4 (format 5 made its full-text table keep no copy of the names). `name_key` is one tree, without rowid,
-keyed by `(word, key, id)`: each name folded whole (`word` 0) and folded from each start of
-a word in it (`word` 1), as `fold.ts` folds it: composed (NFC), then the way SQLite's full-text
-index folds, with Turkish's I, ı, İ and i as one; `name_text` is given the name folded so;
-`findAs` reads a prefix of a key from it, tier by tier, in the key's order. A row is found
-again from the name it was made of, so it needs no index by id. `name_text` is SQLite's
-full-text table (FTS5, tokenizer `trigram`, no content of its own, `contentless_delete`), for a
-name that holds three characters or more anywhere; `name_row` gives the row of an atom's name
-there, and the atom of a row (`atom_ix_name_row`).
-The kernel writes `name_key` in the operation that writes the name, and marks the atom; at
-the end of the outermost transaction it writes the marked atoms' rows of `name_text` as the
-store has them then (SQLite's full-text table writes what it holds at every savepoint, which
+`name_key`, `name_del`, `name_text`, `name_row`, `atom_text`, `atom_text_row`, and `type_search` are the search tables (SC12 in
+`contract/the-shell-screens.md`, SR1 to SR10 in `contract/the-search.md`), introduced in format 4 (format 5 made `name_text` contentless) and extended to format 8. `name_key` is one tree, without rowid,
+keyed by `(word, key, id)`: each name folded whole (`word` 0), folded from each word start (`word` 1), accent-stripped whole (`word` 2), and accent-stripped from each word start (`word` 3), as `fold.ts` folds and strips it: composed (NFC), then SQLite's simple case folding with Turkish's I, ı, İ and i as one, plus Latin/Greek/Cyrillic accent stripping for `word` 2/3 (SR1). `name_del` (`(key, id)`, without rowid) holds one-deletion keys of each name's accent-stripped words of 4+ code points for exact one-edit near matching (SR2). `name_text` is SQLite's FTS5 table (`trigram`, columns `name` and `plain`, no content of its own, `contentless_delete=1`), for names holding three characters or more anywhere; `name_row` maps atom ids to `name_text` rowids (`atom_ix_name_row`). `atom_text` is SQLite's FTS5 word table (`unicode61 remove_diacritics 0 categories 'L* N* Co M*'`, `prefix='3'`, `content=''`, `contentless_delete=1`), holding the joined, accent-stripped text of each atom's type's `search: true` paths as extracted by `src/kernel/text.ts` (capped at 64 KiB, SR4, SR5); `atom_text_row` maps atom ids to `atom_text` rowids (`atom_ix_text_row`), and `type_search` tracks each type's search-path fingerprint so type edits trigger background re-indexing (`src/server/search/sweep.ts`, SR5).
+The kernel writes `name_key` and `name_del` in the operation that writes the name, and marks the atom; at
+the end of the outermost transaction it writes the marked atoms' rows of `name_text` and `atom_text` as the
+store has them then (SQLite's full-text tables write what they hold at every savepoint, which
 each operation is). The folders whose atoms are kept out are the server's secret folders,
-by their urns, read from `store` (`name_index`) at each write; `name_index` also keeps a fingerprint of the folding the keys were made with (`FOLDING`), and an Atom whose folding is another builds the index anew. A move writes nothing to it.
+by their urns, read from `store` (`name_index`) at each write; `name_index` also keeps a fingerprint of the folding the keys were made with (`FOLDING`), and an Atom whose folding is another builds the indexes anew. A move writes nothing to the name indexes.
 
-Five indexes, all derived (ST3): one name among the children of one parent
+Eight indexes, all derived (ST3): one name among the children of one parent
 (`atom_ix_sibling`, which also lists children in the order of their names, and gives
 their names alone without reading a doc, H20, where the SQLite reads an index on an expression
 whole, as 3.54 does; 3.43, macOS 15's, reads each row it finds), the path
-(`atom_ix_path`), one atom to a urn (`atom_ix_urn_one`), and the children of one parent that
+(`atom_ix_path`), one atom to a urn (`atom_ix_urn_one`), the children of one parent that
 are of one type (`atom_ix_kind`, for the grants to groups of a grant list, and the types of
-a parent's children, T14), and the atoms of one type over the whole store (`atom_ix_type`,
-for the counts of the types, T7, T14). The kernel
+a parent's children, T14), the atoms of one type over the whole store (`atom_ix_type`,
+for the counts of the types, T7, T14), the atoms of one type ordered by `(updated_at, id)` (`atom_ix_type_at`, for bounded type-change sweeps, SR5), and the reverse id maps for the FTS5 tables (`atom_ix_name_row` on `name_row`, and `atom_ix_text_row` on `atom_text_row`). The kernel
 checks the rules itself, inside the transaction that writes; the unique indexes stand
 behind those checks.
 
@@ -295,7 +288,7 @@ changes what a mark holds also gives the store a new `mark_key` in its steps.) N
 that is on `main`; a test keeps the fingerprint of each. Then write a store with the Atom
 of the format before, put it in `src/kernel/fixtures/`, and add the format to the lists in
 `store.test.ts` and `kernel.test.ts`. The formats so far: 1 the table of atoms; 2 the count
-of an atom's changes, one atom to a urn, and the table `store`; 3 the table `change`; 4 the index of names (`name_key`, `name_text`, `name_row`, and `name_index` in `store`); 5 the full-text table without a copy of the names; 6 the folding that composes first and knows Turkish's i (a change of the folding is a format); 7 `vault` excluded from the name index (VT13 in `contract/the-vault.md`, fixture `format-6.sqlite`). To change an index: put it in `DERIVED` under a new
+of an atom's changes, one atom to a urn, and the table `store`; 3 the table `change`; 4 the index of names (`name_key`, `name_text`, `name_row`, and `name_index` in `store`); 5 the full-text table without a copy of the names; 6 the folding that composes first and knows Turkish's i (a change of the folding is a format); 7 `vault` excluded from the name index (VT13 in `contract/the-vault.md`, fixture `format-6.sqlite`); 8 accent-stripped name keys and trigrams, deletion keys (`name_del`), the word index of atoms' text (`atom_text`, `atom_text_row`), and per-type search-path fingerprints (`type_search`) (SR1 to SR12 in `contract/the-search.md`, fixture `format-7.sqlite`, derived indexes `atom_ix_text_row` and `atom_ix_type_at`). To change an index: put it in `DERIVED` under a new
 name and its old name in `RETIRED`; that is not a format.
 
 Opening a store goes in this order:

@@ -10,7 +10,7 @@ import { newKey } from "./mark";
 import { readConfig, readDoc } from "./rules";
 
 /** The format of the store this Atom writes. ST4. */
-export const FORMAT = 7;
+export const FORMAT = 8;
 
 /**
  * ST5, ST7. The steps from one format to the next, by the format they lead to. A step is
@@ -119,6 +119,30 @@ export const STEPS: Record<number, string[]> = {
     // with it (ST12). The index is built anew when the store is opened.
     `delete from store where name = 'name_index'`,
   ],
+  8: [
+    // SR1, SR2, SR5, SR10: accent-stripped name keys and trigrams (SR1), deletion keys for
+    // one-edit typo tolerance (SR2), word index of atoms' text (SR5) with its row map, and
+    // per-type search-path fingerprints for sweeps. Everything is built anew when the store is
+    // opened (`name_index` goes); an Atom of format 7 stops (ST12).
+    `drop table name_text`,
+    `create virtual table name_text using fts5(name, plain, content = '', contentless_delete = 1, tokenize = 'trigram')`,
+    `delete from name_row`,
+    `update store set value = json_set(case when json_type(value) = 'array' then json_object('folders', json(value)) else value end, '$.fold', '') where name = 'name_index'`,
+    `create table name_del (
+       del  text not null,
+       id   text not null,
+       primary key (del, id)
+     ) strict, without rowid`,
+    `create virtual table atom_text using fts5(body, content = '', contentless_delete = 1, prefix = '3', tokenize = "unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
+    `create table atom_text_row (
+       id   text primary key,
+       row  integer not null
+     ) strict, without rowid`,
+    `create table type_search (
+       type         text primary key,
+       fingerprint  text not null
+     ) strict, without rowid`,
+  ],
 };
 
 /**
@@ -138,8 +162,12 @@ const DERIVED: Record<string, string> = {
   atom_ix_kind: `create index atom_ix_kind on atom (coalesce(parent_id, ''), type, name)`,
   // T7, T10, T14: the atoms of one type, over the whole store.
   atom_ix_type: `create index atom_ix_type on atom (type)`,
+  // SR5: the atoms of one type in the order they were changed, oldest first, for sweeping the word table.
+  atom_ix_type_at: `create index atom_ix_type_at on atom (type, updated_at, id)`,
   // SC9: the atom of a row of the full-text table, which keeps none of its own.
   atom_ix_name_row: `create index atom_ix_name_row on name_row (row, id)`,
+  // SR5, SR7: the atom of a row of the word table, read newest row first.
+  atom_ix_text_row: `create index atom_ix_text_row on atom_text_row (row, id)`,
 };
 
 /**
@@ -327,7 +355,8 @@ function supported(): void {
   if (fts === null) {
     const probe = new Database(":memory:");
     try {
-      probe.run("create virtual table probe using fts5(name, content = '', contentless_delete = 1, tokenize = 'trigram')");
+      probe.run("create virtual table probe using fts5(name, plain, content = '', contentless_delete = 1, tokenize = 'trigram')");
+      probe.run(`create virtual table probe_text using fts5(body, content = '', contentless_delete = 1, prefix = '3', tokenize = "unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`);
       fts = true;
     } catch {
       fts = false;
@@ -335,7 +364,7 @@ function supported(): void {
       probe.close();
     }
   }
-  if (!fts) throw new AtomError("store.unsupported", "this SQLite has no full-text index with trigrams that deletes without its content (FTS5, SQLite 3.43 or later)");
+  if (!fts) throw new AtomError("store.unsupported", "this SQLite has no full-text index with trigrams and word indexing that deletes without its content (FTS5, SQLite 3.43 or later)");
 }
 
 /** ST12: the format of the store as it is now. */

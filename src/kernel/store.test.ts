@@ -297,6 +297,12 @@ describe("kernel: store", () => {
     expect(plan(STATEMENTS.forget)).toContain("USING INTEGER PRIMARY KEY (rowid<?)");
     // C7: the oldest and the newest are each one search of the key: no change is read for them
     for (const sql of [STATEMENTS.firstChange, STATEMENTS.lastChange]) expect(plan(sql)).toBe("SEARCH change");
+    // SR5, SR7: word index reads newest-first without TEMP B-TREE via covering row map; sweep and type scans use their indexes without TEMP B-TREE.
+    for (const sql of [STATEMENTS.findText, STATEMENTS.findNear, STATEMENTS.sweepSlice, STATEMENTS.typeChildren, STATEMENTS.typeSearchList]) {
+      expect(plan(sql)).not.toContain("TEMP B-TREE");
+    }
+    expect(plan(STATEMENTS.findText)).toContain("USING COVERING INDEX atom_ix_text_row");
+    expect(plan(STATEMENTS.sweepSlice)).toContain("USING INDEX atom_ix_type_at");
     db.close(true);
   });
 
@@ -427,8 +433,27 @@ describe("kernel: store", () => {
     db.close(true);
 
     // C9: beside the atoms, the record of what changed; and the little the store knows of itself;
-    // SC12: and what finds an atom by its name (the full-text table and the tables it keeps)
-    expect(tables).toEqual(["atom", "change", "name_key", "name_row", "name_text", "name_text_config", "name_text_data", "name_text_docsize", "name_text_idx", "store"]);
+    // SC12, SR1, SR2, SR5: name keys, deletion keys, full-text tables and per-type search fingerprints
+    expect(tables).toEqual([
+      "atom",
+      "atom_text",
+      "atom_text_config",
+      "atom_text_data",
+      "atom_text_docsize",
+      "atom_text_idx",
+      "atom_text_row",
+      "change",
+      "name_del",
+      "name_key",
+      "name_row",
+      "name_text",
+      "name_text_config",
+      "name_text_data",
+      "name_text_docsize",
+      "name_text_idx",
+      "store",
+      "type_search",
+    ]);
     expect(columns).toEqual(
       ["config", "created_at", "created_by", "doc", "id", "name", "parent_id", "path", "revision", "system", "type", "updated_at", "updated_by", "urn"].sort(),
     );
@@ -448,7 +473,17 @@ describe("kernel: store", () => {
     expect(() => kernel.create({ parent_id: null, doc: { name: "kept", type: "atom" } })).toThrow("atom.name_taken");
     expect(kernel.get(id)?.name).toBe("kept");
     kernel.close();
-    expect(indexesOf(file)).toEqual(["atom_ix_kind", "atom_ix_name_row", "atom_ix_of_a_newer_atom", "atom_ix_path", "atom_ix_sibling", "atom_ix_type", "atom_ix_urn_one"]);
+    expect(indexesOf(file)).toEqual([
+      "atom_ix_kind",
+      "atom_ix_name_row",
+      "atom_ix_of_a_newer_atom",
+      "atom_ix_path",
+      "atom_ix_sibling",
+      "atom_ix_text_row",
+      "atom_ix_type",
+      "atom_ix_type_at",
+      "atom_ix_urn_one",
+    ]);
   });
 
   test("ST4 a store that is newer than this Atom is refused by name and left as it is", () => {
@@ -735,7 +770,60 @@ describe("kernel: store", () => {
     expect(kernel.update(first.id, { doc: { ...first.doc, text: "changed twice" }, expecting: 1 }).revision).toBe(2);
     kernel.close();
     // what format 1 made and this Atom has no use for is gone
-    expect(indexesOf(file)).toEqual(["atom_ix_kind", "atom_ix_name_row", "atom_ix_path", "atom_ix_sibling", "atom_ix_type", "atom_ix_urn_one"]);
+    expect(indexesOf(file)).toEqual([
+      "atom_ix_kind",
+      "atom_ix_name_row",
+      "atom_ix_path",
+      "atom_ix_sibling",
+      "atom_ix_text_row",
+      "atom_ix_type",
+      "atom_ix_type_at",
+      "atom_ix_urn_one",
+    ]);
+  });
+
+  test("SR10 ST7 a store of format 7 is brought to format 8 with its copy, building accent/near/word indexes and passing over ref search; an Atom of format 7 stops", () => {
+    const file = newFile();
+    copyFileSync(Bun.fileURLToPath(new URL("./fixtures/format-7.sqlite", import.meta.url)), file);
+    expect(formatOf(file)).toBe(7);
+
+    // Format-7 fixture opened by format-8 kernel, while a simulated format-7 reader already holds a connection open (ST12).
+    const olderPlan: Plan = { format: 7, steps: Object.fromEntries(Object.entries(STEPS).filter(([k]) => Number(k) <= 7)) };
+    const openOlder = new Database(file);
+    expect((openOlder.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(7);
+
+    const upgraded = Kernel.open(file, { unindexed: ["sessions", "vault"] });
+    expect(upgraded.pragma("user_version")).toBe(8);
+    expect(upgraded.copy).toBe(`${file}.format-7.copy`);
+    expect(formatOf(upgraded.copy!)).toBe(7);
+
+    // ST12: the already-open format-7 connection now sees user_version 8 (beyond format 7) and any format-7 Atom stops with store.too_new
+    expect((openOlder.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(8);
+    openOlder.close(true);
+    expect(codeOf(() => Kernel.open(file, { plan: olderPlan }))).toBe("store.too_new");
+
+    const admin = upgraded.byUrn("user/root")!;
+    const notes = upgraded.child(null, "notes")!;
+    const lists = upgraded.byUrn("rbac")!;
+    const list = upgraded.child(lists.id, notes.id) ?? upgraded.create({ parent_id: lists.id, doc: { name: notes.id, type: "atom.rbac" } });
+    const role = upgraded.byUrn("role/owner")!;
+    upgraded.create({ parent_id: list.id, doc: { name: admin.id, type: "atom.rbac.user", role_id: role.id } });
+
+    // SR1: accented names in format-7 fixture are found without accents
+    expect(upgraded.findAs(admin.id, "atom.get", "agac").atoms.map(a => a.name)).toEqual(["Ağaç çizimleri"]);
+    expect(upgraded.findAs(admin.id, "atom.get", "cafe").atoms.map(a => [a.name, a.found])).toEqual([
+      ["Café Résumé", "name"],
+      ["Field Notes", "text"],
+    ]);
+    // SR2: deletion keys built on upgrade
+    expect(upgraded.findAs(admin.id, "atom.get", "cafee").atoms.map(a => [a.name, a.found])).toEqual([["Café Résumé", "near"]]);
+    // SR5: text indexed from `body` (`search: true`), while `author` (`ref: true, search: true`) was passed over
+    expect(upgraded.findAs(admin.id, "atom.get", "harbor").atoms.map(a => [a.name, a.found])).toEqual([["Field Notes", "text"]]);
+    const first = upgraded.byUrn("note/first")!;
+    expect(upgraded.findAs(admin.id, "atom.get", first.id).atoms).toEqual([]);
+    // Secret folder excluded
+    expect(upgraded.findAs(admin.id, "atom.get", "0123456789").atoms).toEqual([]);
+    upgraded.close();
   });
 
   test("ST7 the steps of a format that is on main are what they were", () => {
@@ -750,6 +838,7 @@ describe("kernel: store", () => {
       5: "b63858b655535355ed907719079e3f948cc9aed85e8b1d34893274522b7fdc20",
       6: "d5a887fe5bf332cb3e54ae1a5ead6c9f5a430dda7e158413949552ac387ca94b",
       7: "d5a887fe5bf332cb3e54ae1a5ead6c9f5a430dda7e158413949552ac387ca94b",
+      8: "f5888c3269123236fbbdc1967ecde1d61c05774132c207abe219daee4934de64",
     };
     const now = Object.fromEntries(Object.entries(STEPS).map(([format, steps]) => [format, createHash("sha256").update(JSON.stringify(steps)).digest("hex")]));
     expect(now).toEqual(onMain);

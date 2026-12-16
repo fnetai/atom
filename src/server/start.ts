@@ -31,6 +31,7 @@ import { FLOW_SECONDS_AT_MOST } from "./settings";
 import { flowRoutes } from "./flows/routes";
 import { appRoutes } from "./apps/routes";
 import { searchRoutes } from "./search/routes";
+import { openSweeper, type Sweeper } from "./search/sweep";
 import { framed } from "./apps/frames";
 import { answerOfShell, shellOf } from "./shell/files";
 import { SECRET_FOLDERS } from "./atoms";
@@ -78,6 +79,8 @@ export interface Started extends Serving {
   runs: Runs;
   /** LV1: the live-updates WebSocket hub and follower, for tests to inspect. */
   watch: WatchHub;
+  /** SR5: background text-index sweeper for type search-path changes. */
+  sweeper: Sweeper;
 }
 
 /**
@@ -184,7 +187,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       flowRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
       vaultRoutes({ kernel, key: key.key, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), proof: (req, user, body) => proven(gate, req, user, body) }),
       appRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
-      searchRoutes(kernel, asking, (req, asker) => guarded(gate, req, asker)),
+      searchRoutes(kernel, asking, (req, asker) => guarded(gate, req, asker), options.flows?.now),
       options.routes ?? {},
     );
     // GW3, GW7: a request under a host of the gateway is asked by its token or by the guest: its cookie is not read.
@@ -231,6 +234,8 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     const fires = openFires({ kernel, flows, runs, log, now: clock, readMs: options.fires?.readMs, lookMs: options.fires?.lookMs });
     // TR19: and so does following the record of changes, for the triggers by a change.
     const following = openFollows({ kernel, flows, runs, log, now: clock, longest: LONGEST_FIRING_MS, lookMs: options.fires?.lookMs, kept: options.changesKept });
+    // SR5: finish any text-index sweep another Atom left, and sweep after future type search-path changes.
+    const sweeper = openSweeper(kernel, log);
     return {
       ...serving,
       kernel,
@@ -244,8 +249,10 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       follows: following,
       runs,
       watch,
+      sweeper,
       async stop() {
-        // TR13, RN18: no claim is begun after Atom was told to stop, and the store is closed after.
+        // TR13, RN18, SR5: stop background workers before closing the store.
+        sweeper.stop();
         fires.stop();
         following.stop();
         runs.stop();

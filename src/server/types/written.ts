@@ -16,7 +16,7 @@ export function isTypeAtom(kernel: Kernel, parent_id: Id | null, type: string): 
 function namesIn(atom: Pick<Atom, "doc" | "config">): string[] {
   const named: string[] = [];
   if (typeof atom.doc.extends === "string") named.push(atom.doc.extends);
-  const paths = readPaths(atom.doc.paths, () => true);
+  const paths = readPaths(atom.doc.paths, () => true, "lenient");
   if (typeof paths !== "string") named.push(...paths.filter(rule => rule.ref).map(rule => rule.type));
   const validations = readValidations(atom.config?.validations, true);
   if (typeof validations !== "string") named.push(...validations.named);
@@ -28,14 +28,32 @@ function namesIn(atom: Pick<Atom, "doc" | "config">): string[] {
  * name it uses a type there is (itself among them), its chain and the chain of every type that
  * extends it at most eight `extends` and ending; and, for a new type, room under `types`.
  */
-export function checkWrittenType(kernel: Kernel, written: { id: Id | null; doc: JsonObject; config: JsonObject | null }, isNew: boolean): void {
+export function checkWrittenType(
+  kernel: Kernel,
+  written: { id: Id | null; doc: JsonObject; config: JsonObject | null; urn?: string | null },
+  isNew: boolean,
+): void {
   const types = kernel.byUrn("types")!;
   if (isNew && kernel.childrenOfTypeAtLeast(types.id, TYPE, TYPES_AT_MOST)) throw refused("T10", { type: String(written.doc.name) });
   const all = allTypes(kernel).filter(atom => atom.id !== written.id);
   const name = String(written.doc.name);
   const there = new Set([name, ...all.map(atom => atom.name)]);
-  const shape = shapeOf(written.doc, written.config, type => there.has(type));
+  const shape = shapeOf(written.doc, written.config, type => there.has(type), true);
   if (typeof shape === "string") throw refused("T10", { type: name });
+  // SR4, T11: Atom's own types mark no search paths and may not inherit any through extends.
+  if (written.urn !== undefined && written.urn !== null && written.urn.startsWith("type/")) {
+    if (shape.paths.some(rule => rule.search === true)) throw refused("T10", { type: name });
+    const byName = new Map(all.map(atom => [atom.name, atom]));
+    const seenExt = new Set<string>([name]);
+    for (let at = shape.extends; at !== null && at !== BASE && !seenExt.has(at); ) {
+      seenExt.add(at);
+      const parent = byName.get(at);
+      if (!parent) break;
+      const pPaths = readPaths(parent.doc.paths, () => true, "lenient");
+      if (typeof pPaths !== "string" && pPaths.some(rule => rule.search === true)) throw refused("T10", { type: name });
+      at = typeof parent.doc.extends === "string" ? parent.doc.extends : null;
+    }
+  }
   // T2: the chain of the type as written, and of each type that extends it at any depth: none
   // comes back on itself or has more than eight `extends`, `atom` not counted.
   const extendsOf = new Map<string, string | null>(all.map(atom => [atom.name, typeof atom.doc.extends === "string" ? atom.doc.extends : null]));
@@ -81,7 +99,7 @@ export function checkOwnConfig(kernel: Kernel, config: JsonObject | null): void 
   if (config === null) return;
   // Each name it uses is looked for once: not every type is read for it.
   const there = { has: (name: string) => typeIsThere(kernel, name) };
-  const paths = readPaths(config.paths, rule => (rule.ref ? there.has(rule.type) : (KINDS as readonly string[]).includes(rule.type)));
+  const paths = readPaths(config.paths, rule => (rule.ref ? there.has(rule.type) : (KINDS as readonly string[]).includes(rule.type)), "none");
   if (typeof paths === "string") throw refused("T10", { field: "config.paths" });
   const validations = readValidations(config.validations, false);
   if (typeof validations === "string" || validations.named.some(name => !there.has(name))) throw refused("T10", { field: "config.validations" });
