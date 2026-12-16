@@ -3,9 +3,11 @@
 // what each says it serves (GW6), what `GET /api/v1/gateway/served` answers now (GW14), and a
 // link to open the site in another tab (never framed).
 
+import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { addressOf, again, go, syncDocumentTitle, up } from "../address";
 import { stepUpFromGone } from "../address-routes";
+import { plainShown } from "../announce";
 import { api } from "../api";
 import { focusViewTitle, onLiveNotice, sameAtom, scheduleRefresh, useListFocus } from "../live";
 import { gatewayId, me, notice, openFind, scrollTo, seeking, site, type AtomSeen } from "../state";
@@ -16,6 +18,7 @@ import { Crumbs } from "../ui/crumbs";
 import { putBack } from "../panes";
 import { columns, sideBar } from "../ui/layout";
 import { said, VIEW_GONE } from "../words";
+import { asWords } from "../wording";
 
 /** LV6: paginated lists re-read up to the pages already loaded, capped at 5 pages. */
 const MAX_REFRESH_PAGES = 5;
@@ -74,44 +77,140 @@ function servesDoc(atom: AtomSeen): Record<string, unknown> | null {
   return isObject(serves) ? serves : null;
 }
 
-/** Structured human summary of what an atom says it serves (GW6), for an address row. */
-function configuredSummary(atom: AtomSeen): { text: string; extra?: string } | null {
+const SINGLE_COMP = /^(\^|~|>=|<=|>|<|=)?\s*(\d+(?:\.\d+){0,2}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$/;
+
+/** Formats one semver comparator into people's words, or null if not a simple comparator. */
+function plainComparator(token: string): string | null {
+  const m = SINGLE_COMP.exec(token.trim());
+  if (m === null) return null;
+  const op = m[1] ?? "";
+  const ver = m[2]!;
+  if (op === "" || op === "=") return `version ${ver}`;
+  if (op === "^" || op === ">=") return `version ${ver} or newer`;
+  if (op === "~") return `version ${ver} patches`;
+  if (op === "<=") return `up to version ${ver}`;
+  if (op === ">") return `newer than version ${ver}`;
+  if (op === "<") return `before version ${ver}`;
+  return `version ${ver}`;
+}
+
+/** UX6: turns a version or semver range into people's words (never raw `^1.0.0`, `>=1.0.0 <2.0.0`, or `*`). */
+function plainVersion(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed === "" || trimmed === "*" || trimmed.toLowerCase() === "x") return null;
+  const branches = trimmed.split(/\s*\|\|\s*/);
+  const formattedBranches: string[] = [];
+  for (const branch of branches) {
+    const parts = branch.trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return `version ${plainShown(trimmed)}`;
+    const formattedParts: string[] = [];
+    for (const part of parts) {
+      const words = plainComparator(part);
+      if (words === null) return `version ${plainShown(trimmed)}`;
+      formattedParts.push(words);
+    }
+    formattedBranches.push(formattedParts.join(", "));
+  }
+  return formattedBranches.join(" or ");
+}
+
+/** UX6: turns a flow identifier into people's words, omitting the default `main` flow and avoiding doubled "flow". */
+function plainFlowName(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed === "" || trimmed === "main") return null;
+  const words = plainShown(asWords(trimmed));
+  return /\bflow$/i.test(words) ? words : `${words} flow`;
+}
+
+/** Structured human summary of what an atom says it serves (GW6, UX6, MK13), for an address row. */
+function configuredSummary(atom: AtomSeen): ComponentChildren | null {
   const serves = servesDoc(atom);
   if (serves === null) return null;
   if (isObject(serves.files)) {
-    const of = typeof serves.files.of === "string" ? serves.files.of : "";
-    const version = typeof serves.files.version === "string" ? serves.files.version : "";
-    const folder = typeof serves.files.folder === "string" && serves.files.folder !== "" ? serves.files.folder : "";
-    const target = of ? (version && version !== "*" ? `${of} (${version})` : of) : "";
-    return { text: target ? `Files · ${target}` : "Files", ...(folder ? { extra: folder } : {}) };
+    const of = typeof serves.files.of === "string" ? serves.files.of.trim() : "";
+    const ver = typeof serves.files.version === "string" ? plainVersion(serves.files.version) : null;
+    const folder = typeof serves.files.folder === "string" ? serves.files.folder.trim() : "";
+    return (
+      <>
+        {of ? (
+          <>
+            Files from <bdi dir="auto">{plainShown(of)}</bdi>
+          </>
+        ) : (
+          "Files"
+        )}
+        {ver ? <>, {ver}</> : null}
+        {folder ? (
+          <>
+            {" "}
+            · folder <bdi dir="auto">{plainShown(folder)}</bdi>
+          </>
+        ) : null}
+      </>
+    );
   }
   if (isObject(serves.redirect)) {
-    const to = typeof serves.redirect.to === "string" ? serves.redirect.to : "";
-    const rest = serves.redirect.rest === true ? "…" : "";
-    return { text: to ? `Redirect → ${to}${rest}` : "Redirect" };
+    const to = typeof serves.redirect.to === "string" ? serves.redirect.to.trim() : "";
+    const rest = serves.redirect.rest === true ? " (keeping the path)" : "";
+    return to ? (
+      <>
+        Redirects to <bdi dir="auto">{plainShown(to)}</bdi>
+        {rest}
+      </>
+    ) : (
+      "Redirect"
+    );
   }
   if (isObject(serves.flow)) {
-    const of = typeof serves.flow.of === "string" ? serves.flow.of : "";
-    const version = typeof serves.flow.version === "string" ? serves.flow.version : "";
-    const flow = typeof serves.flow.flow === "string" ? serves.flow.flow : "main";
-    const target = of ? (version && version !== "*" ? `${of} (${version})` : of) : "";
-    return { text: target ? `Flow · ${target}` : "Flow", extra: flow };
+    const of = typeof serves.flow.of === "string" ? serves.flow.of.trim() : "";
+    const ver = typeof serves.flow.version === "string" ? plainVersion(serves.flow.version) : null;
+    const flowLabel = typeof serves.flow.flow === "string" ? plainFlowName(serves.flow.flow) : null;
+    return (
+      <>
+        Runs {flowLabel ? <bdi dir="auto">{flowLabel}</bdi> : "flow"}
+        {of ? (
+          <>
+            {" "}
+            from <bdi dir="auto">{plainShown(of)}</bdi>
+          </>
+        ) : null}
+        {ver ? <>, {ver}</> : null}
+      </>
+    );
   }
-  return { text: "Unrecognized site setting" };
+  return "Unrecognized site setting";
 }
 
-/** Short one-line detail for a host row in the list of hosts (never a type name, UX6). */
-function hostRowDetail(host: AtomSeen): string | undefined {
+/** Short one-line detail for a host row in the list of hosts (never a type name, UX6, MK13). */
+function hostRowDetail(host: AtomSeen): ComponentChildren | undefined {
   const serves = servesDoc(host);
   if (serves === null) return undefined;
-  if (isObject(serves.files) && typeof serves.files.of === "string") return `Files · ${serves.files.of}`;
-  if (isObject(serves.redirect) && typeof serves.redirect.to === "string") return `Redirect → ${serves.redirect.to}`;
-  if (isObject(serves.flow) && typeof serves.flow.of === "string") return `Flow · ${serves.flow.of}`;
+  if (isObject(serves.files) && typeof serves.files.of === "string" && serves.files.of.trim() !== "") {
+    return (
+      <>
+        Files from <bdi dir="auto">{plainShown(serves.files.of.trim())}</bdi>
+      </>
+    );
+  }
+  if (isObject(serves.redirect) && typeof serves.redirect.to === "string" && serves.redirect.to.trim() !== "") {
+    return (
+      <>
+        Redirects to <bdi dir="auto">{plainShown(serves.redirect.to.trim())}</bdi>
+      </>
+    );
+  }
+  if (isObject(serves.flow) && typeof serves.flow.of === "string" && serves.flow.of.trim() !== "") {
+    return (
+      <>
+        Flow from <bdi dir="auto">{plainShown(serves.flow.of.trim())}</bdi>
+      </>
+    );
+  }
   return undefined;
 }
 
-/** GW14 live status in people's words (UX6, SC5). Offline is said once in the banner (UX5). */
-function liveSummary(state: ServedState | undefined): { text: string; problem: boolean } | null {
+/** GW14 live status in people's words (UX6, SC5, MK13). Offline is said once in the banner (UX5). */
+function liveSummary(state: ServedState | undefined): { text: ComponentChildren; problem: boolean } | null {
   if (state === undefined || state.kind === "offline") return null;
   if (state.kind === "failed") return { text: state.message, problem: true };
   if (state.kind === "invalid") return { text: "Not serving: site setting cannot be used", problem: true };
@@ -120,15 +219,24 @@ function liveSummary(state: ServedState | undefined): { text: string; problem: b
   if (info.serves === "redirect") {
     const status = info.status ?? 302;
     const kind = status === 301 || status === 308 ? "Permanent redirect" : "Temporary redirect";
-    return { text: `${kind} (${status}) · ${access}`, problem: false };
+    return { text: `${kind} · ${access}`, problem: false };
   }
   if (info.serves === "files") {
-    if (info.nothing === "folder") return { text: `Not serving: folder missing in ${info.version ?? "this version"}`, problem: true };
+    if (info.nothing === "folder") {
+      return {
+        text: (
+          <>
+            Not serving: folder missing in {info.version ? `version ${plainShown(info.version)}` : "this version"}
+          </>
+        ),
+        problem: true,
+      };
+    }
     if (info.nothing === "writer") return { text: "Not serving: writer no longer has access", problem: true };
     if (info.nothing === "version") return { text: "Not serving: no matching version", problem: true };
     if (info.nothing === "archive") return { text: "Not serving: no files or version withdrawn", problem: true };
-    if (info.nothing !== undefined) return { text: `Not serving (${info.nothing})`, problem: true };
-    return { text: `${info.version ? `Serving ${info.version}` : "Serving"} · ${access}`, problem: false };
+    if (info.nothing !== undefined) return { text: "Not serving", problem: true };
+    return { text: `${info.version ? `Serving version ${plainShown(info.version)}` : "Serving"} · ${access}`, problem: false };
   }
   if (info.serves === "flow") {
     if (info.nothing === "writer") return { text: "Not running: writer is not an administrator or lost access", problem: true };
@@ -136,9 +244,23 @@ function liveSummary(state: ServedState | undefined): { text: string; problem: b
     if (info.nothing === "flow") return { text: "Not running: flow not allowed in this version", problem: true };
     if (info.nothing === "unloadable") return { text: "Not running: flow failed to start", problem: true };
     if (info.nothing === "entry") return { text: "Not running: package unavailable", problem: true };
-    if (info.nothing !== undefined) return { text: `Not running (${info.nothing})`, problem: true };
-    const what = info.version ? `Running ${info.version}${info.flow ? ` (${info.flow})` : ""}` : "Running";
-    return { text: `${what} · ${access}`, problem: false };
+    if (info.nothing !== undefined) return { text: "Not running", problem: true };
+    const flowLabel = info.flow ? plainFlowName(info.flow) : null;
+    return {
+      text: (
+        <>
+          Running
+          {flowLabel ? (
+            <>
+              {" "}
+              <bdi dir="auto">{flowLabel}</bdi>
+            </>
+          ) : null}
+          {info.version ? (flowLabel ? `, version ${plainShown(info.version)}` : ` version ${plainShown(info.version)}`) : null} · {access}
+        </>
+      ),
+      problem: false,
+    };
   }
   return null;
 }
@@ -746,8 +868,14 @@ function AddressItem({ host, node, served, depth }: { host: string; node: Addres
       <div class="address-row">
         <div class="address-info">
           <div class="address-head">
-            <span class="address-name">{label}</span>
-            {depth > 1 ? <span class="address-path">{node.displayPath}</span> : null}
+            <span class="address-name">
+              <bdi dir="auto">{plainShown(label)}</bdi>
+            </span>
+            {depth > 1 ? (
+              <span class="address-path">
+                <bdi dir="auto">{plainShown(node.displayPath)}</bdi>
+              </span>
+            ) : null}
           </div>
           {live !== null ? (
             <p class={live.problem ? "address-live problem" : "address-live"}>
@@ -755,12 +883,7 @@ function AddressItem({ host, node, served, depth }: { host: string; node: Addres
               <span>{live.text}</span>
             </p>
           ) : null}
-          {configured !== null ? (
-            <p class="address-configured">
-              <span>{configured.text}</span>
-              {configured.extra ? <span class="address-extra">{configured.extra}</span> : null}
-            </p>
-          ) : null}
+          {configured !== null ? <p class="address-configured">{configured}</p> : null}
         </div>
         {href !== null ? (
           <a
