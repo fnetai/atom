@@ -128,7 +128,7 @@ jobs:
           docker run --rm --platform "${ALPINE_PLATFORM}" \
             -v "${PWD}/dist:/dist:ro" \
             alpine:3.21 sh -eu -c 'apk add --no-cache libgcc libstdc++ >/dev/null && "/dist/avioos-$1" --version --json' -- "${TARGET}"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dev-${{ matrix.target }}
           path: dist/avioos-${{ matrix.target }}
@@ -149,27 +149,27 @@ jobs:
           bun-version-file: .bun-version
       - name: Download all 6 dev targets
         run: mkdir -p release-in release-out
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: dev-darwin-arm64
           path: release-in
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: dev-darwin-x64
           path: release-in
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: dev-linux-x64
           path: release-in
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: dev-linux-arm64
           path: release-in
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: dev-linux-x64-musl
           path: release-in
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: dev-linux-arm64-musl
           path: release-in
