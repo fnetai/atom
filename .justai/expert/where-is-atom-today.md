@@ -47,7 +47,9 @@ summary: |
   `uninstall`, and event-driven idle looks with measured CPU/child-process bound), and the
   MCP server Part 1 (MC1 to MC4, MC5 read tools, MC6, MC7, MC8 to MC12 for reads, and `avioos mcp`
   stdio bridge, `contract/the-mcp-server.md`; Part 2 planned for write tools, `flow_list`, and
-  `flow_run`) are built.
+  `flow_run`), and the release trains (RT1 to RT12, `contract/the-release-trains.md`: tiered CI
+  behind `ci`, merge-queue full checks, nightly `dev` builds, cadence-checked beta/stable trains,
+  and `CHANGELOG.md`) are built.
 
 queries:
   # Questions
@@ -96,6 +98,7 @@ queries:
   - "In what order is Atom built?"
   - "When does Atom run on PostgreSQL?"
   - "Is there a release of Atom?"
+  - "Are release trains built yet?"
 
   # Noun/keyword phrases
   - "Atom status"
@@ -190,6 +193,7 @@ Beside these, with no fixed place in the order yet:
 | Export and import of everything | all atoms out of a store and into another | ST8 |
 | The PostgreSQL store | several Atoms as a cluster in a cloud | ST9 |
 | The first release | `contract/the-distribution.md` (DI1 to DI14): Parts 1–3 built (`avioos` program, `AVIOOS_` settings, local/remote profiles, Unix socket, launchd/systemd user services, daily logs, Ed25519 release/freshness signing & verification, key rotation, `install.sh`, Homebrew formula, distroless `nonroot` container, GitHub Actions workflows, daily update check, `/api/v1/system/update`, shell notices, atomic `update`/`rollback`, clean `uninstall`, and event-driven idle bound — awaiting real signing key & Developer ID setup for live GitHub releases) | DI1 to DI14 |
+| The release trains | `contract/the-release-trains.md` (RT1 to RT12): built (`scripts/ci/tier.ts`, `scripts/release/{dev-due,train}.ts`, `scripts/ci/workflows.test.ts`, fast/full test tiers in `kernel.test.ts` and `chrome.ts`, `CHANGELOG.md`, `bun run test:fast`, tiered `test.yml` with `ci`/`main-red`/`dev-release` caller, `workflow_call`-only `dev-release.yml`, and train-gated `release.yml`) | RT1 to RT12 |
 
 The same measurements are taken at the end of each step; their numbers are in
 `how-is-the-kernel-made.md` ("How fast").

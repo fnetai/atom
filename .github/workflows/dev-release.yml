@@ -1,37 +1,55 @@
 name: dev-release
 
-# DI6: builds and signs dev releases on merges to `main`.
+# DI6, RT7: builds and signs nightly dev releases when called by `test.yml` after `ci` passes on `main`.
 #
-# Security boundary (DI6):
-# - Gated on repository variable `DEV_RELEASE_ENABLED == 'true'` so merges to `main` skip cleanly
-#   (never turning `main` red) until the `dev-release` environment and dev signing keys exist.
-# - Signing runs inside the `dev-release` environment (restricted to `main`), using ONLY the dev
-#   signing key (`AVIOOS_DEV_SIGNING_KEY`) and dev's own freshness key (`AVIOOS_DEV_FRESHNESS_SIGNING_KEY`).
+# Security boundary (DI6, RT7):
+# - Triggered ONLY by `workflow_call` (never by pull_request, push, workflow_run, or pull_request_target).
+# - Gated on repository variable `DEV_RELEASE_ENABLED == 'true'` so runs skip cleanly until keys exist.
+# - Checks `scripts/release/dev-due.ts` so a commit already tagged as the newest `dev-N` is skipped.
+# - Signing runs inside the `dev-release` environment (restricted to `main`), using ONLY the two dev
+#   signing secrets declared required below (`AVIOOS_DEV_SIGNING_KEY`, `AVIOOS_DEV_FRESHNESS_SIGNING_KEY`).
 # - Never accesses stable/beta release keys, stable/beta freshness keys, or Apple Developer ID credentials.
 # - macOS dev binaries are signed ad hoc (no Developer ID, no notarization).
 # - Kept for 7 days; older dev releases are pruned.
 on:
-  push:
-    branches: [main]
+  workflow_call:
+    secrets:
+      AVIOOS_DEV_SIGNING_KEY:
+        required: true
+      AVIOOS_DEV_FRESHNESS_SIGNING_KEY:
+        required: true
 
 permissions:
   contents: read
-
-concurrency:
-  group: dev-release-main
-  cancel-in-progress: false
 
 jobs:
   meta:
     if: vars.DEV_RELEASE_ENABLED == 'true'
     runs-on: ubuntu-latest
     outputs:
+      due: ${{ steps.due.outputs.due }}
       version: ${{ steps.ver.outputs.version }}
       tag: ${{ steps.ver.outputs.tag }}
       commit: ${{ steps.ver.outputs.commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - id: due
+        name: Check whether dev release is due (RT7)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          bun scripts/release/dev-due.ts \
+            --sha "${GITHUB_SHA}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --github-output "$GITHUB_OUTPUT"
       - id: ver
+        if: steps.due.outputs.due == 'true'
         run: |
           set -euo pipefail
           BASE="$(node -p "require('./package.json').version || '0.1.0'" 2>/dev/null || echo '0.1.0')"
@@ -47,6 +65,7 @@ jobs:
 
   build:
     needs: meta
+    if: needs.meta.outputs.due == 'true'
     strategy:
       fail-fast: true
       matrix:
@@ -80,6 +99,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: .bun-version
@@ -136,6 +157,7 @@ jobs:
 
   publish:
     needs: [meta, build]
+    if: needs.meta.outputs.due == 'true'
     environment: dev-release
     runs-on: ubuntu-latest
     permissions:
@@ -144,6 +166,8 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: .bun-version
@@ -202,9 +226,11 @@ jobs:
           TAG: ${{ needs.meta.outputs.tag }}
           VERSION: ${{ needs.meta.outputs.version }}
           COMMIT: ${{ needs.meta.outputs.commit }}
+          TARGET_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           gh release create "${TAG}" release-out/* \
+            --target "${TARGET_SHA}" \
             --title "avioos ${VERSION}" \
             --notes "Development build from commit ${COMMIT}." \
             --prerelease \

@@ -25,7 +25,8 @@
     "oracle",
     "src",
     "bench",
-    "try"
+    "try",
+    "scripts"
   ],
   "exclude": [
     "src/shell"

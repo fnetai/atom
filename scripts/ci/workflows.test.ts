@@ -1,0 +1,342 @@
+// RT1, RT3, RT4, RT7, RT10, RT12: reads `.github/workflows/*.yml` via `Bun.YAML` and enforces
+// every workflow structure, trigger, secret-passing, permission, and changelog invariant.
+
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const REPO_ROOT = resolve(import.meta.dir, "../..");
+const WORKFLOWS_DIR = join(REPO_ROOT, ".github/workflows");
+
+interface StepDef {
+  id?: string;
+  name?: string;
+  uses?: string;
+  run?: string;
+  with?: Record<string, unknown>;
+  env?: Record<string, unknown>;
+}
+
+interface JobDef {
+  needs?: string | string[];
+  if?: string;
+  uses?: string;
+  secrets?: string | Record<string, string>;
+  permissions?: Record<string, string>;
+  concurrency?: { group?: string; "cancel-in-progress"?: boolean };
+  "runs-on"?: string;
+  steps?: StepDef[];
+}
+
+interface WorkflowDef {
+  name?: string;
+  on?: string | string[] | Record<string, unknown>;
+  permissions?: Record<string, string>;
+  jobs?: Record<string, JobDef>;
+}
+
+function stripCommentLines(text: string): string {
+  return text
+    .split("\n")
+    .filter(line => !/^\s*#/.test(line))
+    .join("\n");
+}
+
+function readWorkflow(file: string): { raw: string; stripped: string; parsed: WorkflowDef } {
+  const raw = readFileSync(join(WORKFLOWS_DIR, file), "utf8");
+  const stripped = stripCommentLines(raw);
+  const parsed = Bun.YAML.parse(raw) as WorkflowDef;
+  return { raw, stripped, parsed };
+}
+
+/** RT12: extracts trigger names by checking key presence (not truthiness, since YAML `pull_request:` parses as null). */
+function triggerKeys(on: WorkflowDef["on"]): Set<string> {
+  if (typeof on === "string") return new Set([on]);
+  if (Array.isArray(on)) return new Set(on.map(String));
+  if (on && typeof on === "object") return new Set(Object.keys(on));
+  return new Set();
+}
+
+function needsList(needs: JobDef["needs"]): string[] {
+  if (typeof needs === "string") return [needs];
+  if (Array.isArray(needs)) return needs.map(String);
+  return [];
+}
+
+/** Joins uncommented shell lines of all `run:` steps in `job`. */
+function allStepRuns(job: JobDef | undefined): string {
+  return (job?.steps ?? [])
+    .map(step => stripCommentLines(step.run ?? ""))
+    .join("\n");
+}
+
+/** Joins backslash-continued shell commands so multi-line `gh release create ... \` commands can be matched whole. */
+function joinedCommands(script: string): string {
+  return stripCommentLines(script).replace(/\\\n\s*/g, " ");
+}
+
+function normalizeExpr(expr: string | undefined): string {
+  return (expr ?? "")
+    .trim()
+    .replace(/^\$\{\{\s*/, "")
+    .replace(/\s*\}\}$/, "")
+    .replace(/\s+/g, " ");
+}
+
+function jobSignsDirectly(job: JobDef): boolean {
+  const stepRuns = allStepRuns(job);
+  if (/build-release\.ts|sign-fresh\.ts|\bcodesign\b|\bcosign\b|SIGNING_KEY|APPLE_DEVELOPER_ID/.test(stepRuns)) {
+    return true;
+  }
+  for (const step of job.steps ?? []) {
+    if (step.uses && /attest-build-provenance|cosign-installer/.test(step.uses)) return true;
+    const envText = JSON.stringify(step.env ?? {});
+    if (/SIGNING_KEY|APPLE_DEVELOPER_ID|APPLE_NOTARY/.test(envText)) return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true if a workflow signs artifacts or calls a signing reusable workflow.
+ * Never short-circuits `test.yml`: inspects every job in every workflow, exempting only
+ * `test.yml`'s gated `dev-release` caller job (whose strict guards are asserted separately).
+ */
+function workflowHasUngatedSigning(file: string, wf: WorkflowDef): boolean {
+  const signingReusableTargets = new Set(["./.github/workflows/dev-release.yml", "./.github/workflows/release.yml"]);
+  for (const [jobName, job] of Object.entries(wf.jobs ?? {})) {
+    if (file === "test.yml" && jobName === "dev-release" && job.uses === "./.github/workflows/dev-release.yml" && !job.steps) {
+      continue;
+    }
+    if (jobSignsDirectly(job)) return true;
+    if (job.uses && signingReusableTargets.has(job.uses)) return true;
+    const secretsText = typeof job.secrets === "string" ? job.secrets : JSON.stringify(job.secrets ?? {});
+    if (/SIGNING_KEY|APPLE_DEVELOPER_ID|APPLE_NOTARY/.test(secretsText)) return true;
+  }
+  return false;
+}
+
+describe("RT12: GitHub Actions workflow invariants", () => {
+  test("RT1, RT2, RT3: test.yml triggers, plan, legs, full tier bench + idle bound, and ci gate", () => {
+    const { parsed } = readWorkflow("test.yml");
+    const triggers = triggerKeys(parsed.on);
+
+    expect(triggers.has("pull_request")).toBe(true);
+    expect(triggers.has("merge_group")).toBe(true);
+    expect(triggers.has("schedule")).toBe(true);
+    expect(triggers.has("workflow_dispatch")).toBe(true);
+    expect(triggers.has("push")).toBe(false);
+    expect(triggers.has("workflow_run")).toBe(false);
+    expect(triggers.has("pull_request_target")).toBe(false);
+
+    expect(parsed.permissions).toEqual({ contents: "read" });
+
+    const jobs = parsed.jobs ?? {};
+    const plan = jobs.plan;
+    const fast = jobs.fast;
+    const formats = jobs.formats;
+    const full = jobs.full;
+    const ci = jobs.ci;
+
+    expect(plan).toBeDefined();
+    expect(allStepRuns(plan)).toContain("scripts/ci/tier.ts");
+    expect(plan?.steps?.some(s => s.uses?.startsWith("actions/checkout@") && s.with?.["fetch-depth"] === 2)).toBe(true);
+
+    expect(fast).toBeDefined();
+    expect(formats).toBeDefined();
+    expect(allStepRuns(formats)).toContain("src/kernel/kernel.test.ts");
+
+    expect(full).toBeDefined();
+    const fullRuns = allStepRuns(full);
+    expect(fullRuns).toContain("bun bench/targets.ts 3");
+    expect(fullRuns).toContain("bun run build");
+    expect(fullRuns).toContain("scripts/check-idle.ts --bin ./avioos");
+    expect(full?.["runs-on"]).toContain("merge_group");
+    expect(full?.["runs-on"]).toContain("[bot]");
+
+    // `ci` must run `if: always()` and need `plan` and EVERY test leg (no unmonitored test job).
+    expect(ci).toBeDefined();
+    expect(normalizeExpr(ci?.if)).toBe("always()");
+    const ciNeeds = needsList(ci?.needs);
+    for (const reqJob of ["plan", "fast", "formats", "full"]) {
+      expect(ciNeeds).toContain(reqJob);
+    }
+    const nonLegJobs = new Set(["ci", "main-red", "dev-release"]);
+    for (const jobName of Object.keys(jobs)) {
+      if (!nonLegJobs.has(jobName)) {
+        expect(ciNeeds).toContain(jobName);
+      }
+    }
+    expect(ci?.permissions).toBeUndefined();
+  });
+
+  test("RT4: main-red job exists, has issues: write + GH_REPO, and runs only on schedule/workflow_dispatch on main", () => {
+    const { parsed } = readWorkflow("test.yml");
+    const mainRed = parsed.jobs?.["main-red"];
+    expect(mainRed).toBeDefined();
+    expect(mainRed?.permissions).toEqual({ contents: "read", issues: "write" });
+    expect(normalizeExpr(mainRed?.if)).toBe(
+      "always() && !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && needs.ci.result != 'success'",
+    );
+    const hasRepoContext =
+      (mainRed?.steps ?? []).some(s => s.uses?.startsWith("actions/checkout@")) ||
+      (mainRed?.steps ?? []).some(s => s.env?.GH_REPO === "${{ github.repository }}");
+    expect(hasRepoContext).toBe(true);
+  });
+
+  test("RT7: test.yml dev-release caller job and dev-release.yml reusable workflow boundaries", () => {
+    const testWf = readWorkflow("test.yml");
+    const caller = testWf.parsed.jobs?.["dev-release"];
+    expect(caller).toBeDefined();
+    expect(needsList(caller?.needs)).toEqual(["ci"]);
+    expect(caller?.uses).toBe("./.github/workflows/dev-release.yml");
+
+    expect(normalizeExpr(caller?.if)).toBe(
+      "success() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'",
+    );
+
+    // Secrets passed explicitly by name AND exact value (only the two dev signing secrets), NEVER `inherit`.
+    expect(caller?.secrets).not.toBe("inherit");
+    expect(caller?.secrets).toEqual({
+      AVIOOS_DEV_SIGNING_KEY: "${{ secrets.AVIOOS_DEV_SIGNING_KEY }}",
+      AVIOOS_DEV_FRESHNESS_SIGNING_KEY: "${{ secrets.AVIOOS_DEV_FRESHNESS_SIGNING_KEY }}",
+    });
+
+    // Permissions strictly scoped to contents/id-token/attestations write (nothing more).
+    expect(caller?.permissions).toEqual({
+      contents: "write",
+      "id-token": "write",
+      attestations: "write",
+    });
+
+    // Concurrency held on dev-release without cancellation.
+    expect(caller?.concurrency).toEqual({
+      group: "dev-release",
+      "cancel-in-progress": false,
+    });
+
+    // No other job in test.yml grants write permissions other than main-red's issues: write.
+    for (const [name, job] of Object.entries(testWf.parsed.jobs ?? {})) {
+      if (name === "dev-release" || name === "main-red") continue;
+      expect(job.permissions).toBeUndefined();
+    }
+
+    // dev-release.yml: ONLY trigger is `workflow_call`, declares both dev secrets required, calls dev-due.ts, uses --target.
+    const devWf = readWorkflow("dev-release.yml");
+    const devTriggers = triggerKeys(devWf.parsed.on);
+    expect([...devTriggers]).toEqual(["workflow_call"]);
+
+    const wfCall = (devWf.parsed.on as Record<string, { secrets?: Record<string, { required?: boolean }> }>).workflow_call;
+    expect(Object.keys(wfCall?.secrets ?? {}).sort()).toEqual([
+      "AVIOOS_DEV_FRESHNESS_SIGNING_KEY",
+      "AVIOOS_DEV_SIGNING_KEY",
+    ]);
+    expect(wfCall?.secrets?.AVIOOS_DEV_SIGNING_KEY?.required).toBe(true);
+    expect(wfCall?.secrets?.AVIOOS_DEV_FRESHNESS_SIGNING_KEY?.required).toBe(true);
+
+    expect(allStepRuns(devWf.parsed.jobs?.meta)).toContain("scripts/release/dev-due.ts");
+    const publishCmds = joinedCommands(allStepRuns(devWf.parsed.jobs?.publish));
+    expect(publishCmds).toMatch(/gh release create "\$\{TAG\}"[^\n]*--target "\$\{TARGET_SHA\}"/);
+  });
+
+  test("RT8, RT9, RT10, RT12: release.yml triggers only on v* tags, calls train.ts first, refuses bad tags, and publishes with --notes-file", () => {
+    const { parsed } = readWorkflow("release.yml");
+    const triggers = triggerKeys(parsed.on);
+    expect([...triggers]).toEqual(["push"]);
+    const pushCfg = (parsed.on as Record<string, { tags?: string[]; branches?: string[] }>).push;
+    expect(pushCfg?.tags).toEqual(["v*"]);
+    expect(pushCfg?.branches).toBeUndefined();
+
+    const jobs = parsed.jobs ?? {};
+    const meta = jobs.meta;
+    expect(meta).toBeDefined();
+    expect(meta?.needs).toBeUndefined();
+    expect(meta?.permissions).toEqual({ contents: "read", issues: "read" });
+
+    // `meta`'s first run step must invoke train.ts without `--extract-only`.
+    const firstRunStep = (meta?.steps ?? []).find(s => typeof s.run === "string" && stripCommentLines(s.run).trim() !== "");
+    const firstRun = stripCommentLines(firstRunStep?.run ?? "");
+    expect(firstRun).toContain("bun scripts/release/train.ts");
+    expect(firstRun).not.toContain("--extract-only");
+
+    // EVERY other job in release.yml must wait on `meta`.
+    for (const [jobName, job] of Object.entries(jobs)) {
+      if (jobName === "meta") continue;
+      expect(needsList(job.needs)).toContain("meta");
+    }
+
+    // `publish` extracts notes via train.ts, guards tag commit against GITHUB_SHA, and passes --notes-file + --target.
+    const publishRuns = allStepRuns(jobs.publish);
+    expect(publishRuns).toContain("bun scripts/release/train.ts");
+    expect(publishRuns).toContain("git rev-parse --verify");
+    const publishCmds = joinedCommands(publishRuns);
+    expect(publishCmds).toMatch(/gh release create "\$\{TAG\}"[^\n]*--target "\$\{TARGET_SHA\}"[^\n]*--notes-file/);
+    expect(publishRuns).not.toContain("--generate-notes");
+
+    // End-to-end RT10/RT12 verification: train.ts refuses a real lightweight git tag and an annotated tag with wrong heading.
+    const scratch = mkdtempSync(join(tmpdir(), "atom-rt12-git-"));
+    try {
+      const git = (...args: string[]) => {
+        const res = Bun.spawnSync(["git", ...args], {
+          cwd: scratch,
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Test",
+            GIT_AUTHOR_EMAIL: "test@example.invalid",
+            GIT_COMMITTER_NAME: "Test",
+            GIT_COMMITTER_EMAIL: "test@example.invalid",
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        if (res.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed: ${res.stderr.toString("utf8")}`);
+      };
+      git("init", "-q");
+      writeFileSync(join(scratch, "README.md"), "hello\n");
+      git("add", "README.md");
+      git("commit", "-q", "-m", "init");
+
+      // Lightweight tag -> refused
+      git("tag", "v0.1.0-beta.1");
+      const lightRes = Bun.spawnSync(["bun", join(REPO_ROOT, "scripts/release/train.ts"), "--extract-only", "--tag", "v0.1.0-beta.1"], {
+        cwd: scratch,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(lightRes.exitCode).not.toBe(0);
+      expect(lightRes.stderr.toString("utf8")).toContain("annotated tag");
+
+      // Annotated tag missing leading `## 0.1.0-beta.2` -> refused
+      git("tag", "-a", "--cleanup=verbatim", "-m", "Missing heading\n\n- change", "v0.1.0-beta.2");
+      const badHeadingRes = Bun.spawnSync(["bun", join(REPO_ROOT, "scripts/release/train.ts"), "--extract-only", "--tag", "v0.1.0-beta.2"], {
+        cwd: scratch,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(badHeadingRes.exitCode).not.toBe(0);
+      expect(badHeadingRes.stderr.toString("utf8")).toContain("## 0.1.0-beta.2");
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  test("RT12: no signing workflow can be triggered by pull_request, workflow_run, or pull_request_target", () => {
+    const files = readdirSync(WORKFLOWS_DIR).filter(f => f.endsWith(".yml") || f.endsWith(".yaml"));
+    expect(files.length).toBeGreaterThanOrEqual(4);
+
+    for (const file of files) {
+      const { parsed } = readWorkflow(file);
+      const triggers = triggerKeys(parsed.on);
+      if (workflowHasUngatedSigning(file, parsed)) {
+        expect(triggers.has("pull_request")).toBe(false);
+        expect(triggers.has("pull_request_target")).toBe(false);
+        expect(triggers.has("workflow_run")).toBe(false);
+      }
+    }
+  });
+
+  test("RT10: CHANGELOG.md exists and contains a '## Unreleased' section", () => {
+    const changelog = readFileSync(join(REPO_ROOT, "CHANGELOG.md"), "utf8");
+    expect(/^## Unreleased\s*$/m.test(changelog)).toBe(true);
+  });
+});
