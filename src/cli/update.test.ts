@@ -28,9 +28,10 @@ import { dispatch, type DispatchContext } from "./dispatch";
 import { EXIT_FAIL, EXIT_OK } from "./errors";
 import { generateTestKeyPair, type TrustRoots } from "./keys";
 import { keyFilePath, launchdPlistPath, profileDir } from "./paths";
-import { RELEASE_TARGETS } from "./release";
+import { MAX_FRESH_WINDOW_MS, RELEASE_EXPIRED_MESSAGE, RELEASE_TARGETS, signBytes, signKeyRotation } from "./release";
 import type { PromptIO } from "./prompt";
 import type { CommandRunner } from "./service";
+import { checkForUpdate } from "./updates";
 
 const tmpRoot = realpathSync(mkdtempSync(join(tmpdir(), "av-upd-")));
 afterAll(() => rmSync(tmpRoot, { recursive: true, force: true }));
@@ -247,6 +248,272 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     const symUpd = await dispatch(["update", "--json"], { ...baseCtx, execPath: symLinkBin });
     expect(symUpd.exitCode).toBe(EXIT_FAIL);
     expect(JSON.parse(symUpd.stderr).error).toBe("settings.invalid");
+  });
+
+  test("DI7 (#122): older signed release.json without fresh.json or with expired fresh.json still surfaces notice release.expired without downgrading", async () => {
+    const home = join(tmpRoot, "u-older-fresh");
+    const binDir = join(home, "bin");
+    const relDir = join(home, "rel-1-0-0");
+    mkdirSync(binDir, { recursive: true, mode: 0o755 });
+    const execPath = join(binDir, "avioos");
+    writeFileSync(execPath, "#!/bin/sh\necho v2-binary\n", { mode: 0o755 });
+
+    const rk = generateTestKeyPair();
+    const fk = generateTestKeyPair();
+    const rotatedFk = generateTestKeyPair();
+    const ok = generateTestKeyPair();
+    const roots: TrustRoots = { release: rk.publicHex, freshness: fk.publicHex, offline: ok.publicHex };
+    const feedBase = "https://releases.avioos.test";
+    const issued = new Date("2026-12-16T12:00:00.000Z");
+
+    mkdirSync(relDir, { recursive: true, mode: 0o700 });
+    for (const target of RELEASE_TARGETS) {
+      const bin = new TextEncoder().encode(`#!/bin/sh\necho 'v1-binary-${target}'\n`);
+      writeFileSync(join(relDir, `avioos-${target}.gz`), Bun.gzipSync(bin));
+    }
+    const built = buildReleaseMetadata({
+      dir: relDir,
+      version: "1.0.0",
+      channel: "stable",
+      baseUrl: `${feedBase}/v1.0.0`,
+      changes: "Older release 1.0.0",
+      releasePrivateKey: rk.privateHex,
+      freshnessPrivateKey: fk.privateHex,
+      now: issued,
+    });
+
+    const env = { HOME: home, XDG_DATA_HOME: join(home, "data"), XDG_CONFIG_HOME: join(home, "config"), USER: "alice" };
+    const baseCtx: DispatchContext = {
+      env,
+      platform: "darwin",
+      target: "darwin-arm64",
+      execPath,
+      uid: 501,
+      version: { version: "2.0.0", channel: "stable", commit: "def5678" },
+      runner: mockRunner().runner,
+      roots,
+      isHomebrew: false,
+      isManaged: false,
+      isPortFree: async () => true,
+    };
+    expect((await dispatch(["feed", feedBase, "--json"], baseCtx)).exitCode).toBe(EXIT_OK);
+
+    // 1. Older signed release.json served with NO fresh.json -> notice: "release.expired", never downgrades.
+    const fetchWithoutFresh = async (url: string): Promise<Uint8Array> => {
+      if (url.endsWith("/stable/release.json")) return built.releaseBytes;
+      if (url.endsWith("/stable/release.json.sig")) return new TextEncoder().encode(built.releaseSig);
+      throw new Error(`404 ${url}`);
+    };
+    const checkMissing = await checkForUpdate({
+      env,
+      platform: "darwin",
+      currentVersion: "2.0.0",
+      binaryChannel: "stable",
+      roots,
+      now: () => issued,
+      fetchBytes: fetchWithoutFresh,
+      force: true,
+    });
+    expect(checkMissing.available).toBeNull();
+    expect(checkMissing.verified).toBeNull();
+    expect(checkMissing.notice).toBe("release.expired");
+    expect(checkMissing.message).toBe(RELEASE_EXPIRED_MESSAGE);
+
+    // Cached read of the same older release without fresh.json STILL warns.
+    const checkMissingCached = await checkForUpdate({
+      env,
+      platform: "darwin",
+      currentVersion: "2.0.0",
+      binaryChannel: "stable",
+      roots,
+      now: () => new Date(issued.getTime() + 60_000),
+      fetchBytes: async () => {
+        throw new Error("should read from cache");
+      },
+    });
+    expect(checkMissingCached.fromCache).toBe(true);
+    expect(checkMissingCached.available).toBeNull();
+    expect(checkMissingCached.notice).toBe("release.expired");
+    expect(checkMissingCached.message).toBe(RELEASE_EXPIRED_MESSAGE);
+
+    const cliMissingJson = await dispatch(["update", "--json"], {
+      ...baseCtx,
+      now: () => issued,
+      fetchBytes: fetchWithoutFresh,
+    });
+    expect(cliMissingJson.exitCode).toBe(EXIT_OK);
+    expect(JSON.parse(cliMissingJson.stdout)).toEqual({
+      updated: false,
+      from: "2.0.0",
+      to: "2.0.0",
+      notice: "release.expired",
+      message: RELEASE_EXPIRED_MESSAGE,
+    });
+    expect(readFileSync(execPath, "utf8")).toContain("v2-binary");
+
+    const cliMissingText = await dispatch(["update"], {
+      ...baseCtx,
+      now: () => issued,
+      fetchBytes: fetchWithoutFresh,
+    });
+    expect(cliMissingText.exitCode).toBe(EXIT_OK);
+    expect(cliMissingText.stdout).toContain(`Note: ${RELEASE_EXPIRED_MESSAGE}`);
+    expect(cliMissingText.stdout).toContain("Already up to date (2.0.0).");
+
+    // 2. Older signed release.json served with an EXPIRED fresh.json -> notice: "release.expired", never downgrades.
+    const fetchWithFresh = async (url: string): Promise<Uint8Array> => {
+      if (url.endsWith("/stable/release.json")) return built.releaseBytes;
+      if (url.endsWith("/stable/release.json.sig")) return new TextEncoder().encode(built.releaseSig);
+      if (url.endsWith("/stable/fresh.json")) return built.freshBytes;
+      if (url.endsWith("/stable/fresh.json.sig")) return new TextEncoder().encode(built.freshSig);
+      throw new Error(`404 ${url}`);
+    };
+    const pastExpiry = new Date(issued.getTime() + MAX_FRESH_WINDOW_MS + 60_000);
+    const checkExpired = await checkForUpdate({
+      env,
+      platform: "darwin",
+      currentVersion: "2.0.0",
+      binaryChannel: "stable",
+      roots,
+      now: () => pastExpiry,
+      fetchBytes: fetchWithFresh,
+      force: true,
+    });
+    expect(checkExpired.available).toBeNull();
+    expect(checkExpired.verified).toBeNull();
+    expect(checkExpired.notice).toBe("release.expired");
+    expect(checkExpired.message).toBe(RELEASE_EXPIRED_MESSAGE);
+
+    const cliExpiredJson = await dispatch(["update", "--json"], {
+      ...baseCtx,
+      now: () => pastExpiry,
+      fetchBytes: fetchWithFresh,
+    });
+    expect(cliExpiredJson.exitCode).toBe(EXIT_OK);
+    expect(JSON.parse(cliExpiredJson.stdout)).toEqual({
+      updated: false,
+      from: "2.0.0",
+      to: "2.0.0",
+      notice: "release.expired",
+      message: RELEASE_EXPIRED_MESSAGE,
+    });
+
+    // 3. Older signed release.json served with a VALID unexpired fresh.json -> no false warning, no downgrade.
+    const checkValid = await checkForUpdate({
+      env,
+      platform: "darwin",
+      currentVersion: "2.0.0",
+      binaryChannel: "stable",
+      roots,
+      now: () => issued,
+      fetchBytes: fetchWithFresh,
+      force: true,
+    });
+    expect(checkValid.available).toBeNull();
+    expect(checkValid.verified).toBeNull();
+    expect(checkValid.notice).toBeUndefined();
+
+    // 4. Older signed release.json carrying an offline-signed freshness key rotation honors the rotated freshness key.
+    const freshRotation = signKeyRotation(
+      { generation: 1, issued: issued.toISOString(), kind: "freshness", key: rotatedFk.publicHex },
+      ok.privateHex,
+    );
+    const rotatedBuilt = buildReleaseMetadata({
+      dir: relDir,
+      version: "1.0.0",
+      channel: "stable",
+      baseUrl: `${feedBase}/v1.0.0`,
+      changes: "Older release 1.0.0 with rotated freshness key",
+      releasePrivateKey: rk.privateHex,
+      freshnessPrivateKey: rotatedFk.privateHex,
+      rotations: [freshRotation],
+      now: issued,
+    });
+    const checkRotatedValid = await checkForUpdate({
+      env,
+      platform: "darwin",
+      currentVersion: "2.0.0",
+      binaryChannel: "stable",
+      roots,
+      now: () => issued,
+      fetchBytes: async url => {
+        if (url.endsWith("/stable/release.json")) return rotatedBuilt.releaseBytes;
+        if (url.endsWith("/stable/release.json.sig")) return new TextEncoder().encode(rotatedBuilt.releaseSig);
+        if (url.endsWith("/stable/fresh.json")) return rotatedBuilt.freshBytes;
+        if (url.endsWith("/stable/fresh.json.sig")) return new TextEncoder().encode(rotatedBuilt.freshSig);
+        throw new Error(`404 ${url}`);
+      },
+      force: true,
+    });
+    expect(checkRotatedValid.available).toBeNull();
+    expect(checkRotatedValid.notice).toBeUndefined();
+
+    // 4b. Older signed release.json with fresh.json signed by the RELEASE key (wrong role) -> notice: "release.expired".
+    const forgedFreshSig = signBytes(built.freshBytes, rk.privateHex);
+    const checkWrongFreshKey = await checkForUpdate({
+      env,
+      platform: "darwin",
+      currentVersion: "2.0.0",
+      binaryChannel: "stable",
+      roots,
+      now: () => issued,
+      fetchBytes: async url => {
+        if (url.endsWith("/stable/release.json")) return built.releaseBytes;
+        if (url.endsWith("/stable/release.json.sig")) return new TextEncoder().encode(built.releaseSig);
+        if (url.endsWith("/stable/fresh.json")) return built.freshBytes;
+        if (url.endsWith("/stable/fresh.json.sig")) return new TextEncoder().encode(forgedFreshSig);
+        throw new Error(`404 ${url}`);
+      },
+      force: true,
+    });
+    expect(checkWrongFreshKey.available).toBeNull();
+    expect(checkWrongFreshKey.notice).toBe("release.expired");
+    expect(checkWrongFreshKey.message).toBe(RELEASE_EXPIRED_MESSAGE);
+
+    // 5. Bad signature or wrong channel on an older release STILL throws (`release.unsigned` / `release.channel`).
+    await expect(
+      checkForUpdate({
+        env,
+        platform: "darwin",
+        currentVersion: "2.0.0",
+        binaryChannel: "stable",
+        roots,
+        now: () => issued,
+        fetchBytes: async url => {
+          if (url.endsWith("/stable/release.json")) return built.releaseBytes;
+          if (url.endsWith("/stable/release.json.sig")) return new TextEncoder().encode("00".repeat(64));
+          throw new Error(`404 ${url}`);
+        },
+        force: true,
+      }),
+    ).rejects.toMatchObject({ code: "release.unsigned" });
+
+    const betaBuilt = buildReleaseMetadata({
+      dir: relDir,
+      version: "1.0.0-beta.1",
+      channel: "beta",
+      baseUrl: `${feedBase}/v1.0.0-beta.1`,
+      changes: "Wrong channel older release",
+      releasePrivateKey: rk.privateHex,
+      freshnessPrivateKey: fk.privateHex,
+      now: issued,
+    });
+    await expect(
+      checkForUpdate({
+        env,
+        platform: "darwin",
+        currentVersion: "2.0.0",
+        binaryChannel: "stable",
+        roots,
+        now: () => issued,
+        fetchBytes: async url => {
+          if (url.endsWith("/stable/release.json")) return betaBuilt.releaseBytes;
+          if (url.endsWith("/stable/release.json.sig")) return new TextEncoder().encode(betaBuilt.releaseSig);
+          throw new Error(`404 ${url}`);
+        },
+        force: true,
+      }),
+    ).rejects.toMatchObject({ code: "release.channel" });
   });
 });
 

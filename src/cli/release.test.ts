@@ -136,7 +136,7 @@ describe("DI6 & DI7: release.json + fresh.json signing, verification, rotation, 
       "release.unsigned",
     );
 
-    // 6. Older or equal version refused (`release.not_newer`).
+    // 6. Older or equal version refused (`release.not_newer`); `allowSameVersion` permits equal only; `allowOlderVersion` permits freshness inspection.
     expectCliError(
       () => verifyRelease(built.releaseBytes, built.releaseSig, { currentVersion: "1.0.0", channel: "stable", roots, now }),
       "release.not_newer",
@@ -145,6 +145,26 @@ describe("DI6 & DI7: release.json + fresh.json signing, verification, rotation, 
       () => verifyRelease(built.releaseBytes, built.releaseSig, { currentVersion: "1.1.0", channel: "stable", roots, now }),
       "release.not_newer",
     );
+    expectCliError(
+      () =>
+        verifyRelease(built.releaseBytes, built.releaseSig, {
+          currentVersion: "1.1.0",
+          channel: "stable",
+          roots,
+          allowSameVersion: true,
+          now,
+        }),
+      "release.not_newer",
+    );
+    const inspectedOlder = verifyRelease(built.releaseBytes, built.releaseSig, {
+      currentVersion: "1.1.0",
+      channel: "stable",
+      roots,
+      allowOlderVersion: true,
+      now,
+    });
+    expect(inspectedOlder.manifest.version).toBe("1.0.0");
+    expect(inspectedOlder.freshness.notice).toBe("release.expired");
 
     // 7. Another channel refused (`release.channel`).
     expectCliError(

@@ -470,8 +470,14 @@ export interface VerifyReleaseOptions {
   freshBytes?: Uint8Array | null;
   freshSig?: string | null;
   now?: Date;
-  /** When true, skips the `version > currentVersion` check (e.g. checking freshness of an already-installed version). */
+  /** When true, skips the `version > currentVersion` check when equal (checking freshness of an already-installed version). */
   allowSameVersion?: boolean;
+  /**
+   * When true, skips the `version <= currentVersion` refusal so an update check can still inspect
+   * `fresh.json` on an older signed manifest (DI7 freeze-attack detection). Callers MUST still enforce
+   * `compareVersions(verified.manifest.version, currentVersion) > 0` before offering or installing a release.
+   */
+  allowOlderVersion?: boolean;
 }
 
 export interface VerifiedRelease {
@@ -568,7 +574,10 @@ export function verifyRelease(
   }
 
   const cmp = compareVersions(manifest.version, options.currentVersion);
-  if (cmp < 0 || (cmp === 0 && !options.allowSameVersion)) {
+  if (
+    (cmp < 0 && !options.allowOlderVersion) ||
+    (cmp === 0 && !options.allowSameVersion && !options.allowOlderVersion)
+  ) {
     throw new CliError(
       "release.not_newer",
       `release ${manifest.version} is not newer than ${options.currentVersion}`,
