@@ -4,10 +4,10 @@ import type { Kernel } from "../../kernel/kernel";
 import type { AskerOf } from "../atoms";
 import type { Guard } from "../changes";
 import type { Routes } from "../serve";
-import { search } from "./find";
+import { search, type SearchRate } from "./find";
 
-export function searchRoutes(kernel: Kernel, askerOf: AskerOf, guard: Guard, now?: () => number): Routes {
+export function searchRoutes(kernel: Kernel, askerOf: AskerOf, guard: Guard, now?: () => number, sharedRate?: SearchRate): Routes {
   return {
-    "/api/v1/search": { POST: search(kernel, askerOf, guard, now) },
+    "/api/v1/search": { POST: search(kernel, askerOf, guard, now, sharedRate) },
   };
 }

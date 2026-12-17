@@ -61,6 +61,8 @@ export interface DispatchContext {
   isPortFree?: (port: number) => Promise<boolean>;
   /** Injected handler for `avioos serve` in tests; defaults to running the real server. */
   serve?: (env: EnvMap) => Promise<number>;
+  /** Injected handler for `avioos mcp` in tests; defaults to running the real stdio bridge. */
+  mcp?: (profile: Profile, platform: NodeJS.Platform) => Promise<number>;
   /** Optional overrides for update/rollback/uninstall tests (DI9, DI10, DI13). */
   roots?: TrustRoots;
   ca?: string;
@@ -175,6 +177,7 @@ const HELP_TEXT = `Usage: avioos [--profile <name>] [--json] <command>
 
 Commands:
   serve                        Run Atom as a server (reads AVIOOS_* settings)
+  mcp                          Bridge stdio JSON-RPC to the profile's MCP server (/mcp)
   profile create <name>        Create a local profile
   profile add <name> <origin>  Add a remote profile (--token-file <file|-> [--ca-file <path>])
   profile remove <name>        Stop & remove profile service (--remove-data to delete data & key)
@@ -334,6 +337,16 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
       if (rest.length > 0) throw new CliError("input.invalid", `unexpected argument ${JSON.stringify(rest[0])}`, { exitCode: EXIT_USAGE });
       const run = ctx.serve ?? (async e => (await import("./serve")).runServe(e));
       const exitCode = await run(env);
+      return { exitCode, stdout: "", stderr: "" };
+    }
+
+    // `avioos mcp [--profile <name>]` — MC3: stdio bridge to `/mcp`, refuses `--json` (exit 2).
+    if (cmd === "mcp") {
+      if (json) throw new CliError("input.invalid", "mcp does not support --json", { exitCode: EXIT_USAGE });
+      if (rest.length > 0) throw new CliError("input.invalid", "usage: avioos mcp [--profile <name>]", { exitCode: EXIT_USAGE });
+      const profile = await resolveProfile(profileEnv, parsed.profile, { createDefault: true });
+      const run = ctx.mcp ?? (async (p, plat) => (await import("./mcp")).runMcpBridge(p, { platform: plat }));
+      const exitCode = await run(profile, platform);
       return { exitCode, stdout: "", stderr: "" };
     }
 

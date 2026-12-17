@@ -127,8 +127,8 @@ function seenOf(kernel: Kernel, atoms: FoundAtom[], own: Id | undefined, qWords:
 }
 
 /** `POST /api/v1/search`. */
-export function search(kernel: Kernel, askerOf: AskerOf, guard: Guard, now?: () => number): Handler {
-  const rate = new SearchRate(now);
+export function search(kernel: Kernel, askerOf: AskerOf, guard: Guard, now?: () => number, sharedRate?: SearchRate): Handler {
+  const rate = sharedRate ?? new SearchRate(now);
   return async req => {
     const asker = askerOf(req);
     searching(asker);

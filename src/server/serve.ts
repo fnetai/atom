@@ -49,6 +49,14 @@ export interface WatchEndpoint {
   stop(): void;
 }
 
+/** MC2: the MCP Streamable HTTP endpoint (`/mcp`), wired into `Bun.serve`. */
+export interface McpEndpoint {
+  /** Handles `GET`, `POST`, and `DELETE` on `/mcp` with access to `server` for `server.timeout(...)`. */
+  handle(req: Request, server: Server<unknown> | undefined): Response | Promise<Response>;
+  /** MC2: synchronously closes every open SSE stream and clears timers before the HTTP servers stop. */
+  stop(): void;
+}
+
 export interface ServeOptions {
   /** The routes beside `/health`: the API (start.ts), and for tests their own. */
   routes?: Routes;
@@ -64,6 +72,8 @@ export interface ServeOptions {
   shell?: (req: Request, path: string) => Response | null;
   /** LV1: the WebSocket endpoint for live updates (`GET /api/v1/watch`). */
   watch?: WatchEndpoint;
+  /** MC2: the MCP Streamable HTTP endpoint (`/mcp`). */
+  mcp?: McpEndpoint;
 }
 
 /** SH8, SH11: the paths under an app's frame, and the frame page's own script, which a page of no origin reaches without a token. */
@@ -168,8 +178,12 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     const again = typeof error === "object" && error !== null && logged.has(error);
     if (typeof error === "object" && error !== null) logged.add(error);
     if ((STATUS[name as ErrorCode] ?? 500) >= 500 && !again) log.error(`a request failed: ${JSON.stringify(error instanceof AtomError ? error.message : String(error))}`, error);
-    // A15, LV1, SR11, VT16: a request that has to wait is told how long, in seconds.
-    if ((name === "sign_in.too_many" || name === "watch.too_many" || name === "search.too_many" || name === "vault.too_many") && error instanceof AtomError && /^\d+$/.test(error.about ?? "")) {
+    // A15, LV1, SR11, VT16, MC10: a request that has to wait is told how long, in seconds.
+    if (
+      (name === "sign_in.too_many" || name === "watch.too_many" || name === "search.too_many" || name === "vault.too_many" || name === "mcp.too_many") &&
+      error instanceof AtomError &&
+      /^\d+$/.test(error.about ?? "")
+    ) {
       return answer({ error: name, wait: Number(error.about) }, 429, { "Retry-After": error.about! });
     }
     // W4: what may be seen and not done is refused with the permission that was asked for.
@@ -182,6 +196,7 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
   };
 
   let hosts = new Set<string>();
+  let ownOrigin = "";
   let unixServer: Server<unknown> | null = null;
   const guarded = (handler: (req: Request, params: Params, server?: Server<unknown>) => Response | undefined | Promise<Response | undefined>) => async (req: Request, params: Params, server?: Server<unknown>) => {
     // A41: what a page elsewhere points at this machine under its own name gets nothing.
@@ -207,11 +222,48 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
         return failed(error);
       }
     }
+    const reqOrigin = req.headers.get("origin");
+    const pathname = new URL(req.url).pathname;
+    const isMcp = pathname === "/mcp" || pathname.startsWith("/mcp/");
+    if (isMcp) {
+      // MC2, MC4 step 3: pre-auth Origin validation on EVERY method (including OPTIONS),
+      // rejecting `Origin: null` and any non-allowed Origin with 403 request.forged and no ACAO.
+      if (reqOrigin !== null && (reqOrigin === "null" || (reqOrigin !== ownOrigin && !settings.origins.includes(reqOrigin)))) {
+        return failure("request.forged", { Vary: "Origin" });
+      }
+      if (pathname === "/mcp" && options.mcp !== undefined) {
+        if (req.method === "OPTIONS") {
+          if (reqOrigin === null) {
+            return failure("method.unknown", { Allow: "GET, POST, DELETE", Vary: "Origin" });
+          }
+          const preflight = new Response(null, {
+            status: 204,
+            headers: {
+              "Access-Control-Allow-Methods": "GET, POST, DELETE",
+              "Access-Control-Allow-Headers": "authorization, content-type, accept, mcp-protocol-version, mcp-session-id, last-event-id",
+              "Access-Control-Max-Age": "600",
+              "Cache-Control": "no-store",
+              "X-Content-Type-Options": "nosniff",
+            },
+          });
+          return readableBy(req, preflight, settings.origins, false, true);
+        }
+        if (req.method !== "GET" && req.method !== "POST" && req.method !== "DELETE") {
+          return readableBy(req, failure("method.unknown", { Allow: "GET, POST, DELETE" }), settings.origins, false, true);
+        }
+        let answered: Response;
+        try {
+          answered = await options.mcp.handle(req, server);
+        } catch (error) {
+          answered = failed(error);
+        }
+        return readableBy(req, answered, settings.origins, false, true);
+      }
+    }
     // SH14: a request of no origin is refused before anything else, whatever its method, unless it carries an app's token;
     // LV1: `/api/v1/watch` refuses `Origin: null` before authentication even for an app's token (never setting ACAO: null);
     // AS5, AS7: the ask routes refuse `Origin: null` before authentication on every method, `OPTIONS` included, never setting ACAO: null.
-    const fromNowhere = req.headers.get("origin") === "null";
-    const pathname = fromNowhere ? new URL(req.url).pathname : "";
+    const fromNowhere = reqOrigin === "null";
     const framePath = fromNowhere && FRAME_PATH.test(pathname);
     const watchPath = fromNowhere && pathname === "/api/v1/watch";
     const askPath = fromNowhere && ASK_PATH.test(pathname);
@@ -331,6 +383,7 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
   // W13: Atom's own origin is never one of the others. Said in the settings, they refuse it;
   // made of the port, it is known only now, and Atom does not start with it named.
   const origin = originOf(settings, port);
+  ownOrigin = origin;
   if (settings.origins.includes(origin)) {
     for (const server of servers) server.stop(true);
     throw new AtomError("settings.invalid", `origins (AVIOOS_ORIGINS) names Atom's own origin, ${origin}`);
@@ -372,7 +425,8 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     urls: servers.filter(s => s !== unixServer).map(server => server.url.href),
     socket: settings.socket,
     async stop() {
-      // LV9: close open WebSockets with 1001 before stopping the HTTP servers so stop() returns promptly.
+      // MC2, LV9: close open MCP SSE streams and WebSockets before stopping the HTTP servers so stop() returns promptly.
+      options.mcp?.stop();
       options.watch?.stop();
       await Promise.all(servers.map(server => server.stop()));
       if (settings.socket !== null && unixInode !== null) {
@@ -608,6 +662,8 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "vault.bound": 409,
   "vault.gone": 410,
   "vault.too_many": 429,
+  "mcp.session_unknown": 404,
+  "mcp.too_many": 429,
   "update.homebrew": 409,
   "update.managed": 409,
   "update.remote": 409,
@@ -631,18 +687,19 @@ export function failure(name: ErrorCode, headers: Record<string, string> = {}, w
  * may send the cookie (no `Access-Control-Allow-Credentials`), so a browser sends none and
  * reads no answer to one. Every answer says that it differs by `Origin`.
  */
-function readableBy(req: Request, answered: Response, origins: readonly string[], fromNowhere = false): Response {
+function readableBy(req: Request, answered: Response, origins: readonly string[], fromNowhere = false, exposeMcpSession = false): Response {
   const origin = req.headers.get("origin");
   answered.headers.append("Vary", "Origin");
+  const expose = exposeMcpSession ? "ETag, Retry-After, Mcp-Session-Id" : "ETag, Retry-After";
   // SH14: a page of no origin, for an app's token alone, and never with the cookie.
   if (fromNowhere) {
     answered.headers.set("Access-Control-Allow-Origin", "null");
-    answered.headers.set("Access-Control-Expose-Headers", "ETag, Retry-After");
+    answered.headers.set("Access-Control-Expose-Headers", expose);
     return answered;
   }
   if (origin === null || !origins.includes(origin)) return answered;
   answered.headers.set("Access-Control-Allow-Origin", origin);
-  answered.headers.set("Access-Control-Expose-Headers", "ETag, Retry-After");
+  answered.headers.set("Access-Control-Expose-Headers", expose);
   return answered;
 }
 
