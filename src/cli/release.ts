@@ -13,6 +13,7 @@ import {
   type TrustRoots,
 } from "./keys";
 import type { ReleaseChannel } from "./version";
+import { extractMacBundleZip } from "./zip";
 
 /** DI6: the six release targets built and published for every release. */
 export const RELEASE_TARGETS = [
@@ -25,6 +26,16 @@ export const RELEASE_TARGETS = [
 ] as const;
 
 export type ReleaseTarget = (typeof RELEASE_TARGETS)[number];
+
+/** DI6, DI15: macOS targets ship as signed `avioos.app` `.zip` archives; Linux targets ship as `.gz` binaries. */
+export function isBundleTarget(target: ReleaseTarget): boolean {
+  return target.startsWith("darwin-");
+}
+
+/** DI6, DI15: canonical release asset filename for `target`. */
+export function expectedAssetForTarget(target: ReleaseTarget): string {
+  return isBundleTarget(target) ? `avioos-${target}.zip` : `avioos-${target}.gz`;
+}
 
 /** DI7: `release.json` is read to 64 KiB at most. */
 export const MAX_RELEASE_JSON_BYTES = 64 * 1024;
@@ -331,12 +342,15 @@ function validateReleaseManifestShape(parsed: unknown): ReleaseManifest {
       throw new CliError("release.unsigned", `invalid file entry for ${target}`, { exitCode: EXIT_FAIL });
     }
     const e = rawEntry as Record<string, unknown>;
-    const expectedAsset = `avioos-${target}.gz`;
+    const expectedAsset = expectedAssetForTarget(target as ReleaseTarget);
     if (typeof e.asset !== "string" || e.asset !== expectedAsset) {
       throw new CliError("release.unsigned", `invalid asset name for ${target}`, { exitCode: EXIT_FAIL });
     }
     if (typeof e.url !== "string" || !isStrictHttpsUrl(e.url)) {
       throw new CliError("remote.insecure", `release file URL for ${target} must be https://`, { exitCode: EXIT_FAIL });
+    }
+    if (!new URL(e.url).pathname.endsWith(`/${expectedAsset}`)) {
+      throw new CliError("release.unsigned", `release file URL for ${target} must end with /${expectedAsset}`, { exitCode: EXIT_FAIL });
     }
     if (typeof e.sha256 !== "string" || !SHA256_HEX_RE.test(e.sha256)) {
       throw new CliError("release.digest", `invalid sha256 for ${target}`, { exitCode: EXIT_FAIL });
@@ -598,25 +612,22 @@ export function verifyRelease(
   };
 }
 
-/**
- * DI7: checks exact archive size and SHA-256 of `.gz` bytes BEFORE unpacking, then unpacks bounded strictly
- * to `entry.unpacked_size` (`maxOutputLength`) to block decompression bombs, and verifies exact output length.
- */
-export function verifyAndUnpackArtifact(gzBytes: Uint8Array, entry: ReleaseFileEntry): Uint8Array {
+/** DI7: checks exact archive size and SHA-256 BEFORE parsing or unpacking any archive bytes. */
+export function verifyArchiveDigest(archiveBytes: Uint8Array, entry: ReleaseFileEntry): void {
   if (!Number.isSafeInteger(entry.size) || entry.size <= 0 || entry.size > MAX_ARTIFACT_GZ_BYTES) {
     throw new CliError("release.digest", `invalid expected archive size for ${entry.asset}`, { exitCode: EXIT_FAIL });
   }
   if (!Number.isSafeInteger(entry.unpacked_size) || entry.unpacked_size <= 0 || entry.unpacked_size > MAX_ARTIFACT_UNPACKED_BYTES) {
     throw new CliError("release.digest", `invalid expected unpacked size for ${entry.asset}`, { exitCode: EXIT_FAIL });
   }
-  if (gzBytes.byteLength !== entry.size) {
+  if (archiveBytes.byteLength !== entry.size) {
     throw new CliError(
       "release.digest",
-      `archive size mismatch for ${entry.asset}: expected ${entry.size} bytes, got ${gzBytes.byteLength}`,
+      `archive size mismatch for ${entry.asset}: expected ${entry.size} bytes, got ${archiveBytes.byteLength}`,
       { exitCode: EXIT_FAIL },
     );
   }
-  const actualSha = sha256Hex(gzBytes);
+  const actualSha = sha256Hex(archiveBytes);
   if (actualSha !== entry.sha256) {
     throw new CliError(
       "release.digest",
@@ -624,6 +635,14 @@ export function verifyAndUnpackArtifact(gzBytes: Uint8Array, entry: ReleaseFileE
       { exitCode: EXIT_FAIL },
     );
   }
+}
+
+/**
+ * DI7: checks exact archive size and SHA-256 of `.gz` bytes BEFORE unpacking, then unpacks bounded strictly
+ * to `entry.unpacked_size` (`maxOutputLength`) to block decompression bombs, and verifies exact output length.
+ */
+export function verifyAndUnpackArtifact(gzBytes: Uint8Array, entry: ReleaseFileEntry): Uint8Array {
+  verifyArchiveDigest(gzBytes, entry);
   let unpacked: Buffer;
   try {
     unpacked = gunzipSync(gzBytes, { maxOutputLength: entry.unpacked_size });
@@ -641,6 +660,15 @@ export function verifyAndUnpackArtifact(gzBytes: Uint8Array, entry: ReleaseFileE
     );
   }
   return new Uint8Array(unpacked.buffer, unpacked.byteOffset, unpacked.byteLength);
+}
+
+/**
+ * DI7, DI15: checks exact `.zip` size and SHA-256 BEFORE parsing any zip bytes, then strictly
+ * validates and extracts `avioos.app` into `stageDir` enforcing exact `entry.unpacked_size`.
+ */
+export function verifyAndExtractBundleZip(zipBytes: Uint8Array, entry: ReleaseFileEntry, stageDir: string): string {
+  verifyArchiveDigest(zipBytes, entry);
+  return extractMacBundleZip(zipBytes, stageDir, entry.unpacked_size);
 }
 
 /** Strict HTTPS URL validator (rejects `http://`, credentials in URL, or non-https schemes). */

@@ -25,7 +25,7 @@ const LONG_PATH_RE = /\/(?:Users|home|var|etc|tmp|opt|Library)\/[^\s]+/;
 describe("CLI words (OW15)", () => {
   test("OW15: CLI sentences contain no failure codes, no 'Atom', no 'Terminal', no long paths, and no forbidden jargon", () => {
     const codes = allFailureCodes();
-    const samples: Array<{ key: string; text: string }> = [
+    const samples: Array<{ key: string; text: string; macOnly?: boolean }> = [
       { key: "startFirstMac", text: CLI_WORDS.startFirstMac },
       { key: "startFirstMacFallback", text: CLI_WORDS.startFirstMacFallback },
       { key: "startFirstLinux", text: CLI_WORDS.startFirstLinux },
@@ -61,20 +61,29 @@ describe("CLI words (OW15)", () => {
       { key: "keyCreated", text: CLI_WORDS.keyCreated("agent") },
       { key: "keyListEmpty", text: CLI_WORDS.keyListEmpty },
       { key: "keyRevoked", text: CLI_WORDS.keyRevoked("abc123") },
+      // DI15 macOS-only Finder/Spotlight dialog copy ("Terminal" is macOS's own app name, OW8/OW15).
+      { key: "finderDialogTitle", text: CLI_WORDS.finderDialogTitle, macOnly: true },
+      { key: "finderStoppedBody", text: CLI_WORDS.finderStoppedBody, macOnly: true },
+      { key: "finderButtonCancel", text: CLI_WORDS.finderButtonCancel, macOnly: true },
+      { key: "finderButtonStart", text: CLI_WORDS.finderButtonStart, macOnly: true },
+      { key: "finderStartFailedBody", text: CLI_WORDS.finderStartFailedBody, macOnly: true },
+      { key: "finderOpenFailedBody", text: CLI_WORDS.finderOpenFailedBody, macOnly: true },
     ];
 
     // Ensure every key exported on CLI_WORDS is exercised above.
     const covered = new Set(samples.map(s => s.key));
     for (const k of Object.keys(CLI_WORDS)) expect(covered.has(k)).toBe(true);
 
-    for (const { key, text } of samples) {
+    for (const { key, text, macOnly } of samples) {
       const prose = text.replace(/\bavioos\s+[a-z-]+(?:\s+[a-z-]+)?\b/g, "");
       for (const code of codes) {
         expect([key, prose.includes(code)]).toEqual([key, false]);
       }
       expect([key, FORBIDDEN_RE.test(prose)]).toEqual([key, false]);
       expect([key, /\bAtom\b/.test(prose)]).toEqual([key, false]);
-      expect([key, /\bTerminal\b/.test(prose)]).toEqual([key, false]);
+      if (!macOnly) {
+        expect([key, /\bTerminal\b/.test(prose)]).toEqual([key, false]);
+      }
       expect([key, LONG_PATH_RE.test(prose)]).toEqual([key, false]);
     }
   });

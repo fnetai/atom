@@ -140,12 +140,18 @@ jobs:
         target: [darwin-arm64, darwin-x64]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: bin-${{ matrix.target }}
           path: dist
-      - name: Sign with Developer ID and notarize (DI6)
+      - name: Assemble, sign, notarize, staple, and zip avioos.app (DI6, DI15)
         env:
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          TARGET_SHA: ${{ github.sha }}
           TARGET: ${{ matrix.target }}
           APPLE_DEVELOPER_ID_CERT_P12: ${{ secrets.APPLE_DEVELOPER_ID_CERT_P12 }}
           APPLE_DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
@@ -155,7 +161,12 @@ jobs:
           APPLE_NOTARY_PRIVATE_KEY: ${{ secrets.APPLE_NOTARY_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          umask 077
+          # Defense-in-depth: confirm the tag still points to the exact commit validated by `meta`.
+          TAG_COMMIT="$(git rev-parse --verify "refs/tags/${TAG}^{commit}")"
+          if [ "${TAG_COMMIT}" != "${TARGET_SHA}" ]; then
+            echo "Tag ${TAG} moved from ${TARGET_SHA} to ${TAG_COMMIT}; refusing to sign." >&2
+            exit 1
+          fi
           for var in APPLE_DEVELOPER_ID_CERT_P12 APPLE_DEVELOPER_ID_CERT_PASSWORD APPLE_DEVELOPER_ID_IDENTITY APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID APPLE_NOTARY_PRIVATE_KEY; do
             if [ -z "${!var:-}" ]; then
               echo "Missing required release secret: ${var}" >&2
@@ -164,39 +175,65 @@ jobs:
           done
 
           BIN="dist/avioos-${TARGET}"
+          APP="dist/avioos.app"
+          OUT_ZIP="dist/avioos-${TARGET}.zip"
           chmod 0755 "${BIN}"
 
-          KEYCHAIN="${RUNNER_TEMP}/release-signing.keychain-db"
+          # Keep signing secrets strictly 0700/0600 inside a private temp dir, while keeping
+          # bundle/signature/staple files created with standard 022 umask (0755/0644) for multi-user prefixes.
+          SECRET_DIR="$(mktemp -d "${RUNNER_TEMP}/release-signing.XXXXXX")"
+          chmod 0700 "${SECRET_DIR}"
+          KEYCHAIN="${SECRET_DIR}/release-signing.keychain-db"
           KC_PASS="$(openssl rand -hex 24)"
-          CERT_FILE="${RUNNER_TEMP}/dev-id.p12"
-          NOTARY_KEY="${RUNNER_TEMP}/notary-key.p8"
-          ZIP="${RUNNER_TEMP}/avioos-${TARGET}.zip"
-          trap 'security delete-keychain "${KEYCHAIN}" 2>/dev/null || true; rm -f "${KEYCHAIN}" "${CERT_FILE}" "${NOTARY_KEY}" "${ZIP}"' EXIT
+          CERT_FILE="${SECRET_DIR}/dev-id.p12"
+          NOTARY_KEY="${SECRET_DIR}/notary-key.p8"
+          NOTARY_ZIP="${SECRET_DIR}/avioos-${TARGET}-notary.zip"
+          trap 'security delete-keychain "${KEYCHAIN}" 2>/dev/null || true; rm -rf "${SECRET_DIR}"' EXIT
 
-          printf '%s' "${APPLE_DEVELOPER_ID_CERT_P12}" | base64 --decode > "${CERT_FILE}"
-          printf '%s' "${APPLE_NOTARY_PRIVATE_KEY}" > "${NOTARY_KEY}"
+          (
+            umask 077
+            printf '%s' "${APPLE_DEVELOPER_ID_CERT_P12}" | base64 --decode > "${CERT_FILE}"
+            printf '%s' "${APPLE_NOTARY_PRIVATE_KEY}" > "${NOTARY_KEY}"
 
-          security create-keychain -p "${KC_PASS}" "${KEYCHAIN}"
-          security set-keychain-settings -lut 21600 "${KEYCHAIN}"
-          security unlock-keychain -p "${KC_PASS}" "${KEYCHAIN}"
-          security import "${CERT_FILE}" -P "${APPLE_DEVELOPER_ID_CERT_PASSWORD}" -T /usr/bin/codesign -t cert -f pkcs12 -k "${KEYCHAIN}"
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -k "${KC_PASS}" "${KEYCHAIN}"
-          security list-keychains -d user -s "${KEYCHAIN}"
+            security create-keychain -p "${KC_PASS}" "${KEYCHAIN}"
+            security set-keychain-settings -lut 21600 "${KEYCHAIN}"
+            security unlock-keychain -p "${KC_PASS}" "${KEYCHAIN}"
+            security import "${CERT_FILE}" -P "${APPLE_DEVELOPER_ID_CERT_PASSWORD}" -T /usr/bin/codesign -t cert -f pkcs12 -k "${KEYCHAIN}"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -k "${KC_PASS}" "${KEYCHAIN}"
+            security list-keychains -d user -s "${KEYCHAIN}"
+          )
 
-          # DI6: Hardened Runtime, secure timestamp, identifier com.avioos.avioos, allow-jit entitlement ONLY.
-          codesign --force --sign "${APPLE_DEVELOPER_ID_IDENTITY}" \
+          umask 022
+          # DI15: assemble minimal avioos.app bundle, lint Info.plist, and strip xattrs (`xattr -cr`).
+          bun scripts/release/build-macos-bundle.ts \
+            --binary "${BIN}" \
+            --version "${VERSION}" \
+            --out-app "${APP}"
+
+          # DI6, DI15: Hardened Runtime, secure timestamp, com.avioos.avioos (Info.plist), allow-jit ONLY.
+          /usr/bin/codesign --force --sign "${APPLE_DEVELOPER_ID_IDENTITY}" \
             --keychain "${KEYCHAIN}" \
             --options runtime \
             --timestamp \
-            --identifier com.avioos.avioos \
             --entitlements scripts/release/entitlements.plist \
-            "${BIN}"
-          codesign --verify --strict --verbose=2 "${BIN}"
+            "${APP}"
+          /usr/bin/codesign --verify --deep --strict --verbose=2 "${APP}"
 
-          # Notarize bare executable inside a temporary zip (bare Mach-O binaries cannot be stapled).
-          # Verify `.status == "Accepted"` explicitly since notarytool exits 0 even on `Invalid`.
-          ditto -c -k --keepParent "${BIN}" "${ZIP}"
-          NOTARY_OUT="$(xcrun notarytool submit "${ZIP}" \
+          # Verify identifier, hardened runtime flag, and allow-jit-only entitlements explicitly.
+          CS_INFO="$(/usr/bin/codesign -dv "${APP}" 2>&1)"
+          printf '%s\n' "${CS_INFO}" | grep -q '^Identifier=com\.avioos\.avioos$'
+          printf '%s\n' "${CS_INFO}" | grep -q 'flags=.*(runtime)'
+          ENT_XML="$(/usr/bin/codesign -d --entitlements :- "${APP}" 2>/dev/null)"
+          printf '%s\n' "${ENT_XML}" | grep -q '<key>com\.apple\.security\.cs\.allow-jit</key>'
+          KEY_COUNT="$(printf '%s\n' "${ENT_XML}" | grep -o '<key>' | wc -l | tr -d '[:space:]')"
+          if [ "${KEY_COUNT}" -ne 1 ]; then
+            echo "Unexpected entitlements on ${APP} (${KEY_COUNT} keys): ${ENT_XML}" >&2
+            exit 1
+          fi
+
+          # Notarize clean zip, staple ticket onto avioos.app, assess with spctl, then re-zip stapled bundle.
+          /usr/bin/ditto -c -k --keepParent --norsrc --noextattr "${APP}" "${NOTARY_ZIP}"
+          NOTARY_OUT="$(xcrun notarytool submit "${NOTARY_ZIP}" \
             --key "${NOTARY_KEY}" \
             --key-id "${APPLE_NOTARY_KEY_ID}" \
             --issuer "${APPLE_NOTARY_ISSUER_ID}" \
@@ -214,10 +251,16 @@ jobs:
             fi
             exit 1
           fi
+
+          xcrun stapler staple "${APP}"
+          xcrun stapler validate "${APP}"
+          /usr/sbin/spctl --assess --type execute --verbose=2 "${APP}"
+
+          bun scripts/release/build-macos-bundle.ts --zip-only "${APP}" --out-zip "${OUT_ZIP}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: signed-${{ matrix.target }}
-          path: dist/avioos-${{ matrix.target }}
+          path: dist/avioos-${{ matrix.target }}.zip
           retention-days: 1
 
   publish:
@@ -276,7 +319,11 @@ jobs:
             echo "Tag ${TAG} moved from ${TARGET_SHA} to ${TAG_COMMIT}; refusing to publish." >&2
             exit 1
           fi
-          for target in darwin-arm64 darwin-x64 linux-x64 linux-arm64 linux-x64-musl linux-arm64-musl; do
+          # DI6, DI15: copy pre-zipped stapled macOS bundles verbatim; gzip Linux binaries.
+          for target in darwin-arm64 darwin-x64; do
+            cp "release-in/avioos-${target}.zip" "release-out/avioos-${target}.zip"
+          done
+          for target in linux-x64 linux-arm64 linux-x64-musl linux-arm64-musl; do
             gzip -9 -n -c "release-in/avioos-${target}" > "release-out/avioos-${target}.gz"
           done
           cp install.sh release-out/install.sh
@@ -318,10 +365,12 @@ jobs:
               --manifest release-out/release.json \
               --out release-out/avioos.rb
           fi
-      - name: Attest build provenance for program archives (DI11)
+      - name: Attest build provenance for program archives (DI11, DI15)
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
-          subject-path: release-out/avioos-*.gz
+          subject-path: |
+            release-out/avioos-*.gz
+            release-out/avioos-*.zip
       - name: Publish versioned GitHub Release and update channel pointer
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

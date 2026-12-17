@@ -1,12 +1,14 @@
 #!/usr/bin/env bun
-// DI6, DI7, DI14: builds SHA256SUMS, release.json + release.json.sig, and fresh.json + fresh.json.sig
-// from the six gzipped avioos release artifacts in `--dir <folder>`.
+// DI6, DI7, DI14, DI15: builds SHA256SUMS, release.json + release.json.sig, and fresh.json + fresh.json.sig
+// from the six avioos release archives (Linux `.gz`, macOS `.zip`) in `--dir <folder>`.
 // Signing keys are read strictly from environment variables (never argv) and fail clearly if unset.
 
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   checkSizeGrowth,
+  expectedAssetForTarget,
+  isBundleTarget,
   isStrictHttpsUrl,
   MAX_FRESH_JSON_BYTES,
   MAX_FRESH_WINDOW_MS,
@@ -23,6 +25,7 @@ import {
   type SignedKeyRotation,
 } from "../../src/cli/release";
 import type { ReleaseChannel } from "../../src/cli/version";
+import { measureZipUnpackedSize } from "../../src/cli/zip";
 
 export interface BuildReleaseInput {
   dir: string;
@@ -52,7 +55,7 @@ export interface BuiltReleaseArtifacts {
   sizeAlerts: Array<{ target: ReleaseTarget; previous: number; current: number; pct: number }>;
 }
 
-/** Builds and signs all release metadata files deterministically from the 6 `.gz` artifacts in `input.dir`. */
+/** Builds and signs all release metadata files deterministically from the 6 release archives (`.gz` / `.zip`) in `input.dir`. */
 export function buildReleaseMetadata(input: BuildReleaseInput): BuiltReleaseArtifacts {
   if (parseVersion(input.version) === null || !versionMatchesChannel(input.version, input.channel)) {
     throw new Error(`Invalid release version ${input.version} for channel ${input.channel}`);
@@ -67,18 +70,20 @@ export function buildReleaseMetadata(input: BuildReleaseInput): BuiltReleaseArti
   const sumLines: string[] = [];
 
   for (const target of RELEASE_TARGETS) {
-    const asset = `avioos-${target}.gz`;
+    const asset = expectedAssetForTarget(target);
     const filePath = join(input.dir, asset);
     if (!existsSync(filePath)) {
       throw new Error(`Missing release artifact: ${filePath}`);
     }
-    const gzBytes = new Uint8Array(readFileSync(filePath));
+    const archiveBytes = new Uint8Array(readFileSync(filePath));
     const size = statSync(filePath).size;
-    if (gzBytes.byteLength !== size || size === 0) {
+    if (archiveBytes.byteLength !== size || size === 0) {
       throw new Error(`Invalid archive size for ${asset}`);
     }
-    const digest = sha256Hex(gzBytes);
-    const unpackedSize = input.unpackedSizes?.[target] ?? Bun.gunzipSync(gzBytes).byteLength;
+    const digest = sha256Hex(archiveBytes);
+    const unpackedSize =
+      input.unpackedSizes?.[target] ??
+      (isBundleTarget(target) ? measureZipUnpackedSize(archiveBytes) : Bun.gunzipSync(archiveBytes).byteLength);
 
     files[target] = {
       asset,

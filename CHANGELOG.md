@@ -5,6 +5,8 @@ At each beta, the lines under `## Unreleased` move under `## <beta>`; at each st
 
 ## Unreleased
 
+- macOS app bundle (`avioos.app`): avioos on macOS now installs into `~/Applications/avioos.app` (with `~/.local/bin/avioos` linked to it), signs, notarizes, and staples the bundle, adds `AssociatedBundleIdentifiers` so System Settings → General → Login Items & Extensions shows "avioos" with its icon instead of the developer's name, updates and rolls back the bundle atomically while keeping code signatures valid, and opens or offers to start avioos when clicked in Finder or Spotlight. Existing `0.1.0-beta.*` installations on macOS and Linux re-run `install.sh` once to switch to the bundle release format.
+
 ## 0.1.0-beta.2
 
 Fixes: #137

@@ -5,12 +5,14 @@
 // - Keeps every profile's folder and key unless `--remove-data` is confirmed (`remove`, or `--yes`
 //   with `--json`). Never follows symlinks and never deletes any file outside `<dataDir>` or `<keysDir>`.
 
-import { existsSync, lstatSync, readdirSync, rmdirSync, rmSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, rmdirSync, rmSync, unlinkSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { resolveMacBundle, unregisterBundleWithLaunchServices } from "./bundle";
 import {
   channelFilePath,
   dataDir,
   feedFilePath,
+  homeOf,
   keysDir,
   profilesDir,
   runDir,
@@ -43,6 +45,8 @@ export interface UninstallOutcome {
   removed: string[];
   kept: string[];
   homebrew: boolean;
+  /** DI13, DI15: program path retained because Homebrew owns it (still included in `kept` for JSON). */
+  homebrewProgram?: string;
 }
 
 function isInside(child: string, parent: string): boolean {
@@ -89,7 +93,28 @@ function removeDirIfEmptyNoFollow(dir: string): boolean {
   return false;
 }
 
-/** DI13: executes uninstall cleanly, returning every removed and kept path. */
+/**
+ * DI13, DI15: unlinks `linkPath` ONLY if its parent is a real user-owned directory, `linkPath` is a
+ * symlink, and BOTH its lexical target and `realpathSync` target equal `expectedBinaryPath`.
+ * Must run BEFORE deleting the bundle so `realpathSync` can resolve the target.
+ */
+function removeMatchingBundleSymlink(linkPath: string, expectedBinaryPath: string): boolean {
+  try {
+    const parent = dirname(linkPath);
+    if (!isRealOwnedDir(parent)) return false;
+    const st = lstatSync(linkPath);
+    if (!st.isSymbolicLink()) return false;
+    const lexicalTarget = resolve(parent, readlinkSync(linkPath));
+    const realTarget = realpathSync(linkPath);
+    if (lexicalTarget !== expectedBinaryPath || realTarget !== expectedBinaryPath) return false;
+    unlinkSync(linkPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** DI13, DI15: executes uninstall cleanly, returning every removed and kept path. */
 export function performUninstall(ctx: UninstallContext): UninstallOutcome {
   const removed: string[] = [];
   const kept: string[] = [];
@@ -174,14 +199,43 @@ export function performUninstall(ctx: UninstallContext): UninstallOutcome {
     if (profiles.length === 0 && existsSync(baseData)) kept.push(baseData);
   }
 
-  // 3. Remove `avioos` and `avioos.previous` (unless Homebrew-installed).
-  const prevPath = join(dirname(ctx.execPath), "avioos.previous");
+  // 3. Remove `avioos` and its previous version (bundle on macOS, flat binary on Linux; unless Homebrew-installed).
+  const macBundle = ctx.platform === "darwin" ? resolveMacBundle(ctx.execPath) : null;
+  let homebrewProgram: string | undefined;
   if (homebrew) {
-    kept.push(ctx.execPath);
+    homebrewProgram = macBundle !== null ? macBundle.bundlePath : ctx.execPath;
+    kept.push(homebrewProgram);
+  } else if (macBundle !== null) {
+    // DI15: validate and unlink matching CLI symlinks BEFORE deleting `avioos.app`.
+    const installDirEnv = ctx.env.AVIOOS_INSTALL_DIR?.trim();
+    const defaultInstallDir =
+      installDirEnv && isAbsolute(installDirEnv) ? resolve(installDirEnv) : join(homeOf(ctx.env), ".local", "bin");
+    const linkCandidates = new Set<string>([join(defaultInstallDir, "avioos"), resolve(ctx.execPath)]);
+    for (const candidate of linkCandidates) {
+      if (removeMatchingBundleSymlink(candidate, macBundle.binaryPath)) {
+        removed.push(candidate);
+      }
+    }
+    // Remove any legacy pre-bundle `~/.local/bin/avioos.previous` regular file (never following symlinks).
+    const legacyPrev = join(defaultInstallDir, "avioos.previous");
+    if (removeRegularFileNoFollow(legacyPrev)) removed.push(legacyPrev);
+
+    if (isRealOwnedDir(macBundle.bundleDir)) {
+      if (isRealOwnedDir(macBundle.prevBundlePath)) {
+        removeDirNoFollow(macBundle.prevBundlePath, macBundle.bundleDir);
+        removed.push(macBundle.prevBundlePath);
+      }
+      if (isRealOwnedDir(macBundle.bundlePath)) {
+        unregisterBundleWithLaunchServices(macBundle.bundlePath, ctx.serviceCtx.runner);
+        removeDirNoFollow(macBundle.bundlePath, macBundle.bundleDir);
+        removed.push(macBundle.bundlePath);
+      }
+    }
   } else {
+    const prevPath = join(dirname(ctx.execPath), "avioos.previous");
     if (removeRegularFileNoFollow(prevPath)) removed.push(prevPath);
     if (removeRegularFileNoFollow(ctx.execPath)) removed.push(ctx.execPath);
   }
 
-  return { removed, kept, homebrew };
+  return { removed, kept, homebrew, ...(homebrewProgram ? { homebrewProgram } : {}) };
 }

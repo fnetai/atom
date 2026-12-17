@@ -1,0 +1,203 @@
+#!/usr/bin/env bun
+// DI6, DI15: assembles a minimal macOS `avioos.app` bundle from a compiled Mach-O binary,
+// renders and validates `Contents/Info.plist`, copies `avioos.icns` (and `Assets.car` if present),
+// strips extended attributes (`xattr -cr`), and optionally packages a clean `.zip` via
+// `ditto -c -k --keepParent --norsrc --noextattr` (asserting zero `__MACOSX/` or `._*` entries).
+
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { parseVersion } from "../../src/cli/release";
+
+const ROOT = resolve(import.meta.dir, "..", "..");
+const DEFAULT_PLIST_TEMPLATE = join(ROOT, "packaging", "macos", "Info.plist.in");
+const DEFAULT_ICNS = join(ROOT, "packaging", "macos", "avioos.icns");
+const DEFAULT_ASSETS_CAR = join(ROOT, "packaging", "macos", "Assets.car");
+
+function xmlEscape(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+/**
+ * DI15: derives `CFBundleShortVersionString` (`MAJOR.MINOR.PATCH`) and strictly numeric,
+ * monotonic `CFBundleVersion` (`MAJOR.MINOR.PATCH` for stable, `MAJOR.MINOR.PATCH.N` for beta/dev).
+ */
+export function bundleVersionsFor(version: string): { shortVersion: string; bundleVersion: string } {
+  const parsed = parseVersion(version);
+  if (parsed === null) {
+    throw new Error(`Invalid avioos version for macOS Info.plist: ${version}`);
+  }
+  const shortVersion = `${parsed.major}.${parsed.minor}.${parsed.patch}`;
+  const bundleVersion = parsed.preKind === "stable" ? shortVersion : `${shortVersion}.${parsed.preNum}`;
+  return { shortVersion, bundleVersion };
+}
+
+/** DI15: renders `Contents/Info.plist` from `packaging/macos/Info.plist.in`. */
+export function renderInfoPlist(
+  version: string,
+  options: { hasAssetsCar?: boolean; templatePath?: string } = {},
+): string {
+  const { shortVersion, bundleVersion } = bundleVersionsFor(version);
+  const template = readFileSync(options.templatePath ?? DEFAULT_PLIST_TEMPLATE, "utf8");
+  const iconNameEntry = options.hasAssetsCar
+    ? "  <key>CFBundleIconName</key>\n  <string>avioos</string>\n"
+    : "";
+  return template
+    .replace("__SHORT_VERSION__", xmlEscape(shortVersion))
+    .replace("__BUNDLE_VERSION__", xmlEscape(bundleVersion))
+    .replace("__ICON_NAME_ENTRY__", iconNameEntry);
+}
+
+function runStrict(cmd: string[], label: string): string {
+  const res = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" });
+  if (res.exitCode !== 0) {
+    const err = res.stderr.toString().trim() || res.stdout.toString().trim() || `exit ${res.exitCode}`;
+    throw new Error(`${label} failed: ${err}`);
+  }
+  return res.stdout.toString();
+}
+
+export interface AssembleBundleInput {
+  binaryPath: string;
+  outAppPath: string;
+  version: string;
+  icnsPath?: string;
+  assetsCarPath?: string;
+  templatePath?: string;
+}
+
+/**
+ * DI15: builds `avioos.app/` (`Contents/MacOS/avioos`, `Contents/Info.plist`,
+ * `Contents/Resources/avioos.icns`, and `Contents/Resources/Assets.car` if present),
+ * validates `Info.plist` with `plutil -lint` on macOS, and strips extended attributes (`xattr -cr`).
+ */
+export function assembleMacBundle(input: AssembleBundleInput): void {
+  if (!existsSync(input.binaryPath)) {
+    throw new Error(`Binary not found: ${input.binaryPath}`);
+  }
+  const icnsPath = input.icnsPath ?? DEFAULT_ICNS;
+  if (!existsSync(icnsPath)) {
+    throw new Error(`macOS icon not found: ${icnsPath}`);
+  }
+  const assetsCarPath = input.assetsCarPath ?? (existsSync(DEFAULT_ASSETS_CAR) ? DEFAULT_ASSETS_CAR : undefined);
+  const hasAssetsCar = assetsCarPath !== undefined && existsSync(assetsCarPath);
+
+  const appPath = resolve(input.outAppPath);
+  rmSync(appPath, { recursive: true, force: true });
+
+  const contentsDir = join(appPath, "Contents");
+  const macosDir = join(contentsDir, "MacOS");
+  const resourcesDir = join(contentsDir, "Resources");
+
+  mkdirSync(macosDir, { recursive: true, mode: 0o755 });
+  mkdirSync(resourcesDir, { recursive: true, mode: 0o755 });
+  chmodSync(appPath, 0o755);
+  chmodSync(contentsDir, 0o755);
+  chmodSync(macosDir, 0o755);
+  chmodSync(resourcesDir, 0o755);
+
+  const dstBin = join(macosDir, "avioos");
+  copyFileSync(input.binaryPath, dstBin);
+  chmodSync(dstBin, 0o755);
+
+  const plistPath = join(contentsDir, "Info.plist");
+  writeFileSync(plistPath, renderInfoPlist(input.version, { hasAssetsCar, templatePath: input.templatePath }), {
+    encoding: "utf8",
+    mode: 0o644,
+  });
+  chmodSync(plistPath, 0o644);
+
+  const dstIcns = join(resourcesDir, "avioos.icns");
+  copyFileSync(icnsPath, dstIcns);
+  chmodSync(dstIcns, 0o644);
+
+  if (hasAssetsCar && assetsCarPath) {
+    const dstCar = join(resourcesDir, "Assets.car");
+    copyFileSync(assetsCarPath, dstCar);
+    chmodSync(dstCar, 0o644);
+  }
+
+  if (process.platform === "darwin") {
+    runStrict(["/usr/bin/plutil", "-lint", plistPath], "plutil -lint");
+    // DI15: strip any extended attributes / provenance detritus before signing or zipping.
+    runStrict(["/usr/bin/xattr", "-cr", appPath], "xattr -cr");
+  }
+}
+
+/**
+ * DI6, DI15: archives `avioos.app` into a clean `.zip` via `ditto -c -k --keepParent --norsrc --noextattr`
+ * and asserts via `unzip -Z1` that every entry starts with `avioos.app/` (zero `__MACOSX/` or `._*`).
+ */
+export function zipMacBundle(appPath: string, outZipPath: string): void {
+  const absApp = resolve(appPath);
+  const absZip = resolve(outZipPath);
+  mkdirSync(dirname(absZip), { recursive: true });
+  rmSync(absZip, { force: true });
+
+  runStrict(["/usr/bin/xattr", "-cr", absApp], "xattr -cr");
+  runStrict(
+    ["/usr/bin/ditto", "-c", "-k", "--keepParent", "--norsrc", "--noextattr", absApp, absZip],
+    "ditto zip",
+  );
+  const entries = runStrict(["/usr/bin/unzip", "-Z1", absZip], "unzip -Z1")
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(Boolean);
+  if (entries.length === 0) {
+    throw new Error(`Empty zip archive: ${absZip}`);
+  }
+  for (const entry of entries) {
+    if (!entry.startsWith("avioos.app/") || entry.includes("__MACOSX") || /(^|\/)\._/.test(entry)) {
+      throw new Error(`Unexpected entry in macOS bundle zip (${absZip}): ${entry}`);
+    }
+  }
+}
+
+if (import.meta.main) {
+  const args = process.argv.slice(2);
+  const getFlag = (name: string): string | undefined => {
+    const idx = args.indexOf(name);
+    return idx >= 0 ? args[idx + 1] : undefined;
+  };
+  const mode = getFlag("--zip-only");
+  if (mode) {
+    const outZip = getFlag("--out-zip");
+    if (!outZip) {
+      console.error("Usage: bun scripts/release/build-macos-bundle.ts --zip-only <avioos.app> --out-zip <avioos.zip>");
+      process.exit(2);
+    }
+    zipMacBundle(mode, outZip);
+    console.log(`Zipped clean macOS bundle to ${outZip}`);
+    process.exit(0);
+  }
+
+  const binary = getFlag("--binary");
+  const version = getFlag("--version");
+  const outApp = getFlag("--out-app");
+  const outZip = getFlag("--out-zip");
+  const icns = getFlag("--icns");
+  const assetsCar = getFlag("--assets-car");
+
+  if (!binary || !version || !outApp) {
+    console.error(
+      "Usage: bun scripts/release/build-macos-bundle.ts --binary <path> --version <ver> --out-app <avioos.app> [--out-zip <avioos.zip>]",
+    );
+    process.exit(2);
+  }
+
+  assembleMacBundle({
+    binaryPath: binary,
+    outAppPath: outApp,
+    version,
+    icnsPath: icns,
+    assetsCarPath: assetsCar,
+  });
+  if (outZip) {
+    zipMacBundle(outApp, outZip);
+  }
+  console.log(`Assembled macOS bundle ${outApp} (${version})${outZip ? ` -> ${outZip}` : ""}`);
+}

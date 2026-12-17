@@ -88,6 +88,7 @@ export const SAID: Record<string, string> = {
   "update.homebrew": "This avioos was installed with Homebrew. Run brew upgrade avioos to update it.",
   "update.managed": "This avioos is updated by the container or service that runs it.",
   "update.remote": "Updates from the browser are only for an avioos reached on this machine. Run avioos update on the server.",
+  "update.reinstall": "Reinstall avioos once on this Mac to switch to the avioos app before updating.",
   "password.invalid": "That password cannot be used: choose a longer one.",
   "setup.refused": "That setup code does not set avioos up.",
   "request.forged": "That did not come from this avioos's own page. Reload it and try again.",

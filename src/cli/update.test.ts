@@ -27,7 +27,16 @@ import { dispatch, type DispatchContext } from "./dispatch";
 import { EXIT_FAIL, EXIT_OK } from "./errors";
 import { generateTestKeyPair, type TrustRoots } from "./keys";
 import { keyFilePath, launchdPlistPath, profileDir } from "./paths";
-import { MAX_FRESH_WINDOW_MS, RELEASE_EXPIRED_MESSAGE, RELEASE_TARGETS, signBytes, signKeyRotation } from "./release";
+import {
+  expectedAssetForTarget,
+  isBundleTarget,
+  MAX_FRESH_WINDOW_MS,
+  RELEASE_EXPIRED_MESSAGE,
+  RELEASE_TARGETS,
+  signBytes,
+  signKeyRotation,
+} from "./release";
+import { buildTestMacBundleZip } from "./testing-zip";
 import type { PromptIO } from "./prompt";
 import type { CommandRunner } from "./service";
 import { checkForUpdate } from "./updates";
@@ -76,7 +85,12 @@ function buildTestRelease(
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   for (const target of RELEASE_TARGETS) {
     const bin = new TextEncoder().encode(`#!/bin/sh\necho '${payloadTag}-${version}-${target}'\n`);
-    writeFileSync(join(dir, `avioos-${target}.gz`), Bun.gzipSync(bin));
+    const asset = expectedAssetForTarget(target);
+    if (isBundleTarget(target)) {
+      writeFileSync(join(dir, asset), buildTestMacBundleZip(bin, version));
+    } else {
+      writeFileSync(join(dir, asset), Bun.gzipSync(bin));
+    }
   }
   const built = buildReleaseMetadata({
     dir,
@@ -124,16 +138,16 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     const env = { HOME: home, XDG_DATA_HOME: join(home, "data"), XDG_CONFIG_HOME: join(home, "config"), USER: "alice" };
     const runningSet = new Set(["default"]);
     const mock = mockRunner((cmd, args) => {
-      if (cmd === "launchctl" && args[0] === "print") {
-        const isDefault = args[1]?.endsWith(".default");
+      if (cmd === "systemctl" && args[1] === "show") {
+        const isDefault = args[args.length - 1] === "avioos@default.service";
         return isDefault && runningSet.has("default")
-          ? { exitCode: 0, stdout: "state = running\npid = 1234\n" }
-          : { exitCode: 113, stderr: "not found" };
+          ? { exitCode: 0, stdout: "ActiveState=active\nMainPID=1234\n" }
+          : { exitCode: 0, stdout: "ActiveState=inactive\nMainPID=0\n" };
       }
-      if (cmd === "launchctl" && args[0] === "bootout" && args[1]?.endsWith(".default")) {
+      if (cmd === "systemctl" && args[1] === "disable" && args[3] === "avioos@default.service") {
         runningSet.delete("default");
       }
-      if (cmd === "launchctl" && args[0] === "bootstrap") {
+      if (cmd === "systemctl" && args[1] === "enable") {
         runningSet.add("default");
       }
       return { exitCode: 0 };
@@ -141,10 +155,10 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
 
     const baseCtx: DispatchContext = {
       env,
-      platform: "darwin",
-      target: "darwin-arm64",
+      platform: "linux",
+      target: "linux-x64",
       execPath,
-      uid: 501,
+      uid: 1000,
       version: { version: "1.0.0", channel: "stable", commit: "abc1234" },
       runner: mock.runner,
       roots,
@@ -177,10 +191,10 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     expect(existsSync(prevPath)).toBe(true);
     expect(statSync(prevPath).ino).toBe(origIno); // hard link to original inode!
     expect(statSync(execPath).ino).not.toBe(origIno); // atomic rename, never overwritten in place!
-    expect(readFileSync(execPath, "utf8")).toContain("v2-binary-2.0.0-darwin-arm64");
+    expect(readFileSync(execPath, "utf8")).toContain("v2-binary-2.0.0-linux-x64");
     expect(readFileSync(prevPath, "utf8")).toContain("v1-binary");
-    expect(mock.calls.some(c => c.cmd === "launchctl" && c.args[0] === "kickstart" && c.args[1] === "-k" && c.args[2] === "gui/501/com.avioos.default")).toBe(true);
-    expect(mock.calls.some(c => c.cmd === "launchctl" && c.args[0] === "kickstart" && c.args[2]?.endsWith(".work"))).toBe(false);
+    expect(mock.calls.some(c => c.cmd === "systemctl" && c.args[1] === "restart" && c.args[3] === "avioos@default.service")).toBe(true);
+    expect(mock.calls.some(c => c.cmd === "systemctl" && c.args[1] === "restart" && c.args[3] === "avioos@work.service")).toBe(false);
 
     // 3. Already up to date -> exit 0, updated: false.
     const noop = await dispatch(["update", "--json"], {
@@ -191,7 +205,7 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     expect(JSON.parse(noop.stdout)).toEqual({ updated: false, from: "2.0.0", to: "2.0.0" });
 
     // 4. Rollback without --store when store format is newer than older binary supports -> stops incompatible profile and keeps store.
-    const defDir = profileDir("default", env, "darwin");
+    const defDir = profileDir("default", env, "linux");
     const storePath = join(defDir, "atom.db");
     const db = new Database(storePath);
     db.run(`PRAGMA user_version = ${FORMAT + 1}`);
@@ -210,8 +224,8 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     expect(rbKeep.exitCode).toBe(EXIT_OK);
     expect(JSON.parse(rbKeep.stdout)).toEqual({ from: "2.0.0", to: "1.0.0", store: "kept" });
     expect(readFileSync(execPath, "utf8")).toContain("v1-binary");
-    // Stopped incompatible profile via bootout!
-    expect(mock.calls.some(c => c.cmd === "launchctl" && c.args[0] === "bootout" && c.args[1] === "gui/501/com.avioos.default")).toBe(true);
+    // Stopped incompatible profile via disable --now!
+    expect(mock.calls.some(c => c.cmd === "systemctl" && c.args[1] === "disable" && c.args[3] === "avioos@default.service")).toBe(true);
 
     // 5. Rollback --store requires typed confirmation (`rollback`) or `--yes` with `--json`.
     const rbNoYes = await dispatch(["rollback", "--store", "--json"], rbCtx);
@@ -233,7 +247,7 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     verifyDb.close();
     expect(fmtRow?.user_version).toBe(FORMAT);
     expect(runningSet.has("default")).toBe(true);
-    expect(mock.calls.some(c => c.cmd === "launchctl" && c.args[0] === "bootstrap")).toBe(true);
+    expect(mock.calls.some(c => c.cmd === "systemctl" && c.args[1] === "enable")).toBe(true);
 
     // 6. Security guards: feed rejects query/fragment/newline, --store-format prints FORMAT, symlinked execPath refused.
     expect((await dispatch(["feed", "https://example.com/dl?x=1", "--json"], baseCtx)).exitCode).toBe(EXIT_FAIL);
@@ -269,7 +283,12 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     mkdirSync(relDir, { recursive: true, mode: 0o700 });
     for (const target of RELEASE_TARGETS) {
       const bin = new TextEncoder().encode(`#!/bin/sh\necho 'v1-binary-${target}'\n`);
-      writeFileSync(join(relDir, `avioos-${target}.gz`), Bun.gzipSync(bin));
+      const asset = expectedAssetForTarget(target);
+      if (isBundleTarget(target)) {
+        writeFileSync(join(relDir, asset), buildTestMacBundleZip(bin, "1.0.0"));
+      } else {
+        writeFileSync(join(relDir, asset), Bun.gzipSync(bin));
+      }
     }
     const built = buildReleaseMetadata({
       dir: relDir,
@@ -285,10 +304,10 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     const env = { HOME: home, XDG_DATA_HOME: join(home, "data"), XDG_CONFIG_HOME: join(home, "config"), USER: "alice" };
     const baseCtx: DispatchContext = {
       env,
-      platform: "darwin",
-      target: "darwin-arm64",
+      platform: "linux",
+      target: "linux-x64",
       execPath,
-      uid: 501,
+      uid: 1000,
       version: { version: "2.0.0", channel: "stable", commit: "def5678" },
       runner: mockRunner().runner,
       roots,

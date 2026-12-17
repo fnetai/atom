@@ -6,6 +6,15 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { dirname } from "node:path";
 import { programTokenShape } from "../server/secrets";
 import { hasControlOrBidi } from "../server/signin/welcome";
+import {
+  bundlePathFromExec,
+  MACOS_BUNDLE_ID,
+  MACOS_LAUNCHCTL,
+  MACOS_OPEN,
+  MACOS_OSASCRIPT,
+  registerBundleWithLaunchServices,
+  resolveStableLaunchdExecPath,
+} from "./bundle";
 import { CliError, EXIT_FAIL, EXIT_USAGE } from "./errors";
 import {
   launchAgentsDir,
@@ -25,7 +34,12 @@ export interface CommandResult {
   stderr: string;
 }
 
-export type CommandRunner = (cmd: string, args: string[], stdin?: string) => CommandResult;
+export type CommandRunner = (
+  cmd: string,
+  args: string[],
+  stdin?: string,
+  extraEnv?: Record<string, string>,
+) => CommandResult;
 
 export interface ServiceContext {
   env: EnvMap;
@@ -39,12 +53,18 @@ export interface ServiceContext {
   runner: CommandRunner;
 }
 
-export function defaultCommandRunner(cmd: string, args: string[], stdin?: string): CommandResult {
+export function defaultCommandRunner(
+  cmd: string,
+  args: string[],
+  stdin?: string,
+  extraEnv?: Record<string, string>,
+): CommandResult {
   try {
     const ran = Bun.spawnSync([cmd, ...args], {
       stdout: "pipe",
       stderr: "pipe",
       stdin: stdin === undefined ? "ignore" : Buffer.from(stdin, "utf8"),
+      ...(extraEnv !== undefined ? { env: { ...process.env, ...extraEnv } } : {}),
     });
     return {
       exitCode: ran.exitCode,
@@ -76,9 +96,10 @@ function xmlEscape(text: string): string {
 }
 
 /**
- * DI5: renders the macOS launchd plist for `com.avioos.<profile>`.
+ * DI5, DI15: renders the macOS launchd plist for `com.avioos.<profile>`.
  * Runs `<execPath> serve` with ONLY `AVIOOS_SETTINGS=<profile>/settings.json` in EnvironmentVariables
- * (never any key, token, password, or other `AVIOOS_` variable), `RunAtLoad`, and `KeepAlive` on failure.
+ * (never any key, token, password, or other `AVIOOS_` variable), `RunAtLoad`, `KeepAlive` on failure,
+ * and `AssociatedBundleIdentifiers = ["com.avioos.avioos"]` so Login Items shows "avioos" with its icon.
  */
 export function renderLaunchdPlist(profile: LocalProfile, execPath: string): string {
   assertNoControlChars(execPath, "executable path");
@@ -90,6 +111,10 @@ export function renderLaunchdPlist(profile: LocalProfile, execPath: string): str
 <dict>
   <key>Label</key>
   <string>${xmlEscape(label)}</string>
+  <key>AssociatedBundleIdentifiers</key>
+  <array>
+    <string>${MACOS_BUNDLE_ID}</string>
+  </array>
   <key>ProgramArguments</key>
   <array>
     <string>${xmlEscape(execPath)}</string>
@@ -167,19 +192,24 @@ export interface ServiceStatus {
   pid?: number;
 }
 
-/** DI5: installs and starts the user service for `profile`. Never requires sudo. */
+/** DI5, DI15: installs and starts the user service for `profile`. Never requires sudo. */
 export function startService(ctx: ServiceContext, profile: LocalProfile): ServiceStartResult {
   if (ctx.platform === "darwin") {
     const label = launchdLabel(profile.name);
     const plistPath = launchdPlistPath(profile.name, ctx.env);
+    const launchExec = resolveStableLaunchdExecPath(ctx.execPath);
+    const bundlePath = bundlePathFromExec(launchExec);
+    if (bundlePath !== null) {
+      registerBundleWithLaunchServices(bundlePath, ctx.runner);
+    }
     mkdirSync(launchAgentsDir(ctx.env), { recursive: true, mode: 0o755 });
-    writeFileSync(plistPath, renderLaunchdPlist(profile, ctx.execPath), { mode: 0o644 });
+    writeFileSync(plistPath, renderLaunchdPlist(profile, launchExec), { mode: 0o644 });
     chmodSync(plistPath, 0o644);
     const domain = `gui/${ctx.uid}`;
     // Unload any previous definition quietly before bootstrapping the fresh plist.
-    const unloaded = ctx.runner("launchctl", ["bootout", `${domain}/${label}`]);
-    ctx.runner("launchctl", ["enable", `${domain}/${label}`]);
-    let boot = ctx.runner("launchctl", ["bootstrap", domain, plistPath]);
+    const unloaded = ctx.runner(MACOS_LAUNCHCTL, ["bootout", `${domain}/${label}`]);
+    ctx.runner(MACOS_LAUNCHCTL, ["enable", `${domain}/${label}`]);
+    let boot = ctx.runner(MACOS_LAUNCHCTL, ["bootstrap", domain, plistPath]);
     if (
       unloaded.exitCode === 0 &&
       boot.exitCode !== 0 &&
@@ -188,12 +218,12 @@ export function startService(ctx: ServiceContext, profile: LocalProfile): Servic
       // macOS launchd bootout can unload asynchronously; retry once briefly on transient EIO/EINPROGRESS.
       const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
       Atomics.wait(sleepBuf, 0, 0, 200);
-      boot = ctx.runner("launchctl", ["bootstrap", domain, plistPath]);
+      boot = ctx.runner(MACOS_LAUNCHCTL, ["bootstrap", domain, plistPath]);
     }
     if (boot.exitCode !== 0) {
       throw new CliError("server.failed", `launchctl bootstrap failed: ${boot.stderr.trim() || `exit ${boot.exitCode}`}`, { exitCode: EXIT_FAIL });
     }
-    const kick = ctx.runner("launchctl", ["kickstart", `${domain}/${label}`]);
+    const kick = ctx.runner(MACOS_LAUNCHCTL, ["kickstart", `${domain}/${label}`]);
     if (kick.exitCode !== 0) {
       throw new CliError("server.failed", `launchctl kickstart failed: ${kick.stderr.trim() || `exit ${kick.exitCode}`}`, { exitCode: EXIT_FAIL });
     }
@@ -227,12 +257,29 @@ export function startService(ctx: ServiceContext, profile: LocalProfile): Servic
   throw new CliError("system.unsupported", `service management is supported on macOS and Linux (not ${ctx.platform})`, { exitCode: EXIT_FAIL });
 }
 
+/**
+ * DI15: returns true if an existing macOS launchd plist is missing `AssociatedBundleIdentifiers`
+ * or points to a different executable than `resolveStableLaunchdExecPath(ctx.execPath)`.
+ */
+export function needsLegacyPlistRefresh(ctx: ServiceContext, profile: LocalProfile): boolean {
+  if (ctx.platform !== "darwin") return false;
+  const plistPath = launchdPlistPath(profile.name, ctx.env);
+  if (!existsSync(plistPath)) return false;
+  try {
+    const text = readFileSync(plistPath, "utf8");
+    const expectedExec = xmlEscape(resolveStableLaunchdExecPath(ctx.execPath));
+    return !text.includes("<key>AssociatedBundleIdentifiers</key>") || !text.includes(`<string>${expectedExec}</string>`);
+  } catch {
+    return false;
+  }
+}
+
 /** DI5: stops the user service and removes its agent/unit so it does not start at login. */
 export function stopService(ctx: ServiceContext, profile: LocalProfile): { unit: string; removedUnit: boolean } {
   if (ctx.platform === "darwin") {
     const label = launchdLabel(profile.name);
     const plistPath = launchdPlistPath(profile.name, ctx.env);
-    ctx.runner("launchctl", ["bootout", `gui/${ctx.uid}/${label}`]);
+    ctx.runner(MACOS_LAUNCHCTL, ["bootout", `gui/${ctx.uid}/${label}`]);
     const existed = existsSync(plistPath);
     if (existed) rmSync(plistPath, { force: true });
     return { unit: label, removedUnit: existed };
@@ -257,7 +304,7 @@ export function stopService(ctx: ServiceContext, profile: LocalProfile): { unit:
 export function queryServiceStatus(ctx: ServiceContext, profile: LocalProfile): ServiceStatus {
   if (ctx.platform === "darwin") {
     const label = launchdLabel(profile.name);
-    const res = ctx.runner("launchctl", ["print", `gui/${ctx.uid}/${label}`]);
+    const res = ctx.runner(MACOS_LAUNCHCTL, ["print", `gui/${ctx.uid}/${label}`]);
     if (res.exitCode !== 0) return { running: false };
     const pidMatch = /^\s*pid\s*=\s*(\d+)\s*$/im.exec(res.stdout);
     const running = /^\s*state\s*=\s*running\s*$/im.test(res.stdout) || pidMatch !== null;
@@ -286,7 +333,7 @@ export function openInBrowser(ctx: Pick<ServiceContext, "platform" | "runner">, 
   }
   // DI5: never carry path, query, or hash (so setup codes or tokens can never end up in process argv).
   const safeOrigin = `${url.origin}/`;
-  const cmd = ctx.platform === "darwin" ? "open" : "xdg-open";
+  const cmd = ctx.platform === "darwin" ? MACOS_OPEN : "xdg-open";
   if (ctx.platform === "linux" && ctx.runner === defaultCommandRunner) {
     // On Linux, xdg-open often spawns a browser inheriting stdio pipes; detach so `avioos open` returns immediately.
     try {
@@ -372,7 +419,7 @@ export function openSecretLink(
   }
   if (ctx.platform !== "darwin") return { opened: false };
   const script = `open location "${link}"\n`;
-  const res = ctx.runner("/usr/bin/osascript", [], script);
+  const res = ctx.runner(MACOS_OSASCRIPT, [], script);
   return { opened: res.exitCode === 0 };
 }
 
