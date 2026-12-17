@@ -1,34 +1,103 @@
 name: test
 
-# The contract and the type check, on the systems Atom runs on (A56). Bun brings its own
-# SQLite on Linux and uses the system's on macOS, so the same tests ask two stores. macOS 15,
-# the oldest Atom runs on, is not run here: GitHub's macOS 15 runners are too scarce to wait for.
-# No secret is used here, so it is safe to run on a pull request.
+# RT1 to RT4, RT7: tiered CI and nightly dev release.
+# - `pull_request` runs the fast tier on Ubuntu (under 5 minutes; widened with per-format kernel legs
+#   when kernel/store/contract/runtime files change; skipped for docs-only changes).
+# - `merge_group`, `schedule`, and `workflow_dispatch` run the full tier on Ubuntu and macOS
+#   (typecheck, full test suite with all store formats and Chrome, bench, and DI14 idle bound).
+# - One required check, `ci`, reports the combined result of `plan` and every planned leg.
+# - No secret is available to `plan`, `fast`, `formats`, `full`, `ci`, or `main-red`; only the
+#   nightly/manual `dev-release` caller job on `refs/heads/main` after `ci` passes forwards the two
+#   dev signing secrets to `dev-release.yml`.
 on:
-  push:
-    branches: [main]
   pull_request:
+  merge_group:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-# A pull request's new push makes its runs before it worth nothing: they are cancelled, so that
-# GitHub's scarce macOS runners go to what is to be merged. A push to main is never cancelled.
+# A pull request's new push cancels its earlier in-flight run; merge_group, schedule, and
+# workflow_dispatch runs are never cancelled.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      tier: ${{ steps.plan.outputs.tier }}
+      run_fast: ${{ steps.plan.outputs.run_fast }}
+      run_formats: ${{ steps.plan.outputs.run_formats }}
+      formats: ${{ steps.plan.outputs.formats }}
+      run_full: ${{ steps.plan.outputs.run_full }}
+      reason: ${{ steps.plan.outputs.reason }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - id: plan
+        run: bun scripts/ci/tier.ts --event "${GITHUB_EVENT_NAME}" --github-output "$GITHUB_OUTPUT"
+
+  fast:
+    needs: plan
+    if: ${{ needs.plan.outputs.run_fast == 'true' }}
+    runs-on: ubuntu-latest
+    outputs:
+      elapsed_seconds: ${{ steps.run.outputs.elapsed_seconds }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - id: run
+        env:
+          ATOM_TEST_TIER: fast
+        run: |
+          set -euo pipefail
+          START_S="$(date +%s)"
+          bun run typecheck
+          bun test
+          ELAPSED_S="$(( $(date +%s) - START_S ))"
+          echo "elapsed_seconds=${ELAPSED_S}" >> "$GITHUB_OUTPUT"
+          echo "Fast leg completed in ${ELAPSED_S}s"
+
+  formats:
+    needs: plan
+    if: ${{ needs.plan.outputs.run_formats == 'true' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        format: ${{ fromJSON(needs.plan.outputs.formats) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - env:
+          ATOM_TEST_TIER: fast
+          ATOM_TEST_FORMATS: ${{ matrix.format }}
+        run: bun test src/kernel/kernel.test.ts
+
+  full:
+    needs: plan
+    if: ${{ needs.plan.outputs.run_full == 'true' }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-    # The macOS leg runs on fnetai's own macOS lane (one fresh VM per job; justai-pro/runner) when
-    # RUNNER_MACOS is set — and only for what that lane's gate takes: push, workflow_dispatch,
-    # schedule, and pull requests from this repository's own branches. A fork's pull request, or
-    # RUNNER_MACOS unset, stays on GitHub-hosted, as before.
-    runs-on: ${{ matrix.os == 'macos-latest' && (contains(fromJSON('["push","workflow_dispatch","schedule"]'), github.event_name) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.RUNNER_MACOS || matrix.os }}
+    # RT3: routes macOS full runs to fnetai's macOS lane when RUNNER_MACOS is set, admitting
+    # merge_group, schedule, and workflow_dispatch (and keeping bot PRs off the lane).
+    runs-on: ${{ matrix.os == 'macos-latest' && (contains(fromJSON('["merge_group","workflow_dispatch","schedule"]'), github.event_name) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !endsWith(github.actor, '[bot]'))) && vars.RUNNER_MACOS || matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -36,6 +105,100 @@ jobs:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
-      - run: bun test
+      - env:
+          ATOM_TEST_TIER: full
+        run: bun test
       # The measurement, small: 30,000 atoms. It shows the numbers of this system in the log.
       - run: bun bench/targets.ts 3
+      # DI14, RT3: measure idle CPU time and child-process count on the compiled program.
+      - run: bun run build
+      - run: bun scripts/check-idle.ts --bin ./avioos
+
+  ci:
+    needs: [plan, fast, formats, full]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify planned legs and publish summary (RT1)
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          PLAN_TIER: ${{ needs.plan.outputs.tier }}
+          PLAN_REASON: ${{ needs.plan.outputs.reason }}
+          RUN_FAST: ${{ needs.plan.outputs.run_fast }}
+          RUN_FORMATS: ${{ needs.plan.outputs.run_formats }}
+          RUN_FULL: ${{ needs.plan.outputs.run_full }}
+          FAST_RESULT: ${{ needs.fast.result }}
+          FAST_ELAPSED: ${{ needs.fast.outputs.elapsed_seconds }}
+          FORMATS_RESULT: ${{ needs.formats.result }}
+          FULL_RESULT: ${{ needs.full.result }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### CI Summary (${PLAN_TIER:-unknown})"
+            echo ""
+            echo "- **Reason:** ${PLAN_REASON:-none}"
+            echo "- **plan:** ${PLAN_RESULT}"
+            echo "- **fast:** ${FAST_RESULT}${FAST_ELAPSED:+ (${FAST_ELAPSED}s, budget 300s)}"
+            echo "- **formats:** ${FORMATS_RESULT}"
+            echo "- **full:** ${FULL_RESULT}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "${PLAN_RESULT}" != "success" ]; then
+            echo "plan job did not succeed (${PLAN_RESULT})" >&2
+            exit 1
+          fi
+          if [ "${RUN_FAST}" = "true" ]; then
+            [ "${FAST_RESULT}" = "success" ] || { echo "fast leg did not succeed (${FAST_RESULT})" >&2; exit 1; }
+          else
+            [ "${FAST_RESULT}" = "skipped" ] || { echo "fast leg ran unexpectedly (${FAST_RESULT})" >&2; exit 1; }
+          fi
+          if [ "${RUN_FORMATS}" = "true" ]; then
+            [ "${FORMATS_RESULT}" = "success" ] || { echo "formats leg did not succeed (${FORMATS_RESULT})" >&2; exit 1; }
+          else
+            [ "${FORMATS_RESULT}" = "skipped" ] || { echo "formats leg ran unexpectedly (${FORMATS_RESULT})" >&2; exit 1; }
+          fi
+          if [ "${RUN_FULL}" = "true" ]; then
+            [ "${FULL_RESULT}" = "success" ] || { echo "full leg did not succeed (${FULL_RESULT})" >&2; exit 1; }
+          else
+            [ "${FULL_RESULT}" = "skipped" ] || { echo "full leg ran unexpectedly (${FULL_RESULT})" >&2; exit 1; }
+          fi
+
+  main-red:
+    needs: [plan, fast, formats, full, ci]
+    if: ${{ always() && !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && needs.ci.result != 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Open or update main-red issue (RT4)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          gh label create main-red --color B60205 --description "Nightly or manual check on main failed" --force || true
+          EXISTING="$(gh issue list --label main-red --state open --json number --jq '.[0].number // empty')"
+          BODY="The full-tier check on \`main\` (\`${SHA:0:12}\`) failed: ${RUN_URL}"
+          if [ -n "${EXISTING}" ]; then
+            gh issue comment "${EXISTING}" --body "${BODY}"
+          else
+            gh issue create --title "main is red (${SHA:0:12})" --label main-red --body "${BODY}"
+          fi
+
+  dev-release:
+    needs: ci
+    if: ${{ success() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    concurrency:
+      group: dev-release
+      cancel-in-progress: false
+    uses: ./.github/workflows/dev-release.yml
+    secrets:
+      AVIOOS_DEV_SIGNING_KEY: ${{ secrets.AVIOOS_DEV_SIGNING_KEY }}
+      AVIOOS_DEV_FRESHNESS_SIGNING_KEY: ${{ secrets.AVIOOS_DEV_FRESHNESS_SIGNING_KEY }}

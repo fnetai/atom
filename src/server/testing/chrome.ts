@@ -6,8 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const PLACES = [
-  process.env.CHROME_BIN,
+const STATIC_PLACES = [
   "/usr/bin/google-chrome",
   "/usr/bin/google-chrome-stable",
   "/usr/bin/chromium",
@@ -16,10 +15,25 @@ const PLACES = [
   "/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
 ];
 
-/** Where this machine's Chrome is, or null. */
-export function chromeOf(): string | null {
-  for (const place of PLACES) if (place && existsSync(place)) return place;
+/** RT1: whether tests are running in the fast tier (no headless Chrome). */
+export function isFastTier(env: Record<string, string | undefined> = process.env): boolean {
+  return env.ATOM_TEST_TIER === "fast";
+}
+
+/** Where this machine's Chrome is, or null (always null in the fast tier, RT1). */
+export function chromeOf(env: Record<string, string | undefined> = process.env): string | null {
+  if (isFastTier(env)) return null;
+  for (const place of [env.CHROME_BIN, ...STATIC_PLACES]) if (place && existsSync(place)) return place;
   return null;
+}
+
+/** UX8, RT1: throws when CI lacks Chrome in the full tier; silent in the fast tier or local runs. */
+export function requireChromeInCi(
+  chrome: string | null,
+  message: string,
+  env: Record<string, string | undefined> = process.env,
+): void {
+  if (chrome === null && env.CI && !isFastTier(env)) throw new Error(message);
 }
 
 export interface Page {

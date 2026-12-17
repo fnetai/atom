@@ -9,9 +9,10 @@ tags:
 
 summary: |
   Maintainer-only checklist for setting up avioos release signing keys, GitHub environments and
-  secrets, Apple Developer ID code signing and notarization, built-in public keys, and workflow
-  enablement variables (DI6, DI7, DI11, DI12). Every step here is the repository owner's own
-  manual work — never run by CI or an automated agent.
+  secrets, Apple Developer ID code signing and notarization, built-in public keys, workflow
+  enablement variables (DI6, DI7, DI11, DI12), and cutting beta and stable releases on the
+  release trains (RT7 to RT10). Every step here is the repository owner's own manual work —
+  never run by CI or an automated agent.
 
 queries:
   # Questions
@@ -20,18 +21,31 @@ queries:
   - "How do I export a Developer ID certificate for GitHub Actions?"
   - "Which secrets do release.yml, dev-release.yml, and refresh-freshness.yml need?"
   - "How do I enable RELEASE_ENABLED, DEV_RELEASE_ENABLED, and FRESHNESS_ENABLED?"
+  - "How do I cut a beta release of avioos?"
+  - "How do I cut a stable release of avioos?"
+  - "When do nightly dev builds run?"
 
   # Noun/keyword phrases
   - "make-keys.ts"
+  - "train.ts"
+  - "dev-due.ts"
   - "release environment setup"
   - "AVIOOS_RELEASE_SIGNING_KEY"
   - "APPLE_DEVELOPER_ID_CERT_P12"
   - "RELEASE_ENABLED"
+  - "Fixes: #"
+  - "Patch: security"
+  - "Patch: data-loss"
+  - "release-blocker"
+  - "--cleanup=verbatim"
+  - "CHANGELOG.md"
 
   # Imperative/task forms
   - "Generate release signing keys for avioos"
   - "Upload avioos signing secrets to GitHub"
   - "Cut the first signed avioos release"
+  - "Cut a beta release"
+  - "Cut a stable release"
 ---
 
 # Setting up avioos releases (maintainer checklist)
@@ -145,7 +159,7 @@ gh secret set AVIOOS_FRESHNESS_SIGNING_KEY -R fnetai/atom --env release     < "$
 # freshness environment (scheduled stable & beta fresh.json re-signing)
 gh secret set AVIOOS_FRESHNESS_SIGNING_KEY -R fnetai/atom --env freshness   < "$KEYS_DIR/freshness.key"
 
-# dev-release environment (main merges & dev fresh.json — strictly isolated from stable/beta)
+# dev-release environment (nightly dev builds & dev fresh.json — strictly isolated from stable/beta, RT7)
 gh secret set AVIOOS_DEV_SIGNING_KEY           -R fnetai/atom --env dev-release < "$KEYS_DIR/dev.key"
 gh secret set AVIOOS_DEV_FRESHNESS_SIGNING_KEY -R fnetai/atom --env dev-release < "$KEYS_DIR/dev-freshness.key"
 ```
@@ -193,7 +207,7 @@ Open a pull request updating:
 1. `src/cli/keys.ts`: paste the five `BUILTIN_*_PUBLIC_KEY` constants printed in Step 1 (keep each `BUILTIN_*_KEY_GENERATION = 0`).
 2. `README.md`: publish the `BUILTIN_RELEASE_PUBLIC_KEY` under **Release verification keys & checksums (DI11)**.
 
-Wait for CI to pass and merge that PR to `main` **before** enabling the workflows in Step 6.
+Queue that PR with `gh pr merge --auto --squash` and wait for it to land on `main` **before** enabling the workflows in Step 6.
 
 ---
 
@@ -207,13 +221,6 @@ gh variable set DEV_RELEASE_ENABLED -R fnetai/atom --body true
 gh variable set FRESHNESS_ENABLED   -R fnetai/atom --body true
 ```
 
-To cut the first release (e.g. `v0.1.0-beta.1` or `v0.1.0`), push an annotated tag from `main` and approve the pending `release` environment deployment in GitHub Actions:
-
-```sh
-git tag -a v0.1.0-beta.1 -m "First beta release of avioos."
-git push origin v0.1.0-beta.1
-```
-
 ---
 
 ## 7. Clean up local copies
@@ -224,8 +231,35 @@ After confirming that `offline.key` (and encrypted backups of the remaining keys
 rm -rf "$KEYS_DIR"
 ```
 
+---
+
+## Cutting a beta or stable release (RT7 to RT10)
+
+Nightly `dev` builds run automatically from `test.yml` once a night (or via `workflow_dispatch` on `main`) when `main` passed the full suite and moved since the newest `dev-N` tag (`RT7`).
+
+### Cutting a beta (`vMAJOR.MINOR.PATCH-beta.N`, RT8, RT10)
+
+1. Open and queue a pull request that moves the lines under `## Unreleased` in `CHANGELOG.md` into a new `## MAJOR.MINOR.PATCH-beta.N` section (leaving `## Unreleased` empty for subsequent PRs).
+2. Extract that section into a file (beginning with `## MAJOR.MINOR.PATCH-beta.N`; if cutting sooner than 7 days after the previous beta, include a `Fixes: #<issue>` line).
+3. Tag that `main` commit with an annotated tag preserving `#` lines, push the tag, and approve the `release` environment deployment in GitHub Actions:
+   ```sh
+   git tag -a --cleanup=verbatim -F release-notes.md v0.2.0-beta.1
+   git push origin v0.2.0-beta.1
+   ```
+
+### Cutting a stable release (`vMAJOR.MINOR.PATCH`, RT9, RT10)
+
+1. Confirm no open issue is labelled `release-blocker` and that the newest beta was published at least 7 days ago (`published_at`).
+2. Write the tag message beginning with `## MAJOR.MINOR.PATCH` followed by the beta sections since the last stable (for an urgent out-of-cadence fix descending from the last stable tag, include `Patch: security` or `Patch: data-loss`).
+3. Tag the exact commit of the newest beta (or the hotfix commit for `Patch:`), push the tag, approve the `release` environment deployment, and follow up with a PR moving those beta sections under `## MAJOR.MINOR.PATCH` in `CHANGELOG.md`:
+   ```sh
+   git tag -a --cleanup=verbatim -F release-notes.md v0.2.0
+   git push origin v0.2.0
+   ```
+
 ## Related
 
 - `../contract/the-distribution.md`: rules DI6, DI7, DI11, DI12
-- `scripts/release/make-keys.ts`: the key generator script
-- `.github/workflows/release.yml`, `.github/workflows/dev-release.yml`, `.github/workflows/refresh-freshness.yml`
+- `../contract/the-release-trains.md`: rules RT7 to RT10 (nightly dev, beta/stable trains, changelog notes)
+- `scripts/release/make-keys.ts`, `scripts/release/dev-due.ts`, `scripts/release/train.ts`
+- `.github/workflows/test.yml`, `.github/workflows/release.yml`, `.github/workflows/dev-release.yml`, `.github/workflows/refresh-freshness.yml`

@@ -9,10 +9,10 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, type Page } from "./testing/chrome";
+import { chromeOf, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
-if (chrome === null && process.env.CI) throw new Error("UX20: CI has no Chrome to check the frame with");
+requireChromeInCi(chrome, "UX20: CI has no Chrome to check the frame with");
 
 const lines: string[] = [];
 const log: Log = { info: line => lines.push(line), error: line => lines.push(line) };

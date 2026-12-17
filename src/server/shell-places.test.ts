@@ -8,10 +8,10 @@ import type { Asker } from "./asker";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, type Page } from "./testing/chrome";
+import { chromeOf, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
-if (chrome === null && process.env.CI) throw new Error("UX9: CI has no Chrome to check the shell with");
+requireChromeInCi(chrome, "UX9: CI has no Chrome to check the shell with");
 const log: Log = { info: () => {}, error: () => {} };
 
 let atom: Started | undefined;

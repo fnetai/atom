@@ -7,10 +7,13 @@ tags:
   - ci
 
 summary: |
-  A change to Atom is a rule first (an id, a sentence, a test), then code, then the documents,
+  A change to Atom is a rule first (an id, a sentence, a test), then code, then the documents
+  (and `CHANGELOG.md` under `## Unreleased` when people see or do something different, RT10),
   in one change. Before it reaches main it is read by roles that did not write it (six
-  agents in .claude/agents, each with its own question) and tested on Linux and macOS with
-  the Bun version the repository names. It goes to main through a pull request.
+  agents in .claude/agents, each with its own question), checked locally with `bun run test:fast`,
+  and queued with `gh pr merge --auto --squash` (RT5): pull requests run one fast `ci` check on
+  Ubuntu (widened for kernel/store changes, skipped for docs), and GitHub's merge queue runs
+  the full suite on Ubuntu and macOS before landing.
 
 queries:
   # Questions
@@ -22,6 +25,8 @@ queries:
   - "Which version of Bun does Atom use?"
   - "Does Atom have continuous integration?"
   - "How do I contribute a change to Atom?"
+  - "How do I merge a pull request?"
+  - "How do I run the fast tests locally?"
 
   # Noun/keyword phrases
   - "CLAUDE.md"
@@ -40,6 +45,15 @@ queries:
   - ".bun-version"
   - "bun check"
   - "pull request"
+  - "merge queue"
+  - "gh pr merge --auto --squash"
+  - "bun run test:fast"
+  - "fast tier"
+  - "full tier"
+  - "ATOM_TEST_TIER"
+  - "CHANGELOG.md"
+  - "## Unreleased"
+  - "main-red"
 
   # Imperative/task forms
   - "Add a behaviour to Atom"
@@ -60,9 +74,13 @@ queries:
    code. A rule is never weakened to make code pass.
 2. **Code**, in the words of the rules.
 3. **The documents.** Whatever the change makes untrue in `.justai/` is corrected in the
-   same change, with its queries.
+   same change, with its queries; a user-visible change adds a line under `## Unreleased` in
+   `CHANGELOG.md` (RT10).
 4. **The roles read it.** What they find is fixed or answered.
-5. **A pull request.** The tests run on it, on Linux and on macOS. It is merged when they pass and what the roles found is fixed or answered.
+5. **A pull request, merged by the queue (RT5).** Run `bun run test:fast` before pushing (RT6).
+   Open a pull request and queue it with `gh pr merge --auto --squash` once the roles have been
+   answered. The pull request gets the fast `ci` check (RT1, RT2); the merge queue runs the full
+   suite on Ubuntu and macOS before landing the change (RT3). No one merges past the queue.
 
 ## The roles
 
@@ -83,18 +101,25 @@ A change is merged when its tests pass and what the roles found is fixed or answ
 
 ## The tests
 
-`.github/workflows/test.yml` runs on every pull request and every push to `main`, on Linux
-and on the latest macOS. macOS 15, the oldest Atom runs on (A56, its SQLite 3.43), is not in
-it: GitHub's runners of it were too scarce to wait for (decided 2026-12-14). Its SQLite plans
-some indexes otherwise (the plan tests accept both). A new push to a pull request cancels
-that request's runs before it, so that the scarce macOS runners go to what is to be merged; a
-push to `main` is never cancelled. To run what it runs:
+`.github/workflows/test.yml` uses tiered checks behind one required check, `ci` (`contract/the-release-trains.md`, RT1 to RT6):
+
+- **On a pull request (`pull_request`)**: `scripts/ci/tier.ts` plans the fast tier on Ubuntu (`ATOM_TEST_TIER=fast`, under five minutes: typecheck + tests on a new store, skipping Chrome). Changes to the kernel, store, fixtures, `contract/**`, `.bun-version`, `bun.lock`, or `package.json` widen it with one Ubuntu leg per store format (`ATOM_TEST_FORMATS=<n> bun test src/kernel/kernel.test.ts`, RT2). Docs-only changes (`.justai/**`, `**/*.md` other than `CHANGELOG.md`, `LICENSE`) skip all legs. A new push cancels the pull request's earlier in-flight run.
+- **In the merge queue (`merge_group`), nightly (`schedule`), and on demand (`workflow_dispatch`)**: the full tier runs on Ubuntu and macOS (`ATOM_TEST_TIER=full`: typecheck, every test across every store format and Chrome, `bun bench/targets.ts 3`, and DI14's idle bound `bun run build` + `bun scripts/check-idle.ts --bin ./avioos`). A failure on `main` (`schedule` or `workflow_dispatch`) opens or updates a `main-red` issue (RT4). macOS 15, the oldest Atom runs on (A56, its SQLite 3.43), is not in CI: GitHub's runners of it were too scarce to wait for (decided 2026-12-14); its SQLite plans some indexes otherwise (the plan tests accept both).
+
+Before pushing, run the fast tier locally (RT6):
 
 ```sh
 bun install --frozen-lockfile
+bun run test:fast          # same tier.ts plan as a pull request (typecheck + fast tests + any widened formats)
+```
+
+To run the full suite locally:
+
+```sh
 bun run typecheck          # bun check, then bun check -p src/shell
-bun test
+bun test                   # all store formats + Chrome
 bun bench/targets.ts 3     # the measurement on a small store: 30,000 atoms
+bun run build && bun scripts/check-idle.ts --bin ./avioos
 ```
 
 Bun brings its own SQLite on Linux and uses the system's on macOS, so the same tests ask two
@@ -106,4 +131,5 @@ the contract and the measurement pass on it first.
 ## Related
 
 - `contract/the-contract-of-atom.md`: the rules and how they are kept
+- `contract/the-release-trains.md`: tiered CI, the merge queue, and release trains (RT1 to RT12)
 - `how-is-atom-built.md`: the decisions

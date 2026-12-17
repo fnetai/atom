@@ -817,10 +817,23 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     const stripYamlComments = (s: string) => s.split("\n").filter(line => !/^\s*#/.test(line)).join("\n");
 
     const testWf = stripYamlComments(readFileSync(join(repoRoot, ".github/workflows/test.yml"), "utf8"));
-    expect(testWf).not.toContain("SIGNING_KEY");
+    expect(testWf).not.toContain("AVIOOS_RELEASE_SIGNING_KEY");
+    expect(testWf).not.toContain("AVIOOS_FRESHNESS_SIGNING_KEY");
     expect(testWf).not.toContain("APPLE_");
-    expect(testWf).not.toContain("attestations:");
-    expect(testWf).not.toContain("id-token:");
+    const testParsed = Bun.YAML.parse(testWf) as {
+      permissions?: Record<string, string>;
+      jobs: Record<string, { permissions?: Record<string, string>; secrets?: unknown }>;
+    };
+    expect(testParsed.permissions).toEqual({ contents: "read" });
+    for (const jobName of ["plan", "fast", "formats", "full", "ci"]) {
+      expect(testParsed.jobs[jobName]?.permissions).toBeUndefined();
+      expect(testParsed.jobs[jobName]?.secrets).toBeUndefined();
+    }
+    expect(testParsed.jobs["dev-release"]?.permissions).toEqual({
+      contents: "write",
+      "id-token": "write",
+      attestations: "write",
+    });
 
     const devWf = stripYamlComments(readFileSync(join(repoRoot, ".github/workflows/dev-release.yml"), "utf8"));
     expect(devWf).toContain("vars.DEV_RELEASE_ENABLED == 'true'");
@@ -879,7 +892,7 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
       jobs: Record<string, { permissions?: Record<string, string> }>;
     };
     expect(relParsed.permissions).toEqual({ contents: "read" });
-    expect(relParsed.jobs.meta?.permissions).toBeUndefined();
+    expect(relParsed.jobs.meta?.permissions).toEqual({ contents: "read", issues: "read" });
     expect(relParsed.jobs.build?.permissions).toBeUndefined();
     expect(relParsed.jobs["sign-macos"]?.permissions).toBeUndefined();
     expect(relParsed.jobs.publish?.permissions).toEqual({

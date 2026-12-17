@@ -15,13 +15,14 @@ the index; `where-is-atom-today.md` says what exists and what is next.
    make code pass.
 2. **Code.** In the terms of the documents: the names in the code are the names in the rules.
 3. **The documents.** Whatever the change makes untrue in `.justai/` is corrected in the same
-   change, with its queries.
+   change, with its queries; user-visible changes add a line under `## Unreleased` in `CHANGELOG.md` (RT10).
 4. **The roles read it** (below). What they find is fixed or answered before the push.
-5. **A pull request.** The change goes to `main` through one: the tests run on Linux and macOS on it, and it is merged when they pass and the roles have been answered.
+5. **A pull request, merged by the queue.** Run `bun run test:fast` before pushing (RT6). Put the pull request in the queue with `gh pr merge --auto --squash` once the roles have been answered (RT5): the pull request runs the fast `ci` check, and the merge queue runs the full suite on Ubuntu and macOS before landing.
 
 ```sh
 bun install          # the shell's Preact and the types; the server has no runtime dependency
-bun test             # the contract and the store rules, against the kernel
+bun run test:fast    # fast tier (same plan as a pull request; run before pushing, RT6)
+bun test             # the full contract and store rules, against the kernel and Chrome
 bun run typecheck    # bun check, and the shell: bun check -p src/shell
 bun bench/targets.ts # the speed targets, with a million atoms (add a number for fewer)
 ```

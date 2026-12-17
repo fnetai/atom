@@ -12,11 +12,11 @@ import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { askerOf } from "./signin/who";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, type Page } from "./testing/chrome";
+import { chromeOf, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
 import { SAID } from "../shell/words";
 
 const chrome = chromeOf();
-if (chrome === null && process.env.CI) throw new Error("SC6: CI has no Chrome to check ⌘K with");
+requireChromeInCi(chrome, "SC6: CI has no Chrome to check ⌘K with");
 const log: Log = { info: () => {}, error: () => {} };
 const ENTRY = "dist/app/esm/index.js";
 const MODULE = "export function createApp({ container }) { return { run(props) { container.textContent = props.atom.id; return { dispose() {} }; } }; }\n";
