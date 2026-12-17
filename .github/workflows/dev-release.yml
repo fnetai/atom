@@ -248,12 +248,30 @@ jobs:
           TARGET_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          gh release create "${TAG}" release-out/* \
-            --target "${TARGET_SHA}" \
+          # RT7: pin the new `dev-N` tag directly to the tested `TARGET_SHA` via git tag push
+          # (no new commits pushed, so GITHUB_TOKEN `contents: write` works without `workflows`),
+          # then attach the release with `--verify-tag` and without `--target` (omitting
+          # `target_commitish` avoids HTTP 403 on commits whose history modifies workflows).
+          # Fail closed if the tag already exists (e.g. job re-run) so cleanup can never delete a live tag.
+          if [ -n "$(git ls-remote --tags origin "refs/tags/${TAG}")" ]; then
+            echo "Tag ${TAG} already exists on origin; refusing to reuse or overwrite it." >&2
+            exit 1
+          fi
+          git tag "${TAG}" "${TARGET_SHA}"
+          PUSH_OUT="$(git push --porcelain origin "refs/tags/${TAG}")"
+          if ! printf '%s\n' "${PUSH_OUT}" | grep -qFx "$(printf '*\trefs/tags/%s:refs/tags/%s\t[new tag]' "${TAG}" "${TAG}")"; then
+            echo "Expected [new tag] push for ${TAG}, got: ${PUSH_OUT}" >&2
+            exit 1
+          fi
+          if ! gh release create "${TAG}" release-out/* \
+            --verify-tag \
             --title "avioos ${VERSION}" \
             --notes "Development build from commit ${COMMIT}." \
             --prerelease \
-            --latest=false
+            --latest=false; then
+            git push --force-with-lease="refs/tags/${TAG}:${TARGET_SHA}" origin ":refs/tags/${TAG}" || true
+            exit 1
+          fi
 
           if ! gh release view dev >/dev/null 2>&1; then
             gh release create dev \

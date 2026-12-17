@@ -221,7 +221,9 @@ describe("RT12: GitHub Actions workflow invariants", () => {
       expect(job.permissions).toBeUndefined();
     }
 
-    // dev-release.yml: ONLY trigger is `workflow_call`, declares both dev secrets required, calls dev-due.ts, uses --target.
+    // dev-release.yml: ONLY trigger is `workflow_call`, declares both dev secrets required, calls dev-due.ts,
+    // refuses pre-existing tags, pushes refs/tags/${TAG} at TARGET_SHA with `--porcelain` (`[new tag]`),
+    // publishes with `--verify-tag` (no `--target`), and cleans up with `--force-with-lease` on failure.
     const devWf = readWorkflow("dev-release.yml");
     const devTriggers = triggerKeys(devWf.parsed.on);
     expect([...devTriggers]).toEqual(["workflow_call"]);
@@ -235,8 +237,16 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     expect(wfCall?.secrets?.AVIOOS_DEV_FRESHNESS_SIGNING_KEY?.required).toBe(true);
 
     expect(allStepRuns(devWf.parsed.jobs?.meta)).toContain("scripts/release/dev-due.ts");
-    const publishCmds = joinedCommands(allStepRuns(devWf.parsed.jobs?.publish));
-    expect(publishCmds).toMatch(/gh release create "\$\{TAG\}"[^\n]*--target "\$\{TARGET_SHA\}"/);
+    const devPublishRuns = allStepRuns(devWf.parsed.jobs?.publish);
+    expect(devPublishRuns).toContain('git ls-remote --tags origin "refs/tags/${TAG}"');
+    expect(devPublishRuns).toContain('git tag "${TAG}" "${TARGET_SHA}"');
+    expect(devPublishRuns).toContain('git push --porcelain origin "refs/tags/${TAG}"');
+    expect(devPublishRuns).toContain("[new tag]");
+    expect(devPublishRuns).toContain('--force-with-lease="refs/tags/${TAG}:${TARGET_SHA}"');
+    expect(devPublishRuns).not.toMatch(/git tag\s+[^\n]*(-f|--force)/);
+    const publishCmds = joinedCommands(devPublishRuns);
+    expect(publishCmds).toMatch(/gh release create "\$\{TAG\}"[^\n]*--verify-tag/);
+    expect(publishCmds).not.toMatch(/gh release create "\$\{TAG\}"[^\n]*--target/);
   });
 
   test("RT8, RT9, RT10, RT12: release.yml triggers only on v* tags, calls train.ts first, refuses bad tags, and publishes with --notes-file", () => {
@@ -272,12 +282,14 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     expect(signMacRuns).toContain("xcrun stapler staple");
     expect(signMacRuns).toContain("/usr/sbin/spctl --assess");
 
-    // `publish` extracts notes via train.ts, guards tag commit against GITHUB_SHA, and passes --notes-file + --target.
+    // `publish` extracts notes via train.ts, re-fetches & guards tag commit against GITHUB_SHA, and passes --verify-tag + --notes-file (no --target).
     const publishRuns = allStepRuns(jobs.publish);
     expect(publishRuns).toContain("bun scripts/release/train.ts");
+    expect(publishRuns).toContain('git fetch --depth=1 --force --no-tags origin "refs/tags/${TAG}:refs/tags/${TAG}"');
     expect(publishRuns).toContain("git rev-parse --verify");
     const publishCmds = joinedCommands(publishRuns);
-    expect(publishCmds).toMatch(/gh release create "\$\{TAG\}"[^\n]*--target "\$\{TARGET_SHA\}"[^\n]*--notes-file/);
+    expect(publishCmds).toMatch(/gh release create "\$\{TAG\}"[^\n]*--verify-tag[^\n]*--notes-file/);
+    expect(publishCmds).not.toMatch(/gh release create "\$\{TAG\}"[^\n]*--target/);
     expect(publishRuns).not.toContain("--generate-notes");
 
     // End-to-end RT10/RT12 verification: train.ts refuses a real lightweight git tag and an annotated tag with wrong heading.

@@ -389,8 +389,21 @@ jobs:
             TAG_FLAGS+=(--latest)
           fi
 
+          # Re-fetch and verify remote tag immutability immediately before publishing to collapse
+          # any TOCTOU window after artifact downloads and provenance attestations.
+          git fetch --depth=1 --force --no-tags origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          TAG_COMMIT="$(git rev-parse --verify "refs/tags/${TAG}^{commit}")"
+          if [ "${TAG_COMMIT}" != "${TARGET_SHA}" ]; then
+            echo "Remote tag ${TAG} moved from ${TARGET_SHA} to ${TAG_COMMIT}; refusing to publish." >&2
+            exit 1
+          fi
+
+          # Tag already exists (pushing it triggered this run) and its commit SHA was just verified
+          # against `github.sha`. Use `--verify-tag` and omit `--target`: sending `target_commitish`
+          # to `POST /repos/.../releases` returns HTTP 403 for `GITHUB_TOKEN` when repository history
+          # includes `.github/workflows/*` changes.
           gh release create "${TAG}" release-out/* \
-            --target "${TARGET_SHA}" \
+            --verify-tag \
             --title "avioos ${VERSION}" \
             --notes-file "${RUNNER_TEMP}/notes.md" \
             "${TAG_FLAGS[@]}"
