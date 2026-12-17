@@ -1,0 +1,13 @@
+# Keeps the actions pinned by commit SHA in .github/workflows up to date.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      # upload-artifact and download-artifact must move to a new major together.
+      artifact:
+        patterns:
+          - actions/upload-artifact
+          - actions/download-artifact
