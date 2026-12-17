@@ -19,7 +19,6 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildReleaseMetadata } from "../../scripts/release/build-release";
 import { FORMAT } from "../kernel/store";
@@ -32,7 +31,8 @@ import { RELEASE_TARGETS } from "./release";
 import type { PromptIO } from "./prompt";
 import type { CommandRunner } from "./service";
 
-const tmpRoot = realpathSync(mkdtempSync(join(tmpdir(), "av-upd-")));
+// Use short root under /tmp so macOS Unix socket paths (sun_path <= 103 bytes) fit.
+const tmpRoot = realpathSync(mkdtempSync("/tmp/av-upd-"));
 afterAll(() => rmSync(tmpRoot, { recursive: true, force: true }));
 
 function scriptedIO(lines: string[]): PromptIO {

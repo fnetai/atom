@@ -5,7 +5,7 @@
 // - Keeps every profile's folder and key unless `--remove-data` is confirmed (`remove`, or `--yes`
 //   with `--json`). Never follows symlinks and never deletes any file outside `<dataDir>` or `<keysDir>`.
 
-import { existsSync, lstatSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, rmdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
   channelFilePath,
@@ -13,6 +13,7 @@ import {
   feedFilePath,
   keysDir,
   profilesDir,
+  runDir,
   updateCachePath,
   updatesFilePath,
   type EnvMap,
@@ -21,6 +22,7 @@ import {
   listProfiles,
   removeDirNoFollow,
   removeLocalProfileKey,
+  removeLocalProfileSocket,
   type ProfileEnv,
 } from "./profiles";
 import { stopService, type ServiceContext } from "./service";
@@ -78,7 +80,7 @@ function removeDirIfEmptyNoFollow(dir: string): boolean {
   try {
     if (!isRealOwnedDir(dir)) return false;
     if (readdirSync(dir).length === 0) {
-      rmSync(dir, { recursive: true, force: true });
+      rmdirSync(dir);
       return true;
     }
   } catch {
@@ -136,6 +138,9 @@ export function performUninstall(ctx: UninstallContext): UninstallOutcome {
             kept.push(keyLoc);
           }
         }
+        if (removeLocalProfileSocket(ctx.profileEnv, profile)) {
+          removed.push(profile.settings.socket);
+        }
       }
       removeDirNoFollow(profile.dir, baseProfiles);
       removed.push(profile.dir);
@@ -151,6 +156,7 @@ export function performUninstall(ctx: UninstallContext): UninstallOutcome {
       ]) {
         if (removeRegularFileNoFollow(metaPath)) removed.push(metaPath);
       }
+      removeDirIfEmptyNoFollow(runDir(ctx.env, ctx.platform));
       removeDirIfEmptyNoFollow(baseProfiles);
       removeDirIfEmptyNoFollow(baseData);
     }
