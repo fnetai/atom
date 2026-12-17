@@ -5,8 +5,9 @@ name: refresh-freshness
 # Security boundary (DI6):
 # - Gated on repository variable `FRESHNESS_ENABLED == 'true'` so scheduled runs skip cleanly
 #   (never turning `main` or Actions red) until the signing environments and secrets exist.
-# - `stable` and `beta` freshness runs strictly inside the protected `freshness` environment
-#   (using ONLY `AVIOOS_FRESHNESS_SIGNING_KEY`, approved from `main` just like `release`).
+# - `stable` and `beta` freshness runs strictly inside the `freshness` environment, restricted to
+#   `main` with no required reviewer (see .justai/expert/how/set-up-releases.md), using ONLY
+#   `AVIOOS_FRESHNESS_SIGNING_KEY`, a key that names no program (DI6).
 # - `dev` freshness runs in a separate job inside the `dev-release` environment using ONLY
 #   `AVIOOS_DEV_FRESHNESS_SIGNING_KEY` — stable/beta's freshness key is NEVER in `dev-release`.
 # - Never accesses release keys, dev signing keys, or Apple Developer ID credentials.
