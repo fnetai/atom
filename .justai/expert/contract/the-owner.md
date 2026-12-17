@@ -9,16 +9,17 @@ tags:
   - avioos
 
 summary: |
-  How a person becomes the owner of their avioos, and how they get back in when a way in is lost
-  (rules OW1 to OW12, designed, not built). avioos is a layer over the operating system that
-  owns a person's apps, services, components and secrets, so its first minute is the account of
-  the machine handing ownership to a person, without a code to copy. The account that runs a
-  local profile proves itself by the profile's socket. `avioos start` and `avioos open` open a
-  welcome link that is good once, for ten minutes. The welcome screen asks for a name (the
-  machine's own suggested) and a way in, a passkey by Touch ID first and a password if wished.
-  Recovery is always from the machine (`avioos recover`). On a server, the same link goes
-  through an SSH tunnel. People sign the CLI in by approving it in the browser, and agents get
-  tokens the owner approves, never a session.
+  How a person becomes the owner of their avioos, signs in, and gets back in when a way in is
+  lost (rules OW1 to OW15, designed, not built). avioos is a layer over the operating system that
+  owns a person's apps, services, components and secrets, so its first minute is the machine's
+  account handing ownership to a person, without a code to copy. On a desktop, `avioos start`
+  opens a welcome link asked for over the profile's socket, good once for ten minutes, given to
+  the browser without passing through any process's arguments. "Make avioos yours" asks a name
+  (the machine's own suggested) and a way in: a passkey first, a password if wished. Signing in
+  afterwards offers the passkey first. The way back is always the machine (`avioos recover`),
+  and says what it changed. A server is set up at its terminal (`avioos setup`). The command
+  line and agents are let in by an approval in the browser, with a secret only the asking
+  program holds and the least it needs.
 
 queries:
   # Questions
@@ -35,18 +36,20 @@ queries:
   - "welcome link"
   - "make avioos yours"
   - "avioos recover"
-  - "avioos login in the browser"
-  - "first administrator"
-  - "rules OW1 to OW12"
+  - "avioos setup"
+  - "approve the command line"
+  - "the door"
+  - "rules OW1 to OW15"
 
   # Imperative/task forms
   - "Set up avioos"
   - "Recover avioos"
-  - "Give an agent a token"
+  - "Give an agent a key"
 
   # Symptoms
   - "the sign-in screen has no place for the setup code"
   - "I cannot get into avioos after installing it"
+  - "avioos isn't set up yet"
 ---
 
 # The owner
@@ -64,83 +67,95 @@ Until now the first minute asked them to prove that three times:
 On 2026-12-17 the maintainer, installing the first beta, could not get in without a command
 written for them by hand.
 
-The person who typed `avioos start` on their own machine has already proved they own it. A code
-to copy adds nothing to that proof but a step. What the first minute has to do is let them
-choose a way in that is easy and strong, and tell them calmly how they get back in if they
-lose it.
+The person who typed `avioos start` on their own machine has already shown they own its
+account. What the first minute has to do is let them choose a way in that is easy and strong,
+and tell them calmly how they get back in if they lose it.
 
 ## What is decided, and why
 
 | | Why |
 | --- | --- |
-| **The machine's account is the root of ownership, locally.** | The profile's socket is reachable only by the account that runs it: a socket in a 0700 folder (DI4). Its key file is the account's too (DI3), so that account can already read everything sealed. Asking it for a code it can read anyway protects nothing. On a server the same holds for whoever has a shell on it as that account. |
-| **A link, not a code.** | A link opened for the person carries the proof, so there is nothing to copy. It is good once, for ten minutes, and only on this machine. It is said in the URL's fragment, which a browser never sends to a server, writes to no log and gives to no `Referer`. |
-| **A passkey first, a password if wished.** | A passkey (Touch ID, Windows Hello, a phone) cannot be phished, reused or forgotten, and takes one touch. Some people want a password, or have a browser that cannot make a passkey: the choice is offered, not hidden. |
-| **The way back is the machine.** | The owner of the machine can always get back in from it (`avioos recover`), so losing a passkey is never losing one's avioos. That is said on the first screen, once, in plain words, so nobody needs recovery codes to feel safe. Codes are still offered to those who want them. |
-| **People and agents get in differently.** | A person signs in with a session, in a browser. An agent works with a token that names what it may do and where (A33), made by the owner and approved by them. A person signing in the CLI approves it in the browser, as `gh auth login --web` does, instead of typing a password into a terminal. |
-| **The setup code stays for where there is no browser.** | A server reached only by SSH still has A38's code, and A39 still takes it only from the machine. The welcome link is the way everywhere a browser can be reached, through a tunnel if need be. |
+| **The machine's account is the root of ownership, locally.** | The profile's socket is reachable only by the account that runs it (DI3, DI8), and its key is the account's too (A37), so that account can already read everything sealed. Asking it for a code it can read anyway protects nothing. "The account" means every program it runs: a flow (F5), a script, an agent at its terminal. That is said, not hidden (OW13). |
+| **A link, not a code, on a desktop.** | A link opened for the person carries the proof, so there is nothing to copy. It is good once, for ten minutes, and taken only from this machine. It is said in the URL's fragment, which a browser sends to no server and puts in no `Referer`; the browser may keep it in its history, which is why it is good once and for ten minutes. It never passes through a process's arguments, which every account of the machine can read (DI8). |
+| **A passkey first, a password if wished.** | A passkey (Touch ID, a phone, a security key) cannot be phished, reused or forgotten, and takes one touch. Some people want a password, or have a device that cannot make a passkey: then the password leads. The same order holds at every sign-in, not only the first. |
+| **The way back is the machine.** | The owner of the machine can always get back in from it (`avioos recover`), so losing a passkey is never losing one's avioos. That is said once on the welcome and always under "Can't sign in?". Recovery makes the new way the only one it knows of, shows what else still signs in, and leaves a mark every administrator sees. |
+| **A server is set up at its terminal.** | A server reached by SSH has no browser of its own, and a tunnel would make it reachable by every account and program on the person's machine and give its session to every server on their `localhost`. So a server is set up with `avioos setup` over its socket, and a passkey is added later at its own address (A42). |
+| **People and agents get in differently.** | A person signs in with a session, in a browser. A program (the command line, an agent) works with a key: a token that names what it may do and where (A33), approved by the person in the browser, with the least it needs unless more is said. |
+| **One door.** | Signing in, the welcome, a link that has ended, avioos not set up, and approving a program are the same kind of screen: the mark, a title, at most one sentence, one main action and the rest quiet. A person learns it once. |
 
-## The rules (OW1 to OW12, designed, not built)
+## The rules (OW1 to OW15, designed, not built)
 
 ### The welcome link
 
 | Rule | |
 | --- | --- |
-| OW1 | **A welcome link is asked for only over the profile's socket.** `POST /api/v1/welcome` is answered only to a request that came over the profile's Unix socket (DI4, `onSocket`); over TCP it is `404 atom.not_found`, as a path that is not there. It is answered while no administrator can sign in (A38's condition), or for the administrator named by `{ "recover": "<name>" }` (OW9). Its body may say `{ "name": "<a suggested name>" }`, at most 64 characters, shown on the welcome screen and never taken without the person. |
-| OW2 | **A welcome link is good once, for ten minutes, and is kept only as its digest.** It is 128 bits from the system's generator. It is answered as `{ "url": "<origin>/welcome#<token>", "until": "<ISO time>" }` and never again. Atom keeps only its SHA-256 (A36) with its end and its purpose (`first` or `recover:<user id>`). A new link ends the one before. A link is never written to a log, including the start's log (A38's code is said; a link is not). |
-| OW3 | **The welcome is taken on this machine only, in one transaction.** `POST /api/v1/welcome/take` with `{ token, name, way }` is answered only from a loopback address with a loopback name in `Host` (A39), and its tries count under A15. In one transaction it checks the link's digest, end and purpose, makes the first administrator (in the administrators and `authenticated`, A39) or, for `recover`, gives that administrator the new way and ends its other sessions and second step (A55), records the way (`way` is a password under A11 and A12, or a passkey's registration under A19), removes the link, and answers a session (A6). A second take of the same link is `sign_in.refused`, saying nothing of why (A13). |
-| OW4 | **The shell shows the welcome before anything else.** When the shell is opened at `/welcome` with a fragment, it takes the token out of the address at once (`history.replaceState`, before any request), and shows "Make avioos yours" with three parts:<br>- **Your name:** the name suggested (OW1), editable.<br>- **A way to get in:** "Use a passkey" (the platform's own wording, e.g. Touch ID) first where A20 allows it, and "Use a password instead" beside it. A password asks twice, and says its rule (A12) as a sentence.<br>- **One sentence on the way back** (OW8).<br>A link that has ended or was taken says so, with the one command that makes a new one (`avioos open`). The shell's sign-in screen, while no administrator can sign in, says "avioos isn't set up yet" and that command, in place of a name and a password nobody has. |
+| OW1 | **A welcome link is asked for only over the profile's socket.** `POST /api/v1/welcome` is answered only to a request that came over the profile's Unix socket, as told by the server the connection came to and kept with the request as A17 keeps its address, never by the address or `Host` (a socket's request is given `127.0.0.1`, so a test sends the same request, with the same headers, to the TCP port from `127.0.0.1` and gets `404 atom.not_found`). It is answered while no administrator can sign in (A38's condition), or for the administrator named by `{ "recover": "<name>" }` (OW9). Its body may say `{ "name": "<a suggested name>" }`, at most 64 characters, shown on the welcome and never taken without the person. A store started outside a profile, or in a container (DI12), has no socket and so no welcome: it has the setup code (A38). |
+| OW2 | **A welcome link is good once, for ten minutes, and kept only as its digest.** It is 128 bits from the system's generator, answered as `{ "url": "<origin>/welcome#<token>", "until": "<ISO time>" }` and never again. Atom keeps only its SHA-256 (A36) with its end and its purpose (`first` or `recover:<user id>`), and writes it to no log. A new link ends the one before. Making an administrator's first way, by any way (a welcome, the setup code, `avioos setup`), ends every waiting `first` link and the setup code. |
+| OW3 | **The welcome is taken on this machine only, in one transaction.** `POST /api/v1/welcome/take` with `{ token, name, way }` is answered only from a loopback address with a loopback name in `Host` (A39), as Atom's own request (W12). A take whose token is the digest of no waiting link is `sign_in.refused` before any other work and counted by nothing (a 128-bit link needs no count, and a count by address would let any account of the machine hold the owner's out); a take of a waiting link is never held by a count. In one transaction it checks the link's digest, end and purpose, and again what OW1 asked: for `first`, that no administrator can sign in; for `recover:<id>`, that the user is still an administrator and not off. For `first` it makes the first administrator (in the administrators and `authenticated`, A39); for `recover` it does what OW9 says. It records the way (`way` is a password under A11 and A12, or a passkey whose challenge was asked with the token, bound to the link, one per link, A19), removes the link, and answers a session (A6). A second take of the same link is `sign_in.refused`, saying nothing of why (A13). |
+| OW4 | **The shell keeps the link only as long as the tab needs it.** Opened at `/welcome` with a fragment, the shell takes the token out of the address at once (`history.replaceState`, before any request) and keeps it in that tab's `sessionStorage` until it is taken or has ended, so a reload does not lose it. It asks whether the link is still waiting when the page opens and when the tab comes back to the front (`visibilitychange`), before offering any way, so that no passkey is made for a link that has ended. |
 
 ### How the link reaches the person
 
 | Rule | |
 | --- | --- |
-| OW5 | **`avioos start` and `avioos open` open the welcome while it is waiting.** While no administrator of the profile can sign in, `avioos open` asks for a welcome link (OW1) with the account's full name as the suggestion (`id -F` on macOS, the account's GECOS name on Linux, else none) and opens it in the default browser (`/usr/bin/open`, `xdg-open`). `avioos start` does the same after the profile starts, the first time. Where no browser can be opened (no display, or `--no-browser`), it prints the link and says it is good for ten minutes and once. `--json` answers `{ "welcome": { "url", "until" } }` and opens nothing. Once an administrator can sign in, `avioos open` opens the shell as today. |
-| OW6 | **On a server, the link goes through a tunnel.** `avioos start` on a machine reached by SSH prints the link, and the line that reaches it from the person's own machine: `ssh -L <port>:localhost:<port> <this machine>`, then the link. A39 keeps taking it only on loopback, which the tunnel is. The setup code (A38) is still said for a server with no way to reach a browser, and `avioos setup` takes it at the terminal (OW7). |
-| OW7 | **`avioos setup` sets up at the terminal, for those who want it there.** It asks the name (the account's full name suggested) and a password twice, without echo. It reads the setup code itself from `<store>.setup` (A38, the account's own file) and calls `POST /api/v1/setup` over the socket. `--json` with `--password-stdin` is for scripts. It ends by saying the way back (OW8). |
+| OW5 | **On a desktop, `avioos start` and `avioos open` hand the link to the browser, never to an argument.** While no administrator of the profile can sign in, `avioos open` asks for a welcome link (OW1) with the account's full name as the suggestion (`id -F` on macOS, the account's GECOS name on Linux, else none) and gives it to the default browser without putting it in any process's arguments: on macOS, `/usr/bin/osascript` reads `open location "<link>"` from its standard input; on Linux, where no opener takes a link except as an argument, the browser is opened at the origin and the link is printed. `avioos start` does the same after the profile starts, the first time. The link is printed only when the command's output is a terminal (as A38's code), so it reaches no log a service or a provisioning tool keeps. Where `$SSH_CONNECTION` is set, or no display is there, no browser is opened and no link is made: the command says `avioos setup` (OW7). `--json` answers `{ "welcome": { "url", "until" } }` and opens nothing. Once an administrator can sign in, `avioos open` opens the shell at its origin, as today. |
+| OW6 | **No process the CLI starts is given a link, a request's id, a secret or a token in its arguments.** A test runs `avioos start`, `open`, `recover`, `login` and `token create` with the opener replaced, and fails if any argument of any process they start holds one. |
+| OW7 | **`avioos setup` sets up at the terminal, on a server or wherever it is wanted.** It asks the name (the account's full name suggested) and a password twice, without echo. It reads the setup code itself from `<store>.setup` (A38, the account's own file) and calls `POST /api/v1/setup` over the socket. `--json` with `--password-stdin` is for scripts. It never prints the setup code. It ends by saying the way back (OW8) and, on a server, that a passkey can be added once signed in at the server's own address. |
 
 ### The way back
 
 | Rule | |
 | --- | --- |
-| OW8 | **The first screen says how to get back in, once.** After the first way is made, the welcome says: "If you ever lose this passkey (or password), you can always get back in from this Mac: open Terminal and run `avioos recover`." (on Linux, "from this machine"). It offers recovery codes (A22) as "Also save recovery codes", never as a step that must be taken. |
-| OW9 | **`avioos recover` lets an administrator back in from the machine.** Over the socket, it asks for a welcome link for an administrator (`--user <name>`, or the only administrator), and opens it as OW5 does. Taking it (OW3) gives that administrator a new way in, ends its sessions and its second step (A55, A28), and records it in the record of changes as a recovery by the machine. A55's start setting `AVIOOS_RECOVER` stays, for a store started outside a profile. |
+| OW8 | **The way back is said where a person will look for it.** On the welcome, under the way chosen and before it is made: "If you ever lose your passkey, you can always get back in from <where> by running `avioos recover` in Terminal." (in password mode, "If you ever forget your password, …"). Under the sign-in, a quiet "Can't sign in?" that says the same. `<where>` is where avioos runs, not where the browser is: "this Mac", "this computer", or "the computer avioos runs on (<its name>)" when the browser is not on it. The first minute does not offer recovery codes: they are a second step (A21, A22) and open nothing alone. |
+| OW9 | **`avioos recover` lets an administrator back in from the machine, and leaves no other way in that it knows of.** Over the socket it asks for a welcome link for an administrator (`--user <name>`, or the only administrator) and hands it over as OW5 does. Taking it (OW3) makes the new way the administrator's only way to sign in alone that recovery knows of: its password is removed unless the new way is a password, which replaces it; its second step and recovery codes are removed; its sessions end (A28). Its passkeys, its links to providers and its tokens that are on stay, and the welcome lists them first, each with Remove, and "End all keys" (A55's list of what stays). It writes, outside the folders of signing in, an atom the administrators can read (whom, when, "by the machine"), and the shell shows it to every administrator at their next sign-in until dismissed. A55's start setting `AVIOOS_RECOVER` stays, for a store started outside a profile. |
 
-### People's CLI, and agents
+### Signing in, and the door
 
 | Rule | |
 | --- | --- |
-| OW10 | **A person signs the CLI in by approving it in the browser.** `avioos login` (DI5) opens `<origin>/approve#<request>` and shows a short code to compare. The person, signed in, sees "Let the avioos command line on <this machine> act as you?" and the code, and approves with A27's proof (their passkey or password). The CLI, waiting on its request, gets a token naming the person (A33, no wider than the person; `avioos login --permissions` narrows it). The request is good for ten minutes and once, and is kept as its digest. `avioos login --password` keeps today's way, at a terminal. |
-| OW11 | **An agent gets a token the owner approves, never a session or a welcome.** `avioos token create --name <agent> [--permissions …] [--places …]` (DI5) opens the same approval, saying what the token may do and where, in words. The token is shown once to the CLI that asked, for the agent's configuration (MCP, MC4). Welcome links, recovery and sessions are refused to tokens (A34). |
-| OW12 | **The words of the first minute are a person's, and are tested.** Every sentence the welcome, the sign-in screen while not set up, `avioos start`, `avioos open`, `avioos setup` and `avioos recover` say is in `src/shell/wording.ts` or `src/cli/wording.ts`. A test fails if one says "setup code" where the link is the way, a failure's name, a path longer than the profile's own, or "Atom" where a person reads the product's name (avioos). |
+| OW10 | **The ways in are one door.** Signing in, the welcome, recovery, a link that has ended, avioos not set up, and approving a program are one component of the design system, `Door` (`src/shell/ui/door.tsx`): the mark, a title that takes the focus, at most one sentence under it in `--soft`, one main control and the rest quiet under it. None shows a field it cannot use. Commands to type are shown by a `Command` component (`--mono`, selected whole, a quiet Copy that says "Copied" and selects the text where the clipboard is refused). |
+| OW11 | **What each door says.**<br>- **Welcome:** "Make avioos yours"; "avioos runs on <where>. Choose your name and how you'll sign in."; "Your name" (the suggestion, `autocomplete="username"`, "You'll sign in with it."); "Create a passkey" as the main control, under it "Sign in with Touch ID or your Mac's password. Nothing to remember." on a Mac and "Sign in with your fingerprint, face or screen lock. Nothing to remember." elsewhere; "Use a password instead" quiet below. In password mode: "Password" and "Confirm password" (`new-password`), "Use at least 10 characters.", "The passwords don't match.", "Continue", and "Use a passkey instead". Where the device has no platform authenticator (`isUserVerifyingPlatformAuthenticatorAvailable()` false, or A20 refuses), the password leads and the passkey is the quiet "Use a passkey on your phone or a security key". A passkey sheet closed: "The passkey wasn't created. Try again, or use a password instead." After success, Home.<br>- **Recovery:** "Get back into avioos"; the name as text; "Choose a new way to sign in as <name>. You'll be signed out everywhere else."; then what still signs in (OW9).<br>- **Sign-in:** "Sign in to avioos"; "Sign in with a passkey" as the main control where the device can, and "Use your password instead" (name with `autocomplete="username webauthn"`, so the browser still offers the passkey); the browser keeps the last choice; "Can't sign in?" (OW8).<br>- **Link states:** signed in already: Home; the link was taken: the sign-in, with "avioos is already set up. Sign in to continue."; ended: "This link has expired", "Links to set up avioos work once, for 10 minutes. To get a new one, run this in Terminal on <where>:" and `avioos open`. A reload never says "expired" for a link that is still waiting (OW4).<br>- **Not set up:** to a request from this machine (loopback or the socket) only: "avioos isn't set up yet", "To set it up, run this in Terminal on <where>:" and `avioos open`, with no fields; it turns into the sign-in when the tab comes back to the front after setup. Administrators there but none able to sign in (A38, a key replaced): "No one can sign in to avioos right now" and `avioos recover`. To a request from elsewhere: the ordinary sign-in. |
+| OW12 | **avioos is the name a person reads.** The tab's title, the side bar, Home's title ("<the name one signs in with up to any `@`>'s avioos"), every door, and a passkey's relying-party name (`rp.name`, shown by the system's own sheet) say avioos. A passkey of a profile other than `default` says its profile in its display name ("<name> (avioos <profile>)"), so the picker tells them apart. |
+
+### Programs: the command line and agents
+
+| Rule | |
+| --- | --- |
+| OW13 | **A program is let in by an approval in the browser, with a secret only it holds.** `avioos login` (DI8) and `avioos token create --name <program> [--permissions …] [--places …]` make a request by `POST /api/v1/approvals`, answered `{ id, secret, code, until }`. `id` names it in the link (`<origin>/approve#<id>`, handed over as OW5 does); `secret`, 128 bits kept as its digest, stays in the program, never in an address, an argument or a log, and only a request carrying it is answered the token, once. A local profile's request is made over the socket only; a request from elsewhere is counted by address under A15, and at most ten of one address and ten thousand in all wait. The request is good for ten minutes. The page, a shell page (SH3, never framed), says where the request came from as Atom saw it ("this Mac's command line", or "a command line at <address>, <n> minutes ago"), never a name the request gave, and asks the person to type the code the program shows; it says what the key may do and where in words, never permission ids, and "It can't change how anyone signs in or reveal your secrets." Approving asks A27's proof. A program that runs as the machine's account can do what the account can, `avioos recover` among it, as it can read the key (A37); one that does not gets only its key. |
+| OW14 | **A key has the least it needs unless more is said.** `avioos login`'s key names what DI8 says (`atom.get`, `atom.list`, no atoms) unless `--permissions` names more, each said on the page in words. A request not made over the socket is never given `flow.run`, `vault.*`, `changes.read`, `app.grant` or `system.*`. Keys never make sessions, welcome links or recoveries (A34). You gains a section "Signing in" that lists passkeys, the password, and the keys of the command line and agents, each removable, so that "You can take it back in You" is true. |
+| OW15 | **The words of the first minute are a person's, and are tested.** Every sentence the doors, `avioos start`, `avioos open`, `avioos setup`, `avioos recover`, `avioos login` and `avioos token create` say is in `src/shell/words.ts` or `src/cli/words.ts`. A test fails if one says a failure's name, a path longer than the profile's own, "Atom" where a person reads the product's name, or any of "setup code" (where a link is the way), "token" (a person reads "key"), "session", "socket", "administrator", "welcome link". The CLI's sentences: on a desktop's first start, "avioos is running. Finish setting it up in your browser." and, at a terminal, "If the page didn't open, use this link. It works once, for 10 minutes:" and the link; on a server, "avioos is running on <its name>. Set it up here with: avioos setup"; after, "avioos is running at <origin>." (the profile named only when it is not `default`); at the end of `avioos setup`, "avioos is yours, <name>. If you ever forget your password, run avioos recover on this computer."; on approving, "Done. You can go back to Terminal." |
 
 ## What it is not
 
 | | |
 | --- | --- |
-| **A weaker first minute.** | The link is good once, for ten minutes, on this machine only, and is kept only as a digest. It is asked for only by the account that already holds the key. A setup code read from a file proves no more. |
-| **Passwords removed.** | A password is a choice on the same screen, and stays a way to sign in (A11 to A16). |
+| **A weaker first minute.** | The link is good once, for ten minutes, taken only on this machine, kept only as a digest, never in an argument, and asked for only by the account that already holds the key. A setup code read from a file proves no more. |
+| **Passwords removed.** | A password is a choice on the same door, and stays a way to sign in (A11 to A16). |
 | **Recovery from anywhere.** | `avioos recover` works on the machine only, over the profile's socket. Nobody reaches it from the network. |
+| **Recovery out of reach of the account's own programs.** | A program that runs as the machine's account can recover, as it can read the key (A37). Recovery leaves a mark every administrator sees (OW9). |
+| **A tunnel to a server.** | A server is set up at its terminal (OW7). |
 | **Accounts in the cloud.** | No sign-in to a service of ours is asked or offered. The owner of an avioos is a person on their machine. A provider (A23) is a way in an owner may add later. |
 
-## What other rules will say (when OW1 to OW12 are built)
+## What other rules will say (when OW1 to OW15 are built)
 
-- A38: the setup code is said for a store with no welcome possible (no socket, or `--no-browser` on a server); the welcome link is the way where a socket is.
+- A38: the setup code is said where there is no socket (outside a profile, a container) and read by `avioos setup`; the welcome link is the way on a desktop.
 - A39: "taking it" includes taking a welcome link (OW3).
-- A55: names `avioos recover` as the way a profile's administrator is let back in.
-- DI1: `avioos setup` and `avioos recover` among the commands; `avioos start` and `avioos open` as OW5 says.
-- DI5: `avioos login` approves in the browser (OW10); `avioos token create` (OW11).
-- UX (the shell for people): the welcome and the not-set-up sign-in (OW4).
+- A55: names `avioos recover`, and what recovery removes and lists (OW9).
+- DI8: `avioos setup`, `avioos recover`, `avioos login` by approval, `avioos token create`; `avioos start` and `avioos open` as OW5 says.
+- UX12: Home's title (OW12). A new UX rule for the door (OW10, OW11).
+- SH3: the approval page is a shell page.
 
 ## Where it is to be tested (when built)
 
-- `src/server/welcome.test.ts`: OW1 to OW3, OW9; over the socket and refused over TCP, once, ten minutes, the digest, one transaction, the first administrator, recovery.
-- `src/cli/*.test.ts`: OW5 to OW7, OW9 to OW11, with a browser opener the test replaces.
-- `src/server/shell-welcome.test.ts` (Chrome): OW4, OW8, with a virtual authenticator for the passkey (CDP `WebAuthn.addVirtualAuthenticator`).
-- `src/cli/wording.test.ts`, `src/shell/wording.test.ts`: OW12.
+- `src/server/welcome.test.ts`: OW1 to OW3, OW9 (over the socket, and the same request to TCP from 127.0.0.1 is `404`; once; ten minutes; the digest; no count for an unknown token, and a waiting link never held by one; the checks again in the take; the first administrator; recovery removing the password, the second step and the codes, keeping and listing the rest, leaving its mark; after a passkey recovery the old password is `sign_in.refused`).
+- `src/server/approvals.test.ts`: OW13, OW14 (the secret; once; the counts; the page's words of where; the least by default; what a request from elsewhere is never given).
+- `src/cli/*.test.ts`: OW5 to OW7, OW9, OW13, with a browser opener the test replaces; OW6's arguments.
+- `src/server/shell-welcome.test.ts` (Chrome, with a virtual authenticator, CDP `WebAuthn.addVirtualAuthenticator`): OW4, OW8, OW10 to OW12.
+- `src/cli/words.test.ts`, `src/shell/words.test.ts`: OW15.
 
 ## Related
 
 - [Who is asking](who-is-asking.md): sessions, passwords, passkeys, the second step, providers, the setup code and recovery (A1 to A56).
-- [Installing, updating and removing avioos](the-distribution.md): profiles, their socket and key, `avioos login` and tokens (DI1 to DI5).
-- [The MCP server](the-mcp-server.md): what an agent's token may do (MC4, MC8).
+- [Installing, updating and removing avioos](the-distribution.md): profiles, their socket and key, the commands (DI3, DI8, DI12).
+- [The shell for people](the-shell-for-people.md): Home, the design system (UX12).
+- [The MCP server](the-mcp-server.md): what an agent's key may do (MC4, MC8).
