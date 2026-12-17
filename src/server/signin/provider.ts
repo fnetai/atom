@@ -191,6 +191,7 @@ export const backFromProvider = (gate: Gate): Handler => async (req, { id }) => 
     gate.addresses.succeeded(byAddress);
     return redirect(`${gate.origin}/`, [clear]);
   }
+  let providerWay: { way_id?: string; way_at?: string } = {};
   const answered = signedIn(
     gate,
     null,
@@ -201,6 +202,11 @@ export const backFromProvider = (gate: Gate): Handler => async (req, { id }) => 
       if (linked !== null) {
         // A4: a user switched off gets no session.
         if (linked.doc.off === true) throw new AtomError("sign_in.refused");
+        const folder = folderOf(kernel, "sign-in", linked.id, false);
+        const linkAtom = folder === null ? null : kernel.children(folder.id, { limit: 1000 }).atoms.find(a => a.type === "atom.user.idp" && a.doc.provider === provider.id);
+        if (linkAtom !== undefined && linkAtom !== null) {
+          providerWay = { way_id: linkAtom.id, way_at: typeof linkAtom.doc.at === "string" ? linkAtom.doc.at : undefined };
+        }
         return linked.id;
       }
       if (email === null || !admitted(provider.doc.admits, email)) throw new AtomError("sign_in.refused");
@@ -210,9 +216,17 @@ export const backFromProvider = (gate: Gate): Handler => async (req, { id }) => 
       const user = kernel.create({ parent_id: users.id, doc: { name: email, type: USER } });
       welcome(kernel, user, { user: user.id, how: "session" });
       keepLink(kernel, user.id, provider, issuer, claims.sub, email);
+      const folder = folderOf(kernel, "sign-in", user.id, false);
+      const linkAtom = folder === null ? null : kernel.children(folder.id, { limit: 1000 }).atoms.find(a => a.type === "atom.user.idp" && a.doc.provider === provider.id);
+      if (linkAtom !== undefined && linkAtom !== null) {
+        providerWay = { way_id: linkAtom.id, way_at: typeof linkAtom.doc.at === "string" ? linkAtom.doc.at : undefined };
+      }
       return user.id;
     },
     () => gate.addresses.succeeded(byAddress),
+    undefined,
+    undefined,
+    () => providerWay,
   );
   return redirect(`${gate.origin}/`, [...answered.headers.getSetCookie(), clear]);
 };

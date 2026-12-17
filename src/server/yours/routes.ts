@@ -7,17 +7,21 @@ import { endTheirSessions, endTheirTokens, removeTheirWay, seeTheirSignIn, setTh
 import { setOwnPassword } from "./password";
 import { passkeyProofOptions, proveWithPasskey, proveWithProvider } from "./proof";
 import { changeProvider, listProviders, makeProvider, removeProvider } from "./providers";
+import { dismissRecovery, listRecoveries, revokeRecovery } from "./recoveries";
 import { seeSignInSettings, setSignInSettings } from "./settings";
 import { endOneSession, endSessions, listSessions } from "./sessions";
-import { endOneToken, listTokens, makeOwnToken } from "./tokens";
+import { endAllOwnTokens, endOneToken, listTokens, makeOwnToken } from "./tokens";
 import { addApp, addPasskey, confirmOwnApp, linkProvider, listWays, passkeyOptions, removeOwnWay, renewRecovery } from "./ways";
 
 export function yourRoutes(gate: Gate): Routes {
   return {
     "/api/v1/me/sessions": { GET: listSessions(gate), DELETE: endSessions(gate) },
     "/api/v1/me/sessions/:id": { DELETE: endOneSession(gate) },
-    "/api/v1/me/tokens": { GET: listTokens(gate), POST: makeOwnToken(gate) },
+    "/api/v1/me/tokens": { GET: listTokens(gate), POST: makeOwnToken(gate), DELETE: endAllOwnTokens(gate) },
     "/api/v1/me/tokens/:id": { DELETE: endOneToken(gate) },
+    "/api/v1/me/recoveries": { GET: listRecoveries(gate) },
+    "/api/v1/me/recoveries/:id/dismiss": { POST: dismissRecovery(gate) },
+    "/api/v1/me/recoveries/:id/revoke": { POST: revokeRecovery(gate) },
     "/api/v1/me/ways": { GET: listWays(gate) },
     "/api/v1/me/ways/app": { POST: addApp(gate) },
     "/api/v1/me/ways/app/confirm": { POST: confirmOwnApp(gate) },

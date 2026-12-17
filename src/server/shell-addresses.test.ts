@@ -11,7 +11,7 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
 import { LINK_GONE, SAID } from "../shell/words";
 
 const chrome = chromeOf();
@@ -131,6 +131,7 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
     expect(await at()).toBe(`/atoms/${ids.notes}`);
     // Signed in, by the form: the view the address says.
     await as("root");
+    await showPasswordSignIn(page!);
     await page!.evaluate(`(() => {
       const form = document.querySelector(".sign-in form");
       form.querySelector('input[name="name"]').value = ${JSON.stringify(ADMIN.name)};
@@ -252,6 +253,7 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
     await as("guest");
     await page!.go(origin);
     expect(await page!.until(`document.querySelector(".sign-in")`)).toBe(true);
+    await showPasswordSignIn(page!);
     // The second step's field is not drawn until a second step is asked (A21).
     expect(await page!.evaluate<string[]>(`[...document.querySelectorAll(".sign-in input")].filter(i => i.getClientRects().length > 0).map(i => i.name)`)).toEqual(["name", "password"]);
     // Signed in, each answer 1.5 s away: before Atom says who is signed in, neither the way to sign in nor
@@ -296,6 +298,7 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
     expect(await page!.until(`document.querySelector(".sign-in") && location.pathname === "/"`)).toBe(true);
     // The reader signs in next, in the same tab: the way to notes, which they may not get, is not theirs.
     await as("reader");
+    await showPasswordSignIn(page!);
     await page!.evaluate(`(() => {
       const form = document.querySelector(".sign-in form");
       form.querySelector('input[name="name"]').value = ${JSON.stringify(ADMIN.name)};

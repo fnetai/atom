@@ -1,0 +1,81 @@
+// OW15: every plain-English sentence printed by the CLI's first-minute, recovery, and approval
+// commands stays free of failure codes, product name "Atom", "Terminal" off Mac, and internal jargon.
+
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { CLI_WORDS, whereOnMachine } from "./words";
+
+const ROOT = join(import.meta.dir, "..", "..");
+
+function allFailureCodes(): string[] {
+  const model = readFileSync(join(ROOT, "contract", "model.ts"), "utf8");
+  const modelBlock = model.slice(model.indexOf("export type ErrorCode ="), model.indexOf("export class AtomError"));
+  const cliErrors = readFileSync(join(ROOT, "src", "cli", "errors.ts"), "utf8");
+  const cliBlock = cliErrors.slice(cliErrors.indexOf("export type CliFailureCode ="), cliErrors.indexOf("export type CliErrorCode"));
+  const codes = new Set<string>();
+  for (const m of modelBlock.matchAll(/"([a-z_]+\.[a-z_]+)"/g)) codes.add(m[1]!);
+  for (const m of cliBlock.matchAll(/"([a-z_]+\.[a-z_]+)"/g)) codes.add(m[1]!);
+  return [...codes];
+}
+
+const FORBIDDEN_RE = /\b(setup code|token|tokens|session|sessions|socket|sockets|administrator|administrators|welcome link)\b/i;
+const LONG_PATH_RE = /\/(?:Users|home|var|etc|tmp|opt|Library)\/[^\s]+/;
+
+describe("CLI words (OW15)", () => {
+  test("OW15: CLI sentences contain no failure codes, no 'Atom', no 'Terminal', no long paths, and no forbidden jargon", () => {
+    const codes = allFailureCodes();
+    const samples: Array<{ key: string; text: string }> = [
+      { key: "startFirstMac", text: CLI_WORDS.startFirstMac },
+      { key: "startFirstMacFallback", text: CLI_WORDS.startFirstMacFallback },
+      { key: "startFirstLinux", text: CLI_WORDS.startFirstLinux },
+      { key: "startFirstServer", text: CLI_WORDS.startFirstServer("box.local") },
+      { key: "startReady", text: CLI_WORDS.startReady("http://localhost:4280", "default") },
+      { key: "startReady", text: CLI_WORDS.startReady("http://localhost:4281", "work") },
+      { key: "openWelcomeMac", text: CLI_WORDS.openWelcomeMac },
+      { key: "openWelcomeLinux", text: CLI_WORDS.openWelcomeLinux },
+      { key: "openServerSetup", text: CLI_WORDS.openServerSetup },
+      { key: "openReady", text: CLI_WORDS.openReady("http://localhost:4280") },
+      { key: "setupDone", text: CLI_WORDS.setupDone("Ada", whereOnMachine("linux")) },
+      { key: "setupPasskeyHint", text: CLI_WORDS.setupPasskeyHint("https://avioos.example") },
+      { key: "setupStartFirst", text: CLI_WORDS.setupStartFirst },
+      { key: "setupNotNeeded", text: CLI_WORDS.setupNotNeeded },
+      { key: "setupNamePrompt", text: CLI_WORDS.setupNamePrompt("Ada") },
+      { key: "setupPasswordPrompt", text: CLI_WORDS.setupPasswordPrompt },
+      { key: "setupPasswordAgainPrompt", text: CLI_WORDS.setupPasswordAgainPrompt },
+      { key: "setupPasswordsMismatch", text: CLI_WORDS.setupPasswordsMismatch },
+      { key: "setupPasswordTooShort", text: CLI_WORDS.setupPasswordTooShort },
+      { key: "recoverMac", text: CLI_WORDS.recoverMac("Ada") },
+      { key: "recoverLinux", text: CLI_WORDS.recoverLinux },
+      { key: "recoverTerminalDone", text: CLI_WORDS.recoverTerminalDone("Ada") },
+      { key: "recoverTerminalStays", text: CLI_WORDS.recoverTerminalStays("Ada", "a passkey") },
+      { key: "recoverWayEnabled", text: CLI_WORDS.recoverWayEnabled("password") },
+      { key: "recoverWayEnabled", text: CLI_WORDS.recoverWayEnabled("passkey") },
+      { key: "recoverNewPasswordPrompt", text: CLI_WORDS.recoverNewPasswordPrompt },
+      { key: "approvalMac", text: CLI_WORDS.approvalMac("ABCD-2345") },
+      { key: "approvalLinux", text: CLI_WORDS.approvalLinux("ABCD-2345") },
+      { key: "approvalDenied", text: CLI_WORDS.approvalDenied },
+      { key: "approvalEnded", text: CLI_WORDS.approvalEnded },
+      { key: "loginDoneReadOnly", text: CLI_WORDS.loginDoneReadOnly("Ada") },
+      { key: "loginDoneCustom", text: CLI_WORDS.loginDoneCustom("Ada", ["atom.get", "atom.edit"]) },
+      { key: "keyCreated", text: CLI_WORDS.keyCreated("agent") },
+      { key: "keyListEmpty", text: CLI_WORDS.keyListEmpty },
+      { key: "keyRevoked", text: CLI_WORDS.keyRevoked("abc123") },
+    ];
+
+    // Ensure every key exported on CLI_WORDS is exercised above.
+    const covered = new Set(samples.map(s => s.key));
+    for (const k of Object.keys(CLI_WORDS)) expect(covered.has(k)).toBe(true);
+
+    for (const { key, text } of samples) {
+      const prose = text.replace(/\bavioos\s+[a-z-]+(?:\s+[a-z-]+)?\b/g, "");
+      for (const code of codes) {
+        expect([key, prose.includes(code)]).toEqual([key, false]);
+      }
+      expect([key, FORBIDDEN_RE.test(prose)]).toEqual([key, false]);
+      expect([key, /\bAtom\b/.test(prose)]).toEqual([key, false]);
+      expect([key, /\bTerminal\b/.test(prose)]).toEqual([key, false]);
+      expect([key, LONG_PATH_RE.test(prose)]).toEqual([key, false]);
+    }
+  });
+});

@@ -9,7 +9,7 @@ tags:
 
 summary: |
   How a change reaches main, and how main reaches people (rules RT1 to RT12, built; the merge
-  queue of RT1, RT3 and RT5 turns on once the macOS lane admits `merge_group`).
+  queue of RT1, RT3 and RT5 has been on since 2026-12-17).
   Integrating and releasing are two different acts. A pull request gets one fast required check,
   `ci`, held under five minutes; GitHub's merge queue runs the whole suite (both systems, every
   store format, the shell in Chrome, the measurement, the idle bound) on each queued change with
@@ -84,7 +84,7 @@ the store or the runtime under them, and adds nothing on a change to a sentence 
 | **Stable aims at every four to six weeks.** | Long enough for a beta to be lived with, short enough that fixes do not wait. It is an aim, not a rule: a stable leaves when a beta has stood (RT9), not on a date. |
 | **The same principles in both repositories.** | Atom and the Flownet CLI are used together by the same people. Each applies these principles with tools that fit it: here a changelog and a tag the maintainer cuts, because Atom's `release` environment takes only a `v*` tag and a person's approval (DI6); the CLI's npm package uses release-please and an npm `next` tag for previews. Shared: one `ci` check, the merge queue, nightly pre-releases, the trains, a red main reported. |
 
-## The rules (RT1 to RT12, built; merge queue turns on when the macOS lane admits `merge_group`)
+## The rules (RT1 to RT12, built; merge queue on since 2026-12-17)
 
 ### How a change reaches main
 
@@ -117,7 +117,7 @@ the store or the runtime under them, and adds nothing on a change to a sentence 
 | **A fixed calendar.** | Beta and stable follow RT8 and RT9, not dates. Four to six weeks is the aim. |
 | **The CLI's rules.** | The Flownet CLI writes its own, in its own repository, on the same principles. This chapter decides Atom's. |
 
-## What other rules will say (when RT1 to RT12 are built)
+## What other rules say (RT1 to RT12)
 
 - DI6: dev is "the build of `main` once a night, when it moved and passed (RT7)", not of every merge; its Why row likewise.
 - ST7: every format is asked in the full tier, and in the fast tier where RT2 widens it.
@@ -135,14 +135,14 @@ the store or the runtime under them, and adds nothing on a change to a sentence 
 - `scripts/release/train.test.ts`: RT8, RT9, RT10 (on main, the dates by `published_at`, the newest beta, `Fixes:`, `Patch:` descending from the last stable, `release-blocker`, real annotated tag extraction).
 - `scripts/ci/workflows.test.ts`: RT1, RT3, RT4, RT7, RT10's empty message, `CHANGELOG.md` `## Unreleased`, and notes, RT12.
 - `src/kernel/kernel.test.ts` and `src/server/testing/chrome.test.ts`: which stores and which browser tests each tier asks, and that the browser files neither open Chrome nor throw in the fast tier (RT1, RT2).
-- RT1's ruleset: `ci` required now; the merge queue (RT1, RT3, RT5) turns on once the macOS lane admits `merge_group`.
+- RT1's ruleset: `ci` required and the merge queue (RT1, RT3, RT5) on since 2026-12-17.
 - RT5, RT11: no test; kept by the roles.
 
 ## Notes for the build
 
 - GitHub turns off scheduled workflows in a public repository after 60 days with no activity. That affects RT4 and RT7, as it does the freshness workflow (DI6).
 - The macOS lane is run by its own repository, not this one. Its gate will admit `merge_group` on a `gh-readonly-queue/` branch, and the merge queue's bot on push, `merge_group` and schedule. A `merge_group` run's actor is the person who queued the change. The order of the build is: the lane's gate first, then `test.yml` with `merge_group` in its `runs-on` expression, then the ruleset. Otherwise every queued change's macOS leg waits out the 90-minute timeout. Until pull requests stop running macOS, a pull request opened by a bot is not routed to the lane.
-- A pull request that changes the kernel runs ten jobs (the plan, the fast leg, seven format legs, `ci`); they count against the organization's limit on jobs running at once.
+- A pull request that changes the kernel runs eleven jobs (the plan, the fast leg, eight format legs, `ci`); they count against the organization's limit on jobs running at once.
 - `tsconfig.json`'s `include` gains `scripts`, so that `tier.ts`, `dev-due.ts`, `train.ts` and their tests are type-checked by `bun run typecheck`.
 
 ## Related

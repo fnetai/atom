@@ -793,12 +793,12 @@ describe("kernel: store", () => {
     expect((openOlder.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(7);
 
     const upgraded = Kernel.open(file, { unindexed: ["sessions", "vault"] });
-    expect(upgraded.pragma("user_version")).toBe(8);
+    expect(upgraded.pragma("user_version")).toBe(FORMAT);
     expect(upgraded.copy).toBe(`${file}.format-7.copy`);
     expect(formatOf(upgraded.copy!)).toBe(7);
 
     // ST12: the already-open format-7 connection now sees user_version 8 (beyond format 7) and any format-7 Atom stops with store.too_new
-    expect((openOlder.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(8);
+    expect((openOlder.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(FORMAT);
     openOlder.close(true);
     expect(codeOf(() => Kernel.open(file, { plan: olderPlan }))).toBe("store.too_new");
 
@@ -839,6 +839,7 @@ describe("kernel: store", () => {
       6: "d5a887fe5bf332cb3e54ae1a5ead6c9f5a430dda7e158413949552ac387ca94b",
       7: "d5a887fe5bf332cb3e54ae1a5ead6c9f5a430dda7e158413949552ac387ca94b",
       8: "f5888c3269123236fbbdc1967ecde1d61c05774132c207abe219daee4934de64",
+      9: "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     };
     const now = Object.fromEntries(Object.entries(STEPS).map(([format, steps]) => [format, createHash("sha256").update(JSON.stringify(steps)).digest("hex")]));
     expect(now).toEqual(onMain);

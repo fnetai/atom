@@ -10,7 +10,7 @@ tags:
 
 summary: |
   How a person becomes the owner of their avioos, signs in, and gets back in when a way in is
-  lost (rules OW1 to OW15, designed, not built). avioos is a layer over the operating system that
+  lost (rules OW1 to OW15, built; store format 9, seed revision 13). avioos is a layer over the operating system that
   owns a person's apps, services, components and secrets, so its first minute is the machine's
   account handing ownership to a person, without a code to copy. On a desktop, `avioos start`
   opens a welcome link asked for over the profile's socket, good once for ten minutes, given to
@@ -83,7 +83,7 @@ and tell them calmly how they get back in if they lose it.
 | **People and agents get in differently.** | A person signs in with a session, in a browser. A program (the command line, an agent) works with a key: a token that names what it may do and where (A33), approved by the person in the browser, with the least it needs unless more is said. |
 | **One door.** | Signing in, the welcome, a link that has ended, avioos not set up, and approving a program are the same kind of screen: the mark, a title, at most one sentence, one main action and the rest quiet. A person learns it once. |
 
-## The rules (OW1 to OW15, designed, not built)
+## The rules (OW1 to OW15, built)
 
 ### The welcome link
 
@@ -137,7 +137,7 @@ and tell them calmly how they get back in if they lose it.
 | **Approvals from elsewhere that cannot be phished.** | A person can be talked into typing a code someone else's program shows; such a key gets at most OW14's least, never sharing, and the page says to approve only what one started oneself. |
 | **Accounts in the cloud.** | No sign-in to a service of ours is asked or offered. The owner of an avioos is a person on their machine. A provider (A23) is a way in an owner may add later. |
 
-## Requests and failures (to be added to `the-api.md`, `failures.md`, and `ErrorCode` when built)
+## Requests and failures (added to `the-api.md`, `failures.md`, and `ErrorCode`)
 
 Every welcome and approval route refuses `Origin: null` before authentication (including on `OPTIONS`, `403 request.forged`, never setting `ACAO: null`), and refuses bearer tokens (`401 session.unknown`, A34; over TCP on `POST /api/v1/welcome`, `404 atom.not_found`).
 
@@ -146,24 +146,31 @@ Every welcome and approval route refuses `Origin: null` before authentication (i
 | `POST /api/v1/welcome` | profile Unix socket only (no key) | `{ name?: string, recover?: string \| true }` | `201`: `{ token, until, purpose: "first" \| "recover", user? }` | `404 atom.not_found` (not on socket); `401 session.unknown` (key); `403 setup.refused` (admin already can sign in for `first`, or `recover` names no active admin, or `recover: true` with 0 active admins); `400 input.invalid` (`name` > 64 chars or control/bidi, or `recover: true` when multiple active admins exist) |
 | `POST /api/v1/welcome/check` | loopback + loopback `Host`, `W12` (no key) | `{ token }` | `200`: `{ waiting: true, purpose, name, until, ways: { passkey, password }, platform, profile }` or `{ waiting: false }` | `403 setup.refused` (non-loopback); `401 session.unknown` (key); `400 input.invalid` |
 | `POST /api/v1/welcome/passkey/options` | loopback + loopback `Host`, `W12` (no key) | `{ token, name? }` | `200`: WebAuthn creation options (`rp.name = "avioos"`, one challenge per link, A18) | `403 setup.refused` (non-loopback); `401 sign_in.refused` (unknown/expired/taken link); `403 sign_in.way_off` (origin disallows passkeys, A20); `401 session.unknown` (key); `400 input.invalid` |
-| `POST /api/v1/welcome/take` | loopback + loopback `Host`, `W12` (no key) | `{ token, name?, way: { kind: "password", password } \| { kind: "passkey", name?, response } }` | `201` (`first`) / `200` (`recover`): `{ user, guard, stays?, way_enabled? }` + session cookie | `403 setup.refused` (non-loopback); `401 sign_in.refused` (unknown/expired/taken/replayed token, before other work, uncounted); `400 password.invalid`; `400 input.invalid`; `403 sign_in.way_off` (A20); `401 session.unknown` (key) |
-| `GET /api/v1/me` (addition) | guest on loopback or socket only | — | existing guest answer + `setup: "none" \| "recover" \| "ready"`, `platform`, `local: true` (omitted off-loopback) | unchanged |
-| `GET /api/v1/me/recoveries` | session | — | `200`: `{ recoveries: [{ id, user, at, by, way, way_id?, way_enabled?, can_dismiss, can_revoke }] }` (`[]` for non-admins) | `401 session.unknown` (guest or key) |
+| `POST /api/v1/welcome/take` | loopback + loopback `Host`, `W12` (no key) | `{ token, name?, way: { kind: "password", password } \| { kind: "passkey", name?, response } }` | `201` (`first`) / `200` (`recover`): `{ user, guard, ends, stays?, way_enabled? }` + session cookie | `403 setup.refused` (non-loopback or OW1 condition no longer holds in transaction); `401 sign_in.refused` (unknown/expired/taken/replayed token, before other work, uncounted); `400 password.invalid`; `400 input.invalid`; `403 sign_in.way_off` (A20); `401 session.unknown` (key) |
+| `GET /api/v1/me` (addition) | guest on loopback/socket; admin session with pending recovery | — | guest on loopback/socket adds `setup: "none" \| "recover" \| "ready"`, `platform`, `local: true` (omitted off-loopback); session adds `recoveries: true` when an administrator has pending recovery marks | unchanged |
+| `GET /api/v1/me/recoveries` | session | — | `200`: `{ recoveries: [{ id, user, at, by, way, way_id?, way_enabled?, can_dismiss, can_revoke }], platform, local }` (`[]` for non-admins) | `401 session.unknown` (guest or key) |
 | `POST /api/v1/me/recoveries/:id/dismiss` | admin session + guard (`W11`) | `{}` | `200`: `{ dismissed: true }` | `401 session.unknown`; `404 atom.not_found`; `403 permission.denied` (recovered user dismissing with recovery-made way before 30 days) |
 | `POST /api/v1/me/recoveries/:id/revoke` | recovered admin session + guard (`W11`) | `{}` | `200`: `{ revoked: true, sessions_ended }` | `401 session.unknown`; `404 atom.not_found`; `403 permission.denied` (not recovered user, or signed in by the recovery-made way itself) |
 | `DELETE /api/v1/me/ways/:id` (addition) | session + guard (`W11`) | `{ recovery?: true }` (omits A27 proof ONLY within 60 s of `recover` take, for that session, and only for ways in its `stays` snapshot) | `200`: `{ removed: true }` | `401 sign_in.again` (past 60 s or way not in `stays`); `400 input.invalid` (last way, A44); `404 atom.not_found`; `401 session.unknown` |
 | `DELETE /api/v1/me/tokens` | session + guard (`W11`) | — (ending keys takes no A27 proof, A27, as `DELETE /api/v1/me/tokens/:id` already does) | `200`: `{ ended: number }` | `401 session.unknown`; `403 request.forged` |
 | `POST /api/v1/approvals` | socket, loopback, or HTTPS origin (no key) | `{ kind: "login" \| "key" \| "key_list" \| "key_revoke", name?, permissions?, atoms?, days?, token_id? }` (`name` required for `login`/`key`; `token_id` required for `key_revoke`) | `201`: `{ id, secret, code, until }` (`code` = `XXXX-XXXX`) | `401 session.unknown` (key); `403 sign_in.way_off` (plain HTTP off-loopback); `400 input.invalid` (bad `name`, control/bidi, > 64 chars, invalid shape); `400 permission.unknown`; `403 permission.denied` (OW14 never-given permission off-socket, naming permission); `429 sign_in.too_many` (A15 / > 10 per address / > 10,000 total) |
-| `GET /api/v1/approvals/:id` | session | — | `200`: `{ id, kind, name, permissions, atoms, days, source, at, until, ends, token_id? }` | `401 session.unknown` (guest or key); `404 atom.not_found` |
+| `GET /api/v1/approvals/:id` | session | — | `200`: `{ id, kind, name, permissions, atoms, days, source, platform, local, at, until, ends, state, token_id? }` | `401 session.unknown` (guest or key); `404 atom.not_found` |
 | `POST /api/v1/approvals/:id/allow` | session + guard (`W11`) | `{ verify, current?, code?, proof? }` (`verify` = typed code; `current`/`code`/`proof` = A27 proof) | `200`: `{ allowed: true }` | `401 session.unknown`; `404 atom.not_found`; `410 approval.ended` (expired, resolved, or 5 wrong codes); `400 approval.wrong_code` (counted under A15; 5th ends request); `401 sign_in.again` (A27); `429 sign_in.too_many`; `409 token.too_many` (A54) |
 | `POST /api/v1/approvals/:id/deny` | session + guard (`W11`) | `{}` | `200`: `{ denied: true }` | `401 session.unknown`; `404 atom.not_found`; `410 approval.ended` |
 | `POST /api/v1/approvals/:id/poll` | socket, loopback, or HTTPS origin (no key) | `{ secret }` | `202`: `{ status: "pending", interval: 5 }`; `200` (once): `{ status: "approved", user, token?, id?, name?, permissions?, atoms?, ends?, tokens?, ended? }` | `404 atom.not_found` (unknown id or wrong secret); `429 approval.slow_down` (`Retry-After: 5`, `{ error, wait: 5 }`); `403 approval.denied`; `410 approval.ended`; `401 session.unknown` (key); `403 sign_in.way_off` |
 
-New failure names to add to `failures.md` and `ErrorCode` when built:
+Failure names in `failures.md` and `ErrorCode`:
 - Server (`ErrorCode`): `approval.wrong_code` (`400`), `approval.denied` (`403`), `approval.ended` (`410`), `approval.slow_down` (`429`, with `wait` and `Retry-After`).
 - CLI (`src/cli/errors.ts`, exit 1): `response.invalid` (malformed or hostile token, approval id, code, or key answered by a server; OW5, OW6, OW13).
 
-## What other rules will say (when OW1 to OW15 are built)
+## How it is done
+
+- **Store and seed:** Store format `9` (`src/kernel/store.ts`, `STEPS[9] = []`, with `src/kernel/fixtures/format-8.sqlite` added per `ST7`/`SU8`) and seed revision `13` (`seed/system.yaml`, `src/server/fixtures/seed-revision.json`) add `type/atom.recovery` and `system/recoveries`. `src/server/changes.ts` keeps `recoveries` and `atom.recovery` atoms out of atom API writes (`409 atom.kept`, `W17`).
+- **Server:** `src/server/serve.ts` tracks Unix-socket connections via a `WeakSet<Request>` (`isSocketRequest`) bound to `unixServer` alone (never IP or `Host`), and refuses `Origin: null` pre-auth (including `OPTIONS`) on welcome, recovery, and approval routes. `src/server/settings.ts` adds `AVIOOS_PROFILE_NAME` / `profile_name` (`A47`, `OW12`). `src/server/signin/welcome.ts`, `src/server/signin/approvals.ts`, and `src/server/yours/recoveries.ts` implement OW1–OW3, OW9, OW13–OW14; `src/server/yours/ways.ts` adds the 60-second recovery-session removal path and self-password removal when another way stays; `src/server/yours/tokens.ts` adds `DELETE /api/v1/me/tokens`; `src/server/signin/who.ts` adds loopback/socket guest `setup` / `platform` / `local` fields; `src/server/store/sessions.ts` records `way_id` / `way_at` / `recovery_id` on session atoms.
+- **CLI:** `src/cli/owner.ts`, `src/cli/words.ts`, `src/cli/service.ts`, `src/cli/dispatch.ts`, `src/cli/profiles.ts`, and `src/cli/errors.ts` implement `start`, `open [--json]`, `setup [--json] [--password-stdin] [--name]`, `recover [--user] [--json] [--password-stdin]`, `login [--password]`, and `key create|list|revoke` (`token` alias, `--places`/`--atoms`, `--password`), handing macOS secret links only over stdin to `/usr/bin/osascript` and printing Linux secret links only to a TTY.
+- **Shell:** `src/shell/door-token.ts` strips `/welcome#<token>` into `sessionStorage` and `/approve#<id>` into memory via `history.replaceState` before render or requests (OW4). `src/shell/webauthn.ts` provides shared WebAuthn helpers. `src/shell/ui/door.tsx` (`door.css`) provides `Door` and `Command` (OW10); `src/shell/views/welcome.tsx`, `src/shell/views/approve.tsx`, and `src/shell/views/recovery-banners.tsx` (using UX14's `saidWhenInSentence`) are lazy views; `src/shell/views/sign-in.tsx`, `home.tsx`, and `you.tsx` implement passkey-first sign-in, recovery banners, and `You › Signing in`. `src/shell/words.ts` holds `PERMISSION_WORDS` (every seed permission) and `DOOR_WORDS` (with `src/shell/common-words.ts` keeping Home's entry bundle within SH4's 150 KiB budget).
+
+## Cross-chapter contract syncs
 
 - `A18`: a third kind of passkey challenge (`welcome`), bound to a waiting welcome link, one per link.
 - `A24` and `A27`: the 60-second post-recovery no-proof removals of ways (`DELETE /api/v1/me/ways/:id`) on the recovery list (ending keys already takes no proof under A27), and "This wasn't me" (OW9).
@@ -177,18 +184,18 @@ New failure names to add to `failures.md` and `ErrorCode` when built:
 - `A55`: names `avioos recover`, and what recovery removes, keeps, lists, and marks (OW9).
 - `DI1`: `avioos open` takes `--json`; JSON shapes for `avioos setup`, `avioos recover`, `avioos login`, and `avioos key create|list|revoke` (`token` alias); `response.invalid` added to the CLI failure list; `avioos setup-code` stays for scripts and containers without a browser.
 - `DI5` and `DI8`: `avioos start` and `avioos open` are DI5's commands; DI5's "never a token in the address" allows the welcome/approval link handed over stdin or terminal without ever passing through process arguments (OW5, OW6); `avioos setup`, `avioos recover`, `avioos login` by approval, `avioos key create|list|revoke` (`token` kept as alias).
-- `W17` and a seed revision (`SU`): `system/recoveries` and `atom.recovery` hold recovery marks outside the sign-in folders, readable by administrators and never changed or removed by requests about atoms (`atom.kept`).
-- `UX12`, `UX14`, and a new UX rule: Home's title (OW12), UX14's time-inside-a-sentence form ("today at 21:20", "on Friday at 23:20", "on 11 December 2026 at 23:20"), and the `Door` / `Command` components (OW10, OW11).
+- `W17` and seed revision 13 (`SU`, store format 9): `system/recoveries` and `atom.recovery` hold recovery marks outside the sign-in folders, readable by administrators and never changed or removed by requests about atoms (`atom.kept`).
+- `UX12`, `UX14`, `OW10`, `OW11`: Home's title (OW12), UX14's time-inside-a-sentence form ("today at 21:20", "on Friday at 23:20", "on 11 December 2026 at 23:20"), and the `Door` / `Command` components.
 - `SC1`: `/welcome` and `/approve` are shell addresses.
 - `SH3`: `/welcome` and `/approve` are shell pages (never framed).
 - `the-api.md`, `failures.md`, and `ErrorCode`: rows for every new request and failure above.
 - `open-questions.md`: "Shut out by another" answered by OW9's recovery mark, 60-second removals, and "This wasn't me".
 
-## Where it is to be tested (when built)
+## Where it is tested
 
 - `src/server/welcome.test.ts`: OW1 to OW3, OW9 (over the socket, and the same request to TCP from 127.0.0.1 is `404`; bearer token refused; once; ten minutes; the digest in memory; no count for an unknown token, and a waiting link never held by one; the checks again in the take; `GET /api/v1/me` `setup` signal on loopback/socket only; the first administrator; recovery removing the password, the second step and the codes, turning on a disabled way under A44, keeping and listing the rest, 60-second no-proof removals scoped to the recovery session and `stays`, leaving an `atom.recovery` mark under `system/recoveries` no request removes, dismissed per-way/per-admin only by a pre-existing way until 30 days, and "This wasn't me" acting for everyone; after a passkey recovery the old password is `sign_in.refused`).
 - `src/server/approvals.test.ts`: OW13, OW14 (the secret; once; 5-second poll interval / `approval.slow_down`; wrong code / 5-try termination; `deny` / `approval.denied`; the counts; the page's words of where; the least by default; `key_list` and `key_revoke`; what a request from elsewhere is never given -> `403 permission.denied`).
-- `src/cli/*.test.ts`: OW5 to OW7, OW9, OW13, with a browser opener the test replaces; OW6's arguments and hostile id/code/key (`response.invalid`, exit 1); Linux `$DISPLAY`/`$WAYLAND_DISPLAY` unset fallback.
+- `src/cli/owner.test.ts`, `src/cli/cli.test.ts`: OW5 to OW7, OW9, OW13, with a browser opener the test replaces; OW6's arguments and hostile id/code/key (`response.invalid`, exit 1); Linux `$DISPLAY`/`$WAYLAND_DISPLAY` unset fallback.
 - `src/server/shell-welcome.test.ts` (Chrome, with a virtual authenticator, CDP `WebAuthn.addVirtualAuthenticator`): OW4, OW8, OW9 (recovery door, "These can still sign in", 60-second removal, recovery Banner, "OK", "This wasn't me"), OW10 to OW12, OW14 (`You › Signing in` listing and removing passkeys, password, and keys).
 - `src/cli/words.test.ts`, `src/server/shell-words.test.ts`: OW15 (every sentence of the doors and CLI) and OW14 (every seed permission has plain-English words in `src/shell/words.ts`).
 

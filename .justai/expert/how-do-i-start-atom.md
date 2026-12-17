@@ -51,7 +51,7 @@ queries:
   - "token-that-reads"
   - "How do I read the record of changes on my machine?"
   - "no token that reads what changed was made"
-  - "the store was brought to format 8"
+  - "the store was brought to format 9"
   - "Which systems does Atom run on?"
   - "Atom runs on macOS 15 (Sequoia) or later"
   - "Where is the copy of my store from before the upgrade?"
@@ -217,7 +217,7 @@ program, one for each system and processor; so what Atom reads when it runs is i
    `settings.invalid` and what was wrong.
 2. The store is opened. One of an earlier format is brought to this one first, with a copy
    of it as it was written beside it (`<file>.format-<n>.copy`), which the log names: "the
-   store was brought to format 8; as it was before, it is in …" (ST5, ST6 in
+   store was brought to format 9; as it was before, it is in …" (ST5, ST6 in
    `contract/the-store-and-its-upgrades.md`, which says how to go back). One that no server
    has started yet (no key fingerprint, no `seed_revision`, no user other than `root` and the
    guest, and nothing sealed) is given the seed (`seed/system.yaml`, A52, SU2) and its
@@ -251,6 +251,7 @@ in the environment and as an array in the file; yes and no as `yes`/`no` (or `tr
 | `AVIOOS_KEY_FILE` | `key_file` | another file for the key of the installation, or `keychain:<profile>` on macOS (DI3) | below |
 | `AVIOOS_KEY_IN_ENVIRONMENT` | `key_in_environment` | whether `AVIOOS_KEY` is accepted from the environment (DI12) | yes |
 | `AVIOOS_SOCKET` | `socket` | Unix socket path answered as this machine alongside the TCP listener (0600, inside an owner-only folder, DI8) | none |
+| `AVIOOS_PROFILE_NAME` | `profile_name` | the profile's name (`^[a-z][a-z0-9-]{0,31}$`), shown in passkey display names when not `default` (A47, OW12) | none |
 | `AVIOOS_LOGS` | `logs` | folder for daily rotated server logs (`YYYY-MM-DD.log`, 0600, seven kept, DI5) | stderr only |
 | `AVIOOS_UPDATES` | `updates` | whether this Atom runs the daily update check (DI9, DI12; parsed now, check wired in Part 3) | yes |
 | `AVIOOS_PLAIN_HTTP` | `plain_http` | plain `http` is answered from other machines (A43) | no |
@@ -268,7 +269,7 @@ in the environment and as an array in the file; yes and no as `yes`/`no` (or `tr
 | `AVIOOS_RUNS` | `runs` | how many runs that wait Atom keeps at most, those that are over among them, a whole number from 1 to 100000; one address or trigger has a tenth of it; where there are so many and none is over, a first leg that waits is `507 run.too_many` (RN14 in `contract/the-runs-that-wait.md`). It is also what bounds the room the runs take in the store: some 150 KB of a visitor's own for each run of a public address, and what its flow keeps beside (RN17) | `10000` |
 | `AVIOOS_RUN_DAYS` | `run_days` | how many days a run that waits lives at most, a whole number from 1 to 365; at its end it is over, `expired` (RN13) | `30` |
 | `AVIOOS_KEY` | | the key of the installation, as 64 hex digits; Atom takes it out of its environment once read | the key file |
-| `AVIOOS_RECOVER` | | an administrator who lost its second step is let back in, for this one start: its name, and the stamp Atom says when the name is given alone (`root:<16 hex digits>`); the setup code it gives sets its password and removes its second step (A55) | no |
+| `AVIOOS_RECOVER` | | for a store started outside a profile, lets an administrator who lost its way in back in for this one start: its name, and the stamp Atom says when the name is given alone (`root:<16 hex digits>`); for a profile with a socket, use `avioos recover` instead (A55, OW9) | no |
 | `AVIOOS_KEY_REPLACED` | | the key was replaced on purpose, for this one start of this one store: the first 16 hex digits of the store's fingerprint, or `none`, as the refusal shows them (A45) | no |
 | `AVIOOS_SETTINGS` | | the file of settings | none |
 

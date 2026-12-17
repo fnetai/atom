@@ -10,12 +10,13 @@ import mark from "../../../assets/atom-mark.svg";
 import { go as goTo, refocusPending } from "../address";
 import { askBadge } from "../asks";
 import { signOut, start } from "../session";
-import { asking, chosenApp, closeFind, finding, me, opened, openFind, place, takeBeforeFind, told, unreached, type PlaceId } from "../state";
+import { asking, chosenApp, closeFind, doorRoute, finding, me, opened, openFind, place, takeBeforeFind, told, unreached, type PlaceId } from "../state";
 import { ActivityIcon, AtomsIcon, Banner, Button, HomeIcon, SideBar, SitesIcon, TabBar, Waiting, WaitingIcon, type Place } from "../ui/components";
-import { said } from "../words";
+import { said } from "../common-words";
 import { chooseRail, rail, sideBar } from "../ui/layout";
 import { scrollKeys } from "../panes";
 import { Home } from "./home";
+import "../ui/door.css";
 import "./activity.css";
 import "./app-view.css";
 import "./ask-row.css";
@@ -25,7 +26,6 @@ import "./consent.css";
 import "./find.css";
 import "./inspector.css";
 import "./shell.css";
-import "./sign-in.css";
 import "./sites.css";
 import "./vault.css";
 import "./waiting.css";
@@ -96,6 +96,8 @@ function lazyView<P extends object = Record<string, never>>(load: () => Promise<
 }
 
 const SignIn = lazyView<ComponentProps<typeof import("./sign-in").SignIn>>(() => import("./sign-in").then(m => m.SignIn), "unreached");
+const Welcome = lazyView<ComponentProps<typeof import("./welcome").Welcome>>(() => import("./welcome").then(m => m.Welcome), "unreached");
+const Approve = lazyView(() => import("./approve").then(m => m.Approve), "unreached");
 const WaitingView = lazyView(() => import("./waiting").then(m => m.default));
 const Atoms = lazyView(() => import("./atoms").then(m => m.Atoms));
 const Sites = lazyView(() => import("./sites").then(m => m.Sites));
@@ -178,7 +180,11 @@ export function Shell() {
     ) : (
       <Waiting />
     );
-  if (me.value === null) return <SignIn signedIn={start} />;
+  if (me.value === null) {
+    if (doorRoute.value === "welcome") return <Welcome signedIn={start} />;
+    return <SignIn signedIn={start} />;
+  }
+  if (doorRoute.value === "approve") return <Approve />;
   const wide = sideBar.value;
   const shortcut = isMac() ? "⌘K" : "Ctrl K";
   const waitingNav = askBadge();

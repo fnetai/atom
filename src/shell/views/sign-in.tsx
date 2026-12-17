@@ -1,53 +1,212 @@
-// A1 to A28: who has not signed in sees the way to sign in, and nothing else (SH2).
+// A1 to A28, OW8, OW10, OW11: who has not signed in sees the door — passkey first where the
+// device offers one, password if wished, "Can't sign in?", and not-set-up / recovery guidance on
+// this machine when no administrator can sign in yet.
 
 import { useEffect, useRef, useState } from "preact/hooks";
-import mark from "../../../assets/atom-mark.svg";
 import { api } from "../api";
-import { signedOutNotice } from "../state";
+import { getSignInChoice, rememberSignInChoice } from "../door-token";
+import { expiredWelcome, guestSetup, signedOutNotice } from "../state";
 import { Banner, Button } from "../ui/components";
+import { Command, Door } from "../ui/door";
 import { Field } from "../ui/field";
-import { said } from "../words";
+import { getPasskeyResponse, hasPlatformAuthenticator, webAuthnSupported, type RequestOptionsJson } from "../webauthn";
+import { DOOR_WORDS, said, terminalName, whereAvioosRuns } from "../words";
 
-/** The form: a name and a password, then the code of a second step where one is asked. */
+/** The door: passkey first when available, password when chosen, and recovery help below. */
 export function SignIn({ signedIn }: { signedIn: () => Promise<void> }) {
+  const setup = guestSetup.value;
   const [handle, setHandle] = useState<string | null>(null);
   const [failure, setFailure] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [hasPlatform, setHasPlatform] = useState<boolean | null>(null);
+  const [mode, setMode] = useState<"passkey" | "password" | null>(() => getSignInChoice());
+  const [showHelp, setShowHelp] = useState(() => expiredWelcome.value);
   const form = useRef<HTMLFormElement>(null);
-  // UX4, LV7: focus the Name field on dynamic mount (e.g. after remote 4401 sign-out) so focus never stays on document.body.
+
+  // OW11: when avioos isn't set up yet (or no admin can sign in), re-check when returning to this tab.
   useEffect(() => {
-    form.current?.querySelector<HTMLInputElement>('input[name="name"]')?.focus({ preventScroll: true });
+    if (setup?.setup !== "none" && setup?.setup !== "recover") return;
+    const onVis = () => {
+      if (document.visibilityState === "visible") void signedIn();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [setup?.setup, signedIn]);
+
+  // OW11: detect platform authenticator capability and apply last choice once (never clobbering user toggle).
+  useEffect(() => {
+    void hasPlatformAuthenticator().then(avail => {
+      setHasPlatform(avail);
+      setMode(prev => {
+        if (prev !== null) return prev;
+        const last = getSignInChoice();
+        if (last === "password") return "password";
+        if (last === "passkey" && webAuthnSupported()) return "passkey";
+        return avail ? "passkey" : "password";
+      });
+    });
   }, []);
-  const submit = async (event: Event) => {
+
+  // Open "Can't sign in?" automatically when arriving from an expired welcome link (OW11).
+  useEffect(() => {
+    if (expiredWelcome.value) setShowHelp(true);
+  }, [expiredWelcome.value]);
+
+  // OW11: Not set up (on loopback/socket only).
+  if (setup?.local && (setup.setup === "none" || setup.setup === "recover")) {
+    const where = whereAvioosRuns(setup.platform, true);
+    const term = terminalName(setup.platform);
+    const isRecover = setup.setup === "recover";
+    return (
+      <Door
+        className="sign-in"
+        title={isRecover ? DOOR_WORDS.noOneCanSignInTitle : DOOR_WORDS.notSetUpTitle}
+        lead={isRecover ? DOOR_WORDS.noOneCanSignInLead(where, term) : DOOR_WORDS.notSetUpLead(where, term)}
+      >
+        <Command text={isRecover ? "avioos recover" : "avioos open"} />
+      </Door>
+    );
+  }
+
+  const where = whereAvioosRuns(setup?.platform, setup?.local ?? false);
+  const term = terminalName(setup?.platform);
+  const canPasskey = webAuthnSupported();
+
+  const submitPasskey = async () => {
+    setFailure("");
+    signedOutNotice.value = null;
+    expiredWelcome.value = false;
+    setBusy(true);
+    try {
+      const challengeRes = await api<RequestOptionsJson & { error?: string }>("/api/v1/sign-in/passkey/challenge", {
+        method: "POST",
+        body: {},
+      });
+      if (!challengeRes.ok || challengeRes.data === null) {
+        setFailure(said(challengeRes.data?.error));
+        return;
+      }
+      let response: Awaited<ReturnType<typeof getPasskeyResponse>>;
+      try {
+        response = await getPasskeyResponse(challengeRes.data);
+      } catch {
+        setFailure(DOOR_WORDS.signInNoPasskey);
+        return;
+      }
+      if (response === null) {
+        setFailure(DOOR_WORDS.signInNoPasskey);
+        return;
+      }
+      const res = await api<{ error?: string }>("/api/v1/sign-in/passkey", {
+        method: "POST",
+        body: response,
+      });
+      if (res.ok) {
+        rememberSignInChoice("passkey");
+        await signedIn();
+        return;
+      }
+      setFailure(res.data?.error === "sign_in.too_many" ? said("sign_in.too_many") : said("sign_in.refused"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitPassword = async (event: Event) => {
     event.preventDefault();
     setFailure("");
     signedOutNotice.value = null;
+    expiredWelcome.value = false;
     const values = new FormData(form.current!);
-    const answer =
-      handle === null
-        ? await api("/api/v1/sign-in/password", { method: "POST", body: { name: values.get("name"), password: values.get("password") } })
-        : await api("/api/v1/sign-in/step", { method: "POST", body: { handle, code: values.get("code") } });
-    if (answer.ok) return signedIn();
-    if (answer.data?.error === "sign_in.step_required") {
-      setHandle(answer.data.handle);
-      queueMicrotask(() => form.current?.querySelector<HTMLInputElement>('input[name="code"]')?.focus());
-      return;
+    setBusy(true);
+    try {
+      const answer =
+        handle === null
+          ? await api("/api/v1/sign-in/password", { method: "POST", body: { name: values.get("name"), password: values.get("password") } })
+          : await api("/api/v1/sign-in/step", { method: "POST", body: { handle, code: values.get("code") } });
+      if (answer.ok) {
+        rememberSignInChoice("password");
+        await signedIn();
+        return;
+      }
+      if (answer.data?.error === "sign_in.step_required") {
+        setHandle(answer.data.handle);
+        queueMicrotask(() => form.current?.querySelector<HTMLInputElement>('input[name="code"]')?.focus());
+        return;
+      }
+      setFailure(answer.data?.error === "sign_in.too_many" ? said("sign_in.too_many") : said("sign_in.refused"));
+    } finally {
+      setBusy(false);
     }
-    setFailure(answer.data?.error === "sign_in.too_many" ? said("sign_in.too_many") : said("sign_in.refused"));
   };
+
   return (
-    <main class="sign-in">
-      <form ref={form} onSubmit={submit}>
-        <img src={mark} alt="" class="sign-in-mark" />
-        <h1>Sign in to avioos</h1>
-        {signedOutNotice.value ? <Banner tone="info">{signedOutNotice.value}</Banner> : null}
-        <Field label="Name" name="name" autocomplete="username" required autofocus />
-        <Field label="Password" name="password" type="password" autocomplete="current-password" required />
-        <Field label="The code of your second step" name="code" autocomplete="one-time-code" inputmode="numeric" hidden={handle === null} />
-        <p class="sign-in-failure" role="alert">
-          {failure}
-        </p>
-        <Button type="submit">Sign in</Button>
-      </form>
-    </main>
+    <Door
+      className="sign-in"
+      title={DOOR_WORDS.signInTitle}
+      foot={
+        <>
+          {canPasskey && handle === null && mode !== null ? (
+            mode === "passkey" ? (
+              <Button
+                kind="quiet"
+                onClick={() => {
+                  setFailure("");
+                  setMode("password");
+                }}
+              >
+                {DOOR_WORDS.signInUsePassword}
+              </Button>
+            ) : (
+              <Button
+                kind="quiet"
+                onClick={() => {
+                  setFailure("");
+                  setMode("passkey");
+                }}
+              >
+                {DOOR_WORDS.signInPasskey}
+              </Button>
+            )
+          ) : null}
+          <Button kind="quiet" expanded={showHelp} onClick={() => setShowHelp(v => !v)}>
+            {DOOR_WORDS.cantSignIn}
+          </Button>
+          {showHelp ? (
+            <div class="door-help">
+              <p class="door-note">{DOOR_WORDS.cantSignInText(where, term)}</p>
+              <Command text="avioos recover" />
+            </div>
+          ) : null}
+        </>
+      }
+    >
+      {expiredWelcome.value ? <Banner tone="info">{DOOR_WORDS.linkExpiredBanner}</Banner> : null}
+      {signedOutNotice.value ? <Banner tone="info">{signedOutNotice.value}</Banner> : null}
+      {mode === null && handle === null ? null : mode === "passkey" && handle === null ? (
+        <>
+          <Button busy={busy} onClick={() => void submitPasskey()}>
+            {DOOR_WORDS.signInPasskey}
+          </Button>
+          {failure ? (
+            <p class="door-error" role="alert">
+              {failure}
+            </p>
+          ) : null}
+        </>
+      ) : (
+        <form ref={form} onSubmit={e => void submitPassword(e)}>
+          <Field label="Name" name="name" autoComplete={canPasskey ? "username webauthn" : "username"} required />
+          <Field label="Password" name="password" type="password" autoComplete="current-password" required />
+          <Field label="The code of your second step" name="code" autoComplete="one-time-code" inputMode="numeric" hidden={handle === null} />
+          <p class="door-error" role="alert">
+            {failure}
+          </p>
+          <Button type="submit" busy={busy}>
+            Sign in
+          </Button>
+        </form>
+      )}
+    </Door>
   );
 }

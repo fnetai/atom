@@ -10,7 +10,7 @@ import { newKey } from "./mark";
 import { readConfig, readDoc } from "./rules";
 
 /** The format of the store this Atom writes. ST4. */
-export const FORMAT = 8;
+export const FORMAT = 9;
 
 /**
  * ST5, ST7. The steps from one format to the next, by the format they lead to. A step is
@@ -142,6 +142,10 @@ export const STEPS: Record<number, string[]> = {
        type         text primary key,
        fingerprint  text not null
      ) strict, without rowid`,
+  ],
+  9: [
+    // OW9, SU8, W17: `system/recoveries` joins the kept seed folders. Bringing a store to format 9
+    // stops an older Atom from letting plain atom requests edit or remove recovery marks (ST12).
   ],
 };
 

@@ -9,7 +9,7 @@ import { refreshAsksPassive } from "./asks-more";
 import { firstLevel, levels, mineOnly } from "./first-level";
 import { focusViewTitle, onLiveNotice, onLiveReconnect, sameAtom, scheduleRefresh, type LiveNotice } from "./live";
 import { apps, asking, me, notice, opened, place, way, type App, type AtomSeen } from "./state";
-import { VIEW_GONE } from "./words";
+import { VIEW_GONE } from "./common-words";
 
 let unsubscribe: (() => void) | null = null;
 let unsubReconnect: (() => void) | null = null;

@@ -9,6 +9,46 @@
   font-weight: 600;
   overflow-wrap: anywhere;
 }
+.you-sections {
+  width: 100%;
+  max-width: var(--readable);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.you-list {
+  list-style: none;
+  margin: 0 0 var(--space-3);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.you-list-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius);
+  background: var(--pane);
+  border: var(--hairline) solid var(--line);
+}
+.you-list-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.you-list-title {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.you-list-detail {
+  color: var(--soft);
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
+}
 .you-foot {
   margin-top: var(--space-4);
   display: flex;

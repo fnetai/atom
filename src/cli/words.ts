@@ -1,0 +1,65 @@
+// OW15: every plain-English sentence said by the CLI's first-minute, recovery, and approval
+// commands (`start`, `open`, `setup`, `recover`, `login`, `key create|list|revoke`).
+// Kept here so `src/cli/words.test.ts` can verify them directly against OW15.
+
+import { DEFAULT_PROFILE } from "./paths";
+
+/** Plain words for where avioos runs (never "Terminal" outside a Mac, OW8/OW15). */
+export function whereOnMachine(platform: NodeJS.Platform, host?: string): string {
+  if (host) return host;
+  return platform === "darwin" ? "this Mac" : "this computer";
+}
+
+export const CLI_WORDS = {
+  // OW15: `avioos start`
+  startFirstMac: "avioos is running. Finish setting it up in your browser.",
+  startFirstMacFallback: "If the page didn't open, use this link. It works once, for 10 minutes:",
+  startFirstLinux: "avioos is running. To finish setting it up, open this link in your browser. It works once, for 10 minutes:",
+  startFirstServer: (host: string) => `avioos is running on ${host}. Set it up here with: avioos setup`,
+  startReady: (origin: string, profile?: string) =>
+    profile && profile !== DEFAULT_PROFILE ? `avioos (${profile}) is running at ${origin}.` : `avioos is running at ${origin}.`,
+
+  // OW15: `avioos open`
+  openWelcomeMac: "Opened avioos in your browser to finish setting it up.",
+  openWelcomeLinux: "To finish setting up avioos, open this link in your browser. It works once, for 10 minutes:",
+  openServerSetup: "Set up avioos here with: avioos setup",
+  openReady: (origin: string) => `Opened ${origin}`,
+
+  // OW7, OW15: `avioos setup`
+  setupDone: (name: string, where: string) =>
+    `avioos is yours, ${name}. If you ever forget your password, run avioos recover on ${where}.`,
+  setupPasskeyHint: (origin: string) =>
+    `To sign in with a passkey, open ${origin} and add one in You › Signing in.`,
+  setupStartFirst: "avioos isn't running yet. Start it first with: avioos start",
+  setupNotNeeded: "avioos is already set up.",
+  setupNamePrompt: (suggested: string | null) => (suggested ? `Your name (${suggested}): ` : "Your name: "),
+  setupPasswordPrompt: "Password (at least 10 characters): ",
+  setupPasswordAgainPrompt: "Confirm password: ",
+  setupPasswordsMismatch: "The passwords don't match.",
+  setupPasswordTooShort: "Use at least 10 characters.",
+
+  // OW9, OW15: `avioos recover`
+  recoverMac: (name: string) => `Opened avioos in your browser. Choose a new way to sign in as ${name}.`,
+  recoverLinux: "To get back in, open this link in your browser. It works once, for 10 minutes:",
+  recoverTerminalDone: (name: string) => `You can now sign in as ${name} with your new password.`,
+  recoverTerminalStays: (name: string, list: string) =>
+    `These can still sign in as ${name}: ${list}. Remove them in You › Signing in.`,
+  recoverWayEnabled: (way: "password" | "passkey") =>
+    way === "password"
+      ? "Signing in with a password was turned off and is now turned back on."
+      : "Signing in with a passkey was turned off and is now turned back on.",
+  recoverNewPasswordPrompt: "New password (at least 10 characters): ",
+
+  // OW13, OW15: `avioos login` and `avioos key`
+  approvalMac: (code: string) => `Opened avioos in your browser. Type this code there: ${code}`,
+  approvalLinux: (code: string) => `Open this link in your browser and type this code there: ${code}`,
+  approvalDenied: "The request wasn't allowed.",
+  approvalEnded: "This request has expired. Run the command again.",
+  loginDoneReadOnly: (name: string) =>
+    `The command line is signed in as ${name}. It can see what you can, and change nothing.`,
+  loginDoneCustom: (name: string, permissions: readonly string[]) =>
+    `The command line is signed in as ${name} (${permissions.join(", ")}).`,
+  keyCreated: (name: string) => `Here is the key for "${name}". It's shown only once:`,
+  keyListEmpty: "You have no keys.",
+  keyRevoked: (id: string) => `Removed key ${id}.`,
+} as const;

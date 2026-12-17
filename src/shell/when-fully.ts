@@ -41,3 +41,23 @@ export function saidUntilFully(iso: string, now = new Date()): string {
   if (days <= 6) return `${then.toLocaleDateString(at, { weekday: "long" })} at ${time}`;
   return `${then.toLocaleDateString(at, { day: "numeric", month: "long", year: "numeric" })} at ${time}`;
 }
+
+/**
+ * UX14, OW9, OW13: `iso` said inside a sentence ("today at 21:20", "yesterday at 21:20",
+ * "on Friday at 23:20", "on 11 December 2026 at 23:20").
+ */
+export function saidWhenInSentence(iso: string, now = new Date()): string {
+  const at = locale();
+  const then = new Date(iso);
+  if (Number.isNaN(then.getTime())) return "";
+  const day = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const days = Math.round((day(now) - day(then)) / 86_400_000);
+  const time = then.toLocaleTimeString(at, { timeStyle: "short" });
+  if (then.getTime() > now.getTime()) {
+    return `on ${then.toLocaleDateString(at, { day: "numeric", month: "long", year: "numeric" })} at ${time}`;
+  }
+  if (days === 0) return `today at ${time}`;
+  if (days === 1) return `yesterday at ${time}`;
+  if (days <= 6) return `on ${then.toLocaleDateString(at, { weekday: "long" })} at ${time}`;
+  return `on ${then.toLocaleDateString(at, { day: "numeric", month: "long", year: "numeric" })} at ${time}`;
+}

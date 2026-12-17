@@ -6,7 +6,7 @@ import type { Kernel } from "../../kernel/kernel";
 import { passkeysOffered } from "../passkeys";
 import type { Gate } from "../signin/gate";
 import { folderOf, PASSKEY } from "../store/folders";
-import { passwordOf } from "../store/passwords";
+import { passwordAtomOf } from "../store/passwords";
 import { LINK, linkHolds } from "../store/providers";
 
 export const WAYS = ["password", "passkey", "totp", "provider"] as const;
@@ -32,7 +32,8 @@ export interface Gone {
 export function keptWays(gate: Gate, user: Id, ways: Ways, gone: Gone = {}): string[] {
   const { kernel } = gate;
   const kept: string[] = [];
-  if (ways.password && passwordOf(kernel, user) !== null) kept.push("password");
+  const pw = passwordAtomOf(kernel, user);
+  if (ways.password && pw !== null && pw.id !== gone.way) kept.push("password");
   const folder = folderOf(kernel, "sign-in", user, false);
   const own = folder === null ? [] : kernel.children(folder.id, { limit: 1000 }).atoms.filter(way => way.id !== gone.way && way.doc.pending !== true);
   if (ways.passkey && passkeysOffered(gate.origin) && own.some(way => way.type === PASSKEY)) kept.push("passkey");

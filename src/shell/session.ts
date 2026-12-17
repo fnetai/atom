@@ -4,10 +4,11 @@ import { forgetShellNotices } from "./announce";
 import { forgetAsks, loadAsks } from "./asks";
 import { forgetTrail, showAddress } from "./address";
 import { api, keepGuard } from "./api";
+import { clearApproveId, clearWelcomeToken, isDoorRoute } from "./door-token";
 import { onLiveReconnect, startLive, stopLive } from "./live";
 import { forgetNames } from "./names";
-import { forget as forgetState, me, signedOutNotice, told, unreached } from "./state";
-import { said } from "./words";
+import { doorRoute, expiredWelcome, forget as forgetState, guestSetup, me, signedOutNotice, told, unreached } from "./state";
+import { said } from "./common-words";
 
 let liveSyncMod: typeof import("./live-sync") | null = null;
 let liveSyncGen = 0;
@@ -70,11 +71,29 @@ function forget(): void {
   stopLive();
   endLiveSync();
   keepGuard(null);
+  clearWelcomeToken();
+  clearApproveId();
   forgetState();
   forgetNames();
   forgetTrail();
   forgetShellNotices();
   forgetAsks();
+}
+
+/** OW8: refreshes guest setup metadata (platform + local) after signing out so "Can't sign in?" keeps <where> accurate. */
+function refreshGuestSetup(): void {
+  void api("/api/v1/me").then(answer => {
+    if (me.value !== null) return;
+    if (answer.ok && answer.data?.guest && answer.data?.local === true && typeof answer.data.setup === "string") {
+      guestSetup.value = {
+        setup: answer.data.setup as "none" | "recover" | "ready",
+        platform: typeof answer.data.platform === "string" ? answer.data.platform : undefined,
+        local: true,
+      };
+    } else if (answer.ok && answer.data?.guest) {
+      guestSetup.value = null;
+    }
+  });
 }
 
 /** LV7, LV8, AS13: called when live updates or `POST /answer` reports session loss (`4401` / `401`). */
@@ -84,6 +103,7 @@ export function remoteSignOut(): void {
   signedOutNotice.value = said("session.ended");
   history.replaceState(null, "", "/");
   document.title = "avioos";
+  refreshGuestSetup();
 }
 
 /**
@@ -97,14 +117,51 @@ export async function start(): Promise<void> {
   unreached.value = answer.status === 0;
   if (unreached.value) return;
   told.value = true;
+  const route = isDoorRoute();
+  doorRoute.value = route;
   if (!answer.ok || answer.data.guest) {
-    forget();
+    // Keep any captured welcome/approve door token when arriving signed out on `/welcome` or `/approve` (OW4).
+    const onDoor = route === "welcome" || route === "approve";
+    if (!onDoor) {
+      forget();
+    } else {
+      stopLive();
+      endLiveSync();
+      keepGuard(null);
+      forgetState();
+      forgetNames();
+      forgetTrail();
+      forgetShellNotices();
+      forgetAsks();
+    }
+    if (answer.ok && answer.data?.local === true && typeof answer.data.setup === "string") {
+      guestSetup.value = {
+        setup: answer.data.setup as "none" | "recover" | "ready",
+        platform: typeof answer.data.platform === "string" ? answer.data.platform : undefined,
+        local: true,
+      };
+    } else {
+      guestSetup.value = null;
+    }
     return;
   }
+  guestSetup.value = null;
+  expiredWelcome.value = false;
   if (me.value !== null && me.value.id !== answer.data.user.id) forget();
   signedOutNotice.value = null;
   keepGuard(answer.data.guard ?? null);
-  me.value = { ...answer.data.user, directory: answer.data.directory ?? null };
+  me.value = {
+    ...answer.data.user,
+    directory: answer.data.directory ?? null,
+    ...(answer.data.recoveries === true ? { recoveries: true } : {}),
+  };
+  // OW11: signed-in user opening `/welcome` goes to Home; opening `/approve` stays on the approval door.
+  if (route === "welcome") {
+    clearWelcomeToken();
+    doorRoute.value = null;
+    history.replaceState(null, "", "/");
+  }
+  if (doorRoute.value === "approve") return;
   await showAddress();
   if (me.value !== null) {
     // AS11: populate the Waiting badge regardless of landing route (deduplicated with Home's load, SH4).
@@ -122,4 +179,5 @@ export async function signOut(): Promise<void> {
   signedOutNotice.value = null;
   history.replaceState(null, "", "/");
   document.title = "avioos";
+  refreshGuestSetup();
 }

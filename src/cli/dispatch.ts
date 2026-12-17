@@ -34,13 +34,20 @@ import { readVaultSecretValue, systemPromptIO, type PromptIO } from "./prompt";
 import { validateChannelSwitch, type ReleaseTarget } from "./release";
 import {
   defaultCommandRunner,
-  openInBrowser,
   queryServiceStatus,
   startService,
   stopService,
   type CommandRunner,
   type ServiceContext,
 } from "./service";
+import {
+  finishStartOutput,
+  runApprovalFlow,
+  runOpenCommand,
+  runRecoverCommand,
+  runSetupCommand,
+  type OwnerContext,
+} from "./owner";
 import { performUninstall } from "./uninstall";
 import { FORMAT } from "../kernel/store";
 import { findLatestStoreCopy, performRollback, performUpdate, precheckRollback, probePreviousFormat } from "./update";
@@ -73,6 +80,12 @@ export interface DispatchContext {
   isManaged?: boolean;
   probeVersion?: (binPath: string) => string;
   previousMaxFormat?: number;
+  /** Optional overrides for OW5–OW15 CLI tests. */
+  stdoutIsTTY?: boolean;
+  stderrIsTTY?: boolean;
+  pollIntervalMs?: number;
+  onNotice?: (line: string) => void;
+  hostname?: string;
 }
 
 export interface DispatchResult {
@@ -88,7 +101,7 @@ interface ParsedArgs {
   profile?: string;
 }
 
-const BOOLEAN_FLAGS = new Set(["json", "help", "h", "version", "V", "remove-data", "yes", "store"]);
+const BOOLEAN_FLAGS = new Set(["json", "help", "h", "version", "V", "remove-data", "yes", "store", "password", "password-stdin"]);
 const VALUE_FLAGS = new Set([
   "profile",
   "token-file",
@@ -101,6 +114,8 @@ const VALUE_FLAGS = new Set([
   "limit",
   "description",
   "atoms",
+  "places",
+  "user",
 ]);
 
 function parseArgs(argv: readonly string[]): ParsedArgs {
@@ -187,10 +202,12 @@ Commands:
   stop                         Stop and remove the local profile's service
   status                       Show whether the profile is running (exit 3 if stopped)
   logs                         Show recent lines from the profile's daily logs
-  open                         Open the profile's shell in the browser
+  open                         Open avioos in your browser (or finish setting it up)
+  setup                        Set up avioos at the terminal (for servers and scripts)
+  recover [--user <name>]      Get back into avioos from this machine
   setup-code                   Print the active setup code for the local profile
-  login                        Sign in interactively and save a CLI token (0600)
-  token list|create|revoke     Manage tokens (signs in interactively each time)
+  login [--password]           Sign the command line in (browser approval, or --password)
+  key list|create|revoke       Manage keys for programs and agents (alias: token)
   ls [path]                    List roots or children of an atom
   get <id or path>             Read an atom
   search <q>                   Search atoms by name and text
@@ -299,6 +316,17 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
 
   const profileEnv: ProfileEnv = { env, platform, channel, keychain: ctx.keychain, isPortFree: ctx.isPortFree };
   const serviceCtx: ServiceContext = { env, platform, execPath, uid, user, runner };
+  const ownerCtx: OwnerContext = {
+    env,
+    platform,
+    serviceCtx,
+    io,
+    stdoutIsTTY: ctx.stdoutIsTTY ?? Boolean(process.stdout.isTTY),
+    stderrIsTTY: ctx.stderrIsTTY ?? Boolean(process.stderr.isTTY),
+    pollIntervalMs: ctx.pollIntervalMs,
+    onNotice: ctx.onNotice,
+    hostname: ctx.hostname,
+  };
 
   // Internal store-format probe used by `avioos rollback` to query `avioos.previous`.
   if (argv.length === 1 && argv[0] === "--store-format") {
@@ -494,23 +522,13 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
       return ok(`${lines.join("\n")}\n`);
     }
 
-    // `avioos start`
+    // `avioos start` — DI5, OW5, OW15
     if (cmd === "start") {
       if (rest.length > 0) throw new CliError("input.invalid", "usage: avioos start", { exitCode: EXIT_USAGE });
       const profile = requireLocal(await resolveProfile(profileEnv, parsed.profile, { createDefault: true }), "start");
       const started = startService(serviceCtx, profile);
-      const out = {
-        profile: profile.name,
-        done: true as const,
-        unit: started.unit,
-        port: profile.settings.port,
-        origin: profile.origin,
-        ...(started.lingerWarning ? { linger_warning: started.lingerWarning } : {}),
-      };
-      if (json) return jsonOut(out);
-      const warn = started.lingerWarning ? `\nWarning: ${started.lingerWarning}` : "";
-      const openCmd = profile.name === DEFAULT_PROFILE ? "avioos open" : `avioos --profile ${profile.name} open`;
-      return ok(`Started ${profile.name} (${profile.origin})\nOpen avioos: ${openCmd}${warn}\n`);
+      const out = await finishStartOutput(profile, started, json, ownerCtx);
+      return ok(out.stdout);
     }
 
     // `avioos stop`
@@ -557,16 +575,38 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
       return ok(`${entries.map(e => (e.at ? `${e.at} ${e.level} ${e.message}` : e.message)).join("\n")}\n`);
     }
 
-    // `avioos open` — DI1, DI5: refuses `--json`, never puts setup code or token in URL.
+    // `avioos open [--json]` — DI1, DI5, OW5, OW15
     if (cmd === "open") {
-      if (json) throw new CliError("input.invalid", "open does not support --json", { exitCode: EXIT_USAGE });
       if (rest.length > 0) throw new CliError("input.invalid", "usage: avioos open", { exitCode: EXIT_USAGE });
       const profile = await resolveProfile(profileEnv, parsed.profile, { createDefault: true });
-      if (profile.origin.startsWith("unix:")) {
-        throw new CliError("input.invalid", "cannot open a unix: tunnel profile in a browser", { exitCode: EXIT_USAGE });
-      }
-      openInBrowser(serviceCtx, profile.origin);
-      return ok(`Opened ${profile.origin}\n`);
+      const out = await runOpenCommand(profile, json, ownerCtx);
+      return ok(out.stdout);
+    }
+
+    // `avioos setup [--json] [--password-stdin] [--name <name>]` — OW7
+    if (cmd === "setup") {
+      if (rest.length > 0) throw new CliError("input.invalid", "usage: avioos setup [--name <name>] [--password-stdin]", { exitCode: EXIT_USAGE });
+      const passwordStdin = flags.get("password-stdin") === true;
+      const nameFlag = stringFlag(flags, "name");
+      // Container mode (DI12 / OW7): AVIOOS_STORE set without AVIOOS_SOCKET, AVIOOS_SETTINGS, or --profile.
+      const containerMode = parsed.profile === undefined && Boolean(env.AVIOOS_STORE) && !env.AVIOOS_SOCKET && !env.AVIOOS_SETTINGS;
+      const profile = containerMode
+        ? null
+        : requireLocal(await resolveProfile(profileEnv, parsed.profile, { createDefault: true }), "setup");
+      const out = await runSetupCommand(profile, { json, passwordStdin, nameFlag }, ownerCtx);
+      return ok(out.stdout);
+    }
+
+    // `avioos recover [--user <name>] [--json] [--password-stdin]` — OW9
+    if (cmd === "recover") {
+      if (rest.length > 0) throw new CliError("input.invalid", "usage: avioos recover [--user <name>] [--password-stdin]", { exitCode: EXIT_USAGE });
+      const profile = requireLocal(await resolveProfile(profileEnv, parsed.profile, { createDefault: true }), "recover");
+      const out = await runRecoverCommand(
+        profile,
+        { user: stringFlag(flags, "user"), json, passwordStdin: flags.get("password-stdin") === true },
+        ownerCtx,
+      );
+      return ok(out.stdout);
     }
 
     // `avioos setup-code` — DI1, DI5: prints active setup code (`{ code, until }` with `--json`).
@@ -589,9 +629,9 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
       return ok(`${code}\n`);
     }
 
-    // `avioos login` — DI8
+    // `avioos login` — DI8, OW13, OW14
     if (cmd === "login") {
-      if (rest.length > 0) throw new CliError("input.invalid", "usage: avioos login [--permissions p1,p2] [--days N] [--name label]", { exitCode: EXIT_USAGE });
+      if (rest.length > 0) throw new CliError("input.invalid", "usage: avioos login [--permissions p1,p2] [--days N] [--name label] [--password]", { exitCode: EXIT_USAGE });
       const profile = await resolveProfile(profileEnv, parsed.profile, { createDefault: true });
       const permRaw = stringFlag(flags, "permissions");
       const permissions = permRaw === undefined ? undefined : permRaw.split(",").map(s => s.trim()).filter(s => s !== "");
@@ -600,42 +640,68 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
       }
       const days = wholeFlag(flags, "days", 1, 365);
       const label = stringFlag(flags, "name");
-      const result = await loginProfile(profile, io, { permissions, days, label });
-      return json ? jsonOut(result) : ok(`Logged in to ${result.profile} as ${result.user} (token ${result.token_id}, expires ${result.ends}).\n`);
+      if (flags.get("password") === true) {
+        const result = await loginProfile(profile, io, { permissions, days, label });
+        return json ? jsonOut(result) : ok(`Logged in to ${result.profile} as ${result.user} (token ${result.token_id}, expires ${result.ends}).\n`);
+      }
+      const out = await runApprovalFlow(
+        profile,
+        { kind: "login", name: label ?? `avioos-cli-${profile.name}`, permissions, days },
+        json,
+        ownerCtx,
+      );
+      return ok(out.stdout);
     }
 
-    // `avioos token <list|create|revoke>` — DI8: always signs in fresh, never uses profile token.
-    if (cmd === "token") {
+    // `avioos key <list|create|revoke>` (and `token` alias) — DI8, OW13, OW14
+    if (cmd === "key" || cmd === "token") {
       const sub = rest[0];
       if (sub !== "list" && sub !== "create" && sub !== "revoke") {
-        throw new CliError("input.invalid", "usage: avioos token <list|create|revoke>", { exitCode: EXIT_USAGE });
+        throw new CliError("input.invalid", `usage: avioos ${cmd} <list|create|revoke>`, { exitCode: EXIT_USAGE });
       }
       const profile = await resolveProfile(profileEnv, parsed.profile, { createDefault: true });
+      const usePassword = flags.get("password") === true;
       if (sub === "list") {
-        if (rest.length !== 1) throw new CliError("input.invalid", "usage: avioos token list", { exitCode: EXIT_USAGE });
-        const listed = await listUserTokens(profile, io);
-        if (json) return jsonOut(listed);
-        if (listed.tokens.length === 0) return ok("No tokens.\n");
-        return ok(`${listed.tokens.map(t => `${t.id}\t${t.name}\t${t.permissions.join(",")}\t${t.ends}`).join("\n")}\n`);
+        if (rest.length !== 1) throw new CliError("input.invalid", `usage: avioos ${cmd} list`, { exitCode: EXIT_USAGE });
+        if (usePassword) {
+          const listed = await listUserTokens(profile, io);
+          if (json) return jsonOut(listed);
+          if (listed.tokens.length === 0) return ok("No tokens.\n");
+          return ok(`${listed.tokens.map(t => `${t.id}\t${t.name}\t${t.permissions.join(",")}\t${t.ends}`).join("\n")}\n`);
+        }
+        const out = await runApprovalFlow(profile, { kind: "key_list" }, json, ownerCtx);
+        return ok(out.stdout);
       }
       if (sub === "create") {
         const label = rest[1] ?? stringFlag(flags, "name");
         const permRaw = stringFlag(flags, "permissions");
-        if (!label || !permRaw) {
-          throw new CliError("input.invalid", "usage: avioos token create <name> --permissions p1,p2 [--days N] [--atoms id1,id2]", { exitCode: EXIT_USAGE });
+        if (!label) {
+          throw new CliError("input.invalid", `usage: avioos ${cmd} create --name <program> [--permissions p1,p2] [--days N] [--places id1,id2]`, { exitCode: EXIT_USAGE });
         }
-        const permissions = permRaw.split(",").map(s => s.trim()).filter(s => s !== "");
+        if (usePassword && !permRaw) {
+          throw new CliError("input.invalid", `usage: avioos ${cmd} create <name> --permissions p1,p2 [--days N] [--atoms id1,id2]`, { exitCode: EXIT_USAGE });
+        }
+        const permissions = permRaw === undefined ? ["atom.get", "atom.list"] : permRaw.split(",").map(s => s.trim()).filter(s => s !== "");
         if (permissions.length === 0) throw new CliError("input.invalid", "--permissions must not be empty", { exitCode: EXIT_USAGE });
         const days = wholeFlag(flags, "days", 1, 365);
-        const atomsRaw = stringFlag(flags, "atoms");
+        const atomsRaw = stringFlag(flags, "places") ?? stringFlag(flags, "atoms");
         const atoms = atomsRaw === undefined ? undefined : atomsRaw.split(",").map(s => s.trim()).filter(s => s !== "");
-        const created = await createUserToken(profile, io, { name: label, permissions, days, atoms });
-        return json ? jsonOut(created) : ok(`${created.token}\n`);
+        if (usePassword) {
+          const created = await createUserToken(profile, io, { name: label, permissions, days, atoms });
+          return json ? jsonOut(created) : ok(`${created.token}\n`);
+        }
+        const out = await runApprovalFlow(profile, { kind: "key", name: label, permissions, days, atoms }, json, ownerCtx);
+        return ok(out.stdout);
       }
       const tokenId = rest[1];
-      if (!tokenId || rest.length !== 2) throw new CliError("input.invalid", "usage: avioos token revoke <id>", { exitCode: EXIT_USAGE });
-      const revoked = await revokeUserToken(profile, io, tokenId);
-      return json ? jsonOut(revoked) : ok(`Revoked token ${revoked.id}.\n`);
+      if (!tokenId || rest.length !== 2) throw new CliError("input.invalid", `usage: avioos ${cmd} revoke <id>`, { exitCode: EXIT_USAGE });
+      seg(tokenId);
+      if (usePassword) {
+        const revoked = await revokeUserToken(profile, io, tokenId);
+        return json ? jsonOut(revoked) : ok(`Revoked token ${revoked.id}.\n`);
+      }
+      const out = await runApprovalFlow(profile, { kind: "key_revoke", tokenId }, json, ownerCtx);
+      return ok(out.stdout);
     }
 
     // `avioos ls [path]` — DI8

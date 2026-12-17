@@ -4,7 +4,7 @@ import { AtomError } from "../../../contract/model";
 import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
 import { digestOf, same } from "../secrets";
 import { addressOf, cleared, type Handler } from "../serve";
-import { keepPassword, passwordOf } from "../store/passwords";
+import { keepPassword, passwordAtomOf } from "../store/passwords";
 import { takeStep } from "../store/second-step";
 import { addressKey, triesOf } from "../throttle";
 import { cookieOf, fromAtom, type Gate, overPlainHttp, stepCookieOf } from "./gate";
@@ -32,20 +32,23 @@ export const signInWithStep = (gate: Gate): Handler => async req => {
   gate.names.begin(byName, tries);
   const code = typeof body.code === "string" ? body.code : "";
   let how = "";
+  let wayAt: string | undefined;
   const answered = signedIn(gate, waiting.user, "", 200, () => {
     const now = kernel.get(waiting.user);
     if (now === null || now.doc.off === true) throw new AtomError("sign_in.refused");
     // A28: a password changed since it held is not this one.
-    if (passwordOf(kernel, waiting.user) !== waiting.hash) throw new AtomError("sign_in.refused");
+    const pwAtom = passwordAtomOf(kernel, waiting.user);
+    if (pwAtom === null || String(pwAtom.doc.hash) !== waiting.hash) throw new AtomError("sign_in.refused");
     const taken = takeStep(kernel, gate.key, waiting.user, code);
     if (taken === null) throw new AtomError("sign_in.refused");
     how = `password+${taken}`;
-    if (waiting.again !== null) keepPassword(kernel, waiting.user, waiting.again);
+    wayAt = typeof pwAtom.doc.at === "string" ? pwAtom.doc.at : undefined;
+    if (waiting.again !== null) wayAt = keepPassword(kernel, waiting.user, waiting.again);
   }, () => {
     gate.steps.delete(handle);
     gate.names.clear(byName);
     gate.addresses.succeeded(byAddress);
-  }, () => how);
+  }, () => how, undefined, () => ({ way_id: "password", way_at: wayAt }));
   answered.headers.append("Set-Cookie", cleared(stepCookieOf(gate)));
   return answered;
 };

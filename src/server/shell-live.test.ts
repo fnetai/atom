@@ -13,7 +13,7 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "LV6: CI has no Chrome to check live updates with");
@@ -118,12 +118,13 @@ async function goLive(p: Page, url: string): Promise<void> {
 async function browserSignIn(p: Page, creds: { name: string; password: string }): Promise<void> {
   await p.go(`${origin}/`);
   const alreadyIn = await waitFor(
-    () => p.evaluate<string>(`document.querySelector('input[name="name"]') ? "signin" : document.querySelector('.shell') ? "shell" : ""`),
+    () => p.evaluate<string>(`document.querySelector('.sign-in') ? "signin" : document.querySelector('.shell') ? "shell" : ""`),
     s => s !== "",
     5000,
     "sign-in form or shell",
   );
   if (alreadyIn === "shell") await browserSignOut(p);
+  await showPasswordSignIn(p);
   await p.evaluate(`(() => {
     const n = document.querySelector('input[name="name"]');
     const pw = document.querySelector('input[name="password"]');
@@ -146,11 +147,12 @@ async function browserSignOut(p: Page): Promise<void> {
   await p.send("Network.clearBrowserCookies");
   await p.go(`${origin}/`);
   await waitFor(
-    () => p.evaluate<boolean>(`Boolean(document.querySelector('input[name="name"]'))`),
+    () => p.evaluate<boolean>(`Boolean(document.querySelector('.sign-in'))`),
     Boolean,
     5000,
     "signed-out form",
   );
+  await showPasswordSignIn(p);
 }
 
 beforeAll(async () => {

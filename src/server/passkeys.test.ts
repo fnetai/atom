@@ -386,7 +386,7 @@ describe("server: passkeys", () => {
     const device = await new Device().ready();
     const options = await ask("POST", "/api/v1/me/ways/passkey/options", { session, body: { current: PASSWORD } });
     expect(options.body.authenticatorSelection).toMatchObject({ residentKey: "required", userVerification: "required" });
-    expect(options.body.rp).toEqual({ id: "localhost", name: "Atom" });
+    expect(options.body.rp).toEqual({ id: "localhost", name: "avioos" });
     expect(options.body.pubKeyCredParams.map((p: { alg: number }) => p.alg)).toEqual([-7, -8, -257]);
     // 32 bytes from the system's generator, in base64url.
     expect(Buffer.from(options.body.challenge, "base64url").length).toBe(32);

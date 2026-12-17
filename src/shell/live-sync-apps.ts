@@ -11,7 +11,7 @@ import { mergeWay, nearestSurviving, refreshWay } from "./live-sync";
 import { nameOf } from "./names";
 import { asking, me, notice, opened, place, way, type App, type AtomSeen } from "./state";
 import { asWords } from "./wording";
-import { appGone, VIEW_GONE } from "./words";
+import { appGone, VIEW_GONE } from "./common-words";
 
 let pendingOpenedAtom = false;
 let pendingOpenedApps = false;
