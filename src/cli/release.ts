@@ -12,13 +12,13 @@ import {
   parseEd25519PublicKey,
   type TrustRoots,
 } from "./keys";
+import { MIN_OS_RE } from "../server/system";
 import type { ReleaseChannel } from "./version";
 import { extractMacBundleZip } from "./zip";
 
-/** DI6: the six release targets built and published for every release. */
+/** DI6: the five release targets built and published for every release. */
 export const RELEASE_TARGETS = [
   "darwin-arm64",
-  "darwin-x64",
   "linux-x64",
   "linux-arm64",
   "linux-x64-musl",
@@ -81,16 +81,18 @@ export interface SignedKeyRotation {
 }
 
 export interface ReleaseFileEntry {
-  /** Plain asset filename (`avioos-<target>.gz`, never used as a local filesystem path). */
+  /** Plain asset filename (`avioos-<target>.gz` or `.zip`, never used as a local filesystem path). */
   asset: string;
-  /** HTTPS URL to download the gzipped binary from. */
+  /** HTTPS URL to download the release archive from. */
   url: string;
-  /** SHA-256 hex digest of the `.gz` archive (checked before unpacking). */
+  /** SHA-256 hex digest of the archive (checked before unpacking). */
   sha256: string;
-  /** Exact byte size of the `.gz` archive. */
+  /** Exact byte size of the archive. */
   size: number;
   /** Exact byte size of the uncompressed `avioos` program (DI7, DI14). */
   unpacked_size: number;
+  /** Optional minimum OS version required for this target (e.g. `"26.0"` for `darwin-arm64`, DI6/A56). */
+  min_os?: string;
 }
 
 export interface ReleaseManifest {
@@ -366,12 +368,20 @@ function validateReleaseManifestShape(parsed: unknown): ReleaseManifest {
     ) {
       throw new CliError("release.digest", `invalid unpacked size for ${target}`, { exitCode: EXIT_FAIL });
     }
+    let minOs: string | undefined;
+    if (e.min_os !== undefined) {
+      if (typeof e.min_os !== "string" || e.min_os.length > 16 || !MIN_OS_RE.test(e.min_os)) {
+        throw new CliError("release.unsigned", `invalid min_os for ${target}`, { exitCode: EXIT_FAIL });
+      }
+      minOs = e.min_os;
+    }
     files[target as ReleaseTarget] = {
       asset: e.asset,
       url: e.url,
       sha256: e.sha256,
       size: e.size,
       unpacked_size: e.unpacked_size,
+      ...(minOs !== undefined ? { min_os: minOs } : {}),
     };
   }
 

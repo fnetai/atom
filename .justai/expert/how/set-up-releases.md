@@ -206,7 +206,7 @@ Open a pull request updating:
 
 1. `src/cli/keys.ts`: paste the five `BUILTIN_*_PUBLIC_KEY` constants printed in Step 1 (keep each `BUILTIN_*_KEY_GENERATION = 0`), and set `BUILTIN_APPLE_TEAM_ID` (and the matching `APPLE_TEAM_ID` in `install.sh`) from Step 4a (DI15). While `BUILTIN_APPLE_TEAM_ID` and `APPLE_TEAM_ID` remain empty (`""`), `stable`/`beta` bundle signature verification and `install.sh` intentionally fail closed.
 2. `README.md`: publish the `BUILTIN_RELEASE_PUBLIC_KEY` under **Release verification keys & checksums (DI11)**.
-3. *(Optional, DI15 macOS icon packaging)* `packaging/macos/avioos.icns` is already checked in for macOS 15+. To also ship macOS 26 Light/Dark/Clear/Tinted Icon Composer layers, check in `packaging/macos/avioos.icon` and its compiled `packaging/macos/Assets.car`; `scripts/release/build-macos-bundle.ts` automatically bundles `Assets.car` and emits `CFBundleIconName` (`avioos`) in `Info.plist` when present.
+3. *(Optional, DI15 macOS icon packaging)* `packaging/macos/avioos.icns` is already checked in for macOS 26+. To also ship macOS 26 Light/Dark/Clear/Tinted Icon Composer layers, check in `packaging/macos/avioos.icon` and its compiled `packaging/macos/Assets.car`; `scripts/release/build-macos-bundle.ts` automatically bundles `Assets.car` and emits `CFBundleIconName` (`avioos`) in `Info.plist` when present.
 
 Queue that PR with `gh pr merge --auto --squash` and wait for it to land on `main` **before** enabling the workflows in Step 6.
 

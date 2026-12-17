@@ -22,7 +22,7 @@ function assertSafeEntry(entry: ReleaseFileEntry | undefined, target: string): R
   return entry;
 }
 
-/** Renders `Formula/avioos.rb` for macOS (arm64/x64) and Linux (arm64/x64) from a release manifest. */
+/** Renders `Formula/avioos.rb` for macOS (arm64, Tahoe+) and Linux (arm64/x64) from a release manifest. */
 export function renderHomebrewFormula(manifest: ReleaseManifest): string {
   if (parseVersion(manifest.version) === null) {
     throw new Error(`invalid release version for Homebrew formula: ${manifest.version}`);
@@ -32,7 +32,6 @@ export function renderHomebrewFormula(manifest: ReleaseManifest): string {
   }
 
   const darwinArm64 = assertSafeEntry(manifest.files["darwin-arm64"], "darwin-arm64");
-  const darwinX64 = assertSafeEntry(manifest.files["darwin-x64"], "darwin-x64");
   const linuxArm64 = assertSafeEntry(manifest.files["linux-arm64"], "linux-arm64");
   const linuxX64 = assertSafeEntry(manifest.files["linux-x64"], "linux-x64");
 
@@ -45,14 +44,10 @@ class Avioos < Formula
   license "MIT"
 
   on_macos do
-    on_arm do
-      url "${darwinArm64.url}"
-      sha256 "${darwinArm64.sha256}"
-    end
-    on_intel do
-      url "${darwinX64.url}"
-      sha256 "${darwinX64.sha256}"
-    end
+    depends_on macos: :tahoe
+    depends_on arch: :arm64
+    url "${darwinArm64.url}"
+    sha256 "${darwinArm64.sha256}"
   end
 
   on_linux do

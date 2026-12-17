@@ -5,6 +5,8 @@ At each beta, the lines under `## Unreleased` move under `## <beta>`; at each st
 
 ## Unreleased
 
+- avioos runs on macOS 26 (Tahoe) or later, on Macs with Apple silicon.
+
 ## 0.1.0-beta.3
 
 Fixes: #137

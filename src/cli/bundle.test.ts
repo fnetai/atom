@@ -119,7 +119,7 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
     expect(plistNoCar).toContain("<string>0.2.0</string>");
     expect(plistNoCar).toContain("<string>0.2.0.4</string>");
     expect(plistNoCar).toContain("<key>LSUIElement</key>");
-    expect(plistNoCar).toContain("<string>15.0</string>");
+    expect(plistNoCar).toMatch(/<key>LSMinimumSystemVersion<\/key>\s*<string>26\.0<\/string>/);
     expect(plistNoCar).not.toContain("CFBundleIconName");
 
     const plistWithCar = renderInfoPlist("1.0.0", { hasAssetsCar: true });
@@ -319,6 +319,7 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
       env,
       platform: "darwin",
       target: "darwin-arm64",
+      osVersion: "26.0",
       execPath: cliLink,
       uid: 501,
       version: { version: "1.0.0-dev.1", channel: "dev", commit: "aaa1111" },

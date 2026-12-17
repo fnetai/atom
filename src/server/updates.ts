@@ -9,6 +9,7 @@
 
 import { userInfo } from "node:os";
 import { AtomError, type Id, type JsonObject } from "../../contract/model";
+import { CliError } from "../cli/errors";
 import { trustRootsForChannel, type TrustRoots } from "../cli/keys";
 import type { EnvMap } from "../cli/paths";
 import { listProfiles, type ProfileEnv } from "../cli/profiles";
@@ -39,6 +40,12 @@ export interface UpdatesOptions {
   platform?: NodeJS.Platform;
   arch?: string;
   target?: ReleaseTarget;
+  /** Optional OS version override (e.g. `"15.4"`) for deterministic tests. */
+  osVersion?: string;
+  /** Optional Darwin kernel release override for deterministic tests. */
+  kernel?: string;
+  /** Optional `SystemVersion.plist` path override for deterministic tests. */
+  plistPath?: string;
   execPath?: string;
   uid?: number;
   user?: string;
@@ -101,6 +108,11 @@ export function openUpdates(settings: StartSettings, log: Log, options: UpdatesO
     inflight = checkForUpdate({
       env,
       platform,
+      arch: options.arch,
+      target: options.target,
+      osVersion: options.osVersion,
+      kernel: options.kernel,
+      plistPath: options.plistPath,
       currentVersion: ver.version,
       binaryChannel: ver.channel,
       settingEnabled: settings.updates,
@@ -264,6 +276,9 @@ export function updateRoutes(at: UpdateRoutesAt): Routes {
             platform,
             arch: opts.arch,
             target: opts.target,
+            osVersion: opts.osVersion,
+            kernel: opts.kernel,
+            plistPath: opts.plistPath,
             execPath,
             currentVersion: ver.version,
             binaryChannel: ver.channel,
@@ -278,6 +293,10 @@ export function updateRoutes(at: UpdateRoutesAt): Routes {
             deferRestart: true,
             appleTeamId: opts.appleTeamId,
           });
+
+          if (outcome.notice === "system.too_old") {
+            return answer({ error: "system.unsupported", message: outcome.message }, 409);
+          }
 
           if (outcome.updated) {
             // DI10: start asynchronous restart without waiting for it so `202` flushes and Atom closes its store on signal.
@@ -299,6 +318,11 @@ export function updateRoutes(at: UpdateRoutesAt): Routes {
             }, 50);
             restartTimer.unref();
           }
+        } catch (err) {
+          if (err instanceof CliError && err.code === "system.unsupported") {
+            return answer({ error: "system.unsupported", ...(err.detail ? { message: err.detail } : {}) }, 409);
+          }
+          throw err;
         } finally {
           updateInFlight = false;
         }

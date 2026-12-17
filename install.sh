@@ -73,18 +73,31 @@ main() {
   case "$OS" in
     Darwin)
       PLATFORM="darwin"
-      need_cmd unzip
-      need_cmd ditto
       if [ "$ARCH" = "x86_64" ] && [ "$(/usr/sbin/sysctl -in sysctl.proc_translated 2>/dev/null || printf 0)" = "1" ]; then
         ARCH="arm64"
       fi
+      if [ "$ARCH" != "arm64" ]; then
+        printf 'avioos install: avioos runs on Macs with Apple silicon.\n' >&2
+        exit 1
+      fi
+      DARWIN_REL="$(uname -r)"
+      DARWIN_MAJOR="${DARWIN_REL%%.*}"
+      case "$DARWIN_MAJOR" in
+        ''|*[!0-9]*) DARWIN_MAJOR=0 ;;
+      esac
+      if [ "$DARWIN_MAJOR" -lt 25 ]; then
+        printf 'avioos install: avioos needs macOS 26 or later.\n' >&2
+        exit 1
+      fi
+      need_cmd unzip
+      need_cmd ditto
       ;;
     Linux)
       PLATFORM="linux"
       need_cmd gzip
       ;;
     *)
-      printf 'avioos install: %s is not supported yet. avioos runs on macOS 15+ and Linux.\n' "$OS" >&2
+      printf 'avioos install: %s is not supported yet. avioos runs on macOS 26+ (Apple silicon) and Linux.\n' "$OS" >&2
       exit 1
       ;;
   esac

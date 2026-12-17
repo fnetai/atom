@@ -98,7 +98,7 @@ export const STEPS: Record<number, string[]> = {
   ],
   5: [
     // SC12, SC13: the full-text table keeps no copy of the names, and a row goes without its
-    // name read back (contentless_delete, SQLite 3.43: macOS 15 and Bun's own on Linux). The
+    // name read back (contentless_delete, SQLite 3.43+: macOS 26 ships 3.51+ and Bun brings its own on Linux). The
     // atom of a row is found by name_row. It is built anew when the store is opened: name_index
     // goes, and the kernel builds the index again from the names.
     `drop table name_text`,

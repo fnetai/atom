@@ -59,7 +59,7 @@ import {
   type CommandRunner,
   type ServiceContext,
 } from "./service";
-import { checkForUpdate } from "./updates";
+import { checkForUpdate, type UpdateNotice } from "./updates";
 import type { ReleaseChannel } from "./version";
 
 /** DI10, DI15: detects whether `execPath` (after resolving symlinks) lies under a Homebrew prefix. */
@@ -177,13 +177,16 @@ function stageFileExclusive(path: string, bytes: Uint8Array, mode: number, expec
   }
 }
 
-/** Detects the current machine's `ReleaseTarget` (matching `install.sh` and DI6). */
+/** Detects the current machine's `ReleaseTarget` (matching `install.sh`, A56, and DI6). */
 export function detectReleaseTarget(platform: NodeJS.Platform = process.platform, arch: string = process.arch): ReleaseTarget {
+  if (platform === "darwin") {
+    if (arch === "arm64") return "darwin-arm64";
+    throw new CliError("system.unsupported", "avioos runs on Macs with Apple silicon.", { exitCode: EXIT_FAIL });
+  }
   if (arch !== "arm64" && arch !== "x64") {
     throw new CliError("system.unsupported", `unsupported architecture for updates: ${arch}`, { exitCode: EXIT_FAIL });
   }
   const normArch = arch;
-  if (platform === "darwin") return normArch === "arm64" ? "darwin-arm64" : "darwin-x64";
   // Detect musl on Linux only when ld-musl-* is present AND no glibc ld-linux* loader exists in standard lib dirs.
   if (platform === "linux") {
     let hasMusl = false;
@@ -241,6 +244,12 @@ export interface PerformUpdateContext {
   platform: NodeJS.Platform;
   arch?: string;
   target?: ReleaseTarget;
+  /** Optional OS version override (e.g. `"15.4"`) for deterministic tests. */
+  osVersion?: string;
+  /** Optional Darwin kernel release override for deterministic tests. */
+  kernel?: string;
+  /** Optional `SystemVersion.plist` path override for deterministic tests. */
+  plistPath?: string;
   execPath: string;
   currentVersion: string;
   binaryChannel: ReleaseChannel;
@@ -264,7 +273,7 @@ export interface UpdateOutcome {
   from: string;
   to: string;
   restarted: string[];
-  notice?: "release.expired";
+  notice?: UpdateNotice;
   message?: string;
 }
 
@@ -300,6 +309,11 @@ export async function performUpdate(ctx: PerformUpdateContext): Promise<UpdateOu
     const check = await checkForUpdate({
       env: ctx.env,
       platform: ctx.platform,
+      arch: ctx.arch,
+      target: ctx.target,
+      osVersion: ctx.osVersion,
+      kernel: ctx.kernel,
+      plistPath: ctx.plistPath,
       currentVersion: ctx.currentVersion,
       binaryChannel: ctx.binaryChannel,
       roots: ctx.roots,

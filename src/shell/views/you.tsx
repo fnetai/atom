@@ -310,7 +310,7 @@ export function You() {
             </Section>
           </div>
 
-          {update?.available || update?.notice === "release.expired" ? (
+          {update?.available || update?.notice === "release.expired" || update?.notice === "system.too_old" ? (
             <div class="you-foot">
               {update.available ? (
                 <>
@@ -321,6 +321,7 @@ export function You() {
                 </>
               ) : null}
               {update.notice === "release.expired" ? <p>{FRESHNESS_NOTICE_TEXT}</p> : null}
+              {update.notice === "system.too_old" && update.message ? <Banner tone="info">{update.message}</Banner> : null}
             </div>
           ) : null}
         </div>

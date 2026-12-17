@@ -283,12 +283,12 @@ describe("kernel: store", () => {
     // T14: the atoms of a type, and the next type among a parent's children, are found in an index.
     const plan = (sql: string) => (db.query(`explain query plan ${sql}`).all() as { detail: string }[]).map(step => step.detail).join(" ");
     expect(plan(STATEMENTS.nthOfType)).toContain("USING COVERING INDEX atom_ix_type (type=?)");
-    // A search of the index: covering on SQLite 3.54; SQLite 3.43 (macOS 15, A56) reads the row of the one type it finds.
+    // A search of the index: covering on SQLite 3.54; older SQLite 3.43 reads the row of the one type it finds.
     expect(plan(STATEMENTS.nextChildType)).toMatch(/^SEARCH atom USING (COVERING )?INDEX atom_ix_kind \(<expr>=\? AND type>\?\)$/);
     // One search each: nothing sorted on the way (a sort reads every child above the type asked).
     for (const sql of [STATEMENTS.nthOfType, STATEMENTS.nextChildType]) expect(plan(sql)).not.toContain("TEMP B-TREE");
     // H20: the names of a parent's children come from the index of names alone, in its order: no doc is read, nothing sorted.
-    // Covering on SQLite 3.54; SQLite 3.43 (macOS 15, A56) plans an index on an expression as a search that reads the row.
+    // Covering on SQLite 3.54; older SQLite 3.43 plans an index on an expression as a search that reads the row.
     expect(plan(STATEMENTS.names)).toMatch(/^SEARCH atom USING (COVERING )?INDEX atom_ix_sibling \(<expr>=\? AND name>\?\)$/);
     expect(plan(STATEMENTS.names)).not.toContain("TEMP B-TREE");
     // C6, C7: what the record forgets and what a reader is given are found by the number, which is the key of the table.

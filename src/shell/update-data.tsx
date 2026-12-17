@@ -15,7 +15,7 @@ import { ProofFields, proofIssueForCode, useProofState, type ProofIssue } from "
 
 export interface SystemUpdateInfo {
   available: { version: string; channel: string; changes: string } | null;
-  notice?: "release.expired";
+  notice?: "release.expired" | "system.too_old";
   message?: string;
 }
 
@@ -78,7 +78,7 @@ export function UpdateSheet({
   onClose,
 }: {
   available: { version: string; channel: string; changes: string };
-  notice?: "release.expired";
+  notice?: "release.expired" | "system.too_old";
   onClose: () => void;
 }) {
   const proof = useProofState();
@@ -128,8 +128,9 @@ export function UpdateSheet({
       return;
     }
     if (res.status > 0 && payload.proof !== undefined) proof.clearTicket();
-    const code = res.status === 0 ? "network.failed" : (res.data as { error?: string } | null)?.error;
-    const text = said(code);
+    const errBody = res.data as { error?: string; message?: string } | null;
+    const code = res.status === 0 ? "network.failed" : errBody?.error;
+    const text = code === "system.unsupported" && typeof errBody?.message === "string" ? errBody.message : said(code);
     const pErr = proofIssueForCode(proof, code, text);
     if (pErr !== null) setIssue(pErr);
     else setFormErr(text);

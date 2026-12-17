@@ -142,6 +142,8 @@ describe("DI6 & DI7: release.json + fresh.json signing, verification, rotation, 
 
     const macEntry = verified.manifest.files["darwin-arm64"]!;
     expect(macEntry.asset).toBe("avioos-darwin-arm64.zip");
+    expect(macEntry.min_os).toBe("26.0");
+    expect(linuxEntry.min_os).toBeUndefined();
     const stageZipDir = join(tmpRoot, "stage-mac-zip");
     mkdirSync(stageZipDir, { recursive: true, mode: 0o700 });
     const extractedApp = verifyAndExtractBundleZip(gzByTarget["darwin-arm64"], macEntry, stageZipDir);
@@ -309,6 +311,16 @@ describe("DI6 & DI7: release.json + fresh.json signing, verification, rotation, 
     expectCliError(
       () => verifyRelease(httpUrlBytes, signBytes(httpUrlBytes, releaseKey.privateHex), { currentVersion: "0.9.0", channel: "stable", roots, now }),
       "remote.insecure",
+    );
+    const badMinOsBytes = new TextEncoder().encode(
+      JSON.stringify({
+        ...built.manifest,
+        files: { "darwin-arm64": { ...macEntry, min_os: "not-a-version" } },
+      }),
+    );
+    expectCliError(
+      () => verifyRelease(badMinOsBytes, signBytes(badMinOsBytes, releaseKey.privateHex), { currentVersion: "0.9.0", channel: "stable", roots, now }),
+      "release.unsigned",
     );
 
     // 15. Decompression bomb blocked at `unpacked_size` via `maxOutputLength` (DI7).
@@ -752,6 +764,115 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
       expect(badHostRun.stderr.toString()).toContain("release host must be an https:// URL");
     }
 
+    // 3b. A56/DI11: refuses Intel Macs and macOS below 26 BEFORE downloading anything or creating install dir;
+    // treats Rosetta (x86_64 + sysctl.proc_translated=1) as Apple silicon (darwin-arm64) while still enforcing macOS 26+.
+    const curlSentinel = join(tmpRoot, "curl-called");
+    const fakeIntelBin = join(tmpRoot, "fake-intel-bin");
+    mkdirSync(fakeIntelBin, { recursive: true, mode: 0o755 });
+    writeFileSync(
+      join(fakeIntelBin, "uname"),
+      '#!/bin/sh\ncase "$1" in\n  -s) printf "Darwin\\n" ;;\n  -m) printf "x86_64\\n" ;;\n  -r) printf "25.0.0\\n" ;;\n  *) printf "Darwin\\n" ;;\nesac\n',
+      { mode: 0o755 },
+    );
+    writeFileSync(join(fakeIntelBin, "curl"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${curlSentinel}"\nexit 99\n`, { mode: 0o755 });
+    const intelInstallDir = join(tmpRoot, "intel-bin");
+    const intelRun = Bun.spawnSync(["sh", scriptPath], {
+      env: {
+        ...process.env,
+        PATH: `${fakeIntelBin}:/usr/bin:/bin:/usr/sbin`,
+        AVIOOS_DOWNLOAD_BASE: "https://example.invalid",
+        AVIOOS_INSTALL_DIR: intelInstallDir,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(intelRun.exitCode).not.toBe(0);
+    expect(intelRun.stderr.toString()).toContain("avioos runs on Macs with Apple silicon.");
+    expect(existsSync(curlSentinel)).toBe(false);
+    expect(existsSync(intelInstallDir)).toBe(false);
+
+    const fakeOldMacBin = join(tmpRoot, "fake-old-mac-bin");
+    mkdirSync(fakeOldMacBin, { recursive: true, mode: 0o755 });
+    writeFileSync(
+      join(fakeOldMacBin, "uname"),
+      '#!/bin/sh\ncase "$1" in\n  -s) printf "Darwin\\n" ;;\n  -m) printf "arm64\\n" ;;\n  -r) printf "24.6.0\\n" ;;\n  *) printf "Darwin\\n" ;;\nesac\n',
+      { mode: 0o755 },
+    );
+    writeFileSync(join(fakeOldMacBin, "curl"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${curlSentinel}"\nexit 99\n`, { mode: 0o755 });
+    const oldMacInstallDir = join(tmpRoot, "old-mac-bin");
+    const oldMacRun = Bun.spawnSync(["sh", scriptPath], {
+      env: {
+        ...process.env,
+        PATH: `${fakeOldMacBin}:/usr/bin:/bin:/usr/sbin`,
+        AVIOOS_DOWNLOAD_BASE: "https://example.invalid",
+        AVIOOS_INSTALL_DIR: oldMacInstallDir,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(oldMacRun.exitCode).not.toBe(0);
+    expect(oldMacRun.stderr.toString()).toContain("avioos needs macOS 26 or later.");
+    expect(existsSync(curlSentinel)).toBe(false);
+    expect(existsSync(oldMacInstallDir)).toBe(false);
+
+    // Behavioral Rosetta check: x86_64 with sysctl.proc_translated=1 is treated as arm64 (requests avioos-darwin-arm64.zip,
+    // never refused as Intel; still refuses Darwin 24.6.0 as macOS < 26).
+    const fakeSysctl = join(tmpRoot, "fake-sysctl-rosetta");
+    writeFileSync(fakeSysctl, '#!/bin/sh\nprintf "1\\n"\n', { mode: 0o755 });
+    const rosettaScriptPath = join(tmpRoot, "install-rosetta-test.sh");
+    writeFileSync(rosettaScriptPath, scriptText.replace("/usr/sbin/sysctl", fakeSysctl), { mode: 0o755 });
+
+    const fakeRosettaOldBin = join(tmpRoot, "fake-rosetta-old-bin");
+    mkdirSync(fakeRosettaOldBin, { recursive: true, mode: 0o755 });
+    writeFileSync(
+      join(fakeRosettaOldBin, "uname"),
+      '#!/bin/sh\ncase "$1" in\n  -s) printf "Darwin\\n" ;;\n  -m) printf "x86_64\\n" ;;\n  -r) printf "24.6.0\\n" ;;\n  *) printf "Darwin\\n" ;;\nesac\n',
+      { mode: 0o755 },
+    );
+    const rosettaOldRun = Bun.spawnSync(["sh", rosettaScriptPath], {
+      env: {
+        ...process.env,
+        PATH: `${fakeRosettaOldBin}:/usr/bin:/bin:/usr/sbin`,
+        AVIOOS_DOWNLOAD_BASE: "https://example.invalid",
+        AVIOOS_INSTALL_DIR: join(tmpRoot, "rosetta-old-bin"),
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(rosettaOldRun.exitCode).not.toBe(0);
+    expect(rosettaOldRun.stderr.toString()).toContain("avioos needs macOS 26 or later.");
+    expect(rosettaOldRun.stderr.toString()).not.toContain("Apple silicon");
+
+    const rosettaCurlLog = join(tmpRoot, "rosetta-curl.log");
+    const fakeRosettaOkBin = join(tmpRoot, "fake-rosetta-ok-bin");
+    mkdirSync(fakeRosettaOkBin, { recursive: true, mode: 0o755 });
+    writeFileSync(
+      join(fakeRosettaOkBin, "uname"),
+      '#!/bin/sh\ncase "$1" in\n  -s) printf "Darwin\\n" ;;\n  -m) printf "x86_64\\n" ;;\n  -r) printf "25.0.0\\n" ;;\n  *) printf "Darwin\\n" ;;\nesac\n',
+      { mode: 0o755 },
+    );
+    writeFileSync(join(fakeRosettaOkBin, "ditto"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    writeFileSync(join(fakeRosettaOkBin, "unzip"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    writeFileSync(
+      join(fakeRosettaOkBin, "curl"),
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> "${rosettaCurlLog}"\nOUT=""\nPREV=""\nfor a in "$@"; do\n  if [ "$PREV" = "-o" ]; then OUT="$a"; fi\n  PREV="$a"\ndone\nif [ -n "$OUT" ]; then printf '0000000000000000000000000000000000000000000000000000000000000000  avioos-darwin-arm64.zip\\n' > "$OUT"; fi\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    const rosettaOkRun = Bun.spawnSync(["sh", rosettaScriptPath], {
+      env: {
+        ...process.env,
+        PATH: `${fakeRosettaOkBin}:/usr/bin:/bin:/usr/sbin`,
+        AVIOOS_DOWNLOAD_BASE: "https://example.invalid",
+        AVIOOS_INSTALL_DIR: join(tmpRoot, "rosetta-ok-bin"),
+        AVIOOS_APP_DIR: join(tmpRoot, "rosetta-ok-apps"),
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(rosettaOkRun.stderr.toString()).not.toContain("Apple silicon");
+    expect(rosettaOkRun.stderr.toString()).not.toContain("macOS 26");
+    expect(readFileSync(rosettaCurlLog, "utf8")).toContain("avioos-darwin-arm64.zip");
+
     // 4. End-to-end install over local HTTPS server (verified with CURL_CA_BUNDLE) + bad-SHA refusal.
     const fixturesDir = join(repoRoot, "src/server/fixtures");
     const certPath = join(fixturesDir, "localhost.cert.pem");
@@ -778,7 +899,7 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
       fetch(req) {
         const name = new URL(req.url).pathname.replace(/^\/+/, "");
         if (name === "SHA256SUMS" && corruptSums) {
-          return new Response(`${"0".repeat(64)}  avioos-darwin-arm64.zip\n${"0".repeat(64)}  avioos-darwin-x64.zip\n${"0".repeat(64)}  avioos-linux-x64.gz\n${"0".repeat(64)}  avioos-linux-arm64.gz\n${"0".repeat(64)}  avioos-linux-x64-musl.gz\n${"0".repeat(64)}  avioos-linux-arm64-musl.gz\n`);
+          return new Response(`${"0".repeat(64)}  avioos-darwin-arm64.zip\n${"0".repeat(64)}  avioos-linux-x64.gz\n${"0".repeat(64)}  avioos-linux-arm64.gz\n${"0".repeat(64)}  avioos-linux-x64-musl.gz\n${"0".repeat(64)}  avioos-linux-arm64-musl.gz\n`);
         }
         const f = join(relDir, name);
         if (!existsSync(f)) return new Response("not found", { status: 404 });
@@ -1018,7 +1139,6 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     });
     const formula = renderHomebrewFormula(built.manifest);
     expect(formula).toContain('version "1.2.3"');
-    expect(formula).toContain("avioos-darwin-arm64.zip");
     expect(formula).toContain(built.manifest.files["darwin-arm64"]!.sha256);
     expect(formula).toContain(built.manifest.files["linux-x64"]!.sha256);
     expect(formula).toContain('bin.install_symlink prefix/"avioos.app/Contents/MacOS/avioos" => "avioos"');
@@ -1027,6 +1147,24 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     expect(formula).toContain("lsregister");
     expect(formula).toContain("avioos start");
     expect(formula).not.toContain("service do"); // DI11: never starts a service automatically.
+    const templateFormula = readFileSync(join(repoRoot, "packaging/homebrew/avioos.rb"), "utf8");
+    for (const rb of [formula, templateFormula]) {
+      const macMatch = rb.match(/on_macos do([\s\S]*?)^\s{2}end/m);
+      expect(macMatch).not.toBeNull();
+      const macBlock = macMatch![1]!;
+      const outsideMac = rb.replace(macMatch![0], "");
+      expect(macBlock).toContain("depends_on macos: :tahoe");
+      expect(macBlock).toContain("depends_on arch: :arm64");
+      expect(macBlock).toContain("avioos-darwin-arm64.zip");
+      expect(macBlock).not.toContain("on_intel");
+      expect(outsideMac).not.toContain("depends_on macos:");
+      expect(outsideMac).not.toContain("depends_on arch:");
+      expect(rb).not.toContain("darwin-x64");
+      const linuxMatch = rb.match(/on_linux do([\s\S]*?)^\s{2}end/m);
+      expect(linuxMatch).not.toBeNull();
+      expect(linuxMatch![1]).toContain("on_arm do");
+      expect(linuxMatch![1]).toContain("on_intel do");
+    }
     // Reject Ruby string injection in manifest URLs.
     expect(() =>
       renderHomebrewFormula({
@@ -1095,6 +1233,10 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     expect(devWf).toContain("release-out/avioos-*.gz");
     expect(devWf).toContain("release-out/avioos-*.zip");
     expect(devWf).toContain("build-macos-bundle.ts");
+    expect(devWf).toContain("os: macos-26");
+    expect(devWf).not.toContain("darwin-x64");
+    expect(devWf).not.toContain("macos-15-intel");
+    expect(devWf).not.toContain("macos-latest");
 
     const devParsed = Bun.YAML.parse(devWf) as {
       permissions?: Record<string, string>;
@@ -1139,6 +1281,11 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     expect(relWf).toContain("actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8");
     expect(relWf).toContain("release-out/avioos-*.zip");
     expect(relWf).toContain("release-out/avioos-*.gz");
+    expect(relWf).toContain("os: macos-26");
+    expect(relWf).toContain("runs-on: macos-26");
+    expect(relWf).not.toContain("darwin-x64");
+    expect(relWf).not.toContain("macos-15-intel");
+    expect(relWf).not.toContain("macos-latest");
 
     const relParsed = Bun.YAML.parse(relWf) as {
       permissions?: Record<string, string>;

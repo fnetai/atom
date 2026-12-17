@@ -191,7 +191,7 @@ by their urns, read from `store` (`name_index`) at each write; `name_index` also
 Eight indexes, all derived (ST3): one name among the children of one parent
 (`atom_ix_sibling`, which also lists children in the order of their names, and gives
 their names alone without reading a doc, H20, where the SQLite reads an index on an expression
-whole, as 3.54 does; 3.43, macOS 15's, reads each row it finds), the path
+whole, as 3.54 does; older 3.43 reads each row it finds), the path
 (`atom_ix_path`), one atom to a urn (`atom_ix_urn_one`), the children of one parent that
 are of one type (`atom_ix_kind`, for the grants to groups of a grant list, and the types of
 a parent's children, T14), the atoms of one type over the whole store (`atom_ix_type`,
@@ -350,8 +350,8 @@ On macOS Bun uses Apple's SQLite, elsewhere its own. The kernel needs SQLite 3.4
 `strict` tables (3.37), the JSON function `json_each` built in (3.38), `VACUUM INTO` (3.27),
 indexes on an expression and partial indexes (older), and the full-text index FTS5 with its
 `trigram` tokenizer (3.34) and a table that deletes without its content (`contentless_delete`,
-3.43), without which no store is opened (`store.unsupported`, SC13). Atom runs on macOS 15
-(Sequoia, SQLite 3.43.2) or later and on Linux, and refuses to start elsewhere (A56, `src/server/system.ts`). The tests pass on Apple's 3.54 and on
+3.43), without which no store is opened (`store.unsupported`, SC13). Atom runs on macOS 26
+(Tahoe, SQLite 3.51+) or later on Apple silicon and on Linux, and refuses to start elsewhere (A56, `src/server/system.ts`). The tests pass on Apple's 3.54 and on
 the 3.54 Bun brings.
 
 ## How fast

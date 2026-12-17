@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // DI6, DI7, DI14, DI15: builds SHA256SUMS, release.json + release.json.sig, and fresh.json + fresh.json.sig
-// from the six avioos release archives (Linux `.gz`, macOS `.zip`) in `--dir <folder>`.
+// from the five avioos release archives (Linux `.gz`, macOS `.zip`) in `--dir <folder>`.
 // Signing keys are read strictly from environment variables (never argv) and fail clearly if unset.
 
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -26,6 +26,7 @@ import {
 } from "../../src/cli/release";
 import type { ReleaseChannel } from "../../src/cli/version";
 import { measureZipUnpackedSize } from "../../src/cli/zip";
+import { MIN_MACOS_VERSION } from "../../src/server/system";
 
 export interface BuildReleaseInput {
   dir: string;
@@ -41,6 +42,8 @@ export interface BuildReleaseInput {
   rotations?: SignedKeyRotation[];
   /** Optional previous release manifest to check the 10% size-growth bound (DI14). */
   previousManifest?: ReleaseManifest;
+  /** Optional minimum OS version override per target (defaults to `MIN_MACOS_VERSION` for `darwin-arm64`). */
+  minOsByTarget?: Partial<Record<ReleaseTarget, string>>;
   now?: Date;
 }
 
@@ -55,7 +58,7 @@ export interface BuiltReleaseArtifacts {
   sizeAlerts: Array<{ target: ReleaseTarget; previous: number; current: number; pct: number }>;
 }
 
-/** Builds and signs all release metadata files deterministically from the 6 release archives (`.gz` / `.zip`) in `input.dir`. */
+/** Builds and signs all release metadata files deterministically from the 5 release archives (`.gz` / `.zip`) in `input.dir`. */
 export function buildReleaseMetadata(input: BuildReleaseInput): BuiltReleaseArtifacts {
   if (parseVersion(input.version) === null || !versionMatchesChannel(input.version, input.channel)) {
     throw new Error(`Invalid release version ${input.version} for channel ${input.channel}`);
@@ -85,12 +88,14 @@ export function buildReleaseMetadata(input: BuildReleaseInput): BuiltReleaseArti
       input.unpackedSizes?.[target] ??
       (isBundleTarget(target) ? measureZipUnpackedSize(archiveBytes) : Bun.gunzipSync(archiveBytes).byteLength);
 
+    const minOs = input.minOsByTarget?.[target] ?? (isBundleTarget(target) ? MIN_MACOS_VERSION : undefined);
     files[target] = {
       asset,
       url: `${baseUrl}/${asset}`,
       sha256: digest,
       size,
       unpacked_size: unpackedSize,
+      ...(minOs !== undefined ? { min_os: minOs } : {}),
     };
     sumLines.push(`${digest}  ${asset}`);
   }

@@ -683,6 +683,7 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "update.managed": 409,
   "update.remote": 409,
   "update.reinstall": 409,
+  "system.unsupported": 409,
   "store.busy": 503,
   "store.too_new": 503,
   "store.unsupported": 503,

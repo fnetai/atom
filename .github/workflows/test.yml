@@ -94,10 +94,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-26]
     # RT3: routes macOS full runs to fnetai's macOS lane when RUNNER_MACOS is set, admitting
     # merge_group, schedule, and workflow_dispatch (and keeping bot PRs off the lane).
-    runs-on: ${{ matrix.os == 'macos-latest' && (contains(fromJSON('["merge_group","workflow_dispatch","schedule"]'), github.event_name) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !endsWith(github.actor, '[bot]'))) && vars.RUNNER_MACOS || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-26' && (contains(fromJSON('["merge_group","workflow_dispatch","schedule"]'), github.event_name) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !endsWith(github.actor, '[bot]'))) && vars.RUNNER_MACOS || matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -190,7 +190,7 @@ jobs:
 
   dev-release:
     needs: ci
-    if: ${{ success() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
+    if: ${{ always() && !cancelled() && needs.ci.result == 'success' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
     permissions:
       contents: write
       id-token: write

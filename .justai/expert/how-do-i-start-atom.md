@@ -53,7 +53,9 @@ queries:
   - "no token that reads what changed was made"
   - "the store was brought to format 9"
   - "Which systems does Atom run on?"
-  - "Atom runs on macOS 15 (Sequoia) or later"
+  - "Atom runs on macOS 26 (Tahoe) or later on Apple silicon"
+  - "avioos runs on Macs with Apple silicon."
+  - "avioos needs macOS 26 or later."
   - "Where is the copy of my store from before the upgrade?"
   - "429 files.busy when I open a page"
   - "Where does Atom unpack an archive?"
@@ -187,11 +189,14 @@ bun run build                           # bun build --compile, reading nothing o
 AVIOOS_STORE=./atom.db ./avioos serve
 ```
 
-Atom runs on Linux and on macOS 15 (Sequoia) or later (A56): elsewhere it does not start, and
-says why (`avioos: system.unsupported: Atom runs on macOS 15 (Sequoia) or later; this is Darwin …`).
-The floor is the oldest macOS Apple still updates, decided on 2026-12-14: an old system is not let
-hold Atom back. macOS 13 could not hold the index of names in any case (its SQLite is 3.39;
-SC13 needs 3.43, which macOS 14 and 15 have).
+Atom runs on Linux and on macOS 26 (Tahoe) or later on Apple silicon (A56): elsewhere it does not
+start, and says why (`avioos: system.unsupported: avioos runs on Macs with Apple silicon.` on Intel
+Macs; `avioos: system.unsupported: avioos needs macOS 26 or later.` on macOS below 26). The macOS 26
+floor is set for FSKit: Atom will mount its tree as a real virtual file system (`avioos://<profile>`)
+so agents and ordinary tools (`ls`, `cat`, `grep`, `git`) can work on atoms as files, which requires
+macOS 26's `FSGenericURLResource` and `FSPathURLResource` (macOS 15.4's FSKit only mounts block
+devices; Linux will use FUSE). Every Apple silicon Mac can run macOS 26, which also ships SQLite
+3.51+ (well above SC13's 3.43 FTS5 floor), layered `.icon` icons, and a modern WebKit.
 
 `avioos` is one file, about 90 MB, for the system and processor it was built on (Bun's
 `--target` builds it for another). It needs nothing of the repository and no Bun installed:
@@ -203,7 +208,7 @@ A running Atom starts the processes of its flows from the file it was started fr
 `avioos` is replaced by another version, start Atom again.
 
 `--target` builds it for another system: `bun-linux-x64`, `bun-linux-arm64` (and their
-`-musl` builds for Alpine), `bun-darwin-x64`, `bun-darwin-arm64`. Building for another
+`-musl` builds for Alpine), and `bun-darwin-arm64` (Apple silicon; Intel Macs are not supported). Building for another
 system than the one it runs on downloads that system's Bun, unless
 `--compile-executable-path` names one. A program built on macOS is signed only for that
 machine (ad hoc): one given to others needs a Developer ID signature and notarization.

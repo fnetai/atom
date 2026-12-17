@@ -24,7 +24,7 @@ import { buildReleaseMetadata } from "../../scripts/release/build-release";
 import { FORMAT } from "../kernel/store";
 import { memoryKeychain } from "../server/keychain";
 import { dispatch, type DispatchContext } from "./dispatch";
-import { EXIT_FAIL, EXIT_OK } from "./errors";
+import { CliError, EXIT_FAIL, EXIT_OK } from "./errors";
 import { generateTestKeyPair, type TrustRoots } from "./keys";
 import { keyFilePath, launchdPlistPath, profileDir } from "./paths";
 import {
@@ -39,6 +39,7 @@ import {
 import { buildTestMacBundleZip } from "./testing-zip";
 import type { PromptIO } from "./prompt";
 import type { CommandRunner } from "./service";
+import { detectReleaseTarget } from "./update";
 import { checkForUpdate } from "./updates";
 
 // Use short root under /tmp so macOS Unix socket paths (sun_path <= 103 bytes) fit.
@@ -667,5 +668,149 @@ describe("DI13: clean uninstall (keeps data unless confirmed, symlink-safe, leav
     });
     expect(symUn.exitCode).toBe(EXIT_OK);
     expect(existsSync(sentinel)).toBe(true);
+  });
+
+  test("A56, DI6 detectReleaseTarget returns darwin-arm64 on Apple silicon and refuses Intel Macs with a named failure", () => {
+    expect(RELEASE_TARGETS).toEqual([
+      "darwin-arm64",
+      "linux-x64",
+      "linux-arm64",
+      "linux-x64-musl",
+      "linux-arm64-musl",
+    ]);
+    expect(detectReleaseTarget("darwin", "arm64")).toBe("darwin-arm64");
+    for (const badArch of ["x64", "ia32"]) {
+      let caught: unknown;
+      try {
+        detectReleaseTarget("darwin", badArch);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(CliError);
+      const cliErr = caught as CliError;
+      expect(cliErr.code).toBe("system.unsupported");
+      expect(cliErr.detail).toBe("avioos runs on Macs with Apple silicon.");
+      expect(cliErr.exitCode).toBe(EXIT_FAIL);
+    }
+  });
+
+  test("A56, DI6, DI9, DI10 min_os blocks updating macOS 15 into a macOS 26 release with zero archive download", async () => {
+    const home = join(tmpRoot, "min-os-home");
+    const appBin = join(home, "Applications", "avioos.app", "Contents", "MacOS", "avioos");
+    const relDir = join(tmpRoot, "min-os-rel");
+    mkdirSync(join(home, "Applications", "avioos.app", "Contents", "MacOS"), { recursive: true, mode: 0o755 });
+    writeFileSync(appBin, "v1-binary", { mode: 0o755 });
+
+    const rk = generateTestKeyPair();
+    const fk = generateTestKeyPair();
+    const ok = generateTestKeyPair();
+    const roots: TrustRoots = { release: rk.publicHex, freshness: fk.publicHex, offline: ok.publicHex };
+    const feedBase = "https://releases.avioos.test";
+    buildTestRelease(relDir, "2.0.0", "v2-binary", rk, fk, feedBase);
+
+    const downloaded: string[] = [];
+    const fetchBytes = async (url: string): Promise<Uint8Array> => {
+      downloaded.push(url);
+      if (url.endsWith("/stable/release.json")) return new Uint8Array(readFileSync(join(relDir, "release.json")));
+      if (url.endsWith("/stable/release.json.sig")) return new Uint8Array(readFileSync(join(relDir, "release.json.sig")));
+      if (url.endsWith("/stable/fresh.json")) return new Uint8Array(readFileSync(join(relDir, "fresh.json")));
+      if (url.endsWith("/stable/fresh.json.sig")) return new Uint8Array(readFileSync(join(relDir, "fresh.json.sig")));
+      throw new Error(`unexpected archive download: ${url}`);
+    };
+
+    const env = { HOME: home, USER: "alice" };
+    const plist15 = join(tmpRoot, "SystemVersion-15.4.plist");
+    writeFileSync(
+      plist15,
+      '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>ProductVersion</key><string>15.4</string></dict></plist>',
+    );
+    const plist27 = join(tmpRoot, "SystemVersion-27.3.plist");
+    writeFileSync(
+      plist27,
+      '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>ProductVersion</key><string>27.3</string></dict></plist>',
+    );
+
+    // 1. Daily check on macOS 15.4 (plist) returns available: null + notice: "system.too_old".
+    const checkedOld = await checkForUpdate({
+      env,
+      platform: "darwin",
+      arch: "arm64",
+      target: "darwin-arm64",
+      plistPath: plist15,
+      currentVersion: "1.0.0",
+      binaryChannel: "stable",
+      roots,
+      fetchBytes,
+      force: true,
+    });
+    expect(checkedOld.available).toBeNull();
+    expect(checkedOld.verified).toBeNull();
+    expect(checkedOld.notice).toBe("system.too_old");
+    expect(checkedOld.message).toBe("avioos 2.0.0 needs macOS 26 or later. This Mac has macOS 15.4, so avioos stays at 1.0.0.");
+
+    // 2. Fallback when plist is absent: Darwin 24.6.0 -> macOS 15.6.
+    const checkedFallback = await checkForUpdate({
+      env,
+      platform: "darwin",
+      arch: "arm64",
+      target: "darwin-arm64",
+      plistPath: join(tmpRoot, "missing-sysver.plist"),
+      kernel: "24.6.0",
+      currentVersion: "1.0.0",
+      binaryChannel: "stable",
+      roots,
+      fetchBytes,
+      force: true,
+    });
+    expect(checkedFallback.available).toBeNull();
+    expect(checkedFallback.notice).toBe("system.too_old");
+    expect(checkedFallback.message).toBe("avioos 2.0.0 needs macOS 26 or later. This Mac has macOS 15.6, so avioos stays at 1.0.0.");
+
+    // 3. `avioos update` CLI (plain text & --json) keeps 1.0.0, prints the person's sentence, and never downloads `.zip`.
+    const baseCtx: DispatchContext = {
+      env,
+      platform: "darwin",
+      arch: "arm64",
+      target: "darwin-arm64",
+      plistPath: plist15,
+      execPath: appBin,
+      uid: 501,
+      version: { version: "1.0.0", channel: "stable", commit: "abc1234" },
+      runner: mockRunner().runner,
+      roots,
+      fetchBytes,
+      isHomebrew: false,
+      isManaged: false,
+    };
+    const cliText = await dispatch(["update"], baseCtx);
+    expect(cliText.exitCode).toBe(EXIT_OK);
+    expect(cliText.stdout.trim()).toBe("avioos 2.0.0 needs macOS 26 or later. This Mac has macOS 15.4, so avioos stays at 1.0.0.");
+    const cliJson = await dispatch(["update", "--json"], baseCtx);
+    expect(cliJson.exitCode).toBe(EXIT_OK);
+    expect(JSON.parse(cliJson.stdout)).toEqual({
+      updated: false,
+      from: "1.0.0",
+      to: "1.0.0",
+      notice: "system.too_old",
+      message: "avioos 2.0.0 needs macOS 26 or later. This Mac has macOS 15.4, so avioos stays at 1.0.0.",
+    });
+    expect(downloaded.some(u => u.endsWith(".zip"))).toBe(false);
+    expect(readFileSync(appBin, "utf8")).toBe("v1-binary");
+
+    // 4. macOS 27.3 satisfies min_os "26.0" and sees the update as available.
+    const checkedNew = await checkForUpdate({
+      env,
+      platform: "darwin",
+      arch: "arm64",
+      target: "darwin-arm64",
+      plistPath: plist27,
+      currentVersion: "1.0.0",
+      binaryChannel: "stable",
+      roots,
+      fetchBytes,
+      force: true,
+    });
+    expect(checkedNew.available?.version).toBe("2.0.0");
+    expect(checkedNew.notice).toBeUndefined();
   });
 });
