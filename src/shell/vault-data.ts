@@ -1,4 +1,4 @@
-// VT9, VT11: Vault API client, validation, and A27 proof helpers.
+// VT9, VT11, VT17: Vault API client, validation, and A27 proof helpers.
 // Lazily loaded only by Vault and registry version runs views (SH4: zero bytes in Home).
 // Never persists or logs any secret value or proof credential.
 
@@ -18,6 +18,18 @@ export interface VaultVersion {
   version: number;
   created_at: string;
   created_by: string | null;
+  revealed_at: string | null;
+  revealed_by: { id: string; name: string | null } | null;
+  reveal_count: number;
+}
+
+export interface RevealVersionResult {
+  name: string;
+  version: number;
+  value: string;
+  revealed_at: string;
+  revealed_by: { id: string; name: string | null };
+  reveal_count: number;
 }
 
 export interface VaultBinding {
@@ -129,8 +141,8 @@ export function vaultFailureText(answer: Answer): string {
   if (answer.status === 0) return said("network.failed");
   const code = vaultErrorCode(answer);
   const data = answer.data as { wait?: unknown } | null;
-  if (code === "sign_in.too_many" && typeof data?.wait === "number") {
-    return `${said("sign_in.too_many")} Try again in ${data.wait} seconds.`;
+  if ((code === "sign_in.too_many" || code === "vault.too_many") && typeof data?.wait === "number") {
+    return `${said(code)} Try again in ${data.wait} seconds.`;
   }
   return said(code);
 }
@@ -168,6 +180,20 @@ export function deleteVaultVersion(
   return api<DeleteVersionResult>(`/api/v1/vault/${encodeURIComponent(name)}/versions/${version}`, {
     method: "DELETE",
     body: proof,
+  });
+}
+
+/** VT14, VT17: reveals one version of a secret with a fresh A27 proof (abortable). */
+export function revealVaultVersion(
+  name: string,
+  version: number,
+  proof: ProofPayload,
+  signal?: AbortSignal,
+): Promise<Answer<RevealVersionResult>> {
+  return api<RevealVersionResult>(`/api/v1/vault/${encodeURIComponent(name)}/versions/${version}/reveal`, {
+    method: "POST",
+    body: proof,
+    signal,
   });
 }
 

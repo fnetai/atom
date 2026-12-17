@@ -1,12 +1,14 @@
-// VT1 to VT4, VT9, VT12, VT13: the vault's HTTP routes.
+// VT1 to VT4, VT9, VT12 to VT16: the vault's HTTP routes.
 // - `GET /api/v1/vault`
 // - `PUT /api/v1/vault/:name`
 // - `DELETE /api/v1/vault/:name`
 // - `DELETE /api/v1/vault/:name/versions/:n`
+// - `POST /api/v1/vault/:name/versions/:n/reveal`
 //
 // Authorization is always checked BEFORE reading `:name`, `:n`, query parameters, or body,
 // so no unauthorized caller learns whether a name exists or is valid. No secret value or
-// ciphertext is ever echoed, logged, or returned.
+// ciphertext is ever echoed, logged, or returned outside `POST .../reveal` to an active
+// administrator's session with fresh A27 proof (VT14).
 
 import { AtomError, type Id, type JsonObject, type PageRequest } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
@@ -14,8 +16,10 @@ import type { Asker } from "../asker";
 import type { AskerOf } from "../atoms";
 import { bodyOf, changing, OTHER_BODY_LIMIT, type Guard } from "../changes";
 import { onlyKeys } from "../registry/asked";
-import { answer, type Handler, type Routes } from "../serve";
+import { answer, type Handler, type Log, type Routes } from "../serve";
 import { isActiveAdministrator } from "../activity/access";
+import { USER } from "../store/folders";
+import { sessionStandsByDigest } from "../store/sessions";
 import { allBindings, versionsOfSecret } from "./bindings";
 import {
   requireVault,
@@ -27,8 +31,9 @@ import {
   VAULT_WRITE,
   VERSIONS_AT_MOST,
 } from "./places";
+import { RevealRate } from "./rate";
 import { VaultRefusal } from "./refusal";
-import { isValidDescription, isValidValue, sealVault } from "./seal";
+import { isValidDescription, isValidValue, sealVault, unsealVault } from "./seal";
 
 const PROOF = ["current", "code", "proof"] as const;
 const VERSION_PARAM = /^[1-9]\d{0,9}$/;
@@ -39,6 +44,10 @@ export interface VaultRoutesAt {
   askerOf: AskerOf;
   guard: Guard;
   proof: (req: Request, user: Id, body: JsonObject) => Promise<void>;
+  plainHttp?: (req: Request) => boolean;
+  log?: Log;
+  now?: () => number;
+  revealRate?: RevealRate;
 }
 
 /**
@@ -105,15 +114,40 @@ function listSecrets(at: VaultRoutesAt): Handler {
       const secretAtoms = page.atoms.filter(atom => atom.type === VAULT_SECRET);
       const onlySecrets = new Set(secretAtoms.map(atom => atom.id));
       const bindingsBySecret = onlySecrets.size > 0 ? allBindings(at.kernel, { onlySecrets }) : new Map();
+      // VT15: resolve `revealed_by` user names inside the same read snapshot, cached per request.
+      const userNameCache = new Map<Id, string | null>();
+      const resolveUserName = (id: Id): string | null => {
+        if (userNameCache.has(id)) return userNameCache.get(id)!;
+        const place = at.kernel.place(id);
+        const name = place !== null && place.type === USER ? place.name : null;
+        userNameCache.set(id, name);
+        return name;
+      };
 
       const secrets = secretAtoms.map(secret => {
           const versions = versionsOfSecret(at.kernel, secret.id)
             .reverse()
-            .map(({ atom, version }) => ({
-              version,
-              created_at: atom.created_at,
-              created_by: atom.created_by,
-            }));
+            .map(({ atom, version }) => {
+              const revealedAt = typeof atom.doc.revealed_at === "string" ? atom.doc.revealed_at : null;
+              const revealedById = typeof atom.doc.revealed_by === "string" ? atom.doc.revealed_by : null;
+              const revealCount =
+                typeof atom.doc.reveal_count === "number" && Number.isSafeInteger(atom.doc.reveal_count) && atom.doc.reveal_count >= 0
+                  ? atom.doc.reveal_count
+                  : revealedAt !== null
+                    ? 1
+                    : 0;
+              return {
+                version,
+                created_at: atom.created_at,
+                created_by: atom.created_by,
+                revealed_at: revealedAt,
+                revealed_by:
+                  revealedAt !== null && revealedById !== null
+                    ? { id: revealedById, name: resolveUserName(revealedById) }
+                    : null,
+                reveal_count: revealCount,
+              };
+            });
           const bindings = bindingsBySecret.get(secret.id) ?? [];
           return {
             name: secret.name,
@@ -351,10 +385,128 @@ function deleteSecretVersion(at: VaultRoutesAt): Handler {
   };
 }
 
+function revealSecret(at: VaultRoutesAt, rate: RevealRate): Handler {
+  const clock = at.now ?? (() => Date.now());
+  return async (req, params) => {
+    // VT14 (1) Origin: null is blocked before auth in serve.ts (`VAULT_PATH`, W13).
+    // VT14 (2) Refuse non-loopback plain HTTP before askerOf (A43).
+    if (at.plainHttp?.(req)) {
+      throw new AtomError("sign_in.way_off");
+    }
+    // VT14 (3) Session-only (A8, A34, W10): invalid/ended bearer fails token.unknown/token.ended inside askerOf;
+    // valid bearer tokens (even admin vault.read/vault.write) and guest fail with 401 session.unknown.
+    const asker = at.askerOf(req);
+    if (asker.how !== "session") {
+      throw new AtomError("session.unknown");
+    }
+    // VT14 (4) CSRF guard (W11).
+    at.guard(req, asker);
+    // VT14 (5) Active administrator + vault folder before reading :name, :n, rate limit, or body.
+    at.kernel.reading(() => {
+      if (!isActiveAdministrator(at.kernel, asker.user)) {
+        throw new AtomError("permission.denied", VAULT_READ);
+      }
+      requireVault(at.kernel);
+    });
+    // VT14 (6) Validate :name, :n, Content-Type: application/json, W9 64 KiB body limit, and proof keys only.
+    const name = params.name ?? "";
+    const n = params.n ?? "";
+    if (!SECRET_NAME.test(name) || !VERSION_PARAM.test(n)) {
+      throw new AtomError("input.invalid", "invalid secret name or version");
+    }
+    const versionNum = Number(n);
+    const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
+    onlyKeys(body, [...PROOF]);
+
+    // VT14 (7), VT16: reserve an in-flight slot before spending A27 proof; released on any pre-commit failure.
+    const slot = rate.reserve(asker.user);
+    try {
+      // VT14 (8) Fresh A27 proof (never cached across reveals).
+      await at.proof(req, asker.user, body);
+
+      // VT14 (9), VT15: single BEGIN IMMEDIATE transaction directly (NOT changing(), so serve.ts
+      // emits Set-Cookie clear on session.ended and Retry-After + wait on vault.too_many).
+      const revealed = at.kernel.transaction(() => {
+        // Wall-clock session standing check (matches makeSession), fail closed if session digest missing.
+        if (asker.session === undefined || !sessionStandsByDigest(at.kernel, asker.session)) {
+          throw new AtomError("session.ended");
+        }
+        if (!isActiveAdministrator(at.kernel, asker.user)) {
+          throw new AtomError("permission.denied", VAULT_READ);
+        }
+        const vault = requireVault(at.kernel);
+        // VT16: commit rate-limit slot before existence/unseal checks so 404/410 count toward 10/min.
+        slot.commit();
+
+        const secret = at.kernel.child(vault.id, name);
+        if (secret === null || secret.type !== VAULT_SECRET) {
+          throw new AtomError("atom.not_found");
+        }
+        const verAtom = at.kernel.child(secret.id, String(versionNum));
+        if (verAtom === null || verAtom.type !== VAULT_VERSION) {
+          throw new AtomError("atom.not_found");
+        }
+        const sealed = typeof verAtom.doc.sealed === "string" ? verAtom.doc.sealed : "";
+        const value = unsealVault(at.key, secret.id, versionNum, sealed);
+        if (value === null) {
+          throw new AtomError("vault.gone");
+        }
+
+        const revealedAt = new Date(clock()).toISOString();
+        const prevCount =
+          typeof verAtom.doc.reveal_count === "number" && Number.isSafeInteger(verAtom.doc.reveal_count) && verAtom.doc.reveal_count >= 0
+            ? verAtom.doc.reveal_count
+            : typeof verAtom.doc.revealed_at === "string"
+              ? 1
+              : 0;
+        const revealCount = prevCount + 1;
+
+        at.kernel.update(
+          verAtom.id,
+          {
+            doc: {
+              ...verAtom.doc,
+              revealed_at: revealedAt,
+              revealed_by: asker.user,
+              reveal_count: revealCount,
+            },
+          },
+          asker.user,
+        );
+
+        const place = at.kernel.place(asker.user);
+        const byName = place !== null && place.type === USER ? place.name : null;
+
+        return {
+          value,
+          revealed_at: revealedAt,
+          revealed_by: { id: asker.user, name: byName },
+          reveal_count: revealCount,
+        };
+      }, asker.user);
+
+      // VT14 (10), VT15: metadata-only log line after commit — never logs value, ciphertext, or proof.
+      at.log?.info(`vault secret revealed: secret=${JSON.stringify(name)} version=${versionNum} by=${asker.user}`);
+      return answer({
+        name,
+        version: versionNum,
+        value: revealed.value,
+        revealed_at: revealed.revealed_at,
+        revealed_by: revealed.revealed_by,
+        reveal_count: revealed.reveal_count,
+      });
+    } finally {
+      slot.release();
+    }
+  };
+}
+
 export function vaultRoutes(at: VaultRoutesAt): Routes {
+  const rate = at.revealRate ?? new RevealRate(at.now);
   return {
     "/api/v1/vault": { GET: listSecrets(at) },
     "/api/v1/vault/:name": { PUT: putSecret(at), DELETE: deleteSecret(at) },
     "/api/v1/vault/:name/versions/:n": { DELETE: deleteSecretVersion(at) },
+    "/api/v1/vault/:name/versions/:n/reveal": { POST: revealSecret(at, rate) },
   };
 }

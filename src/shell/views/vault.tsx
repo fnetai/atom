@@ -1,8 +1,8 @@
-// VT9, VT11 (the-vault.md): Vault in the shell, under System for administrators who may list it.
+// VT9, VT11, VT17 (the-vault.md): Vault in the shell, under System for administrators who may list it.
 // Lists secrets (name, description, current version, last read), inspects one secret (versions,
-// bindings, reads), and opens sheets for New secret, New version, Remove version, and Delete
-// secret with multiline masked-until-Show value fields (never type="password", emptied on close
-// including DOM value, never kept in UX5) and A27 proof.
+// bindings, reads, reveal audit), and opens sheets for New secret, New version, Reveal/Copy
+// version (fresh A27 proof, auto-hiding after 30 s / blur / visibility / print / pagehide / ⌘K),
+// Remove version, and Delete secret.
 
 import type { RefObject } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
@@ -10,7 +10,8 @@ import { again, canGoBackTo, go, replacePath, syncDocumentTitle, up } from "../a
 import { announce, asShown, plainShown } from "../announce";
 import { focusViewTitle, useListFocus } from "../live";
 import { putBack } from "../panes";
-import { openFind, scrollTo, tries, vaultSecret } from "../state";
+import { remoteSignOut } from "../session";
+import { finding, openFind, scrollTo, tries, vaultSecret } from "../state";
 import { AlertIcon, Banner, Button, Empty, List, LiveBanner, Pane, Row, Section, TopBar, Waiting } from "../ui/components";
 import { Crumbs, type Crumb } from "../ui/crumbs";
 import { EmptyView } from "../ui/empty-view";
@@ -25,6 +26,7 @@ import {
   latestReadOf,
   listVault,
   putVaultSecret,
+  revealVaultVersion,
   secretDescriptionWrong,
   secretNameWrong,
   secretValueWrong,
@@ -32,6 +34,7 @@ import {
   vaultFailureText,
   type HoldingOlderBinding,
   type PutSecretResult,
+  type RevealVersionResult,
   type VaultSecret,
 } from "../vault-data";
 import { saidWhen } from "../when";
@@ -49,7 +52,8 @@ type VaultSheet =
   | { kind: "new" }
   | { kind: "version"; secret: VaultSecret }
   | { kind: "delete"; secret: VaultSecret }
-  | { kind: "deleteVersion"; secret: VaultSecret; version: number; only: boolean };
+  | { kind: "deleteVersion"; secret: VaultSecret; version: number; only: boolean }
+  | { kind: "reveal"; secret: VaultSecret; version: number; mode: "show" | "copy" };
 
 /** Code-point order matching the store's own ordering of names. */
 const byName = (a: VaultSecret, b: VaultSecret): number => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
@@ -116,7 +120,7 @@ function SecretValueField({
       <span class="field-hint" id="vault-value-hint">
         {shortVal
           ? "This value has fewer than 8 characters, so Atom’s output leak guard will not scan for it."
-          : "Written once and never shown again. Values under 8 characters are not checked by the output leak guard."}
+          : "Kept sealed. Revealing later requires confirming your identity and is recorded. Values under 8 characters are not checked by the output leak guard."}
       </span>
       <span class="field-error" id="vault-value-error" role="status" aria-live="polite">
         {error ? (
@@ -632,17 +636,452 @@ function DeleteVersionSheet({
   );
 }
 
-/** VT11: Secret inspector (versions, bindings, reads, New version, Remove version, Delete secret). */
+/** VT17: auto-hide deadline (30 seconds). */
+const REVEAL_TTL_MS = 30_000;
+
+/**
+ * VT17: read-only revealed secret value box whose DOM `.value` wipe is bound directly
+ * to the `<textarea>` lifecycle (never passed through `plainShown()`, preserving newlines).
+ */
+function RevealedValueBox({ value, onCopy }: { value: string; onCopy: () => void }) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    return () => {
+      if (el !== null) el.value = "";
+    };
+  }, []);
+
+  return (
+    <div class="field">
+      <div class="vault-revealed-head">
+        <label class="field-label" for="vault-revealed-value">
+          Value
+        </label>
+        <Button kind="quiet" onClick={onCopy}>
+          Copy
+        </Button>
+      </div>
+      <textarea
+        ref={ref}
+        id="vault-revealed-value"
+        class="vault-revealed-value"
+        value={value}
+        readOnly
+        rows={4}
+        autoComplete="off"
+        spellcheck={false}
+        autoCorrect="off"
+        autoCapitalize="off"
+      />
+    </div>
+  );
+}
+
+type RevealPhase =
+  | { kind: "proof" }
+  | { kind: "revealed"; value: string; deadline: number; copyNote?: string }
+  | { kind: "copyFallback"; value: string; deadline: number; failedOnce: boolean }
+  | { kind: "gone"; message: string };
+
+/**
+ * VT17: modal reveal/copy sheet with fresh A27 proof, screen-reader-safe focus onto "Hide",
+ * DOM-free "Copy" mode, and automatic synchronous wipe after 30 s, blur, visibilitychange,
+ * beforeprint, pagehide, ⌘K open, route change, close, or unmount.
+ */
+function RevealSecretSheet({
+  secret,
+  version,
+  mode,
+  onClose,
+  onRevealed,
+}: {
+  secret: VaultSecret;
+  version: number;
+  mode: "show" | "copy";
+  onClose: () => void;
+  onRevealed: (audit: Pick<RevealVersionResult, "name" | "version" | "revealed_at" | "revealed_by" | "reveal_count">) => void;
+}) {
+  const [phase, setPhase] = useState<RevealPhase>({ kind: "proof" });
+  const [sheetStatus, setSheetStatus] = useState("");
+  const [proofIssue, setProofIssue] = useState<ProofIssue | undefined>();
+  const [formErr, setFormErr] = useState<string | undefined>();
+  const [busy, setBusy] = useState(false);
+  const [retry, setRetry] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const mounted = useRef(true);
+  const closed = useRef(false);
+  const proof = useProofState();
+  const isFinding = finding.value;
+
+  const sayInSheet = (text: string) => {
+    // Re-trigger polite live region inside the open modal <dialog> (outside live regions are inert under showModal).
+    setSheetStatus("");
+    queueMicrotask(() => {
+      if (mounted.current && !closed.current) setSheetStatus(text);
+    });
+  };
+
+  const wipeAndClose = (sayHidden: boolean) => {
+    if (closed.current) return;
+    closed.current = true;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    const el = document.querySelector<HTMLTextAreaElement>("dialog[open] #vault-revealed-value");
+    if (el !== null) el.value = "";
+    setPhase({ kind: "proof" });
+    proof.clear();
+    if (sayHidden) announce("Secret hidden.");
+    onClose();
+  };
+
+  const wipeRef = useRef(wipeAndClose);
+  wipeRef.current = wipeAndClose;
+
+  // Cleanup on unmount (including route / selected-secret change).
+  useLayoutEffect(() => {
+    mounted.current = true;
+    closed.current = false;
+    return () => {
+      mounted.current = false;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      const el = document.querySelector<HTMLTextAreaElement>("dialog[open] #vault-revealed-value");
+      if (el !== null) el.value = "";
+      proof.clear();
+    };
+  }, []);
+
+  const hasSensitive = busy || phase.kind === "revealed" || phase.kind === "copyFallback";
+  const announceOnLeave = phase.kind === "revealed" || phase.kind === "copyFallback";
+
+  // VT17: active listeners during BOTH in-flight requests and revealed/copyFallback states.
+  useEffect(() => {
+    if (!hasSensitive) return;
+    const onBlur = () => wipeRef.current(announceOnLeave);
+    const onVisibility = () => {
+      if (document.hidden) wipeRef.current(announceOnLeave);
+    };
+    const onBeforePrint = () => wipeRef.current(announceOnLeave);
+    const onPageHide = () => wipeRef.current(false);
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) wipeRef.current(false);
+    };
+    window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("beforeprint", onBeforePrint);
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("pageshow", onPageShow);
+    return () => {
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("beforeprint", onBeforePrint);
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pageshow", onPageShow);
+    };
+  }, [hasSensitive, announceOnLeave]);
+
+  // VT17: immediately wipe & close if ⌘K (Find) opens while in-flight or revealed.
+  useLayoutEffect(() => {
+    if (isFinding && hasSensitive) {
+      wipeRef.current(announceOnLeave);
+    }
+  }, [isFinding, hasSensitive, announceOnLeave]);
+
+  // VT17: 30-second auto-hide timer (shared deadline across copyFallback -> Show instead).
+  const activeDeadline = phase.kind === "revealed" || phase.kind === "copyFallback" ? phase.deadline : null;
+  useEffect(() => {
+    if (activeDeadline === null) return;
+    const remaining = Math.max(0, activeDeadline - Date.now());
+    const timer = window.setTimeout(() => wipeRef.current(true), remaining);
+    return () => window.clearTimeout(timer);
+  }, [activeDeadline]);
+
+  // UX4, VT17: move focus safely on phase transition (NEVER auto-focus the revealed <textarea>).
+  useLayoutEffect(() => {
+    if (phase.kind === "proof") return;
+    const selector = phase.kind === "gone" ? "dialog[open] .sheet-cancel" : 'dialog[open] button[type="submit"]';
+    document.querySelector<HTMLElement>(selector)?.focus();
+  }, [phase.kind]);
+
+  const isWindowActive = (): boolean =>
+    mounted.current && !closed.current && !document.hidden && document.hasFocus() && !finding.value;
+
+  const copyFromRevealed = async () => {
+    if (phase.kind !== "revealed") return;
+    if (Date.now() >= phase.deadline) {
+      wipeAndClose(true);
+      return;
+    }
+    const text = phase.value;
+    try {
+      if (typeof navigator === "undefined" || typeof navigator.clipboard?.writeText !== "function") {
+        throw new Error("no clipboard");
+      }
+      await navigator.clipboard.writeText(text);
+      if (!mounted.current || closed.current) return;
+      const msg = "Secret copied to clipboard. Clear your clipboard when done.";
+      sayInSheet(msg);
+      setPhase(prev => (prev.kind === "revealed" ? { ...prev, copyNote: msg } : prev));
+    } catch {
+      if (!mounted.current || closed.current) return;
+      const msg = "Clipboard access was blocked. Select and copy the value directly.";
+      sayInSheet(msg);
+      setPhase(prev => (prev.kind === "revealed" ? { ...prev, copyNote: msg } : prev));
+    }
+  };
+
+  const copyFallbackNow = async () => {
+    if (phase.kind !== "copyFallback") return;
+    if (Date.now() >= phase.deadline) {
+      wipeAndClose(true);
+      return;
+    }
+    const text = phase.value;
+    try {
+      if (typeof navigator === "undefined" || typeof navigator.clipboard?.writeText !== "function") {
+        throw new Error("no clipboard");
+      }
+      await navigator.clipboard.writeText(text);
+      if (!mounted.current || closed.current) return;
+      announce("Secret copied to clipboard. Clear your clipboard when done.");
+      wipeAndClose(false);
+    } catch {
+      if (!mounted.current || closed.current) return;
+      sayInSheet("Your browser blocked clipboard access. You can reveal the value instead to copy it manually.");
+      setPhase(prev => (prev.kind === "copyFallback" ? { ...prev, failedOnce: true } : prev));
+    }
+  };
+
+  const submit = async () => {
+    if (!proof.hasAnyWay) return;
+    const missing = proof.missingIssue();
+    setProofIssue(missing ?? undefined);
+    setFormErr(undefined);
+    if (missing !== null) {
+      if (missing.target === "password") focusField("vault-proof-password");
+      else if (missing.target === "code") focusField("vault-proof-code");
+      return;
+    }
+    const auth = proof.payload();
+    if (auth === null) return;
+
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    setBusy(true);
+    const res = await revealVaultVersion(secret.name, version, auth, ac.signal);
+    if (abortRef.current === ac) abortRef.current = null;
+
+    if (!mounted.current || closed.current || ac.signal.aborted) {
+      if (res.ok && res.data !== null) {
+        onRevealed({
+          name: res.data.name,
+          version: res.data.version,
+          revealed_at: res.data.revealed_at,
+          revealed_by: res.data.revealed_by,
+          reveal_count: res.data.reveal_count,
+        });
+      }
+      return;
+    }
+
+    if (!res.ok || res.data === null) {
+      setBusy(false);
+      const code = vaultErrorCode(res);
+      if (code === "session.ended" || code === "session.unknown") {
+        proof.clear();
+        closed.current = true;
+        onClose();
+        remoteSignOut();
+        return;
+      }
+      // VT16/VT17: preserve a still-valid single-use passkey ticket on 429 vault.too_many.
+      if (res.status > 0 && auth.proof !== undefined && code !== "vault.too_many") {
+        proof.clearTicket();
+      }
+      if (code === "vault.gone") {
+        proof.clear();
+        setPhase({ kind: "gone", message: vaultFailureText(res) });
+        return;
+      }
+      setRetry(res.status === 0);
+      const text = vaultFailureText(res);
+      const pErr = proofIssueForCode(proof, code, text);
+      if (pErr !== null) setProofIssue(pErr);
+      else setFormErr(text);
+      return;
+    }
+
+    // Update version audit row immediately (metadata only).
+    onRevealed({
+      name: res.data.name,
+      version: res.data.version,
+      revealed_at: res.data.revealed_at,
+      revealed_by: res.data.revealed_by,
+      reveal_count: res.data.reveal_count,
+    });
+
+    // VT17: unified active/visible/!finding guard for BOTH "show" and "copy" modes.
+    if (!isWindowActive()) {
+      setBusy(false);
+      wipeAndClose(false);
+      return;
+    }
+
+    // Clear parent proof state before unmounting ProofFields.
+    proof.clear();
+    const deadline = Date.now() + REVEAL_TTL_MS;
+
+    if (mode === "show") {
+      setBusy(false);
+      setPhase({ kind: "revealed", value: res.data.value, deadline });
+      sayInSheet("Secret revealed. Hides in 30 seconds.");
+      return;
+    }
+
+    // Copy mode: keep busy=true (and sensitive listeners attached) until clipboard write finishes.
+    try {
+      if (typeof navigator === "undefined" || typeof navigator.clipboard?.writeText !== "function") {
+        throw new Error("no clipboard");
+      }
+      await navigator.clipboard.writeText(res.data.value);
+      if (!mounted.current || closed.current) return;
+      setBusy(false);
+      announce("Secret copied to clipboard. Clear your clipboard when done.");
+      wipeAndClose(false);
+    } catch {
+      setBusy(false);
+      if (!isWindowActive()) {
+        wipeAndClose(false);
+        return;
+      }
+      setPhase({ kind: "copyFallback", value: res.data.value, deadline, failedOnce: false });
+      sayInSheet("Secret ready to copy. Press Copy now to copy to clipboard.");
+    }
+  };
+
+  const title =
+    phase.kind === "revealed"
+      ? `Version ${version}`
+      : phase.kind === "gone"
+        ? `Version ${version} unavailable`
+        : mode === "copy"
+          ? `Copy version ${version}`
+          : `Reveal version ${version}`;
+
+  const primary =
+    phase.kind === "proof"
+      ? {
+          label: retry ? "Try again" : mode === "copy" ? "Copy" : "Reveal",
+          onClick: () => void submit(),
+          busy,
+          disabled: !proof.hasAnyWay,
+        }
+      : phase.kind === "revealed"
+        ? { label: "Hide", onClick: () => wipeAndClose(true) }
+        : phase.kind === "copyFallback"
+          ? { label: "Copy now", onClick: () => void copyFallbackNow() }
+          : undefined;
+
+  const cancel = phase.kind === "revealed" ? undefined : phase.kind === "gone" ? "Close" : "Cancel";
+
+  return (
+    <Sheet
+      title={title}
+      shown
+      under={<bdi dir="auto">{plainShown(secret.name)}</bdi>}
+      cancel={cancel}
+      focus="cancel"
+      primary={primary}
+      onClose={() => wipeAndClose(phase.kind === "revealed" || phase.kind === "copyFallback")}
+    >
+      <div class="vault-sheet-fields">
+        <div class="visually-hidden" role="status" aria-live="polite" data-vault-status>
+          {sheetStatus}
+        </div>
+        {phase.kind === "proof" ? (
+          <>
+            <p class="vault-sheet-warn">
+              {mode === "copy"
+                ? `Copying version ${version} records that you revealed it and when.`
+                : `Revealing version ${version} records that you viewed it and when.`}
+            </p>
+            {formErr ? (
+              <p class="vault-sheet-error" role="alert">
+                {formErr}
+              </p>
+            ) : null}
+            <ProofFields
+              state={proof}
+              issue={proofIssue}
+              disabled={busy}
+              onClearError={() => {
+                setProofIssue(undefined);
+                setFormErr(undefined);
+              }}
+            />
+          </>
+        ) : phase.kind === "revealed" ? (
+          <>
+            <RevealedValueBox value={phase.value} onCopy={() => void copyFromRevealed()} />
+            <p class="vault-reveal-note">Hides automatically in 30 seconds or when you leave this window.</p>
+            {phase.copyNote ? <p class="vault-reveal-note">{phase.copyNote}</p> : null}
+          </>
+        ) : phase.kind === "copyFallback" ? (
+          <>
+            <p class="vault-sheet-warn">
+              {phase.failedOnce
+                ? "Your browser blocked clipboard access. You can reveal the value instead to copy it manually."
+                : "Your browser needs a direct click to copy the secret to your clipboard."}
+            </p>
+            <p class="vault-reveal-note">Clears automatically in 30 seconds or when you leave this window.</p>
+            {phase.failedOnce ? (
+              <div class="vault-reveal-fallback-actions">
+                <Button
+                  kind="plain"
+                  onClick={() => {
+                    if (Date.now() >= phase.deadline) {
+                      wipeAndClose(true);
+                      return;
+                    }
+                    if (!isWindowActive()) {
+                      wipeAndClose(false);
+                      return;
+                    }
+                    setPhase({ kind: "revealed", value: phase.value, deadline: phase.deadline });
+                    sayInSheet("Secret revealed. Hides in 30 seconds.");
+                  }}
+                >
+                  Show instead
+                </Button>
+              </div>
+            ) : null}
+          </>
+        ) : (
+          <p class="vault-sheet-error" role="alert">
+            {phase.message}
+          </p>
+        )}
+      </div>
+    </Sheet>
+  );
+}
+
+/** VT11, VT17: Secret inspector (versions, reveal/copy, bindings, reads, New version, Remove version, Delete secret). */
 function SecretInspector({
   secret,
   holdingOlder,
   onNewVersion,
+  onRevealVersion,
   onDeleteVersion,
   onDeleteSecret,
 }: {
   secret: VaultSecret;
   holdingOlder: { version: number; bindings: HoldingOlderBinding[] } | null;
   onNewVersion: () => void;
+  onRevealVersion: (version: number, mode: "show" | "copy") => void;
   onDeleteVersion: (version: number) => void;
   onDeleteSecret: () => void;
 }) {
@@ -715,15 +1154,39 @@ function SecretInspector({
                         {secret.current === v.version ? <span class="vault-badge current">Current</span> : null}
                       </div>
                       <span class="vault-sub">{saidWhenFully(v.created_at)}</span>
+                      {v.revealed_at !== null ? (
+                        <span class="vault-sub vault-ver-audit">
+                          {v.reveal_count > 1 ? `Revealed ${v.reveal_count} times · last by ` : "Revealed by "}
+                          <bdi dir="auto">{plainShown(v.revealed_by?.name ?? "Removed user")}</bdi> · {saidWhenFully(v.revealed_at)}
+                        </span>
+                      ) : null}
                     </div>
-                    <Button
-                      kind="quiet"
-                      liveId={`vault-ver:${v.version}`}
-                      label={`Remove version ${v.version}`}
-                      onClick={() => onDeleteVersion(v.version)}
-                    >
-                      Remove
-                    </Button>
+                    <div class="vault-ver-actions">
+                      <Button
+                        kind="plain"
+                        liveId={`vault-ver:${v.version}`}
+                        label={`Show version ${v.version}`}
+                        onClick={() => onRevealVersion(v.version, "show")}
+                      >
+                        Show
+                      </Button>
+                      <Button
+                        kind="plain"
+                        label={`Copy version ${v.version}`}
+                        onClick={() => onRevealVersion(v.version, "copy")}
+                      >
+                        Copy
+                      </Button>
+                      <span class="vault-ver-remove">
+                        <Button
+                          kind="quiet"
+                          label={`Remove version ${v.version}`}
+                          onClick={() => onDeleteVersion(v.version)}
+                        >
+                          Remove
+                        </Button>
+                      </span>
+                    </div>
                   </div>
                 </li>
               ))}
@@ -924,7 +1387,7 @@ export function Vault() {
     }
     return (
       <EmptyView title="No secrets yet" sign="vault" action={{ label: "New secret", onClick: () => setSheet({ kind: "new" }) }}>
-        Secrets you save here stay sealed and are handed only to flows you bind them to.
+        Secrets you save here stay sealed, are handed only to flows you bind them to, and require confirming your identity to reveal.
       </EmptyView>
     );
   };
@@ -1009,6 +1472,7 @@ export function Vault() {
         secret={selectedSecret}
         holdingOlder={activeHolding}
         onNewVersion={() => setSheet({ kind: "version", secret: selectedSecret })}
+        onRevealVersion={(version, mode) => setSheet({ kind: "reveal", secret: selectedSecret, version, mode })}
         onDeleteVersion={version =>
           setSheet({ kind: "deleteVersion", secret: selectedSecret, version, only: selectedSecret.versions.length <= 1 })
         }
@@ -1031,7 +1495,16 @@ export function Vault() {
               description: saved.description,
               kind: saved.kind,
               current: saved.version,
-              versions: [{ version: saved.version, created_at: saved.created_at, created_by: saved.created_by }],
+              versions: [
+                {
+                  version: saved.version,
+                  created_at: saved.created_at,
+                  created_by: saved.created_by,
+                  revealed_at: null,
+                  revealed_by: null,
+                  reveal_count: 0,
+                },
+              ],
               bindings: [],
             };
             const others = prev.secrets.filter(s => s.name !== saved.name);
@@ -1058,7 +1531,17 @@ export function Vault() {
                       ...s,
                       description: saved.description,
                       current: saved.version,
-                      versions: [{ version: saved.version, created_at: saved.created_at, created_by: saved.created_by }, ...s.versions],
+                      versions: [
+                        {
+                          version: saved.version,
+                          created_at: saved.created_at,
+                          created_by: saved.created_by,
+                          revealed_at: null,
+                          revealed_by: null,
+                          reveal_count: 0,
+                        },
+                        ...s.versions,
+                      ],
                     },
               ),
             };
@@ -1071,6 +1554,39 @@ export function Vault() {
         secret={sheet.secret}
         onClose={() => setSheet(null)}
         onDeleted={() => leaveDeletedSecret(sheet.secret.name)}
+      />
+    ) : sheet.kind === "reveal" ? (
+      <RevealSecretSheet
+        secret={sheet.secret}
+        version={sheet.version}
+        mode={sheet.mode}
+        onClose={() => setSheet(null)}
+        onRevealed={audit => {
+          setState(prev => {
+            if (prev.status !== "ready") return prev;
+            return {
+              ...prev,
+              secrets: prev.secrets.map(s =>
+                s.name !== audit.name
+                  ? s
+                  : {
+                      ...s,
+                      versions: s.versions.map(v =>
+                        v.version !== audit.version
+                          ? v
+                          : {
+                              ...v,
+                              revealed_at: audit.revealed_at,
+                              revealed_by: audit.revealed_by,
+                              reveal_count: audit.reveal_count,
+                            },
+                      ),
+                    },
+              ),
+            };
+          });
+          setReloadTick(t => t + 1);
+        }}
       />
     ) : (
       <DeleteVersionSheet

@@ -10,7 +10,7 @@ import { loadSeedFresh, upgradeSeed } from "./seed/upgrade";
 import { keyOfStore, type KeyFrom } from "./key";
 import type { KeychainStore } from "./keychain";
 import type { Asker } from "./asker";
-import { cookieNameOf, gateOf, guarded, type Gate } from "./signin/gate";
+import { cookieNameOf, gateOf, guarded, overPlainHttp, type Gate } from "./signin/gate";
 import { signInRoutes } from "./signin/routes";
 import { setupCodeFor } from "./signin/setup";
 import { askerOf, askerOnHost } from "./signin/who";
@@ -224,7 +224,16 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       runRoutes({ kernel, key: key.key, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), runs, now: clock }),
       activityRoutes({ kernel, key: key.key, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), runs, flows, now: clock, longest: LONGEST_FIRING_MS }),
       flowRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
-      vaultRoutes({ kernel, key: key.key, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), proof: (req, user, body) => proven(gate, req, user, body) }),
+      vaultRoutes({
+        kernel,
+        key: key.key,
+        askerOf: asking,
+        guard: (req, asker) => guarded(gate, req, asker),
+        proof: (req, user, body) => proven(gate, req, user, body),
+        plainHttp: req => overPlainHttp(gate, req),
+        log,
+        now: clock,
+      }),
       updateRoutes({
         kernel,
         settings,

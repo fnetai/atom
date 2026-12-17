@@ -1,7 +1,8 @@
-// VT9, VT11 (the-vault.md): Vault and version secret bindings in the shell, verified in headless
-// Chrome with real password sign-in sessions, real A27 proof, real flow reads, and MK13 isolation.
-// Every VT9 and VT11 clause is tested so breaking field clearing, masking, secretsSaid isolation,
-// or non-admin restriction fails the suite. Never prints any secret value anywhere.
+// VT9, VT11, VT17 (the-vault.md): Vault, secret reveal/copy, and version secret bindings in the
+// shell, verified in headless Chrome with real password sign-in sessions, real A27 proof, real
+// flow reads, and MK13 isolation. Every VT9, VT11, and VT17 clause is tested so breaking field
+// clearing, masking, reveal auto-hide, secretsSaid isolation, or non-admin restriction fails the
+// suite. Never prints any secret value anywhere.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
@@ -118,7 +119,7 @@ async function setInputValue(p: Page, selector: string, value: string): Promise<
   })()`);
 }
 
-describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11)", () => {
+describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
   beforeAll(async () => {
     atom = await start(
       readSettings({
@@ -238,14 +239,14 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11)", () => {
     expect(mkAddr.status).toBe(201);
 
     page = await openChrome(chrome!);
-  });
+  }, 60_000);
 
   afterAll(async () => {
     await page?.close();
     await atom?.stop();
   });
 
-  test("VT9, VT11: admin Vault lifecycle, masking, clearing, MK13 secretsSaid, bindings, rotation, deletes, and non-admin isolation", async () => {
+  test("VT9, VT11, VT17: admin Vault lifecycle, masking, clearing, audited reveal/copy, MK13 secretsSaid, bindings, rotation, deletes, and non-admin isolation", async () => {
     const p = page!;
     await setViewport(p, 1280, 800, "light");
     await browserSignIn(p, ADMIN);
@@ -543,23 +544,178 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11)", () => {
     await p.evaluate(`document.querySelector("dialog[open] .sheet-cancel").click()`);
     expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
 
-    // 9. Phone viewport (390x844, dark): no horizontal overflow, Back button says "Vault", touch targets >= 44px!
+    // 8b. VT17: Controlled Reveal ("Show" and "Copy"), audit row, screen-reader-safe focus & in-dialog aria-live, auto-hide on blur/visibility/beforeprint/pagehide/⌘K, @media print, clipboard fallback, and 410 vault.gone!
+    await p.send("Page.bringToFront");
+    await p.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    // Desktop row layout uses horizontal flex-direction.
+    expect(await p.evaluate<string>(`getComputedStyle(document.querySelector(".vault-ver-row")).flexDirection`)).toBe("row");
+    // (a) Show v1: opens proof sheet with Cancel focused, reveals exact multiline PEM with Hide focused (NEVER textarea!), updates in-dialog aria-live & audit line, and wipes DOM on Hide!
+    await p.evaluate(`document.querySelector('button[aria-label="Show version 1"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open] #vault-proof-password") !== null`)).toBe(true);
+    expect(await p.evaluate<boolean>(`document.activeElement?.classList.contains("sheet-cancel")`)).toBe(true);
+    await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
+    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open] #vault-revealed-value") !== null`)).toBe(true);
+    const revealCheck = await p.evaluate<{
+      val: string;
+      readOnly: boolean;
+      ac: string;
+      spellcheck: string;
+      autocorrect: string;
+      autocapitalize: string;
+      proofGone: boolean;
+      activeText: string;
+      activeTag: string;
+      liveStatus: string;
+      storageHasSecret: boolean;
+    }>(`(() => {
+      const ta = document.querySelector("dialog[open] #vault-revealed-value");
+      window.__revTa = ta;
+      const allStorage = JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage });
+      const statusEl = document.querySelector("dialog[open] [data-vault-status]");
+      return {
+        val: ta.value,
+        readOnly: ta.readOnly,
+        ac: ta.getAttribute("autocomplete") || "",
+        spellcheck: ta.getAttribute("spellcheck") || "",
+        autocorrect: ta.getAttribute("autocorrect") || "",
+        autocapitalize: ta.getAttribute("autocapitalize") || "",
+        proofGone: document.querySelector("dialog[open] #vault-proof-password") === null,
+        activeText: document.activeElement?.textContent?.trim() || "",
+        activeTag: document.activeElement?.tagName || "",
+        liveStatus: statusEl?.textContent?.trim() || "",
+        storageHasSecret: allStorage.includes("DUMMY_LINE_ONE_1111"),
+      };
+    })()`);
+    expect(revealCheck.val).toBe(secretV1);
+    expect(revealCheck.readOnly).toBe(true);
+    expect(revealCheck.ac).toBe("off");
+    expect(revealCheck.spellcheck).toBe("false");
+    expect(revealCheck.autocorrect).toBe("off");
+    expect(revealCheck.autocapitalize).toBe("off");
+    expect(revealCheck.proofGone).toBe(true);
+    expect(revealCheck.activeTag).toBe("BUTTON");
+    expect(revealCheck.activeText).toBe("Hide");
+    expect(revealCheck.liveStatus).toBe("Secret revealed. Hides in 30 seconds.");
+    expect(revealCheck.liveStatus).not.toContain("DUMMY_LINE_ONE_1111");
+    expect(revealCheck.storageHasSecret).toBe(false);
+
+    // @media print explicitly suppresses `.vault-revealed-value`!
+    await p.send("Emulation.setEmulatedMedia", { media: "print" });
+    expect(await p.evaluate<string>(`getComputedStyle(document.querySelector("#vault-revealed-value")).display`)).toBe("none");
+    await p.send("Emulation.setEmulatedMedia", { media: "screen" });
+
+    // Clicking Hide closes sheet and synchronously wipes detached textarea `.value`!
+    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+    expect(await p.evaluate<string>(`window.__revTa.value`)).toBe("");
+    expect(await p.until(`document.querySelector(".vault-ver-audit")?.textContent?.includes("Revealed by admin") ?? false`)).toBe(true);
+
+    // (b) Auto-hide + synchronous wipe on window `blur`, `beforeprint`, and `pagehide`!
+    for (const evName of ["blur", "beforeprint", "pagehide"] as const) {
+      await p.evaluate(`document.querySelector('button[aria-label="Show version 1"]').click()`);
+      expect(await p.until(`document.querySelector("dialog[open] #vault-proof-password") !== null`)).toBe(true);
+      await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
+      await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+      expect(await p.until(`document.querySelector("dialog[open] #vault-revealed-value") !== null`)).toBe(true);
+      await p.evaluate(`window.__revEvTa = document.querySelector("dialog[open] #vault-revealed-value")`);
+      await p.evaluate(`window.dispatchEvent(new Event(${JSON.stringify(evName)}))`);
+      expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+      expect(await p.evaluate<string>(`window.__revEvTa.value`)).toBe("");
+    }
+    // (b2) Opening ⌘K immediately wipes & closes a revealed secret sheet!
+    await p.evaluate(`document.querySelector('button[aria-label="Show version 1"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open] #vault-proof-password") !== null`)).toBe(true);
+    await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
+    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open] #vault-revealed-value") !== null`)).toBe(true);
+    await p.evaluate(`window.__revFindTa = document.querySelector("dialog[open] #vault-revealed-value")`);
+    await p.evaluate(`(() => {
+      const mac = /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent);
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: mac, ctrlKey: !mac, bubbles: true }));
+    })()`);
+    expect(await p.until(`document.querySelector(".find-scrim") !== null && document.querySelector("dialog[open] #vault-revealed-value") === null`)).toBe(true);
+    expect(await p.evaluate<string>(`window.__revFindTa.value`)).toBe("");
+    // Close Find overlay via scrim click so subsequent clicks reach the Vault inspector cleanly.
+    await p.evaluate(`document.querySelector(".find-scrim").click()`);
+    expect(await p.until(`document.querySelector(".find-scrim") === null`)).toBe(true);
+
+    // Audit line now reflects multiple reveals ("Revealed 5 times · last by admin").
+    expect(await p.until(`document.querySelector(".vault-ver-audit")?.textContent?.includes("Revealed 5 times · last by admin") ?? false`)).toBe(true);
+
+    // (c) Copy mode: writes directly to clipboard without ever rendering `#vault-revealed-value` in the DOM!
+    await p.evaluate(`(() => {
+      window.__copiedSecret = null;
+      window.__copyFallbackFail = false;
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: async (text) => {
+            if (window.__copyFallbackFail) throw new Error("NotAllowedError");
+            window.__copiedSecret = text;
+          },
+        },
+      });
+    })()`);
+    await p.evaluate(`document.querySelector('button[aria-label="Copy version 1"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open] #vault-proof-password") !== null`)).toBe(true);
+    await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
+    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open]") === null && window.__copiedSecret !== null`)).toBe(true);
+    expect(await p.evaluate<string>(`window.__copiedSecret`)).toBe(secretV1);
+
+    // (d) Copy mode when async clipboard is blocked -> "Copy now" fallback (zero textarea in DOM), then double-failure offers "Show instead"!
+    await p.evaluate(`window.__copyFallbackFail = true`);
+    await p.evaluate(`document.querySelector('button[aria-label="Copy version 1"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open] #vault-proof-password") !== null`)).toBe(true);
+    await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
+    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    expect(await p.until(`document.querySelector('dialog[open] button[type="submit"]')?.textContent?.trim() === "Copy now"`)).toBe(true);
+    expect(await p.evaluate<boolean>(`document.querySelector("dialog[open] #vault-revealed-value") === null`)).toBe(true);
+    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    expect(await p.until(`document.body.textContent.includes("Show instead")`)).toBe(true);
+    await p.evaluate(`[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent.trim() === "Show instead").click()`);
+    expect(await p.until(`document.querySelector("dialog[open] #vault-revealed-value") !== null`)).toBe(true);
+    expect(await p.evaluate<string>(`document.querySelector("dialog[open] #vault-revealed-value").value`)).toBe(secretV1);
+    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+
+    // (e) 410 vault.gone renders plain-language SAID["vault.gone"] with Close focused!
+    const vaultRootAtom = atom!.kernel.byUrn("vault")!;
+    const secAtom = atom!.kernel.child(vaultRootAtom.id, "service_key")!;
+    const v2Atom = atom!.kernel.child(secAtom.id, "2")!;
+    const origV2Sealed = String(v2Atom.doc.sealed ?? "");
+    atom!.kernel.update(v2Atom.id, { doc: { ...v2Atom.doc, sealed: "broken-ciphertext" } });
+    await p.evaluate(`document.querySelector('button[aria-label="Show version 2"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open] #vault-proof-password") !== null`)).toBe(true);
+    await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
+    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open] .vault-sheet-error")?.textContent?.includes(${JSON.stringify(SAID["vault.gone"])}) ?? false`)).toBe(true);
+    expect(await p.evaluate<boolean>(`document.querySelector('dialog[open] button[type="submit"]') === null && document.activeElement?.classList.contains("sheet-cancel")`)).toBe(true);
+    await p.evaluate(`document.querySelector("dialog[open] .sheet-cancel").click()`);
+    expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+    atom!.kernel.update(v2Atom.id, { doc: { ...v2Atom.doc, sealed: origV2Sealed } });
+
+    // 9. Phone viewport (390x844, dark): stacked version rows, no horizontal overflow, Back button says "Vault", touch targets >= 44px!
     await setViewport(p, 390, 844, "dark");
     await p.go(`${origin}/vault/service_key`);
     expect(await p.until(`document.querySelector(".vault-title") !== null`)).toBe(true);
-    const phoneMetrics = await p.evaluate<{ overflow: boolean; backLabel: string; minBtnHeight: number }>(`(() => {
+    const phoneMetrics = await p.evaluate<{ overflow: boolean; backLabel: string; minBtnHeight: number; verDirection: string }>(`(() => {
       const buttons = [...document.querySelectorAll("button")].filter(b => b.offsetParent !== null);
       const minBtnHeight = buttons.reduce((min, b) => Math.min(min, b.getBoundingClientRect().height), Infinity);
       const back = document.querySelector(".top-bar .back");
+      const verRow = document.querySelector(".vault-ver-row");
       return {
         overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
         backLabel: back ? back.textContent.trim() : "",
         minBtnHeight,
+        verDirection: verRow ? getComputedStyle(verRow).flexDirection : "",
       };
     })()`);
     expect(phoneMetrics.overflow).toBe(false);
     expect(phoneMetrics.backLabel).toContain("Vault");
     expect(phoneMetrics.minBtnHeight).toBeGreaterThanOrEqual(43.5);
+    expect(phoneMetrics.verDirection).toBe("column");
 
     // 10. Removing the ONLY version of `solo_key` warns it deletes the secret too, redirects to `/vault`, and Back doesn't return to `/vault/solo_key`!
     await setViewport(p, 1280, 800, "light");
@@ -603,5 +759,65 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11)", () => {
     // Final invariant: neither secret value ever appeared in server logs!
     expect(lines.join("\n")).not.toContain("DUMMY_LINE_ONE_1111");
     expect(lines.join("\n")).not.toContain("DUMMY_LINE_TWO_2222");
-  }, 20_000);
+  }, 60_000);
+
+  test("VT17: Removed user audit fallback, 429 vault.too_many wait formatting, and 401 session.ended remoteSignOut", async () => {
+    const p = page!;
+    await setViewport(p, 1280, 800, "light");
+    await p.send("Page.bringToFront");
+    await p.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+
+    // Create a secret and seed a reveal audit pointing to a non-existent (removed) user id.
+    const put = await apiReq("PUT", "/api/v1/vault/edge_key", {
+      cookie: adminCookie,
+      guard: adminGuard,
+      body: { value: "edge-case-secret-value-9999", current: ADMIN.password },
+    });
+    expect(put.status).toBe(201);
+    const vaultRoot = atom!.kernel.byUrn("vault")!;
+    const secAtom = atom!.kernel.child(vaultRoot.id, "edge_key")!;
+    const verAtom = atom!.kernel.child(secAtom.id, "1")!;
+    atom!.kernel.update(verAtom.id, {
+      doc: { ...verAtom.doc, revealed_at: new Date().toISOString(), revealed_by: "removed-user-id", reveal_count: 1 },
+    });
+
+    await p.go(`${origin}/vault/edge_key`);
+    expect(await p.until(`document.querySelector(".vault-ver-audit")?.textContent?.includes("Revealed by Removed user") ?? false`)).toBe(true);
+
+    // Simulate 429 vault.too_many via a one-shot fetch wrapper -> shows plain-language SAID["vault.too_many"] + wait seconds!
+    await p.evaluate(`(() => {
+      window.__origFetch = window.fetch;
+      window.fetch = async (input, init) => {
+        if (typeof input === "string" && input.endsWith("/reveal")) {
+          return new Response(JSON.stringify({ error: "vault.too_many", wait: 42 }), {
+            status: 429,
+            headers: { "content-type": "application/json", "retry-after": "42" },
+          });
+        }
+        return window.__origFetch(input, init);
+      };
+    })()`);
+    await p.evaluate(`document.querySelector('button[aria-label="Show version 1"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open] #vault-proof-password") !== null`)).toBe(true);
+    await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
+    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open] .vault-sheet-error")?.textContent?.includes("42 seconds") ?? false`)).toBe(true);
+    expect(await p.evaluate<string>(`document.querySelector("dialog[open] .vault-sheet-error").textContent`)).toContain(SAID["vault.too_many"]!);
+
+    // Simulate 401 session.ended -> calls remoteSignOut(), unmounts Vault, and shows sign-in form!
+    await p.evaluate(`(() => {
+      window.fetch = async (input, init) => {
+        if (typeof input === "string" && input.endsWith("/reveal")) {
+          return new Response(JSON.stringify({ error: "session.ended" }), {
+            status: 401,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return window.__origFetch(input, init);
+      };
+    })()`);
+    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    expect(await p.until(`document.querySelector('input[name="name"]') !== null && document.querySelector("dialog[open]") === null`)).toBe(true);
+    await p.evaluate(`if (window.__origFetch) window.fetch = window.__origFetch`);
+  }, 45_000);
 });

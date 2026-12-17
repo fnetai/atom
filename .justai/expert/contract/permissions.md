@@ -106,7 +106,7 @@ address of the gateway (GW7 in `the-gateway.md`) and is asked as it is named, an
 no role holds: `app.grant` (to let a version open atoms, `the-shell-and-its-apps.md`), `flow.run`, which is what a token of an administrator names to let a
 version run, to write an address that runs a flow (F1, F2 in `the-flows-atom-runs.md`), to
 write a trigger (TR4 in `the-triggers.md`), and to cancel a run (AC3 in `the-activity.md`); `changes.read`, which is what a token of
-an administrator names to read the record of changes (C8 in `the-record-of-changes.md`); and `vault.read` and `vault.write`, which an unbound token of an administrator names to list, write, remove, or bind secrets of the vault (VT3, VT5, VT13 in `the-vault.md`).
+an administrator names to read the record of changes (C8 in `the-record-of-changes.md`); and `vault.read` and `vault.write`, which an unbound token of an administrator names to list, write, remove, or bind secrets of the vault (VT3, VT5, VT13 in `the-vault.md`; `vault.read` is also named on `403 permission.denied` for secret reveal under VT14, though reveal itself is session-only under A34 and is never granted to a bearer token).
 
 ## The rule
 

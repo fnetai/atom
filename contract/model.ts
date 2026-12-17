@@ -291,6 +291,8 @@ export type ErrorCode =
   | "search.too_many"
   | "vault.full"
   | "vault.bound"
+  | "vault.gone"
+  | "vault.too_many"
   | "update.homebrew"
   | "update.managed"
   | "update.remote"
