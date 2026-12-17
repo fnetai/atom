@@ -5,3 +5,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      # upload-artifact and download-artifact must move to a new major together.
+      artifact:
+        patterns:
+          - actions/upload-artifact
+          - actions/download-artifact
