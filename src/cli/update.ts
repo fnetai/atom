@@ -15,6 +15,7 @@ import {
   fsyncSync,
   linkSync,
   lstatSync,
+  mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
@@ -25,21 +26,43 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { FORMAT } from "../kernel/store";
+import {
+  assertSafeMacBundleTarget,
+  cloneBundleDirectory,
+  MACOS_LAUNCHCTL,
+  registerBundleWithLaunchServices,
+  resolveMacBundle,
+  swapDirectoriesAtomic,
+  unregisterBundleWithLaunchServices,
+  verifyMacBundleSignature,
+  withUpdateLock,
+  withUpdateLockSync,
+} from "./bundle";
 import { CliError, EXIT_FAIL } from "./errors";
 import { type TrustRoots } from "./keys";
 import { launchdLabel, systemdUnitName, type EnvMap } from "./paths";
 import { listProfiles, type LocalProfile, type ProfileEnv } from "./profiles";
 import {
   fetchBoundedHttps,
+  isBundleTarget,
   sha256Hex,
+  verifyAndExtractBundleZip,
   verifyAndUnpackArtifact,
   type ReleaseTarget,
 } from "./release";
-import { queryServiceStatus, startService, stopService, type CommandRunner, type ServiceContext } from "./service";
+import {
+  defaultCommandRunner,
+  needsLegacyPlistRefresh,
+  queryServiceStatus,
+  startService,
+  stopService,
+  type CommandRunner,
+  type ServiceContext,
+} from "./service";
 import { checkForUpdate } from "./updates";
 import type { ReleaseChannel } from "./version";
 
-/** DI10: detects whether `execPath` (after resolving symlinks) lies under a Homebrew prefix. */
+/** DI10, DI15: detects whether `execPath` (after resolving symlinks) lies under a Homebrew prefix. */
 export function isHomebrewPath(execPath: string, env: EnvMap = process.env): boolean {
   let real = execPath;
   try {
@@ -50,6 +73,7 @@ export function isHomebrewPath(execPath: string, env: EnvMap = process.env): boo
   const prefixes = [
     "/opt/homebrew/",
     "/usr/local/Cellar/",
+    "/usr/local/Caskroom/",
     "/usr/local/Homebrew/",
     "/home/linuxbrew/.linuxbrew/",
   ];
@@ -77,6 +101,11 @@ export function isManagedInstall(env: EnvMap = process.env): boolean {
   if (isEnvFalse(env.AVIOOS_KEY_IN_ENVIRONMENT) && isEnvFalse(env.AVIOOS_UPDATES)) return true;
   if (existsSync("/.dockerenv") || existsSync("/run/.containerenv")) return true;
   return false;
+}
+
+/** DI15: returns true when running on macOS from a bare binary outside `avioos.app`. */
+export function isUnbundledMacBinary(platform: NodeJS.Platform, execPath: string): boolean {
+  return platform === "darwin" && resolveMacBundle(execPath) === null;
 }
 
 /** Validates an installation binary path and its containing directory (refuses symlinks & world/group-writable dirs). */
@@ -174,13 +203,17 @@ export function detectReleaseTarget(platform: NodeJS.Platform = process.platform
   throw new CliError("system.unsupported", `unsupported platform for updates: ${platform}`, { exitCode: EXIT_FAIL });
 }
 
-/** DI10: restarts a running local profile asynchronously (`kickstart -k` on macOS, `restart --no-block` on Linux). */
+/** DI10, DI15: restarts a running local profile asynchronously (refreshing legacy macOS plists first). */
 export function restartRunningService(ctx: ServiceContext, profile: LocalProfile): boolean {
   const status = queryServiceStatus(ctx, profile);
   if (!status.running) return false;
   if (ctx.platform === "darwin") {
+    if (needsLegacyPlistRefresh(ctx, profile)) {
+      startService(ctx, profile);
+      return true;
+    }
     const label = launchdLabel(profile.name);
-    const res = ctx.runner("launchctl", ["kickstart", "-k", `gui/${ctx.uid}/${label}`]);
+    const res = ctx.runner(MACOS_LAUNCHCTL, ["kickstart", "-k", `gui/${ctx.uid}/${label}`]);
     return res.exitCode === 0;
   }
   if (ctx.platform === "linux") {
@@ -222,6 +255,8 @@ export interface PerformUpdateContext {
   isManaged?: boolean;
   /** Skip restarting profiles (used when caller triggers restart asynchronously). */
   deferRestart?: boolean;
+  /** Override pinned Apple Developer ID Team ID in tests (DI15). */
+  appleTeamId?: string;
 }
 
 export interface UpdateOutcome {
@@ -253,74 +288,133 @@ export async function performUpdate(ctx: PerformUpdateContext): Promise<UpdateOu
       exitCode: EXIT_FAIL,
     });
   }
+  if (isUnbundledMacBinary(ctx.platform, ctx.execPath)) {
+    throw new CliError(
+      "update.reinstall",
+      "Reinstall avioos once on this Mac to switch to the avioos app before updating (run install.sh).",
+      { exitCode: EXIT_FAIL },
+    );
+  }
 
-  const check = await checkForUpdate({
-    env: ctx.env,
-    platform: ctx.platform,
-    currentVersion: ctx.currentVersion,
-    binaryChannel: ctx.binaryChannel,
-    roots: ctx.roots,
-    ca: ctx.ca,
-    now: ctx.now,
-    fetchBytes: ctx.fetchBytes,
-    force: true,
-  });
+  return await withUpdateLock(ctx.env, ctx.platform, async () => {
+    const check = await checkForUpdate({
+      env: ctx.env,
+      platform: ctx.platform,
+      currentVersion: ctx.currentVersion,
+      binaryChannel: ctx.binaryChannel,
+      roots: ctx.roots,
+      ca: ctx.ca,
+      now: ctx.now,
+      fetchBytes: ctx.fetchBytes,
+      force: true,
+    });
 
-  if (check.available === null || check.verified === null) {
+    if (check.available === null || check.verified === null) {
+      return {
+        updated: false,
+        from: ctx.currentVersion,
+        to: ctx.currentVersion,
+        restarted: [],
+        ...(check.notice !== undefined ? { notice: check.notice, message: check.message } : {}),
+      };
+    }
+
+    const target = ctx.target ?? detectReleaseTarget(ctx.platform, ctx.arch);
+    const entry = check.verified.manifest.files[target];
+    if (!entry) {
+      throw new CliError("release.digest", `release ${check.available.version} does not include target ${target}`, {
+        exitCode: EXIT_FAIL,
+      });
+    }
+
+    const fetcher =
+      ctx.fetchBytes ??
+      ((url: string, maxBytes: number) => fetchBoundedHttps(url, { maxBytes, userAgent: "avioos", ca: ctx.ca }));
+
+    const archiveBytes = await fetcher(entry.url, entry.size);
+
+    if (ctx.platform === "darwin" || isBundleTarget(target)) {
+      const layout = resolveMacBundle(ctx.execPath);
+      if (layout === null) {
+        throw new CliError(
+          "update.reinstall",
+          "Reinstall avioos once on this Mac to switch to the avioos app before updating (run install.sh).",
+          { exitCode: EXIT_FAIL },
+        );
+      }
+      assertSafeMacBundleTarget(layout);
+
+      const stageDir = join(layout.bundleDir, `.avioos.stage.${process.pid}.${randomBytes(6).toString("hex")}`);
+      mkdirSync(stageDir, { mode: 0o700 });
+      chmodSync(stageDir, 0o700);
+      try {
+        const stagedApp = verifyAndExtractBundleZip(archiveBytes, entry, stageDir);
+        verifyMacBundleSignature(stagedApp, ctx.binaryChannel, ctx.serviceCtx.runner, ctx.appleTeamId);
+
+        // DI15: atomically exchange staged bundle <-> live avioos.app via JXA renamex_np (RENAME_SWAP).
+        swapDirectoriesAtomic(stagedApp, layout.bundlePath, ctx.serviceCtx.runner);
+
+        // Re-verify live bundle signature after swap; immediately restore previous bundle on failure.
+        try {
+          verifyMacBundleSignature(layout.bundlePath, ctx.binaryChannel, ctx.serviceCtx.runner, ctx.appleTeamId);
+        } catch (verifyErr) {
+          try {
+            swapDirectoriesAtomic(stagedApp, layout.bundlePath, ctx.serviceCtx.runner);
+          } catch {
+            // Best-effort swap-back.
+          }
+          throw verifyErr;
+        }
+
+        // Move displaced previous bundle (now at `stagedApp`) into hidden `.avioos.previous`.
+        if (existsSync(layout.prevBundlePath)) {
+          swapDirectoriesAtomic(stagedApp, layout.prevBundlePath, ctx.serviceCtx.runner);
+          // Old obsolete backup is now at `stagedApp` inside `stageDir` and cleaned up in `finally`.
+        } else {
+          renameSync(stagedApp, layout.prevBundlePath);
+        }
+        unregisterBundleWithLaunchServices(layout.prevBundlePath, ctx.serviceCtx.runner);
+        registerBundleWithLaunchServices(layout.bundlePath, ctx.serviceCtx.runner);
+      } finally {
+        rmSync(stageDir, { recursive: true, force: true });
+      }
+    } else {
+      const unpacked = verifyAndUnpackArtifact(archiveBytes, entry);
+      const expectedUnpackedSha = sha256Hex(unpacked);
+
+      const dir = dirname(ctx.execPath);
+      const prevPath = join(dir, "avioos.previous");
+      assertSafeBinaryTarget(ctx.execPath, prevPath);
+      const stagingPath = join(dir, `.avioos.new.${process.pid}.${randomBytes(6).toString("hex")}`);
+
+      try {
+        // DI10: write exclusively with mode 0755, fsync, and re-verify SHA-256 on disk via fd before rename.
+        stageFileExclusive(stagingPath, unpacked, 0o755, expectedUnpackedSha);
+        // Hard-link current program to `avioos.previous` before atomic rename.
+        hardLinkBackup(ctx.execPath, prevPath);
+        renameSync(stagingPath, ctx.execPath);
+      } catch (error) {
+        rmSync(stagingPath, { force: true });
+        throw error;
+      }
+    }
+
+    const restarted: string[] = [];
+    if (!ctx.deferRestart) {
+      for (const p of listProfiles(ctx.profileEnv)) {
+        if (p.kind !== "local") continue;
+        if (restartRunningService(ctx.serviceCtx, p)) restarted.push(p.name);
+      }
+    }
+
     return {
-      updated: false,
+      updated: true,
       from: ctx.currentVersion,
-      to: ctx.currentVersion,
-      restarted: [],
+      to: check.available.version,
+      restarted,
       ...(check.notice !== undefined ? { notice: check.notice, message: check.message } : {}),
     };
-  }
-
-  const target = ctx.target ?? detectReleaseTarget(ctx.platform, ctx.arch);
-  const entry = check.verified.manifest.files[target];
-  if (!entry) {
-    throw new CliError("release.digest", `release ${check.available.version} does not include target ${target}`, { exitCode: EXIT_FAIL });
-  }
-
-  const fetcher =
-    ctx.fetchBytes ??
-    ((url: string, maxBytes: number) => fetchBoundedHttps(url, { maxBytes, userAgent: "avioos", ca: ctx.ca }));
-
-  const gzBytes = await fetcher(entry.url, entry.size);
-  const unpacked = verifyAndUnpackArtifact(gzBytes, entry);
-  const expectedUnpackedSha = sha256Hex(unpacked);
-
-  const dir = dirname(ctx.execPath);
-  const prevPath = join(dir, "avioos.previous");
-  assertSafeBinaryTarget(ctx.execPath, prevPath);
-  const stagingPath = join(dir, `.avioos.new.${process.pid}.${randomBytes(6).toString("hex")}`);
-
-  try {
-    // DI10: write exclusively with mode 0755, fsync, and re-verify SHA-256 on disk via fd before rename.
-    stageFileExclusive(stagingPath, unpacked, 0o755, expectedUnpackedSha);
-    // Hard-link current program to `avioos.previous` before atomic rename.
-    hardLinkBackup(ctx.execPath, prevPath);
-    renameSync(stagingPath, ctx.execPath);
-  } catch (error) {
-    rmSync(stagingPath, { force: true });
-    throw error;
-  }
-
-  const restarted: string[] = [];
-  if (!ctx.deferRestart) {
-    for (const p of listProfiles(ctx.profileEnv)) {
-      if (p.kind !== "local") continue;
-      if (restartRunningService(ctx.serviceCtx, p)) restarted.push(p.name);
-    }
-  }
-
-  return {
-    updated: true,
-    from: ctx.currentVersion,
-    to: check.available.version,
-    restarted,
-    ...(check.notice !== undefined ? { notice: check.notice, message: check.message } : {}),
-  };
+  });
 }
 
 /** Finds the newest ST6 format-upgrade backup copy (`<store>.format-<n>.copy`) beside a profile's store. */
@@ -380,15 +474,19 @@ export interface RollbackContext {
   platform: NodeJS.Platform;
   execPath: string;
   currentVersion: string;
+  /** Release channel of the running binary (required for macOS `/usr/bin/codesign -R`, DI15). */
+  binaryChannel: ReleaseChannel;
   serviceCtx: ServiceContext;
   profileEnv: ProfileEnv;
   restoreStore: boolean;
-  /** Optional version probe for `avioos.previous` (defaults to executing `avioos.previous --version --json`). */
+  /** Optional version probe for previous binary (defaults to executing `<prev> --version --json`). */
   probeVersion?: (binPath: string) => string;
-  /** Maximum store format supported by `avioos.previous` (defaults to current `FORMAT`). */
+  /** Maximum store format supported by previous binary (defaults to current `FORMAT`). */
   previousMaxFormat?: number;
   isHomebrew?: boolean;
   isManaged?: boolean;
+  /** Override pinned Apple Developer ID Team ID in tests (DI15). */
+  appleTeamId?: string;
 }
 
 export interface RollbackOutcome {
@@ -422,14 +520,53 @@ export function probePreviousFormat(binPath: string, runner: CommandRunner): num
   return FORMAT;
 }
 
-/** Validates preconditions for `avioos rollback` before prompting the user. */
-export function precheckRollback(ctx: Pick<RollbackContext, "env" | "execPath" | "isHomebrew" | "isManaged">): string {
+/** Validates preconditions for `avioos rollback` before prompting the user (including macOS codesign pre-probe!). */
+export function precheckRollback(
+  ctx: Pick<RollbackContext, "env" | "execPath" | "binaryChannel" | "isHomebrew" | "isManaged"> &
+    Partial<Pick<RollbackContext, "platform" | "serviceCtx" | "appleTeamId">>,
+): string {
   if (ctx.isHomebrew ?? isHomebrewPath(ctx.execPath, ctx.env)) {
     throw new CliError("update.homebrew", "avioos was installed via Homebrew; roll back through Homebrew", { exitCode: EXIT_FAIL });
   }
   if (ctx.isManaged ?? isManagedInstall(ctx.env)) {
     throw new CliError("update.managed", "avioos is managed externally; roll back its image tag", { exitCode: EXIT_FAIL });
   }
+  const platform = ctx.platform ?? process.platform;
+  if (platform === "darwin") {
+    const layout = resolveMacBundle(ctx.execPath);
+    if (layout === null) {
+      throw new CliError(
+        "update.reinstall",
+        "Reinstall avioos once on this Mac to switch to the avioos app before rolling back (run install.sh).",
+        { exitCode: EXIT_FAIL },
+      );
+    }
+    assertSafeMacBundleTarget(layout);
+    let prevStat;
+    try {
+      prevStat = lstatSync(layout.prevBundlePath);
+    } catch {
+      throw new CliError("settings.invalid", "no previous version found to roll back to", { exitCode: EXIT_FAIL });
+    }
+    if (!prevStat.isDirectory() || prevStat.isSymbolicLink()) {
+      throw new CliError("settings.invalid", `${layout.prevBundlePath} is not a real directory`, { exitCode: EXIT_FAIL });
+    }
+    const prevBin = join(layout.prevBundlePath, "Contents", "MacOS", "avioos");
+    let prevBinStat;
+    try {
+      prevBinStat = lstatSync(prevBin);
+    } catch {
+      throw new CliError("settings.invalid", `previous bundle is missing ${prevBin}`, { exitCode: EXIT_FAIL });
+    }
+    if (!prevBinStat.isFile() || prevBinStat.isSymbolicLink()) {
+      throw new CliError("settings.invalid", `${prevBin} is not a regular file`, { exitCode: EXIT_FAIL });
+    }
+    // DI15: always verify previous bundle signature BEFORE executing `--version` / `--store-format` or swapping.
+    const runner = ctx.serviceCtx?.runner ?? defaultCommandRunner;
+    verifyMacBundleSignature(layout.prevBundlePath, ctx.binaryChannel, runner, ctx.appleTeamId);
+    return prevBin;
+  }
+
   const prevPath = join(dirname(ctx.execPath), "avioos.previous");
   let prevStat;
   try {
@@ -445,99 +582,131 @@ export function precheckRollback(ctx: Pick<RollbackContext, "env" | "execPath" |
 }
 
 /**
- * DI10: puts `avioos.previous` back in place atomically and restarts compatible local profiles.
+ * DI10, DI15: puts the previous version back in place atomically and restarts compatible local profiles.
+ * - On macOS: verifies `.avioos.previous` signature before probing, clones `.avioos.previous` into a `0700`
+ *   staging dir (`/bin/cp -cRp`), verifies clone signature, swaps via `renamex_np`, re-verifies live bundle,
+ *   and deletes the displaced bundle — keeping `.avioos.previous` intact so `rollback` -> `rollback --store` is idempotent.
  * - Without `--store`: leaves stores untouched; stops any profile whose store format is newer than
  *   the older program supports (`stoppedIncompatible`).
  * - With `--store` (after caller has verified typed `rollback` confirmation): restores each
  *   profile's latest ST6 `<store>.format-<n>.copy` backup before restarting.
  */
 export function performRollback(ctx: RollbackContext): RollbackOutcome {
-  const prevPath = precheckRollback(ctx);
-  const dir = dirname(ctx.execPath);
+  return withUpdateLockSync(ctx.env, ctx.platform, () => {
+    const prevBin = precheckRollback(ctx);
 
-  const targetVersion = ctx.probeVersion ? ctx.probeVersion(prevPath) : defaultProbeVersion(prevPath, ctx.serviceCtx.runner);
-  const maxFormat = ctx.previousMaxFormat ?? probePreviousFormat(prevPath, ctx.serviceCtx.runner);
+    const targetVersion = ctx.probeVersion ? ctx.probeVersion(prevBin) : defaultProbeVersion(prevBin, ctx.serviceCtx.runner);
+    const maxFormat = ctx.previousMaxFormat ?? probePreviousFormat(prevBin, ctx.serviceCtx.runner);
 
-  // Swap `avioos.previous` back into `execPath` via staging hard-link + atomic rename.
-  const staging = join(dir, `.avioos.rollback.${process.pid}.${randomBytes(6).toString("hex")}`);
-  try {
-    linkSync(prevPath, staging);
-    chmodSync(staging, 0o755);
-    renameSync(staging, ctx.execPath);
-  } catch (error) {
-    rmSync(staging, { force: true });
-    throw error;
-  }
-
-  const restarted: string[] = [];
-  const stoppedIncompatible: string[] = [];
-  const restoredStores: string[] = [];
-
-  for (const p of listProfiles(ctx.profileEnv)) {
-    if (p.kind !== "local") continue;
-    const wasRunning = queryServiceStatus(ctx.serviceCtx, p).running;
-
-    if (ctx.restoreStore) {
-      const copy = findLatestStoreCopy(p.settings.store, maxFormat);
-      if (copy !== null) {
-        const copyFmt = readStoreFormat(copy.path);
-        if (copyFmt === null || copyFmt > maxFormat) {
-          throw new CliError("settings.invalid", `backup ${copy.path} format is incompatible with rollback target`, { exitCode: EXIT_FAIL });
-        }
-        const storeDirStat = lstatSync(dirname(p.settings.store));
-        if (storeDirStat.isSymbolicLink() || !storeDirStat.isDirectory()) {
-          throw new CliError("settings.invalid", `${dirname(p.settings.store)} is not a real directory`, { exitCode: EXIT_FAIL });
-        }
+    if (ctx.platform === "darwin") {
+      const layout = resolveMacBundle(ctx.execPath)!;
+      const stageDir = join(layout.bundleDir, `.avioos.rollback.${process.pid}.${randomBytes(6).toString("hex")}`);
+      mkdirSync(stageDir, { mode: 0o700 });
+      chmodSync(stageDir, 0o700);
+      try {
+        const stagedClone = join(stageDir, "avioos.app");
+        cloneBundleDirectory(layout.prevBundlePath, stagedClone, ctx.serviceCtx.runner);
+        chmodSync(stagedClone, 0o755);
+        verifyMacBundleSignature(stagedClone, ctx.binaryChannel, ctx.serviceCtx.runner, ctx.appleTeamId);
+        swapDirectoriesAtomic(stagedClone, layout.bundlePath, ctx.serviceCtx.runner);
         try {
-          const storeStat = lstatSync(p.settings.store);
-          if (storeStat.isSymbolicLink() || !storeStat.isFile()) {
-            throw new CliError("settings.invalid", `${p.settings.store} is not a regular file`, { exitCode: EXIT_FAIL });
+          verifyMacBundleSignature(layout.bundlePath, ctx.binaryChannel, ctx.serviceCtx.runner, ctx.appleTeamId);
+        } catch (verifyErr) {
+          try {
+            swapDirectoriesAtomic(stagedClone, layout.bundlePath, ctx.serviceCtx.runner);
+          } catch {
+            // Best-effort restore.
           }
-        } catch (error) {
-          if ((error as { code?: unknown }).code !== "ENOENT") throw error;
+          throw verifyErr;
         }
-        if (wasRunning) stopService(ctx.serviceCtx, p);
-        const tmpStore = `${p.settings.store}.restore-${process.pid}-${randomBytes(4).toString("hex")}`;
-        try {
-          const copyBytes = new Uint8Array(readFileSync(copy.path));
-          stageFileExclusive(tmpStore, copyBytes, 0o600);
-          renameSync(tmpStore, p.settings.store);
-          for (const side of [`${p.settings.store}-wal`, `${p.settings.store}-shm`]) {
-            try {
-              const s = lstatSync(side);
-              if (s.isFile() && !s.isSymbolicLink()) rmSync(side, { force: true });
-            } catch {
-              // Absent.
-            }
-          }
-          restoredStores.push(p.name);
-        } catch (error) {
-          rmSync(tmpStore, { force: true });
-          throw error;
-        }
-        if (wasRunning) {
-          startService(ctx.serviceCtx, p);
-          restarted.push(p.name);
-        }
-        continue;
+        registerBundleWithLaunchServices(layout.bundlePath, ctx.serviceCtx.runner);
+      } finally {
+        // Deletes the displaced bundle while keeping `.avioos.previous` intact (idempotent rollback!).
+        rmSync(stageDir, { recursive: true, force: true });
+      }
+    } else {
+      const dir = dirname(ctx.execPath);
+      const staging = join(dir, `.avioos.rollback.${process.pid}.${randomBytes(6).toString("hex")}`);
+      try {
+        linkSync(prevBin, staging);
+        chmodSync(staging, 0o755);
+        renameSync(staging, ctx.execPath);
+      } catch (error) {
+        rmSync(staging, { force: true });
+        throw error;
       }
     }
 
-    const fmt = readStoreFormat(p.settings.store);
-    if (fmt !== null && fmt > maxFormat) {
-      stopService(ctx.serviceCtx, p);
-      stoppedIncompatible.push(p.name);
-      continue;
-    }
-    if (wasRunning && restartRunningService(ctx.serviceCtx, p)) restarted.push(p.name);
-  }
+    const restarted: string[] = [];
+    const stoppedIncompatible: string[] = [];
+    const restoredStores: string[] = [];
 
-  return {
-    from: ctx.currentVersion,
-    to: targetVersion,
-    store: ctx.restoreStore ? "put back" : "kept",
-    restarted,
-    stoppedIncompatible,
-    restoredStores,
-  };
+    for (const p of listProfiles(ctx.profileEnv)) {
+      if (p.kind !== "local") continue;
+      const wasRunning = queryServiceStatus(ctx.serviceCtx, p).running;
+
+      if (ctx.restoreStore) {
+        const copy = findLatestStoreCopy(p.settings.store, maxFormat);
+        if (copy !== null) {
+          const copyFmt = readStoreFormat(copy.path);
+          if (copyFmt === null || copyFmt > maxFormat) {
+            throw new CliError("settings.invalid", `backup ${copy.path} format is incompatible with rollback target`, { exitCode: EXIT_FAIL });
+          }
+          const storeDirStat = lstatSync(dirname(p.settings.store));
+          if (storeDirStat.isSymbolicLink() || !storeDirStat.isDirectory()) {
+            throw new CliError("settings.invalid", `${dirname(p.settings.store)} is not a real directory`, { exitCode: EXIT_FAIL });
+          }
+          try {
+            const storeStat = lstatSync(p.settings.store);
+            if (storeStat.isSymbolicLink() || !storeStat.isFile()) {
+              throw new CliError("settings.invalid", `${p.settings.store} is not a regular file`, { exitCode: EXIT_FAIL });
+            }
+          } catch (error) {
+            if ((error as { code?: unknown }).code !== "ENOENT") throw error;
+          }
+          if (wasRunning) stopService(ctx.serviceCtx, p);
+          const tmpStore = `${p.settings.store}.restore-${process.pid}-${randomBytes(4).toString("hex")}`;
+          try {
+            const copyBytes = new Uint8Array(readFileSync(copy.path));
+            stageFileExclusive(tmpStore, copyBytes, 0o600);
+            renameSync(tmpStore, p.settings.store);
+            for (const side of [`${p.settings.store}-wal`, `${p.settings.store}-shm`]) {
+              try {
+                const s = lstatSync(side);
+                if (s.isFile() && !s.isSymbolicLink()) rmSync(side, { force: true });
+              } catch {
+                // Absent.
+              }
+            }
+            restoredStores.push(p.name);
+          } catch (error) {
+            rmSync(tmpStore, { force: true });
+            throw error;
+          }
+          if (wasRunning) {
+            startService(ctx.serviceCtx, p);
+            restarted.push(p.name);
+          }
+          continue;
+        }
+      }
+
+      const fmt = readStoreFormat(p.settings.store);
+      if (fmt !== null && fmt > maxFormat) {
+        stopService(ctx.serviceCtx, p);
+        stoppedIncompatible.push(p.name);
+        continue;
+      }
+      if (wasRunning && restartRunningService(ctx.serviceCtx, p)) restarted.push(p.name);
+    }
+
+    return {
+      from: ctx.currentVersion,
+      to: targetVersion,
+      store: ctx.restoreStore ? "put back" : "kept",
+      restarted,
+      stoppedIncompatible,
+      restoredStores,
+    };
+  });
 }

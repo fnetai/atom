@@ -217,6 +217,32 @@ export async function runOpenCommand(
   return { stdout: `${CLI_WORDS.openReady(profile.origin)}\n` };
 }
 
+/**
+ * DI15, OW5: opens a running local profile in the default browser from Finder/Spotlight launch.
+ * - When `waitMs` is provided (after starting a stopped service), waits briefly for readiness.
+ * - If setup is `"none"`, requests a welcome link and opens it via `openSecretLink`, throwing if opening fails.
+ * - Otherwise opens `profile.origin` via `openInBrowser` (throwing on failure).
+ */
+export async function openProfileForFinder(
+  profile: LocalProfile,
+  ctx: OwnerContext,
+  opts?: { waitMs?: number },
+): Promise<void> {
+  const probe = await probeLocalSetupState(profile, ctx.platform, opts);
+  if (probe?.setup === "none") {
+    const suggested = accountFullName(ctx.serviceCtx);
+    const link = await askWelcomeLink(profile, ctx.platform, suggested ? { name: suggested } : {});
+    const res = openSecretLink(ctx.serviceCtx, link.url);
+    if (!res.opened) {
+      throw new CliError("server.failed", "could not open avioos welcome link in your browser", {
+        exitCode: EXIT_FAIL,
+      });
+    }
+    return;
+  }
+  openInBrowser(ctx.serviceCtx, profile.origin);
+}
+
 async function promptPasswordTwice(io: PromptIO, prompt: string): Promise<string> {
   const first = await io.readLine(prompt, { echo: false });
   if ([...first].length < 10) {

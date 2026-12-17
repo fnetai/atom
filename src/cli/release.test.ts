@@ -9,6 +9,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { assembleMacBundle, zipMacBundle } from "../../scripts/release/build-macos-bundle";
 import { buildReleaseMetadata } from "../../scripts/release/build-release";
 import { makeReleaseKeys } from "../../scripts/release/make-keys";
 import { renderHomebrewFormula } from "../../scripts/release/render-homebrew";
@@ -18,17 +19,21 @@ import { CliError, EXIT_FAIL, EXIT_OK, EXIT_USAGE, type CliCode } from "./errors
 import { generateTestKeyPair, parseEd25519PrivateKey, type TrustRoots } from "./keys";
 import {
   compareVersions,
+  expectedAssetForTarget,
   fetchBoundedHttps,
+  isBundleTarget,
   MAX_FRESH_WINDOW_MS,
   RELEASE_TARGETS,
   sha256Hex,
   signBytes,
   signKeyRotation,
+  verifyAndExtractBundleZip,
   verifyAndUnpackArtifact,
   verifyFreshness,
   verifyRelease,
   type ReleaseTarget,
 } from "./release";
+import { buildTestMacBundleZip } from "./testing-zip";
 
 const repoRoot = realpathSync(join(dirname(import.meta.path), "../.."));
 const tmpRoot = realpathSync(mkdtempSync(join(tmpdir(), "av-rel-")));
@@ -45,10 +50,32 @@ function makeArtifactDir(label: string, payloadSeed = "avioos-binary-bytes"): {
   const gzByTarget = {} as Record<ReleaseTarget, Uint8Array>;
   for (const target of RELEASE_TARGETS) {
     const raw = new TextEncoder().encode(`#!/bin/sh\necho "${payloadSeed}-${target}"\n`);
-    const gz = Bun.gzipSync(raw);
-    writeFileSync(join(dir, `avioos-${target}.gz`), gz);
+    const asset = expectedAssetForTarget(target);
+    let archive: Uint8Array;
+    if (isBundleTarget(target)) {
+      if (process.platform === "darwin") {
+        // On macOS, assemble and ad-hoc sign a real `avioos.app` bundle so `install.sh` + `/usr/bin/codesign` runs end-to-end!
+        const binTmp = join(dir, `.raw-${target}`);
+        const appTmp = join(dir, `.app-${target}`, "avioos.app");
+        const zipOut = join(dir, asset);
+        writeFileSync(binTmp, raw, { mode: 0o755 });
+        assembleMacBundle({ binaryPath: binTmp, outAppPath: appTmp, version: "1.0.0" });
+        const cs = Bun.spawnSync(["/usr/bin/codesign", "--force", "--sign", "-", appTmp], { stdout: "pipe", stderr: "pipe" });
+        if (cs.exitCode !== 0) throw new Error(`ad-hoc codesign failed: ${cs.stderr.toString()}`);
+        zipMacBundle(appTmp, zipOut);
+        archive = new Uint8Array(readFileSync(zipOut));
+        rmSync(binTmp, { force: true });
+        rmSync(join(dir, `.app-${target}`), { recursive: true, force: true });
+      } else {
+        archive = buildTestMacBundleZip(raw, "1.0.0");
+        writeFileSync(join(dir, asset), archive);
+      }
+    } else {
+      archive = Bun.gzipSync(raw);
+      writeFileSync(join(dir, asset), archive);
+    }
     rawByTarget[target] = raw;
-    gzByTarget[target] = gz;
+    gzByTarget[target] = archive;
   }
   return { dir, rawByTarget, gzByTarget };
 }
@@ -102,15 +129,27 @@ describe("DI6 & DI7: release.json + fresh.json signing, verification, rotation, 
     expect(verified.freshness.fresh).toBe(true);
     expect(verified.freshness.notice).toBeUndefined();
 
-    // 2. Artifact SHA-256 & unpacked_size verification passes, and tampered bytes fail `release.digest` BEFORE unpacking.
-    const entry = verified.manifest.files["darwin-arm64"]!;
-    const unpacked = verifyAndUnpackArtifact(gzByTarget["darwin-arm64"], entry);
-    expect(unpacked).toEqual(rawByTarget["darwin-arm64"]);
+    // 2. Artifact SHA-256 & unpacked_size verification passes for both Linux `.gz` and macOS `.zip`,
+    // and tampered bytes fail `release.digest` BEFORE unpacking.
+    const linuxEntry = verified.manifest.files["linux-x64"]!;
+    const unpacked = verifyAndUnpackArtifact(gzByTarget["linux-x64"], linuxEntry);
+    expect(unpacked).toEqual(rawByTarget["linux-x64"]);
 
-    const tamperedGz = new Uint8Array(gzByTarget["darwin-arm64"]);
+    const tamperedGz = new Uint8Array(gzByTarget["linux-x64"]);
     tamperedGz[tamperedGz.length - 1]! ^= 0xff;
-    expectCliError(() => verifyAndUnpackArtifact(tamperedGz, entry), "release.digest");
-    expectCliError(() => verifyAndUnpackArtifact(gzByTarget["darwin-arm64"], { ...entry, unpacked_size: entry.unpacked_size + 1 }), "release.digest");
+    expectCliError(() => verifyAndUnpackArtifact(tamperedGz, linuxEntry), "release.digest");
+    expectCliError(() => verifyAndUnpackArtifact(gzByTarget["linux-x64"], { ...linuxEntry, unpacked_size: linuxEntry.unpacked_size + 1 }), "release.digest");
+
+    const macEntry = verified.manifest.files["darwin-arm64"]!;
+    expect(macEntry.asset).toBe("avioos-darwin-arm64.zip");
+    const stageZipDir = join(tmpRoot, "stage-mac-zip");
+    mkdirSync(stageZipDir, { recursive: true, mode: 0o700 });
+    const extractedApp = verifyAndExtractBundleZip(gzByTarget["darwin-arm64"], macEntry, stageZipDir);
+    expect(readFileSync(join(extractedApp, "Contents/MacOS/avioos"))).toEqual(Buffer.from(rawByTarget["darwin-arm64"]));
+    const tamperedZip = new Uint8Array(gzByTarget["darwin-arm64"]);
+    tamperedZip[tamperedZip.length - 1]! ^= 0xff;
+    expectCliError(() => verifyAndExtractBundleZip(tamperedZip, macEntry, stageZipDir), "release.digest");
+    expectCliError(() => verifyAndExtractBundleZip(gzByTarget["darwin-arm64"], { ...macEntry, unpacked_size: macEntry.unpacked_size + 1 }, stageZipDir), "release.digest");
 
     // 3. Bad signature refused (`release.unsigned`).
     const badSig = "00".repeat(64);
@@ -254,7 +293,7 @@ describe("DI6 & DI7: release.json + fresh.json signing, verification, rotation, 
     const badAssetBytes = new TextEncoder().encode(
       JSON.stringify({
         ...built.manifest,
-        files: { "darwin-arm64": { ...entry, asset: "../evil.gz" } },
+        files: { "darwin-arm64": { ...macEntry, asset: "../evil.zip" } },
       }),
     );
     expectCliError(
@@ -264,7 +303,7 @@ describe("DI6 & DI7: release.json + fresh.json signing, verification, rotation, 
     const httpUrlBytes = new TextEncoder().encode(
       JSON.stringify({
         ...built.manifest,
-        files: { "darwin-arm64": { ...entry, url: "http://evil.example/avioos-darwin-arm64.gz" } },
+        files: { "darwin-arm64": { ...macEntry, url: "http://evil.example/avioos-darwin-arm64.zip" } },
       }),
     );
     expectCliError(
@@ -739,7 +778,7 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
       fetch(req) {
         const name = new URL(req.url).pathname.replace(/^\/+/, "");
         if (name === "SHA256SUMS" && corruptSums) {
-          return new Response(`${"0".repeat(64)}  avioos-darwin-arm64.gz\n${"0".repeat(64)}  avioos-darwin-x64.gz\n${"0".repeat(64)}  avioos-linux-x64.gz\n${"0".repeat(64)}  avioos-linux-arm64.gz\n${"0".repeat(64)}  avioos-linux-x64-musl.gz\n${"0".repeat(64)}  avioos-linux-arm64-musl.gz\n`);
+          return new Response(`${"0".repeat(64)}  avioos-darwin-arm64.zip\n${"0".repeat(64)}  avioos-darwin-x64.zip\n${"0".repeat(64)}  avioos-linux-x64.gz\n${"0".repeat(64)}  avioos-linux-arm64.gz\n${"0".repeat(64)}  avioos-linux-x64-musl.gz\n${"0".repeat(64)}  avioos-linux-arm64-musl.gz\n`);
         }
         const f = join(relDir, name);
         if (!existsSync(f)) return new Response("not found", { status: 404 });
@@ -757,9 +796,37 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
         return { exitCode, stdout, stderr };
       };
       const installBin = join(tmpRoot, "clean-bin");
-      const okRun = await runAsync(["sh", scriptPath], {
+      const installAppDir = join(tmpRoot, "clean-apps");
+      // On macOS, real install.sh fails closed while APPLE_TEAM_ID="" is unconfigured (DI15).
+      let runScriptPath = scriptPath;
+      if (process.platform === "darwin") {
+        const failUnpinned = await runAsync(["sh", scriptPath], {
+          ...process.env,
+          AVIOOS_INSTALL_DIR: installBin,
+          AVIOOS_APP_DIR: installAppDir,
+          AVIOOS_DOWNLOAD_BASE: `https://127.0.0.1:${srv.port}`,
+          CURL_CA_BUNDLE: certPath,
+          PATH: "/usr/bin:/bin:/usr/sbin",
+        });
+        expect(failUnpinned.exitCode).not.toBe(0);
+        expect(failUnpinned.stderr).toContain("Team ID is not configured");
+        expect(existsSync(join(installAppDir, "avioos.app"))).toBe(false);
+
+        // Test copy exercising real `/usr/bin/codesign -R 'identifier "com.avioos.avioos"'` against ad-hoc test bundle.
+        runScriptPath = join(tmpRoot, "install-mac-test.sh");
+        const patched = scriptText
+          .replace('APPLE_TEAM_ID=""', 'APPLE_TEAM_ID="TESTTEAM01"')
+          .replace(
+            `CODESIGN_REQ='=anchor apple generic and identifier "com.avioos.avioos" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = "'"$APPLE_TEAM_ID"'"'`,
+            `CODESIGN_REQ='=identifier "com.avioos.avioos"'`,
+          );
+        writeFileSync(runScriptPath, patched, { mode: 0o755 });
+      }
+      const okRun = await runAsync(["sh", runScriptPath], {
         ...process.env,
+        HOME: join(tmpRoot, "clean-home"),
         AVIOOS_INSTALL_DIR: installBin,
+        AVIOOS_APP_DIR: installAppDir,
         AVIOOS_DOWNLOAD_BASE: `https://127.0.0.1:${srv.port}`,
         CURL_CA_BUNDLE: certPath,
         PATH: "/usr/bin:/bin:/usr/sbin",
@@ -768,15 +835,32 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
       expect(existsSync(join(installBin, "avioos"))).toBe(true);
       expect(okRun.stdout).toContain("avioos start");
       expect(okRun.stdout).toContain("export PATH=");
+      if (process.platform === "darwin") {
+        expect(existsSync(join(installAppDir, "avioos.app/Contents/MacOS/avioos"))).toBe(true);
+        expect(okRun.stdout).toContain("~/.zshrc");
+        // Re-install over existing avioos.app must NOT nest avioos.app/avioos.app!
+        const reinstallRun = await runAsync(["sh", runScriptPath], {
+          ...process.env,
+          HOME: join(tmpRoot, "clean-home"),
+          AVIOOS_INSTALL_DIR: installBin,
+          AVIOOS_APP_DIR: installAppDir,
+          AVIOOS_DOWNLOAD_BASE: `https://127.0.0.1:${srv.port}`,
+          CURL_CA_BUNDLE: certPath,
+          PATH: "/usr/bin:/bin:/usr/sbin",
+        });
+        expect(reinstallRun.exitCode).toBe(0);
+        expect(existsSync(join(installAppDir, "avioos.app/avioos.app"))).toBe(false);
+      }
       const execOut = Bun.spawnSync([join(installBin, "avioos")], { stdout: "pipe", stderr: "pipe" });
       expect(execOut.stdout.toString()).toContain("installed-ok");
 
       // Bad checksum refused without overwriting installed binary.
       corruptSums = true;
       const badBin = join(tmpRoot, "bad-sha-bin");
-      const badRun = await runAsync(["sh", scriptPath], {
+      const badRun = await runAsync(["sh", runScriptPath], {
         ...process.env,
         AVIOOS_INSTALL_DIR: badBin,
+        AVIOOS_APP_DIR: join(tmpRoot, "bad-sha-apps"),
         AVIOOS_DOWNLOAD_BASE: `https://127.0.0.1:${srv.port}`,
         CURL_CA_BUNDLE: certPath,
       });
@@ -862,12 +946,15 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
         return { exitCode, stdout, stderr };
       };
       const releaseHost = `https://127.0.0.1:${hostSrv.port}`;
+      const betaScriptPath = process.platform === "darwin" ? join(tmpRoot, "install-mac-test.sh") : scriptPath;
 
       // Auto-fallback to beta when /releases/latest redirects to /releases and stable is absent.
       const betaBin = join(tmpRoot, "beta-fallback-bin");
-      const betaRun = await runAsync(["sh", scriptPath], {
+      const betaRun = await runAsync(["sh", betaScriptPath], {
         ...process.env,
+        HOME: join(tmpRoot, "beta-home"),
         AVIOOS_INSTALL_DIR: betaBin,
+        AVIOOS_APP_DIR: join(tmpRoot, "beta-apps"),
         AVIOOS_RELEASE_HOST: releaseHost,
         CURL_CA_BUNDLE: certPath,
         PATH: "/usr/bin:/bin:/usr/sbin",
@@ -882,10 +969,12 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
 
       // Explicit AVIOOS_CHANNEL=beta works directly.
       const explicitBetaBin = join(tmpRoot, "explicit-beta-bin");
-      const explicitBetaRun = await runAsync(["sh", scriptPath], {
+      const explicitBetaRun = await runAsync(["sh", betaScriptPath], {
         ...process.env,
+        HOME: join(tmpRoot, "explicit-beta-home"),
         AVIOOS_CHANNEL: "beta",
         AVIOOS_INSTALL_DIR: explicitBetaBin,
+        AVIOOS_APP_DIR: join(tmpRoot, "explicit-beta-apps"),
         AVIOOS_RELEASE_HOST: releaseHost,
         CURL_CA_BUNDLE: certPath,
         PATH: "/usr/bin:/bin:/usr/sbin",
@@ -929,9 +1018,13 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     });
     const formula = renderHomebrewFormula(built.manifest);
     expect(formula).toContain('version "1.2.3"');
+    expect(formula).toContain("avioos-darwin-arm64.zip");
     expect(formula).toContain(built.manifest.files["darwin-arm64"]!.sha256);
     expect(formula).toContain(built.manifest.files["linux-x64"]!.sha256);
+    expect(formula).toContain('bin.install_symlink prefix/"avioos.app/Contents/MacOS/avioos" => "avioos"');
     expect(formula).toContain('bin.install binary => "avioos"');
+    expect(formula).toContain("def post_install");
+    expect(formula).toContain("lsregister");
     expect(formula).toContain("avioos start");
     expect(formula).not.toContain("service do"); // DI11: never starts a service automatically.
     // Reject Ruby string injection in manifest URLs.
@@ -999,7 +1092,9 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     expect(devWf).not.toContain("AVIOOS_FRESHNESS_SIGNING_KEY");
     expect(devWf).not.toContain("APPLE_DEVELOPER_ID");
     expect(devWf).toContain("actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8");
-    expect(devWf).toContain("subject-path: release-out/avioos-*.gz");
+    expect(devWf).toContain("release-out/avioos-*.gz");
+    expect(devWf).toContain("release-out/avioos-*.zip");
+    expect(devWf).toContain("build-macos-bundle.ts");
 
     const devParsed = Bun.YAML.parse(devWf) as {
       permissions?: Record<string, string>;
@@ -1032,13 +1127,18 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     expect(relWf).toContain("environment: release");
     expect(relWf).toContain("--splitting --minify-whitespace --minify-syntax --public-path /");
     expect(relWf).toContain("apk add --no-cache libgcc libstdc++");
-    expect(relWf).toContain("com.avioos.avioos");
+    expect(relWf).toContain("com\\.avioos\\.avioos");
     expect(relWf).toContain("scripts/release/entitlements.plist");
     expect(relWf).toContain('NOTARY_STATUS}" != "Accepted"');
     expect(relWf).toContain("--latest=false");
     expect(relWf).toContain("cosign sign");
+    expect(relWf).toContain("xcrun stapler staple");
+    expect(relWf).toContain("xcrun stapler validate");
+    expect(relWf).toContain("spctl --assess --type execute");
+    expect(relWf).toContain("ditto -c -k --keepParent --norsrc --noextattr");
     expect(relWf).toContain("actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8");
-    expect(relWf).toContain("subject-path: release-out/avioos-*.gz");
+    expect(relWf).toContain("release-out/avioos-*.zip");
+    expect(relWf).toContain("release-out/avioos-*.gz");
 
     const relParsed = Bun.YAML.parse(relWf) as {
       permissions?: Record<string, string>;

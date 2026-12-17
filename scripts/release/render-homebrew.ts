@@ -67,11 +67,29 @@ class Avioos < Formula
   end
 
   def install
-    # Homebrew's UnpackStrategy::Gzip automatically gunzips avioos-<target>.gz into avioos-<target>.
-    binary = Dir["avioos-*"].reject { |f| f.end_with?(".gz") }.first
-    odie "expected unpacked avioos binary" unless binary
-    chmod 0755, binary
-    bin.install binary => "avioos"
+    if OS.mac?
+      # DI15: Homebrew's UnpackStrategy::Zip strips the single top-level avioos.app/ folder;
+      # reconstruct prefix/avioos.app and symlink the binary without relocating/re-signing it.
+      if File.directory?("avioos.app")
+        prefix.install "avioos.app"
+      else
+        (prefix/"avioos.app").install Dir["*"]
+      end
+      bin.install_symlink prefix/"avioos.app/Contents/MacOS/avioos" => "avioos"
+    else
+      # Homebrew's UnpackStrategy::Gzip automatically gunzips avioos-<target>.gz into avioos-<target>.
+      binary = Dir["avioos-*"].reject { |f| f.end_with?(".gz") }.first
+      odie "expected unpacked avioos binary" unless binary
+      chmod 0755, binary
+      bin.install binary => "avioos"
+    end
+  end
+
+  def post_install
+    if OS.mac?
+      lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+      quiet_system lsregister, "-f", "#{opt_prefix}/avioos.app" if File.executable?(lsregister)
+    end
   end
 
   def caveats

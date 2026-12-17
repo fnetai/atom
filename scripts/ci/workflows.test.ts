@@ -265,6 +265,13 @@ describe("RT12: GitHub Actions workflow invariants", () => {
       expect(needsList(job.needs)).toContain("meta");
     }
 
+    // `sign-macos` restores umask 022 for bundle/signature/staple permissions and counts `<key>` occurrences on single-line XML.
+    const signMacRuns = allStepRuns(jobs["sign-macos"]);
+    expect(signMacRuns).toContain("umask 022");
+    expect(signMacRuns).toContain("grep -o '<key>'");
+    expect(signMacRuns).toContain("xcrun stapler staple");
+    expect(signMacRuns).toContain("/usr/sbin/spctl --assess");
+
     // `publish` extracts notes via train.ts, guards tag commit against GITHUB_SHA, and passes --notes-file + --target.
     const publishRuns = allStepRuns(jobs.publish);
     expect(publishRuns).toContain("bun scripts/release/train.ts");

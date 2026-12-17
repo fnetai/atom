@@ -13,6 +13,15 @@ import type { ReleaseChannel } from "./version";
 export const ED25519_KEY_HEX_RE = /^[0-9a-f]{64}$/;
 /** 64-byte raw Ed25519 signature encoded as 128 lowercase hex characters. */
 export const ED25519_SIG_HEX_RE = /^[0-9a-f]{128}$/;
+/** DI15: Apple Developer ID Team ID (10 uppercase alphanumeric characters). */
+export const APPLE_TEAM_ID_RE = /^[A-Z0-9]{10}$/;
+
+/**
+ * DI15: pinned Apple Developer ID Team ID (`subject.OU`) enforced by `/usr/bin/codesign -R`
+ * for `stable` and `beta` macOS `avioos.app` bundles. Empty until configured by the maintainer
+ * per `.justai/expert/how/set-up-releases.md` Step 5 (unconfigured `stable`/`beta` verification fails closed).
+ */
+export const BUILTIN_APPLE_TEAM_ID = "";
 
 // RFC 8410 ASN.1 DER prefixes for raw 32-byte Ed25519 public and private (seed) keys.
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");

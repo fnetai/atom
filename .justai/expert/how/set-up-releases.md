@@ -10,7 +10,7 @@ tags:
 summary: |
   Maintainer-only checklist for setting up avioos release signing keys, GitHub environments and
   secrets, Apple Developer ID code signing, notarization, and stapling, built-in public keys and
-  Team ID, workflow enablement variables (DI6, DI7, DI11, DI12; DI15 designed), and cutting beta
+  Team ID, workflow enablement variables (DI6, DI7, DI11, DI12, DI15), and cutting beta
   and stable releases on the release trains (RT7 to RT10). Every step here is the repository
   owner's own manual work — never run by CI or an automated agent.
 
@@ -200,12 +200,13 @@ All six Apple secrets live in the `release` environment **only** (never in `dev-
 
 ---
 
-## 5. Commit the five public keys in a PR
+## 5. Commit the five public keys and Apple Team ID in a PR
 
 Open a pull request updating:
 
-1. `src/cli/keys.ts`: paste the five `BUILTIN_*_PUBLIC_KEY` constants printed in Step 1 (keep each `BUILTIN_*_KEY_GENERATION = 0`), and once DI15 is built also set `BUILTIN_APPLE_TEAM_ID` (and the matching Team ID in `install.sh`) from Step 4a.
+1. `src/cli/keys.ts`: paste the five `BUILTIN_*_PUBLIC_KEY` constants printed in Step 1 (keep each `BUILTIN_*_KEY_GENERATION = 0`), and set `BUILTIN_APPLE_TEAM_ID` (and the matching `APPLE_TEAM_ID` in `install.sh`) from Step 4a (DI15). While `BUILTIN_APPLE_TEAM_ID` and `APPLE_TEAM_ID` remain empty (`""`), `stable`/`beta` bundle signature verification and `install.sh` intentionally fail closed.
 2. `README.md`: publish the `BUILTIN_RELEASE_PUBLIC_KEY` under **Release verification keys & checksums (DI11)**.
+3. *(Optional, DI15 macOS icon packaging)* `packaging/macos/avioos.icns` is already checked in for macOS 15+. To also ship macOS 26 Light/Dark/Clear/Tinted Icon Composer layers, check in `packaging/macos/avioos.icon` and its compiled `packaging/macos/Assets.car`; `scripts/release/build-macos-bundle.ts` automatically bundles `Assets.car` and emits `CFBundleIconName` (`avioos`) in `Info.plist` when present.
 
 Queue that PR with `gh pr merge --auto --squash` and wait for it to land on `main` **before** enabling the workflows in Step 6.
 
@@ -259,7 +260,7 @@ Nightly `dev` builds run automatically from `test.yml` once a night (or via `wor
 
 ## Related
 
-- `../contract/the-distribution.md`: rules DI6, DI7, DI11, DI12, DI15 (designed)
+- `../contract/the-distribution.md`: rules DI6, DI7, DI11, DI12, DI15
 - `../contract/the-release-trains.md`: rules RT7 to RT10 (nightly dev, beta/stable trains, changelog notes)
 - `scripts/release/make-keys.ts`, `scripts/release/dev-due.ts`, `scripts/release/train.ts`
 - `.github/workflows/test.yml`, `.github/workflows/release.yml`, `.github/workflows/dev-release.yml`, `.github/workflows/refresh-freshness.yml`

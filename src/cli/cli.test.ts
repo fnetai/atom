@@ -380,9 +380,9 @@ describe("DI5: launchd & systemd service units, daily log rotation, open, and se
     const mac = freshHome("di5-mac");
     let macRunning = false;
     const macMock = mockRunner((cmd, args) => {
-      if (cmd === "launchctl" && args[0] === "kickstart") macRunning = true;
-      if (cmd === "launchctl" && args[0] === "bootout") macRunning = false;
-      if (cmd === "launchctl" && args[0] === "print") {
+      if (cmd === "/bin/launchctl" && args[0] === "kickstart") macRunning = true;
+      if (cmd === "/bin/launchctl" && args[0] === "bootout") macRunning = false;
+      if (cmd === "/bin/launchctl" && args[0] === "print") {
         return macRunning ? { exitCode: 0, stdout: "state = running\npid = 42424\n" } : { exitCode: 113, stderr: "not found" };
       }
       return { exitCode: 0 };
@@ -411,6 +411,8 @@ describe("DI5: launchd & systemd service units, daily log rotation, open, and se
     expect(existsSync(plistFile)).toBe(true);
     const plistXml = readFileSync(plistFile, "utf8");
     expect(plistXml).toContain("<string>com.avioos.default</string>");
+    expect(plistXml).toContain("<key>AssociatedBundleIdentifiers</key>");
+    expect(plistXml).toContain("<string>com.avioos.avioos</string>");
     expect(plistXml).toContain("<string>/Users/example/.local/bin/avioos</string>");
     expect(plistXml).toContain("<string>serve</string>");
     expect(plistXml).toContain("<key>AVIOOS_SETTINGS</key>");
@@ -418,7 +420,7 @@ describe("DI5: launchd & systemd service units, daily log rotation, open, and se
     expect(plistXml).toContain("<key>KeepAlive</key>");
     expect(plistXml).not.toContain("AVIOOS_KEY");
     expect(plistXml).not.toContain("AVIOOS_PORT");
-    expect(macMock.calls.some(c => c.cmd === "launchctl" && c.args[0] === "bootstrap" && c.args[1] === "gui/501")).toBe(true);
+    expect(macMock.calls.some(c => c.cmd === "/bin/launchctl" && c.args[0] === "bootstrap" && c.args[1] === "gui/501")).toBe(true);
 
     // Status running -> exit 0 with pid.
     const statusUp = await dispatch(["status", "--json"], macCtx);
@@ -448,7 +450,7 @@ describe("DI5: launchd & systemd service units, daily log rotation, open, and se
 
     const opened = await dispatch(["open"], macCtx);
     expect(opened.exitCode).toBe(EXIT_OK);
-    const openCall = macMock.calls.find(c => c.cmd === "open")!;
+    const openCall = macMock.calls.find(c => c.cmd === "/usr/bin/open")!;
     expect(openCall.args).toEqual(["http://localhost:4280/"]);
     expect(openCall.args.join(" ")).not.toContain("SETUP-CODE-9999");
 

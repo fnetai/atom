@@ -12,7 +12,8 @@ import { dirname, join } from "node:path";
 import { buildReleaseMetadata } from "../../scripts/release/build-release";
 import { generateTestKeyPair, type TrustRoots } from "../cli/keys";
 import { updateCachePath } from "../cli/paths";
-import { RELEASE_EXPIRED_MESSAGE, RELEASE_TARGETS } from "../cli/release";
+import { expectedAssetForTarget, isBundleTarget, RELEASE_EXPIRED_MESSAGE, RELEASE_TARGETS } from "../cli/release";
+import { buildTestMacBundleZip } from "../cli/testing-zip";
 import { checkForUpdate, writeFeedUrl, writeUpdatesEnabled } from "../cli/updates";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
@@ -28,7 +29,12 @@ function makeFeed(label: string, version: string, rk: { privateHex: string }, fk
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   for (const target of RELEASE_TARGETS) {
     const raw = new TextEncoder().encode(`#!/bin/sh\necho "avioos-${version}-${target}"\n`);
-    writeFileSync(join(dir, `avioos-${target}.gz`), Bun.gzipSync(raw));
+    const asset = expectedAssetForTarget(target);
+    if (isBundleTarget(target)) {
+      writeFileSync(join(dir, asset), buildTestMacBundleZip(raw, version));
+    } else {
+      writeFileSync(join(dir, asset), Bun.gzipSync(raw));
+    }
   }
   const built = buildReleaseMetadata({
     dir,
@@ -332,31 +338,37 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
       await atom.stop();
     }
 
-    // 6. Deployment refusals on POST /api/v1/system/update: remote (`409 update.remote`), Homebrew (`409 update.homebrew`), container (`409 update.managed`).
+    // 6. Deployment refusals on POST /api/v1/system/update: remote (`409 update.remote`), Homebrew (`409 update.homebrew`), container (`409 update.managed`), unbundled macOS binary (`409 update.reinstall`, checked pre-proof!).
     for (const scenario of [
       {
         name: "remote",
         envVars: { AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_HOSTS: "remote.example.com", AVIOOS_UPDATES: "no" },
-        opts: { isHomebrew: false, isManaged: false },
+        opts: { platform: "linux" as const, isHomebrew: false, isManaged: false },
         expected: "update.remote",
       },
       {
         name: "homebrew",
         envVars: { AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_UPDATES: "no" },
-        opts: { isHomebrew: true, isManaged: false },
+        opts: { platform: "linux" as const, isHomebrew: true, isManaged: false },
         expected: "update.homebrew",
       },
       {
         name: "managed",
         envVars: { AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_UPDATES: "no" },
-        opts: { isHomebrew: false, isManaged: true },
+        opts: { platform: "linux" as const, isHomebrew: false, isManaged: true },
         expected: "update.managed",
+      },
+      {
+        name: "reinstall",
+        envVars: { AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_UPDATES: "no" },
+        opts: { platform: "darwin" as const, isHomebrew: false, isManaged: false },
+        expected: "update.reinstall",
       },
     ]) {
       const sLogs: string[] = [];
       const a = await start(readSettings(scenario.envVars), { info: m => sLogs.push(m), error: m => sLogs.push(m) }, {
         terminal: true,
-        updates: { env, platform: "linux", execPath, ...scenario.opts },
+        updates: { env, execPath, ...scenario.opts },
       });
       try {
         // AVIOOS_UPDATES=no holds ZERO update timer (DI9, DI14).

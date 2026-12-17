@@ -2,10 +2,11 @@
 // Pure async `dispatch(argv, ctx)` returns `{ exitCode, stdout, stderr }` so every command,
 // exit code (0/1/2/3), `--json` shape, and failure output is directly testable in unit tests.
 
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
 import { userInfo } from "node:os";
 import { resolve } from "node:path";
 import type { Atom, Found, Page } from "../../contract/model";
+import { MACOS_OSASCRIPT, resolveMacBundle } from "./bundle";
 import type { KeychainStore } from "../server/keychain";
 import { readDailyLogs } from "../server/logs";
 import { clientFor, probeProfileHealth, seg, throwApiError, type ProfileClient } from "./client";
@@ -34,6 +35,7 @@ import { readVaultSecretValue, systemPromptIO, type PromptIO } from "./prompt";
 import { validateChannelSwitch, type ReleaseTarget } from "./release";
 import {
   defaultCommandRunner,
+  isDesktopEnvironment,
   queryServiceStatus,
   startService,
   stopService,
@@ -42,6 +44,7 @@ import {
 } from "./service";
 import {
   finishStartOutput,
+  openProfileForFinder,
   runApprovalFlow,
   runOpenCommand,
   runRecoverCommand,
@@ -53,6 +56,7 @@ import { FORMAT } from "../kernel/store";
 import { findLatestStoreCopy, performRollback, performUpdate, precheckRollback, probePreviousFormat } from "./update";
 import { readFeedUrl, readUpdatesEnabled, writeFeedUrl, writeUpdatesEnabled } from "./updates";
 import { versionInfo, type ReleaseChannel, type VersionInfo } from "./version";
+import { CLI_WORDS } from "./words";
 
 export interface DispatchContext {
   env?: EnvMap;
@@ -80,12 +84,14 @@ export interface DispatchContext {
   isManaged?: boolean;
   probeVersion?: (binPath: string) => string;
   previousMaxFormat?: number;
-  /** Optional overrides for OW5–OW15 CLI tests. */
+  /** Optional overrides for OW5–OW15 & DI15 CLI tests. */
+  stdinIsTTY?: boolean;
   stdoutIsTTY?: boolean;
   stderrIsTTY?: boolean;
   pollIntervalMs?: number;
   onNotice?: (line: string) => void;
   hostname?: string;
+  appleTeamId?: string;
 }
 
 export interface DispatchResult {
@@ -216,7 +222,7 @@ Commands:
   updates [on|off]             Show or toggle daily update checks for this installation
   feed [<url>|default]         Show or set the HTTPS release feed URL
   update                       Download, verify, and apply the latest release
-  rollback [--store]           Roll back to avioos.previous (with --store to restore pre-upgrade copies)
+  rollback [--store]           Roll back to the previous version (with --store to restore pre-upgrade copies)
   uninstall [--remove-data]    Remove services and program (--remove-data removes folders and keys)
   --version                    Show version, channel, and commit
 `;
@@ -296,7 +302,170 @@ async function resolveAtomArg(client: ProfileClient, arg: string): Promise<Atom>
   throwApiError(direct);
 }
 
-/** Main testable CLI entry point (DI1, DI3, DI4, DI5, DI8). */
+const FINDER_PSN_RE = /^-psn_\d+_\d+$/;
+
+function escapeAppleScriptLiteral(text: string): string {
+  return text.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n");
+}
+
+// DI15: 100% static constant AppleScript literals (zero runtime interpolation; icon path passed via
+// explicit child environment variable `AVIOOS_ICON_PATH` when present).
+const FINDER_STOPPED_SCRIPT_WITH_ICON =
+  `activate\ndisplay dialog "${escapeAppleScriptLiteral(CLI_WORDS.finderStoppedBody)}" ` +
+  `with title "${escapeAppleScriptLiteral(CLI_WORDS.finderDialogTitle)}" ` +
+  `with icon POSIX file (system attribute "AVIOOS_ICON_PATH") ` +
+  `buttons {"${escapeAppleScriptLiteral(CLI_WORDS.finderButtonCancel)}", "${escapeAppleScriptLiteral(CLI_WORDS.finderButtonStart)}"} ` +
+  `default button "${escapeAppleScriptLiteral(CLI_WORDS.finderButtonStart)}" ` +
+  `cancel button "${escapeAppleScriptLiteral(CLI_WORDS.finderButtonCancel)}" giving up after 60\n`;
+
+const FINDER_STOPPED_SCRIPT_NO_ICON =
+  `activate\ndisplay dialog "${escapeAppleScriptLiteral(CLI_WORDS.finderStoppedBody)}" ` +
+  `with title "${escapeAppleScriptLiteral(CLI_WORDS.finderDialogTitle)}" ` +
+  `buttons {"${escapeAppleScriptLiteral(CLI_WORDS.finderButtonCancel)}", "${escapeAppleScriptLiteral(CLI_WORDS.finderButtonStart)}"} ` +
+  `default button "${escapeAppleScriptLiteral(CLI_WORDS.finderButtonStart)}" ` +
+  `cancel button "${escapeAppleScriptLiteral(CLI_WORDS.finderButtonCancel)}" giving up after 60\n`;
+
+const FINDER_START_FAILED_SCRIPT_WITH_ICON =
+  `activate\ndisplay dialog "${escapeAppleScriptLiteral(CLI_WORDS.finderStartFailedBody)}" ` +
+  `with title "${escapeAppleScriptLiteral(CLI_WORDS.finderDialogTitle)}" ` +
+  `with icon POSIX file (system attribute "AVIOOS_ICON_PATH") ` +
+  `buttons {"OK"} default button "OK" giving up after 60\n`;
+
+const FINDER_START_FAILED_SCRIPT_NO_ICON =
+  `activate\ndisplay dialog "${escapeAppleScriptLiteral(CLI_WORDS.finderStartFailedBody)}" ` +
+  `with title "${escapeAppleScriptLiteral(CLI_WORDS.finderDialogTitle)}" ` +
+  `buttons {"OK"} default button "OK" giving up after 60\n`;
+
+const FINDER_OPEN_FAILED_SCRIPT_WITH_ICON =
+  `activate\ndisplay dialog "${escapeAppleScriptLiteral(CLI_WORDS.finderOpenFailedBody)}" ` +
+  `with title "${escapeAppleScriptLiteral(CLI_WORDS.finderDialogTitle)}" ` +
+  `with icon POSIX file (system attribute "AVIOOS_ICON_PATH") ` +
+  `buttons {"OK"} default button "OK" giving up after 60\n`;
+
+const FINDER_OPEN_FAILED_SCRIPT_NO_ICON =
+  `activate\ndisplay dialog "${escapeAppleScriptLiteral(CLI_WORDS.finderOpenFailedBody)}" ` +
+  `with title "${escapeAppleScriptLiteral(CLI_WORDS.finderDialogTitle)}" ` +
+  `buttons {"OK"} default button "OK" giving up after 60\n`;
+
+function bundleIconIfPresent(execPath: string): string | null {
+  const layout = resolveMacBundle(execPath);
+  if (layout === null) return null;
+  try {
+    const st = lstatSync(layout.iconPath);
+    return st.isFile() && !st.isSymbolicLink() ? layout.iconPath : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * DI15: strictly gated LaunchServices (Finder/Spotlight) detection.
+ * True ONLY on macOS when `XPC_SERVICE_NAME` starts with `application.com.avioos.avioos.`,
+ * neither stdin nor stdout is a TTY, a desktop session is active, and `argv` is empty or a
+ * single legacy `-psn_<digits>_<digits>` argument.
+ */
+function isFinderLaunch(
+  argv: readonly string[],
+  env: EnvMap,
+  platform: NodeJS.Platform,
+  stdinIsTTY: boolean,
+  stdoutIsTTY: boolean,
+): boolean {
+  if (platform !== "darwin") return false;
+  if (stdinIsTTY || stdoutIsTTY) return false;
+  if (!isDesktopEnvironment(env, platform)) return false;
+  if (typeof env.XPC_SERVICE_NAME !== "string" || !env.XPC_SERVICE_NAME.startsWith("application.com.avioos.avioos.")) {
+    return false;
+  }
+  return argv.length === 0 || (argv.length === 1 && FINDER_PSN_RE.test(argv[0]!));
+}
+
+async function runFinderLaunch(
+  profileEnv: ProfileEnv,
+  serviceCtx: ServiceContext,
+  ownerCtx: OwnerContext,
+): Promise<DispatchResult> {
+  // DI15: ignore `AVIOOS_PROFILE` completely and never auto-create `default` while stopped.
+  const cleanEnv: EnvMap = { ...profileEnv.env, AVIOOS_PROFILE: undefined };
+  const finderProfileEnv: ProfileEnv = { ...profileEnv, env: cleanEnv };
+  const iconPath = bundleIconIfPresent(serviceCtx.execPath);
+  const dialogEnv = iconPath !== null ? { AVIOOS_ICON_PATH: iconPath } : undefined;
+
+  let existingDefault: LocalProfile | null = null;
+  try {
+    const loaded = loadProfile(finderProfileEnv, DEFAULT_PROFILE);
+    if (loaded.kind === "local") existingDefault = loaded;
+  } catch {
+    existingDefault = null;
+  }
+
+  if (existingDefault !== null) {
+    const svc = queryServiceStatus(serviceCtx, existingDefault);
+    const healthy = svc.running || (await probeProfileHealth(existingDefault));
+    if (healthy) {
+      try {
+        await openProfileForFinder(existingDefault, ownerCtx);
+        return ok("");
+      } catch {
+        serviceCtx.runner(
+          MACOS_OSASCRIPT,
+          [],
+          iconPath !== null ? FINDER_OPEN_FAILED_SCRIPT_WITH_ICON : FINDER_OPEN_FAILED_SCRIPT_NO_ICON,
+          dialogEnv,
+        );
+        return { exitCode: EXIT_FAIL, stdout: "", stderr: "" };
+      }
+    }
+  }
+
+  // `default` is absent or stopped: ask explicit consent before creating or starting anything.
+  const dialog = serviceCtx.runner(
+    MACOS_OSASCRIPT,
+    [],
+    iconPath !== null ? FINDER_STOPPED_SCRIPT_WITH_ICON : FINDER_STOPPED_SCRIPT_NO_ICON,
+    dialogEnv,
+  );
+  const confirmed =
+    dialog.exitCode === 0 &&
+    dialog.stdout.includes(`button returned:${CLI_WORDS.finderButtonStart}`) &&
+    !dialog.stdout.includes("gave up:true");
+  if (!confirmed) {
+    return ok("");
+  }
+
+  let profile: LocalProfile;
+  try {
+    profile = requireLocal(
+      await resolveProfile(finderProfileEnv, DEFAULT_PROFILE, { createDefault: true }),
+      "start",
+    );
+    startService(serviceCtx, profile);
+  } catch {
+    serviceCtx.runner(
+      MACOS_OSASCRIPT,
+      [],
+      iconPath !== null ? FINDER_START_FAILED_SCRIPT_WITH_ICON : FINDER_START_FAILED_SCRIPT_NO_ICON,
+      dialogEnv,
+    );
+    return { exitCode: EXIT_FAIL, stdout: "", stderr: "" };
+  }
+
+  try {
+    const waitMs = ownerCtx.serviceCtx.runner === defaultCommandRunner ? 3_000 : 0;
+    await openProfileForFinder(profile, ownerCtx, { waitMs });
+    return ok("");
+  } catch {
+    serviceCtx.runner(
+      MACOS_OSASCRIPT,
+      [],
+      iconPath !== null ? FINDER_OPEN_FAILED_SCRIPT_WITH_ICON : FINDER_OPEN_FAILED_SCRIPT_NO_ICON,
+      dialogEnv,
+    );
+    return { exitCode: EXIT_FAIL, stdout: "", stderr: "" };
+  }
+}
+
+/** Main testable CLI entry point (DI1, DI3, DI4, DI5, DI8, DI15). */
 export async function dispatch(argv: readonly string[], ctx: DispatchContext = {}): Promise<DispatchResult> {
   const env: EnvMap = ctx.env ?? process.env;
   const platform: NodeJS.Platform = ctx.platform ?? process.platform;
@@ -313,6 +482,8 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
     }
   })();
   const execPath = ctx.execPath ?? process.execPath;
+  const stdinIsTTY = ctx.stdinIsTTY ?? Boolean(process.stdin.isTTY);
+  const stdoutIsTTY = ctx.stdoutIsTTY ?? Boolean(process.stdout.isTTY);
 
   const profileEnv: ProfileEnv = { env, platform, channel, keychain: ctx.keychain, isPortFree: ctx.isPortFree };
   const serviceCtx: ServiceContext = { env, platform, execPath, uid, user, runner };
@@ -321,12 +492,17 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
     platform,
     serviceCtx,
     io,
-    stdoutIsTTY: ctx.stdoutIsTTY ?? Boolean(process.stdout.isTTY),
+    stdoutIsTTY,
     stderrIsTTY: ctx.stderrIsTTY ?? Boolean(process.stderr.isTTY),
     pollIntervalMs: ctx.pollIntervalMs,
     onNotice: ctx.onNotice,
     hostname: ctx.hostname,
   };
+
+  // DI15: handle macOS Finder/Spotlight LaunchServices launch before CLI argument parsing.
+  if (isFinderLaunch(argv, env, platform, stdinIsTTY, stdoutIsTTY)) {
+    return await runFinderLaunch(profileEnv, serviceCtx, ownerCtx);
+  }
 
   // Internal store-format probe used by `avioos rollback` to query `avioos.previous`.
   if (argv.length === 1 && argv[0] === "--store-format") {
@@ -863,6 +1039,7 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         fetchBytes: ctx.fetchBytes,
         isHomebrew: ctx.isHomebrew,
         isManaged: ctx.isManaged,
+        appleTeamId: ctx.appleTeamId,
       });
       const out = {
         updated: outcome.updated,
@@ -880,8 +1057,17 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
     if (cmd === "rollback") {
       if (rest.length > 0) throw new CliError("input.invalid", "usage: avioos rollback [--store]", { exitCode: EXIT_USAGE });
       const restoreStore = flags.get("store") === true;
-      // Validate Homebrew, managed, and `avioos.previous` BEFORE prompting for confirmation.
-      const prevPath = precheckRollback({ env, execPath, isHomebrew: ctx.isHomebrew, isManaged: ctx.isManaged });
+      // Validate Homebrew, managed, unbundled macOS, and previous version/signature BEFORE prompting for confirmation.
+      const prevPath = precheckRollback({
+        env,
+        platform,
+        execPath,
+        binaryChannel: ver.channel,
+        serviceCtx,
+        isHomebrew: ctx.isHomebrew,
+        isManaged: ctx.isManaged,
+        appleTeamId: ctx.appleTeamId,
+      });
       const prevMaxFmt = ctx.previousMaxFormat ?? probePreviousFormat(prevPath, serviceCtx.runner);
       if (restoreStore) {
         if (json) {
@@ -913,6 +1099,7 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         platform,
         execPath,
         currentVersion: ver.version,
+        binaryChannel: ver.channel,
         serviceCtx,
         profileEnv,
         restoreStore,
@@ -920,6 +1107,7 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         previousMaxFormat: prevMaxFmt,
         isHomebrew: ctx.isHomebrew,
         isManaged: ctx.isManaged,
+        appleTeamId: ctx.appleTeamId,
       });
       const out = { from: outcome.from, to: outcome.to, store: outcome.store };
       if (json) return jsonOut(out);
@@ -958,7 +1146,11 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
       const out = { removed: outcome.removed, kept: outcome.kept };
       if (json) return jsonOut(out);
       const hbNote = outcome.homebrew ? "\nProgram was installed via Homebrew; remove it with: brew uninstall avioos" : "";
-      const keptNote = outcome.kept.length > 0 ? `\nKept:\n${outcome.kept.map(k => `  ${k}`).join("\n")}` : "";
+      const dataKept = outcome.homebrewProgram
+        ? outcome.kept.filter(k => k !== outcome.homebrewProgram)
+        : outcome.kept;
+      const keptLabel = !removeData ? "Profile data and keys were kept:" : "Kept:";
+      const keptNote = dataKept.length > 0 ? `\n${keptLabel}\n${dataKept.map(k => `  ${k}`).join("\n")}` : "";
       return ok(`Uninstalled avioos.${hbNote}${keptNote}\n`);
     }
 

@@ -14,7 +14,7 @@ import type { EnvMap } from "../cli/paths";
 import { listProfiles, type ProfileEnv } from "../cli/profiles";
 import type { ReleaseTarget } from "../cli/release";
 import { defaultCommandRunner, type CommandRunner, type ServiceContext } from "../cli/service";
-import { isHomebrewPath, isManagedInstall, performUpdate, restartRunningService } from "../cli/update";
+import { isHomebrewPath, isManagedInstall, isUnbundledMacBinary, performUpdate, restartRunningService } from "../cli/update";
 import {
   checkForUpdate,
   readInstallChannel,
@@ -54,6 +54,8 @@ export interface UpdatesOptions {
   scheduleMs?: number;
   /** Override async restart callback in tests. */
   onRestart?: () => void;
+  /** Override pinned Apple Developer ID Team ID in tests (DI15). */
+  appleTeamId?: string;
 }
 
 export interface UpdatesController {
@@ -227,12 +229,13 @@ export function updateRoutes(at: UpdateRoutesAt): Routes {
           throw new AtomError("permission.denied", "system.edit");
         }
 
-        // DI10: check deployment guards before consuming A27 proof (e.g. single-use TOTP code).
+        // DI10, DI15: check deployment guards before consuming A27 proof (e.g. single-use TOTP code).
         const homebrew = opts.isHomebrew ?? isHomebrewPath(execPath, env);
         if (homebrew) throw new AtomError("update.homebrew");
         const managed = opts.isManaged ?? (isManagedInstall(env) || (!at.settings.keyInEnvironment && !at.settings.updates));
         if (managed) throw new AtomError("update.managed");
         if (!isLocalOnlySettings(at.settings)) throw new AtomError("update.remote");
+        if (isUnbundledMacBinary(platform, execPath)) throw new AtomError("update.reinstall");
 
         const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
         onlyKeys(body, PROOF_KEYS);
@@ -273,6 +276,7 @@ export function updateRoutes(at: UpdateRoutesAt): Routes {
             isHomebrew: false,
             isManaged: false,
             deferRestart: true,
+            appleTeamId: opts.appleTeamId,
           });
 
           if (outcome.updated) {

@@ -62,4 +62,15 @@ export const CLI_WORDS = {
   keyCreated: (name: string) => `Here is the key for "${name}". It's shown only once:`,
   keyListEmpty: "You have no keys.",
   keyRevoked: (id: string) => `Removed key ${id}.`,
+
+  // DI15, OW15: macOS Finder/Spotlight launch dialogs (passed as static AppleScript literals on stdin)
+  finderDialogTitle: "avioos",
+  finderStoppedBody:
+    'avioos isn\'t running.\n\nStart avioos to run it in the background on this Mac and open it in your browser. You can stop it anytime by running "avioos stop" in Terminal.',
+  finderButtonCancel: "Not Now",
+  finderButtonStart: "Start avioos",
+  finderStartFailedBody:
+    'avioos couldn\'t start.\n\nOpen Terminal and run "avioos start" to see what went wrong.',
+  finderOpenFailedBody:
+    'avioos couldn\'t open in your browser.\n\nOpen Terminal and run "avioos open" to see what went wrong.',
 } as const;

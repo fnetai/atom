@@ -1,4 +1,4 @@
-# Template Homebrew formula for `brew install fnetai/tap/avioos` (DI11).
+# Template Homebrew formula for `brew install fnetai/tap/avioos` (DI11, DI15).
 # Regenerated automatically per stable release by `scripts/release/render-homebrew.ts`
 # from the signed `release.json` manifest.
 class Avioos < Formula
@@ -9,11 +9,11 @@ class Avioos < Formula
 
   on_macos do
     on_arm do
-      url "https://github.com/fnetai/atom/releases/download/v0.0.0-unreleased/avioos-darwin-arm64.gz"
+      url "https://github.com/fnetai/atom/releases/download/v0.0.0-unreleased/avioos-darwin-arm64.zip"
       sha256 "0000000000000000000000000000000000000000000000000000000000000000"
     end
     on_intel do
-      url "https://github.com/fnetai/atom/releases/download/v0.0.0-unreleased/avioos-darwin-x64.gz"
+      url "https://github.com/fnetai/atom/releases/download/v0.0.0-unreleased/avioos-darwin-x64.zip"
       sha256 "0000000000000000000000000000000000000000000000000000000000000000"
     end
   end
@@ -30,11 +30,29 @@ class Avioos < Formula
   end
 
   def install
-    # Homebrew's UnpackStrategy::Gzip automatically gunzips avioos-<target>.gz into avioos-<target>.
-    binary = Dir["avioos-*"].reject { |f| f.end_with?(".gz") }.first
-    odie "expected unpacked avioos binary" unless binary
-    chmod 0755, binary
-    bin.install binary => "avioos"
+    if OS.mac?
+      # DI15: Homebrew's UnpackStrategy::Zip strips the single top-level `avioos.app/` folder;
+      # reconstruct `prefix/avioos.app` and symlink the binary without relocating/re-signing it.
+      if File.directory?("avioos.app")
+        prefix.install "avioos.app"
+      else
+        (prefix/"avioos.app").install Dir["*"]
+      end
+      bin.install_symlink prefix/"avioos.app/Contents/MacOS/avioos" => "avioos"
+    else
+      # Homebrew's UnpackStrategy::Gzip automatically gunzips avioos-<target>.gz into avioos-<target>.
+      binary = Dir["avioos-*"].reject { |f| f.end_with?(".gz") }.first
+      odie "expected unpacked avioos binary" unless binary
+      chmod 0755, binary
+      bin.install binary => "avioos"
+    end
+  end
+
+  def post_install
+    if OS.mac?
+      lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+      quiet_system lsregister, "-f", "#{opt_prefix}/avioos.app" if File.executable?(lsregister)
+    end
   end
 
   def caveats

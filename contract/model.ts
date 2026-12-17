@@ -302,6 +302,7 @@ export type ErrorCode =
   | "update.homebrew"
   | "update.managed"
   | "update.remote"
+  | "update.reinstall"
   | "password.invalid"
   | "setup.refused"
   | "request.forged"

@@ -40,7 +40,7 @@ the shell (its page) on [Preact](https://preactjs.com) and its signals, bundled 
 | Activity: active and recent runs, cooperative cancellation, triggers, and this Atom's live flow processes | here: `src/server/activity/`, `src/shell/views/activity.tsx` ([activity](.justai/expert/contract/the-activity.md)) |
 | The vault: sealed secrets kept by Atom and bound to the flows it runs, with audited session-only reveal | here: `src/server/vault/`, `src/shell/views/vault.tsx` ([the vault](.justai/expert/contract/the-vault.md)) |
 | The MCP server: Model Context Protocol (`2025-11-25`) Streamable HTTP at `/mcp` and `avioos mcp` stdio bridge (Part 1 built: read tools, `atom://<id>` resources, live subscriptions; Part 2 planned: writes, `flow_list`, `flow_run`) | here: `src/server/mcp/`, `src/cli/mcp.ts` ([the MCP server](.justai/expert/contract/the-mcp-server.md)) |
-| Distribution: the `avioos` single-program CLI, `AVIOOS_` settings, local and remote profiles, Unix socket transport, launchd/systemd user services, Ed25519 release/freshness verification, `install.sh`, Homebrew formula, distroless container, release workflows, daily update check, one-step `update`/`rollback`, clean `uninstall`, and idle CPU/process bound | here: `src/cli/`, `src/server/updates.ts`, `src/shell/update-data.tsx`, `scripts/release/`, `scripts/check-idle.ts`, `install.sh`, `packaging/homebrew/`, `Dockerfile`, `.github/workflows/` ([the distribution](.justai/expert/contract/the-distribution.md)) |
+| Distribution: the `avioos` single-program CLI, `AVIOOS_` settings, local and remote profiles, Unix socket transport, launchd (`avioos.app` + `AssociatedBundleIdentifiers`) / systemd user services, Ed25519 release/freshness verification, `install.sh`, Homebrew formula, distroless container, release workflows, daily update check, one-step `update`/`rollback`, clean `uninstall`, and idle CPU/process bound | here: `src/cli/`, `src/server/updates.ts`, `src/shell/update-data.tsx`, `scripts/release/`, `scripts/check-idle.ts`, `install.sh`, `packaging/macos/`, `packaging/homebrew/`, `Dockerfile`, `.github/workflows/` ([the distribution](.justai/expert/contract/the-distribution.md)) |
 
 ## Installing avioos
 
@@ -68,7 +68,7 @@ The Ed25519 public key that signs `stable` and `beta` releases (`release.json.si
 
 `dev` releases are signed by a separate key (`ae7923d7e393e8cc17c70bec0c1f3ba7cd9b6c19023671813992451b32c53a59`), which no `stable` or `beta` program trusts. Per-target `SHA256SUMS` are published with each release.
 
-Each program archive (`.gz`) also carries a GitHub build-provenance attestation (an extra check beside the Ed25519 signature, not a replacement):
+Each program archive (`.gz` on Linux and `.zip` on macOS) also carries a GitHub build-provenance attestation (an extra check beside the Ed25519 signature, not a replacement):
 
 ```sh
 gh attestation verify <file> -R fnetai/atom --signer-workflow fnetai/atom/.github/workflows/release.yml
