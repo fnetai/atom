@@ -24,7 +24,7 @@ describe("the systems Atom runs on (A56)", () => {
     expect(systemRefusal("darwin", "27.3.0", "arm64")).toBeNull();
     expect(systemRefusal("linux", "6.8.0-1017-azure", "x64")).toBeNull();
     expect(systemRefusal("linux", "6.8.0-1017-azure", "arm64")).toBeNull();
-    expect(systemRefusal("win32", "10.0.26100", "x64")).toBe("Atom runs on Linux, and on macOS 26 (Tahoe) or later on Apple silicon; this is win32");
+    expect(systemRefusal("win32", "10.0.26100", "x64")).toBe("avioos runs on Linux, and on macOS 26 (Tahoe) or later on Macs with Apple silicon.");
     expect(systemRefusal("freebsd", "14.1", "x64")).toContain("Linux");
     expect(systemRefusal("darwin", "25.0.0", "x64")).toBe("avioos runs on Macs with Apple silicon.");
     expect(systemRefusal("darwin", "27.3.0", "x64")).toBe("avioos runs on Macs with Apple silicon.");

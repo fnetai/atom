@@ -118,7 +118,7 @@ export function systemRefusal(
   arch: string = process.arch,
 ): string | null {
   if (platform === "linux") return null;
-  if (platform !== "darwin") return `Atom runs on Linux, and on macOS 26 (Tahoe) or later on Apple silicon; this is ${platform}`;
+  if (platform !== "darwin") return `avioos runs on Linux, and on macOS 26 (Tahoe) or later on Macs with Apple silicon.`;
   if (arch !== "arm64") return "avioos runs on Macs with Apple silicon.";
   const major = Number(kernel.split(".")[0]);
   if (!Number.isInteger(major) || major < DARWIN_LEAST) return "avioos needs macOS 26 or later.";
