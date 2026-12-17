@@ -72,7 +72,7 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | [The snapshot](the-snapshot.md) | S1 to S5 | `contract/rules/snapshot.ts` |
 | [The seed's upgrades](the-seed-upgrades.md) | SU1 to SU9 | `src/server/seed-upgrades.test.ts` |
 | [Search, made excellent](the-search.md) | SR1 to SR12 | `src/kernel/fold.test.ts`, `src/kernel/find.test.ts`, `src/kernel/text.test.ts`, `src/server/search.test.ts`, `src/server/shell-find.test.ts`, `src/server/shell-design.test.ts`, `src/kernel/store.test.ts` |
-| [Installing, updating and removing avioos](the-distribution.md) | DI1 to DI14 (built; tested with test keys ahead of real signing key setup) | `src/cli/*.test.ts`, `src/server/updates.test.ts` |
+| [Installing, updating and removing avioos](the-distribution.md) | DI1 to DI14 (built); DI15 designed (macOS `avioos.app` bundle, `AssociatedBundleIdentifiers`, icon) | `src/cli/*.test.ts`, `src/server/updates.test.ts` |
 | [The release trains](the-release-trains.md) | RT1 to RT12 (built; merge queue on since 2026-12-17) | `scripts/ci/{tier,workflows}.test.ts`, `scripts/release/{dev-due,train}.test.ts`, `src/kernel/kernel.test.ts`, `src/server/testing/chrome.test.ts` |
 | [The owner](the-owner.md) | OW1 to OW15 (built) | `src/server/{welcome,approvals,shell-welcome,shell-words}.test.ts`, `src/cli/{cli,owner,words}.test.ts` |
 | [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST18 | `src/kernel/store.test.ts` (all but ST8) |
