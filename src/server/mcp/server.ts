@@ -10,6 +10,9 @@ import type { Kernel } from "../../kernel/kernel";
 import { MCP_PROTOCOL_VERSION } from "../../shared/mcp";
 import type { Asker, Scope } from "../asker";
 import { ATOM_BODY_LIMIT, OTHER_BODY_LIMIT } from "../changes";
+import type { Flows } from "../flows/pool";
+import type { Gateway } from "../gateway/written";
+import type { Runs } from "../runs/open";
 import { SearchRate } from "../search/find";
 import { same } from "../secrets";
 import { STATUS, type Log, type McpEndpoint } from "../serve";
@@ -32,12 +35,13 @@ import {
 } from "./frame";
 import { McpRate } from "./rate";
 import {
-  callReadTool,
+  callTool,
   JsonRpcError,
   readableForMcp,
   shapeListedPage,
   SIGN_IN_SETTINGS_URN,
   toolsForScope,
+  type McpToolContext,
 } from "./tools";
 
 export { MCP_PROTOCOL_VERSION };
@@ -88,6 +92,10 @@ export interface McpOptions {
   kernel: Kernel;
   log: Log;
   searchRate?: SearchRate;
+  gateway?: Gateway;
+  flows?: Flows;
+  runs?: Runs;
+  flowSeconds?: number;
   now?: () => number;
   /** Test overrides (deterministic clocks and bounds). */
   rateLimit?: number;
@@ -268,6 +276,15 @@ export function openMcp(options: McpOptions): McpHub {
   const { kernel, log } = options;
   const now = options.now ?? (() => Date.now());
   const searchRate = options.searchRate ?? new SearchRate(now);
+  const gateway: Gateway = options.gateway ?? { names: { lets: () => false } };
+  const toolCtx: McpToolContext = {
+    kernel,
+    searchRate,
+    gateway,
+    flows: options.flows,
+    runs: options.runs,
+    flowSeconds: options.flowSeconds ?? 30,
+  };
   const rate = new McpRate({ limit: options.rateLimit, windowMs: options.rateWindowMs, now });
   const maxSessionsPerUser = options.maxSessionsPerUser ?? MAX_SESSIONS_PER_USER;
   const maxSessionsTotal = options.maxSessionsTotal ?? MAX_SESSIONS_TOTAL;
@@ -959,7 +976,7 @@ export function openMcp(options: McpOptions): McpHub {
     return new Response(null, { status: 204, headers: { ...BASE_HEADERS } });
   }
 
-  async function handlePost(req: Request, auth: McpAuth): Promise<Response> {
+  async function handlePost(req: Request, auth: McpAuth, server: Server<unknown> | undefined): Promise<Response> {
     const contentType = req.headers.get("content-type") ?? "";
     if (!/^application\/json\s*(;|$)/i.test(contentType) || !acceptsJson(req)) {
       return httpErrorResponse("input.invalid", 400);
@@ -1080,7 +1097,13 @@ export function openMcp(options: McpOptions): McpHub {
           if (!isPlainObject(parsed.params) || typeof parsed.params.name !== "string") {
             throw new JsonRpcError(-32602, "tools/call requires { name, arguments? }");
           }
-          const result = callReadTool(kernel, session.asker, parsed.params.name, parsed.params.arguments, searchRate);
+          const result = await callTool(
+            toolCtx,
+            session.asker,
+            parsed.params.name,
+            parsed.params.arguments,
+            seconds => server?.timeout(req, seconds),
+          );
           return jsonRpcResult(rpcId, result);
         }
         case "resources/templates/list": {
@@ -1132,7 +1155,7 @@ export function openMcp(options: McpOptions): McpHub {
       // MC4 step 8–9: method-specific validation, session verification, and dispatch.
       if (req.method === "GET") return handleGetSse(req, auth, server);
       if (req.method === "DELETE") return handleDelete(req, auth);
-      return await handlePost(req, auth);
+      return await handlePost(req, auth, server);
     } catch (error) {
       if (error instanceof McpHttpError) {
         return httpErrorResponse(error.code, error.status, error.headers, error.extra);

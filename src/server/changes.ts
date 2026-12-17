@@ -133,6 +133,11 @@ export function changing(kernel: Kernel, asker: Asker, work: () => Response): Re
 // ---- What each request asks ----
 
 function create(kernel: Kernel, asker: Asker, gateway: Gateway, body: JsonObject): Response {
+  return shown(createAtom(kernel, asker, gateway, body), 201);
+}
+
+/** W2, W3, T8, C3: shared domain helper for REST `POST /api/v1/atoms` and MCP `atom_create` (MC5). */
+export function createAtom(kernel: Kernel, asker: Asker, gateway: Gateway, body: JsonObject): Atom {
   const parent_id = body.parent_id === undefined ? null : body.parent_id;
   if (parent_id !== null && typeof parent_id !== "string") throw new AtomError("input.invalid", "parent_id");
   const doc = objectOf(body.doc, "doc");
@@ -194,10 +199,15 @@ function create(kernel: Kernel, asker: Asker, gateway: Gateway, body: JsonObject
 
   if (made.type === GRANT_LIST && lists !== null && made.parent_id === lists.id) administratorsIn(kernel, made, asker);
   if (made.type === USER && made.parent_id === kernel.byUrn("users")?.id) welcome(kernel, made, asker);
-  return shown(made, 201);
+  return made;
 }
 
 function update(kernel: Kernel, asker: Asker, gateway: Gateway, id: Id, body: JsonObject, expecting: number | undefined): Response {
+  return shown(updateAtom(kernel, asker, gateway, id, body, expecting));
+}
+
+/** W2, W3, W8, T8, C3: shared domain helper for REST `PATCH /api/v1/atoms/:id` and MCP `atom_update` (MC5). */
+export function updateAtom(kernel: Kernel, asker: Asker, gateway: Gateway, id: Id, body: JsonObject, expecting: number | undefined): Atom {
   // W2: what the request is, first.
   const change: AtomChange = {};
   if (body.doc !== undefined) change.doc = objectOf(body.doc, "doc");
@@ -270,10 +280,15 @@ function update(kernel: Kernel, asker: Asker, gateway: Gateway, id: Id, body: Js
   const changed = kernel.update(id, change, asker.user);
   // A4: switching a user off ends its sessions at once; switching it back on brings none back.
   if (atom.type === USER && changed.doc.off === true && atom.doc.off !== true) endAllOf(kernel, atom.id, "switched off");
-  return shown(changed);
+  return changed;
 }
 
 function move(kernel: Kernel, asker: Asker, gateway: Gateway, id: Id, body: JsonObject): Response {
+  return shown(moveAtom(kernel, asker, gateway, id, body));
+}
+
+/** W2, W3, P21, T8, C3: shared domain helper for REST `POST /api/v1/atoms/:id/move` and MCP `atom_move` (MC5). */
+export function moveAtom(kernel: Kernel, asker: Asker, gateway: Gateway, id: Id, body: JsonObject): Atom {
   // W2: what the request is, first.
   const parent_id = body.parent_id === undefined ? null : body.parent_id;
   if (parent_id !== null && typeof parent_id !== "string") throw new AtomError("input.invalid", "parent_id");
@@ -309,10 +324,15 @@ function move(kernel: Kernel, asker: Asker, gateway: Gateway, id: Id, body: Json
   addressAsLeft(kernel, asker, gateway, atom.type, atom.doc);
   triggerAsLeft(kernel, asker, atom.type, atom.doc);
 
-  return shown(kernel.move(id, parent_id, asker.user));
+  return kernel.move(id, parent_id, asker.user);
 }
 
 function remove(kernel: Kernel, asker: Asker, id: Id): Response {
+  return answer(removeAtom(kernel, asker, id));
+}
+
+/** W2, W3, W23, P22, T10, C3: shared domain helper for REST `DELETE /api/v1/atoms/:id` and MCP `atom_delete` (MC5). */
+export function removeAtom(kernel: Kernel, asker: Asker, id: Id): { removed: Id } {
   const atom = reach(kernel, asker, kernel.get(id));
   // A34: removing a user ends its sessions and tokens, and removing the settings of sign-in changes them.
   if (atom.type === USER || atom.urn === SIGN_IN_SETTINGS) bySession(asker);
@@ -352,7 +372,7 @@ function remove(kernel: Kernel, asker: Asker, id: Id): Response {
     forgetUser(kernel, atom.id);
   }
   kernel.remove(id);
-  return answer({ removed: id });
+  return { removed: id };
 }
 
 // ---- What the requests share ----

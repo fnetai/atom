@@ -255,9 +255,83 @@ export function frameListPayload(
   };
 }
 
+export interface TruncatedFlowsPayload {
+  flows: Record<string, unknown>[];
+  truncated?: true;
+  total_bytes?: number;
+}
+
+/**
+ * MC9: sanitizes and caps a `flow_list` payload at `limitBytes` (64 KiB).
+ * Drops trailing items structurally via binary search so valid JSON fits <= `limitBytes`.
+ */
+export function frameFlowsPayload(
+  items: readonly Record<string, unknown>[],
+  limitBytes = LIST_LIMIT_BYTES,
+): TruncatedFlowsPayload {
+  const sanitized = items.map(item => sanitizeStructured(item));
+  const full: TruncatedFlowsPayload = { flows: sanitized };
+  const totalBytes = Buffer.byteLength(mcpJsonStringify(full), "utf8");
+  if (totalBytes <= limitBytes) return full;
+
+  let lo = 0;
+  let hi = sanitized.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    const candidate: TruncatedFlowsPayload = {
+      truncated: true,
+      total_bytes: totalBytes,
+      flows: sanitized.slice(0, mid),
+    };
+    if (Buffer.byteLength(mcpJsonStringify(candidate), "utf8") <= limitBytes) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+
+  return {
+    truncated: true,
+    total_bytes: totalBytes,
+    flows: sanitized.slice(0, lo),
+  };
+}
+
+/**
+ * MC9: sanitizes and caps a `flow_run` JSON result or `tell` payload at `limitBytes` (64 KiB).
+ * Truncates structurally (never slicing raw JSON strings or splitting UTF-16 surrogates).
+ */
+export function frameFlowValue(value: unknown, limitBytes = LIST_LIMIT_BYTES): unknown {
+  const sanitized = sanitizeStructured(value);
+  const totalBytes = Buffer.byteLength(mcpJsonStringify(sanitized), "utf8");
+  if (totalBytes <= limitBytes) return sanitized;
+
+  const schedules: Array<[number, number, number]> = [
+    [4096, 64, 64],
+    [1024, 32, 32],
+    [256, 16, 16],
+    [64, 8, 8],
+    [16, 4, 4],
+  ];
+  for (const [strBytes, arrLen, objKeys] of schedules) {
+    const candidate = {
+      truncated: true as const,
+      total_bytes: totalBytes,
+      value: shrinkValue(sanitized, strBytes, arrLen, objKeys),
+    };
+    if (Buffer.byteLength(mcpJsonStringify(candidate), "utf8") <= limitBytes) return candidate;
+  }
+
+  return {
+    truncated: true as const,
+    total_bytes: totalBytes,
+    value: null,
+  };
+}
+
 export interface UntrustedEnvelope {
   trusted: Record<string, unknown>;
-  untrusted_data: Record<string, unknown>;
+  untrusted_data: unknown;
   trust_boundary: string;
 }
 
@@ -271,10 +345,10 @@ export interface McpToolResult {
   isError: boolean;
 }
 
-/** MC9: wraps an untrusted read/list/search payload in `{ trusted, untrusted_data, trust_boundary }`. */
+/** MC9: wraps an untrusted read/list/search/write/flow payload in `{ trusted, untrusted_data, trust_boundary }`. */
 export function untrustedToolResult(
   trusted: Record<string, unknown>,
-  untrustedData: Record<string, unknown>,
+  untrustedData: unknown,
 ): McpToolResult {
   const envelope: UntrustedEnvelope = {
     trusted: sanitizeStructured(trusted),
@@ -308,13 +382,14 @@ export function untrustedResourceText(
 }
 
 /** MC5: represents an Atom domain failure as a normal JSON-RPC result with `isError: true` and W5-safe fields + SAID text. */
-export function toolDomainError(code: ErrorCode, safeFields: Record<string, unknown> = {}): McpToolResult {
+export function toolDomainError(code: ErrorCode | "flow.refused", safeFields: Record<string, unknown> = {}): McpToolResult {
   const payload = { error: code, ...safeFields };
+  const message = code === "flow.refused" ? "That flow refused the request." : said(code);
   return {
     content: [
       {
         type: "text",
-        text: mcpJsonStringify({ ...payload, message: said(code) }),
+        text: mcpJsonStringify({ ...payload, message }),
         annotations: { audience: ["assistant"] },
       },
     ],
