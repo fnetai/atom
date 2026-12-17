@@ -197,7 +197,7 @@ SC13 needs 3.43, which macOS 14 and 15 have).
 `--target` builds it for another). It needs nothing of the repository and no Bun installed:
 the seed and the shell are inside it, and it starts the processes of flows as itself
 (SH21 in `contract/the-shell-and-its-apps.md`, DI1 in `contract/the-distribution.md`). `avioos serve` is set as `bun run start` is, by its
-`AVIOOS_` environment alone: a `.env` or `bunfig.toml` in the folder it starts in is not read, and
+`AVIOOS_` environment alone, or with an explicit `--profile <name>` (DI1): a `.env` or `bunfig.toml` in the folder it starts in is not read, and
 `BUN_BE_BUN` or `BUN_OPTIONS` left in the environment act on it, so start it with its own.
 A running Atom starts the processes of its flows from the file it was started from: after
 `avioos` is replaced by another version, start Atom again.

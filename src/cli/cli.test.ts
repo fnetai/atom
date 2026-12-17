@@ -14,8 +14,8 @@ import { start, type Started } from "../server/start";
 import { codeAt, stepOf } from "../server/steps";
 import { dispatch, type DispatchContext } from "./dispatch";
 import { CliError, EXIT_FAIL, EXIT_OK, EXIT_STOPPED, EXIT_USAGE } from "./errors";
-import { keyFilePath, launchdPlistPath, profileDir, systemdUnitPath } from "./paths";
-import { loadProfile, removeDirNoFollow, removeLocalProfileKey } from "./profiles";
+import { dataDir, keyFilePath, launchdPlistPath, profileDir, runDir, shortSocketPath, systemdUnitPath } from "./paths";
+import { loadProfile, removeDirNoFollow, removeLocalProfileKey, removeLocalProfileSocket } from "./profiles";
 import type { PromptIO } from "./prompt";
 import { renderLaunchdPlist, renderSystemdUnit, type CommandRunner } from "./service";
 
@@ -827,4 +827,263 @@ describe("DI8: Unix socket transport, stale/active socket handling, login (and 2
     expect(envMissing.exitCode).toBe(EXIT_FAIL);
     expect(JSON.parse(envMissing.stderr).error).toBe("profile.not_found");
   }, 30_000);
+});
+
+describe("DI1, DI8, DI13 (#125): Unix socket sun_path fallback/refusal and `avioos serve --profile`", () => {
+  test("DI8 DI13 (#125): profile create falls back to <dataDir>/run/<hash>.sock on long paths, refuses before side effects when even short path overflows, and cleans up on remove/uninstall", async () => {
+    // 1. Long macOS-style HOME + 32-char profile name:
+    //    `<profile>/avioos.sock` > 103 bytes, while `<dataDir>/run/<12hex>.sock` <= 103 bytes.
+    const macHome = join(root, "u-mac-longhome");
+    mkdirSync(macHome, { recursive: true, mode: 0o700 });
+    const macEnv = { HOME: macHome, XDG_CONFIG_HOME: join(macHome, "c"), USER: "tester" };
+    const longName = "a-very-long-profile-name-32chars"; // 32 chars (max allowed by DI3)
+    const primaryMac = join(profileDir(longName, macEnv, "darwin"), "avioos.sock");
+    const fallbackMac = shortSocketPath(longName, macEnv, "darwin");
+    expect(Buffer.byteLength(primaryMac, "utf8")).toBeGreaterThan(103);
+    expect(Buffer.byteLength(fallbackMac, "utf8")).toBeLessThanOrEqual(103);
+
+    const macCtx: DispatchContext = {
+      env: macEnv,
+      platform: "darwin",
+      version: { version: "0.0.0-dev", channel: "dev", commit: "test" },
+      runner: mockRunner().runner,
+      isPortFree: async () => true,
+    };
+    const createdLong = await dispatch(["profile", "create", longName, "--json"], macCtx);
+    expect(createdLong.exitCode).toBe(EXIT_OK);
+
+    const loaded = loadProfile({ env: macEnv, platform: "darwin", channel: "dev" }, longName);
+    expect(loaded.kind).toBe("local");
+    if (loaded.kind !== "local") throw new Error("expected local");
+    expect(loaded.settings.socket).toBe(fallbackMac);
+    expect(statSync(runDir(macEnv, "darwin")).mode & 0o777).toBe(0o700);
+
+    // `readSettings` accepts the profile's settings.json under macOS's 103-byte limit.
+    const parsedMac = readSettings({ AVIOOS_SETTINGS: loaded.settingsPath }, { platform: "darwin" });
+    expect(parsedMac.socket).toBe(fallbackMac);
+
+    // Real Atom start + Unix socket probe on the Tier-2 fallback socket (when running on current platform).
+    const realHome = join(root, "r-real-longhome");
+    mkdirSync(realHome, { recursive: true, mode: 0o700 });
+    const realEnv = {
+      HOME: realHome,
+      XDG_DATA_HOME: join(realHome, "xdg-data-deep-directory-name"),
+      XDG_CONFIG_HOME: join(realHome, "c"),
+      USER: "tester",
+    };
+    const realPrimary = join(profileDir(longName, realEnv, process.platform), "avioos.sock");
+    const realFallback = shortSocketPath(longName, realEnv, process.platform);
+    const realMax = process.platform === "darwin" ? 103 : 107;
+    expect(Buffer.byteLength(realPrimary, "utf8")).toBeGreaterThan(realMax);
+    expect(Buffer.byteLength(realFallback, "utf8")).toBeLessThanOrEqual(realMax);
+
+    const realCtx: DispatchContext = {
+      env: realEnv,
+      platform: process.platform,
+      version: { version: "0.0.0-dev", channel: "dev", commit: "test" },
+      runner: mockRunner().runner,
+      isPortFree: async () => true,
+    };
+    expect((await dispatch(["profile", "create", longName, "--json"], realCtx)).exitCode).toBe(EXIT_OK);
+    const realLoaded = loadProfile({ env: realEnv, platform: process.platform, channel: "dev" }, longName);
+    if (realLoaded.kind !== "local") throw new Error("expected local");
+    expect(realLoaded.settings.socket).toBe(realFallback);
+
+    const realSettingsObj = JSON.parse(readFileSync(realLoaded.settingsPath, "utf8")) as Record<string, unknown>;
+    realSettingsObj.port = 0;
+    writeFileSync(realLoaded.settingsPath, `${JSON.stringify(realSettingsObj, null, 2)}\n`, { mode: 0o600 });
+    const atom = await start(readSettings({ AVIOOS_SETTINGS: realLoaded.settingsPath }), silentLog, { terminal: false });
+    try {
+      const healthRes = await fetch(`http://localhost:${atom.port}/health`, {
+        unix: realFallback,
+        headers: { host: `localhost:${atom.port}` },
+      } as RequestInit);
+      expect(healthRes.status).toBe(200);
+      expect(lstatSync(realFallback).isSocket()).toBe(true);
+    } finally {
+      await atom.stop();
+    }
+    expect(existsSync(realFallback)).toBe(false);
+
+    // Security check: `removeLocalProfileSocket` never removes another profile's socket or a non-socket file.
+    const decoySock = shortSocketPath("other-profile", realEnv, process.platform);
+    writeFileSync(decoySock, "not-a-socket");
+    expect(
+      removeLocalProfileSocket(
+        { env: realEnv, platform: process.platform, channel: "dev" },
+        { ...realLoaded, settings: { ...realLoaded.settings, socket: decoySock } },
+      ),
+    ).toBe(false);
+    expect(existsSync(decoySock)).toBe(true);
+    rmSync(decoySock, { force: true });
+
+    // `profile remove --remove-data` removes empty `<dataDir>/run`.
+    const rmRes = await dispatch(["profile", "remove", longName, "--remove-data", "--yes", "--json"], realCtx);
+    expect(rmRes.exitCode).toBe(EXIT_OK);
+    expect(existsSync(runDir(realEnv, process.platform))).toBe(false);
+
+    // `uninstall --remove-data` also cleans up `<dataDir>/run` and `<dataDir>` even when profile was never started.
+    const binPath = join(macHome, "avioos");
+    writeFileSync(binPath, "bin", { mode: 0o755 });
+    const unRes = await dispatch(["uninstall", "--remove-data", "--yes", "--json"], {
+      ...macCtx,
+      execPath: binPath,
+      isHomebrew: false,
+    });
+    expect(unRes.exitCode).toBe(EXIT_OK);
+    expect(existsSync(runDir(macEnv, "darwin"))).toBe(false);
+    expect(existsSync(dataDir(macEnv, "darwin"))).toBe(false);
+
+    // 2. Excessively long HOME where EVEN `<dataDir>/run/<12hex>.sock` exceeds 103 bytes (macOS) / 107 bytes (Linux):
+    //    `profile create` refuses with `settings.invalid` BEFORE creating any folder, port, or key!
+    const tooLongMacHome = join(root, "very-long-scratch-home-directory-simulating-macos-var-folders-t-tmp");
+    const tooLongMacEnv = { HOME: tooLongMacHome, XDG_CONFIG_HOME: join(tooLongMacHome, "c"), USER: "tester" };
+    expect(Buffer.byteLength(shortSocketPath("try", tooLongMacEnv, "darwin"), "utf8")).toBeGreaterThan(103);
+
+    const failMac = await dispatch(["profile", "create", "try", "--json"], {
+      env: tooLongMacEnv,
+      platform: "darwin",
+      version: { version: "0.0.0-dev", channel: "dev", commit: "test" },
+      runner: mockRunner().runner,
+      isPortFree: async () => true,
+    });
+    expect(failMac.exitCode).toBe(EXIT_FAIL);
+    expect(failMac.stdout).toBe("");
+    expect(JSON.parse(failMac.stderr).error).toBe("settings.invalid");
+    expect(JSON.parse(failMac.stderr).message).toContain("103 bytes");
+    // Zero side effects on filesystem!
+    expect(existsSync(tooLongMacHome)).toBe(false);
+
+    const tooLongLinData = join(root, "very-long-linux-xdg-data-home-directory-exceeding-sun-path-limit-of-107-bytes-for-test");
+    const tooLongLinEnv = { HOME: root, XDG_DATA_HOME: tooLongLinData, XDG_CONFIG_HOME: join(root, "no-cfg"), USER: "tester" };
+    expect(Buffer.byteLength(shortSocketPath("try", tooLongLinEnv, "linux"), "utf8")).toBeGreaterThan(107);
+    const failLin = await dispatch(["profile", "create", "try", "--json"], {
+      env: tooLongLinEnv,
+      platform: "linux",
+      version: { version: "0.0.0-dev", channel: "dev", commit: "test" },
+      runner: mockRunner().runner,
+      isPortFree: async () => true,
+    });
+    expect(failLin.exitCode).toBe(EXIT_FAIL);
+    expect(JSON.parse(failLin.stderr).error).toBe("settings.invalid");
+    expect(JSON.parse(failLin.stderr).message).toContain("107 bytes");
+    expect(existsSync(tooLongLinData)).toBe(false);
+  });
+
+  test("DI1 (#125): `avioos --profile <name> serve` loads that local profile's settings.json, ignores AVIOOS_PROFILE alone, and refuses conflicts/remote/missing", async () => {
+    const { home, env } = freshHome("serve-prof");
+    const captured: { env: Record<string, string | undefined> | null } = { env: null };
+    const takeCaptured = () => {
+      const e = captured.env;
+      captured.env = null;
+      return e;
+    };
+    const baseCtx: DispatchContext = {
+      env,
+      platform: process.platform,
+      version: { version: "0.0.0-dev", channel: "dev", commit: "test" },
+      runner: mockRunner().runner,
+      isPortFree: async () => true,
+      serve: async e => {
+        captured.env = e;
+        return 0;
+      },
+    };
+
+    // 1. Missing profile (including uncreated `default`) -> `profile.not_found`, never auto-creates!
+    const missingDef = await dispatch(["--profile", "default", "serve"], baseCtx);
+    expect(missingDef.exitCode).toBe(EXIT_FAIL);
+    expect(missingDef.stdout).toBe("");
+    expect(missingDef.stderr).toContain("profile.not_found");
+    expect(existsSync(profileDir("default", env, process.platform))).toBe(false);
+
+    // 2. Invalid profile name -> `profile.invalid`.
+    const badName = await dispatch(["serve", "--profile", "BAD!"], baseCtx);
+    expect(badName.exitCode).toBe(EXIT_FAIL);
+    expect(badName.stderr).toContain("profile.invalid");
+
+    // 3. Create local profile `work` and remote profile `cloud`.
+    expect((await dispatch(["profile", "create", "work", "--json"], baseCtx)).exitCode).toBe(EXIT_OK);
+    const tokFile = join(home, "remote.tok");
+    writeFileSync(tokFile, "tok-secret\n", { mode: 0o600 });
+    expect((await dispatch(["profile", "add", "cloud", "https://cloud.example.com", "--token-file", tokFile, "--json"], baseCtx)).exitCode).toBe(EXIT_OK);
+
+    // 4. Both `--profile work serve` and `serve --profile work` pass AVIOOS_SETTINGS=<work>/settings.json + preserve env overrides.
+    const expectedSettings = join(profileDir("work", env, process.platform), "settings.json");
+    const r1 = await dispatch(["--profile", "work", "serve"], { ...baseCtx, env: { ...env, AVIOOS_PORT: "4399" } });
+    expect(r1.exitCode).toBe(EXIT_OK);
+    const env1 = takeCaptured();
+    expect(env1?.AVIOOS_SETTINGS).toBe(expectedSettings);
+    expect(env1?.AVIOOS_PORT).toBe("4399");
+    // Verify `readSettings` loads the profile's settings cleanly with the env override!
+    const parsed = readSettings(env1!);
+    expect(parsed.port).toBe(4399);
+    expect(parsed.store).toBe(join(profileDir("work", env, process.platform), "atom.db"));
+
+    const r2 = await dispatch(["serve", "--profile", "work"], baseCtx);
+    expect(r2.exitCode).toBe(EXIT_OK);
+    expect(takeCaptured()?.AVIOOS_SETTINGS).toBe(expectedSettings);
+
+    // 5. Plain `avioos serve` with `AVIOOS_PROFILE=work` in env strictly IGNORES `AVIOOS_PROFILE` (A47 / DI1 / DI12).
+    const envOnly = await dispatch(["serve"], { ...baseCtx, env: { ...env, AVIOOS_PROFILE: "work", AVIOOS_STORE: ":memory:" } });
+    expect(envOnly.exitCode).toBe(EXIT_OK);
+    const envOnlyCaptured = takeCaptured();
+    expect(envOnlyCaptured?.AVIOOS_SETTINGS).toBeUndefined();
+    expect(envOnlyCaptured?.AVIOOS_STORE).toBe(":memory:");
+
+    // 6. `--profile` combined with `AVIOOS_SETTINGS` -> `input.invalid` (exit 2).
+    const conflict = await dispatch(["--profile", "work", "serve"], {
+      ...baseCtx,
+      env: { ...env, AVIOOS_SETTINGS: "/tmp/other.json" },
+    });
+    expect(conflict.exitCode).toBe(EXIT_USAGE);
+    expect(conflict.stderr).toContain("input.invalid");
+
+    // 7. Remote profile refused on `serve` (`input.invalid`, exit 2).
+    const remoteRes = await dispatch(["--profile", "cloud", "serve"], baseCtx);
+    expect(remoteRes.exitCode).toBe(EXIT_USAGE);
+    expect(remoteRes.stderr).toContain("input.invalid");
+
+    // 8. `--json` still refused with `--profile`.
+    const jsonRes = await dispatch(["--profile", "work", "serve", "--json"], baseCtx);
+    expect(jsonRes.exitCode).toBe(EXIT_USAGE);
+    expect(jsonRes.stdout).toBe("");
+    expect(JSON.parse(jsonRes.stderr).error).toBe("input.invalid");
+
+    // 9. A37 / DI2: when `dispatch` uses `process.env` directly, `AVIOOS_KEY` and `ATOM_KEY` are scrubbed from `process.env`
+    //    while still delivered to `serveEnv` for `readSettings` validation!
+    const savedHome = process.env.HOME;
+    const savedXdgData = process.env.XDG_DATA_HOME;
+    const savedXdgCfg = process.env.XDG_CONFIG_HOME;
+    const savedKey = process.env.AVIOOS_KEY;
+    const savedOldKey = process.env.ATOM_KEY;
+    try {
+      process.env.HOME = env.HOME;
+      process.env.XDG_DATA_HOME = env.XDG_DATA_HOME;
+      process.env.XDG_CONFIG_HOME = env.XDG_CONFIG_HOME;
+      process.env.AVIOOS_KEY = "aa".repeat(32);
+      process.env.ATOM_KEY = "bb".repeat(32);
+      const procRes = await dispatch(["--profile", "work", "serve"], {
+        platform: process.platform,
+        version: { version: "0.0.0-dev", channel: "dev", commit: "test" },
+        runner: mockRunner().runner,
+        serve: async e => {
+          captured.env = e;
+          return 0;
+        },
+      });
+      expect(procRes.exitCode).toBe(EXIT_OK);
+      expect(process.env.AVIOOS_KEY).toBeUndefined();
+      expect(process.env.ATOM_KEY).toBeUndefined();
+      const procCaptured = takeCaptured();
+      expect(procCaptured?.AVIOOS_KEY).toBe("aa".repeat(32));
+      expect(procCaptured?.ATOM_KEY).toBe("bb".repeat(32));
+    } finally {
+      if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome;
+      if (savedXdgData === undefined) delete process.env.XDG_DATA_HOME; else process.env.XDG_DATA_HOME = savedXdgData;
+      if (savedXdgCfg === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = savedXdgCfg;
+      if (savedKey === undefined) delete process.env.AVIOOS_KEY; else process.env.AVIOOS_KEY = savedKey;
+      if (savedOldKey === undefined) delete process.env.ATOM_KEY; else process.env.ATOM_KEY = savedOldKey;
+    }
+  });
 });

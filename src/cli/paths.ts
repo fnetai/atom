@@ -1,6 +1,7 @@
 // DI3, DI5: platform-specific paths for avioos data, profiles, keys, and service units.
 // All functions take `(env, platform)` so tests strictly use temporary homes and never touch the host user's files.
 
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { PROFILE_NAME_RE } from "../server/keychain";
@@ -53,6 +54,18 @@ export function profilesDir(env: EnvMap = process.env, platform: NodeJS.Platform
 
 export function profileDir(name: string, env: EnvMap = process.env, platform: NodeJS.Platform = process.platform): string {
   return join(profilesDir(env, platform), validateProfileName(name));
+}
+
+/** DI8: owner-only short socket folder (`<dataDir>/run`) used when `<profile>/avioos.sock` exceeds `sun_path`. */
+export function runDir(env: EnvMap = process.env, platform: NodeJS.Platform = process.platform): string {
+  return join(dataDir(env, platform), "run");
+}
+
+/** DI8: deterministic short socket path (`<dataDir>/run/<sha256(name).slice(0,12)>.sock`) when `<profile>/avioos.sock` overflows `sun_path`. */
+export function shortSocketPath(name: string, env: EnvMap = process.env, platform: NodeJS.Platform = process.platform): string {
+  const valid = validateProfileName(name);
+  const hash = createHash("sha256").update(valid).digest("hex").slice(0, 12);
+  return join(runDir(env, platform), `${hash}.sock`);
 }
 
 /** DI3: `$XDG_CONFIG_HOME/avioos/keys` (or `~/.config/avioos/keys`). */
