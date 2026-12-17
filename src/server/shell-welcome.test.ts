@@ -53,6 +53,8 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
       { terminal: false, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
     );
     page = await openChrome(chrome);
+    // Use an explicit desktop viewport so SideBar layout is deterministic across macOS and Linux headless Chrome.
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     // Enable virtual platform authenticator (CTAP2 internal resident key + user verification).
     await page.send("WebAuthn.enable");
     await page.send("WebAuthn.addVirtualAuthenticator", {
@@ -104,6 +106,7 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
     expect(await page.evaluate<string | null>(`sessionStorage.getItem("avioos.welcome")`)).toBeNull();
 
     // 3. Sign out -> Sign-in door offers passkey first & "Can't sign in?" disclosure!
+    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Sign out")`)).toBe(true);
     expect(await page.press("Sign out")).toBe(true);
     expect(await page.until(`document.querySelector("h1")?.textContent === "Sign in to avioos"`)).toBe(true);
     expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent?.includes("Sign in with a passkey"))`)).toBe(true);
