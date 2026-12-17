@@ -183,39 +183,36 @@ function evaluateRawRelease(
   const freshBytes = freshRaw !== undefined ? new TextEncoder().encode(freshRaw) : null;
   const now = (ctx.now ?? (() => new Date()))();
 
-  try {
-    const verified = verifyRelease(releaseBytes, releaseSig, {
-      currentVersion: ctx.currentVersion,
-      channel,
-      roots,
-      freshBytes,
-      freshSig: freshSig ?? null,
-      now,
-      allowSameVersion: true,
-    });
-    const isNewer = compareVersions(verified.manifest.version, ctx.currentVersion) > 0;
-    return {
-      available: isNewer
-        ? {
-            version: verified.manifest.version,
-            channel: verified.manifest.channel,
-            changes: verified.manifest.changes,
-          }
-        : null,
-      verified: isNewer ? verified : null,
-      checkedAt,
-      fromCache,
-      ...(verified.freshness.notice !== undefined
-        ? { notice: verified.freshness.notice, message: verified.freshness.message }
-        : {}),
-    };
-  } catch (error) {
-    // `release.not_newer` means we are already newer than the feed; not an error for a daily check.
-    if (error instanceof CliError && error.code === "release.not_newer") {
-      return { available: null, verified: null, checkedAt, fromCache };
-    }
-    throw error;
-  }
+  // DI7: verify release.json signature & channel and ALWAYS verify fresh.json even when the signed
+  // release is older than `currentVersion`, so a freeze/rollback replay without fresh.json or with
+  // an expired fresh.json still surfaces `notice: "release.expired"` ("cannot tell whether up to date")
+  // while never offering or installing a non-newer release.
+  const verified = verifyRelease(releaseBytes, releaseSig, {
+    currentVersion: ctx.currentVersion,
+    channel,
+    roots,
+    freshBytes,
+    freshSig: freshSig ?? null,
+    now,
+    allowSameVersion: true,
+    allowOlderVersion: true,
+  });
+  const isNewer = compareVersions(verified.manifest.version, ctx.currentVersion) > 0;
+  return {
+    available: isNewer
+      ? {
+          version: verified.manifest.version,
+          channel: verified.manifest.channel,
+          changes: verified.manifest.changes,
+        }
+      : null,
+    verified: isNewer ? verified : null,
+    checkedAt,
+    fromCache,
+    ...(verified.freshness.notice !== undefined
+      ? { notice: verified.freshness.notice, message: verified.freshness.message }
+      : {}),
+  };
 }
 
 /**

@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import { buildReleaseMetadata } from "../../scripts/release/build-release";
 import { generateTestKeyPair, type TrustRoots } from "../cli/keys";
 import { updateCachePath } from "../cli/paths";
-import { RELEASE_TARGETS } from "../cli/release";
+import { RELEASE_EXPIRED_MESSAGE, RELEASE_TARGETS } from "../cli/release";
 import { checkForUpdate, writeFeedUrl, writeUpdatesEnabled } from "../cli/updates";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
@@ -379,6 +379,68 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
       } finally {
         await a.stop();
       }
+    }
+  });
+
+  test("DI7 (#122): GET /api/v1/system/update surfaces release.expired when feed serves an older signed release without fresh.json", async () => {
+    const home = join(tmpRoot, "srv-older-home");
+    const binDir = join(home, "bin");
+    mkdirSync(binDir, { recursive: true, mode: 0o755 });
+    const execPath = join(binDir, "avioos");
+    writeFileSync(execPath, "#!/bin/sh\necho v2\n", { mode: 0o755 });
+    const env = { HOME: home, XDG_DATA_HOME: join(home, "d"), XDG_CONFIG_HOME: join(home, "c"), USER: "tester" };
+
+    const rk = generateTestKeyPair();
+    const fk = generateTestKeyPair();
+    const ok = generateTestKeyPair();
+    const roots: TrustRoots = { release: rk.publicHex, freshness: fk.publicHex, offline: ok.publicHex };
+    const feedBase = "https://updates.avioos.test";
+    const { dir: relDir } = makeFeed("srv-older-1-0-0", "1.0.0", rk, fk, feedBase);
+    writeFeedUrl(env, "linux", feedBase);
+
+    const fetchBytes = async (url: string): Promise<Uint8Array> => {
+      if (url.endsWith("/release.json")) return new Uint8Array(readFileSync(join(relDir, "release.json")));
+      if (url.endsWith("/release.json.sig")) return new Uint8Array(readFileSync(join(relDir, "release.json.sig")));
+      throw new Error(`404 ${url}`);
+    };
+
+    const logs: string[] = [];
+    const atom = await start(
+      readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_UPDATES: "yes" }),
+      { info: m => logs.push(m), error: m => logs.push(m) },
+      {
+        terminal: true,
+        updates: {
+          env,
+          platform: "linux",
+          target: "linux-x64",
+          execPath,
+          version: { version: "2.0.0", channel: "stable", commit: "def5678" },
+          roots,
+          fetchBytes,
+          isHomebrew: false,
+          isManaged: false,
+          scheduleMs: 3_600_000,
+        },
+      },
+    );
+    try {
+      const code = logs.find(l => l.startsWith("the setup code: "))!.slice("the setup code: ".length).trim();
+      const su = await fetch(`${atom.origin}/api/v1/setup`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: atom.origin },
+        body: JSON.stringify({ code, name: "admin@test.local", password: "admin-password-1234" }),
+      });
+      const cookie = su.headers.getSetCookie().map(c => c.split(";")[0]!).join("; ");
+      const res = await fetch(`${atom.origin}/api/v1/system/update`, { headers: { cookie } });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        available: null,
+        notice: "release.expired",
+        message: RELEASE_EXPIRED_MESSAGE,
+      });
+    } finally {
+      await atom.stop();
     }
   });
 });
