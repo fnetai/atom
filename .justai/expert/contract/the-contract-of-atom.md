@@ -74,6 +74,7 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | [Search, made excellent](the-search.md) | SR1 to SR12 | `src/kernel/fold.test.ts`, `src/kernel/find.test.ts`, `src/kernel/text.test.ts`, `src/server/search.test.ts`, `src/server/shell-find.test.ts`, `src/server/shell-design.test.ts`, `src/kernel/store.test.ts` |
 | [Installing, updating and removing avioos](the-distribution.md) | DI1 to DI14 (designed, not built) | `src/cli/*.test.ts`, `src/server/updates.test.ts`, CI when built |
 | [The release trains](the-release-trains.md) | RT1 to RT12 (built; merge queue turns on when the macOS lane admits `merge_group`) | `scripts/ci/{tier,workflows}.test.ts`, `scripts/release/{dev-due,train}.test.ts`, `src/kernel/kernel.test.ts`, `src/server/testing/chrome.test.ts` |
+| [The owner](the-owner.md) | OW1 to OW15 (designed, not built) | `src/server/{welcome,approvals,shell-welcome,shell-words}.test.ts`, `src/cli/{cli,words}.test.ts` when built |
 | [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST18 | `src/kernel/store.test.ts` (all but ST8) |
 | [Who is asking](who-is-asking.md) | A1 to A56 | `src/server/*.test.ts` for A1 to A56 (A56 in `src/server/system.test.ts`), but A35's snapshot (ST8, not built) |
 | [The API](the-api.md) | W1 to W23 | `src/server/*.test.ts` for W1 to W19, W21 to W23; W20 when a second version of the API comes |
