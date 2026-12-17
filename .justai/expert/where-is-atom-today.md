@@ -44,7 +44,8 @@ summary: |
   container, and release workflows, verified with test keys ahead of real signing key setup),
   and Distribution Part 3 (DI9, DI10, DI13, DI14: daily installation-wide update check,
   `/api/v1/system/update`, shell update notices, one-step `update`/`rollback`, clean
-  `uninstall`, and event-driven idle looks with measured CPU/child-process bound), and the
+  `uninstall`, and event-driven idle looks with measured CPU/child-process bound; DI15 designed
+  for the macOS `avioos.app` bundle, `AssociatedBundleIdentifiers`, and icon), and the
   MCP server Part 1 (MC1 to MC4, MC5 read tools, MC6, MC7, MC8 to MC12 for reads, and `avioos mcp`
   stdio bridge, `contract/the-mcp-server.md`; Part 2 planned for write tools, `flow_list`, and
   `flow_run`), the release trains (RT1 to RT12, `contract/the-release-trains.md`: tiered CI
@@ -196,7 +197,7 @@ Beside these, with no fixed place in the order yet:
 | --- | --- | --- |
 | Export and import of everything | all atoms out of a store and into another | ST8 |
 | The PostgreSQL store | several Atoms as a cluster in a cloud | ST9 |
-| The first release | `contract/the-distribution.md` (DI1 to DI14): Parts 1–3 built (`avioos` program, `AVIOOS_` settings, local/remote profiles, Unix socket, launchd/systemd user services, daily logs, Ed25519 release/freshness signing & verification, key rotation, `install.sh`, Homebrew formula, distroless `nonroot` container, GitHub Actions workflows, daily update check, `/api/v1/system/update`, shell notices, atomic `update`/`rollback`, clean `uninstall`, and event-driven idle bound — awaiting real signing key & Developer ID setup for live GitHub releases) | DI1 to DI14 |
+| The first release | `contract/the-distribution.md` (DI1 to DI14 built; DI15 designed): Parts 1–3 built (`avioos` program, `AVIOOS_` settings, local/remote profiles, Unix socket, launchd/systemd user services, daily logs, Ed25519 release/freshness signing & verification, key rotation, `install.sh`, Homebrew formula, distroless `nonroot` container, GitHub Actions workflows, daily update check, `/api/v1/system/update`, shell notices, atomic `update`/`rollback`, clean `uninstall`, and event-driven idle bound — awaiting real signing key & Developer ID setup for live GitHub releases); DI15 designed (macOS `avioos.app` bundle, `AssociatedBundleIdentifiers`, stapled notarization, and icon) | DI1 to DI15 |
 | The release trains | `contract/the-release-trains.md` (RT1 to RT12): built (merge queue on since 2026-12-17; `scripts/ci/tier.ts`, `scripts/release/{dev-due,train}.ts`, `scripts/ci/workflows.test.ts`, fast/full test tiers in `kernel.test.ts` and `chrome.ts`, `CHANGELOG.md`, `bun run test:fast`, tiered `test.yml` with `ci`/`main-red`/`dev-release` caller, `workflow_call`-only `dev-release.yml`, and train-gated `release.yml`) | RT1 to RT12 |
 | The owner | `contract/the-owner.md` (OW1 to OW15): built (store format 9, seed revision 13; socket-only welcome/recovery links, passkey-first `Door` views, `avioos setup`/`recover`/`login`/`key`, durable `atom.recovery` marks, browser-approved keys, `You › Signing in`) | OW1 to OW15 |
 

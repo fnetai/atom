@@ -128,6 +128,7 @@ queries:
   - "update.homebrew"
   - "update.managed"
   - "update.remote"
+  - "update.reinstall"
   - "profile.invalid"
   - "profile.exists"
   - "profile.not_found"
@@ -257,6 +258,7 @@ The server's own, of how Atom starts and of what it answers about a request:
 | `update.homebrew` | asking an Atom installed through Homebrew to update itself (`POST /api/v1/system/update` or `avioos update`): `409` | DI10 |
 | `update.managed` | asking a managed Atom (such as the container) to update itself: `409` | DI10, DI12 |
 | `update.remote` | asking an Atom reached from elsewhere to update itself through the shell (`POST /api/v1/system/update`): `409` | DI10 |
+| `update.reinstall` | asking an unbundled macOS binary outside `avioos.app` to update or roll back (`POST /api/v1/system/update`, `avioos update`, `avioos rollback`; designed): `409` | DI15 |
 | `approval.wrong_code` | allowing a browser approval (`POST /api/v1/approvals/:id/allow`) with a code that does not match (counted under A15; the fifth wrong code ends the request with `410 approval.ended`): `400` | OW13 |
 | `approval.denied` | polling a browser approval (`POST /api/v1/approvals/:id/poll`) that the person explicitly refused (`Don't Allow`): `403` | OW13 |
 | `approval.ended` | allowing, denying, or polling a browser approval that expired, was already taken/resolved, or ended after five wrong codes: `410` | OW13 |
@@ -286,10 +288,10 @@ The `avioos` command (`src/cli/`, DI1) has failures of its own that are not in t
 | `profile.exists` | creating or adding a profile whose name is already taken | DI3, DI4 |
 | `profile.not_found` | naming a profile (other than auto-created `default`) that does not exist | DI3 |
 | `remote.insecure` | adding a remote profile over plain `http`, an unsafe `unix:` socket, or receiving a `3xx` redirect from a remote Atom | DI4 |
-| `release.unsigned` | a `release.json` whose signature does not verify against the program's release key | DI7 |
+| `release.unsigned` | a `release.json` whose signature does not verify against the program's release key, or a macOS `avioos.app` bundle failing its designated `/usr/bin/codesign -R` check (DI15, designed) | DI7, DI15 |
 | `release.not_newer` | a `release.json` whose version is not newer than the running program | DI7 |
 | `release.channel` | a `release.json` for another channel, or switching to or from `dev` with `avioos channel` | DI7, DI9 |
-| `release.digest` | a downloaded program whose SHA-256 does not match the verified `release.json` | DI7 |
+| `release.digest` | a downloaded archive whose SHA-256 does not match the verified `release.json`, or a macOS `.zip` failing structural safety or exact `unpacked_size` checks (DI15, designed) | DI7, DI15 |
 | `confirm.missing` | a destructive command (`profile remove --remove-data`, `rollback --store`, `uninstall --remove-data`) without the typed confirmation (or `--yes` with `--json`) | DI3, DI10, DI13 |
 | `token.missing` | a command that speaks to an Atom (including `avioos mcp`, MC3) when the profile has no stored token yet (`avioos login`) | DI8, MC3 |
 | `response.invalid` | a malformed or hostile welcome token, approval id, approval code, or returned key answered by a server (`avioos start`, `open`, `recover`, `login`, `key create`) | OW5, OW6, OW13 |
