@@ -44,9 +44,9 @@ the shell (its page) on [Preact](https://preactjs.com) and its signals, bundled 
 
 ## Installing avioos
 
-Once the first signed release is published (DI6, DI11, DI12):
+avioos runs on **macOS 26 (Tahoe) or later on Apple silicon** and **Linux** (Intel Macs are not supported, A56). Once the first signed release is published (DI6, DI11, DI12):
 
-- **macOS & Linux (`install.sh`):**
+- **macOS (Apple silicon, 26+) & Linux (`install.sh`):**
   ```sh
   curl --proto '=https' --tlsv1.2 -fsSL https://github.com/fnetai/atom/releases/download/v<version>/install.sh | sh
   avioos start

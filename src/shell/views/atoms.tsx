@@ -472,6 +472,7 @@ function FirstLevel({ chosen, onChoose }: { chosen?: AtomSeen; onChoose: (atom: 
   const update = useSystemUpdate(at?.vault === true);
   const [updateOpen, setUpdateOpen] = useState(false);
   const hasUpdate = update !== null && update.available !== null;
+  const hasTooOldNotice = update?.notice === "system.too_old" && typeof update.message === "string";
   const allIds =
     at === null
       ? []
@@ -489,7 +490,7 @@ function FirstLevel({ chosen, onChoose }: { chosen?: AtomSeen; onChoose: (atom: 
     if (at !== null) putBackPane(ref.current?.closest<HTMLElement>("[data-pane]") ?? null);
   }, [at !== null]);
   if (at === null) return <Waiting />;
-  if (at.mine === null && at.others.length === 0 && at.system.length === 0 && !at.vault && !hasUpdate)
+  if (at.mine === null && at.others.length === 0 && at.system.length === 0 && !at.vault && !hasUpdate && !hasTooOldNotice)
     return (
       <EmptyView title="No atoms yet" sign="atoms">
         Atoms you keep, and atoms shared with you, will be here.
@@ -509,7 +510,7 @@ function FirstLevel({ chosen, onChoose }: { chosen?: AtomSeen; onChoose: (atom: 
     <div class="first-level" ref={ref}>
       {at.mine ? <List label={MY_ATOMS}>{[row(at.mine)]}</List> : null}
       {at.others.length > 0 ? <List label="Other atoms">{at.others.map(row)}</List> : null}
-      {at.system.length > 0 || at.vault || hasUpdate ? (
+      {at.system.length > 0 || at.vault || hasUpdate || hasTooOldNotice ? (
         <Section id="system-heading" title="System">
           <List labelledby="system-heading">
             {at.system.map(row)}
@@ -527,6 +528,7 @@ function FirstLevel({ chosen, onChoose }: { chosen?: AtomSeen; onChoose: (atom: 
               />
             ) : null}
           </List>
+          {hasTooOldNotice && update?.message ? <Banner tone="info">{update.message}</Banner> : null}
         </Section>
       ) : null}
       {updateOpen && update?.available ? <UpdateSheet available={update.available} notice={update.notice} onClose={() => setUpdateOpen(false)} /> : null}

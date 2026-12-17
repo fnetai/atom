@@ -7,6 +7,7 @@
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseVersion } from "../../src/cli/release";
+import { MIN_MACOS_VERSION } from "../../src/server/system";
 
 const ROOT = resolve(import.meta.dir, "..", "..");
 const DEFAULT_PLIST_TEMPLATE = join(ROOT, "packaging", "macos", "Info.plist.in");
@@ -49,7 +50,8 @@ export function renderInfoPlist(
   return template
     .replace("__SHORT_VERSION__", xmlEscape(shortVersion))
     .replace("__BUNDLE_VERSION__", xmlEscape(bundleVersion))
-    .replace("__ICON_NAME_ENTRY__", iconNameEntry);
+    .replace("__ICON_NAME_ENTRY__", iconNameEntry)
+    .replace("__MIN_MACOS_VERSION__", xmlEscape(MIN_MACOS_VERSION));
 }
 
 function runStrict(cmd: string[], label: string): string {

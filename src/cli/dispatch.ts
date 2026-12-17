@@ -63,6 +63,9 @@ export interface DispatchContext {
   platform?: NodeJS.Platform;
   arch?: string;
   target?: ReleaseTarget;
+  osVersion?: string;
+  kernel?: string;
+  plistPath?: string;
   execPath?: string;
   uid?: number;
   user?: string;
@@ -1028,6 +1031,9 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         platform,
         arch: ctx.arch,
         target: ctx.target,
+        osVersion: ctx.osVersion,
+        kernel: ctx.kernel,
+        plistPath: ctx.plistPath,
         execPath,
         currentVersion: ver.version,
         binaryChannel: ver.channel,
@@ -1048,6 +1054,7 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         ...(outcome.notice !== undefined ? { notice: outcome.notice, message: outcome.message } : {}),
       };
       if (json) return jsonOut(out);
+      if (outcome.notice === "system.too_old" && outcome.message) return ok(`${outcome.message}\n`);
       const noticeLine = outcome.notice !== undefined ? `Note: ${outcome.message}\n` : "";
       if (!outcome.updated) return ok(`${noticeLine}Already up to date (${outcome.from}).\n`);
       return ok(`${noticeLine}Updated avioos from ${outcome.from} to ${outcome.to}.\n`);

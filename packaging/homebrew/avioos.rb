@@ -8,14 +8,10 @@ class Avioos < Formula
   license "MIT"
 
   on_macos do
-    on_arm do
-      url "https://github.com/fnetai/atom/releases/download/v0.0.0-unreleased/avioos-darwin-arm64.zip"
-      sha256 "0000000000000000000000000000000000000000000000000000000000000000"
-    end
-    on_intel do
-      url "https://github.com/fnetai/atom/releases/download/v0.0.0-unreleased/avioos-darwin-x64.zip"
-      sha256 "0000000000000000000000000000000000000000000000000000000000000000"
-    end
+    depends_on macos: :tahoe
+    depends_on arch: :arm64
+    url "https://github.com/fnetai/atom/releases/download/v0.0.0-unreleased/avioos-darwin-arm64.zip"
+    sha256 "0000000000000000000000000000000000000000000000000000000000000000"
   end
 
   on_linux do

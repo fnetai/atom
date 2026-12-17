@@ -23,7 +23,7 @@
 __ICON_NAME_ENTRY__  <key>LSUIElement</key>
   <true/>
   <key>LSMinimumSystemVersion</key>
-  <string>15.0</string>
+  <string>__MIN_MACOS_VERSION__</string>
   <key>NSHighResolutionCapable</key>
   <true/>
 </dict>

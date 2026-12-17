@@ -151,8 +151,13 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     expect(fullRuns).toContain("bun bench/targets.ts 3");
     expect(fullRuns).toContain("bun run build");
     expect(fullRuns).toContain("scripts/check-idle.ts --bin ./avioos");
+    const fullStrategy = (full as unknown as { strategy?: { matrix?: { os?: string[] } } })?.strategy;
+    expect(fullStrategy?.matrix?.os).toEqual(["ubuntu-latest", "macos-26"]);
     expect(full?.["runs-on"]).toContain("merge_group");
     expect(full?.["runs-on"]).toContain("[bot]");
+    expect(full?.["runs-on"]).toContain("macos-26");
+    expect(full?.["runs-on"]).not.toContain("macos-latest");
+    expect(readWorkflow("test.yml").stripped).not.toContain("macos-latest");
 
     // `ci` must run `if: always()` and need `plan` and EVERY test leg (no unmonitored test job).
     expect(ci).toBeDefined();
@@ -191,9 +196,11 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     expect(needsList(caller?.needs)).toEqual(["ci"]);
     expect(caller?.uses).toBe("./.github/workflows/dev-release.yml");
 
-    expect(normalizeExpr(caller?.if)).toBe(
-      "success() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'",
+    const devRelIf = normalizeExpr(caller?.if);
+    expect(devRelIf).toBe(
+      "always() && !cancelled() && needs.ci.result == 'success' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'",
     );
+    expect(devRelIf).not.toMatch(/\bsuccess\(\)/);
 
     // Secrets passed explicitly by name AND exact value (only the two dev signing secrets), NEVER `inherit`.
     expect(caller?.secrets).not.toBe("inherit");
@@ -247,6 +254,9 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     const publishCmds = joinedCommands(devPublishRuns);
     expect(publishCmds).toMatch(/gh release create "\$\{TAG\}"[^\n]*--verify-tag/);
     expect(publishCmds).not.toMatch(/gh release create "\$\{TAG\}"[^\n]*--target/);
+    expect(devWf.stripped).not.toContain("darwin-x64");
+    expect(devWf.stripped).not.toContain("macos-15-intel");
+    expect(devWf.stripped).toContain("macos-26");
   });
 
   test("RT8, RT9, RT10, RT12: release.yml triggers only on v* tags, calls train.ts first, refuses bad tags, and publishes with --notes-file", () => {
@@ -291,6 +301,10 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     expect(publishCmds).toMatch(/gh release create "\$\{TAG\}"[^\n]*--verify-tag[^\n]*--notes-file/);
     expect(publishCmds).not.toMatch(/gh release create "\$\{TAG\}"[^\n]*--target/);
     expect(publishRuns).not.toContain("--generate-notes");
+    const relStripped = readWorkflow("release.yml").stripped;
+    expect(relStripped).not.toContain("darwin-x64");
+    expect(relStripped).not.toContain("macos-15-intel");
+    expect(relStripped).toContain("macos-26");
 
     // End-to-end RT10/RT12 verification: train.ts refuses a real lightweight git tag and an annotated tag with wrong heading.
     const scratch = mkdtempSync(join(tmpdir(), "atom-rt12-git-"));

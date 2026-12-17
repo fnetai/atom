@@ -5,6 +5,7 @@
 // `release.json` + `release.json.sig` (and `fresh.json` + `fresh.json.sig`) against its own
 // built-in trust roots — cached bytes are never trusted without re-verification.
 
+import { checkMinOsForTarget } from "../server/system";
 import { CliError, EXIT_FAIL } from "./errors";
 import { trustRootsForChannel, type TrustRoots } from "./keys";
 import { channelFilePath, dataDir, feedFilePath, updateCachePath, updatesFilePath, type EnvMap } from "./paths";
@@ -17,6 +18,7 @@ import {
   MAX_RELEASE_JSON_BYTES,
   MAX_SIG_BYTES,
   verifyRelease,
+  type ReleaseTarget,
   type VerifiedRelease,
 } from "./release";
 import type { ReleaseChannel } from "./version";
@@ -43,18 +45,28 @@ export interface UpdateAvailable {
   changes: string;
 }
 
+export type UpdateNotice = "release.expired" | "system.too_old";
+
 export interface UpdateCheckResult {
   available: UpdateAvailable | null;
   verified: VerifiedRelease | null;
   checkedAt: string | null;
   fromCache: boolean;
-  notice?: "release.expired";
+  notice?: UpdateNotice;
   message?: string;
 }
 
 export interface UpdateCheckContext {
   env: EnvMap;
   platform: NodeJS.Platform;
+  arch?: string;
+  target?: ReleaseTarget;
+  /** Optional OS version override (e.g. `"15.4"` or `"27.3"`) for deterministic tests. */
+  osVersion?: string;
+  /** Optional Darwin kernel release override for deterministic tests. */
+  kernel?: string;
+  /** Optional `SystemVersion.plist` path override for deterministic tests. */
+  plistPath?: string;
   currentVersion: string;
   binaryChannel: ReleaseChannel;
   /** DI9: per-Atom start setting `AVIOOS_UPDATES` (default true). */
@@ -173,7 +185,10 @@ function evaluateRawRelease(
   releaseSig: string,
   freshRaw: string | undefined,
   freshSig: string | undefined,
-  ctx: Pick<UpdateCheckContext, "currentVersion" | "binaryChannel" | "roots" | "now">,
+  ctx: Pick<
+    UpdateCheckContext,
+    "platform" | "arch" | "target" | "osVersion" | "kernel" | "plistPath" | "currentVersion" | "binaryChannel" | "roots" | "now"
+  >,
   channel: ReleaseChannel,
   checkedAt: string,
   fromCache: boolean,
@@ -198,6 +213,33 @@ function evaluateRawRelease(
     allowOlderVersion: true,
   });
   const isNewer = compareVersions(verified.manifest.version, ctx.currentVersion) > 0;
+  if (isNewer) {
+    const resolvedTarget =
+      ctx.target ?? (ctx.platform === "darwin" && (ctx.arch ?? process.arch) === "arm64" ? "darwin-arm64" : undefined);
+    const minOs = resolvedTarget ? verified.manifest.files[resolvedTarget]?.min_os : undefined;
+    if (resolvedTarget && minOs !== undefined) {
+      const osCheck = checkMinOsForTarget({
+        platform: ctx.platform,
+        target: resolvedTarget,
+        minOs,
+        osVersion: ctx.osVersion,
+        kernel: ctx.kernel,
+        plistPath: ctx.plistPath,
+        nextVersion: verified.manifest.version,
+        currentVersion: ctx.currentVersion,
+      });
+      if (!osCheck.ok) {
+        return {
+          available: null,
+          verified: null,
+          checkedAt,
+          fromCache,
+          notice: osCheck.notice,
+          message: osCheck.message,
+        };
+      }
+    }
+  }
   return {
     available: isNewer
       ? {

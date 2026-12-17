@@ -455,4 +455,95 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
       await atom.stop();
     }
   });
+
+  test("A56, DI6, DI9, DI10: GET returns system.too_old notice and POST returns 409 system.unsupported without restart when min_os is unmet", async () => {
+    const home = join(tmpRoot, "min-os-srv-home");
+    const appBin = join(home, "Applications", "avioos.app", "Contents", "MacOS", "avioos");
+    mkdirSync(join(home, "Applications", "avioos.app", "Contents", "MacOS"), { recursive: true, mode: 0o755 });
+    writeFileSync(appBin, "v1-binary", { mode: 0o755 });
+
+    const rk = generateTestKeyPair();
+    const fk = generateTestKeyPair();
+    const ok = generateTestKeyPair();
+    const roots: TrustRoots = { release: rk.publicHex, freshness: fk.publicHex, offline: ok.publicHex };
+    const feedBase = "https://releases.avioos.test";
+    const { dir: relDir } = makeFeed("min-os-srv-rel", "2.0.0", rk, fk, feedBase);
+
+    const fetched: string[] = [];
+    const fetchBytes = async (url: string): Promise<Uint8Array> => {
+      fetched.push(url);
+      if (url.endsWith("/stable/release.json")) return new Uint8Array(readFileSync(join(relDir, "release.json")));
+      if (url.endsWith("/stable/release.json.sig")) return new Uint8Array(readFileSync(join(relDir, "release.json.sig")));
+      if (url.endsWith("/stable/fresh.json")) return new Uint8Array(readFileSync(join(relDir, "fresh.json")));
+      if (url.endsWith("/stable/fresh.json.sig")) return new Uint8Array(readFileSync(join(relDir, "fresh.json.sig")));
+      throw new Error(`unexpected archive fetch: ${url}`);
+    };
+
+    const env = { HOME: home, USER: "alice" };
+    let restarted = false;
+    const logs: string[] = [];
+    const atom = await start(
+      readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_UPDATES: "yes" }),
+      { info: m => logs.push(m), error: m => logs.push(m) },
+      {
+        terminal: true,
+        updates: {
+          env,
+          platform: "darwin",
+          arch: "arm64",
+          target: "darwin-arm64",
+          osVersion: "15.4",
+          execPath: appBin,
+          version: { version: "1.0.0", channel: "stable", commit: "abc1234" },
+          roots,
+          fetchBytes,
+          isHomebrew: false,
+          isManaged: false,
+          scheduleMs: 3_600_000,
+          onRestart: () => {
+            restarted = true;
+          },
+        },
+      },
+    );
+    try {
+      const code = logs.find(l => l.startsWith("the setup code: "))!.slice("the setup code: ".length).trim();
+      const su = await fetch(`${atom.origin}/api/v1/setup`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: atom.origin },
+        body: JSON.stringify({ code, name: "admin@test.local", password: "admin-password-1234" }),
+      });
+      const cookie = su.headers.getSetCookie().map(c => c.split(";")[0]!).join("; ");
+      const { guard } = (await su.json()) as { guard: string };
+      const expectedMsg = "avioos 2.0.0 needs macOS 26 or later. This Mac has macOS 15.4, so avioos stays at 1.0.0.";
+
+      const getRes = await fetch(`${atom.origin}/api/v1/system/update`, { headers: { cookie } });
+      expect(getRes.status).toBe(200);
+      expect(await getRes.json()).toEqual({
+        available: null,
+        notice: "system.too_old",
+        message: expectedMsg,
+      });
+
+      const postRes = await fetch(`${atom.origin}/api/v1/system/update`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie,
+          origin: atom.origin,
+          "x-atom-guard": guard,
+        },
+        body: JSON.stringify({ current: "admin-password-1234" }),
+      });
+      expect(postRes.status).toBe(409);
+      expect(await postRes.json()).toEqual({
+        error: "system.unsupported",
+        message: expectedMsg,
+      });
+      expect(restarted).toBe(false);
+      expect(fetched.some(u => u.endsWith(".zip"))).toBe(false);
+    } finally {
+      await atom.stop();
+    }
+  });
 });
