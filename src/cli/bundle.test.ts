@@ -319,6 +319,7 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
       env,
       platform: "darwin",
       target: "darwin-arm64",
+      osVersion: "26.0",
       execPath: cliLink,
       uid: 501,
       version: { version: "1.0.0-dev.1", channel: "dev", commit: "aaa1111" },
