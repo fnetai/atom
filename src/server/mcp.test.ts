@@ -2,9 +2,13 @@
 // Uses 127.0.0.1:${port} with Host: localhost:${port} (Linux CI safe) and always cancels SSE streams in finally.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Id } from "../../contract/model";
 import { escapeWireJson } from "../shared/shown";
 import { SAID } from "../shared/words";
+import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
@@ -13,6 +17,7 @@ import { makeSession } from "./store/sessions";
 import { openFor } from "./apps/tokens";
 import { digestOf } from "./secrets";
 import { administratorsIn, welcome } from "./changes";
+import { hashOf, keepPassword } from "./store/passwords";
 
 const ALLOWED_ORIGIN = "https://mcp-client.example";
 const DISALLOWED_ORIGIN = "https://evil.example";
@@ -1200,5 +1205,878 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
     } finally {
       await bounded.stop();
     }
+  });
+});
+
+describe("server: MCP Part 2 (MC5 writes, flow_list, flow_run, MC8 write bans)", () => {
+  const filesDir = mkdtempSync(join(tmpdir(), "atom-mcp-p2-"));
+  const ADMIN_PASS = "admin-mcp-part2-password!";
+  const ALLOWED_FLOW_HOST = "api.mcp-test.example";
+  const DISALLOWED_FLOW_HOST = "blocked.mcp-test.example";
+  const HOST_FILE = "package/dist/host/esm/index.js";
+
+  let atom: Started;
+  let rootId: Id;
+  let rootDirId: Id;
+  let aliceId: Id;
+  let aliceDirId: Id;
+  let bobId: Id;
+  let bobDirId: Id;
+  let adminAllToken: string;
+  let aliceWriteToken: string;
+  let aliceEditOnlyToken: string;
+  let aliceDeleteOnlyToken: string;
+  let aliceFlowOnlyToken: string;
+  let aliceFlowListToken: string;
+  let customSubTriggerType: string;
+  let customSubAddressType: string;
+  let flowAddrId: Id;
+  let vaultFlowAddrId: Id;
+  let filesAddrId: Id;
+  let redirectAddrId: Id;
+  let hiddenFlowAddrId: Id;
+
+  async function callToolRpc(
+    token: string,
+    sessionId: string,
+    name: string,
+    args: Record<string, unknown>,
+    id = 10,
+    extraHeaders: Record<string, string> = {},
+  ): Promise<{ status: number; body: Record<string, any> }> {
+    const res = await rpcPost(
+      atom,
+      token,
+      { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } },
+      { "mcp-session-id": sessionId, ...extraHeaders },
+    );
+    return { status: res.status, body: (await res.json()) as Record<string, any> };
+  }
+
+  async function apiAsk(
+    method: string,
+    path: string,
+    opts: { session?: { cookie: string; guard: string }; body?: unknown; rawBody?: Uint8Array; headers?: Record<string, string> } = {},
+  ): Promise<{ status: number; body: any; headers: Headers }> {
+    const headers: Record<string, string> = { host: `localhost:${atom.port}`, ...opts.headers };
+    if (opts.body !== undefined && opts.rawBody === undefined) headers["content-type"] = "application/json";
+    if (opts.session) {
+      headers.origin = atom.origin;
+      headers.cookie = opts.session.cookie;
+      if (method !== "GET" && headers["x-atom-guard"] === undefined) headers["x-atom-guard"] = opts.session.guard;
+    }
+    const res = await fetch(`http://127.0.0.1:${atom.port}${path}`, {
+      method,
+      headers,
+      body: opts.rawBody !== undefined ? (opts.rawBody as never) : opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    });
+    const text = await res.text();
+    let parsed: unknown = null;
+    try {
+      parsed = text === "" ? null : JSON.parse(text);
+    } catch {
+      parsed = text;
+    }
+    return { status: res.status, body: parsed, headers: res.headers };
+  }
+
+  beforeAll(async () => {
+    const { log } = makeLog();
+    const testKeyHex = "a".repeat(64);
+    const testKeyBytes = new Uint8Array(Buffer.from(testKeyHex, "hex"));
+    atom = await start(
+      readSettings({
+        AVIOOS_STORE: ":memory:",
+        AVIOOS_PORT: "0",
+        AVIOOS_KEY: testKeyHex,
+        AVIOOS_FILES: filesDir,
+        AVIOOS_ORIGINS: ALLOWED_ORIGIN,
+        AVIOOS_GATEWAY_HOSTS: `${ALLOWED_FLOW_HOST}`,
+        AVIOOS_FLOW_SECONDS: "10",
+      }),
+      log,
+      { mcp: { rateLimit: 500 } },
+    );
+
+    const k = atom.kernel;
+    rootId = k.byUrn("user/root")!.id;
+    rootDirId = k.byUrn("userdir/root")!.id;
+    const usersId = k.byUrn("users")!.id;
+    const typesId = k.byUrn("types")!.id;
+    const ownerRoleId = k.byUrn("role/owner")!.id;
+    const rbacId = k.byUrn("rbac")!.id;
+    const adminHash = await hashOf(testKeyBytes, ADMIN_PASS);
+
+    k.transaction(() => {
+      keepPassword(k, rootId, adminHash);
+      const alice = k.create({ parent_id: usersId, doc: { name: "alice2", type: "atom.user" } }, rootId);
+      welcome(k, alice, { user: rootId, how: "session" });
+      aliceId = alice.id;
+      aliceDirId = k.child(k.byUrn("userdirs")!.id, aliceId)!.id;
+
+      const bob = k.create({ parent_id: usersId, doc: { name: "bob2", type: "atom.user" } }, rootId);
+      welcome(k, bob, { user: rootId, how: "session" });
+      bobId = bob.id;
+      bobDirId = k.child(k.byUrn("userdirs")!.id, bobId)!.id;
+
+      // Custom subtypes extending forbidden MC8 types (T2 `isA` enforcement)
+      customSubTriggerType = "custom.subtrigger";
+      k.create({
+        parent_id: typesId,
+        doc: { name: customSubTriggerType, type: "atom.type", extends: "trigger" },
+        config: null,
+      }, rootId);
+      customSubAddressType = "custom.subaddress";
+      k.create({
+        parent_id: typesId,
+        doc: { name: customSubAddressType, type: "atom.type", extends: "gateway.address" },
+        config: null,
+      }, rootId);
+
+      // Custom type with a required field to verify W5-safe TypeRefusal fields over MCP
+      k.create({
+        parent_id: typesId,
+        doc: { name: "note.strict", type: "atom.type", paths: [{ name: "title", type: "string", required: true }] },
+        config: null,
+      }, rootId);
+
+      const allPerms = [
+        "atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete", "atom.share",
+        "system.get", "system.list", "system.create", "system.edit", "system.delete",
+        "address.open", "vault.read", "vault.write",
+      ];
+      adminAllToken = makeToken(k, rootId, { label: "admin-all", permissions: allPerms, atoms: null, days: 1 }).token;
+      aliceWriteToken = makeToken(k, aliceId, {
+        label: "alice-write",
+        permissions: ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete", "atom.share"],
+        atoms: null,
+        days: 1,
+      }).token;
+      aliceEditOnlyToken = makeToken(k, aliceId, {
+        label: "alice-edit-only",
+        permissions: ["atom.get", "atom.edit"],
+        atoms: null,
+        days: 1,
+      }).token;
+      aliceDeleteOnlyToken = makeToken(k, aliceId, {
+        label: "alice-delete-only",
+        permissions: ["atom.get", "atom.delete"],
+        atoms: null,
+        days: 1,
+      }).token;
+      aliceFlowOnlyToken = makeToken(k, aliceId, {
+        label: "alice-flow-only",
+        permissions: ["address.open"],
+        atoms: null,
+        days: 1,
+      }).token;
+      aliceFlowListToken = makeToken(k, aliceId, {
+        label: "alice-flow-list",
+        permissions: ["atom.get", "address.open"],
+        atoms: null,
+        days: 1,
+      }).token;
+
+      // Grant owner role to alice on her own dir (already done by welcome), and create an openable role for gateway
+      const openPerm = k.byUrn("permission/address.open")!.id;
+      const getPerm = k.byUrn("permission/atom.get")!.id;
+      const flowRole = k.create({ parent_id: k.byUrn("roles")!.id, doc: { name: "flow-caller", type: "atom.role" } }, rootId);
+      k.create({ parent_id: flowRole.id, doc: { name: openPerm, type: "atom.role.permission" } }, rootId);
+      k.create({ parent_id: flowRole.id, doc: { name: getPerm, type: "atom.role.permission" } }, rootId);
+      void ownerRoleId;
+      void rbacId;
+    }, rootId);
+
+    // Sign in as root to publish a real flow archive, bind a vault secret, and wire gateway hosts/addresses.
+    const signInRes = await apiAsk("POST", "/api/v1/sign-in/password", { body: { name: "root", password: ADMIN_PASS } });
+    expect(signInRes.status).toBe(200);
+    const cookie = signInRes.headers.getSetCookie().find(s => !/^(__Host-)?avioos-known/.test(s))!.split(";")[0]!;
+    const rootSession = { cookie, guard: signInRes.body.guard as string };
+
+    // Create a vault secret for Vault-bound flow test
+    const secretVal = "vault-secret-value-mcp-part2-9999";
+    const putVault = await apiAsk("PUT", "/api/v1/vault/mcp_api_key", {
+      session: rootSession,
+      body: { value: secretVal, current: ADMIN_PASS },
+    });
+    expect(putVault.status).toBe(201);
+
+    // Build and publish a real flow package with normal, empty (204), refused, waiting (202), huge, and vault-bound flows
+    const flowSource = `
+export default class Engine {
+  constructor(context) { this.context = context; }
+  flow(name) {
+    const context = this.context;
+    return {
+      run: async (params) => {
+        if (name === "echo") {
+          return {
+            echo: params,
+            query: context.request.query,
+            path: context.request.path,
+            method: context.request.method,
+            poison: "ok\\u202Ertl\\u{E0041}tag",
+          };
+        }
+        if (name === "empty") return undefined;
+        if (name === "refuse") {
+          const err = new Error("nope");
+          err.status = 422;
+          err.name = "bad_input";
+          throw err;
+        }
+        if (name === "waiter") {
+          return context.wait({
+            for: ["go"],
+            tell: { step: 1, note: "waiting\\u202E" },
+            ask: {
+              say: "Private human prompt",
+              of: ["reviewer"],
+              answers: [{ name: "go", label: "Go" }],
+            },
+          });
+        }
+        if (name === "huge") {
+          return { blob: "x".repeat(90_000) };
+        }
+        if (name === "use_secret") {
+          const s = await context.secret("api_key");
+          if (params && params.leak === true) return { leaked: s };
+          return { secret_len: s.length };
+        }
+        return { unknown: name };
+      },
+    };
+  }
+}
+`;
+    const pkg = archive([
+      { path: HOST_FILE, content: flowSource },
+      { path: "package/public/index.html", content: "<h1>static</h1>" },
+      { path: "package/package.json", content: '{"name":"mcpdemo"}' },
+    ]);
+    const up = await apiAsk("PUT", `/api/v1/registry/@acme/mcpdemo/files/${pkg.digest}`, {
+      session: rootSession,
+      rawBody: pkg.bytes,
+      headers: { "content-type": "application/gzip" },
+    });
+    expect([200, 201]).toContain(up.status);
+    const pub = await apiAsk("PUT", "/api/v1/registry/@acme/mcpdemo/1.0.0", {
+      session: rootSession,
+      body: { kind: "fnet.flow", doc: { secrets: ["api_key"] }, files: { build: pkg.digest } },
+    });
+    expect(pub.status).toBe(201);
+    const letRes = await apiAsk("PUT", "/api/v1/registry/@acme/mcpdemo/1.0.0/runs", {
+      session: rootSession,
+      body: {
+        runs: true,
+        file: HOST_FILE,
+        flows: ["echo", "empty", "refuse", "waiter", "huge", "use_secret"],
+        secrets: { api_key: "mcp_api_key" },
+        roles: { reviewer: [`group:${k.byUrn("group/administrators")!.id}`] },
+        current: ADMIN_PASS,
+      },
+    });
+    expect(letRes.status).toBe(200);
+
+    // Create gateway hosts and addresses
+    const gatewayId = k.byUrn("gateway")!.id;
+    const flowRoleId = k.child(k.byUrn("roles")!.id, "flow-caller")!.id;
+    const grantAliceFlow = (targetId: Id) => {
+      const list = k.create({ parent_id: rbacId, doc: { name: targetId, type: "atom.rbac" } }, rootId);
+      administratorsIn(k, list, { user: rootId, how: "session" });
+      k.create({ parent_id: list.id, doc: { name: aliceId, type: "atom.rbac.user", role_id: flowRoleId } }, rootId);
+    };
+
+    k.transaction(() => {
+      const allowedHost = k.create({ parent_id: gatewayId, doc: { name: ALLOWED_FLOW_HOST, type: "gateway.host" } }, rootId);
+      const echoAddr = k.create({
+        parent_id: allowedHost.id,
+        doc: {
+          name: "echo",
+          type: "gateway.address",
+          serves: { flow: { of: "@acme/mcpdemo", version: "1.0.0", flow: "echo", methods: ["GET", "POST"] } },
+        },
+      }, rootId);
+      flowAddrId = echoAddr.id;
+      grantAliceFlow(echoAddr.id);
+
+      const emptyAddr = k.create({
+        parent_id: allowedHost.id,
+        doc: {
+          name: "empty",
+          type: "gateway.address",
+          serves: { flow: { of: "@acme/mcpdemo", version: "1.0.0", flow: "empty", methods: ["POST"] } },
+        },
+      }, rootId);
+      grantAliceFlow(emptyAddr.id);
+
+      const refuseAddr = k.create({
+        parent_id: allowedHost.id,
+        doc: {
+          name: "refuse",
+          type: "gateway.address",
+          serves: { flow: { of: "@acme/mcpdemo", version: "1.0.0", flow: "refuse", methods: ["POST"] } },
+        },
+      }, rootId);
+      grantAliceFlow(refuseAddr.id);
+
+      const waitAddr = k.create({
+        parent_id: allowedHost.id,
+        doc: {
+          name: "wait",
+          type: "gateway.address",
+          serves: { flow: { of: "@acme/mcpdemo", version: "1.0.0", flow: "waiter", methods: ["POST"] } },
+        },
+      }, rootId);
+      grantAliceFlow(waitAddr.id);
+
+      const hugeAddr = k.create({
+        parent_id: allowedHost.id,
+        doc: {
+          name: "huge",
+          type: "gateway.address",
+          serves: { flow: { of: "@acme/mcpdemo", version: "1.0.0", flow: "huge", methods: ["POST"] } },
+        },
+      }, rootId);
+      grantAliceFlow(hugeAddr.id);
+
+      const secretAddr = k.create({
+        parent_id: allowedHost.id,
+        doc: {
+          name: "secret",
+          type: "gateway.address",
+          serves: { flow: { of: "@acme/mcpdemo", version: "1.0.0", flow: "use_secret", methods: ["POST"] } },
+        },
+      }, rootId);
+      vaultFlowAddrId = secretAddr.id;
+      grantAliceFlow(secretAddr.id);
+
+      // Non-flow addresses (files + redirect) that MUST be omitted from flow_list and refused by flow_run
+      const filesAddr = k.create({
+        parent_id: allowedHost.id,
+        doc: {
+          name: "static",
+          type: "gateway.address",
+          serves: { files: { of: "@acme/mcpdemo", version: "1.0.0", folder: "public" } },
+        },
+      }, rootId);
+      filesAddrId = filesAddr.id;
+      grantAliceFlow(filesAddr.id);
+
+      const redirAddr = k.create({
+        parent_id: allowedHost.id,
+        doc: {
+          name: "go",
+          type: "gateway.address",
+          serves: { redirect: { to: "https://example.com/", status: 302 } },
+        },
+      }, rootId);
+      redirectAddrId = redirAddr.id;
+      grantAliceFlow(redirAddr.id);
+
+      // Flow address alice CANNOT open (admin-only grant list)
+      const hiddenAddr = k.create({
+        parent_id: allowedHost.id,
+        doc: {
+          name: "admin-only",
+          type: "gateway.address",
+          serves: { flow: { of: "@acme/mcpdemo", version: "1.0.0", flow: "echo", methods: ["POST"] } },
+        },
+      }, rootId);
+      const hiddenList = k.create({ parent_id: rbacId, doc: { name: hiddenAddr.id, type: "atom.rbac" } }, rootId);
+      administratorsIn(k, hiddenList, { user: rootId, how: "session" });
+      hiddenFlowAddrId = hiddenAddr.id;
+
+      // Host NOT allowed by AVIOOS_GATEWAY_HOSTS (GW2)
+      const blockedHost = k.create({ parent_id: gatewayId, doc: { name: DISALLOWED_FLOW_HOST, type: "gateway.host" } }, rootId);
+      const blockedAddr = k.create({
+        parent_id: blockedHost.id,
+        doc: {
+          name: "echo",
+          type: "gateway.address",
+          serves: { flow: { of: "@acme/mcpdemo", version: "1.0.0", flow: "echo", methods: ["POST"] } },
+        },
+      }, rootId);
+      grantAliceFlow(blockedAddr.id);
+    }, rootId);
+  });
+
+  afterAll(async () => {
+    try {
+      await atom?.stop();
+    } finally {
+      rmSync(filesDir, { recursive: true, force: true });
+    }
+  });
+
+  test("MC5: tools/list filters Part 2 write and flow tools by token permissions", async () => {
+    const listNames = async (tok: string): Promise<string[]> => {
+      const s = await initSession(atom, tok);
+      const r = await rpcPost(atom, tok, { jsonrpc: "2.0", id: 2, method: "tools/list" }, { "mcp-session-id": s.sessionId });
+      const b = (await r.json()) as { result: { tools: Array<{ name: string }> } };
+      return b.result.tools.map(t => t.name);
+    };
+
+    expect(await listNames(aliceEditOnlyToken)).toEqual(["atom_search", "atom_get", "atom_update"]);
+    expect(await listNames(aliceDeleteOnlyToken)).toEqual(["atom_search", "atom_get", "atom_delete"]);
+    expect(await listNames(aliceWriteToken)).toEqual([
+      "atom_search", "atom_get", "atom_list_roots", "atom_list_children",
+      "atom_create", "atom_update", "atom_move", "atom_delete",
+    ]);
+    expect(await listNames(aliceFlowOnlyToken)).toEqual(["flow_run"]);
+    expect(await listNames(aliceFlowListToken)).toEqual(["atom_search", "atom_get", "flow_list", "flow_run"]);
+    expect(await listNames(adminAllToken)).toEqual([
+      "atom_search", "atom_get", "atom_list_roots", "atom_list_children",
+      "atom_create", "atom_update", "atom_move", "atom_delete",
+      "flow_list", "flow_run",
+    ]);
+  });
+
+  test("MC5, MC10, C3: atom_create, atom_update (revision/If-Match), atom_move (delete+create), and atom_delete (W23)", async () => {
+    const sAlice = await initSession(atom, aliceWriteToken);
+    const sEditOnly = await initSession(atom, aliceEditOnlyToken);
+    const sAdmin = await initSession(atom, adminAllToken);
+
+    // 1. Create folder + note inside alice's user directory (and inside root's userdir under P18!)
+    const mkFolder = await callToolRpc(aliceWriteToken, sAlice.sessionId, "atom_create", {
+      parent_id: aliceDirId,
+      doc: { name: "projects", type: "atom" },
+    });
+    expect(mkFolder.body.result.isError).toBe(false);
+    const folderId = mkFolder.body.result.structuredContent.trusted.id as Id;
+    expect(atom.kernel.get(folderId)?.created_by).toBe(aliceId);
+
+    const mkRootChild = await callToolRpc(adminAllToken, sAdmin.sessionId, "atom_create", {
+      parent_id: rootDirId,
+      doc: { name: "root-note", type: "atom" },
+    });
+    expect(mkRootChild.body.result.isError).toBe(false);
+
+    // 2. Large (> 64 KiB) atom_create body is permitted up to 2.5 MiB (MC4/MC10)
+    const bigNote = await callToolRpc(aliceWriteToken, sAlice.sessionId, "atom_create", {
+      parent_id: folderId,
+      doc: { name: "big", type: "atom", body: "a".repeat(80_000) },
+    });
+    expect(bigNote.status).toBe(200);
+    expect(bigNote.body.result.isError).toBe(false);
+    const bigId = bigNote.body.result.structuredContent.trusted.id as Id;
+
+    // 3. TypeRefusal returns W5-safe fields over MCP
+    const badType = await callToolRpc(aliceWriteToken, sAlice.sessionId, "atom_create", {
+      parent_id: folderId,
+      doc: { name: "bad-strict", type: "note.strict" },
+    });
+    expect(badType.body.result.isError).toBe(true);
+    expect(badType.body.result.structuredContent.error).toBe("type.refused");
+    expect(badType.body.result.structuredContent.field).toBe("title");
+
+    // 4. atom_update with revision checks: invalid revision -> input.invalid; wrong revision -> atom.changed; right -> succeeds
+    const badRevZero = await callToolRpc(aliceWriteToken, sAlice.sessionId, "atom_update", {
+      id: bigId,
+      doc: { name: "big", type: "atom", body: "small" },
+      revision: 0,
+    });
+    expect(badRevZero.body.result.isError).toBe(true);
+    expect(badRevZero.body.result.structuredContent.error).toBe("input.invalid");
+
+    const badRevFloat = await callToolRpc(aliceWriteToken, sAlice.sessionId, "atom_update", {
+      id: bigId,
+      doc: { name: "big", type: "atom", body: "small" },
+      revision: 1.5,
+    });
+    expect(badRevFloat.body.result.isError).toBe(true);
+    expect(badRevFloat.body.result.structuredContent.error).toBe("input.invalid");
+
+    const wrongRev = await callToolRpc(aliceWriteToken, sAlice.sessionId, "atom_update", {
+      id: bigId,
+      doc: { name: "big", type: "atom", body: "small" },
+      revision: 99,
+    });
+    expect(wrongRev.body.result.isError).toBe(true);
+    expect(wrongRev.body.result.structuredContent.error).toBe("atom.changed");
+
+    const okUpdate = await callToolRpc(aliceWriteToken, sAlice.sessionId, "atom_update", {
+      id: bigId,
+      doc: { name: "big-renamed", type: "atom", body: "small" },
+      revision: 1,
+    });
+    expect(okUpdate.body.result.isError).toBe(false);
+    expect(okUpdate.body.result.structuredContent.trusted.revision).toBe(2);
+
+    // 5. atom_move: refuses atom.edit-only token (requires atom.delete + atom.create); succeeds with full write token
+    const mkDest = await callToolRpc(aliceWriteToken, sAlice.sessionId, "atom_create", {
+      parent_id: aliceDirId,
+      doc: { name: "archive", type: "atom" },
+    });
+    const destId = mkDest.body.result.structuredContent.trusted.id as Id;
+
+    const moveDenied = await callToolRpc(aliceEditOnlyToken, sEditOnly.sessionId, "atom_move", {
+      id: bigId,
+      parent_id: destId,
+    });
+    expect(moveDenied.body.result.isError).toBe(true);
+    expect(moveDenied.body.result.structuredContent.error).toBe("permission.denied");
+
+    const moveOk = await callToolRpc(aliceWriteToken, sAlice.sessionId, "atom_move", {
+      id: bigId,
+      parent_id: destId,
+    });
+    expect(moveOk.body.result.isError).toBe(false);
+    expect(moveOk.body.result.structuredContent.trusted.parent_id).toBe(destId);
+
+    // 6. atom_delete: deletes normal atom; respects W23 governed descendants when caller lacks atom.delete on descendant
+    const delOk = await callToolRpc(aliceWriteToken, sAlice.sessionId, "atom_delete", { id: bigId });
+    expect(delOk.body.result.isError).toBe(false);
+    expect(delOk.body.result.structuredContent.trusted.removed).toBe(bigId);
+    expect(atom.kernel.get(bigId)).toBeNull();
+
+    // W23: create a governed child under folderId where alice does NOT hold atom.delete (only admin does)
+    const protectedChildId = atom.kernel.transaction(() => {
+      const child = atom.kernel.create({ parent_id: folderId, doc: { name: "governed-child", type: "atom" } }, rootId);
+      const list = atom.kernel.create({ parent_id: atom.kernel.byUrn("rbac")!.id, doc: { name: child.id, type: "atom.rbac" } }, rootId);
+      administratorsIn(atom.kernel, list, { user: rootId, how: "session" });
+      return child.id;
+    }, rootId);
+    const delBlocked = await callToolRpc(aliceWriteToken, sAlice.sessionId, "atom_delete", { id: folderId });
+    expect(delBlocked.body.result.isError).toBe(true);
+    expect(delBlocked.body.result.structuredContent.error).toBe("permission.denied");
+    expect(atom.kernel.get(protectedChildId)).not.toBeNull();
+  });
+
+  test("MC8: hard write bans (even for unbound administrator token) and zero existence oracle", async () => {
+    const sAdmin = await initSession(atom, adminAllToken);
+    const sAlice = await initSession(atom, aliceWriteToken);
+    const k = atom.kernel;
+
+    const systemId = k.byUrn("system")!.id;
+    const rbacId = k.byUrn("rbac")!.id;
+    const gatewayId = k.byUrn("gateway")!.id;
+    const triggersId = k.byUrn("triggers")!.id;
+    const registryId = k.byUrn("registry")!.id;
+    const runsId = k.byUrn("runs")!.id;
+    const firingsId = k.byUrn("firings")!.id;
+    const userdirsId = k.byUrn("userdirs")!.id;
+    const vaultId = k.byUrn("vault")!.id;
+    const aliceGrantListId = k.child(rbacId, aliceDirId)!.id;
+
+    // 1. Zero existence oracle: non-admin targeting unreadable atoms or their own folder's RBAC grant list -> atom.not_found!
+    for (const hiddenId of [bobDirId, aliceGrantListId, vaultId, systemId]) {
+      const r = await callToolRpc(aliceWriteToken, sAlice.sessionId, "atom_update", {
+        id: hiddenId,
+        doc: { name: "pwn", type: "atom" },
+      });
+      expect(r.body.result.isError).toBe(true);
+      expect(r.body.result.structuredContent.error).toBe("atom.not_found");
+    }
+
+    // 2. Even admin cannot create under parent_id: null or any blocked subtree (or userdirs itself)
+    const rootCreate = await callToolRpc(adminAllToken, sAdmin.sessionId, "atom_create", {
+      parent_id: null as unknown as string,
+      doc: { name: "rogue-root", type: "atom" },
+    });
+    expect(rootCreate.body.result.isError).toBe(true);
+    expect(rootCreate.body.result.structuredContent.error).toBe("permission.denied");
+
+    for (const blockedParent of [systemId, rbacId, gatewayId, triggersId, registryId, userdirsId]) {
+      const r = await callToolRpc(adminAllToken, sAdmin.sessionId, "atom_create", {
+        parent_id: blockedParent,
+        doc: { name: "rogue", type: "atom" },
+      });
+      expect(r.body.result.isError).toBe(true);
+      expect(r.body.result.structuredContent.error).toBe("permission.denied");
+    }
+    // Vault/runs/firings (W14 secret folders) -> atom.not_found even for admin!
+    for (const hiddenParent of [vaultId, runsId, firingsId]) {
+      const r = await callToolRpc(adminAllToken, sAdmin.sessionId, "atom_create", {
+        parent_id: hiddenParent,
+        doc: { name: "rogue", type: "atom" },
+      });
+      expect(r.body.result.isError).toBe(true);
+      expect(r.body.result.structuredContent.error).toBe("atom.not_found");
+    }
+
+    // 3. Even admin cannot edit, move, or delete an atom.user.directory, a system:true atom, or an existing root
+    const { normalAtomId, sysAtomId, customRootId, folderWithPutAwayDirId, folderWithSysChildId } = k.transaction(() => {
+      const normal = k.create({ parent_id: rootDirId, doc: { name: "normal-mc8", type: "atom" } }, rootId);
+      const sys = k.create({ parent_id: rootDirId, doc: { name: "sys-mc8", type: "atom", system: true } }, rootId);
+      const root = k.create({ parent_id: null, doc: { name: "custom-root-mc8", type: "atom" } }, rootId);
+      const rootList = k.create({ parent_id: rbacId, doc: { name: root.id, type: "atom.rbac" } }, rootId);
+      administratorsIn(k, rootList, { user: rootId, how: "session" });
+
+      // Put-away A49 user directory inside a normal folder (recursive delete test!)
+      const holder1 = k.create({ parent_id: rootDirId, doc: { name: "holder-putaway", type: "atom" } }, rootId);
+      const tempUser = k.create({ parent_id: k.byUrn("users")!.id, doc: { name: "tempuser-mc8", type: "atom.user" } }, rootId);
+      welcome(k, tempUser, { user: rootId, how: "session" });
+      const tempDir = k.child(userdirsId, tempUser.id)!;
+      k.move(tempDir.id, holder1.id, rootId);
+
+      // Normal folder containing a system:true descendant (recursive delete test!)
+      const holder2 = k.create({ parent_id: rootDirId, doc: { name: "holder-sys", type: "atom" } }, rootId);
+      k.create({ parent_id: holder2.id, doc: { name: "nested-sys", type: "atom", system: true } }, rootId);
+
+      return {
+        normalAtomId: normal.id,
+        sysAtomId: sys.id,
+        customRootId: root.id,
+        folderWithPutAwayDirId: holder1.id,
+        folderWithSysChildId: holder2.id,
+      };
+    }, rootId);
+
+    for (const target of [aliceDirId, sysAtomId, customRootId]) {
+      expect((await callToolRpc(adminAllToken, sAdmin.sessionId, "atom_update", { id: target, doc: { name: "x", type: "atom" } })).body.result.structuredContent.error).toBe("permission.denied");
+      expect((await callToolRpc(adminAllToken, sAdmin.sessionId, "atom_move", { id: target, parent_id: rootDirId })).body.result.structuredContent.error).toBe("permission.denied");
+      expect((await callToolRpc(adminAllToken, sAdmin.sessionId, "atom_delete", { id: target })).body.result.structuredContent.error).toBe("permission.denied");
+    }
+
+    // 4. Recursive atom_delete AND atom_move of folder containing put-away A49 user directory or system:true descendant -> permission.denied!
+    const destFolder = k.transaction(() => k.create({ parent_id: rootDirId, doc: { name: "move-dest-mc8", type: "atom" } }, rootId), rootId);
+    for (const holder of [folderWithPutAwayDirId, folderWithSysChildId]) {
+      const mv = await callToolRpc(adminAllToken, sAdmin.sessionId, "atom_move", { id: holder, parent_id: destFolder.id });
+      expect(mv.body.result.isError).toBe(true);
+      expect(mv.body.result.structuredContent.error).toBe("permission.denied");
+      expect(k.get(holder)?.parent_id).toBe(rootDirId);
+
+      const del = await callToolRpc(adminAllToken, sAdmin.sessionId, "atom_delete", { id: holder });
+      expect(del.body.result.isError).toBe(true);
+      expect(del.body.result.structuredContent.error).toBe("permission.denied");
+      expect(k.get(holder)).not.toBeNull();
+    }
+
+    // 5. Creating with doc.system: true or flipping doc.system in atom_update -> permission.denied!
+    const createSys = await callToolRpc(adminAllToken, sAdmin.sessionId, "atom_create", {
+      parent_id: rootDirId,
+      doc: { name: "sneaky-sys", type: "atom", system: true },
+    });
+    expect(createSys.body.result.structuredContent.error).toBe("permission.denied");
+
+    const flipSys = await callToolRpc(adminAllToken, sAdmin.sessionId, "atom_update", {
+      id: normalAtomId,
+      doc: { name: "normal-mc8", type: "atom", system: true },
+    });
+    expect(flipSys.body.result.structuredContent.error).toBe("permission.denied");
+
+    // 6. Creating or updating with forbidden types (including custom subtypes extending them via T2!) -> permission.denied!
+    for (const badType of ["gateway.host", "gateway.address", "trigger", "atom.user", "atom.user.directory", customSubTriggerType, customSubAddressType]) {
+      const cr = await callToolRpc(adminAllToken, sAdmin.sessionId, "atom_create", {
+        parent_id: rootDirId,
+        doc: { name: "bad-type", type: badType },
+      });
+      expect(cr.body.result.structuredContent.error).toBe("permission.denied");
+
+      const up = await callToolRpc(adminAllToken, sAdmin.sessionId, "atom_update", {
+        id: normalAtomId,
+        doc: { name: "normal-mc8", type: badType },
+      });
+      expect(up.body.result.structuredContent.error).toBe("permission.denied");
+    }
+
+    // 7. Move to parent_id: null -> permission.denied; cross-governance move requiring atom.share -> permission.denied (even for admin!)
+    const moveToRoot = await callToolRpc(adminAllToken, sAdmin.sessionId, "atom_move", {
+      id: normalAtomId,
+      parent_id: null as unknown as string,
+    });
+    expect(moveToRoot.body.result.structuredContent.error).toBe("permission.denied");
+
+    const crossGovMove = await callToolRpc(adminAllToken, sAdmin.sessionId, "atom_move", {
+      id: normalAtomId,
+      parent_id: bobDirId,
+    });
+    expect(crossGovMove.body.result.isError).toBe(true);
+    expect(crossGovMove.body.result.structuredContent.error).toBe("permission.denied");
+    expect(crossGovMove.body.result.structuredContent.permission).toBe("atom.share");
+  });
+
+  test("MC5, MC9, GW2, GW7, F7, F9, RN4, VT8: flow_list and flow_run (JSON, 204, refused, 202 waiting, Vault + leak guard, truncation)", async () => {
+    const sAliceList = await initSession(atom, aliceFlowListToken);
+    const sAliceRun = await initSession(atom, aliceFlowOnlyToken);
+
+    // 1. flow_list shows ONLY allowed-host, readable, openable flow addresses (omitting files, redirect, admin-only, disallowed host!)
+    // AND omits resolved registry `version` when caller does not hold `atom.get` on the registry entry (GW14/F13/G11).
+    const listed = await callToolRpc(aliceFlowListToken, sAliceList.sessionId, "flow_list", {});
+    expect(listed.body.result.isError).toBe(false);
+    const flows = listed.body.result.structuredContent.untrusted_data.flows as Array<{ host: string; path: string; flow: string; version?: string }>;
+    const paths = flows.map(f => `${f.host}${f.path}`).sort();
+    expect(paths).toEqual([
+      `${ALLOWED_FLOW_HOST}/echo`,
+      `${ALLOWED_FLOW_HOST}/empty`,
+      `${ALLOWED_FLOW_HOST}/huge`,
+      `${ALLOWED_FLOW_HOST}/refuse`,
+      `${ALLOWED_FLOW_HOST}/secret`,
+      `${ALLOWED_FLOW_HOST}/wait`,
+    ]);
+    // Alice does not hold atom.get on the registry entry -> version must NOT be disclosed!
+    expect(flows.every(f => f.version === undefined)).toBe(true);
+    // Admin DOES hold atom.get on the registry entry -> version IS included (and host filter works directly)!
+    const sAdminList = await initSession(atom, adminAllToken);
+    const adminListed = await callToolRpc(adminAllToken, sAdminList.sessionId, "flow_list", { host: ALLOWED_FLOW_HOST });
+    expect(adminListed.body.result.isError).toBe(false);
+    const adminFlows = adminListed.body.result.structuredContent.untrusted_data.flows as Array<{ path: string; version?: string }>;
+    expect(adminFlows.find(f => f.path === "/echo")?.version).toBe("1.0.0");
+    // Must not include files, redirect, admin-only, or disallowed host!
+    expect(paths.some(p => p.includes("/static") || p.includes("/go") || p.includes("/admin-only") || p.includes(DISALLOWED_FLOW_HOST))).toBe(false);
+    void filesAddrId;
+    void redirectAddrId;
+    void hiddenFlowAddrId;
+
+    // 2. flow_list respects scope.atoms on an atom-bound token!
+    const boundTok = atom.kernel.transaction(() =>
+      makeToken(atom.kernel, aliceId, {
+        label: "bound-flow",
+        permissions: ["atom.get", "address.open"],
+        atoms: [flowAddrId],
+        days: 1,
+      }).token,
+    );
+    const sBound = await initSession(atom, boundTok);
+    const boundListed = await callToolRpc(boundTok, sBound.sessionId, "flow_list", {});
+    expect((boundListed.body.result.structuredContent.untrusted_data.flows as Array<{ path: string }>).map(f => f.path)).toEqual(["/echo"]);
+
+    // 3. flow_run: normal POST & GET (works even with allowed browser Origin without F8 fromElsewhere refusal!),
+    // sanitizes BiDi/Unicode-Tag prompt injection in flow output (MC9)!
+    const echoRes = await callToolRpc(
+      aliceFlowOnlyToken,
+      sAliceRun.sessionId,
+      "flow_run",
+      {
+        host: ALLOWED_FLOW_HOST,
+        path: "/echo/sub",
+        method: "POST",
+        params: { hello: "world" },
+        query: { k: "v" },
+      },
+      20,
+      { origin: ALLOWED_ORIGIN },
+    );
+    expect(echoRes.body.result.isError).toBe(false);
+    expect(echoRes.body.result.structuredContent.trusted).toEqual({ tool: "flow_run", status: "ok" });
+    expect(echoRes.body.result.structuredContent.untrusted_data.echo).toEqual({ hello: "world" });
+    expect(echoRes.body.result.structuredContent.untrusted_data.query).toEqual({ k: "v" });
+    expect(echoRes.body.result.structuredContent.untrusted_data.path).toEqual(["sub"]);
+    expect(echoRes.body.result.structuredContent.untrusted_data.poison).not.toContain("\u202E");
+    expect(echoRes.body.result.structuredContent.untrusted_data.poison).not.toContain("\u{E0041}");
+    expect(echoRes.body.result.structuredContent.trust_boundary).toContain("Untrusted");
+
+    // 4. flow_run: 204 empty -> status: "empty", untrusted_data: null
+    const emptyRes = await callToolRpc(aliceFlowOnlyToken, sAliceRun.sessionId, "flow_run", {
+      host: ALLOWED_FLOW_HOST,
+      path: "/empty",
+    });
+    expect(emptyRes.body.result.isError).toBe(false);
+    expect(emptyRes.body.result.structuredContent.trusted).toEqual({ tool: "flow_run", status: "empty" });
+    expect(emptyRes.body.result.structuredContent.untrusted_data).toBeNull();
+
+    // 5. flow_run: flow.refused -> isError: true with { error: "flow.refused", status, name } (sanitized!)
+    const refuseRes = await callToolRpc(aliceFlowOnlyToken, sAliceRun.sessionId, "flow_run", {
+      host: ALLOWED_FLOW_HOST,
+      path: "/refuse",
+    });
+    expect(refuseRes.body.result.isError).toBe(true);
+    expect(refuseRes.body.result.structuredContent.error).toBe("flow.refused");
+    expect(refuseRes.body.result.structuredContent.status).toBe(422);
+    expect(refuseRes.body.result.structuredContent.name).toBe("bad_input");
+
+    // 6. flow_run: 202 waiting -> status: "waiting", run: { id }, waits: { for }, tell in untrusted_data, NEVER ask (AS6)!
+    const waitRes = await callToolRpc(aliceFlowOnlyToken, sAliceRun.sessionId, "flow_run", {
+      host: ALLOWED_FLOW_HOST,
+      path: "/wait",
+    });
+    expect(waitRes.body.result.isError).toBe(false);
+    expect(waitRes.body.result.structuredContent.trusted.status).toBe("waiting");
+    expect(typeof waitRes.body.result.structuredContent.trusted.run.id).toBe("string");
+    expect(waitRes.body.result.structuredContent.trusted.waits).toEqual({ for: ["go"] });
+    expect(waitRes.body.result.structuredContent.untrusted_data.step).toBe(1);
+    expect(JSON.stringify(waitRes.body.result)).not.toContain("Private human prompt");
+
+    // 7. flow_run: 64 KiB structural truncation (MC9)
+    const hugeRes = await callToolRpc(aliceFlowOnlyToken, sAliceRun.sessionId, "flow_run", {
+      host: ALLOWED_FLOW_HOST,
+      path: "/huge",
+    });
+    expect(hugeRes.body.result.isError).toBe(false);
+    expect(hugeRes.body.result.structuredContent.untrusted_data.truncated).toBe(true);
+    expect(hugeRes.body.result.structuredContent.untrusted_data.total_bytes).toBeGreaterThan(65_536);
+    expect(Buffer.byteLength(JSON.stringify(hugeRes.body.result.structuredContent.untrusted_data), "utf8")).toBeLessThanOrEqual(65_536);
+
+    // 8. flow_run: Vault-bound flow succeeds when token holds address.open, AND VT8 leak guard still blocks leaking secret!
+    void vaultFlowAddrId;
+    const secretOk = await callToolRpc(aliceFlowOnlyToken, sAliceRun.sessionId, "flow_run", {
+      host: ALLOWED_FLOW_HOST,
+      path: "/secret",
+      params: { leak: false },
+    });
+    expect(secretOk.body.result.isError).toBe(false);
+    expect(secretOk.body.result.structuredContent.untrusted_data).toEqual({ secret_len: 33 });
+
+    const secretLeak = await callToolRpc(aliceFlowOnlyToken, sAliceRun.sessionId, "flow_run", {
+      host: ALLOWED_FLOW_HOST,
+      path: "/secret",
+      params: { leak: true },
+    });
+    expect(secretLeak.body.result.isError).toBe(true);
+    expect(secretLeak.body.result.structuredContent.error).toBe("flow.failed");
+    expect(JSON.stringify(secretLeak.body)).not.toContain("vault-secret-value-mcp-part2-9999");
+
+    // 9. Refusals: disallowed host (GW2), files (GW10), redirect (GW13), admin-only (GW7), wrong method, bad path/params/query (F7)
+    for (const [host, path] of [
+      [DISALLOWED_FLOW_HOST, "/echo"],
+      [ALLOWED_FLOW_HOST, "/static"],
+      [ALLOWED_FLOW_HOST, "/go"],
+      [ALLOWED_FLOW_HOST, "/admin-only"],
+      ["not-a-host", "/echo"],
+    ] as const) {
+      const r = await callToolRpc(aliceFlowOnlyToken, sAliceRun.sessionId, "flow_run", { host, path });
+      expect(r.body.result.isError).toBe(true);
+      expect(r.body.result.structuredContent.error).toBe("address.unknown");
+    }
+
+    const wrongMethod = await callToolRpc(aliceFlowOnlyToken, sAliceRun.sessionId, "flow_run", {
+      host: ALLOWED_FLOW_HOST,
+      path: "/echo",
+      method: "DELETE",
+    });
+    expect(wrongMethod.body.result.isError).toBe(true);
+    expect(wrongMethod.body.result.structuredContent.error).toBe("method.unknown");
+
+    const getWithParams = await callToolRpc(aliceFlowOnlyToken, sAliceRun.sessionId, "flow_run", {
+      host: ALLOWED_FLOW_HOST,
+      path: "/echo",
+      method: "GET",
+      params: { a: 1 },
+    });
+    expect(getWithParams.body.result.isError).toBe(true);
+    expect(getWithParams.body.result.structuredContent.error).toBe("input.invalid");
+
+    const badPath = await callToolRpc(aliceFlowOnlyToken, sAliceRun.sessionId, "flow_run", {
+      host: ALLOWED_FLOW_HOST,
+      path: "/echo?x=1",
+    });
+    expect(badPath.body.result.isError).toBe(true);
+    expect(badPath.body.result.structuredContent.error).toBe("input.invalid");
+
+    // 10. MC2 / F10: flow_run extends server.timeout(req, flowSeconds + 15) past Bun's 10 s default idleTimeout!
+    const timeoutCalls: number[] = [];
+    const fakeServer = { timeout: (_req: Request, seconds: number) => timeoutCalls.push(seconds) } as unknown as Parameters<typeof atom.mcp.handle>[1];
+    const directReq = new Request(`http://127.0.0.1:${atom.port}/mcp`, {
+      method: "POST",
+      headers: {
+        host: `localhost:${atom.port}`,
+        authorization: `Bearer ${aliceFlowOnlyToken}`,
+        "content-type": "application/json",
+        accept: "application/json",
+        "mcp-protocol-version": "2025-11-25",
+        "mcp-session-id": sAliceRun.sessionId,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 99,
+        method: "tools/call",
+        params: { name: "flow_run", arguments: { host: ALLOWED_FLOW_HOST, path: "/echo", params: { t: 1 } } },
+      }),
+    });
+    const directRes = await atom.mcp.handle(directReq, fakeServer);
+    expect(directRes.status).toBe(200);
+    expect(timeoutCalls).toEqual([25]); // AVIOOS_FLOW_SECONDS (10) + BEFORE_A_RUN_SECONDS (15)
   });
 });

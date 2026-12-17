@@ -278,6 +278,10 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       kernel,
       log,
       searchRate,
+      gateway,
+      flows,
+      runs,
+      flowSeconds: settings.flowSeconds,
       now: options.mcp?.now ?? clock,
       ...options.mcp,
     });
