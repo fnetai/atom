@@ -107,16 +107,16 @@ describe("DI1: CLI commands, exit codes, and --json shapes", () => {
     expect(badCmd.stdout).toBe("");
     expect(badCmd.stderr).toContain("input.invalid");
 
-    // `serve` and `open` refuse `--json` (DI1).
+    // `serve` refuses `--json` (DI1); `open --json` answers `{ origin }` (OW5).
     const serveJson = await dispatch(["serve", "--json"], baseCtx);
     expect(serveJson.exitCode).toBe(EXIT_USAGE);
     expect(serveJson.stdout).toBe("");
     expect(JSON.parse(serveJson.stderr)).toMatchObject({ error: "input.invalid" });
 
-    const openJson = await dispatch(["open", "--json"], baseCtx);
-    expect(openJson.exitCode).toBe(EXIT_USAGE);
-    expect(openJson.stdout).toBe("");
-    expect(JSON.parse(openJson.stderr)).toMatchObject({ error: "input.invalid" });
+    const openJson = await dispatch(["open", "--json"], { ...baseCtx, isPortFree: async () => true });
+    expect(openJson.exitCode).toBe(EXIT_OK);
+    expect(openJson.stderr).toBe("");
+    expect(JSON.parse(openJson.stdout)).toEqual({ origin: "http://localhost:4280" });
 
     // `status` when stopped returns exit 3 (not a failure: writes JSON to stdout, nothing to stderr).
     const status = await dispatch(["status", "--json"], { ...baseCtx, isPortFree: async () => true });
@@ -402,12 +402,11 @@ describe("DI5: launchd & systemd service units, daily log rotation, open, and se
     expect(JSON.parse(st.stdout)).toMatchObject({ profile: "default", done: true, unit: "com.avioos.default", port: 4280 });
     const stText = await dispatch(["start"], macCtx);
     expect(stText.exitCode).toBe(EXIT_OK);
-    expect(stText.stdout).toContain("Started default (http://localhost:4280)");
-    expect(stText.stdout).toContain("Open avioos: avioos open");
+    expect(stText.stdout).toContain("avioos is running at http://localhost:4280.");
     expect((await dispatch(["profile", "create", "side", "--json"], macCtx)).exitCode).toBe(EXIT_OK);
     const stNamedText = await dispatch(["start", "--profile", "side"], macCtx);
     expect(stNamedText.exitCode).toBe(EXIT_OK);
-    expect(stNamedText.stdout).toContain("Open avioos: avioos --profile side open");
+    expect(stNamedText.stdout).toContain("avioos (side) is running at http://localhost:4281.");
     const plistFile = launchdPlistPath("default", mac.env);
     expect(existsSync(plistFile)).toBe(true);
     const plistXml = readFileSync(plistFile, "utf8");
@@ -620,7 +619,7 @@ describe("DI8: Unix socket transport, stale/active socket handling, login (and 2
       // 6. `avioos login` with no-echo prompt (requesting permissions including `vault.write` + `system.get`).
       const loginIo = scriptedIO(["owner@avioos.test", adminPassword]);
       const loggedIn = await dispatch(
-        ["login", "--permissions", "atom.get,atom.list,system.get,system.list,vault.read,vault.write", "--json"],
+        ["login", "--password", "--permissions", "atom.get,atom.list,system.get,system.list,vault.read,vault.write", "--json"],
         { ...baseCtx, io: loginIo },
       );
       expect(loggedIn.exitCode).toBe(EXIT_OK);
@@ -692,14 +691,14 @@ describe("DI8: Unix socket transport, stale/active socket handling, login (and 2
 
       // 9. `avioos token list|create|revoke` signs in fresh each time (works even after deleting profile token!).
       rmSync(join(dir, "token"), { force: true });
-      const tokList = await dispatch(["token", "list", "--json"], {
+      const tokList = await dispatch(["token", "list", "--password", "--json"], {
         ...baseCtx,
         io: scriptedIO(["owner@avioos.test", adminPassword]),
       });
       expect(tokList.exitCode).toBe(EXIT_OK);
       expect((JSON.parse(tokList.stdout) as { tokens: unknown[] }).tokens.length).toBeGreaterThanOrEqual(1);
 
-      const tokCreated = await dispatch(["token", "create", "ci-bot", "--permissions", "atom.get", "--days", "7", "--json"], {
+      const tokCreated = await dispatch(["token", "create", "ci-bot", "--password", "--permissions", "atom.get", "--days", "7", "--json"], {
         ...baseCtx,
         io: scriptedIO(["owner@avioos.test", adminPassword]),
       });
@@ -707,7 +706,7 @@ describe("DI8: Unix socket transport, stale/active socket handling, login (and 2
       const madeTok = JSON.parse(tokCreated.stdout) as { id: string; token: string };
       expect(madeTok.token).toStartWith("atom_");
 
-      const tokRevoked = await dispatch(["token", "revoke", madeTok.id, "--json"], {
+      const tokRevoked = await dispatch(["token", "revoke", madeTok.id, "--password", "--json"], {
         ...baseCtx,
         io: scriptedIO(["owner@avioos.test", adminPassword]),
       });
@@ -773,7 +772,7 @@ describe("DI8: Unix socket transport, stale/active socket handling, login (and 2
 
       // Now run `avioos login` with 2FA enabled (using two distinct recovery codes so we don't wait 30s for TOTP step!).
       const io2fa = scriptedIO(["owner@avioos.test", adminPassword, recoveryCodes[0]!, recoveryCodes[1]!]);
-      const login2fa = await dispatch(["login", "--json"], { ...baseCtx, io: io2fa });
+      const login2fa = await dispatch(["login", "--password", "--json"], { ...baseCtx, io: io2fa });
       expect(login2fa.exitCode).toBe(EXIT_OK);
       expect(io2fa.prompts.filter(p => !p.echo).length).toBe(3); // password + 2FA step + A27 confirmation code
       const login2faJson = JSON.parse(login2fa.stdout) as { done: boolean; permissions: string[]; ends: string };

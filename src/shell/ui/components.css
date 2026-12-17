@@ -968,6 +968,7 @@
 }
 .banner {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   margin: var(--space-3) var(--space-4);
@@ -982,7 +983,7 @@
   margin-top: 0.1em;
 }
 .banner-text {
-  flex: 1;
+  flex: 1 1 12rem;
   min-width: 0;
 }
 /* MK13: a name in a Banner on one line */
@@ -991,10 +992,18 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+}
 .banner-action {
   flex: none;
+  min-width: var(--touch);
   min-height: var(--touch);
-  margin: calc(-1 * var(--space-3)) calc(-1 * var(--space-2)) calc(-1 * var(--space-3)) 0;
+  margin: calc(-1 * var(--space-2)) 0;
   padding: 0 var(--space-2);
   border: 0;
   background: none;
@@ -1002,6 +1011,9 @@
   font-weight: 600;
   color: var(--accent-ink);
   cursor: pointer;
+}
+.banner-action.danger {
+  color: var(--danger);
 }
 .banner.info {
   background: var(--notice);

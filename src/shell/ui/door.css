@@ -1,0 +1,145 @@
+/* OW10: shared Door and Command styles (tokens only — UX7). */
+.door {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(var(--space-5), env(safe-area-inset-top)) var(--space-4) max(var(--space-5), env(safe-area-inset-bottom));
+}
+.door-card,
+.door-body,
+.door-body form,
+.door-foot,
+.door-list,
+.door-list-text,
+.door-help,
+.door-actions,
+.door-perm-list {
+  display: flex;
+  flex-direction: column;
+}
+.door-card {
+  width: 100%;
+  max-width: 26rem;
+  gap: var(--space-4);
+  padding: var(--space-6) var(--space-5);
+  border-radius: var(--radius-large);
+  background: var(--pane);
+  box-shadow: var(--shadow);
+}
+.door-mark {
+  width: var(--icon-large);
+  height: var(--icon-large);
+  align-self: center;
+}
+.door-title {
+  text-align: center;
+  font-size: var(--text-title);
+  line-height: 1.25;
+}
+.door-title:focus {
+  outline: none;
+}
+.door-title:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: var(--space-1);
+  border-radius: var(--radius-small);
+}
+.door-lead,
+.door-note {
+  text-align: center;
+  color: var(--soft);
+  font-size: var(--text-small);
+  line-height: 1.45;
+  margin: 0;
+}
+.door-body,
+.door-body form {
+  gap: var(--space-3);
+}
+.door-foot,
+.door-list,
+.door-help,
+.door-actions,
+.door-perm-list {
+  gap: var(--space-2);
+}
+.door-foot {
+  align-items: center;
+  padding-top: var(--space-1);
+}
+.door-error {
+  min-height: var(--text-body);
+  color: var(--danger);
+  font-size: var(--text-small);
+  margin: 0;
+}
+.door-command,
+.door-list-item,
+.door-perm-list {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius);
+  background: var(--ground);
+  border: var(--hairline) solid var(--line);
+}
+.door-command,
+.door-list-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.door-command-text {
+  font-family: var(--mono);
+  font-size: var(--text-small);
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+.door-list,
+.door-perm-list {
+  list-style: none;
+  margin: 0;
+}
+.door-list {
+  padding: 0;
+}
+.door-list-text {
+  gap: var(--space-1);
+  min-width: 0;
+}
+.door-list-title {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.door-list-detail {
+  color: var(--soft);
+  font-size: var(--text-small);
+}
+.door-who {
+  text-align: center;
+  font-weight: 600;
+  margin: 0;
+}
+.door-help {
+  width: 100%;
+  padding-top: var(--space-2);
+  border-top: var(--hairline) solid var(--line);
+}
+.door-card .banner,
+.door-card .section {
+  margin: 0;
+}
+.door-card .section-head {
+  padding-inline: 0;
+}
+.door-perm-row {
+  font-size: var(--text-small);
+  line-height: 1.4;
+}
+.door-section-foot {
+  color: var(--soft);
+  font-size: var(--text-small);
+  line-height: 1.4;
+  margin: var(--space-2) 0 0;
+}

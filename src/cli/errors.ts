@@ -13,7 +13,8 @@ export type CliFailureCode =
   | "release.channel"
   | "release.digest"
   | "confirm.missing"
-  | "token.missing";
+  | "token.missing"
+  | "response.invalid";
 
 export type CliCode = CliFailureCode | ErrorCode;
 

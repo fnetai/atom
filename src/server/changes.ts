@@ -56,6 +56,8 @@ export const KEPT = [
   "runs",
   // VT1, VT13: the vault of secrets.
   "vault",
+  // OW9: recovery marks under system/recoveries.
+  "recoveries",
 ] as const;
 
 const SIGN_IN_SETTINGS = "settings/sign-in";
@@ -170,6 +172,8 @@ function create(kernel: Kernel, asker: Asker, gateway: Gateway, body: JsonObject
   if (at !== null) keepsMembers(kernel, at, doc);
   // G22: what is at or below `registry` is made by the registry's own requests.
   keptInRegistry(kernel, into);
+  // OW9: recovery marks under `recoveries` are written by recovery alone, never by atom requests.
+  keptRecovery(kernel, into, doc.type);
   // A48: a user is made in `users`, and nowhere else.
   if (doc.type === USER && (at === null || at.id !== kernel.byUrn("users")?.id)) throw new AtomError("atom.kept", "a user is made in users");
   // A49: a grant in the list of a user's directory put away is the administrators' to make.
@@ -217,6 +221,8 @@ function update(kernel: Kernel, asker: Asker, gateway: Gateway, id: Id, body: Js
   if (atom.urn === SIGN_IN_SETTINGS) throw new AtomError("atom.kept", "settings/sign-in: changed by PUT /api/v1/sign-in/settings");
   // G22: what was published is changed by the registry's own requests. G9: a scope's maker keeps its grant.
   keptInRegistry(kernel, atom);
+  // OW9: recovery marks under `recoveries` are never changed by atom requests.
+  keptRecovery(kernel, atom, doc?.type);
   keptGrant(kernel, asker, atom, listOf(kernel, atom), false);
   fixedGrant(kernel, atom);
   keptOwnGrant(kernel, asker, atom);
@@ -282,6 +288,9 @@ function move(kernel: Kernel, asker: Asker, gateway: Gateway, id: Id, body: Json
   // G22: nothing is moved from the registry, or to it.
   keptInRegistry(kernel, atom);
   keptInRegistry(kernel, to);
+  // OW9: nothing is moved from `recoveries`, or to it.
+  keptRecovery(kernel, atom);
+  keptRecovery(kernel, to);
   // A3: nothing comes into `authenticated` by a move either.
   const members = kernel.byUrn("group/authenticated/members");
   if (to !== null && members !== null && to.id === members.id) throw new AtomError("atom.kept", "a member of authenticated");
@@ -313,6 +322,8 @@ function remove(kernel: Kernel, asker: Asker, id: Id): Response {
   keptType(atom, { removed: true });
   // G22: what was published is not removed. G9: a scope keeps its grant list, and its maker's grant in it.
   keptInRegistry(kernel, atom);
+  // OW9: recovery marks under `recoveries` are never removed by atom requests.
+  keptRecovery(kernel, atom);
   keptGrant(kernel, asker, atom, listOf(kernel, atom), true);
   fixedGrant(kernel, atom);
 
@@ -391,6 +402,17 @@ function checkUrn(urn: unknown): void {
 
 function reserved(urn: string): boolean {
   return !urn.includes("/") || ATOMS_URNS.some(prefix => urn.startsWith(prefix));
+}
+
+/** W17, OW9: `system/recoveries` and every `atom.recovery` mark below it are written by recovery alone. */
+function keptRecovery(kernel: Kernel, atom: Atom | null, type?: unknown): void {
+  if (type === "atom.recovery") throw new AtomError("atom.kept", "recoveries");
+  if (atom === null) return;
+  if (atom.type === "atom.recovery") throw new AtomError("atom.kept", "recoveries");
+  const folder = kernel.byUrn("recoveries");
+  if (folder !== null && (atom.id === folder.id || atom.path.includes(folder.id))) {
+    throw new AtomError("atom.kept", "recoveries");
+  }
 }
 
 /** W17, A49: what the seed and the administrators rest on stays where and what it is; a user's directory, for anyone but the administrators. */

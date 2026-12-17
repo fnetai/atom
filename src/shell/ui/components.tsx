@@ -6,7 +6,7 @@ import type { ComponentChildren, RefObject } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { focusViewTitle, livePaused, retryLive } from "../live";
 import { failureBanners, notice } from "../state";
-import { LIVE_PAUSED } from "../words";
+import { LIVE_PAUSED } from "../common-words";
 
 type Kind = "primary" | "plain" | "quiet" | "danger";
 
@@ -518,7 +518,19 @@ export function Section({ id, title, options, action, children }: { id: string; 
  * Something the shell says about the view: what a link led to (SC2), or that something failed
  * (UX6). Told to a screen reader as it comes: a failure at once, the rest when it is quiet.
  */
-export function Banner({ tone = "info", children, action, oneLine }: { tone?: "info" | "failure"; children: ComponentChildren; action?: { label: string; onClick: () => void }; oneLine?: boolean }) {
+export function Banner({
+  tone = "info",
+  children,
+  action,
+  secondAction,
+  oneLine,
+}: {
+  tone?: "info" | "failure";
+  children: ComponentChildren;
+  action?: { label: string; onClick: () => void };
+  secondAction?: { label: string; onClick: () => void; danger?: boolean };
+  oneLine?: boolean;
+}) {
   useEffect(() => {
     if (tone !== "failure") return;
     failureBanners.value++;
@@ -530,10 +542,19 @@ export function Banner({ tone = "info", children, action, oneLine }: { tone?: "i
     <div class={`banner ${tone}${oneLine ? " one-line" : ""}`} role={tone === "failure" ? "alert" : "status"}>
       {tone === "failure" ? <AlertIcon /> : <InfoIcon />}
       <span class="banner-text">{children}</span>
-      {action ? (
-        <button type="button" class="banner-action" onClick={action.onClick}>
-          {action.label}
-        </button>
+      {action || secondAction ? (
+        <span class="banner-actions">
+          {action ? (
+            <button type="button" class="banner-action" onClick={action.onClick}>
+              {action.label}
+            </button>
+          ) : null}
+          {secondAction ? (
+            <button type="button" class={`banner-action${secondAction.danger ? " danger" : ""}`} onClick={secondAction.onClick}>
+              {secondAction.label}
+            </button>
+          ) : null}
+        </span>
       ) : null}
     </div>
   );

@@ -10,7 +10,7 @@ import { runOf } from "./runs/places";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "AS11: CI has no Chrome to check Waiting with");
@@ -198,6 +198,7 @@ async function browserSignIn(p: Page, creds: { name: string; password: string })
     await p.press("Sign out");
     expect(await p.until(`document.querySelector(".sign-in")`)).toBe(true);
   }
+  await showPasswordSignIn(p);
   await p.evaluate(`(() => {
     const inputs = [...document.querySelectorAll(".sign-in input")];
     const set = (el, v) => {
@@ -716,7 +717,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       urgent: document.querySelector("#ask-field-urgent").getAttribute("aria-checked"),
       tier1Checked: document.querySelector("#ask-field-tier-1").checked,
       regionText: document.querySelector("#ask-field-region .picker-value").textContent.trim(),
-      local: localStorage.length,
+      local: Object.keys(localStorage).filter(k => k !== "avioos.signInWay").length,
       session: sessionStorage.length,
     })`);
     expect(preserved).toEqual({
@@ -1007,6 +1008,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     await browserSignOut(page!);
     await page!.go(`${origin}/waiting/${offlineAskId}`);
     expect(await page!.until(`document.querySelector(".sign-in")`)).toBe(true);
+    await showPasswordSignIn(page!);
     await page!.evaluate(`(() => {
       const inputs = [...document.querySelectorAll(".sign-in input")];
       const set = (el, v) => {

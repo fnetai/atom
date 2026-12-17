@@ -18,6 +18,8 @@ export interface Gate {
   key: Buffer;
   /** A42: Atom's own origin. */
   origin: string;
+  /** A47, OW12: the profile's name, when started by a profile; null otherwise. */
+  profileName: string | null;
   /** A10: the name of the session cookie. */
   cookie: string;
   /** A15: tries by name as typed, and by address. */
@@ -35,6 +37,50 @@ export interface Gate {
   flows: Map<string, Flow>;
   /** A27: the proofs given by a passkey or a provider and not yet used, by the digest of their ticket. */
   proofs: Map<string, Proof>;
+  /** OW2: waiting welcome links in memory, by the SHA-256 digest of their 128-bit token. */
+  welcomes: Map<string, WelcomeLink>;
+  /** OW9: 60-second post-recovery removal windows, by session digest. */
+  recoverySessions: Map<string, RecoverySession>;
+  /** OW13: waiting program approval requests in memory, by the SHA-256 digest of their 128-bit id. */
+  approvals: Map<string, ApprovalRequest>;
+}
+
+/** OW2: a waiting welcome link, good once for ten minutes. */
+export interface WelcomeLink {
+  until: number;
+  purpose: "first" | "recover";
+  user?: Id;
+  name: string | null;
+}
+
+/** OW9: ways that stayed during a recovery, removable without A27 proof for 60 seconds by that session alone. */
+export interface RecoverySession {
+  user: Id;
+  until: number;
+  staysWays: Set<Id>;
+}
+
+/** OW13: the four kinds of program approval requests. */
+export type ApprovalKind = "login" | "key" | "key_list" | "key_revoke";
+
+/** OW13: a waiting program approval request, kept in memory by the digest of its id. */
+export interface ApprovalRequest {
+  secretDigest: string;
+  code: string;
+  kind: ApprovalKind;
+  name: string | null;
+  permissions: string[];
+  atoms: Id[] | null;
+  days: number;
+  tokenId?: Id;
+  onSocket: boolean;
+  address: string;
+  at: string;
+  until: number;
+  wrongCodes: number;
+  lastPollAt: number;
+  state: "pending" | "approved" | "denied" | "ended";
+  result?: Record<string, unknown>;
 }
 
 /** A27: a proof given by a passkey or a provider: good once, for five minutes, for the user and the session that gave it. */
@@ -81,12 +127,16 @@ interface Waiting {
  * session that asked for it.
  */
 export interface Challenge {
-  purpose: "sign-in" | "add" | "proof";
+  purpose: "sign-in" | "add" | "proof" | "welcome";
   until: number;
   browser?: string;
   address?: string;
   user?: Id;
   session?: string;
+  /** OW3, A18: for `welcome`, the SHA-256 digest of the waiting welcome link it is bound to. */
+  welcome?: string;
+  /** OW3: for `welcome` (`first`), the base64url userHandle given to the authenticator before the user atom exists. */
+  userHandle?: string;
 }
 
 /** A10, DI2: `__Host-avioos-session` over TLS; on this machine over http, one name for each port. */
@@ -95,9 +145,27 @@ export function cookieNameOf(origin: string): string {
   return url.protocol === "https:" ? "__Host-avioos-session" : `avioos-session-${url.port || "80"}`;
 }
 
-export function gateOf(kernel: Kernel, key: Buffer, origin: string, plainHttp = false): Gate {
+export function gateOf(kernel: Kernel, key: Buffer, origin: string, plainHttp = false, profileName: string | null = null): Gate {
   void nothingToCheck();
-  return { kernel, plainHttp, key, origin, cookie: cookieNameOf(origin), names: new Counted(), addresses: new Counted(), atOnce: new AtOnce(), setup: null, steps: new Map(), challenges: new Map(), flows: new Map(), proofs: new Map() };
+  return {
+    kernel,
+    plainHttp,
+    key,
+    origin,
+    profileName,
+    cookie: cookieNameOf(origin),
+    names: new Counted(),
+    addresses: new Counted(),
+    atOnce: new AtOnce(),
+    setup: null,
+    steps: new Map(),
+    challenges: new Map(),
+    flows: new Map(),
+    proofs: new Map(),
+    welcomes: new Map(),
+    recoverySessions: new Map(),
+    approvals: new Map(),
+  };
 }
 
 /**

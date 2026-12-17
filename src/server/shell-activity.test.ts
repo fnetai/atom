@@ -22,7 +22,7 @@ import { runOf } from "./runs/places";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
 import { firingsOf, triggersOf } from "./triggers/places";
 
 const chrome = chromeOf();
@@ -147,6 +147,7 @@ async function browserSignIn(p: Page, creds: { name: string; password: string })
     await p.press("Sign out");
     expect(await p.until(`document.querySelector(".sign-in")`)).toBe(true);
   }
+  await showPasswordSignIn(p);
   await p.evaluate(`(() => {
     const inputs = [...document.querySelectorAll(".sign-in input")];
     const set = (el, v) => {
@@ -675,6 +676,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     expect(await page.until(`document.querySelector(".sign-in")`)).toBe(true);
     await page.go(`${origin}/activity/triggers`);
     expect(await page.until(`document.querySelector(".sign-in")`)).toBe(true);
+    await showPasswordSignIn(page);
     await page.evaluate(`(() => {
       const inputs = [...document.querySelectorAll(".sign-in input")];
       const set = (el, v) => {

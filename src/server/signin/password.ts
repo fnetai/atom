@@ -4,7 +4,7 @@ import { AtomError, type Id } from "../../../contract/model";
 import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
 import { digestOf, newToken } from "../secrets";
 import { addressOf, failure, type Handler } from "../serve";
-import { hashOf, keepPassword, madeOtherwise, passwordHolds, passwordOf } from "../store/passwords";
+import { hashOf, keepPassword, madeOtherwise, passwordAtomOf, passwordHolds, passwordOf } from "../store/passwords";
 import { secondStepOf } from "../store/second-step";
 import { userNamed } from "../store/users";
 import { addressKey, triesOf } from "../throttle";
@@ -71,15 +71,18 @@ export const signInWithPassword = (gate: Gate): Handler => async req => {
     // more tries of the step.
     if (kernel.reading(() => secondStepOf(kernel, found.user!.id)) !== null) return stepRequired(gate, found.user.id, found.hash!, again, byName);
     gate.names.clear(byName);
+    let wayAt: string | undefined;
     return signedIn(gate, found.user.id, "password", 200, () => {
       // A4: the user is read again where the session is made: one switched off or removed
       // while the password was checked gets none.
       const now = kernel.get(found.user!.id);
       if (now === null || now.doc.off === true) throw new AtomError("sign_in.refused");
       // A28: a password changed while this one was checked is not this one: no session, and nothing written back.
-      if (passwordOf(kernel, found.user!.id) !== found.hash) throw new AtomError("sign_in.refused");
-      if (again !== null) keepPassword(kernel, found.user!.id, again);
-    });
+      const pwAtom = passwordAtomOf(kernel, found.user!.id);
+      if (pwAtom === null || String(pwAtom.doc.hash) !== found.hash) throw new AtomError("sign_in.refused");
+      wayAt = typeof pwAtom.doc.at === "string" ? pwAtom.doc.at : undefined;
+      if (again !== null) wayAt = keepPassword(kernel, found.user!.id, again);
+    }, undefined, undefined, undefined, () => ({ way_id: "password", way_at: wayAt }));
   });
 };
 

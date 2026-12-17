@@ -86,6 +86,8 @@ const ACTIVITY_PATH = /^\/api\/v1\/(activity\/(runs(\/[^/]+)?|triggers(\/[^/]+)?
 const VAULT_PATH = /^\/api\/v1\/vault(\/|$)/;
 /** DI9, DI10: System update routes refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
 const UPDATE_PATH = /^\/api\/v1\/system\/update(\/|$)/;
+/** OW1–OW14: Welcome, approval, and recovery-mark routes refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
+const WELCOME_APPROVAL_PATH = /^\/api\/v1\/(welcome|approvals|me\/recoveries)(\/|$)/;
 
 /** GW3: what answers the requests that come under a name which is not Atom's own. */
 export interface Hosting {
@@ -97,6 +99,8 @@ export interface Hosting {
 
 /** A17: the address each request came from, as the server found it. */
 const addresses = new WeakMap<Request, string>();
+/** OW1, OW13: requests received over the profile's Unix socket (never inferred from address or `Host`). */
+const socketRequests = new WeakSet<Request>();
 
 /**
  * DI8: checks an existing Unix socket file before listening.
@@ -154,6 +158,11 @@ export function addressOf(req: Request): string {
   return addresses.get(req) ?? "unknown";
 }
 
+/** OW1, OW13: whether the request came over the profile's Unix domain socket. */
+export function isSocketRequest(req: Request): boolean {
+  return socketRequests.has(req);
+}
+
 /**
  * A40, A41. Listens where the settings say: without a certificate, on this machine's
  * loopback addresses only. Every answer is given only to a request whose `Host` is one
@@ -178,9 +187,9 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     const again = typeof error === "object" && error !== null && logged.has(error);
     if (typeof error === "object" && error !== null) logged.add(error);
     if ((STATUS[name as ErrorCode] ?? 500) >= 500 && !again) log.error(`a request failed: ${JSON.stringify(error instanceof AtomError ? error.message : String(error))}`, error);
-    // A15, LV1, SR11, VT16, MC10: a request that has to wait is told how long, in seconds.
+    // A15, LV1, SR11, VT16, MC10, OW13: a request that has to wait is told how long, in seconds.
     if (
-      (name === "sign_in.too_many" || name === "watch.too_many" || name === "search.too_many" || name === "vault.too_many" || name === "mcp.too_many") &&
+      (name === "sign_in.too_many" || name === "approval.slow_down" || name === "watch.too_many" || name === "search.too_many" || name === "vault.too_many" || name === "mcp.too_many") &&
       error instanceof AtomError &&
       /^\d+$/.test(error.about ?? "")
     ) {
@@ -208,6 +217,7 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     // A17, DI8: the address is the connection's; on the Unix domain socket `requestIP` is null,
     // which means this machine (`127.0.0.1`), and forwarded headers are never trusted over it.
     const onSocket = unixServer !== null && server === unixServer;
+    if (onSocket) socketRequests.add(req);
     const rawIp = server?.requestIP(req)?.address ?? null;
     const address = addressFrom(req, onSocket ? "127.0.0.1" : rawIp, onSocket ? [] : settings.front);
     // W13: an answer of the API says that it differs by `Origin`; under a host of the gateway none does (GW3).
@@ -270,7 +280,8 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     const activityPath = fromNowhere && ACTIVITY_PATH.test(pathname);
     const vaultPath = fromNowhere && VAULT_PATH.test(pathname);
     const updatePath = fromNowhere && UPDATE_PATH.test(pathname);
-    if (askPath || activityPath || vaultPath || updatePath) return failure("request.forged", { Vary: "Origin" });
+    const welcomeApprovalPath = fromNowhere && WELCOME_APPROVAL_PATH.test(pathname);
+    if (askPath || activityPath || vaultPath || updatePath || welcomeApprovalPath) return failure("request.forged", { Vary: "Origin" });
     const byApp = fromNowhere && !framePath && !watchPath && req.method !== "OPTIONS" && (options.byApp?.(req) ?? false);
     if (fromNowhere && !framePath && req.method !== "OPTIONS" && !byApp) return failure("request.forged", { Vary: "Origin" });
     let answered: Response | undefined;
@@ -623,6 +634,10 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "sign_in.step_required": 401,
   "sign_in.too_many": 429,
   "sign_in.way_off": 403,
+  "approval.wrong_code": 400,
+  "approval.denied": 403,
+  "approval.ended": 410,
+  "approval.slow_down": 429,
   "provider.unreachable": 502,
   "type.unknown": 400,
   "type.refused": 400,

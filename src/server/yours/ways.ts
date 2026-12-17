@@ -10,6 +10,7 @@ import { answer, type Handler } from "../serve";
 import type { Gate } from "../signin/gate";
 import { bytesOf, newChallenge, passkeysOn, takeChallenge } from "../signin/passkey";
 import { leave, providersOn } from "../signin/provider";
+import { displayNameFor } from "../signin/welcome";
 import { base32, newTotpSecret, totpStep } from "../steps";
 import { folderOf, PASSKEY, PASSWORD, RECOVERY, TOTP } from "../store/folders";
 import { keepPasskey, passkeyIdsOf } from "../store/passkeys";
@@ -117,25 +118,44 @@ export const renewRecovery = (gate: Gate): Handler => async req => {
   return answer({ recovery: writingAs(kernel, asker, () => newRecovery(kernel, asker.user)) });
 };
 
-/** A21, A18, A27: one's app, with its recovery codes, or a passkey, removed with proof. */
+/** A21, A18, A27, OW9, OW14: one's app, passkey, provider, or password (when another way stays) removed with proof — or within 60 s of a recovery take for ways in `stays`. */
 export const removeOwnWay = (gate: Gate): Handler => async (req, { id }) => {
   const { kernel } = gate;
   const asker = withSession(gate, req, true);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
+  const ownRemovable = (): Atom => {
+    const folder = folderOf(kernel, "sign-in", asker.user, false);
+    const way = kernel.get(id!);
+    if (folder === null || way === null || way.parent_id !== folder.id || way.doc.pending === true) throw new AtomError("atom.not_found");
+    if (way.type !== TOTP && way.type !== PASSKEY && way.type !== LINK && way.type !== PASSWORD) {
+      throw new AtomError("input.invalid", "only a password, an app, a passkey or a provider is removed this way");
+    }
+    return way;
+  };
   // A38, A44: not the last way of one's own that signs in alone: asked before the proof, so that a refused removal takes no code, and again as it removes.
   const keeps = () => keepsAWay(gate, asker.user, waysOn(kernel), { way: id! });
   kernel.reading(() => {
-    appOf(kernel, asker.user, id!);
+    ownRemovable();
     keeps();
   });
-  await proven(gate, req, asker.user, body);
-  return answer({ removed: writingAs(kernel, asker, () => {
+  // OW9: 60-second no-proof exemption strictly for ways in `stays` of THIS recovery session.
+  const rec = body.recovery === true && asker.session !== undefined ? gate.recoverySessions.get(asker.session) : undefined;
+  const exempt = rec !== undefined && rec.user === asker.user && Date.now() <= rec.until && rec.staysWays.has(id!);
+  if (!exempt) await proven(gate, req, asker.user, body);
+  const removed = writingAs(kernel, asker, () => {
+    const way = ownRemovable();
     keeps();
+    if (way.type === PASSWORD) {
+      kernel.remove(way.id);
+      return true;
+    }
     return removeWay(kernel, asker.user, id!);
-  }) });
+  });
+  if (exempt && removed) rec!.staysWays.delete(id!);
+  return answer({ removed });
 };
 
-/** A18 to A20, A27: the options of a passkey to add, with proof, for a challenge bound to the user and the session. */
+/** A18 to A20, A27, OW12: the options of a passkey to add, with proof, for a challenge bound to the user and the session. */
 export const passkeyOptions = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
   const asker = withSession(gate, req, true);
@@ -146,8 +166,8 @@ export const passkeyOptions = (gate: Gate): Handler => async req => {
   const { name, existing } = kernel.reading(() => ({ name: kernel.get(asker.user)!.name, existing: passkeyIdsOf(kernel, asker.user) }));
   return answer({
     challenge,
-    rp: { id: relyingPartyOf(gate.origin), name: "Atom" },
-    user: { id: Buffer.from(asker.user).toString("base64url"), name, displayName: name },
+    rp: { id: relyingPartyOf(gate.origin), name: "avioos" },
+    user: { id: Buffer.from(asker.user).toString("base64url"), name, displayName: displayNameFor(name, gate.profileName) },
     pubKeyCredParams: ALGORITHMS.map(alg => ({ type: "public-key", alg })),
     // A18: only passkeys the device finds by itself; A19: the user verified by it.
     authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" },

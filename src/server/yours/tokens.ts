@@ -92,3 +92,11 @@ export const endOneToken = (gate: Gate): Handler => (req, { id }) => {
   return answer({ ended: count });
 };
 
+/** A27, OW9: ends all of one's program tokens; takes no A27 proof, consistent with `DELETE /api/v1/me/tokens/:id`. */
+export const endAllOwnTokens = (gate: Gate): Handler => req => {
+  const { kernel } = gate;
+  const asker = withSession(gate, req, true);
+  const count = writingAs(kernel, asker, () => endTokens(kernel, asker.user, "ended by its user"));
+  return answer({ ended: count });
+};
+

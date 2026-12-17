@@ -13,9 +13,10 @@ import { apps, chosenApp, me, openFind, type App, type AtomSeen } from "../state
 import { Avatar, Banner, Empty, IconButton, List, LiveBanner, Pane, SearchIcon, Section, TopBar, Waiting } from "../ui/components";
 import { columns, sideBar } from "../ui/layout";
 import { asWords } from "../wording";
-import { said } from "../words";
+import { said } from "../common-words";
 import { AskRow } from "./ask-row";
 import { AtomRow } from "./atom-row";
+import type { RecoveryMark } from "./recovery-banners";
 import "./home.css";
 
 /** How many of one's atoms Home shows. */
@@ -63,6 +64,12 @@ export function Home() {
   const prevWaitingHeight = useRef<number | null>(null);
   const paneRef = useRef<HTMLDivElement | null>(null);
   const [mine, setMine] = useState<{ shown: AtomSeen[]; more: boolean } | null>(null);
+  const [recState, setRecState] = useState<{
+    items: RecoveryMark[];
+    platform: string | null;
+    local: boolean;
+    Comp: ComponentType<{ recoveries: RecoveryMark[]; platform: string | null; local: boolean; onRemove: (id: string) => void }> | null;
+  }>({ items: [], platform: null, local: true, Comp: null });
   const [asked, ask] = useState<App | null>(null);
   const [sheetFailed, setSheetFailed] = useState<App | null>(null);
   const [scrolled, setScrolled] = useState(false);
@@ -71,6 +78,24 @@ export function Home() {
     const who = me.value?.id ?? null;
     let gone = false;
     if (asksList.value === null && asksError.value === null) void loadAsks();
+    if (me.value?.recoveries === true) {
+      void api<{ recoveries: RecoveryMark[]; platform?: string; local?: boolean }>("/api/v1/me/recoveries").then(res => {
+        if (gone || me.value === null || me.value.id !== who) return;
+        if (res.ok && res.data && Array.isArray(res.data.recoveries) && res.data.recoveries.length > 0) {
+          const items = res.data.recoveries;
+          const platform = res.data.platform ?? null;
+          const local = res.data.local ?? true;
+          void import("./recovery-banners").then(m => {
+            if (gone || me.value === null || me.value.id !== who) return;
+            setRecState({ items, platform, local, Comp: m.RecoveryBanners });
+          });
+        } else {
+          setRecState(prev => (prev.items.length > 0 ? { items: [], platform: null, local: true, Comp: prev.Comp } : prev));
+        }
+      });
+    } else {
+      setRecState(prev => (prev.items.length > 0 ? { items: [], platform: null, local: true, Comp: prev.Comp } : prev));
+    }
     void api<{ apps: App[] }>("/api/v1/apps").then(listed => {
       if (gone || me.value === null || me.value.id !== who) return;
       apps.value = listed.ok && listed.data ? listed.data.apps : [];
@@ -181,6 +206,14 @@ export function Home() {
           <h1 class="home-title" tabindex={-1} ref={titleRef}>
             {title}
           </h1>
+          {recState.Comp !== null && recState.items.length > 0 ? (
+            <recState.Comp
+              recoveries={recState.items}
+              platform={recState.platform}
+              local={recState.local}
+              onRemove={id => setRecState(prev => ({ ...prev, items: prev.items.filter(item => item.id !== id) }))}
+            />
+          ) : null}
           {!ready ? (
             <Waiting />
           ) : (

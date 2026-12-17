@@ -87,10 +87,10 @@ describe("seed upgrades (SU1 to SU9)", () => {
     test("actual seed/system.yaml satisfies every SU1 and SU8 invariant", () => {
       const errors = validateSeed(actualSeed, actualFixture, actualWidenings, FORMAT);
       expect(errors).toEqual([]);
-      expect(actualSeed.revision).toBe(12);
-      expect(actualFixture.revision).toBe(12);
+      expect(actualSeed.revision).toBe(13);
+      expect(actualFixture.revision).toBe(13);
       expect(actualFixture.format).toBe(FORMAT);
-      expect(actualSeed.atoms.every(a => typeof a.since === "number" && a.since >= 1 && a.since <= 12)).toBe(true);
+      expect(actualSeed.atoms.every(a => typeof a.since === "number" && a.since >= 1 && a.since <= 13)).toBe(true);
     });
 
     test("SU1: snapshot loader ignores revision, since, and changed", async () => {
@@ -125,14 +125,14 @@ describe("seed upgrades (SU1 to SU9)", () => {
       expect(errs.some(e => e.includes("without a higher revision"))).toBe(true);
 
       const missingChangedMark = cloneSeed();
-      missingChangedMark.revision = 13;
+      missingChangedMark.revision = 14;
       const t2 = missingChangedMark.atoms.find(a => a.urn === "type/vault")!;
       t2.doc.note = "changed without changed mark";
-      expect(validateSeed(missingChangedMark, actualFixture, actualWidenings, FORMAT).some(e => e.includes("without changed === 13"))).toBe(true);
+      expect(validateSeed(missingChangedMark, actualFixture, actualWidenings, FORMAT).some(e => e.includes("without changed === 14"))).toBe(true);
 
       // Added atom without since === revision, and added atom without higher revision.
       const addedBadSince = cloneSeed();
-      addedBadSince.revision = 13;
+      addedBadSince.revision = 14;
       const folderType = addedBadSince.atoms.find(a => a.urn === "type/atom.folder")!;
       addedBadSince.atoms.push({
         id: "904",
@@ -142,9 +142,9 @@ describe("seed upgrades (SU1 to SU9)", () => {
         urn: "app/added-wrong-since",
         dependsOn: ["1", folderType.id],
         deferredDependsOn: [],
-        since: 12,
+        since: 13,
       });
-      expect(validateSeed(addedBadSince, actualFixture, actualWidenings, FORMAT).some(e => e.includes("since === 13"))).toBe(true);
+      expect(validateSeed(addedBadSince, actualFixture, actualWidenings, FORMAT).some(e => e.includes("since === 14"))).toBe(true);
 
       const addedNoBump = cloneSeed();
       addedNoBump.atoms.push({
@@ -168,46 +168,46 @@ describe("seed upgrades (SU1 to SU9)", () => {
 
     test("SU8: refuses changed on people's kinds other than settings, rename, retype, move, and changed urn", () => {
       const changedUser = cloneSeed();
-      changedUser.revision = 13;
+      changedUser.revision = 14;
       const rootUser = changedUser.atoms.find(a => a.urn === "user/root")!;
       rootUser.doc.note = "nope";
-      rootUser.changed = 13;
+      rootUser.changed = 14;
       expect(validateSeed(changedUser, actualFixture, actualWidenings, FORMAT).some(e => e.includes("people's kind atom.user"))).toBe(true);
 
       const renamed = cloneSeed();
-      renamed.revision = 13;
+      renamed.revision = 14;
       const t = renamed.atoms.find(a => a.urn === "type/vault")!;
       t.doc.name = "vault.renamed";
-      t.changed = 13;
+      t.changed = 14;
       expect(validateSeed(renamed, actualFixture, actualWidenings, FORMAT).some(e => e.includes("renamed"))).toBe(true);
 
       const retyped = cloneSeed();
-      retyped.revision = 13;
+      retyped.revision = 14;
       const f = retyped.atoms.find(a => a.urn === "apps")!;
       f.doc.type = "atom.folder";
-      f.changed = 13;
+      f.changed = 14;
       expect(validateSeed(retyped, actualFixture, actualWidenings, FORMAT).some(e => e.includes("retyped"))).toBe(true);
 
       const moved = cloneSeed();
-      moved.revision = 13;
+      moved.revision = 14;
       const m = moved.atoms.find(a => a.urn === "vault")!;
       m.parent_id = null;
-      m.changed = 13;
+      m.changed = 14;
       expect(validateSeed(moved, actualFixture, actualWidenings, FORMAT).some(e => e.includes("moved"))).toBe(true);
 
       const changedUrn = cloneSeed();
-      changedUrn.revision = 13;
+      changedUrn.revision = 14;
       const u = changedUrn.atoms.find(a => a.urn === "type/vault")!;
       u.urn = "type/vault2";
-      u.changed = 13;
+      u.changed = 14;
       expect(validateSeed(changedUrn, actualFixture, actualWidenings, FORMAT).some(e => e.includes("urn changed"))).toBe(true);
 
       // Giving a urn to an atom that had `urn: null` IS allowed (SU4, SU8).
       const givenUrn = cloneSeed();
-      givenUrn.revision = 13;
+      givenUrn.revision = 14;
       const legacy = givenUrn.atoms.find(a => a.id === "107")!;
       legacy.urn = "app/atom-legacy";
-      legacy.changed = 13;
+      legacy.changed = 14;
       expect(validateSeed(givenUrn, actualFixture, actualWidenings, FORMAT)).toEqual([]);
     });
 
@@ -218,7 +218,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
       expect(validateSeed(missingDep, actualFixture, actualWidenings, FORMAT).some(e => e.includes("must be in dependsOn"))).toBe(true);
 
       const badUrn = cloneSeed();
-      badUrn.revision = 13;
+      badUrn.revision = 14;
       badUrn.atoms.push({
         id: "900",
         parent_id: "1",
@@ -227,12 +227,12 @@ describe("seed upgrades (SU1 to SU9)", () => {
         urn: "custom/bad",
         dependsOn: ["1", "26"],
         deferredDependsOn: [],
-        since: 13,
+        since: 14,
       });
       expect(validateSeed(badUrn, actualFixture, actualWidenings, FORMAT).some(e => e.includes("W18"))).toBe(true);
 
       const urnlessPublic = cloneSeed();
-      urnlessPublic.revision = 13;
+      urnlessPublic.revision = 14;
       const reg = urnlessPublic.atoms.find(a => a.urn === "registry")!;
       const folderType = urnlessPublic.atoms.find(a => a.urn === "type/atom.folder")!;
       urnlessPublic.atoms.push({
@@ -243,13 +243,13 @@ describe("seed upgrades (SU1 to SU9)", () => {
         urn: null,
         dependsOn: [reg.id, folderType.id],
         deferredDependsOn: [],
-        since: 13,
+        since: 14,
       });
       expect(validateSeed(urnlessPublic, actualFixture, actualWidenings, FORMAT).some(e => e.includes("non-administrators may write"))).toBe(true);
 
       // Urn-less atom under dedicated/secret/userdirs places (`vault`, `userdirs`) also refused.
       const urnlessVault = cloneSeed();
-      urnlessVault.revision = 13;
+      urnlessVault.revision = 14;
       const vaultParent = urnlessVault.atoms.find(a => a.urn === "vault")!;
       urnlessVault.atoms.push({
         id: "906",
@@ -259,12 +259,12 @@ describe("seed upgrades (SU1 to SU9)", () => {
         urn: null,
         dependsOn: [vaultParent.id, folderType.id],
         deferredDependsOn: [],
-        since: 13,
+        since: 14,
       });
       expect(validateSeed(urnlessVault, actualFixture, actualWidenings, FORMAT).some(e => e.includes("non-administrators may write"))).toBe(true);
 
       const urnlessUserdirs = cloneSeed();
-      urnlessUserdirs.revision = 13;
+      urnlessUserdirs.revision = 14;
       const userdirsParent = urnlessUserdirs.atoms.find(a => a.urn === "userdirs")!;
       urnlessUserdirs.atoms.push({
         id: "907",
@@ -274,12 +274,12 @@ describe("seed upgrades (SU1 to SU9)", () => {
         urn: null,
         dependsOn: [userdirsParent.id, folderType.id],
         deferredDependsOn: [],
-        since: 13,
+        since: 14,
       });
       expect(validateSeed(urnlessUserdirs, actualFixture, actualWidenings, FORMAT).some(e => e.includes("non-administrators may write"))).toBe(true);
 
       const userUnderOlder = cloneSeed();
-      userUnderOlder.revision = 13;
+      userUnderOlder.revision = 14;
       const usersFolder = userUnderOlder.atoms.find(a => a.urn === "users")!;
       const userType = userUnderOlder.atoms.find(a => a.urn === "type/atom.user")!;
       userUnderOlder.atoms.push({
@@ -290,80 +290,80 @@ describe("seed upgrades (SU1 to SU9)", () => {
         urn: "user/bot",
         dependsOn: [usersFolder.id, userType.id],
         deferredDependsOn: [],
-        since: 13,
+        since: 14,
       });
       expect(validateSeed(userUnderOlder, actualFixture, actualWidenings, FORMAT).some(e => e.includes("older parent"))).toBe(true);
     });
 
     test("SU8: refuses new sign-in key that turns a way on or loosens tries, unlisted role widening, and new secret/kept folder without higher format", () => {
       const signInOn = cloneSeed();
-      signInOn.revision = 13;
+      signInOn.revision = 14;
       const s1 = signInOn.atoms.find(a => a.urn === "settings/sign-in")!;
       (s1.doc.ways as JsonObject).magic = true;
-      s1.changed = 13;
+      s1.changed = 14;
       expect(validateSeed(signInOn, actualFixture, actualWidenings, FORMAT).some(e => e.includes("ways.magic"))).toBe(true);
 
       const signInOff = cloneSeed();
-      signInOff.revision = 13;
+      signInOff.revision = 14;
       const s2 = signInOff.atoms.find(a => a.urn === "settings/sign-in")!;
       (s2.doc.ways as JsonObject).magic = false;
-      s2.changed = 13;
+      s2.changed = 14;
       expect(validateSeed(signInOff, actualFixture, actualWidenings, FORMAT)).toEqual([]);
 
       const looserTries = cloneSeed();
-      looserTries.revision = 13;
+      looserTries.revision = 14;
       const s3 = looserTries.atoms.find(a => a.urn === "settings/sign-in")!;
       (s3.doc.tries as JsonObject).bonus_free = 10;
-      s3.changed = 13;
+      s3.changed = 14;
       expect(validateSeed(looserTries, actualFixture, actualWidenings, FORMAT).some(e => e.includes("tries.bonus_free"))).toBe(true);
 
       // Existing sign-in keys cannot be turned on or loosened; non-boolean/empty-object new keys refused.
       const turnOnProvider = cloneSeed();
-      turnOnProvider.revision = 13;
+      turnOnProvider.revision = 14;
       const s4 = turnOnProvider.atoms.find(a => a.urn === "settings/sign-in")!;
       (s4.doc.ways as JsonObject).provider = true;
-      s4.changed = 13;
+      s4.changed = 14;
       expect(validateSeed(turnOnProvider, actualFixture, actualWidenings, FORMAT).some(e => e.includes("ways.provider"))).toBe(true);
 
       const raiseFreeTries = cloneSeed();
-      raiseFreeTries.revision = 13;
+      raiseFreeTries.revision = 14;
       const s5 = raiseFreeTries.atoms.find(a => a.urn === "settings/sign-in")!;
       (s5.doc.tries as JsonObject).free = 99;
-      s5.changed = 13;
+      s5.changed = 14;
       expect(validateSeed(raiseFreeTries, actualFixture, actualWidenings, FORMAT).some(e => e.includes("tries.free"))).toBe(true);
 
       const lowerWait = cloneSeed();
-      lowerWait.revision = 13;
+      lowerWait.revision = 14;
       const s6 = lowerWait.atoms.find(a => a.urn === "settings/sign-in")!;
       (s6.doc.tries as JsonObject).longest_wait_seconds = 60;
-      s6.changed = 13;
+      s6.changed = 14;
       expect(validateSeed(lowerWait, actualFixture, actualWidenings, FORMAT).some(e => e.includes("tries.longest_wait_seconds"))).toBe(true);
 
       const emptyObjWay = cloneSeed();
-      emptyObjWay.revision = 13;
+      emptyObjWay.revision = 14;
       const s7 = emptyObjWay.atoms.find(a => a.urn === "settings/sign-in")!;
       (s7.doc.ways as JsonObject).magic = {};
-      s7.changed = 13;
+      s7.changed = 14;
       expect(validateSeed(emptyObjWay, actualFixture, actualWidenings, FORMAT).some(e => e.includes("ways.magic"))).toBe(true);
 
       const waitNamedTries = cloneSeed();
-      waitNamedTries.revision = 13;
+      waitNamedTries.revision = 14;
       const s8 = waitNamedTries.atoms.find(a => a.urn === "settings/sign-in")!;
       (s8.doc.tries as JsonObject).wait_free = 100;
-      s8.changed = 13;
+      s8.changed = 14;
       expect(validateSeed(waitNamedTries, actualFixture, actualWidenings, FORMAT).some(e => e.includes("tries.wait_free"))).toBe(true);
 
       // Giving a secret/kept urn to an existing urn-less atom requires format > fixture.format.
       const giveSecretUrn = cloneSeed();
-      giveSecretUrn.revision = 13;
+      giveSecretUrn.revision = 14;
       const legacyFolder = giveSecretUrn.atoms.find(a => a.id === "107")!;
       legacyFolder.urn = "vault";
-      legacyFolder.changed = 13;
+      legacyFolder.changed = 14;
       expect(validateSeed(giveSecretUrn, actualFixture, actualWidenings, FORMAT).some(e => e.includes("secret or kept urn"))).toBe(true);
 
       // Unlisted widening of an earlier role refused; listed widening accepted.
       const widening = cloneSeed();
-      widening.revision = 13;
+      widening.revision = 14;
       const ownerRole = widening.atoms.find(a => a.urn === "role/owner")!;
       const rpType = widening.atoms.find(a => a.urn === "type/atom.role.permission")!;
       const flowRunPerm = widening.atoms.find(a => a.urn === "permission/flow.run")!;
@@ -375,14 +375,14 @@ describe("seed upgrades (SU1 to SU9)", () => {
         urn: null,
         dependsOn: [ownerRole.id, flowRunPerm.id, rpType.id],
         deferredDependsOn: [],
-        since: 13,
+        since: 14,
       });
       expect(validateSeed(widening, actualFixture, actualWidenings, FORMAT).some(e => e.includes("widenings.yaml"))).toBe(true);
       expect(
         validateSeed(
           widening,
           actualFixture,
-          [...actualWidenings, { id: "903", role: "role/owner", permission: "permission/flow.run", revision: 13, rule: "F2" }],
+          [...actualWidenings, { id: "903", role: "role/owner", permission: "permission/flow.run", revision: 14, rule: "F2" }],
           FORMAT,
         ),
       ).toEqual([]);
@@ -394,8 +394,9 @@ describe("seed upgrades (SU1 to SU9)", () => {
         format: 6,
       };
       delete prevFixtureWithoutVault.atoms["183"]; // vault folder
-      const seedForVaultCheck = cloneSeed();
-      seedForVaultCheck.revision = 12;
+      delete prevFixtureWithoutVault.atoms["188"];
+      delete prevFixtureWithoutVault.atoms["189"];
+      const seedForVaultCheck = seedAtRevision(12);
       expect(
         validateSeed(seedForVaultCheck, prevFixtureWithoutVault, actualWidenings, 6).some(e => e.includes("store format above 6")),
       ).toBe(true);
@@ -439,7 +440,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
         { fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
       );
       try {
-        expect(a1.kernel.seedRevision()).toBe(12);
+        expect(a1.kernel.seedRevision()).toBe(13);
         expect(firstLog.lines.some(l => /^the seed: \d+ atoms made/.test(l))).toBe(true);
       } finally {
         await a1.stop();
@@ -452,7 +453,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
         { fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
       );
       try {
-        expect(a2.kernel.seedRevision()).toBe(12);
+        expect(a2.kernel.seedRevision()).toBe(13);
         expect(secondLog.lines.some(l => l.startsWith("the seed:"))).toBe(false);
       } finally {
         await a2.stop();
@@ -487,7 +488,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
         { fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
       );
       try {
-        expect(atom.kernel.seedRevision()).toBe(12);
+        expect(atom.kernel.seedRevision()).toBe(13);
         expect(atom.kernel.byUrn("vault")).not.toBeNull();
         // Settings kept admin's customization (not clobbered by loader step 2).
         expect((atom.kernel.byUrn("settings/sign-in")!.doc.ways as JsonObject).passkey).toBe(false);
@@ -495,7 +496,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
         const members = atom.kernel.byUrn("group/administrators/members")!;
         const root = atom.kernel.byUrn("user/root")!;
         expect(atom.kernel.child(members.id, root.id)).toBeNull();
-        expect(cap.lines.some(l => l.includes("revision 11 (inferred) to 12"))).toBe(true);
+        expect(cap.lines.some(l => l.includes("revision 11 (inferred) to 13"))).toBe(true);
       } finally {
         await atom.stop();
       }
@@ -525,10 +526,10 @@ describe("seed upgrades (SU1 to SU9)", () => {
         { fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
       );
       try {
-        expect(atom.kernel.seedRevision()).toBe(12);
+        expect(atom.kernel.seedRevision()).toBe(13);
         expect(atom.kernel.byUrn("vault")).not.toBeNull();
         expect((atom.kernel.byUrn("settings/sign-in")!.doc.session as JsonObject).idle_days).toBe(7);
-        expect(cap.lines.some(l => l.includes("revision 11 (inferred) to 12"))).toBe(true);
+        expect(cap.lines.some(l => l.includes("revision 11 (inferred) to 13"))).toBe(true);
       } finally {
         await atom.stop();
       }
@@ -554,7 +555,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
       );
       try {
         expect(atom.kernel.seedRevision()).toBe(20);
-        expect(cap.lines.some(l => l.includes("revision 20") && l.includes("revision 12"))).toBe(true);
+        expect(cap.lines.some(l => l.includes("revision 20") && l.includes("revision 13"))).toBe(true);
       } finally {
         await atom.stop();
       }
@@ -577,14 +578,34 @@ describe("seed upgrades (SU1 to SU9)", () => {
           { fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
         );
         try {
-          expect(atom.kernel.seedRevision()).toBe(12);
+          expect(atom.kernel.seedRevision()).toBe(13);
           expect(atom.kernel.byUrn("vault")).not.toBeNull();
+          expect(atom.kernel.byUrn("recoveries")).not.toBeNull();
           expect(atom.kernel.byUrn("runs")).not.toBeNull();
           expect(atom.kernel.byUrn("type/run.roles")).not.toBeNull();
-          expect(cap.lines.some(l => l.includes(`revision ${expectedRev} (inferred) to 12`))).toBe(true);
+          expect(cap.lines.some(l => l.includes(`revision ${expectedRev} (inferred) to 13`))).toBe(true);
         } finally {
           await atom.stop();
         }
+      }
+    });
+
+    test("format-8 fixture upgrades cleanly from seed revision 12 to 13 (non-inferred) adding recoveries", async () => {
+      const file = copyFixtureWithKey("format-8.sqlite");
+      const files = newFilesDir("format-8.sqlite");
+      const cap = captureLog();
+      const atom = await start(
+        readSettings({ AVIOOS_STORE: file, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
+        cap.log,
+        { fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
+      );
+      try {
+        expect(atom.kernel.seedRevision()).toBe(13);
+        expect(atom.kernel.byUrn("recoveries")).not.toBeNull();
+        expect(atom.kernel.byUrn("type/atom.recovery")).not.toBeNull();
+        expect(cap.lines.some(l => l.includes("revision 12 to 13"))).toBe(true);
+      } finally {
+        await atom.stop();
       }
     });
 
@@ -644,7 +665,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
         const cap = captureLog();
         const res = upgradeSeed(k, actualSeed, cap.log);
         expect(res.from).toBe(2);
-        expect(res.to).toBe(12);
+        expect(res.to).toBe(13);
         const after = k.get(before.id)!;
         expect(after.urn).toBe("type/fnet.resource");
         expect(after.doc.extends).toBe("registry.entry");
@@ -674,7 +695,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
 
         const cap = captureLog();
         const res = upgradeSeed(k, actualSeed, cap.log);
-        expect(res.to).toBe(12);
+        expect(res.to).toBe(13);
 
         // Retyped role stayed `atom.folder` with admin's name and gained NO child permission.
         const ownerAfter = k.get(owner.id)!;
@@ -1053,16 +1074,16 @@ describe("seed upgrades (SU1 to SU9)", () => {
       ]);
 
       try {
-        expect(a1.kernel.seedRevision()).toBe(12);
-        expect(a2.kernel.seedRevision()).toBe(12);
+        expect(a1.kernel.seedRevision()).toBe(13);
+        expect(a2.kernel.seedRevision()).toBe(13);
         // Exactly ONE of the two Atoms performed the upgrade and logged it!
-        const upgraded1 = log1.lines.some(l => l.includes("revision 11 (inferred) to 12"));
-        const upgraded2 = log2.lines.some(l => l.includes("revision 11 (inferred) to 12"));
+        const upgraded1 = log1.lines.some(l => l.includes("revision 11 (inferred) to 13"));
+        const upgraded2 = log2.lines.some(l => l.includes("revision 11 (inferred) to 13"));
         expect(upgraded1 !== upgraded2).toBe(true);
 
-        // Changes recorded exactly once (8 created + 1 updated = 9 changes), all by `null` (C3)!
+        // Changes recorded exactly once (10 created + 1 updated = 11 changes), all by `null` (C3)!
         const page = a1.kernel.changes(beforeChanges, 100);
-        expect(page.changes.length).toBe(9);
+        expect(page.changes.length).toBe(11);
         expect(page.changes.every(c => c.by === null)).toBe(true);
       } finally {
         await Promise.all([a1.stop(), a2.stop()]);
@@ -1087,10 +1108,10 @@ describe("seed upgrades (SU1 to SU9)", () => {
         { seed: seedAtRevision(11), fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
       );
       try {
-        expect(aOld.kernel.seedRevision()).toBe(12);
+        expect(aOld.kernel.seedRevision()).toBe(13);
         expect(aOld.kernel.byUrn("vault")).not.toBeNull();
         expect(aOld.kernel.changes(0, 1000).last).toBe(lastBefore);
-        expect(cap.lines.some(l => l.includes("revision 12") && l.includes("revision 11"))).toBe(true);
+        expect(cap.lines.some(l => l.includes("revision 13") && l.includes("revision 11"))).toBe(true);
       } finally {
         await aOld.stop();
       }

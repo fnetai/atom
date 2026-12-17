@@ -12,7 +12,7 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "VT11: CI has no Chrome to check Vault in the shell");
@@ -86,13 +86,14 @@ async function setViewport(p: Page, width: number, height: number, scheme: "ligh
 
 async function browserSignIn(p: Page, creds: { name: string; password: string }): Promise<void> {
   await p.go(`${origin}/`);
-  await p.until(`document.querySelector('input[name="name"]') !== null || document.querySelector(".shell") !== null`);
+  await p.until(`document.querySelector(".sign-in") !== null || document.querySelector(".shell") !== null`);
   const signedIn = await p.evaluate<boolean>(`document.querySelector(".shell") !== null`);
   if (signedIn) {
     await p.send("Network.clearBrowserCookies");
     await p.go(`${origin}/`);
-    await p.until(`document.querySelector('input[name="name"]') !== null`);
+    await p.until(`document.querySelector(".sign-in") !== null`);
   }
+  await showPasswordSignIn(p);
   await p.evaluate(`(() => {
     const form = document.querySelector("form");
     const n = form.querySelector('input[name="name"]');

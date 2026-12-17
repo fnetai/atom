@@ -12,7 +12,7 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
 import { LINK_GONE, SAID } from "../shell/words";
 
 const chrome = chromeOf();
@@ -307,6 +307,7 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     expect(await page!.until(`document.querySelector(".sign-in")`)).toBe(true);
     expect(await at()).toBe(`/sites/${ids.alpha}`);
     await as("root");
+    await showPasswordSignIn(page!);
     await page!.evaluate(`(() => {
       const form = document.querySelector(".sign-in form");
       form.querySelector('input[name="name"]').value = ${JSON.stringify(ADMIN.name)};
@@ -329,6 +330,7 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     expect(await page!.press("Sign out")).toBe(true);
     expect(await page!.until(`document.querySelector(".sign-in") && location.pathname === "/"`)).toBe(true);
     await as("nobody");
+    await showPasswordSignIn(page!);
     await page!.evaluate(`(() => {
       const form = document.querySelector(".sign-in form");
       form.querySelector('input[name="name"]').value = ${JSON.stringify(ADMIN.name)};

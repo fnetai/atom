@@ -5,6 +5,7 @@
 
 import { render } from "preact";
 import { follow } from "./address";
+import { captureDoorFragment } from "./door-token";
 import { pressEnds } from "./motion";
 import { start } from "./session";
 import { Shell } from "./views/shell";
@@ -13,6 +14,8 @@ import "./ui/base.css";
 import "./ui/components.css";
 import "./ui/motion.css";
 
+// OW4: strip any `/welcome` or `/approve` fragment BEFORE render or any request.
+captureDoorFragment();
 render(<Shell />, document.getElementById("atom")!);
 follow();
 pressEnds();

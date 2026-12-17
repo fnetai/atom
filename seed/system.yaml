@@ -1,5 +1,5 @@
 version: 0.1.1
-revision: 12
+revision: 13
 atoms:
   - id: '0'
     parent_id: null
@@ -2531,3 +2531,29 @@ atoms:
       - '19'
     deferredDependsOn: []
     since: 12
+  - id: '188'
+    parent_id: '2'
+    doc:
+      name: atom.recovery
+      type: atom.type
+      system: true
+    config: null
+    urn: type/atom.recovery
+    dependsOn:
+      - '2'
+      - '19'
+    deferredDependsOn: []
+    since: 13
+  - id: '189'
+    parent_id: '1'
+    doc:
+      name: recoveries
+      type: atom.folder
+      system: true
+    config: null
+    urn: recoveries
+    dependsOn:
+      - '1'
+      - '46'
+    deferredDependsOn: []
+    since: 13

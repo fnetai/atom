@@ -5,10 +5,13 @@ import { AtomError } from "../../../contract/model";
 import { type Asker, guest } from "../asker";
 import { readable } from "../atoms";
 import { guardOf } from "../secrets";
-import { answer, type Handler } from "../serve";
+import { addressOf, answer, type Handler, isSocketRequest } from "../serve";
+import { isLoopback } from "../settings";
 import { endSession, sessionOf, used } from "../store/sessions";
 import { endToken, tokenOf } from "../store/tokens";
+import { administrators, nobodyCanSignIn } from "../store/users";
 import { appTokenStands, forget } from "../apps/tokens";
+import { hasPendingRecoveries } from "../yours/recoveries";
 import { cookieOf, type Gate, overPlainHttp } from "./gate";
 
 /**
@@ -78,7 +81,8 @@ export const whoAsks =
   req => {
     // Who asks is found first, and may write when a session was last used (A30); then one reading.
     const asker = asking(req);
-    return gate.kernel.reading(() => me(gate, asker));
+    const local = isSocketRequest(req) || isLoopback(addressOf(req));
+    return gate.kernel.reading(() => me(gate, asker, local));
   };
 
 /**
@@ -86,12 +90,21 @@ export const whoAsks =
  * (W11); with a token, its name, its end, its permissions, and the atoms it is bound to, by
  * name only where the user may read them now.
  */
-export function me(gate: Gate, asker: Asker): Response {
+export function me(gate: Gate, asker: Asker, local = false): Response {
   const { kernel } = gate;
   const user = kernel.get(asker.user);
   const base = { user: { id: asker.user, name: user?.name ?? null }, guest: asker.how === "guest" };
   // W15: one's own directory, to a session (and null to the guest); never to a token (SH18).
-  if (asker.how === "guest") return answer({ ...base, directory: null });
+  // OW11: on loopback or the profile's socket, tell a guest whether avioos is set up yet.
+  if (asker.how === "guest") {
+    if (!local) return answer({ ...base, directory: null });
+    let setup: "none" | "recover" | "ready" = "ready";
+    if (nobodyCanSignIn(kernel)) {
+      const rootId = kernel.byUrn("user/root")?.id;
+      setup = administrators(kernel).some(id => id !== rootId) ? "recover" : "none";
+    }
+    return answer({ ...base, directory: null, setup, platform: process.platform, local: true });
+  }
   const scope = asker.scope;
   if (scope !== undefined) {
     const token = kernel.get(scope.token)!;
@@ -104,5 +117,12 @@ export function me(gate: Gate, asker: Asker): Response {
   }
   if (asker.how !== "session") return answer(base);
   const session = gate.kernel.byUrn(`session/${asker.session}`);
-  return answer({ ...base, directory: directoryOf(kernel, asker.user)?.id ?? null, session: { began: session?.doc.began, ends: session?.doc.ends, how: session?.doc.how }, guard: guardOf(gate.key, asker.session!) });
+  const pendingRecoveries = asker.session !== undefined && hasPendingRecoveries(kernel, asker.user, asker.session);
+  return answer({
+    ...base,
+    directory: directoryOf(kernel, asker.user)?.id ?? null,
+    session: { began: session?.doc.began, ends: session?.doc.ends, how: session?.doc.how },
+    guard: guardOf(gate.key, asker.session!),
+    ...(pendingRecoveries ? { recoveries: true } : {}),
+  });
 }

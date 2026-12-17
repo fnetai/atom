@@ -34,8 +34,15 @@ export function endedAt(session: Atom, idleDays: number, now = Date.now()): numb
   return now < lapsed ? null : lapsed;
 }
 
+/** OW9: which sign-in way started a session, so recovery marks know who may dismiss or revoke them. */
+export interface SessionWay {
+  way_id?: string;
+  way_at?: string;
+  recovery_id?: Id;
+}
+
 /** A6: a session, and its token, shown once; only its digest is kept, as its urn. */
-export function makeSession(kernel: Kernel, user: Id, how: string): { token: string; session: Atom } {
+export function makeSession(kernel: Kernel, user: Id, how: string, way?: SessionWay): { token: string; session: Atom } {
   const token = newToken();
   const digest = digestOf(token);
   const now = Date.now();
@@ -66,7 +73,17 @@ export function makeSession(kernel: Kernel, user: Id, how: string): { token: str
   for (const { session } of gone.slice(0, Math.max(0, gone.length - SESSIONS_AT_MOST))) kernel.remove(session.id);
   const session = kernel.create({
     parent_id: folder.id,
-    doc: { name: digest.slice(0, 16), type: SESSION, began: iso(now), used: iso(now), ends: iso(now + latestDays * DAY), how },
+    doc: {
+      name: digest.slice(0, 16),
+      type: SESSION,
+      began: iso(now),
+      used: iso(now),
+      ends: iso(now + latestDays * DAY),
+      how,
+      ...(way?.way_id !== undefined ? { way_id: way.way_id } : {}),
+      ...(way?.way_at !== undefined ? { way_at: way.way_at } : {}),
+      ...(way?.recovery_id !== undefined ? { recovery_id: way.recovery_id } : {}),
+    },
     urn: `session/${digest}`,
   });
   return { token, session };

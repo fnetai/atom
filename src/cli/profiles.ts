@@ -28,6 +28,7 @@ export interface LocalProfileSettings {
   port: number;
   socket: string;
   logs: string;
+  profile_name?: string;
   origin?: string;
 }
 
@@ -408,6 +409,7 @@ export async function createLocalProfile(ctx: ProfileEnv, name: string): Promise
     port,
     socket: socketPath,
     logs,
+    profile_name: name,
   };
   const settingsPath = join(dir, "settings.json");
   writePrivateFile(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);

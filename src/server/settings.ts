@@ -80,6 +80,8 @@ export interface StartSettings {
   updates: boolean;
   /** DI12: whether `AVIOOS_KEY` in the environment is accepted (`AVIOOS_KEY_IN_ENVIRONMENT`). */
   keyInEnvironment: boolean;
+  /** A47, OW12: the profile's name (when started by a profile), used for non-`default` passkey display names; null otherwise. */
+  profileName: string | null;
 }
 
 /** G19, G18, G21: what the archives are held to when nothing is said, in mebibytes. */
@@ -127,6 +129,7 @@ const IN_FILE = [
   "logs",
   "updates",
   "key_in_environment",
+  "profile_name",
 ] as const;
 type InFile = (typeof IN_FILE)[number];
 
@@ -157,6 +160,7 @@ const IN_ENVIRONMENT: Record<InFile, string> = {
   logs: "AVIOOS_LOGS",
   updates: "AVIOOS_UPDATES",
   key_in_environment: "AVIOOS_KEY_IN_ENVIRONMENT",
+  profile_name: "AVIOOS_PROFILE_NAME",
 };
 
 /**
@@ -281,6 +285,8 @@ export function readSettings(env: Environment = process.env, options: { platform
   const logsSaid = said("logs");
   const logs = logsSaid === undefined ? null : readLogsDir(logsSaid);
   const updates = yesOrNo(said("updates") ?? true, "updates");
+  const profileNameSaid = said("profile_name");
+  const profileName = profileNameSaid === undefined ? null : readProfileName(profileNameSaid);
 
   return {
     store,
@@ -312,6 +318,7 @@ export function readSettings(env: Environment = process.env, options: { platform
     logs,
     updates,
     keyInEnvironment,
+    profileName,
   };
 }
 
@@ -388,6 +395,14 @@ function readStore(value: unknown): string {
 function readPath(value: unknown, name: string): string {
   if (typeof value !== "string" || value === "" || value.includes("\0")) throw invalid(name, "is not a path");
   return resolve(value);
+}
+
+/** A47, OW12: a valid profile name (`^[a-z][a-z0-9-]{0,31}$`). */
+function readProfileName(value: unknown): string {
+  if (typeof value !== "string" || !PROFILE_NAME_RE.test(value)) {
+    throw invalid("profile_name", `${JSON.stringify(value)} is not a valid profile name`);
+  }
+  return value;
 }
 
 /** DI3: key_file may name a file path or (on macOS) `keychain:<profile>`. */

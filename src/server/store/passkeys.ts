@@ -11,13 +11,24 @@ import { used } from "./sessions";
  * A18: a passkey of a user, in its folder under `sign-in`, found by the id the device gives it:
  * its urn is `passkey/<the SHA-256 of that id, in hex>`, so that one id is one user's passkey.
  */
-export function keepPasskey(kernel: Kernel, user: Id, passkey: { id: Uint8Array; key: PasskeyKey; counter: number; label: string }): Atom {
+export function keepPasskey(kernel: Kernel, user: Id, passkey: { id: Uint8Array; key: PasskeyKey; counter: number; label: string; handle?: string }): Atom {
   const digest = createHash("sha256").update(passkey.id).digest("hex");
   if (kernel.byUrn(`passkey/${digest}`) !== null) throw new AtomError("input.invalid", "a passkey Atom keeps already");
   const folder = folderOf(kernel, "sign-in", user, true)!;
   return kernel.create({
     parent_id: folder.id,
-    doc: { name: `passkey-${digest.slice(0, 16)}`, type: PASSKEY, label: passkey.label, credential: Buffer.from(passkey.id).toString("base64url"), key: passkey.key.jwk, alg: passkey.key.alg, counter: passkey.counter, at: iso(Date.now()), used: null },
+    doc: {
+      name: `passkey-${digest.slice(0, 16)}`,
+      type: PASSKEY,
+      label: passkey.label,
+      credential: Buffer.from(passkey.id).toString("base64url"),
+      key: passkey.key.jwk,
+      alg: passkey.key.alg,
+      counter: passkey.counter,
+      at: iso(Date.now()),
+      used: null,
+      ...(passkey.handle !== undefined ? { handle: passkey.handle } : {}),
+    },
     urn: `passkey/${digest}`,
   });
 }

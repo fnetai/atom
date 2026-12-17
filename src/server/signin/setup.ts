@@ -16,12 +16,13 @@ import { administrators, nobodyCanSignIn, userNamed } from "../store/users";
 import { addressKey, triesOf } from "../throttle";
 import { fromAtom, type Gate, overPlainHttp } from "./gate";
 import { signedIn } from "./session";
+import { clearFirstWelcomes, staysAfterRecovery } from "./welcome";
 
 /** A38: the setup code is good for an hour. */
 const SETUP_HOURS = 1;
 
 /** A39: the administrator named so, or the first user, made in the administrators and in `authenticated`. */
-function setupUser(kernel: Kernel, name: string): Id {
+export function setupUser(kernel: Kernel, name: string): Id {
   const there = userNamed(kernel, name);
   if (there !== null) {
     if (!administrators(kernel).includes(there.id)) throw new AtomError("setup.refused");
@@ -32,21 +33,6 @@ function setupUser(kernel: Kernel, name: string): Id {
   welcome(kernel, user, { user: user.id, how: "session" });
   kernel.create({ parent_id: kernel.byUrn("group/administrators/members")!.id, doc: { name: user.id, type: "atom.group.member" } });
   return user.id;
-}
-
-/**
- * A55: what letting an administrator back in leaves as it was, for it to look at: its tokens
- * on, and its passkeys, either of which whoever took its account may have made.
- */
-function staysOf(kernel: Kernel, user: Id): { tokens: { id: Id; name: unknown; made: unknown }[]; passkeys: { id: Id; name: unknown; at: unknown }[] } {
-  const tokens = everyOne(kernel, "tokens", user, TOKEN)
-    .filter(token => tokenEndedAt(token) === null)
-    .map(token => ({ id: token.id, name: token.doc.label, made: token.doc.made }));
-  const folder = folderOf(kernel, "sign-in", user, false);
-  const passkeys = (folder === null ? [] : kernel.children(folder.id, { limit: 1000 }).atoms)
-    .filter(way => way.type === "atom.user.passkey")
-    .map(way => ({ id: way.id, name: way.doc.label, at: way.doc.at }));
-  return { tokens, passkeys };
 }
 
 /**
@@ -127,6 +113,7 @@ export const setUp = (gate: Gate): Handler => async req => {
   if (name === "") throw new AtomError("input.invalid", "name");
   const password = checkPassword(body.password);
   const hash = await hashOf(gate.key, password);
+  let pwAt: string | undefined;
   return signedIn(gate, null, "setup", 201, () => {
     // One transaction: a second one, or one after an administrator has a way, is refused.
     if (gate.setup !== setup) throw new AtomError("setup.refused");
@@ -135,7 +122,7 @@ export const setUp = (gate: Gate): Handler => async req => {
       // gone with its recovery codes, its sessions ended.
       const user = userNamed(kernel, name);
       if (user === null || user.id !== setup.for || !administrators(kernel).includes(user.id)) throw new AtomError("setup.refused");
-      keepPassword(kernel, user.id, hash);
+      pwAt = keepPassword(kernel, user.id, hash);
       removeSecondStep(kernel, user.id);
       // As a new password does (A28): its sessions end, its tokens stay.
       for (const session of everyOne(kernel, "sessions", user.id, SESSION)) endSession(kernel, session, "let back in");
@@ -143,12 +130,13 @@ export const setUp = (gate: Gate): Handler => async req => {
     }
     if (!nobodyCanSignIn(kernel)) throw new AtomError("setup.refused");
     const user = setupUser(kernel, name);
-    keepPassword(kernel, user, hash);
+    pwAt = keepPassword(kernel, user, hash);
     return user;
   }, () => {
-    // Once the transaction holds: the code is taken, and its file goes.
+    // Once the transaction holds: the code is taken, its file goes, and waiting `first` welcome links end (OW2).
     gate.setup = null;
     if (setup.file !== null) rmSync(setup.file, { force: true });
-  }, undefined, who => (setup.for === undefined ? {} : { stays: staysOf(kernel, who) }));
+    if (setup.for === undefined) clearFirstWelcomes(gate);
+  }, undefined, who => (setup.for === undefined ? {} : { stays: staysAfterRecovery(kernel, who) }), () => ({ way_id: "password", way_at: pwAt }));
 };
 

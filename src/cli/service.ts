@@ -2,8 +2,10 @@
 // Uses injectable `CommandRunner` and `uid` so tests strictly operate inside temporary homes and
 // never touch the user's real ~/Library/LaunchAgents or host launchctl/systemctl.
 
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { programTokenShape } from "../server/secrets";
+import { hasControlOrBidi } from "../server/signin/welcome";
 import { CliError, EXIT_FAIL, EXIT_USAGE } from "./errors";
 import {
   launchAgentsDir,
@@ -23,7 +25,7 @@ export interface CommandResult {
   stderr: string;
 }
 
-export type CommandRunner = (cmd: string, args: string[]) => CommandResult;
+export type CommandRunner = (cmd: string, args: string[], stdin?: string) => CommandResult;
 
 export interface ServiceContext {
   env: EnvMap;
@@ -37,9 +39,13 @@ export interface ServiceContext {
   runner: CommandRunner;
 }
 
-export function defaultCommandRunner(cmd: string, args: string[]): CommandResult {
+export function defaultCommandRunner(cmd: string, args: string[], stdin?: string): CommandResult {
   try {
-    const ran = Bun.spawnSync([cmd, ...args], { stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+    const ran = Bun.spawnSync([cmd, ...args], {
+      stdout: "pipe",
+      stderr: "pipe",
+      stdin: stdin === undefined ? "ignore" : Buffer.from(stdin, "utf8"),
+    });
     return {
       exitCode: ran.exitCode,
       stdout: ran.stdout.toString(),
@@ -296,6 +302,112 @@ export function openInBrowser(ctx: Pick<ServiceContext, "platform" | "runner">, 
   if (res.exitCode !== 0) {
     throw new CliError("server.failed", `could not open browser via ${cmd}: ${res.stderr.trim() || `exit ${res.exitCode}`}`, { exitCode: EXIT_FAIL });
   }
+}
+
+/**
+ * OW5: whether a desktop browser is reachable from this terminal.
+ * False over SSH (`$SSH_CONNECTION`) or on Linux without `$DISPLAY` or `$WAYLAND_DISPLAY`.
+ */
+export function isDesktopEnvironment(env: EnvMap, platform: NodeJS.Platform): boolean {
+  if (typeof env.SSH_CONNECTION === "string" && env.SSH_CONNECTION.trim() !== "") return false;
+  if (platform === "linux") {
+    const hasDisplay = typeof env.DISPLAY === "string" && env.DISPLAY.trim() !== "";
+    const hasWayland = typeof env.WAYLAND_DISPLAY === "string" && env.WAYLAND_DISPLAY.trim() !== "";
+    return hasDisplay || hasWayland;
+  }
+  return platform === "darwin";
+}
+
+const LINK_TOKEN_RE = /^[A-Za-z0-9_-]{16,64}$/;
+const APPROVAL_CODE_RE = /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}$/;
+
+/**
+ * OW5, OW6: constructs `<origin>/(welcome|approve)#<tokenOrId>` from the profile's own origin
+ * and a strictly validated 16..64 character `[A-Za-z0-9_-]` token or id (`response.invalid`, exit 1 otherwise).
+ */
+export function buildSecretLink(origin: string, route: "welcome" | "approve", tokenOrId: unknown): string {
+  if (typeof tokenOrId !== "string" || !LINK_TOKEN_RE.test(tokenOrId)) {
+    throw new CliError("response.invalid", "server returned an invalid link token", { exitCode: EXIT_FAIL });
+  }
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    throw new CliError("input.invalid", "invalid profile origin", { exitCode: EXIT_USAGE });
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new CliError("input.invalid", "can only open http or https origins", { exitCode: EXIT_USAGE });
+  }
+  return `${url.origin}/${route}#${tokenOrId}`;
+}
+
+/** OW6, OW13: validates a server-provided confirmation code (`XXXX-XXXX`) before printing it. */
+export function validateApprovalCode(code: unknown): string {
+  if (typeof code !== "string" || !APPROVAL_CODE_RE.test(code)) {
+    throw new CliError("response.invalid", "server returned an invalid confirmation code", { exitCode: EXIT_FAIL });
+  }
+  return code;
+}
+
+/** OW6, OW13: validates a server-provided program key against A31's form before printing or storing it. */
+export function validateProgramKey(token: unknown): string {
+  if (typeof token !== "string" || !programTokenShape(token)) {
+    throw new CliError("response.invalid", "server returned an invalid key", { exitCode: EXIT_FAIL });
+  }
+  return token;
+}
+
+/**
+ * OW5, OW6: hands a welcome or approval link to the default browser WITHOUT passing the link
+ * in any process's arguments.
+ * - macOS: `/usr/bin/osascript` reading `open location "<link>"` on stdin.
+ * - Linux: never invokes a browser with a secret link (returns `{ opened: false }`); caller prints it on TTY.
+ */
+export function openSecretLink(
+  ctx: Pick<ServiceContext, "platform" | "runner">,
+  link: string,
+): { opened: boolean } {
+  if (/["\\\r\n\u0000-\u001F\u007F]/.test(link)) {
+    throw new CliError("response.invalid", "refusing unsafe browser link", { exitCode: EXIT_FAIL });
+  }
+  if (ctx.platform !== "darwin") return { opened: false };
+  const script = `open location "${link}"\n`;
+  const res = ctx.runner("/usr/bin/osascript", [], script);
+  return { opened: res.exitCode === 0 };
+}
+
+/** OW5, OW7: reads the account's full name (`id -F` on macOS, GECOS name on Linux), or null. */
+export function accountFullName(
+  ctx: Pick<ServiceContext, "platform" | "runner" | "uid">,
+): string | null {
+  let raw = "";
+  if (ctx.platform === "darwin") {
+    const res = ctx.runner("id", ["-F"]);
+    if (res.exitCode === 0) raw = res.stdout.trim();
+  } else if (ctx.platform === "linux") {
+    const uidStr = String(ctx.uid);
+    try {
+      const passwd = readFileSync("/etc/passwd", "utf8");
+      for (const line of passwd.split("\n")) {
+        const parts = line.split(":");
+        if (parts[2] === uidStr && parts[4]) {
+          raw = parts[4].split(",")[0]!.trim();
+          break;
+        }
+      }
+    } catch {
+      raw = "";
+    }
+    if (raw === "") {
+      const res = ctx.runner("getent", ["passwd", uidStr]);
+      if (res.exitCode === 0) {
+        const parts = res.stdout.trim().split(":");
+        if (parts[4]) raw = parts[4].split(",")[0]!.trim();
+      }
+    }
+  }
+  if (raw === "" || [...raw].length > 64 || hasControlOrBidi(raw)) return null;
+  return raw;
 }
 
 /** Ensures parent directory exists for tests inspecting unit paths. */

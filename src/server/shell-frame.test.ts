@@ -9,7 +9,7 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "UX20: CI has no Chrome to check the frame with");
@@ -72,6 +72,7 @@ async function signIn(who: { name: string; password: string }): Promise<void> {
   await page!.go(`${origin}/`);
   expect(await page!.until(`document.querySelector(".sign-in") || document.querySelector(".home-title")`)).toBe(true);
   if (await page!.evaluate<boolean>(`!!document.querySelector(".home-title")`)) await signOut();
+  await showPasswordSignIn(page!);
   await page!.evaluate(`(() => {
     const inputs = [...document.querySelectorAll(".sign-in input")];
     const set = (el, v) => {

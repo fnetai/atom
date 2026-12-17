@@ -306,7 +306,14 @@ describe("server: the requests about atoms that read", () => {
   });
 
   test("W15 a request can ask who it is; for the guest it says so", async () => {
-    expect((await json(`/api/v1/me`)).body).toEqual({ user: { id: kernel.byUrn("user/guest")!.id, name: "guest" }, guest: true, directory: null });
+    expect((await json(`/api/v1/me`)).body).toEqual({
+      user: { id: kernel.byUrn("user/guest")!.id, name: "guest" },
+      guest: true,
+      directory: null,
+      setup: "none",
+      platform: process.platform,
+      local: true,
+    });
     expect((await json(`/api/v1/me`, "reader")).body).toEqual({ user: { id: users.reader, name: "reader@atom.test" }, guest: false });
   });
 

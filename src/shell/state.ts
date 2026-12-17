@@ -45,7 +45,7 @@ export const told = signal(false);
 /** Atom could not be reached when it was asked who is signed in (UX5): said, with a way to try again. */
 export const unreached = signal(false);
 /** Who signed in, with their own directory (W15): null before, and after signing out. */
-export const me = signal<{ id: string; name: string; directory: string | null } | null>(null);
+export const me = signal<{ id: string; name: string; directory: string | null; recoveries?: boolean } | null>(null);
 /** The place shown. */
 export const place = signal<PlaceId>("home");
 /** The way through Atoms: each atom chosen from the roots down. */
@@ -70,6 +70,12 @@ export const seeking = signal(false);
 export const notice = signal<{ text: string; tone: "info" | "failure" } | null>(null);
 /** Shown on the sign-in screen when a session ended remotely (`4401` / `401` on `/api/v1/me`, LV7, LV8). */
 export const signedOutNotice = signal<string | null>(null);
+/** OW11: guest setup state reported on loopback or the profile's socket (`GET /api/v1/me`). */
+export const guestSetup = signal<{ setup: "none" | "recover" | "ready"; platform?: string; local: boolean } | null>(null);
+/** OW11: set when arriving at sign-in from an expired or already-used welcome link while avioos is set up. */
+export const expiredWelcome = signal(false);
+/** OW11, OW13: active door route (`/welcome` or `/approve`), tracked separately from signed-in places. */
+export const doorRoute = signal<"welcome" | "approve" | null>(null);
 /** Number of active UX5 failure banners currently mounted, so the LV8 live-paused banner yields to them. */
 export const failureBanners = signal(0);
 /** How many times a person asked to try again: a list asks anew each time (UX5). */

@@ -1,6 +1,6 @@
 {
-  "revision": 12,
-  "format": 8,
+  "revision": 13,
+  "format": 9,
   "formats": {
     "1": 1,
     "2": 2,
@@ -13,7 +13,8 @@
     "9": 3,
     "10": 3,
     "11": 6,
-    "12": 8
+    "12": 8,
+    "13": 9
   },
   "atoms": {
     "0": {
@@ -1379,6 +1380,22 @@
       "urn": "type/run.secret",
       "since": 12,
       "digest": "3b47d85f8c04693a3d8f61aa16f545dd2522f54073c0bcf6793c78e6fc044473"
+    },
+    "188": {
+      "parent_id": "2",
+      "name": "atom.recovery",
+      "type": "atom.type",
+      "urn": "type/atom.recovery",
+      "since": 13,
+      "digest": "ffb5efd2afd3a4941af90f70f73dc0cb6930d70c90ee14aa83c673e56395d90b"
+    },
+    "189": {
+      "parent_id": "1",
+      "name": "recoveries",
+      "type": "atom.folder",
+      "urn": "recoveries",
+      "since": 13,
+      "digest": "f35ad414b638b1502adbfbad8b28419baf4cd811b231e52f2084d7332b9a1356"
     }
   },
   "signInSettings": {

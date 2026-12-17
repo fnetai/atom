@@ -5,7 +5,7 @@
 import { signal } from "@preact/signals";
 import { api, type Answer } from "./api";
 import { me } from "./state";
-import { said } from "./words";
+import { said } from "./common-words";
 export { askAttribution, askRowTime } from "./when";
 
 export interface AskAnswer {

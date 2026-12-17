@@ -178,3 +178,14 @@ export async function openChrome(chrome: string): Promise<Page> {
     throw error;
   }
 }
+
+/** OW11: on platforms with a platform authenticator, sign-in opens passkey-first; switches to the password form when needed. */
+export async function showPasswordSignIn(page: Page): Promise<void> {
+  await page.until(
+    `document.querySelector('.sign-in input[name="name"]') !== null || [...document.querySelectorAll(".sign-in button")].some(b => b.textContent?.trim() === "Use your password instead")`,
+  );
+  if (await page.evaluate<boolean>(`document.querySelector('.sign-in input[name="name"]') === null`)) {
+    await page.press("Use your password instead");
+    await page.until(`document.querySelector('.sign-in input[name="name"]') !== null`);
+  }
+}

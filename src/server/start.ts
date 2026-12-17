@@ -146,7 +146,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     upgradeSeed(kernel, seed, log);
 
     // The origin and the cookie are known once the port is: before any request is answered.
-    const gate = gateOf(kernel, key.key, "http://localhost:0", settings.plainHttp);
+    const gate = gateOf(kernel, key.key, "http://localhost:0", settings.plainHttp, settings.profileName);
     const asking = options.askedBy ?? ((req: Request) => askerOf(gate, req));
     // G21: the folder of the archives, made if it is not there; what was left in it of uploads that never ended goes.
     const kept = openFiles(settings.files);
