@@ -251,9 +251,8 @@ describe("cli: avioos mcp (MC3)", () => {
 
     // unix: remote profile pointing at our Atom's socket works over `avioos mcp` (no Origin header!).
     const remoteUnix = addRemoteProfile(profileEnv, "tunnel", `unix:${localSocketPath}`, token);
-    // Patch config host to match our dynamic port so Host check passes.
-    const cfgPath = join(remoteUnix.dir, "profile.json");
-    writeFileSync(cfgPath, JSON.stringify({ kind: "remote", origin: `unix:${localSocketPath}`, host: `localhost:${atom.port}` }), { mode: 0o600 });
+    // Patch remote.json host to match our dynamic port so Host check passes even when 4280 is busy.
+    writeFileSync(remoteUnix.configPath, JSON.stringify({ origin: `unix:${localSocketPath}`, host: `localhost:${atom.port}` }), { mode: 0o600 });
     const reloaded = loadProfile(profileEnv, "tunnel");
 
     const stdin = new PassThrough();

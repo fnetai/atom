@@ -161,7 +161,7 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     // User with no access to gateway (GET /api/v1/urn/gateway returns 404): sees empty message, no error banner, Sites still on the side.
     await as("nobody");
     await page!.go(`${origin}/sites`);
-    expect(await page!.until(`document.querySelector(".sites-list-pane .empty-view .empty-title")?.textContent === "No sites" && document.querySelector(".sites-list-pane .empty-view")?.textContent?.includes("Atom serves no site to you")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".sites-list-pane .empty-view .empty-title")?.textContent === "No sites" && document.querySelector(".sites-list-pane .empty-view")?.textContent?.includes("avioos serves no site to you")`)).toBe(true);
     expect(await page!.evaluate<boolean>(`!document.querySelector(".banner")`)).toBe(true);
     expect(await page!.evaluate<boolean>(`[...document.querySelectorAll(".side-place")].some(b => b.textContent.trim() === "Sites")`)).toBe(true);
 
@@ -177,7 +177,7 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     await as("root");
     await page!.go(`${origin}/sites/${ids.alpha}`);
     expect(await page!.until(`document.querySelector(".address-tree") && !document.querySelector(".waiting")`)).toBe(true);
-    expect(await page!.evaluate<string>("document.title")).toBe("alpha.localhost – Atom");
+    expect(await page!.evaluate<string>("document.title")).toBe("alpha.localhost – avioos");
 
     // Tree order: root `/`, then direct children sorted by name (`api`, `broken`, `withdrawn`, `zebra`, `ışık`), with `v1` nested under `api`.
     const directChildren = await page!.evaluate<string[]>(

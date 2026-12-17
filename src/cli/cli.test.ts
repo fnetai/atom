@@ -400,6 +400,14 @@ describe("DI5: launchd & systemd service units, daily log rotation, open, and se
     const st = await dispatch(["start", "--json"], macCtx);
     expect(st.exitCode).toBe(EXIT_OK);
     expect(JSON.parse(st.stdout)).toMatchObject({ profile: "default", done: true, unit: "com.avioos.default", port: 4280 });
+    const stText = await dispatch(["start"], macCtx);
+    expect(stText.exitCode).toBe(EXIT_OK);
+    expect(stText.stdout).toContain("Started default (http://localhost:4280)");
+    expect(stText.stdout).toContain("Open avioos: avioos open");
+    expect((await dispatch(["profile", "create", "side", "--json"], macCtx)).exitCode).toBe(EXIT_OK);
+    const stNamedText = await dispatch(["start", "--profile", "side"], macCtx);
+    expect(stNamedText.exitCode).toBe(EXIT_OK);
+    expect(stNamedText.stdout).toContain("Open avioos: avioos --profile side open");
     const plistFile = launchdPlistPath("default", mac.env);
     expect(existsSync(plistFile)).toBe(true);
     const plistXml = readFileSync(plistFile, "utf8");

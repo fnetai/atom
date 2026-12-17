@@ -360,7 +360,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     // Empty /waiting shows EmptyView (UX15).
     await page!.go(`${origin}/waiting`);
     expect(await page!.until(`document.querySelector(".empty-title")?.textContent?.trim() === "Nothing is waiting for you"`)).toBe(true);
-    expect(await page!.evaluate<string>(`document.title`)).toBe("Waiting – Atom");
+    expect(await page!.evaluate<string>(`document.title`)).toBe("Waiting – avioos");
 
     // Phone (390x844) shows 5 tabs with Waiting 2nd.
     await resize(page!, 390, 844, true, "light");
@@ -656,7 +656,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     expect(formAnatomy.xss).toBe(false);
     expect(formAnatomy.imgCount).toBe(0);
     expect(formAnatomy.sayText).toBe(xssSay);
-    expect(formAnatomy.title).toContain("– Atom");
+    expect(formAnatomy.title).toContain("– avioos");
     expect(formAnatomy.timing).toContain("Asked ");
     expect(formAnatomy.timing).toContain(" · Ends ");
     expect(formAnatomy.aboutName).toBe("Q4 Budget");

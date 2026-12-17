@@ -83,7 +83,7 @@ export function remoteSignOut(): void {
   keepGuard(null);
   signedOutNotice.value = said("session.ended");
   history.replaceState(null, "", "/");
-  document.title = "Atom";
+  document.title = "avioos";
 }
 
 /**
@@ -121,5 +121,5 @@ export async function signOut(): Promise<void> {
   forget();
   signedOutNotice.value = null;
   history.replaceState(null, "", "/");
-  document.title = "Atom";
+  document.title = "avioos";
 }

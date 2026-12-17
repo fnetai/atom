@@ -775,7 +775,7 @@ function HostList({ hosts, chosenId, wide }: { hosts: ReturnType<typeof useHosts
   if (state.hosts.length === 0 && state.next === null)
     return (
       <EmptyView title="No sites" sign="sites">
-        Atom serves no site to you.
+        avioos serves no site to you.
       </EmptyView>
     );
   return (

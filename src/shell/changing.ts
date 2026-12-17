@@ -141,7 +141,7 @@ export function failureOf(action: Action, answer: Answer, name: string, folder?:
       return { text: "You can no longer change this.", final: true };
     }
     case "atom.kept":
-      return { text: "Atom keeps this as it is.", final: true };
+      return { text: "avioos keeps this as it is.", final: true };
     case "type.refused":
       return { text: action === "rename" ? "Its type doesn't allow this change." : `“${asShown(folder ?? name)}” doesn't take this.` };
     case "atom.cycle":

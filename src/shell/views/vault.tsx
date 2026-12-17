@@ -119,7 +119,7 @@ function SecretValueField({
       />
       <span class="field-hint" id="vault-value-hint">
         {shortVal
-          ? "This value has fewer than 8 characters, so Atom’s output leak guard will not scan for it."
+          ? "This value has fewer than 8 characters, so avioos’s output leak guard will not scan for it."
           : "Kept sealed. Revealing later requires confirming your identity and is recorded. Values under 8 characters are not checked by the output leak guard."}
       </span>
       <span class="field-error" id="vault-value-error" role="status" aria-live="polite">

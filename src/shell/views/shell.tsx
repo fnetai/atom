@@ -225,7 +225,7 @@ export function Shell() {
             brand={
               <>
                 <img src={mark} alt="" />
-                Atom
+                avioos
               </>
             }
             search={{ label: "Search", shortcut, onClick: openFind }}

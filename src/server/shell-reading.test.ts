@@ -130,7 +130,7 @@ describe.skipIf(chrome === null)("the shell's second reading (UX12, UX15, UX16, 
   test("UX12 Home: its title from the name, the view's h1, no top bar above it, taking the focus; In My Atoms, of the first page, documents changed last then folders, never one not got, in an inset group; See all only where there is more", async () => {
     await size(1280, 800, false);
     await visit("ada", "/");
-    expect(await page!.until(`document.querySelector(".home-title")?.textContent === "ada’s Atom"`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".home-title")?.textContent === "ada’s avioos"`)).toBe(true);
     expect(await page!.evaluate<string>(`document.querySelector(".home-title").tagName`)).toBe("H1");
     // On a wide screen no top bar above Home's title.
     expect(await page!.evaluate<boolean>(`!document.querySelector(".main .top-bar")`)).toBe(true);

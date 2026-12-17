@@ -448,7 +448,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
 
     const curItem = (await adminAsk("GET", `/api/v1/atoms/${item}`)).body;
     expect((await adminAsk("PATCH", `/api/v1/atoms/${item}`, { doc: { name: "renamed-live", type: "atom" }, version: curItem.version })).status).toBe(200);
-    await waitFor(() => p.evaluate<string>(`document.title`), t => t === "renamed-live – Atom", 5000, "document.title renamed");
+    await waitFor(() => p.evaluate<string>(`document.title`), t => t === "renamed-live – avioos", 5000, "document.title renamed");
     expect(await p.evaluate<string>(`document.querySelector('.inspector-name')?.textContent ?? ""`)).toBe("renamed-live");
 
     // 3. Move viewed atom from boxA to boxB -> crumbs & columns update to boxB while URL stays /atoms/<item>.
@@ -543,7 +543,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         })
       ).status,
     ).toBe(200);
-    await waitFor(() => p.evaluate<string>(`document.title`), t => t === "renamed.localhost – Atom", 5000, "site host title updated");
+    await waitFor(() => p.evaluate<string>(`document.title`), t => t === "renamed.localhost – avioos", 5000, "site host title updated");
 
     expect((await adminAsk("DELETE", `/api/v1/atoms/${hostId}`)).status).toBe(200);
     await waitFor(() => p.evaluate<string>(`location.pathname`), path => path === "/sites", 5000, "stepped up to /sites");
@@ -553,7 +553,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     await browserSignOut(p);
     await browserSignIn(p, ALICE);
     await goLive(p, `${origin}/atoms`);
-    await waitFor(() => p.evaluate<string>(`document.title`), t => t === "My Atoms – Atom", 5000, "Alice at My Atoms");
+    await waitFor(() => p.evaluate<string>(`document.title`), t => t === "My Atoms – avioos", 5000, "Alice at My Atoms");
     expect(await p.evaluate<string>(`location.pathname`)).toBe("/atoms");
 
     // Grant Alice read/list on a new shared root.

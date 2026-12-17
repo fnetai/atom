@@ -363,7 +363,7 @@ export function syncDocumentTitle(): void {
               : last === undefined
                 ? "Atoms"
                 : nameOf(last);
-  document.title = `${name} – Atom`;
+  document.title = `${name} – avioos`;
 }
 
 let pendingFocus = false;

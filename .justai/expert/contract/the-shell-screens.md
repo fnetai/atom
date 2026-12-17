@@ -57,7 +57,7 @@ queries:
   - "/sites/<id>"
   - "src/shell/views/sites.tsx"
   - "src/shell/views/find.tsx"
-  - "Atom serves no site to you"
+  - "avioos serves no site to you"
   - "This host serves nothing yet"
   - "More matches exist — type a longer name to narrow it down."
 ---
