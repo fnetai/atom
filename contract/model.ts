@@ -293,6 +293,8 @@ export type ErrorCode =
   | "vault.bound"
   | "vault.gone"
   | "vault.too_many"
+  | "mcp.session_unknown"
+  | "mcp.too_many"
   | "update.homebrew"
   | "update.managed"
   | "update.remote"

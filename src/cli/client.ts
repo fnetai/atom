@@ -90,11 +90,27 @@ export function throwApiError(res: ApiResponse<unknown>): never {
   });
 }
 
+export interface StreamRequestOptions {
+  method?: string;
+  /** Must be an API/MCP path starting with `/` (never `//` or a full URL). */
+  path: string;
+  /** Pre-serialized body string or bytes. */
+  body?: string | Uint8Array;
+  /** Attach the profile's stored bearer token (default true). */
+  auth?: boolean;
+  /** Extra headers; `Origin` is intentionally omitted for non-browser CLI/MCP calls (MC3). */
+  extraHeaders?: Record<string, string>;
+  /** Optional abort signal for streaming or bounded cleanup requests. */
+  signal?: AbortSignal;
+}
+
 export interface ProfileClient {
   profile: Profile;
   origin: string;
   socketPath: string | null;
   request<T = unknown>(options: RequestOptions): Promise<ApiResponse<T>>;
+  /** MC3: sends a streaming request without `Origin`, keeping socket-owner check, no-redirect, and strict TLS. */
+  stream(options: StreamRequestOptions): Promise<Response>;
   /** Sends a request and throws `CliError` carrying Atom's error code on any non-2xx response. */
   json<T = unknown>(options: RequestOptions): Promise<T>;
 }
@@ -225,13 +241,74 @@ export function clientFor(profile: Profile, platform: NodeJS.Platform = process.
     };
   };
 
+  const stream = async (options: StreamRequestOptions): Promise<Response> => {
+    const apiPath = options.path;
+    if (!apiPath.startsWith("/") || apiPath.startsWith("//") || apiPath.includes("\\")) {
+      throw new CliError("input.invalid", "API path must start with a single '/'", { exitCode: EXIT_USAGE });
+    }
+    const targetUrl = new URL(apiPath, fetchBase);
+    const expectedPathname = apiPath.split("?")[0]!;
+    if (targetUrl.origin !== fetchBaseUrl.origin || targetUrl.pathname !== expectedPathname) {
+      throw new CliError("input.invalid", "request target escapes profile origin or route", { exitCode: EXIT_USAGE });
+    }
+
+    if (socketPath !== null) {
+      verifySocketOwner(socketPath, profile.kind, platform);
+    }
+
+    const headers: Record<string, string> = {
+      host: hostHeader,
+      ...(options.extraHeaders ?? {}),
+    };
+    // MC3: never send `Origin` on non-browser MCP bridge calls (so `unix:` profiles speaking to `https://` Atoms are accepted).
+    for (const k of Object.keys(headers)) {
+      if (k.toLowerCase() === "origin") delete headers[k];
+    }
+
+    if (options.auth !== false) {
+      const token = readProfileToken(profile);
+      headers.authorization = `Bearer ${token}`;
+    }
+
+    const fetchInit: RequestInit & { unix?: string; tls?: { rejectUnauthorized: boolean; ca?: string } } = {
+      method: options.method ?? "GET",
+      headers,
+      body: options.body,
+      redirect: "manual",
+      signal: options.signal,
+    };
+
+    if (socketPath !== null) {
+      fetchInit.unix = socketPath;
+    } else {
+      fetchInit.tls = caPem === undefined ? { rejectUnauthorized: true } : { rejectUnauthorized: true, ca: caPem };
+    }
+
+    let response: Response;
+    try {
+      response = await fetch(targetUrl.href, fetchInit);
+    } catch (error) {
+      throw new CliError("store.closed", `cannot reach ${profile.kind === "local" ? `profile ${profile.name}` : originHeader}`, {
+        exitCode: EXIT_FAIL,
+        cause: error,
+      });
+    }
+
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => {});
+      throw new CliError("remote.insecure", `refused redirect (HTTP ${response.status})`, { exitCode: EXIT_FAIL });
+    }
+
+    return response;
+  };
+
   const json = async <T = unknown>(options: RequestOptions): Promise<T> => {
     const res = await request<T>(options);
     if (!res.ok) throwApiError(res);
     return res.body;
   };
 
-  return { profile, origin: originHeader, socketPath, request, json };
+  return { profile, origin: originHeader, socketPath, request, stream, json };
 }
 
 /** Extracts `name=value` cookie pairs from `Set-Cookie` headers into a single `Cookie` header value. */

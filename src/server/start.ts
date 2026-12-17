@@ -31,8 +31,10 @@ import { LOOK_MS, openFlows, READY_MS, type Flows } from "./flows/pool";
 import { FLOW_SECONDS_AT_MOST } from "./settings";
 import { flowRoutes } from "./flows/routes";
 import { appRoutes } from "./apps/routes";
+import { SearchRate } from "./search/find";
 import { searchRoutes } from "./search/routes";
 import { openSweeper, type Sweeper } from "./search/sweep";
+import { openMcp, type McpHub, type McpOptions } from "./mcp/server";
 import { framed } from "./apps/frames";
 import { answerOfShell, shellOf } from "./shell/files";
 import { SECRET_FOLDERS } from "./atoms";
@@ -81,6 +83,8 @@ export interface Started extends Serving {
   runs: Runs;
   /** LV1: the live-updates WebSocket hub and follower, for tests to inspect. */
   watch: WatchHub;
+  /** MC1–MC12: the MCP Streamable HTTP server and LV follower, for tests to inspect. */
+  mcp: McpHub;
   /** SR5: background text-index sweeper for type search-path changes. */
   sweeper: Sweeper;
   /** DI9: daily installation-wide update checker. */
@@ -91,7 +95,7 @@ export interface Started extends Serving {
  * Starts Atom on `settings`. What stops it from starting leaves as a failure with its name
  * (`settings.invalid`, `store.key`, `store.*`), and nothing is left open behind it.
  */
-export interface StartOptions extends Omit<ServeOptions, "watch"> {
+export interface StartOptions extends Omit<ServeOptions, "watch" | "mcp"> {
   /** For tests: who asks a request, in place of the guest. Nothing else sets it. */
   askedBy?: (req: Request) => Asker;
   /** For tests: who asks a request under a host of the gateway, in place of its token or the guest. Nothing else sets it. */
@@ -106,6 +110,8 @@ export interface StartOptions extends Omit<ServeOptions, "watch"> {
   terminal?: boolean;
   /** For tests: live-updates timing and cap overrides (LV1 to LV10, AC6). */
   watch?: { lookMs?: number; batchMs?: number; activityThrottleMs?: number; guardMs?: number; stallMs?: number; maxConnsPerUser?: number; maxConnsTotal?: number };
+  /** For tests: MCP timing, rate, and cap overrides (MC1 to MC12). */
+  mcp?: Omit<McpOptions, "kernel" | "log" | "searchRate">;
   /** For tests: a seed snapshot in place of `seed/system.yaml` (SU1 to SU9). */
   seed?: Snapshot;
   /** For tests: injectable keychain backend so tests never touch the host's login keychain (DI3). */
@@ -211,6 +217,8 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     // GW2: the names the gateway may answer, and never one of Atom's own.
     const gateway: Gateway = { names: namesOf(settings.gatewayHosts, ownNames(settings)) };
     const passiveAsking = options.askedBy ?? ((req: Request) => askerOf(gate, req, true));
+    // SR11: shared per-user search rate limiter across `/api/v1/search` and MCP `atom_search`.
+    const searchRate = new SearchRate(options.flows?.now);
     const routes = merged(
       atomRoutes(kernel, asking),
       changeRoutes(kernel, asking, gateway, (req, asker) => guarded(gate, req, asker)),
@@ -245,7 +253,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
         options: options.updates,
       }),
       appRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
-      searchRoutes(kernel, asking, (req, asker) => guarded(gate, req, asker), options.flows?.now),
+      searchRoutes(kernel, asking, (req, asker) => guarded(gate, req, asker), options.flows?.now, searchRate),
       options.routes ?? {},
     );
     // GW3, GW7: a request under a host of the gateway is asked by its token or by the guest: its cookie is not read.
@@ -265,6 +273,15 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       now: clock,
       ...options.watch,
     });
+    // MC1–MC12: MCP Streamable HTTP endpoint (`/mcp`) and sibling LV resource follower.
+    const mcp = openMcp({
+      kernel,
+      log,
+      searchRate,
+      now: options.mcp?.now ?? clock,
+      ...options.mcp,
+    });
+    cleanup.push(() => mcp.stop());
     const serving = serve(kernel, settings, log, {
       routes,
       cookie: () => gate.cookie,
@@ -275,6 +292,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       // SH1: what is not the API at Atom's own names is the shell.
       shell: (req, path) => answerOfShell(shell, req, path),
       watch,
+      mcp,
     });
     gate.origin = serving.origin;
     gate.cookie = cookieNameOf(serving.origin);
@@ -309,6 +327,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       follows: following,
       runs,
       watch,
+      mcp,
       sweeper,
       updates,
       async stop() {

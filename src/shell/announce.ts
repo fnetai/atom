@@ -2,12 +2,9 @@
 // kept separate from atom-mutation requests (`changing.ts`) so Home's entry chunk stays small (SH4).
 
 import { signal } from "@preact/signals";
+import { plainShown } from "../shared/shown";
 
-/** MK13: replaces C0/C1 control and BiDi override/isolate marks with visible glyphs, without outer FSI/PDI (for use inside `<bdi dir="auto">`). */
-export function plainShown(name: string): string {
-  const signs = name.replace(/[\u0000-\u001f\u007f]/g, char => String.fromCodePoint(char === "\u007f" ? 0x2421 : 0x2400 + char.codePointAt(0)!));
-  return signs.replace(/[\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, char => `\u2039U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}\u203a`);
-}
+export { plainShown };
 
 /**
  * MK13: a name as a sheet says it: someone's text, never the sheet's own words. Its control

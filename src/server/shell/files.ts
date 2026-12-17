@@ -84,9 +84,9 @@ export function shellOf(): Promise<Shell> {
   return made;
 }
 
-/** SH1: what a path at Atom's own names answers of the shell; null where it is the API's. */
+/** SH1, MC2: what a path at Atom's own names answers of the shell; null where it is the API's or MCP's. */
 export function answerOfShell(shell: Shell, req: Request, path: string): Response | null {
-  if (path === "/api" || path.startsWith("/api/") || path === "/health") return null;
+  if (path === "/api" || path.startsWith("/api/") || path === "/health" || path === "/mcp" || path.startsWith("/mcp/")) return null;
   const kept = { "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" };
   if (req.method !== "GET" && req.method !== "HEAD") return Response.json({ error: "method.unknown" }, { status: 405, headers: { ...kept, Allow: "GET, HEAD", "Cache-Control": "no-store" } });
   const file = path.lastIndexOf("/") === 0 ? shell.files.get(path.slice(1)) : undefined;

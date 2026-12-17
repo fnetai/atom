@@ -204,9 +204,10 @@ reads the sheets in the light and the dark.
 
 `src/shell/changing.ts` holds what the sheets share: MK1 (`changeable`, `makeableIn`), MK2
 (`useHeld`, `can` asked once and forgotten on a change), MK4's names, MK10's sentences
-(`failureOf`), MK13's `asShown` and `plainShown`, the four requests (`makeFolder`, `rename`, `moveInto`, `remove`),
-the change told to the views (`tell`, `onChange`, `changedList`), what is said (`announce`), and
-the sheet open (`sheetOpen`), forgotten with who signed in. `src/shell/views/changes.tsx` holds the
+(`failureOf`), the four requests (`makeFolder`, `rename`, `moveInto`, `remove`), and
+the change told to the views (`tell`, `onChange`, `changedList`). MK13's zero-dependency `plainShown`
+lives in `src/shared/shown.ts` (shared with `MC9` in `the-mcp-server.md`) and is re-exported beside
+`asShown`, `announce`, and `sheetOpen` (forgotten with who signed in) in `src/shell/announce.ts`. `src/shell/views/changes.tsx` holds the
 sheets (New folder, Rename, Move, Delete, More, the gone sheet) and the inspector's actions
 (`useActions`); `views/atoms.tsx` More, New folder and the lists drawn from a change.
 
