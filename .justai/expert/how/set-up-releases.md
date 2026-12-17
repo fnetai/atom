@@ -73,7 +73,7 @@ Save the printed public keys for Step 5, and move `offline.key` immediately to o
 
 ## 2. Create the three GitHub environments
 
-Look up your numeric GitHub user ID so `release` and `freshness` require your explicit approval before any signing job can read secrets:
+Look up your numeric GitHub user ID so `release` requires your explicit approval before any job that signs a program can read secrets:
 
 ```sh
 REVIEWER_ID="$(gh api user --jq '.id')"
@@ -97,13 +97,12 @@ gh api --method POST repos/fnetai/atom/environments/release/deployment-branch-po
   -f name="v*" -f type="tag"
 ```
 
-Create `freshness` (required reviewer; restricted to `main` for `stable`/`beta` `fresh.json` re-signing):
+Create `freshness` (restricted to `main` for `stable`/`beta` `fresh.json` re-signing; **no required reviewer**). The scheduled re-signing runs every two days, so a reviewer would have to approve it every two days or `fresh.json` would expire. A reviewer is not needed here: the freshness key names no program and can make no other `release.json` be taken (DI6). The worst its theft allows is a freeze: holding programs on an older release that the release key did sign. It can never make a program take one the release key did not sign. The `release` environment, which holds the program-signing key, keeps its required reviewer.
 
 ```sh
 gh api --method PUT repos/fnetai/atom/environments/freshness \
   --input - <<EOF
 {
-  "reviewers": [{ "type": "User", "id": ${REVIEWER_ID} }],
   "deployment_branch_policy": {
     "protected_branches": false,
     "custom_branch_policies": true
