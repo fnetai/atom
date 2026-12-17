@@ -82,14 +82,17 @@ gh attestation verify <file> -R fnetai/atom --signer-workflow fnetai/atom/.githu
 bun install    # the shell's Preact, and types; the server itself has no dependencies
 AVIOOS_STORE=./atom.db bun run start   # Atom on http://localhost:4280
 bun try/local.ts ~/atom-try   # an Atom to try things against: an administrator and a token in that folder
-bun test                  # the contract, against the kernel and the server
+bun run test:fast         # fast pull-request tier (run before pushing)
+bun test                  # full suite: all store formats + Chrome
 bun run typecheck
 bun bench/targets.ts      # the kernel against its speed targets, with a million atoms
 ```
 
-Every pull request and every push to `main` is tested on Linux and macOS with the Bun
-version in `.bun-version`. `CLAUDE.md` says how a change is made and who reads it before it
-reaches `main`.
+Pull requests run the fast `ci` check on Linux (widened for kernel/store changes, skipped for
+docs-only changes), and GitHub's merge queue plus nightly runs check the full suite on Linux and
+macOS with the Bun version in `.bun-version` ([the release trains](.justai/expert/contract/the-release-trains.md)).
+Queue approved pull requests with `gh pr merge --auto --squash`. `CLAUDE.md` says how a change is
+made and who reads it before it reaches `main`.
 
 | Folder | |
 | --- | --- |
