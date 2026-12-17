@@ -8,7 +8,8 @@ tags:
   - avioos
 
 summary: |
-  How a change reaches main, and how main reaches people (rules RT1 to RT12, designed, not built).
+  How a change reaches main, and how main reaches people (rules RT1 to RT12, built; the merge
+  queue of RT1, RT3 and RT5 turns on once the macOS lane admits `merge_group`).
   Integrating and releasing are two different acts. A pull request gets one fast required check,
   `ci`, held under five minutes; GitHub's merge queue runs the whole suite (both systems, every
   store format, the shell in Chrome, the measurement, the idle bound) on each queued change with
@@ -83,7 +84,7 @@ the store or the runtime under them, and adds nothing on a change to a sentence 
 | **Stable aims at every four to six weeks.** | Long enough for a beta to be lived with, short enough that fixes do not wait. It is an aim, not a rule: a stable leaves when a beta has stood (RT9), not on a date. |
 | **The same principles in both repositories.** | Atom and the Flownet CLI are used together by the same people. Each applies these principles with tools that fit it: here a changelog and a tag the maintainer cuts, because Atom's `release` environment takes only a `v*` tag and a person's approval (DI6); the CLI's npm package uses release-please and an npm `next` tag for previews. Shared: one `ci` check, the merge queue, nightly pre-releases, the trains, a red main reported. |
 
-## The rules (RT1 to RT12, designed, not built)
+## The rules (RT1 to RT12, built; merge queue turns on when the macOS lane admits `merge_group`)
 
 ### How a change reaches main
 
@@ -127,15 +128,14 @@ the store or the runtime under them, and adds nothing on a change to a sentence 
 - `how/set-up-releases.md`: "main merges" becomes the nightly (RT7); cutting a beta and a stable (RT8 to RT10).
 - `where-is-atom-today.md`: a row for this chapter in "Beside these".
 
-## Where it is to be tested (when built)
+## Where it is tested
 
 - `scripts/ci/tier.test.ts`: RT2 (changed paths to a plan; never the macOS leg on a pull request).
 - `scripts/release/dev-due.test.ts`: RT7 (nothing to release when the commit is the newest dev tag's).
-- `scripts/release/train.test.ts`: RT8, RT9 (on main, the dates by `published_at`, the newest beta, `Fixes:`, `Patch:` descending from the last stable, `release-blocker`).
-- `scripts/ci/workflows.test.ts`: RT1, RT3, RT4, RT7, RT10's empty message and notes, RT12.
+- `scripts/release/train.test.ts`: RT8, RT9, RT10 (on main, the dates by `published_at`, the newest beta, `Fixes:`, `Patch:` descending from the last stable, `release-blocker`, real annotated tag extraction).
+- `scripts/ci/workflows.test.ts`: RT1, RT3, RT4, RT7, RT10's empty message, `CHANGELOG.md` `## Unreleased`, and notes, RT12.
 - `src/kernel/kernel.test.ts` and `src/server/testing/chrome.test.ts`: which stores and which browser tests each tier asks, and that the browser files neither open Chrome nor throw in the fast tier (RT1, RT2).
-- A test that `CHANGELOG.md` has `## Unreleased` (RT10).
-- RT1's ruleset: checked by hand at the build (`gh api repos/fnetai/atom/rulesets`), as a setting no file holds.
+- RT1's ruleset: `ci` required now; the merge queue (RT1, RT3, RT5) turns on once the macOS lane admits `merge_group`.
 - RT5, RT11: no test; kept by the roles.
 
 ## Notes for the build
