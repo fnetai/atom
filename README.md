@@ -59,7 +59,13 @@ Once the first signed release is published (DI6, DI11, DI12):
 
 ### Release verification keys & checksums (DI11)
 
-The Ed25519 release public key and per-target `SHA256SUMS` for manual verification will be published here with the first signed release (not yet generated).
+The Ed25519 public key that signs `stable` and `beta` releases (`release.json.sig`), as built into the program (`src/cli/keys.ts`):
+
+```
+11f8522381b21324653b579ae15568e4da2bce9b10c10aeec343904e1cd9167f
+```
+
+`dev` releases are signed by a separate key (`ae7923d7e393e8cc17c70bec0c1f3ba7cd9b6c19023671813992451b32c53a59`), which no `stable` or `beta` program trusts. Per-target `SHA256SUMS` are published with each release.
 
 ## Working on it
 

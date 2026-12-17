@@ -20,23 +20,23 @@ const ED25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "he
 
 /**
  * Built-in public keys for `stable` and `beta` releases (DI6, DI7).
- * Populated once the repository's real Ed25519 keypairs are generated and stored in the protected
+ * Generated with `scripts/release/make-keys.ts` (2026-12-17); the private keys are kept in the protected
  * `release` GitHub environment (never reachable by PR or push workflows).
  */
-export const BUILTIN_RELEASE_PUBLIC_KEY = "";
+export const BUILTIN_RELEASE_PUBLIC_KEY = "11f8522381b21324653b579ae15568e4da2bce9b10c10aeec343904e1cd9167f";
 export const BUILTIN_RELEASE_KEY_GENERATION = 0;
 
-export const BUILTIN_FRESHNESS_PUBLIC_KEY = "";
+export const BUILTIN_FRESHNESS_PUBLIC_KEY = "035bae158f999ae3e8f2ba0a2f61ea06578fe626379bf80017da318cfe251d6b";
 export const BUILTIN_FRESHNESS_KEY_GENERATION = 0;
 
-export const BUILTIN_OFFLINE_PUBLIC_KEY = "";
+export const BUILTIN_OFFLINE_PUBLIC_KEY = "39940446c0ede296a21dec39b68791d5b1ed2e622eee429bcb117aea2511d69b";
 
 /**
  * Built-in public key for `dev` releases built on `main` merges (DI6, DI7).
  * A `stable` or `beta` binary NEVER trusts this key, and a `dev` binary NEVER trusts
  * `BUILTIN_RELEASE_PUBLIC_KEY`.
  */
-export const BUILTIN_DEV_RELEASE_PUBLIC_KEY = "";
+export const BUILTIN_DEV_RELEASE_PUBLIC_KEY = "ae7923d7e393e8cc17c70bec0c1f3ba7cd9b6c19023671813992451b32c53a59";
 export const BUILTIN_DEV_RELEASE_KEY_GENERATION = 0;
 
 /**
@@ -44,7 +44,7 @@ export const BUILTIN_DEV_RELEASE_KEY_GENERATION = 0;
  * Strictly separate from `BUILTIN_FRESHNESS_PUBLIC_KEY` so the `dev-release` workflow never has
  * access to the key that signs `stable` and `beta` `fresh.json`.
  */
-export const BUILTIN_DEV_FRESHNESS_PUBLIC_KEY = "";
+export const BUILTIN_DEV_FRESHNESS_PUBLIC_KEY = "2fdbae4919e5a887100391bff5148a0f5108589df1e1ddcdcd21e0c4e2fe630e";
 export const BUILTIN_DEV_FRESHNESS_KEY_GENERATION = 0;
 
 export interface TrustRoots {
