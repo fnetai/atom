@@ -799,6 +799,8 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     const testWf = stripYamlComments(readFileSync(join(repoRoot, ".github/workflows/test.yml"), "utf8"));
     expect(testWf).not.toContain("SIGNING_KEY");
     expect(testWf).not.toContain("APPLE_");
+    expect(testWf).not.toContain("attestations:");
+    expect(testWf).not.toContain("id-token:");
 
     const devWf = stripYamlComments(readFileSync(join(repoRoot, ".github/workflows/dev-release.yml"), "utf8"));
     expect(devWf).toContain("vars.DEV_RELEASE_ENABLED == 'true'");
@@ -810,6 +812,21 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     expect(devWf).not.toContain("AVIOOS_RELEASE_SIGNING_KEY");
     expect(devWf).not.toContain("AVIOOS_FRESHNESS_SIGNING_KEY");
     expect(devWf).not.toContain("APPLE_DEVELOPER_ID");
+    expect(devWf).toContain("actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8");
+    expect(devWf).toContain("subject-path: release-out/avioos-*.gz");
+
+    const devParsed = Bun.YAML.parse(devWf) as {
+      permissions?: Record<string, string>;
+      jobs: Record<string, { permissions?: Record<string, string> }>;
+    };
+    expect(devParsed.permissions).toEqual({ contents: "read" });
+    expect(devParsed.jobs.meta?.permissions).toBeUndefined();
+    expect(devParsed.jobs.build?.permissions).toBeUndefined();
+    expect(devParsed.jobs.publish?.permissions).toEqual({
+      contents: "write",
+      "id-token": "write",
+      attestations: "write",
+    });
 
     const freshWf = stripYamlComments(readFileSync(join(repoRoot, ".github/workflows/refresh-freshness.yml"), "utf8"));
     expect(freshWf).toContain("vars.FRESHNESS_ENABLED == 'true'");
@@ -819,6 +836,8 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     expect(freshWf).not.toContain("AVIOOS_RELEASE_SIGNING_KEY");
     expect(freshWf).not.toContain("AVIOOS_DEV_SIGNING_KEY");
     expect(freshWf).not.toContain("APPLE_DEVELOPER_ID");
+    expect(freshWf).not.toContain("attestations:");
+    expect(freshWf).not.toContain("id-token:");
 
     const relWf = stripYamlComments(readFileSync(join(repoRoot, ".github/workflows/release.yml"), "utf8"));
     expect(relWf).toContain("vars.RELEASE_ENABLED == 'true'");
@@ -832,6 +851,27 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     expect(relWf).toContain('NOTARY_STATUS}" != "Accepted"');
     expect(relWf).toContain("--latest=false");
     expect(relWf).toContain("cosign sign");
+    expect(relWf).toContain("actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8");
+    expect(relWf).toContain("subject-path: release-out/avioos-*.gz");
+
+    const relParsed = Bun.YAML.parse(relWf) as {
+      permissions?: Record<string, string>;
+      jobs: Record<string, { permissions?: Record<string, string> }>;
+    };
+    expect(relParsed.permissions).toEqual({ contents: "read" });
+    expect(relParsed.jobs.meta?.permissions).toBeUndefined();
+    expect(relParsed.jobs.build?.permissions).toBeUndefined();
+    expect(relParsed.jobs["sign-macos"]?.permissions).toBeUndefined();
+    expect(relParsed.jobs.publish?.permissions).toEqual({
+      contents: "write",
+      "id-token": "write",
+      attestations: "write",
+    });
+    expect(relParsed.jobs.container?.permissions).toEqual({
+      contents: "read",
+      packages: "write",
+      "id-token": "write",
+    });
   });
 
   test("DI6 make-keys.ts writes 5 Ed25519 keys (0700 dir, 0600 files), refuses non-empty/symlink dir, and never prints private keys", async () => {

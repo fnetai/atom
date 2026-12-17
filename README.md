@@ -68,6 +68,14 @@ The Ed25519 public key that signs `stable` and `beta` releases (`release.json.si
 
 `dev` releases are signed by a separate key (`ae7923d7e393e8cc17c70bec0c1f3ba7cd9b6c19023671813992451b32c53a59`), which no `stable` or `beta` program trusts. Per-target `SHA256SUMS` are published with each release.
 
+Each program archive (`.gz`) also carries a GitHub build-provenance attestation (an extra check beside the Ed25519 signature, not a replacement):
+
+```sh
+gh attestation verify <file> -R fnetai/atom --signer-workflow fnetai/atom/.github/workflows/release.yml
+```
+
+(For `dev` builds, pass `--signer-workflow fnetai/atom/.github/workflows/dev-release.yml`.)
+
 ## Working on it
 
 ```sh
