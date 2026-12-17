@@ -1,6 +1,6 @@
 // DI3, DI4: local and remote avioos profiles — creation, listing, loading, token storage, and removal.
 
-import { chmodSync, closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -14,6 +14,8 @@ import {
   keysDir,
   profileDir,
   profilesDir,
+  runDir,
+  shortSocketPath,
   validateProfileName,
   type EnvMap,
 } from "./paths";
@@ -347,16 +349,42 @@ export async function resolveProfile(
   return loadProfile(ctx, name);
 }
 
-/** DI3: creates a new local profile with its own 0700 folder, port, logs dir, socket path, and separated key place. */
+/** DI3, DI8: creates a new local profile with its own 0700 folder, port, logs dir, socket path, and separated key place. */
 export async function createLocalProfile(ctx: ProfileEnv, name: string): Promise<LocalProfile> {
   validateProfileName(name);
-  const baseData = dirname(profilesDir(ctx.env, ctx.platform));
-  ensurePrivateDir(baseData);
-  ensurePrivateDir(profilesDir(ctx.env, ctx.platform));
-
   const dir = profileDir(name, ctx.env, ctx.platform);
   if (existsSync(dir)) {
     throw new CliError("profile.exists", `profile ${JSON.stringify(name)} already exists`, { exitCode: EXIT_FAIL });
+  }
+
+  // DI8 (#125): keep `<profile>/avioos.sock` by default; if that exceeds the platform Unix socket
+  // path limit (`sun_path`), fall back to `<dataDir>/run/<hash12>.sock` inside the same 0700 data
+  // folder; if even the short path exceeds the limit, fail BEFORE creating any folder or key.
+  const maxBytes = maxSocketPathBytes(ctx.platform);
+  const primarySocket = resolve(join(dir, "avioos.sock"));
+  let socketPath: string;
+  let usesRunDir = false;
+  if (Buffer.byteLength(primarySocket, "utf8") <= maxBytes) {
+    socketPath = primarySocket;
+  } else {
+    const fallbackSocket = resolve(shortSocketPath(name, ctx.env, ctx.platform));
+    if (Buffer.byteLength(fallbackSocket, "utf8") <= maxBytes) {
+      socketPath = fallbackSocket;
+      usesRunDir = true;
+    } else {
+      throw new CliError(
+        "settings.invalid",
+        `socket path ${primarySocket} exceeds Unix socket path limit of ${maxBytes} bytes`,
+        { exitCode: EXIT_FAIL },
+      );
+    }
+  }
+
+  const baseData = dirname(profilesDir(ctx.env, ctx.platform));
+  ensurePrivateDir(baseData);
+  ensurePrivateDir(profilesDir(ctx.env, ctx.platform));
+  if (usesRunDir) {
+    ensurePrivateDir(runDir(ctx.env, ctx.platform));
   }
 
   const port = await allocatePort(ctx);
@@ -378,7 +406,7 @@ export async function createLocalProfile(ctx: ProfileEnv, name: string): Promise
     files: join(dir, "files"),
     key_file: keyLocation,
     port,
-    socket: join(dir, "avioos.sock"),
+    socket: socketPath,
     logs,
   };
   const settingsPath = join(dir, "settings.json");
@@ -615,4 +643,45 @@ export function removeLocalProfileKey(ctx: ProfileEnv, profile: LocalProfile): b
     // Already gone.
   }
   return false;
+}
+
+/**
+ * DI8, DI13: removes only this profile's own managed fallback socket inside `<dataDir>/run/`
+ * (never following symlinks, never removing another profile's socket or custom socket paths),
+ * and removes `<dataDir>/run/` if empty. Returns true if the socket file was removed.
+ */
+export function removeLocalProfileSocket(ctx: ProfileEnv, profile: LocalProfile): boolean {
+  const sockLoc = profile.settings.socket;
+  if (typeof sockLoc !== "string" || sockLoc === "") return false;
+  const managedRun = resolve(runDir(ctx.env, ctx.platform));
+  const managedData = dirname(managedRun);
+  const expectedSock = resolve(shortSocketPath(profile.name, ctx.env, ctx.platform));
+  const resolvedSock = resolve(sockLoc);
+  if (resolvedSock !== expectedSock) return false;
+  let removed = false;
+  try {
+    for (const anc of [managedData, managedRun]) {
+      const ancStat = lstatSync(anc);
+      if (ancStat.isSymbolicLink() || !ancStat.isDirectory()) return false;
+      if (process.getuid && ancStat.uid !== process.getuid()) return false;
+    }
+    const st = lstatSync(resolvedSock);
+    if (st.isSocket() && !st.isSymbolicLink() && (!process.getuid || st.uid === process.getuid())) {
+      rmSync(resolvedSock, { force: true });
+      removed = true;
+    }
+  } catch {
+    // Already absent.
+  }
+  try {
+    const runStat = lstatSync(managedRun);
+    if (!runStat.isSymbolicLink() && runStat.isDirectory() && (!process.getuid || runStat.uid === process.getuid())) {
+      if (readdirSync(managedRun).length === 0) {
+        rmdirSync(managedRun);
+      }
+    }
+  } catch {
+    // Absent or non-empty.
+  }
+  return removed;
 }

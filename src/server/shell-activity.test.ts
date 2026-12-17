@@ -22,11 +22,11 @@ import { runOf } from "./runs/places";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, type Page } from "./testing/chrome";
+import { chromeOf, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
 import { firingsOf, triggersOf } from "./triggers/places";
 
 const chrome = chromeOf();
-if (chrome === null && process.env.CI) throw new Error("AC8: CI has no Chrome to check Activity with");
+requireChromeInCi(chrome, "AC8: CI has no Chrome to check Activity with");
 
 const lines: string[] = [];
 const log: Log = { info: line => lines.push(line), error: line => lines.push(line) };

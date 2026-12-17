@@ -23,6 +23,7 @@ import {
   readProfileToken,
   removeDirNoFollow,
   removeLocalProfileKey,
+  removeLocalProfileSocket,
   resolveProfile,
   writePrivateFile,
   type LocalProfile,
@@ -176,7 +177,7 @@ function wholeFlag(flags: Map<string, string | boolean>, name: string, min: numb
 const HELP_TEXT = `Usage: avioos [--profile <name>] [--json] <command>
 
 Commands:
-  serve                        Run Atom as a server (reads AVIOOS_* settings)
+  serve                        Run Atom as a server (reads AVIOOS_* settings, or --profile <name>)
   mcp                          Bridge stdio JSON-RPC to the profile's MCP server (/mcp)
   profile create <name>        Create a local profile
   profile add <name> <origin>  Add a remote profile (--token-file <file|-> [--ca-file <path>])
@@ -331,12 +332,26 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
     const cmd = positional[0]!;
     const rest = positional.slice(1);
 
-    // `avioos serve` — refuses `--json` (DI1).
+    // `avioos serve` — refuses `--json` (DI1); explicit `--profile <name>` runs that local profile's settings.json.
     if (cmd === "serve") {
       if (json) throw new CliError("input.invalid", "serve does not support --json", { exitCode: EXIT_USAGE });
       if (rest.length > 0) throw new CliError("input.invalid", `unexpected argument ${JSON.stringify(rest[0])}`, { exitCode: EXIT_USAGE });
+      let serveEnv: EnvMap = env;
+      if (parsed.profile !== undefined) {
+        if (env.AVIOOS_SETTINGS !== undefined && env.AVIOOS_SETTINGS !== "") {
+          throw new CliError("input.invalid", "--profile cannot be combined with AVIOOS_SETTINGS", { exitCode: EXIT_USAGE });
+        }
+        const profile = requireLocal(loadProfile(profileEnv, parsed.profile), "serve");
+        serveEnv = { ...env, AVIOOS_SETTINGS: profile.settingsPath };
+        // A37, DI2: `readSettings(serveEnv)` deletes `AVIOOS_KEY` / `ATOM_KEY` from the object it receives;
+        // when cloning `process.env`, scrub them from `process.env` too so child processes never inherit them.
+        if (env === process.env) {
+          delete process.env.AVIOOS_KEY;
+          delete process.env.ATOM_KEY;
+        }
+      }
       const run = ctx.serve ?? (async e => (await import("./serve")).runServe(e));
-      const exitCode = await run(env);
+      const exitCode = await run(serveEnv);
       return { exitCode, stdout: "", stderr: "" };
     }
 
@@ -426,6 +441,7 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         stopService(serviceCtx, profile);
         if (removeData) {
           removeLocalProfileKey(profileEnv, profile);
+          removeLocalProfileSocket(profileEnv, profile);
           removeDirNoFollow(profile.dir, profilesDir(env, platform));
         }
         const out = {

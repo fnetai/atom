@@ -11,11 +11,11 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, type Page } from "./testing/chrome";
+import { chromeOf, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
 import { LINK_GONE, SAID } from "../shell/words";
 
 const chrome = chromeOf();
-if (chrome === null && process.env.CI) throw new Error("SC1: CI has no Chrome to check the shell's addresses with");
+requireChromeInCi(chrome, "SC1: CI has no Chrome to check the shell's addresses with");
 const lines: string[] = [];
 const log: Log = { info: line => lines.push(line), error: line => lines.push(line) };
 const ADMIN = { name: "admin@atom.test", password: "the administrator's own password" };

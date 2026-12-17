@@ -13,10 +13,10 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, type Page } from "./testing/chrome";
+import { chromeOf, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
-if (chrome === null && process.env.CI) throw new Error("UX12: CI has no Chrome to check the shell with");
+requireChromeInCi(chrome, "UX12: CI has no Chrome to check the shell with");
 const log: Log = { info: () => {}, error: () => {} };
 const ENTRY = "dist/app/esm/index.js";
 const MODULE = "export function createApp({ container }) { return { run(props) { container.textContent = props.atom.id; return { dispose() {} }; } }; }\n";

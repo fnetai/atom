@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   refresh-stable-beta:
-    if: vars.FRESHNESS_ENABLED == 'true'
+    if: vars.FRESHNESS_ENABLED == 'true' && github.ref == 'refs/heads/main'
     environment: freshness
     runs-on: ubuntu-latest
     permissions:
@@ -89,7 +89,7 @@ jobs:
           fi
 
   refresh-dev:
-    if: vars.FRESHNESS_ENABLED == 'true' && vars.DEV_RELEASE_ENABLED == 'true'
+    if: vars.FRESHNESS_ENABLED == 'true' && vars.DEV_RELEASE_ENABLED == 'true' && github.ref == 'refs/heads/main'
     environment: dev-release
     runs-on: ubuntu-latest
     permissions:
