@@ -5,5 +5,16 @@ At each beta, the lines under `## Unreleased` move under `## <beta>`; at each st
 
 ## Unreleased
 
-- First-run owner experience: `avioos start` and `avioos open` now open a one-time browser welcome link to make avioos yours with a passkey first (or a password), `avioos setup` sets up a server at its terminal, `avioos recover` lets an administrator back in from the machine while showing every other way in that stays and leaving a recovery notice, `avioos login` and `avioos key create|list|revoke` are approved in the browser with a code and least-needed permissions, and `You › Signing in` lets you manage your passkeys, password, and keys.
-- Tiered CI checks and release trains: fast pull-request checks, full-suite merge queue, nightly dev builds, and cadence-checked beta and stable releases.
+## 0.1.0-beta.2
+
+Fixes: #137
+
+- Setting up avioos needs no code to copy any more. `avioos start` opens your browser to make avioos yours, with Touch ID (a passkey) or a password if you prefer.
+- If you ever lose your way in, `avioos recover` gets you back in from your Mac, and shows what else can still sign in so you can remove it.
+- On a server, `avioos setup` sets avioos up at the terminal.
+- The command line and agents are let in by approving them in your browser, with only what they need (`avioos login`, `avioos key create`). You › Signing in shows your passkeys, password and keys, and lets you remove them.
+- Agents can read your atoms through `avioos mcp` (read only for now).
+- avioos is called avioos on every screen. The one-line installer finds the newest beta, and `avioos start` says what to do next.
+- A release offered without proof that it is still the newest now says so.
+- `avioos serve --profile` runs that profile, and a profile whose folder path is too long for its socket is refused when it is made.
+- Release files carry GitHub's build attestations, so you can check where a program was built (`gh attestation verify`).
