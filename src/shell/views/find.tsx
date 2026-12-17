@@ -373,7 +373,7 @@ export function Find() {
               aria-controls={LISTBOX_ID}
               aria-activedescendant={activeId}
               aria-label="Search places, apps and atoms"
-              placeholder="Search Atom…"
+              placeholder="Search avioos…"
               maxLength={100}
               autocomplete="off"
               autocorrect="off"

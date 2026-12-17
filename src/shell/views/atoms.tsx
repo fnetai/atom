@@ -545,7 +545,7 @@ function EmptyOf({ atom, whole, make }: { atom: AtomSeen | undefined; whole: boo
   const action = make === undefined ? undefined : { label: "New folder", onClick: make };
   return mine ? (
     <EmptyView title="My Atoms is empty" action={action}>
-      What you and your apps keep in Atom will be here.
+      What you and your apps keep in avioos will be here.
     </EmptyView>
   ) : (
     <EmptyView title="This folder is empty" action={action} />

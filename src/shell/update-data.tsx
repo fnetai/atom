@@ -123,7 +123,7 @@ export function UpdateSheet({
       setDone(
         res.data?.updated === false
           ? "avioos is already up to date."
-          : `Updating to avioos ${available.version}. Atom is restarting.`,
+          : `Updating to avioos ${available.version}. avioos is restarting.`,
       );
       return;
     }

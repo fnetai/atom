@@ -213,7 +213,7 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
     expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "notes"`)).toBe(true);
     // The column of the atom chosen is in view, however deep its way: the first level, and a column for each folder on it, notes too, empty (UX11).
     expect(await page!.until(`(() => { const box = document.querySelector(".columns").getBoundingClientRect(); const all = document.querySelectorAll(".column"); const last = all[all.length - 1].getBoundingClientRect(); return all.length === ${shownWay(ids.notes!).length + 1} && last.right <= box.right + 1 && last.left >= box.left - 1; })()`)).toBe(true);
-    expect(await page!.evaluate<string>("document.title")).toBe("notes – Atom");
+    expect(await page!.evaluate<string>("document.title")).toBe("notes – avioos");
     // A way longer than the bar keeps its end in view: the last crumb is there, the first cut.
     await page!.go(`${origin}/atoms/${ids.long}`);
     expect(await page!.until(`(() => { const bar = document.querySelector(".crumbs"); if (!bar) return false; const all = bar.querySelectorAll(".crumb"); if (all.length < 7) return false; const box = bar.getBoundingClientRect(); const last = all[all.length - 1].getBoundingClientRect(); return last.right <= box.right + 1 && last.left >= box.left && all[0].getBoundingClientRect().right < box.left && all[0].inert && !all[all.length - 1].inert; })()`)).toBe(true);
@@ -227,7 +227,7 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
     expect(await page!.evaluate<string>(`document.activeElement?.closest(".columns") ? document.activeElement.textContent.trim().slice(0, 4) : "elsewhere"`)).toBe("2026");
     // A crumb is a way to its atom; the focus goes to the view's title.
     expect(await page!.press("projects")).toBe(true);
-    expect(await page!.until(`location.pathname === "/atoms/${ids.projects}" && document.title === "projects – Atom"`)).toBe(true);
+    expect(await page!.until(`location.pathname === "/atoms/${ids.projects}" && document.title === "projects – avioos"`)).toBe(true);
     expect(await page!.until(`document.activeElement?.classList.contains("top-bar-title")`)).toBe(true);
     // Offline: said in a sentence, the address kept, nothing waited on.
     await page!.send("Network.enable");

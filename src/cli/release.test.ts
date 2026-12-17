@@ -669,14 +669,14 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     expect(symRun.exitCode).not.toBe(0);
     expect(symRun.stderr.toString()).toContain("symlink directory");
 
-    // 3. Refuses unpinned moving release tag (`stable`) and tag path-traversal (`v1.0.0/../../evil`).
+    // 3. Refuses unpinned moving release tag (`stable`), tag path-traversal (`v1.0.0/../../evil`), and invalid channel (`dev`) with human error messages.
     const movingRun = Bun.spawnSync(["sh", scriptPath], {
       env: { ...process.env, AVIOOS_VERSION: "stable", AVIOOS_INSTALL_DIR: join(tmpRoot, "mv-bin") },
       stdout: "pipe",
       stderr: "pipe",
     });
     expect(movingRun.exitCode).not.toBe(0);
-    expect(movingRun.stderr.toString()).toContain("refusing unpinned release tag");
+    expect(movingRun.stderr.toString()).toContain("is not a pinned release version");
 
     const traversalRun = Bun.spawnSync(["sh", scriptPath], {
       env: { ...process.env, AVIOOS_VERSION: "v1.0.0/../../evil", AVIOOS_INSTALL_DIR: join(tmpRoot, "tr-bin") },
@@ -684,7 +684,34 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
       stderr: "pipe",
     });
     expect(traversalRun.exitCode).not.toBe(0);
-    expect(traversalRun.stderr.toString()).toContain("refusing unpinned release tag");
+    expect(traversalRun.stderr.toString()).toContain("is not a pinned release version");
+
+    const devChanRun = Bun.spawnSync(["sh", scriptPath], {
+      env: { ...process.env, AVIOOS_CHANNEL: "dev", AVIOOS_INSTALL_DIR: join(tmpRoot, "dev-ch-bin") },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(devChanRun.exitCode).not.toBe(0);
+    expect(devChanRun.stderr.toString()).toContain('unknown channel "dev"');
+
+    // Multiline AVIOOS_VERSION and invalid/credentialed AVIOOS_RELEASE_HOST refused.
+    const multilineVerRun = Bun.spawnSync(["sh", scriptPath], {
+      env: { ...process.env, AVIOOS_VERSION: "v0.1.0-beta.1\n/../../evil", AVIOOS_INSTALL_DIR: join(tmpRoot, "ml-bin") },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(multilineVerRun.exitCode).not.toBe(0);
+    expect(multilineVerRun.stderr.toString()).toContain("is not a pinned release version");
+
+    for (const badHost of ["http://127.0.0.1:9999", "https://user@example.com", "https://example.com\nevil"]) {
+      const badHostRun = Bun.spawnSync(["sh", scriptPath], {
+        env: { ...process.env, AVIOOS_RELEASE_HOST: badHost, AVIOOS_INSTALL_DIR: join(tmpRoot, "bh-bin") },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(badHostRun.exitCode).not.toBe(0);
+      expect(badHostRun.stderr.toString()).toContain("release host must be an https:// URL");
+    }
 
     // 4. End-to-end install over local HTTPS server (verified with CURL_CA_BUNDLE) + bad-SHA refusal.
     const fixturesDir = join(repoRoot, "src/server/fixtures");
@@ -758,6 +785,132 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
       expect(existsSync(join(badBin, "avioos"))).toBe(false);
     } finally {
       srv.stop(true);
+    }
+
+    // 5. DI11 (#137): beta fallback when /releases/latest redirects to /releases (no stable yet) + security guards.
+    const { dir: betaDir } = makeArtifactDir("inst-beta-1", "installed-beta-1");
+    const betaBuilt = buildReleaseMetadata({
+      dir: betaDir,
+      version: "0.1.0-beta.1",
+      channel: "beta",
+      baseUrl: "https://localhost:443/dl",
+      changes: "First beta",
+      releasePrivateKey: rk.privateHex,
+      freshnessPrivateKey: fk.privateHex,
+    });
+    writeFileSync(join(betaDir, "SHA256SUMS"), betaBuilt.sha256sums);
+
+    let betaMode: "ok" | "none" | "dev-in-beta" | "multiline" | "oversized" | "oversized-chunked" = "ok";
+    const seenPaths: string[] = [];
+    const hostSrv = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      tls: { cert: Bun.file(certPath), key: Bun.file(keyPath) },
+      fetch(req) {
+        const u = new URL(req.url);
+        seenPaths.push(u.pathname);
+        if (u.pathname === "/fnetai/atom/releases/latest") {
+          return new Response(null, { status: 302, headers: { location: `${u.origin}/fnetai/atom/releases` } });
+        }
+        if (u.pathname === "/fnetai/atom/releases") {
+          return new Response("releases list", { status: 200 });
+        }
+        if (u.pathname === "/fnetai/atom/releases/download/stable/release.json") {
+          return new Response("not found", { status: 404 });
+        }
+        if (u.pathname === "/fnetai/atom/releases/download/beta/release.json") {
+          if (betaMode === "none") return new Response("not found", { status: 404 });
+          if (betaMode === "dev-in-beta") {
+            return new Response(JSON.stringify({ version: "0.1.0-dev.1", channel: "beta" }), { status: 200 });
+          }
+          if (betaMode === "multiline") {
+            return new Response('{"version": "0.1.0-beta.1\n/../../dev", "channel": "beta"}', { status: 200 });
+          }
+          if (betaMode === "oversized") {
+            return new Response(`${" ".repeat(70_000)}${new TextDecoder().decode(betaBuilt.releaseBytes)}`, { status: 200 });
+          }
+          if (betaMode === "oversized-chunked") {
+            const payload = new TextEncoder().encode(`${" ".repeat(70_000)}${new TextDecoder().decode(betaBuilt.releaseBytes)}`);
+            const stream = new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(payload.subarray(0, 35_000));
+                controller.enqueue(payload.subarray(35_000));
+                controller.close();
+              },
+            });
+            return new Response(stream, { status: 200 });
+          }
+          return new Response(betaBuilt.releaseBytes, { status: 200 });
+        }
+        if (u.pathname.startsWith("/fnetai/atom/releases/download/v0.1.0-beta.1/")) {
+          const assetName = u.pathname.slice("/fnetai/atom/releases/download/v0.1.0-beta.1/".length);
+          const f = join(betaDir, assetName);
+          if (!existsSync(f)) return new Response("not found", { status: 404 });
+          return new Response(Bun.file(f));
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    try {
+      const runAsync = async (cmd: string[], env: Record<string, string | undefined>) => {
+        const proc = Bun.spawn(cmd, { env, stdout: "pipe", stderr: "pipe" });
+        const [stdout, stderr, exitCode] = await Promise.all([
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+          proc.exited,
+        ]);
+        return { exitCode, stdout, stderr };
+      };
+      const releaseHost = `https://127.0.0.1:${hostSrv.port}`;
+
+      // Auto-fallback to beta when /releases/latest redirects to /releases and stable is absent.
+      const betaBin = join(tmpRoot, "beta-fallback-bin");
+      const betaRun = await runAsync(["sh", scriptPath], {
+        ...process.env,
+        AVIOOS_INSTALL_DIR: betaBin,
+        AVIOOS_RELEASE_HOST: releaseHost,
+        CURL_CA_BUNDLE: certPath,
+        PATH: "/usr/bin:/bin:/usr/sbin",
+      });
+      expect(betaRun.exitCode).toBe(0);
+      expect(betaRun.stdout).toContain("No stable release yet — installing latest beta (v0.1.0-beta.1).");
+      expect(existsSync(join(betaBin, "avioos"))).toBe(true);
+      // Verify it downloaded SHA256SUMS + binary from pinned tag v0.1.0-beta.1, NEVER from /download/beta or /download/dev!
+      expect(seenPaths.some(p => p === "/fnetai/atom/releases/download/v0.1.0-beta.1/SHA256SUMS")).toBe(true);
+      expect(seenPaths.some(p => p.startsWith("/fnetai/atom/releases/download/dev/"))).toBe(false);
+      expect(seenPaths.some(p => p === "/fnetai/atom/releases/download/beta/SHA256SUMS")).toBe(false);
+
+      // Explicit AVIOOS_CHANNEL=beta works directly.
+      const explicitBetaBin = join(tmpRoot, "explicit-beta-bin");
+      const explicitBetaRun = await runAsync(["sh", scriptPath], {
+        ...process.env,
+        AVIOOS_CHANNEL: "beta",
+        AVIOOS_INSTALL_DIR: explicitBetaBin,
+        AVIOOS_RELEASE_HOST: releaseHost,
+        CURL_CA_BUNDLE: certPath,
+        PATH: "/usr/bin:/bin:/usr/sbin",
+      });
+      expect(explicitBetaRun.exitCode).toBe(0);
+      expect(existsSync(join(explicitBetaBin, "avioos"))).toBe(true);
+
+      // Rejects -dev version, multiline version, oversized release.json (> 64 KiB, fixed & chunked), and prints human message when none found.
+      for (const mode of ["dev-in-beta", "multiline", "oversized", "oversized-chunked", "none"] as const) {
+        betaMode = mode;
+        const failBin = join(tmpRoot, `beta-fail-${mode}`);
+        const failRun = await runAsync(["sh", scriptPath], {
+          ...process.env,
+          AVIOOS_INSTALL_DIR: failBin,
+          AVIOOS_RELEASE_HOST: releaseHost,
+          CURL_CA_BUNDLE: certPath,
+          PATH: "/usr/bin:/bin:/usr/sbin",
+        });
+        expect(failRun.exitCode).not.toBe(0);
+        expect(failRun.stderr).toContain("could not find a published avioos release");
+        expect(failRun.stderr).toContain("AVIOOS_VERSION=");
+        expect(existsSync(join(failBin, "avioos"))).toBe(false);
+      }
+    } finally {
+      hostSrv.stop(true);
     }
   });
 

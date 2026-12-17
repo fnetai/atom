@@ -192,7 +192,7 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".top-bar-title")?.textContent === "My Atoms"`)).toBe(true);
       // My Atoms empty, for one new to Atom: its own words.
       await visit("fresh", "/atoms");
-      expect(await page!.until(`document.querySelector(".empty-view .empty-title")?.textContent === "My Atoms is empty" && document.querySelector(".empty-view .empty-sentence")?.textContent === "What you and your apps keep in Atom will be here."`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".empty-view .empty-title")?.textContent === "My Atoms is empty" && document.querySelector(".empty-view .empty-sentence")?.textContent === "What you and your apps keep in avioos will be here."`)).toBe(true);
       // No directory, nothing to list.
       await visit("nodir", "/atoms");
       expect(await page!.until(`document.querySelector(".empty-view .empty-title")?.textContent === "No atoms yet" && document.querySelector(".empty-view .empty-sentence")?.textContent === "Atoms you keep, and atoms shared with you, will be here."`)).toBe(true);
@@ -205,9 +205,9 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     await wide();
     await visit("root", `/atoms/${ids.dated}`);
     expect(await page!.until(`document.querySelector(".crumbs")?.textContent === "Atoms › My Atoms › dated"`)).toBe(true);
-    expect(await page!.evaluate<string>("document.title")).toBe("dated – Atom");
+    expect(await page!.evaluate<string>("document.title")).toBe("dated – avioos");
     await page!.go(`${origin}/atoms/${atom!.kernel.byUrn("userdir/root")!.id}`);
-    expect(await page!.until(`document.title === "My Atoms – Atom"`)).toBe(true);
+    expect(await page!.until(`document.title === "My Atoms – avioos"`)).toBe(true);
     // An atom.user.directory made in one's own folder is no one's.
     expect(await page!.until(`[...document.querySelectorAll(".row-title")].some(t => t.textContent === "Untitled folder")`)).toBe(true);
     // One's own directory chosen under System's user.directories is My Atoms, its way starting at it.

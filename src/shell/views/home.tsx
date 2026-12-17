@@ -23,8 +23,8 @@ const SHOWN = 6;
 /** AS11: how many waiting asks Home shows before "See all". */
 const ASKS_SHOWN = 3;
 
-/** Home's title: the name one signs in with up to any `@`, then "’s Atom". */
-export const titleOf = (name: string | undefined): string => `${(name ?? "").replace(/@.*/, "")}’s Atom`;
+/** Home's title: the name one signs in with up to any `@`, then "’s avioos". */
+export const titleOf = (name: string | undefined): string => `${(name ?? "").replace(/@.*/, "")}’s avioos`;
 
 /**
  * UX12: "In My Atoms": of the first page of one's directory, those that are not folders first,

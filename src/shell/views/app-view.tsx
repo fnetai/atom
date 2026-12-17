@@ -47,7 +47,7 @@ export function AppView({ opened: open }: { opened: Opened }) {
         }
         search={openFind}
       />
-      <p class="band-note">{`${app.scope} ${app.version} · in “${atom.name}” · Atom never asks you to sign in inside an app`}</p>
+      <p class="band-note">{`${app.scope} ${app.version} · in “${atom.name}” · avioos never asks you to sign in inside an app`}</p>
       <LiveBanner />
       <iframe ref={iframe} class="app-frame" sandbox="allow-scripts allow-downloads" title={`${asWords(app.name)}: ${atom.name}`} referrerpolicy="no-referrer" />
     </div>

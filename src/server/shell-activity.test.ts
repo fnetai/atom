@@ -354,7 +354,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     expect(actOption).toEqual({ found: true, detail: null });
     await page.evaluate(`[...document.querySelectorAll('[role="option"]')].find(o => o.querySelector(".row-title")?.textContent.trim() === "Activity").click()`);
     expect(await page.until(`location.pathname === "/activity" && document.querySelector(".empty-title")?.textContent === "No activity yet"`)).toBe(true);
-    expect(await page.evaluate<string>(`document.title`)).toBe("Activity – Atom");
+    expect(await page.evaluate<string>(`document.title`)).toBe("Activity – avioos");
     // No scope bar and no Filter button on non-admin whole Activity empty.
     expect(await page.evaluate<boolean>(`!document.querySelector('[role="tablist"]') && !document.querySelector('button[aria-label^="Filter"]')`)).toBe(true);
 
@@ -434,11 +434,11 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     await page.evaluate(`document.querySelector('#activity-tab-runs').focus()`);
     await page.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }))`);
     expect(await page.until(`location.pathname === "/activity/triggers" && document.activeElement?.id === "activity-tab-triggers"`)).toBe(true);
-    expect(await page.evaluate<string>(`document.title`)).toBe("Triggers – Activity – Atom");
+    expect(await page.evaluate<string>(`document.title`)).toBe("Triggers – Activity – avioos");
 
     await page.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }))`);
     expect(await page.until(`location.pathname === "/activity/processes" && document.activeElement?.id === "activity-tab-processes"`)).toBe(true);
-    expect(await page.evaluate<string>(`document.title`)).toBe("Processes – Activity – Atom");
+    expect(await page.evaluate<string>(`document.title`)).toBe("Processes – Activity – avioos");
 
     await page.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }))`);
     expect(await page.until(`location.pathname === "/activity" && document.activeElement?.id === "activity-tab-runs"`)).toBe(true);
@@ -494,7 +494,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     await page.evaluate(`(() => { const b = document.querySelector('[data-live-id="${askRunId}"]'); b.focus(); b.click(); })()`);
     expect(await page.until(`location.pathname === "/activity/runs/${askRunId}" && document.querySelector(".activity-detail .activity-title")`)).toBe(true);
     expect(await page.evaluate<string | null>(`document.activeElement?.getAttribute("data-live-id")`)).toBe(askRunId);
-    expect(await page.evaluate<string>(`document.title`)).toBe("deploy-ask – Atom");
+    expect(await page.evaluate<string>(`document.title`)).toBe("deploy-ask – avioos");
     expect(await page.evaluate<boolean>(`document.querySelector(".activity-detail").textContent.includes("Open in Waiting") && document.querySelector(".activity-detail").textContent.includes("Cancel run")`)).toBe(true);
 
     // Open in Waiting -> /waiting/<id>, Back returns to /activity/runs/<id>.
@@ -580,7 +580,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     // Change trigger detail shows missed info banner and watched folder.
     await page.evaluate(`document.querySelector('[data-live-id="${changeTriggerId}"]').click()`);
     expect(await page.until(`location.pathname === "/activity/triggers/${changeTriggerId}" && document.querySelector(".activity-detail")`)).toBe(true);
-    expect(await page.evaluate<string>(`document.title`)).toBe("On folder edit – Atom");
+    expect(await page.evaluate<string>(`document.title`)).toBe("On folder edit – avioos");
     const changeText = await page.evaluate<string>(`document.querySelector(".activity-detail").textContent`);
     expect(changeText).toContain("Some earlier changes may have been missed.");
     expect(changeText).toContain("Watched");
@@ -597,7 +597,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     await page.evaluate(`document.querySelector(".top-bar .back").click()`);
     expect(await page.until(`location.pathname === "/activity/triggers/${waitingTriggerId}"`)).toBe(true);
 
-    // Processes on desktop (1280x800): single readable pane, Section "On this Atom", non-interactive static <li> items (0 buttons inside list).
+    // Processes on desktop (1280x800): single readable pane, Section "On this avioos", non-interactive static <li> items (0 buttons inside list).
     await resize(page, 1280, 800, false, "light");
     // Trigger quick_ok so at least one live process is warm in pool!
     const quickRes = await fetch(`http://127.0.0.1:${atom!.port}/quick-addr`, {
@@ -608,7 +608,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     expect(quickRes.status).toBe(200);
 
     await page.go(`${origin}/activity/processes`);
-    expect(await page.until(`document.querySelector("#processes-heading")?.textContent.trim() === "On this Atom"`)).toBe(true);
+    expect(await page.until(`document.querySelector("#processes-heading")?.textContent.trim() === "On this avioos"`)).toBe(true);
     // Leading-edge TopBar + scope bar aligned consistently on Processes too; NO Filter button; ZERO buttons inside process list.
     const procCheck = await page.evaluate<{
       leadTop: boolean;

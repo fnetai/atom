@@ -38,7 +38,7 @@ export function SignIn({ signedIn }: { signedIn: () => Promise<void> }) {
     <main class="sign-in">
       <form ref={form} onSubmit={submit}>
         <img src={mark} alt="" class="sign-in-mark" />
-        <h1>Sign in to Atom</h1>
+        <h1>Sign in to avioos</h1>
         {signedOutNotice.value ? <Banner tone="info">{signedOutNotice.value}</Banner> : null}
         <Field label="Name" name="name" autocomplete="username" required autofocus />
         <Field label="Password" name="password" type="password" autocomplete="current-password" required />

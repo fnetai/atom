@@ -509,7 +509,8 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
       };
       if (json) return jsonOut(out);
       const warn = started.lingerWarning ? `\nWarning: ${started.lingerWarning}` : "";
-      return ok(`Started ${profile.name} (${profile.origin})${warn}\n`);
+      const openCmd = profile.name === DEFAULT_PROFILE ? "avioos open" : `avioos --profile ${profile.name} open`;
+      return ok(`Started ${profile.name} (${profile.origin})\nOpen avioos: ${openCmd}${warn}\n`);
     }
 
     // `avioos stop`

@@ -1368,11 +1368,11 @@ export default function ActivityView() {
           </div>
         ) : snap!.processes.length === 0 && snap!.held.length === 0 ? (
           <EmptyView sign="activity" title="No flow processes running">
-            Atom starts a process when a flow runs and stops it when idle.
+            avioos starts a process when a flow runs and stops it when idle.
           </EmptyView>
         ) : (
           <div class="activity-stack">
-            <Section id="processes-heading" title="On this Atom">
+            <Section id="processes-heading" title="On this avioos">
               <ul class="list inset" aria-labelledby="processes-heading">
                 {snap!.processes.map((proc, index) => {
                   const head = processSourceHeadline(proc.sources, proc.file);
