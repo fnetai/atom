@@ -242,7 +242,7 @@ Nightly `dev` builds run automatically from `test.yml` once a night (or via `wor
 
 1. Open and queue a pull request that moves the lines under `## Unreleased` in `CHANGELOG.md` into a new `## MAJOR.MINOR.PATCH-beta.N` section (leaving `## Unreleased` empty for subsequent PRs).
 2. Extract that section into a file (beginning with `## MAJOR.MINOR.PATCH-beta.N`; if cutting sooner than 7 days after the previous beta, include a `Fixes: #<issue>` line).
-3. Tag that `main` commit with an annotated tag preserving `#` lines, push the tag, and approve the `release` environment deployment in GitHub Actions:
+3. Tag that `main` commit with an annotated tag preserving `#` lines, push the tag, and approve the `release` environment deployment in GitHub Actions (once: one job, `sign-and-publish`, signs, notarizes and publishes; the container image follows without another approval):
    ```sh
    git tag -a --cleanup=verbatim -F release-notes.md v0.2.0-beta.1
    git push origin v0.2.0-beta.1
