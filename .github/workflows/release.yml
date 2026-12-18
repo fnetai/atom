@@ -312,6 +312,7 @@ jobs:
             --out-notes "${NOTES_FILE}" \
             --out-changes "${CHANGES_FILE}"
 
+          # Empty arrays are expanded as `${A[@]+"${A[@]}"}` so `set -u` holds on any bash the macOS runner has.
           # Fetch previous channel manifest (if any) to enforce DI14's 10% size-growth bound.
           PREV_ARGS=()
           if gh release download "${CHANNEL}" -p release.json -D "${RUNNER_TEMP}/prev" 2>/dev/null; then
@@ -330,8 +331,8 @@ jobs:
             --channel "${CHANNEL}" \
             --base-url "${BASE_URL}" \
             --changes-file "${CHANGES_FILE}" \
-            "${PREV_ARGS[@]}" \
-            "${ROT_ARGS[@]}"
+            ${PREV_ARGS[@]+"${PREV_ARGS[@]}"} \
+            ${ROT_ARGS[@]+"${ROT_ARGS[@]}"}
 
           if [ "${CHANNEL}" = "stable" ]; then
             bun scripts/release/render-homebrew.ts \

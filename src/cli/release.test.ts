@@ -1294,8 +1294,9 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     expect(relParsed.permissions).toEqual({ contents: "read" });
     expect(relParsed.jobs.meta?.permissions).toEqual({ contents: "read", issues: "read" });
     expect(relParsed.jobs.build?.permissions).toBeUndefined();
-    expect(relParsed.jobs["sign-macos"]?.permissions).toBeUndefined();
-    expect(relParsed.jobs.publish?.permissions).toEqual({
+    expect(relParsed.jobs["sign-macos"]).toBeUndefined();
+    expect(relParsed.jobs.publish).toBeUndefined();
+    expect(relParsed.jobs["sign-and-publish"]?.permissions).toEqual({
       contents: "write",
       "id-token": "write",
       attestations: "write",

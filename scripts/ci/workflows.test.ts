@@ -288,7 +288,8 @@ describe("RT12: GitHub Actions workflow invariants", () => {
 
     // One release asks for one approval: exactly one job uses the `release` environment, and it is
     // the job that both signs (Apple, release and freshness keys) and publishes.
-    const gated = Object.entries(jobs).filter(([, job]) => job.environment === "release").map(([name]) => name);
+    const envName = (e: JobDef["environment"]) => (typeof e === "string" ? e : e?.name);
+    const gated = Object.entries(jobs).filter(([, job]) => envName(job.environment) === "release").map(([name]) => name);
     expect(gated).toEqual(["sign-and-publish"]);
     expect(jobs.container?.environment).toBeUndefined();
     expect(needsList(jobs.container?.needs)).toContain("sign-and-publish");

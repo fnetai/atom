@@ -23,11 +23,14 @@ queries:
   - "How do I enable RELEASE_ENABLED, DEV_RELEASE_ENABLED, and FRESHNESS_ENABLED?"
   - "How do I cut a beta release of avioos?"
   - "How do I cut a stable release of avioos?"
+  - "How many approvals does a release need?"
+  - "release.yml is waiting for approval"
   - "When do nightly dev builds run?"
 
   # Noun/keyword phrases
   - "make-keys.ts"
   - "train.ts"
+  - "sign-and-publish"
   - "dev-due.ts"
   - "release environment setup"
   - "AVIOOS_RELEASE_SIGNING_KEY"
@@ -46,6 +49,7 @@ queries:
   - "Cut the first signed avioos release"
   - "Cut a beta release"
   - "Cut a stable release"
+  - "Approve the release deployment"
 ---
 
 # Setting up avioos releases (maintainer checklist)
@@ -236,13 +240,15 @@ rm -rf "$KEYS_DIR"
 
 ## Cutting a beta or stable release (RT7 to RT10)
 
+A beta or stable release asks for one approval: the `release` environment deployment of `release.yml`'s one job `sign-and-publish`, which signs, notarizes and publishes. The container image follows without another approval.
+
 Nightly `dev` builds run automatically from `test.yml` once a night (or via `workflow_dispatch` on `main`) when `main` passed the full suite and moved since the newest `dev-N` tag (`RT7`).
 
 ### Cutting a beta (`vMAJOR.MINOR.PATCH-beta.N`, RT8, RT10)
 
 1. Open and queue a pull request that moves the lines under `## Unreleased` in `CHANGELOG.md` into a new `## MAJOR.MINOR.PATCH-beta.N` section (leaving `## Unreleased` empty for subsequent PRs).
 2. Extract that section into a file (beginning with `## MAJOR.MINOR.PATCH-beta.N`; if cutting sooner than 7 days after the previous beta, include a `Fixes: #<issue>` line).
-3. Tag that `main` commit with an annotated tag preserving `#` lines, push the tag, and approve the `release` environment deployment in GitHub Actions (once: one job, `sign-and-publish`, signs, notarizes and publishes; the container image follows without another approval):
+3. Tag that `main` commit with an annotated tag preserving `#` lines, push the tag, and approve the `release` environment deployment in GitHub Actions:
    ```sh
    git tag -a --cleanup=verbatim -F release-notes.md v0.2.0-beta.1
    git push origin v0.2.0-beta.1
