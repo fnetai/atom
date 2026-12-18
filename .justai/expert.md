@@ -35,9 +35,9 @@ a hierarchy the user builds, and types, permissions and the system itself kept a
 
 | Document | Holds |
 | --- | --- |
-| `what-is-atom.md` | the short definition, and the idea it is built on |
+| `what-is-atom.md` | the short definition, and the idea it is built on; the layers of avioos and what is built of each; where Flownet stops and Atom starts |
 | `how-is-atom-built.md` | Bun on its built-in modules, one repository, one process (and those of the flows it runs); where Flownet meets Atom; the old repositories as the reference |
-| `where-is-atom-today.md` | what exists, what does not, and the order it is built in |
+| `where-is-atom-today.md` | what exists, what does not, the order it is built in, and the proposed next chapters |
 | `how-is-the-kernel-made.md` | the kernel: synchronous operations that are whole, atoms/store/changes and search tables, a subtree as a range, permissions in a few searches, sealed marks, the format and how it changes, the measurements |
 
 ## The contract
