@@ -1186,6 +1186,13 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     expect(dockerfile).toContain("FROM --platform=$BUILDPLATFORM");
     expect(dockerfile).toContain("--splitting --minify-whitespace --minify-syntax --public-path /");
     expect(dockerfile).toContain("gcr.io/distroless/base-debian12:nonroot");
+    // Base images pinned by digest, so a re-run of the release's container job rebuilds the same image.
+    for (const from of dockerfile.split("\n").filter(l => l.startsWith("FROM "))) {
+      expect(from).toMatch(/@(sha256:[0-9a-f]{64}|\$\{BUN_IMAGE_DIGEST\})(\s|$)/);
+    }
+    expect(dockerfile).toMatch(/^ARG BUN_IMAGE_DIGEST=sha256:[0-9a-f]{64}$/m);
+    const bunPin = dockerfile.match(/^ARG BUN_VERSION=(\S+)$/m)?.[1];
+    expect(bunPin).toBe(readFileSync(join(repoRoot, ".bun-version"), "utf8").trim());
     expect(dockerfile).toContain("USER nonroot:nonroot");
     expect(dockerfile).toContain("AVIOOS_UPDATES=no");
     expect(dockerfile).toContain("AVIOOS_KEY_IN_ENVIRONMENT=no");

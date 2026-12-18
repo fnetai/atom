@@ -11,3 +11,9 @@ updates:
         patterns:
           - actions/upload-artifact
           - actions/download-artifact
+  # Keeps the distroless base image digest in Dockerfile current. The Bun builder digest moves
+  # with `.bun-version` by hand (release.test.ts checks they agree).
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly

@@ -292,6 +292,9 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     const gated = Object.entries(jobs).filter(([, job]) => envName(job.environment) === "release").map(([name]) => name);
     expect(gated).toEqual(["sign-and-publish"]);
     expect(jobs.container?.environment).toBeUndefined();
+    // The container job reads no secret but GITHUB_TOKEN.
+    const containerText = JSON.stringify(jobs.container ?? {});
+    expect((containerText.match(/secrets\.[A-Za-z_]+/g) ?? []).filter(s => s !== "secrets.GITHUB_TOKEN")).toEqual([]);
     expect(needsList(jobs.container?.needs)).toContain("sign-and-publish");
     expect(jobs.publish).toBeUndefined();
     expect(jobs["sign-macos"]).toBeUndefined();
