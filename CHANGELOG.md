@@ -5,6 +5,13 @@ At each beta, the lines under `## Unreleased` move under `## <beta>`; at each st
 
 ## Unreleased
 
+## 0.1.0-beta.5
+
+Fixes: #152
+
+- The one-line installer installs avioos on a Mac again: 0.1.0-beta.4 refused every Mac install. avioos on a Mac can now also check and apply its own updates.
+- A release asks its maintainer for one approval, not one per step.
+
 ## 0.1.0-beta.4
 
 Fixes: #137
