@@ -5,14 +5,13 @@ At each beta, the lines under `## Unreleased` move under `## <beta>`; at each st
 
 ## Unreleased
 
-- avioos runs on macOS 26 (Tahoe) or later, on Macs with Apple silicon.
-
-## 0.1.0-beta.3
+## 0.1.0-beta.4
 
 Fixes: #137
 
-(0.1.0-beta.2 was tagged but never published: its last step was refused by GitHub. Everything it had is here.)
+(0.1.0-beta.2 and 0.1.0-beta.3 were tagged but never published. Everything they had is here.)
 
+- avioos runs on macOS 26 (Tahoe) or later, on Macs with Apple silicon.
 - Setting up avioos needs no code to copy any more. `avioos start` opens your browser to make avioos yours, with Touch ID (a passkey) or a password if you prefer.
 - If you ever lose your way in, `avioos recover` gets you back in from your Mac, and shows what else can still sign in so you can remove it.
 - On a server, `avioos setup` sets avioos up at the terminal.
