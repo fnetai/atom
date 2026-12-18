@@ -125,6 +125,47 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
     const plistWithCar = renderInfoPlist("1.0.0", { hasAssetsCar: true });
     expect(plistWithCar).toContain("<key>CFBundleIconName</key>");
 
+    // DI15 (#154): Icon Composer `packaging/macos/avioos.icon` and compiled `packaging/macos/Assets.car`
+    // are checked in alongside `packaging/macos/avioos.icns` fallback, and `assembleMacBundle` bundles both.
+    const repoRoot = realpathSync(join(import.meta.dir, "..", ".."));
+    const iconPkgDir = join(repoRoot, "packaging", "macos", "avioos.icon");
+    const iconJson = JSON.parse(readFileSync(join(iconPkgDir, "icon.json"), "utf8")) as {
+      groups?: Array<{ layers?: Array<{ "image-name"?: string }> }>;
+      "supported-platforms"?: { squares?: string[] | string };
+    };
+    expect(iconJson["supported-platforms"]?.squares).toEqual(["macOS"]);
+    const layerFiles = (iconJson.groups ?? []).flatMap(g => (g.layers ?? []).map(l => l["image-name"]));
+    expect(layerFiles.length).toBeGreaterThanOrEqual(5);
+    for (const file of layerFiles) {
+      expect(typeof file).toBe("string");
+      expect(existsSync(join(iconPkgDir, "Assets", file!))).toBe(true);
+    }
+    const assetsCarPath = join(repoRoot, "packaging", "macos", "Assets.car");
+    const carBytes = readFileSync(assetsCarPath);
+    expect(carBytes.byteLength).toBeGreaterThan(1024);
+    expect(carBytes.subarray(0, 8).toString("ascii")).toBe("BOMStore");
+
+    const dummyBin = join(tmpRoot, "dummy-icon-bin");
+    const builtApp = join(tmpRoot, "icon-check", "avioos.app");
+    writeFileSync(dummyBin, "#!/bin/sh\necho ok\n", { mode: 0o755 });
+    assembleMacBundle({ binaryPath: dummyBin, outAppPath: builtApp, version: "0.1.0-beta.6" });
+    expect(existsSync(join(builtApp, "Contents", "Resources", "Assets.car"))).toBe(true);
+    expect(existsSync(join(builtApp, "Contents", "Resources", "avioos.icns"))).toBe(true);
+    const builtPlist = readFileSync(join(builtApp, "Contents", "Info.plist"), "utf8");
+    expect(builtPlist).toMatch(/<key>CFBundleIconName<\/key>\s*<string>avioos<\/string>/);
+    expect(builtPlist).toMatch(/<key>CFBundleIconFile<\/key>\s*<string>avioos<\/string>/);
+    if (process.platform === "darwin") {
+      const builtZip = join(tmpRoot, "icon-check", "avioos-darwin-arm64.zip");
+      zipMacBundle(builtApp, builtZip);
+      const zipBytes = new Uint8Array(readFileSync(builtZip));
+      const verifiedZip = parseAndVerifyMacBundleZip(zipBytes);
+      const extractStage = join(tmpRoot, "icon-check", "extract");
+      mkdirSync(extractStage, { recursive: true, mode: 0o700 });
+      const extracted = extractMacBundleZip(zipBytes, extractStage, verifiedZip.unpackedSize);
+      expect(existsSync(join(extracted, "Contents", "Resources", "Assets.car"))).toBe(true);
+      expect(existsSync(join(extracted, "Contents", "Resources", "avioos.icns"))).toBe(true);
+    }
+
     // Designated requirements: stable/beta fail closed without valid 10-char Team ID; dev allows com.avioos.avioos.
     expectCliCode(() => designatedRequirementFor("stable", ""), "release.unsigned");
     expectCliCode(() => designatedRequirementFor("beta", "bad-team"), "release.unsigned");
