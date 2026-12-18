@@ -210,7 +210,20 @@ Open a pull request updating:
 
 1. `src/cli/keys.ts`: paste the five `BUILTIN_*_PUBLIC_KEY` constants printed in Step 1 (keep each `BUILTIN_*_KEY_GENERATION = 0`), and set `BUILTIN_APPLE_TEAM_ID` (and the matching `APPLE_TEAM_ID` in `install.sh`) from Step 4a (DI15). While `BUILTIN_APPLE_TEAM_ID` and `APPLE_TEAM_ID` remain empty (`""`), `stable`/`beta` bundle signature verification and `install.sh` intentionally fail closed.
 2. `README.md`: publish the `BUILTIN_RELEASE_PUBLIC_KEY` under **Release verification keys & checksums (DI11)**.
-3. *(Optional, DI15 macOS icon packaging)* `packaging/macos/avioos.icns` is already checked in for macOS 26+. To also ship macOS 26 Light/Dark/Clear/Tinted Icon Composer layers, check in `packaging/macos/avioos.icon` and its compiled `packaging/macos/Assets.car`; `scripts/release/build-macos-bundle.ts` automatically bundles `Assets.car` and emits `CFBundleIconName` (`avioos`) in `Info.plist` when present.
+3. *(DI15 macOS 26 icon packaging)* `packaging/macos/avioos.icon`, its `actool`-compiled `packaging/macos/Assets.car` (macOS 26 Light/Dark/Clear/Tinted Liquid Glass), and the fallback `packaging/macos/avioos.icns` are checked in; `scripts/release/build-macos-bundle.ts` bundles `Assets.car` and emits `CFBundleIconName` (`avioos`) in `Info.plist`. If you edit `packaging/macos/avioos.icon`, recompile `Assets.car` on macOS with Xcode 26+ before committing:
+   ```sh
+   mkdir -p /tmp/avioos-car
+   xcrun actool packaging/macos/avioos.icon \
+     --compile /tmp/avioos-car \
+     --platform macosx \
+     --minimum-deployment-target 26.0 \
+     --target-device mac \
+     --app-icon avioos \
+     --optimization space \
+     --output-partial-info-plist /tmp/avioos-car/partial.plist
+   cp /tmp/avioos-car/Assets.car packaging/macos/Assets.car
+   rm -rf /tmp/avioos-car
+   ```
 
 Queue that PR with `gh pr merge --auto --squash` and wait for it to land on `main` **before** enabling the workflows in Step 6.
 
