@@ -139,6 +139,9 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The public repository needs no stored token for the later `git fetch` of the tag.
+          persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: .bun-version
@@ -187,7 +190,8 @@ jobs:
           CERT_FILE="${SECRET_DIR}/dev-id.p12"
           NOTARY_KEY="${SECRET_DIR}/notary-key.p8"
           NOTARY_ZIP="${SECRET_DIR}/avioos-${TARGET}-notary.zip"
-          trap 'security delete-keychain "${KEYCHAIN}" 2>/dev/null || true; rm -rf "${SECRET_DIR}"' EXIT
+          # Later steps of this job (gh, git, bun) run with the user's keychain search list restored.
+          trap 'security delete-keychain "${KEYCHAIN}" 2>/dev/null || true; security list-keychains -d user -s "${HOME}/Library/Keychains/login.keychain-db" 2>/dev/null || true; rm -rf "${SECRET_DIR}"' EXIT
 
           (
             umask 077
