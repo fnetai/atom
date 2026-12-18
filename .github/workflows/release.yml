@@ -221,6 +221,10 @@ jobs:
             --entitlements scripts/release/entitlements.plist \
             "${APP}"
           /usr/bin/codesign --verify --deep --strict --verbose=2 "${APP}"
+          # DI15: the signature must satisfy the same pinned requirement every install and update checks
+          # (install.sh and BUILTIN_APPLE_TEAM_ID), so a certificate of another team never gets published.
+          PINNED_REQ="$(bun -e 'import { designatedRequirementFor } from "./src/cli/bundle.ts"; console.log(designatedRequirementFor("stable"))')"
+          /usr/bin/codesign --verify --deep --strict -R "${PINNED_REQ}" "${APP}"
 
           # Verify identifier, hardened runtime flag, and allow-jit-only entitlements explicitly.
           CS_INFO="$(/usr/bin/codesign -dv "${APP}" 2>&1)"

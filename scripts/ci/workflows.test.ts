@@ -304,6 +304,7 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     expect(signMacRuns).toContain("umask 022");
     expect(signMacRuns).toContain("grep -o '<key>'");
     expect(signMacRuns).toContain("xcrun stapler staple");
+    expect(signMacRuns).toContain('codesign --verify --deep --strict -R "${PINNED_REQ}"');
     expect(signMacRuns).toContain("/usr/sbin/spctl --assess");
 
     // `sign-and-publish` extracts notes via train.ts, re-fetches & guards tag commit against GITHUB_SHA, and passes --verify-tag + --notes-file (no --target).

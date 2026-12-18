@@ -18,10 +18,10 @@ export const APPLE_TEAM_ID_RE = /^[A-Z0-9]{10}$/;
 
 /**
  * DI15: pinned Apple Developer ID Team ID (`subject.OU`) enforced by `/usr/bin/codesign -R`
- * for `stable` and `beta` macOS `avioos.app` bundles. Empty until configured by the maintainer
- * per `.justai/expert/how/set-up-releases.md` Step 5 (unconfigured `stable`/`beta` verification fails closed).
+ * for `stable` and `beta` macOS `avioos.app` bundles. The same value is pinned in `install.sh`
+ * (`release.test.ts` checks they agree); an empty value makes `stable`/`beta` verification fail closed.
  */
-export const BUILTIN_APPLE_TEAM_ID = "";
+export const BUILTIN_APPLE_TEAM_ID = "MWDNLBPYH3";
 
 // RFC 8410 ASN.1 DER prefixes for raw 32-byte Ed25519 public and private (seed) keys.
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");

@@ -16,7 +16,7 @@ import { renderHomebrewFormula } from "../../scripts/release/render-homebrew";
 import { createSignedFreshness } from "../../scripts/release/sign-fresh";
 import { dispatch, type DispatchContext } from "./dispatch";
 import { CliError, EXIT_FAIL, EXIT_OK, EXIT_USAGE, type CliCode } from "./errors";
-import { generateTestKeyPair, parseEd25519PrivateKey, type TrustRoots } from "./keys";
+import { APPLE_TEAM_ID_RE, BUILTIN_APPLE_TEAM_ID, generateTestKeyPair, parseEd25519PrivateKey, type TrustRoots } from "./keys";
 import {
   compareVersions,
   expectedAssetForTarget,
@@ -918,10 +918,12 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
       };
       const installBin = join(tmpRoot, "clean-bin");
       const installAppDir = join(tmpRoot, "clean-apps");
-      // On macOS, real install.sh fails closed while APPLE_TEAM_ID="" is unconfigured (DI15).
+      // On macOS, install.sh fails closed when APPLE_TEAM_ID is empty (DI15).
       let runScriptPath = scriptPath;
       if (process.platform === "darwin") {
-        const failUnpinned = await runAsync(["sh", scriptPath], {
+        const unpinnedPath = join(tmpRoot, "install-unpinned.sh");
+        writeFileSync(unpinnedPath, scriptText.replace(`APPLE_TEAM_ID="${BUILTIN_APPLE_TEAM_ID}"`, 'APPLE_TEAM_ID=""'), { mode: 0o755 });
+        const failUnpinned = await runAsync(["sh", unpinnedPath], {
           ...process.env,
           AVIOOS_INSTALL_DIR: installBin,
           AVIOOS_APP_DIR: installAppDir,
@@ -936,7 +938,7 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
         // Test copy exercising real `/usr/bin/codesign -R 'identifier "com.avioos.avioos"'` against ad-hoc test bundle.
         runScriptPath = join(tmpRoot, "install-mac-test.sh");
         const patched = scriptText
-          .replace('APPLE_TEAM_ID=""', 'APPLE_TEAM_ID="TESTTEAM01"')
+          .replace(`APPLE_TEAM_ID="${BUILTIN_APPLE_TEAM_ID}"`, 'APPLE_TEAM_ID="TESTTEAM01"')
           .replace(
             `CODESIGN_REQ='=anchor apple generic and identifier "com.avioos.avioos" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = "'"$APPLE_TEAM_ID"'"'`,
             `CODESIGN_REQ='=identifier "com.avioos.avioos"'`,
@@ -1180,6 +1182,12 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     const entitlements = readFileSync(join(repoRoot, "scripts/release/entitlements.plist"), "utf8");
     expect(entitlements).toContain("com.apple.security.cs.allow-jit");
     expect(entitlements.match(/<key>/g)?.length).toBe(1);
+
+    // DI15: the Apple Team ID is pinned, and install.sh and the program pin the same one, so a beta or
+    // stable release can be installed and can update itself on macOS.
+    expect(BUILTIN_APPLE_TEAM_ID).toMatch(APPLE_TEAM_ID_RE);
+    const installTeam = readFileSync(join(repoRoot, "install.sh"), "utf8").match(/^\s*APPLE_TEAM_ID="([^"]*)"$/m)?.[1];
+    expect(installTeam).toBe(BUILTIN_APPLE_TEAM_ID);
 
     // DI12 Dockerfile: distroless nonroot, uid 65532, SH4 splitting flags, AVIOOS_UPDATES=no, AVIOOS_KEY_IN_ENVIRONMENT=no, no listen/plain_http/origin defaults.
     const dockerfile = readFileSync(join(repoRoot, "Dockerfile"), "utf8");
