@@ -1,6 +1,7 @@
 ---
 tags:
   - atom
+  - avioos
   - cms
   - concept
 
@@ -11,14 +12,21 @@ summary: |
   core it is a small content management system with one kind of record, the atom. Any atom can
   hold others, a type is an atom, and the one who uses it builds the structure, the way
   everyone builds folders on a disk. It says: say what you want to keep and where; the schema
-  and the hierarchy are not your problem.
+  and the hierarchy are not your problem. avioos is the name a person reads; read as an
+  operating system it has layers (doors, apps, packages, adapters; then, behind the line
+  where the server asks who may do what, services, flows, the kernel, the runtime and the
+  host), and Flownet sits beside it as the language and its tools.
 
 queries:
   # Questions
   - "What is Atom?"
   - "What is Atom CMS?"
   - "Is Atom an operating system?"
+  - "What is avioos?"
+  - "What is the difference between avioos and Atom?"
   - "What are the layers of avioos?"
+  - "Can a Flownet flow run without Atom?"
+  - "Does Atom have drivers?"
   - "Where do apps, services and packages sit in avioos?"
   - "Is a device adapter part of the kernel?"
   - "Where does Flownet stop and Atom start?"
@@ -90,61 +98,77 @@ its own type.
 
 ## The layers of avioos
 
-avioos is the product, and Atom is its kernel. Read as an operating system, it has these
-layers, from the machine up:
+avioos is the name a person reads (OW12). Atom is the engine in this repository: every layer
+below the doors. Its kernel (`src/kernel`) is one of those layers. Read as an operating
+system, avioos has these layers, from the outside in:
 
 ```text
-DOORS      the shell (web, avioos.app, later the iPhone) · the `avioos` CLI · the REST API ·
-           MCP · later a mounted file system (FSKit on macOS 26, FUSE on Linux)
-APPS       lenses assigned to atom types: an atom opens in the app of its type
-PACKAGES   the unit of install: the types, apps, flows, addresses, triggers and services
-           one thing brings, with the secrets and permissions it needs
-ADAPTERS   drivers in user space: to devices, to models, to other Atoms, each with a scoped token
+DOORS      the shell (in a browser; avioos.app opens it there) · the `avioos` CLI ·
+           the API (/api/v1) · MCP · later the iPhone and a mounted file system
+           (FSKit on macOS 26, FUSE on Linux)
+APPS       an atom opens in the app of its type; the app holds a token for that atom
+PACKAGES   later: the unit of install, what one thing brings and what it needs
+ADAPTERS   later: connections to devices, models and other Atoms, each with a token of its own
+──── the line: who asks (A1 to A56), what they may (P1 to P23), the secret folders (W14),
+     a token's limits (A33): asked by the server before it calls the kernel ────
 SERVICES   Vault · Waiting · Activity · Sites · Search · Updates · later Notifications,
            Backup and Peers
 FLOWS      Flownet's runs: by an address, a time or a change; runs that wait
-──────── the line: identity, permissions (P1 to P23), and the Model interface ────────
-KERNEL     the atom tree · types · permissions · the record of changes · identity · events
-RUNTIME    one compiled Bun program · its SQLite store · the system's keychain
+KERNEL     the atom tree · types · permissions · the record of changes · events
+RUNTIME    one compiled Bun program · its SQLite store · the installation's key
+           (the macOS keychain, or a file only its account reads)
 HOST       macOS 26 or later on Apple silicon (launchd) · Linux (systemd) · a container
 ```
 
-- **Nothing above the line reaches the store but through it.** A person in the shell, an AI
-  agent over MCP, a device behind an adapter, a flow: each comes in as someone, and is let
-  do what the permissions say, through the Model interface (the kernel's system calls).
-  Devices, models and other Atoms are therefore adapters above the kernel, not drivers
-  below it.
-- **What sits above the kernel is atoms too.** An app, a package, a trigger, a secret, a
-  run: each is an atom, under the same permissions and the same record of changes.
-- **The way a file system is to Unix, the atom tree is to avioos.** A process is a run, a
-  daemon is a service, a package manager installs packages, the keychain is the Vault, the
-  permission dialog is Waiting, and Activity Monitor is Activity.
+- **Above the line, everything is a request.** A person in the shell, a program with a
+  token, an AI agent over MCP, an app with the token of the atom it opened: each comes in as
+  someone, and the server asks what they may do before it calls the kernel. A device or
+  another Atom will come in the same way, as an adapter with a token of its own, never as a
+  driver below the line.
+- **Below the line is code Atom trusts.** The services are the server's own code, and what
+  they write of their own is written as Atom (C3, T15). A flow's code runs as the account
+  Atom runs as, with no wall around it, so it could read the store and every secret (F5,
+  A37); that is why a version runs only when an administrator said so. Updates and
+  `avioos rollback --store` work on the store's file itself (ST5, ST6, SU5, DI10). A wall
+  around a flow's process is not built.
+- **What the layers hold is kept in one tree.** An app, a trigger, a secret and a run that
+  waited are atoms, in the same tree as everything one keeps. The secret folders (`vault`,
+  `runs` and those of sign-in) are reached only by their own requests (W14), and what the
+  record of changes gives a reader leaves them out (C8).
+- **The atom tree is to avioos what the file system is to Unix.** A run is a process, a
+  service is a daemon, the Vault is the keychain, Activity is Activity Monitor, and Waiting
+  is where a run asks a person something (AS1).
+
+A package here is the unit of install of avioos. It is not the registry's `fnet.package`
+kind, which is one of the kinds of entry Flownet publishes (`contract/the-registry.md`).
 
 What is built today, layer by layer:
 
 | Layer | Built | Not yet |
 | --- | --- | --- |
-| Doors | the shell, `avioos.app`, the CLI, the REST API, MCP (`contract/the-mcp-server.md`) | the iPhone, a mounted file system |
-| Apps | apps let open atoms of their types (`contract/the-shell-and-its-apps.md`) | |
-| Packages | the pieces: the registry, letting a version run, triggers, addresses, apps' types | one package installed at once, with one consent, and taken away at once |
+| Doors | the shell; `avioos.app`, which opens it in the browser and has no window of its own; the CLI; the API; MCP (`contract/the-mcp-server.md`) | the iPhone, a mounted file system |
+| Apps | apps that say which types they open, and are let open them (SH5, SH6; `contract/the-shell-and-its-apps.md`) | |
+| Packages | the pieces: the registry, letting a version run, triggers, addresses, apps that say which types they open | one package installed at once, with one consent, and taken away at once |
 | Adapters | | all of them |
-| Services | Vault, Waiting, Activity, Sites, Search, Updates | Notifications outside an open shell, Backup (ST8), Peers (step 8) |
-| Flows | runs by an address, a time and a change; runs that wait | services that keep running |
-| Kernel, runtime, host | all of them | the PostgreSQL store (ST9), a sandbox for code one did not write |
+| Services | Vault, Waiting, Activity, Sites, Search, Updates | Notifications outside an open shell; a backup that also holds what ST8 leaves out; Peers (step 8) |
+| Flows | runs by an address, a time and a change; runs that wait | a wall around a flow's process; services that keep running |
+| Kernel, runtime, host | all of them | the PostgreSQL store (ST9) |
 
 ### Where Flownet stops and Atom starts
 
-Flownet is the language and the tools: a flow or an app is written and built with Flownet,
-and it runs on any host. Atom is the place: the tree, who may do what, the Vault, Waiting,
-Activity, Search, the doors, and installing. Flownet sits beside avioos the way a language
-and its tools sit beside an operating system. They meet in two places only:
+Flownet is the language and the tools: a flow or an app is written and built with Flownet.
+Atom is the place: the tree, who may do what, the Vault, Waiting, Activity, Search, the
+doors, and installing. Flownet sits beside avioos the way a language and its tools sit
+beside an operating system. They meet in two places only:
 
 - **what a build gives:** the archive of a version and what it declares (`doc.app`, its
   flows, later a package's manifest);
 - **what a run is given:** what Atom hands a flow or an app while it runs (`context.secret`,
   `context.wait({ ask })`, an app's token for the atom it opened).
 
-So a flow is not tied to Atom, and Atom is its best host.
+So a flow that neither waits nor asks is not tied to Atom and runs on any host. One that
+waits needs what only Atom's caller makes (`contract/the-runs-that-wait.md`). Atom is the
+best host for both.
 
 ## Where it runs
 
