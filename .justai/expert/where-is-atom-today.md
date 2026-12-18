@@ -74,6 +74,12 @@ queries:
   - "Is there a server in the Atom repo?"
   - "Can I sign in to Atom yet?"
   - "What is built next in Atom?"
+  - "What are the next chapters of avioos?"
+  - "Do AI agents get their own identity in Atom?"
+  - "Can an agent's action wait for my approval?"
+  - "Is there a backup of avioos?"
+  - "Can I install a package in avioos?"
+  - "Does avioos talk to Home Assistant?"
   - "Can Atom run a flow on a schedule yet?"
   - "Is step 5 of Atom done?"
   - "Can a flow run when an atom changes?"
@@ -193,13 +199,30 @@ that, Atoms that speak to each other: a home cloud of many, with no one in the m
 | 7. Interface (begun) | Atom as a home cloud: the shell, Atom's own page at its origin (Home, Waiting, Atoms, Sites, Activity), and apps, Flownet apps let open atoms of their types, each in a frame of no origin with a token for the atom it opened. In parts: the shell and its apps (built, `contract/the-shell-and-its-apps.md`); Atom as one program (built, SH21); the screens of the shell (addresses, Sites, ⌘K and search by name: `contract/the-shell-screens.md`; the addresses built (a view is an address: back, forward, a reload and a link show it, and signing in keeps it); Sites built (hosts one may get under `gateway`, a page at a time, an open host's addresses as a tree with what each serves now and a new-tab link, SC4, SC5); ⌘K built (one search box over any view, places and apps instant, atoms via `POST /api/v1/search` after 120 ms, SC6, SC7); the index of names, the kernel's `findAs` and `POST /api/v1/search` built (Turkish's I, ı, İ and i one letter), formats 4 to 6 of the store, macOS 26 (Tahoe) or later on Apple silicon; what waits for a person: `contract/the-asks.md`, AS1 to AS14 built (server, API, `watch: { asks: true }`, Waiting view, MCP elicitation forms, and Home `"Waiting for you"` section); the shell made for people, on a phone first, on Preact (built, `contract/the-shell-for-people.md`, UX1 to UX22: Files named Atoms; Atoms opens at the person's own atoms, My Atoms first, and rows say what a person reads; the second reading built, UX12 to UX19; the frame on a wide screen built, UX20 to UX22; Atoms child-list paging with `Load more`, Sites nested cards in people's words, and Atoms roving arrow-key navigation); live updates, keeping the shell up to date by the record of changes (built, `contract/the-live-updates.md`, LV1 to LV10: `GET /api/v1/watch`, kernel helpers, and shell client); the shell changes atoms: a folder made, an atom renamed, moved and deleted in the shell (`contract/the-shell-changes-atoms.md`, MK1 to MK13, built); the vault, secrets Atom keeps for the flows it runs (built: VT1 to VT17, store format 7, server, shell, and audited session-only secret reveal, `contract/the-vault.md`); search made excellent, its first part: accents optional, text found by its words, a near tier (built: `contract/the-search.md`, SR1 to SR12, store format 8); Activity (`contract/the-activity.md`, AC1 to AC12 built: runs, cancel, triggers, processes, `watch: { activity: true }`, and Activity in the shell); the MCP server (`contract/the-mcp-server.md`, MC1 to MC12 built: Streamable HTTP `/mcp`, `avioos mcp` stdio bridge, read & write tools, `flow_list`, `flow_run`, `atom://<id>` resources + `LV` subscriptions). Next: the user's choice | a person opens Atom, finds what they keep, and opens an atom in the app of its type |
 | 8. Atoms together (not designed) | one Atom speaking to another: sharing a place with someone else's Atom, a message to a run on another Atom, knowing who is who without anyone in the middle; the decentralized home cloud. Infrastructure for identity (decentralized identifiers, DIDs) is to be looked at when it is designed | two people, each with their own Atom, share a folder |
 
+### The next chapters (proposed 2026-12-18, not decided)
+
+Read against the layers in `what-is-atom.md`, what avioos misses most is where it says it
+stands apart: a person's agents working in their home, under their rules, asking before
+anything important. The order proposed, each one a design first:
+
+| Chapter | Gives | Needs |
+| --- | --- | --- |
+| 1. Agents | each AI agent as someone of its own, not a person's token; rules that make an agent's action wait in Waiting for a person (a delete, a write under a folder, a run); notifications on the Mac (`avioos.app`) when something waits, with the shell closed; what agents did, in Activity, with one switch that stops them all | MCP, Waiting, Activity (built) |
+| 2. Backup | everything out, sealed, and back in on another machine after the first one is lost, the Vault included, with a recovery key the person keeps | ST8 |
+| 3. Packages | one manifest of what a package brings and needs; one consent; the installed package as an atom that knows what it made, so an upgrade asks only for what is new and taking it away leaves the person's own atoms; signed packages; installing one by its name | the registry, letting a version run, triggers, apps' types (built) |
+| 4. Services | a service that keeps running, with consent, its cost in Activity, stopped by hand and started again when it fails; with none installed, no process waits (DI14 stays); a way for flows and apps to ask for a model by what it does, with models' backends as packages | Packages |
+| 5. The first adapter | Home Assistant's devices as atoms, through its local API; a lock, the heating or an alarm asks first | Services |
+
+A mounted file system (FSKit, FUSE) needs none of 3 to 5 and can come as early as third.
+Then step 8.
+
 Beside these, with no fixed place in the order yet:
 
 | | Gives | Rule |
 | --- | --- | --- |
-| Export and import of everything | all atoms out of a store and into another | ST8 |
+| Export and import of everything | all atoms out of a store and into another; proposed as chapter 2, Backup, above | ST8 |
 | The PostgreSQL store | several Atoms as a cluster in a cloud | ST9 |
-| The first release | `contract/the-distribution.md` (DI1 to DI15, built): `avioos` program, `AVIOOS_` settings, local/remote profiles, Unix socket, launchd (`avioos.app` + `AssociatedBundleIdentifiers`) / systemd user services, daily logs, Ed25519 release/freshness signing & verification, key rotation, minimal signed/notarized/stapled `avioos.app` bundle + icon (`packaging/macos/avioos.icns`; optional Icon Composer `Assets.car`), strict in-process ZIP extractor & designated `/usr/bin/codesign -R`, `install.sh`, Homebrew formula, distroless `nonroot` container, GitHub Actions workflows, daily update check, `/api/v1/system/update` (`409 update.reinstall` pre-proof), shell notices, atomic `update`/`rollback`, clean `uninstall`, Finder/Spotlight LaunchServices UX, and event-driven idle bound (awaiting maintainer Step 5 in `how/set-up-releases.md` to pin `BUILTIN_APPLE_TEAM_ID` / `APPLE_TEAM_ID`, real Ed25519 signing keys, and Apple Developer ID secrets before live signed releases) | DI1 to DI15 |
+| The first release | `contract/the-distribution.md` (DI1 to DI15, built): `avioos` program, `AVIOOS_` settings, local/remote profiles, Unix socket, launchd (`avioos.app` + `AssociatedBundleIdentifiers`) / systemd user services, daily logs, Ed25519 release/freshness signing & verification, key rotation, minimal signed/notarized/stapled `avioos.app` bundle + icon (`packaging/macos/avioos.icns`; optional Icon Composer `Assets.car`), strict in-process ZIP extractor & designated `/usr/bin/codesign -R`, `install.sh`, Homebrew formula, distroless `nonroot` container, GitHub Actions workflows, daily update check, `/api/v1/system/update` (`409 update.reinstall` pre-proof), shell notices, atomic `update`/`rollback`, clean `uninstall`, Finder/Spotlight LaunchServices UX, and event-driven idle bound (live: signed, notarized releases since 0.1.0-beta.4, the Apple Team ID pinned in `install.sh` and `src/cli/keys.ts`) | DI1 to DI15 |
 | The release trains | `contract/the-release-trains.md` (RT1 to RT12): built (merge queue on since 2026-12-17; `scripts/ci/tier.ts`, `scripts/release/{dev-due,train}.ts`, `scripts/ci/workflows.test.ts`, fast/full test tiers in `kernel.test.ts` and `chrome.ts`, `CHANGELOG.md`, `bun run test:fast`, tiered `test.yml` with `ci`/`main-red`/`dev-release` caller, `workflow_call`-only `dev-release.yml`, and train-gated `release.yml`) | RT1 to RT12 |
 | The owner | `contract/the-owner.md` (OW1 to OW15): built (store format 9, seed revision 13; socket-only welcome/recovery links, passkey-first `Door` views, `avioos setup`/`recover`/`login`/`key`, durable `atom.recovery` marks, browser-approved keys, `You › Signing in`) | OW1 to OW15 |
 
