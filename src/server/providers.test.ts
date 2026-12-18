@@ -211,10 +211,12 @@ async function sessionOf(answer: Answer): Promise<Session> {
   return { cookie, guard: me.body.guard };
 }
 
-function setWays(ways: Record<string, boolean>): () => void {
-  const settings = kernel.byUrn("settings/sign-in")!;
-  kernel.update(settings.id, { doc: { ...settings.doc, ways: { ...(settings.doc.ways as object), ...ways } } });
-  return () => kernel.update(settings.id, { doc: settings.doc });
+async function setWays(ways: Record<string, boolean>): Promise<() => Promise<void>> {
+  const settings = (await kernel.byUrn("settings/sign-in"))!;
+  await kernel.update(settings.id, { doc: { ...settings.doc, ways: { ...(settings.doc.ways as object), ...ways } } });
+  return async () => {
+    await kernel.update(settings.id, { doc: settings.doc });
+  };
 }
 
 beforeAll(async () => {
@@ -225,14 +227,14 @@ beforeAll(async () => {
   const setup = await ask("POST", "/api/v1/setup", { body: { code, name: "admin@atom.test", password: ADMIN_PASSWORD } });
   ids.admin = setup.body.user.id;
   const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
-  const people = kernel.byUrn("users")!.id;
+  const people = (await kernel.byUrn("users"))!.id;
   for (const name of ["linked@atom.test", "taken@atom.test", "stepped@atom.test", "off@atom.test", "plain@atom.test", "Mixed@atom.test"]) {
     const made = await ask("POST", "/api/v1/atoms", { session: admin, body: { parent_id: people, doc: { name, type: "atom.user" } } });
     ids[name] = made.body.id;
     expect((await ask("PUT", `/api/v1/users/${made.body.id}/password`, { session: admin, body: { password: PASSWORD, current: ADMIN_PASSWORD } })).status).toBe(200);
   }
-  seededWays = { ...(kernel.byUrn("settings/sign-in")!.doc.ways as Record<string, boolean>) };
-  setWays({ provider: true });
+  seededWays = { ...((await kernel.byUrn("settings/sign-in"))!.doc.ways as Record<string, boolean>) };
+  await setWays({ provider: true });
   const made = await ask("POST", "/api/v1/sign-in/providers", { session: admin, body: { name: "test", label: "The test provider", issuer: provider.issuer, client_id: CLIENT, client_secret: SECRET, admits: "nobody", current: ADMIN_PASSWORD } });
   expect(made.status).toBe(201);
   providerId = made.body.id;
@@ -258,10 +260,12 @@ afterEach(() => {
 });
 
 /** The provider's admits, set in place. */
-function admits(value: unknown): () => void {
-  const was = kernel.get(providerId)!.doc.admits!;
-  const set = (to: unknown) => kernel.update(providerId, { doc: { ...kernel.get(providerId)!.doc, admits: to as never } });
-  set(value);
+async function admits(value: unknown): Promise<() => Promise<void>> {
+  const was = (await kernel.get(providerId))!.doc.admits!;
+  const set = async (to: unknown) => {
+    await kernel.update(providerId, { doc: { ...(await kernel.get(providerId))!.doc, admits: to as never } });
+  };
+  await set(value);
   return () => set(was);
 }
 
@@ -427,21 +431,21 @@ describe("server: OpenID providers", () => {
     expect(asked.headers.get("x-content-type-options")).toBe("nosniff");
     // A provider that is not one is not there: an atom of its type elsewhere than in idps is not one either.
     expect((await ask("GET", `/api/v1/sign-in/provider/${ids.admin}`, { origin: null })).body.error).toBe("atom.not_found");
-    const elsewhere = kernel.create({ parent_id: null, doc: { name: "a-planted-provider", type: "atom.idp", issuer: provider.issuer, client_id: CLIENT, admits: "anyone" } });
+    const elsewhere = await kernel.create({ parent_id: null, doc: { name: "a-planted-provider", type: "atom.idp", issuer: provider.issuer, client_id: CLIENT, admits: "anyone" } });
     try {
       expect((await ask("GET", `/api/v1/sign-in/provider/${elsewhere.id}`, { origin: null })).body.error).toBe("atom.not_found");
     } finally {
-      kernel.remove(elsewhere.id);
+      await kernel.remove(elsewhere.id);
     }
   });
 
   test("A23 A24 a linked identity signs in: a session made by the provider, a 303 to Atom's origin, the browser's cookie cleared", async () => {
     const session = await signIn("linked@atom.test");
-    const before = kernel.changes(Number.MAX_SAFE_INTEGER).last;
+    const before = (await kernel.changes(Number.MAX_SAFE_INTEGER)).last;
     const linked = await link(session, { sub: "linked-subject", email: "linked@atom.test", email_verified: true });
     expect(linked.status).toBe(303);
     // C3 (the-record-of-changes.md): the link says the user who asked for it in a session, though it is written at the provider's return, which reads none.
-    const link_ = kernel.changes(before, 1000).changes.filter(change => change.kind === "created" && change.name.startsWith("idp-"));
+    const link_ = (await kernel.changes(before, 1000)).changes.filter(change => change.kind === "created" && change.name.startsWith("idp-"));
     expect(link_.map(change => change.by)).toEqual([ids["linked@atom.test"]!]);
     expect(linked.location).toBe(`${atom.origin}/`);
     // Linking makes no session.
@@ -512,8 +516,8 @@ describe("server: OpenID providers", () => {
   });
 
   test("A23 A46 a token the provider gives that is not for this sign-in is refused, and nothing is made", async () => {
-    const before = kernel.children(kernel.byUrn("users")!.id, { limit: 1000 }).atoms.length;
-    const restore = admits("anyone");
+    const before = (await kernel.children((await kernel.byUrn("users"))!.id, { limit: 1000 })).atoms.length;
+    const restore = await admits("anyone");
     try {
       const now = Math.floor(Date.now() / 1000);
       for (const [label, tamper] of [
@@ -528,10 +532,10 @@ describe("server: OpenID providers", () => {
         expect([label, (await viaProvider({ sub: `new-${label}`, email: `new-${label.replace(/ /g, "-")}@atom.test`, email_verified: true })).body?.error]).toEqual([label, "sign_in.refused"]);
       }
     } finally {
-      restore();
+      await restore();
       provider.tamper = () => {};
     }
-    expect(kernel.children(kernel.byUrn("users")!.id, { limit: 1000 }).atoms.length).toBe(before);
+    expect((await kernel.children((await kernel.byUrn("users"))!.id, { limit: 1000 })).atoms.length).toBe(before);
   });
 
   test("A23 a provider that asks a secret Atom does not send refuses the code; one out of reach is provider.unreachable", async () => {
@@ -582,7 +586,7 @@ describe("server: OpenID providers", () => {
   });
 
   test("A24 an address the provider vouches for that is an existing user's, without a link, is refused, and nothing is linked or made", async () => {
-    const restore = admits("anyone");
+    const restore = await admits("anyone");
     try {
       const refused = await viaProvider({ sub: "stranger-subject", email: "taken@atom.test", email_verified: true });
       expect(refused.body.error).toBe("sign_in.refused");
@@ -594,11 +598,11 @@ describe("server: OpenID providers", () => {
       // Nor a name that is an existing user's in other letters, which would look like that user.
       from = "127.0.75.3";
       expect((await viaProvider({ sub: "stranger-subject-3", email: "mixed@atom.test", email_verified: true })).body.error).toBe("sign_in.refused");
-      expect(kernel.child(kernel.byUrn("users")!.id, "mixed@atom.test")).toBeNull();
-      const ways = kernel.child(kernel.byUrn("sign-in")!.id, ids["taken@atom.test"]!)!;
-      expect(kernel.children(ways.id, { limit: 100 }).atoms.map(atom => atom.type)).toEqual(["atom.user.password"]);
+      expect(await kernel.child((await kernel.byUrn("users"))!.id, "mixed@atom.test")).toBeNull();
+      const ways = (await kernel.child((await kernel.byUrn("sign-in"))!.id, ids["taken@atom.test"]!))!;
+      expect((await kernel.children(ways.id, { limit: 100 })).atoms.map(atom => atom.type)).toEqual(["atom.user.password"]);
     } finally {
-      restore();
+      await restore();
     }
   });
 
@@ -620,13 +624,13 @@ describe("server: OpenID providers", () => {
     from = "127.0.76.3";
     expect((await viaProvider({ sub: "taken-subject" })).body.error).toBe("sign_in.refused");
     // A link is one in a user's folder under sign-in: one with its urn elsewhere links nobody.
-    const folder = kernel.create({ parent_id: null, doc: { name: ids["taken@atom.test"]!, type: "atom.folder" } });
-    kernel.create({ parent_id: folder.id, doc: { name: "idp-planted", type: "atom.user.idp", provider: providerId }, urn: `idp/${createHash("sha256").update(`${provider.issuer}\nplanted-subject`).digest("hex")}` });
+    const folder = await kernel.create({ parent_id: null, doc: { name: ids["taken@atom.test"]!, type: "atom.folder" } });
+    await kernel.create({ parent_id: folder.id, doc: { name: "idp-planted", type: "atom.user.idp", provider: providerId }, urn: `idp/${createHash("sha256").update(`${provider.issuer}\nplanted-subject`).digest("hex")}` });
     try {
       from = "127.0.76.5";
       expect((await viaProvider({ sub: "planted-subject" })).body.error).toBe("sign_in.refused");
     } finally {
-      kernel.remove(folder.id);
+      await kernel.remove(folder.id);
     }
     // W10: the return reads no session cookie: an unknown one does not stop a sign-in.
     from = "127.0.76.4";
@@ -638,7 +642,7 @@ describe("server: OpenID providers", () => {
   test("A25 whom a provider lets in new: nobody at the start, anyone, or addresses of named domains, verified, in lower case", async () => {
     // Nobody new at the start.
     expect((await viaProvider({ sub: "new-1", email: "new-1@atom.test", email_verified: true })).body.error).toBe("sign_in.refused");
-    let restore = admits({ domains: ["welcome.test"] });
+    let restore = await admits({ domains: ["welcome.test"] });
     try {
       from = "127.0.77.1";
       expect((await viaProvider({ sub: "new-2", email: "new-2@atom.test", email_verified: true })).body.error).toBe("sign_in.refused");
@@ -651,15 +655,16 @@ describe("server: OpenID providers", () => {
       // A domain that ends as a named one is not it.
       expect((await viaProvider({ sub: "new-4", email: "new-4@notwelcome.test", email_verified: true })).body.error).toBe("sign_in.refused");
       from = "127.0.77.5";
-      const letIn = newest(kernel);
+      const letIn = await newest(kernel);
       const made = await viaProvider({ sub: "new-5", email: "New-5@Welcome.TEST", email_verified: true });
       expect(made.status).toBe(303);
       const session = await sessionOf(made);
       const me = (await ask("GET", "/api/v1/me", { session })).body;
       // C3 (the-record-of-changes.md): a stranger a provider lets in. What is made for it (A3, A48: its membership, its directory, the list and its two grants) is by it;
       // the user, its link, its folder of signing in and its session are by nobody: nobody who is signed in asked.
-      const wrote = since(kernel, letIn);
-      const forIt = (change: { path: string[] }) => ["group/authenticated/members", "userdirs", "rbac"].some(urn => change.path.includes(kernel.byUrn(urn)!.id));
+      const wrote = await since(kernel, letIn);
+      const forItIds = await Promise.all(["group/authenticated/members", "userdirs", "rbac"].map(async urn => (await kernel.byUrn(urn))!.id));
+      const forIt = (change: { path: string[] }) => forItIds.some(id => change.path.includes(id));
       expect(wrote.filter(forIt).map(change => change.by)).toEqual(Array(5).fill(me.user.id));
       const rest = wrote.filter(change => !forIt(change));
       expect(rest.every(change => change.by === null)).toBe(true);
@@ -667,16 +672,16 @@ describe("server: OpenID providers", () => {
       expect(me.user.name).toBe("new-5@welcome.test");
       expect(me.session.how).toBe("provider");
       // A3, A48: in authenticated, with a directory to write in.
-      expect(kernel.child(kernel.byUrn("group/authenticated/members")!.id, me.user.id)).not.toBeNull();
-      expect(kernel.child(kernel.byUrn("userdirs")!.id, me.user.id)).not.toBeNull();
+      expect(await kernel.child((await kernel.byUrn("group/authenticated/members"))!.id, me.user.id)).not.toBeNull();
+      expect(await kernel.child((await kernel.byUrn("userdirs"))!.id, me.user.id)).not.toBeNull();
       // Next time, by its link, whatever address it says then.
       from = "127.0.77.6";
       const again = await viaProvider({ sub: "new-5" });
       expect((await ask("GET", "/api/v1/me", { session: await sessionOf(again) })).body.user.id).toBe(me.user.id);
     } finally {
-      restore();
+      await restore();
     }
-    restore = admits("anyone");
+    restore = await admits("anyone");
     try {
       from = "127.0.77.7";
       expect((await viaProvider({ sub: "new-6", email: "new-6@anywhere.test", email_verified: true })).status).toBe(303);
@@ -684,7 +689,7 @@ describe("server: OpenID providers", () => {
       // Without an address, nobody new.
       expect((await viaProvider({ sub: "new-7" })).body.error).toBe("sign_in.refused");
     } finally {
-      restore();
+      await restore();
     }
   });
 
@@ -703,11 +708,11 @@ describe("server: OpenID providers", () => {
     const off = await signIn("off@atom.test");
     from = "127.0.78.2";
     await link(off, { sub: "off-subject" });
-    const user = kernel.get(ids["off@atom.test"]!)!;
-    kernel.update(user.id, { doc: { ...user.doc, off: true } });
+    const user = (await kernel.get(ids["off@atom.test"]!))!;
+    await kernel.update(user.id, { doc: { ...user.doc, off: true } });
     from = "127.0.78.3";
     expect((await viaProvider({ sub: "off-subject" })).body.error).toBe("sign_in.refused");
-    kernel.update(user.id, { doc: user.doc });
+    await kernel.update(user.id, { doc: user.doc });
     from = "127.0.78.4";
     expect((await viaProvider({ sub: "off-subject" })).status).toBe(303);
   });
@@ -742,13 +747,13 @@ describe("server: OpenID providers", () => {
     const session = await signIn("plain@atom.test");
     const { location, cookie } = await leave();
     const path = await consent(location, { sub: "plain-subject" });
-    const restore = setWays({ provider: false });
+    const restore = await setWays({ provider: false });
     try {
       expect((await leave()).started.body.error).toBe("sign_in.way_off");
       expect((await back(path, cookie)).body.error).toBe("sign_in.way_off");
       expect((await ask("POST", `/api/v1/me/ways/provider/${providerId}`, { session, body: { current: PASSWORD } })).body.error).toBe("sign_in.way_off");
     } finally {
-      restore();
+      await restore();
     }
     expect((await ask("GET", `/api/v1/sign-in/provider/${providerId}`, { origin: null, headers: { "x-forwarded-for": "192.0.2.30" } })).body.error).toBe("sign_in.way_off");
     const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
@@ -778,7 +783,7 @@ describe("server: OpenID providers", () => {
     expect(listed.body.providers).toEqual([{ id: providerId, name: "test", label: "The test provider", issuer: provider.issuer, client_id: CLIENT, admits: "nobody", secret: true }]);
     expect(JSON.stringify(listed.body)).not.toContain(SECRET);
     // A36: sealed in the store.
-    expect(String(kernel.get(providerId)!.doc.client_secret)).not.toContain(SECRET);
+    expect(String((await kernel.get(providerId))!.doc.client_secret)).not.toContain(SECRET);
     // W4: another user holds none of it.
     const plain = await signIn("plain@atom.test");
     expect((await ask("GET", "/api/v1/sign-in/providers", { session: plain })).body.error).toBe("permission.denied");
@@ -815,24 +820,24 @@ describe("server: OpenID providers", () => {
     const tenant = `${provider.issuer}/tenant`;
     expect((await ask("PUT", `/api/v1/sign-in/providers/${made.body.id}`, { session: admin, body: { ...mine, issuer: tenant } })).body.error).toBe("input.invalid");
     const { providerSecret } = await import("./store/providers");
-    const sealed = kernel.get(made.body.id)!;
+    const sealed = (await kernel.get(made.body.id))!;
     expect(providerSecret(atom.gate.key, sealed)).toBe("second secret");
     expect(providerSecret(atom.gate.key, { ...sealed, doc: { ...sealed.doc, issuer: tenant } })).toBeNull();
     expect((await ask("PUT", `/api/v1/sign-in/providers/${made.body.id}`, { session: admin, body: { ...mine, issuer: tenant, client_secret: "tenant secret" } })).body).toMatchObject({ issuer: tenant, secret: true });
-    expect(providerSecret(atom.gate.key, kernel.get(made.body.id)!)).toBe("tenant secret");
-    const changing = newest(kernel);
+    expect(providerSecret(atom.gate.key, (await kernel.get(made.body.id))!)).toBe("tenant secret");
+    const changing = await newest(kernel);
     expect((await ask("PUT", `/api/v1/sign-in/providers/${made.body.id}`, { session: admin, body: { ...mine, client_secret: "" } })).body.secret).toBe(false);
     // C3 (the-record-of-changes.md): a provider is made, changed and removed in the name of the administrator who asked.
-    expect(since(kernel, changing).map(change => [change.kind, change.id, change.by])).toEqual([["updated", made.body.id, ids.admin!]]);
-    expect(since(kernel, 0).filter(change => change.id === made.body.id && change.kind === "created").map(change => change.by)).toEqual([ids.admin!]);
+    expect((await since(kernel, changing)).map(change => [change.kind, change.id, change.by])).toEqual([["updated", made.body.id, ids.admin!]]);
+    expect((await since(kernel, 0)).filter(change => change.id === made.body.id && change.kind === "created").map(change => change.by)).toEqual([ids.admin!]);
     expect((await ask("PUT", `/api/v1/sign-in/providers/${ids.admin}`, { session: admin, body: mine })).body.error).toBe("atom.not_found");
     // W14: not reached by the requests about atoms.
     expect((await ask("GET", `/api/v1/atoms/${made.body.id}`, { session: admin })).status).toBe(404);
     // Removed with proof.
     expect((await ask("DELETE", `/api/v1/sign-in/providers/${made.body.id}`, { session: admin, body: {} })).body.error).toBe("sign_in.again");
-    const removing = newest(kernel);
+    const removing = await newest(kernel);
     expect((await ask("DELETE", `/api/v1/sign-in/providers/${made.body.id}`, { session: admin, body: { current: ADMIN_PASSWORD } })).body).toEqual({ removed: true });
-    expect(since(kernel, removing).map(change => [change.kind, change.id, change.by])).toEqual([["removed", made.body.id, ids.admin!]]);
+    expect((await since(kernel, removing)).map(change => [change.kind, change.id, change.by])).toEqual([["removed", made.body.id, ids.admin!]]);
     expect((await ask("GET", `/api/v1/sign-in/provider/${made.body.id}`, { origin: null })).body.error).toBe("atom.not_found");
   });
 });
@@ -918,38 +923,42 @@ describe("server: OpenID providers, what the rules say of them", () => {
   });
 
   test("A25 the address a provider vouches for is taken trimmed", async () => {
-    const restore = admits("anyone");
+    const restore = await admits("anyone");
     try {
       const made = await viaProvider({ sub: "trimmed-subject", email: "  Trimmed@Anywhere.test ", email_verified: true });
       expect((await ask("GET", "/api/v1/me", { session: await sessionOf(made) })).body.user.name).toBe("trimmed@anywhere.test");
     } finally {
-      restore();
+      await restore();
     }
   });
 
   test("A24 a user named as the address in other letters is found past the first thousand users", async () => {
-    const users = kernel.byUrn("users")!.id;
-    const made = kernel.transaction(() => Array.from({ length: 1001 }, (_, i) => kernel.create({ parent_id: users, doc: { name: `AAA-${String(i).padStart(4, "0")}@atom.test`, type: "atom.user" } }).id));
-    const late = kernel.create({ parent_id: users, doc: { name: "Zed@atom.test", type: "atom.user" } }).id;
-    const restore = admits("anyone");
+    const users = (await kernel.byUrn("users"))!.id;
+    const made = await kernel.transaction(async tx => {
+      const out: Id[] = [];
+      for (let i = 0; i < 1001; i++) out.push((await tx.create({ parent_id: users, doc: { name: `AAA-${String(i).padStart(4, "0")}@atom.test`, type: "atom.user" } })).id);
+      return out;
+    });
+    const late = (await kernel.create({ parent_id: users, doc: { name: "Zed@atom.test", type: "atom.user" } })).id;
+    const restore = await admits("anyone");
     try {
       expect((await viaProvider({ sub: "zed-subject", email: "zed@atom.test", email_verified: true })).body.error).toBe("sign_in.refused");
     } finally {
-      restore();
-      kernel.transaction(() => {
-        for (const id of [...made, late]) kernel.remove(id);
+      await restore();
+      await kernel.transaction(async tx => {
+        for (const id of [...made, late]) await tx.remove(id);
       });
     }
   });
 
-  test("A36 a provider's secret opens for its own atom and issuer only", () => {
-    const main = kernel.get(providerId)!;
+  test("A36 a provider's secret opens for its own atom and issuer only", async () => {
+    const main = (await kernel.get(providerId))!;
     expect(providerSecret(atom.gate.key, main)).toBe(SECRET);
-    const other = kernel.create({ parent_id: null, doc: { name: "a-copy", type: "atom.idp", issuer: main.doc.issuer!, client_secret: main.doc.client_secret! } });
+    const other = await kernel.create({ parent_id: null, doc: { name: "a-copy", type: "atom.idp", issuer: main.doc.issuer!, client_secret: main.doc.client_secret! } });
     try {
       expect(providerSecret(atom.gate.key, other)).toBeNull();
     } finally {
-      kernel.remove(other.id);
+      await kernel.remove(other.id);
     }
   });
 
@@ -963,13 +972,13 @@ describe("server: OpenID providers, what the rules say of them", () => {
     const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
     const made = await ask("POST", "/api/v1/sign-in/providers", { session: admin, body: { ...spec, current: ADMIN_PASSWORD } });
     expect(made.status).toBe(201);
-    kernel.transaction(() => keepLink(kernel, ids["plain@atom.test"]!, kernel.get(made.body.id)!, spec.issuer, "third-subject", null));
+    await kernel.transaction(async tx => keepLink(tx, ids["plain@atom.test"]!, (await tx.get(made.body.id))!, spec.issuer, "third-subject", null));
     expect((await ask("DELETE", `/api/v1/sign-in/providers/${made.body.id}`, { session: admin, body: { current: ADMIN_PASSWORD } })).body).toEqual({ removed: true });
-    expect(linkedUser(kernel, spec.issuer, "third-subject")?.id).toBe(ids["plain@atom.test"]);
+    expect((await linkedUser(kernel, spec.issuer, "third-subject"))?.id).toBe(ids["plain@atom.test"]);
     // The administrator removes it, with its own proof.
     const link = (await ask("GET", `/api/v1/users/${ids["plain@atom.test"]}/sign-in`, { session: admin })).body.ways.find((w: { kind: string; name: string }) => w.kind === "provider" && w.name === "A third").id;
     expect((await ask("DELETE", `/api/v1/users/${ids["plain@atom.test"]}/ways/${link}`, { session: admin, body: { current: ADMIN_PASSWORD } })).body).toEqual({ removed: true });
-    expect(linkedUser(kernel, spec.issuer, "third-subject")).toBeNull();
+    expect(await linkedUser(kernel, spec.issuer, "third-subject")).toBeNull();
   });
 
   test("A38 A44 one's last way to sign in alone is not removed: not a link, not its provider, not by acting on oneself", async () => {
@@ -977,7 +986,7 @@ describe("server: OpenID providers, what the rules say of them", () => {
     const asked = await ask("POST", `/api/v1/me/ways/provider/${providerId}`, { session: admin, body: { current: ADMIN_PASSWORD } });
     expect((await back(await consent(asked.body.location, { sub: "admin-subject" }), first(asked.cookies, providerCookie()))).status).toBe(303);
     const way = (await ask("GET", "/api/v1/me/ways", { session: admin })).body.ways.find((w: { kind: string }) => w.kind === "provider").id;
-    const restore = setWays({ password: false, passkey: false });
+    const restore = await setWays({ password: false, passkey: false });
     try {
       // With passwords and passkeys off, the link is the administrator's only way in.
       expect((await ask("DELETE", `/api/v1/me/ways/${way}`, { session: admin, body: { current: ADMIN_PASSWORD } })).body.error).toBe("input.invalid");
@@ -985,7 +994,7 @@ describe("server: OpenID providers, what the rules say of them", () => {
       expect((await ask("DELETE", `/api/v1/sign-in/providers/${providerId}`, { session: admin, body: { current: ADMIN_PASSWORD } })).body.error).toBe("input.invalid");
       // A24: nor is its provider given another issuer, which would make the link no one's.
       expect((await ask("PUT", `/api/v1/sign-in/providers/${providerId}`, { session: admin, body: { name: "test", label: "The test provider", issuer: `${provider.issuer}/tenant`, client_id: CLIENT, client_secret: SECRET, admits: "nobody", current: ADMIN_PASSWORD } })).body.error).toBe("input.invalid");
-      expect(kernel.get(providerId)!.doc.issuer).toBe(provider.issuer);
+      expect((await kernel.get(providerId))!.doc.issuer).toBe(provider.issuer);
       // Each is refused before the proof: a wrong password is told the same, and counts no try.
       expect((await ask("DELETE", `/api/v1/users/${ids.admin}/ways/${way}`, { session: admin, body: { current: "wrong" } })).body.error).toBe("input.invalid");
       expect((await ask("DELETE", `/api/v1/sign-in/providers/${providerId}`, { session: admin, body: { current: "wrong" } })).body.error).toBe("input.invalid");
@@ -994,18 +1003,18 @@ describe("server: OpenID providers, what the rules say of them", () => {
       // What takes nothing away goes: a new label for the provider of its last link.
       expect((await ask("PUT", `/api/v1/sign-in/providers/${providerId}`, { session: admin, body: { name: "test", label: "The test provider, renamed", issuer: provider.issuer, client_id: CLIENT, admits: "nobody", current: ADMIN_PASSWORD } })).body.label).toBe("The test provider, renamed");
       expect((await ask("PUT", `/api/v1/sign-in/providers/${providerId}`, { session: admin, body: { name: "test", label: "The test provider", issuer: provider.issuer, client_id: CLIENT, admits: "nobody", current: ADMIN_PASSWORD } })).status).toBe(200);
-      expect(kernel.get(way)).not.toBeNull();
-      expect(kernel.get(providerId)).not.toBeNull();
+      expect(await kernel.get(way)).not.toBeNull();
+      expect(await kernel.get(providerId)).not.toBeNull();
     } finally {
-      restore();
+      await restore();
     }
     // A provider it has no link to goes, even when it keeps no way at all: it takes nothing away.
-    const spare = kernel.create({ parent_id: kernel.byUrn("idps")!.id, doc: { name: "spare", type: "atom.idp", label: "Spare", issuer: "https://spare.example.org", client_id: "c", admits: "nobody" } });
-    const off = setWays({ password: false, passkey: false, provider: false });
+    const spare = await kernel.create({ parent_id: (await kernel.byUrn("idps"))!.id, doc: { name: "spare", type: "atom.idp", label: "Spare", issuer: "https://spare.example.org", client_id: "c", admits: "nobody" } });
+    const off = await setWays({ password: false, passkey: false, provider: false });
     try {
       expect((await ask("DELETE", `/api/v1/sign-in/providers/${spare.id}`, { session: admin, body: { current: ADMIN_PASSWORD } })).body).toEqual({ removed: true });
     } finally {
-      off();
+      await off();
     }
     // A24: a link made under another issuer than its provider's now signs in no more, and is no way kept.
     const spec = { name: "test", label: "The test provider", client_id: CLIENT, client_secret: SECRET, admits: "nobody", current: ADMIN_PASSWORD };
@@ -1017,16 +1026,16 @@ describe("server: OpenID providers, what the rules say of them", () => {
     }
     // A link made before links said their issuer holds while its provider is there.
     const { linkHolds } = await import("./store/providers");
-    const kept = kernel.get(way)!;
+    const kept = (await kernel.get(way))!;
     const { issuer: _, ...older } = kept.doc;
-    expect(linkHolds(kernel, { ...kept, doc: older })).toBe(true);
-    expect(linkHolds(kernel, { ...kept, doc: { ...older, provider: ids.admin! } })).toBe(false);
+    expect(await linkHolds(kernel, { ...kept, doc: older })).toBe(true);
+    expect(await linkHolds(kernel, { ...kept, doc: { ...older, provider: ids.admin! } })).toBe(false);
     // A44: a change of the settings is refused whenever it would leave no way of one's own, though none was kept before.
-    const none = setWays({ password: false, passkey: false, provider: false });
+    const none = await setWays({ password: false, passkey: false, provider: false });
     try {
       expect((await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { totp: false }, current: ADMIN_PASSWORD } })).body.error).toBe("input.invalid");
     } finally {
-      none();
+      await none();
     }
     // With passwords on, it is one way of two, and goes.
     expect((await ask("DELETE", `/api/v1/me/ways/${way}`, { session: admin, body: { current: ADMIN_PASSWORD } })).body).toEqual({ removed: true });
@@ -1045,24 +1054,24 @@ describe("server: OpenID providers, what the rules say of them", () => {
     const app = ways.find((w: { kind: string }) => w.kind === "app").id;
     const left = () => ask("GET", "/api/v1/me/ways", { session: mixed }).then(answer => answer.body.ways.find((w: { kind: string }) => w.kind === "recovery").left);
     expect(await left()).toBe(9);
-    const restore = setWays({ password: false, passkey: false });
+    const restore = await setWays({ password: false, passkey: false });
     try {
       // The link is its last way: refused before the proof is taken, so no recovery code goes.
       expect((await ask("DELETE", `/api/v1/me/ways/${link}`, { session: mixed, body: { current: PASSWORD, code: recovery[1] } })).body.error).toBe("input.invalid");
       expect(await left()).toBe(9);
       // The app goes even when nothing at all is kept: it is no way to sign in alone.
-      const settings = kernel.byUrn("settings/sign-in")!;
-      kernel.update(settings.id, { doc: { ...settings.doc, ways: { ...(settings.doc.ways as object), provider: false } } });
+      const settings = (await kernel.byUrn("settings/sign-in"))!;
+      await kernel.update(settings.id, { doc: { ...settings.doc, ways: { ...(settings.doc.ways as object), provider: false } } });
       expect((await ask("DELETE", `/api/v1/me/ways/${app}`, { session: mixed, body: { current: PASSWORD, code: recovery[1] } })).body).toEqual({ removed: true });
     } finally {
-      restore();
+      await restore();
     }
   });
 
   test("A27 A24 a provider the user is linked to proves who asks: signed in anew, now, by the user's own identity, in the session that asked; once", async () => {
     const session = await signIn("linked@atom.test");
     // The identity linked, as an earlier test links it, when this one runs alone.
-    if (linkedUser(kernel, provider.issuer, "linked-subject") === null) expect((await link(session, { sub: "linked-subject" })).status).toBe(303);
+    if ((await linkedUser(kernel, provider.issuer, "linked-subject")) === null) expect((await link(session, { sub: "linked-subject" })).status).toBe(303);
     // Only a provider the user is linked to.
     expect((await ask("POST", `/api/v1/me/proof/provider/${ids.admin}`, { session, body: {} })).body.error).toBe("atom.not_found");
     const prove = async (claims: Record<string, unknown>, as = session) => {
@@ -1114,12 +1123,12 @@ describe("server: OpenID providers, what the rules say of them", () => {
       return came.location?.split("#atom-proof=")[1] ?? `refused: ${came.body?.error}`;
     };
     // A user that came in new by a provider has no password, and proves by its provider.
-    const restore = admits("anyone");
+    const restore = await admits("anyone");
     let fresh: Session;
     try {
       fresh = await sessionOf(await viaProvider({ sub: "fresh-subject", email: "fresh@welcome.test", email_verified: true }));
     } finally {
-      restore();
+      await restore();
     }
     const made = await ask("POST", "/api/v1/me/tokens", { session: fresh, body: { name: "no password", permissions: ["atom.get"], proof: await proveAs(fresh, { sub: "fresh-subject" }) } });
     expect(made.status).toBe(201);
@@ -1149,19 +1158,19 @@ describe("server: OpenID providers, what the rules say of them", () => {
     expect((await ask("POST", "/api/v1/me/tokens", { session: fresh, body: { name: "wrong", permissions: ["atom.get"], proof: "wrong-5" } })).status).toBe(429);
     // Only a provider it is linked to: not another provider there is.
     from = "127.0.96.4";
-    const other = kernel.create({ parent_id: kernel.byUrn("idps")!.id, doc: { name: "another", type: "atom.idp", label: "Another", issuer: provider.issuer, client_id: "another", admits: "nobody" } });
+    const other = await kernel.create({ parent_id: (await kernel.byUrn("idps"))!.id, doc: { name: "another", type: "atom.idp", label: "Another", issuer: provider.issuer, client_id: "another", admits: "nobody" } });
     try {
       expect((await ask("POST", `/api/v1/me/proof/provider/${other.id}`, { session: fresh, body: {} })).body.error).toBe("atom.not_found");
     } finally {
-      kernel.remove(other.id);
+      await kernel.remove(other.id);
     }
     // W11: with the guard; A44: not while providers are off.
     expect((await ask("POST", `/api/v1/me/proof/provider/${providerId}`, { session: fresh, body: {}, headers: { "x-atom-guard": "wrong" } })).body.error).toBe("request.forged");
-    const off = setWays({ provider: false });
+    const off = await setWays({ provider: false });
     try {
       expect((await ask("POST", `/api/v1/me/proof/provider/${providerId}`, { session: fresh, body: {} })).body.error).toBe("sign_in.way_off");
     } finally {
-      off();
+      await off();
     }
     // A23: at most ten flows of one user wait to prove.
     atom.gate.flows.clear();

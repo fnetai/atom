@@ -213,100 +213,116 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
     );
 
     const k = atom.kernel;
-    const rootUser = k.byUrn("user/root")!;
+    const rootUser = (await k.byUrn("user/root"))!;
     adminId = rootUser.id;
-    signInSettingsId = k.byUrn("settings/sign-in")!.id;
+    signInSettingsId = (await k.byUrn("settings/sign-in"))!.id;
 
     // Create admin personal tokens (2 tokens for same user).
-    adminToken = k.transaction(() =>
-      makeToken(k, adminId, {
-        label: "admin-mcp-1",
-        permissions: ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete", "system.get", "system.list"],
-        atoms: null,
-        days: 30,
-      }).token,
-    );
-    adminToken2 = k.transaction(() =>
-      makeToken(k, adminId, {
-        label: "admin-mcp-2",
-        permissions: ["atom.get", "atom.list"],
-        atoms: null,
-        days: 30,
-      }).token,
-    );
+    adminToken = (
+      await k.transaction(tx =>
+        makeToken(tx, adminId, {
+          label: "admin-mcp-1",
+          permissions: ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete", "system.get", "system.list"],
+          atoms: null,
+          days: 30,
+        }),
+      )
+    ).token;
+    adminToken2 = (
+      await k.transaction(tx =>
+        makeToken(tx, adminId, {
+          label: "admin-mcp-2",
+          permissions: ["atom.get", "atom.list"],
+          atoms: null,
+          days: 30,
+        }),
+      )
+    ).token;
 
     // Create an ended token.
-    endedToken = k.transaction(() => {
-      const made = makeToken(k, adminId, { label: "ended", permissions: ["atom.get"], atoms: null, days: 1 });
-      endToken(k, made.atom, "revoked in test");
+    endedToken = await k.transaction(async tx => {
+      const made = await makeToken(tx, adminId, { label: "ended", permissions: ["atom.get"], atoms: null, days: 1 });
+      await endToken(tx, made.atom, "revoked in test");
       return made.token;
     });
 
     // Create a session cookie (to verify cookies are completely ignored and never cleared on /mcp).
-    const sess = k.transaction(() => makeSession(k, adminId, "password"));
+    const sess = await k.transaction(tx => makeSession(tx, adminId, "password"));
     const sessDigest = digestOf(sess.token);
     sessionCookie = `${atom.gate.cookie}=${sess.token}`;
 
     // Create Alice and Bob users with their own directories.
-    const usersFolder = k.byUrn("users")!;
+    const usersFolder = (await k.byUrn("users"))!;
     const askerAdmin = { user: adminId, how: "session" as const };
-    k.transaction(() => {
-      const alice = k.create({ parent_id: usersFolder.id, doc: { name: "alice", type: "atom.user" } }, adminId);
+    await k.transaction(async tx => {
+      const alice = await tx.create({ parent_id: usersFolder.id, doc: { name: "alice", type: "atom.user" } }, adminId);
       aliceId = alice.id;
-      welcome(k, alice, askerAdmin);
+      await welcome(tx, alice, askerAdmin);
 
-      const bob = k.create({ parent_id: usersFolder.id, doc: { name: "bob", type: "atom.user" } }, adminId);
+      const bob = await tx.create({ parent_id: usersFolder.id, doc: { name: "bob", type: "atom.user" } }, adminId);
       bobId = bob.id;
-      welcome(k, bob, askerAdmin);
+      await welcome(tx, bob, askerAdmin);
     }, adminId);
 
-    const userdirs = k.byUrn("userdirs")!;
-    aliceDirId = k.child(userdirs.id, aliceId)!.id;
-    bobDirId = k.child(userdirs.id, bobId)!.id;
+    const userdirs = (await k.byUrn("userdirs"))!;
+    aliceDirId = (await k.child(userdirs.id, aliceId))!.id;
+    bobDirId = (await k.child(userdirs.id, bobId))!.id;
 
-    k.transaction(() => {
-      aliceNoteId = k.create(
-        {
-          parent_id: aliceDirId,
-          doc: { name: "Quarterly Plan", type: "atom.folder", notes: "alpha beta gamma roadmap" },
-        },
-        aliceId,
+    await k.transaction(async tx => {
+      aliceNoteId = (
+        await tx.create(
+          {
+            parent_id: aliceDirId,
+            doc: { name: "Quarterly Plan", type: "atom.folder", notes: "alpha beta gamma roadmap" },
+          },
+          aliceId,
+        )
       ).id;
-      bobSecretNoteId = k.create(
-        {
-          parent_id: bobDirId,
-          doc: { name: "Bob Private", type: "atom.folder", secret: "top-secret-bob-payload" },
-        },
-        bobId,
+      bobSecretNoteId = (
+        await tx.create(
+          {
+            parent_id: bobDirId,
+            doc: { name: "Bob Private", type: "atom.folder", secret: "top-secret-bob-payload" },
+          },
+          bobId,
+        )
       ).id;
       // Add a Vault secret atom directly under `vault` folder (W14).
-      const vaultFolder = k.byUrn("vault")!;
-      vaultSecretId = k.create(
-        {
-          parent_id: vaultFolder.id,
-          doc: { name: "db-password", type: "atom.folder", value: "super-sealed" },
-        },
-        adminId,
+      const vaultFolder = (await tx.byUrn("vault"))!;
+      vaultSecretId = (
+        await tx.create(
+          {
+            parent_id: vaultFolder.id,
+            doc: { name: "db-password", type: "atom.folder", value: "super-sealed" },
+          },
+          adminId,
+        )
       ).id;
     }, adminId);
 
     // Create Alice's personal tokens: unbound, atom-bound, list-only.
-    aliceToken = k.transaction(() =>
-      makeToken(k, aliceId, { label: "alice-all", permissions: ["atom.get", "atom.list"], atoms: null, days: 30 }).token,
-    );
-    aliceBoundToken = k.transaction(() =>
-      makeToken(k, aliceId, { label: "alice-bound", permissions: ["atom.get", "atom.list"], atoms: [aliceDirId], days: 30 }).token,
-    );
-    aliceListOnlyToken = k.transaction(() =>
-      makeToken(k, aliceId, { label: "alice-list-only", permissions: ["atom.list"], atoms: null, days: 30 }).token,
-    );
+    aliceToken = (
+      await k.transaction(tx =>
+        makeToken(tx, aliceId, { label: "alice-all", permissions: ["atom.get", "atom.list"], atoms: null, days: 30 }),
+      )
+    ).token;
+    aliceBoundToken = (
+      await k.transaction(tx =>
+        makeToken(tx, aliceId, { label: "alice-bound", permissions: ["atom.get", "atom.list"], atoms: [aliceDirId], days: 30 }),
+      )
+    ).token;
+    aliceListOnlyToken = (
+      await k.transaction(tx =>
+        makeToken(tx, aliceId, { label: "alice-list-only", permissions: ["atom.list"], atoms: null, days: 30 }),
+      )
+    ).token;
 
     // Create a live app frame token (SH10, MC4) via `openFor`.
-    k.transaction(() => {
-      const reg = k.byUrn("registry")!;
-      const scope = k.create({ parent_id: reg.id, doc: { name: "@test", type: "atom.folder" } }, adminId);
-      const entry = k.create({ parent_id: scope.id, doc: { name: "viewer", type: "atom.folder", kind: "app" } }, adminId);
-      const ver = k.create(
+    await k.transaction(async tx => {
+      const reg = (await tx.byUrn("registry"))!;
+      const scope = await tx.create({ parent_id: reg.id, doc: { name: "@test", type: "atom.folder" } }, adminId);
+      const entry = await tx.create({ parent_id: scope.id, doc: { name: "viewer", type: "atom.folder", kind: "app" } }, adminId);
+      const ver = await tx.create(
         {
           parent_id: entry.id,
           doc: {
@@ -319,16 +335,16 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
         },
         adminId,
       );
-      const mark = k.create(
+      const mark = await tx.create(
         {
           parent_id: entry.id,
           doc: { name: `app:${ver.name}`, type: "atom.folder", opens: ["atom.folder"], grants: ["atom.get"], defaults: [] },
         },
         adminId,
       );
-      const opened = openFor(k, adminId, sessDigest, mark.id, aliceDirId, ["atom.get"]);
+      const opened = await openFor(tx, adminId, sessDigest, mark.id, aliceDirId, ["atom.get"]);
       appTokenRaw = opened.token;
-      appTokenId = k.byUrn(`token/${digestOf(opened.token)}`)!.id;
+      appTokenId = (await tx.byUrn(`token/${digestOf(opened.token)}`))!.id;
     }, adminId);
   });
 
@@ -518,12 +534,12 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
     expect(await endedRes.json()).toEqual({ error: "token.ended" });
 
     // Live app frame token -> 403 permission.denied WITHOUT advancing `used`!
-    const usedBefore = atom.kernel.get(appTokenId)!.doc.used;
+    const usedBefore = (await atom.kernel.get(appTokenId))!.doc.used;
     expect(usedBefore).toBeNull();
     const appRes = await rpcPost(atom, appTokenRaw, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25" } });
     expect(appRes.status).toBe(403);
     expect(await appRes.json()).toEqual({ error: "permission.denied", permission: "atom.get" });
-    expect(atom.kernel.get(appTokenId)!.doc.used).toBeNull();
+    expect((await atom.kernel.get(appTokenId))!.doc.used).toBeNull();
   });
 
   test("MC5, MC8: tools/list permission filtering, read tools, W7 list-only shape, MC8 read hiding (vault & settings/sign-in)", async () => {
@@ -598,8 +614,8 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
     expect(getBobBody.result.content[0]!.text).toContain(SAID["atom.not_found"]!);
 
     // Non-admin asking about own directory's grant list under system/rbac gets atom.not_found (zero existence oracle).
-    const rbacFolder = atom.kernel.byUrn("rbac")!;
-    const aliceGrantList = atom.kernel.child(rbacFolder.id, aliceDirId)!;
+    const rbacFolder = (await atom.kernel.byUrn("rbac"))!;
+    const aliceGrantList = (await atom.kernel.child(rbacFolder.id, aliceDirId))!;
     const getGrant = await rpcPost(
       atom,
       aliceToken,
@@ -610,7 +626,7 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
 
     // MC8: Even ADMIN's unbound token CANNOT read or list or search vault secrets or settings/sign-in!
     const adminSess = await initSession(atom, adminToken);
-    for (const hiddenId of [vaultSecretId, signInSettingsId, atom.kernel.byUrn("idps")!.id]) {
+    for (const hiddenId of [vaultSecretId, signInSettingsId, (await atom.kernel.byUrn("idps"))!.id]) {
       const r = await rpcPost(
         atom,
         adminToken,
@@ -622,7 +638,7 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
       expect(b.result.structuredContent).toEqual({ error: "atom.not_found" });
     }
     // Admin listing children of `settings` omits `settings/sign-in` (MC8).
-    const settingsFolder = atom.kernel.byUrn("settings")!;
+    const settingsFolder = (await atom.kernel.byUrn("settings"))!;
     const settingsChildren = await rpcPost(
       atom,
       adminToken,
@@ -698,7 +714,8 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
     expect(((await badUri.json()) as { error: { code: number } }).error.code).toBe(-32602);
 
     // Open GET /mcp SSE (must NOT advance `used` on the token, A30!).
-    const usedBeforeSse = atom.kernel.get(atom.kernel.byUrn(`token/${new Bun.CryptoHasher("sha256").update(aliceToken).digest("hex")}`)!.id)!.doc.used;
+    const aliceTokId = (await atom.kernel.byUrn(`token/${new Bun.CryptoHasher("sha256").update(aliceToken).digest("hex")}`))!.id;
+    const usedBeforeSse = (await atom.kernel.get(aliceTokId))!.doc.used;
     const sseRes = await mcpFetch(atom, "GET", "/mcp", {
       authorization: `Bearer ${aliceToken}`,
       accept: "text/event-stream",
@@ -708,7 +725,7 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
     expect(sseRes.status).toBe(200);
     expect(sseRes.headers.get("content-type")).toContain("text/event-stream");
     expect(sseRes.headers.get("x-accel-buffering")).toBe("no");
-    const usedAfterSse = atom.kernel.get(atom.kernel.byUrn(`token/${new Bun.CryptoHasher("sha256").update(aliceToken).digest("hex")}`)!.id)!.doc.used;
+    const usedAfterSse = (await atom.kernel.get(aliceTokId))!.doc.used;
     expect(usedAfterSse).toBe(usedBeforeSse);
 
     // Second SSE stream on the SAME session refused with 429 mcp.too_many!
@@ -727,7 +744,7 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
       expect(hello).toContain(": ok\n\n");
 
       // DI14: open SSE with 0 subscriptions performs ZERO kernel.changes reads even on tickNow().
-      atom.mcp.tickNow();
+      await atom.mcp.tickNow();
       expect(atom.mcp.readCount).toBe(readsAtIdle);
 
       // Subscribe to aliceDirId (to test selfOnly), aliceNoteId (readable), bobSecretNoteId (unreadable -> silent accept), signInSettingsId (hidden -> silent accept).
@@ -742,9 +759,9 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
       }
 
       // Edit aliceNoteId -> notifies ONLY atom://${aliceNoteId}, NOT parent atom://${aliceDirId} (`selfOnly: true`)!
-      atom.kernel.transaction(() => {
-        const cur = atom.kernel.get(aliceNoteId)!;
-        atom.kernel.update(aliceNoteId, { doc: { ...cur.doc, notes: "updated roadmap v2" } }, aliceId);
+      await atom.kernel.transaction(async tx => {
+        const cur = (await tx.get(aliceNoteId))!;
+        await tx.update(aliceNoteId, { doc: { ...cur.doc, notes: "updated roadmap v2" } }, aliceId);
       }, aliceId);
 
       const noteEvent = await reader.readUntil(s => s.includes(`atom://${aliceNoteId}`), 2_000);
@@ -754,9 +771,9 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
       expect(noteEvent).not.toContain("updated roadmap v2");
 
       // Incremental subscribe MUST NOT drop an un-ticked change on an already-subscribed atom!
-      atom.kernel.transaction(() => {
-        const cur = atom.kernel.get(aliceNoteId)!;
-        atom.kernel.update(aliceNoteId, { doc: { ...cur.doc, notes: "just before second subscribe" } }, aliceId);
+      await atom.kernel.transaction(async tx => {
+        const cur = (await tx.get(aliceNoteId))!;
+        await tx.update(aliceNoteId, { doc: { ...cur.doc, notes: "just before second subscribe" } }, aliceId);
       }, aliceId);
       await rpcPost(
         atom,
@@ -774,21 +791,21 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
       );
 
       // Edit bobSecretNoteId and settings/sign-in -> must emit NOTHING for Alice!
-      atom.kernel.transaction(() => {
-        const b = atom.kernel.get(bobSecretNoteId)!;
-        atom.kernel.update(bobSecretNoteId, { doc: { ...b.doc, secret: "changed-bob" } }, bobId);
-        const s = atom.kernel.get(signInSettingsId)!;
-        atom.kernel.update(signInSettingsId, { doc: { ...s.doc } }, adminId);
+      await atom.kernel.transaction(async tx => {
+        const b = (await tx.get(bobSecretNoteId))!;
+        await tx.update(bobSecretNoteId, { doc: { ...b.doc, secret: "changed-bob" } }, bobId);
+        const s = (await tx.get(signInSettingsId))!;
+        await tx.update(signInSettingsId, { doc: { ...s.doc } }, adminId);
       }, adminId);
       const quietAfterSecret = await reader.readUntil(s => s.includes("notifications/resources/updated"), 200);
       expect(quietAfterSecret).not.toContain(bobSecretNoteId);
       expect(quietAfterSecret).not.toContain(signInSettingsId);
 
       // MC7: dirty.reset (role edit) notifies ONLY pre-reset proven-readable URIs (aliceNoteId, aliceDirId), NEVER bobSecretNoteId or signInSettingsId!
-      atom.kernel.transaction(() => {
-        const roles = atom.kernel.byUrn("roles")!;
-        const r = atom.kernel.create({ parent_id: roles.id, doc: { name: "temp-role", type: "atom.role", permissions: ["atom.get"] } }, adminId);
-        atom.kernel.remove(r.id, adminId);
+      await atom.kernel.transaction(async tx => {
+        const roles = (await tx.byUrn("roles"))!;
+        const r = await tx.create({ parent_id: roles.id, doc: { name: "temp-role", type: "atom.role", permissions: ["atom.get"] } }, adminId);
+        await tx.remove(r.id, adminId);
       }, adminId);
       const resetEvents = await reader.readUntil(s => s.includes(`atom://${aliceNoteId}`), 2_000);
       expect(resetEvents).toContain(`atom://${aliceNoteId}`);
@@ -796,9 +813,9 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
       expect(resetEvents).not.toContain(signInSettingsId);
 
       // And because `recordWatched` ran right after reset, a subsequent edit to aliceNoteId STILL notifies!
-      atom.kernel.transaction(() => {
-        const cur = atom.kernel.get(aliceNoteId)!;
-        atom.kernel.update(aliceNoteId, { doc: { ...cur.doc, notes: "after reset v3" } }, aliceId);
+      await atom.kernel.transaction(async tx => {
+        const cur = (await tx.get(aliceNoteId))!;
+        await tx.update(aliceNoteId, { doc: { ...cur.doc, notes: "after reset v3" } }, aliceId);
       }, aliceId);
       const afterReset = await reader.readUntil(s => s.includes(`atom://${aliceNoteId}`), 2_000);
       expect(afterReset).toContain(`atom://${aliceNoteId}`);
@@ -835,16 +852,18 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
     let subFolderId!: Id;
     let movedItemId!: Id;
     let outsideFolderId!: Id;
-    atom.kernel.transaction(() => {
-      subFolderId = atom.kernel.create({ parent_id: aliceDirId, doc: { name: "ScopedSub", type: "atom.folder" } }, aliceId).id;
-      movedItemId = atom.kernel.create({ parent_id: subFolderId, doc: { name: "Movable", type: "atom.folder" } }, aliceId).id;
-      outsideFolderId = atom.kernel.create({ parent_id: aliceDirId, doc: { name: "OutsideSub", type: "atom.folder" } }, aliceId).id;
+    await atom.kernel.transaction(async tx => {
+      subFolderId = (await tx.create({ parent_id: aliceDirId, doc: { name: "ScopedSub", type: "atom.folder" } }, aliceId)).id;
+      movedItemId = (await tx.create({ parent_id: subFolderId, doc: { name: "Movable", type: "atom.folder" } }, aliceId)).id;
+      outsideFolderId = (await tx.create({ parent_id: aliceDirId, doc: { name: "OutsideSub", type: "atom.folder" } }, aliceId)).id;
     }, aliceId);
 
     // Token bound ONLY to subFolderId.
-    const scopedTok = atom.kernel.transaction(() =>
-      makeToken(atom.kernel, aliceId, { label: "scoped-sub", permissions: ["atom.get", "atom.list"], atoms: [subFolderId], days: 1 }).token,
-    );
+    const scopedTok = (
+      await atom.kernel.transaction(tx =>
+        makeToken(tx, aliceId, { label: "scoped-sub", permissions: ["atom.get", "atom.list"], atoms: [subFolderId], days: 1 }),
+      )
+    ).token;
     const scopedSess = await initSession(atom, scopedTok);
     const sse = await mcpFetch(atom, "GET", "/mcp", {
       authorization: `Bearer ${scopedTok}`,
@@ -857,37 +876,37 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
       await rpcPost(atom, scopedTok, { jsonrpc: "2.0", id: 2, method: "resources/subscribe", params: { uri: `atom://${movedItemId}` } }, { "mcp-session-id": scopedSess.sessionId });
 
       // Move movedItemId OUT of subFolderId into outsideFolderId -> at most one final notice, then w.paths dropped!
-      atom.kernel.transaction(() => {
-        atom.kernel.move(movedItemId, outsideFolderId, aliceId);
+      await atom.kernel.transaction(async tx => {
+        await tx.move(movedItemId, outsideFolderId, aliceId);
       }, aliceId);
       const moveNotice = await reader.readUntil(s => s.includes(`atom://${movedItemId}`), 2_000);
       expect(moveNotice).toContain(`atom://${movedItemId}`);
 
       // Subsequent edit outside scope.atoms emits NOTHING!
-      atom.kernel.transaction(() => {
-        const cur = atom.kernel.get(movedItemId)!;
-        atom.kernel.update(movedItemId, { doc: { ...cur.doc, note: "outside-now" } }, aliceId);
+      await atom.kernel.transaction(async tx => {
+        const cur = (await tx.get(movedItemId))!;
+        await tx.update(movedItemId, { doc: { ...cur.doc, note: "outside-now" } }, aliceId);
       }, aliceId);
       const quiet = await reader.readUntil(s => s.includes("notifications/resources/updated"), 200);
       expect(quiet).not.toContain(`atom://${movedItemId}`);
 
       // Revoking the token immediately closes the SSE stream!
-      const tokAtom = atom.kernel.byUrn(`token/${new Bun.CryptoHasher("sha256").update(scopedTok).digest("hex")}`)!;
-      atom.kernel.transaction(() => endToken(atom.kernel, tokAtom, "revoked"), aliceId);
+      const tokAtom = (await atom.kernel.byUrn(`token/${new Bun.CryptoHasher("sha256").update(scopedTok).digest("hex")}`))!;
+      await atom.kernel.transaction(tx => endToken(tx, tokAtom, "revoked"), aliceId);
       expect(await reader.waitClosed(1_500)).toBe(true);
     } finally {
       await reader.cancel();
     }
 
     // W14/MC7: Admin subscribing to a `system/rbac` grant list governing `vault` gets ZERO notifications even on dirty.reset!
-    const vaultFolder = atom.kernel.byUrn("vault")!;
-    const rbacFolder = atom.kernel.byUrn("rbac")!;
+    const vaultFolder = (await atom.kernel.byUrn("vault"))!;
+    const rbacFolder = (await atom.kernel.byUrn("rbac"))!;
     const vaultGrantList =
-      atom.kernel.child(rbacFolder.id, vaultFolder.id) ??
-      atom.kernel.transaction(
-        () => atom.kernel.create({ parent_id: rbacFolder.id, doc: { name: vaultFolder.id, type: "atom.rbac" } }, adminId),
+      (await atom.kernel.child(rbacFolder.id, vaultFolder.id)) ??
+      (await atom.kernel.transaction(
+        tx => tx.create({ parent_id: rbacFolder.id, doc: { name: vaultFolder.id, type: "atom.rbac" } }, adminId),
         adminId,
-      );
+      ));
     expect(vaultGrantList).toBeTruthy();
     const adminSubSess = await initSession(atom, adminToken);
     const adminSse = await mcpFetch(atom, "GET", "/mcp", {
@@ -904,10 +923,10 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
         { jsonrpc: "2.0", id: 2, method: "resources/subscribe", params: { uri: `atom://${vaultGrantList.id}` } },
         { "mcp-session-id": adminSubSess.sessionId },
       );
-      atom.kernel.transaction(() => {
-        const roles = atom.kernel.byUrn("roles")!;
-        const r = atom.kernel.create({ parent_id: roles.id, doc: { name: "temp-role-w14", type: "atom.role", permissions: ["atom.get"] } }, adminId);
-        atom.kernel.remove(r.id, adminId);
+      await atom.kernel.transaction(async tx => {
+        const roles = (await tx.byUrn("roles"))!;
+        const r = await tx.create({ parent_id: roles.id, doc: { name: "temp-role-w14", type: "atom.role", permissions: ["atom.get"] } }, adminId);
+        await tx.remove(r.id, adminId);
       }, adminId);
       const quietGrant = await adminReader.readUntil(s => s.includes("notifications/resources/updated"), 250);
       expect(quietGrant).not.toContain(vaultGrantList.id);
@@ -917,9 +936,11 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
     }
 
     // getOnly: list-only token subscribing to a listable root gets NO notification on rename.
-    const listTok = atom.kernel.transaction(() =>
-      makeToken(atom.kernel, adminId, { label: "admin-list-only", permissions: ["atom.list"], atoms: null, days: 1 }).token,
-    );
+    const listTok = (
+      await atom.kernel.transaction(tx =>
+        makeToken(tx, adminId, { label: "admin-list-only", permissions: ["atom.list"], atoms: null, days: 1 }),
+      )
+    ).token;
     const listSess = await initSession(atom, listTok);
     const listSse = await mcpFetch(atom, "GET", "/mcp", {
       authorization: `Bearer ${listTok}`,
@@ -930,9 +951,9 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
     try {
       await listReader.readUntil(s => s.includes(": ok\n\n"), 1_000);
       await rpcPost(atom, listTok, { jsonrpc: "2.0", id: 2, method: "resources/subscribe", params: { uri: `atom://${aliceNoteId}` } }, { "mcp-session-id": listSess.sessionId });
-      atom.kernel.transaction(() => {
-        const cur = atom.kernel.get(aliceNoteId)!;
-        atom.kernel.update(aliceNoteId, { doc: { ...cur.doc, name: "Quarterly Plan Renamed" } }, aliceId);
+      await atom.kernel.transaction(async tx => {
+        const cur = (await tx.get(aliceNoteId))!;
+        await tx.update(aliceNoteId, { doc: { ...cur.doc, name: "Quarterly Plan Renamed" } }, aliceId);
       }, aliceId);
       const quiet = await listReader.readUntil(s => s.includes("notifications/resources/updated"), 250);
       expect(quiet).not.toContain(`atom://${aliceNoteId}`);
@@ -949,11 +970,11 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
     let hugeId!: Id;
     let hugeRootId!: Id;
 
-    atom.kernel.transaction(() => {
+    await atom.kernel.transaction(async tx => {
       // Create a root with nasty name + admin grant list (P1) to test resources/list `Resource.name` sanitization.
-      hugeRootId = atom.kernel.create({ parent_id: null, doc: { name: nastyName, type: "atom.folder" } }, adminId).id;
-      const list = atom.kernel.create({ parent_id: atom.kernel.byUrn("rbac")!.id, doc: { name: hugeRootId, type: "atom.rbac" } }, adminId);
-      administratorsIn(atom.kernel, list, { user: adminId, how: "session" });
+      hugeRootId = (await tx.create({ parent_id: null, doc: { name: nastyName, type: "atom.folder" } }, adminId)).id;
+      const list = await tx.create({ parent_id: (await tx.byUrn("rbac"))!.id, doc: { name: hugeRootId, type: "atom.rbac" } }, adminId);
+      await administratorsIn(tx, list, { user: adminId, how: "session" });
       const nastyDoc: Record<string, unknown> = {
         name: nastyName,
         type: "atom.folder",
@@ -961,20 +982,24 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
         [`key\u202e${tagPayload}`]: "val",
       };
       Object.defineProperty(nastyDoc, "__proto__", { value: { polluted: true }, enumerable: true, writable: true, configurable: true });
-      nastyId = atom.kernel.create(
-        {
-          parent_id: aliceDirId,
-          doc: nastyDoc as never,
-        },
-        aliceId,
+      nastyId = (
+        await tx.create(
+          {
+            parent_id: aliceDirId,
+            doc: nastyDoc as never,
+          },
+          aliceId,
+        )
       ).id;
       // Oversized atom doc > 128 KiB (with emoji surrogate pairs near boundaries!).
-      hugeId = atom.kernel.create(
-        {
-          parent_id: aliceDirId,
-          doc: { name: "HugeDoc", type: "atom.folder", blob: "😀".repeat(45_000) },
-        },
-        aliceId,
+      hugeId = (
+        await tx.create(
+          {
+            parent_id: aliceDirId,
+            doc: { name: "HugeDoc", type: "atom.folder", blob: "😀".repeat(45_000) },
+          },
+          aliceId,
+        )
       ).id;
     }, adminId);
 
@@ -1025,10 +1050,10 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
 
       // 64 KiB structural truncation on `atom_list_children` (multiple large children in aliceDirId).
       let bigListFolderId!: Id;
-      atom.kernel.transaction(() => {
-        bigListFolderId = atom.kernel.create({ parent_id: aliceDirId, doc: { name: "BigListFolder", type: "atom.folder" } }, aliceId).id;
+      await atom.kernel.transaction(async tx => {
+        bigListFolderId = (await tx.create({ parent_id: aliceDirId, doc: { name: "BigListFolder", type: "atom.folder" } }, aliceId)).id;
         for (let i = 0; i < 10; i++) {
-          atom.kernel.create({ parent_id: bigListFolderId, doc: { name: `Child-${i}`, type: "atom.folder", pad: "z".repeat(12_000) } }, aliceId);
+          await tx.create({ parent_id: bigListFolderId, doc: { name: `Child-${i}`, type: "atom.folder", pad: "z".repeat(12_000) } }, aliceId);
         }
       }, aliceId);
       const listHugeRes = await rpcPost(
@@ -1096,9 +1121,9 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
 
     try {
       const k = bounded.kernel;
-      const rootId = k.byUrn("user/root")!.id;
-      const tokA = k.transaction(() => makeToken(k, rootId, { label: "a", permissions: ["atom.get", "atom.list"], atoms: null, days: 1 }).token);
-      const tokB = k.transaction(() => makeToken(k, rootId, { label: "b", permissions: ["atom.get", "atom.list"], atoms: null, days: 1 }).token);
+      const rootId = (await k.byUrn("user/root"))!.id;
+      const tokA = (await k.transaction(tx => makeToken(tx, rootId, { label: "a", permissions: ["atom.get", "atom.list"], atoms: null, days: 1 }))).token;
+      const tokB = (await k.transaction(tx => makeToken(tx, rootId, { label: "b", permissions: ["atom.get", "atom.list"], atoms: null, days: 1 }))).token;
 
       // 1. Pre-session > 64 KiB body refused with 413 request.too_large.
       const bigInit = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", pad: "x".repeat(70 * 1024) } });
@@ -1145,9 +1170,11 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
 
       // 4b. Clean serving.stop() while an SSE stream is actively open and uncancelled returns promptly!
       const stoppable = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), makeLog().log);
-      const stopTok = stoppable.kernel.transaction(() =>
-        makeToken(stoppable.kernel, stoppable.kernel.byUrn("user/root")!.id, { label: "stop", permissions: ["atom.get"], atoms: null, days: 1 }).token,
-      );
+      const stopTok = (
+        await stoppable.kernel.transaction(async tx =>
+          makeToken(tx, (await tx.byUrn("user/root"))!.id, { label: "stop", permissions: ["atom.get"], atoms: null, days: 1 }),
+        )
+      ).token;
       const stopSess = await initSession(stoppable, stopTok);
       const openSse = await mcpFetch(stoppable, "GET", "/mcp", {
         authorization: `Bearer ${stopTok}`,
@@ -1299,42 +1326,43 @@ describe("server: MCP Part 2 (MC5 writes, flow_list, flow_run, MC8 write bans)",
     );
 
     const k = atom.kernel;
-    rootId = k.byUrn("user/root")!.id;
-    rootDirId = k.byUrn("userdir/root")!.id;
-    const usersId = k.byUrn("users")!.id;
-    const typesId = k.byUrn("types")!.id;
-    const ownerRoleId = k.byUrn("role/owner")!.id;
-    const rbacId = k.byUrn("rbac")!.id;
+    rootId = (await k.byUrn("user/root"))!.id;
+    rootDirId = (await k.byUrn("userdir/root"))!.id;
+    const usersId = (await k.byUrn("users"))!.id;
+    const typesId = (await k.byUrn("types"))!.id;
+    const ownerRoleId = (await k.byUrn("role/owner"))!.id;
+    const rbacId = (await k.byUrn("rbac"))!.id;
     const adminHash = await hashOf(testKeyBytes, ADMIN_PASS);
 
-    k.transaction(() => {
-      keepPassword(k, rootId, adminHash);
-      const alice = k.create({ parent_id: usersId, doc: { name: "alice2", type: "atom.user" } }, rootId);
-      welcome(k, alice, { user: rootId, how: "session" });
+    await k.transaction(async tx => {
+      await keepPassword(tx, rootId, adminHash);
+      const userdirsId = (await tx.byUrn("userdirs"))!.id;
+      const alice = await tx.create({ parent_id: usersId, doc: { name: "alice2", type: "atom.user" } }, rootId);
+      await welcome(tx, alice, { user: rootId, how: "session" });
       aliceId = alice.id;
-      aliceDirId = k.child(k.byUrn("userdirs")!.id, aliceId)!.id;
+      aliceDirId = (await tx.child(userdirsId, aliceId))!.id;
 
-      const bob = k.create({ parent_id: usersId, doc: { name: "bob2", type: "atom.user" } }, rootId);
-      welcome(k, bob, { user: rootId, how: "session" });
+      const bob = await tx.create({ parent_id: usersId, doc: { name: "bob2", type: "atom.user" } }, rootId);
+      await welcome(tx, bob, { user: rootId, how: "session" });
       bobId = bob.id;
-      bobDirId = k.child(k.byUrn("userdirs")!.id, bobId)!.id;
+      bobDirId = (await tx.child(userdirsId, bobId))!.id;
 
       // Custom subtypes extending forbidden MC8 types (T2 `isA` enforcement)
       customSubTriggerType = "custom.subtrigger";
-      k.create({
+      await tx.create({
         parent_id: typesId,
         doc: { name: customSubTriggerType, type: "atom.type", extends: "trigger" },
         config: null,
       }, rootId);
       customSubAddressType = "custom.subaddress";
-      k.create({
+      await tx.create({
         parent_id: typesId,
         doc: { name: customSubAddressType, type: "atom.type", extends: "gateway.address" },
         config: null,
       }, rootId);
 
       // Custom type with a required field to verify W5-safe TypeRefusal fields over MCP
-      k.create({
+      await tx.create({
         parent_id: typesId,
         doc: { name: "note.strict", type: "atom.type", paths: [{ name: "title", type: "string", required: true }] },
         config: null,
@@ -1345,44 +1373,44 @@ describe("server: MCP Part 2 (MC5 writes, flow_list, flow_run, MC8 write bans)",
         "system.get", "system.list", "system.create", "system.edit", "system.delete",
         "address.open", "vault.read", "vault.write",
       ];
-      adminAllToken = makeToken(k, rootId, { label: "admin-all", permissions: allPerms, atoms: null, days: 1 }).token;
-      aliceWriteToken = makeToken(k, aliceId, {
+      adminAllToken = (await makeToken(tx, rootId, { label: "admin-all", permissions: allPerms, atoms: null, days: 1 })).token;
+      aliceWriteToken = (await makeToken(tx, aliceId, {
         label: "alice-write",
         permissions: ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete", "atom.share"],
         atoms: null,
         days: 1,
-      }).token;
-      aliceEditOnlyToken = makeToken(k, aliceId, {
+      })).token;
+      aliceEditOnlyToken = (await makeToken(tx, aliceId, {
         label: "alice-edit-only",
         permissions: ["atom.get", "atom.edit"],
         atoms: null,
         days: 1,
-      }).token;
-      aliceDeleteOnlyToken = makeToken(k, aliceId, {
+      })).token;
+      aliceDeleteOnlyToken = (await makeToken(tx, aliceId, {
         label: "alice-delete-only",
         permissions: ["atom.get", "atom.delete"],
         atoms: null,
         days: 1,
-      }).token;
-      aliceFlowOnlyToken = makeToken(k, aliceId, {
+      })).token;
+      aliceFlowOnlyToken = (await makeToken(tx, aliceId, {
         label: "alice-flow-only",
         permissions: ["address.open"],
         atoms: null,
         days: 1,
-      }).token;
-      aliceFlowListToken = makeToken(k, aliceId, {
+      })).token;
+      aliceFlowListToken = (await makeToken(tx, aliceId, {
         label: "alice-flow-list",
         permissions: ["atom.get", "address.open"],
         atoms: null,
         days: 1,
-      }).token;
+      })).token;
 
       // Grant owner role to alice on her own dir (already done by welcome), and create an openable role for gateway
-      const openPerm = k.byUrn("permission/address.open")!.id;
-      const getPerm = k.byUrn("permission/atom.get")!.id;
-      const flowRole = k.create({ parent_id: k.byUrn("roles")!.id, doc: { name: "flow-caller", type: "atom.role" } }, rootId);
-      k.create({ parent_id: flowRole.id, doc: { name: openPerm, type: "atom.role.permission" } }, rootId);
-      k.create({ parent_id: flowRole.id, doc: { name: getPerm, type: "atom.role.permission" } }, rootId);
+      const openPerm = (await tx.byUrn("permission/address.open"))!.id;
+      const getPerm = (await tx.byUrn("permission/atom.get"))!.id;
+      const flowRole = await tx.create({ parent_id: (await tx.byUrn("roles"))!.id, doc: { name: "flow-caller", type: "atom.role" } }, rootId);
+      await tx.create({ parent_id: flowRole.id, doc: { name: openPerm, type: "atom.role.permission" } }, rootId);
+      await tx.create({ parent_id: flowRole.id, doc: { name: getPerm, type: "atom.role.permission" } }, rootId);
       void ownerRoleId;
       void rbacId;
     }, rootId);
@@ -1473,24 +1501,25 @@ export default class Engine {
         file: HOST_FILE,
         flows: ["echo", "empty", "refuse", "waiter", "huge", "use_secret"],
         secrets: { api_key: "mcp_api_key" },
-        roles: { reviewer: [`group:${k.byUrn("group/administrators")!.id}`] },
+        roles: { reviewer: [`group:${(await k.byUrn("group/administrators"))!.id}`] },
         current: ADMIN_PASS,
       },
     });
     expect(letRes.status).toBe(200);
 
     // Create gateway hosts and addresses
-    const gatewayId = k.byUrn("gateway")!.id;
-    const flowRoleId = k.child(k.byUrn("roles")!.id, "flow-caller")!.id;
-    const grantAliceFlow = (targetId: Id) => {
-      const list = k.create({ parent_id: rbacId, doc: { name: targetId, type: "atom.rbac" } }, rootId);
-      administratorsIn(k, list, { user: rootId, how: "session" });
-      k.create({ parent_id: list.id, doc: { name: aliceId, type: "atom.rbac.user", role_id: flowRoleId } }, rootId);
-    };
+    const gatewayId = (await k.byUrn("gateway"))!.id;
+    const flowRoleId = (await k.child((await k.byUrn("roles"))!.id, "flow-caller"))!.id;
 
-    k.transaction(() => {
-      const allowedHost = k.create({ parent_id: gatewayId, doc: { name: ALLOWED_FLOW_HOST, type: "gateway.host" } }, rootId);
-      const echoAddr = k.create({
+    await k.transaction(async tx => {
+      const grantAliceFlow = async (targetId: Id) => {
+        const list = await tx.create({ parent_id: rbacId, doc: { name: targetId, type: "atom.rbac" } }, rootId);
+        await administratorsIn(tx, list, { user: rootId, how: "session" });
+        await tx.create({ parent_id: list.id, doc: { name: aliceId, type: "atom.rbac.user", role_id: flowRoleId } }, rootId);
+      };
+
+      const allowedHost = await tx.create({ parent_id: gatewayId, doc: { name: ALLOWED_FLOW_HOST, type: "gateway.host" } }, rootId);
+      const echoAddr = await tx.create({
         parent_id: allowedHost.id,
         doc: {
           name: "echo",
@@ -1499,9 +1528,9 @@ export default class Engine {
         },
       }, rootId);
       flowAddrId = echoAddr.id;
-      grantAliceFlow(echoAddr.id);
+      await grantAliceFlow(echoAddr.id);
 
-      const emptyAddr = k.create({
+      const emptyAddr = await tx.create({
         parent_id: allowedHost.id,
         doc: {
           name: "empty",
@@ -1509,9 +1538,9 @@ export default class Engine {
           serves: { flow: { of: "@acme/mcpdemo", version: "1.0.0", flow: "empty", methods: ["POST"] } },
         },
       }, rootId);
-      grantAliceFlow(emptyAddr.id);
+      await grantAliceFlow(emptyAddr.id);
 
-      const refuseAddr = k.create({
+      const refuseAddr = await tx.create({
         parent_id: allowedHost.id,
         doc: {
           name: "refuse",
@@ -1519,9 +1548,9 @@ export default class Engine {
           serves: { flow: { of: "@acme/mcpdemo", version: "1.0.0", flow: "refuse", methods: ["POST"] } },
         },
       }, rootId);
-      grantAliceFlow(refuseAddr.id);
+      await grantAliceFlow(refuseAddr.id);
 
-      const waitAddr = k.create({
+      const waitAddr = await tx.create({
         parent_id: allowedHost.id,
         doc: {
           name: "wait",
@@ -1529,9 +1558,9 @@ export default class Engine {
           serves: { flow: { of: "@acme/mcpdemo", version: "1.0.0", flow: "waiter", methods: ["POST"] } },
         },
       }, rootId);
-      grantAliceFlow(waitAddr.id);
+      await grantAliceFlow(waitAddr.id);
 
-      const hugeAddr = k.create({
+      const hugeAddr = await tx.create({
         parent_id: allowedHost.id,
         doc: {
           name: "huge",
@@ -1539,9 +1568,9 @@ export default class Engine {
           serves: { flow: { of: "@acme/mcpdemo", version: "1.0.0", flow: "huge", methods: ["POST"] } },
         },
       }, rootId);
-      grantAliceFlow(hugeAddr.id);
+      await grantAliceFlow(hugeAddr.id);
 
-      const secretAddr = k.create({
+      const secretAddr = await tx.create({
         parent_id: allowedHost.id,
         doc: {
           name: "secret",
@@ -1550,10 +1579,10 @@ export default class Engine {
         },
       }, rootId);
       vaultFlowAddrId = secretAddr.id;
-      grantAliceFlow(secretAddr.id);
+      await grantAliceFlow(secretAddr.id);
 
       // Non-flow addresses (files + redirect) that MUST be omitted from flow_list and refused by flow_run
-      const filesAddr = k.create({
+      const filesAddr = await tx.create({
         parent_id: allowedHost.id,
         doc: {
           name: "static",
@@ -1562,9 +1591,9 @@ export default class Engine {
         },
       }, rootId);
       filesAddrId = filesAddr.id;
-      grantAliceFlow(filesAddr.id);
+      await grantAliceFlow(filesAddr.id);
 
-      const redirAddr = k.create({
+      const redirAddr = await tx.create({
         parent_id: allowedHost.id,
         doc: {
           name: "go",
@@ -1573,10 +1602,10 @@ export default class Engine {
         },
       }, rootId);
       redirectAddrId = redirAddr.id;
-      grantAliceFlow(redirAddr.id);
+      await grantAliceFlow(redirAddr.id);
 
       // Flow address alice CANNOT open (admin-only grant list)
-      const hiddenAddr = k.create({
+      const hiddenAddr = await tx.create({
         parent_id: allowedHost.id,
         doc: {
           name: "admin-only",
@@ -1584,13 +1613,13 @@ export default class Engine {
           serves: { flow: { of: "@acme/mcpdemo", version: "1.0.0", flow: "echo", methods: ["POST"] } },
         },
       }, rootId);
-      const hiddenList = k.create({ parent_id: rbacId, doc: { name: hiddenAddr.id, type: "atom.rbac" } }, rootId);
-      administratorsIn(k, hiddenList, { user: rootId, how: "session" });
+      const hiddenList = await tx.create({ parent_id: rbacId, doc: { name: hiddenAddr.id, type: "atom.rbac" } }, rootId);
+      await administratorsIn(tx, hiddenList, { user: rootId, how: "session" });
       hiddenFlowAddrId = hiddenAddr.id;
 
       // Host NOT allowed by AVIOOS_GATEWAY_HOSTS (GW2)
-      const blockedHost = k.create({ parent_id: gatewayId, doc: { name: DISALLOWED_FLOW_HOST, type: "gateway.host" } }, rootId);
-      const blockedAddr = k.create({
+      const blockedHost = await tx.create({ parent_id: gatewayId, doc: { name: DISALLOWED_FLOW_HOST, type: "gateway.host" } }, rootId);
+      const blockedAddr = await tx.create({
         parent_id: blockedHost.id,
         doc: {
           name: "echo",
@@ -1598,7 +1627,7 @@ export default class Engine {
           serves: { flow: { of: "@acme/mcpdemo", version: "1.0.0", flow: "echo", methods: ["POST"] } },
         },
       }, rootId);
-      grantAliceFlow(blockedAddr.id);
+      await grantAliceFlow(blockedAddr.id);
     }, rootId);
   });
 
@@ -1645,7 +1674,7 @@ export default class Engine {
     });
     expect(mkFolder.body.result.isError).toBe(false);
     const folderId = mkFolder.body.result.structuredContent.trusted.id as Id;
-    expect(atom.kernel.get(folderId)?.created_by).toBe(aliceId);
+    expect((await atom.kernel.get(folderId))?.created_by).toBe(aliceId);
 
     const mkRootChild = await callToolRpc(adminAllToken, sAdmin.sessionId, "atom_create", {
       parent_id: rootDirId,
@@ -1729,19 +1758,19 @@ export default class Engine {
     const delOk = await callToolRpc(aliceWriteToken, sAlice.sessionId, "atom_delete", { id: bigId });
     expect(delOk.body.result.isError).toBe(false);
     expect(delOk.body.result.structuredContent.trusted.removed).toBe(bigId);
-    expect(atom.kernel.get(bigId)).toBeNull();
+    expect(await atom.kernel.get(bigId)).toBeNull();
 
     // W23: create a governed child under folderId where alice does NOT hold atom.delete (only admin does)
-    const protectedChildId = atom.kernel.transaction(() => {
-      const child = atom.kernel.create({ parent_id: folderId, doc: { name: "governed-child", type: "atom" } }, rootId);
-      const list = atom.kernel.create({ parent_id: atom.kernel.byUrn("rbac")!.id, doc: { name: child.id, type: "atom.rbac" } }, rootId);
-      administratorsIn(atom.kernel, list, { user: rootId, how: "session" });
+    const protectedChildId = await atom.kernel.transaction(async tx => {
+      const child = await tx.create({ parent_id: folderId, doc: { name: "governed-child", type: "atom" } }, rootId);
+      const list = await tx.create({ parent_id: (await tx.byUrn("rbac"))!.id, doc: { name: child.id, type: "atom.rbac" } }, rootId);
+      await administratorsIn(tx, list, { user: rootId, how: "session" });
       return child.id;
     }, rootId);
     const delBlocked = await callToolRpc(aliceWriteToken, sAlice.sessionId, "atom_delete", { id: folderId });
     expect(delBlocked.body.result.isError).toBe(true);
     expect(delBlocked.body.result.structuredContent.error).toBe("permission.denied");
-    expect(atom.kernel.get(protectedChildId)).not.toBeNull();
+    expect(await atom.kernel.get(protectedChildId)).not.toBeNull();
   });
 
   test("MC8: hard write bans (even for unbound administrator token) and zero existence oracle", async () => {
@@ -1749,16 +1778,16 @@ export default class Engine {
     const sAlice = await initSession(atom, aliceWriteToken);
     const k = atom.kernel;
 
-    const systemId = k.byUrn("system")!.id;
-    const rbacId = k.byUrn("rbac")!.id;
-    const gatewayId = k.byUrn("gateway")!.id;
-    const triggersId = k.byUrn("triggers")!.id;
-    const registryId = k.byUrn("registry")!.id;
-    const runsId = k.byUrn("runs")!.id;
-    const firingsId = k.byUrn("firings")!.id;
-    const userdirsId = k.byUrn("userdirs")!.id;
-    const vaultId = k.byUrn("vault")!.id;
-    const aliceGrantListId = k.child(rbacId, aliceDirId)!.id;
+    const systemId = (await k.byUrn("system"))!.id;
+    const rbacId = (await k.byUrn("rbac"))!.id;
+    const gatewayId = (await k.byUrn("gateway"))!.id;
+    const triggersId = (await k.byUrn("triggers"))!.id;
+    const registryId = (await k.byUrn("registry"))!.id;
+    const runsId = (await k.byUrn("runs"))!.id;
+    const firingsId = (await k.byUrn("firings"))!.id;
+    const userdirsId = (await k.byUrn("userdirs"))!.id;
+    const vaultId = (await k.byUrn("vault"))!.id;
+    const aliceGrantListId = (await k.child(rbacId, aliceDirId))!.id;
 
     // 1. Zero existence oracle: non-admin targeting unreadable atoms or their own folder's RBAC grant list -> atom.not_found!
     for (const hiddenId of [bobDirId, aliceGrantListId, vaultId, systemId]) {
@@ -1797,23 +1826,23 @@ export default class Engine {
     }
 
     // 3. Even admin cannot edit, move, or delete an atom.user.directory, a system:true atom, or an existing root
-    const { normalAtomId, sysAtomId, customRootId, folderWithPutAwayDirId, folderWithSysChildId } = k.transaction(() => {
-      const normal = k.create({ parent_id: rootDirId, doc: { name: "normal-mc8", type: "atom" } }, rootId);
-      const sys = k.create({ parent_id: rootDirId, doc: { name: "sys-mc8", type: "atom", system: true } }, rootId);
-      const root = k.create({ parent_id: null, doc: { name: "custom-root-mc8", type: "atom" } }, rootId);
-      const rootList = k.create({ parent_id: rbacId, doc: { name: root.id, type: "atom.rbac" } }, rootId);
-      administratorsIn(k, rootList, { user: rootId, how: "session" });
+    const { normalAtomId, sysAtomId, customRootId, folderWithPutAwayDirId, folderWithSysChildId } = await k.transaction(async tx => {
+      const normal = await tx.create({ parent_id: rootDirId, doc: { name: "normal-mc8", type: "atom" } }, rootId);
+      const sys = await tx.create({ parent_id: rootDirId, doc: { name: "sys-mc8", type: "atom", system: true } }, rootId);
+      const root = await tx.create({ parent_id: null, doc: { name: "custom-root-mc8", type: "atom" } }, rootId);
+      const rootList = await tx.create({ parent_id: rbacId, doc: { name: root.id, type: "atom.rbac" } }, rootId);
+      await administratorsIn(tx, rootList, { user: rootId, how: "session" });
 
       // Put-away A49 user directory inside a normal folder (recursive delete test!)
-      const holder1 = k.create({ parent_id: rootDirId, doc: { name: "holder-putaway", type: "atom" } }, rootId);
-      const tempUser = k.create({ parent_id: k.byUrn("users")!.id, doc: { name: "tempuser-mc8", type: "atom.user" } }, rootId);
-      welcome(k, tempUser, { user: rootId, how: "session" });
-      const tempDir = k.child(userdirsId, tempUser.id)!;
-      k.move(tempDir.id, holder1.id, rootId);
+      const holder1 = await tx.create({ parent_id: rootDirId, doc: { name: "holder-putaway", type: "atom" } }, rootId);
+      const tempUser = await tx.create({ parent_id: (await tx.byUrn("users"))!.id, doc: { name: "tempuser-mc8", type: "atom.user" } }, rootId);
+      await welcome(tx, tempUser, { user: rootId, how: "session" });
+      const tempDir = (await tx.child(userdirsId, tempUser.id))!;
+      await tx.move(tempDir.id, holder1.id, rootId);
 
       // Normal folder containing a system:true descendant (recursive delete test!)
-      const holder2 = k.create({ parent_id: rootDirId, doc: { name: "holder-sys", type: "atom" } }, rootId);
-      k.create({ parent_id: holder2.id, doc: { name: "nested-sys", type: "atom", system: true } }, rootId);
+      const holder2 = await tx.create({ parent_id: rootDirId, doc: { name: "holder-sys", type: "atom" } }, rootId);
+      await tx.create({ parent_id: holder2.id, doc: { name: "nested-sys", type: "atom", system: true } }, rootId);
 
       return {
         normalAtomId: normal.id,
@@ -1831,17 +1860,17 @@ export default class Engine {
     }
 
     // 4. Recursive atom_delete AND atom_move of folder containing put-away A49 user directory or system:true descendant -> permission.denied!
-    const destFolder = k.transaction(() => k.create({ parent_id: rootDirId, doc: { name: "move-dest-mc8", type: "atom" } }, rootId), rootId);
+    const destFolder = await k.transaction(tx => tx.create({ parent_id: rootDirId, doc: { name: "move-dest-mc8", type: "atom" } }, rootId), rootId);
     for (const holder of [folderWithPutAwayDirId, folderWithSysChildId]) {
       const mv = await callToolRpc(adminAllToken, sAdmin.sessionId, "atom_move", { id: holder, parent_id: destFolder.id });
       expect(mv.body.result.isError).toBe(true);
       expect(mv.body.result.structuredContent.error).toBe("permission.denied");
-      expect(k.get(holder)?.parent_id).toBe(rootDirId);
+      expect((await k.get(holder))?.parent_id).toBe(rootDirId);
 
       const del = await callToolRpc(adminAllToken, sAdmin.sessionId, "atom_delete", { id: holder });
       expect(del.body.result.isError).toBe(true);
       expect(del.body.result.structuredContent.error).toBe("permission.denied");
-      expect(k.get(holder)).not.toBeNull();
+      expect(await k.get(holder)).not.toBeNull();
     }
 
     // 5. Creating with doc.system: true or flipping doc.system in atom_update -> permission.denied!
@@ -1921,14 +1950,16 @@ export default class Engine {
     void hiddenFlowAddrId;
 
     // 2. flow_list respects scope.atoms on an atom-bound token!
-    const boundTok = atom.kernel.transaction(() =>
-      makeToken(atom.kernel, aliceId, {
-        label: "bound-flow",
-        permissions: ["atom.get", "address.open"],
-        atoms: [flowAddrId],
-        days: 1,
-      }).token,
-    );
+    const boundTok = (
+      await atom.kernel.transaction(tx =>
+        makeToken(tx, aliceId, {
+          label: "bound-flow",
+          permissions: ["atom.get", "address.open"],
+          atoms: [flowAddrId],
+          days: 1,
+        }),
+      )
+    ).token;
     const sBound = await initSession(atom, boundTok);
     const boundListed = await callToolRpc(boundTok, sBound.sessionId, "flow_list", {});
     expect((boundListed.body.result.structuredContent.untrusted_data.flows as Array<{ path: string }>).map(f => f.path)).toEqual(["/echo"]);

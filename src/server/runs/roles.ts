@@ -5,7 +5,7 @@
 // or when omitted on a full `PUT .../runs` replacement.
 
 import { AtomError, NAME_LIMIT, type Atom, type Id, type JsonObject } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelReader, KernelWriter } from "../../kernel/kernel";
 import type { Asker } from "../asker";
 import { RUN_ENTRY, RUN_ROLES, runsOf } from "./places";
 
@@ -91,12 +91,12 @@ export interface PrincipalBounds {
   unauthId: Id | null;
 }
 
-export function principalBounds(kernel: Kernel): PrincipalBounds {
+export async function principalBounds(kernel: KernelReader): Promise<PrincipalBounds> {
   return {
-    usersId: kernel.byUrn("users")?.id ?? null,
-    groupsId: kernel.byUrn("groups")?.id ?? null,
-    guestId: kernel.byUrn("user/guest")?.id ?? null,
-    unauthId: kernel.byUrn("group/unauthenticated")?.id ?? null,
+    usersId: (await kernel.byUrn("users"))?.id ?? null,
+    groupsId: (await kernel.byUrn("groups"))?.id ?? null,
+    guestId: (await kernel.byUrn("user/guest"))?.id ?? null,
+    unauthId: (await kernel.byUrn("group/unauthenticated"))?.id ?? null,
   };
 }
 
@@ -104,13 +104,13 @@ export function principalBounds(kernel: Kernel): PrincipalBounds {
  * AS3: resolves a single `group:<id|urn>` suffix to its canonical `atom.group` ID under
  * `groups` (P12), or `null` if none exists or it is `group/unauthenticated`.
  */
-export function resolveGroupSuffix(kernel: Kernel, suffix: string, bounds: PrincipalBounds): Id | null {
+export async function resolveGroupSuffix(kernel: KernelReader, suffix: string, bounds: PrincipalBounds): Promise<Id | null> {
   if (bounds.groupsId === null) return null;
-  const byId = kernel.get(suffix);
+  const byId = await kernel.get(suffix);
   const atom =
     byId !== null && byId.type === GROUP_TYPE && byId.parent_id === bounds.groupsId
       ? byId
-      : kernel.byUrn(suffix);
+      : await kernel.byUrn(suffix);
   if (atom === null || atom.type !== GROUP_TYPE || atom.parent_id !== bounds.groupsId) return null;
   if (bounds.unauthId !== null && atom.id === bounds.unauthId) return null;
   return atom.id;
@@ -120,9 +120,9 @@ export function resolveGroupSuffix(kernel: Kernel, suffix: string, bounds: Princ
  * AS3: resolves a single `user:<id>` suffix to an existing `atom.user` ID under `users`,
  * or `null` if none exists or it is `user/guest`.
  */
-export function resolveUserSuffix(kernel: Kernel, suffix: string, bounds: PrincipalBounds): Id | null {
+export async function resolveUserSuffix(kernel: KernelReader, suffix: string, bounds: PrincipalBounds): Promise<Id | null> {
   if (bounds.usersId === null) return null;
-  const atom = kernel.get(suffix);
+  const atom = await kernel.get(suffix);
   if (atom === null || atom.type !== USER_TYPE || atom.parent_id !== bounds.usersId) return null;
   if (bounds.guestId !== null && atom.id === bounds.guestId) return null;
   return atom.id;
@@ -133,11 +133,11 @@ export function resolveUserSuffix(kernel: Kernel, suffix: string, bounds: Princi
  * `direct: true` is set, resolves every principal under `users`/`groups` (never guest or
  * unauthenticated), canonicalizes `group:<urn>` to `group:<id>`, and rejects post-canonicalization duplicates.
  */
-export function resolveRolesInput(kernel: Kernel, input: RunRoles): RunRoles {
+export async function resolveRolesInput(kernel: KernelReader, input: RunRoles): Promise<RunRoles> {
   const hasAny = input.roles !== undefined || input.direct === true;
   if (!hasAny) return {};
-  if (runsOf(kernel) === null) throw new AtomError("store.failed", "the store has no runs");
-  const bounds = principalBounds(kernel);
+  if ((await runsOf(kernel)) === null) throw new AtomError("store.failed", "the store has no runs");
+  const bounds = await principalBounds(kernel);
   const out: RunRoles = { ...(input.direct === true ? { direct: true } : {}) };
   if (input.roles !== undefined) {
     const resolved: Record<string, string[]> = Object.create(null);
@@ -147,11 +147,11 @@ export function resolveRolesInput(kernel: Kernel, input: RunRoles): RunRoles {
       for (const target of targets) {
         let norm: string;
         if (target.startsWith("user:")) {
-          const id = resolveUserSuffix(kernel, target.slice(5), bounds);
+          const id = await resolveUserSuffix(kernel, target.slice(5), bounds);
           if (id === null) throw new AtomError("input.invalid", `roles.${role}: unknown or forbidden user`);
           norm = `user:${id}`;
         } else {
-          const id = resolveGroupSuffix(kernel, target.slice(6), bounds);
+          const id = await resolveGroupSuffix(kernel, target.slice(6), bounds);
           if (id === null) throw new AtomError("input.invalid", `roles.${role}: unknown or forbidden group`);
           norm = `group:${id}`;
         }
@@ -186,17 +186,17 @@ export function parseRunRolesAtom(atom: Atom | null): RunRoles | null {
 }
 
 /** AS3: reads the private `run.roles` atom for `(entry, version)` under `runs`. */
-export function readRunRoles(kernel: Kernel, entry: Id, version: string): RunRoles | null {
-  const runs = runsOf(kernel);
+export async function readRunRoles(kernel: KernelReader, entry: Id, version: string): Promise<RunRoles | null> {
+  const runs = await runsOf(kernel);
   if (runs === null) return null;
-  const folder = kernel.child(runs.id, entry);
+  const folder = await kernel.child(runs.id, entry);
   if (folder === null || folder.type !== RUN_ENTRY) return null;
-  return parseRunRolesAtom(kernel.child(folder.id, version));
+  return parseRunRolesAtom(await kernel.child(folder.id, version));
 }
 
 /** AS3: extracts only the role names and `direct` boolean for `caller.mjs` (never user/group IDs). */
-export function askConfigOf(kernel: Kernel, entry: Id, version: string): AskConfig {
-  const cfg = readRunRoles(kernel, entry, version);
+export async function askConfigOf(kernel: KernelReader, entry: Id, version: string): Promise<AskConfig> {
+  const cfg = await readRunRoles(kernel, entry, version);
   const roles = cfg?.roles ? Object.keys(cfg.roles).sort() : [];
   return { roles, direct: cfg?.direct === true };
 }
@@ -234,55 +234,55 @@ export function plainRoles(roles: Record<string, string[]>): Record<string, stri
  * transaction, creating `run.entry` when needed and pruning an empty `run.entry` when removed.
  * Returns `true` if the stored role configuration changed.
  */
-export function writeRunRoles(kernel: Kernel, asker: Asker, entry: Id, version: string, value: RunRoles | null): boolean {
+export async function writeRunRoles(kernel: KernelWriter, asker: Asker, entry: Id, version: string, value: RunRoles | null): Promise<boolean> {
   const hasAny = value !== null && (value.roles !== undefined || value.direct === true);
-  const runs = runsOf(kernel);
+  const runs = await runsOf(kernel);
   if (runs === null) {
     if (hasAny) throw new AtomError("store.failed", "the store has no runs");
     return false;
   }
-  const folder = kernel.child(runs.id, entry);
+  const folder = await kernel.child(runs.id, entry);
   const entryFolder = folder !== null && folder.type === RUN_ENTRY ? folder : null;
-  const existing = entryFolder === null ? null : kernel.child(entryFolder.id, version);
+  const existing = entryFolder === null ? null : await kernel.child(entryFolder.id, version);
   const before = parseRunRolesAtom(existing);
 
   if (!hasAny) {
     if (existing === null) return false;
-    kernel.remove(existing.id, asker.user);
+    await kernel.remove(existing.id, asker.user);
     // Prune empty `run.entry` folder when its last `run.roles` atom is removed.
-    if (entryFolder !== null && kernel.namesOfChildren(entryFolder.id, 1).length === 0) {
-      kernel.remove(entryFolder.id, asker.user);
+    if (entryFolder !== null && (await kernel.namesOfChildren(entryFolder.id, 1)).length === 0) {
+      await kernel.remove(entryFolder.id, asker.user);
     }
     return true;
   }
 
   if (sameRunRoles(before, value)) return false;
-  const targetFolder = entryFolder ?? kernel.create({ parent_id: runs.id, doc: { name: entry, type: RUN_ENTRY } }, asker.user);
+  const targetFolder = entryFolder ?? (await kernel.create({ parent_id: runs.id, doc: { name: entry, type: RUN_ENTRY } }, asker.user));
   const doc: JsonObject = {
     name: version,
     type: RUN_ROLES,
     ...(value.roles !== undefined ? { roles: plainRoles(value.roles) } : {}),
     ...(value.direct === true ? { direct: true } : {}),
   };
-  if (existing === null) kernel.create({ parent_id: targetFolder.id, doc }, asker.user);
-  else kernel.update(existing.id, { doc }, asker.user);
+  if (existing === null) await kernel.create({ parent_id: targetFolder.id, doc }, asker.user);
+  else await kernel.update(existing.id, { doc }, asker.user);
   return true;
 }
 
 /** Optional per-request cache for dynamic principal matching in `GET /me/asks` and `watch`. */
 export interface MatchCache {
   bounds?: PrincipalBounds;
-  isMember(groupId: Id): boolean;
+  isMember(groupId: Id): boolean | Promise<boolean>;
   /** Reads and caches `readRunRoles(entry, version)`. */
-  rolesOf?(entry: Id, version: string): RunRoles | null;
+  rolesOf?(entry: Id, version: string): RunRoles | null | Promise<RunRoles | null>;
 }
 
 /**
  * AS3, AS5, AS7: checks whether `user` dynamically matches one principal target (`user:<id>` or
  * `group:<id|urn>`), always refusing `user/guest` and `group/unauthenticated` as defense-in-depth.
  */
-export function targetMatches(kernel: Kernel, user: Id, target: string, cache?: MatchCache): boolean {
-  const bounds = cache?.bounds ?? principalBounds(kernel);
+export async function targetMatches(kernel: KernelReader, user: Id, target: string, cache?: MatchCache): Promise<boolean> {
+  const bounds = cache?.bounds ?? (await principalBounds(kernel));
   if (bounds.guestId !== null && user === bounds.guestId) return false;
   if (target.startsWith("user:")) {
     const id = target.slice(5);
@@ -291,9 +291,9 @@ export function targetMatches(kernel: Kernel, user: Id, target: string, cache?: 
   }
   if (target.startsWith("group:")) {
     const suffix = target.slice(6);
-    const groupId = resolveGroupSuffix(kernel, suffix, bounds);
+    const groupId = await resolveGroupSuffix(kernel, suffix, bounds);
     if (groupId === null) return false;
-    return cache ? cache.isMember(groupId) : kernel.isMember(user, groupId);
+    return cache ? await cache.isMember(groupId) : await kernel.isMember(user, groupId);
   }
   return false;
 }
@@ -302,16 +302,16 @@ export function targetMatches(kernel: Kernel, user: Id, target: string, cache?: 
  * AS3, AS5, AS7: checks whether `user` dynamically matches any target in `of` (role names
  * resolved against current `run.roles`, literal `user:`/`group:` targets requiring `direct: true`).
  */
-export function mayAnswerTargets(kernel: Kernel, user: Id, entry: Id, version: string, of: readonly string[], cache?: MatchCache): boolean {
-  const cfg = cache?.rolesOf ? cache.rolesOf(entry, version) : readRunRoles(kernel, entry, version);
+export async function mayAnswerTargets(kernel: KernelReader, user: Id, entry: Id, version: string, of: readonly string[], cache?: MatchCache): Promise<boolean> {
+  const cfg = cache?.rolesOf ? await cache.rolesOf(entry, version) : await readRunRoles(kernel, entry, version);
   if (cfg === null) return false;
   for (const item of of) {
     if (item.startsWith("user:") || item.startsWith("group:")) {
       if (cfg.direct !== true) continue;
-      if (targetMatches(kernel, user, item, cache)) return true;
+      if (await targetMatches(kernel, user, item, cache)) return true;
     } else if (cfg.roles !== undefined && Object.hasOwn(cfg.roles, item)) {
       for (const principal of cfg.roles[item]!) {
-        if (targetMatches(kernel, user, principal, cache)) return true;
+        if (await targetMatches(kernel, user, principal, cache)) return true;
       }
     }
   }

@@ -1,12 +1,17 @@
 // The kernel: atoms, the hierarchy, permissions and the record of what changed, on a store
 // in the same process.
 //
-// Its operations are synchronous. An operation that writes is one transaction, and an
-// operation that asks more than one thing of the store reads all of it from one state, so
-// nothing comes between what it checks and what it does, also when another Atom has the
+// CL1: its operations are asynchronous and share one contract (`KernelReader`, `ReadTx`,
+// `KernelWriter`, `WriteTx`, `Kernel`) across stores. On SQLite, internal statement helpers
+// stay synchronous while `reading(async tx => ...)` and `transaction(async tx => ..., by?)`
+// manage explicit SQLite transactions and savepoints under an in-process mutex so nothing
+// comes between what an operation checks and what it does, also when another Atom has the
 // same store open (ST1). `asModel` gives the kernel the shape the contract is written against.
 
 import type { Database, Statement } from "bun:sqlite";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   AtomError,
   CHANGES_KEPT,
@@ -110,6 +115,111 @@ export interface Place {
   name: string;
   type: string;
   system: number;
+}
+
+/** CL6: header metadata of a store snapshot for `ST8` streaming export. */
+export interface ExportMeta {
+  format: number;
+  seed_revision: number | null;
+  unindexed: string[];
+}
+
+/** CL6: one atom row as streamed by `ST8` export and accepted by `ST8` import. */
+export type ExportRow = Row;
+
+/** CL6, CL7: options for `Kernel.importSnapshot`, loading a verified stream atomically into an empty store. */
+export interface ImportOptions {
+  seed_revision: number | null;
+  unindexed: readonly string[];
+  rows: Iterable<ExportRow> | AsyncIterable<ExportRow>;
+  /** Optional hook invoked inside the import transaction before search indexes are rebuilt (e.g. CL7 `registry.archive` rows). */
+  onBeforeCommit?: (bulkInsert: (row: ExportRow) => void) => void | Promise<void>;
+}
+
+/** CL1: read-only kernel operations shared by `ReadTx`, `WriteTx`, and `Kernel`. */
+export interface KernelReader {
+  get(id: Id): Promise<Atom | null>;
+  child(parent_id: Id | null, name: string): Promise<Atom | null>;
+  children(parent_id: Id | null, page?: PageRequest): Promise<Page>;
+  subtree(id: Id, page?: PageRequest): Promise<Page>;
+  byUrn(urn: string): Promise<Atom | null>;
+  can(user_id: Id, permission: string, atom_id: Id): Promise<boolean>;
+  canBudgeted(
+    user_id: Id,
+    permission: string,
+    atom_id: Id,
+    asking: { left: number },
+    cache?: Map<string, boolean>,
+  ): Promise<boolean | null>;
+  governing(atom_id: Id): Promise<Id | null>;
+  listedBelow(atom_id: Id, limit: number): Promise<Id[]>;
+  ofTypeAtLeast(type: string, n: number): Promise<boolean>;
+  childrenOfTypeAtLeast(parent_id: Id | null, type: string, n: number): Promise<boolean>;
+  typesOfChildren(parent_id: Id | null, limit: number): Promise<string[]>;
+  namesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<string[]>;
+  childrenAs(user_id: Id, permission: string, parent_id: Id | null, page?: PageRequest, also?: string): Promise<PageAs>;
+  subtreeAs(user_id: Id, permission: string, id: Id, page?: PageRequest, also?: string, closing?: Id[]): Promise<PageAs>;
+  findAs(
+    user_id: Id,
+    permission: string,
+    sought: string,
+    limit?: number,
+    also?: (place: Place) => boolean | Promise<boolean>,
+    from?: Id,
+    within?: SearchIn,
+  ): Promise<Found>;
+  place(id: Id): Promise<Place | null>;
+  placeByUrn(urn: string): Promise<Place | null>;
+  childPlace(parent_id: Id | null, name: string): Promise<Place | null>;
+  placesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<Place[]>;
+  isMember(user_id: Id, group_id: Id): Promise<boolean>;
+  keyFingerprint(): Promise<string | null>;
+  seedRevision(): Promise<number | null>;
+  searchPathsOf(typeName: string): Promise<SearchPath[]>;
+  reading<T>(work: (tx: ReadTx) => T | Promise<T>): Promise<T>;
+}
+
+/** CL1: a read-only transaction handle; supports `changes()` and refuses writes (ST18). */
+export interface ReadTx extends KernelReader {
+  changes(after?: number, limit?: number): Promise<Changes>;
+}
+
+/** CL1: read/write kernel operations shared by `WriteTx` and `Kernel`; refuses `changes()` inside a transaction (C7). */
+export interface KernelWriter extends KernelReader {
+  create(atom: NewAtom, by?: Id): Promise<Atom>;
+  update(id: Id, change: AtomChange, by?: Id): Promise<Atom>;
+  move(id: Id, parent_id: Id | null, by?: Id): Promise<Atom>;
+  remove(id: Id, by?: Id): Promise<number>;
+  setKeyFingerprint(fingerprint: string): Promise<void>;
+  setSeedRevision(revision: number): Promise<void>;
+  transaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Id): Promise<T>;
+  tryTransaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Id): Promise<T>;
+}
+
+/** CL1: a write transaction handle; omits `close()` and `changes()`. */
+export interface WriteTx extends KernelWriter {}
+
+/** Per-outermost-write-transaction mutable state, snapshotted in O(1) across nested savepoints. */
+interface WriteState {
+  by: string | null;
+  committedPaths: string[];
+  typesTouched: boolean;
+  /** SC12: append-only log of atom ids whose `name_text` row needs syncing at commit (O(1) savepoint rollback). */
+  textOps: Id[];
+  /** SR5, SR7: append-only log of atom ids whose `atom_text` row needs syncing in last-written order (O(1) savepoint rollback). */
+  bodyOps: Id[];
+}
+
+/** Transaction/reading handle context carried through `AsyncLocalStorage` (CL1, ST18, C7). */
+interface TxContext {
+  readonly owner: Kernel;
+  readonly parent: TxContext | null;
+  readonly kind: "read" | "write";
+  readonly inWrite: boolean;
+  readonly writeState: WriteState | null;
+  active: boolean;
+  subLocked: boolean;
+  subWaiters: Array<() => void>;
 }
 
 /** What the roots are children of, where the store needs a value. Also what every name comes after. */
@@ -292,34 +402,100 @@ export const STATEMENTS = {
   // SC12: the names of an atom and of what is below it, to put them into the index.
   subtreeNames: `select id, path, name, urn from atom where ${inSubtree(1)}`,
   setNameIndex: "insert into store (name, value) values ('name_index', ?1) on conflict (name) do update set value = excluded.value",
+  // CL6 (ST8): keyset-paginated export in strict parent-before-child UTF-8 path order, and empty-store checks.
+  exportBatch:
+    "select id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by from atom where path > ?1 order by path limit ?2",
+  anyAtom: "select 1 as one from atom indexed by atom_ix_path where path > '' limit 1",
+  anyChange: "select 1 as one from change where number > 0 limit 1",
 } as const;
 
-export class Kernel {
+interface FileWriteWaiter {
+  resolve: () => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+interface FileWriteLock {
+  locked: boolean;
+  readonly waiters: FileWriteWaiter[];
+  refs: number;
+}
+
+/**
+ * In-process async write locks keyed by canonical SQLite file path.
+ * Prevents two `Kernel` instances in the same JS process from deadlocking when one holds
+ * `BEGIN IMMEDIATE` across an `await` and the other calls synchronous `BEGIN IMMEDIATE`
+ * (which would otherwise block the single JS event loop inside SQLite's C `busy_timeout`).
+ */
+const FILE_WRITE_LOCKS = new Map<string, FileWriteLock>();
+
+function canonicalFileKey(file: string): string | null {
+  if (file === ":memory:") return null;
+  try {
+    return realpathSync(file);
+  } catch {
+    return resolve(file);
+  }
+}
+
+function retainFileWriteLock(key: string | null): FileWriteLock | null {
+  if (key === null) return null;
+  let lock = FILE_WRITE_LOCKS.get(key);
+  if (lock === undefined) {
+    lock = { locked: false, waiters: [], refs: 0 };
+    FILE_WRITE_LOCKS.set(key, lock);
+  }
+  lock.refs++;
+  return lock;
+}
+
+function releaseFileWriteLockRef(key: string | null, lock: FileWriteLock | null): void {
+  if (key === null || lock === null) return;
+  lock.refs--;
+  if (lock.refs <= 0 && !lock.locked && lock.waiters.length === 0) {
+    FILE_WRITE_LOCKS.delete(key);
+  }
+}
+
+export class Kernel implements ReadTx, WriteTx {
   /** Where the copy of the store went, when opening it meant an upgrade. */
   readonly copy: string | null;
   readonly #db: Database;
   readonly #format: number;
   readonly #marks: Marks;
-  readonly #inOne: ReturnType<Database["transaction"]>;
+  readonly #als = new AsyncLocalStorage<TxContext>();
+  readonly #fileKey: string | null;
+  readonly #fileWriteLock: FileWriteLock | null;
+  readonly #waitMs: number;
   #closed = false;
-  /** How deep in `reading` the kernel is: a write there is refused. */
-  #readings = 0;
-  /** How deep in operations that write, and in transactions, the kernel is: `changes` there is refused. C7. */
-  #writings = 0;
-  /** C3: the user the transaction that is on its way was said to be by, for the operations in it that say none. */
-  #by: string | null = null;
+  #closing = false;
+  #closePromise: Promise<void> | null = null;
+  /** In-process async mutex serializing SQLite transactions on this connection. */
+  #locked = false;
+  readonly #waiters: Array<() => void> = [];
+  /** ST13: number of active outermost transactions/readings. */
+  #activeTx = 0;
+  /** Monotonic sequence for nested SQLite savepoint names. */
+  #spSeq = 0;
   /** C6: how many changes the record keeps. */
   readonly #remembers: number;
   /** LV9: listeners notified after an outermost write transaction that recorded a change commits. */
   readonly #onCommit = new Set<(paths: readonly string[]) => void>();
-  /** Paths touched by `#changed` in the current outermost write transaction (saved/restored across nested savepoints). */
-  #committedPaths: string[] = [];
   /** SR5: listeners notified after an outermost write transaction that touched a type commits. */
   readonly #onTypeChange = new Set<() => void>();
-  /** SR5: whether the current outermost write transaction touched a type atom (saved/restored across savepoints). */
-  #typesTouched = false;
   /** SR5: in-memory cursor for chunked sweeping of a type whose search paths changed. */
   #sweepCursor: { type: string; fingerprint: string; updated_at: string; id: string } | null = null;
+
+  readonly #beginDeferred: Statement<unknown, []>;
+  readonly #beginImmediate: Statement<unknown, []>;
+  readonly #commit: Statement<unknown, []>;
+  readonly #rollback: Statement<unknown, []>;
+  readonly #opSavepoint: Statement<unknown, []>;
+  readonly #opRelease: Statement<unknown, []>;
+  readonly #opRollback: Statement<unknown, []>;
+  readonly #exportBatch: Statement<Row, [string, number]>;
+  readonly #anyAtom: Statement<{ one: number }, []>;
+  readonly #anyChange: Statement<{ one: number }, []>;
 
   readonly #formatNow: Statement<{ user_version: number }, []>;
   readonly #get: Statement<Row, [string]>;
@@ -394,23 +570,39 @@ export class Kernel {
   readonly #textedBelow: Statement<{ id: string }, [string, string, string]>;
   readonly #nameOf: Statement<{ id: string; path: string; name: string; urn: string | null }, [string]>;
   readonly #seen: Statement<Place & { updated_at: string }, [string]>;
-  /** SC12: the atoms whose row in `name_text` is to be written anew when the outermost transaction ends. */
-  readonly #texts = new Set<Id>();
-  /** SR5: the atoms whose row in `atom_text` is to be written anew when the outermost transaction ends. */
-  readonly #bodyTexts = new Set<Id>();
   /** SC12: the list of folders kept out of the index of names as the store has it, and the text it was read from. */
   #listRead: { text: string | null; list: readonly string[] } = { text: null, list: [] };
   readonly #subtreeNames: Statement<{ id: string; path: string; name: string; urn: string | null }, [string, string, string]>;
   /** SC12: the urns of the folders whose atoms are not in the index of names, as the store keeps them. */
   #unindexed: readonly string[] = [];
 
-  constructor(db: Database, format: number, copy: string | null = null, kept: number = CHANGES_KEPT, unindexed?: readonly string[]) {
+  constructor(
+    db: Database,
+    format: number,
+    copy: string | null = null,
+    kept: number = CHANGES_KEPT,
+    unindexed?: readonly string[],
+    file = ":memory:",
+    waitMs = 5000,
+  ) {
     if (!Number.isInteger(kept) || kept < 1) throw new AtomError("input.invalid", "kept: a whole number, 1 or more");
     this.#db = db;
     this.#format = format;
     this.#remembers = kept;
     this.copy = copy;
-    this.#inOne = db.transaction((work: () => unknown) => work());
+    this.#fileKey = canonicalFileKey(file);
+    this.#waitMs = waitMs === Infinity ? Infinity : Math.min(Math.trunc(waitMs), 2 ** 31 - 1);
+
+    this.#beginDeferred = db.prepare("BEGIN DEFERRED");
+    this.#beginImmediate = db.prepare("BEGIN IMMEDIATE");
+    this.#commit = db.prepare("COMMIT");
+    this.#rollback = db.prepare("ROLLBACK");
+    this.#opSavepoint = db.prepare("SAVEPOINT _op");
+    this.#opRelease = db.prepare("RELEASE SAVEPOINT _op");
+    this.#opRollback = db.prepare("ROLLBACK TO SAVEPOINT _op");
+    this.#exportBatch = db.prepare(STATEMENTS.exportBatch);
+    this.#anyAtom = db.prepare(STATEMENTS.anyAtom);
+    this.#anyChange = db.prepare(STATEMENTS.anyChange);
 
     this.#formatNow = db.prepare(STATEMENTS.format);
     this.#get = db.prepare(STATEMENTS.get);
@@ -491,13 +683,14 @@ export class Kernel {
     if (!key) throw new AtomError("store.failed", "the store has no key for its marks");
     this.#marks = new Marks(key.value);
     this.#settleNames(unindexed);
+    this.#fileWriteLock = retainFileWriteLock(this.#fileKey);
   }
 
   /** Opens the store in `file`, or a store in memory when no file is given. */
-  static open(file = ":memory:", options?: StoreOptions): Kernel {
+  static async open(file = ":memory:", options?: StoreOptions): Promise<Kernel> {
     const { db, format, copy } = openStore(file, options);
     try {
-      return new Kernel(db, format, copy, options?.plan?.kept, options?.unindexed);
+      return new Kernel(db, format, copy, options?.plan?.kept, options?.unindexed, file, options?.wait ?? 5000);
     } catch (error) {
       db.close(true);
       throw unopened(error, file);
@@ -511,44 +704,17 @@ export class Kernel {
    * transaction inside it too, unless it says another. An operation in it cannot say that
    * it is by nobody: what is to be by nobody is written outside it.
    */
-  transaction<T>(work: () => T, by?: Id): T {
-    return this.#runTransaction(work, by, false);
+  transaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Id): Promise<T> {
+    return this.#runTransaction(work, by, false, undefined);
   }
 
   /**
    * VT7: a best-effort transaction that fails immediately with `store.busy` when another
-   * connection holds the write lock (`PRAGMA busy_timeout = 0`), rather than delaying the caller.
+   * connection or in-process transaction holds the write lock (`PRAGMA busy_timeout = 0`),
+   * rather than delaying the caller.
    */
-  tryTransaction<T>(work: () => T, by?: Id): T {
-    return this.#runTransaction(work, by, true);
-  }
-
-  #runTransaction<T>(work: () => T, by: Id | undefined, tryNow: boolean): T {
-    // What the work itself throws is the caller's, and leaves as it came. The failures
-    // of the operations inside it have their names already.
-    let theirs: { error: unknown } | null = null;
-    try {
-      return this.#writing(() => {
-        const said = textOrNothing(by, "by");
-        const before = this.#by;
-        if (said !== null) this.#by = said;
-        try {
-          return work();
-        } catch (error) {
-          if (!(error instanceof AtomError)) theirs = { error };
-          throw error;
-        } finally {
-          this.#by = before;
-        }
-      }, tryNow);
-    } catch (error) {
-      // What comes out here is their error, as it came or with a name put on it on the
-      // way; or, when undoing the transaction failed too, the failure of the store, which
-      // is the one to show.
-      const own = theirs as { error: unknown } | null;
-      if (own !== null && (error === own.error || (error instanceof AtomError && error.cause === own.error))) throw own.error;
-      throw error;
-    }
+  tryTransaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Id): Promise<T> {
+    return this.#runTransaction(work, by, true, undefined);
   }
 
   /**
@@ -557,271 +723,47 @@ export class Kernel {
    * is part of it. For reads only: a write inside it is refused with `input.invalid`, as
    * it could neither wait for another Atom (ST11) nor see what was written since it began.
    */
-  reading<T>(work: () => T): T {
-    return this.#reading(() => {
-      this.#readings++;
-      try {
-        return work();
-      } finally {
-        this.#readings--;
-      }
-    });
+  reading<T>(work: (tx: ReadTx) => T | Promise<T>): Promise<T> {
+    return this.#runReading(work, undefined);
   }
 
-  create(atom: NewAtom, by?: Id): Atom {
-    return this.#writing(() => {
-      if (typeof atom !== "object" || atom === null) throw new AtomError("input.invalid", "an atom to create: an object");
-      const parent_id = textOrNull(atom.parent_id, "parent_id");
-      const said = readDoc(atom.doc);
-      const config = readConfig(atom.config);
-      const urn = readUrn(atom.urn);
-      const maker = textOrNothing(by, "by") ?? this.#by;
-
-      let parent: Place | null = null;
-      if (parent_id !== null) {
-        parent = this.#place.get(parent_id);
-        if (!parent) throw new AtomError("atom.parent_not_found", parent_id);
-        if (levelOf(parent.path) >= DEPTH_LIMIT) throw new AtomError("atom.too_deep", `at most ${DEPTH_LIMIT} levels`);
-      }
-      if (this.#child.get(parent_id ?? ROOTS, said.name)) throw new AtomError("atom.name_taken", said.name);
-      if (urn !== null && this.#placeByUrn.get(urn)) throw new AtomError("atom.urn_taken", urn);
-      small(said);
-      this.#placed(parent, said.type);
-      this.#room(parent, said.type);
-
-      const id = newId();
-      const now = new Date().toISOString();
-      const row: Row = {
-        id,
-        parent_id,
-        path: pathUnder(parent?.path ?? null, id),
-        name: said.name,
-        type: said.type,
-        system: said.system ? 1 : 0,
-        doc: said.json,
-        config,
-        urn,
-        revision: 1,
-        created_at: now,
-        updated_at: now,
-        created_by: maker,
-        updated_by: maker,
-      };
-      this.#insert.run(row);
-      if (this.#indexed(row.path, urn)) this.#index(id, row.name);
-      if (this.#touchesTypes(parent_id, row.type, urn)) this.#typesTouched = true;
-      this.#changed("created", row, maker);
-      return toAtom(row);
-    });
+  create(atom: NewAtom, by?: Id): Promise<Atom> {
+    return this.#writeOp(undefined, ws => this.#createSync(ws, atom, by));
   }
 
-  get(id: Id): Atom | null {
-    return this.#reading(() => {
-      const row = this.#get.get(text(id, "id"));
-      return row ? toAtom(row) : null;
-    });
+  get(id: Id): Promise<Atom | null> {
+    return this.#readOp(undefined, () => this.#getSync(id));
   }
 
-  child(parent_id: Id | null, name: string): Atom | null {
-    return this.#reading(() => {
-      const row = this.#child.get(textOrNull(parent_id, "parent_id") ?? ROOTS, text(name, "name"));
-      return row ? toAtom(row) : null;
-    });
+  child(parent_id: Id | null, name: string): Promise<Atom | null> {
+    return this.#readOp(undefined, () => this.#childSync(parent_id, name));
   }
 
   /** H14, H15. A page of the children of `parent_id`, in the order of their names. */
-  children(parent_id: Id | null, page?: PageRequest): Page {
-    return this.#reading(() => {
-      const parent = textOrNull(parent_id, "parent_id") ?? ROOTS;
-      const list = listOf("children", parent);
-      const { after, limit } = asked(page);
-      const from = after === null ? ROOTS : this.#marks.open(list, after);
-      return this.#page(this.#children.iterate(parent, from, limit + 1), limit, row => this.#marks.seal(list, row.name));
-    });
+  children(parent_id: Id | null, page?: PageRequest): Promise<Page> {
+    return this.#readOp(undefined, () => this.#childrenSync(parent_id, page));
   }
 
   /** H16. A page of the atom and everything below it: each atom after the one it is in. */
-  subtree(id: Id, page?: PageRequest): Page {
-    return this.#reading(() => {
-      const top = this.#get.get(text(id, "id"));
-      const { after, limit } = asked(page);
-      if (!top) {
-        if (after !== null) throw new AtomError("page.invalid", "after: not a mark that Atom gave for this list");
-        return { atoms: [], next: null };
-      }
-      // H18: a mark is for the subtree where it lay when the mark was given. After a move
-      // the paths are others, and the mark is good for nothing.
-      const list = listOf("subtree", top.path);
-      const { lower, upper } = below(top.path);
-      const from = after === null ? null : this.#marks.open(list, after);
-
-      const rows = (function* (range: Statement<Row, [string, string, number]>) {
-        // The atom itself opens the list; what is below it is the range that follows.
-        if (from === null) yield top;
-        yield* range.iterate(from === null || from < lower ? lower : from, upper, limit + 1);
-      })(this.#range);
-      return this.#page(rows, limit, row => this.#marks.seal(list, row.path));
-    });
+  subtree(id: Id, page?: PageRequest): Promise<Page> {
+    return this.#readOp(undefined, () => this.#subtreeSync(id, page));
   }
 
   /** R8, R11. */
-  byUrn(urn: string): Atom | null {
-    return this.#reading(() => {
-      const row = this.#byUrn.get(text(urn, "urn"));
-      return row ? toAtom(row) : null;
-    });
+  byUrn(urn: string): Promise<Atom | null> {
+    return this.#readOp(undefined, () => this.#byUrnSync(urn));
   }
 
-  update(id: Id, change: AtomChange, by?: Id): Atom {
-    return this.#writing(() => {
-      if (typeof change !== "object" || change === null) throw new AtomError("input.invalid", "a change: an object");
-      // Each part of the change is looked at once.
-      const given: { doc?: unknown; config?: unknown; urn?: unknown; expecting?: unknown } = change;
-      const { doc, config: newConfig, urn: newUrn } = given;
-      const expecting = readExpecting(given.expecting);
-      const maker = textOrNothing(by, "by") ?? this.#by;
-      const row = this.#existing(text(id, "id"));
-      if (expecting !== null && expecting !== row.revision) throw new AtomError("atom.changed", id);
-
-      const said = doc === undefined ? null : readDoc(doc);
-      if (said) small(said);
-      if (said && said.name !== row.name && this.#child.get(row.parent_id ?? ROOTS, said.name)) {
-        throw new AtomError("atom.name_taken", said.name);
-      }
-      const config = newConfig === undefined ? row.config : readConfig(newConfig);
-      const urn = newUrn === undefined ? row.urn : readUrn(newUrn);
-      if (urn !== null && urn !== row.urn && this.#placeByUrn.get(urn)) throw new AtomError("atom.urn_taken", urn);
-      // P16: nothing becomes a grant list or a grant by a change, nor stops being one; a grant
-      // list keeps its name, which is the id of the atom it governs.
-      if (said && said.type !== row.type && (FIXED.has(row.type) || FIXED.has(said.type))) throw fixed("is made as what it is, and stays it");
-      if (said && row.type === GRANT_LIST && said.name !== row.name) throw fixed("a grant list keeps its name");
-      if (row.urn !== null && this.#kept().some(place => place.id === row.id)) {
-        if (urn !== row.urn || (said && (said.name !== row.name || said.type !== row.type || (said.system ? 1 : 0) !== row.system))) {
-          throw kept(row.urn, "keeps its urn, its name, its type and its system mark");
-        }
-      }
-
-      // SC12, SR12: read the store's live secret-folder list (`#listed()`), and unindex the
-      // subtree *before* `#write.run` overwrites `name` so simultaneous rename + secret-URN toggle
-      // drops the old `row.name` keys without leaving orphans in `name_key` or `name_del`.
-      const listed = this.#listed();
-      const listedNow = urn !== null && listed.includes(urn);
-      const listedBefore = row.urn !== null && listed.includes(row.urn);
-      const wasIndexed = this.#indexed(row.path, row.urn);
-      const updated: Row = {
-        ...row,
-        name: said ? said.name : row.name,
-        type: said ? said.type : row.type,
-        system: said ? (said.system ? 1 : 0) : row.system,
-        doc: said ? said.json : row.doc,
-        config,
-        urn,
-        revision: row.revision + 1,
-        updated_at: later(row.updated_at),
-        updated_by: maker ?? row.updated_by,
-      };
-      const renamed = updated.name !== row.name;
-      if (listedNow !== listedBefore) {
-        const { lower: under, upper: over } = below(row.path);
-        this.#unindexBelow(row.path, under, over);
-        this.#write.run(updated.name, updated.type, updated.system, updated.doc, config, urn, updated.revision, updated.updated_at, updated.updated_by, id);
-        for (const atom of this.#subtreeNames.iterate(row.path, under, over)) if (this.#indexed(atom.path, atom.urn)) this.#index(atom.id, atom.name);
-      } else {
-        this.#write.run(updated.name, updated.type, updated.system, updated.doc, config, urn, updated.revision, updated.updated_at, updated.updated_by, id);
-        const isIndexed = this.#indexed(row.path, urn);
-        if (wasIndexed && (!isIndexed || renamed)) this.#unindexName(id, row.name);
-        if (isIndexed && (!wasIndexed || renamed)) this.#indexName(id, updated.name);
-        // SR5: every revision-bumping write on an indexed (or formerly indexed) atom keeps `atom_text`
-        // current so a concurrent sweep batch that skips this atom by `revision` never leaves stale text.
-        if (wasIndexed || isIndexed) this.#touchBodyText(id);
-      }
-      if (this.#touchesTypes(row.parent_id, row.type, row.urn) || this.#touchesTypes(row.parent_id, updated.type, urn)) this.#typesTouched = true;
-      // C2: what it was, where its name or its type is another now.
-      const was = updated.name !== row.name || updated.type !== row.type ? { name: row.name, type: row.type } : undefined;
-      this.#changed("updated", updated, maker, { was });
-      return toAtom(updated);
-    });
+  update(id: Id, change: AtomChange, by?: Id): Promise<Atom> {
+    return this.#writeOp(undefined, ws => this.#updateSync(ws, id, change, by));
   }
 
-  move(id: Id, parent_id: Id | null, by?: Id): Atom {
-    return this.#writing(() => {
-      const to = textOrNull(parent_id, "parent_id");
-      const maker = textOrNothing(by, "by") ?? this.#by;
-      const row = this.#existing(text(id, "id"));
-      const { lower, upper } = below(row.path);
-
-      let parent: Place | null = null;
-      if (to !== null) {
-        parent = this.#place.get(to);
-        if (!parent) throw new AtomError("atom.parent_not_found", to);
-        if (isAtOrUnder(parent.path, row.path)) throw new AtomError("atom.cycle", `${id} under ${to}`);
-      }
-      // H17: the deepest atom of what is moved, where it would come to lie.
-      const levels = (this.#deepest.get(row.path, lower, upper)!.n ?? 0) + 1 - levelOf(row.path);
-      const level = (parent === null ? 0 : levelOf(parent.path)) + 1;
-      if (level + levels > DEPTH_LIMIT) throw new AtomError("atom.too_deep", `at most ${DEPTH_LIMIT} levels`);
-
-      const sibling = this.#child.get(to ?? ROOTS, row.name);
-      if (sibling && sibling.id !== id) throw new AtomError("atom.name_taken", row.name);
-      // P16: a grant list stays under the folder of the lists, and a grant in its list.
-      if (FIXED.has(row.type) && to !== row.parent_id) throw fixed("is not moved");
-      if (to !== row.parent_id) {
-        // P17: neither they nor what they lie in.
-        const held = this.#kept().find(place => isAtOrUnder(place.path, row.path));
-        if (held) throw kept(held.urn, "is not moved, nor what it lies in");
-      }
-
-      const path = pathUnder(parent?.path ?? null, id);
-      // SC12: a move writes nothing to the index of names, and so takes nothing into or out of a folder kept out of it.
-      if (this.#indexed(row.path, row.urn) !== this.#indexed(path, row.urn)) {
-        throw new AtomError("input.invalid", "nothing is moved into or out of a folder kept out of the index of names");
-      }
-      this.#repath.run(path, row.path.length + 1, row.path, lower, upper);
-      const revision = row.revision + 1;
-      const updated_at = later(row.updated_at);
-      const updated_by = maker ?? row.updated_by;
-      this.#reparent.run(to, revision, updated_at, updated_by, id);
-      // SR5: `move` increments `revision` on the moved atom; if a sweep skips it by revision, keep `atom_text` current.
-      if (this.#indexed(path, row.urn) && (this.#atomTextRowOf.get(id) !== null || this.#searchPathsOf(row.type).length > 0)) {
-        this.#touchBodyText(id);
-      }
-      if (this.#touchesTypes(row.parent_id, row.type, row.urn) || this.#touchesTypes(to, row.type, row.urn)) this.#typesTouched = true;
-      const moved: Row = { ...row, parent_id: to, path, revision, updated_at, updated_by };
-      this.#changed("moved", moved, maker, { from: { parent_id: row.parent_id, path: row.path } });
-      return toAtom(moved);
-    });
+  move(id: Id, parent_id: Id | null, by?: Id): Promise<Atom> {
+    return this.#writeOp(undefined, ws => this.#moveSync(ws, id, parent_id, by));
   }
 
-  remove(id: Id, by?: Id): number {
-    return this.#writing(() => {
-      const maker = textOrNothing(by, "by") ?? this.#by;
-      const row = this.#existing(text(id, "id"));
-      const { lower, upper } = below(row.path);
-      // P17: what a permission is read from does not go, nor anything it lies in.
-      const held = this.#kept().find(place => isAtOrUnder(place.path, row.path));
-      if (held) throw kept(held.urn, "is not removed, nor what it lies in");
-      const removed = this.#count.get(row.path, lower, upper)!.n;
-
-      // P9: the grant lists of what goes, go too.
-      const lists = this.#placeByUrn.get("rbac");
-      if (lists && !isAtOrUnder(lists.path, row.path)) {
-        for (const list of this.#listsOf.all(lists.id, row.path, lower, upper)) {
-          const range = below(list.path);
-          this.#unindexBelow(list.path, range.lower, range.upper);
-          this.#delete.run(list.path, range.lower, range.upper);
-        }
-      }
-
-      const typesFolder = this.#placeByUrn.get("types");
-      if (this.#touchesTypes(row.parent_id, row.type, row.urn) || (typesFolder !== null && isAtOrUnder(typesFolder.path, row.path))) {
-        this.#typesTouched = true;
-      }
-      this.#unindexBelow(row.path, lower, upper);
-      this.#delete.run(row.path, lower, upper);
-      // C2, C4: one change for all that went. Its time is the clock's, and after the atom's last, as any change's is (R10).
-      this.#changed("removed", { ...row, updated_at: later(row.updated_at) }, maker, { atoms: removed });
-      return removed;
-    });
+  remove(id: Id, by?: Id): Promise<number> {
+    return this.#writeOp(undefined, ws => this.#removeSync(ws, id, by));
   }
 
   /**
@@ -829,32 +771,13 @@ export class Kernel {
    * numbers of the oldest the record keeps and of the newest; and whether the record cannot
    * have given this reader all there was, in which case it is given none.
    */
-  changes(after?: number, limit?: number): Changes {
-    return this.#asking(() => {
-      // There it would tell of changes, and give numbers, that are not there when the transaction is undone.
-      if (this.#writings > 0) throw new AtomError("input.invalid", "changes: not inside a transaction");
-      const from = whole(after, 0, 0, Number.MAX_SAFE_INTEGER, "after");
-      const most = whole(limit, PAGE, 1, PAGE_LIMIT, "limit");
-      return this.#reading(() => {
-        const last = this.#lastChange.get()!.n ?? 0;
-        // The oldest it keeps: what the record has itself, whatever any Atom on the store was told to keep.
-        const first = this.#firstChange.get()!.n ?? last + 1;
-        // What came after `after` was forgotten (C6), or it was not this record that gave it.
-        if (from > last || from < first - 1) return { changes: [], first, last, missed: true };
-        return { changes: this.#changesAfter.all(from, most).map(toChange), first, last, missed: false };
-      });
-    });
+  changes(after?: number, limit?: number): Promise<Changes> {
+    return this.#changesOp(undefined, after, limit);
   }
 
   /** P21. The atom whose grant list decides for this one: itself, an atom above it, or nothing. */
-  governing(atom_id: Id): Id | null {
-    return this.#reading(() => {
-      const atom = this.#place.get(text(atom_id, "atom_id"));
-      const who = this.#who();
-      if (!atom || !who) return null;
-      const list = this.#governing(who, atom.path);
-      return list === null ? null : this.#place.get(list)!.name;
-    });
+  governing(atom_id: Id): Promise<Id | null> {
+    return this.#readOp(undefined, () => this.#governingPublicSync(atom_id));
   }
 
   /**
@@ -862,38 +785,23 @@ export class Kernel {
    * so who asks for one more than it wants learns whether there are more. Finding them reads
    * the subtree whole, however few are asked for.
    */
-  listedBelow(atom_id: Id, limit: number): Id[] {
-    return this.#reading(() => {
-      if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > LOOK_AT_MOST) {
-        throw new AtomError("input.invalid", `limit: a whole number from 1 to ${LOOK_AT_MOST}`);
-      }
-      const atom = this.#place.get(text(atom_id, "atom_id"));
-      const who = this.#who();
-      if (!atom || !who) return [];
-      const { lower, upper } = below(atom.path);
-      return this.#listedBelow.all(who.lists, atom.path, lower, upper, limit).map(list => list.name);
-    });
+  listedBelow(atom_id: Id, limit: number): Promise<Id[]> {
+    return this.#readOp(undefined, () => this.#listedBelowSync(atom_id, limit));
   }
 
   /** T14: whether the store holds at least `n` atoms of this type, read from the index of types up to the nth. */
-  ofTypeAtLeast(type: string, n: number): boolean {
-    return this.#reading(() => this.#nthOfType.get(text(type, "type"), counted(n, COUNTED_AT_MOST) - 1) !== null);
+  ofTypeAtLeast(type: string, n: number): Promise<boolean> {
+    return this.#readOp(undefined, () => this.#ofTypeAtLeastSync(type, n));
   }
 
   /** T14: whether the parent (null: the roots) holds at least `n` children of this type. */
-  childrenOfTypeAtLeast(parent_id: Id | null, type: string, n: number): boolean {
-    return this.#reading(() => this.#nthOfKind.get(textOrNull(parent_id, "parent_id") ?? ROOTS, text(type, "type"), counted(n, COUNTED_AT_MOST) - 1) !== null);
+  childrenOfTypeAtLeast(parent_id: Id | null, type: string, n: number): Promise<boolean> {
+    return this.#readOp(undefined, () => this.#childrenOfTypeAtLeastSync(parent_id, type, n));
   }
 
   /** T14: the types of the parent's children (null: the roots), each once, in order, at most `limit`: one search for each. */
-  typesOfChildren(parent_id: Id | null, limit: number): string[] {
-    return this.#reading(() => {
-      const parent = textOrNull(parent_id, "parent_id") ?? ROOTS;
-      const most = counted(limit);
-      const types: string[] = [];
-      for (let next = this.#nextChildType.get(parent, ""); next !== null && types.length < most; next = this.#nextChildType.get(parent, next.type)) types.push(next.type);
-      return types;
-    });
+  typesOfChildren(parent_id: Id | null, limit: number): Promise<string[]> {
+    return this.#readOp(undefined, () => this.#typesOfChildrenSync(parent_id, limit));
   }
 
   /**
@@ -901,61 +809,32 @@ export class Kernel {
    * names, those after `after`, at most `limit`: read from the index of names, whatever the
    * children hold.
    */
-  namesOfChildren(parent_id: Id | null, limit: number, after?: string): string[] {
-    return this.#reading(() => {
-      const parent = textOrNull(parent_id, "parent_id") ?? ROOTS;
-      const from = after === undefined ? "" : text(after, "after");
-      return this.#names.all(parent, from, counted(limit)).map(row => row.name);
-    });
+  namesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<string[]> {
+    return this.#readOp(undefined, () => this.#namesOfChildrenSync(parent_id, limit, after));
   }
 
   /** ST2, A45. The fingerprint of the key of the installation that a server keeps in the store, when there is one. */
-  keyFingerprint(): string | null {
-    return this.#reading(() => this.#fingerprint.get()?.value ?? null);
+  keyFingerprint(): Promise<string | null> {
+    return this.#readOp(undefined, () => this.#keyFingerprintSync());
   }
 
   /** ST2, A45. */
-  setKeyFingerprint(fingerprint: string): void {
-    this.#writing(() => {
-      this.#setFingerprint.run(text(fingerprint, "fingerprint"));
-    });
+  setKeyFingerprint(fingerprint: string): Promise<void> {
+    return this.#writeOp(undefined, () => this.#setKeyFingerprintSync(fingerprint));
   }
 
   /** ST2, SU2. The revision of the seed the store has, when there is one. */
-  seedRevision(): number | null {
-    return this.#reading(() => {
-      const value = this.#seedRevision.get()?.value;
-      if (value === undefined) return null;
-      if (!/^(0|[1-9]\d*)$/.test(value)) throw new AtomError("store.failed", "seed_revision in store is not a whole number");
-      const n = Number(value);
-      if (!Number.isSafeInteger(n)) throw new AtomError("store.failed", "seed_revision in store is out of range");
-      return n;
-    });
+  seedRevision(): Promise<number | null> {
+    return this.#readOp(undefined, () => this.#seedRevisionSync());
   }
 
   /** ST2, SU2. */
-  setSeedRevision(revision: number): void {
-    this.#writing(() => {
-      if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) {
-        throw new AtomError("input.invalid", "revision: a whole number, 0 or more");
-      }
-      this.#setSeedRevision.run(String(revision));
-    });
+  setSeedRevision(revision: number): Promise<void> {
+    return this.#writeOp(undefined, () => this.#setSeedRevisionSync(revision));
   }
 
-  can(user_id: Id, permission: string, atom_id: Id): boolean {
-    return this.#reading(() => {
-      const user = text(user_id, "user_id");
-      const id = text(atom_id, "atom_id");
-      const ask = this.#asker(permission);
-      const atom = this.#place.get(id);
-      if (!atom) return false;
-      const who = this.#who();
-      if (!who) return false;
-      const list = this.#governing(who, atom.path);
-      const permission_id = ask(atom);
-      return list !== null && permission_id !== null && this.#holds(who, list, user, permission_id) === true;
-    });
+  can(user_id: Id, permission: string, atom_id: Id): Promise<boolean> {
+    return this.#readOp(undefined, () => this.#canSync(user_id, permission, atom_id));
   }
 
   /**
@@ -969,61 +848,33 @@ export class Kernel {
     atom_id: Id,
     asking: { left: number },
     cache?: Map<string, boolean>,
-  ): boolean | null {
-    return this.#reading(() => {
-      if (typeof asking !== "object" || asking === null || typeof asking.left !== "number" || !Number.isInteger(asking.left) || asking.left < 0) {
-        throw new AtomError("input.invalid", "asking.left: a whole number >= 0");
-      }
-      const user = text(user_id, "user_id");
-      const id = text(atom_id, "atom_id");
-      const ask = this.#asker(permission);
-      const atom = this.#place.get(id);
-      if (!atom) return false;
-      const who = this.#who();
-      if (!who) return false;
-      const list = this.#governing(who, atom.path);
-      const permission_id = ask(atom);
-      if (list === null || permission_id === null) return false;
-      const key = JSON.stringify([user, list, permission_id]);
-      const cached = cache?.get(key);
-      if (cached !== undefined) return cached;
-      const held = this.#holds(who, list, user, permission_id, asking);
-      if (held === null) return null;
-      cache?.set(key, held);
-      return held;
-    });
+  ): Promise<boolean | null> {
+    return this.#readOp(undefined, () => this.#canBudgetedSync(user_id, permission, atom_id, asking, cache));
   }
 
   /** LV3, LV5: an atom's metadata without reading its doc; null where not found. */
-  place(id: Id): Place | null {
-    return this.#reading(() => this.#place.get(text(id, "id")) ?? null);
+  place(id: Id): Promise<Place | null> {
+    return this.#readOp(undefined, () => this.#placeSync(id));
   }
 
   /** LV3, LV5: an atom's metadata by urn without reading its doc; null where not found. */
-  placeByUrn(urn: string): Place | null {
-    return this.#reading(() => this.#placeByUrn.get(text(urn, "urn")) ?? null);
+  placeByUrn(urn: string): Promise<Place | null> {
+    return this.#readOp(undefined, () => this.#placeByUrnSync(urn));
   }
 
   /** AC4: a child's metadata by parent and name without reading its doc; null where not found. */
-  childPlace(parent_id: Id | null, name: string): Place | null {
-    return this.#reading(() => this.#childPlace.get(textOrNull(parent_id, "parent_id") ?? ROOTS, text(name, "name")) ?? null);
+  childPlace(parent_id: Id | null, name: string): Promise<Place | null> {
+    return this.#readOp(undefined, () => this.#childPlaceSync(parent_id, name));
   }
 
   /** AC4: the metadata of a parent's children (without docs), in name order after `after`, at most `limit`. */
-  placesOfChildren(parent_id: Id | null, limit: number, after?: string): Place[] {
-    return this.#reading(() => {
-      const parent = textOrNull(parent_id, "parent_id") ?? ROOTS;
-      const from = after === undefined ? "" : text(after, "after");
-      return this.#look.all(parent, from, counted(limit));
-    });
+  placesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<Place[]> {
+    return this.#readOp(undefined, () => this.#placesOfChildrenSync(parent_id, limit, after));
   }
 
   /** LV5: whether `user_id` is a member of `group_id` (P12), without reading docs. */
-  isMember(user_id: Id, group_id: Id): boolean {
-    return this.#reading(() => {
-      const who = this.#who();
-      return who !== null && this.#isMember(who, text(group_id, "group_id"), text(user_id, "user_id"));
-    });
+  isMember(user_id: Id, group_id: Id): Promise<boolean> {
+    return this.#readOp(undefined, () => this.#isMemberPublicSync(user_id, group_id));
   }
 
   /** LV9: registers a callback invoked with committed paths after an outermost write transaction commits. */
@@ -1043,13 +894,13 @@ export class Kernel {
   }
 
   /** SR4, SR5: the effective `search: true` paths of `typeName` and what it extends, as the store has them now. */
-  searchPathsOf(typeName: string): SearchPath[] {
-    return this.#reading(() => this.#searchPathsOf(text(typeName, "type")));
+  searchPathsOf(typeName: string): Promise<SearchPath[]> {
+    return this.#readOp(undefined, () => this.#searchPathsOf(text(typeName, "type")));
   }
 
   /** SR5: type names whose current search-path fingerprint differs from `type_search`, in name order. */
-  sweepPending(): string[] {
-    return this.#reading(() => this.#pendingSweepTypes().map(entry => entry.type));
+  sweepPending(): Promise<string[]> {
+    return this.#readOp(undefined, () => this.#pendingSweepTypes().map(entry => entry.type));
   }
 
   /**
@@ -1058,9 +909,9 @@ export class Kernel {
    * were removed, retyped, or moved below a secret folder between read and write. Updates
    * `type_search` with the fingerprint the text was read with once the type's end is reached.
    */
-  sweepBatch(options?: { beforeWrite?: () => void }): { type: string | null; swept: number; more: boolean } {
+  async sweepBatch(options?: { beforeWrite?: () => void | Promise<void> }): Promise<{ type: string | null; swept: number; more: boolean }> {
     // Phase 1: read candidate batch and prepare folded/stripped text outside any write lock.
-    const plan = this.#reading(() => {
+    const plan = await this.#readOp(undefined, () => {
       const pending = this.#pendingSweepTypes();
       if (pending.length === 0) {
         this.#sweepCursor = null;
@@ -1130,11 +981,11 @@ export class Kernel {
     });
 
     if (plan === null) return { type: null, swept: 0, more: false };
-    options?.beforeWrite?.();
+    if (options?.beforeWrite) await options.beforeWrite();
 
     // Phase 2: short immediate write transaction applying only unchanged, still-indexed atoms.
     let swept = 0;
-    this.#writing(() => {
+    await this.#writeOp(undefined, () => {
       for (const item of plan.prepared) {
         const now = this.#sweepCheck.get(item.id);
         if (!now || now.revision !== item.revision || now.type !== plan.type || !this.#indexed(now.path, now.urn)) continue;
@@ -1160,7 +1011,7 @@ export class Kernel {
     // Advance/clear cursor only after Phase 2's transaction has committed cleanly.
     this.#sweepCursor = plan.reachedEnd ? null : { type: plan.type, fingerprint: plan.fingerprint, updated_at: plan.lastAt, id: plan.lastId };
 
-    const more = !plan.reachedEnd || plan.otherPending || this.sweepPending().length > 0;
+    const more = !plan.reachedEnd || plan.otherPending || (await this.sweepPending()).length > 0;
     return { type: plan.type, swept, more };
   }
 
@@ -1169,7 +1020,7 @@ export class Kernel {
     let total = 0;
     for (;;) {
       if (this.#closed) return total;
-      const step = this.sweepBatch();
+      const step = await this.sweepBatch();
       total += step.swept;
       if (!step.more) return total;
       await Bun.sleep(0);
@@ -1189,204 +1040,11 @@ export class Kernel {
     permission: string,
     sought: string,
     limit?: number,
-    also?: (place: Place) => boolean,
+    also?: (place: Place) => boolean | Promise<boolean>,
     from?: Id,
     within: SearchIn = "all",
-  ): Found {
-    return this.#reading(() => {
-      const user = text(user_id, "user_id");
-      if (typeof sought !== "string") throw new AtomError("input.invalid", "text: what is looked for");
-      if (within !== "names" && within !== "text" && within !== "all") throw new AtomError("input.invalid", "in: names, text or all");
-      const said = sought.trim();
-      const length = [...said].length;
-      if (length < 1 || length > FIND_TEXT_MOST) throw new AtomError("input.invalid", `text: 1 to ${FIND_TEXT_MOST} characters`);
-      // A control character is in no name a person types, and SQLite's full-text query ends at a NUL.
-      if (/[\u0000-\u001f\u007f]/.test(said)) throw new AtomError("input.invalid", "text: no control characters");
-      const strippedQ = strip(said);
-      const qWords = wordsOf(strippedQ);
-      // SR7: more than eight words is refused, with `in: "names"` too.
-      if (qWords.length > SEARCH_WORDS_MAX) throw new AtomError("input.invalid", `text: at most ${SEARCH_WORDS_MAX} words`);
-      const most = whole(limit, FIND_LIMIT, 1, FIND_LIMIT_MOST, "limit");
-      const own = from === undefined ? undefined : text(from, "from");
-      const ask = this.#asker(permission);
-      const who = this.#who();
-      if (!who) return { atoms: [], more: false };
-      // Lone UTF-16 surrogates match no valid UTF-8 atom name or text; avoid SQLite U+FFFD substitution.
-      if (!said.isWellFormed()) return { atoms: [], more: false };
-
-      // Inside a transaction, what it wrote is in the full-text tables before they are read. The
-      // marks stay: a part that is undone takes these rows with it, and they are written again at the end.
-      if (this.#db.inTransaction && this.#writings > 0) {
-        if (this.#texts.size > 0) this.#writeTexts(false);
-        if (this.#bodyTexts.size > 0) this.#writeBodyTexts(false);
-      }
-
-      const may = new Map<Id, boolean>();
-      const visible = (place: Place): boolean => {
-        const known = may.get(place.id);
-        if (known !== undefined) return known;
-        // The atom and every atom above it: each asked once in a search; in the user's own
-        // directory, from that directory down.
-        const ids = place.path.split(SEPARATOR);
-        const start = own === undefined ? 0 : Math.max(0, ids.indexOf(own));
-        let holds = true;
-        for (const id of ids.slice(start)) {
-          let answer = may.get(id);
-          if (answer === undefined) {
-            const at = id === place.id ? place : this.#place.get(id);
-            const list = at ? this.#governing(who, at.path) : null;
-            const permission_id = at ? ask(at) : null;
-            answer =
-              at !== null &&
-              at !== undefined &&
-              list !== null &&
-              permission_id !== null &&
-              this.#holds(who, list, user, permission_id) === true &&
-              (also === undefined || also(at));
-            may.set(id, answer);
-          }
-          if (!answer) {
-            holds = false;
-            break;
-          }
-        }
-        may.set(place.id, holds);
-        return holds;
-      };
-
-      const isOwn = (place: Place): boolean => own !== undefined && place.path.split(SEPARATOR).includes(own);
-      const compareNameTier = (a: Place & { updated_at: string }, b: Place & { updated_at: string }) =>
-        (isOwn(a) ? 0 : 1) - (isOwn(b) ? 0 : 1) ||
-        [...a.name].length - [...b.name].length ||
-        (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0) ||
-        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-      const compareTextTier = (a: Place & { updated_at: string }, b: Place & { updated_at: string }) =>
-        (isOwn(a) ? 0 : 1) - (isOwn(b) ? 0 : 1) ||
-        (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0) ||
-        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-
-      const accented = hasAccents(said);
-      const qComp = accented ? fold(said) : strippedQ;
-      const qCompLen = [...qComp].length;
-
-      type Hit = { place: Place & { updated_at: string }; found: FoundHow; matched: MatchRange[] };
-      const found: Hit[] = [];
-      const taken = new Set<Id>();
-      let left = FIND_READS;
-      let stopped = false;
-
-      // 1. SC9 + SR1 + SR3: name tiers (unless `in === "text"`).
-      if (within !== "text") {
-        const wWhole = accented ? 0 : 2;
-        const wWord = accented ? 1 : 3;
-        const end = qComp + "\u{10FFFF}";
-        const col = accented ? "name" : "plain";
-        const phrase = `${col} : "${qComp.replaceAll('"', '""')}"`;
-        const tiers: { kind: "equal" | "begins" | "word" | "holds"; read: (n: number) => { id: string }[] }[] = [
-          { kind: "equal", read: n => this.#findEqual.all(wWhole, qComp, n) },
-          { kind: "begins", read: n => this.#findBegins.all(wWhole, qComp, end, n) },
-          { kind: "word", read: n => this.#findWords.all(wWord, qComp, end, n) },
-        ];
-        if (qCompLen >= 3) tiers.push({ kind: "holds", read: n => this.#findHolds.all(phrase, n) });
-
-        for (const tier of tiers) {
-          if (left <= 0) {
-            stopped = true;
-            break;
-          }
-          const read = tier.read(left + 1);
-          if (read.length > left) {
-            stopped = true;
-            read.length = left;
-          }
-          left -= read.length;
-          const these: (Place & { updated_at: string })[] = [];
-          for (const { id } of read) {
-            if (taken.has(id)) continue;
-            taken.add(id);
-            const row = this.#seen.get(id);
-            if (row && visible(row)) these.push(row);
-          }
-          these.sort(compareNameTier);
-          for (const row of these) {
-            found.push({ place: row, found: "name", matched: matchInName(row.name, qComp, !accented, tier.kind) });
-          }
-          if (found.length > most || stopped) break;
-        }
-      }
-
-      // 2. SR7 + SR3: text word index (unless `in === "names"`), newest written first.
-      if (within !== "names" && qWords.length > 0 && found.length <= most && !stopped) {
-        if (left <= 0) {
-          stopped = true;
-        } else {
-          const query = ftsQueryOfWords(qWords);
-          const read = this.#findText.all(query, left + 1);
-          if (read.length > left) {
-            stopped = true;
-            read.length = left;
-          }
-          left -= read.length;
-          const these: (Place & { updated_at: string })[] = [];
-          for (const { id } of read) {
-            if (taken.has(id)) continue;
-            taken.add(id);
-            const row = this.#seen.get(id);
-            if (row && visible(row)) these.push(row);
-          }
-          these.sort(compareTextTier);
-          for (const row of these) {
-            found.push({ place: row, found: "text", matched: [] });
-          }
-        }
-      }
-
-      // 3. SR2 + SR3: near tier (one typo on a single word of 4..24 chars), after name and text.
-      if (
-        within !== "text" &&
-        found.length <= most &&
-        !stopped &&
-        qCompLen >= NEAR_QUERY_MIN &&
-        qCompLen <= NEAR_QUERY_MAX &&
-        ![...qComp].some(ch => WORD_BREAKS.has(ch))
-      ) {
-        const qNearChars = [...strippedQ];
-        if (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX) {
-          if (left <= 0) {
-            stopped = true;
-          } else {
-            const keys = delKeysOfWord(strippedQ);
-            const read = this.#findNear.all(JSON.stringify(keys), left + 1);
-            if (read.length > left) {
-              stopped = true;
-              read.length = left;
-            }
-            left -= read.length;
-            const these: { place: Place & { updated_at: string }; matched: MatchRange[] }[] = [];
-            for (const { id } of read) {
-              if (taken.has(id)) continue;
-              taken.add(id);
-              const row = this.#seen.get(id);
-              if (!row) continue;
-              const matched = matchNearInName(row.name, qNearChars);
-              if (matched.length === 0) continue;
-              if (visible(row)) these.push({ place: row, matched });
-            }
-            these.sort((a, b) => compareNameTier(a.place, b.place));
-            for (const hit of these) {
-              found.push({ place: hit.place, found: "near", matched: hit.matched });
-            }
-          }
-        }
-      }
-
-      const atoms: FoundAtom[] = found.slice(0, most).map(hit => ({
-        ...toAtom(this.#get.get(hit.place.id)!),
-        found: hit.found,
-        matched: hit.matched,
-      }));
-      return { atoms, more: found.length > most || stopped };
-    });
+  ): Promise<Found> {
+    return this.#findAsOp(undefined, user_id, permission, sought, limit, also, from, within);
   }
 
   /**
@@ -1394,53 +1052,8 @@ export class Kernel {
    * permission. A page can hold fewer atoms than were asked for, even none, and not be the
    * end; only a `next` of null says the list has ended.
    */
-  childrenAs(user_id: Id, permission: string, parent_id: Id | null, page?: PageRequest, also?: string): PageAs {
-    return this.#reading(() => {
-      const user = text(user_id, "user_id");
-      const parent = textOrNull(parent_id, "parent_id");
-      const asking = this.#askingAs(user, permission, also);
-      const list = listOf("childrenAs", parent ?? ROOTS, user, ...asking.names);
-      const { after, limit } = asked(page);
-      let cursor = after === null ? ROOTS : this.#marks.open(list, after);
-
-      const who = this.#who();
-      if (!who) return asking.empty();
-
-      // P4: a child is governed by its own grant list when it has one, and else by what governs its parent.
-      let inherited: Id | null = null;
-      if (parent !== null) {
-        const above = this.#place.get(parent);
-        if (!above) return asking.empty();
-        inherited = this.#governing(who, above.path);
-      }
-
-      const seen: Seen[] = [];
-      let left = LOOK_AT_MOST;
-      for (;;) {
-        const step = Math.min(Math.max(limit + 1, PAGE), PAGE_LIMIT, left);
-        const looked = this.#look.all(parent ?? ROOTS, cursor, step);
-        left -= looked.length;
-
-        const own = new Map(this.#listsFor.all(who.lists, JSON.stringify(looked.map(place => place.id))).map(found => [found.name, found.id]));
-        for (const place of looked) {
-          const verdict = asking.verdict(who, own.get(place.id) ?? inherited, place);
-          // P14: enough asked for one answer. This child is for the next one: the list
-          // goes on after the child before it.
-          if (verdict === null) return this.#shown(seen, list, cursor, asking.also);
-          if (verdict.holds) {
-            // One more than the page holds: the list goes on after the last atom of the page.
-            if (seen.length === limit) return this.#shown(seen, list, seen[limit - 1]!.place.name, asking.also);
-            seen.push({ place, held: verdict.held, mark: place.name });
-          }
-          cursor = place.name;
-        }
-
-        if (looked.length < step) return this.#shown(seen, list, null, asking.also);
-        // Enough looked at for one answer. The place to go on from may be a child the user
-        // may not see; the mark is sealed, and says only that the list goes on.
-        if (left <= 0) return this.#shown(seen, list, cursor, asking.also);
-      }
-    });
+  childrenAs(user_id: Id, permission: string, parent_id: Id | null, page?: PageRequest, also?: string): Promise<PageAs> {
+    return this.#readOp(undefined, () => this.#childrenAsSync(user_id, permission, parent_id, page, also));
   }
 
   /**
@@ -1448,81 +1061,814 @@ export class Kernel {
    * each after the one it is in. An atom that is not shown hides what is below it. One answer
    * looks at as many atoms as listing children does, and says where to go on.
    */
-  subtreeAs(user_id: Id, permission: string, id: Id, page?: PageRequest, also?: string, closing?: Id[]): PageAs {
-    return this.#reading(() => {
-      const user = text(user_id, "user_id");
-      const top = this.#place.get(text(id, "id"));
-      const asking = this.#askingAs(user, permission, also);
-      const closed = closedOf(closing);
-      const { after, limit } = asked(page);
-      if (!top) {
-        if (after !== null) throw new AtomError("page.invalid", "after: not a mark that Atom gave for this list");
-        return asking.empty();
+  subtreeAs(user_id: Id, permission: string, id: Id, page?: PageRequest, also?: string, closing?: Id[]): Promise<PageAs> {
+    return this.#readOp(undefined, () => this.#subtreeAsSync(user_id, permission, id, page, also, closing));
+  }
+
+  /**
+   * CL6 (ST8): streams every atom of the store in strict parent-before-child UTF-8 path order
+   * inside one `reading()` snapshot (`ORDER BY path` keyset-paginated so concurrent writes never
+   * tear the export), passing the snapshot's `ReadTx` to callbacks so callers never reach back to
+   * the outer `kernel` (`CL1`).
+   */
+  async exportSnapshot(
+    onHeader: (meta: ExportMeta, tx: ReadTx) => void | Promise<void>,
+    onAtom: (row: ExportRow, tx: ReadTx) => void | Promise<void>,
+  ): Promise<void> {
+    await this.reading(async tx => {
+      let meta: ExportMeta;
+      try {
+        meta = {
+          format: this.#format,
+          seed_revision: this.#seedRevisionSync(),
+          unindexed: [...this.#listed()],
+        };
+      } catch (error) {
+        throw nameOf(error);
       }
-      // H18: as for a subtree, a mark is for the subtree where it lay.
-      const list = listOf("subtreeAs", top.path, user, ...asking.names, ...[...closed].sort());
-      const { lower } = below(top.path);
-      // P23: a closed top is shown alone; nothing below it is read.
-      const upper = closed.has(top.id) ? lower : below(top.path).upper;
-      let cursor: string | null = after === null ? null : this.#marks.open(list, after);
-      // P23: each look stops at the next closed atom, so that nothing below one is ever read,
-      // and goes on after all of it.
-      const shut = [...closed]
-        .map(closedId => this.#place.get(closedId)?.path)
-        .filter((path): path is string => path !== undefined && path > lower && path < upper)
-        .sort();
-
-      const who = this.#who();
-      if (!who) return asking.empty();
-
-      // What governs each atom that was shown, by its path: what is below it inherits it (P4).
-      const governs = new Map<string, Id | null>();
-      const inherited = (path: string): Id | null => {
-        const at = path.lastIndexOf(SEPARATOR);
-        if (at === -1) return null;
-        const above = path.slice(0, at);
-        if (!governs.has(above)) governs.set(above, this.#governing(who, above));
-        return governs.get(above)!;
-      };
-
-      const seen: Seen[] = [];
-      let left = LOOK_AT_MOST;
-      // What is below an atom that is not shown is passed over: it is the range up to here.
-      let hidden: string | null = null;
+      await onHeader(meta, tx);
+      let after = "";
       for (;;) {
-        const step = Math.min(Math.max(limit + 1, PAGE), PAGE_LIMIT, left);
-        const from = cursor === null || cursor < lower ? lower : cursor;
-        const next = shut.find(path => path > from);
-        const until = next === undefined ? upper : next + SEPARATOR;
-        const looked: Place[] = cursor === null ? [top, ...this.#lookBelow.all(lower, until, step - 1)] : this.#lookBelow.all(from, until, step);
-        left -= looked.length;
-
-        const own = new Map(this.#listsFor.all(who.lists, JSON.stringify(looked.map(place => place.id))).map(found => [found.name, found.id]));
-        for (const place of looked) {
-          if (hidden !== null && place.path.startsWith(hidden)) continue;
-          const grants = own.get(place.id) ?? inherited(place.path);
-          const verdict = asking.verdict(who, grants, place);
-          if (verdict === null) return this.#shown(seen, list, cursor, asking.also);
-          if (verdict.holds) {
-            if (seen.length === limit) return this.#shown(seen, list, seen[limit - 1]!.mark, asking.also);
-            // P23: a closed atom is shown, and a page that ends with it goes on after all of it.
-            const isShut = closed.has(place.id);
-            seen.push({ place, held: verdict.held, mark: isShut ? below(place.path).upper : place.path });
-            governs.set(place.path, grants);
-            cursor = isShut ? below(place.path).upper : place.path;
-          } else {
-            // Nothing below it is shown: the next look begins after all of it.
-            hidden = place.path + SEPARATOR;
-            cursor = below(place.path).upper;
-          }
+        let batch: ExportRow[];
+        try {
+          batch = this.#exportBatch.all(after, PAGE_LIMIT);
+        } catch (error) {
+          throw nameOf(error);
         }
-
-        // A look that stopped at a closed atom has not reached the end of the subtree; it goes on after all of it.
-        if (looked.length < step && until === upper) return this.#shown(seen, list, null, asking.also);
-        if (looked.length < step && (cursor === null || cursor < below(next!).upper)) cursor = below(next!).upper;
-        if (left <= 0) return this.#shown(seen, list, cursor, asking.also);
+        if (batch.length === 0) break;
+        for (const row of batch) {
+          await onAtom(row, tx);
+          after = row.path;
+        }
+        if (batch.length < PAGE_LIMIT) break;
       }
     });
+  }
+
+  /**
+   * CL6, CL7 (ST8): atomically bulk-loads a verified stream into an empty store in one write
+   * transaction, preserving atom IDs and metadata, leaving `change` empty (`last = 0`), writing
+   * no `key_fingerprint`, recording `seed_revision` when non-null, setting `unindexed`, and
+   * rebuilding all derived search indexes (`SC12`, `SR5`).
+   */
+  async importSnapshot(input: ImportOptions): Promise<{ atoms: number }> {
+    return await this.transaction(async () => {
+      let empty: boolean;
+      try {
+        empty =
+          this.#anyAtom.get() === null &&
+          this.#anyChange.get() === null &&
+          this.#fingerprint.get() === null &&
+          this.#seedRevision.get() === null;
+      } catch (error) {
+        throw nameOf(error);
+      }
+      if (!empty) {
+        throw new AtomError("store.failed", "target store is not empty");
+      }
+      let atoms = 0;
+      let insertActive = true;
+      const bulkInsert = (row: ExportRow): void => {
+        if (!insertActive) throw new AtomError("input.invalid", "transaction has ended");
+        try {
+          this.#insert.run(row);
+        } catch (error) {
+          throw nameOf(error);
+        }
+        atoms++;
+      };
+      const prevUnindexed = this.#unindexed;
+      const prevListRead = this.#listRead;
+      try {
+        for await (const row of input.rows) {
+          bulkInsert(row);
+        }
+        if (input.onBeforeCommit) {
+          await input.onBeforeCommit(bulkInsert);
+        }
+        try {
+          if (input.seed_revision !== null) {
+            this.#setSeedRevisionSync(input.seed_revision);
+          }
+          this.#rebuildSearchIndexes(input.unindexed);
+        } catch (error) {
+          throw nameOf(error);
+        }
+        return { atoms };
+      } catch (error) {
+        this.#unindexed = prevUnindexed;
+        this.#listRead = prevListRead;
+        throw error;
+      } finally {
+        insertActive = false;
+      }
+    });
+  }
+
+  // ---- Synchronous internal operation helpers (invoked inside an active SQLite transaction) ----
+
+  #createSync(ws: WriteState, atom: NewAtom, by?: Id): Atom {
+    if (typeof atom !== "object" || atom === null) throw new AtomError("input.invalid", "an atom to create: an object");
+    const parent_id = textOrNull(atom.parent_id, "parent_id");
+    const said = readDoc(atom.doc);
+    const config = readConfig(atom.config);
+    const urn = readUrn(atom.urn);
+    const maker = textOrNothing(by, "by") ?? ws.by;
+
+    let parent: Place | null = null;
+    if (parent_id !== null) {
+      parent = this.#place.get(parent_id);
+      if (!parent) throw new AtomError("atom.parent_not_found", parent_id);
+      if (levelOf(parent.path) >= DEPTH_LIMIT) throw new AtomError("atom.too_deep", `at most ${DEPTH_LIMIT} levels`);
+    }
+    if (this.#child.get(parent_id ?? ROOTS, said.name)) throw new AtomError("atom.name_taken", said.name);
+    if (urn !== null && this.#placeByUrn.get(urn)) throw new AtomError("atom.urn_taken", urn);
+    small(said);
+    this.#placed(parent, said.type);
+    this.#room(parent, said.type);
+
+    const id = newId();
+    const now = new Date().toISOString();
+    const row: Row = {
+      id,
+      parent_id,
+      path: pathUnder(parent?.path ?? null, id),
+      name: said.name,
+      type: said.type,
+      system: said.system ? 1 : 0,
+      doc: said.json,
+      config,
+      urn,
+      revision: 1,
+      created_at: now,
+      updated_at: now,
+      created_by: maker,
+      updated_by: maker,
+    };
+    this.#insert.run(row);
+    if (this.#indexed(row.path, urn)) this.#index(ws, id, row.name);
+    if (this.#touchesTypes(parent_id, row.type, urn)) ws.typesTouched = true;
+    this.#changed(ws, "created", row, maker);
+    return toAtom(row);
+  }
+
+  #getSync(id: Id): Atom | null {
+    const row = this.#get.get(text(id, "id"));
+    return row ? toAtom(row) : null;
+  }
+
+  #childSync(parent_id: Id | null, name: string): Atom | null {
+    const row = this.#child.get(textOrNull(parent_id, "parent_id") ?? ROOTS, text(name, "name"));
+    return row ? toAtom(row) : null;
+  }
+
+  #childrenSync(parent_id: Id | null, page?: PageRequest): Page {
+    const parent = textOrNull(parent_id, "parent_id") ?? ROOTS;
+    const list = listOf("children", parent);
+    const { after, limit } = asked(page);
+    const from = after === null ? ROOTS : this.#marks.open(list, after);
+    return this.#page(this.#children.iterate(parent, from, limit + 1), limit, row => this.#marks.seal(list, row.name));
+  }
+
+  #subtreeSync(id: Id, page?: PageRequest): Page {
+    const top = this.#get.get(text(id, "id"));
+    const { after, limit } = asked(page);
+    if (!top) {
+      if (after !== null) throw new AtomError("page.invalid", "after: not a mark that Atom gave for this list");
+      return { atoms: [], next: null };
+    }
+    // H18: a mark is for the subtree where it lay when the mark was given. After a move
+    // the paths are others, and the mark is good for nothing.
+    const list = listOf("subtree", top.path);
+    const { lower, upper } = below(top.path);
+    const from = after === null ? null : this.#marks.open(list, after);
+
+    const rows = (function* (range: Statement<Row, [string, string, number]>) {
+      // The atom itself opens the list; what is below it is the range that follows.
+      if (from === null) yield top;
+      yield* range.iterate(from === null || from < lower ? lower : from, upper, limit + 1);
+    })(this.#range);
+    return this.#page(rows, limit, row => this.#marks.seal(list, row.path));
+  }
+
+  #byUrnSync(urn: string): Atom | null {
+    const row = this.#byUrn.get(text(urn, "urn"));
+    return row ? toAtom(row) : null;
+  }
+
+  #updateSync(ws: WriteState, id: Id, change: AtomChange, by?: Id): Atom {
+    if (typeof change !== "object" || change === null) throw new AtomError("input.invalid", "a change: an object");
+    // Each part of the change is looked at once.
+    const given: { doc?: unknown; config?: unknown; urn?: unknown; expecting?: unknown } = change;
+    const { doc, config: newConfig, urn: newUrn } = given;
+    const expecting = readExpecting(given.expecting);
+    const maker = textOrNothing(by, "by") ?? ws.by;
+    const row = this.#existing(text(id, "id"));
+    if (expecting !== null && expecting !== row.revision) throw new AtomError("atom.changed", id);
+
+    const said = doc === undefined ? null : readDoc(doc);
+    if (said) small(said);
+    if (said && said.name !== row.name && this.#child.get(row.parent_id ?? ROOTS, said.name)) {
+      throw new AtomError("atom.name_taken", said.name);
+    }
+    const config = newConfig === undefined ? row.config : readConfig(newConfig);
+    const urn = newUrn === undefined ? row.urn : readUrn(newUrn);
+    if (urn !== null && urn !== row.urn && this.#placeByUrn.get(urn)) throw new AtomError("atom.urn_taken", urn);
+    // P16: nothing becomes a grant list or a grant by a change, nor stops being one; a grant
+    // list keeps its name, which is the id of the atom it governs.
+    if (said && said.type !== row.type && (FIXED.has(row.type) || FIXED.has(said.type))) throw fixed("is made as what it is, and stays it");
+    if (said && row.type === GRANT_LIST && said.name !== row.name) throw fixed("a grant list keeps its name");
+    if (row.urn !== null && this.#kept().some(place => place.id === row.id)) {
+      if (urn !== row.urn || (said && (said.name !== row.name || said.type !== row.type || (said.system ? 1 : 0) !== row.system))) {
+        throw kept(row.urn, "keeps its urn, its name, its type and its system mark");
+      }
+    }
+
+    // SC12, SR12: read the store's live secret-folder list (`#listed()`), and unindex the
+    // subtree *before* `#write.run` overwrites `name` so simultaneous rename + secret-URN toggle
+    // drops the old `row.name` keys without leaving orphans in `name_key` or `name_del`.
+    const listed = this.#listed();
+    const listedNow = urn !== null && listed.includes(urn);
+    const listedBefore = row.urn !== null && listed.includes(row.urn);
+    const wasIndexed = this.#indexed(row.path, row.urn);
+    const updated: Row = {
+      ...row,
+      name: said ? said.name : row.name,
+      type: said ? said.type : row.type,
+      system: said ? (said.system ? 1 : 0) : row.system,
+      doc: said ? said.json : row.doc,
+      config,
+      urn,
+      revision: row.revision + 1,
+      updated_at: later(row.updated_at),
+      updated_by: maker ?? row.updated_by,
+    };
+    const renamed = updated.name !== row.name;
+    if (listedNow !== listedBefore) {
+      const { lower: under, upper: over } = below(row.path);
+      this.#unindexBelow(ws, row.path, under, over);
+      this.#write.run(updated.name, updated.type, updated.system, updated.doc, config, urn, updated.revision, updated.updated_at, updated.updated_by, id);
+      for (const atom of this.#subtreeNames.iterate(row.path, under, over)) if (this.#indexed(atom.path, atom.urn)) this.#index(ws, atom.id, atom.name);
+    } else {
+      this.#write.run(updated.name, updated.type, updated.system, updated.doc, config, urn, updated.revision, updated.updated_at, updated.updated_by, id);
+      const isIndexed = this.#indexed(row.path, urn);
+      if (wasIndexed && (!isIndexed || renamed)) this.#unindexName(ws, id, row.name);
+      if (isIndexed && (!wasIndexed || renamed)) this.#indexName(ws, id, updated.name);
+      // SR5: every revision-bumping write on an indexed (or formerly indexed) atom keeps `atom_text`
+      // current so a concurrent sweep batch that skips this atom by `revision` never leaves stale text.
+      if (wasIndexed || isIndexed) this.#touchBodyText(ws, id);
+    }
+    if (this.#touchesTypes(row.parent_id, row.type, row.urn) || this.#touchesTypes(row.parent_id, updated.type, urn)) ws.typesTouched = true;
+    // C2: what it was, where its name or its type is another now.
+    const was = updated.name !== row.name || updated.type !== row.type ? { name: row.name, type: row.type } : undefined;
+    this.#changed(ws, "updated", updated, maker, { was });
+    return toAtom(updated);
+  }
+
+  #moveSync(ws: WriteState, id: Id, parent_id: Id | null, by?: Id): Atom {
+    const to = textOrNull(parent_id, "parent_id");
+    const maker = textOrNothing(by, "by") ?? ws.by;
+    const row = this.#existing(text(id, "id"));
+    const { lower, upper } = below(row.path);
+
+    let parent: Place | null = null;
+    if (to !== null) {
+      parent = this.#place.get(to);
+      if (!parent) throw new AtomError("atom.parent_not_found", to);
+      if (isAtOrUnder(parent.path, row.path)) throw new AtomError("atom.cycle", `${id} under ${to}`);
+    }
+    // H17: the deepest atom of what is moved, where it would come to lie.
+    const levels = (this.#deepest.get(row.path, lower, upper)!.n ?? 0) + 1 - levelOf(row.path);
+    const level = (parent === null ? 0 : levelOf(parent.path)) + 1;
+    if (level + levels > DEPTH_LIMIT) throw new AtomError("atom.too_deep", `at most ${DEPTH_LIMIT} levels`);
+
+    const sibling = this.#child.get(to ?? ROOTS, row.name);
+    if (sibling && sibling.id !== id) throw new AtomError("atom.name_taken", row.name);
+    // P16: a grant list stays under the folder of the lists, and a grant in its list.
+    if (FIXED.has(row.type) && to !== row.parent_id) throw fixed("is not moved");
+    if (to !== row.parent_id) {
+      // P17: neither they nor what they lie in.
+      const held = this.#kept().find(place => isAtOrUnder(place.path, row.path));
+      if (held) throw kept(held.urn, "is not moved, nor what it lies in");
+    }
+
+    const path = pathUnder(parent?.path ?? null, id);
+    // SC12: a move writes nothing to the index of names, and so takes nothing into or out of a folder kept out of it.
+    if (this.#indexed(row.path, row.urn) !== this.#indexed(path, row.urn)) {
+      throw new AtomError("input.invalid", "nothing is moved into or out of a folder kept out of the index of names");
+    }
+    this.#repath.run(path, row.path.length + 1, row.path, lower, upper);
+    const revision = row.revision + 1;
+    const updated_at = later(row.updated_at);
+    const updated_by = maker ?? row.updated_by;
+    this.#reparent.run(to, revision, updated_at, updated_by, id);
+    // SR5: `move` increments `revision` on the moved atom; if a sweep skips it by revision, keep `atom_text` current.
+    if (this.#indexed(path, row.urn) && (this.#atomTextRowOf.get(id) !== null || this.#searchPathsOf(row.type).length > 0)) {
+      this.#touchBodyText(ws, id);
+    }
+    if (this.#touchesTypes(row.parent_id, row.type, row.urn) || this.#touchesTypes(to, row.type, row.urn)) ws.typesTouched = true;
+    const moved: Row = { ...row, parent_id: to, path, revision, updated_at, updated_by };
+    this.#changed(ws, "moved", moved, maker, { from: { parent_id: row.parent_id, path: row.path } });
+    return toAtom(moved);
+  }
+
+  #removeSync(ws: WriteState, id: Id, by?: Id): number {
+    const maker = textOrNothing(by, "by") ?? ws.by;
+    const row = this.#existing(text(id, "id"));
+    const { lower, upper } = below(row.path);
+    // P17: what a permission is read from does not go, nor anything it lies in.
+    const held = this.#kept().find(place => isAtOrUnder(place.path, row.path));
+    if (held) throw kept(held.urn, "is not removed, nor what it lies in");
+    const removed = this.#count.get(row.path, lower, upper)!.n;
+
+    // P9: the grant lists of what goes, go too.
+    const lists = this.#placeByUrn.get("rbac");
+    if (lists && !isAtOrUnder(lists.path, row.path)) {
+      for (const list of this.#listsOf.all(lists.id, row.path, lower, upper)) {
+        const range = below(list.path);
+        this.#unindexBelow(ws, list.path, range.lower, range.upper);
+        this.#delete.run(list.path, range.lower, range.upper);
+      }
+    }
+
+    const typesFolder = this.#placeByUrn.get("types");
+    if (this.#touchesTypes(row.parent_id, row.type, row.urn) || (typesFolder !== null && isAtOrUnder(typesFolder.path, row.path))) {
+      ws.typesTouched = true;
+    }
+    this.#unindexBelow(ws, row.path, lower, upper);
+    this.#delete.run(row.path, lower, upper);
+    // C2, C4: one change for all that went. Its time is the clock's, and after the atom's last, as any change's is (R10).
+    this.#changed(ws, "removed", { ...row, updated_at: later(row.updated_at) }, maker, { atoms: removed });
+    return removed;
+  }
+
+  #changesSync(from: number, most: number): Changes {
+    const last = this.#lastChange.get()!.n ?? 0;
+    // The oldest it keeps: what the record has itself, whatever any Atom on the store was told to keep.
+    const first = this.#firstChange.get()!.n ?? last + 1;
+    // What came after `after` was forgotten (C6), or it was not this record that gave it.
+    if (from > last || from < first - 1) return { changes: [], first, last, missed: true };
+    return { changes: this.#changesAfter.all(from, most).map(toChange), first, last, missed: false };
+  }
+
+  #governingPublicSync(atom_id: Id): Id | null {
+    const atom = this.#place.get(text(atom_id, "atom_id"));
+    const who = this.#who();
+    if (!atom || !who) return null;
+    const list = this.#governing(who, atom.path);
+    return list === null ? null : this.#place.get(list)!.name;
+  }
+
+  #listedBelowSync(atom_id: Id, limit: number): Id[] {
+    if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > LOOK_AT_MOST) {
+      throw new AtomError("input.invalid", `limit: a whole number from 1 to ${LOOK_AT_MOST}`);
+    }
+    const atom = this.#place.get(text(atom_id, "atom_id"));
+    const who = this.#who();
+    if (!atom || !who) return [];
+    const { lower, upper } = below(atom.path);
+    return this.#listedBelow.all(who.lists, atom.path, lower, upper, limit).map(list => list.name);
+  }
+
+  #ofTypeAtLeastSync(type: string, n: number): boolean {
+    return this.#nthOfType.get(text(type, "type"), counted(n, COUNTED_AT_MOST) - 1) !== null;
+  }
+
+  #childrenOfTypeAtLeastSync(parent_id: Id | null, type: string, n: number): boolean {
+    return this.#nthOfKind.get(textOrNull(parent_id, "parent_id") ?? ROOTS, text(type, "type"), counted(n, COUNTED_AT_MOST) - 1) !== null;
+  }
+
+  #typesOfChildrenSync(parent_id: Id | null, limit: number): string[] {
+    const parent = textOrNull(parent_id, "parent_id") ?? ROOTS;
+    const most = counted(limit);
+    const types: string[] = [];
+    for (let next = this.#nextChildType.get(parent, ""); next !== null && types.length < most; next = this.#nextChildType.get(parent, next.type)) types.push(next.type);
+    return types;
+  }
+
+  #namesOfChildrenSync(parent_id: Id | null, limit: number, after?: string): string[] {
+    const parent = textOrNull(parent_id, "parent_id") ?? ROOTS;
+    const from = after === undefined ? "" : text(after, "after");
+    return this.#names.all(parent, from, counted(limit)).map(row => row.name);
+  }
+
+  #keyFingerprintSync(): string | null {
+    return this.#fingerprint.get()?.value ?? null;
+  }
+
+  #setKeyFingerprintSync(fingerprint: string): void {
+    this.#setFingerprint.run(text(fingerprint, "fingerprint"));
+  }
+
+  #seedRevisionSync(): number | null {
+    const value = this.#seedRevision.get()?.value;
+    if (value === undefined) return null;
+    if (!/^(0|[1-9]\d*)$/.test(value)) throw new AtomError("store.failed", "seed_revision in store is not a whole number");
+    const n = Number(value);
+    if (!Number.isSafeInteger(n)) throw new AtomError("store.failed", "seed_revision in store is out of range");
+    return n;
+  }
+
+  #setSeedRevisionSync(revision: number): void {
+    if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) {
+      throw new AtomError("input.invalid", "revision: a whole number, 0 or more");
+    }
+    this.#setSeedRevision.run(String(revision));
+  }
+
+  #canSync(user_id: Id, permission: string, atom_id: Id): boolean {
+    const user = text(user_id, "user_id");
+    const id = text(atom_id, "atom_id");
+    const ask = this.#asker(permission);
+    const atom = this.#place.get(id);
+    if (!atom) return false;
+    const who = this.#who();
+    if (!who) return false;
+    const list = this.#governing(who, atom.path);
+    const permission_id = ask(atom);
+    return list !== null && permission_id !== null && this.#holds(who, list, user, permission_id) === true;
+  }
+
+  #canBudgetedSync(
+    user_id: Id,
+    permission: string,
+    atom_id: Id,
+    asking: { left: number },
+    cache?: Map<string, boolean>,
+  ): boolean | null {
+    if (typeof asking !== "object" || asking === null || typeof asking.left !== "number" || !Number.isInteger(asking.left) || asking.left < 0) {
+      throw new AtomError("input.invalid", "asking.left: a whole number >= 0");
+    }
+    const user = text(user_id, "user_id");
+    const id = text(atom_id, "atom_id");
+    const ask = this.#asker(permission);
+    const atom = this.#place.get(id);
+    if (!atom) return false;
+    const who = this.#who();
+    if (!who) return false;
+    const list = this.#governing(who, atom.path);
+    const permission_id = ask(atom);
+    if (list === null || permission_id === null) return false;
+    const key = JSON.stringify([user, list, permission_id]);
+    const cached = cache?.get(key);
+    if (cached !== undefined) return cached;
+    const held = this.#holds(who, list, user, permission_id, asking);
+    if (held === null) return null;
+    cache?.set(key, held);
+    return held;
+  }
+
+  #placeSync(id: Id): Place | null {
+    return this.#place.get(text(id, "id")) ?? null;
+  }
+
+  #placeByUrnSync(urn: string): Place | null {
+    return this.#placeByUrn.get(text(urn, "urn")) ?? null;
+  }
+
+  #childPlaceSync(parent_id: Id | null, name: string): Place | null {
+    return this.#childPlace.get(textOrNull(parent_id, "parent_id") ?? ROOTS, text(name, "name")) ?? null;
+  }
+
+  #placesOfChildrenSync(parent_id: Id | null, limit: number, after?: string): Place[] {
+    const parent = textOrNull(parent_id, "parent_id") ?? ROOTS;
+    const from = after === undefined ? "" : text(after, "after");
+    return this.#look.all(parent, from, counted(limit));
+  }
+
+  #isMemberPublicSync(user_id: Id, group_id: Id): boolean {
+    const who = this.#who();
+    return who !== null && this.#isMember(who, text(group_id, "group_id"), text(user_id, "user_id"));
+  }
+
+  async #findAsInner(
+    ws: WriteState | null,
+    user_id: Id,
+    permission: string,
+    sought: string,
+    limit?: number,
+    also?: (place: Place) => boolean | Promise<boolean>,
+    from?: Id,
+    within: SearchIn = "all",
+  ): Promise<Found> {
+    const user = text(user_id, "user_id");
+    if (typeof sought !== "string") throw new AtomError("input.invalid", "text: what is looked for");
+    if (within !== "names" && within !== "text" && within !== "all") throw new AtomError("input.invalid", "in: names, text or all");
+    const said = sought.trim();
+    const length = [...said].length;
+    if (length < 1 || length > FIND_TEXT_MOST) throw new AtomError("input.invalid", `text: 1 to ${FIND_TEXT_MOST} characters`);
+    // A control character is in no name a person types, and SQLite's full-text query ends at a NUL.
+    if (/[\u0000-\u001f\u007f]/.test(said)) throw new AtomError("input.invalid", "text: no control characters");
+    const strippedQ = strip(said);
+    const qWords = wordsOf(strippedQ);
+    // SR7: more than eight words is refused, with `in: "names"` too.
+    if (qWords.length > SEARCH_WORDS_MAX) throw new AtomError("input.invalid", `text: at most ${SEARCH_WORDS_MAX} words`);
+    const most = whole(limit, FIND_LIMIT, 1, FIND_LIMIT_MOST, "limit");
+    const own = from === undefined ? undefined : text(from, "from");
+    const ask = this.#asker(permission);
+    const who = this.#who();
+    if (!who) return { atoms: [], more: false };
+    // Lone UTF-16 surrogates match no valid UTF-8 atom name or text; avoid SQLite U+FFFD substitution.
+    if (!said.isWellFormed()) return { atoms: [], more: false };
+
+    // Inside a transaction, what it wrote is in the full-text tables before they are read. The
+    // marks stay: a part that is undone takes these rows with it, and they are written again at the end.
+    if (this.#db.inTransaction && ws !== null) {
+      if (ws.textOps.length > 0) this.#writeTexts(ws, false);
+      if (ws.bodyOps.length > 0) this.#writeBodyTexts(ws, false);
+    }
+
+    const may = new Map<Id, boolean>();
+    const visible = async (place: Place): Promise<boolean> => {
+      const known = may.get(place.id);
+      if (known !== undefined) return known;
+      // The atom and every atom above it: each asked once in a search; in the user's own
+      // directory, from that directory down.
+      const ids = place.path.split(SEPARATOR);
+      const start = own === undefined ? 0 : Math.max(0, ids.indexOf(own));
+      let holds = true;
+      for (const id of ids.slice(start)) {
+        let answer = may.get(id);
+        if (answer === undefined) {
+          const at = id === place.id ? place : this.#place.get(id);
+          const list = at ? this.#governing(who, at.path) : null;
+          const permission_id = at ? ask(at) : null;
+          let ok =
+            at !== null &&
+            at !== undefined &&
+            list !== null &&
+            permission_id !== null &&
+            this.#holds(who, list, user, permission_id) === true;
+          if (ok && also !== undefined) {
+            const extra = also(at!);
+            ok = extra instanceof Promise ? await extra : extra;
+          }
+          answer = ok;
+          may.set(id, answer);
+        }
+        if (!answer) {
+          holds = false;
+          break;
+        }
+      }
+      may.set(place.id, holds);
+      return holds;
+    };
+
+    const isOwn = (place: Place): boolean => own !== undefined && place.path.split(SEPARATOR).includes(own);
+    const compareNameTier = (a: Place & { updated_at: string }, b: Place & { updated_at: string }) =>
+      (isOwn(a) ? 0 : 1) - (isOwn(b) ? 0 : 1) ||
+      [...a.name].length - [...b.name].length ||
+      (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0) ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    const compareTextTier = (a: Place & { updated_at: string }, b: Place & { updated_at: string }) =>
+      (isOwn(a) ? 0 : 1) - (isOwn(b) ? 0 : 1) ||
+      (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0) ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+    const accented = hasAccents(said);
+    const qComp = accented ? fold(said) : strippedQ;
+    const qCompLen = [...qComp].length;
+
+    type Hit = { place: Place & { updated_at: string }; found: FoundHow; matched: MatchRange[] };
+    const found: Hit[] = [];
+    const taken = new Set<Id>();
+    let left = FIND_READS;
+    let stopped = false;
+
+    // 1. SC9 + SR1 + SR3: name tiers (unless `in === "text"`).
+    if (within !== "text") {
+      const wWhole = accented ? 0 : 2;
+      const wWord = accented ? 1 : 3;
+      const end = qComp + "\u{10FFFF}";
+      const col = accented ? "name" : "plain";
+      const phrase = `${col} : "${qComp.replaceAll('"', '""')}"`;
+      const tiers: { kind: "equal" | "begins" | "word" | "holds"; read: (n: number) => { id: string }[] }[] = [
+        { kind: "equal", read: n => this.#findEqual.all(wWhole, qComp, n) },
+        { kind: "begins", read: n => this.#findBegins.all(wWhole, qComp, end, n) },
+        { kind: "word", read: n => this.#findWords.all(wWord, qComp, end, n) },
+      ];
+      if (qCompLen >= 3) tiers.push({ kind: "holds", read: n => this.#findHolds.all(phrase, n) });
+
+      for (const tier of tiers) {
+        if (left <= 0) {
+          stopped = true;
+          break;
+        }
+        const read = tier.read(left + 1);
+        if (read.length > left) {
+          stopped = true;
+          read.length = left;
+        }
+        left -= read.length;
+        const these: (Place & { updated_at: string })[] = [];
+        for (const { id } of read) {
+          if (taken.has(id)) continue;
+          taken.add(id);
+          const row = this.#seen.get(id);
+          if (row && (await visible(row))) these.push(row);
+        }
+        these.sort(compareNameTier);
+        for (const row of these) {
+          found.push({ place: row, found: "name", matched: matchInName(row.name, qComp, !accented, tier.kind) });
+        }
+        if (found.length > most || stopped) break;
+      }
+    }
+
+    // 2. SR7 + SR3: text word index (unless `in === "names"`), newest written first.
+    if (within !== "names" && qWords.length > 0 && found.length <= most && !stopped) {
+      if (left <= 0) {
+        stopped = true;
+      } else {
+        const query = ftsQueryOfWords(qWords);
+        const read = this.#findText.all(query, left + 1);
+        if (read.length > left) {
+          stopped = true;
+          read.length = left;
+        }
+        left -= read.length;
+        const these: (Place & { updated_at: string })[] = [];
+        for (const { id } of read) {
+          if (taken.has(id)) continue;
+          taken.add(id);
+          const row = this.#seen.get(id);
+          if (row && (await visible(row))) these.push(row);
+        }
+        these.sort(compareTextTier);
+        for (const row of these) {
+          found.push({ place: row, found: "text", matched: [] });
+        }
+      }
+    }
+
+    // 3. SR2 + SR3: near tier (one typo on a single word of 4..24 chars), after name and text.
+    if (
+      within !== "text" &&
+      found.length <= most &&
+      !stopped &&
+      qCompLen >= NEAR_QUERY_MIN &&
+      qCompLen <= NEAR_QUERY_MAX &&
+      ![...qComp].some(ch => WORD_BREAKS.has(ch))
+    ) {
+      const qNearChars = [...strippedQ];
+      if (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX) {
+        if (left <= 0) {
+          stopped = true;
+        } else {
+          const keys = delKeysOfWord(strippedQ);
+          const read = this.#findNear.all(JSON.stringify(keys), left + 1);
+          if (read.length > left) {
+            stopped = true;
+            read.length = left;
+          }
+          left -= read.length;
+          const these: { place: Place & { updated_at: string }; matched: MatchRange[] }[] = [];
+          for (const { id } of read) {
+            if (taken.has(id)) continue;
+            taken.add(id);
+            const row = this.#seen.get(id);
+            if (!row) continue;
+            const matched = matchNearInName(row.name, qNearChars);
+            if (matched.length === 0) continue;
+            if (await visible(row)) these.push({ place: row, matched });
+          }
+          these.sort((a, b) => compareNameTier(a.place, b.place));
+          for (const hit of these) {
+            found.push({ place: hit.place, found: "near", matched: hit.matched });
+          }
+        }
+      }
+    }
+
+    const atoms: FoundAtom[] = found.slice(0, most).map(hit => ({
+      ...toAtom(this.#get.get(hit.place.id)!),
+      found: hit.found,
+      matched: hit.matched,
+    }));
+    return { atoms, more: found.length > most || stopped };
+  }
+
+  #childrenAsSync(user_id: Id, permission: string, parent_id: Id | null, page?: PageRequest, also?: string): PageAs {
+    const user = text(user_id, "user_id");
+    const parent = textOrNull(parent_id, "parent_id");
+    const asking = this.#askingAs(user, permission, also);
+    const list = listOf("childrenAs", parent ?? ROOTS, user, ...asking.names);
+    const { after, limit } = asked(page);
+    let cursor = after === null ? ROOTS : this.#marks.open(list, after);
+
+    const who = this.#who();
+    if (!who) return asking.empty();
+
+    // P4: a child is governed by its own grant list when it has one, and else by what governs its parent.
+    let inherited: Id | null = null;
+    if (parent !== null) {
+      const above = this.#place.get(parent);
+      if (!above) return asking.empty();
+      inherited = this.#governing(who, above.path);
+    }
+
+    const seen: Seen[] = [];
+    let left = LOOK_AT_MOST;
+    for (;;) {
+      const step = Math.min(Math.max(limit + 1, PAGE), PAGE_LIMIT, left);
+      const looked = this.#look.all(parent ?? ROOTS, cursor, step);
+      left -= looked.length;
+
+      const own = new Map(this.#listsFor.all(who.lists, JSON.stringify(looked.map(place => place.id))).map(found => [found.name, found.id]));
+      for (const place of looked) {
+        const verdict = asking.verdict(who, own.get(place.id) ?? inherited, place);
+        // P14: enough asked for one answer. This child is for the next one: the list
+        // goes on after the child before it.
+        if (verdict === null) return this.#shown(seen, list, cursor, asking.also);
+        if (verdict.holds) {
+          // One more than the page holds: the list goes on after the last atom of the page.
+          if (seen.length === limit) return this.#shown(seen, list, seen[limit - 1]!.place.name, asking.also);
+          seen.push({ place, held: verdict.held, mark: place.name });
+        }
+        cursor = place.name;
+      }
+
+      if (looked.length < step) return this.#shown(seen, list, null, asking.also);
+      // Enough looked at for one answer. The place to go on from may be a child the user
+      // may not see; the mark is sealed, and says only that the list goes on.
+      if (left <= 0) return this.#shown(seen, list, cursor, asking.also);
+    }
+  }
+
+  #subtreeAsSync(user_id: Id, permission: string, id: Id, page?: PageRequest, also?: string, closing?: Id[]): PageAs {
+    const user = text(user_id, "user_id");
+    const top = this.#place.get(text(id, "id"));
+    const asking = this.#askingAs(user, permission, also);
+    const closed = closedOf(closing);
+    const { after, limit } = asked(page);
+    if (!top) {
+      if (after !== null) throw new AtomError("page.invalid", "after: not a mark that Atom gave for this list");
+      return asking.empty();
+    }
+    // H18: as for a subtree, a mark is for the subtree where it lay.
+    const list = listOf("subtreeAs", top.path, user, ...asking.names, ...[...closed].sort());
+    const { lower } = below(top.path);
+    // P23: a closed top is shown alone; nothing below it is read.
+    const upper = closed.has(top.id) ? lower : below(top.path).upper;
+    let cursor: string | null = after === null ? null : this.#marks.open(list, after);
+    // P23: each look stops at the next closed atom, so that nothing below one is ever read,
+    // and goes on after all of it.
+    const shut = [...closed]
+      .map(closedId => this.#place.get(closedId)?.path)
+      .filter((path): path is string => path !== undefined && path > lower && path < upper)
+      .sort();
+
+    const who = this.#who();
+    if (!who) return asking.empty();
+
+    // What governs each atom that was shown, by its path: what is below it inherits it (P4).
+    const governs = new Map<string, Id | null>();
+    const inherited = (path: string): Id | null => {
+      const at = path.lastIndexOf(SEPARATOR);
+      if (at === -1) return null;
+      const above = path.slice(0, at);
+      if (!governs.has(above)) governs.set(above, this.#governing(who, above));
+      return governs.get(above)!;
+    };
+
+    const seen: Seen[] = [];
+    let left = LOOK_AT_MOST;
+    // What is below an atom that is not shown is passed over: it is the range up to here.
+    let hidden: string | null = null;
+    for (;;) {
+      const step = Math.min(Math.max(limit + 1, PAGE), PAGE_LIMIT, left);
+      const from = cursor === null || cursor < lower ? lower : cursor;
+      const next = shut.find(path => path > from);
+      const until = next === undefined ? upper : next + SEPARATOR;
+      const looked: Place[] = cursor === null ? [top, ...this.#lookBelow.all(lower, until, step - 1)] : this.#lookBelow.all(from, until, step);
+      left -= looked.length;
+
+      const own = new Map(this.#listsFor.all(who.lists, JSON.stringify(looked.map(place => place.id))).map(found => [found.name, found.id]));
+      for (const place of looked) {
+        if (hidden !== null && place.path.startsWith(hidden)) continue;
+        const grants = own.get(place.id) ?? inherited(place.path);
+        const verdict = asking.verdict(who, grants, place);
+        if (verdict === null) return this.#shown(seen, list, cursor, asking.also);
+        if (verdict.holds) {
+          if (seen.length === limit) return this.#shown(seen, list, seen[limit - 1]!.mark, asking.also);
+          // P23: a closed atom is shown, and a page that ends with it goes on after all of it.
+          const isShut = closed.has(place.id);
+          seen.push({ place, held: verdict.held, mark: isShut ? below(place.path).upper : place.path });
+          governs.set(place.path, grants);
+          cursor = isShut ? below(place.path).upper : place.path;
+        } else {
+          // Nothing below it is shown: the next look begins after all of it.
+          hidden = place.path + SEPARATOR;
+          cursor = below(place.path).upper;
+        }
+      }
+
+      // A look that stopped at a closed atom has not reached the end of the subtree; it goes on after all of it.
+      if (looked.length < step && until === upper) return this.#shown(seen, list, null, asking.also);
+      if (looked.length < step && (cursor === null || cursor < below(next!).upper)) cursor = below(next!).upper;
+      if (left <= 0) return this.#shown(seen, list, cursor, asking.also);
+    }
   }
 
   /** A setting of the store, for looking at. */
@@ -1535,17 +1881,44 @@ export class Kernel {
     });
   }
 
-  /** ST13. Lets go of the store. Every operation after it fails with `store.closed`. */
-  close(): void {
+  /** ST13 / CL1. Lets go of the store. Every operation after it fails with `store.closed`. */
+  async close(): Promise<void> {
     if (this.#closed) return;
-    if (this.#db.inTransaction) throw new AtomError("input.invalid", "close: not inside a transaction");
-    this.#closed = true;
-    this.#onCommit.clear();
-    this.#onTypeChange.clear();
-    this.#db.close(true);
+    // ST13 / CL1: closing while any transaction or reading is active is refused immediately.
+    if (this.#activeTx > 0) {
+      throw new AtomError("input.invalid", "close: not inside a transaction");
+    }
+    const activeCtx = this.#als.getStore();
+    if (activeCtx !== undefined && activeCtx.owner === this && this.#isCtxActive(activeCtx)) {
+      throw new AtomError("input.invalid", "close: not inside a transaction");
+    }
+    if (this.#closePromise !== null) return await this.#closePromise;
+    this.#closing = true;
+    this.#closePromise = (async () => {
+      if (!this.#locked) this.#locked = true;
+      else await this.#acquireLock();
+      try {
+        if (this.#closed) return;
+        this.#closed = true;
+        this.#closing = false;
+        this.#onCommit.clear();
+        this.#onTypeChange.clear();
+        releaseFileWriteLockRef(this.#fileKey, this.#fileWriteLock);
+        this.#db.close(true);
+      } finally {
+        this.#releaseLock();
+      }
+    })();
+    await this.#closePromise;
   }
 
-  /** Something asked of the kernel. Its failures leave with a name. */
+  // ---- Transaction, savepoint, mutex, and handle machinery (CL1, ST1, ST13, ST18, C7, VT7) ----
+
+  get #isClosed(): boolean {
+    return this.#closed || this.#closing;
+  }
+
+  /** Something asked of the kernel synchronously. Its failures leave with a name. */
   #asking<T>(work: () => T): T {
     if (this.#closed) throw new AtomError("store.closed");
     try {
@@ -1555,109 +1928,688 @@ export class Kernel {
     }
   }
 
-  /**
-   * What is asked of the store, answered from one state of it: the format first (ST12:
-   * an Atom that is open stops when the store has been brought to another format), then
-   * everything else, with nothing of another Atom in between.
-   */
-  #reading<T>(work: () => T): T {
-    return this.#asking(() => {
-      if (this.#db.inTransaction) return work();
-      return this.#inOne(() => {
-        this.#current();
-        return work();
-      }) as T;
+  #acquireLock(): Promise<void> {
+    if (!this.#locked) {
+      this.#locked = true;
+      return Promise.resolve();
+    }
+    return new Promise<void>(resolve => {
+      this.#waiters.push(resolve);
     });
   }
 
-  /** What an operation checks and what it writes, as one; inside another, as a part that holds or goes as a whole. */
-  #writing<T>(work: () => T, tryNow = false): T {
-    return this.#asking(() => {
-      if (this.#readings > 0) throw new AtomError("input.invalid", "a write inside a reading");
-      const inside = this.#db.inTransaction;
-      const savedLen = inside ? this.#committedPaths.length : 0;
-      const savedTypesTouched = inside ? this.#typesTouched : false;
-      const savedTexts = inside ? new Set(this.#texts) : null;
-      const savedBodyTexts = inside ? new Set(this.#bodyTexts) : null;
-      if (!inside) {
-        this.#committedPaths = [];
-        this.#typesTouched = false;
+  #releaseLock(): void {
+    const next = this.#waiters.shift();
+    if (next !== undefined) next();
+    else this.#locked = false;
+  }
+
+  #acquireFileWriteLock(tryNow: boolean): Promise<void> {
+    const lock = this.#fileWriteLock;
+    if (lock === null) return Promise.resolve();
+    if (!lock.locked) {
+      lock.locked = true;
+      return Promise.resolve();
+    }
+    const waitMs = tryNow ? 0 : this.#waitMs;
+    if (waitMs === 0) {
+      return Promise.reject(new AtomError("store.busy", "the store is busy"));
+    }
+    return new Promise<void>((resolve, reject) => {
+      const waiter: FileWriteWaiter = { resolve, reject, timer: null };
+      if (Number.isFinite(waitMs)) {
+        waiter.timer = setTimeout(() => {
+          const idx = lock.waiters.indexOf(waiter);
+          if (idx !== -1) {
+            lock.waiters.splice(idx, 1);
+            reject(new AtomError("store.busy", "the store is busy"));
+          }
+        }, waitMs);
       }
-      this.#writings++;
-      let committed: string[] | null = null;
-      let typesChanged = false;
+      lock.waiters.push(waiter);
+    });
+  }
+
+  #releaseFileWriteLock(): void {
+    const lock = this.#fileWriteLock;
+    if (lock === null) return;
+    const next = lock.waiters.shift();
+    if (next !== undefined) {
+      if (next.timer !== null) clearTimeout(next.timer);
+      next.resolve();
+    } else {
+      lock.locked = false;
+      if (lock.refs <= 0 && this.#fileKey !== null) {
+        FILE_WRITE_LOCKS.delete(this.#fileKey);
+      }
+    }
+  }
+
+  #acquireSubLock(parent: TxContext): Promise<void> {
+    if (!parent.subLocked) {
+      parent.subLocked = true;
+      return Promise.resolve();
+    }
+    return new Promise<void>(resolve => {
+      parent.subWaiters.push(resolve);
+    });
+  }
+
+  #releaseSubLock(parent: TxContext): void {
+    const next = parent.subWaiters.shift();
+    if (next !== undefined) next();
+    else parent.subLocked = false;
+  }
+
+  #isCtxActive(ctx: TxContext): boolean {
+    for (let cur: TxContext | null = ctx; cur !== null; cur = cur.parent) {
+      if (!cur.active) return false;
+    }
+    return true;
+  }
+
+  #resolveCtx(explicit: TxContext | undefined): TxContext | null {
+    if (explicit !== undefined) {
+      if (!this.#isCtxActive(explicit)) throw new AtomError("input.invalid", "transaction has ended");
+      return explicit;
+    }
+    const inherited = this.#als.getStore();
+    if (inherited !== undefined && inherited.owner === this && this.#isCtxActive(inherited)) {
+      return inherited;
+    }
+    return null;
+  }
+
+  /** Fast path for synchronous read operations (zero extra microtask when uncontended or inside a tx). */
+  #readOp<T>(explicit: TxContext | undefined, fn: () => T): Promise<T> {
+    try {
+      if (this.#closed) return Promise.reject(new AtomError("store.closed"));
+      const ctx = this.#resolveCtx(explicit);
+      if (ctx !== null) {
+        return Promise.resolve(this.#asking(fn));
+      }
+      if (this.#isClosed) return Promise.reject(new AtomError("store.closed"));
+      if (!this.#locked) {
+        return Promise.resolve(this.#readStandaloneSync(fn));
+      }
+      return this.#readContended(fn);
+    } catch (error) {
+      return Promise.reject(nameOf(error));
+    }
+  }
+
+  #readStandaloneSync<T>(fn: () => T): T {
+    this.#locked = true;
+    this.#activeTx++;
+    let begun = false;
+    try {
+      if (this.#isClosed) throw new AtomError("store.closed");
+      this.#beginDeferred.run();
+      begun = true;
+      this.#current();
+      const result = fn();
+      this.#commit.run();
+      return result;
+    } catch (error) {
+      if (begun && this.#db.inTransaction) {
+        try {
+          this.#rollback.run();
+        } catch {
+          // Ignore secondary rollback error and surface original failure.
+        }
+      }
+      throw nameOf(error);
+    } finally {
+      this.#activeTx--;
+      this.#releaseLock();
+    }
+  }
+
+  async #readContended<T>(fn: () => T): Promise<T> {
+    await this.#acquireLock();
+    this.#activeTx++;
+    let begun = false;
+    try {
+      if (this.#isClosed) throw new AtomError("store.closed");
+      this.#beginDeferred.run();
+      begun = true;
+      this.#current();
+      const result = fn();
+      this.#commit.run();
+      return result;
+    } catch (error) {
+      if (begun && this.#db.inTransaction) {
+        try {
+          this.#rollback.run();
+        } catch {
+          // Ignore secondary rollback error.
+        }
+      }
+      throw nameOf(error);
+    } finally {
+      this.#activeTx--;
+      this.#releaseLock();
+    }
+  }
+
+  /** Fast path for synchronous leaf write operations (`create`, `update`, `move`, `remove`, metadata). */
+  #writeOp<T>(explicit: TxContext | undefined, fn: (ws: WriteState) => T): Promise<T> {
+    try {
+      if (this.#closed) return Promise.reject(new AtomError("store.closed"));
+      const ctx = this.#resolveCtx(explicit);
+      if (ctx !== null) {
+        if (ctx.kind === "read") return Promise.reject(new AtomError("input.invalid", "a write inside a reading"));
+        if (!ctx.subLocked) {
+          return Promise.resolve(this.#writeOpInside(ctx.writeState!, fn));
+        }
+        return this.#writeOpInsideContended(ctx, fn);
+      }
+      if (this.#isClosed) return Promise.reject(new AtomError("store.closed"));
+      if (!this.#locked && (this.#fileWriteLock === null || !this.#fileWriteLock.locked)) {
+        return Promise.resolve(this.#writeStandaloneSync(fn));
+      }
+      return this.#writeContended(fn);
+    } catch (error) {
+      return Promise.reject(nameOf(error));
+    }
+  }
+
+  async #writeOpInsideContended<T>(ctx: TxContext, fn: (ws: WriteState) => T): Promise<T> {
+    await this.#acquireSubLock(ctx);
+    try {
+      if (this.#closed) throw new AtomError("store.closed");
+      if (!this.#isCtxActive(ctx)) throw new AtomError("input.invalid", "transaction has ended");
+      return this.#writeOpInside(ctx.writeState!, fn);
+    } finally {
+      this.#releaseSubLock(ctx);
+    }
+  }
+
+  #writeOpInside<T>(ws: WriteState, fn: (ws: WriteState) => T): T {
+    const savedLen = ws.committedPaths.length;
+    const savedTypesTouched = ws.typesTouched;
+    const savedTextLen = ws.textOps.length;
+    const savedBodyLen = ws.bodyOps.length;
+    let saved = false;
+    try {
+      this.#opSavepoint.run();
+      saved = true;
+      const result = fn(ws);
+      this.#opRelease.run();
+      return result;
+    } catch (error) {
+      ws.committedPaths.length = savedLen;
+      ws.typesTouched = savedTypesTouched;
+      ws.textOps.length = savedTextLen;
+      ws.bodyOps.length = savedBodyLen;
+      if (saved && this.#db.inTransaction) {
+        try {
+          this.#opRollback.run();
+          this.#opRelease.run();
+        } catch {
+          // Ignore secondary rollback error.
+        }
+      }
+      throw nameOf(error);
+    }
+  }
+
+  #writeStandaloneSync<T>(fn: (ws: WriteState) => T): T {
+    if (this.#fileWriteLock !== null) this.#fileWriteLock.locked = true;
+    this.#locked = true;
+    this.#activeTx++;
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [] };
+    let begun = false;
+    let committed = false;
+    try {
+      if (this.#isClosed) throw new AtomError("store.closed");
+      this.#beginImmediate.run();
+      begun = true;
+      this.#current();
+      const result = fn(ws);
+      this.#writeTexts(ws);
+      this.#writeBodyTexts(ws);
+      this.#commit.run();
+      committed = true;
+      return result;
+    } catch (error) {
+      if (begun && this.#db.inTransaction) {
+        try {
+          this.#rollback.run();
+        } catch {
+          // Ignore secondary rollback error.
+        }
+      }
+      throw nameOf(error);
+    } finally {
+      this.#activeTx--;
+      this.#releaseLock();
+      this.#releaseFileWriteLock();
+      if (committed) this.#notifyCommit(ws);
+    }
+  }
+
+  async #writeContended<T>(fn: (ws: WriteState) => T): Promise<T> {
+    await this.#acquireFileWriteLock(false);
+    try {
+      await this.#acquireLock();
+    } catch (error) {
+      this.#releaseFileWriteLock();
+      throw error;
+    }
+    this.#activeTx++;
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [] };
+    let begun = false;
+    let committed = false;
+    try {
+      if (this.#isClosed) throw new AtomError("store.closed");
+      this.#beginImmediate.run();
+      begun = true;
+      this.#current();
+      const result = fn(ws);
+      this.#writeTexts(ws);
+      this.#writeBodyTexts(ws);
+      this.#commit.run();
+      committed = true;
+      return result;
+    } catch (error) {
+      if (begun && this.#db.inTransaction) {
+        try {
+          this.#rollback.run();
+        } catch {
+          // Ignore secondary rollback error.
+        }
+      }
+      throw nameOf(error);
+    } finally {
+      this.#activeTx--;
+      this.#releaseLock();
+      this.#releaseFileWriteLock();
+      if (committed) this.#notifyCommit(ws);
+    }
+  }
+
+  #changesOp(explicit: TxContext | undefined, after: number | undefined, limit: number | undefined): Promise<Changes> {
+    try {
+      if (this.#closed) return Promise.reject(new AtomError("store.closed"));
+      const ctx = this.#resolveCtx(explicit);
+      // C7: inside a write transaction it would tell of changes and give numbers that are not there when undone.
+      if (ctx !== null && ctx.inWrite) {
+        return Promise.reject(new AtomError("input.invalid", "changes: not inside a transaction"));
+      }
+      const from = whole(after, 0, 0, Number.MAX_SAFE_INTEGER, "after");
+      const most = whole(limit, PAGE, 1, PAGE_LIMIT, "limit");
+      return this.#readOp(explicit, () => this.#changesSync(from, most));
+    } catch (error) {
+      return Promise.reject(nameOf(error));
+    }
+  }
+
+  async #findAsOp(
+    explicit: TxContext | undefined,
+    user_id: Id,
+    permission: string,
+    sought: string,
+    limit: number | undefined,
+    also: ((place: Place) => boolean | Promise<boolean>) | undefined,
+    from: Id | undefined,
+    within: SearchIn,
+  ): Promise<Found> {
+    if (this.#closed) throw new AtomError("store.closed");
+    const ctx = this.#resolveCtx(explicit);
+    if (ctx !== null) {
       try {
-        let prevTimeout: number | null = null;
-        if (tryNow && !inside) {
+        return await this.#findAsInner(ctx.writeState, user_id, permission, sought, limit, also, from, within);
+      } catch (error) {
+        throw nameOf(error);
+      }
+    }
+    return await this.#runReading(
+      async () => {
+        try {
+          return await this.#findAsInner(null, user_id, permission, sought, limit, also, from, within);
+        } catch (error) {
+          throw nameOf(error);
+        }
+      },
+      undefined,
+    );
+  }
+
+  async #runReading<T>(work: (tx: ReadTx) => T | Promise<T>, explicit: TxContext | undefined): Promise<T> {
+    if (this.#closed) throw new AtomError("store.closed");
+    const outer = this.#resolveCtx(explicit);
+    if (outer !== null) {
+      const child: TxContext = {
+        owner: this,
+        parent: outer,
+        kind: "read",
+        inWrite: outer.inWrite,
+        writeState: outer.writeState,
+        active: true,
+        subLocked: false,
+        subWaiters: [],
+      };
+      const tx = this.#makeReadTx(child);
+      try {
+        return await this.#als.run(child, () => work(tx));
+      } finally {
+        child.active = false;
+      }
+    }
+
+    if (this.#isClosed) throw new AtomError("store.closed");
+    if (!this.#locked) this.#locked = true;
+    else await this.#acquireLock();
+    this.#activeTx++;
+    let begun = false;
+    const ctx: TxContext = {
+      owner: this,
+      parent: null,
+      kind: "read",
+      inWrite: false,
+      writeState: null,
+      active: true,
+      subLocked: false,
+      subWaiters: [],
+    };
+    const tx = this.#makeReadTx(ctx);
+    try {
+      try {
+        if (this.#isClosed) throw new AtomError("store.closed");
+        this.#beginDeferred.run();
+        begun = true;
+        this.#current();
+      } catch (error) {
+        throw nameOf(error);
+      }
+      const result = await this.#als.run(ctx, () => work(tx));
+      ctx.active = false;
+      try {
+        this.#commit.run();
+      } catch (error) {
+        throw nameOf(error);
+      }
+      return result;
+    } catch (error) {
+      ctx.active = false;
+      if (begun && this.#db.inTransaction) {
+        try {
+          this.#rollback.run();
+        } catch (rollbackError) {
+          throw nameOf(rollbackError);
+        }
+      }
+      throw error;
+    } finally {
+      ctx.active = false;
+      this.#activeTx--;
+      this.#releaseLock();
+    }
+  }
+
+  async #runTransaction<T>(work: (tx: WriteTx) => T | Promise<T>, by: Id | undefined, tryNow: boolean, explicit: TxContext | undefined): Promise<T> {
+    if (this.#closed) throw new AtomError("store.closed");
+    const outer = this.#resolveCtx(explicit);
+    if (outer !== null) {
+      if (outer.kind === "read") throw new AtomError("input.invalid", "a write inside a reading");
+      const said = textOrNothing(by, "by");
+      if (!outer.subLocked) outer.subLocked = true;
+      else await this.#acquireSubLock(outer);
+      const ws = outer.writeState!;
+      let savedByCaptured = false;
+      let savedBy: string | null = null;
+      let savedLen = 0;
+      let savedTypesTouched = false;
+      let savedTextLen = 0;
+      let savedBodyLen = 0;
+      let sp = "";
+      let saved = false;
+      const child: TxContext = {
+        owner: this,
+        parent: outer,
+        kind: "write",
+        inWrite: true,
+        writeState: ws,
+        active: true,
+        subLocked: false,
+        subWaiters: [],
+      };
+      const tx = this.#makeWriteTx(child);
+      try {
+        if (this.#closed) throw new AtomError("store.closed");
+        if (!this.#isCtxActive(outer)) throw new AtomError("input.invalid", "transaction has ended");
+        savedBy = ws.by;
+        savedByCaptured = true;
+        savedLen = ws.committedPaths.length;
+        savedTypesTouched = ws.typesTouched;
+        savedTextLen = ws.textOps.length;
+        savedBodyLen = ws.bodyOps.length;
+        sp = `sp_${++this.#spSeq}`;
+        try {
+          this.#db.run(`SAVEPOINT ${sp}`);
+          saved = true;
+        } catch (error) {
+          throw nameOf(error);
+        }
+        if (said !== null) ws.by = said;
+        const result = await this.#als.run(child, () => work(tx));
+        child.active = false;
+        if (!this.#isCtxActive(outer)) {
+          throw new AtomError("input.invalid", "transaction has ended");
+        }
+        try {
+          this.#db.run(`RELEASE SAVEPOINT ${sp}`);
+        } catch (error) {
+          throw nameOf(error);
+        }
+        return result;
+      } catch (error) {
+        child.active = false;
+        if (savedByCaptured && this.#isCtxActive(outer)) {
+          ws.committedPaths.length = savedLen;
+          ws.typesTouched = savedTypesTouched;
+          ws.textOps.length = savedTextLen;
+          ws.bodyOps.length = savedBodyLen;
+          if (saved && this.#db.inTransaction) {
+            try {
+              this.#db.run(`ROLLBACK TO SAVEPOINT ${sp}`);
+              this.#db.run(`RELEASE SAVEPOINT ${sp}`);
+            } catch (rollbackError) {
+              throw nameOf(rollbackError);
+            }
+          }
+        }
+        throw error;
+      } finally {
+        child.active = false;
+        if (savedByCaptured && this.#isCtxActive(outer)) ws.by = savedBy;
+        this.#releaseSubLock(outer);
+      }
+    }
+
+    if (this.#isClosed) throw new AtomError("store.closed");
+    // VT7: fail immediately if another in-process transaction holds either the file write lock or connection lock.
+    if (tryNow && (this.#locked || this.#fileWriteLock?.locked)) {
+      throw new AtomError("store.busy", "the store is busy");
+    }
+    if (this.#fileWriteLock !== null) {
+      if (!this.#fileWriteLock.locked) this.#fileWriteLock.locked = true;
+      else await this.#acquireFileWriteLock(tryNow);
+    }
+    try {
+      if (!this.#locked) this.#locked = true;
+      else await this.#acquireLock();
+    } catch (error) {
+      this.#releaseFileWriteLock();
+      throw error;
+    }
+    this.#activeTx++;
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [] };
+    const ctx: TxContext = {
+      owner: this,
+      parent: null,
+      kind: "write",
+      inWrite: true,
+      writeState: ws,
+      active: true,
+      subLocked: false,
+      subWaiters: [],
+    };
+    const tx = this.#makeWriteTx(ctx);
+    let prevTimeout: number | null = null;
+    let begun = false;
+    let committed = false;
+    try {
+      try {
+        if (this.#isClosed) throw new AtomError("store.closed");
+        if (tryNow) {
           const row = this.#db.query("PRAGMA busy_timeout").get() as Record<string, unknown> | null;
           prevTimeout = row ? Number(Object.values(row)[0]) : 5000;
           this.#db.run("PRAGMA busy_timeout = 0");
         }
-        let done: T;
-        try {
-          done = this.#inOne.immediate(() => {
-            if (!inside) this.#current();
-            const result = work();
-            if (!inside) {
-              this.#writeTexts();
-              this.#writeBodyTexts();
-            }
-            return result;
-          }) as T;
-        } finally {
-          // Restore busy_timeout before `#onCommit` listeners run.
-          if (prevTimeout !== null && !this.#closed) {
-            try {
-              this.#db.run(`PRAGMA busy_timeout = ${prevTimeout}`);
-            } catch {
-              // Store closed while unwinding.
-            }
-          }
-        }
-        if (!inside && this.#committedPaths.length > 0) committed = this.#committedPaths;
-        if (!inside && this.#typesTouched) typesChanged = true;
-        return done;
+        this.#beginImmediate.run();
+        begun = true;
+        this.#current();
+        ws.by = textOrNothing(by, "by");
       } catch (error) {
-        // Restore committed paths, type-change flag, and pending FTS5 sets on savepoint rollback so undone writes leave nothing behind.
-        this.#committedPaths.length = savedLen;
-        this.#typesTouched = savedTypesTouched;
-        if (savedTexts !== null) {
-          this.#texts.clear();
-          for (const id of savedTexts) this.#texts.add(id);
-        }
-        if (savedBodyTexts !== null) {
-          this.#bodyTexts.clear();
-          for (const id of savedBodyTexts) this.#bodyTexts.add(id);
-        }
-        throw error;
-      } finally {
-        this.#writings--;
-        if (!inside) {
-          this.#texts.clear();
-          this.#bodyTexts.clear();
-          this.#committedPaths = [];
-          this.#typesTouched = false;
-        }
-        if (committed !== null && this.#onCommit.size > 0) {
-          for (const listener of this.#onCommit) {
-            try {
-              listener(committed);
-            } catch {
-              // Post-commit listeners must never turn a committed write into a failure.
-            }
-          }
-        }
-        if (typesChanged && this.#onTypeChange.size > 0) {
-          for (const listener of this.#onTypeChange) {
-            try {
-              listener();
-            } catch {
-              // Post-commit listeners must never turn a committed write into a failure.
-            }
-          }
+        throw nameOf(error);
+      }
+      const result = await this.#als.run(ctx, () => work(tx));
+      ctx.active = false;
+      try {
+        this.#writeTexts(ws);
+        this.#writeBodyTexts(ws);
+        this.#commit.run();
+      } catch (error) {
+        throw nameOf(error);
+      }
+      committed = true;
+      return result;
+    } catch (error) {
+      ctx.active = false;
+      if (begun && this.#db.inTransaction) {
+        try {
+          this.#rollback.run();
+        } catch (rollbackError) {
+          throw nameOf(rollbackError);
         }
       }
-    });
+      throw error;
+    } finally {
+      ctx.active = false;
+      // VT7: restore busy_timeout before releasing lock and before `#onCommit` listeners run.
+      if (prevTimeout !== null && !this.#closed) {
+        try {
+          this.#db.run(`PRAGMA busy_timeout = ${prevTimeout}`);
+        } catch {
+          // Store closed while unwinding.
+        }
+      }
+      this.#activeTx--;
+      this.#releaseLock();
+      this.#releaseFileWriteLock();
+      if (committed) this.#notifyCommit(ws);
+    }
+  }
+
+  #notifyCommit(ws: WriteState): void {
+    if (ws.committedPaths.length > 0 && this.#onCommit.size > 0) {
+      const committed = ws.committedPaths;
+      for (const listener of this.#onCommit) {
+        try {
+          listener(committed);
+        } catch {
+          // Post-commit listeners must never turn a committed write into a failure.
+        }
+      }
+    }
+    if (ws.typesTouched && this.#onTypeChange.size > 0) {
+      for (const listener of this.#onTypeChange) {
+        try {
+          listener();
+        } catch {
+          // Post-commit listeners must never turn a committed write into a failure.
+        }
+      }
+    }
+  }
+
+  #makeReadTx(ctx: TxContext): ReadTx {
+    return {
+      get: id => this.#readOp(ctx, () => this.#getSync(id)),
+      child: (parent_id, name) => this.#readOp(ctx, () => this.#childSync(parent_id, name)),
+      children: (parent_id, page) => this.#readOp(ctx, () => this.#childrenSync(parent_id, page)),
+      subtree: (id, page) => this.#readOp(ctx, () => this.#subtreeSync(id, page)),
+      byUrn: urn => this.#readOp(ctx, () => this.#byUrnSync(urn)),
+      can: (user_id, permission, atom_id) => this.#readOp(ctx, () => this.#canSync(user_id, permission, atom_id)),
+      canBudgeted: (user_id, permission, atom_id, asking, cache) =>
+        this.#readOp(ctx, () => this.#canBudgetedSync(user_id, permission, atom_id, asking, cache)),
+      governing: atom_id => this.#readOp(ctx, () => this.#governingPublicSync(atom_id)),
+      listedBelow: (atom_id, limit) => this.#readOp(ctx, () => this.#listedBelowSync(atom_id, limit)),
+      ofTypeAtLeast: (type, n) => this.#readOp(ctx, () => this.#ofTypeAtLeastSync(type, n)),
+      childrenOfTypeAtLeast: (parent_id, type, n) => this.#readOp(ctx, () => this.#childrenOfTypeAtLeastSync(parent_id, type, n)),
+      typesOfChildren: (parent_id, limit) => this.#readOp(ctx, () => this.#typesOfChildrenSync(parent_id, limit)),
+      namesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, () => this.#namesOfChildrenSync(parent_id, limit, after)),
+      childrenAs: (user_id, permission, parent_id, page, also) =>
+        this.#readOp(ctx, () => this.#childrenAsSync(user_id, permission, parent_id, page, also)),
+      subtreeAs: (user_id, permission, id, page, also, closing) =>
+        this.#readOp(ctx, () => this.#subtreeAsSync(user_id, permission, id, page, also, closing)),
+      findAs: (user_id, permission, sought, limit, also, from, within) =>
+        this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within),
+      place: id => this.#readOp(ctx, () => this.#placeSync(id)),
+      placeByUrn: urn => this.#readOp(ctx, () => this.#placeByUrnSync(urn)),
+      childPlace: (parent_id, name) => this.#readOp(ctx, () => this.#childPlaceSync(parent_id, name)),
+      placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, () => this.#placesOfChildrenSync(parent_id, limit, after)),
+      isMember: (user_id, group_id) => this.#readOp(ctx, () => this.#isMemberPublicSync(user_id, group_id)),
+      keyFingerprint: () => this.#readOp(ctx, () => this.#keyFingerprintSync()),
+      seedRevision: () => this.#readOp(ctx, () => this.#seedRevisionSync()),
+      searchPathsOf: typeName => this.#readOp(ctx, () => this.#searchPathsOf(text(typeName, "type"))),
+      changes: (after, limit) => this.#changesOp(ctx, after, limit),
+      reading: work => this.#runReading(work, ctx),
+    };
+  }
+
+  #makeWriteTx(ctx: TxContext): WriteTx {
+    return {
+      get: id => this.#readOp(ctx, () => this.#getSync(id)),
+      child: (parent_id, name) => this.#readOp(ctx, () => this.#childSync(parent_id, name)),
+      children: (parent_id, page) => this.#readOp(ctx, () => this.#childrenSync(parent_id, page)),
+      subtree: (id, page) => this.#readOp(ctx, () => this.#subtreeSync(id, page)),
+      byUrn: urn => this.#readOp(ctx, () => this.#byUrnSync(urn)),
+      can: (user_id, permission, atom_id) => this.#readOp(ctx, () => this.#canSync(user_id, permission, atom_id)),
+      canBudgeted: (user_id, permission, atom_id, asking, cache) =>
+        this.#readOp(ctx, () => this.#canBudgetedSync(user_id, permission, atom_id, asking, cache)),
+      governing: atom_id => this.#readOp(ctx, () => this.#governingPublicSync(atom_id)),
+      listedBelow: (atom_id, limit) => this.#readOp(ctx, () => this.#listedBelowSync(atom_id, limit)),
+      ofTypeAtLeast: (type, n) => this.#readOp(ctx, () => this.#ofTypeAtLeastSync(type, n)),
+      childrenOfTypeAtLeast: (parent_id, type, n) => this.#readOp(ctx, () => this.#childrenOfTypeAtLeastSync(parent_id, type, n)),
+      typesOfChildren: (parent_id, limit) => this.#readOp(ctx, () => this.#typesOfChildrenSync(parent_id, limit)),
+      namesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, () => this.#namesOfChildrenSync(parent_id, limit, after)),
+      childrenAs: (user_id, permission, parent_id, page, also) =>
+        this.#readOp(ctx, () => this.#childrenAsSync(user_id, permission, parent_id, page, also)),
+      subtreeAs: (user_id, permission, id, page, also, closing) =>
+        this.#readOp(ctx, () => this.#subtreeAsSync(user_id, permission, id, page, also, closing)),
+      findAs: (user_id, permission, sought, limit, also, from, within) =>
+        this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within),
+      place: id => this.#readOp(ctx, () => this.#placeSync(id)),
+      placeByUrn: urn => this.#readOp(ctx, () => this.#placeByUrnSync(urn)),
+      childPlace: (parent_id, name) => this.#readOp(ctx, () => this.#childPlaceSync(parent_id, name)),
+      placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, () => this.#placesOfChildrenSync(parent_id, limit, after)),
+      isMember: (user_id, group_id) => this.#readOp(ctx, () => this.#isMemberPublicSync(user_id, group_id)),
+      keyFingerprint: () => this.#readOp(ctx, () => this.#keyFingerprintSync()),
+      seedRevision: () => this.#readOp(ctx, () => this.#seedRevisionSync()),
+      searchPathsOf: typeName => this.#readOp(ctx, () => this.#searchPathsOf(text(typeName, "type"))),
+      reading: work => this.#runReading(work, ctx),
+      create: (atom, by) => this.#writeOp(ctx, ws => this.#createSync(ws, atom, by)),
+      update: (id, change, by) => this.#writeOp(ctx, ws => this.#updateSync(ws, id, change, by)),
+      move: (id, parent_id, by) => this.#writeOp(ctx, ws => this.#moveSync(ws, id, parent_id, by)),
+      remove: (id, by) => this.#writeOp(ctx, ws => this.#removeSync(ws, id, by)),
+      setKeyFingerprint: fingerprint => this.#writeOp(ctx, () => this.#setKeyFingerprintSync(fingerprint)),
+      setSeedRevision: revision => this.#writeOp(ctx, () => this.#setSeedRevisionSync(revision)),
+      transaction: (work, by) => this.#runTransaction(work, by, false, ctx),
+      tryTransaction: (work, by) => this.#runTransaction(work, by, true, ctx),
+    };
   }
 
   /**
@@ -1666,10 +2618,16 @@ export class Kernel {
    * it last was, of one that was removed, with the time it went). The change that the
    * newest puts out of those the record remembers goes with it.
    */
-  #changed(kind: Change["kind"], row: Row, by: string | null, more: { from?: { parent_id: string | null; path: string }; was?: { name: string; type: string }; atoms?: number } = {}): void {
+  #changed(
+    ws: WriteState,
+    kind: Change["kind"],
+    row: Row,
+    by: string | null,
+    more: { from?: { parent_id: string | null; path: string }; was?: { name: string; type: string }; atoms?: number } = {},
+  ): void {
     if (this.#onCommit.size > 0) {
-      this.#committedPaths.push(row.path);
-      if (more.from !== undefined) this.#committedPaths.push(more.from.path);
+      ws.committedPaths.push(row.path);
+      if (more.from !== undefined) ws.committedPaths.push(more.from.path);
     }
     const written = this.#record.run(
       kind,
@@ -1795,37 +2753,36 @@ export class Kernel {
   }
 
   /** SC12, SR1, SR2: name keys, deletion keys, and `name_text` row of an atom into the index. */
-  #indexName(id: Id, name: string): void {
+  #indexName(ws: WriteState, id: Id, name: string): void {
     for (const [word, key] of this.#keysOf(name)) this.#nameKeyPut.run(word, key, id);
     for (const del of delKeysOfName(name)) this.#nameDelPut.run(del, id);
     // Its row in the full-text table is written when the outermost transaction ends: SQLite's
     // full-text table writes what it holds at every savepoint, which each operation is.
-    this.#texts.add(id);
+    ws.textOps.push(id);
   }
 
-  /** SR5, SR7: marks an atom's body text dirty at the end of `#bodyTexts` to preserve last-written order within a transaction. */
-  #touchBodyText(id: Id): void {
-    this.#bodyTexts.delete(id);
-    this.#bodyTexts.add(id);
+  /** SR5, SR7: marks an atom's body text dirty in append-only order to preserve last-written order across savepoints. */
+  #touchBodyText(ws: WriteState, id: Id): void {
+    ws.bodyOps.push(id);
   }
 
   /** SC12, SR5: name and body text of an atom into the index. */
-  #index(id: Id, name: string): void {
-    this.#indexName(id, name);
-    this.#touchBodyText(id);
+  #index(ws: WriteState, id: Id, name: string): void {
+    this.#indexName(ws, id, name);
+    this.#touchBodyText(ws, id);
   }
 
   /** SC12, SR1, SR2: name keys, deletion keys, and `name_text` row of an atom out of the index. */
-  #unindexName(id: Id, name: string): void {
+  #unindexName(ws: WriteState, id: Id, name: string): void {
     for (const [word, key] of this.#keysOf(name)) this.#nameKeyDrop.run(word, key, id);
     for (const del of delKeysOfName(name)) this.#nameDelDrop.run(del, id);
-    this.#texts.add(id);
+    ws.textOps.push(id);
   }
 
   /** SC12, SR5: the names and body texts of an atom and everything below it out of the index, before they go. */
-  #unindexBelow(path: string, lower: string, upper: string): void {
-    for (const { id } of this.#textedBelow.iterate(path, lower, upper)) this.#texts.add(id);
-    for (const { id } of this.#bodyTextedBelow.iterate(path, lower, upper)) this.#bodyTexts.add(id);
+  #unindexBelow(ws: WriteState, path: string, lower: string, upper: string): void {
+    for (const { id } of this.#textedBelow.iterate(path, lower, upper)) ws.textOps.push(id);
+    for (const { id } of this.#bodyTextedBelow.iterate(path, lower, upper)) ws.bodyOps.push(id);
     for (const atom of this.#subtreeNames.iterate(path, lower, upper)) {
       for (const [word, key] of this.#keysOf(atom.name)) this.#nameKeyDrop.run(word, key, atom.id);
       for (const del of delKeysOfName(atom.name)) this.#nameDelDrop.run(del, atom.id);
@@ -1836,8 +2793,10 @@ export class Kernel {
    * SC12: the rows of `name_text` of the atoms marked, written as the store has them now, at the
    * end of the outermost transaction: what was undone inside it is not written.
    */
-  #writeTexts(clear = true): void {
-    for (const id of this.#texts) {
+  #writeTexts(ws: WriteState, clear = true): void {
+    if (ws.textOps.length === 0) return;
+    const unique = new Set(ws.textOps);
+    for (const id of unique) {
       const found = this.#nameRowOf.get(id);
       if (found) {
         this.#nameTextDrop.run(found.row);
@@ -1850,15 +2809,26 @@ export class Kernel {
         this.#nameRowPut.run(id, Number(put.lastInsertRowid));
       }
     }
-    if (clear) this.#texts.clear();
+    if (clear) ws.textOps.length = 0;
   }
 
   /**
-   * SR5: the rows of `atom_text` of the atoms marked, written as the store has them now, at the
+   * SR5, SR7: the rows of `atom_text` of the atoms marked, written in last-written order at the
    * end of the outermost transaction (savepoint-safe like `#writeTexts`).
    */
-  #writeBodyTexts(clear = true): void {
-    if (this.#bodyTexts.size === 0) return;
+  #writeBodyTexts(ws: WriteState, clear = true): void {
+    if (ws.bodyOps.length === 0) return;
+    // Deduplicate keeping each atom at its LAST touched position so SR7 newest-written-first order is exact.
+    const seen = new Set<Id>();
+    const ordered: Id[] = [];
+    for (let i = ws.bodyOps.length - 1; i >= 0; i--) {
+      const id = ws.bodyOps[i]!;
+      if (!seen.has(id)) {
+        seen.add(id);
+        ordered.push(id);
+      }
+    }
+    ordered.reverse();
     const pathsByType = new Map<string, SearchPath[]>();
     const pathsFor = (typeName: string): SearchPath[] => {
       let cached = pathsByType.get(typeName);
@@ -1868,7 +2838,7 @@ export class Kernel {
       }
       return cached;
     };
-    for (const id of this.#bodyTexts) {
+    for (const id of ordered) {
       const found = this.#atomTextRowOf.get(id);
       if (found) {
         this.#atomTextDrop.run(found.row);
@@ -1886,7 +2856,7 @@ export class Kernel {
         }
       }
     }
-    if (clear) this.#bodyTexts.clear();
+    if (clear) ws.bodyOps.length = 0;
   }
 
   /** SR5: whether an atom change could affect any type's search paths. */
@@ -2020,43 +2990,52 @@ export class Kernel {
         const next = want(now);
         this.#unindexed = next.folders;
         if (same(now, next)) return;
-        this.#db.prepare(STATEMENTS.setNameIndex).run(JSON.stringify(next));
-        this.#db.run("delete from name_key");
-        this.#db.run("delete from name_del");
-        // The whole full-text tables at once: a row at a time, a million take seconds.
-        this.#db.run("insert into name_text (name_text) values ('delete-all')");
-        this.#db.run("delete from name_row");
-        this.#db.run("insert into atom_text (atom_text) values ('delete-all')");
-        this.#db.run("delete from atom_text_row");
-        this.#db.run("delete from type_search");
-
-        const pathsByType = this.#allTypeSearchPaths();
-        for (const [typeName, paths] of pathsByType) {
-          const fp = fingerprintOfPaths(paths);
-          if (fp !== "") this.#typeSearchPut.run(typeName, fp);
-        }
-
-        // SR5: build the word table in oldest-first order so the last written stays the last changed.
-        for (const row of this.#db
-          .query<{ id: string; path: string; name: string; type: string; doc: string; urn: string | null }, []>(
-            "select id, path, name, type, doc, urn from atom order by updated_at asc, id asc",
-          )
-          .iterate()) {
-          if (!this.#indexed(row.path, row.urn)) continue;
-          this.#indexName(row.id, row.name);
-          const paths = pathsByType.get(row.type);
-          if (paths && paths.length > 0) {
-            const body = strip(extractText(JSON.parse(row.doc) as JsonObject, paths));
-            if (body.length > 0) {
-              const put = this.#atomTextPut.run(body) as { lastInsertRowid: number | bigint };
-              this.#atomTextRowPut.run(row.id, Number(put.lastInsertRowid));
-            }
-          }
-        }
-        this.#writeTexts();
-        this.#bodyTexts.clear();
+        this.#rebuildSearchIndexes(next.folders);
       })
       .immediate();
+  }
+
+  /** SC12, SR5, CL6: clears and rebuilds all derived search tables inside the current write transaction. */
+  #rebuildSearchIndexes(folders: readonly string[]): void {
+    const next: NameIndex = { folders: [...new Set(folders)].sort(), fold: FOLDING };
+    this.#unindexed = next.folders;
+    this.#listRead = { text: null, list: next.folders };
+    this.#db.prepare(STATEMENTS.setNameIndex).run(JSON.stringify(next));
+    this.#db.run("delete from name_key");
+    this.#db.run("delete from name_del");
+    // The whole full-text tables at once: a row at a time, a million take seconds.
+    this.#db.run("insert into name_text (name_text) values ('delete-all')");
+    this.#db.run("delete from name_row");
+    this.#db.run("insert into atom_text (atom_text) values ('delete-all')");
+    this.#db.run("delete from atom_text_row");
+    this.#db.run("delete from type_search");
+
+    const pathsByType = this.#allTypeSearchPaths();
+    for (const [typeName, paths] of pathsByType) {
+      const fp = fingerprintOfPaths(paths);
+      if (fp !== "") this.#typeSearchPut.run(typeName, fp);
+    }
+
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [] };
+    // SR5: build the word table in oldest-first order so the last written stays the last changed.
+    for (const row of this.#db
+      .query<{ id: string; path: string; name: string; type: string; doc: string; urn: string | null }, []>(
+        "select id, path, name, type, doc, urn from atom order by updated_at asc, id asc",
+      )
+      .iterate()) {
+      if (!this.#indexed(row.path, row.urn)) continue;
+      this.#indexName(ws, row.id, row.name);
+      const paths = pathsByType.get(row.type);
+      if (paths && paths.length > 0) {
+        const body = strip(extractText(JSON.parse(row.doc) as JsonObject, paths));
+        if (body.length > 0) {
+          const put = this.#atomTextPut.run(body) as { lastInsertRowid: number | bigint };
+          this.#atomTextRowPut.run(row.id, Number(put.lastInsertRowid));
+        }
+      }
+    }
+    this.#writeTexts(ws);
+    ws.bodyOps.length = 0;
   }
 
 

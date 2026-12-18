@@ -53,7 +53,7 @@ import { Database } from "bun:sqlite";
 import { existsSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { AtomError } from "../../../contract/model";
-import { Kernel } from "../kernel";
+import { Kernel, type WriteTx } from "../kernel";
 import { PLAN, type Plan } from "../store";
 
 /** One format ahead. Its step adds 100 to every revision, so that running it twice shows. */
@@ -126,7 +126,7 @@ function later(): boolean {
   return false;
 }
 
-function atom(): void {
+async function atom(): Promise<void> {
   /** Waits for the moment the test named, and says when this began. */
   const begin = (): number => {
     const at = Number(Bun.env.ATOM_CONTEND_AT ?? 0);
@@ -135,7 +135,7 @@ function atom(): void {
   };
   // For the two that only open the store, opening is what happens at the same moment.
   const opening = mode === "open" || mode === "upgrade" ? begin() : 0;
-  const kernel = Kernel.open(file!, { durability: "normal", plan: mode === "upgrade" ? AHEAD : undefined });
+  const kernel = await Kernel.open(file!, { durability: "normal", plan: mode === "upgrade" ? AHEAD : undefined });
   const until = (ms: string) => Date.now() + Number(ms);
   // A machine that stalls one of these for the whole of its time (a busy runner, a slow disk at
   // its first write) would leave it without its turns. Each says, in ATOM_CONTEND_MET, when it
@@ -161,9 +161,9 @@ function atom(): void {
     const ms = Number(Bun.env.ATOM_CONTEND_REST ?? 0);
     if (ms > 0) Bun.sleepSync(ms);
   };
-  const tolerated = (work: () => void, ...codes: string[]): boolean => {
+  const tolerated = async (work: () => Promise<unknown>, ...codes: string[]): Promise<boolean> => {
     try {
-      work();
+      await work();
       return true;
     } catch (error) {
       if (error instanceof AtomError && codes.includes(error.code)) return false;
@@ -179,7 +179,7 @@ function atom(): void {
       const began = begin();
       for (let n = 0; n < Number(count); n++) {
         const i = order === "down" ? Number(count) - 1 - n : n;
-        if (tolerated(() => kernel.create({ parent_id: parent!, doc: { name: `n-${i}`, type: "atom" } }), "atom.name_taken")) made.push(i);
+        if (await tolerated(() => kernel.create({ parent_id: parent!, doc: { name: `n-${i}`, type: "atom" } }), "atom.name_taken")) made.push(i);
       }
       result = { made, began, ended: Date.now() };
       break;
@@ -189,7 +189,7 @@ function atom(): void {
       let moves = 0;
       const began = begin();
       for (const end = until(ms!); going(end, moves); moves++) {
-        kernel.move(id!, moves % 2 === 0 ? b! : a!);
+        await kernel.move(id!, moves % 2 === 0 ? b! : a!);
         pause();
       }
       result = { moves, began, ended: Date.now() };
@@ -202,9 +202,9 @@ function atom(): void {
       const began = begin();
       try {
         for (const end = until(ms!); going(end, made); ) {
-          const top = kernel.create({ parent_id: parent!, doc: { name: Bun.randomUUIDv7(), type: "atom.folder" } });
-          const mid = kernel.create({ parent_id: top.id, doc: { name: "mid", type: "atom.folder" } });
-          kernel.create({ parent_id: mid.id, doc: { name: "leaf", type: "atom" } });
+          const top = await kernel.create({ parent_id: parent!, doc: { name: Bun.randomUUIDv7(), type: "atom.folder" } });
+          const mid = await kernel.create({ parent_id: top.id, doc: { name: "mid", type: "atom.folder" } });
+          await kernel.create({ parent_id: mid.id, doc: { name: "leaf", type: "atom" } });
           made += 3;
           if (flag && made === 3) writeFileSync(flag, "writing");
           pause();
@@ -223,7 +223,7 @@ function atom(): void {
       let torn = 0;
       const began = begin();
       for (const end = until(ms!); going(end, read); read++) {
-        if (kernel.subtree(top!, { limit: 1000 }).atoms.length !== Number(count)) torn++;
+        if ((await kernel.subtree(top!, { limit: 1000 })).atoms.length !== Number(count)) torn++;
       }
       result = { read, torn, began, ended: Date.now() };
       break;
@@ -236,7 +236,7 @@ function atom(): void {
       try {
         for (const end = Date.now() + PATIENCE; Date.now() < end; read++) {
           // The step of the plan that is a format ahead adds 100 to every revision.
-          if (kernel.get(id!)!.revision > 100) ahead++;
+          if ((await kernel.get(id!))!.revision > 100) ahead++;
           if (read === 0) writeFileSync(flag!, "reading");
         }
       } catch (error) {
@@ -248,8 +248,8 @@ function atom(): void {
     }
     case "hold": {
       const [flag, release] = rest;
-      kernel.transaction(() => {
-        kernel.create({ parent_id: null, doc: { name: Bun.randomUUIDv7(), type: "atom" } });
+      await kernel.transaction(async tx => {
+        await tx.create({ parent_id: null, doc: { name: Bun.randomUUIDv7(), type: "atom" } });
         writeFileSync(flag!, "held");
         awaited(release!);
       });
@@ -260,7 +260,7 @@ function atom(): void {
       const [name, flag] = rest;
       const began = Date.now();
       writeFileSync(flag!, "about to write");
-      kernel.create({ parent_id: null, doc: { name: name!, type: "atom" } });
+      await kernel.create({ parent_id: null, doc: { name: name!, type: "atom" } });
       result = { began, ended: Date.now() };
       break;
     }
@@ -272,11 +272,11 @@ function atom(): void {
       let swaps = 0;
       const began = begin();
       for (const end = until(ms!); going(end, swaps); swaps++) {
-        kernel.transaction(() => {
+        await kernel.transaction(async tx => {
           const toB = swaps % 2 === 0;
-          const doc = kernel.get(grant!)!.doc;
-          kernel.update(grant!, { doc: { ...doc, role_id: toB ? roleB! : roleA! } });
-          kernel.move(held!, toB ? roleA! : roleB!);
+          const doc = (await tx.get(grant!))!.doc;
+          await tx.update(grant!, { doc: { ...doc, role_id: toB ? roleB! : roleA! } });
+          await tx.move(held!, toB ? roleA! : roleB!);
         });
         pause();
       }
@@ -290,8 +290,8 @@ function atom(): void {
       let listed = 0;
       const began = begin();
       for (const end = until(ms!); going(end, asked); asked++) {
-        if (kernel.can(user!, permission!, id!)) yes++;
-        if (kernel.childrenAs(user!, permission!, parent!).atoms.length > 0) listed++;
+        if (await kernel.can(user!, permission!, id!)) yes++;
+        if ((await kernel.childrenAs(user!, permission!, parent!)).atoms.length > 0) listed++;
       }
       result = { asked, yes, listed, began, ended: Date.now() };
       break;
@@ -299,27 +299,27 @@ function atom(): void {
     case "scribble": {
       const [parent, ms] = rest;
       class Undone extends Error {}
-      const undone = (work: () => void): void => {
+      const undone = async (w: WriteTx, work: (tx: WriteTx) => Promise<unknown>): Promise<void> => {
         try {
-          kernel.transaction(() => {
-            work();
+          await w.transaction(async tx => {
+            await work(tx);
             throw new Undone();
           });
         } catch (error) {
           if (!(error instanceof Undone)) throw error;
         }
       };
-      const one = () => kernel.create({ parent_id: parent!, doc: { name: Bun.randomUUIDv7(), type: "atom" } });
+      const one = (w: WriteTx) => w.create({ parent_id: parent!, doc: { name: Bun.randomUUIDv7(), type: "atom" } });
       let held = 0;
       const began = begin();
       for (const end = until(ms!); going(end, held); ) {
         // One that holds; one in a transaction that is undone; and two in a transaction a part of which is undone.
-        one();
-        undone(one);
-        kernel.transaction(() => {
-          const made = one();
-          undone(() => kernel.update(made.id, { config: { undone: true } }));
-          kernel.update(made.id, { config: { held: true } });
+        await one(kernel);
+        await undone(kernel, tx => one(tx));
+        await kernel.transaction(async tx => {
+          const made = await one(tx);
+          await undone(tx, inner => inner.update(made.id, { config: { undone: true } }));
+          await tx.update(made.id, { config: { held: true } });
         });
         held += 3;
         pause();
@@ -334,7 +334,7 @@ function atom(): void {
       let astray = 0;
       const began = begin();
       for (const end = until(ms!); going(end, read); ) {
-        const page = kernel.changes(after, 1000);
+        const page = await kernel.changes(after, 1000);
         // C5, C7: each is the one after the one before; nothing is missed; and the newest is of the same state of the
         // store as the changes: where fewer than were asked for are given, the last of them is the newest, and none is past it.
         const given = page.changes.at(-1)?.number ?? after;
@@ -356,8 +356,8 @@ function atom(): void {
       throw new Error(`contend: no such mode: ${mode}`);
   }
 
-  kernel.close();
+  await kernel.close();
   console.log(JSON.stringify(turns > 0 && timed ? { ...result, turned } : result));
 }
 
-if (!later()) atom();
+if (!later()) await atom();

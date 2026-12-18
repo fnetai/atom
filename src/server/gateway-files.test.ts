@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { connect } from "node:net";
 import { join } from "node:path";
 import type { Atom, Id, NewAtom } from "../../contract/model";
-import type { Kernel } from "../kernel/kernel";
+import type { Kernel, ReadTx } from "../kernel/kernel";
 import type { Asker, Scope } from "./asker";
 import { typeOf } from "./gateway/media";
 import { matches, rangeOf } from "./gateway/sent";
@@ -30,16 +30,17 @@ const users: Record<string, Id> = {};
 
 type Answer = { status: number; headers: Headers; bytes: Uint8Array; text: string; body: any };
 
-const tested = (of: () => Kernel) => (req: Request): Asker => {
-  const as = req.headers.get("x-test-as");
-  if (as === null) return { user: of().byUrn("user/guest")!.id, how: "guest" };
-  // A session, to ask what is asked with one.
-  if (req.headers.get("x-test-session") !== null) return { user: as, how: "session", session: "a-session" };
-  const token = req.headers.get("x-test-token");
-  if (token === null) return { user: as, how: "token" };
-  const said = JSON.parse(token) as Partial<Scope>;
-  return { user: as, how: "token", scope: { token: "a-token", permissions: said.permissions ?? [], atoms: said.atoms ?? null } };
-};
+const tested = (of: () => Kernel) =>
+  (async (req: Request): Promise<Asker> => {
+    const as = req.headers.get("x-test-as");
+    if (as === null) return { user: (await of().byUrn("user/guest"))!.id, how: "guest" };
+    // A session, to ask what is asked with one.
+    if (req.headers.get("x-test-session") !== null) return { user: as, how: "session", session: "a-session" };
+    const token = req.headers.get("x-test-token");
+    if (token === null) return { user: as, how: "token" };
+    const said = JSON.parse(token) as Partial<Scope>;
+    return { user: as, how: "token", scope: { token: "a-token", permissions: said.permissions ?? [], atoms: said.atoms ?? null } };
+  }) as unknown as (req: Request) => Asker;
 
 /** A request under a name (none: Atom's own), as a user (none: the guest). */
 async function ask(name: string | null, path: string, more: { method?: string; as?: string; headers?: Record<string, string>; body?: unknown; on?: Started } = {}): Promise<Answer> {
@@ -85,18 +86,19 @@ async function published(name: string, version: string, files: Record<string, st
   return sent.digest;
 }
 
-const made = (parent: Atom | Id, doc: Record<string, unknown>, as: Id = users.alice!, on: Kernel = kernel): Atom => on.create({ parent_id: typeof parent === "string" ? parent : parent.id, doc: doc as NewAtom["doc"] }, as);
-const host = (name: string, serves?: unknown, as?: Id) => made(kernel.byUrn("gateway")!, { name, type: "gateway.host", ...(serves === undefined ? {} : { serves }) }, as);
+const made = (parent: Atom | Id, doc: Record<string, unknown>, as: Id = users.alice!, on: Kernel = kernel): Promise<Atom> => on.create({ parent_id: typeof parent === "string" ? parent : parent.id, doc: doc as NewAtom["doc"] }, as);
+const host = async (name: string, serves?: unknown, as?: Id) => made((await kernel.byUrn("gateway"))!, { name, type: "gateway.host", ...(serves === undefined ? {} : { serves }) }, as);
 const address = (parent: Atom | Id, name: string, serves?: unknown, as?: Id) => made(parent, { name, type: "gateway.address", ...(serves === undefined ? {} : { serves }) }, as);
 const files = (of: string, more: Record<string, unknown> = {}) => ({ files: { of, folder: "package/site", ...more } });
 
 /** A grant list of its own for an atom, with the administrators in it, and the grants given. */
-function listed(on: Atom | Id, ...grants: [Id, string, ("user" | "group")?][]): Atom {
+async function listed(on: Atom | Id, ...grants: [Id, string, ("user" | "group")?][]): Promise<Atom> {
   const id = typeof on === "string" ? on : on.id;
-  const lists = kernel.byUrn("rbac")!;
-  const list = kernel.child(lists.id, id) ?? kernel.create({ parent_id: lists.id, doc: { name: id, type: "atom.rbac" } });
-  if (kernel.child(list.id, kernel.byUrn("group/administrators")!.id) === null) kernel.create({ parent_id: list.id, doc: { name: kernel.byUrn("group/administrators")!.id, type: "atom.rbac.group", role_id: kernel.byUrn("role/owner")!.id } });
-  for (const [to, role, kind] of grants) kernel.create({ parent_id: list.id, doc: { name: to, type: `atom.rbac.${kind ?? "user"}`, role_id: kernel.byUrn(`role/${role}`)!.id } });
+  const lists = (await kernel.byUrn("rbac"))!;
+  const list = (await kernel.child(lists.id, id)) ?? (await kernel.create({ parent_id: lists.id, doc: { name: id, type: "atom.rbac" } }));
+  const admins = (await kernel.byUrn("group/administrators"))!.id;
+  if ((await kernel.child(list.id, admins)) === null) await kernel.create({ parent_id: list.id, doc: { name: admins, type: "atom.rbac.group", role_id: (await kernel.byUrn("role/owner"))!.id } });
+  for (const [to, role, kind] of grants) await kernel.create({ parent_id: list.id, doc: { name: to, type: `atom.rbac.${kind ?? "user"}`, role_id: (await kernel.byUrn(`role/${role}`))!.id } });
   return list;
 }
 
@@ -128,13 +130,14 @@ const SITE = {
 beforeAll(async () => {
   atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested(() => kernel), askedOnHost: tested(() => kernel) });
   kernel = atom.kernel;
-  users.root = kernel.byUrn("user/root")!.id;
-  users.guest = kernel.byUrn("user/guest")!.id;
-  for (const name of ["alice", "bob"]) users[name] = (await ask(null, A, { method: "POST", as: "root", body: { parent_id: kernel.byUrn("users")!.id, doc: { name: `${name}@atom.test`, type: "atom.user" } } })).body.id;
+  users.root = (await kernel.byUrn("user/root"))!.id;
+  users.guest = (await kernel.byUrn("user/guest"))!.id;
+  const usersFolder = (await kernel.byUrn("users"))!.id;
+  for (const name of ["alice", "bob"]) users[name] = (await ask(null, A, { method: "POST", as: "root", body: { parent_id: usersFolder, doc: { name: `${name}@atom.test`, type: "atom.user" } } })).body.id;
   // alice publishes; what she writes under `gateway` is written past the requests about atoms, with her as its writer.
-  listed(kernel.byUrn("registry")!, [users.alice!, "publisher"]);
+  await listed((await kernel.byUrn("registry"))!, [users.alice!, "publisher"]);
   await published("@acme/site", "1.0.0", SITE);
-  host("site.localhost", files("@acme/site", { version: "1.0.0" }));
+  await host("site.localhost", files("@acme/site", { version: "1.0.0" }));
 });
 
 afterAll(async () => {
@@ -188,14 +191,14 @@ describe("server: the gateway serves files", () => {
     }
 
     // The archive's root when no folder is said; an index and a fallback of one's own.
-    host("root.localhost", { files: { of: "@acme/site", version: "1.0.0" } });
+    await host("root.localhost", { files: { of: "@acme/site", version: "1.0.0" } });
     expect((await ask("root.localhost", "/package/package.json")).text).toBe(SITE["package.json"]);
     expect((await ask("root.localhost", "/")).status).toBe(404);
     expect((await ask("root.localhost", "/package")).headers.get("location")).toBe("/package/");
-    host("main.localhost", files("@acme/site", { version: "1.0.0", index: "main.html", fallback: "200.html" }));
+    await host("main.localhost", files("@acme/site", { version: "1.0.0", index: "main.html", fallback: "200.html" }));
     expect((await ask("main.localhost", "/")).text).toBe(SITE["site/main.html"]);
     // `index` is a path below each folder; `fallback` one below the folder that is served.
-    host("pages.localhost", files("@acme/site", { version: "1.0.0", index: "deep/page.html" }));
+    await host("pages.localhost", files("@acme/site", { version: "1.0.0", index: "deep/page.html" }));
     expect((await ask("pages.localhost", "/docs/")).text).toBe(SITE["site/docs/deep/page.html"]);
     // Anything else answers the fallback, with 200, when one is said and is a file.
     for (const path of ["/nothing", "/a/b/c?x=1", "/index.js/", "/assets/", "/..%2Fpackage.json", "/%00"]) {
@@ -205,21 +208,21 @@ describe("server: the gateway serves files", () => {
     expect((await ask("main.localhost", "/index.js")).text).toBe(SITE["site/index.js"]);
     expect((await ask("main.localhost", "/docs")).status).toBe(308);
     // A fallback that is no file of the archive, and a folder that is none of it: nothing.
-    host("nofb.localhost", files("@acme/site", { version: "1.0.0", fallback: "missing.html" }));
+    await host("nofb.localhost", files("@acme/site", { version: "1.0.0", fallback: "missing.html" }));
     expect((await ask("nofb.localhost", "/nothing")).status).toBe(404);
-    host("nofolder.localhost", { files: { of: "@acme/site", version: "1.0.0", folder: "package/nowhere", fallback: "index.html" } });
+    await host("nofolder.localhost", { files: { of: "@acme/site", version: "1.0.0", folder: "package/nowhere", fallback: "index.html" } });
     for (const path of ["/", "/index.html", "/x"]) expect({ path, status: (await ask("nofolder.localhost", path)).status }).toEqual({ path, status: 404 });
     // A folder that is a file of the archive serves nothing: under a host, and at an address asked without a `/`.
-    const afile = host("afile.localhost", { files: { of: "@acme/site", version: "1.0.0", folder: "package/site/index.js" } });
-    address(afile, "at", { files: { of: "@acme/site", version: "1.0.0", folder: "package/site/index.js" } });
+    const afile = await host("afile.localhost", { files: { of: "@acme/site", version: "1.0.0", folder: "package/site/index.js" } });
+    await address(afile, "at", { files: { of: "@acme/site", version: "1.0.0", folder: "package/site/index.js" } });
     for (const path of ["/", "/x", "/at", "/at/"]) expect({ path, status: (await ask("afile.localhost", path)).status }).toEqual({ path, status: 404 });
 
     // An archive whose files lie at its root, and a folder it names that holds nothing.
     const flat = archive([{ path: "index.html", content: "at the root" }, { path: "empty", kind: "5" }, { path: "named/", kind: "5" }, { path: "named/a.txt", content: "a" }]);
     expect((await ask(null, `${R}/@acme/flat/files/${flat.digest}`, { method: "PUT", as: "alice", body: flat.bytes })).status).toBe(201);
     expect((await ask(null, `${R}/@acme/flat/1.0.0`, { method: "PUT", as: "alice", body: { kind: "fnet.flow", files: { build: flat.digest } } })).status).toBe(201);
-    const flatHost = host("flat.localhost", { files: { of: "@acme/flat" } });
-    address(flatHost, "sub", { files: { of: "@acme/flat" } });
+    const flatHost = await host("flat.localhost", { files: { of: "@acme/flat" } });
+    await address(flatHost, "sub", { files: { of: "@acme/flat" } });
     expect((await ask("flat.localhost", "/")).text).toBe("at the root");
     expect((await ask("flat.localhost", "/sub")).headers.get("location")).toBe("/sub/");
     expect((await ask("flat.localhost", "/sub/")).text).toBe("at the root");
@@ -265,8 +268,8 @@ describe("server: the gateway serves files", () => {
     for (const said of ['"other"', etag.slice(1, -1), ""]) expect({ said, status: (await at("/index.js", { headers: { "if-none-match": said } })).status }).toEqual({ said, status: 200 });
     expect(matches(null, etag)).toBe(false);
     // Another when the address was changed, and when another archive is served.
-    const site = kernel.child(kernel.byUrn("gateway")!.id, "site.localhost")!;
-    kernel.update(site.id, { doc: { ...site.doc, note: "changed" } }, users.alice!);
+    const site = (await kernel.child((await kernel.byUrn("gateway"))!.id, "site.localhost"))!;
+    await kernel.update(site.id, { doc: { ...site.doc, note: "changed" } }, users.alice!);
     const changed = (await at("/index.js")).headers.get("etag")!;
     expect(changed).not.toBe(etag);
     expect((await at("/index.js", { headers: { "if-none-match": etag } })).status).toBe(200);
@@ -299,9 +302,9 @@ describe("server: the gateway serves files", () => {
   test("GW10 a range gives the highest version that satisfies it, found again at each request", async () => {
     await published("@acme/app", "1.0.0", { "site/index.html": "one" });
     await published("@acme/app", "2.0.0", { "site/index.html": "two" });
-    host("app.localhost", files("@acme/app", { version: "^1.0.0" }));
-    host("any.localhost", files("@acme/app"));
-    host("pinned.localhost", files("@acme/app", { version: "1.1.0" }));
+    await host("app.localhost", files("@acme/app", { version: "^1.0.0" }));
+    await host("any.localhost", files("@acme/app"));
+    await host("pinned.localhost", files("@acme/app", { version: "1.1.0" }));
     const at = async (name: string) => {
       const answered = await ask(name, "/");
       return answered.status === 200 ? answered.text : answered.status;
@@ -321,7 +324,7 @@ describe("server: the gateway serves files", () => {
     const same = packed({ "site/index.html": "the same bytes" });
     expect((await ask(null, `${R}/@acme/twice/files/${same.digest}`, { method: "PUT", as: "alice", body: same.bytes })).status).toBe(201);
     for (const version of ["1.0.0", "1.0.1"]) expect((await ask(null, `${R}/@acme/twice/${version}`, { method: "PUT", as: "alice", body: { kind: "fnet.flow", files: { build: same.digest } } })).status).toBe(201);
-    host("twice.localhost", files("@acme/twice", { version: "~1.0.0" }));
+    await host("twice.localhost", files("@acme/twice", { version: "~1.0.0" }));
     const newest = (await ask("twice.localhost", "/")).headers.get("etag")!;
     expect((await ask(null, `${R}/@acme/twice/1.0.1/yanked`, { method: "PUT", as: "alice", body: { yanked: true } })).status).toBe(200);
     const older = await ask("twice.localhost", "/", { headers: { "if-none-match": newest } });
@@ -343,64 +346,64 @@ describe("server: the gateway serves files", () => {
     expect((await ask(null, `${R}/@acme/app/1.3.0/withdrawn`, { method: "PUT", as: "root", body: { withdrawn: true } })).status).toBe(200);
     expect(await at("app.localhost")).toBe("one");
     // No version satisfies: nothing.
-    host("none.localhost", files("@acme/app", { version: "^3.0.0" }));
+    await host("none.localhost", files("@acme/app", { version: "^3.0.0" }));
     expect(await at("none.localhost")).toBe(404);
     // A version without an archive gives nothing.
     expect((await ask(null, `${R}/@acme/bare/1.0.0`, { method: "PUT", as: "alice", body: { kind: "fnet.flow" } })).status).toBe(201);
-    host("bare.localhost", files("@acme/bare"));
+    await host("bare.localhost", files("@acme/bare"));
     expect(await at("bare.localhost")).toBe(404);
   });
 
   test("GW9 an address serves no more than who last wrote it may get, asked again at every request", async () => {
     await published("@bobs/page", "1.0.0", { "site/index.html": "bob's" }, "root");
-    const scope = kernel.child(kernel.byUrn("registry")!.id, "@bobs")!;
-    const grant = listed(scope, [users.bob!, "publisher"]);
-    const h = host("bobs.localhost", files("@bobs/page"), users.bob!);
+    const scope = (await kernel.child((await kernel.byUrn("registry"))!.id, "@bobs"))!;
+    const grant = await listed(scope, [users.bob!, "publisher"]);
+    const h = await host("bobs.localhost", files("@bobs/page"), users.bob!);
     const at = async () => {
       const answered = await ask("bobs.localhost", "/");
       return answered.status === 200 ? answered.text : answered.status;
     };
     // bob may get the entry: what he wrote serves it, to a visitor who holds nothing on the entry.
-    expect(kernel.can(users.guest!, "atom.get", kernel.child(scope.id, "page")!.id)).toBe(false);
+    expect(await kernel.can(users.guest!, "atom.get", (await kernel.child(scope.id, "page"))!.id)).toBe(false);
     expect(await at()).toBe("bob's");
     // He may get it no more: the address serves nothing, at the next request.
-    const his = kernel.child(grant.id, users.bob!)!;
-    kernel.remove(his.id);
+    const his = (await kernel.child(grant.id, users.bob!))!;
+    await kernel.remove(his.id);
     expect(await at()).toBe(404);
-    kernel.create({ parent_id: grant.id, doc: his.doc });
+    await kernel.create({ parent_id: grant.id, doc: his.doc });
     expect(await at()).toBe("bob's");
     // He is off: nothing; on again, it serves.
-    const bob = kernel.get(users.bob!)!;
-    kernel.update(bob.id, { doc: { ...bob.doc, off: true } });
+    const bob = (await kernel.get(users.bob!))!;
+    await kernel.update(bob.id, { doc: { ...bob.doc, off: true } });
     expect(await at()).toBe(404);
-    kernel.update(bob.id, { doc: bob.doc });
+    await kernel.update(bob.id, { doc: bob.doc });
     expect(await at()).toBe("bob's");
     // Whoever changes it answers for it from then on: one who may not get the entry, written past the requests, serves nothing.
-    kernel.update(h.id, { doc: { ...h.doc, note: 1 } }, users.alice!);
+    await kernel.update(h.id, { doc: { ...h.doc, note: 1 } }, users.alice!);
     expect(await at()).toBe(404);
-    kernel.update(h.id, { doc: h.doc }, users.root!);
+    await kernel.update(h.id, { doc: h.doc }, users.root!);
     expect(await at()).toBe("bob's");
     // An atom that names nobody, or what is no user, serves nothing.
-    const anon = kernel.create({ parent_id: kernel.byUrn("gateway")!.id, doc: { name: "anon.localhost", type: "gateway.host", serves: files("@bobs/page") } });
+    const anon = await kernel.create({ parent_id: (await kernel.byUrn("gateway"))!.id, doc: { name: "anon.localhost", type: "gateway.host", serves: files("@bobs/page") } });
     expect(anon.updated_by).toBeNull();
     expect((await ask("anon.localhost", "/")).status).toBe(404);
-    kernel.update(anon.id, { doc: anon.doc }, scope.id);
+    await kernel.update(anon.id, { doc: anon.doc }, scope.id);
     expect((await ask("anon.localhost", "/")).status).toBe(404);
     // What is no user answers for nothing, though a grant names it.
-    const thing = kernel.create({ parent_id: kernel.byUrn("userdir/root")!.id, doc: { name: "gw9-not-a-user", type: "atom.folder" } });
-    kernel.create({ parent_id: grant.id, doc: { name: thing.id, type: "atom.rbac.user", role_id: kernel.byUrn("role/owner")!.id } });
-    kernel.update(anon.id, { doc: anon.doc }, thing.id);
-    expect({ can: kernel.can(thing.id, "atom.get", kernel.child(scope.id, "page")!.id), status: (await ask("anon.localhost", "/")).status }).toEqual({ can: true, status: 404 });
+    const thing = await kernel.create({ parent_id: (await kernel.byUrn("userdir/root"))!.id, doc: { name: "gw9-not-a-user", type: "atom.folder" } });
+    await kernel.create({ parent_id: grant.id, doc: { name: thing.id, type: "atom.rbac.user", role_id: (await kernel.byUrn("role/owner"))!.id } });
+    await kernel.update(anon.id, { doc: anon.doc }, thing.id);
+    expect({ can: await kernel.can(thing.id, "atom.get", (await kernel.child(scope.id, "page"))!.id), status: (await ask("anon.localhost", "/")).status }).toEqual({ can: true, status: 404 });
     // An entry that is not there.
-    host("noentry.localhost", files("@bobs/nothing"), users.root!);
-    host("noscope.localhost", files("@nobody/page"), users.root!);
+    await host("noentry.localhost", files("@bobs/nothing"), users.root!);
+    await host("noscope.localhost", files("@nobody/page"), users.root!);
     for (const name of ["noentry.localhost", "noscope.localhost"]) expect({ name, status: (await ask(name, "/")).status }).toEqual({ name, status: 404 });
   });
 
   test("GW4, GW10, GW15 a covered path answers the fallback or nothing, never a file; and the order of what is asked", async () => {
-    const h = host("cover.localhost", files("@acme/site", { version: "1.0.0" }));
-    const withFallback = host("coverfb.localhost", files("@acme/site", { version: "1.0.0", fallback: "200.html" }));
-    for (const parent of [h, withFallback]) listed(address(parent, "private", { redirect: { to: "/kept" } }));
+    const h = await host("cover.localhost", files("@acme/site", { version: "1.0.0" }));
+    const withFallback = await host("coverfb.localhost", files("@acme/site", { version: "1.0.0", fallback: "200.html" }));
+    for (const parent of [h, withFallback]) await listed(await address(parent, "private", { redirect: { to: "/kept" } }));
     // The host has a file of its own at that very path: it is not answered where an address that may not be opened covers it.
     for (const path of ["/private/secret.html", "/private", "/private/", "/private/x"]) {
       expect({ path, ...(await ask("cover.localhost", path)) }).toMatchObject({ path, status: 404, body: UNKNOWN });
@@ -411,10 +414,10 @@ describe("server: the gateway serves files", () => {
     expect((await ask("cover.localhost", "/docs/guide.html")).text).toBe(SITE["site/docs/guide.html"]);
 
     // The order: who may, then the method, then what it gives now, then whether it changed, then which part.
-    const closed = host("closed.localhost", files("@acme/site", { version: "1.0.0" }));
-    listed(closed);
+    const closed = await host("closed.localhost", files("@acme/site", { version: "1.0.0" }));
+    await listed(closed);
     expect((await ask("closed.localhost", "/index.js", { method: "POST" })).status).toBe(404);
-    host("gone.localhost", files("@acme/site", { version: "9.9.9" }));
+    await host("gone.localhost", files("@acme/site", { version: "9.9.9" }));
     expect((await ask("gone.localhost", "/index.js", { method: "POST" })).status).toBe(405);
     expect((await ask("gone.localhost", "/index.js", { headers: { "if-none-match": "*", range: "bytes=999999-" } })).status).toBe(404);
     expect((await ask("site.localhost", "/nothing", { headers: { "if-none-match": "*", range: "bytes=999999-" } })).status).toBe(404);
@@ -428,14 +431,14 @@ describe("server: the gateway serves files", () => {
       const answered = await ask(null, `/api/v1/gateway/served?at=${encodeURIComponent(at)}`, { as });
       return answered.status === 200 ? answered.body : { status: answered.status, ...answered.body };
     };
-    const h = host("said.localhost", files("@acme/app", { version: "^1.0.0" }));
-    const moved = address(h, "moved", { redirect: { to: "/new/", status: 301, rest: true } });
-    const hidden = address(h, "hidden", files("@acme/site"));
-    listed(hidden);
-    const none = address(h, "none", files("@acme/app", { version: "^9.0.0" }));
-    const bare = address(h, "bare", files("@acme/bare"));
-    const unseen = address(h, "unseen", files("@bobs/page"), users.root!);
-    const orphan = address(h, "orphan", files("@bobs/page"));
+    const h = await host("said.localhost", files("@acme/app", { version: "^1.0.0" }));
+    const moved = await address(h, "moved", { redirect: { to: "/new/", status: 301, rest: true } });
+    const hidden = await address(h, "hidden", files("@acme/site"));
+    await listed(hidden);
+    const none = await address(h, "none", files("@acme/app", { version: "^9.0.0" }));
+    const bare = await address(h, "bare", files("@acme/bare"));
+    const unseen = await address(h, "unseen", files("@bobs/page"), users.root!);
+    const orphan = await address(h, "orphan", files("@bobs/page"));
     const before = atom.unpacked.bytes();
 
     // To who may get the atom: the address, what it serves, whether the guest may open it, and what it gives now.
@@ -450,20 +453,20 @@ describe("server: the gateway serves files", () => {
     expect(await said("said.localhost/bare", "root")).toEqual({ address: { id: bare.id }, serves: "files", open: { guest: true }, nothing: "archive" });
     expect(await said("said.localhost/orphan", "root")).toEqual({ address: { id: orphan.id }, serves: "files", open: { guest: true }, nothing: "writer" });
     // The version is said only to who may get the entry.
-    listed(unseen, [users.alice!, "owner"]);
+    await listed(unseen, [users.alice!, "owner"]);
     expect(await said("said.localhost/unseen", "root")).toEqual({ address: { id: unseen.id }, serves: "files", open: { guest: false }, version: "1.0.0" });
     expect(await said("said.localhost/unseen", "alice")).toEqual({ address: { id: unseen.id }, serves: "files", open: { guest: false } });
     // An atom that may not be got is passed over as if it were not there, covering nothing; and where there is none: nothing.
-    listed(h, [users.alice!, "owner"], [kernel.byUrn("group/unauthenticated")!.id, "visitor", "group"]);
+    await listed(h, [users.alice!, "owner"], [(await kernel.byUrn("group/unauthenticated"))!.id, "visitor", "group"]);
     expect(await said("said.localhost/hidden/x", "alice")).toEqual({ address: { id: h.id }, serves: "files", open: { guest: true }, version: "1.0.0" });
     expect(await said("said.localhost/", "bob")).toEqual({ status: 404, error: "address.unknown" });
     expect(await said("said.localhost/")).toEqual({ status: 404, error: "address.unknown" });
     expect(await said("nobody.localhost/", "root")).toEqual({ status: 404, error: "address.unknown" });
     // A folder that is none of the archive is said once the archive is unpacked, as it is when a file of it was asked for; to who may get the entry.
-    const wrong = address(h, "wrong-folder", { files: { of: "@acme/app", version: "1.0.0", folder: "dist/app/esm" } });
-    const right = address(h, "right-folder", { files: { of: "@acme/app", version: "1.0.0", folder: "package/site" } });
-    const atRoot = address(h, "no-folder", { files: { of: "@acme/app", version: "1.0.0" } });
-    listed(wrong, [users.bob!, "owner"]);
+    const wrong = await address(h, "wrong-folder", { files: { of: "@acme/app", version: "1.0.0", folder: "dist/app/esm" } });
+    const right = await address(h, "right-folder", { files: { of: "@acme/app", version: "1.0.0", folder: "package/site" } });
+    const atRoot = await address(h, "no-folder", { files: { of: "@acme/app", version: "1.0.0" } });
+    await listed(wrong, [users.bob!, "owner"]);
     expect((await ask("said.localhost", "/wrong-folder/", { as: "root" })).status).toBe(404);
     expect(await said("said.localhost/wrong-folder", "root")).toEqual({ address: { id: wrong.id }, serves: "files", open: { guest: false }, version: "1.0.0", nothing: "folder" });
     expect(await said("said.localhost/wrong-folder", "bob")).toEqual({ address: { id: wrong.id }, serves: "files", open: { guest: false } });
@@ -473,11 +476,19 @@ describe("server: the gateway serves files", () => {
     const asked = async (at: string) => {
       let count = 0;
       const can = kernel.can.bind(kernel);
+      const reading = kernel.reading.bind(kernel);
+      const wrap = (tx: ReadTx): ReadTx => ({
+        ...tx,
+        can: (...args) => (count++, tx.can(...args)),
+        reading: work => tx.reading(inner => work(wrap(inner))),
+      });
       kernel.can = (...args: Parameters<typeof can>) => (count++, can(...args));
+      kernel.reading = work => reading(tx => work(wrap(tx)));
       try {
         expect(await said(at)).toEqual({ status: 404, error: "address.unknown" });
       } finally {
         kernel.can = can;
+        kernel.reading = reading;
       }
       return count;
     };
@@ -492,8 +503,8 @@ describe("server: the gateway serves files", () => {
     // With a session too.
     expect((await ask(null, "/api/v1/gateway/served?at=said.localhost/moved", { as: "root", headers: { "x-test-session": "1" } })).body).toMatchObject({ address: { id: moved.id }, serves: "redirect" });
     // Why files give nothing, each said by its name: an entry that is not there is the writer's; a withdrawn version has no archive.
-    const noEntry = address(h, "no-entry", files("@acme/nothing-there"), users.root!);
-    const withdrawn = address(h, "withdrawn", files("@acme/app", { version: "1.1.0" }), users.root!);
+    const noEntry = await address(h, "no-entry", files("@acme/nothing-there"), users.root!);
+    const withdrawn = await address(h, "withdrawn", files("@acme/app", { version: "1.1.0" }), users.root!);
     expect(await said("said.localhost/no-entry", "root")).toMatchObject({ address: { id: noEntry.id }, nothing: "writer" });
     expect(await said("said.localhost/withdrawn", "root")).toMatchObject({ address: { id: withdrawn.id }, nothing: "archive" });
     // The path is read as a request's is: `.` and `..` taken out, a `\` a `/`, each part's percent-encoding off once.
@@ -507,8 +518,8 @@ describe("server: the gateway serves files", () => {
     // It changes nothing and unpacks nothing.
     expect(atom.unpacked.bytes()).toBe(before);
     const unserved = await published("@acme/unserved", "1.0.0", { "site/index.html": "never asked for" });
-    address(h, "unserved", files("@acme/unserved"));
-    address(h, "unserved-wrong", { files: { of: "@acme/unserved", folder: "nowhere" } });
+    await address(h, "unserved", files("@acme/unserved"));
+    await address(h, "unserved-wrong", { files: { of: "@acme/unserved", folder: "nowhere" } });
     expect(await said("said.localhost/unserved", "alice")).toMatchObject({ serves: "files", version: "1.0.0" });
     // What is not unpacked is not unpacked to say it: a wrong folder of it is not known yet.
     expect(await said("said.localhost/unserved-wrong", "alice")).toEqual({ address: { id: expect.any(String) }, serves: "files", open: { guest: true }, version: "1.0.0" });
@@ -518,7 +529,7 @@ describe("server: the gateway serves files", () => {
 
   test("GW12 an archive is unpacked once, into one file beside the archives, and goes with its archive", async () => {
     const digest = await published("@acme/once", "1.0.0", { "site/index.html": "once", "site/a.txt": "a" });
-    host("once.localhost", files("@acme/once"));
+    await host("once.localhost", files("@acme/once"));
     // Made once though many ask at once: what is kept of it is what it unpacks to, once.
     const before = atom.unpacked.bytes();
     const size = (await openUnpacked(atom.archives.files, null, { all: 1e9, one: 1e9, free: 0, keepMs: 0, atOnce: 1, now: () => 0 }).of(digest, "@acme")).size;
@@ -546,10 +557,11 @@ describe("server: the gateway serves files", () => {
     const unpacked = join(folder, "atom.db.files", "unpacked");
     try {
       const k = disk.kernel;
-      users.diskRoot = k.byUrn("user/root")!.id;
+      users.diskRoot = (await k.byUrn("user/root"))!.id;
       const digest = await published("@disk/site", "1.0.0", { "site/index.html": "on disk", "site/Odd Dir/évil name.txt": "a name no disk is given" }, "diskRoot", disk);
       const other = await published("@disk/other", "1.0.0", { "site/index.html": "another" }, "diskRoot", disk);
-      for (const [name, of] of [["disk.localhost", "@disk/site"], ["other.localhost", "@disk/other"]] as const) made(k.byUrn("gateway")!, { name, type: "gateway.host", serves: files(of) }, users.diskRoot, k);
+      const diskGateway = (await k.byUrn("gateway"))!;
+      for (const [name, of] of [["disk.localhost", "@disk/site"], ["other.localhost", "@disk/other"]] as const) await made(diskGateway, { name, type: "gateway.host", serves: files(of) }, users.diskRoot, k);
       // Nothing is unpacked, and no folder made for it, until a file is asked for.
       expect(existsSync(unpacked)).toBe(false);
       expect((await ask("disk.localhost", "/", { on: disk })).text).toBe("on disk");
@@ -918,12 +930,13 @@ describe("server: the gateway serves files", () => {
     const lines: string[] = [];
     const small = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FILES_UNPACKED_LIMIT: "1", AVIOOS_GATEWAY_UNPACKED_LIMIT: "4" }), { info: () => {}, error: line => void lines.push(line) }, { askedBy: tested(() => small.kernel), askedOnHost: tested(() => small.kernel) });
     try {
-      users.smallRoot = small.kernel.byUrn("user/root")!.id;
+      users.smallRoot = (await small.kernel.byUrn("user/root"))!.id;
       // Five scopes, each with an archive that unpacks to a little less than a quarter of the limit.
       const names = ["one", "two", "three", "four", "five"];
+      const smallGateway = (await small.kernel.byUrn("gateway"))!;
       for (const name of names) {
         await published(`@${name}/site`, "1.0.0", { "site/index.html": name, "site/fill.bin": new Uint8Array(990_000) }, "smallRoot", small);
-        made(small.kernel.byUrn("gateway")!, { name: `${name}.localhost`, type: "gateway.host", serves: files(`@${name}/site`) }, users.smallRoot, small.kernel);
+        await made(smallGateway, { name: `${name}.localhost`, type: "gateway.host", serves: files(`@${name}/site`) }, users.smallRoot, small.kernel);
       }
       for (const name of names.slice(0, 4)) expect((await ask(`${name}.localhost`, "/", { on: small })).text).toBe(name);
       const busy = await ask("five.localhost", "/", { on: small });

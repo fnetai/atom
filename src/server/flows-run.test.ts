@@ -31,10 +31,11 @@ const now = () => Date.now() + ahead;
 
 type Answer = { status: number; headers: Headers; text: string; body: any };
 
-const tested = (of: () => Kernel) => (req: Request): Asker => {
-  const as = req.headers.get("x-test-as");
-  return as === null ? { user: of().byUrn("user/guest")!.id, how: "guest" } : { user: as, how: "token" };
-};
+const tested = (of: () => Kernel) =>
+  (async (req: Request): Promise<Asker> => {
+    const as = req.headers.get("x-test-as");
+    return as === null ? { user: (await of().byUrn("user/guest"))!.id, how: "guest" } : { user: as, how: "token" };
+  }) as unknown as (req: Request) => Asker;
 
 /** The file Atom runs: an engine whose flows show what a run is given and what a process does. */
 const ENGINE = `
@@ -124,12 +125,12 @@ async function served(settings: Record<string, string> = {}, files: string | nul
   let kernel!: Kernel;
   const atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FLOW_SECONDS: "1", ...(files === null ? {} : { AVIOOS_FILES: files }), ...settings }), log, { askedBy: tested(() => kernel), askedOnHost: tested(() => kernel), flows: { now, readyMs: 1500, lookMs } });
   kernel = atom.kernel;
-  const root = kernel.byUrn("user/root")!.id;
+  const root = (await kernel.byUrn("user/root"))!.id;
   const on: Server = { atom, kernel, root, entry: "", host: "" };
   await publish(on, "1.0.0");
-  const scope = kernel.child(kernel.byUrn("registry")!.id, "@acme")!;
-  on.entry = kernel.child(scope.id, "shop")!.id;
-  on.host = (await ask(on, "POST", A, { as: root, body: { parent_id: kernel.byUrn("gateway")!.id, doc: { name: "api.localhost", type: "gateway.host" } } })).body.id;
+  const scope = (await kernel.child((await kernel.byUrn("registry"))!.id, "@acme"))!;
+  on.entry = (await kernel.child(scope.id, "shop"))!.id;
+  on.host = (await ask(on, "POST", A, { as: root, body: { parent_id: (await kernel.byUrn("gateway"))!.id, doc: { name: "api.localhost", type: "gateway.host" } } })).body.id;
   return on;
 }
 
@@ -445,14 +446,14 @@ describe("flows: the process (F5, F6)", () => {
   test("F6 no run asked of it for five minutes ends it, with its folder; a run asked in time keeps it", async () => {
     const where = (await run(main, "/where")).body;
     ahead = IDLE_MS - 1000;
-    main.atom.flows.look();
+    await main.atom.flows.look();
     expect((await run(main, "/count")).body.pid).toBe(where.pid);
     // Counted from the run asked last.
     ahead += IDLE_MS - 1000;
-    main.atom.flows.look();
+    await main.atom.flows.look();
     expect(alive(where.pid)).toBe(true);
     ahead += 1000;
-    main.atom.flows.look();
+    await main.atom.flows.look();
     expect(main.atom.flows.size()).toBe(0);
     expect(await until(() => !alive(where.pid) && !existsSync(where.cwd))).toBe(true);
     // The next request starts one anew, and what the file kept went with the one before.
@@ -464,7 +465,7 @@ describe("flows: the process (F5, F6)", () => {
     const made = (await run(main, "/child")).body;
     expect([alive(made.self), alive(made.child)]).toEqual([true, true]);
     ahead = IDLE_MS;
-    main.atom.flows.look();
+    await main.atom.flows.look();
     expect(await until(() => !alive(made.self) && !alive(made.child))).toBe(true);
     ahead = 0;
     // A process that ends by itself leaves nothing running either.
@@ -481,12 +482,12 @@ describe("flows: the process (F5, F6)", () => {
       const said = (version: string, body: Record<string, unknown>, what = "runs") => ask(one, "PUT", `${R}/${SHOP}/${version}/${what}`, { as: one.root, body });
       const started = async () => (await run(one, "/count")).body.pid as number;
       const ended = async (pid: number) => {
-        one.atom.flows.look();
+        await one.atom.flows.look();
         return (await until(() => !alive(pid))) && one.atom.flows.size() === 0;
       };
       // While its version may run, a look leaves it.
       let pid = await started();
-      one.atom.flows.look();
+      await one.atom.flows.look();
       expect([alive(pid), one.atom.flows.size()]).toEqual([true, 1]);
       // Its `runs` is taken back.
       await said("1.0.0", { runs: false });
@@ -499,7 +500,7 @@ describe("flows: the process (F5, F6)", () => {
       expect(await ended(pid)).toBe(true);
       expect(typeof (await run(one, "/count")).body.second).toBe("number");
       await said("1.0.0", { runs: true, file: FILE, flows: FLOWS });
-      one.atom.flows.look();
+      await one.atom.flows.look();
       // Its version is taken back, and put back.
       pid = await started();
       await said("1.0.0", { yanked: true }, "yanked");
@@ -507,10 +508,10 @@ describe("flows: the process (F5, F6)", () => {
       await said("1.0.0", { yanked: false }, "yanked");
       // The one who said it is no administrator any more.
       pid = await started();
-      const member = one.kernel.child(one.kernel.byUrn("group/administrators/members")!.id, one.root)!;
-      one.kernel.remove(member.id);
+      const member = (await one.kernel.child((await one.kernel.byUrn("group/administrators/members"))!.id, one.root))!;
+      await one.kernel.remove(member.id);
       expect(await ended(pid)).toBe(true);
-      one.kernel.create({ parent_id: member.parent_id!, doc: member.doc });
+      await one.kernel.create({ parent_id: member.parent_id!, doc: member.doc });
       // Its version is withdrawn.
       pid = await started();
       await said("1.0.0", { withdrawn: true }, "withdrawn");
@@ -560,9 +561,9 @@ describe("flows: the process (F5, F6)", () => {
       const gone = '404 {"error":"address.unknown"}';
       // Nothing changed meanwhile: it runs.
       expect(await slowly(async () => {})).toBe(`200 {"count":1,"pid":${(await run(one, "/count")).body.pid}}`);
-      one.atom.flows.look();
+      await one.atom.flows.look();
       ahead = IDLE_MS;
-      one.atom.flows.look();
+      await one.atom.flows.look();
       ahead = 0;
       expect(await until(() => one.atom.flows.size() === 0)).toBe(true);
       // The version's `runs` is taken back.
@@ -574,17 +575,17 @@ describe("flows: the process (F5, F6)", () => {
       expect(await slowly(async () => expect((await without()).status).toBe(200))).toBe(gone);
       expect((await taken(true)).status).toBe(200);
       // The address is made to run another flow, and then removed.
-      const id = one.kernel.child(one.host, "count")!.id;
-      const doc = one.kernel.get(id)!.doc;
+      const id = (await one.kernel.child(one.host, "count"))!.id;
+      const doc = (await one.kernel.get(id))!.doc;
       const other = { ...doc, serves: { flow: { of: SHOP, version: "1.0.0", flow: "echo", methods: METHODS } } };
       expect(await slowly(async () => expect((await ask(one, "PATCH", `${A}/${id}`, { as: one.root, body: { doc: other } })).status).toBe(200))).toBe(gone);
       expect((await ask(one, "PATCH", `${A}/${id}`, { as: one.root, body: { doc } })).status).toBe(200);
       expect(await slowly(async () => expect((await ask(one, "DELETE", `${A}/${id}`, { as: one.root })).status).toBe(200))).toBe(gone);
       await address(one, "count", "count");
       // The one who wrote the address is no administrator any more.
-      const member = one.kernel.child(one.kernel.byUrn("group/administrators/members")!.id, one.root)!;
-      expect(await slowly(async () => void one.kernel.remove(member.id))).toBe(gone);
-      one.kernel.create({ parent_id: member.parent_id!, doc: member.doc });
+      const member = (await one.kernel.child((await one.kernel.byUrn("group/administrators/members"))!.id, one.root))!;
+      expect(await slowly(async () => void (await one.kernel.remove(member.id)))).toBe(gone);
+      await one.kernel.create({ parent_id: member.parent_id!, doc: member.doc });
       // Nothing was started for any of them.
       expect(one.atom.flows.size()).toBe(0);
       // Taken back while its file is unpacked and loaded: the process that was started is sent no run, and the next look ends it.
@@ -599,7 +600,7 @@ describe("flows: the process (F5, F6)", () => {
       } finally {
         one.atom.unpacked.of = of;
       }
-      one.atom.flows.look();
+      await one.atom.flows.look();
       expect(await until(() => one.atom.flows.size() === 0)).toBe(true);
       // Let run again, it runs.
       expect((await taken(true)).status).toBe(200);
@@ -683,12 +684,12 @@ describe("flows: the process (F5, F6)", () => {
         // A folder a process lives in is touched at every look: it is no leftover, however long the process lives.
         const old = new Date(Date.now() - LEFT_MS - 60_000);
         utimesSync(where.cwd, old, old);
-        one.atom.flows.look();
+        await one.atom.flows.look();
         expect(Date.now() - statSync(where.cwd).mtimeMs).toBeLessThan(60_000);
         // F14: a process that cannot be started at all is a failure of Atom's own: 500, and logged. (The system's first user writes where nobody may: not asked of it.)
         if (process.getuid?.() !== 0) {
           ahead = IDLE_MS;
-          one.atom.flows.look();
+          await one.atom.flows.look();
           expect(await until(() => !alive(where.pid))).toBe(true);
           chmodSync(running, 0o500);
           const logged = lines.length;
@@ -920,9 +921,9 @@ describe("flows: the order, and what unpacking answers (F13)", () => {
       const top = await address(one, "top", "echo");
       // A private address below it: the guest may not open it, and the flow above is not run for its path.
       const below = (await ask(one, "POST", A, { as: one.root, body: { parent_id: top, doc: { name: "private", type: "gateway.address", serves: { redirect: { to: "/" } } } } })).body.id as Id;
-      const lists = one.kernel.byUrn("rbac")!;
-      const list = one.kernel.create({ parent_id: lists.id, doc: { name: below, type: "atom.rbac" } });
-      one.kernel.create({ parent_id: list.id, doc: { name: one.kernel.byUrn("group/administrators")!.id, type: "atom.rbac.group", role_id: one.kernel.byUrn("role/owner")!.id } });
+      const lists = (await one.kernel.byUrn("rbac"))!;
+      const list = await one.kernel.create({ parent_id: lists.id, doc: { name: below, type: "atom.rbac" } });
+      await one.kernel.create({ parent_id: list.id, doc: { name: (await one.kernel.byUrn("group/administrators"))!.id, type: "atom.rbac.group", role_id: (await one.kernel.byUrn("role/owner"))!.id } });
       expect((await run(one, "/top/open")).body.request.path).toEqual(["open"]);
       expect(await run(one, "/top/private").then(a => [a.status, a.body])).toEqual([404, { error: "address.unknown" }]);
       expect(await run(one, "/top/private/more").then(a => [a.status, a.body])).toEqual([404, { error: "address.unknown" }]);

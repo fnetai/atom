@@ -106,14 +106,14 @@ describe("cli: avioos mcp (MC3)", () => {
     );
 
     const k = atom.kernel;
-    const rootId = k.byUrn("user/root")!.id;
-    const rootDirAtom = k.byUrn("userdir/root")!;
-    noteId = k.transaction(
-      () => k.create({ parent_id: rootDirAtom.id, doc: { name: "İstanbul Notu 🚀", type: "atom.folder", body: "bridge hello" } }, rootId).id,
+    const rootId = (await k.byUrn("user/root"))!.id;
+    const rootDirAtom = (await k.byUrn("userdir/root"))!;
+    noteId = await k.transaction(
+      async tx => (await tx.create({ parent_id: rootDirAtom.id, doc: { name: "İstanbul Notu 🚀", type: "atom.folder", body: "bridge hello" } }, rootId)).id,
       rootId,
     );
-    token = k.transaction(
-      () => makeToken(k, rootId, { label: "cli-mcp", permissions: ["atom.get", "atom.list", "system.get", "system.list"], atoms: null, days: 30 }).token,
+    token = await k.transaction(
+      async tx => (await makeToken(tx, rootId, { label: "cli-mcp", permissions: ["atom.get", "atom.list", "system.get", "system.list"], atoms: null, days: 30 })).token,
     );
     writeProfileToken(profile, token);
   });
@@ -199,10 +199,10 @@ describe("cli: avioos mcp (MC3)", () => {
       expect(atom.mcp.sseCount).toBe(1);
 
       // Trigger an edit -> receive notifications/resources/updated on stdout!
-      const rootId = atom.kernel.byUrn("user/root")!.id;
-      atom.kernel.transaction(() => {
-        const cur = atom.kernel.get(noteId)!;
-        atom.kernel.update(noteId, { doc: { ...cur.doc, body: "bridge updated" } }, rootId);
+      const rootId = (await atom.kernel.byUrn("user/root"))!.id;
+      await atom.kernel.transaction(async tx => {
+        const cur = (await tx.get(noteId))!;
+        await tx.update(noteId, { doc: { ...cur.doc, body: "bridge updated" } }, rootId);
       }, rootId);
       const [, , , , notifLine] = await out.waitFor(5);
       expect(JSON.parse(notifLine!)).toEqual({

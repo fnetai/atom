@@ -4,7 +4,7 @@
 // the request that names them.
 
 import { AtomError, type Atom, type Id } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelReader } from "../../kernel/kernel";
 import { isA, typeNamed } from "../types/read";
 import { order, readVersion, type Version } from "./versions";
 
@@ -22,21 +22,21 @@ export type Mark = "yanked" | "withdrawn" | "runs" | "app";
 export const markName = (mark: Mark, version: string): string => `${mark}:${version}`;
 
 /** The root of the registry, which the seed makes. */
-export function registryOf(kernel: Kernel): Atom {
-  const registry = kernel.byUrn(REGISTRY);
+export async function registryOf(kernel: KernelReader): Promise<Atom> {
+  const registry = await kernel.byUrn(REGISTRY);
   if (registry === null) throw new AtomError("store.failed", "the store has no registry: it was made before the registry was, and the seed was not loaded into it since");
   return registry;
 }
 
 /** Whether an atom lies at or below `registry`. */
-export function inRegistry(kernel: Kernel, atom: Atom | null): boolean {
-  const registry = kernel.byUrn(REGISTRY);
+export async function inRegistry(kernel: KernelReader, atom: Atom | null): Promise<boolean> {
+  const registry = await kernel.byUrn(REGISTRY);
   return atom !== null && registry !== null && atom.path.includes(registry.id);
 }
 
 /** Whether an atom lies below an entry of the registry: a version, or a mark. */
-export function belowAnEntry(kernel: Kernel, atom: Atom | null): boolean {
-  const registry = kernel.byUrn(REGISTRY);
+export async function belowAnEntry(kernel: KernelReader, atom: Atom | null): Promise<boolean> {
+  const registry = await kernel.byUrn(REGISTRY);
   if (atom === null || registry === null) return false;
   const at = atom.path.indexOf(registry.id);
   // registry, its scope, its entry, and then what is below.
@@ -44,9 +44,16 @@ export function belowAnEntry(kernel: Kernel, atom: Atom | null): boolean {
 }
 
 /** G2: a kind is a type that extends `registry.entry`, whose versions are of `<kind>.version`, which extends `registry.version`. */
-export function isKind(kernel: Kernel, kind: string): boolean {
+export async function isKind(kernel: KernelReader, kind: string): Promise<boolean> {
   const versions = `${kind}.version`;
-  return kind !== ENTRY && typeNamed(kernel, kind) !== null && isA(kernel, kind, ENTRY) && versions !== VERSION && typeNamed(kernel, versions) !== null && isA(kernel, versions, VERSION);
+  return (
+    kind !== ENTRY &&
+    (await typeNamed(kernel, kind)) !== null &&
+    (await isA(kernel, kind, ENTRY)) &&
+    versions !== VERSION &&
+    (await typeNamed(kernel, versions)) !== null &&
+    (await isA(kernel, versions, VERSION))
+  );
 }
 
 /** A scope with one of its entries and one of its versions, as far as they are there. */
@@ -57,11 +64,11 @@ export interface Place {
   version: Atom | null;
 }
 
-export function placeOf(kernel: Kernel, scope: string, name?: string, version?: string): Place {
-  const registry = registryOf(kernel);
-  const found = kernel.child(registry.id, scope);
-  const entry = found === null || name === undefined ? null : kernel.child(found.id, name);
-  return { registry, scope: found, entry, version: entry === null || version === undefined ? null : kernel.child(entry.id, version) };
+export async function placeOf(kernel: KernelReader, scope: string, name?: string, version?: string): Promise<Place> {
+  const registry = await registryOf(kernel);
+  const found = await kernel.child(registry.id, scope);
+  const entry = found === null || name === undefined ? null : await kernel.child(found.id, name);
+  return { registry, scope: found, entry, version: entry === null || version === undefined ? null : await kernel.child(entry.id, version) };
 }
 
 /** What an entry holds, by the names of its children alone. */
@@ -79,11 +86,11 @@ export interface Held {
  * or withdrawn, read from the names of its children alone (H20): no version is read to be
  * ordered, or to learn whether a range may give it.
  */
-export function heldBy(kernel: Kernel, entry: Id): Held {
+export async function heldBy(kernel: KernelReader, entry: Id): Promise<Held> {
   const held: Held = { versions: [], yanked: new Set(), withdrawn: new Set(), runs: new Set() };
   let after: string | undefined;
   for (;;) {
-    const names = kernel.namesOfChildren(entry, 1000, after);
+    const names = await kernel.namesOfChildren(entry, 1000, after);
     for (const name of names) {
       const version = readVersion(name);
       if (version !== null) held.versions.push({ name, version });
@@ -99,6 +106,6 @@ export function heldBy(kernel: Kernel, entry: Id): Held {
 }
 
 /** G15: whether a version has a mark, asked of the one version. */
-export function marked(kernel: Kernel, entry: Id, mark: Mark, version: string): boolean {
-  return kernel.child(entry, markName(mark, version)) !== null;
+export async function marked(kernel: KernelReader, entry: Id, mark: Mark, version: string): Promise<boolean> {
+  return (await kernel.child(entry, markName(mark, version))) !== null;
 }

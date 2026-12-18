@@ -16,7 +16,7 @@ export const signInWithStep = (gate: Gate): Handler => async req => {
   fromAtom(gate, req);
   if (overPlainHttp(gate, req)) throw new AtomError("sign_in.way_off");
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
-  const settings = kernel.reading(() => kernel.byUrn("settings/sign-in")?.doc);
+  const settings = await kernel.reading(async tx => (await tx.byUrn("settings/sign-in"))?.doc);
   // A44: the step finishes a sign-in by password, which may have been turned off since.
   if ((settings?.ways as { password?: unknown } | undefined)?.password !== true) throw new AtomError("sign_in.way_off");
   const tries = triesOf(settings);
@@ -33,17 +33,17 @@ export const signInWithStep = (gate: Gate): Handler => async req => {
   const code = typeof body.code === "string" ? body.code : "";
   let how = "";
   let wayAt: string | undefined;
-  const answered = signedIn(gate, waiting.user, "", 200, () => {
-    const now = kernel.get(waiting.user);
+  const answered = await signedIn(gate, waiting.user, "", 200, async tx => {
+    const now = await tx.get(waiting.user);
     if (now === null || now.doc.off === true) throw new AtomError("sign_in.refused");
     // A28: a password changed since it held is not this one.
-    const pwAtom = passwordAtomOf(kernel, waiting.user);
+    const pwAtom = await passwordAtomOf(tx, waiting.user);
     if (pwAtom === null || String(pwAtom.doc.hash) !== waiting.hash) throw new AtomError("sign_in.refused");
-    const taken = takeStep(kernel, gate.key, waiting.user, code);
+    const taken = await takeStep(tx, gate.key, waiting.user, code);
     if (taken === null) throw new AtomError("sign_in.refused");
     how = `password+${taken}`;
     wayAt = typeof pwAtom.doc.at === "string" ? pwAtom.doc.at : undefined;
-    if (waiting.again !== null) wayAt = keepPassword(kernel, waiting.user, waiting.again);
+    if (waiting.again !== null) wayAt = await keepPassword(tx, waiting.user, waiting.again);
   }, () => {
     gate.steps.delete(handle);
     gate.names.clear(byName);

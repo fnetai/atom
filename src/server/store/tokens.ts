@@ -2,7 +2,7 @@
 // and remembered for a while.
 
 import { type Atom, AtomError, type Id } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelReader, KernelWriter } from "../../kernel/kernel";
 import { digestOf, newProgramToken, programTokenShape } from "../secrets";
 import { DAY, everyOne, folderOf, iso, TOKEN, USER } from "./folders";
 import { REMEMBERED_DAYS, used } from "./sessions";
@@ -33,25 +33,25 @@ export function tokenEndedAt(token: Atom, now = Date.now()): number | null {
  * ended longer ago than it is remembered goes, and past a hundred ended, the one that ended
  * longest ago; with a hundred on, no other is made.
  */
-export function makeToken(kernel: Kernel, user: Id, spec: TokenSpec): { token: string; atom: Atom } {
+export async function makeToken(kernel: KernelWriter, user: Id, spec: TokenSpec): Promise<{ token: string; atom: Atom }> {
   const now = Date.now();
-  const folder = folderOf(kernel, "tokens", user, true)!;
+  const folder = await folderOf(kernel, "tokens", user, true);
   let on = 0;
   const gone: { token: Atom; ended: number }[] = [];
-  for (const token of everyOne(kernel, "tokens", user, TOKEN)) {
+  for (const token of await everyOne(kernel, "tokens", user, TOKEN)) {
     // SH10: an app's tokens are counted apart, and kept apart (apps/tokens.ts).
     if (typeof token.doc.app === "string") continue;
     const ended = tokenEndedAt(token, now);
     if (ended === null) on++;
-    else if (now - ended > REMEMBERED_DAYS * DAY || Number.isNaN(ended)) kernel.remove(token.id);
+    else if (now - ended > REMEMBERED_DAYS * DAY || Number.isNaN(ended)) await kernel.remove(token.id);
     else gone.push({ token, ended });
   }
   if (on >= TOKENS_AT_MOST) throw new AtomError("token.too_many", String(TOKENS_AT_MOST));
   gone.sort((a, b) => a.ended - b.ended);
-  for (const { token } of gone.slice(0, Math.max(0, gone.length - TOKENS_AT_MOST))) kernel.remove(token.id);
+  for (const { token } of gone.slice(0, Math.max(0, gone.length - TOKENS_AT_MOST))) await kernel.remove(token.id);
   const token = newProgramToken();
   const digest = digestOf(token);
-  const atom = kernel.create({
+  const atom = await kernel.create({
     parent_id: folder.id,
     doc: { name: digest.slice(0, 16), type: TOKEN, label: spec.label, permissions: spec.permissions, atoms: spec.atoms, made: iso(now), used: null, ends: iso(now + spec.days * DAY) },
     urn: `token/${digest}`,
@@ -66,12 +66,12 @@ export type FoundToken = { state: "on"; user: Atom; token: Atom } | { state: "en
  * anything is looked up; one that was ended, is past its end, or whose user is switched off
  * has ended.
  */
-export function tokenOf(kernel: Kernel, text: string): FoundToken {
+export async function tokenOf(kernel: KernelReader, text: string): Promise<FoundToken> {
   if (!programTokenShape(text)) return { state: "unknown" };
-  const token = kernel.byUrn(`token/${digestOf(text)}`);
+  const token = await kernel.byUrn(`token/${digestOf(text)}`);
   if (token === null || token.type !== TOKEN) return { state: "unknown" };
-  const folder = token.parent_id === null ? null : kernel.get(token.parent_id);
-  const owner = folder === null || folder.parent_id !== kernel.byUrn("tokens")?.id ? null : kernel.get(folder.name);
+  const folder = token.parent_id === null ? null : await kernel.get(token.parent_id);
+  const owner = folder === null || folder.parent_id !== (await kernel.byUrn("tokens"))?.id ? null : await kernel.get(folder.name);
   if (owner === null || owner.type !== USER) return { state: "unknown" };
   // A4: a token of a user found switched off is ended there and then (askerOf writes it).
   if (owner.doc.off === true && typeof token.doc.ended !== "string") return { state: "ended", token };
@@ -80,20 +80,20 @@ export function tokenOf(kernel: Kernel, text: string): FoundToken {
 }
 
 /** LV2: read-only token check by atom id (no raw token retained, never writes `used`). */
-export function tokenStandsById(kernel: Kernel, tokenId: Id, now = Date.now()): boolean {
-  const token = kernel.get(tokenId);
+export async function tokenStandsById(kernel: KernelReader, tokenId: Id, now = Date.now()): Promise<boolean> {
+  const token = await kernel.get(tokenId);
   if (token === null || token.type !== TOKEN) return false;
-  const folder = token.parent_id === null ? null : kernel.get(token.parent_id);
-  const owner = folder === null || folder.parent_id !== kernel.byUrn("tokens")?.id ? null : kernel.get(folder.name);
+  const folder = token.parent_id === null ? null : await kernel.get(token.parent_id);
+  const owner = folder === null || folder.parent_id !== (await kernel.byUrn("tokens"))?.id ? null : await kernel.get(folder.name);
   if (owner === null || owner.type !== USER || owner.doc.off === true) return false;
   return tokenEndedAt(token, now) === null;
 }
 
 /** A32: a token ends, and is remembered as ended. Whether it ended one; one past its end is written as ended then. */
-export function endToken(kernel: Kernel, token: Atom, why: string): boolean {
+export async function endToken(kernel: KernelWriter, token: Atom, why: string): Promise<boolean> {
   if (typeof token.doc.ended === "string") return false;
   const lapsed = tokenEndedAt(token);
   const at = lapsed === null || Number.isNaN(lapsed) ? Date.now() : lapsed;
-  kernel.update(token.id, { doc: { ...token.doc, ended: iso(at), why } });
+  await kernel.update(token.id, { doc: { ...token.doc, ended: iso(at), why } });
   return lapsed === null;
 }

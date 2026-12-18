@@ -3,7 +3,7 @@
 // firing formatting & redaction parity.
 
 import { AtomError, NAME_LIMIT, PAGE_BYTES, type Atom, type Id, type JsonObject } from "../../../contract/model";
-import type { Kernel, Place } from "../../kernel/kernel";
+import type { Kernel, KernelReader, Place } from "../../kernel/kernel";
 import { may } from "../asker";
 import type { AskerOf } from "../atoms";
 import { REGISTRY } from "../registry/places";
@@ -32,7 +32,7 @@ export interface TriggersActivityDeps {
 }
 
 interface TriggerFormatCtx {
-  kernel: Kernel;
+  kernel: KernelReader;
   access: BudgetedAccess;
   firingsId: Id | null;
   registryId: Id | null;
@@ -46,13 +46,13 @@ interface TriggerFormatCtx {
  * AC4: formats one readable trigger atom under the shared `BudgetedAccess` budget.
  * Returns `null` if the group-grant lookup budget is exhausted mid-evaluation (never when `allowFirst` is true).
  */
-function formatTriggerItem(
+async function formatTriggerItem(
   ctx: TriggerFormatCtx,
   trigger: Atom,
   triggerPlace: Place,
   allowFirst: boolean,
-): JsonObject | null {
-  const openable = ctx.access.isOpenable(triggerPlace, allowFirst);
+): Promise<JsonObject | null> {
+  const openable = await ctx.access.isOpenable(triggerPlace, allowFirst);
   if (openable === null) return null;
 
   const says = saidOf(trigger.doc);
@@ -64,12 +64,12 @@ function formatTriggerItem(
     const key = `${says.scope}/${says.name}`;
     let entryPlace = ctx.entryPlaceByRef.get(key);
     if (entryPlace === undefined) {
-      const scopePlace = ctx.kernel.childPlace(ctx.registryId, says.scope);
-      entryPlace = scopePlace === null ? null : ctx.kernel.childPlace(scopePlace.id, says.name);
+      const scopePlace = await ctx.kernel.childPlace(ctx.registryId, says.scope);
+      entryPlace = scopePlace === null ? null : await ctx.kernel.childPlace(scopePlace.id, says.name);
       ctx.entryPlaceByRef.set(key, entryPlace);
     }
     if (entryPlace !== null) {
-      const okEntry = ctx.access.canPlace(entryPlace, "atom.get", allowFirst);
+      const okEntry = await ctx.access.canPlace(entryPlace, "atom.get", allowFirst);
       if (okEntry === null) return null;
       getsEntry = okEntry;
     }
@@ -78,12 +78,12 @@ function formatTriggerItem(
   // Change trigger watched place readability & openable check (TR23, AC4, W14, P18).
   let placeInfo: { id: Id; name: string; openable: boolean } | null = null;
   if (byChange) {
-    const underPlace = ctx.access.getPlace(says.on.under);
-    if (underPlace !== null && !ctx.access.isSecretPlace(underPlace)) {
-      const canUnder = ctx.access.canPlace(underPlace, "atom.get", allowFirst);
+    const underPlace = await ctx.access.getPlace(says.on.under);
+    if (underPlace !== null && !(await ctx.access.isSecretPlace(underPlace))) {
+      const canUnder = await ctx.access.canPlace(underPlace, "atom.get", allowFirst);
       if (canUnder === null) return null;
       if (canUnder) {
-        const underOpenable = ctx.access.isOpenable(underPlace, allowFirst);
+        const underOpenable = await ctx.access.isOpenable(underPlace, allowFirst);
         if (underOpenable === null) return null;
         placeInfo = { id: underPlace.id, name: underPlace.name, openable: underOpenable };
       }
@@ -93,7 +93,7 @@ function formatTriggerItem(
   const read = ctx.inFirst1000(trigger.name);
   const next = says === null || byChange || says.off || !read ? null : iso(nextAfter(says, ctx.now));
 
-  const record = ctx.firingsId === null ? null : recordOf(ctx.kernel, ctx.firingsId, trigger.id);
+  const record = ctx.firingsId === null ? null : await recordOf(ctx.kernel, ctx.firingsId, trigger.id);
   const taking = byChange ? takingOf(record) : null;
   const lastRaw: Firing | Took | null = byChange
     ? taking !== null && taking.of === trigger.revision
@@ -141,8 +141,8 @@ function formatTriggerItem(
 
 /** AC4: `GET /api/v1/activity/triggers`. */
 export function listActivityTriggers(at: TriggersActivityDeps): Handler {
-  return req => {
-    const asker = at.askerOf(req);
+  return async req => {
+    const asker = await at.askerOf(req);
     requireActivityReader(asker);
 
     // AC4: validate query params strictly before `kernel.reading` (zero W3 oracle, H18).
@@ -164,24 +164,24 @@ export function listActivityTriggers(at: TriggersActivityDeps): Handler {
       if (afterName === null) throw new AtomError("page.invalid", "after: invalid cursor");
     }
 
-    const body = at.kernel.reading(() => {
-      const admin = isActiveAdministrator(at.kernel, asker.user);
+    const body = await at.kernel.reading(async tx => {
+      const admin = await isActiveAdministrator(tx, asker.user);
       const canProcesses = canSeeProcesses(asker, admin);
-      const root = triggersOf(at.kernel);
-      if (root === null || !may(at.kernel, asker, "atom.get", root.id) || !may(at.kernel, asker, "atom.list", root.id)) {
+      const root = await triggersOf(tx);
+      if (root === null || !(await may(tx, asker, "atom.get", root.id)) || !(await may(tx, asker, "atom.list", root.id))) {
         return { triggers: [] as JsonObject[], next: null as string | null, can_see_processes: canProcesses };
       }
 
-      const firstNames = at.kernel.namesOfChildren(root.id, TRIGGERS_AT_MOST);
+      const firstNames = await tx.namesOfChildren(root.id, TRIGGERS_AT_MOST);
       const firstSet = firstNames.length < TRIGGERS_AT_MOST ? null : new Set(firstNames);
       const inFirst1000 = (name: string): boolean => firstSet === null || firstSet.has(name);
 
-      const access = createBudgetedAccess(at.kernel, asker, LOOKUPS_AT_MOST);
+      const access = await createBudgetedAccess(tx, asker, LOOKUPS_AT_MOST);
       const ctx: TriggerFormatCtx = {
-        kernel: at.kernel,
+        kernel: tx,
         access,
-        firingsId: firingsOf(at.kernel)?.id ?? null,
-        registryId: at.kernel.placeByUrn(REGISTRY)?.id ?? null,
+        firingsId: (await firingsOf(tx))?.id ?? null,
+        registryId: (await tx.placeByUrn(REGISTRY))?.id ?? null,
         inFirst1000,
         entryPlaceByRef: new Map(),
         now: at.now(),
@@ -190,10 +190,10 @@ export function listActivityTriggers(at: TriggersActivityDeps): Handler {
 
       const triggersOut: JsonObject[] = [];
       const triggerTypeCache = new Map<string, boolean>();
-      const isTriggerCached = (type: string): boolean => {
+      const isTriggerCached = async (type: string): Promise<boolean> => {
         const hit = triggerTypeCache.get(type);
         if (hit !== undefined) return hit;
-        const val = isTrigger(at.kernel, type);
+        const val = await isTrigger(tx, type);
         triggerTypeCache.set(type, val);
         return val;
       };
@@ -205,7 +205,7 @@ export function listActivityTriggers(at: TriggersActivityDeps): Handler {
       let nextName: string | null = null;
 
       outer: for (;;) {
-        const batch = at.kernel.placesOfChildren(root.id, SCAN_BATCH, cursor);
+        const batch = await tx.placesOfChildren(root.id, SCAN_BATCH, cursor);
         if (batch.length === 0) break;
         for (const place of batch) {
           if (scanned >= SCAN_AT_MOST) {
@@ -214,12 +214,12 @@ export function listActivityTriggers(at: TriggersActivityDeps): Handler {
           }
           scanned++;
           const allowFirst = lastScannedName === null;
-          if (!isTriggerCached(place.type)) {
+          if (!(await isTriggerCached(place.type))) {
             lastScannedName = place.name;
             continue;
           }
           // AC4: check `atom.list` and `atom.get` (+ token P18 scope) doc-free before reading full trigger doc.
-          const canList = access.canPlace(place, "atom.list", allowFirst);
+          const canList = await access.canPlace(place, "atom.list", allowFirst);
           if (canList === null) {
             nextName = lastScannedName;
             break outer;
@@ -228,7 +228,7 @@ export function listActivityTriggers(at: TriggersActivityDeps): Handler {
             lastScannedName = place.name;
             continue;
           }
-          const canGet = access.canPlace(place, "atom.get", allowFirst);
+          const canGet = await access.canPlace(place, "atom.get", allowFirst);
           if (canGet === null) {
             nextName = lastScannedName;
             break outer;
@@ -244,12 +244,12 @@ export function listActivityTriggers(at: TriggersActivityDeps): Handler {
             break outer;
           }
 
-          const full = at.kernel.get(place.id);
+          const full = await tx.get(place.id);
           if (full === null) {
             lastScannedName = place.name;
             continue;
           }
-          const item = formatTriggerItem(ctx, full, place, allowFirst);
+          const item = await formatTriggerItem(ctx, full, place, allowFirst);
           if (item === null) {
             nextName = lastScannedName;
             break outer;
@@ -281,8 +281,8 @@ export function listActivityTriggers(at: TriggersActivityDeps): Handler {
 
 /** AC4: `GET /api/v1/activity/triggers/<id>`. */
 export function getActivityTrigger(at: TriggersActivityDeps): Handler {
-  return (req, params) => {
-    const asker = at.askerOf(req);
+  return async (req, params) => {
+    const asker = await at.askerOf(req);
     requireActivityReader(asker);
     const id = params.id!;
     // W3: reject overlong/ill-formed ids uniformly as 404 before reading `triggers` (zero permission/existence oracle).
@@ -290,35 +290,35 @@ export function getActivityTrigger(at: TriggersActivityDeps): Handler {
       throw new AtomError("atom.not_found");
     }
 
-    const item = at.kernel.reading(() => {
-      const root = triggersOf(at.kernel);
-      if (root === null || !may(at.kernel, asker, "atom.get", root.id) || !may(at.kernel, asker, "atom.list", root.id)) {
+    const item = await at.kernel.reading(async tx => {
+      const root = await triggersOf(tx);
+      if (root === null || !(await may(tx, asker, "atom.get", root.id)) || !(await may(tx, asker, "atom.list", root.id))) {
         throw new AtomError("atom.not_found");
       }
-      const place = at.kernel.place(id);
-      if (place === null || place.parent_id !== root.id || !isTrigger(at.kernel, place.type)) {
+      const place = await tx.place(id);
+      if (place === null || place.parent_id !== root.id || !(await isTrigger(tx, place.type))) {
         throw new AtomError("atom.not_found");
       }
-      if (!may(at.kernel, asker, "atom.get", place.id)) {
+      if (!(await may(tx, asker, "atom.get", place.id))) {
         throw new AtomError("atom.not_found");
       }
-      const trigger = at.kernel.get(place.id);
+      const trigger = await tx.get(place.id);
       if (trigger === null) throw new AtomError("atom.not_found");
 
-      const firstNames = at.kernel.namesOfChildren(root.id, TRIGGERS_AT_MOST);
+      const firstNames = await tx.namesOfChildren(root.id, TRIGGERS_AT_MOST);
       const inFirst1000 = (name: string): boolean => firstNames.length < TRIGGERS_AT_MOST || firstNames.includes(name);
-      const access = createBudgetedAccess(at.kernel, asker, LOOKUPS_AT_MOST);
+      const access = await createBudgetedAccess(tx, asker, LOOKUPS_AT_MOST);
       const ctx: TriggerFormatCtx = {
-        kernel: at.kernel,
+        kernel: tx,
         access,
-        firingsId: firingsOf(at.kernel)?.id ?? null,
-        registryId: at.kernel.placeByUrn(REGISTRY)?.id ?? null,
+        firingsId: (await firingsOf(tx))?.id ?? null,
+        registryId: (await tx.placeByUrn(REGISTRY))?.id ?? null,
         inFirst1000,
         entryPlaceByRef: new Map(),
         now: at.now(),
         longest: at.longest,
       };
-      return formatTriggerItem(ctx, trigger, place, true)!;
+      return (await formatTriggerItem(ctx, trigger, place, true))!;
     });
 
     return answer({ trigger: item });

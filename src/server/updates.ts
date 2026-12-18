@@ -24,7 +24,7 @@ import {
   type UpdateCheckResult,
 } from "../cli/updates";
 import { versionInfo, type VersionInfo } from "../cli/version";
-import type { Kernel } from "../kernel/kernel";
+import type { Kernel, KernelReader } from "../kernel/kernel";
 import { isActiveAdministrator } from "./activity/access";
 import type { Asker } from "./asker";
 import type { AskerOf } from "./atoms";
@@ -184,14 +184,14 @@ export interface UpdateRoutesAt {
 }
 
 /** DI9: active administrator via session or unbound token naming `system.get`. */
-function requireUpdateReadAdmin(kernel: Kernel, asker: Asker): void {
+async function requireUpdateReadAdmin(kernel: KernelReader, asker: Asker): Promise<void> {
   const allowed =
     asker.how === "session" ||
     (asker.how === "token" &&
       asker.scope !== undefined &&
       asker.scope.atoms === null &&
       asker.scope.permissions.includes("system.get"));
-  if (!allowed || !kernel.reading(() => isActiveAdministrator(kernel, asker.user))) {
+  if (!allowed || !(await kernel.reading(async tx => await isActiveAdministrator(tx, asker.user)))) {
     throw new AtomError("permission.denied", "system.get");
   }
 }
@@ -218,8 +218,8 @@ export function updateRoutes(at: UpdateRoutesAt): Routes {
     "/api/v1/system/update": {
       GET: async req => {
         const passive = req.headers.get("x-atom-passive") === "1";
-        const asker = (passive ? at.passiveAskerOf : at.askerOf)(req);
-        requireUpdateReadAdmin(at.kernel, asker);
+        const asker = await (passive ? at.passiveAskerOf : at.askerOf)(req);
+        await requireUpdateReadAdmin(at.kernel, asker);
         let result: UpdateCheckResult;
         try {
           result = await at.updates.check();
@@ -234,10 +234,10 @@ export function updateRoutes(at: UpdateRoutesAt): Routes {
 
       POST: async req => {
         // DI10: active administrator's session ONLY (no token, A34).
-        const asker = at.askerOf(req);
+        const asker = await at.askerOf(req);
         if (asker.how !== "session") throw new AtomError("session.unknown");
         at.guard(req, asker);
-        if (!at.kernel.reading(() => isActiveAdministrator(at.kernel, asker.user))) {
+        if (!(await at.kernel.reading(async tx => await isActiveAdministrator(tx, asker.user)))) {
           throw new AtomError("permission.denied", "system.edit");
         }
 
@@ -254,11 +254,11 @@ export function updateRoutes(at: UpdateRoutesAt): Routes {
         await at.proof(req, asker.user, body);
 
         // Re-verify active administrator status and active session after async A27 proof (argon2id yield).
-        const afterProof = at.passiveAskerOf(req);
+        const afterProof = await at.passiveAskerOf(req);
         if (
           afterProof.how !== "session" ||
           afterProof.user !== asker.user ||
-          !at.kernel.reading(() => isActiveAdministrator(at.kernel, asker.user))
+          !(await at.kernel.reading(async tx => await isActiveAdministrator(tx, asker.user)))
         ) {
           throw new AtomError("permission.denied", "system.edit");
         }

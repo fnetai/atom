@@ -5,7 +5,7 @@
 // request behind it: it is the one thing Atom writes of its own accord, and stops as Atom does.
 
 import { AtomError, type Atom, type Id } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { Kernel, KernelReader, KernelWriter, WriteTx } from "../../kernel/kernel";
 import type { Flows } from "../flows/pool";
 import { ranBy, type Ran } from "../gateway/flow";
 import type { Held } from "../registry/places";
@@ -34,11 +34,13 @@ export interface FiringAt {
 
 export interface Fires {
   /** TR5: the triggers are read anew. */
-  read(): void;
+  read(): Promise<void>;
   /** TR5: what is due now is claimed and fired; resolves when what this look fired has ended. */
   look(): Promise<void>;
+  /** Resolves once the initial startup read finishes. */
+  ready: Promise<void>;
   /** TR13: no claim is begun after this, and a run that ends after it writes no record. */
-  stop(): void;
+  stop(): Promise<void>;
 }
 
 /** A time that was claimed, and what is to run for it; or that nothing may. */
@@ -75,6 +77,11 @@ export function openFires(at: FiringAt): Fires {
 
   /** TR13: a failure of Atom's own in firing is logged once for as long as it lasts. */
   function failed(error: unknown, of: "read" | "look" | "run"): void {
+    // ST13: a closed store ends firing quietly on shutdown.
+    if (error instanceof AtomError && error.code === "store.closed") {
+      stopped = true;
+      return;
+    }
     // A store this Atom may not write ends it.
     if (error instanceof AtomError && error.code === "store.too_new") {
       // Said once: nothing is read or claimed after it.
@@ -91,16 +98,18 @@ export function openFires(at: FiringAt): Fires {
   }
 
   /** TR9: a record whose trigger is no more there is removed, asked again in its own transaction that the trigger is not there. */
-  function tidy(firings: Atom): void {
+  async function tidy(firings: Atom): Promise<void> {
     let after: string | undefined;
     for (;;) {
-      const names = kernel.namesOfChildren(firings.id, 1000, after);
+      if (stopped) return;
+      const names = await kernel.namesOfChildren(firings.id, 1000, after);
       for (const name of names) {
-        if (kernel.get(name) !== null) continue;
+        if (stopped) return;
+        if ((await kernel.get(name)) !== null) continue;
         try {
-          kernel.transaction(() => {
-            const record = recordOf(kernel, firings.id, name);
-            if (record !== null && kernel.get(name) === null) kernel.remove(record.id);
+          await kernel.transaction(async tx => {
+            const record = await recordOf(tx, firings.id, name);
+            if (record !== null && (await tx.get(name)) === null) await tx.remove(record.id);
           });
         } catch (error) {
           // Another Atom removed it first.
@@ -119,9 +128,9 @@ export function openFires(at: FiringAt): Fires {
    * and the time is claimed by writing the record as a change that expects the one before
    * (R12): refused, another Atom fired it.
    */
-  function claim(firings: Atom, root: Atom, id: Id, now: number, held: Map<Id, Held>): Claimed | null {
-    const trigger = kernel.get(id);
-    if (trigger === null || trigger.parent_id !== root.id || !isTrigger(kernel, trigger.type)) return null;
+  async function claim(tx: WriteTx, firings: Atom, root: Atom, id: Id, now: number, held: Map<Id, Held>): Promise<Claimed | null> {
+    const trigger = await tx.get(id);
+    if (trigger === null || trigger.parent_id !== root.id || !(await isTrigger(tx, trigger.type))) return null;
     const says = saidOf(trigger.doc);
     // TR15: one that says a place is fired by what changes there (`follow.ts`), not by a time.
     if (says === null || says.on !== undefined) return null;
@@ -135,7 +144,7 @@ export function openFires(at: FiringAt): Fires {
       if (written > now + period) once(`written ${id}`, `the trigger ${id} says it was written after now, by more than its period: it fires nothing until this clock has passed that time`);
       return null;
     }
-    const record = recordOf(kernel, firings.id, id);
+    const record = await recordOf(tx, firings.id, id);
     const last = firingOf(record);
     if (last !== null && last.due >= due) {
       // TR5: a record is never moved back: clocks that disagree stop a trigger, and say so.
@@ -143,7 +152,7 @@ export function openFires(at: FiringAt): Fires {
       return null;
     }
     // TR12: an entry that several of the triggers of this look name is read once.
-    const ran = ranBy(kernel, trigger, says, held);
+    const ran = await ranBy(tx, trigger, says, held);
     const nothing = "nothing" in ran ? ran.nothing : null;
     // TR5, TR6: it fires by this clock again: what was said of its waiting may be said anew.
     said.delete(`written ${id}`);
@@ -152,7 +161,9 @@ export function openFires(at: FiringAt): Fires {
     let kept: Atom;
     try {
       // Alone among the claims of this look: refused, it is undone alone.
-      kept = kernel.transaction(() => (record === null ? kernel.create({ parent_id: firings.id, doc: docOf(id, firing) }) : kernel.update(record.id, { doc: docOf(id, firing), expecting: record.revision })));
+      kept = await tx.transaction(async inner =>
+        record === null ? await inner.create({ parent_id: firings.id, doc: docOf(id, firing) }) : await inner.update(record.id, { doc: docOf(id, firing), expecting: record.revision }),
+      );
     } catch (error) {
       if (isRefused(error)) return null;
       throw error;
@@ -161,12 +172,14 @@ export function openFires(at: FiringAt): Fires {
   }
 
   /** TR9: what the run came to is written where the record is still as the claim left it; else it is another firing's, or gone. RN4: of a leg that waits, `within` the transaction that makes its run. */
-  function ended(claimed: Claimed, firing: Firing, within?: (write: () => void) => void): void {
+  async function ended(claimed: Claimed, firing: Firing, within?: (write: (tx: WriteTx) => Promise<void>) => Promise<void>): Promise<void> {
     if (stopped) return;
-    const write = (): void => void kernel.update(claimed.record.id, { doc: docOf(claimed.trigger.id, firing), expecting: claimed.record.revision });
+    const write = async (tx: KernelWriter): Promise<void> => {
+      await tx.update(claimed.record.id, { doc: docOf(claimed.trigger.id, firing), expecting: claimed.record.revision });
+    };
     try {
-      if (within === undefined) write();
-      else within(write);
+      if (within === undefined) await write(kernel);
+      else await within(write);
     } catch (error) {
       if (!isRefused(error)) failed(error, "run");
     }
@@ -178,26 +191,26 @@ export function openFires(at: FiringAt): Fires {
     if (ran === null) return;
     let why: Why = "trigger";
     /** TR7: asked again before a process is started and once the file loaded: of the trigger too. */
-    const still = (): boolean =>
-      kernel.reading(() => {
-        why = "trigger";
-        const now = kernel.get(trigger.id);
-        // No more there, off, or changed since the claim (R12).
-        if (now === null || now.revision !== trigger.revision) return false;
-        const again = ranBy(kernel, now, says);
-        if ("nothing" in again) {
-          why = again.nothing;
-          return false;
-        }
-        // Another version, or another file of it, than the one that was claimed for: its version runs no more as it was.
-        why = "version";
-        return (["digest", "file", "flow", "version", "entry"] as const).every(key => again[key] === ran[key]);
-      });
+    const checkStill = async (tx: KernelReader): Promise<boolean> => {
+      why = "trigger";
+      const now = await tx.get(trigger.id);
+      // No more there, off, or changed since the claim (R12).
+      if (now === null || now.revision !== trigger.revision) return false;
+      const again = await ranBy(tx, now, says);
+      if ("nothing" in again) {
+        why = again.nothing;
+        return false;
+      }
+      // Another version, or another file of it, than the one that was claimed for: its version runs no more as it was.
+      why = "version";
+      return (["digest", "file", "flow", "version", "entry"] as const).every(key => again[key] === ran[key]);
+    };
+    const still = (tx?: KernelReader): Promise<boolean> => (tx !== undefined ? checkStill(tx) : kernel.reading(checkStill));
     let firing: Firing;
     try {
       // RN1, AS3: a firing is the first leg of a run.
       const first = at.runs.first();
-      const ask = kernel.reading(() => askConfigOf(kernel, ran.entry, ran.version));
+      const ask = await kernel.reading(tx => askConfigOf(tx, ran.entry, ran.version));
       const given = { id: trigger.id, name: trigger.name, due: iso(due) };
       const outcome = await at.flows.run({ digest: ran.digest, file: ran.file, scope: says.scope, entry: ran.entry, version: ran.version, still }, { flow: ran.flow, params: says.params, trigger: given, run: first.run, ends: first.ends, ask });
       firing = { due, began: claimed.began, took: at.now() - claimed.began, ...cameOf(outcome), ...(outcome.kind === "gone" ? { why } : {}) };
@@ -205,8 +218,8 @@ export function openFires(at: FiringAt): Fires {
       if (outcome.kind === "wait") {
         // RN3, RN4: the run and the trigger's record are written in one transaction, by nobody; where the run cannot be kept, the firing has failed (RN5).
         let unkept: Unkept | null = null;
-        ended(claimed, { ...firing, came: "waiting", run: first.run.id }, write => {
-          unkept = at.runs.keep({ first, source: trigger.id, how: "trigger", ran, scope: says.scope, params: says.params, trigger: given, by: null, still, also: write }, outcome);
+        await ended(claimed, { ...firing, came: "waiting", run: first.run.id }, async write => {
+          unkept = await at.runs.keep({ first, source: trigger.id, how: "trigger", ran, scope: says.scope, params: says.params, trigger: given, by: null, still, also: write }, outcome);
         });
         if (unkept === null) return;
       }
@@ -215,38 +228,64 @@ export function openFires(at: FiringAt): Fires {
       failed(error, "run");
       firing = { due, began: claimed.began, took: at.now() - claimed.began, came: "failed" };
     }
-    ended(claimed, firing);
+    await ended(claimed, firing);
+  }
+
+  let watchedRoots: { triggers: Id | null; types: Id | null } = { triggers: null, types: null };
+  let readInFlight: Promise<void> | null = null;
+  let readBusy = false;
+  let pendingRead = false;
+  let lookBusy = false;
+
+  async function doRead(): Promise<void> {
+    if (stopped) return;
+    try {
+      const scanned = await kernel.reading(async tx => {
+        const root = await triggersOf(tx);
+        const firings = await firingsOf(tx);
+        const typesRoot = await tx.byUrn("types");
+        watchedRoots = { triggers: root?.id ?? null, types: typesRoot?.id ?? null };
+        // TR13: a store without them fires nothing, and nothing is said of it.
+        if (root === null || firings === null) return null;
+        const next = new Map<Id, Pick<ByTime, "every" | "at">>();
+        // TR11: the first 1,000 in the order of their names, each read by its name: a page of atoms ends where it is long (H19), and a trigger's params may be.
+        for (const name of await tx.namesOfChildren(root.id, TRIGGERS_AT_MOST)) {
+          const atom = await tx.child(root.id, name);
+          const says = atom !== null && (await isTrigger(tx, atom.type)) ? saidOf(atom.doc) : null;
+          if (atom !== null && says !== null && says.on === undefined) next.set(atom.id, { every: says.every, at: says.at });
+        }
+        return { next, firings };
+      });
+      if (stopped) return;
+      if (scanned === null) {
+        read = new Map();
+        return;
+      }
+      read = scanned.next;
+      for (const id of seen.keys()) if (!scanned.next.has(id)) seen.delete(id);
+      await tidy(scanned.firings);
+      failing.read = null;
+    } catch (error) {
+      failed(error, "read");
+    }
   }
 
   const fires: Fires = {
-    read() {
+    async read() {
       if (stopped) return;
+      if (readInFlight !== null) await readInFlight;
+      if (stopped) return;
+      const run = doRead();
+      readInFlight = run;
       try {
-        const root = triggersOf(kernel);
-        const firings = firingsOf(kernel);
-        // TR13: a store without them fires nothing, and nothing is said of it.
-        if (root === null || firings === null) {
-          read = new Map();
-          return;
-        }
-        const next = new Map<Id, Pick<ByTime, "every" | "at">>();
-        // TR11: the first 1,000 in the order of their names, each read by its name: a page of atoms ends where it is long (H19), and a trigger's params may be.
-        kernel.reading(() => {
-          for (const name of kernel.namesOfChildren(root.id, TRIGGERS_AT_MOST)) {
-            const atom = kernel.child(root.id, name);
-            const says = atom !== null && isTrigger(kernel, atom.type) ? saidOf(atom.doc) : null;
-            if (atom !== null && says !== null && says.on === undefined) next.set(atom.id, { every: says.every, at: says.at });
-          }
-        });
-        read = next;
-        for (const id of seen.keys()) if (!next.has(id)) seen.delete(id);
-        tidy(firings);
-        failing.read = null;
-      } catch (error) {
-        failed(error, "read");
+        await run;
+      } finally {
+        if (readInFlight === run) readInFlight = null;
       }
     },
     async look() {
+      if (stopped) return;
+      if (readInFlight !== null) await readInFlight;
       if (stopped) return;
       const now = at.now();
       // Only what may be due and was not seen to yet goes to the store.
@@ -255,13 +294,18 @@ export function openFires(at: FiringAt): Fires {
       let claims: Claimed[] = [];
       const before = new Map(seen);
       try {
-        const root = triggersOf(kernel);
-        const firings = firingsOf(kernel);
-        if (root === null || firings === null) return;
         // One transaction for all that is due at this look: committed before anything is run.
-        claims = kernel.transaction(() => {
+        claims = await kernel.transaction(async tx => {
+          const root = await triggersOf(tx);
+          const firings = await firingsOf(tx);
+          if (root === null || firings === null) return [];
           const held = new Map<Id, Held>();
-          return due.map(id => claim(firings, root, id, now, held)).filter(claimed => claimed !== null);
+          const made: Claimed[] = [];
+          for (const id of due) {
+            const claimed = await claim(tx, firings, root, id, now, held);
+            if (claimed !== null) made.push(claimed);
+          }
+          return made;
         });
         // TR13: what failed of a look's claims before did not fail now: it is said anew if it comes back.
         failing.look = null;
@@ -275,7 +319,8 @@ export function openFires(at: FiringAt): Fires {
         failed(error, "look");
       }
     },
-    stop() {
+    ready: Promise.resolve(),
+    async stop() {
       stopped = true;
       unsubCommit?.();
       if (reading !== null) {
@@ -294,6 +339,7 @@ export function openFires(at: FiringAt): Fires {
         clearTimeout(readNudge);
         readNudge = null;
       }
+      await Promise.allSettled([inFlightRead, readInFlight, inFlightLook].filter((p): p is Promise<void> => p !== null));
     },
   };
 
@@ -306,6 +352,48 @@ export function openFires(at: FiringAt): Fires {
   let lookingInterval: ReturnType<typeof setInterval> | null = null;
   let readNudge: ReturnType<typeof setTimeout> | null = null;
   let lastLookFailed = false;
+  let inFlightRead: Promise<void> | null = null;
+  let inFlightLook: Promise<void> | null = null;
+
+  const tickRead = (): Promise<void> => {
+    if (stopped) return Promise.resolve();
+    if (readBusy) {
+      pendingRead = true;
+      return inFlightRead ?? Promise.resolve();
+    }
+    readBusy = true;
+    pendingRead = false;
+    const p = fires
+      .read()
+      .catch(error => failed(error, "read"))
+      .finally(() => {
+        if (inFlightRead === p) inFlightRead = null;
+        readBusy = false;
+        if (stopped) return;
+        if (pendingRead && eventDriven) {
+          pendingRead = false;
+          void tickRead();
+        } else if (eventDriven) {
+          scheduleNextLook();
+        }
+      });
+    inFlightRead = p;
+    return p;
+  };
+
+  const tickLook = () => {
+    if (stopped || lookBusy) return;
+    lookBusy = true;
+    const p = fires
+      .look()
+      .catch(error => failed(error, "look"))
+      .finally(() => {
+        if (inFlightLook === p) inFlightLook = null;
+        lookBusy = false;
+        if (!stopped && eventDriven) scheduleNextLook();
+      });
+    inFlightLook = p;
+  };
 
   const scheduleNextLook = () => {
     if (stopped || !eventDriven) return;
@@ -318,8 +406,7 @@ export function openFires(at: FiringAt): Fires {
       // Back off to `LOOK_MS` (1s) after `store.busy` / look failure instead of spinning at 10ms.
       looking = setTimeout(() => {
         looking = null;
-        if (stopped) return;
-        void fires.look().finally(scheduleNextLook);
+        tickLook();
       }, LOOK_MS);
       looking.unref();
       return;
@@ -337,25 +424,14 @@ export function openFires(at: FiringAt): Fires {
     if (!Number.isFinite(earliest)) return;
     looking = setTimeout(() => {
       looking = null;
-      if (stopped) return;
-      void fires.look().finally(scheduleNextLook);
+      tickLook();
     }, Math.max(10, Math.min(earliest, 60_000)));
     looking.unref();
   };
 
   let unsubCommit: (() => void) | null = null;
   if (eventDriven) {
-    let watchedRoots: { triggers: Id | null; types: Id | null } = {
-      triggers: triggersOf(kernel)?.id ?? null,
-      types: kernel.byUrn("types")?.id ?? null,
-    };
     const isRelevantCommit = (paths: readonly string[]): boolean => {
-      if (watchedRoots.triggers === null) {
-        watchedRoots = {
-          triggers: triggersOf(kernel)?.id ?? null,
-          types: kernel.byUrn("types")?.id ?? null,
-        };
-      }
       const { triggers, types } = watchedRoots;
       if (triggers === null && types === null) return true;
       return paths.some(p => {
@@ -367,20 +443,17 @@ export function openFires(at: FiringAt): Fires {
       if (stopped || readNudge !== null || !isRelevantCommit(paths)) return;
       readNudge = setTimeout(() => {
         readNudge = null;
-        if (stopped) return;
-        fires.read();
-        scheduleNextLook();
+        tickRead();
       }, 20);
       readNudge.unref();
     });
-    fires.read();
-    scheduleNextLook();
+    fires.ready = tickRead();
   } else {
-    reading = setInterval(() => fires.read(), at.readMs ?? READ_MS);
-    lookingInterval = setInterval(() => void fires.look(), at.lookMs ?? LOOK_MS);
+    reading = setInterval(() => void tickRead(), at.readMs ?? READ_MS);
+    lookingInterval = setInterval(tickLook, at.lookMs ?? LOOK_MS);
     reading.unref();
     lookingInterval.unref();
-    fires.read();
+    fires.ready = tickRead();
   }
   return fires;
 }

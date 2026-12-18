@@ -75,9 +75,9 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | [Installing, updating and removing avioos](the-distribution.md) | DI1 to DI15 (built) | `src/cli/*.test.ts`, `src/server/updates.test.ts` |
 | [The release trains](the-release-trains.md) | RT1 to RT12 (built; merge queue on since 2026-12-17) | `scripts/ci/{tier,workflows}.test.ts`, `scripts/release/{dev-due,train}.test.ts`, `src/kernel/kernel.test.ts`, `src/server/testing/chrome.test.ts` |
 | [The owner](the-owner.md) | OW1 to OW15 (built) | `src/server/{welcome,approvals,shell-welcome,shell-words}.test.ts`, `src/cli/{cli,owner,words}.test.ts` |
-| [The cloud](the-cloud.md) | CL1 to CL16 (designed; not yet built) | planned: `src/cli/export.test.ts`, `src/kernel/postgres.test.ts`, `src/server/{cluster,files-object,probes,runner}.test.ts` |
-| [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST18 | `src/kernel/store.test.ts` (all but ST8) |
-| [Who is asking](who-is-asking.md) | A1 to A56 | `src/server/*.test.ts` for A1 to A56 (A56 in `src/server/system.test.ts`), but A35's snapshot (ST8, not built) |
+| [The cloud](the-cloud.md) | CL1 to CL16 (Part 1 built; Parts 2 to 4 designed) | `src/cli/export.test.ts`, `src/kernel/store.test.ts`; planned: `src/kernel/postgres.test.ts`, `src/server/{cluster,files-object,probes,runner}.test.ts` |
+| [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST18 | `src/kernel/store.test.ts`, `src/cli/export.test.ts` (ST8) |
+| [Who is asking](who-is-asking.md) | A1 to A56 | `src/server/*.test.ts` for A1 to A56 (A56 in `src/server/system.test.ts`), and `src/cli/export.test.ts` for A35's snapshot (`ST8`) |
 | [The API](the-api.md) | W1 to W23 | `src/server/*.test.ts` for W1 to W19, W21 to W23; W20 when a second version of the API comes |
 | [The types](the-types.md) | T1 to T15 | `src/server/types.test.ts` for T1 to T13; `contract/rules/types.ts` for T14 (its plans in `src/kernel/store.test.ts`); T15 has no test of its own: the server's own writes go to the kernel, not through the checks |
 | [The registry](the-registry.md) | G1 to G23 | `src/server/registry.test.ts` for G1 to G15, G22 and G23, with `src/server/ranges.test.ts` for the versions and ranges of G3 and G14; `src/server/files.test.ts` for G16 to G21, with `src/server/tar.test.ts` for what an archive may hold (G18) |

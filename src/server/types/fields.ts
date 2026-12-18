@@ -2,7 +2,7 @@
 // reference to an atom there is, of the type it names.
 
 import type { Json, JsonObject } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelReader } from "../../kernel/kernel";
 import { isA, type PathRule } from "./read";
 import { refused } from "./refusal";
 
@@ -32,7 +32,7 @@ function ofKind(value: Json, kind: string): boolean {
  * not the one who asks may see what it names, and the answer does not say whether the atom is
  * missing or of another type. `spared` are fields not asked T5 (A49).
  */
-export function checkFields(kernel: Kernel, doc: JsonObject, rules: PathRule[], spared: Set<string> = new Set()): void {
+export async function checkFields(kernel: KernelReader, doc: JsonObject, rules: PathRule[], spared: Set<string> = new Set()): Promise<void> {
   for (const rule of rules) {
     const field = fieldAt(doc, rule.parts);
     if (!field.there) {
@@ -41,8 +41,8 @@ export function checkFields(kernel: Kernel, doc: JsonObject, rules: PathRule[], 
     }
     if (rule.ref) {
       if (spared.has(rule.name)) continue;
-      const named = typeof field.value === "string" ? kernel.get(field.value) : null;
-      if (named === null || !isA(kernel, named.type, rule.type)) throw refused("T5", { field: rule.name });
+      const named = typeof field.value === "string" ? await kernel.get(field.value) : null;
+      if (named === null || !(await isA(kernel, named.type, rule.type))) throw refused("T5", { field: rule.name });
     } else if (!ofKind(field.value!, rule.type)) {
       throw refused("T4", { field: rule.name });
     }

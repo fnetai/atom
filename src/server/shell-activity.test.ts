@@ -184,7 +184,7 @@ beforeAll(async () => {
 
   // Create VIEWER (can read/list triggers, not admin) and PLAIN (no triggers access, not admin).
   const createUser = async (creds: { name: string; password: string }): Promise<Id> => {
-    const users = k.byUrn("users")!;
+    const users = (await k.byUrn("users"))!;
     const u = await adminApi("POST", "/api/v1/atoms", { parent_id: users.id, doc: { name: creds.name, type: "atom.user" } });
     expect(u.status).toBe(201);
     const id = u.body.id as Id;
@@ -196,23 +196,23 @@ beforeAll(async () => {
   plainId = await createUser(PLAIN);
 
   // Grant VIEWER read+list on `triggers` via a custom role (preserving administrators owner access).
-  const permsRoot = k.byUrn("permissions")!;
-  const rolesRoot = k.byUrn("roles")!;
-  const rbacRoot = k.byUrn("rbac")!;
-  const adminsGroup = k.byUrn("group/administrators")!;
-  const ownerRole = k.byUrn("role/owner")!;
-  const readerRole = k.create({ parent_id: rolesRoot.id, doc: { name: "activity-viewer", type: "atom.role" } });
+  const permsRoot = (await k.byUrn("permissions"))!;
+  const rolesRoot = (await k.byUrn("roles"))!;
+  const rbacRoot = (await k.byUrn("rbac"))!;
+  const adminsGroup = (await k.byUrn("group/administrators"))!;
+  const ownerRole = (await k.byUrn("role/owner"))!;
+  const readerRole = await k.create({ parent_id: rolesRoot.id, doc: { name: "activity-viewer", type: "atom.role" } });
   for (const p of ["atom.get", "atom.list"]) {
-    const permAtom = k.child(permsRoot.id, p)!;
-    k.create({ parent_id: readerRole.id, doc: { name: permAtom.id, type: "atom.role.permission" } });
+    const permAtom = (await k.child(permsRoot.id, p))!;
+    await k.create({ parent_id: readerRole.id, doc: { name: permAtom.id, type: "atom.role.permission" } });
   }
-  const triggersRoot = triggersOf(k)!;
-  let tRbac = k.child(rbacRoot.id, triggersRoot.id);
+  const triggersRoot = (await triggersOf(k))!;
+  let tRbac = await k.child(rbacRoot.id, triggersRoot.id);
   if (tRbac === null) {
-    tRbac = k.create({ parent_id: rbacRoot.id, doc: { name: triggersRoot.id, type: "atom.rbac" } });
-    k.create({ parent_id: tRbac.id, doc: { name: adminsGroup.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+    tRbac = await k.create({ parent_id: rbacRoot.id, doc: { name: triggersRoot.id, type: "atom.rbac" } });
+    await k.create({ parent_id: tRbac.id, doc: { name: adminsGroup.id, type: "atom.rbac.group", role_id: ownerRole.id } });
   }
-  k.create({ parent_id: tRbac.id, doc: { name: viewerId, type: "atom.rbac.user", role_id: readerRole.id } });
+  await k.create({ parent_id: tRbac.id, doc: { name: viewerId, type: "atom.rbac.user", role_id: readerRole.id } });
 
   // Publish test flow package and allow it to run with `approver` role mapped to adminId.
   const bundle = archive([
@@ -236,7 +236,7 @@ beforeAll(async () => {
   expect(allow.status).toBe(200);
 
   // Create gateway host & addresses (including one with BiDi override + control char in name for MK13).
-  const gw = k.byUrn("gateway")!;
+  const gw = (await k.byUrn("gateway"))!;
   const host = await adminApi("POST", "/api/v1/atoms", {
     parent_id: gw.id,
     doc: { name: "act.localhost", type: "gateway.host", host: "act.localhost" },
@@ -259,41 +259,41 @@ beforeAll(async () => {
   await mkAddr("second-wait", "wait_plain");
 
   // Create watched folder + triggers (time, change, paused, invalid, waiting-firing).
-  watchedFolderId = k.create({ parent_id: null, doc: { name: "Watched", type: "atom.folder" } }).id;
-  const wRbac = k.create({ parent_id: rbacRoot.id, doc: { name: watchedFolderId, type: "atom.rbac" } });
-  k.create({ parent_id: wRbac.id, doc: { name: adminsGroup.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+  watchedFolderId = (await k.create({ parent_id: null, doc: { name: "Watched", type: "atom.folder" } })).id;
+  const wRbac = await k.create({ parent_id: rbacRoot.id, doc: { name: watchedFolderId, type: "atom.rbac" } });
+  await k.create({ parent_id: wRbac.id, doc: { name: adminsGroup.id, type: "atom.rbac.group", role_id: ownerRole.id } });
 
-  const mkTrigger = (name: string, doc: Record<string, unknown>): Id =>
-    k.create({ parent_id: triggersRoot.id, doc: { name, type: "trigger", ...doc } }, adminId).id;
+  const mkTrigger = async (name: string, doc: Record<string, unknown>): Promise<Id> =>
+    (await k.create({ parent_id: triggersRoot.id, doc: { name, type: "trigger", ...doc } }, adminId)).id;
 
-  timeTriggerId = mkTrigger("Hourly\u202e\u0007sync", {
+  timeTriggerId = await mkTrigger("Hourly\u202e\u0007sync", {
     every: 3600,
     runs: { of: PKG, version: "1.0.0", flow: "quick_ok" },
   });
-  changeTriggerId = mkTrigger("On folder edit", {
+  changeTriggerId = await mkTrigger("On folder edit", {
     on: { under: watchedFolderId, kinds: ["created", "updated"] },
     runs: { of: PKG, version: "1.0.0", flow: "quick_ok" },
   });
-  pausedTriggerId = mkTrigger("Paused nightly", {
+  pausedTriggerId = await mkTrigger("Paused nightly", {
     every: 86_400,
     at: 10_800,
     off: true,
     runs: { of: PKG, version: "1.0.0", flow: "quick_ok" },
   });
-  invalidTriggerId = mkTrigger("Broken trigger", {
+  invalidTriggerId = await mkTrigger("Broken trigger", {
     every: "not-a-real-interval",
     runs: { of: PKG, version: "1.0.0", flow: "quick_ok" },
   });
-  waitingTriggerId = mkTrigger("Approval watcher", {
+  waitingTriggerId = await mkTrigger("Approval watcher", {
     every: 3600,
     runs: { of: PKG, version: "1.0.0", flow: "wait_plain" },
   });
 
   // Seed firing records for changeTrigger (with missed: true) and waitingTrigger (pointing to a real waiting run).
   const triggerRunId = await startRunAt("plain-wait");
-  const firingsRoot = firingsOf(k)!;
-  const changeTrigAtom = k.get(changeTriggerId)!;
-  k.create({
+  const firingsRoot = (await firingsOf(k))!;
+  const changeTrigAtom = (await k.get(changeTriggerId))!;
+  await k.create({
     parent_id: firingsRoot.id,
     doc: {
       name: changeTriggerId,
@@ -307,7 +307,7 @@ beforeAll(async () => {
       taken: { from: 999_997, to: 999_999, count: 3 },
     },
   });
-  k.create({
+  await k.create({
     parent_id: firingsRoot.id,
     doc: {
       name: waitingTriggerId,
@@ -651,9 +651,9 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     // 2. Live disappearance of open run (404 on passive refresh) steps up cleanly to /activity with VIEW_GONE (LV7).
     await page.evaluate(`document.querySelector('[data-live-id="${liveRunId}"]').click()`);
     expect(await page.until(`location.pathname === "/activity/runs/${liveRunId}" && document.querySelector(".activity-detail")`)).toBe(true);
-    const foundRun = runOf(atom!.kernel, liveRunId);
+    const foundRun = await runOf(atom!.kernel, liveRunId);
     expect(foundRun).not.toBeNull();
-    atom!.kernel.remove(foundRun!.run.id);
+    await atom!.kernel.remove(foundRun!.run.id);
     expect(await page.until(`location.pathname === "/activity" && document.querySelector(".banner.info")?.textContent === ${JSON.stringify(VIEW_GONE)}`)).toBe(true);
 
     // 3. Direct deep link to missing run & missing trigger -> replace URL with LINK_GONE (SC2, W3).
@@ -708,20 +708,20 @@ describe("Activity in the shell (AC8 to AC12)", () => {
 
     // 6. Live admin demotion while viewing /activity/processes (403 on passive refresh) silently redirects to /activity and hides Processes (AC12).
     // Promote VIEWER temporarily to administrator, sign in as VIEWER, open /activity/processes, then demote VIEWER live!
-    const adminsMembers = atom!.kernel.child(atom!.kernel.byUrn("group/administrators")!.id, "members")!;
-    const viewerAdminMember = atom!.kernel.create({ parent_id: adminsMembers.id, doc: { name: viewerId, type: "atom.group.member" } });
+    const adminsMembers = (await atom!.kernel.child((await atom!.kernel.byUrn("group/administrators"))!.id, "members"))!;
+    const viewerAdminMember = await atom!.kernel.create({ parent_id: adminsMembers.id, doc: { name: viewerId, type: "atom.group.member" } });
     try {
       await browserSignIn(page, VIEWER);
       await page.go(`${origin}/activity/processes`);
       expect(await page.until(`location.pathname === "/activity/processes" && document.querySelectorAll('[role="tab"]').length === 3`)).toBe(true);
-      atom!.kernel.remove(viewerAdminMember.id);
+      await atom!.kernel.remove(viewerAdminMember.id);
       expect(await page.until(`location.pathname === "/activity" && document.querySelectorAll('[role="tab"]').length === 2`)).toBe(true);
       expect(await page.evaluate<boolean>(`!document.querySelector(".banner.failure")`)).toBe(true);
       // Navigating Back to /activity/processes after live demotion must NOT serve stale cached processesData (Security Must-Fix #2).
       await page.go(`${origin}/activity/processes`);
       expect(await page.until(`location.pathname === "/activity" && document.querySelectorAll('[role="tab"]').length === 2`)).toBe(true);
     } finally {
-      if (atom!.kernel.get(viewerAdminMember.id) !== null) atom!.kernel.remove(viewerAdminMember.id);
+      if ((await atom!.kernel.get(viewerAdminMember.id)) !== null) await atom!.kernel.remove(viewerAdminMember.id);
     }
 
     // 7. Tablet (820x1180) stack detail navigation focuses `<h1 class="activity-title">` cleanly (UX4, AC10) and `ArrowLeft` switches tabs with `focus=false`.

@@ -5,7 +5,7 @@
 
 import { createGunzip } from "node:zlib";
 import { AtomError, type ErrorCode } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelReader } from "../../kernel/kernel";
 import type { Asker } from "../asker";
 import { mayDo, need } from "../changes";
 import { answer, failure, STATUS, type Handler } from "../serve";
@@ -16,11 +16,11 @@ import { gone, wait, WAITING_AT_MOST } from "./files/waiting";
 import { placeOf } from "./places";
 
 /** G8, G16: who may send an archive for a name is who could publish that name: asked before the body is read. */
-function maySend(kernel: Kernel, asker: Asker, scope: string, name: string): void {
-  const at = intoOf(kernel, asker, placeOf(kernel, scope, name));
-  need(kernel, asker, at.into);
+async function maySend(kernel: KernelReader, asker: Asker, scope: string, name: string): Promise<void> {
+  const at = await intoOf(kernel, asker, await placeOf(kernel, scope, name));
+  await need(kernel, asker, at.into);
   signedIn(asker);
-  mayDo(kernel, asker, "atom.create", at.into);
+  await mayDo(kernel, asker, "atom.create", at.into);
 }
 
 /** G17: one more upload of this user is on its way; while eight are, a ninth is `files.busy`. */
@@ -117,11 +117,11 @@ export function upload(at: Registry): Handler {
     let ended: (() => void) | null = null;
     let incoming: Incoming | null = null;
     try {
-      const asker = changedBy(at, req);
+      const asker = await changedBy(at, req);
       const { scope, name } = namedBy(params);
       const digest = params.digest!;
       if (!DIGEST.test(digest)) throw new AtomError("input.invalid", "a digest: sha256-<64 hex, lower case>");
-      kernel.reading(() => maySend(kernel, asker, scope, name));
+      await kernel.reading(tx => maySend(tx, asker, scope, name));
       // G17, G21: whether it may come now.
       ended = begun(archives, asker.user);
       const room = archives.files.room();
@@ -131,13 +131,13 @@ export function upload(at: Registry): Handler {
       if (got.digest !== digest) throw new AtomError("files.invalid", "an archive that is not the digest it was sent under");
       incoming.finish();
       const kept = incoming;
-      const again = kernel.transaction(() => {
+      const again = await kernel.transaction(async tx => {
         // Who may is asked again, in the transaction that keeps it: the body took its time.
-        maySend(kernel, asker, scope, name);
-        return wait(kernel, archives.files, asker.user, `${scope}/${name}`, kept, { digest, size: got.size, count: got.read.count }, archives.now());
+        await maySend(tx, asker, scope, name);
+        return await wait(tx, archives.files, asker.user, `${scope}/${name}`, kept, { digest, size: got.size, count: got.read.count }, archives.now());
       }, asker.user);
       // An archive this one took the place of, or one that waited no more, goes once the transaction has held.
-      gone(kernel, archives.files);
+      await gone(kernel, archives.files);
       return answer({ digest, size: got.size, count: got.read.count }, again ? 200 : 201);
     } catch (error) {
       return refused(error);

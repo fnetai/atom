@@ -42,7 +42,7 @@ export const signInWithPassword = (gate: Gate): Handler => async req => {
   // W12: a request that makes a session is Atom's own, and does not read the session cookie.
   fromAtom(gate, req);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
-  const settings = kernel.reading(() => kernel.byUrn("settings/sign-in")?.doc);
+  const settings = await kernel.reading(async tx => (await tx.byUrn("settings/sign-in"))?.doc);
   // A44: a way that is off. A43: over plain http from elsewhere, a password would cross the network as it is.
   if ((settings?.ways as { password?: unknown } | undefined)?.password !== true || overPlainHttp(gate, req)) throw new AtomError("sign_in.way_off");
   const name = typeof body.name === "string" ? body.name : "";
@@ -52,12 +52,12 @@ export const signInWithPassword = (gate: Gate): Handler => async req => {
   const tries = triesOf(settings);
   const byAddress = `address ${addressKey(addressOf(req))}`;
   gate.addresses.begin(byAddress, tries);
-  const byName = kernel.reading(() => nameKey(gate, req, name, userNamed(kernel, name)?.id ?? null));
+  const byName = await kernel.reading(async tx => nameKey(gate, req, name, (await userNamed(tx, name))?.id ?? null, tx));
   gate.names.begin(byName, tries);
   return gate.atOnce.run(async () => {
-    const found = kernel.reading(() => {
-      const user = userNamed(kernel, name);
-      const hash = user === null || user.doc.off === true ? null : passwordOf(kernel, user.id);
+    const found = await kernel.reading(async tx => {
+      const user = await userNamed(tx, name);
+      const hash = user === null || user.doc.off === true ? null : await passwordOf(tx, user.id);
       return { user, hash };
     });
     // A13: one answer for every way of failing, after the password function ran once.
@@ -69,19 +69,19 @@ export const signInWithPassword = (gate: Gate): Handler => async req => {
     // A21: a user with a second step gets no session for a password alone; the count of
     // the name is cleared by the step, so that a password that is known does not open
     // more tries of the step.
-    if (kernel.reading(() => secondStepOf(kernel, found.user!.id)) !== null) return stepRequired(gate, found.user.id, found.hash!, again, byName);
+    if ((await kernel.reading(tx => secondStepOf(tx, found.user!.id))) !== null) return stepRequired(gate, found.user.id, found.hash!, again, byName);
     gate.names.clear(byName);
     let wayAt: string | undefined;
-    return signedIn(gate, found.user.id, "password", 200, () => {
+    return signedIn(gate, found.user.id, "password", 200, async tx => {
       // A4: the user is read again where the session is made: one switched off or removed
       // while the password was checked gets none.
-      const now = kernel.get(found.user!.id);
+      const now = await tx.get(found.user!.id);
       if (now === null || now.doc.off === true) throw new AtomError("sign_in.refused");
       // A28: a password changed while this one was checked is not this one: no session, and nothing written back.
-      const pwAtom = passwordAtomOf(kernel, found.user!.id);
+      const pwAtom = await passwordAtomOf(tx, found.user!.id);
       if (pwAtom === null || String(pwAtom.doc.hash) !== found.hash) throw new AtomError("sign_in.refused");
       wayAt = typeof pwAtom.doc.at === "string" ? pwAtom.doc.at : undefined;
-      if (again !== null) wayAt = keepPassword(kernel, found.user!.id, again);
+      if (again !== null) wayAt = await keepPassword(tx, found.user!.id, again);
     }, undefined, undefined, undefined, () => ({ way_id: "password", way_at: wayAt }));
   });
 };

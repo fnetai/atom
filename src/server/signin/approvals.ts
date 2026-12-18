@@ -116,9 +116,9 @@ export const createApproval = (gate: Gate): Handler => async req => {
       if (typeof p !== "string") throw new AtomError("input.invalid", "permissions");
       if (!uniquePerms.includes(p)) uniquePerms.push(p);
     }
-    gate.kernel.reading(() => {
+    await gate.kernel.reading(async tx => {
       for (const p of uniquePerms) {
-        if (gate.kernel.byUrn(`permission/${p}`)?.type !== "atom.permission") {
+        if ((await tx.byUrn(`permission/${p}`))?.type !== "atom.permission") {
           throw new AtomError("permission.unknown", p);
         }
       }
@@ -157,7 +157,7 @@ export const createApproval = (gate: Gate): Handler => async req => {
   const addr = addressOf(req);
   const addrKey = addressKey(addr);
   if (!onSocket) {
-    const settings = gate.kernel.reading(() => gate.kernel.byUrn("settings/sign-in")?.doc);
+    const settings = await gate.kernel.reading(async tx => (await tx.byUrn("settings/sign-in"))?.doc);
     gate.addresses.begin(`approval ${addrKey}`, triesOf(settings));
     let byAddr = 0;
     for (const entry of gate.approvals.values()) {
@@ -196,8 +196,8 @@ export const createApproval = (gate: Gate): Handler => async req => {
 /**
  * OW13: `GET /api/v1/approvals/:id` — shown on the browser's `/approve` door to the signed-in user.
  */
-export const inspectApproval = (gate: Gate): Handler => (req, { id }) => {
-  const asker = withSession(gate, req, false);
+export const inspectApproval = (gate: Gate): Handler => async (req, { id }) => {
+  const asker = await withSession(gate, req, false);
   const entry = gate.approvals.get(digestOf(id!));
   if (entry === undefined) throw new AtomError("atom.not_found");
   const now = Date.now();
@@ -211,18 +211,20 @@ export const inspectApproval = (gate: Gate): Handler => (req, { id }) => {
   else source = "other_network";
 
   const { kernel } = gate;
-  const resolved = kernel.reading(() => {
+  const resolved = await kernel.reading(async tx => {
     let displayName = entry.name;
     if (entry.kind === "key_revoke" && entry.tokenId !== undefined) {
-      const tok = own(kernel, "tokens", TOKEN, asker.user, entry.tokenId);
+      const tok = await own(tx, "tokens", TOKEN, asker.user, entry.tokenId);
       if (tok !== null && typeof tok.doc.label === "string") displayName = tok.doc.label;
     }
-    const atoms = entry.atoms === null
-      ? null
-      : entry.atoms.map(atomId => {
-          const atom = readable(kernel, asker, kernel.get(atomId));
-          return atom === null ? { id: atomId } : { id: atomId, name: atom.name };
-        });
+    let atoms: Array<{ id: Id; name?: string }> | null = null;
+    if (entry.atoms !== null) {
+      atoms = [];
+      for (const atomId of entry.atoms) {
+        const atom = await readable(tx, asker, await tx.get(atomId));
+        atoms.push(atom === null ? { id: atomId } : { id: atomId, name: atom.name });
+      }
+    }
     return { displayName, atoms };
   });
 
@@ -251,7 +253,7 @@ export const inspectApproval = (gate: Gate): Handler => (req, { id }) => {
  */
 export const allowApproval = (gate: Gate): Handler => async (req, { id }) => {
   const { kernel } = gate;
-  const asker = withSession(gate, req, true);
+  const asker = await withSession(gate, req, true);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
 
   const entry = gate.approvals.get(digestOf(id!));
@@ -264,10 +266,12 @@ export const allowApproval = (gate: Gate): Handler => async (req, { id }) => {
 
   // OW13: normalize typed code (case-insensitive, optional dash), count wrong tries under A15, end at 5.
   const verify = typeof body.verify === "string" ? body.verify.trim().toUpperCase().replace(/-/g, "") : "";
-  const settings = kernel.reading(() => kernel.byUrn("settings/sign-in")?.doc);
+  const { settings, byUser } = await kernel.reading(async tx => ({
+    settings: (await tx.byUrn("settings/sign-in"))?.doc,
+    byUser: await nameKey(gate, req, (await tx.get(asker.user))?.name ?? asker.user, asker.user, tx),
+  }));
   const tries = triesOf(settings);
   const byAddress = `address ${addressKey(addressOf(req))}`;
-  const byUser = kernel.reading(() => nameKey(gate, req, kernel.get(asker.user)?.name ?? asker.user, asker.user));
 
   if (!same(verify, entry.code)) {
     gate.addresses.begin(byAddress, tries);
@@ -290,15 +294,15 @@ export const allowApproval = (gate: Gate): Handler => async (req, { id }) => {
     throw new AtomError("approval.ended");
   }
 
-  const userName = kernel.reading(() => kernel.get(asker.user)?.name ?? "");
-  const result = writingAs(kernel, asker, (): Record<string, unknown> => {
+  const userName = await kernel.reading(async tx => (await tx.get(asker.user))?.name ?? "");
+  const result = await writingAs(kernel, asker, async (tx): Promise<Record<string, unknown>> => {
     if (entry.kind === "login" || entry.kind === "key") {
       if (entry.atoms !== null) {
         for (const atomId of entry.atoms) {
-          if (readable(kernel, asker, kernel.get(atomId)) === null) throw new AtomError("atom.not_found");
+          if ((await readable(tx, asker, await tx.get(atomId))) === null) throw new AtomError("atom.not_found");
         }
       }
-      const { token, atom } = makeToken(kernel, asker.user, {
+      const { token, atom } = await makeToken(tx, asker.user, {
         label: entry.name!,
         permissions: entry.permissions,
         atoms: entry.atoms,
@@ -319,13 +323,13 @@ export const allowApproval = (gate: Gate): Handler => async (req, { id }) => {
       return {
         status: "approved",
         user: { id: asker.user, name: userName },
-        tokens: tokensOf(kernel, asker.user),
+        tokens: await tokensOf(tx, asker.user),
       };
     }
     // key_revoke
-    const tok = own(kernel, "tokens", TOKEN, asker.user, entry.tokenId!);
+    const tok = await own(tx, "tokens", TOKEN, asker.user, entry.tokenId!);
     if (tok === null) throw new AtomError("atom.not_found");
-    const ended = endToken(kernel, tok, "ended by its user") ? 1 : 0;
+    const ended = (await endToken(tx, tok, "ended by its user")) ? 1 : 0;
     return {
       status: "approved",
       user: { id: asker.user, name: userName },
@@ -341,7 +345,7 @@ export const allowApproval = (gate: Gate): Handler => async (req, { id }) => {
 
 /** OW13: `POST /api/v1/approvals/:id/deny` — denies a waiting request immediately. */
 export const denyApproval = (gate: Gate): Handler => async (req, { id }) => {
-  withSession(gate, req, true);
+  await withSession(gate, req, true);
   await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
   const entry = gate.approvals.get(digestOf(id!));
   if (entry === undefined) throw new AtomError("atom.not_found");

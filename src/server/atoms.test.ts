@@ -34,20 +34,20 @@ async function json(path: string, as?: string): Promise<{ status: number; body: 
 }
 
 /** A role that holds the permissions named, as the seed's roles do: a child for each permission. */
-function role(name: string, permissions: string[]): Id {
-  const roles = kernel.byUrn("roles")!;
-  const made = kernel.create({ parent_id: roles.id, doc: { name, type: "atom.role" } });
+async function role(name: string, permissions: string[]): Promise<Id> {
+  const roles = (await kernel.byUrn("roles"))!;
+  const made = await kernel.create({ parent_id: roles.id, doc: { name, type: "atom.role" } });
   for (const permission of permissions) {
-    kernel.create({ parent_id: made.id, doc: { name: kernel.byUrn(`permission/${permission}`)!.id, type: "atom.role.permission" } });
+    await kernel.create({ parent_id: made.id, doc: { name: (await kernel.byUrn(`permission/${permission}`))!.id, type: "atom.role.permission" } });
   }
   return made.id;
 }
 
 /** A grant list for `atom`, with a grant to `user` of `role_id`. */
-function grant(atom_id: Id, user: Id, role_id: Id): void {
-  const lists = kernel.byUrn("rbac")!;
-  const list = kernel.child(lists.id, atom_id) ?? kernel.create({ parent_id: lists.id, doc: { name: atom_id, type: "atom.rbac" } });
-  kernel.create({ parent_id: list.id, doc: { name: user, type: "atom.rbac.user", role_id } });
+async function grant(atom_id: Id, user: Id, role_id: Id): Promise<void> {
+  const lists = (await kernel.byUrn("rbac"))!;
+  const list = (await kernel.child(lists.id, atom_id)) ?? (await kernel.create({ parent_id: lists.id, doc: { name: atom_id, type: "atom.rbac" } }));
+  await kernel.create({ parent_id: list.id, doc: { name: user, type: "atom.rbac.user", role_id } });
 }
 
 beforeAll(async () => {
@@ -59,36 +59,36 @@ beforeAll(async () => {
     },
   });
   kernel = atom.kernel;
-  guestId = kernel.byUrn("user/guest")!.id;
-  users.root = kernel.byUrn("user/root")!.id;
-  const people = kernel.byUrn("users")!;
-  users.reader = kernel.create({ parent_id: people.id, doc: { name: "reader@atom.test", type: "atom.user" } }).id;
-  users.lister = kernel.create({ parent_id: people.id, doc: { name: "lister@atom.test", type: "atom.user" } }).id;
+  guestId = (await kernel.byUrn("user/guest"))!.id;
+  users.root = (await kernel.byUrn("user/root"))!.id;
+  const people = (await kernel.byUrn("users"))!;
+  users.reader = (await kernel.create({ parent_id: people.id, doc: { name: "reader@atom.test", type: "atom.user" } })).id;
+  users.lister = (await kernel.create({ parent_id: people.id, doc: { name: "lister@atom.test", type: "atom.user" } })).id;
 
-  const reading = role("reading", ["atom.get", "atom.list"]);
-  const looking = role("looking", ["atom.get"]);
-  const listing = role("listing", ["atom.list"]);
+  const reading = await role("reading", ["atom.get", "atom.list"]);
+  const looking = await role("looking", ["atom.get"]);
+  const listing = await role("listing", ["atom.list"]);
 
-  docs = kernel.create({ parent_id: null, doc: { name: "docs", type: "atom.folder" } });
-  open = kernel.create({ parent_id: docs.id, doc: { name: "open", type: "atom.folder" } });
-  listOnly = kernel.create({ parent_id: docs.id, doc: { name: "list-only", type: "atom.folder" } });
-  closed = kernel.create({ parent_id: docs.id, doc: { name: "closed", type: "atom.folder" }, urn: "test/closed" });
-  kernel.create({ parent_id: open.id, doc: { name: "inside", type: "atom.folder" } });
+  docs = await kernel.create({ parent_id: null, doc: { name: "docs", type: "atom.folder" } });
+  open = await kernel.create({ parent_id: docs.id, doc: { name: "open", type: "atom.folder" } });
+  listOnly = await kernel.create({ parent_id: docs.id, doc: { name: "list-only", type: "atom.folder" } });
+  closed = await kernel.create({ parent_id: docs.id, doc: { name: "closed", type: "atom.folder" }, urn: "test/closed" });
+  await kernel.create({ parent_id: open.id, doc: { name: "inside", type: "atom.folder" } });
   // Below what the reader may not see, something the reader may read: it is hidden all the same.
-  below = kernel.create({ parent_id: closed.id, doc: { name: "below", type: "atom.folder" } });
+  below = await kernel.create({ parent_id: closed.id, doc: { name: "below", type: "atom.folder" } });
   // A root of its own that the reader may not read.
-  secret = kernel.create({ parent_id: null, doc: { name: "secret", type: "atom.folder" } });
+  secret = await kernel.create({ parent_id: null, doc: { name: "secret", type: "atom.folder" } });
 
-  grant(docs.id, users.reader, reading);
-  grant(listOnly.id, users.reader, listing);
-  grant(closed.id, users.reader, reading);
-  kernel.remove(kernel.child(kernel.byUrn("rbac")!.id, closed.id)!.id);
+  await grant(docs.id, users.reader, reading);
+  await grant(listOnly.id, users.reader, listing);
+  await grant(closed.id, users.reader, reading);
+  await kernel.remove((await kernel.child((await kernel.byUrn("rbac"))!.id, closed.id))!.id);
   // `closed` has a list of its own that does not name the reader.
-  grant(closed.id, users.root, reading);
-  grant(below.id, users.reader, reading);
-  grant(secret.id, users.root, reading);
+  await grant(closed.id, users.root, reading);
+  await grant(below.id, users.reader, reading);
+  await grant(secret.id, users.root, reading);
   // The lister may look at docs and not list it.
-  grant(docs.id, users.lister, looking);
+  await grant(docs.id, users.lister, looking);
 });
 
 afterAll(async () => {
@@ -185,9 +185,9 @@ describe("server: the requests about atoms that read", () => {
   test("W7 a subtree shows the atom and what may be listed below it; what is not shown hides what is below it", async () => {
     const { body } = await json(`/api/v1/atoms/${docs.id}/subtree`, "reader");
     // In the order of the subtree as the user (P20); `closed` is not shown, and hides `below`, which the reader may read.
-    expect(body.atoms.map((a: Atom) => a.id)).toEqual(kernel.subtreeAs(users.reader!, "atom.list", docs.id, {}, "atom.get").atoms.map(a => a.id));
+    expect(body.atoms.map((a: Atom) => a.id)).toEqual((await kernel.subtreeAs(users.reader!, "atom.list", docs.id, {}, "atom.get")).atoms.map(a => a.id));
     expect(body.atoms.map((a: Atom) => a.name).sort()).toEqual(["docs", "inside", "list-only", "open"]);
-    expect(kernel.can(users.reader!, "atom.get", below.id)).toBe(true);
+    expect(await kernel.can(users.reader!, "atom.get", below.id)).toBe(true);
     expect(body.atoms.find((a: Atom) => a.id === listOnly.id)).toEqual({ id: listOnly.id, name: "list-only", type: "atom.folder" });
   });
 
@@ -198,15 +198,16 @@ describe("server: the requests about atoms that read", () => {
 
   test("W14 nothing at or below the folders of signing in is reached by a request about atoms, whoever asks", async () => {
     for (const urn of SECRET_FOLDERS) {
-      const folder = kernel.byUrn(urn)!;
-      const inside = kernel.create({ parent_id: folder.id, doc: { name: "something", type: "atom.folder" } });
+      const folder = (await kernel.byUrn(urn))!;
+      const inside = await kernel.create({ parent_id: folder.id, doc: { name: "something", type: "atom.folder" } });
       // root holds everything, and still:
-      expect(kernel.can(users.root!, "atom.get", inside.id)).toBe(true);
-      const lists = kernel.byUrn("rbac")!;
-      const listOfFolder = kernel.create({ parent_id: lists.id, doc: { name: folder.id, type: "atom.rbac" } });
-      const grantInList = kernel.create({ parent_id: listOfFolder.id, doc: { name: users.root!, type: "atom.rbac.user", role_id: kernel.byUrn("role/owner")!.id } });
-      const listOfInside = kernel.create({ parent_id: lists.id, doc: { name: inside.id, type: "atom.rbac" } });
-      kernel.create({ parent_id: listOfInside.id, doc: { name: users.root!, type: "atom.rbac.user", role_id: kernel.byUrn("role/owner")!.id } });
+      expect(await kernel.can(users.root!, "atom.get", inside.id)).toBe(true);
+      const lists = (await kernel.byUrn("rbac"))!;
+      const ownerRoleId = (await kernel.byUrn("role/owner"))!.id;
+      const listOfFolder = await kernel.create({ parent_id: lists.id, doc: { name: folder.id, type: "atom.rbac" } });
+      const grantInList = await kernel.create({ parent_id: listOfFolder.id, doc: { name: users.root!, type: "atom.rbac.user", role_id: ownerRoleId } });
+      const listOfInside = await kernel.create({ parent_id: lists.id, doc: { name: inside.id, type: "atom.rbac" } });
+      await kernel.create({ parent_id: listOfInside.id, doc: { name: users.root!, type: "atom.rbac.user", role_id: ownerRoleId } });
       try {
         for (const path of [
           `/api/v1/atoms/${folder.id}`,
@@ -227,7 +228,7 @@ describe("server: the requests about atoms that read", () => {
         }
         // The folder itself is listed where it lies; what is in it is in no list and no subtree,
         // nor is a grant list named for it or for what is in it.
-        const system = kernel.byUrn("system")!;
+        const system = (await kernel.byUrn("system"))!;
         const children = await json(`/api/v1/atoms/${system.id}/children?limit=1000`, "root");
         expect(children.body.atoms.map((a: Atom) => a.id)).toContain(folder.id);
         const ids: Id[] = [];
@@ -246,18 +247,22 @@ describe("server: the requests about atoms that read", () => {
         expect(rbac.body.atoms.map((a: Atom) => a.id)).not.toContain(listOfFolder.id);
         expect(rbac.body.atoms.map((a: Atom) => a.id)).not.toContain(listOfInside.id);
       } finally {
-        kernel.remove(inside.id);
-        if (kernel.get(listOfFolder.id) !== null) kernel.remove(listOfFolder.id);
+        await kernel.remove(inside.id);
+        if ((await kernel.get(listOfFolder.id)) !== null) await kernel.remove(listOfFolder.id);
       }
     }
   });
 
   test("W7 P23 what is in the folders of signing in makes no page short: a subtree does not look below them", async () => {
-    const made = SECRET_FOLDERS.flatMap(urn =>
-      Array.from({ length: 5 }, (_, i) => kernel.create({ parent_id: kernel.byUrn(urn)!.id, doc: { name: `s${i}`, type: "atom" } })),
-    );
+    const made: Atom[] = [];
+    for (const urn of SECRET_FOLDERS) {
+      const parent_id = (await kernel.byUrn(urn))!.id;
+      for (let i = 0; i < 5; i++) {
+        made.push(await kernel.create({ parent_id, doc: { name: `s${i}`, type: "atom" } }));
+      }
+    }
     try {
-      const system = kernel.byUrn("system")!;
+      const system = (await kernel.byUrn("system"))!;
       for (let after: string | null | undefined = undefined; ; ) {
         const page: { body: { atoms: Atom[]; next: string | null } } = await json(`/api/v1/atoms/${system.id}/subtree?limit=1${after ? `&after=${encodeURIComponent(after)}` : ""}`, "root");
         if (page.body.next === null) break;
@@ -265,7 +270,7 @@ describe("server: the requests about atoms that read", () => {
         after = page.body.next;
       }
     } finally {
-      for (const atom of made) kernel.remove(atom.id);
+      for (const atom of made) await kernel.remove(atom.id);
     }
   });
 
@@ -307,7 +312,7 @@ describe("server: the requests about atoms that read", () => {
 
   test("W15 a request can ask who it is; for the guest it says so", async () => {
     expect((await json(`/api/v1/me`)).body).toEqual({
-      user: { id: kernel.byUrn("user/guest")!.id, name: "guest" },
+      user: { id: (await kernel.byUrn("user/guest"))!.id, name: "guest" },
       guest: true,
       directory: null,
       setup: "none",
@@ -324,24 +329,24 @@ describe("server: the requests about atoms that read", () => {
   });
 
   test("A2 what the guest may do is data: a grant to unauthenticated makes an atom public, one to authenticated gives the guest nothing", async () => {
-    const shared = kernel.create({ parent_id: null, doc: { name: "shared", type: "atom.folder" } });
-    const reading = kernel.child(kernel.byUrn("roles")!.id, "reading")!.id;
-    const list = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: shared.id, type: "atom.rbac" } });
+    const shared = await kernel.create({ parent_id: null, doc: { name: "shared", type: "atom.folder" } });
+    const reading = (await kernel.child((await kernel.byUrn("roles"))!.id, "reading"))!.id;
+    const list = await kernel.create({ parent_id: (await kernel.byUrn("rbac"))!.id, doc: { name: shared.id, type: "atom.rbac" } });
     try {
       expect((await json(`/api/v1/atoms/${shared.id}`)).status).toBe(404);
-      const toSignedIn = kernel.create({ parent_id: list.id, doc: { name: kernel.byUrn("group/authenticated")!.id, type: "atom.rbac.group", role_id: reading } });
+      const toSignedIn = await kernel.create({ parent_id: list.id, doc: { name: (await kernel.byUrn("group/authenticated"))!.id, type: "atom.rbac.group", role_id: reading } });
       expect((await json(`/api/v1/atoms/${shared.id}`)).status).toBe(404);
-      kernel.remove(toSignedIn.id);
-      const toUnauthenticated = kernel.create({ parent_id: list.id, doc: { name: kernel.byUrn("group/unauthenticated")!.id, type: "atom.rbac.group", role_id: reading } });
+      await kernel.remove(toSignedIn.id);
+      const toUnauthenticated = await kernel.create({ parent_id: list.id, doc: { name: (await kernel.byUrn("group/unauthenticated"))!.id, type: "atom.rbac.group", role_id: reading } });
       expect(await json(`/api/v1/atoms/${shared.id}`)).toMatchObject({ status: 200, body: { id: shared.id } });
       // A grant to the guest itself makes it public too.
-      kernel.remove(toUnauthenticated.id);
+      await kernel.remove(toUnauthenticated.id);
       expect((await json(`/api/v1/atoms/${shared.id}`)).status).toBe(404);
-      kernel.create({ parent_id: list.id, doc: { name: kernel.byUrn("user/guest")!.id, type: "atom.rbac.user", role_id: reading } });
+      await kernel.create({ parent_id: list.id, doc: { name: (await kernel.byUrn("user/guest"))!.id, type: "atom.rbac.user", role_id: reading } });
       expect(await json(`/api/v1/atoms/${shared.id}`)).toMatchObject({ status: 200, body: { id: shared.id } });
     } finally {
-      kernel.remove(list.id);
-      kernel.remove(shared.id);
+      await kernel.remove(list.id);
+      await kernel.remove(shared.id);
     }
   });
 });

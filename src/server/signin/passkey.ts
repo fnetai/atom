@@ -1,6 +1,7 @@
 // Signing in with a passkey (A18 to A20): a challenge, then the device's answer.
 
 import { AtomError } from "../../../contract/model";
+import type { KernelReader } from "../../kernel/kernel";
 import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
 import { passkeysOffered, relyingPartyOf, usedPasskey } from "../passkeys";
 import { digestOf, newToken, same } from "../secrets";
@@ -17,8 +18,8 @@ const CHALLENGES_AT_MOST = 10_000;
 const CHALLENGES_OF_ONE_AT_MOST = 10;
 
 /** A44, A20, A43: passkeys are on, offered where the origin is a name, and not over plain http from elsewhere. */
-export function passkeysOn(gate: Gate, req: Request): void {
-  const ways = gate.kernel.reading(() => gate.kernel.byUrn("settings/sign-in")?.doc.ways) as { passkey?: unknown } | undefined;
+export async function passkeysOn(gate: Gate, req: Request, kernel: KernelReader = gate.kernel): Promise<void> {
+  const ways = (await kernel.reading(async tx => (await tx.byUrn("settings/sign-in"))?.doc.ways)) as { passkey?: unknown } | undefined;
   if (ways?.passkey !== true || !passkeysOffered(gate.origin) || overPlainHttp(gate, req)) throw new AtomError("sign_in.way_off");
 }
 
@@ -61,9 +62,9 @@ export function bytesOf(value: unknown): Uint8Array {
 }
 
 /** A18: a challenge that names no passkey, bound to this browser. */
-export const challengeForPasskey = (gate: Gate): Handler => req => {
+export const challengeForPasskey = (gate: Gate): Handler => async req => {
   fromAtom(gate, req);
-  passkeysOn(gate, req);
+  await passkeysOn(gate, req);
   const browser = newToken();
   const challenge = newChallenge(gate, { purpose: "sign-in", until: 0, browser: digestOf(browser), address: addressKey(addressOf(req)) });
   const cookie = new Bun.Cookie(passkeyCookieOf(gate), browser, { path: "/", httpOnly: true, secure: true, sameSite: "strict", maxAge: CHALLENGE_MINUTES * 60 }).serialize();
@@ -75,10 +76,10 @@ export const challengeForPasskey = (gate: Gate): Handler => req => {
 export const signInWithPasskey = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
   fromAtom(gate, req);
-  passkeysOn(gate, req);
+  await passkeysOn(gate, req);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
   // A15: counted by the address; A16: never by a name, which a passkey does not give.
-  const settings = kernel.reading(() => kernel.byUrn("settings/sign-in")?.doc);
+  const settings = await kernel.reading(async tx => (await tx.byUrn("settings/sign-in"))?.doc);
   const byAddress = `address ${addressKey(addressOf(req))}`;
   gate.addresses.begin(byAddress, triesOf(settings));
   const response = (body.response ?? {}) as Record<string, unknown>;
@@ -86,7 +87,7 @@ export const signInWithPasskey = (gate: Gate): Handler => async req => {
   const entry = takeChallenge(gate, clientDataJSON);
   const browser = cookieOf(req, passkeyCookieOf(gate));
   if (entry.purpose !== "sign-in" || entry.browser === undefined || browser === null || !same(digestOf(browser), entry.browser)) throw new AtomError("sign_in.refused");
-  const found = kernel.reading(() => passkeyOf(kernel, bytesOf(body.rawId ?? body.id)));
+  const found = await kernel.reading(tx => passkeyOf(tx, bytesOf(body.rawId ?? body.id)));
   if (found === null) throw new AtomError("sign_in.refused");
   // A18: a passkey the device finds by itself says whose it is; it has to be the user Atom keeps it for.
   const expectedHandle = typeof found.passkey.doc.handle === "string"
@@ -95,13 +96,13 @@ export const signInWithPasskey = (gate: Gate): Handler => async req => {
   if (Buffer.from(bytesOf(response.userHandle ?? "")).toString("base64url") !== expectedHandle) throw new AtomError("sign_in.refused");
   const counter = await usedPasskey({ clientDataJSON, authenticatorData: bytesOf(response.authenticatorData), signature: bytesOf(response.signature) }, gate.origin, found.key);
   let wayAt: string | undefined;
-  const answered = signedIn(gate, found.user.id, "passkey", 200, () => {
+  const answered = await signedIn(gate, found.user.id, "passkey", 200, async tx => {
     // A4: the user, and the passkey, read again where the session is made.
-    const now = kernel.get(found.user.id);
-    const passkey = kernel.get(found.passkey.id);
+    const now = await tx.get(found.user.id);
+    const passkey = await tx.get(found.passkey.id);
     if (now === null || now.doc.off === true || passkey === null || passkey.parent_id !== found.passkey.parent_id) throw new AtomError("sign_in.refused");
     wayAt = typeof passkey.doc.at === "string" ? passkey.doc.at : undefined;
-    passkeyUsed(kernel, passkey, counter);
+    await passkeyUsed(tx, passkey, counter);
   }, () => gate.addresses.succeeded(byAddress), undefined, undefined, () => ({ way_id: found.passkey.id, way_at: wayAt }));
   answered.headers.append("Set-Cookie", cleared(passkeyCookieOf(gate)));
   return answered;

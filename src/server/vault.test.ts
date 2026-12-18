@@ -246,7 +246,7 @@ async function createEnv(opts: { storeFile?: string; keyFile?: string; filesDir?
     expect(setupRes.status).toBe(201);
     admin = await signIn("root", PASSWORD);
     // Create non-admin user "alice" with password.
-    const usersFolder = kernel.byUrn("users")!.id;
+    const usersFolder = (await kernel.byUrn("users"))!.id;
     const mkUser = await ask("POST", "/api/v1/atoms", { session: admin, body: { parent_id: usersFolder, doc: { name: "alice", type: "atom.user" } } });
     expect(mkUser.status).toBe(201);
     const aliceId = mkUser.body.id as Id;
@@ -254,7 +254,7 @@ async function createEnv(opts: { storeFile?: string; keyFile?: string; filesDir?
     expect(setPw.status).toBe(200);
     other = await signIn("alice", OTHER_PASS);
     // Create gateway host atom so flow requests work on `host`.
-    const gwRoot = kernel.byUrn("gateway")!.id;
+    const gwRoot = (await kernel.byUrn("gateway"))!.id;
     const mkHost = await ask("POST", "/api/v1/atoms", { session: admin, body: { parent_id: gwRoot, doc: { name: host, type: "gateway.host", host } } });
     expect(mkHost.status).toBe(201);
   } else {
@@ -341,8 +341,8 @@ async function createEnv(opts: { storeFile?: string; keyFile?: string; filesDir?
 }
 
 async function addFlowAddress(env: Env, pathName: string, version: string, flow: string): Promise<Id> {
-  const gwRoot = env.kernel.byUrn("gateway")!.id;
-  const hostAtom = env.kernel.child(gwRoot, env.host)!;
+  const gwRoot = (await env.kernel.byUrn("gateway"))!.id;
+  const hostAtom = (await env.kernel.child(gwRoot, env.host))!;
   const res = await env.ask("POST", "/api/v1/atoms", {
     session: env.admin,
     body: {
@@ -373,10 +373,10 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       expect(created.body.kind).toBe("text");
       expect(created.text).not.toContain(val);
 
-      const vaultAtom = env.kernel.byUrn("vault")!;
-      const secretAtom = env.kernel.child(vaultAtom.id, "service_key.prod-1")!;
-      const versionAtom = env.kernel.child(secretAtom.id, "1")!;
-      const systemAtom = env.kernel.byUrn("system")!;
+      const vaultAtom = (await env.kernel.byUrn("vault"))!;
+      const secretAtom = (await env.kernel.child(vaultAtom.id, "service_key.prod-1"))!;
+      const versionAtom = (await env.kernel.child(secretAtom.id, "1"))!;
+      const systemAtom = (await env.kernel.byUrn("system"))!;
 
       // Hidden from every atom endpoint.
       expect((await env.ask("GET", "/api/v1/urn/vault", { session: env.admin })).status).toBe(404);
@@ -480,9 +480,9 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       const plain = "dummy-sealed-plaintext-9911";
       const s1 = await env.ask("PUT", "/api/v1/vault/sealed_one", { session: env.admin, body: { value: plain, current: PASSWORD } });
       expect(s1.status).toBe(201);
-      const vaultRoot = env.kernel.byUrn("vault")!;
-      const secretAtom = env.kernel.child(vaultRoot.id, "sealed_one")!;
-      const verAtom = env.kernel.child(secretAtom.id, "1")!;
+      const vaultRoot = (await env.kernel.byUrn("vault"))!;
+      const secretAtom = (await env.kernel.child(vaultRoot.id, "sealed_one"))!;
+      const verAtom = (await env.kernel.child(secretAtom.id, "1"))!;
       const sealedText = verAtom.doc.sealed as string;
       expect(typeof sealedText).toBe("string");
       expect(JSON.stringify(verAtom.doc)).not.toContain(plain);
@@ -547,7 +547,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       expect(beforeReplace.body.present).toBe(true);
       expect(beforeReplace.body.digest).toBe(sha256("dummy-rot-val-1-xxxxxxxx"));
 
-      const fp = env.kernel.keyFingerprint()!;
+      const fp = (await env.kernel.keyFingerprint())!;
       const storeFile = env.storeFile;
       const keyFile = env.keyFile;
       const filesDir = env.filesDir;
@@ -688,8 +688,8 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       expect(appGrant.status).toBe(200);
       const appsList = await env.ask("GET", "/api/v1/apps", { session: env.admin });
       const appId = appsList.body.apps[0].id as Id;
-      const rootDir = env.kernel.child(env.kernel.byUrn("userdirs")!.id, env.admin.userId)!.id;
-      const appFolder = env.kernel.create({ parent_id: rootDir, doc: { name: "app-doc", type: "atom.folder" } }).id;
+      const rootDir = (await env.kernel.child((await env.kernel.byUrn("userdirs"))!.id, env.admin.userId))!.id;
+      const appFolder = (await env.kernel.create({ parent_id: rootDir, doc: { name: "app-doc", type: "atom.folder" } })).id;
       const openApp = await env.ask("POST", `/api/v1/apps/${appId}/open`, {
         session: env.admin,
         body: { atom: appFolder, consent: appFolder },
@@ -709,7 +709,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       const readTok = await env.makeToken(env.admin, ["vault.read"], null, "v-read");
       const writeTok = await env.makeToken(env.admin, ["vault.write"], null, "v-write");
       const plainTok = await env.makeToken(env.admin, ["atom.get"], null, "v-none");
-      const userDirs = env.kernel.byUrn("userdirs")!.id;
+      const userDirs = (await env.kernel.byUrn("userdirs"))!.id;
       const boundTok = await env.makeToken(env.admin, ["vault.read", "vault.write"], [userDirs], "v-bound");
       const otherTok = await env.makeToken(env.other, ["vault.read", "vault.write"], null, "other-tok");
 
@@ -742,7 +742,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       const c8 = await env.ask("GET", "/api/v1/changes?after=0&limit=1000", { session: env.admin });
       expect(c8.status).toBe(200);
       expect(c8.body.changes.some((c: any) => c.type === "vault.secret" || c.type === "vault.version")).toBe(false);
-      const rawChanges = env.kernel.changes(0, 1000);
+      const rawChanges = await env.kernel.changes(0, 1000);
       expect(JSON.stringify(rawChanges)).not.toContain(secretVal);
       expect(env.logs.join("\n")).not.toContain(secretVal);
       expect(env.errors.join("\n")).not.toContain(secretVal);
@@ -844,11 +844,11 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
 
       // Non-admin gets 403 flow.run with zero word of vault (even if secret missing).
       // Grant alice owner on `@acme` scope (which has its own grant list per G9) so she sees the version.
-      const rbacRoot = env.kernel.byUrn("rbac")!.id;
-      const scopeAtom = env.kernel.child(env.kernel.byUrn("registry")!.id, "@acme")!;
-      const scopeList = env.kernel.child(rbacRoot, scopeAtom.id)!;
-      const ownerRole = env.kernel.byUrn("role/owner")!.id;
-      env.kernel.create({ parent_id: scopeList.id, doc: { name: env.other.userId, type: "atom.rbac.user", role_id: ownerRole } });
+      const rbacRoot = (await env.kernel.byUrn("rbac"))!.id;
+      const scopeAtom = (await env.kernel.child((await env.kernel.byUrn("registry"))!.id, "@acme"))!;
+      const scopeList = (await env.kernel.child(rbacRoot, scopeAtom.id))!;
+      const ownerRole = (await env.kernel.byUrn("role/owner"))!.id;
+      await env.kernel.create({ parent_id: scopeList.id, doc: { name: env.other.userId, type: "atom.rbac.user", role_id: ownerRole } });
       const nonAdmin = await env.letRun("1.0.0", { session: env.other, secrets: { api_key: "does_not_exist" } });
       expect(nonAdmin.status).toBe(403);
       expect(nonAdmin.body).toEqual({ error: "permission.denied", permission: "flow.run" });
@@ -879,7 +879,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       expect(bound.body.version.runs.secrets).toBeUndefined();
 
       // Bindings are NOT in the `runs:1.0.0` mark atom.
-      const mark = env.kernel.child(entryId, "runs:1.0.0")!;
+      const mark = (await env.kernel.child(entryId, "runs:1.0.0"))!;
       expect(mark.doc.secrets).toBeUndefined();
 
       // G12 visibility: admin session and unbound vault.read token see `runs.secrets`; alice & plain token do NOT.
@@ -937,9 +937,9 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       expect(afterUnyank.body.digest).toBe(sha256(val1));
 
       // Secret removed (directly) and recreated under the same name is NOT bound to the old binding (ID binding).
-      const vaultRoot = env.kernel.byUrn("vault")!;
-      const oldS1 = env.kernel.child(vaultRoot.id, "s_one")!;
-      env.kernel.remove(oldS1.id);
+      const vaultRoot = (await env.kernel.byUrn("vault"))!;
+      const oldS1 = (await env.kernel.child(vaultRoot.id, "s_one"))!;
+      await env.kernel.remove(oldS1.id);
       const recreated = await env.ask("PUT", "/api/v1/vault/s_one", {
         session: env.admin,
         body: { value: "dummy-vt5-recreated-9999", current: PASSWORD },
@@ -958,22 +958,22 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       await env.publish("2.0.0", ["api_key"]);
       expect((await env.letRun("2.0.0", { secrets: { api_key: "s_one" } })).status).toBe(200);
       // Idempotency: saying the same `runs` + `secrets` again leaves revision unchanged.
-      const markBefore = env.kernel.child(entryId, "runs:2.0.0")!.revision;
+      const markBefore = (await env.kernel.child(entryId, "runs:2.0.0"))!.revision;
       expect((await env.letRun("2.0.0", { secrets: { api_key: "s_one" } })).status).toBe(200);
-      expect(env.kernel.child(entryId, "runs:2.0.0")!.revision).toBe(markBefore);
+      expect((await env.kernel.child(entryId, "runs:2.0.0"))!.revision).toBe(markBefore);
 
       // `runs: false` clears bindings & prunes `run.entry`.
       expect((await env.letRun("2.0.0", { runs: false })).status).toBe(200);
-      const runsRoot = env.kernel.byUrn("runs")!;
-      expect(env.kernel.child(runsRoot.id, entryId)).toBeNull();
+      const runsRoot = (await env.kernel.byUrn("runs"))!;
+      expect(await env.kernel.child(runsRoot.id, entryId)).toBeNull();
 
       // Re-bind, remove entry directly (simulating entry removal), verify `runs.look()` sweeps orphaned `run.entry`
       // and secret can be deleted immediately (and after sweep).
       expect((await env.letRun("2.0.0", { secrets: { api_key: "s_one" } })).status).toBe(200);
-      expect(env.kernel.child(runsRoot.id, entryId)?.type).toBe("run.entry");
-      env.kernel.remove(entryId);
+      expect((await env.kernel.child(runsRoot.id, entryId))?.type).toBe("run.entry");
+      await env.kernel.remove(entryId);
       await env.atom.runs.look();
-      expect(env.kernel.child(runsRoot.id, entryId)).toBeNull();
+      expect(await env.kernel.child(runsRoot.id, entryId)).toBeNull();
       expect((await env.ask("DELETE", "/api/v1/vault/s_one", { session: env.admin, body: { current: PASSWORD } })).status).toBe(200);
     } finally {
       await env.atom.stop();
@@ -1044,7 +1044,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
 
       // Next look ends the old shared process; next request for 1.1.0 gets an isolated process & reads `sec_b`!
       const sizeBeforeLook = env.atom.flows.size();
-      env.atom.flows.look();
+      await env.atom.flows.look();
       expect(env.atom.flows.size()).toBeLessThan(sizeBeforeLook);
       const r2Isolated = await env.ask("POST", "/v2-read", { host: env.host, body: { name: "api_key" } });
       expect(r2Isolated.status).toBe(200);
@@ -1067,7 +1067,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
 
       // Pool key isolation regression: a file name with spaces matching `"<file> <entryId> <version>"`
       // on the same archive never collides with an isolated process key!
-      const regEntry = env.kernel.child(env.kernel.child(env.kernel.byUrn("registry")!.id, "@acme")!.id, "vaulted")!;
+      const regEntry = (await env.kernel.child((await env.kernel.child((await env.kernel.byUrn("registry"))!.id, "@acme"))!.id, "vaulted"))!;
       const trickyFile = `${FILE} ${regEntry.id} 2.0.0`;
       const dualArc = archive([
         { path: FILE, content: ENGINE },
@@ -1241,7 +1241,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       expect(b4.read_at).toBe(new Date(baseTime + 65_000).toISOString());
 
       // C3, C8: VT7 read-record change has `by: null` and is excluded from `GET /api/v1/changes`.
-      const rawChanges = env1.kernel.changes(0, 1000).changes;
+      const rawChanges = (await env1.kernel.changes(0, 1000)).changes;
       const readUpdates = rawChanges.filter(c => c.type === "run.secret" && c.kind === "updated");
       expect(readUpdates.length).toBeGreaterThanOrEqual(2);
       for (const ch of readUpdates) expect(ch.by).toBeNull();
@@ -1250,7 +1250,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       expect((c8.body.changes as Array<{ type: string }>).some(c => c.type === "run.secret" || c.type === "run.secrets")).toBe(false);
 
       // LV5, AC6: live watch over `system` subtree + `activity: true` receives zero notices for vault writes or VT7 reads.
-      const systemId = env1.kernel.byUrn("system")!.id;
+      const systemId = (await env1.kernel.byUrn("system"))!.id;
       const notices: unknown[] = [];
       const ws = new WebSocket(`ws://127.0.0.1:${env1.atom.port}/api/v1/watch`, {
         headers: {
@@ -1378,7 +1378,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
     const upgraded = join(tempRoot, "from-format-6.sqlite");
     copyFileSync(f6Fixture, upgraded);
 
-    const k7 = Kernel.open(upgraded, { unindexed: ["sign-in", "sessions", "tokens", "idps", "uploads", "archives", "firings", "runs", "vault"] });
+    const k7 = await Kernel.open(upgraded, { unindexed: ["sign-in", "sessions", "tokens", "idps", "uploads", "archives", "firings", "runs", "vault"] });
     try {
       expect(k7.pragma("user_version")).toBe(FORMAT);
       expect(k7.copy).not.toBeNull();
@@ -1399,19 +1399,19 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       } finally {
         rawDb.close(true);
       }
-      const rootId = k7.byUrn("user/root")!.id;
-      const foundTypes = k7.findAs(rootId, "atom.get", "types");
+      const rootId = (await k7.byUrn("user/root"))!.id;
+      const foundTypes = await k7.findAs(rootId, "atom.get", "types");
       expect(foundTypes.atoms.some(a => a.name === "types")).toBe(true);
     } finally {
-      k7.close();
+      await k7.close();
     }
 
     // Older Atom (format 6 plan) refuses the format 7 store with `store.too_new`!
     const oldSteps = Object.fromEntries(Object.entries(STEPS).filter(([k]) => Number(k) <= 6));
     let refusedCode: string | null = null;
     try {
-      const k6 = Kernel.open(upgraded, { plan: { format: 6, steps: oldSteps } });
-      k6.close();
+      const k6 = await Kernel.open(upgraded, { plan: { format: 6, steps: oldSteps } });
+      await k6.close();
     } catch (error) {
       if (error instanceof AtomError) refusedCode = error.code;
       else throw error;
@@ -1426,8 +1426,8 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       await addFlowAddress(env, "old-store-read", "1.0.0", "read");
 
       for (const urn of ["vault", "permission/vault.read", "permission/vault.write"]) {
-        const atom = env.kernel.byUrn(urn);
-        if (atom !== null) env.kernel.remove(atom.id);
+        const atom = await env.kernel.byUrn(urn);
+        if (atom !== null) await env.kernel.remove(atom.id);
       }
 
       // Vault routes answer 500 store.failed.
@@ -1532,8 +1532,8 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       expect(nonAdminBadName.body).toEqual({ error: "permission.denied", permission: "vault.read" });
 
       // 7. Demoted former administrator who originally created the secret -> 403 permission.denied naming vault.read!
-      const adminsMembers = env.kernel.byUrn("group/administrators/members")!;
-      const aliceMember = env.kernel.create({
+      const adminsMembers = (await env.kernel.byUrn("group/administrators/members"))!;
+      const aliceMember = await env.kernel.create({
         parent_id: adminsMembers.id,
         doc: { name: env.other.userId, type: "atom.group.member", user_id: env.other.userId },
       });
@@ -1543,7 +1543,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       });
       expect(alicePut.status).toBe(201);
       // Demote alice.
-      env.kernel.remove(aliceMember.id);
+      await env.kernel.remove(aliceMember.id);
       const demotedReveal = await env.ask("POST", "/api/v1/vault/alice_own/versions/1/reveal", {
         session: env.other,
         body: { current: OTHER_PASS },
@@ -1625,9 +1625,9 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       expect(replay.body.error).toBe("sign_in.again");
 
       // 12. Metadata-only log line emitted; zero plaintext, ciphertext, or password in logs, GET /api/v1/vault, search, or C8!
-      const vaultRootForLog = env.kernel.byUrn("vault")!;
-      const revSecAtom = env.kernel.child(vaultRootForLog.id, "reveal_sec")!;
-      const revVerAtom = env.kernel.child(revSecAtom.id, "1")!;
+      const vaultRootForLog = (await env.kernel.byUrn("vault"))!;
+      const revSecAtom = (await env.kernel.child(vaultRootForLog.id, "reveal_sec"))!;
+      const revVerAtom = (await env.kernel.child(revSecAtom.id, "1"))!;
       const sealedText = String(revVerAtom.doc.sealed ?? "");
       const newLogs = env.logs.slice(logsBefore).join("\n");
       expect(newLogs).toContain("vault secret revealed:");
@@ -1680,17 +1680,17 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
     try {
       expect((await raceEnv.ask("PUT", "/api/v1/vault/race_sec", { session: raceEnv.admin, body: { value: "race-secret-val-1111", current: PASSWORD } })).status).toBe(201);
       // Create a second admin ("bob") so we can revoke bob's session and demote bob mid-proof.
-      const usersFolder = raceEnv.kernel.byUrn("users")!.id;
-      const bobAtom = raceEnv.kernel.create({ parent_id: usersFolder, doc: { name: "bob", type: "atom.user" } });
+      const usersFolder = (await raceEnv.kernel.byUrn("users"))!.id;
+      const bobAtom = await raceEnv.kernel.create({ parent_id: usersFolder, doc: { name: "bob", type: "atom.user" } });
       expect((await raceEnv.ask("PUT", `/api/v1/users/${bobAtom.id}/password`, { session: raceEnv.admin, body: { password: OTHER_PASS, current: PASSWORD } })).status).toBe(200);
-      const adminsMembers = raceEnv.kernel.byUrn("group/administrators/members")!;
-      const bobMember = raceEnv.kernel.create({ parent_id: adminsMembers.id, doc: { name: bobAtom.id, type: "atom.group.member", user_id: bobAtom.id } });
+      const adminsMembers = (await raceEnv.kernel.byUrn("group/administrators/members"))!;
+      const bobMember = await raceEnv.kernel.create({ parent_id: adminsMembers.id, doc: { name: bobAtom.id, type: "atom.group.member", user_id: bobAtom.id } });
       const bobSignIn = await raceEnv.ask("POST", "/api/v1/sign-in/password", { body: { name: "bob", password: OTHER_PASS } });
       const bobCookie = (bobSignIn.headers.get("set-cookie") ?? "").split(";")[0]!;
       const bobMe = await raceEnv.ask("GET", "/api/v1/me", { headers: { cookie: bobCookie } });
       const bobGuard = bobMe.body.guard as string;
 
-      let midProofHook: () => void = () => {};
+      let midProofHook: () => Promise<void> = async () => {};
       const customRoutes = vaultRoutes({
         kernel: raceEnv.kernel,
         key: raceEnv.atom.key,
@@ -1698,7 +1698,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
         guard: (req, asker) => guarded(raceEnv.atom.gate, req, asker),
         plainHttp: req => overPlainHttp(raceEnv.atom.gate, req),
         proof: async () => {
-          midProofHook();
+          await midProofHook();
         },
       });
       customServer = serve(
@@ -1709,8 +1709,8 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       );
 
       // (a) Mid-proof demotion -> 403 permission.denied naming vault.read!
-      midProofHook = () => {
-        raceEnv.kernel.remove(bobMember.id);
+      midProofHook = async () => {
+        await raceEnv.kernel.remove(bobMember.id);
       };
       const demotedRes = await fetch(`http://127.0.0.1:${customServer.port}/api/v1/vault/race_sec/versions/1/reveal`, {
         method: "POST",
@@ -1727,12 +1727,12 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       expect(await demotedRes.json()).toEqual({ error: "permission.denied", permission: "vault.read" });
 
       // Re-promote bob, then (b) mid-proof sign-out -> 401 session.ended WITH Set-Cookie clear!
-      raceEnv.kernel.create({ parent_id: adminsMembers.id, doc: { name: bobAtom.id, type: "atom.group.member", user_id: bobAtom.id } });
-      midProofHook = () => {
-        const sessionsRoot = raceEnv.kernel.byUrn("sessions")!;
-        const bobSessFolder = raceEnv.kernel.child(sessionsRoot.id, bobAtom.id)!;
-        for (const s of raceEnv.kernel.children(bobSessFolder.id).atoms) {
-          raceEnv.kernel.update(s.id, { doc: { ...s.doc, ended: new Date().toISOString(), why: "test" } });
+      await raceEnv.kernel.create({ parent_id: adminsMembers.id, doc: { name: bobAtom.id, type: "atom.group.member", user_id: bobAtom.id } });
+      midProofHook = async () => {
+        const sessionsRoot = (await raceEnv.kernel.byUrn("sessions"))!;
+        const bobSessFolder = (await raceEnv.kernel.child(sessionsRoot.id, bobAtom.id))!;
+        for (const s of (await raceEnv.kernel.children(bobSessFolder.id)).atoms) {
+          await raceEnv.kernel.update(s.id, { doc: { ...s.doc, ended: new Date().toISOString(), why: "test" } });
         }
       };
       const endedRes = await fetch(`http://127.0.0.1:${customServer.port}/api/v1/vault/race_sec/versions/1/reveal`, {
@@ -1751,8 +1751,8 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       expect(endedRes.headers.get("set-cookie")).toContain("Max-Age=0");
 
       // (c) Missing vault folder -> 500 store.failed (checked before reading params/body).
-      const vaultRoot = raceEnv.kernel.byUrn("vault");
-      if (vaultRoot !== null) raceEnv.kernel.remove(vaultRoot.id);
+      const vaultRoot = await raceEnv.kernel.byUrn("vault");
+      if (vaultRoot !== null) await raceEnv.kernel.remove(vaultRoot.id);
       const missingVaultRes = await raceEnv.ask("POST", "/api/v1/vault/race_sec/versions/1/reveal", {
         session: raceEnv.admin,
         body: { current: PASSWORD },
@@ -1780,11 +1780,11 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       expect(verBefore.reveal_count).toBe(0);
 
       // Promote a temporary admin ("carol"), have carol reveal once, verify audit, then remove carol -> name: null!
-      const usersFolder = env.kernel.byUrn("users")!.id;
-      const carolAtom = env.kernel.create({ parent_id: usersFolder, doc: { name: "carol", type: "atom.user" } });
+      const usersFolder = (await env.kernel.byUrn("users"))!.id;
+      const carolAtom = await env.kernel.create({ parent_id: usersFolder, doc: { name: "carol", type: "atom.user" } });
       expect((await env.ask("PUT", `/api/v1/users/${carolAtom.id}/password`, { session: env.admin, body: { password: OTHER_PASS, current: PASSWORD } })).status).toBe(200);
-      const adminsMembers = env.kernel.byUrn("group/administrators/members")!;
-      env.kernel.create({ parent_id: adminsMembers.id, doc: { name: carolAtom.id, type: "atom.group.member", user_id: carolAtom.id } });
+      const adminsMembers = (await env.kernel.byUrn("group/administrators/members"))!;
+      await env.kernel.create({ parent_id: adminsMembers.id, doc: { name: carolAtom.id, type: "atom.group.member", user_id: carolAtom.id } });
       const carolSign = await env.ask("POST", "/api/v1/sign-in/password", { body: { name: "carol", password: OTHER_PASS } });
       const carolCookie = (carolSign.headers.get("set-cookie") ?? "").split(";")[0]!;
       const carolMe = await env.ask("GET", "/api/v1/me", { headers: { cookie: carolCookie } });
@@ -1807,17 +1807,17 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       expect(verAfter1.revealed_by).toEqual({ id: carolAtom.id, name: "carol" });
       expect(verAfter1.reveal_count).toBe(1);
 
-      env.kernel.remove(carolAtom.id);
+      await env.kernel.remove(carolAtom.id);
       const afterRemove = await env.ask("GET", "/api/v1/vault", { session: env.admin });
       const verRemoved = (afterRemove.body.secrets as any[]).find(s => s.name === "audit_sec").versions[0];
       expect(verRemoved.revealed_by).toEqual({ id: carolAtom.id, name: null });
 
       // Corrupt a surviving version's doc.sealed -> 410 vault.gone, zero error log, zero audit written!
       expect((await env.ask("PUT", "/api/v1/vault/gone_sec", { session: env.admin, body: { value: "will-be-corrupted-1111", current: PASSWORD } })).status).toBe(201);
-      const vaultRoot = env.kernel.byUrn("vault")!;
-      const goneSec = env.kernel.child(vaultRoot.id, "gone_sec")!;
-      const goneVer = env.kernel.child(goneSec.id, "1")!;
-      env.kernel.update(goneVer.id, { doc: { ...goneVer.doc, sealed: "corrupted-not-valid-ciphertext" } });
+      const vaultRoot = (await env.kernel.byUrn("vault"))!;
+      const goneSec = (await env.kernel.child(vaultRoot.id, "gone_sec"))!;
+      const goneVer = (await env.kernel.child(goneSec.id, "1"))!;
+      await env.kernel.update(goneVer.id, { doc: { ...goneVer.doc, sealed: "corrupted-not-valid-ciphertext" } });
 
       const errBefore = env.errors.length;
       const goneRes = await env.ask("POST", "/api/v1/vault/gone_sec/versions/1/reveal", {
@@ -1848,7 +1848,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       }
 
       // A45 startup key replacement deletes vault.version atoms -> 404 atom.not_found on reveal!
-      const fp = env.kernel.keyFingerprint()!;
+      const fp = (await env.kernel.keyFingerprint())!;
       const { storeFile, filesDir } = env;
       await env.atom.stop();
       const atomAfterA45 = await start(

@@ -16,20 +16,20 @@ const iso = (ms: number): string => new Date(ms).toISOString();
 
 /** `GET /api/v1/runs/<id>`: `{ run: { id }, state, leg, began, ends }`, with `waits`, or `value`, `status` and `name`, `why`. */
 export function asked(kernel: Kernel, askerOf: AskerOf, now: () => number): Handler {
-  return (req, params) => {
-    const asker = askerOf(req);
-    return kernel.reading(() => {
-      const found = runOf(kernel, params.id!);
+  return async (req, params) => {
+    const asker = await askerOf(req);
+    return await kernel.reading(async tx => {
+      const found = await runOf(tx, params.id!);
       const run = found === null ? null : runIn(found.run);
       // A run that is not there, and one whose address or trigger the one who asks may not open, are not there alike.
-      if (run === null || !opens(kernel, asker, run)) throw new AtomError("atom.not_found");
+      if (run === null || !(await opens(tx, asker, run))) throw new AtomError("atom.not_found");
       const at = now();
       // AC2, RN15: `ends <= now` takes precedence over `until <= now` before `look()` sweeps it, keeping `leg` and omitting `waits` and `over`.
       const expiredNow = !isOver(run.state) && run.ends <= at;
       // A time that has come has ended the wait, though no look saw it yet: a leg is owed, the one after the leg that waited.
       const came = !expiredNow && run.state === "waiting" && owes(run, at);
       // TR10: what tells of the entry's versions is said to who may get the entry.
-      const gets = may(kernel, asker, "atom.get", run.entry);
+      const gets = await may(tx, asker, "atom.get", run.entry);
       return answer({
         run: { id: run.id },
         state: expiredNow ? "expired" : came ? "owed" : run.state,

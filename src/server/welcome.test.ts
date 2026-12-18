@@ -316,15 +316,15 @@ describe("the owner: welcome links and recovery (OW1 to OW3, OW9, OW11, OW12)", 
       expect(addedKeep.status).toBe(201);
 
       // Make two program tokens.
-      atom.kernel.transaction(() => {
-        makeToken(atom.kernel, aliceId, { label: "cli-1", permissions: ["atom.get"], atoms: null, days: 30 });
-        makeToken(atom.kernel, aliceId, { label: "cli-2", permissions: ["atom.get"], atoms: null, days: 30 });
+      await atom.kernel.transaction(async tx => {
+        await makeToken(tx, aliceId, { label: "cli-1", permissions: ["atom.get"], atoms: null, days: 30 });
+        await makeToken(tx, aliceId, { label: "cli-2", permissions: ["atom.get"], atoms: null, days: 30 });
       });
 
       // Turn OFF `passkey` in `settings/sign-in` so we test OW9/A44 turning it back on!
-      atom.kernel.transaction(() => {
-        const s = atom.kernel.byUrn("settings/sign-in")!;
-        atom.kernel.update(s.id, { doc: { ...s.doc, ways: { ...(s.doc.ways as Record<string, unknown>), passkey: false } } });
+      await atom.kernel.transaction(async tx => {
+        const s = (await tx.byUrn("settings/sign-in"))!;
+        await tx.update(s.id, { doc: { ...s.doc, ways: { ...(s.doc.ways as Record<string, unknown>), passkey: false } } });
       });
 
       // 2. OW1/OW9: bare `{ recover: true }` on a single-owner install (seed `root` + `alice`) recovers `alice`!
@@ -337,21 +337,21 @@ describe("the owner: welcome links and recovery (OW1 to OW3, OW9, OW11, OW12)", 
       let bobId = "";
       let bobCookie = "";
       let bobGuard = "";
-      atom.kernel.transaction(() => {
-        const usersFolder = atom.kernel.byUrn("users")!;
-        const adminGroup = atom.kernel.byUrn("group/administrators")!;
-        const adminMembers = atom.kernel.child(adminGroup.id, "members")!;
-        const authGroup = atom.kernel.byUrn("group/authenticated")!;
-        const authMembers = atom.kernel.child(authGroup.id, "members")!;
-        const bob = atom.kernel.create({ parent_id: usersFolder.id, doc: { name: "bob", type: "atom.user" } });
+      await atom.kernel.transaction(async tx => {
+        const usersFolder = (await tx.byUrn("users"))!;
+        const adminGroup = (await tx.byUrn("group/administrators"))!;
+        const adminMembers = (await tx.child(adminGroup.id, "members"))!;
+        const authGroup = (await tx.byUrn("group/authenticated"))!;
+        const authMembers = (await tx.child(authGroup.id, "members"))!;
+        const bob = await tx.create({ parent_id: usersFolder.id, doc: { name: "bob", type: "atom.user" } });
         bobId = bob.id;
-        atom.kernel.create({ parent_id: adminMembers.id, doc: { name: bobId, type: "atom.group.member" } });
-        atom.kernel.create({ parent_id: authMembers.id, doc: { name: bobId, type: "atom.group.member" } });
+        await tx.create({ parent_id: adminMembers.id, doc: { name: bobId, type: "atom.group.member" } });
+        await tx.create({ parent_id: authMembers.id, doc: { name: bobId, type: "atom.group.member" } });
       });
       const bobHash = await (await import("./store/passwords")).hashOf(atom.gate.key, "bob-strong-password-123");
-      atom.kernel.transaction(() => {
+      await atom.kernel.transaction(async tx => {
         const { keepPassword } = require("./store/passwords");
-        keepPassword(atom.kernel, bobId, bobHash);
+        await keepPassword(tx, bobId, bobHash);
       });
       const bobSignIn = await ask(atom, "POST", "/api/v1/sign-in/password", {
         body: { name: "bob", password: "bob-strong-password-123" },
@@ -452,7 +452,7 @@ describe("the owner: welcome links and recovery (OW1 to OW3, OW9, OW11, OW12)", 
       setSystemTime(new Date(baseTime + 1_000));
 
       // 4. Durable `atom.recovery` under `system/recoveries` is readable by admin, immutable via atom API (`409 atom.kept`)!
-      const recFolder = atom.kernel.byUrn("recoveries")!;
+      const recFolder = (await atom.kernel.byUrn("recoveries"))!;
       const recChildren = await ask(atom, "GET", `/api/v1/atoms/${recFolder.id}/children`, { cookie: recCookie });
       expect(recChildren.status).toBe(200);
       expect(recChildren.body.atoms.length).toBe(1);

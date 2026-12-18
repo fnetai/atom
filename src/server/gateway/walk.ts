@@ -3,7 +3,7 @@
 // is the one that serves.
 
 import type { Atom } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelReader } from "../../kernel/kernel";
 import { may, type Asker } from "../asker";
 import { isPart } from "./names";
 import { gatewayOf, kindOf, OPEN } from "./places";
@@ -25,10 +25,10 @@ export interface Serving {
 }
 
 /** The host of a name: the atom of a host's type right under `gateway` that has it. */
-export function hostNamed(kernel: Kernel, name: string): Atom | null {
-  const gateway = gatewayOf(kernel);
-  const host = gateway === null ? null : kernel.child(gateway.id, name);
-  return host !== null && kindOf(kernel, host.type) === "host" ? host : null;
+export async function hostNamed(kernel: KernelReader, name: string): Promise<Atom | null> {
+  const gateway = await gatewayOf(kernel);
+  const host = gateway === null ? null : await kernel.child(gateway.id, name);
+  return host !== null && (await kindOf(kernel, host.type)) === "host" ? host : null;
 }
 
 /** The parts of a path as the platform gives it: what stands between its `/`s, the first left off. */
@@ -49,14 +49,14 @@ export function read(part: string): string | null {
  * GW4: the atoms on the way of a path, the host first: each part names a child that is of an
  * address's type. `missed` says that a part which could be a name named no address.
  */
-export function wayOf(kernel: Kernel, host: Atom, parts: readonly string[]): { way: Atom[]; missed: boolean } {
+export async function wayOf(kernel: KernelReader, host: Atom, parts: readonly string[]): Promise<{ way: Atom[]; missed: boolean }> {
   const way = [host];
   for (const part of parts.slice(0, PARTS_DEEP)) {
     const name = read(part);
     // GW5: what is no part of a path names no child, and the way ends above it.
     if (name === null || !isPart(name)) break;
-    const child = kernel.child(way.at(-1)!.id, name);
-    if (child === null || kindOf(kernel, child.type) !== "address") return { way, missed: true };
+    const child = await kernel.child(way.at(-1)!.id, name);
+    if (child === null || (await kindOf(kernel, child.type)) !== "address") return { way, missed: true };
     way.push(child);
   }
   return { way, missed: false };
@@ -68,7 +68,7 @@ export function wayOf(kernel: Kernel, host: Atom, parts: readonly string[]): { w
  * its path: what is above is asked as if it had nothing of its own there. `host` is null
  * where no host has the name.
  */
-export function servingOf(kernel: Kernel, asker: Asker, gateway: Atom, host: Atom | null, parts: readonly string[]): Serving | null {
+export function servingOf(kernel: KernelReader, asker: Asker, gateway: Atom, host: Atom | null, parts: readonly string[]): Promise<Serving | null> {
   return deepest(kernel, gateway, host, parts, atom => may(kernel, asker, OPEN, atom.id));
 }
 
@@ -92,21 +92,33 @@ export function askedOf(parts: readonly string[]): number {
  * is then left of that number is asked of the host, or of `gateway` where there is no host.
  * So neither how many are asked, nor where they end, tells what is there from what is not.
  */
-export function deepest(kernel: Kernel, gateway: Atom, host: Atom | null, parts: readonly string[], allows: (atom: Atom) => boolean): Serving | null {
+export async function deepest(
+  kernel: KernelReader,
+  gateway: Atom,
+  host: Atom | null,
+  parts: readonly string[],
+  allows: (atom: Atom) => boolean | Promise<boolean>,
+): Promise<Serving | null> {
   const most = askedOf(parts);
   let asked = 0;
-  const found = host === null ? null : among(kernel, host, parts, most, atom => (asked++, allows(atom)));
-  for (; asked < most; asked++) allows(host ?? gateway);
+  const found = host === null ? null : await among(kernel, host, parts, most, atom => (asked++, allows(atom)));
+  for (; asked < most; asked++) await allows(host ?? gateway);
   return found;
 }
 
-function among(kernel: Kernel, host: Atom, parts: readonly string[], most: number, allows: (atom: Atom) => boolean): Serving | null {
-  const { way, missed } = wayOf(kernel, host, parts);
+async function among(
+  kernel: KernelReader,
+  host: Atom,
+  parts: readonly string[],
+  most: number,
+  allows: (atom: Atom) => boolean | Promise<boolean>,
+): Promise<Serving | null> {
+  const { way, missed } = await wayOf(kernel, host, parts);
   let covered = false;
   let asked = 0;
   const last = way.at(-1)!;
   if (missed || servesOf(last.doc) === null) {
-    allows(last);
+    await allows(last);
     asked++;
   }
   for (let depth = way.length - 1; depth >= 0; depth--) {
@@ -116,7 +128,7 @@ function among(kernel: Kernel, host: Atom, parts: readonly string[], most: numbe
     // What one request makes Atom ask is bounded: past the deepest few that are not allowed, nothing serves.
     if (asked >= most) return null;
     asked++;
-    if (allows(atom)) return { atom, serves, left: parts.slice(depth), covered };
+    if (await allows(atom)) return { atom, serves, left: parts.slice(depth), covered };
     covered = true;
   }
   return null;

@@ -57,7 +57,7 @@ beforeAll(async () => {
   const setup = await ask("POST", "/api/v1/setup", { body: { code, name: "admin@atom.test", password: ADMIN_PASSWORD } });
   ids.admin = setup.body.user.id;
   const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
-  const people = kernel.byUrn("users")!.id;
+  const people = (await kernel.byUrn("users"))!.id;
   for (const name of ["user@atom.test", "other@atom.test", "guessed@atom.test", "counted@atom.test"]) {
     const made = await ask("POST", "/api/v1/atoms", { session: admin, body: { parent_id: people, doc: { name, type: "atom.user" } } });
     ids[name] = made.body.id;
@@ -86,7 +86,7 @@ describe("server: what is yours", () => {
     expect(JSON.stringify(seen.body)).not.toContain(one.cookie.split("=")[1]!);
     expect(JSON.stringify(seen.body)).not.toContain("session/");
     // Another's are not among them.
-    const others = kernel.children(kernel.child(kernel.byUrn("sessions")!.id, ids["other@atom.test"]!)!.id).atoms.map(a => a.id);
+    const others = (await kernel.children((await kernel.child((await kernel.byUrn("sessions"))!.id, ids["other@atom.test"]!))!.id)).atoms.map(a => a.id);
     for (const session of seen.body.sessions) expect(others).not.toContain(session.id);
     expect((await ask("GET", "/api/v1/me/sessions", { session: two })).body.sessions.find((s: { this: boolean }) => s.this).id).not.toBe(seen.body.sessions.find((s: { this: boolean }) => s.this).id);
   });
@@ -116,53 +116,53 @@ describe("server: what is yours", () => {
   test("A7 A30 a session that lapsed has ended: ending it again ends none, and writes it as ended when it lapsed", async () => {
     const user = ids["counted@atom.test"]!;
     const one = await signIn("counted@atom.test");
-    const folder = kernel.child(kernel.byUrn("sessions")!.id, user)!;
+    const folder = (await kernel.child((await kernel.byUrn("sessions"))!.id, user))!;
     const now = Date.now();
     // One past its latest end, one not used for longer than the idle time.
-    const late = kernel.create({ parent_id: folder.id, doc: { name: "late", type: "atom.user.session", began: new Date(now - 100 * 86_400_000).toISOString(), used: new Date(now - 60_000).toISOString(), ends: new Date(now - 89 * 86_400_000).toISOString(), how: "password" } });
-    const idle = kernel.create({ parent_id: folder.id, doc: { name: "idle", type: "atom.user.session", began: new Date(now - 30 * 86_400_000).toISOString(), used: new Date(now - 15 * 86_400_000).toISOString(), ends: new Date(now + 60 * 86_400_000).toISOString(), how: "password" } });
+    const late = await kernel.create({ parent_id: folder.id, doc: { name: "late", type: "atom.user.session", began: new Date(now - 100 * 86_400_000).toISOString(), used: new Date(now - 60_000).toISOString(), ends: new Date(now - 89 * 86_400_000).toISOString(), how: "password" } });
+    const idle = await kernel.create({ parent_id: folder.id, doc: { name: "idle", type: "atom.user.session", began: new Date(now - 30 * 86_400_000).toISOString(), used: new Date(now - 15 * 86_400_000).toISOString(), ends: new Date(now + 60 * 86_400_000).toISOString(), how: "password" } });
     expect(await ask("DELETE", `/api/v1/me/sessions/${late.id}`, { session: one })).toMatchObject({ status: 200, body: { ended: 0 } });
     expect((await ask("DELETE", "/api/v1/me/sessions", { session: one })).body).toEqual({ ended: 0 });
     // Written as ended when it lapsed, not now.
-    expect(kernel.get(late.id)!.doc.ended).toBe(late.doc.ends);
-    expect(Date.parse(String(kernel.get(idle.id)!.doc.ended))).toBe(Date.parse(String(idle.doc.used)) + 14 * 86_400_000);
-    kernel.transaction(() => {
-      kernel.remove(late.id);
-      kernel.remove(idle.id);
+    expect((await kernel.get(late.id))!.doc.ended).toBe(late.doc.ends);
+    expect(Date.parse(String((await kernel.get(idle.id))!.doc.ended))).toBe(Date.parse(String(idle.doc.used)) + 14 * 86_400_000);
+    await kernel.transaction(async tx => {
+      await tx.remove(late.id);
+      await tx.remove(idle.id);
     });
   });
 
   test("A4 A28 A29 a session that lapsed when it was ended stays ended when the idle time is made longer", async () => {
     const user = ids["counted@atom.test"]!;
-    const settings = kernel.byUrn("settings/sign-in")!;
+    const settings = (await kernel.byUrn("settings/sign-in"))!;
     const name = (await signIn("counted@atom.test")).cookie.split("=")[0]!;
-    const idleOne = () => {
-      const { token, session } = kernel.transaction(() => makeSession(kernel, user, "password"));
-      kernel.update(session.id, { doc: { ...session.doc, used: new Date(Date.now() - 20 * 86_400_000).toISOString() } });
+    const idleOne = async () => {
+      const { token, session } = await kernel.transaction(tx => makeSession(tx, user, "password"));
+      await kernel.update(session.id, { doc: { ...session.doc, used: new Date(Date.now() - 20 * 86_400_000).toISOString() } });
       return { cookie: `${name}=${token}`, guard: "" };
     };
     const longer = async (check: Session) => {
-      kernel.update(settings.id, { doc: { ...settings.doc, session: { idle_days: 30 } } });
+      await kernel.update(settings.id, { doc: { ...settings.doc, session: { idle_days: 30 } } });
       try {
         expect((await ask("GET", "/api/v1/me", { session: check })).body).toEqual({ error: "session.ended" });
       } finally {
-        kernel.update(settings.id, { doc: settings.doc });
+        await kernel.update(settings.id, { doc: settings.doc });
       }
     };
     // A28
-    let idle = idleOne();
+    let idle = await idleOne();
     let one = await signIn("counted@atom.test");
     expect((await ask("PUT", "/api/v1/me/password", { session: one, body: { password: "counted's next password", current: PASSWORD } })).status).toBe(200);
     await longer(idle);
     expect((await ask("PUT", "/api/v1/me/password", { session: one, body: { password: PASSWORD, current: "counted's next password" } })).status).toBe(200);
     // A29
-    idle = idleOne();
+    idle = await idleOne();
     expect((await ask("DELETE", "/api/v1/me/sessions?everywhere=yes", { session: one })).status).toBe(200);
     await longer(idle);
     // A4
-    idle = idleOne();
+    idle = await idleOne();
     const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
-    const doc = kernel.get(user)!.doc;
+    const doc = (await kernel.get(user))!.doc;
     expect((await ask("PATCH", `/api/v1/atoms/${user}`, { session: admin, body: { doc: { ...doc, off: true } } })).status).toBe(200);
     expect((await ask("PATCH", `/api/v1/atoms/${user}`, { session: admin, body: { doc } })).status).toBe(200);
     await longer(idle);
@@ -172,19 +172,19 @@ describe("server: what is yours", () => {
 
   test("A7 a session that lapsed and that nothing ended is judged by the idle time as it is set now", async () => {
     const user = ids["counted@atom.test"]!;
-    const settings = kernel.byUrn("settings/sign-in")!;
+    const settings = (await kernel.byUrn("settings/sign-in"))!;
     const name = (await signIn("counted@atom.test")).cookie.split("=")[0]!;
-    const { token, session } = kernel.transaction(() => makeSession(kernel, user, "password"));
-    kernel.update(session.id, { doc: { ...session.doc, used: new Date(Date.now() - 20 * 86_400_000).toISOString() } });
+    const { token, session } = await kernel.transaction(tx => makeSession(tx, user, "password"));
+    await kernel.update(session.id, { doc: { ...session.doc, used: new Date(Date.now() - 20 * 86_400_000).toISOString() } });
     const idle = { cookie: `${name}=${token}`, guard: "" };
     expect((await ask("GET", "/api/v1/me", { session: idle })).body).toEqual({ error: "session.ended" });
-    kernel.update(settings.id, { doc: { ...settings.doc, session: { idle_days: 30 } } });
+    await kernel.update(settings.id, { doc: { ...settings.doc, session: { idle_days: 30 } } });
     try {
       expect((await ask("GET", "/api/v1/me", { session: idle })).status).toBe(200);
     } finally {
-      kernel.update(settings.id, { doc: settings.doc });
+      await kernel.update(settings.id, { doc: settings.doc });
     }
-    kernel.remove(session.id);
+    await kernel.remove(session.id);
   });
 
   test("A30 A29 every session but this one, or every session", async () => {
@@ -241,11 +241,11 @@ describe("server: what is yours", () => {
     const user = ids["other@atom.test"]!;
     // A hash made with other settings, so that a sign-in would make it again.
     const weaker = await Bun.password.hash((await import("./secrets")).keyed(atom.key, "password", PASSWORD), { algorithm: "argon2id", memoryCost: 19456, timeCost: 2 });
-    kernel.transaction(() => keepPassword(kernel, user, weaker));
+    await kernel.transaction(tx => keepPassword(tx, user, weaker));
     const next = await hashOf(atom.key, "changed while checked");
     const verify = Bun.password.verify;
     const racing = spyOn(Bun.password, "verify").mockImplementation(async (password, hash) => {
-      kernel.transaction(() => keepPassword(kernel, user, next));
+      await kernel.transaction(tx => keepPassword(tx, user, next));
       return verify(password, hash);
     });
     try {
@@ -253,9 +253,9 @@ describe("server: what is yours", () => {
     } finally {
       racing.mockRestore();
     }
-    expect(passwordOf(kernel, user)).toBe(next);
+    expect(await passwordOf(kernel, user)).toBe(next);
     const back = await hashOf(atom.key, PASSWORD);
-    kernel.transaction(() => keepPassword(kernel, user, back));
+    await kernel.transaction(tx => keepPassword(tx, user, back));
   });
 
   test("A27 A15 a wrong proof counts with the tries of signing in as that user, and the sixth waits", async () => {
@@ -336,85 +336,86 @@ describe("server: what is yours", () => {
     expect(await ask("GET", `/api/v1/users/${other}/sign-in`, { session: one })).toMatchObject({ status: 404 });
     expect(await ask("DELETE", `/api/v1/users/${other}/sessions`, { session: one })).toMatchObject({ status: 404 });
     // Let the user read the other user, and nothing of its sign-in.
-    const roles = kernel.byUrn("roles")!;
-    const reading = kernel.create({ parent_id: roles.id, doc: { name: "reading-users", type: "atom.role" } });
-    kernel.create({ parent_id: reading.id, doc: { name: kernel.byUrn("permission/atom.get")!.id, type: "atom.role.permission" } });
-    const list = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: other, type: "atom.rbac" } });
-    kernel.create({ parent_id: list.id, doc: { name: ids["user@atom.test"]!, type: "atom.rbac.user", role_id: reading.id } });
-    kernel.create({ parent_id: list.id, doc: { name: kernel.byUrn("group/administrators")!.id, type: "atom.rbac.group", role_id: kernel.byUrn("role/owner")!.id } });
+    const roles = (await kernel.byUrn("roles"))!;
+    const reading = await kernel.create({ parent_id: roles.id, doc: { name: "reading-users", type: "atom.role" } });
+    await kernel.create({ parent_id: reading.id, doc: { name: (await kernel.byUrn("permission/atom.get"))!.id, type: "atom.role.permission" } });
+    const list = await kernel.create({ parent_id: (await kernel.byUrn("rbac"))!.id, doc: { name: other, type: "atom.rbac" } });
+    await kernel.create({ parent_id: list.id, doc: { name: ids["user@atom.test"]!, type: "atom.rbac.user", role_id: reading.id } });
+    await kernel.create({ parent_id: list.id, doc: { name: (await kernel.byUrn("group/administrators"))!.id, type: "atom.rbac.group", role_id: (await kernel.byUrn("role/owner"))!.id } });
     expect(await ask("GET", `/api/v1/users/${other}/sign-in`, { session: one })).toMatchObject({ status: 403, body: { error: "permission.denied", permission: "system.get" } });
     expect(await ask("DELETE", `/api/v1/users/${other}/sessions`, { session: one })).toMatchObject({ status: 403, body: { error: "permission.denied", permission: "system.edit" } });
     expect(await ask("PUT", `/api/v1/users/${other}/password`, { session: one, body: { password: "not yours to set", current: PASSWORD } })).toMatchObject({ status: 403, body: { error: "permission.denied", permission: "system.edit" } });
     // Refused before any proof is asked: a wrong one is not counted, nor answered.
     expect(await ask("PUT", `/api/v1/users/${other}/password`, { session: one, body: { password: "not yours to set", current: "wrong" } })).toMatchObject({ status: 403, body: { error: "permission.denied" } });
     // Seeing the sessions is not seeing the ways: both are asked.
-    const sessions = kernel.byUrn("sessions")!;
-    const roles2 = kernel.byUrn("roles")!;
-    const systemReading = kernel.create({ parent_id: roles2.id, doc: { name: "system-reading", type: "atom.role" } });
-    kernel.create({ parent_id: systemReading.id, doc: { name: kernel.byUrn("permission/system.get")!.id, type: "atom.role.permission" } });
-    const sessionsList = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: sessions.id, type: "atom.rbac" } });
-    kernel.create({ parent_id: sessionsList.id, doc: { name: ids["user@atom.test"]!, type: "atom.rbac.user", role_id: systemReading.id } });
-    kernel.create({ parent_id: sessionsList.id, doc: { name: kernel.byUrn("group/administrators")!.id, type: "atom.rbac.group", role_id: kernel.byUrn("role/owner")!.id } });
+    const sessions = (await kernel.byUrn("sessions"))!;
+    const roles2 = (await kernel.byUrn("roles"))!;
+    const systemReading = await kernel.create({ parent_id: roles2.id, doc: { name: "system-reading", type: "atom.role" } });
+    await kernel.create({ parent_id: systemReading.id, doc: { name: (await kernel.byUrn("permission/system.get"))!.id, type: "atom.role.permission" } });
+    const sessionsList = await kernel.create({ parent_id: (await kernel.byUrn("rbac"))!.id, doc: { name: sessions.id, type: "atom.rbac" } });
+    await kernel.create({ parent_id: sessionsList.id, doc: { name: ids["user@atom.test"]!, type: "atom.rbac.user", role_id: systemReading.id } });
+    await kernel.create({ parent_id: sessionsList.id, doc: { name: (await kernel.byUrn("group/administrators"))!.id, type: "atom.rbac.group", role_id: (await kernel.byUrn("role/owner"))!.id } });
     expect(await ask("GET", `/api/v1/users/${other}/sign-in`, { session: one })).toMatchObject({ status: 403, body: { permission: "system.get" } });
-    kernel.remove(sessionsList.id);
+    await kernel.remove(sessionsList.id);
     // And seeing the ways is not seeing the sessions; editing the ways is not ending the sessions.
-    const signInFolder = kernel.byUrn("sign-in")!;
-    const both = kernel.create({ parent_id: roles2.id, doc: { name: "system-reading-editing", type: "atom.role" } });
-    for (const permission of ["system.get", "system.edit"]) kernel.create({ parent_id: both.id, doc: { name: kernel.byUrn(`permission/${permission}`)!.id, type: "atom.role.permission" } });
-    const signInList = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: signInFolder.id, type: "atom.rbac" } });
-    kernel.create({ parent_id: signInList.id, doc: { name: ids["user@atom.test"]!, type: "atom.rbac.user", role_id: both.id } });
-    kernel.create({ parent_id: signInList.id, doc: { name: kernel.byUrn("group/administrators")!.id, type: "atom.rbac.group", role_id: kernel.byUrn("role/owner")!.id } });
+    const signInFolder = (await kernel.byUrn("sign-in"))!;
+    const both = await kernel.create({ parent_id: roles2.id, doc: { name: "system-reading-editing", type: "atom.role" } });
+    for (const permission of ["system.get", "system.edit"]) await kernel.create({ parent_id: both.id, doc: { name: (await kernel.byUrn(`permission/${permission}`))!.id, type: "atom.role.permission" } });
+    const signInList = await kernel.create({ parent_id: (await kernel.byUrn("rbac"))!.id, doc: { name: signInFolder.id, type: "atom.rbac" } });
+    await kernel.create({ parent_id: signInList.id, doc: { name: ids["user@atom.test"]!, type: "atom.rbac.user", role_id: both.id } });
+    await kernel.create({ parent_id: signInList.id, doc: { name: (await kernel.byUrn("group/administrators"))!.id, type: "atom.rbac.group", role_id: (await kernel.byUrn("role/owner"))!.id } });
     expect(await ask("GET", `/api/v1/users/${other}/sign-in`, { session: one })).toMatchObject({ status: 403, body: { permission: "system.get" } });
     expect(await ask("DELETE", `/api/v1/users/${other}/sessions`, { session: one })).toMatchObject({ status: 403, body: { permission: "system.edit" } });
-    kernel.remove(signInList.id);
+    await kernel.remove(signInList.id);
   });
 
   test("A8 A53 an ended session is remembered ninety days and then goes; a user has at most a hundred sessions on", async () => {
     const user = ids["other@atom.test"]!;
-    const folder = kernel.child(kernel.byUrn("sessions")!.id, user)!;
-    const old = kernel.create({ parent_id: folder.id, doc: { name: "old", type: "atom.user.session", began: "2000-01-01T00:00:00.000Z", used: "2000-01-01T00:00:00.000Z", ends: "2000-03-01T00:00:00.000Z", how: "password", ended: new Date(Date.now() - 91 * 86_400_000).toISOString() } });
+    const folder = (await kernel.child((await kernel.byUrn("sessions"))!.id, user))!;
+    const old = await kernel.create({ parent_id: folder.id, doc: { name: "old", type: "atom.user.session", began: "2000-01-01T00:00:00.000Z", used: "2000-01-01T00:00:00.000Z", ends: "2000-03-01T00:00:00.000Z", how: "password", ended: new Date(Date.now() - 91 * 86_400_000).toISOString() } });
     // Ended by its latest end, not by anyone: remembered as long.
-    const lapsed = kernel.create({ parent_id: folder.id, doc: { name: "lapsed", type: "atom.user.session", began: "2000-01-01T00:00:00.000Z", used: new Date().toISOString(), ends: new Date(Date.now() - 91 * 86_400_000).toISOString(), how: "password" } });
-    const lapsing = kernel.create({ parent_id: folder.id, doc: { name: "lapsing", type: "atom.user.session", began: "2000-01-01T00:00:00.000Z", used: new Date().toISOString(), ends: new Date(Date.now() - 89 * 86_400_000).toISOString(), how: "password" } });
-    const recent = kernel.create({ parent_id: folder.id, doc: { name: "recent", type: "atom.user.session", began: "2000-01-01T00:00:00.000Z", used: "2000-01-01T00:00:00.000Z", ends: "2000-03-01T00:00:00.000Z", how: "password", ended: new Date(Date.now() - 89 * 86_400_000).toISOString() } });
+    const lapsed = await kernel.create({ parent_id: folder.id, doc: { name: "lapsed", type: "atom.user.session", began: "2000-01-01T00:00:00.000Z", used: new Date().toISOString(), ends: new Date(Date.now() - 91 * 86_400_000).toISOString(), how: "password" } });
+    const lapsing = await kernel.create({ parent_id: folder.id, doc: { name: "lapsing", type: "atom.user.session", began: "2000-01-01T00:00:00.000Z", used: new Date().toISOString(), ends: new Date(Date.now() - 89 * 86_400_000).toISOString(), how: "password" } });
+    const recent = await kernel.create({ parent_id: folder.id, doc: { name: "recent", type: "atom.user.session", began: "2000-01-01T00:00:00.000Z", used: "2000-01-01T00:00:00.000Z", ends: "2000-03-01T00:00:00.000Z", how: "password", ended: new Date(Date.now() - 89 * 86_400_000).toISOString() } });
     // A hundred and five on, each used a minute after the one before.
     const made: Id[] = [];
-    kernel.transaction(() => {
+    await kernel.transaction(async tx => {
       for (let i = 0; i < SESSIONS_AT_MOST + 5; i++) {
-        const { session } = makeSession(kernel, user, "password");
-        kernel.update(session.id, { doc: { ...session.doc, used: new Date(Date.now() - (200 - i) * 60_000).toISOString() } });
+        const { session } = await makeSession(tx, user, "password");
+        await tx.update(session.id, { doc: { ...session.doc, used: new Date(Date.now() - (200 - i) * 60_000).toISOString() } });
         made.push(session.id);
       }
     });
     from = "127.0.9.200";
     await signIn("other@atom.test");
-    expect(kernel.get(old.id)).toBeNull();
-    expect(kernel.get(recent.id)).not.toBeNull();
-    expect(kernel.get(lapsed.id)).toBeNull();
-    expect(kernel.get(lapsing.id)).not.toBeNull();
-    const on = kernel.children(folder.id, { limit: 1000 }).atoms.filter(s => s.type === "atom.user.session" && typeof s.doc.ended !== "string" && Date.parse(String(s.doc.ends)) > Date.now());
+    expect(await kernel.get(old.id)).toBeNull();
+    expect(await kernel.get(recent.id)).not.toBeNull();
+    expect(await kernel.get(lapsed.id)).toBeNull();
+    expect(await kernel.get(lapsing.id)).not.toBeNull();
+    const on = (await kernel.children(folder.id, { limit: 1000 })).atoms.filter(s => s.type === "atom.user.session" && typeof s.doc.ended !== "string" && Date.parse(String(s.doc.ends)) > Date.now());
     expect(on.length).toBe(SESSIONS_AT_MOST);
     // A hundred ended are kept at most: the ones that ended longest ago go first.
-    const endedNow = kernel.children(folder.id, { limit: 1000 }).atoms.filter(x => typeof x.doc.ended === "string");
+    const endedNow = (await kernel.children(folder.id, { limit: 1000 })).atoms.filter(x => typeof x.doc.ended === "string");
     expect(endedNow.length).toBeLessThanOrEqual(SESSIONS_AT_MOST);
-    kernel.transaction(() => {
+    await kernel.transaction(async tx => {
       for (let i = 0; i < SESSIONS_AT_MOST + 20; i++) {
-        kernel.create({ parent_id: folder.id, doc: { name: `ended-${i}`, type: "atom.user.session", began: "2026-01-01T00:00:00.000Z", used: "2026-01-01T00:00:00.000Z", ends: "2099-01-01T00:00:00.000Z", how: "password", ended: new Date(Date.now() - (i + 1) * 60_000).toISOString() } });
+        await tx.create({ parent_id: folder.id, doc: { name: `ended-${i}`, type: "atom.user.session", began: "2026-01-01T00:00:00.000Z", used: "2026-01-01T00:00:00.000Z", ends: "2099-01-01T00:00:00.000Z", how: "password", ended: new Date(Date.now() - (i + 1) * 60_000).toISOString() } });
       }
     });
     from = "127.0.9.201";
     await signIn("other@atom.test");
-    const keptEnded = kernel.children(folder.id, { limit: 1000 }).atoms.filter(x => typeof x.doc.ended === "string");
+    const keptEnded = (await kernel.children(folder.id, { limit: 1000 })).atoms.filter(x => typeof x.doc.ended === "string");
     expect(keptEnded.length).toBeLessThanOrEqual(SESSIONS_AT_MOST);
-    expect(kernel.child(folder.id, `ended-${SESSIONS_AT_MOST + 19}`)).toBeNull();
-    expect(kernel.child(folder.id, "ended-0")).not.toBeNull();
+    expect(await kernel.child(folder.id, `ended-${SESSIONS_AT_MOST + 19}`)).toBeNull();
+    expect(await kernel.child(folder.id, "ended-0")).not.toBeNull();
     // Those used longest ago are the ones that ended.
-    expect(kernel.get(made[0]!) === null || typeof kernel.get(made[0]!)!.doc.ended === "string").toBe(true);
-    expect(typeof kernel.get(made.at(-1)!)!.doc.ended).toBe("undefined");
+    const firstMade = await kernel.get(made[0]!);
+    expect(firstMade === null || typeof firstMade.doc.ended === "string").toBe(true);
+    expect(typeof (await kernel.get(made.at(-1)!))!.doc.ended).toBe("undefined");
   });
 
   test("A44 A7 A15 A27 A34 A38 W4 W11 the settings of sign-in are seen as in effect, and changed with system.edit on them and proof, keeping a way of the one who changes them", async () => {
-    const settings = kernel.byUrn("settings/sign-in")!;
+    const settings = (await kernel.byUrn("settings/sign-in"))!;
     const before = settings.doc;
     const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
     try {
@@ -441,7 +442,7 @@ describe("server: what is yours", () => {
         session: { idle_days: 7, latest_days: 90 },
         tries: { free: 3, first_wait_seconds: 1, longest_wait_seconds: 900 },
       });
-      expect(kernel.byUrn("settings/sign-in")!.doc).toMatchObject({ name: "sign-in", type: "atom.settings", system: true, ways: { provider: true }, session: { idle_days: 7 } });
+      expect((await kernel.byUrn("settings/sign-in"))!.doc).toMatchObject({ name: "sign-in", type: "atom.settings", system: true, ways: { provider: true }, session: { idle_days: 7 } });
       // What cannot be is refused, and nothing is changed.
       for (const bad of [
         { ways: { password: false, passkey: false, provider: false } },
@@ -469,37 +470,37 @@ describe("server: what is yours", () => {
       const edges = await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { passkey: false, provider: false }, session: { idle_days: 1, latest_days: 3650 }, tries: { free: 0, first_wait_seconds: 1, longest_wait_seconds: 1 }, current: ADMIN_PASSWORD } });
       expect(edges.body).toEqual({ ways: { password: true, passkey: false, totp: true, provider: false }, session: { idle_days: 1, latest_days: 3650 }, tries: { free: 0, first_wait_seconds: 1, longest_wait_seconds: 1 } });
       // No try is free now: the tries are set back before the next proof is counted.
-      const edged = kernel.byUrn("settings/sign-in")!;
-      kernel.update(edged.id, { doc: { ...edged.doc, tries: { free: 5, first_wait_seconds: 1, longest_wait_seconds: 900 } } });
+      const edged = (await kernel.byUrn("settings/sign-in"))!;
+      await kernel.update(edged.id, { doc: { ...edged.doc, tries: { free: 5, first_wait_seconds: 1, longest_wait_seconds: 900 } } });
       expect((await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { passkey: true, provider: true }, session: { idle_days: 7, latest_days: 90 }, tries: { free: 100, first_wait_seconds: 3600, longest_wait_seconds: 86400 }, current: ADMIN_PASSWORD } })).body.tries).toEqual({ free: 100, first_wait_seconds: 3600, longest_wait_seconds: 86400 });
       // A44: a way is on only when it is said to be.
-      const now = kernel.byUrn("settings/sign-in")!;
-      kernel.update(now.id, { doc: { ...now.doc, ways: { ...(now.doc.ways as object), passkey: "yes" }, session: { idle_days: 1.5, latest_days: 90 } } });
+      const now = (await kernel.byUrn("settings/sign-in"))!;
+      await kernel.update(now.id, { doc: { ...now.doc, ways: { ...(now.doc.ways as object), passkey: "yes" }, session: { idle_days: 1.5, latest_days: 90 } } });
       const odd = (await ask("GET", "/api/v1/sign-in/settings", { session: admin })).body;
       expect([odd.ways.passkey, odd.session.idle_days]).toEqual([false, 14]);
-      kernel.update(now.id, { doc: now.doc });
+      await kernel.update(now.id, { doc: now.doc });
       // A38: the one who changes them keeps a way of its own: a switch on that it has no way for does not count.
       for (const ways of [{ password: false, passkey: false }, { password: false, passkey: true, provider: false }]) {
         expect([ways, (await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways, current: ADMIN_PASSWORD } })).body.error]).toEqual([ways, "input.invalid"]);
       }
       // With a link to a provider there is, providers alone are enough.
       const { keepLink } = await import("./store/providers");
-      const idp = kernel.create({ parent_id: kernel.byUrn("idps")!.id, doc: { name: "a-provider", type: "atom.idp", label: "A provider", issuer: "https://idp.example.org", client_id: "c", admits: "nobody" } });
-      const link = kernel.transaction(() => keepLink(kernel, ids.admin!, idp, "https://idp.example.org", "admin-subject", null));
+      const idp = await kernel.create({ parent_id: (await kernel.byUrn("idps"))!.id, doc: { name: "a-provider", type: "atom.idp", label: "A provider", issuer: "https://idp.example.org", client_id: "c", admits: "nobody" } });
+      const link = await kernel.transaction(tx => keepLink(tx, ids.admin!, idp, "https://idp.example.org", "admin-subject", null));
       try {
         expect((await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { password: false, passkey: false }, current: ADMIN_PASSWORD } })).body.ways).toEqual({ password: false, passkey: false, totp: true, provider: true });
         // A44: what is turned off is off at once.
         expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "user@atom.test", password: PASSWORD } })).body.error).toBe("sign_in.way_off");
         // A link to a provider that is no longer there is no way.
         expect((await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { password: true, passkey: true }, current: ADMIN_PASSWORD } })).status).toBe(200);
-        kernel.remove(idp.id);
+        await kernel.remove(idp.id);
         expect((await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { password: false, passkey: false }, current: ADMIN_PASSWORD } })).body.error).toBe("input.invalid");
       } finally {
-        kernel.remove(link.id);
-        if (kernel.get(idp.id) !== null) kernel.remove(idp.id);
+        await kernel.remove(link.id);
+        if ((await kernel.get(idp.id)) !== null) await kernel.remove(idp.id);
       }
     } finally {
-      kernel.update(settings.id, { doc: before });
+      await kernel.update(settings.id, { doc: before });
     }
   });
 });

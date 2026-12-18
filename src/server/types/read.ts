@@ -1,8 +1,9 @@
 // A type as the store keeps it (T1, T2, T10): an `atom.type` right under `types`, read and
 // asked whether it is well formed, alone; and the chain of what it extends.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Atom, Id, Json, JsonObject } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelReader } from "../../kernel/kernel";
 
 export const TYPE = "atom.type";
 /** T2: every type is an `atom`. */
@@ -60,11 +61,11 @@ export function partsOf(name: unknown): string[] | null {
  * a written type (only boolean, only on `string` or `list` without `ref`); `"lenient"` for
  * reading pre-existing types from the store (ignores invalid `search` from earlier formats).
  */
-export function readPaths(
+export async function readPaths(
   value: unknown,
-  kindOrType: (entry: { type: string; ref: boolean }) => boolean,
+  kindOrType: (entry: { type: string; ref: boolean }) => boolean | Promise<boolean>,
   searchMode: "none" | "strict" | "lenient" = "none",
-): PathRule[] | string {
+): Promise<PathRule[] | string> {
   if (value === undefined || value === null) return [];
   if (!Array.isArray(value)) return "paths: a list";
   if (value.length > PATHS_AT_MOST) return `paths: at most ${PATHS_AT_MOST}`;
@@ -76,7 +77,7 @@ export function readPaths(
     if (typeof entry.type !== "string" || entry.type === "") return `paths: ${entry.name}: a type`;
     for (const flag of ["ref", "optional", "deferred"]) if (entry[flag] !== undefined && typeof entry[flag] !== "boolean") return `paths: ${entry.name}: ${flag} true or false`;
     const rule: PathRule = { name: String(entry.name), parts, type: entry.type, ref: entry.ref === true, optional: entry.optional === true };
-    if (!kindOrType(rule)) return `paths: ${entry.name}: ${rule.ref ? "a type there is" : "a kind"}`;
+    if (!(await kindOrType(rule))) return `paths: ${entry.name}: ${rule.ref ? "a type there is" : "a kind"}`;
     if (entry.search !== undefined) {
       if (searchMode === "none") return `paths: ${entry.name}: search is only for types`;
       if (searchMode === "strict") {
@@ -141,9 +142,9 @@ export function sizeOf(value: Json | undefined): number {
  * it uses found once among the types (not whether those are well formed in turn). Null when
  * it is not one.
  */
-export function readType(kernel: Kernel, types: Atom, atom: Atom): TypeDef | null {
+export async function readType(kernel: KernelReader, types: Atom, atom: Atom): Promise<TypeDef | null> {
   if (atom.type !== TYPE || atom.parent_id !== types.id) return null;
-  const read = shapeOf(atom.doc, atom.config, name => typeThere(kernel, types, name), false);
+  const read = await shapeOf(atom.doc, atom.config, name => typeThere(kernel, types, name), false);
   return typeof read === "string" ? null : { name: atom.name, atom, ...read };
 }
 
@@ -158,44 +159,44 @@ interface Memo {
   chains: Map<Id, TypeDef[]>;
   all: Atom[] | null;
 }
-const memos = new WeakMap<Kernel, Memo>();
+const memos = new AsyncLocalStorage<{ kernel: KernelReader; memo: Memo }>();
+
+function memoFor(kernel: KernelReader): Memo | undefined {
+  const entry = memos.getStore();
+  return entry?.kernel === kernel ? entry.memo : undefined;
+}
 
 /** Asks `work` with what is read of the types remembered for its length. */
-export function remembering<T>(kernel: Kernel, work: () => T): T {
-  if (memos.has(kernel)) return work();
-  memos.set(kernel, { named: new Map(), there: new Map(), chains: new Map(), all: null });
-  try {
-    return work();
-  } finally {
-    memos.delete(kernel);
-  }
+export async function remembering<T>(kernel: KernelReader, work: () => T | Promise<T>): Promise<T> {
+  if (memoFor(kernel) !== undefined) return await work();
+  return await memos.run({ kernel, memo: { named: new Map(), there: new Map(), chains: new Map(), all: null } }, work);
 }
 
 /** T10: whether a type of this name is under `types`, found once for a request. */
-export function typeIsThere(kernel: Kernel, name: string): boolean {
-  const types = kernel.byUrn("types");
-  return types !== null && typeThere(kernel, types, name);
+export async function typeIsThere(kernel: KernelReader, name: string): Promise<boolean> {
+  const types = await kernel.byUrn("types");
+  return types !== null && (await typeThere(kernel, types, name));
 }
 
-function typeThere(kernel: Kernel, types: Atom, name: string): boolean {
-  const memo = memos.get(kernel);
+async function typeThere(kernel: KernelReader, types: Atom, name: string): Promise<boolean> {
+  const memo = memoFor(kernel);
   const known = memo?.there.get(name);
   if (known !== undefined) return known;
-  const there = kernel.child(types.id, name)?.type === TYPE;
+  const there = (await kernel.child(types.id, name))?.type === TYPE;
   memo?.there.set(name, there);
   return there;
 }
 
 /** T2, T7, T10: every type under `types`, read to the end of its pages (at most a thousand, T10). */
-export function allTypes(kernel: Kernel): Atom[] {
-  const memo = memos.get(kernel);
+export async function allTypes(kernel: KernelReader): Promise<Atom[]> {
+  const memo = memoFor(kernel);
   if (memo?.all) return memo.all;
-  const types = kernel.byUrn("types");
+  const types = await kernel.byUrn("types");
   const all: Atom[] = [];
   let after: string | undefined;
   if (types !== null) {
     do {
-      const page = kernel.children(types.id, { limit: TYPES_AT_MOST, after });
+      const page = await kernel.children(types.id, { limit: TYPES_AT_MOST, after });
       all.push(...page.atoms.filter(atom => atom.type === TYPE));
       after = page.next ?? undefined;
     } while (after !== undefined && all.length < TYPES_AT_MOST * 2);
@@ -205,31 +206,32 @@ export function allTypes(kernel: Kernel): Atom[] {
 }
 
 /** T10: what a type atom's doc and config say, or what is wrong with them; `exists` says whether a type is there. */
-export function shapeOf(
+export async function shapeOf(
   doc: JsonObject,
   config: JsonObject | null,
-  exists: (name: string) => boolean,
+  exists: (name: string) => boolean | Promise<boolean>,
   strictSearch = true,
-): Omit<TypeDef, "name" | "atom"> | string {
+): Promise<Omit<TypeDef, "name" | "atom"> | string> {
   if (sizeOf(doc) > TYPE_BYTES_AT_MOST || sizeOf(config) > TYPE_BYTES_AT_MOST) return `a type's doc and config are each at most ${TYPE_BYTES_AT_MOST} bytes`;
-  const paths = readPaths(doc.paths, rule => (rule.ref ? exists(rule.type) : (KINDS as readonly string[]).includes(rule.type)), strictSearch ? "strict" : "lenient");
+  const paths = await readPaths(doc.paths, rule => (rule.ref ? exists(rule.type) : (KINDS as readonly string[]).includes(rule.type)), strictSearch ? "strict" : "lenient");
   if (typeof paths === "string") return paths;
   const extended = doc.extends === undefined || doc.extends === null ? null : doc.extends;
-  if (extended !== null && (typeof extended !== "string" || !exists(extended))) return "extends: a type there is";
+  if (extended !== null && (typeof extended !== "string" || !(await exists(extended)))) return "extends: a type there is";
   const validations = readValidations(config?.validations, true);
   if (typeof validations === "string") return validations;
-  const missing = validations.named.find(name => !exists(name));
-  if (missing !== undefined) return `validations: ${missing} is no type`;
+  for (const name of validations.named) {
+    if (!(await exists(name))) return `validations: ${name} is no type`;
+  }
   return { paths, extends: extended as string | null, placing: validations.placing, count: validations.count };
 }
 
 /** T1: the type named, if there is one: right under `types`, well formed. */
-export function typeNamed(kernel: Kernel, name: string): TypeDef | null {
-  const memo = memos.get(kernel);
+export async function typeNamed(kernel: KernelReader, name: string): Promise<TypeDef | null> {
+  const memo = memoFor(kernel);
   if (memo?.named.has(name)) return memo.named.get(name)!;
-  const types = kernel.byUrn("types");
-  const atom = types === null ? null : kernel.child(types.id, name);
-  const def = atom === null ? null : readType(kernel, types!, atom);
+  const types = await kernel.byUrn("types");
+  const atom = types === null ? null : await kernel.child(types.id, name);
+  const def = atom === null ? null : await readType(kernel, types!, atom);
   memo?.named.set(name, def);
   return def;
 }
@@ -238,14 +240,14 @@ export function typeNamed(kernel: Kernel, name: string): TypeDef | null {
  * T2: a type and what it extends, in order, ending where a type is not there, not well formed,
  * comes again, or past eight `extends`: what a type that is no type would add is not asked.
  */
-export function chainOf(kernel: Kernel, first: TypeDef): TypeDef[] {
-  const memo = memos.get(kernel);
+export async function chainOf(kernel: KernelReader, first: TypeDef): Promise<TypeDef[]> {
+  const memo = memoFor(kernel);
   const known = memo?.chains.get(first.atom.id);
   if (known) return known;
   const chain = [first];
   const seen = new Set<Id>([first.atom.id]);
   for (let at = first; at.extends !== null && chain.length <= CHAIN_AT_MOST; ) {
-    const next = typeNamed(kernel, at.extends);
+    const next = await typeNamed(kernel, at.extends);
     if (next === null || seen.has(next.atom.id)) break;
     chain.push(next);
     seen.add(next.atom.id);
@@ -256,8 +258,8 @@ export function chainOf(kernel: Kernel, first: TypeDef): TypeDef[] {
 }
 
 /** T2, T5, T6: whether a type is, or extends, the one wanted; every type is an `atom`. */
-export function isA(kernel: Kernel, type: string, wanted: string): boolean {
+export async function isA(kernel: KernelReader, type: string, wanted: string): Promise<boolean> {
   if (wanted === BASE || type === wanted) return true;
-  const def = typeNamed(kernel, type);
-  return def !== null && chainOf(kernel, def).some(link => link.name === wanted);
+  const def = await typeNamed(kernel, type);
+  return def !== null && (await chainOf(kernel, def)).some(link => link.name === wanted);
 }

@@ -6,7 +6,7 @@ import type { Server } from "bun";
 import { randomBytes } from "node:crypto";
 import { AtomError, PAGE, type Change, type ErrorCode, type Id } from "../../../contract/model";
 import { versionInfo } from "../../cli/version";
-import type { Kernel } from "../../kernel/kernel";
+import type { Kernel, KernelReader } from "../../kernel/kernel";
 import { MCP_PROTOCOL_VERSION } from "../../shared/mcp";
 import type { Asker, Scope } from "../asker";
 import { ATOM_BODY_LIMIT, OTHER_BODY_LIMIT } from "../changes";
@@ -122,9 +122,9 @@ export interface McpHub extends McpEndpoint {
   /** Number of currently active timers held by MCP (for DI14 zero-timers-at-idle tests). */
   readonly timerCount: number;
   /** Runs one follower/liveness tick immediately (for tests). */
-  tickNow(): void;
+  tickNow(): Promise<void>;
   /** Reaps expired and dead-token sessions immediately (for tests). */
-  reap(): void;
+  reap(): Promise<void>;
 }
 
 interface SseState {
@@ -146,6 +146,7 @@ interface McpSession {
   sse: SseState | null;
   pendingUris: Set<Id>;
   flushTimer: ReturnType<typeof setTimeout> | null;
+  flushing: boolean;
   closed: boolean;
 }
 
@@ -308,18 +309,22 @@ export function openMcp(options: McpOptions): McpHub {
   let stopped = false;
   let failing: string | null = null;
   let readCount = 0;
+  let ticking: Promise<void> | null = null;
+  let tickQueued = false;
+  let reaping: Promise<void> | null = null;
+  let reapQueued = false;
 
   let authFolderIds: { tokens: Id | null; users: Id | null } | null = null;
 
-  function refreshAuthFolderIds(): void {
+  async function refreshAuthFolderIds(tx: KernelReader): Promise<void> {
     authFolderIds = {
-      tokens: kernel.placeByUrn("tokens")?.id ?? null,
-      users: kernel.placeByUrn("users")?.id ?? null,
+      tokens: (await tx.placeByUrn("tokens"))?.id ?? null,
+      users: (await tx.placeByUrn("users"))?.id ?? null,
     };
   }
 
-  function signInHiddenSet(): ReadonlySet<Id> {
-    const id = kernel.placeByUrn(SIGN_IN_SETTINGS_URN)?.id ?? null;
+  async function signInHiddenSet(tx: KernelReader): Promise<ReadonlySet<Id>> {
+    const id = (await tx.placeByUrn(SIGN_IN_SETTINGS_URN))?.id ?? null;
     return id === null ? new Set() : new Set([id]);
   }
 
@@ -348,7 +353,9 @@ export function openMcp(options: McpOptions): McpHub {
       return;
     }
     if (lookTimer === null) {
-      lookTimer = setInterval(() => tick(), lookMs);
+      lookTimer = setInterval(() => {
+        void tick();
+      }, lookMs);
       lookTimer.unref();
     }
     if (keepaliveTimer === null) {
@@ -434,35 +441,58 @@ export function openMcp(options: McpOptions): McpHub {
     }
   }
 
-  function flushSession(session: McpSession): void {
+  const inFlightFlushes = new Set<Promise<void>>();
+  function flushSession(session: McpSession): Promise<void> {
+    const p = runFlushSession(session);
+    inFlightFlushes.add(p);
+    p.finally(() => inFlightFlushes.delete(p));
+    return p;
+  }
+
+  async function runFlushSession(session: McpSession): Promise<void> {
     session.flushTimer = null;
-    if (session.closed || session.sse === null || session.pendingUris.size === 0) return;
-    // MC4: re-verify token liveness read-only before every emitted notification.
-    let live = false;
+    if (stopped || session.closed || session.sse === null || session.flushing || session.pendingUris.size === 0) return;
+    session.flushing = true;
     try {
-      live = kernel.reading(() => tokenStandsById(kernel, session.tokenId, now()));
-    } catch (error) {
-      handleStoreError(error);
-      if (!stopped && !session.closed && session.sse !== null && error instanceof AtomError && error.code === "store.busy" && session.flushTimer === null) {
-        session.flushTimer = setTimeout(() => flushSession(session), batchMs);
+      // MC4: re-verify token liveness read-only before every emitted notification.
+      let live = false;
+      try {
+        live = await kernel.reading(tx => tokenStandsById(tx, session.tokenId, now()));
+      } catch (error) {
+        handleStoreError(error);
+        if (!stopped && !session.closed && session.sse !== null && error instanceof AtomError && error.code === "store.busy" && session.flushTimer === null) {
+          session.flushTimer = setTimeout(() => {
+            void flushSession(session);
+          }, batchMs);
+          session.flushTimer.unref();
+        }
+        return;
+      }
+      if (stopped || session.closed || session.sse === null) return;
+      if (!live) {
+        destroySession(session);
+        return;
+      }
+      if (session.pendingUris.size === 0) return;
+      const ids = [...session.pendingUris];
+      session.pendingUris.clear();
+      for (const id of ids) {
+        const payload = mcpJsonStringify({
+          jsonrpc: "2.0",
+          method: "notifications/resources/updated",
+          params: { uri: `atom://${id}` },
+        });
+        const frame = encoder.encode(`event: message\ndata: ${payload}\n\n`);
+        if (!enqueueSseChunk(session, frame)) break;
+      }
+    } finally {
+      session.flushing = false;
+      if (!stopped && !session.closed && session.sse !== null && session.pendingUris.size > 0 && session.flushTimer === null) {
+        session.flushTimer = setTimeout(() => {
+          void flushSession(session);
+        }, batchMs);
         session.flushTimer.unref();
       }
-      return;
-    }
-    if (!live) {
-      destroySession(session);
-      return;
-    }
-    const ids = [...session.pendingUris];
-    session.pendingUris.clear();
-    for (const id of ids) {
-      const payload = mcpJsonStringify({
-        jsonrpc: "2.0",
-        method: "notifications/resources/updated",
-        params: { uri: `atom://${id}` },
-      });
-      const frame = encoder.encode(`event: message\ndata: ${payload}\n\n`);
-      if (!enqueueSseChunk(session, frame)) break;
     }
   }
 
@@ -474,7 +504,9 @@ export function openMcp(options: McpOptions): McpHub {
       added = true;
     }
     if (added && session.flushTimer === null) {
-      session.flushTimer = setTimeout(() => flushSession(session), batchMs);
+      session.flushTimer = setTimeout(() => {
+        void flushSession(session);
+      }, batchMs);
       session.flushTimer.unref();
     }
   }
@@ -494,8 +526,8 @@ export function openMcp(options: McpOptions): McpHub {
   }
 
   /** Reaps idle expired non-SSE sessions and dead-token sessions (`!tokenStandsById`). */
-  function reap(checkTokens = true): void {
-    if (sessions.size === 0) return;
+  async function runReap(checkTokens = true): Promise<void> {
+    if (stopped || sessions.size === 0) return;
     const t = now();
     const toDestroy: McpSession[] = [];
     for (const s of sessions.values()) {
@@ -509,20 +541,41 @@ export function openMcp(options: McpOptions): McpHub {
 
     const dead: McpSession[] = [];
     try {
-      kernel.reading(() => {
+      await kernel.reading(async tx => {
         for (const s of sessions.values()) {
-          if (!tokenStandsById(kernel, s.tokenId, t)) dead.push(s);
+          if (!(await tokenStandsById(tx, s.tokenId, t))) dead.push(s);
         }
       });
     } catch (error) {
       handleStoreError(error);
       return;
     }
+    if (stopped) return;
     for (const s of dead) destroySession(s);
   }
 
+  function reap(checkTokens = true): Promise<void> {
+    if (stopped || sessions.size === 0) return Promise.resolve();
+    if (reaping !== null) {
+      reapQueued = true;
+      return reaping;
+    }
+    const run = (async () => {
+      let check = checkTokens;
+      do {
+        reapQueued = false;
+        await runReap(check);
+        check = true;
+      } while (reapQueued && !stopped && sessions.size > 0);
+    })().finally(() => {
+      reaping = null;
+    });
+    reaping = run;
+    return run;
+  }
+
   /** MC4, MC7, DI14: 1-second tick for SSE token liveness, stall detection, and LV change-record following. */
-  function tick(): void {
+  async function runTick(): Promise<void> {
     if (stopped || sseSessions.size === 0) return;
     const t = now();
     const stalled: McpSession[] = [];
@@ -551,11 +604,11 @@ export function openMcp(options: McpOptions): McpHub {
     };
 
     try {
-      kernel.reading(() => {
-        if (authFolderIds === null) refreshAuthFolderIds();
+      await kernel.reading(async tx => {
+        if (authFolderIds === null) await refreshAuthFolderIds(tx);
         // MC4: re-verify token liveness read-only for every open SSE stream (even on a quiet store).
         for (const s of sseSessions) {
-          if (!tokenStandsById(kernel, s.tokenId, t)) dead.push(s);
+          if (!(await tokenStandsById(tx, s.tokenId, t))) dead.push(s);
         }
         const liveSubscribed = [...sseSessions].filter(s => !dead.includes(s) && s.watcher.atoms.size > 0);
         // DI14: zero `kernel.changes` reads when no open SSE stream holds any subscription.
@@ -564,7 +617,7 @@ export function openMcp(options: McpOptions): McpHub {
         readCount++;
         const pos = position;
         if (pos === null) {
-          const head = kernel.changes(0, 1);
+          const head = await tx.changes(0, 1);
           position = head.last;
           return;
         }
@@ -574,7 +627,7 @@ export function openMcp(options: McpOptions): McpHub {
         let last = pos;
         let missed = false;
         while (collected.length < FOLLOWED_AT_MOST) {
-          const page = kernel.changes(cursor, Math.min(CHANGES_PAGE, FOLLOWED_AT_MOST - collected.length));
+          const page = await tx.changes(cursor, Math.min(CHANGES_PAGE, FOLLOWED_AT_MOST - collected.length));
           last = page.last;
           if (page.missed) {
             missed = true;
@@ -586,8 +639,8 @@ export function openMcp(options: McpOptions): McpHub {
           if (cursor >= last) break;
         }
 
-        const folders = foldersOf(kernel);
-        const hidden = signInHiddenSet();
+        const folders = await foldersOf(tx);
+        const hidden = await signInHiddenSet(tx);
 
         if (missed) {
           position = last;
@@ -595,7 +648,7 @@ export function openMcp(options: McpOptions): McpHub {
           for (const s of liveSubscribed) {
             s.watcher.hidden = hidden;
             for (const id of s.watcher.paths.keys()) addNotice(s, id);
-            recordWatched(kernel, s.watcher, folders);
+            await recordWatched(tx, s.watcher, folders);
             s.watcher.since = last;
           }
           return;
@@ -616,7 +669,7 @@ export function openMcp(options: McpOptions): McpHub {
         }
 
         const global = newGlobalBudget();
-        const matched = matchChanges(kernel, collected, watcherList, folders, global);
+        const matched = await matchChanges(tx, collected, watcherList, folders, global);
         const endNum = collected.at(-1)!.number;
 
         for (const [w, dirty] of matched) {
@@ -624,7 +677,7 @@ export function openMcp(options: McpOptions): McpHub {
           if (dirty.reset) {
             // MC7: notify ONLY pre-reset proven-readable URIs, then immediately refresh `w.paths` inside this reading.
             for (const id of prevPaths.get(s) ?? []) addNotice(s, id);
-            recordWatched(kernel, s.watcher, folders);
+            await recordWatched(tx, s.watcher, folders);
             s.watcher.since = endNum;
           } else {
             for (const id of dirty.atoms) addNotice(s, id);
@@ -637,10 +690,29 @@ export function openMcp(options: McpOptions): McpHub {
       return;
     }
 
+    if (stopped) return;
     for (const s of dead) destroySession(s);
     for (const [s, ids] of notices) {
       if (!s.closed && s.sse !== null) queueNotifications(s, ids);
     }
+  }
+
+  function tick(): Promise<void> {
+    if (stopped || sseSessions.size === 0) return Promise.resolve();
+    if (ticking !== null) {
+      tickQueued = true;
+      return ticking;
+    }
+    const run = (async () => {
+      do {
+        tickQueued = false;
+        await runTick();
+      } while (tickQueued && !stopped && sseSessions.size > 0);
+    })().finally(() => {
+      ticking = null;
+    });
+    ticking = run;
+    return run;
   }
 
   const pathTouches = (path: string, folderId: Id | null): boolean =>
@@ -656,13 +728,13 @@ export function openMcp(options: McpOptions): McpHub {
           break;
         }
       }
-      if (mayHaveRevoked) reap(true);
+      if (mayHaveRevoked) void reap(true);
     }
     if (sseSessions.size === 0 || !hasSubscribedSse()) return;
     if (nudgeTimer === null) {
       nudgeTimer = setTimeout(() => {
         nudgeTimer = null;
-        tick();
+        void tick();
       }, batchMs);
       nudgeTimer.unref();
     }
@@ -681,8 +753,8 @@ export function openMcp(options: McpOptions): McpHub {
     return session;
   }
 
-  function createSession(auth: McpAuth): McpSession {
-    reap(true);
+  async function createSession(auth: McpAuth): Promise<McpSession> {
+    await reap(true);
     const t = now();
 
     const userSessions = () => [...sessions.values()].filter(s => s.user === auth.asker.user);
@@ -731,13 +803,14 @@ export function openMcp(options: McpOptions): McpHub {
       sse: null,
       pendingUris: new Set(),
       flushTimer: null,
+      flushing: false,
       closed: false,
     };
     sessions.set(id, session);
     return session;
   }
 
-  function handleInitialize(auth: McpAuth, params: unknown): { session: McpSession; result: Record<string, unknown> } {
+  async function handleInitialize(auth: McpAuth, params: unknown): Promise<{ session: McpSession; result: Record<string, unknown> }> {
     if (!isPlainObject(params)) {
       throw new JsonRpcError(-32602, "initialize params must be an object");
     }
@@ -751,7 +824,7 @@ export function openMcp(options: McpOptions): McpHub {
       throw new JsonRpcError(-32602, "clientInfo must be an object");
     }
 
-    const session = createSession(auth);
+    const session = await createSession(auth);
     return {
       session,
       result: {
@@ -766,7 +839,7 @@ export function openMcp(options: McpOptions): McpHub {
     };
   }
 
-  function handleResourcesList(session: McpSession, params: unknown): Record<string, unknown> {
+  async function handleResourcesList(session: McpSession, params: unknown): Promise<Record<string, unknown>> {
     if (params !== undefined && !isPlainObject(params)) {
       throw new JsonRpcError(-32602, "params must be an object");
     }
@@ -777,10 +850,10 @@ export function openMcp(options: McpOptions): McpHub {
 
     let listed: { atoms: Array<{ id: Id; name: string; type: string }>; next: string | null };
     try {
-      listed = kernel.reading(() =>
-        shapeListedPage(
-          kernel.childrenAs(session.asker.user, "atom.list", null, { limit: PAGE, ...(cursor !== undefined ? { after: cursor } : {}) }, "atom.get"),
-          kernel,
+      listed = await kernel.reading(async tx =>
+        await shapeListedPage(
+          await tx.childrenAs(session.asker.user, "atom.list", null, { limit: PAGE, ...(cursor !== undefined ? { after: cursor } : {}) }, "atom.get"),
+          tx,
           session.asker,
           null,
         ),
@@ -802,13 +875,13 @@ export function openMcp(options: McpOptions): McpHub {
     return listed.next !== null ? { resources, nextCursor: listed.next } : { resources };
   }
 
-  function handleResourcesRead(session: McpSession, params: unknown): Record<string, unknown> {
+  async function handleResourcesRead(session: McpSession, params: unknown): Promise<Record<string, unknown>> {
     if (!isPlainObject(params)) {
       throw new JsonRpcError(-32602, "params must be an object");
     }
     const id = parseResourceUri(params.uri);
     const uri = `atom://${id}`;
-    const atom = kernel.reading(() => readableForMcp(kernel, session.asker, id));
+    const atom = await kernel.reading(tx => readableForMcp(tx, session.asker, id));
     if (atom === null) {
       // MC6, W3: JSON-RPC -32002 alike for missing, secret, hidden, or unreadable atoms.
       throw new JsonRpcError(-32002, "Resource not found", { uri });
@@ -829,7 +902,7 @@ export function openMcp(options: McpOptions): McpHub {
     };
   }
 
-  function handleResourcesSubscribe(session: McpSession, params: unknown): Record<string, unknown> {
+  async function handleResourcesSubscribe(session: McpSession, params: unknown): Promise<Record<string, unknown>> {
     if (!isPlainObject(params)) {
       throw new JsonRpcError(-32602, "params must be an object");
     }
@@ -839,19 +912,19 @@ export function openMcp(options: McpOptions): McpHub {
     }
     // MC7: flush any pending changes for already-subscribed URIs before adding `id` and advancing `since`.
     if (session.sse !== null && session.watcher.atoms.size > 0) {
-      tick();
+      await tick();
       if (session.closed) {
         throw new McpHttpError("mcp.session_unknown", 404);
       }
     }
     session.watcher.atoms.add(id);
 
-    kernel.reading(() => {
-      if (authFolderIds === null) refreshAuthFolderIds();
-      const head = kernel.changes(0, 1);
-      const folders = foldersOf(kernel);
-      session.watcher.hidden = signInHiddenSet();
-      recordWatched(kernel, session.watcher, folders);
+    await kernel.reading(async tx => {
+      if (authFolderIds === null) await refreshAuthFolderIds(tx);
+      const head = await tx.changes(0, 1);
+      const folders = await foldersOf(tx);
+      session.watcher.hidden = await signInHiddenSet(tx);
+      await recordWatched(tx, session.watcher, folders);
       session.watcher.since = head.last;
       if (position === null && session.sse !== null) {
         position = head.last;
@@ -873,7 +946,7 @@ export function openMcp(options: McpOptions): McpHub {
     return {};
   }
 
-  function handleGetSse(req: Request, auth: McpAuth, server: Server<unknown> | undefined): Response {
+  async function handleGetSse(req: Request, auth: McpAuth, server: Server<unknown> | undefined): Promise<Response> {
     if (!acceptsEventStream(req)) {
       return httpErrorResponse("input.invalid", 400);
     }
@@ -889,9 +962,15 @@ export function openMcp(options: McpOptions): McpHub {
       return httpErrorResponse("mcp.too_many", 429, { "Retry-After": String(RETRY_AFTER_SECONDS) }, { wait: RETRY_AFTER_SECONDS });
     }
 
-    reap(true);
+    await reap(true);
+    if (stopped) {
+      return httpErrorResponse("store.closed", 503);
+    }
     if (session.closed) {
       return httpErrorResponse("mcp.session_unknown", 404);
+    }
+    if (session.sse !== null) {
+      return httpErrorResponse("mcp.too_many", 429, { "Retry-After": String(RETRY_AFTER_SECONDS) }, { wait: RETRY_AFTER_SECONDS });
     }
 
     let userSseCount = 0;
@@ -908,17 +987,26 @@ export function openMcp(options: McpOptions): McpHub {
     // Ensure authFolderIds is populated for immediate onCommit revocation even on 0-subscription SSE streams,
     // and unconditionally refresh `w.paths` when the session already holds subscriptions (preventing stale paths).
     if (authFolderIds === null || session.watcher.atoms.size > 0) {
-      kernel.reading(() => {
-        if (authFolderIds === null) refreshAuthFolderIds();
+      await kernel.reading(async tx => {
+        if (authFolderIds === null) await refreshAuthFolderIds(tx);
         if (session.watcher.atoms.size > 0) {
-          const head = kernel.changes(0, 1);
+          const head = await tx.changes(0, 1);
           if (position === null) position = head.last;
-          const folders = foldersOf(kernel);
-          session.watcher.hidden = signInHiddenSet();
-          recordWatched(kernel, session.watcher, folders);
+          const folders = await foldersOf(tx);
+          session.watcher.hidden = await signInHiddenSet(tx);
+          await recordWatched(tx, session.watcher, folders);
           session.watcher.since = head.last;
         }
       });
+    }
+    if (stopped) {
+      return httpErrorResponse("store.closed", 503);
+    }
+    if (session.closed) {
+      return httpErrorResponse("mcp.session_unknown", 404);
+    }
+    if (session.sse !== null) {
+      return httpErrorResponse("mcp.too_many", 429, { "Retry-After": String(RETRY_AFTER_SECONDS) }, { wait: RETRY_AFTER_SECONDS });
     }
 
     let sseRef: SseState | null = null;
@@ -1009,7 +1097,7 @@ export function openMcp(options: McpOptions): McpHub {
     if (session !== null && session.closed) {
       return httpErrorResponse("mcp.session_unknown", 404);
     }
-    if (!kernel.reading(() => tokenStandsById(kernel, auth.tokenId, now()))) {
+    if (!(await kernel.reading(tx => tokenStandsById(tx, auth.tokenId, now())))) {
       if (session !== null) destroySession(session);
       return httpErrorResponse("token.ended", 401, { "WWW-Authenticate": WWW_AUTHENTICATE });
     }
@@ -1046,7 +1134,7 @@ export function openMcp(options: McpOptions): McpHub {
         return jsonRpcError(null, -32600, "Invalid Request");
       }
       try {
-        const { session: created, result } = handleInitialize(auth, parsed.params);
+        const { session: created, result } = await handleInitialize(auth, parsed.params);
         return jsonRpcResult(rpcId, result, { "Mcp-Session-Id": created.id });
       } catch (error) {
         if (error instanceof JsonRpcError) return jsonRpcError(rpcId, error.code, error.message, error.data);
@@ -1113,11 +1201,11 @@ export function openMcp(options: McpOptions): McpHub {
           return jsonRpcResult(rpcId, { resourceTemplates: RESOURCE_TEMPLATES });
         }
         case "resources/list":
-          return jsonRpcResult(rpcId, handleResourcesList(session, parsed.params));
+          return jsonRpcResult(rpcId, await handleResourcesList(session, parsed.params));
         case "resources/read":
-          return jsonRpcResult(rpcId, handleResourcesRead(session, parsed.params));
+          return jsonRpcResult(rpcId, await handleResourcesRead(session, parsed.params));
         case "resources/subscribe":
-          return jsonRpcResult(rpcId, handleResourcesSubscribe(session, parsed.params));
+          return jsonRpcResult(rpcId, await handleResourcesSubscribe(session, parsed.params));
         case "resources/unsubscribe":
           return jsonRpcResult(rpcId, handleResourcesUnsubscribe(session, parsed.params));
         default:
@@ -1141,7 +1229,7 @@ export function openMcp(options: McpOptions): McpHub {
 
     try {
       // MC4 step 5: dedicated personal-bearer-token-only auth (`GET /mcp` SSE uses read-only `quiet = true`).
-      const auth = authenticateMcp(kernel, req, req.method === "GET");
+      const auth = await authenticateMcp(kernel, req, req.method === "GET");
 
       // MC4 step 6: `MCP-Protocol-Version` header validation on every HTTP request to `/mcp`.
       const protoHeader = req.headers.get("mcp-protocol-version");
@@ -1153,7 +1241,7 @@ export function openMcp(options: McpOptions): McpHub {
       rate.take(auth.asker.user);
 
       // MC4 step 8–9: method-specific validation, session verification, and dispatch.
-      if (req.method === "GET") return handleGetSse(req, auth, server);
+      if (req.method === "GET") return await handleGetSse(req, auth, server);
       if (req.method === "DELETE") return handleDelete(req, auth);
       return await handlePost(req, auth, server);
     } catch (error) {
@@ -1173,14 +1261,16 @@ export function openMcp(options: McpOptions): McpHub {
     }
   }
 
-  function stop(): void {
-    if (stopped) return;
-    stopped = true;
-    unsubscribeCommit();
-    for (const session of [...sessions.values()]) {
-      destroySession(session);
+  async function stop(): Promise<void> {
+    if (!stopped) {
+      stopped = true;
+      unsubscribeCommit();
+      for (const session of [...sessions.values()]) {
+        destroySession(session);
+      }
+      syncTimers();
     }
-    syncTimers();
+    await Promise.allSettled([ticking, reaping, ...inFlightFlushes].filter((p): p is Promise<void> => p !== null));
   }
 
   return {

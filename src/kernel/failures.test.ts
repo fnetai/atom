@@ -50,7 +50,7 @@ describe("kernel: failures", () => {
     expect(id.code).toBe("store.failed");
   });
 
-  test("a failure that has a name keeps it, and what is not of the store is not renamed", () => {
+  test("a failure that has a name keeps it, and what is not of the store is not renamed", async () => {
     const already = new AtomError("atom.cycle", "x under x");
     expect(nameOf(already)).toBe(already);
     const bug = new TypeError("a mistake in the code");
@@ -58,7 +58,7 @@ describe("kernel: failures", () => {
 
     // What a caller throws from its own work inside a transaction is the caller's: it
     // leaves as it came, also when it looks like an error of the system.
-    const kernel = Kernel.open();
+    const kernel = await Kernel.open();
     for (const mine of [
       Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED", syscall: "connect" }),
       Object.assign(new Error("no such file"), { code: "ENOENT", syscall: "open", path: "/somewhere/else" }),
@@ -89,8 +89,8 @@ describe("kernel: failures", () => {
     ]) {
       let caught: unknown;
       try {
-        kernel.transaction(() => {
-          kernel.create({ parent_id: null, doc: { name: "undone", type: "atom" } });
+        await kernel.transaction(async tx => {
+          await tx.create({ parent_id: null, doc: { name: "undone", type: "atom" } });
           throw mine;
         });
       } catch (error) {
@@ -104,19 +104,19 @@ describe("kernel: failures", () => {
       expect(nameOf(other)).toBe(other);
     }
     // while what an operation of the kernel fails with, inside the same work, has its name
-    expect(() => kernel.transaction(() => kernel.update("nothing-here", { config: null }))).toThrow("atom.not_found");
-    expect(kernel.child(null, "undone")).toBeNull();
-    kernel.close();
+    await expect(kernel.transaction(async tx => tx.update("nothing-here", { config: null }))).rejects.toThrow("atom.not_found");
+    expect(await kernel.child(null, "undone")).toBeNull();
+    await kernel.close();
   });
 
-  test("a file that is not a store, and a folder that is not there, are store.failed", () => {
+  test("a file that is not a store, and a folder that is not there, are store.failed", async () => {
     const folder = mkdtempSync(join(tmpdir(), "atom-failures-"));
     const text = join(folder, "not-a-store.sqlite");
     writeFileSync(text, "this is a text file, not a store\n".repeat(200));
     for (const file of [text, join(folder, "no", "such", "folder", "atom.sqlite")]) {
       let caught: unknown;
       try {
-        Kernel.open(file);
+        await Kernel.open(file);
       } catch (error) {
         caught = error;
       }

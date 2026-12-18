@@ -1,7 +1,7 @@
 // G12: what is answered of a scope, an entry and a version.
 
 import type { Atom, JsonObject } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelReader } from "../../kernel/kernel";
 import { within, type Asker } from "../asker";
 import { readable } from "../atoms";
 import { RUN } from "../gateway/places";
@@ -19,8 +19,8 @@ export const SET_BY_ATOM = ["name", "type", "files"] as const;
 export const RESERVED = [...SET_BY_ATOM, "yanked", "withdrawn", "runs", "system"] as const;
 
 /** Of a scope that the one who asks may not get, its name and nothing else. */
-export function shownScope(kernel: Kernel, asker: Asker, scope: Atom): JsonObject {
-  return readable(kernel, asker, scope) !== null ? { id: scope.id, name: scope.name } : { name: scope.name };
+export async function shownScope(kernel: KernelReader, asker: Asker, scope: Atom): Promise<JsonObject> {
+  return (await readable(kernel, asker, scope)) !== null ? { id: scope.id, name: scope.name } : { name: scope.name };
 }
 
 export function shownEntry(entry: Atom): JsonObject {
@@ -34,16 +34,20 @@ export function publishedDoc(version: Atom): JsonObject {
 }
 
 /** AS3, A33, SH18: whether the caller passes F2's authorization check to see private `runs.roles` / `runs.direct`. */
-export function canSeeRunRoles(kernel: Kernel, asker: Asker, version: Atom): boolean {
-  return asker.how !== "guest" && isAdministrator(kernel, asker.user) && (asker.scope === undefined || within(kernel, asker.scope, RUN, version));
+export async function canSeeRunRoles(kernel: KernelReader, asker: Asker, version: Atom): Promise<boolean> {
+  return (
+    asker.how !== "guest" &&
+    (await isAdministrator(kernel, asker.user)) &&
+    (asker.scope === undefined || (await within(kernel, asker.scope, RUN, version)))
+  );
 }
 
 /** VT5, G12: whether the caller may see private `runs.secrets` (admin session, or unbound admin token naming `vault.read`). */
-export function canSeeRunSecrets(kernel: Kernel, asker: Asker): boolean {
+export async function canSeeRunSecrets(kernel: KernelReader, asker: Asker): Promise<boolean> {
   const whole =
     asker.how === "session" ||
     (asker.how === "token" && asker.scope !== undefined && asker.scope.atoms === null && asker.scope.permissions.includes(VAULT_READ));
-  return whole && isActiveAdministrator(kernel, asker.user);
+  return whole && (await isActiveAdministrator(kernel, asker.user));
 }
 
 export function shownVersion(
@@ -76,10 +80,16 @@ export function shownVersion(
 }
 
 /** G4, G6, G14, G15, AS3, VT5: a version with its scope and its entry, and its marks as they are now. */
-export function shownWhole(kernel: Kernel, asker: Asker, scope: Atom, entry: Atom, version: Atom): JsonObject {
-  const runs = runsOf(kernel, entry.id, version.name)?.runs ?? null;
-  const runRoles = runs !== null && canSeeRunRoles(kernel, asker, version) ? readRunRoles(kernel, entry.id, version.name) : null;
-  const runSecrets = runs !== null && canSeeRunSecrets(kernel, asker) ? shownRunSecrets(kernel, entry.id, version.name) : null;
-  const marks = { yanked: marked(kernel, entry.id, "yanked", version.name), withdrawn: marked(kernel, entry.id, "withdrawn", version.name), runs, runRoles, runSecrets };
-  return { scope: shownScope(kernel, asker, scope), entry: shownEntry(entry), version: shownVersion(version, marks) };
+export async function shownWhole(kernel: KernelReader, asker: Asker, scope: Atom, entry: Atom, version: Atom): Promise<JsonObject> {
+  const runs = (await runsOf(kernel, entry.id, version.name))?.runs ?? null;
+  const runRoles = runs !== null && (await canSeeRunRoles(kernel, asker, version)) ? await readRunRoles(kernel, entry.id, version.name) : null;
+  const runSecrets = runs !== null && (await canSeeRunSecrets(kernel, asker)) ? await shownRunSecrets(kernel, entry.id, version.name) : null;
+  const marks = {
+    yanked: await marked(kernel, entry.id, "yanked", version.name),
+    withdrawn: await marked(kernel, entry.id, "withdrawn", version.name),
+    runs,
+    runRoles,
+    runSecrets,
+  };
+  return { scope: await shownScope(kernel, asker, scope), entry: shownEntry(entry), version: shownVersion(version, marks) };
 }

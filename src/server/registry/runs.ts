@@ -3,7 +3,7 @@
 // said by a request of its own (`flows/let.ts`), and counts where an address runs (F4).
 
 import type { Atom, Id } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelReader } from "../../kernel/kernel";
 import { CONTROL } from "./files/paths";
 import { markName } from "./places";
 
@@ -32,8 +32,8 @@ export function readRuns(mark: Atom | null): Runs | null {
 }
 
 /** The mark of a version, and what it says. */
-export function runsOf(kernel: Kernel, entry: Id, version: string): { mark: Atom; runs: Runs } | null {
-  const mark = kernel.child(entry, markName("runs", version));
+export async function runsOf(kernel: KernelReader, entry: Id, version: string): Promise<{ mark: Atom; runs: Runs } | null> {
+  const mark = await kernel.child(entry, markName("runs", version));
   const runs = readRuns(mark);
   return mark === null || runs === null ? null : { mark, runs };
 }

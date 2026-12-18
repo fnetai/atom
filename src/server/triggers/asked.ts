@@ -35,32 +35,32 @@ export function formatLastFiring(
 
 /** `GET /api/v1/triggers/<id>/firing`: `{ trigger: { id }, off, next, last }`. `longest` is how long a firing may take at most, in milliseconds. */
 export function firing(kernel: Kernel, askerOf: AskerOf, now: () => number, longest: number): Handler {
-  return (req, params) => {
-    const asker = askerOf(req);
-    return kernel.reading(() => {
+  return async (req, params) => {
+    const asker = await askerOf(req);
+    return await kernel.reading(async tx => {
       // W3: an id that names no trigger, and a trigger that may not be got, are not there alike.
-      const root = triggersOf(kernel);
-      const trigger = readable(kernel, asker, kernel.get(params.id!));
-      if (root === null || trigger === null || trigger.parent_id !== root.id || !isTrigger(kernel, trigger.type)) throw new AtomError("atom.not_found");
+      const root = await triggersOf(tx);
+      const trigger = await readable(tx, asker, await tx.get(params.id!));
+      if (root === null || trigger === null || trigger.parent_id !== root.id || !(await isTrigger(tx, trigger.type))) throw new AtomError("atom.not_found");
       const says = saidOf(trigger.doc);
       // TR11: past the first 1,000 in the order of their names, a trigger fires nothing.
-      const first = kernel.namesOfChildren(root.id, TRIGGERS_AT_MOST);
+      const first = await tx.namesOfChildren(root.id, TRIGGERS_AT_MOST);
       const read = first.length < TRIGGERS_AT_MOST || first.includes(trigger.name);
       // TR23: a trigger by a change has no time.
       const next = says === null || says.on !== undefined || says.off || !read ? null : iso(nextAfter(says, now()));
-      const firings = firingsOf(kernel);
-      const record = firings === null ? null : recordOf(kernel, firings.id, trigger.id);
+      const firings = await firingsOf(tx);
+      const record = firings === null ? null : await recordOf(tx, firings.id, trigger.id);
       const byChange = says?.on !== undefined;
       // TR23: of a trigger by a change, what its record says it took; none until it fired as it is written now.
       const taking = byChange ? takingOf(record) : null;
       const last: Firing | Took | null = byChange ? (taking !== null && taking.of === trigger.revision ? taking.firing : null) : firingOf(record);
       // What tells of the entry's versions is said to who may get the entry (G11), as `served` says it (F13).
-      const registry = kernel.byUrn(REGISTRY);
-      const scope = registry === null || says === null ? null : kernel.child(registry.id, says.scope);
-      const entry = scope === null || says === null ? null : kernel.child(scope.id, says.name);
-      const gets = entry !== null && may(kernel, asker, "atom.get", entry.id);
+      const registry = await tx.byUrn(REGISTRY);
+      const scope = registry === null || says === null ? null : await tx.child(registry.id, says.scope);
+      const entry = scope === null || says === null ? null : await tx.child(scope.id, says.name);
+      const gets = entry !== null && (await may(tx, asker, "atom.get", entry.id));
       // TR23: how many changes a firing was given is said to who may get the place.
-      const place = says?.on === undefined ? null : readable(kernel, asker, kernel.get(says.on.under));
+      const place = says?.on === undefined ? null : await readable(tx, asker, await tx.get(says.on.under));
       return answer({
         trigger: { id: trigger.id },
         off: says?.off ?? false,

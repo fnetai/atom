@@ -2,6 +2,7 @@
 // secrets, made, changed and removed with the permission on `idps` and proof of the one who asks.
 
 import { AtomError, type JsonObject } from "../../../contract/model";
+import type { KernelReader } from "../../kernel/kernel";
 import { writingAs } from "../asker";
 import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
 import { discover, issuerAllowed } from "../oidc";
@@ -51,51 +52,51 @@ function specOf(body: JsonObject): ProviderSpec {
 }
 
 /** A35, W4: the providers, without their secrets, with system.get on idps. */
-export const listProviders = (gate: Gate): Handler => req => {
+export const listProviders = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
-  const asker = withSession(gate, req, false);
-  return kernel.reading(() => {
-    mayOn(kernel, asker, "system.get", "idps");
-    return answer({ providers: providersOf(kernel).map(shownProvider) });
+  const asker = await withSession(gate, req, false);
+  return kernel.reading(async tx => {
+    await mayOn(tx, asker, "system.get", "idps");
+    return answer({ providers: (await providersOf(tx)).map(shownProvider) });
   });
 };
 
 /** A23, A26, A27, A36, W4: a provider made, with system.create on idps and proof; its issuer says what it is. */
 export const makeProvider = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
-  const asker = withSession(gate, req, true);
+  const asker = await withSession(gate, req, true);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
-  kernel.reading(() => mayOn(kernel, asker, "system.create", "idps"));
+  await kernel.reading(tx => mayOn(tx, asker, "system.create", "idps"));
   const spec = specOf(body);
   await proven(gate, req, asker.user, body);
   // A26: the issuer is asked what it is before it is kept: it has to say it is that issuer, exactly.
   await discover(spec.issuer);
-  const made = writingAs(kernel, asker, () => keepProvider(kernel, gate.key, spec, null));
+  const made = await writingAs(kernel, asker, tx => keepProvider(tx, gate.key, spec, null));
   return answer(shownProvider(made), 201);
 };
 
 /** A23, A26, A27, A36, W4: a provider changed in place, with system.edit on idps and proof. */
 export const changeProvider = (gate: Gate): Handler => async (req, { id }) => {
   const { kernel } = gate;
-  const asker = withSession(gate, req, true);
+  const asker = await withSession(gate, req, true);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
-  const there = kernel.reading(() => {
-    mayOn(kernel, asker, "system.edit", "idps");
-    const provider = providerOf(kernel, id!);
+  const there = await kernel.reading(async tx => {
+    await mayOn(tx, asker, "system.edit", "idps");
+    const provider = await providerOf(tx, id!);
     if (provider === null) throw new AtomError("atom.not_found");
     return provider;
   });
   const spec = specOf(body);
   // A24, A44: a new issuer is another identity: the links to this provider no longer sign in, so not the one who asks' last way.
-  const keeps = () => {
-    if (spec.issuer !== kernel.get(id!)?.doc.issuer) keepsAWay(gate, asker.user, waysOn(kernel), { provider: id! });
+  const keeps = async (tx: KernelReader) => {
+    if (spec.issuer !== (await tx.get(id!))?.doc.issuer) await keepsAWay(gate, asker.user, await waysOn(tx), { provider: id! }, false, tx);
   };
-  kernel.reading(keeps);
+  await kernel.reading(keeps);
   await proven(gate, req, asker.user, body);
   if (spec.issuer !== there.doc.issuer) await discover(spec.issuer);
-  const changed = writingAs(kernel, asker, () => {
-    keeps();
-    return keepProvider(kernel, gate.key, spec, id!);
+  const changed = await writingAs(kernel, asker, async tx => {
+    await keeps(tx);
+    return keepProvider(tx, gate.key, spec, id!);
   });
   return answer(shownProvider(changed));
 };
@@ -103,18 +104,18 @@ export const changeProvider = (gate: Gate): Handler => async (req, { id }) => {
 /** A27, W4: a provider removed, with system.delete on idps and proof; the links of users stay, as an identity is its issuer and subject (A24). */
 export const removeProvider = (gate: Gate): Handler => async (req, { id }) => {
   const { kernel } = gate;
-  const asker = withSession(gate, req, true);
+  const asker = await withSession(gate, req, true);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
-  kernel.reading(() => {
-    mayOn(kernel, asker, "system.delete", "idps");
-    if (providerOf(kernel, id!) === null) throw new AtomError("atom.not_found");
-    keepsAWay(gate, asker.user, waysOn(kernel), { provider: id! });
+  await kernel.reading(async tx => {
+    await mayOn(tx, asker, "system.delete", "idps");
+    if ((await providerOf(tx, id!)) === null) throw new AtomError("atom.not_found");
+    await keepsAWay(gate, asker.user, await waysOn(tx), { provider: id! }, false, tx);
   });
   await proven(gate, req, asker.user, body);
-  const removed = writingAs(kernel, asker, () => {
+  const removed = await writingAs(kernel, asker, async tx => {
     // A38, A44: not the provider of the last way of one's own that signs in alone.
-    keepsAWay(gate, asker.user, waysOn(kernel), { provider: id! });
-    return providerOf(kernel, id!) !== null && kernel.remove(id!) > 0;
+    await keepsAWay(gate, asker.user, await waysOn(tx), { provider: id! }, false, tx);
+    return (await providerOf(tx, id!)) !== null && (await tx.remove(id!)) > 0;
   });
   return answer({ removed });
 };

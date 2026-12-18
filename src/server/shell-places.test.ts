@@ -17,6 +17,7 @@ const log: Log = { info: () => {}, error: () => {} };
 let atom: Started | undefined;
 let page: Page | undefined;
 let origin: string;
+let rootId: Id;
 const ids: Record<string, Id> = {};
 /** The browser's "now": 10:00 on a day in June, in the machine's time zone. */
 const NOW = new Date(2026, 5, 10, 10, 0, 0);
@@ -27,31 +28,31 @@ const tested = (req: Request): Asker => {
   if (as !== null) return { user: as, how: "token" };
   const who = /(?:^|; )as=([a-z]+)/.exec(req.headers.get("cookie") ?? "")?.[1];
   if (who !== undefined && ids[who] !== undefined) return { user: ids[who]!, how: "session", session: `${who}-session` };
-  return { user: atom!.kernel.byUrn("user/root")!.id, how: "session", session: "a-session" };
+  return { user: rootId, how: "session", session: "a-session" };
 };
 
 /** A request as the root, by the API, so that what a request does on making a user is done (A48). */
 async function made(parent: Id, doc: Record<string, unknown>): Promise<Id> {
-  const answer = await fetch(`http://127.0.0.1:${atom!.port}/api/v1/atoms`, { method: "POST", headers: { host: `localhost:${atom!.port}`, "content-type": "application/json", "x-test-as": atom!.kernel.byUrn("user/root")!.id }, body: JSON.stringify({ parent_id: parent, doc }) });
+  const answer = await fetch(`http://127.0.0.1:${atom!.port}/api/v1/atoms`, { method: "POST", headers: { host: `localhost:${atom!.port}`, "content-type": "application/json", "x-test-as": (await atom!.kernel.byUrn("user/root"))!.id }, body: JSON.stringify({ parent_id: parent, doc }) });
   expect(answer.status).toBe(201);
   return ((await answer.json()) as { id: Id }).id;
 }
 
 /** A role of these permissions, granted on `place` to `user`. */
-function grant(place: Id, user: Id, permissions: string[]): void {
+async function grant(place: Id, user: Id, permissions: string[]): Promise<void> {
   const kernel = atom!.kernel;
-  const role = kernel.create({ parent_id: kernel.byUrn("roles")!.id, doc: { name: `role-${user}-${place}`, type: "atom.role" } });
-  for (const permission of permissions) kernel.create({ parent_id: role.id, doc: { name: kernel.byUrn(`permission/${permission}`)!.id, type: "atom.role.permission" } });
-  const lists = kernel.byUrn("rbac")!.id;
-  const list = kernel.child(lists, place) ?? kernel.create({ parent_id: lists, doc: { name: place, type: "atom.rbac" } });
-  kernel.create({ parent_id: list.id, doc: { name: user, type: "atom.rbac.user", role_id: role.id } });
+  const role = await kernel.create({ parent_id: (await kernel.byUrn("roles"))!.id, doc: { name: `role-${user}-${place}`, type: "atom.role" } });
+  for (const permission of permissions) await kernel.create({ parent_id: role.id, doc: { name: (await kernel.byUrn(`permission/${permission}`))!.id, type: "atom.role.permission" } });
+  const lists = (await kernel.byUrn("rbac"))!.id;
+  const list = (await kernel.child(lists, place)) ?? (await kernel.create({ parent_id: lists, doc: { name: place, type: "atom.rbac" } }));
+  await kernel.create({ parent_id: list.id, doc: { name: user, type: "atom.rbac.user", role_id: role.id } });
 }
 
 /** Makes `doc` under `parent` as if at `when`, the store's clock set to it. */
-function at(when: Date, parent: Id, doc: JsonObject & { name: string; type: string }): Id {
+async function at(when: Date, parent: Id, doc: JsonObject & { name: string; type: string }): Promise<Id> {
   setSystemTime(when);
   try {
-    return atom!.kernel.create({ parent_id: parent, doc }).id;
+    return (await atom!.kernel.create({ parent_id: parent, doc })).id;
   } finally {
     setSystemTime();
   }
@@ -64,34 +65,35 @@ beforeAll(async () => {
   atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested });
   origin = `http://localhost:${atom.port}`;
   const kernel = atom.kernel;
-  const users = kernel.byUrn("users")!.id;
+  rootId = (await kernel.byUrn("user/root"))!.id;
+  const users = (await kernel.byUrn("users"))!.id;
   // Users made by a request, each with its own directory (A48).
   ids.user = await made(users, { name: "user@atom.test", type: "atom.user" });
   ids.sharer = await made(users, { name: "sharer@atom.test", type: "atom.user" });
   ids.gone = await made(users, { name: "gone@atom.test", type: "atom.user" });
   ids.fresh = await made(users, { name: "fresh@atom.test", type: "atom.user" });
   // A user with no directory; and one who may list and get user.directories, and not users.
-  ids.nodir = kernel.create({ parent_id: users, doc: { name: "nodir@atom.test", type: "atom.user" } }).id;
-  ids.lister = kernel.create({ parent_id: users, doc: { name: "lister@atom.test", type: "atom.user" } }).id;
-  const directories = kernel.byUrn("userdirs")!.id;
-  grant(directories, ids.lister, ["atom.get", "atom.list", "system.get", "system.list"]);
+  ids.nodir = (await kernel.create({ parent_id: users, doc: { name: "nodir@atom.test", type: "atom.user" } })).id;
+  ids.lister = (await kernel.create({ parent_id: users, doc: { name: "lister@atom.test", type: "atom.user" } })).id;
+  const directories = (await kernel.byUrn("userdirs"))!.id;
+  await grant(directories, ids.lister, ["atom.get", "atom.list", "system.get", "system.list"]);
   // gone's directory stays when gone is removed (A50); the lister is let get it.
-  ids.goneDir = kernel.child(directories, ids.gone!)!.id;
-  kernel.remove(ids.gone);
-  grant(ids.goneDir, ids.lister, ["atom.get", "atom.list"]);
+  ids.goneDir = (await kernel.child(directories, ids.gone!))!.id;
+  await kernel.remove(ids.gone);
+  await grant(ids.goneDir, ids.lister, ["atom.get", "atom.list"]);
   // In user's own directory, which user.directories above it they may not get: a folder and a document in it.
-  const usersOwn = kernel.child(directories, ids.user!)!.id;
-  ids.trip = kernel.create({ parent_id: usersOwn, doc: { name: "trip", type: "atom.folder" } }).id;
-  kernel.create({ parent_id: ids.trip, doc: { name: "photo", type: "atom" } });
+  const usersOwn = (await kernel.child(directories, ids.user!))!.id;
+  ids.trip = (await kernel.create({ parent_id: usersOwn, doc: { name: "trip", type: "atom.folder" } })).id;
+  await kernel.create({ parent_id: ids.trip, doc: { name: "photo", type: "atom" } });
   // The registry, listed by the lister and not got (W7): no urn is answered.
-  grant(kernel.byUrn("registry")!.id, ids.lister, ["atom.list"]);
+  await grant((await kernel.byUrn("registry"))!.id, ids.lister, ["atom.list"]);
   // A root made by a person, shared with sharer.
-  ids.family = kernel.create({ parent_id: null, doc: { name: "Family", type: "atom.folder" } }).id;
-  grant(ids.family, ids.sharer, ["atom.get", "atom.list"]);
-  grant(ids.family, kernel.byUrn("user/root")!.id, ["atom.get", "atom.list"]);
+  ids.family = (await kernel.create({ parent_id: null, doc: { name: "Family", type: "atom.folder" } })).id;
+  await grant(ids.family, ids.sharer, ["atom.get", "atom.list"]);
+  await grant(ids.family, rootId, ["atom.get", "atom.list"]);
   // In root's own directory: folders and documents changed at the times UX10 says, and the rest.
-  const mine = kernel.byUrn("userdir/root")!.id;
-  ids.dated = kernel.create({ parent_id: mine, doc: { name: "dated", type: "atom.folder" } }).id;
+  const mine = (await kernel.byUrn("userdir/root"))!.id;
+  ids.dated = (await kernel.create({ parent_id: mine, doc: { name: "dated", type: "atom.folder" } })).id;
   for (const [name, when] of [
     ["today", day(0, 8)],
     ["late yesterday", day(-1, 23)],
@@ -101,12 +103,12 @@ beforeAll(async () => {
     ["last year", new Date(NOW.getFullYear() - 1, 2, 3, 12)],
     ["tomorrow", day(1, 12)],
   ] as const)
-    ids[name] = at(when, ids.dated, name === "four days" ? { name, type: "atom", items: ["süt", "ekmek"], meta: { a: 1, b: 2 } } : { name, type: "atom" });
-  ids.inner = at(day(0, 8), ids.dated, { name: "inner", type: "atom.folder" });
-  ids.empty = kernel.create({ parent_id: mine, doc: { name: "empty", type: "atom.folder" } }).id;
-  ids.letter = kernel.create({ parent_id: mine, doc: { name: "letter", type: "atom" } }).id;
-  kernel.create({ parent_id: ids.letter, doc: { name: "attachment", type: "atom" } });
-  ids.planted = kernel.create({ parent_id: mine, doc: { name: ids.user, type: "atom.user.directory" } }).id;
+    ids[name] = await at(when, ids.dated, name === "four days" ? { name, type: "atom", items: ["süt", "ekmek"], meta: { a: 1, b: 2 } } : { name, type: "atom" });
+  ids.inner = await at(day(0, 8), ids.dated, { name: "inner", type: "atom.folder" });
+  ids.empty = (await kernel.create({ parent_id: mine, doc: { name: "empty", type: "atom.folder" } })).id;
+  ids.letter = (await kernel.create({ parent_id: mine, doc: { name: "letter", type: "atom" } })).id;
+  await kernel.create({ parent_id: ids.letter, doc: { name: "attachment", type: "atom" } });
+  ids.planted = (await kernel.create({ parent_id: mine, doc: { name: ids.user, type: "atom.user.directory" } })).id;
   page = await openChrome(chrome);
   // The browser's time zone, the store's; and its clock, before any page runs.
   await page.send("Emulation.setTimezoneOverride", { timezoneId: Intl.DateTimeFormat().resolvedOptions().timeZone });
@@ -140,7 +142,7 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     await wide();
     await visit("root", "/atoms");
     expect(await page!.until(`document.querySelector(".section-heading")?.textContent === "System"`)).toBe(true);
-    const roots = (await (await fetch(`http://127.0.0.1:${atom!.port}/api/v1/roots`, { headers: { host: `localhost:${atom!.port}`, "x-test-as": atom!.kernel.byUrn("user/root")!.id } })).json()) as { atoms: { name: string; urn: string | null }[] };
+    const roots = (await (await fetch(`http://127.0.0.1:${atom!.port}/api/v1/roots`, { headers: { host: `localhost:${atom!.port}`, "x-test-as": (await atom!.kernel.byUrn("user/root"))!.id } })).json()) as { atoms: { name: string; urn: string | null }[] };
     const seeded = ["userdirs", "system", "gateway", "registry", "triggers"];
     const system = roots.atoms.filter(root => root.urn !== null && seeded.includes(root.urn)).map(root => root.name);
     expect(system.sort()).toEqual(["gateway", "registry", "system", "triggers", "user.directories"]);
@@ -148,11 +150,11 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     expect(first.slice(0, 2)).toEqual(["My Atoms", "Family"]);
     expect(first.slice(2)).toEqual([...roots.atoms.filter(root => root.urn !== null && seeded.includes(root.urn)).map(root => root.name), "Vault"]);
     // Three of the five are not marked system, and are under System all the same; all five have a folder's sign and a chevron.
-    expect(["gateway", "registry", "triggers"].map(urn => atom!.kernel.byUrn(urn)!.system)).toEqual([false, false, false]);
+    expect(await Promise.all(["gateway", "registry", "triggers"].map(async urn => (await atom!.kernel.byUrn(urn))!.system))).toEqual([false, false, false]);
     const signs = await page!.evaluate<Record<string, string>>(`Object.fromEntries([...document.querySelectorAll(".column .row")].map(r => [r.querySelector(".row-title").textContent, (r.querySelector(".kind path").getAttribute("d").startsWith("M3 7.5") ? "folder" : "document") + (r.querySelector(".chevron") ? ">" : "")]))`);
     for (const name of ["gateway", "registry", "system", "triggers", "user.directories"]) expect([name, signs[name]]).toEqual([name, "folder>"]);
     // A type whose name ends in .folder is a folder too: in system, types and rbac.
-    await page!.go(`${origin}/atoms/${atom!.kernel.byUrn("system")!.id}`);
+    await page!.go(`${origin}/atoms/${(await atom!.kernel.byUrn("system"))!.id}`);
     expect(await page!.until(`[...document.querySelectorAll(".column:last-child .row-title")].some(t => t.textContent === "rbac")`)).toBe(true);
     const inner = await page!.evaluate<Record<string, boolean>>(`Object.fromEntries([...document.querySelectorAll(".column:last-child .row")].map(r => [r.querySelector(".row-title").textContent, r.querySelector(".kind path").getAttribute("d").startsWith("M3 7.5")]))`);
     expect([inner.types, inner.rbac]).toEqual([true, true]);
@@ -172,7 +174,7 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       expect(await page!.evaluate<boolean>(`!document.querySelector(".top-bar .back")`)).toBe(true);
       expect(await page!.until(`[...document.querySelectorAll(".row-title")].some(t => t.textContent === "trip")`)).toBe(true);
       // Its own address is /atoms, in the same step of the history, gone to and from a link.
-      const directory = atom!.kernel.child(atom!.kernel.byUrn("userdirs")!.id, ids.user!)!.id;
+      const directory = (await atom!.kernel.child((await atom!.kernel.byUrn("userdirs"))!.id, ids.user!))!.id;
       const length = await page!.evaluate<number>("history.length");
       await page!.evaluate(`history.pushState(null, "", "/atoms/${directory}"); dispatchEvent(new PopStateEvent("popstate"))`);
       expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".top-bar-title")?.textContent === "My Atoms"`)).toBe(true);
@@ -206,23 +208,23 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     await visit("root", `/atoms/${ids.dated}`);
     expect(await page!.until(`document.querySelector(".crumbs")?.textContent === "Atoms › My Atoms › dated"`)).toBe(true);
     expect(await page!.evaluate<string>("document.title")).toBe("dated – avioos");
-    await page!.go(`${origin}/atoms/${atom!.kernel.byUrn("userdir/root")!.id}`);
+    await page!.go(`${origin}/atoms/${(await atom!.kernel.byUrn("userdir/root"))!.id}`);
     expect(await page!.until(`document.title === "My Atoms – avioos"`)).toBe(true);
     // An atom.user.directory made in one's own folder is no one's.
     expect(await page!.until(`[...document.querySelectorAll(".row-title")].some(t => t.textContent === "Untitled folder")`)).toBe(true);
     // One's own directory chosen under System's user.directories is My Atoms, its way starting at it.
-    await page!.go(`${origin}/atoms/${atom!.kernel.byUrn("userdirs")!.id}`);
+    await page!.go(`${origin}/atoms/${(await atom!.kernel.byUrn("userdirs"))!.id}`);
     expect(await page!.until(`[...document.querySelectorAll(".column:last-child .row-title")].some(t => t.textContent === "My Atoms")`)).toBe(true);
     await page!.evaluate(`[...document.querySelectorAll(".column:last-child .row")].find(r => r.querySelector(".row-title").textContent === "My Atoms").click()`);
     expect(await page!.until(`document.querySelector(".crumbs")?.textContent === "Atoms › My Atoms"`)).toBe(true);
     // Under System, user.directories: by their users' names; a removed user's, Removed user, to who may get users.
-    await page!.go(`${origin}/atoms/${atom!.kernel.byUrn("userdirs")!.id}`);
+    await page!.go(`${origin}/atoms/${(await atom!.kernel.byUrn("userdirs"))!.id}`);
     expect(await page!.until(`[...document.querySelectorAll(".column .row-title")].some(t => t.textContent === "user@atom.test") && [...document.querySelectorAll(".column .row-title")].some(t => t.textContent === "Removed user")`)).toBe(true);
     const ids_ = Object.values(ids);
     const shown = await page!.evaluate<string>(`document.querySelector(".main").innerText`);
     expect(ids_.filter(id => shown.includes(id))).toEqual([]);
     // To one who may not get users: Someone else.
-    await visit("lister", `/atoms/${atom!.kernel.byUrn("userdirs")!.id}`);
+    await visit("lister", `/atoms/${(await atom!.kernel.byUrn("userdirs"))!.id}`);
     expect(await page!.until(`[...document.querySelectorAll(".row-title")].some(t => t.textContent === "Someone else")`)).toBe(true);
   }, 30_000);
 
@@ -313,10 +315,10 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
 
   test("H14 H15 LV6 a folder with more than 100 atoms pages through all of them in columns and in a stack, keeps loaded pages on live updates, and keeps focus when Load more finishes", async () => {
     const k = atom!.kernel;
-    const rootDir = k.child(k.byUrn("userdirs")!.id, k.byUrn("user/root")!.id)!.id;
-    const big = k.create({ parent_id: rootDir, doc: { name: "many-notes", type: "atom.folder" } });
+    const rootDir = (await k.child((await k.byUrn("userdirs"))!.id, (await k.byUrn("user/root"))!.id))!.id;
+    const big = await k.create({ parent_id: rootDir, doc: { name: "many-notes", type: "atom.folder" } });
     for (let i = 0; i < 250; i++) {
-      k.create({ parent_id: big.id, doc: { name: `Note ${String(i).padStart(3, "0")}`, type: "atom" } });
+      await k.create({ parent_id: big.id, doc: { name: `Note ${String(i).padStart(3, "0")}`, type: "atom" } });
     }
     try {
       await wide();
@@ -351,7 +353,7 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       expect(await page!.until(`document.activeElement?.querySelector?.(".row-title")?.textContent === "Note 200"`)).toBe(true);
 
       // LV6: live addition updates quietly in place across all loaded pages without truncating back to 100 or disturbing focus.
-      k.create({ parent_id: big.id, doc: { name: "Note 250", type: "atom" } });
+      await k.create({ parent_id: big.id, doc: { name: "Note 250", type: "atom" } });
       expect(await page!.until(`document.querySelectorAll(".column:last-child .row").length === 251`)).toBe(true);
       expect(await page!.evaluate<string>(`[...document.querySelectorAll(".column:last-child .row-title")].at(-1).textContent`)).toBe("Note 250");
       expect(await page!.evaluate<string | null>(`document.activeElement?.querySelector?.(".row-title")?.textContent ?? null`)).toBe("Note 200");
@@ -367,7 +369,7 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
         await wide();
       }
     } finally {
-      k.remove(big.id);
+      await k.remove(big.id);
     }
   }, 45_000);
 });

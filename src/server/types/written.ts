@@ -2,21 +2,21 @@
 // Atom's own types (T11).
 
 import { type Atom, AtomError, type Id, type JsonObject } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelReader } from "../../kernel/kernel";
 import { allTypes, BASE, CHAIN_AT_MOST, KINDS, typeIsThere, readPaths, readValidations, shapeOf, TYPE, TYPES_AT_MOST } from "./read";
 import { refused } from "./refusal";
 
 /** T10: whether an atom with this parent and type is a type atom. */
-export function isTypeAtom(kernel: Kernel, parent_id: Id | null, type: string): boolean {
-  return type === TYPE && parent_id !== null && parent_id === kernel.byUrn("types")?.id;
+export async function isTypeAtom(kernel: KernelReader, parent_id: Id | null, type: string): Promise<boolean> {
+  return type === TYPE && parent_id !== null && parent_id === (await kernel.byUrn("types"))?.id;
 }
 
 
 /** T10: the names a type says: what it extends, the types of its references, its childs and parents. */
-function namesIn(atom: Pick<Atom, "doc" | "config">): string[] {
+async function namesIn(atom: Pick<Atom, "doc" | "config">): Promise<string[]> {
   const named: string[] = [];
   if (typeof atom.doc.extends === "string") named.push(atom.doc.extends);
-  const paths = readPaths(atom.doc.paths, () => true, "lenient");
+  const paths = await readPaths(atom.doc.paths, () => true, "lenient");
   if (typeof paths !== "string") named.push(...paths.filter(rule => rule.ref).map(rule => rule.type));
   const validations = readValidations(atom.config?.validations, true);
   if (typeof validations !== "string") named.push(...validations.named);
@@ -28,17 +28,17 @@ function namesIn(atom: Pick<Atom, "doc" | "config">): string[] {
  * name it uses a type there is (itself among them), its chain and the chain of every type that
  * extends it at most eight `extends` and ending; and, for a new type, room under `types`.
  */
-export function checkWrittenType(
-  kernel: Kernel,
+export async function checkWrittenType(
+  kernel: KernelReader,
   written: { id: Id | null; doc: JsonObject; config: JsonObject | null; urn?: string | null },
   isNew: boolean,
-): void {
-  const types = kernel.byUrn("types")!;
-  if (isNew && kernel.childrenOfTypeAtLeast(types.id, TYPE, TYPES_AT_MOST)) throw refused("T10", { type: String(written.doc.name) });
-  const all = allTypes(kernel).filter(atom => atom.id !== written.id);
+): Promise<void> {
+  const types = (await kernel.byUrn("types"))!;
+  if (isNew && (await kernel.childrenOfTypeAtLeast(types.id, TYPE, TYPES_AT_MOST))) throw refused("T10", { type: String(written.doc.name) });
+  const all = (await allTypes(kernel)).filter(atom => atom.id !== written.id);
   const name = String(written.doc.name);
   const there = new Set([name, ...all.map(atom => atom.name)]);
-  const shape = shapeOf(written.doc, written.config, type => there.has(type), true);
+  const shape = await shapeOf(written.doc, written.config, type => there.has(type), true);
   if (typeof shape === "string") throw refused("T10", { type: name });
   // SR4, T11: Atom's own types mark no search paths and may not inherit any through extends.
   if (written.urn !== undefined && written.urn !== null && written.urn.startsWith("type/")) {
@@ -49,7 +49,7 @@ export function checkWrittenType(
       seenExt.add(at);
       const parent = byName.get(at);
       if (!parent) break;
-      const pPaths = readPaths(parent.doc.paths, () => true, "lenient");
+      const pPaths = await readPaths(parent.doc.paths, () => true, "lenient");
       if (typeof pPaths !== "string" && pPaths.some(rule => rule.search === true)) throw refused("T10", { type: name });
       at = typeof parent.doc.extends === "string" ? parent.doc.extends : null;
     }
@@ -81,10 +81,12 @@ export function checkWrittenType(
  * T10: a type that atoms are of, or that another type names, is not renamed, moved out of
  * `types`, given another type, or removed.
  */
-export function checkTypeInUse(kernel: Kernel, type: Atom): void {
-  if (type.type !== TYPE || type.parent_id !== kernel.byUrn("types")?.id) return;
-  if (kernel.ofTypeAtLeast(type.name, 1)) throw refused("T10", { type: type.name });
-  if (allTypes(kernel).some(other => other.id !== type.id && namesIn(other).includes(type.name))) throw refused("T10", { type: type.name });
+export async function checkTypeInUse(kernel: KernelReader, type: Atom): Promise<void> {
+  if (type.type !== TYPE || type.parent_id !== (await kernel.byUrn("types"))?.id) return;
+  if (await kernel.ofTypeAtLeast(type.name, 1)) throw refused("T10", { type: type.name });
+  for (const other of await allTypes(kernel)) {
+    if (other.id !== type.id && (await namesIn(other)).includes(type.name)) throw refused("T10", { type: type.name });
+  }
 }
 
 /** T11: Atom's own types, by their urn: not renamed, moved, retyped or removed; `atom` and `atom.type` not changed at all. */
@@ -95,12 +97,15 @@ export function keptType(atom: Atom, change: { renamed?: boolean; retyped?: bool
 }
 
 /** T10: what an atom that is not a type says for itself: its paths, and `childs` only, each a type there is. */
-export function checkOwnConfig(kernel: Kernel, config: JsonObject | null): void {
+export async function checkOwnConfig(kernel: KernelReader, config: JsonObject | null): Promise<void> {
   if (config === null) return;
   // Each name it uses is looked for once: not every type is read for it.
   const there = { has: (name: string) => typeIsThere(kernel, name) };
-  const paths = readPaths(config.paths, rule => (rule.ref ? there.has(rule.type) : (KINDS as readonly string[]).includes(rule.type)), "none");
+  const paths = await readPaths(config.paths, rule => (rule.ref ? there.has(rule.type) : (KINDS as readonly string[]).includes(rule.type)), "none");
   if (typeof paths === "string") throw refused("T10", { field: "config.paths" });
   const validations = readValidations(config.validations, false);
-  if (typeof validations === "string" || validations.named.some(name => !there.has(name))) throw refused("T10", { field: "config.validations" });
+  if (typeof validations === "string") throw refused("T10", { field: "config.validations" });
+  for (const name of validations.named) {
+    if (!(await there.has(name))) throw refused("T10", { field: "config.validations" });
+  }
 }

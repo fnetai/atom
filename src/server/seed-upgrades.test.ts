@@ -66,14 +66,14 @@ function seedAtRevision(rev: number): Snapshot {
 }
 
 /** Copies a kernel format fixture and re-fingerprints it with `TEST_KEY` so `start()` accepts it. */
-function copyFixtureWithKey(name: string, keyHex = TEST_KEY): string {
+async function copyFixtureWithKey(name: string, keyHex = TEST_KEY): Promise<string> {
   const file = newStorePath(name.replace(".sqlite", ""));
   copyFileSync(fixturePath(name), file);
-  const k = Kernel.open(file, { durability: "normal" });
+  const k = await Kernel.open(file, { durability: "normal" });
   try {
-    k.setKeyFingerprint(fingerprintOf(Buffer.from(keyHex, "hex")));
+    await k.setKeyFingerprint(fingerprintOf(Buffer.from(keyHex, "hex")));
   } finally {
-    k.close();
+    await k.close();
   }
   return file;
 }
@@ -94,13 +94,13 @@ describe("seed upgrades (SU1 to SU9)", () => {
     });
 
     test("SU1: snapshot loader ignores revision, since, and changed", async () => {
-      const k = Kernel.open();
+      const k = await Kernel.open();
       try {
         const res = await loadSnapshot(asModel(k), actualSeed);
         expect(res.created).toBe(actualSeed.atoms.length);
-        expect(k.seedRevision()).toBeNull();
+        expect(await k.seedRevision()).toBeNull();
       } finally {
-        k.close();
+        await k.close();
       }
     });
 
@@ -407,26 +407,26 @@ describe("seed upgrades (SU1 to SU9)", () => {
   });
 
   describe("SU2: fresh store, pre-A45 fingerprintless stores, and stores ahead of the seed", () => {
-    test("kernel seedRevision/setSeedRevision persists and validates whole numbers", () => {
+    test("kernel seedRevision/setSeedRevision persists and validates whole numbers", async () => {
       const file = newStorePath("kernel-rev");
-      const k1 = Kernel.open(file, { durability: "normal" });
+      const k1 = await Kernel.open(file, { durability: "normal" });
       try {
-        expect(k1.seedRevision()).toBeNull();
-        k1.setSeedRevision(0);
-        expect(k1.seedRevision()).toBe(0);
-        k1.setSeedRevision(12);
-        expect(k1.seedRevision()).toBe(12);
+        expect(await k1.seedRevision()).toBeNull();
+        await k1.setSeedRevision(0);
+        expect(await k1.seedRevision()).toBe(0);
+        await k1.setSeedRevision(12);
+        expect(await k1.seedRevision()).toBe(12);
         for (const bad of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
-          expect(() => k1.setSeedRevision(bad)).toThrow(AtomError);
+          await expect(k1.setSeedRevision(bad)).rejects.toThrow(AtomError);
         }
       } finally {
-        k1.close();
+        await k1.close();
       }
-      const k2 = Kernel.open(file, { durability: "normal" });
+      const k2 = await Kernel.open(file, { durability: "normal" });
       try {
-        expect(k2.seedRevision()).toBe(12);
+        expect(await k2.seedRevision()).toBe(12);
       } finally {
-        k2.close();
+        await k2.close();
       }
     });
 
@@ -440,7 +440,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
         { fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
       );
       try {
-        expect(a1.kernel.seedRevision()).toBe(13);
+        expect(await a1.kernel.seedRevision()).toBe(13);
         expect(firstLog.lines.some(l => /^the seed: \d+ atoms made/.test(l))).toBe(true);
       } finally {
         await a1.stop();
@@ -453,7 +453,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
         { fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
       );
       try {
-        expect(a2.kernel.seedRevision()).toBe(13);
+        expect(await a2.kernel.seedRevision()).toBe(13);
         expect(secondLog.lines.some(l => l.startsWith("the seed:"))).toBe(false);
       } finally {
         await a2.stop();
@@ -463,22 +463,22 @@ describe("seed upgrades (SU1 to SU9)", () => {
     test("fingerprintless store holding another user is inferred and upgraded, never given the seed whole", async () => {
       const store = newStorePath("no-fp-user");
       const files = newFilesDir("no-fp-user");
-      const k = Kernel.open(store, { durability: "normal" });
+      const k = await Kernel.open(store, { durability: "normal" });
       try {
         await loadSnapshot(asModel(k), seedAtRevision(11));
-        expect(k.keyFingerprint()).toBeNull();
-        expect(k.seedRevision()).toBeNull();
+        expect(await k.keyFingerprint()).toBeNull();
+        expect(await k.seedRevision()).toBeNull();
         // Add another user (alice) and customize sign-in settings + remove root's admin membership.
-        const users = k.byUrn("users")!;
-        k.create({ parent_id: users.id, doc: { name: "alice", type: "atom.user", system: true } });
-        const settings = k.byUrn("settings/sign-in")!;
-        k.update(settings.id, { doc: { ...settings.doc, ways: { password: true, passkey: false, totp: false, provider: false } } });
-        const members = k.byUrn("group/administrators/members")!;
-        const root = k.byUrn("user/root")!;
-        const rootMember = k.child(members.id, root.id)!;
-        k.remove(rootMember.id);
+        const users = (await k.byUrn("users"))!;
+        await k.create({ parent_id: users.id, doc: { name: "alice", type: "atom.user", system: true } });
+        const settings = (await k.byUrn("settings/sign-in"))!;
+        await k.update(settings.id, { doc: { ...settings.doc, ways: { password: true, passkey: false, totp: false, provider: false } } });
+        const members = (await k.byUrn("group/administrators/members"))!;
+        const root = (await k.byUrn("user/root"))!;
+        const rootMember = (await k.child(members.id, root.id))!;
+        await k.remove(rootMember.id);
       } finally {
-        k.close();
+        await k.close();
       }
 
       const cap = captureLog();
@@ -488,14 +488,14 @@ describe("seed upgrades (SU1 to SU9)", () => {
         { fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
       );
       try {
-        expect(atom.kernel.seedRevision()).toBe(13);
-        expect(atom.kernel.byUrn("vault")).not.toBeNull();
+        expect(await atom.kernel.seedRevision()).toBe(13);
+        expect(await atom.kernel.byUrn("vault")).not.toBeNull();
         // Settings kept admin's customization (not clobbered by loader step 2).
-        expect((atom.kernel.byUrn("settings/sign-in")!.doc.ways as JsonObject).passkey).toBe(false);
+        expect(((await atom.kernel.byUrn("settings/sign-in"))!.doc.ways as JsonObject).passkey).toBe(false);
         // Removed root admin membership was NOT re-created!
-        const members = atom.kernel.byUrn("group/administrators/members")!;
-        const root = atom.kernel.byUrn("user/root")!;
-        expect(atom.kernel.child(members.id, root.id)).toBeNull();
+        const members = (await atom.kernel.byUrn("group/administrators/members"))!;
+        const root = (await atom.kernel.byUrn("user/root"))!;
+        expect(await atom.kernel.child(members.id, root.id)).toBeNull();
         expect(cap.lines.some(l => l.includes("revision 11 (inferred) to 13"))).toBe(true);
       } finally {
         await atom.stop();
@@ -506,17 +506,17 @@ describe("seed upgrades (SU1 to SU9)", () => {
       const store = newStorePath("no-fp-sealed");
       const files = newFilesDir("no-fp-sealed");
       const keyBuf = Buffer.from(TEST_KEY, "hex");
-      const k = Kernel.open(store, { durability: "normal" });
+      const k = await Kernel.open(store, { durability: "normal" });
       try {
         await loadSnapshot(asModel(k), seedAtRevision(11));
-        expect(k.keyFingerprint()).toBeNull();
-        const root = k.byUrn("user/root")!;
-        keepPassword(k, root.id, await hashOf(keyBuf, "a-long-enough-password-123"));
+        expect(await k.keyFingerprint()).toBeNull();
+        const root = (await k.byUrn("user/root"))!;
+        await keepPassword(k, root.id, await hashOf(keyBuf, "a-long-enough-password-123"));
         // Customize sign-in settings so we prove step 2 never ran.
-        const settings = k.byUrn("settings/sign-in")!;
-        k.update(settings.id, { doc: { ...settings.doc, session: { idle_days: 7, latest_days: 30 } } });
+        const settings = (await k.byUrn("settings/sign-in"))!;
+        await k.update(settings.id, { doc: { ...settings.doc, session: { idle_days: 7, latest_days: 30 } } });
       } finally {
-        k.close();
+        await k.close();
       }
 
       const cap = captureLog();
@@ -526,9 +526,9 @@ describe("seed upgrades (SU1 to SU9)", () => {
         { fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
       );
       try {
-        expect(atom.kernel.seedRevision()).toBe(13);
-        expect(atom.kernel.byUrn("vault")).not.toBeNull();
-        expect((atom.kernel.byUrn("settings/sign-in")!.doc.session as JsonObject).idle_days).toBe(7);
+        expect(await atom.kernel.seedRevision()).toBe(13);
+        expect(await atom.kernel.byUrn("vault")).not.toBeNull();
+        expect(((await atom.kernel.byUrn("settings/sign-in"))!.doc.session as JsonObject).idle_days).toBe(7);
         expect(cap.lines.some(l => l.includes("revision 11 (inferred) to 13"))).toBe(true);
       } finally {
         await atom.stop();
@@ -538,13 +538,13 @@ describe("seed upgrades (SU1 to SU9)", () => {
     test("fingerprintless store whose seed_revision is above this Atom's seed is left as it is", async () => {
       const store = newStorePath("no-fp-ahead");
       const files = newFilesDir("no-fp-ahead");
-      const k = Kernel.open(store, { durability: "normal" });
+      const k = await Kernel.open(store, { durability: "normal" });
       try {
         await loadSnapshot(asModel(k), actualSeed);
-        k.setSeedRevision(20);
-        expect(k.keyFingerprint()).toBeNull();
+        await k.setSeedRevision(20);
+        expect(await k.keyFingerprint()).toBeNull();
       } finally {
-        k.close();
+        await k.close();
       }
 
       const cap = captureLog();
@@ -554,7 +554,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
         { fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
       );
       try {
-        expect(atom.kernel.seedRevision()).toBe(20);
+        expect(await atom.kernel.seedRevision()).toBe(20);
         expect(cap.lines.some(l => l.includes("revision 20") && l.includes("revision 13"))).toBe(true);
       } finally {
         await atom.stop();
@@ -569,7 +569,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
         ["format-3.sqlite", 10],
         ["format-2.sqlite", 7],
       ] as const) {
-        const file = copyFixtureWithKey(fixture);
+        const file = await copyFixtureWithKey(fixture);
         const files = newFilesDir(fixture);
         const cap = captureLog();
         const atom = await start(
@@ -578,11 +578,11 @@ describe("seed upgrades (SU1 to SU9)", () => {
           { fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
         );
         try {
-          expect(atom.kernel.seedRevision()).toBe(13);
-          expect(atom.kernel.byUrn("vault")).not.toBeNull();
-          expect(atom.kernel.byUrn("recoveries")).not.toBeNull();
-          expect(atom.kernel.byUrn("runs")).not.toBeNull();
-          expect(atom.kernel.byUrn("type/run.roles")).not.toBeNull();
+          expect(await atom.kernel.seedRevision()).toBe(13);
+          expect(await atom.kernel.byUrn("vault")).not.toBeNull();
+          expect(await atom.kernel.byUrn("recoveries")).not.toBeNull();
+          expect(await atom.kernel.byUrn("runs")).not.toBeNull();
+          expect(await atom.kernel.byUrn("type/run.roles")).not.toBeNull();
           expect(cap.lines.some(l => l.includes(`revision ${expectedRev} (inferred) to 13`))).toBe(true);
         } finally {
           await atom.stop();
@@ -591,7 +591,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
     });
 
     test("format-8 fixture upgrades cleanly from seed revision 12 to 13 (non-inferred) adding recoveries", async () => {
-      const file = copyFixtureWithKey("format-8.sqlite");
+      const file = await copyFixtureWithKey("format-8.sqlite");
       const files = newFilesDir("format-8.sqlite");
       const cap = captureLog();
       const atom = await start(
@@ -600,9 +600,9 @@ describe("seed upgrades (SU1 to SU9)", () => {
         { fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
       );
       try {
-        expect(atom.kernel.seedRevision()).toBe(13);
-        expect(atom.kernel.byUrn("recoveries")).not.toBeNull();
-        expect(atom.kernel.byUrn("type/atom.recovery")).not.toBeNull();
+        expect(await atom.kernel.seedRevision()).toBe(13);
+        expect(await atom.kernel.byUrn("recoveries")).not.toBeNull();
+        expect(await atom.kernel.byUrn("type/atom.recovery")).not.toBeNull();
         expect(cap.lines.some(l => l.includes("revision 12 to 13"))).toBe(true);
       } finally {
         await atom.stop();
@@ -610,38 +610,38 @@ describe("seed upgrades (SU1 to SU9)", () => {
     });
 
     test("store at revision 8 whose changes.read was removed is inferred at 7, permission made again and named", async () => {
-      const k = Kernel.open();
+      const k = await Kernel.open();
       try {
         await loadSnapshot(asModel(k), seedAtRevision(8));
-        k.setKeyFingerprint(fingerprintOf(Buffer.from(TEST_KEY, "hex")));
-        const changesRead = k.byUrn("permission/changes.read")!;
-        k.remove(changesRead.id);
+        await k.setKeyFingerprint(fingerprintOf(Buffer.from(TEST_KEY, "hex")));
+        const changesRead = (await k.byUrn("permission/changes.read"))!;
+        await k.remove(changesRead.id);
 
-        expect(inferRevision(k, actualSeed)).toBe(7);
+        expect(await inferRevision(k, actualSeed)).toBe(7);
         const cap = captureLog();
-        const res = upgradeSeed(k, actualSeed, cap.log);
+        const res = await upgradeSeed(k, actualSeed, cap.log);
         expect(res.from).toBe(7);
         expect(res.inferred).toBe(true);
-        expect(k.byUrn("permission/changes.read")).not.toBeNull();
+        expect(await k.byUrn("permission/changes.read")).not.toBeNull();
         expect(cap.lines.some(l => l.includes("system/permissions/changes.read"))).toBe(true);
       } finally {
-        k.close();
+        await k.close();
       }
     });
 
     test("person's own type or folder at the name of a later seed atom does not raise inferred revision", async () => {
-      const k = Kernel.open();
+      const k = await Kernel.open();
       try {
         await loadSnapshot(asModel(k), seedAtRevision(11));
-        k.setKeyFingerprint(fingerprintOf(Buffer.from(TEST_KEY, "hex")));
-        const types = k.byUrn("types")!;
-        const system = k.byUrn("system")!;
+        await k.setKeyFingerprint(fingerprintOf(Buffer.from(TEST_KEY, "hex")));
+        const types = (await k.byUrn("types"))!;
+        const system = (await k.byUrn("system"))!;
         // User-created atoms at the names of Rev 12's `vault` type and folder (without seed urns).
-        k.create({ parent_id: types.id, doc: { name: "vault", type: "atom.type" } });
-        k.create({ parent_id: system.id, doc: { name: "vault", type: "atom.folder" } });
-        expect(inferRevision(k, actualSeed)).toBe(11);
+        await k.create({ parent_id: types.id, doc: { name: "vault", type: "atom.type" } });
+        await k.create({ parent_id: system.id, doc: { name: "vault", type: "atom.folder" } });
+        expect(await inferRevision(k, actualSeed)).toBe(11);
       } finally {
-        k.close();
+        await k.close();
       }
     });
 
@@ -654,59 +654,59 @@ describe("seed upgrades (SU1 to SU9)", () => {
         delete a.doc.extends;
         a.doc.legacy_rev2 = true;
       }
-      const k = Kernel.open();
+      const k = await Kernel.open();
       try {
         await loadSnapshot(asModel(k), rev2Seed);
-        k.setKeyFingerprint(fingerprintOf(Buffer.from(TEST_KEY, "hex")));
-        const types = k.byUrn("types")!;
-        const before = k.child(types.id, "fnet.resource")!;
+        await k.setKeyFingerprint(fingerprintOf(Buffer.from(TEST_KEY, "hex")));
+        const types = (await k.byUrn("types"))!;
+        const before = (await k.child(types.id, "fnet.resource"))!;
         expect(before.urn).toBeNull();
 
         const cap = captureLog();
-        const res = upgradeSeed(k, actualSeed, cap.log);
+        const res = await upgradeSeed(k, actualSeed, cap.log);
         expect(res.from).toBe(2);
         expect(res.to).toBe(13);
-        const after = k.get(before.id)!;
+        const after = (await k.get(before.id))!;
         expect(after.urn).toBe("type/fnet.resource");
         expect(after.doc.extends).toBe("registry.entry");
         expect(after.doc.legacy_rev2).toBeUndefined();
         expect(cap.lines.some(l => l.includes("put back system/types/fnet.resource"))).toBe(true);
       } finally {
-        k.close();
+        await k.close();
       }
     });
   });
 
   describe("SU4: matching by urn and type", () => {
     test("role retyped by administrator is not taken as the seed's and not retyped back; root's directory put away is found by urn", async () => {
-      const k = Kernel.open();
+      const k = await Kernel.open();
       try {
         await loadSnapshot(asModel(k), seedAtRevision(4));
-        k.setKeyFingerprint(fingerprintOf(Buffer.from(TEST_KEY, "hex")));
-        k.setSeedRevision(4);
+        await k.setKeyFingerprint(fingerprintOf(Buffer.from(TEST_KEY, "hex")));
+        await k.setSeedRevision(4);
 
         // Retype `role/owner` to `atom.folder` (switched off by admin, P12) — rev 5 tries to add `address.open` to it!
-        const owner = k.byUrn("role/owner")!;
-        k.update(owner.id, { doc: { name: "my-secret-disabled-owner", type: "atom.folder", system: true } });
+        const owner = (await k.byUrn("role/owner"))!;
+        await k.update(owner.id, { doc: { name: "my-secret-disabled-owner", type: "atom.folder", system: true } });
 
         // Put `userdir/root` away under a custom name (A49).
-        const rootDir = k.byUrn("userdir/root")!;
-        k.update(rootDir.id, { doc: { ...rootDir.doc, name: "renamed-root-home-xyz" } });
+        const rootDir = (await k.byUrn("userdir/root"))!;
+        await k.update(rootDir.id, { doc: { ...rootDir.doc, name: "renamed-root-home-xyz" } });
 
         const cap = captureLog();
-        const res = upgradeSeed(k, actualSeed, cap.log);
+        const res = await upgradeSeed(k, actualSeed, cap.log);
         expect(res.to).toBe(13);
 
         // Retyped role stayed `atom.folder` with admin's name and gained NO child permission.
-        const ownerAfter = k.get(owner.id)!;
+        const ownerAfter = (await k.get(owner.id))!;
         expect(ownerAfter.type).toBe("atom.folder");
         expect(ownerAfter.name).toBe("my-secret-disabled-owner");
-        const addrOpen = k.byUrn("permission/address.open")!;
-        expect(k.child(owner.id, addrOpen.id)).toBeNull();
+        const addrOpen = (await k.byUrn("permission/address.open"))!;
+        expect(await k.child(owner.id, addrOpen.id)).toBeNull();
 
         // Root's directory stayed intact at its urn without colliding.
-        expect(k.byUrn("userdir/root")!.id).toBe(rootDir.id);
-        expect(k.byUrn("userdir/root")!.name).toBe("renamed-root-home-xyz");
+        expect((await k.byUrn("userdir/root"))!.id).toBe(rootDir.id);
+        expect((await k.byUrn("userdir/root"))!.name).toBe("renamed-root-home-xyz");
 
         // SU7: log names the seed's place, NEVER any administrator-chosen name!
         const joined = cap.lines.join("\n");
@@ -714,7 +714,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
         expect(joined).not.toContain("my-secret-disabled-owner");
         expect(joined).not.toContain("renamed-root-home-xyz");
       } finally {
-        k.close();
+        await k.close();
       }
     });
 
@@ -725,45 +725,45 @@ describe("seed upgrades (SU1 to SU9)", () => {
         a.urn = null;
         delete a.doc.extends;
       }
-      const k = Kernel.open();
+      const k = await Kernel.open();
       try {
         await loadSnapshot(asModel(k), rev2Seed);
-        k.setKeyFingerprint(fingerprintOf(Buffer.from(TEST_KEY, "hex")));
-        const types = k.byUrn("types")!;
-        const fnetRes = k.child(types.id, "fnet.resource")!;
+        await k.setKeyFingerprint(fingerprintOf(Buffer.from(TEST_KEY, "hex")));
+        const types = (await k.byUrn("types"))!;
+        const fnetRes = (await k.child(types.id, "fnet.resource"))!;
         // Admin replaced/tagged it with a custom URN.
-        k.update(fnetRes.id, { doc: { ...fnetRes.doc, custom: "admin-owned" }, urn: "acme/my-resource" });
+        await k.update(fnetRes.id, { doc: { ...fnetRes.doc, custom: "admin-owned" }, urn: "acme/my-resource" });
 
         const cap = captureLog();
-        upgradeSeed(k, actualSeed, cap.log);
+        await upgradeSeed(k, actualSeed, cap.log);
 
         // Must NOT overwrite or steal its custom URN!
-        const after = k.get(fnetRes.id)!;
+        const after = (await k.get(fnetRes.id))!;
         expect(after.urn).toBe("acme/my-resource");
         expect(after.doc.custom).toBe("admin-owned");
-        expect(k.byUrn("type/fnet.resource")).toBeNull();
+        expect(await k.byUrn("type/fnet.resource")).toBeNull();
       } finally {
-        k.close();
+        await k.close();
       }
     });
   });
 
   describe("SU5 and SU7: making new atoms, skipping removed/clashing/people's additions, updating definitions and settings", () => {
     test("SU5 (a): missing parent or reference skipped cleanly while rest of upgrade holds; person's type clash blocks both type and atoms of it", async () => {
-      const k = Kernel.open();
+      const k = await Kernel.open();
       try {
         await loadSnapshot(asModel(k), seedAtRevision(11));
-        k.setKeyFingerprint(fingerprintOf(Buffer.from(TEST_KEY, "hex")));
-        k.setSeedRevision(11);
+        await k.setKeyFingerprint(fingerprintOf(Buffer.from(TEST_KEY, "hex")));
+        await k.setSeedRevision(11);
 
         // Place a person's own custom type named `vault` under `types` (no seed urn).
-        const types = k.byUrn("types")!;
-        const customVaultType = k.create({ parent_id: types.id, doc: { name: "vault", type: "atom.type", custom: "mine" } });
+        const types = (await k.byUrn("types"))!;
+        const customVaultType = await k.create({ parent_id: types.id, doc: { name: "vault", type: "atom.type", custom: "mine" } });
 
         // Remove `permissions` folder so `vault.read` and `vault.write` have a missing parent.
         // Wait: `permissions` is kept by P17 in kernel, so instead test missing parent with a synthetic rev 13 atom under a removed folder `services`!
-        const services = k.byUrn("services")!;
-        k.remove(services.id);
+        const services = (await k.byUrn("services"))!;
+        await k.remove(services.id);
 
         const synthetic = cloneSeed();
         synthetic.revision = 13;
@@ -780,60 +780,60 @@ describe("seed upgrades (SU1 to SU9)", () => {
         });
 
         const cap = captureLog();
-        const res = upgradeSeed(k, synthetic, cap.log);
+        const res = await upgradeSeed(k, synthetic, cap.log);
         expect(res.to).toBe(13);
-        expect(k.seedRevision()).toBe(13);
+        expect(await k.seedRevision()).toBe(13);
 
         // Person's custom `types/vault` untouched; neither seed `type/vault` nor `vault` folder created!
-        expect(k.get(customVaultType.id)!.doc.custom).toBe("mine");
-        expect(k.byUrn("type/vault")).toBeNull();
-        expect(k.byUrn("vault")).toBeNull();
+        expect((await k.get(customVaultType.id))!.doc.custom).toBe("mine");
+        expect(await k.byUrn("type/vault")).toBeNull();
+        expect(await k.byUrn("vault")).toBeNull();
         // `service/sub` under removed `services` not made.
-        expect(k.byUrn("service/sub")).toBeNull();
+        expect(await k.byUrn("service/sub")).toBeNull();
         // Other rev 12 atoms (e.g. `permission/vault.read`, `type/run.secrets`) WERE made cleanly!
-        expect(k.byUrn("permission/vault.read")).not.toBeNull();
-        expect(k.byUrn("type/run.secrets")).not.toBeNull();
+        expect(await k.byUrn("permission/vault.read")).not.toBeNull();
+        expect(await k.byUrn("type/run.secrets")).not.toBeNull();
 
         const joined = cap.lines.join("\n");
         expect(joined).toContain("not made system/types/vault");
         expect(joined).toContain("not made system/vault");
         expect(joined).toContain("not made system/services/sub-service");
       } finally {
-        k.close();
+        await k.close();
       }
     });
 
     test("SU5 (a, c) & SU7: missing doc reference, urn clash on new atom, SU5 (c) missing ref skipped, and added role permission logged", async () => {
       // 1. Intact role/owner upgrading from rev 4 -> logs `added permission system/roles/owner/permission/address.open`.
-      const k1 = Kernel.open();
+      const k1 = await Kernel.open();
       try {
         await loadSnapshot(asModel(k1), seedAtRevision(4));
-        k1.setKeyFingerprint(fingerprintOf(Buffer.from(TEST_KEY, "hex")));
-        k1.setSeedRevision(4);
+        await k1.setKeyFingerprint(fingerprintOf(Buffer.from(TEST_KEY, "hex")));
+        await k1.setSeedRevision(4);
 
         const cap1 = captureLog();
-        upgradeSeed(k1, actualSeed, cap1.log);
+        await upgradeSeed(k1, actualSeed, cap1.log);
         expect(cap1.lines.some(l => l.includes("added permission system/roles/owner/permission/address.open"))).toBe(true);
       } finally {
-        k1.close();
+        await k1.close();
       }
 
       // 2. Missing doc reference on new atom (`since > R`), urn clash on new atom (`since > R`), and missing ref on `changed > R` definition.
-      const k2 = Kernel.open();
+      const k2 = await Kernel.open();
       try {
         await loadSnapshot(asModel(k2), actualSeed);
-        k2.setKeyFingerprint(fingerprintOf(Buffer.from(TEST_KEY, "hex")));
-        k2.setSeedRevision(12);
+        await k2.setKeyFingerprint(fingerprintOf(Buffer.from(TEST_KEY, "hex")));
+        await k2.setSeedRevision(12);
 
         // Remove `permission/flow.run` (reference target for a new `atom.role.permission` under existing `role/owner`).
-        k2.remove(k2.byUrn("permission/flow.run")!.id);
+        await k2.remove((await k2.byUrn("permission/flow.run"))!.id);
         // Occupy a future seed urn (`service/clashing`) with a user atom of a different type.
-        k2.create({ parent_id: k2.byUrn("system")!.id, doc: { name: "occupier-name", type: "atom" }, urn: "service/clashing" });
+        await k2.create({ parent_id: (await k2.byUrn("system"))!.id, doc: { name: "occupier-name", type: "atom" }, urn: "service/clashing" });
         // Remove `app/atom`'s child `entity-schema` so a synthetic `changed: 13` on `app/atom` has a missing deferred ref.
-        const appAtom = k2.byUrn("app/atom")!;
-        const legacy = k2.child(appAtom.id, "legacy")!;
-        k2.remove(k2.child(legacy.id, "entity-schema")!.id);
-        k2.update(appAtom.id, { doc: { ...appAtom.doc, local_edit: "kept" } });
+        const appAtom = (await k2.byUrn("app/atom"))!;
+        const legacy = (await k2.child(appAtom.id, "legacy"))!;
+        await k2.remove((await k2.child(legacy.id, "entity-schema"))!.id);
+        await k2.update(appAtom.id, { doc: { ...appAtom.doc, local_edit: "kept" } });
 
         const synthetic = cloneSeed();
         synthetic.revision = 13;
@@ -868,25 +868,25 @@ describe("seed upgrades (SU1 to SU9)", () => {
         seedApp.changed = 13;
 
         const cap2 = captureLog();
-        const res2 = upgradeSeed(k2, synthetic, cap2.log);
+        const res2 = await upgradeSeed(k2, synthetic, cap2.log);
         expect(res2.notMade).toBe(2);
-        expect(k2.get(appAtom.id)!.doc.local_edit).toBe("kept");
+        expect((await k2.get(appAtom.id))!.doc.local_edit).toBe("kept");
         const joined = cap2.lines.join("\n");
         expect(joined).toContain("not made system/roles/owner/permission/flow.run");
         expect(joined).toContain("not made system/clashing-service");
         expect(joined).toContain("not put back system/applications/atom (reference missing)");
         expect(joined).not.toContain("occupier-name");
       } finally {
-        k2.close();
+        await k2.close();
       }
     });
 
     test("SU5 (a): never adds a grant to a grant list the store had, a grant list to an atom the store had, or a member to a group the store had", async () => {
-      const k = Kernel.open();
+      const k = await Kernel.open();
       try {
         await loadSnapshot(asModel(k), actualSeed);
-        k.setKeyFingerprint(fingerprintOf(Buffer.from(TEST_KEY, "hex")));
-        k.setSeedRevision(12);
+        await k.setKeyFingerprint(fingerprintOf(Buffer.from(TEST_KEY, "hex")));
+        await k.setSeedRevision(12);
 
         const synthetic = cloneSeed();
         synthetic.revision = 13;
@@ -936,54 +936,54 @@ describe("seed upgrades (SU1 to SU9)", () => {
         });
 
         const cap = captureLog();
-        const res = upgradeSeed(k, synthetic, cap.log);
+        const res = await upgradeSeed(k, synthetic, cap.log);
         expect(res.made).toBe(0);
         expect(res.notMade).toBe(3);
 
-        const realRbacSystem = k.byUrn("rbac/system")!;
-        const realAuth = k.byUrn("group/authenticated")!;
-        expect(k.child(realRbacSystem.id, realAuth.id)).toBeNull();
-        expect(k.byUrn("rbac/vault")).toBeNull();
-        const realAdminMembers = k.byUrn("group/administrators/members")!;
-        const realGuest = k.byUrn("user/guest")!;
-        expect(k.child(realAdminMembers.id, realGuest.id)).toBeNull();
+        const realRbacSystem = (await k.byUrn("rbac/system"))!;
+        const realAuth = (await k.byUrn("group/authenticated"))!;
+        expect(await k.child(realRbacSystem.id, realAuth.id)).toBeNull();
+        expect(await k.byUrn("rbac/vault")).toBeNull();
+        const realAdminMembers = (await k.byUrn("group/administrators/members"))!;
+        const realGuest = (await k.byUrn("user/guest"))!;
+        expect(await k.child(realAdminMembers.id, realGuest.id)).toBeNull();
       } finally {
-        k.close();
+        await k.close();
       }
     });
 
     test("SU5 (b, c, d, f): removed membership/permission not remade, changed grant kept, changed type put back keeping name/type/system, settings gain missing keys off, user atoms left", async () => {
-      const k = Kernel.open();
+      const k = await Kernel.open();
       try {
         await loadSnapshot(asModel(k), seedAtRevision(11));
-        k.setKeyFingerprint(fingerprintOf(Buffer.from(TEST_KEY, "hex")));
-        k.setSeedRevision(11);
+        await k.setKeyFingerprint(fingerprintOf(Buffer.from(TEST_KEY, "hex")));
+        await k.setSeedRevision(11);
 
         // (b) Remove root's membership in administrators, remove a role permission, change a grant's role.
-        const adminMembers = k.byUrn("group/administrators/members")!;
-        const root = k.byUrn("user/root")!;
-        k.remove(k.child(adminMembers.id, root.id)!.id);
+        const adminMembers = (await k.byUrn("group/administrators/members"))!;
+        const root = (await k.byUrn("user/root"))!;
+        await k.remove((await k.child(adminMembers.id, root.id))!.id);
 
-        const ownerRole = k.byUrn("role/owner")!;
-        const addrOpen = k.byUrn("permission/address.open")!;
-        k.remove(k.child(ownerRole.id, addrOpen.id)!.id);
+        const ownerRole = (await k.byUrn("role/owner"))!;
+        const addrOpen = (await k.byUrn("permission/address.open"))!;
+        await k.remove((await k.child(ownerRole.id, addrOpen.id))!.id);
 
-        const rbacReg = k.byUrn("rbac/registry")!;
-        const adminGroup = k.byUrn("group/administrators")!;
-        const visitorRole = k.byUrn("role/visitor")!;
-        const regAdminGrant = k.child(rbacReg.id, adminGroup.id)!;
-        k.update(regAdminGrant.id, { doc: { ...regAdminGrant.doc, role_id: visitorRole.id } });
+        const rbacReg = (await k.byUrn("rbac/registry"))!;
+        const adminGroup = (await k.byUrn("group/administrators"))!;
+        const visitorRole = (await k.byUrn("role/visitor"))!;
+        const regAdminGrant = (await k.child(rbacReg.id, adminGroup.id))!;
+        await k.update(regAdminGrant.id, { doc: { ...regAdminGrant.doc, role_id: visitorRole.id } });
 
         // (c) Edit `type/run.entry` (which rev 12 changes) — also toggle its `system` to false to prove SU5(c) preserves stored system mark!
-        const runEntryType = k.byUrn("type/run.entry")!;
-        k.update(runEntryType.id, {
+        const runEntryType = (await k.byUrn("type/run.entry"))!;
+        await k.update(runEntryType.id, {
           doc: { name: runEntryType.name, type: runEntryType.type, custom_edit: true },
           config: { validations: [{ childs: ["run.roles"] }] },
         });
 
         // (d) Customize `settings/sign-in` (including an array) and prepare rev 13 adding `ways.magic: false` + `extra_list: ["a"]`.
-        const signIn = k.byUrn("settings/sign-in")!;
-        k.update(signIn.id, {
+        const signIn = (await k.byUrn("settings/sign-in"))!;
+        await k.update(signIn.id, {
           doc: {
             ...signIn.doc,
             ways: { password: true, passkey: false, totp: false, provider: true },
@@ -993,7 +993,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
         });
 
         // (f) Create a user atom under `system` (a seed folder).
-        const userAtom = k.create({ parent_id: k.byUrn("system")!.id, doc: { name: "my-custom-note-secret", type: "atom" } });
+        const userAtom = await k.create({ parent_id: (await k.byUrn("system"))!.id, doc: { name: "my-custom-note-secret", type: "atom" } });
 
         const synthetic = cloneSeed();
         synthetic.revision = 13;
@@ -1005,7 +1005,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
         seedSignIn.changed = 13;
 
         const cap = captureLog();
-        const res = upgradeSeed(k, synthetic, cap.log);
+        const res = await upgradeSeed(k, synthetic, cap.log);
         expect(res.from).toBe(11);
         expect(res.to).toBe(13);
         expect(res.putBack).toBe(1);
@@ -1013,12 +1013,12 @@ describe("seed upgrades (SU1 to SU9)", () => {
         expect(res.notMadeAgain).toBe(2);
 
         // (b) Removed membership & permission NOT remade; changed grant role KEPT.
-        expect(k.child(adminMembers.id, root.id)).toBeNull();
-        expect(k.child(ownerRole.id, addrOpen.id)).toBeNull();
-        expect(k.get(regAdminGrant.id)!.doc.role_id).toBe(visitorRole.id);
+        expect(await k.child(adminMembers.id, root.id)).toBeNull();
+        expect(await k.child(ownerRole.id, addrOpen.id)).toBeNull();
+        expect((await k.get(regAdminGrant.id))!.doc.role_id).toBe(visitorRole.id);
 
         // (c) `type/run.entry` doc & config put back to seed, while stored `system: false`, `name`, `type` preserved!
-        const reAfter = k.get(runEntryType.id)!;
+        const reAfter = (await k.get(runEntryType.id))!;
         expect(reAfter.system).toBe(false);
         expect(reAfter.name).toBe("run.entry");
         expect(reAfter.type).toBe("atom.type");
@@ -1027,7 +1027,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
         expect(cap.lines.some(l => l.includes("put back system/types/run.entry"))).toBe(true);
 
         // (d) Settings kept admin's values (and array) while gaining missing keys (`ways.magic: false`, `extra_list: ["added"]`).
-        const siAfter = k.byUrn("settings/sign-in")!.doc;
+        const siAfter = (await k.byUrn("settings/sign-in"))!.doc;
         expect((siAfter.ways as JsonObject).passkey).toBe(false);
         expect((siAfter.ways as JsonObject).provider).toBe(true);
         expect((siAfter.ways as JsonObject).magic).toBe(false);
@@ -1037,28 +1037,28 @@ describe("seed upgrades (SU1 to SU9)", () => {
         expect(siAfter.nested_meta).toEqual({ name: "nested-name", type: "nested-type", system: false });
 
         // (f) User's own atom left untouched and never named in log (SU7).
-        expect(k.get(userAtom.id)!.name).toBe("my-custom-note-secret");
+        expect((await k.get(userAtom.id))!.name).toBe("my-custom-note-secret");
         expect(cap.lines.join("\n")).not.toContain("my-custom-note-secret");
       } finally {
-        k.close();
+        await k.close();
       }
     });
   });
 
   describe("SU6: concurrency, older Atom, rollback on failure, and key mismatch", () => {
     test("two Atoms starting at once on a store behind the seed produce one upgrade and one record of changes by null", async () => {
-      const file = copyFixtureWithKey("format-6.sqlite");
+      const file = await copyFixtureWithKey("format-6.sqlite");
       const files1 = newFilesDir("race-1");
       const files2 = newFilesDir("race-2");
       const log1 = captureLog();
       const log2 = captureLog();
 
-      const beforeChanges = (() => {
-        const k = Kernel.open(file, { durability: "normal" });
+      const beforeChanges = await (async () => {
+        const k = await Kernel.open(file, { durability: "normal" });
         try {
-          return k.changes(0, 1000).last;
+          return (await k.changes(0, 1000)).last;
         } finally {
-          k.close();
+          await k.close();
         }
       })();
 
@@ -1074,15 +1074,15 @@ describe("seed upgrades (SU1 to SU9)", () => {
       ]);
 
       try {
-        expect(a1.kernel.seedRevision()).toBe(13);
-        expect(a2.kernel.seedRevision()).toBe(13);
+        expect(await a1.kernel.seedRevision()).toBe(13);
+        expect(await a2.kernel.seedRevision()).toBe(13);
         // Exactly ONE of the two Atoms performed the upgrade and logged it!
         const upgraded1 = log1.lines.some(l => l.includes("revision 11 (inferred) to 13"));
         const upgraded2 = log2.lines.some(l => l.includes("revision 11 (inferred) to 13"));
         expect(upgraded1 !== upgraded2).toBe(true);
 
         // Changes recorded exactly once (10 created + 1 updated = 11 changes), all by `null` (C3)!
-        const page = a1.kernel.changes(beforeChanges, 100);
+        const page = await a1.kernel.changes(beforeChanges, 100);
         expect(page.changes.length).toBe(11);
         expect(page.changes.every(c => c.by === null)).toBe(true);
       } finally {
@@ -1098,7 +1098,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
         captureLog().log,
         { fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
       );
-      const lastBefore = aNew.kernel.changes(0, 1000).last;
+      const lastBefore = (await aNew.kernel.changes(0, 1000)).last;
       await aNew.stop();
 
       const cap = captureLog();
@@ -1108,9 +1108,9 @@ describe("seed upgrades (SU1 to SU9)", () => {
         { seed: seedAtRevision(11), fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
       );
       try {
-        expect(aOld.kernel.seedRevision()).toBe(13);
-        expect(aOld.kernel.byUrn("vault")).not.toBeNull();
-        expect(aOld.kernel.changes(0, 1000).last).toBe(lastBefore);
+        expect(await aOld.kernel.seedRevision()).toBe(13);
+        expect(await aOld.kernel.byUrn("vault")).not.toBeNull();
+        expect((await aOld.kernel.changes(0, 1000)).last).toBe(lastBefore);
         expect(cap.lines.some(l => l.includes("revision 13") && l.includes("revision 11"))).toBe(true);
       } finally {
         await aOld.stop();
@@ -1118,7 +1118,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
     });
 
     test("an upgrade that fails leaves the store as it was (store.failed) and stops Atom from starting", async () => {
-      const file = copyFixtureWithKey("format-6.sqlite");
+      const file = await copyFixtureWithKey("format-6.sqlite");
       const files = newFilesDir("fail-rollback");
       const brokenSeed = cloneSeed();
       brokenSeed.revision = 12;
@@ -1149,18 +1149,18 @@ describe("seed upgrades (SU1 to SU9)", () => {
       expect((caught as AtomError).code).toBe("store.failed");
 
       // Store rolled back completely: still no seed_revision and still no vault!
-      const check = Kernel.open(file, { durability: "normal" });
+      const check = await Kernel.open(file, { durability: "normal" });
       try {
-        expect(check.seedRevision()).toBeNull();
-        expect(check.byUrn("vault")).toBeNull();
-        expect(check.byUrn("type/vault")).toBeNull();
+        expect(await check.seedRevision()).toBeNull();
+        expect(await check.byUrn("vault")).toBeNull();
+        expect(await check.byUrn("type/vault")).toBeNull();
       } finally {
-        check.close();
+        await check.close();
       }
     });
 
     test("a store whose key does not match is not upgraded", async () => {
-      const file = copyFixtureWithKey("format-6.sqlite", TEST_KEY);
+      const file = await copyFixtureWithKey("format-6.sqlite", TEST_KEY);
       const files = newFilesDir("wrong-key");
       let caught: unknown;
       try {
@@ -1175,32 +1175,32 @@ describe("seed upgrades (SU1 to SU9)", () => {
       expect(caught).toBeInstanceOf(AtomError);
       expect((caught as AtomError).code).toBe("store.key");
 
-      const check = Kernel.open(file, { durability: "normal" });
+      const check = await Kernel.open(file, { durability: "normal" });
       try {
-        expect(check.seedRevision()).toBeNull();
-        expect(check.byUrn("vault")).toBeNull();
+        expect(await check.seedRevision()).toBeNull();
+        expect(await check.byUrn("vault")).toBeNull();
       } finally {
-        check.close();
+        await check.close();
       }
     });
 
-    test("SU6: store.busy propagates unchanged when another writer holds the lock past wait", () => {
-      const file = copyFixtureWithKey("format-6.sqlite", TEST_KEY);
+    test("SU6: store.busy propagates unchanged when another writer holds the lock past wait", async () => {
+      const file = await copyFixtureWithKey("format-6.sqlite", TEST_KEY);
       const blocker = new Database(file);
       blocker.run("BEGIN IMMEDIATE");
       try {
-        const k = Kernel.open(file, { durability: "normal", wait: 50 });
+        const k = await Kernel.open(file, { durability: "normal", wait: 50 });
         try {
           let caught: unknown;
           try {
-            upgradeSeed(k, actualSeed, captureLog().log);
+            await upgradeSeed(k, actualSeed, captureLog().log);
           } catch (err) {
             caught = err;
           }
           expect(caught).toBeInstanceOf(AtomError);
           expect((caught as AtomError).code).toBe("store.busy");
         } finally {
-          k.close();
+          await k.close();
         }
       } finally {
         blocker.run("ROLLBACK");
@@ -1211,7 +1211,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
 
   describe("SU9: older store gains vault and serves vault requests after upgrade", () => {
     test("format-6 store started before vault answers GET and PUT /api/v1/vault after upgrade", async () => {
-      const file = copyFixtureWithKey("format-6.sqlite");
+      const file = await copyFixtureWithKey("format-6.sqlite");
       const files = newFilesDir("su9-vault");
       const atom = await start(
         readSettings({ AVIOOS_STORE: file, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
@@ -1219,10 +1219,10 @@ describe("seed upgrades (SU1 to SU9)", () => {
         { fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
       );
       try {
-        const root = atom.kernel.byUrn("user/root")!;
+        const root = (await atom.kernel.byUrn("user/root"))!;
         const password = "su9-admin-password-1234";
-        keepPassword(atom.kernel, root.id, await hashOf(atom.key, password));
-        const { token, session } = makeSession(atom.kernel, root.id, "password");
+        await keepPassword(atom.kernel, root.id, await hashOf(atom.key, password));
+        const { token, session } = await makeSession(atom.kernel, root.id, "password");
         const guard = guardOf(atom.key, session.urn!.slice("session/".length));
         const cookie = `${atom.gate.cookie}=${token}`;
 
@@ -1241,8 +1241,8 @@ describe("seed upgrades (SU1 to SU9)", () => {
         expect(putBody.version).toBe(1);
 
         // SC12: neither `vault` nor its secrets appear in name search after upgrading format-6 -> format-7 + rev 12.
-        expect(atom.kernel.findAs(root.id, "atom.get", "vault").atoms.some(a => a.urn === "vault")).toBe(false);
-        expect(atom.kernel.findAs(root.id, "atom.get", "upgraded_key").atoms).toEqual([]);
+        expect((await atom.kernel.findAs(root.id, "atom.get", "vault")).atoms.some(a => a.urn === "vault")).toBe(false);
+        expect((await atom.kernel.findAs(root.id, "atom.get", "upgraded_key")).atoms).toEqual([]);
       } finally {
         await atom.stop();
       }

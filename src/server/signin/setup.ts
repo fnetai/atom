@@ -2,7 +2,7 @@
 
 import { chmodSync, closeSync, openSync, rmSync, writeSync } from "node:fs";
 import { type Atom, AtomError, type Id } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelReader, KernelWriter } from "../../kernel/kernel";
 import { bodyOf, OTHER_BODY_LIMIT, welcome } from "../changes";
 import { digestOf, newCode, same } from "../secrets";
 import { addressOf, type Handler, type Log } from "../serve";
@@ -22,16 +22,16 @@ import { clearFirstWelcomes, staysAfterRecovery } from "./welcome";
 const SETUP_HOURS = 1;
 
 /** A39: the administrator named so, or the first user, made in the administrators and in `authenticated`. */
-export function setupUser(kernel: Kernel, name: string): Id {
-  const there = userNamed(kernel, name);
+export async function setupUser(kernel: KernelWriter, name: string): Promise<Id> {
+  const there = await userNamed(kernel, name);
   if (there !== null) {
-    if (!administrators(kernel).includes(there.id)) throw new AtomError("setup.refused");
+    if (!(await administrators(kernel)).includes(there.id)) throw new AtomError("setup.refused");
     return there.id;
   }
-  const users = kernel.byUrn("users")!;
-  const user = kernel.create({ parent_id: users.id, doc: { name, type: "atom.user" } });
-  welcome(kernel, user, { user: user.id, how: "session" });
-  kernel.create({ parent_id: kernel.byUrn("group/administrators/members")!.id, doc: { name: user.id, type: "atom.group.member" } });
+  const users = (await kernel.byUrn("users"))!;
+  const user = await kernel.create({ parent_id: users.id, doc: { name, type: "atom.user" } });
+  await welcome(kernel, user, { user: user.id, how: "session" });
+  await kernel.create({ parent_id: (await kernel.byUrn("group/administrators/members"))!.id, doc: { name: user.id, type: "atom.group.member" } });
   return user.id;
 }
 
@@ -40,8 +40,8 @@ export function setupUser(kernel: Kernel, name: string): Id {
  * digits of a digest of how it signs in now, so that the value is good for that state alone,
  * and one left behind after it was taken gives nothing.
  */
-export function recoveryStamp(kernel: Kernel, user: Id): string {
-  const now = `${user}\n${passwordOf(kernel, user) ?? ""}\n${secondStepOf(kernel, user)?.doc.at ?? ""}`;
+export async function recoveryStamp(kernel: KernelReader, user: Id): Promise<string> {
+  const now = `${user}\n${(await passwordOf(kernel, user)) ?? ""}\n${(await secondStepOf(kernel, user))?.doc.at ?? ""}`;
   return digestOf(`atom recover\n${now}`).slice(0, 16);
 }
 
@@ -50,19 +50,22 @@ export function recoveryStamp(kernel: Kernel, user: Id): string {
  * for its owner alone, said in the log when Atom's output is a terminal; for a store in
  * memory, only said. A new start gives a new one.
  */
-export function setupCodeFor(gate: Gate, store: string, log: Log, terminal = Boolean(process.stdout.isTTY), recover: string | null = null): void {
+export async function setupCodeFor(gate: Gate, store: string, log: Log, terminal = Boolean(process.stdout.isTTY), recover: string | null = null): Promise<void> {
   // A55: an administrator who lost its second step is let back in from this machine, said for one
   // start, as `<name>:<stamp>`; said by its name alone, Atom says the stamp and does not start.
   let recovering: Atom | null = null;
   if (recover !== null) {
     // A name that has a colon in it is a name alone when it is a user's name as it is.
-    const whole = gate.kernel.reading(() => userNamed(gate.kernel, recover)) !== null;
-    const colon = whole ? -1 : recover.lastIndexOf(":");
-    const name = colon < 0 ? recover : recover.slice(0, colon);
-    const said = colon < 0 ? null : recover.slice(colon + 1);
-    const user = gate.kernel.reading(() => userNamed(gate.kernel, name));
-    const administrator = user !== null && gate.kernel.reading(() => administrators(gate.kernel)).includes(user.id);
-    const stamp = administrator ? gate.kernel.reading(() => recoveryStamp(gate.kernel, user!.id)) : null;
+    const { user, stamp, said, name } = await gate.kernel.reading(async tx => {
+      const whole = (await userNamed(tx, recover)) !== null;
+      const colon = whole ? -1 : recover.lastIndexOf(":");
+      const name = colon < 0 ? recover : recover.slice(0, colon);
+      const said = colon < 0 ? null : recover.slice(colon + 1);
+      const user = await userNamed(tx, name);
+      const administrator = user !== null && (await administrators(tx)).includes(user.id);
+      const stamp = administrator ? await recoveryStamp(tx, user!.id) : null;
+      return { user, stamp, said, name };
+    });
     if (said === null) {
       if (stamp === null) throw new AtomError("settings.invalid", "AVIOOS_RECOVER names no administrator");
       throw new AtomError("settings.invalid", `AVIOOS_RECOVER is said with how ${name} signs in now: start once with AVIOOS_RECOVER=${name}:${stamp}`);
@@ -72,7 +75,7 @@ export function setupCodeFor(gate: Gate, store: string, log: Log, terminal = Boo
     else recovering = user;
   }
   const file = store === ":memory:" ? null : `${store}.setup`;
-  if (recovering === null && !gate.kernel.reading(() => nobodyCanSignIn(gate.kernel))) {
+  if (recovering === null && !(await gate.kernel.reading(tx => nobodyCanSignIn(tx)))) {
     // A code of a start before, not taken, is no code now: its file goes.
     if (file !== null) rmSync(file, { force: true });
     return;
@@ -104,7 +107,7 @@ export const setUp = (gate: Gate): Handler => async req => {
     throw new AtomError("setup.refused");
   }
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
-  const settings = kernel.reading(() => kernel.byUrn("settings/sign-in")?.doc);
+  const settings = await kernel.reading(async tx => (await tx.byUrn("settings/sign-in"))?.doc);
   gate.addresses.begin(`setup ${addressKey(addressOf(req))}`, triesOf(settings));
   const setup = gate.setup;
   if (setup === null || Date.now() > setup.until) throw new AtomError("setup.refused");
@@ -114,29 +117,29 @@ export const setUp = (gate: Gate): Handler => async req => {
   const password = checkPassword(body.password);
   const hash = await hashOf(gate.key, password);
   let pwAt: string | undefined;
-  return signedIn(gate, null, "setup", 201, () => {
+  return signedIn(gate, null, "setup", 201, async tx => {
     // One transaction: a second one, or one after an administrator has a way, is refused.
     if (gate.setup !== setup) throw new AtomError("setup.refused");
     if (setup.for !== undefined) {
       // A55: the code lets one administrator back in: a new password, its second step
       // gone with its recovery codes, its sessions ended.
-      const user = userNamed(kernel, name);
-      if (user === null || user.id !== setup.for || !administrators(kernel).includes(user.id)) throw new AtomError("setup.refused");
-      pwAt = keepPassword(kernel, user.id, hash);
-      removeSecondStep(kernel, user.id);
+      const user = await userNamed(tx, name);
+      if (user === null || user.id !== setup.for || !(await administrators(tx)).includes(user.id)) throw new AtomError("setup.refused");
+      pwAt = await keepPassword(tx, user.id, hash);
+      await removeSecondStep(tx, user.id);
       // As a new password does (A28): its sessions end, its tokens stay.
-      for (const session of everyOne(kernel, "sessions", user.id, SESSION)) endSession(kernel, session, "let back in");
+      for (const session of await everyOne(tx, "sessions", user.id, SESSION)) await endSession(tx, session, "let back in");
       return user.id;
     }
-    if (!nobodyCanSignIn(kernel)) throw new AtomError("setup.refused");
-    const user = setupUser(kernel, name);
-    pwAt = keepPassword(kernel, user, hash);
+    if (!(await nobodyCanSignIn(tx))) throw new AtomError("setup.refused");
+    const user = await setupUser(tx, name);
+    pwAt = await keepPassword(tx, user, hash);
     return user;
   }, () => {
     // Once the transaction holds: the code is taken, its file goes, and waiting `first` welcome links end (OW2).
     gate.setup = null;
     if (setup.file !== null) rmSync(setup.file, { force: true });
     if (setup.for === undefined) clearFirstWelcomes(gate);
-  }, undefined, who => (setup.for === undefined ? {} : { stays: staysAfterRecovery(kernel, who) }), () => ({ way_id: "password", way_at: pwAt }));
+  }, undefined, async (who, _digest, tx) => (setup.for === undefined ? {} : { stays: await staysAfterRecovery(tx, who) }), () => ({ way_id: "password", way_at: pwAt }));
 };
 

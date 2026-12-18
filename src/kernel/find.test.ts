@@ -22,90 +22,94 @@ let root: Atom;
 let work: Atom;
 let hidden: Atom;
 
-const codeOf = (work: () => unknown): string => {
+const codeOf = async (work: () => unknown): Promise<string> => {
   try {
-    work();
+    await work();
     return "nothing";
   } catch (error) {
     return error instanceof AtomError ? error.code : String(error);
   }
 };
 /** A role that holds `atom.get`, made in `k`, as the rules of permissions make one. */
-function reader(k: Kernel): Atom {
-  const made = k.child(k.byUrn("roles")!.id, "finder");
+async function reader(k: Kernel): Promise<Atom> {
+  const roles = (await k.byUrn("roles"))!;
+  const made = await k.child(roles.id, "finder");
   if (made) return made;
-  const role = k.create({ parent_id: k.byUrn("roles")!.id, doc: { name: "finder", type: "atom.role" } });
-  k.create({ parent_id: role.id, doc: { name: k.byUrn("permission/atom.get")!.id, type: "atom.role.permission" } });
+  const role = await k.create({ parent_id: roles.id, doc: { name: "finder", type: "atom.role" } });
+  await k.create({ parent_id: role.id, doc: { name: (await k.byUrn("permission/atom.get"))!.id, type: "atom.role.permission" } });
   return role;
 }
 
 /** A grant of that role on `place` to each user, in `k`. */
-function grant(k: Kernel, place: Atom, ...users: Atom[]): void {
-  const lists = k.byUrn("rbac")!;
-  const list = k.child(lists.id, place.id) ?? k.create({ parent_id: lists.id, doc: { name: place.id, type: "atom.rbac" } });
-  for (const user of users) k.create({ parent_id: list.id, doc: { name: user.id, type: "atom.rbac.user", role_id: reader(k).id } });
+async function grant(k: Kernel, place: Atom, ...users: Atom[]): Promise<void> {
+  const lists = (await k.byUrn("rbac"))!;
+  const list = (await k.child(lists.id, place.id)) ?? (await k.create({ parent_id: lists.id, doc: { name: place.id, type: "atom.rbac" } }));
+  const role = await reader(k);
+  for (const user of users) await k.create({ parent_id: list.id, doc: { name: user.id, type: "atom.rbac.user", role_id: role.id } });
 }
 const viewer = (place: Atom, ...users: Atom[]) => grant(kernel, place, ...users);
-const names = (user: Atom, text: string, limit?: number) => kernel.findAs(user.id, "atom.get", text, limit).atoms.map(atom => atom.name);
+const names = async (user: Atom, text: string, limit?: number) => (await kernel.findAs(user.id, "atom.get", text, limit)).atoms.map(atom => atom.name);
 
 beforeAll(async () => {
-  kernel = Kernel.open(join(folder, "store.sqlite"), { unindexed: UNINDEXED });
+  kernel = await Kernel.open(join(folder, "store.sqlite"), { unindexed: UNINDEXED });
   await loadSnapshot(asModel(kernel), await readSnapshot(join(import.meta.dir, "..", "..", "seed", "system.yaml")));
-  root = kernel.byUrn("user/root")!;
-  someone = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: "someone", type: "atom.user" } });
-  work = kernel.create({ parent_id: null, doc: { name: "work", type: "atom.folder" } });
-  hidden = kernel.create({ parent_id: null, doc: { name: "private", type: "atom.folder" } });
+  root = (await kernel.byUrn("user/root"))!;
+  someone = await kernel.create({ parent_id: (await kernel.byUrn("users"))!.id, doc: { name: "someone", type: "atom.user" } });
+  work = await kernel.create({ parent_id: null, doc: { name: "work", type: "atom.folder" } });
+  hidden = await kernel.create({ parent_id: null, doc: { name: "private", type: "atom.folder" } });
   // someone may see what is in `work`, and nothing of `private`; root sees both
-  viewer(work, someone, root);
-  viewer(hidden, root);
-  for (const name of ["Quarterly Report", "report", "rz", "My report.txt", "Işık Ölçümleri", 'say "hi"']) kernel.create({ parent_id: work.id, doc: { name, type: "atom" } });
-  kernel.create({ parent_id: hidden.id, doc: { name: "report secret", type: "atom" } });
-  kernel.create({ parent_id: kernel.byUrn("sessions")!.id, doc: { name: "report-session", type: "atom" } });
+  await viewer(work, someone, root);
+  await viewer(hidden, root);
+  for (const name of ["Quarterly Report", "report", "rz", "My report.txt", "Işık Ölçümleri", 'say "hi"']) await kernel.create({ parent_id: work.id, doc: { name, type: "atom" } });
+  await kernel.create({ parent_id: hidden.id, doc: { name: "report secret", type: "atom" } });
+  await kernel.create({ parent_id: (await kernel.byUrn("sessions"))!.id, doc: { name: "report-session", type: "atom" } });
 });
 
-afterAll(() => kernel.close());
+afterAll(async () => {
+  await kernel.close();
+});
 
 describe("finding atoms by their names (SC8 to SC12)", () => {
-  test("SC9 best first: the name that is it, one that begins with it, one with a word that does, one that holds it; the shorter first in each", () => {
-    expect(names(someone, "report")).toEqual(["report", "My report.txt", "Quarterly Report"]);
-    expect(names(someone, "r")).toEqual(["rz", "report", "My report.txt", "Quarterly Report"]);
-    expect(names(someone, "port")).toEqual(["report", "My report.txt", "Quarterly Report"]);
+  test("SC9 best first: the name that is it, one that begins with it, one with a word that does, one that holds it; the shorter first in each", async () => {
+    expect(await names(someone, "report")).toEqual(["report", "My report.txt", "Quarterly Report"]);
+    expect(await names(someone, "r")).toEqual(["rz", "report", "My report.txt", "Quarterly Report"]);
+    expect(await names(someone, "port")).toEqual(["report", "My report.txt", "Quarterly Report"]);
     // one or two characters find what begins with them, never what holds them elsewhere
-    expect(names(someone, "or")).toEqual([]);
+    expect(await names(someone, "or")).toEqual([]);
   });
 
-  test("SC9 folded as SQLite's full-text index folds, each character alone", () => {
-    expect(names(someone, "ÖLÇÜ")).toEqual(["Işık Ölçümleri"]);
+  test("SC9 folded as SQLite's full-text index folds, each character alone", async () => {
+    expect(await names(someone, "ÖLÇÜ")).toEqual(["Işık Ölçümleri"]);
     // Turkish's I, ı, İ and i are one letter: "Işık" is found however its i is typed, by a prefix and by what it holds
-    for (const text of ["ışık", "IŞIK", "işık", "IŞİK", "ışi", "şık ölç"]) expect([text, names(someone, text)]).toEqual([text, ["Işık Ölçümleri"]]);
-    expect(names(someone, "QUARTERLY report")).toEqual(["Quarterly Report"]);
+    for (const text of ["ışık", "IŞIK", "işık", "IŞİK", "ışi", "şık ölç"]) expect([text, await names(someone, text)]).toEqual([text, ["Işık Ölçümleri"]]);
+    expect(await names(someone, "QUARTERLY report")).toEqual(["Quarterly Report"]);
     // SR1: unaccented query finds accented name; accented query does NOT find unaccented name
-    expect(names(someone, "isik")).toEqual(["Işık Ölçümleri"]);
-    expect(names(someone, "olcum")).toEqual(["Işık Ölçümleri"]);
+    expect(await names(someone, "isik")).toEqual(["Işık Ölçümleri"]);
+    expect(await names(someone, "olcum")).toEqual(["Işık Ölçümleri"]);
     // what is looked for is a phrase of the index, its quotes and all
-    expect(names(someone, '"hi"')).toEqual(['say "hi"']);
-    expect(names(someone, 'y "h')).toEqual(['say "hi"']);
+    expect(await names(someone, '"hi"')).toEqual(['say "hi"']);
+    expect(await names(someone, 'y "h')).toEqual(['say "hi"']);
     // SR1 + SR2 + SR3: accents one-way, near tier with one edit after text, and own directory first
-    const acc = kernel.create({ parent_id: work.id, doc: { name: "café öğrenci", type: "atom" } });
-    const plain = kernel.create({ parent_id: work.id, doc: { name: "ogrenci", type: "atom" } });
-    const note = kernel.create({ parent_id: work.id, doc: { name: "note", type: "atom" } });
-    const cat = kernel.create({ parent_id: work.id, doc: { name: "cat", type: "atom" } });
-    const multi = kernel.create({ parent_id: work.id, doc: { name: "my note.txt", type: "atom" } });
-    const cyr = kernel.create({ parent_id: work.id, doc: { name: "йод", type: "atom" } });
+    const acc = await kernel.create({ parent_id: work.id, doc: { name: "café öğrenci", type: "atom" } });
+    const plain = await kernel.create({ parent_id: work.id, doc: { name: "ogrenci", type: "atom" } });
+    const note = await kernel.create({ parent_id: work.id, doc: { name: "note", type: "atom" } });
+    const cat = await kernel.create({ parent_id: work.id, doc: { name: "cat", type: "atom" } });
+    const multi = await kernel.create({ parent_id: work.id, doc: { name: "my note.txt", type: "atom" } });
+    const cyr = await kernel.create({ parent_id: work.id, doc: { name: "йод", type: "atom" } });
     try {
       // SR1: unaccented finds accented; accented does not find unaccented; decision per whole q
-      expect(names(someone, "ogrenci")).toContain("ogrenci");
-      expect(names(someone, "ogrenci")).toContain("café öğrenci");
-      expect(names(someone, "öğrenci")).toEqual(["café öğrenci"]);
-      expect(names(someone, "öğrenci")).not.toContain("ogrenci");
-      expect(names(someone, "café ogrenci")).toEqual([]);
-      expect(names(someone, "café öğrenci")).toEqual(["café öğrenci"]);
-      expect(names(someone, "иод")).toEqual(["йод"]);
-      expect(names(someone, "йод")).toEqual(["йод"]);
+      expect(await names(someone, "ogrenci")).toContain("ogrenci");
+      expect(await names(someone, "ogrenci")).toContain("café öğrenci");
+      expect(await names(someone, "öğrenci")).toEqual(["café öğrenci"]);
+      expect(await names(someone, "öğrenci")).not.toContain("ogrenci");
+      expect(await names(someone, "café ogrenci")).toEqual([]);
+      expect(await names(someone, "café öğrenci")).toEqual(["café öğrenci"]);
+      expect(await names(someone, "иод")).toEqual(["йод"]);
+      expect(await names(someone, "йод")).toEqual(["йод"]);
 
       // SR2: one edit at four letters (swap, insertion, deletion, substitution) and word in a name
       for (const typo of ["noet", "notte", "nota"]) {
-        const res = kernel.findAs(someone.id, "atom.get", typo);
+        const res = await kernel.findAs(someone.id, "atom.get", typo);
         expect(res.atoms.map(a => [a.name, a.found])).toEqual([
           ["note", "near"],
           ["my note.txt", "near"],
@@ -113,161 +117,163 @@ describe("finding atoms by their names (SC8 to SC12)", () => {
         expect(res.atoms[0]!.matched).toEqual([[0, 4]]);
         expect(res.atoms[1]!.matched).toEqual([[3, 7]]);
       }
-      const caat = kernel.findAs(someone.id, "atom.get", "caat");
+      const caat = await kernel.findAs(someone.id, "atom.get", "caat");
       expect(caat.atoms.map(a => [a.name, a.found])).toEqual([["cat", "near"]]);
 
       // Nothing for 3-letter queries or 2-edit queries
-      expect(kernel.findAs(someone.id, "atom.get", "not").atoms.some(a => a.found === "near")).toBe(false);
-      expect(kernel.findAs(someone.id, "atom.get", "cta").atoms).toEqual([]);
-      expect(kernel.findAs(someone.id, "atom.get", "notsa").atoms).toEqual([]);
-      expect(kernel.findAs(someone.id, "atom.get", "nxxx").atoms).toEqual([]);
+      expect((await kernel.findAs(someone.id, "atom.get", "not")).atoms.some(a => a.found === "near")).toBe(false);
+      expect((await kernel.findAs(someone.id, "atom.get", "cta")).atoms).toEqual([]);
+      expect((await kernel.findAs(someone.id, "atom.get", "notsa")).atoms).toEqual([]);
+      expect((await kernel.findAs(someone.id, "atom.get", "nxxx")).atoms).toEqual([]);
     } finally {
-      for (const a of [acc, plain, note, cat, multi, cyr]) kernel.remove(a.id);
+      for (const a of [acc, plain, note, cat, multi, cyr]) await kernel.remove(a.id);
     }
   });
 
-  test("SR2 SR3 near tier runs after text only while at most limit answered (hidden matches do not block it), and own directory comes first in every tier", () => {
-    const types = kernel.byUrn("types")!;
-    const noteType = kernel.create({
+  test("SR2 SR3 near tier runs after text only while at most limit answered (hidden matches do not block it), and own directory comes first in every tier", async () => {
+    const types = (await kernel.byUrn("types"))!;
+    const noteType = await kernel.create({
       parent_id: types.id,
       doc: { name: "sr2note", type: "atom.type", paths: [{ name: "body", type: "string", search: true }] },
     });
-    const directories = kernel.byUrn("userdirs")!;
-    const hadMine = kernel.child(directories.id, someone.id) !== null;
-    const mine = kernel.child(directories.id, someone.id) ?? kernel.create({ parent_id: directories.id, doc: { name: someone.id, type: "atom.user.directory" } });
-    viewer(mine, someone);
+    const directories = (await kernel.byUrn("userdirs"))!;
+    const hadMine = (await kernel.child(directories.id, someone.id)) !== null;
+    const mine = (await kernel.child(directories.id, someone.id)) ?? (await kernel.create({ parent_id: directories.id, doc: { name: someone.id, type: "atom.user.directory" } }));
+    await viewer(mine, someone);
 
-    const byName = kernel.create({ parent_id: work.id, doc: { name: "quokka exact", type: "atom" } });
-    const byText = kernel.create({ parent_id: work.id, doc: { name: "unrelated doc", type: "sr2note", body: "mentions quokka in body" } });
-    const byNear = kernel.create({ parent_id: work.id, doc: { name: "quoka", type: "atom" } });
-    const hiddenExact = kernel.create({ parent_id: hidden.id, doc: { name: "quokka hidden", type: "atom" } });
+    const byName = await kernel.create({ parent_id: work.id, doc: { name: "quokka exact", type: "atom" } });
+    const byText = await kernel.create({ parent_id: work.id, doc: { name: "unrelated doc", type: "sr2note", body: "mentions quokka in body" } });
+    const byNear = await kernel.create({ parent_id: work.id, doc: { name: "quoka", type: "atom" } });
+    const hiddenExact = await kernel.create({ parent_id: hidden.id, doc: { name: "quokka hidden", type: "atom" } });
     // SR3: own directory atom with a longer name still comes before a shorter name outside own directory within the same tier
-    const outsideShort = kernel.create({ parent_id: work.id, doc: { name: "lumina", type: "atom" } });
-    const ownLonger = kernel.create({ parent_id: mine.id, doc: { name: "lumina longer name", type: "atom" } });
-    const outsidePrefix = kernel.create({ parent_id: work.id, doc: { name: "lumina a", type: "atom" } });
-    const ownNear = kernel.create({ parent_id: mine.id, doc: { name: "velvet long title", type: "atom" } });
-    const outsideNear = kernel.create({ parent_id: work.id, doc: { name: "velvet", type: "atom" } });
+    const outsideShort = await kernel.create({ parent_id: work.id, doc: { name: "lumina", type: "atom" } });
+    const ownLonger = await kernel.create({ parent_id: mine.id, doc: { name: "lumina longer name", type: "atom" } });
+    const outsidePrefix = await kernel.create({ parent_id: work.id, doc: { name: "lumina a", type: "atom" } });
+    const ownNear = await kernel.create({ parent_id: mine.id, doc: { name: "velvet long title", type: "atom" } });
+    const outsideNear = await kernel.create({ parent_id: work.id, doc: { name: "velvet", type: "atom" } });
     // SR3 in text tier: older atom in own directory must rank ahead of newer atom outside it
-    const ownTextOld = kernel.create({ parent_id: mine.id, doc: { name: "own-text-doc", type: "sr2note", body: "ambergris voyage" } });
-    const outsideTextNew = kernel.create({ parent_id: work.id, doc: { name: "outside-text-doc", type: "sr2note", body: "ambergris voyage" } });
-    kernel.update(outsideTextNew.id, { doc: { name: "outside-text-doc", type: "sr2note", body: "ambergris voyage newer" } });
+    const ownTextOld = await kernel.create({ parent_id: mine.id, doc: { name: "own-text-doc", type: "sr2note", body: "ambergris voyage" } });
+    const outsideTextNew = await kernel.create({ parent_id: work.id, doc: { name: "outside-text-doc", type: "sr2note", body: "ambergris voyage" } });
+    await kernel.update(outsideTextNew.id, { doc: { name: "outside-text-doc", type: "sr2note", body: "ambergris voyage newer" } });
 
     try {
       // Name -> text -> near order
-      const all = kernel.findAs(someone.id, "atom.get", "quokka");
+      const all = await kernel.findAs(someone.id, "atom.get", "quokka");
       expect(all.atoms.map(a => [a.name, a.found])).toEqual([
         ["quokka exact", "name"],
         ["unrelated doc", "text"],
         ["quoka", "near"],
       ]);
       // With limit=1: name fills limit (1), text finds 2nd (> limit), so near is skipped and more=true
-      const one = kernel.findAs(someone.id, "atom.get", "quokka", 1);
+      const one = await kernel.findAs(someone.id, "atom.get", "quokka", 1);
       expect(one.atoms.map(a => [a.name, a.found])).toEqual([["quokka exact", "name"]]);
       expect(one.more).toBe(true);
 
       // Hidden matches do not keep near tier from being read: searching "quokkb" finds nothing in name/text for someone (even if hidden matched), so near finds "quokka exact" / "quoka"
-      const hiddenOnly = kernel.create({ parent_id: hidden.id, doc: { name: "wombat", type: "atom" } });
-      const visibleNear = kernel.create({ parent_id: work.id, doc: { name: "wombta", type: "atom" } });
+      const hiddenOnly = await kernel.create({ parent_id: hidden.id, doc: { name: "wombat", type: "atom" } });
+      const visibleNear = await kernel.create({ parent_id: work.id, doc: { name: "wombta", type: "atom" } });
       try {
-        const res = kernel.findAs(someone.id, "atom.get", "wombat", 1);
+        const res = await kernel.findAs(someone.id, "atom.get", "wombat", 1);
         expect(res.atoms.map(a => [a.name, a.found])).toEqual([["wombta", "near"]]);
       } finally {
-        kernel.remove(hiddenOnly.id);
-        kernel.remove(visibleNear.id);
+        await kernel.remove(hiddenOnly.id);
+        await kernel.remove(visibleNear.id);
       }
 
       // SR3: own directory first within begins, text, and near tiers
-      const prefix = kernel.findAs(someone.id, "atom.get", "lumina", 20, undefined, mine.id);
+      const prefix = await kernel.findAs(someone.id, "atom.get", "lumina", 20, undefined, mine.id);
       // exact tier: outsideShort ("lumina"); begins tier: ownLonger before outsidePrefix!
       expect(prefix.atoms.map(a => a.name)).toEqual(["lumina", "lumina longer name", "lumina a"]);
-      const textOwnFirst = kernel.findAs(someone.id, "atom.get", "ambergris", 20, undefined, mine.id, "text");
+      const textOwnFirst = await kernel.findAs(someone.id, "atom.get", "ambergris", 20, undefined, mine.id, "text");
       expect(textOwnFirst.atoms.map(a => a.name)).toEqual(["own-text-doc", "outside-text-doc"]);
-      const near = kernel.findAs(someone.id, "atom.get", "velvte", 20, undefined, mine.id);
+      const near = await kernel.findAs(someone.id, "atom.get", "velvte", 20, undefined, mine.id);
       expect(near.atoms.map(a => [a.name, a.found])).toEqual([
         ["velvet long title", "near"],
         ["velvet", "near"],
       ]);
     } finally {
-      for (const a of [byName, byText, byNear, hiddenExact, outsideShort, ownLonger, outsidePrefix, ownNear, outsideNear, ownTextOld, outsideTextNew, noteType]) kernel.remove(a.id);
-      if (!hadMine) kernel.remove(mine.id);
+      for (const a of [byName, byText, byNear, hiddenExact, outsideShort, ownLonger, outsidePrefix, ownNear, outsideNear, ownTextOld, outsideTextNew, noteType]) await kernel.remove(a.id);
+      if (!hadMine) await kernel.remove(mine.id);
     }
   });
 
-  test("SC10 only what the user may get, with all above it; what lies in a folder kept out of the index is found by nobody", () => {
-    expect(names(someone, "report secret")).toEqual([]);
-    expect(names(root, "report")).toEqual(["report", "report secret", "My report.txt", "Quarterly Report"]);
-    expect(names(root, "report-session")).toEqual([]);
-    expect(names(root, "session")).not.toContain("report-session");
-    const found = kernel.findAs(someone.id, "atom.get", "report");
+  test("SC10 only what the user may get, with all above it; what lies in a folder kept out of the index is found by nobody", async () => {
+    expect(await names(someone, "report secret")).toEqual([]);
+    expect(await names(root, "report")).toEqual(["report", "report secret", "My report.txt", "Quarterly Report"]);
+    expect(await names(root, "report-session")).toEqual([]);
+    expect(await names(root, "session")).not.toContain("report-session");
+    const found = await kernel.findAs(someone.id, "atom.get", "report");
     expect(found.more).toBe(false);
     expect(found.atoms[0]!.path[0]).toBe(work.id);
   });
 
-  test("SC10 UX9 in one's own directory, what is above it is not asked: the user's atoms found though user.directories may not be got; nothing else gets through", () => {
-    const directories = kernel.byUrn("userdirs")!;
-    const mine = kernel.create({ parent_id: directories.id, doc: { name: someone.id, type: "atom.user.directory" } });
-    viewer(mine, someone);
-    const deep = kernel.create({ parent_id: mine.id, doc: { name: "zebra notes", type: "atom.folder" } });
-    kernel.create({ parent_id: deep.id, doc: { name: "zebra plan", type: "atom" } });
+  test("SC10 UX9 in one's own directory, what is above it is not asked: the user's atoms found though user.directories may not be got; nothing else gets through", async () => {
+    const directories = (await kernel.byUrn("userdirs"))!;
+    const mine = await kernel.create({ parent_id: directories.id, doc: { name: someone.id, type: "atom.user.directory" } });
+    await viewer(mine, someone);
+    const deep = await kernel.create({ parent_id: mine.id, doc: { name: "zebra notes", type: "atom.folder" } });
+    await kernel.create({ parent_id: deep.id, doc: { name: "zebra plan", type: "atom" } });
     // Another user's own directory, with an atom in it shared with someone: the directory they may not get.
-    const bob = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: "bob", type: "atom.user" } });
-    const other = kernel.create({ parent_id: directories.id, doc: { name: bob.id, type: "atom.user.directory" } });
-    const shared = kernel.create({ parent_id: other.id, doc: { name: "zebra shared", type: "atom" } });
-    viewer(shared, someone);
-    const find = (from?: string) => kernel.findAs(someone.id, "atom.get", "zebra", 20, undefined, from).atoms.map(atom => atom.name);
+    const bob = await kernel.create({ parent_id: (await kernel.byUrn("users"))!.id, doc: { name: "bob", type: "atom.user" } });
+    const other = await kernel.create({ parent_id: directories.id, doc: { name: bob.id, type: "atom.user.directory" } });
+    const shared = await kernel.create({ parent_id: other.id, doc: { name: "zebra shared", type: "atom" } });
+    await viewer(shared, someone);
+    const find = async (from?: string) => (await kernel.findAs(someone.id, "atom.get", "zebra", 20, undefined, from)).atoms.map(atom => atom.name);
     // Without it: nothing, as user.directories may not be got.
-    expect(find()).toEqual([]);
+    expect(await find()).toEqual([]);
     // From one's own directory: one's own; never what lies under another's.
-    expect(find(mine.id)).toEqual(["zebra plan", "zebra notes"]);
-    expect(find(mine.id)).not.toContain("zebra shared");
+    expect(await find(mine.id)).toEqual(["zebra plan", "zebra notes"]);
+    expect(await find(mine.id)).not.toContain("zebra shared");
     // Within it, what is asked is still asked: an atom one may not get stays out.
-    const closed = kernel.create({ parent_id: mine.id, doc: { name: "zebra closed", type: "atom" } });
-    const list = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: closed.id, type: "atom.rbac" } });
-    kernel.create({ parent_id: list.id, doc: { name: root.id, type: "atom.rbac.user", role_id: reader(kernel).id } });
-    expect(find(mine.id)).not.toContain("zebra closed");
+    const closed = await kernel.create({ parent_id: mine.id, doc: { name: "zebra closed", type: "atom" } });
+    const list = await kernel.create({ parent_id: (await kernel.byUrn("rbac"))!.id, doc: { name: closed.id, type: "atom.rbac" } });
+    await kernel.create({ parent_id: list.id, doc: { name: root.id, type: "atom.rbac.user", role_id: (await reader(kernel)).id } });
+    expect(await find(mine.id)).not.toContain("zebra closed");
     // `also` too is asked from the directory down, not above it.
     const asked: string[] = [];
-    kernel.findAs(someone.id, "atom.get", "zebra plan", 20, place => (asked.push(place.id), true), mine.id);
+    await kernel.findAs(someone.id, "atom.get", "zebra plan", 20, place => (asked.push(place.id), true), mine.id);
     expect(asked).not.toContain(directories.id);
     expect(asked).toContain(mine.id);
   });
 
-  test("SC8 at most `limit`, and whether there may be more; what is looked for is 1 to 100 characters", () => {
-    expect(kernel.findAs(someone.id, "atom.get", "r", 1)).toMatchObject({ more: true });
-    expect(names(someone, "r", 1)).toEqual(["rz"]);
-    expect(kernel.findAs(someone.id, "atom.get", "r", 4).more).toBe(false);
-    for (const text of ["", "   ", "x".repeat(101), "\u0000ab", "a\nb", "ab\u007f"]) expect(codeOf(() => kernel.findAs(someone.id, "atom.get", text))).toBe("input.invalid");
-    expect(names(someone, `  report  `)).toEqual(["report", "My report.txt", "Quarterly Report"]);
-    for (const limit of [0, 51, 1.5]) expect(codeOf(() => kernel.findAs(someone.id, "atom.get", "r", limit))).toBe("input.invalid");
+  test("SC8 at most `limit`, and whether there may be more; what is looked for is 1 to 100 characters", async () => {
+    expect(await kernel.findAs(someone.id, "atom.get", "r", 1)).toMatchObject({ more: true });
+    expect(await names(someone, "r", 1)).toEqual(["rz"]);
+    expect((await kernel.findAs(someone.id, "atom.get", "r", 4)).more).toBe(false);
+    for (const text of ["", "   ", "x".repeat(101), "\u0000ab", "a\nb", "ab\u007f"]) expect(await codeOf(() => kernel.findAs(someone.id, "atom.get", text))).toBe("input.invalid");
+    expect(await names(someone, `  report  `)).toEqual(["report", "My report.txt", "Quarterly Report"]);
+    for (const limit of [0, 51, 1.5]) expect(await codeOf(() => kernel.findAs(someone.id, "atom.get", "r", limit))).toBe("input.invalid");
   });
 
-  test("SC12 a name renamed, an atom moved, removed: the index follows; nothing moves into or out of a folder kept out of it", () => {
-    const atom = kernel.create({ parent_id: work.id, doc: { name: "budget 2026", type: "atom" } });
-    expect(names(someone, "budget")).toEqual(["budget 2026"]);
-    kernel.update(atom.id, { doc: { name: "forecast 2026", type: "atom" } });
-    expect(names(someone, "budget")).toEqual([]);
-    expect(names(someone, "2026")).toEqual(["forecast 2026"]);
+  test("SC12 a name renamed, an atom moved, removed: the index follows; nothing moves into or out of a folder kept out of it", async () => {
+    const atom = await kernel.create({ parent_id: work.id, doc: { name: "budget 2026", type: "atom" } });
+    expect(await names(someone, "budget")).toEqual(["budget 2026"]);
+    await kernel.update(atom.id, { doc: { name: "forecast 2026", type: "atom" } });
+    expect(await names(someone, "budget")).toEqual([]);
+    expect(await names(someone, "2026")).toEqual(["forecast 2026"]);
     // a move changes no name: where the user may not look, it is not found by them
-    const inner = kernel.create({ parent_id: hidden.id, doc: { name: "inner", type: "atom.folder" } });
-    kernel.move(atom.id, inner.id);
-    expect(names(someone, "forecast")).toEqual([]);
-    expect(names(root, "forecast")).toEqual(["forecast 2026"]);
-    expect(codeOf(() => kernel.move(atom.id, kernel.byUrn("sessions")!.id))).toBe("input.invalid");
-    expect(codeOf(() => kernel.move(kernel.child(kernel.byUrn("sessions")!.id, "report-session")!.id, work.id))).toBe("input.invalid");
+    const inner = await kernel.create({ parent_id: hidden.id, doc: { name: "inner", type: "atom.folder" } });
+    await kernel.move(atom.id, inner.id);
+    expect(await names(someone, "forecast")).toEqual([]);
+    expect(await names(root, "forecast")).toEqual(["forecast 2026"]);
+    const sessions = (await kernel.byUrn("sessions"))!;
+    expect(await codeOf(() => kernel.move(atom.id, sessions.id))).toBe("input.invalid");
+    const sessChild = (await kernel.child(sessions.id, "report-session"))!;
+    expect(await codeOf(() => kernel.move(sessChild.id, work.id))).toBe("input.invalid");
     // an atom that comes to name a folder kept out takes what is below it out of the index, and back in when it stops
-    kernel.update(inner.id, { urn: "kept-out" });
-    expect(names(root, "forecast")).toEqual([]);
-    expect(names(root, "inner")).toEqual([]);
-    kernel.update(inner.id, { urn: null });
-    expect(names(root, "forecast")).toEqual(["forecast 2026"]);
-    expect(names(root, "inner")).toEqual(["inner"]);
-    const lone = kernel.create({ parent_id: work.id, doc: { name: "lone folder", type: "atom.folder" } });
-    kernel.update(lone.id, { urn: "kept-out" });
-    expect(names(root, "lone folder")).toEqual([]);
-    const under = kernel.create({ parent_id: lone.id, doc: { name: "under the lone one", type: "atom" } });
-    expect(names(root, "under the lone")).toEqual([]);
-    expect(kernel.remove(inner.id)).toBe(2);
-    expect(names(root, "forecast")).toEqual([]);
+    await kernel.update(inner.id, { urn: "kept-out" });
+    expect(await names(root, "forecast")).toEqual([]);
+    expect(await names(root, "inner")).toEqual([]);
+    await kernel.update(inner.id, { urn: null });
+    expect(await names(root, "forecast")).toEqual(["forecast 2026"]);
+    expect(await names(root, "inner")).toEqual(["inner"]);
+    const lone = await kernel.create({ parent_id: work.id, doc: { name: "lone folder", type: "atom.folder" } });
+    await kernel.update(lone.id, { urn: "kept-out" });
+    expect(await names(root, "lone folder")).toEqual([]);
+    const under = await kernel.create({ parent_id: lone.id, doc: { name: "under the lone one", type: "atom" } });
+    expect(await names(root, "under the lone")).toEqual([]);
+    expect(await kernel.remove(inner.id)).toBe(2);
+    expect(await names(root, "forecast")).toEqual([]);
     // what went is gone from the index, all three tables of it: not left to spend what a search may read
     const left = (ids: string[]) => {
       const db = new Database(join(folder, "store.sqlite"), { readonly: true });
@@ -284,74 +290,74 @@ describe("finding atoms by their names (SC8 to SC12)", () => {
       }
     };
     expect(left([inner.id, atom.id])).toEqual([0, 0, 0]);
-    kernel.update(lone.id, { urn: null });
+    await kernel.update(lone.id, { urn: null });
     expect(left([lone.id, under.id]).slice(0, 2).every(n => n > 0)).toBe(true);
-    kernel.remove(lone.id);
+    await kernel.remove(lone.id);
     expect(left([lone.id, under.id])).toEqual([0, 0, 0]);
   });
 
-  test("SC11 SC10 at most 1,000 names read, best first: hidden names read first keep a visible one from being found, and the search says it stopped", () => {
-    kernel.transaction(() => {
-      for (let i = 0; i < FIND_READS; i++) kernel.create({ parent_id: hidden.id, doc: { name: `zzz hidden ${String(i).padStart(4, "0")}`, type: "atom" } });
+  test("SC11 SC10 at most 1,000 names read, best first: hidden names read first keep a visible one from being found, and the search says it stopped", async () => {
+    await kernel.transaction(async tx => {
+      for (let i = 0; i < FIND_READS; i++) await tx.create({ parent_id: hidden.id, doc: { name: `zzz hidden ${String(i).padStart(4, "0")}`, type: "atom" } });
     });
-    kernel.create({ parent_id: work.id, doc: { name: "zzz visible", type: "atom" } });
-    const found = kernel.findAs(someone.id, "atom.get", "zzz");
+    await kernel.create({ parent_id: work.id, doc: { name: "zzz visible", type: "atom" } });
+    const found = await kernel.findAs(someone.id, "atom.get", "zzz");
     expect(found).toEqual({ atoms: [], more: true });
     // a longer text finds it
-    expect(names(someone, "zzz visible")).toEqual(["zzz visible"]);
+    expect(await names(someone, "zzz visible")).toEqual(["zzz visible"]);
     // the root sees the first twenty, and that there are more
-    const all = kernel.findAs(root.id, "atom.get", "zzz");
+    const all = await kernel.findAs(root.id, "atom.get", "zzz");
     expect([all.atoms.length, all.more]).toEqual([20, true]);
   });
 });
 
 describe("the index of names in the store (SC12, SC13)", () => {
-  test("SC13 a store of format 3 is brought to format 4, its index built for the folders said, and built anew for others", () => {
+  test("SC13 a store of format 3 is brought to format 4, its index built for the folders said, and built anew for others", async () => {
     const file = join(folder, "format-3.sqlite");
     copyFileSync(Bun.fileURLToPath(new URL("./fixtures/format-3.sqlite", import.meta.url)), file);
-    const upgraded = Kernel.open(file, { unindexed: ["sessions"] });
+    const upgraded = await Kernel.open(file, { unindexed: ["sessions"] });
     expect(upgraded.copy).toBe(`${file}.format-3.copy`);
-    const admin = upgraded.byUrn("user/root")!;
-    grant(upgraded, upgraded.child(null, "notes")!, admin);
-    const find = (k: Kernel, text: string) => k.findAs(admin.id, "atom.get", text).atoms.map(atom => atom.name);
-    expect(find(upgraded, "quart")).toEqual(["Quarterly Report"]);
-    expect(find(upgraded, "AĞAÇ")).toEqual(["Ağaç çizimleri"]);
-    expect(find(upgraded, "0123456789")).toEqual([]);
-    upgraded.close();
+    const admin = (await upgraded.byUrn("user/root"))!;
+    await grant(upgraded, (await upgraded.child(null, "notes"))!, admin);
+    const find = async (k: Kernel, text: string) => (await k.findAs(admin.id, "atom.get", text)).atoms.map(atom => atom.name);
+    expect(await find(upgraded, "quart")).toEqual(["Quarterly Report"]);
+    expect(await find(upgraded, "AĞAÇ")).toEqual(["Ağaç çizimleri"]);
+    expect(await find(upgraded, "0123456789")).toEqual([]);
+    await upgraded.close();
     // opened without a list: the store's own; with another: built anew
-    const same = Kernel.open(file);
-    expect(find(same, "0123456789")).toEqual([]);
-    same.close();
-    const other = Kernel.open(file, { unindexed: [] });
-    expect(find(other, "0123456789")).toEqual(["0123456789abcdef"]);
-    other.close();
+    const same = await Kernel.open(file);
+    expect(await find(same, "0123456789")).toEqual([]);
+    await same.close();
+    const other = await Kernel.open(file, { unindexed: [] });
+    expect(await find(other, "0123456789")).toEqual(["0123456789abcdef"]);
+    await other.close();
     const db = new Database(file);
     expect(JSON.parse((db.query("select value from store where name = 'name_index'").get() as { value: string }).value).folders).toEqual([]);
     db.close(true);
   });
 
-  test("SC13 a SQLite without the full-text index by trigrams opens no store, and makes none", () => {
-    expect(Kernel.open(":memory:").close()).toBeUndefined();
+  test("SC13 a SQLite without the full-text index by trigrams opens no store, and makes none", async () => {
+    expect(await (await Kernel.open(":memory:")).close()).toBeUndefined();
     fullTextFound(false);
     try {
       const file = join(folder, "never.sqlite");
-      expect(codeOf(() => Kernel.open(file))).toBe("store.unsupported");
-      expect(codeOf(() => Kernel.open(":memory:"))).toBe("store.unsupported");
+      expect(await codeOf(() => Kernel.open(file))).toBe("store.unsupported");
+      expect(await codeOf(() => Kernel.open(":memory:"))).toBe("store.unsupported");
       expect(existsSync(file)).toBe(false);
     } finally {
       fullTextFound(null);
     }
   });
 
-  test("SC12 an Atom that opened the store with another list writes by the store's: a secret name never gets in", () => {
+  test("SC12 an Atom that opened the store with another list writes by the store's: a secret name never gets in", async () => {
     const file = join(folder, "two.sqlite");
-    const first = Kernel.open(file, { unindexed: ["sessions"] });
-    const folderOf = first.create({ parent_id: null, doc: { name: "tokens-like", type: "atom.folder" }, urn: "later-secret" });
-    const second = Kernel.open(file, { unindexed: ["later-secret", "sessions"] });
+    const first = await Kernel.open(file, { unindexed: ["sessions"] });
+    const folderOf = await first.create({ parent_id: null, doc: { name: "tokens-like", type: "atom.folder" }, urn: "later-secret" });
+    const second = await Kernel.open(file, { unindexed: ["later-secret", "sessions"] });
     // the first still holds its own list in memory; what it writes follows the store's
-    const made = first.create({ parent_id: folderOf.id, doc: { name: "secret-token-name", type: "atom" } });
-    first.close();
-    second.close();
+    const made = await first.create({ parent_id: folderOf.id, doc: { name: "secret-token-name", type: "atom" } });
+    await first.close();
+    await second.close();
     const db = new Database(file, { readonly: true });
     try {
       expect(db.query("select count(*) as n from name_key where id = ?").get(made.id)).toEqual({ n: 0 });
@@ -361,21 +367,21 @@ describe("the index of names in the store (SC12, SC13)", () => {
     }
   });
 
-  test("SC12 what is undone inside a transaction leaves nothing in the index; a search inside one finds what it wrote", () => {
-    const k = Kernel.open(join(folder, "undone.sqlite"));
-    const top = k.create({ parent_id: null, doc: { name: "top", type: "atom.folder" } });
-    k.transaction(() => {
-      k.create({ parent_id: top.id, doc: { name: "kept name", type: "atom" } });
+  test("SC12 what is undone inside a transaction leaves nothing in the index; a search inside one finds what it wrote", async () => {
+    const k = await Kernel.open(join(folder, "undone.sqlite"));
+    const top = await k.create({ parent_id: null, doc: { name: "top", type: "atom.folder" } });
+    await k.transaction(async tx => {
+      await tx.create({ parent_id: top.id, doc: { name: "kept name", type: "atom" } });
       try {
-        k.transaction(() => {
-          k.create({ parent_id: top.id, doc: { name: "undone name", type: "atom" } });
+        await tx.transaction(async inner => {
+          await inner.create({ parent_id: top.id, doc: { name: "undone name", type: "atom" } });
           throw new Error("undo this part");
         });
       } catch {
         // the part is undone, the rest goes on
       }
     });
-    k.close();
+    await k.close();
     const db = new Database(join(folder, "undone.sqlite"), { readonly: true });
     try {
       const texts = (db.query("select a.name from name_row r join atom a on a.id = r.id order by a.name").all() as { name: string }[]).map(row => row.name);
@@ -388,22 +394,22 @@ describe("the index of names in the store (SC12, SC13)", () => {
     }
   });
 
-  test("SC12 a search inside a part that is undone takes nothing from what the rest of the transaction wrote", () => {
+  test("SC12 a search inside a part that is undone takes nothing from what the rest of the transaction wrote", async () => {
     const file = join(folder, "searched.sqlite");
-    const k = Kernel.open(file);
-    const top = k.create({ parent_id: null, doc: { name: "top", type: "atom.folder" } });
-    k.transaction(() => {
-      k.create({ parent_id: top.id, doc: { name: "bravo made before", type: "atom" } });
+    const k = await Kernel.open(file);
+    const top = await k.create({ parent_id: null, doc: { name: "top", type: "atom.folder" } });
+    await k.transaction(async tx => {
+      await tx.create({ parent_id: top.id, doc: { name: "bravo made before", type: "atom" } });
       try {
-        k.transaction(() => {
-          k.findAs("nobody", "atom.get", "bravo");
+        await tx.transaction(async inner => {
+          await inner.findAs("nobody", "atom.get", "bravo");
           throw new Error("undo this part");
         });
       } catch {
         // the part is undone, the rest goes on
       }
     });
-    k.close();
+    await k.close();
     const db = new Database(file, { readonly: true });
     try {
       expect(db.query("select count(*) as n from name_row r join atom a on a.id = r.id where a.name = 'bravo made before'").get()).toEqual({ n: 1 });
@@ -413,13 +419,13 @@ describe("the index of names in the store (SC12, SC13)", () => {
     }
   });
 
-  test("SC12 SR10 the store keeps the folding its keys were made with: another folding builds both the name index and word table anew", () => {
+  test("SC12 SR10 the store keeps the folding its keys were made with: another folding builds both the name index and word table anew", async () => {
     const file = join(folder, "folding.sqlite");
-    const k = Kernel.open(file, { unindexed: ["sessions"] });
-    const types = k.create({ parent_id: null, doc: { name: "types", type: "atom.folder" }, urn: "types" });
-    k.create({ parent_id: types.id, doc: { name: "fnote", type: "atom.type", paths: [{ name: "body", type: "string", search: true }] } });
-    const made = k.create({ parent_id: null, doc: { name: "Folded Once", type: "fnote", body: "café word" } });
-    k.close();
+    const k = await Kernel.open(file, { unindexed: ["sessions"] });
+    const types = await k.create({ parent_id: null, doc: { name: "types", type: "atom.folder" }, urn: "types" });
+    await k.create({ parent_id: types.id, doc: { name: "fnote", type: "atom.type", paths: [{ name: "body", type: "string", search: true }] } });
+    const made = await k.create({ parent_id: null, doc: { name: "Folded Once", type: "fnote", body: "café word" } });
+    await k.close();
     const db = new Database(file);
     const kept = JSON.parse((db.query("select value from store where name = 'name_index'").get() as { value: string }).value);
     expect(kept.folders).toEqual(["sessions"]);
@@ -430,7 +436,7 @@ describe("the index of names in the store (SC12, SC13)", () => {
     db.run("insert into atom_text (atom_text) values ('delete-all')");
     db.run("delete from atom_text_row");
     db.close();
-    Kernel.open(file).close();
+    await (await Kernel.open(file)).close();
     const after = new Database(file, { readonly: true });
     try {
       expect(after.query("select word, key from name_key where id = ? order by word, key").all(made.id)).toEqual([
@@ -446,18 +452,18 @@ describe("the index of names in the store (SC12, SC13)", () => {
     }
   });
 
-  test("SC13 a store of format 4 is brought to format 5: its full-text table built anew, keeping no names", () => {
+  test("SC13 a store of format 4 is brought to format 5: its full-text table built anew, keeping no names", async () => {
     const file = join(folder, "format-4.sqlite");
     copyFileSync(Bun.fileURLToPath(new URL("./fixtures/format-4.sqlite", import.meta.url)), file);
-    const upgraded = Kernel.open(file, { unindexed: ["sessions"] });
+    const upgraded = await Kernel.open(file, { unindexed: ["sessions"] });
     expect(upgraded.copy).toBe(`${file}.format-4.copy`);
-    const admin = upgraded.byUrn("user/root")!;
-    grant(upgraded, upgraded.child(null, "notes")!, admin);
-    const find = (text: string) => upgraded.findAs(admin.id, "atom.get", text).atoms.map(atom => atom.name);
-    expect(find("arterly rep")).toEqual(["Quarterly Report"]);
-    expect(find("ağaç")).toEqual(["Ağaç çizimleri"]);
-    expect(find("0123456789")).toEqual([]);
-    upgraded.close();
+    const admin = (await upgraded.byUrn("user/root"))!;
+    await grant(upgraded, (await upgraded.child(null, "notes"))!, admin);
+    const find = async (text: string) => (await upgraded.findAs(admin.id, "atom.get", text)).atoms.map(atom => atom.name);
+    expect(await find("arterly rep")).toEqual(["Quarterly Report"]);
+    expect(await find("ağaç")).toEqual(["Ağaç çizimleri"]);
+    expect(await find("0123456789")).toEqual([]);
+    await upgraded.close();
     const db = new Database(file, { readonly: true });
     try {
       expect((db.query("select name from sqlite_master where name like 'name_text%' order by name").all() as { name: string }[]).map(row => row.name)).toEqual(["name_text", "name_text_config", "name_text_data", "name_text_docsize", "name_text_idx"]);
@@ -466,18 +472,18 @@ describe("the index of names in the store (SC12, SC13)", () => {
     }
   });
 
-  test("SC12 a list of folders kept as a list, as an earlier build kept it, is read as the folders", () => {
+  test("SC12 a list of folders kept as a list, as an earlier build kept it, is read as the folders", async () => {
     const file = join(folder, "old-list.sqlite");
-    const k = Kernel.open(file, { unindexed: ["sessions"] });
-    k.create({ parent_id: null, doc: { name: "sessions", type: "atom.folder" }, urn: "sessions" });
-    k.close();
+    const k = await Kernel.open(file, { unindexed: ["sessions"] });
+    await k.create({ parent_id: null, doc: { name: "sessions", type: "atom.folder" }, urn: "sessions" });
+    await k.close();
     const db = new Database(file);
     db.run("update store set value = ? where name = 'name_index'", [JSON.stringify(["sessions"])]);
     db.close();
     // opened as a tool opens it, with no list: the store's is kept, and nothing in sessions goes in
-    const tool = Kernel.open(file);
-    const made = tool.create({ parent_id: tool.byUrn("sessions")!.id, doc: { name: "kept out still", type: "atom" } });
-    tool.close();
+    const tool = await Kernel.open(file);
+    const made = await tool.create({ parent_id: (await tool.byUrn("sessions"))!.id, doc: { name: "kept out still", type: "atom" } });
+    await tool.close();
     const after = new Database(file, { readonly: true });
     try {
       expect(JSON.parse((after.query("select value from store where name = 'name_index'").get() as { value: string }).value).folders).toEqual(["sessions"]);

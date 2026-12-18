@@ -7,7 +7,7 @@ import { closeSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, wri
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { dirname } from "node:path";
 import { AtomError, type Id } from "../../contract/model";
-import type { Kernel } from "../kernel/kernel";
+import type { KernelReader, KernelWriter } from "../kernel/kernel";
 import { macKeychain, type KeychainStore } from "./keychain";
 import type { StartSettings } from "./settings";
 
@@ -45,10 +45,10 @@ export interface KeyOfStore {
  * has none and holds nothing sealed. A key that cannot be found or does not match stops
  * Atom from starting with `store.key`, unless the settings say it was replaced on purpose.
  */
-export function keyOfStore(kernel: Kernel, settings: StartSettings, keychain?: KeychainStore): KeyOfStore {
+export async function keyOfStore(kernel: KernelWriter, settings: StartSettings, keychain?: KeychainStore): Promise<KeyOfStore> {
   const store = keychain ?? (settings.keychain !== null ? macKeychain() : undefined);
   const found = findKey(settings, store);
-  const kept = kernel.keyFingerprint();
+  const kept = await kernel.keyFingerprint();
 
   if (found !== null && kept !== null && same(kept, fingerprintOf(found.key))) {
     // Nothing was replaced, whatever was said: nothing is forgotten.
@@ -58,7 +58,7 @@ export function keyOfStore(kernel: Kernel, settings: StartSettings, keychain?: K
   if (kept === null && found !== null) {
     // A45: a store without a fingerprint gets the one of the key found. A replacement said
     // (`none`, left behind from another store) has nothing to replace here.
-    kernel.setKeyFingerprint(fingerprintOf(found.key));
+    await kernel.setKeyFingerprint(fingerprintOf(found.key));
     return { key: found.key, from: found.from, fingerprinted: true, forgotten: 0 };
   }
 
@@ -69,17 +69,17 @@ export function keyOfStore(kernel: Kernel, settings: StartSettings, keychain?: K
     }
     const had = found ?? makeKey(settings, store);
     let forgotten = 0;
-    kernel.transaction(() => {
-      forgotten = forget(kernel);
-      kernel.setKeyFingerprint(fingerprintOf(had.key));
+    await kernel.transaction(async tx => {
+      forgotten = await forget(tx);
+      await tx.setKeyFingerprint(fingerprintOf(had.key));
     });
     return { key: had.key, from: had.from, fingerprinted: true, forgotten };
   }
 
   if (kept === null) {
-    if (!holdsSealed(kernel)) {
+    if (!(await holdsSealed(kernel))) {
       const made = makeKey(settings, store);
-      kernel.setKeyFingerprint(fingerprintOf(made.key));
+      await kernel.setKeyFingerprint(fingerprintOf(made.key));
       return { key: made.key, from: made.from, fingerprinted: true, forgotten: 0 };
     }
     throw new AtomError("store.key", `the store holds what was sealed with a key, has no fingerprint of it, and no key was found${where(settings)}${toReplace(kept)}`);
@@ -186,26 +186,27 @@ function syncFolder(folder: string): void {
 }
 
 /** A45: whether anything in the store depends on the key: a way to sign in, a provider, or a vault secret. */
-export function holdsSealed(kernel: Kernel): boolean {
-  return SEALED_IN.some(urn => {
-    const folder = kernel.byUrn(urn);
-    return folder !== null && kernel.children(folder.id, { limit: 1 }).atoms.length > 0;
-  });
+export async function holdsSealed(kernel: KernelReader): Promise<boolean> {
+  for (const urn of SEALED_IN) {
+    const folder = await kernel.byUrn(urn);
+    if (folder !== null && (await kernel.children(folder.id, { limit: 1 })).atoms.length > 0) return true;
+  }
+  return false;
 }
 
 /**
  * A45: with a replaced key, the passwords and the secrets of authenticator apps are gone,
  * and so are the client secrets of providers; the providers stay, without one.
  */
-function forget(kernel: Kernel): number {
+async function forget(kernel: KernelWriter): Promise<number> {
   const gone: Id[] = [];
   const providers: Id[] = [];
   for (const urn of SEALED_IN) {
-    const folder = kernel.byUrn(urn);
+    const folder = await kernel.byUrn(urn);
     if (folder === null) continue;
     let after: string | undefined;
     do {
-      const page = kernel.subtree(folder.id, { limit: 1000, after });
+      const page = await kernel.subtree(folder.id, { limit: 1000, after });
       for (const atom of page.atoms) {
         if ((GONE_WITH_THE_KEY as readonly string[]).includes(atom.type)) gone.push(atom.id);
         else if (atom.type === PROVIDER && PROVIDER_SECRET in atom.doc) providers.push(atom.id);
@@ -217,15 +218,15 @@ function forget(kernel: Kernel): number {
   let forgotten = 0;
   for (const id of gone) {
     // One may lie below another that went already.
-    if (kernel.get(id) === null) continue;
-    kernel.remove(id);
+    if ((await kernel.get(id)) === null) continue;
+    await kernel.remove(id);
     forgotten++;
   }
   for (const id of providers) {
-    const provider = kernel.get(id);
+    const provider = await kernel.get(id);
     if (provider === null) continue;
     const { [PROVIDER_SECRET]: _, ...doc } = provider.doc;
-    kernel.update(id, { doc });
+    await kernel.update(id, { doc });
     forgotten++;
   }
   return forgotten;

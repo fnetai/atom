@@ -1,7 +1,7 @@
 // VT1, VT2, VT3, VT5, VT6, VT7, VT8, VT13: the vault's places, types, permissions and bounds.
 
 import { AtomError, type Atom } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelReader } from "../../kernel/kernel";
 
 export const VAULT = "vault";
 export const VAULT_SECRET = "vault.secret";
@@ -38,14 +38,14 @@ export const SECRETS_PREFIX = "secrets:";
 export const secretsFolderName = (version: string): string => `${SECRETS_PREFIX}${version}`;
 
 /** VT1, VT13: the vault root atom when the store's seed has created it; else null. */
-export function vaultOf(kernel: Kernel): Atom | null {
-  const folder = kernel.byUrn(VAULT);
+export async function vaultOf(kernel: KernelReader): Promise<Atom | null> {
+  const folder = await kernel.byUrn(VAULT);
   return folder !== null && folder.type === VAULT ? folder : null;
 }
 
 /** VT13: the vault root, or `500 store.failed` on a store started before the vault existed. */
-export function requireVault(kernel: Kernel): Atom {
-  const folder = vaultOf(kernel);
+export async function requireVault(kernel: KernelReader): Promise<Atom> {
+  const folder = await vaultOf(kernel);
   if (folder === null) {
     throw new AtomError("store.failed", "the store has no vault: it was made before the vault was, and the seed was not loaded into it since");
   }

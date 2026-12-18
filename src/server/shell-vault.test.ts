@@ -147,7 +147,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     adminGuard = meRes.body.guard;
 
     // Create non-admin viewer user.
-    const usersId = atom.kernel.byUrn("users")!.id;
+    const usersId = (await atom.kernel.byUrn("users"))!.id;
     const mkViewer = await apiReq("POST", "/api/v1/atoms", {
       cookie: adminCookie,
       guard: adminGuard,
@@ -206,19 +206,19 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
 
     // Grant viewer read-only access (atom.get + atom.list, no vault or registry.runs) to registry/@acme
     // so we can verify non-admin registry version view hides bound vault secret names and edit controls.
-    const regAtom = atom.kernel.byUrn("registry")!;
-    const rbacRoot = atom.kernel.byUrn("rbac")!.id;
-    const readerRole = atom.kernel.create({ parent_id: atom.kernel.byUrn("roles")!.id, doc: { name: "registry-reader", type: "atom.role" } }).id;
-    atom.kernel.create({ parent_id: readerRole, doc: { name: atom.kernel.byUrn("permission/atom.get")!.id, type: "atom.role.permission" } });
-    atom.kernel.create({ parent_id: readerRole, doc: { name: atom.kernel.byUrn("permission/atom.list")!.id, type: "atom.role.permission" } });
-    const regList = atom.kernel.child(rbacRoot, regAtom.id) ?? atom.kernel.create({ parent_id: rbacRoot, doc: { name: regAtom.id, type: "atom.rbac" } });
-    atom.kernel.create({ parent_id: regList.id, doc: { name: viewerId, type: "atom.rbac.user", role_id: readerRole } });
-    const scopeAtom = atom.kernel.child(regAtom.id, "@acme")!;
-    const scopeList = atom.kernel.child(rbacRoot, scopeAtom.id);
-    if (scopeList) atom.kernel.create({ parent_id: scopeList.id, doc: { name: viewerId, type: "atom.rbac.user", role_id: readerRole } });
+    const regAtom = (await atom.kernel.byUrn("registry"))!;
+    const rbacRoot = (await atom.kernel.byUrn("rbac"))!.id;
+    const readerRole = (await atom.kernel.create({ parent_id: (await atom.kernel.byUrn("roles"))!.id, doc: { name: "registry-reader", type: "atom.role" } })).id;
+    await atom.kernel.create({ parent_id: readerRole, doc: { name: (await atom.kernel.byUrn("permission/atom.get"))!.id, type: "atom.role.permission" } });
+    await atom.kernel.create({ parent_id: readerRole, doc: { name: (await atom.kernel.byUrn("permission/atom.list"))!.id, type: "atom.role.permission" } });
+    const regList = (await atom.kernel.child(rbacRoot, regAtom.id)) ?? (await atom.kernel.create({ parent_id: rbacRoot, doc: { name: regAtom.id, type: "atom.rbac" } }));
+    await atom.kernel.create({ parent_id: regList.id, doc: { name: viewerId, type: "atom.rbac.user", role_id: readerRole } });
+    const scopeAtom = (await atom.kernel.child(regAtom.id, "@acme"))!;
+    const scopeList = await atom.kernel.child(rbacRoot, scopeAtom.id);
+    if (scopeList) await atom.kernel.create({ parent_id: scopeList.id, doc: { name: viewerId, type: "atom.rbac.user", role_id: readerRole } });
 
     // Create gateway host & flow address so we can trigger a real VT7 read.
-    const gwRoot = atom.kernel.byUrn("gateway")!.id;
+    const gwRoot = (await atom.kernel.byUrn("gateway"))!.id;
     const mkHost = await apiReq("POST", "/api/v1/atoms", {
       cookie: adminCookie,
       guard: adminGuard,
@@ -682,11 +682,11 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
 
     // (e) 410 vault.gone renders plain-language SAID["vault.gone"] with Close focused!
-    const vaultRootAtom = atom!.kernel.byUrn("vault")!;
-    const secAtom = atom!.kernel.child(vaultRootAtom.id, "service_key")!;
-    const v2Atom = atom!.kernel.child(secAtom.id, "2")!;
+    const vaultRootAtom = (await atom!.kernel.byUrn("vault"))!;
+    const secAtom = (await atom!.kernel.child(vaultRootAtom.id, "service_key"))!;
+    const v2Atom = (await atom!.kernel.child(secAtom.id, "2"))!;
     const origV2Sealed = String(v2Atom.doc.sealed ?? "");
-    atom!.kernel.update(v2Atom.id, { doc: { ...v2Atom.doc, sealed: "broken-ciphertext" } });
+    await atom!.kernel.update(v2Atom.id, { doc: { ...v2Atom.doc, sealed: "broken-ciphertext" } });
     await p.evaluate(`document.querySelector('button[aria-label="Show version 2"]').click()`);
     expect(await p.until(`document.querySelector("dialog[open] #vault-proof-password") !== null`)).toBe(true);
     await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
@@ -695,7 +695,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     expect(await p.evaluate<boolean>(`document.querySelector('dialog[open] button[type="submit"]') === null && document.activeElement?.classList.contains("sheet-cancel")`)).toBe(true);
     await p.evaluate(`document.querySelector("dialog[open] .sheet-cancel").click()`);
     expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
-    atom!.kernel.update(v2Atom.id, { doc: { ...v2Atom.doc, sealed: origV2Sealed } });
+    await atom!.kernel.update(v2Atom.id, { doc: { ...v2Atom.doc, sealed: origV2Sealed } });
 
     // 9. Phone viewport (390x844, dark): stacked version rows, no horizontal overflow, Back button says "Vault", touch targets >= 44px!
     await setViewport(p, 390, 844, "dark");
@@ -775,10 +775,10 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
       body: { value: "edge-case-secret-value-9999", current: ADMIN.password },
     });
     expect(put.status).toBe(201);
-    const vaultRoot = atom!.kernel.byUrn("vault")!;
-    const secAtom = atom!.kernel.child(vaultRoot.id, "edge_key")!;
-    const verAtom = atom!.kernel.child(secAtom.id, "1")!;
-    atom!.kernel.update(verAtom.id, {
+    const vaultRoot = (await atom!.kernel.byUrn("vault"))!;
+    const secAtom = (await atom!.kernel.child(vaultRoot.id, "edge_key"))!;
+    const verAtom = (await atom!.kernel.child(secAtom.id, "1"))!;
+    await atom!.kernel.update(verAtom.id, {
       doc: { ...verAtom.doc, revealed_at: new Date().toISOString(), revealed_by: "removed-user-id", reveal_count: 1 },
     });
 

@@ -113,9 +113,9 @@ function isObject(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Well-formed text of at most NAME_LIMIT bytes. */
+/** Well-formed text of at most NAME_LIMIT bytes, with no NUL (R13, CL2). */
 function fits(value: string): boolean {
-  return value.isWellFormed() && Buffer.byteLength(value, "utf8") <= NAME_LIMIT;
+  return !value.includes("\u0000") && value.isWellFormed() && Buffer.byteLength(value, "utf8") <= NAME_LIMIT;
 }
 
 /**

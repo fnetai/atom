@@ -2,7 +2,7 @@
 // doc-free permission / W14 / P18 / SC10 `openable` helpers for Activity endpoints.
 
 import { AtomError, type Id } from "../../../contract/model";
-import type { Kernel, Place } from "../../kernel/kernel";
+import type { KernelReader, Place } from "../../kernel/kernel";
 import type { Asker, Scope } from "../asker";
 import { SECRET_FOLDERS } from "../atoms";
 import { directoryOf } from "../directory";
@@ -11,9 +11,9 @@ import { isAdministrator } from "../store/users";
 const GRANT_LIST = "atom.rbac";
 
 /** AC1 to AC6: true iff `user` is an existing, not-switched-off member of `group/administrators`. */
-export function isActiveAdministrator(kernel: Kernel, user: Id): boolean {
-  const atom = kernel.get(user);
-  return atom !== null && atom.type === "atom.user" && atom.doc.off !== true && isAdministrator(kernel, user);
+export async function isActiveAdministrator(kernel: KernelReader, user: Id): Promise<boolean> {
+  const atom = await kernel.get(user);
+  return atom !== null && atom.type === "atom.user" && atom.doc.off !== true && (await isAdministrator(kernel, user));
 }
 
 /**
@@ -62,28 +62,28 @@ export function scopeAllowsPlace(scope: Scope | undefined, place: Place, permiss
 
 export interface BudgetedAccess {
   /** Doc-free cached `kernel.place(id)`. */
-  getPlace(id: Id): Place | null;
+  getPlace(id: Id): Promise<Place | null>;
   /** W14: true iff `place` lies in a secret folder or in a grant list named for one. */
-  isSecretPlace(place: Place): boolean;
+  isSecretPlace(place: Place): Promise<boolean>;
   /**
    * Budgeted `canBudgeted` + token `P18`/`A33` scope check on `place`.
    * Returns `null` if the group-grant lookup budget is exhausted (never returns `null` when `allowFirst` is true).
    */
-  canPlace(place: Place, permission: "atom.get" | "atom.list", allowFirst: boolean): boolean | null;
+  canPlace(place: Place, permission: "atom.get" | "atom.list", allowFirst: boolean): Promise<boolean | null>;
   /** Budgeted `canBudgeted` + token `P18`/`A33` scope check on `id` (doc-free). */
-  canId(id: Id, permission: "atom.get" | "atom.list", allowFirst: boolean): boolean | null;
+  canId(id: Id, permission: "atom.get" | "atom.list", allowFirst: boolean): Promise<boolean | null>;
   /**
    * SC10: true iff the caller can open `place` in Atoms — outside W14 secret folders, and holding
    * `atom.get` (+ token P18 scope) on `place` and every ancestor up to `My Atoms` when inside their own directory.
    * Returns `null` if the lookup budget is exhausted (never returns `null` when `allowFirst` is true).
    */
-  isOpenable(place: Place, allowFirst: boolean): boolean | null;
+  isOpenable(place: Place, allowFirst: boolean): Promise<boolean | null>;
   /** Doc-free `@scope/name` resolution for a registry entry ID, cached per request. */
-  entryRef(entryId: Id): string | null;
+  entryRef(entryId: Id): Promise<string | null>;
 }
 
 /** Creates one per-request budgeted, cached access evaluator inside an active `kernel.reading`. */
-export function createBudgetedAccess(kernel: Kernel, asker: Asker, lookupBudget: number): BudgetedAccess {
+export async function createBudgetedAccess(kernel: KernelReader, asker: Asker, lookupBudget: number): Promise<BudgetedAccess> {
   const lookups = { left: lookupBudget };
   const canCache = new Map<string, boolean>();
   const verdictCache = new Map<string, boolean>();
@@ -94,20 +94,20 @@ export function createBudgetedAccess(kernel: Kernel, asker: Asker, lookupBudget:
 
   const secrets = new Set<Id>();
   for (const urn of SECRET_FOLDERS) {
-    const p = kernel.placeByUrn(urn);
+    const p = await kernel.placeByUrn(urn);
     if (p !== null) secrets.add(p.id);
   }
-  const rbacId = kernel.placeByUrn("rbac")?.id ?? null;
-  const ownDir = directoryOf(kernel, asker.user)?.id ?? null;
+  const rbacId = (await kernel.placeByUrn("rbac"))?.id ?? null;
+  const ownDir = (await directoryOf(kernel, asker.user))?.id ?? null;
 
-  function getPlace(id: Id): Place | null {
+  async function getPlace(id: Id): Promise<Place | null> {
     if (placeCache.has(id)) return placeCache.get(id)!;
-    const p = kernel.place(id);
+    const p = await kernel.place(id);
     placeCache.set(id, p);
     return p;
   }
 
-  function isSecretPlace(place: Place): boolean {
+  async function isSecretPlace(place: Place): Promise<boolean> {
     const cached = secretCache.get(place.id);
     if (cached !== undefined) return cached;
     const ids = splitPath(place.path);
@@ -121,9 +121,9 @@ export function createBudgetedAccess(kernel: Kernel, asker: Asker, lookupBudget:
     if (!secret && rbacId !== null) {
       const at = ids.indexOf(rbacId);
       if (at !== -1 && at + 1 < ids.length) {
-        const listPlace = ids[at + 1] === place.id ? place : getPlace(ids[at + 1]!);
+        const listPlace = ids[at + 1] === place.id ? place : await getPlace(ids[at + 1]!);
         if (listPlace !== null && listPlace.type === GRANT_LIST) {
-          const governed = getPlace(listPlace.name);
+          const governed = await getPlace(listPlace.name);
           if (governed !== null) {
             for (const gid of splitPath(governed.path)) {
               if (secrets.has(gid)) {
@@ -139,7 +139,7 @@ export function createBudgetedAccess(kernel: Kernel, asker: Asker, lookupBudget:
     return secret;
   }
 
-  function canPlace(place: Place, permission: "atom.get" | "atom.list", allowFirst: boolean): boolean | null {
+  async function canPlace(place: Place, permission: "atom.get" | "atom.list", allowFirst: boolean): Promise<boolean | null> {
     const key = `${permission}\0${place.id}`;
     const cached = verdictCache.get(key);
     if (cached !== undefined) return cached;
@@ -154,28 +154,28 @@ export function createBudgetedAccess(kernel: Kernel, asker: Asker, lookupBudget:
       const before = lookups.left;
       const cap = Math.max(before, 1_000_000);
       const probe = { left: cap };
-      const res = kernel.canBudgeted(asker.user, permission, place.id, probe, canCache);
+      const res = await kernel.canBudgeted(asker.user, permission, place.id, probe, canCache);
       const spent = cap - probe.left;
       lookups.left = Math.max(0, before - spent);
-      held = res ?? kernel.can(asker.user, permission, place.id);
+      held = res ?? (await kernel.can(asker.user, permission, place.id));
     } else {
-      held = kernel.canBudgeted(asker.user, permission, place.id, lookups, canCache);
+      held = await kernel.canBudgeted(asker.user, permission, place.id, lookups, canCache);
       if (held === null) return null;
     }
     verdictCache.set(key, held);
     return held;
   }
 
-  function canId(id: Id, permission: "atom.get" | "atom.list", allowFirst: boolean): boolean | null {
-    const place = getPlace(id);
+  async function canId(id: Id, permission: "atom.get" | "atom.list", allowFirst: boolean): Promise<boolean | null> {
+    const place = await getPlace(id);
     if (place === null) return false;
-    return canPlace(place, permission, allowFirst);
+    return await canPlace(place, permission, allowFirst);
   }
 
-  function isOpenable(place: Place, allowFirst: boolean): boolean | null {
+  async function isOpenable(place: Place, allowFirst: boolean): Promise<boolean | null> {
     const cached = openableCache.get(place.id);
     if (cached !== undefined) return cached;
-    if (isSecretPlace(place)) {
+    if (await isSecretPlace(place)) {
       openableCache.set(place.id, false);
       return false;
     }
@@ -183,12 +183,12 @@ export function createBudgetedAccess(kernel: Kernel, asker: Asker, lookupBudget:
     const start = ownDir !== null ? ids.indexOf(ownDir) : -1;
     const check = start === -1 ? ids : ids.slice(start);
     for (const id of check) {
-      const p = id === place.id ? place : getPlace(id);
+      const p = id === place.id ? place : await getPlace(id);
       if (p === null) {
         openableCache.set(place.id, false);
         return false;
       }
-      const ok = canPlace(p, "atom.get", allowFirst);
+      const ok = await canPlace(p, "atom.get", allowFirst);
       if (ok === null) return null;
       if (!ok) {
         openableCache.set(place.id, false);
@@ -199,10 +199,10 @@ export function createBudgetedAccess(kernel: Kernel, asker: Asker, lookupBudget:
     return true;
   }
 
-  function entryRef(entryId: Id): string | null {
+  async function entryRef(entryId: Id): Promise<string | null> {
     if (entryRefCache.has(entryId)) return entryRefCache.get(entryId)!;
-    const entryPlace = getPlace(entryId);
-    const scopePlace = entryPlace?.parent_id ? getPlace(entryPlace.parent_id) : null;
+    const entryPlace = await getPlace(entryId);
+    const scopePlace = entryPlace?.parent_id ? await getPlace(entryPlace.parent_id) : null;
     const ref = entryPlace !== null && scopePlace !== null ? `${scopePlace.name}/${entryPlace.name}` : null;
     entryRefCache.set(entryId, ref);
     return ref;

@@ -3,7 +3,7 @@
 // highest that satisfies a range.
 
 import { AtomError, PAGE_BYTES, type Atom, type JsonObject } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelReader } from "../../kernel/kernel";
 import type { Asker } from "../asker";
 import { readable } from "../atoms";
 import { answer, type Handler, type Params } from "../serve";
@@ -35,10 +35,10 @@ function pageOf(req: Request): { limit: number; after: ReturnType<typeof readVer
  * G11, W3: the entry a request names, which the one who asks may get, with its scope. One
  * that is not there costs the asking that one that is there costs.
  */
-function entryOf(kernel: Kernel, asker: Asker, params: Params): { scope: Atom; entry: Atom } {
+async function entryOf(kernel: KernelReader, asker: Asker, params: Params): Promise<{ scope: Atom; entry: Atom }> {
   const { scope, name } = namedBy(params);
-  const place = placeOf(kernel, scope, name);
-  const entry = readable(kernel, asker, place.entry);
+  const place = await placeOf(kernel, scope, name);
+  const entry = await readable(kernel, asker, place.entry);
   if (entry === null) throw new AtomError("atom.not_found");
   return { scope: place.scope!, entry };
 }
@@ -49,8 +49,8 @@ function weight(version: Atom): number {
 }
 
 /** G13: the versions of an entry, the highest first, a page at a time: only those of the page are read. */
-function listed(kernel: Kernel, asker: Asker, scope: Atom, entry: Atom, page: ReturnType<typeof pageOf>): Response {
-  const held = heldBy(kernel, entry.id);
+async function listed(kernel: KernelReader, asker: Asker, scope: Atom, entry: Atom, page: ReturnType<typeof pageOf>): Promise<Response> {
+  const held = await heldBy(kernel, entry.id);
   const versions: JsonObject[] = [];
   let next: string | null = null;
   let bytes = 0;
@@ -61,7 +61,7 @@ function listed(kernel: Kernel, asker: Asker, scope: Atom, entry: Atom, page: Re
       next = versions.at(-1)!.version as string;
       break;
     }
-    const atom = kernel.child(entry.id, name);
+    const atom = await kernel.child(entry.id, name);
     if (atom === null) continue;
     // H19: it would not fit the page: it is the one version read that is not given.
     if (versions.length > 0 && bytes + weight(atom) > PAGE_BYTES) {
@@ -69,23 +69,23 @@ function listed(kernel: Kernel, asker: Asker, scope: Atom, entry: Atom, page: Re
       break;
     }
     bytes += weight(atom);
-    const runs = held.runs.has(name) ? (runsOf(kernel, entry.id, name)?.runs ?? null) : null;
-    const runRoles = runs !== null && canSeeRunRoles(kernel, asker, atom) ? readRunRoles(kernel, entry.id, name) : null;
-    const runSecrets = runs !== null && canSeeRunSecrets(kernel, asker) ? shownRunSecrets(kernel, entry.id, name) : null;
+    const runs = held.runs.has(name) ? ((await runsOf(kernel, entry.id, name))?.runs ?? null) : null;
+    const runRoles = runs !== null && (await canSeeRunRoles(kernel, asker, atom)) ? await readRunRoles(kernel, entry.id, name) : null;
+    const runSecrets = runs !== null && (await canSeeRunSecrets(kernel, asker)) ? await shownRunSecrets(kernel, entry.id, name) : null;
     versions.push(shownVersion(atom, { yanked: held.yanked.has(name), withdrawn: held.withdrawn.has(name), runs, runRoles, runSecrets }));
   }
-  return answer({ scope: shownScope(kernel, asker, scope), entry: shownEntry(entry), versions, next });
+  return answer({ scope: await shownScope(kernel, asker, scope), entry: shownEntry(entry), versions, next });
 }
 
 /** `GET /api/v1/registry/@scope/name`: `{ scope, entry, versions, next }`. */
 export function seeEntry(at: Registry): Handler {
-  return (req, params) => {
-    const asker = at.askerOf(req);
+  return async (req, params) => {
+    const asker = await at.askerOf(req);
     namedBy(params);
     const page = pageOf(req);
-    return at.kernel.reading(() => {
-      const { scope, entry } = entryOf(at.kernel, asker, params);
-      return listed(at.kernel, asker, scope, entry, page);
+    return await at.kernel.reading(async tx => {
+      const { scope, entry } = await entryOf(tx, asker, params);
+      return await listed(tx, asker, scope, entry, page);
     });
   };
 }
@@ -95,28 +95,28 @@ export function seeEntry(at: Registry): Handler {
  * gives that is neither. Which versions there are, and which are taken back or withdrawn,
  * is read from names alone: one version is read, the one that is answered.
  */
-function found(kernel: Kernel, entry: Atom, what: string): Atom {
+async function found(kernel: KernelReader, entry: Atom, what: string): Promise<Atom> {
   let name: string | undefined = what;
   if (readVersion(what) === null) {
     const range = readRange(what)!;
-    const held = heldBy(kernel, entry.id);
+    const held = await heldBy(kernel, entry.id);
     name = held.versions.find(({ name, version }) => satisfies(version, range) && !held.yanked.has(name) && !held.withdrawn.has(name))?.name;
   }
-  const version = name === undefined ? null : kernel.child(entry.id, name);
+  const version = name === undefined ? null : await kernel.child(entry.id, name);
   if (version === null) throw new AtomError("atom.not_found");
   return version;
 }
 
 /** `GET /api/v1/registry/@scope/name/<version or range>`: `{ scope, entry, version }`. */
 export function seeVersion(at: Registry): Handler {
-  return (req, params) => {
-    const asker = at.askerOf(req);
+  return async (req, params) => {
+    const asker = await at.askerOf(req);
     namedBy(params);
     const what = params.what!;
     if (readVersion(what) === null && readRange(what) === null) throw new AtomError("input.invalid", "a version or a range");
-    return at.kernel.reading(() => {
-      const { scope, entry } = entryOf(at.kernel, asker, params);
-      return answer(shownWhole(at.kernel, asker, scope, entry, found(at.kernel, entry, what)));
+    return await at.kernel.reading(async tx => {
+      const { scope, entry } = await entryOf(tx, asker, params);
+      return answer(await shownWhole(tx, asker, scope, entry, await found(tx, entry, what)));
     });
   };
 }

@@ -7,7 +7,7 @@
 // and the next is told that it may have missed some.
 
 import { AtomError, CHANGES_KEPT, type Atom, type Change, type Id } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { Kernel, KernelReader, KernelWriter, ReadTx, WriteTx } from "../../kernel/kernel";
 import { SECRET_FOLDERS } from "../atoms";
 import { BY_CHANGE_AT_ONCE, type Flows } from "../flows/pool";
 import { ranBy, type Ran } from "../gateway/flow";
@@ -49,9 +49,11 @@ export interface Follows {
   /** TR19: the changes not read yet are read, and what matches is claimed and fired; resolves when what this look fired has ended. */
   look(): Promise<void>;
   /** RN16: the changes not read yet are read, and nothing is fired: for the runs, which hear of each other by them. */
-  read(): void;
+  read(): Promise<void>;
+  /** Resolves once the initial startup prime finishes. */
+  ready: Promise<void>;
   /** TR13: no claim is begun after this, and a run that ends after it writes no record. */
-  stop(): void;
+  stop(): Promise<void>;
 }
 
 /** A trigger by a change, as this Atom knows it: of one writing of it (its revision). */
@@ -109,6 +111,11 @@ export function openFollows(at: Following): Follows {
 
   /** TR13: a failure of Atom's own in following is logged once for as long as it lasts. */
   function failed(error: unknown): void {
+    // ST13: a closed store ends following quietly on shutdown.
+    if (error instanceof AtomError && error.code === "store.closed") {
+      stopped = true;
+      return;
+    }
     if (error instanceof AtomError && error.code === "store.too_new") {
       stopped = true;
       at.log.error("no trigger is fired by a change: the store is of a newer Atom");
@@ -123,8 +130,8 @@ export function openFollows(at: Following): Follows {
   }
 
   /** TR20: the trigger's record as the store has it, and what it says for this writing of the trigger. */
-  function sync(one: Known, firings: Atom): void {
-    const record = recordOf(kernel, firings.id, one.id);
+  async function sync(tx: KernelReader, one: Known, firings: Atom): Promise<void> {
+    const record = await recordOf(tx, firings.id, one.id);
     const taking = takingOf(record);
     one.record = record === null ? null : { revision: record.revision, taking };
     // Of another writing, or of none: this one begins at its own last change (TR18).
@@ -139,11 +146,11 @@ export function openFollows(at: Following): Follows {
   }
 
   /** TR11, TR19: the triggers by a change, as the store has them in this reading: the first 1,000 by their names, those that are on. One that is written as it was is kept as it is known. */
-  function readTriggers(root: Atom, firings: Atom): void {
+  async function readTriggers(tx: KernelReader, root: Atom, firings: Atom): Promise<void> {
     const next = new Map<Id, Known>();
-    for (const name of kernel.namesOfChildren(root.id, TRIGGERS_AT_MOST)) {
-      const atom = kernel.child(root.id, name);
-      if (atom === null || !isTrigger(kernel, atom.type)) continue;
+    for (const name of await tx.namesOfChildren(root.id, TRIGGERS_AT_MOST)) {
+      const atom = await tx.child(root.id, name);
+      if (atom === null || !(await isTrigger(tx, atom.type))) continue;
       const says = saidOf(atom.doc);
       if (says === null) {
         // TR11: one that says `on` and cannot be read fires nothing, and Atom says so once: it may have fired by its time before.
@@ -162,7 +169,7 @@ export function openFollows(at: Following): Follows {
       }
       // TR18: another writing of it: what was read and owed for the one before counts for nothing.
       const one: Known = { id: atom.id, name: atom.name, revision: atom.revision, says, begins: null, through: 0, pending: [], inStep: false, record: null, forgot: false, since: position ?? started };
-      sync(one, firings);
+      await sync(tx, one, firings);
       next.set(atom.id, one);
     }
     known = next;
@@ -179,10 +186,10 @@ export function openFollows(at: Following): Follows {
   }
 
   /** One change that is followed: a trigger that it is of is read anew, and the triggers whose place it lies in are asked it. */
-  function met(change: Change, root: Atom, firings: Atom, fresh: { triggers: boolean }): void {
+  async function met(tx: KernelReader, change: Change, root: Atom, firings: Atom, fresh: { triggers: boolean }): Promise<void> {
     if (change.parent_id === root.id || change.from?.parent_id === root.id) {
       // What the triggers say in this state of the store: read once for all that is met in this reading.
-      if (!fresh.triggers) readTriggers(root, firings);
+      if (!fresh.triggers) await readTriggers(tx, root, firings);
       fresh.triggers = true;
       const one = known.get(change.id);
       // TR18: its own last change is the one whose revision is the trigger's.
@@ -204,27 +211,32 @@ export function openFollows(at: Following): Follows {
   }
 
   /** TR19: in one reading, the changes not read yet, 10,000 at most, and the triggers as they are in that state. */
-  function follow(root: Atom, firings: Atom): void {
-    secret = SECRET_FOLDERS.map(urn => kernel.byUrn(urn)?.id).filter((id): id is Id => id !== undefined);
+  async function follow(tx: ReadTx, root: Atom, firings: Atom): Promise<void> {
+    const nextSecret: Id[] = [];
+    for (const urn of SECRET_FOLDERS) {
+      const folder = await tx.byUrn(urn);
+      if (folder !== null) nextSecret.push(folder.id);
+    }
+    secret = nextSecret;
     const fresh = { triggers: false };
-    let page = kernel.changes(position ?? Number.MAX_SAFE_INTEGER, PAGE);
+    let page = await tx.changes(position ?? Number.MAX_SAFE_INTEGER, PAGE);
     if (position === null || page.missed) {
       // It starts, or it fell behind what the record of changes keeps: every trigger is read anew, and it follows from the oldest change kept.
       known = new Map();
       position = page.first - 1;
       started = position;
-      readTriggers(root, firings);
+      await readTriggers(tx, root, firings);
       fresh.triggers = true;
-      page = kernel.changes(position, PAGE);
+      page = await tx.changes(position, PAGE);
     }
     for (let read = 0; ; ) {
       for (const change of page.changes) {
-        met(change, root, firings, fresh);
+        await met(tx, change, root, firings, fresh);
         position = change.number;
       }
       read += page.changes.length;
       if (page.changes.length < PAGE || read >= FOLLOWED_AT_MOST) break;
-      page = kernel.changes(position, PAGE);
+      page = await tx.changes(position, PAGE);
     }
     for (const one of known.values()) if (one.inStep) one.through = Math.max(one.through, position);
     moreChanges = position !== page.last;
@@ -233,7 +245,7 @@ export function openFollows(at: Following): Follows {
     // What was followed before a trigger was known (it came among the first 1,000, or its type came to be a trigger's) was not
     // asked of it: its own last change may lie there. Looked for once, for all such triggers together.
     const late = [...known.values()].filter(one => one.begins === null && one.since > started);
-    const own = late.length === 0 ? new Map<Id, number>() : ownLastChanges(late, page.first - 1);
+    const own = late.length === 0 ? new Map<Id, number>() : await ownLastChanges(tx, late, page.first - 1);
     for (const one of known.values()) {
       if (one.begins !== null) continue;
       const at = own.get(one.id);
@@ -254,12 +266,12 @@ export function openFollows(at: Following): Follows {
    * TR18, TR24: the numbers of the own last changes of these triggers (the change of each whose revision is the trigger's), among
    * the changes after `after` that were followed before each was known. One reading of what the record of changes keeps, however many they are.
    */
-  function ownLastChanges(late: Known[], after: number): Map<Id, number> {
+  async function ownLastChanges(tx: ReadTx, late: Known[], after: number): Promise<Map<Id, number>> {
     const found = new Map<Id, number>();
     const wanted = new Map(late.map(one => [one.id, one] as const));
     const upTo = Math.max(...late.map(one => one.since));
     for (let from = after; from < upTo; ) {
-      const page = kernel.changes(from, PAGE);
+      const page = await tx.changes(from, PAGE);
       for (const change of page.changes) {
         if (change.number > upTo) return found;
         const one = wanted.get(change.id);
@@ -272,14 +284,15 @@ export function openFollows(at: Following): Follows {
   }
 
   /** TR24: for the triggers that are behind what was followed, those furthest behind first, the changes from where each was read to. */
-  function catchUp(): void {
+  async function catchUp(): Promise<void> {
     const upTo = position!;
     const behind = [...known.values()].filter(one => one.begins !== null && !one.inStep && one.pending.length < TAKEN_AT_MOST && one.through < upTo);
     behind.sort((a, b) => a.through - b.through);
     for (const one of behind.slice(0, BEHIND_AT_MOST)) {
-      kernel.reading(() => {
+      if (stopped) return;
+      await kernel.reading(async tx => {
         for (let read = 0; read < FOLLOWED_AT_MOST && one.through < upTo && one.pending.length < TAKEN_AT_MOST; ) {
-          const page = kernel.changes(one.through, PAGE);
+          const page = await tx.changes(one.through, PAGE);
           if (page.missed) {
             // TR21: forgotten before it was read for this trigger: it goes on with what is kept.
             one.forgot = true;
@@ -307,8 +320,9 @@ export function openFollows(at: Following): Follows {
    * the record of changes forgets it: the `after`, and nothing else of a record that was of
    * this writing already; no firing, where it was of an earlier one or there was none.
    */
-  function keepQuiet(firings: Atom): void {
+  async function keepQuiet(firings: Atom): Promise<void> {
     for (const one of known.values()) {
+      if (stopped) return;
       if (one.begins === null || one.pending.length > 0 || one.through - written(one) <= (at.kept ?? CHANGES_KEPT) / 2) continue;
       // TR21: a trigger that is owed `missed` for what was forgotten keeps the record it has: that is what says so, to this Atom again and to any other.
       if (one.forgot) continue;
@@ -320,26 +334,26 @@ export function openFollows(at: Following): Follows {
       const before = one.record?.taking?.of === one.revision ? one.record.taking.firing : null;
       const doc = takingDoc(one.id, { of: one.revision, after: one.through, firing: before });
       try {
-        const kept = kernel.transaction(() => {
-          const record = recordOf(kernel, firings.id, one.id);
+        const kept = await kernel.transaction(async tx => {
+          const record = await recordOf(tx, firings.id, one.id);
           if ((record?.revision ?? null) !== (one.record?.revision ?? null)) throw new AtomError("atom.changed", one.id);
-          return record === null ? kernel.create({ parent_id: firings.id, doc }) : kernel.update(record.id, { doc, expecting: record.revision });
+          return record === null ? await tx.create({ parent_id: firings.id, doc }) : await tx.update(record.id, { doc, expecting: record.revision });
         });
         one.record = { revision: kept.revision, taking: takingOf(kept) };
       } catch (error) {
         if (!isRefused(error)) throw error;
         // Another Atom wrote it: what it says now is what holds.
-        sync(one, firings);
+        await kernel.reading(tx => sync(tx, one, firings));
       }
     }
   }
 
   /** TR16: the place, asked of the user who wrote the trigger last: there, within reach of the requests about atoms, and one that user may get. */
-  function placed(trigger: Atom, under: Id): boolean {
-    const place = kernel.get(under);
+  async function placed(tx: KernelReader, trigger: Atom, under: Id): Promise<boolean> {
+    const place = await tx.get(under);
     if (place === null || trigger.updated_by === null) return false;
     if (secret.some(folder => place.path.includes(folder))) return false;
-    return kernel.can(trigger.updated_by, "atom.get", place.id);
+    return await tx.can(trigger.updated_by, "atom.get", place.id);
   }
 
   /**
@@ -349,11 +363,11 @@ export function openFollows(at: Following): Follows {
    * before began a second ago or longer. Then what may run is asked (TR7, TR16), and the
    * changes are taken by writing the record as a change that expects the one before (R12).
    */
-  function claim(one: Known, root: Atom, firings: Atom, now: number, entries: Map<Id, Held>, places: Map<string, number>): Claimed | "written" | null {
-    const trigger = kernel.get(one.id);
+  async function claim(tx: WriteTx, one: Known, root: Atom, firings: Atom, now: number, entries: Map<Id, Held>, places: Map<string, number>): Promise<Claimed | "written" | null> {
+    const trigger = await tx.get(one.id);
     // Written meanwhile, or gone: its change is met as the Atom follows, and it is read anew then.
     if (trigger === null || trigger.parent_id !== root.id || trigger.revision !== one.revision) return null;
-    const record = recordOf(kernel, firings.id, one.id);
+    const record = await recordOf(tx, firings.id, one.id);
     if ((record?.revision ?? null) !== (one.record?.revision ?? null)) return "written";
     const taking = one.record?.taking ?? null;
     // TR19: one firing on its way, and the next no sooner than a second after it began, by this clock against the time the claim wrote: whichever writing of the trigger that firing was of.
@@ -368,8 +382,8 @@ export function openFollows(at: Following): Follows {
     // TR21: told until a run returned; and where changes were forgotten before they were read for it.
     // RN4: a firing whose leg waits returned, for what is owed: its run is kept, and goes on by itself.
     const missed = one.forgot || (last !== null && last.came !== "returned" && last.came !== "waiting");
-    const ran = ranBy(kernel, trigger, one.says, entries);
-    const nothing: Why | null = "nothing" in ran ? ran.nothing : placed(trigger, one.says.on.under) ? null : "place";
+    const ran = await ranBy(tx, trigger, one.says, entries);
+    const nothing: Why | null = "nothing" in ran ? ran.nothing : (await placed(tx, trigger, one.says.on.under)) ? null : "place";
     if (!("nothing" in ran) && nothing === null) {
       // TR24: a file has eight places for firings by a change: a trigger that would be the ninth of this look waits for the next, and loses nothing.
       const file = `${ran.digest} ${ran.file}`;
@@ -383,7 +397,9 @@ export function openFollows(at: Following): Follows {
     let kept: Atom;
     try {
       // Alone among the claims of this look: refused, it is undone alone.
-      kept = kernel.transaction(() => (record === null ? kernel.create({ parent_id: firings.id, doc }) : kernel.update(record.id, { doc, expecting: record.revision })));
+      kept = await tx.transaction(async inner =>
+        record === null ? await inner.create({ parent_id: firings.id, doc }) : await inner.update(record.id, { doc, expecting: record.revision }),
+      );
     } catch (error) {
       if (isRefused(error)) return "written";
       throw error;
@@ -401,14 +417,16 @@ export function openFollows(at: Following): Follows {
   }
 
   /** TR9, TR23: what the run came to is written where the record is still as the claim left it; else it is another firing's, or gone. RN4: of a leg that waits, `within` the transaction that makes its run. */
-  function ended(claimed: Claimed, firing: Took, within?: (write: () => void) => void): void {
+  async function ended(claimed: Claimed, firing: Took, within?: (write: (tx: WriteTx) => Promise<void>) => Promise<void>): Promise<void> {
     if (stopped) return;
     const { one } = claimed;
     let kept: Atom | null = null;
-    const write = (): void => void (kept = kernel.update(claimed.record.id, { doc: takingDoc(one.id, { of: one.revision, after: firing.taken.to, firing }), expecting: claimed.record.revision }));
+    const write = async (tx: KernelWriter): Promise<void> => {
+      kept = await tx.update(claimed.record.id, { doc: takingDoc(one.id, { of: one.revision, after: firing.taken.to, firing }), expecting: claimed.record.revision });
+    };
     try {
-      if (within === undefined) write();
-      else within(write);
+      if (within === undefined) await write(kernel);
+      else await within(write);
       const written = kept as Atom | null;
       // Not written: the run could not be kept (RN5), and what the firing came to is said after.
       if (written === null) return;
@@ -426,34 +444,34 @@ export function openFollows(at: Following): Follows {
     if (ran === null) return;
     let why: Why = "trigger";
     /** TR7, TR16: asked again before a process is started and once the file loaded: of the trigger and of the place too. */
-    const still = (): boolean =>
-      kernel.reading(() => {
-        why = "trigger";
-        const now = kernel.get(trigger.id);
-        if (now === null || now.revision !== trigger.revision) return false;
-        const again = ranBy(kernel, now, one.says);
-        if ("nothing" in again) {
-          why = again.nothing;
-          return false;
-        }
-        why = "place";
-        if (!placed(now, one.says.on.under)) return false;
-        why = "version";
-        return (["digest", "file", "flow", "version", "entry"] as const).every(key => again[key] === ran[key]);
-      });
+    const checkStill = async (tx: KernelReader): Promise<boolean> => {
+      why = "trigger";
+      const now = await tx.get(trigger.id);
+      if (now === null || now.revision !== trigger.revision) return false;
+      const again = await ranBy(tx, now, one.says);
+      if ("nothing" in again) {
+        why = again.nothing;
+        return false;
+      }
+      why = "place";
+      if (!(await placed(tx, now, one.says.on.under))) return false;
+      why = "version";
+      return (["digest", "file", "flow", "version", "entry"] as const).every(key => again[key] === ran[key]);
+    };
+    const still = (tx?: KernelReader): Promise<boolean> => (tx !== undefined ? checkStill(tx) : kernel.reading(checkStill));
     let firing: Took;
     try {
       // RN1, AS3: a firing is the first leg of a run.
       const first = at.runs.first();
-      const ask = kernel.reading(() => askConfigOf(kernel, ran.entry, ran.version));
+      const ask = await kernel.reading(tx => askConfigOf(tx, ran.entry, ran.version));
       const given = { id: trigger.id, name: trigger.name, changes, missed: claimedAs.missed };
       const outcome = await at.flows.run({ digest: ran.digest, file: ran.file, scope: one.says.scope, entry: ran.entry, version: ran.version, still }, { flow: ran.flow, params: one.says.params, trigger: given, run: first.run, ends: first.ends, ask });
       firing = { ...claimedAs, took: at.now() - claimedAs.began, ...cameOf(outcome), ...(outcome.kind === "gone" ? { why } : {}) };
       if (outcome.kind === "wait") {
         // RN3, RN4: the run and the trigger's record are written in one transaction, by nobody: a firing that returned, for what is owed (TR21). Where the run cannot be kept, the firing has failed (RN5).
         let unkept: Unkept | null = null;
-        ended(claimed, { ...firing, came: "waiting", run: first.run.id }, write => {
-          unkept = at.runs.keep({ first, source: trigger.id, how: "trigger", ran, scope: one.says.scope, params: one.says.params, trigger: given, by: null, still, also: write }, outcome);
+        await ended(claimed, { ...firing, came: "waiting", run: first.run.id }, async write => {
+          unkept = await at.runs.keep({ first, source: trigger.id, how: "trigger", ran, scope: one.says.scope, params: one.says.params, trigger: given, by: null, still, also: write }, outcome);
         });
         if (unkept === null) return;
       }
@@ -462,7 +480,7 @@ export function openFollows(at: Following): Follows {
       failed(error);
       firing = { ...claimedAs, took: at.now() - claimedAs.began, came: "failed" };
     }
-    ended(claimed, firing);
+    await ended(claimed, firing);
   }
 
   const follows: Follows = {
@@ -470,13 +488,18 @@ export function openFollows(at: Following): Follows {
       if (stopped) return;
       let claims: Claimed[] = [];
       try {
-        const root = triggersOf(kernel);
-        const firings = firingsOf(kernel);
-        // TR13: a store without them fires nothing, and nothing is said of it.
-        if (root === null || firings === null) return;
-        kernel.reading(() => follow(root, firings));
-        catchUp();
-        keepQuiet(firings);
+        const roots = await kernel.reading(async tx => {
+          const root = await triggersOf(tx);
+          const firings = await firingsOf(tx);
+          // TR13: a store without them fires nothing, and nothing is said of it.
+          if (root === null || firings === null) return null;
+          await follow(tx, root, firings);
+          return { root, firings };
+        });
+        if (roots === null) return;
+        const { root, firings } = roots;
+        await catchUp();
+        await keepQuiet(firings);
         const waiting = [...known.values()].filter(one => one.begins !== null && one.pending.length > 0);
         if (waiting.length > 0) {
           // TR24: claimed in turn, each look beginning after where the one before it left off: where more triggers wait than their file has places for, each has its runs.
@@ -485,12 +508,12 @@ export function openFollows(at: Following): Follows {
           const now = at.now();
           const written: Known[] = [];
           // One transaction for all that is claimed at this look: committed before anything is run.
-          const made = kernel.transaction(() => {
+          const made = await kernel.transaction(async tx => {
             const entries = new Map<Id, Held>();
             const places = new Map<string, number>();
             const made: Claimed[] = [];
             for (const one of ready) {
-              const claimed = claim(one, root, firings, now, entries, places);
+              const claimed = await claim(tx, one, root, firings, now, entries, places);
               if (claimed === "written") written.push(one);
               else if (claimed !== null) made.push(claimed);
             }
@@ -500,7 +523,11 @@ export function openFollows(at: Following): Follows {
           claims = made;
           turn += Math.max(1, made.length);
           // TR20: another Atom wrote a trigger's record: what it says now is what this Atom goes on from.
-          if (written.length > 0) kernel.reading(() => written.forEach(one => sync(one, firings)));
+          if (written.length > 0) {
+            await kernel.reading(async tx => {
+              for (const one of written) await sync(tx, one, firings);
+            });
+          }
         }
         failing = null;
         lastLookFailed = false;
@@ -511,18 +538,21 @@ export function openFollows(at: Following): Follows {
       // TR8: started one after another, none waiting for another's run.
       await Promise.all(claims.map(claimed => fire(claimed)));
     },
-    read() {
+    async read() {
       if (stopped) return;
       try {
-        const root = triggersOf(kernel);
-        const firings = firingsOf(kernel);
-        if (root === null || firings === null) return;
-        kernel.reading(() => follow(root, firings));
+        await kernel.reading(async tx => {
+          const root = await triggersOf(tx);
+          const firings = await firingsOf(tx);
+          if (root === null || firings === null) return;
+          await follow(tx, root, firings);
+        });
       } catch (error) {
         failed(error);
       }
     },
-    stop() {
+    ready: Promise.resolve(),
+    async stop() {
       stopped = true;
       unsubCommit?.();
       if (looking !== null) {
@@ -533,6 +563,7 @@ export function openFollows(at: Following): Follows {
         clearInterval(lookingInterval);
         lookingInterval = null;
       }
+      await Promise.allSettled([inFlightRead, inFlightLook].filter((p): p is Promise<void> => p !== null));
     },
   };
 
@@ -545,6 +576,10 @@ export function openFollows(at: Following): Follows {
   let unsubCommit: (() => void) | null = null;
   let moreChanges = false;
   let lastLookFailed = false;
+  let busy = false;
+  let pendingTick = false;
+  let inFlightRead: Promise<void> | null = null;
+  let inFlightLook: Promise<void> | null = null;
 
   const hasPendingWork = (): boolean => {
     if (moreChanges || lastLookFailed) return true;
@@ -554,28 +589,58 @@ export function openFollows(at: Following): Follows {
     return false;
   };
 
+  const tick = () => {
+    if (stopped) return;
+    if (busy) {
+      pendingTick = true;
+      return;
+    }
+    busy = true;
+    pendingTick = false;
+    const p = follows
+      .look()
+      .catch(failed)
+      .finally(() => {
+        if (inFlightLook === p) inFlightLook = null;
+        busy = false;
+        if (!stopped && eventDriven) {
+          if (pendingTick) {
+            pendingTick = false;
+            scheduleFollow(50);
+          } else if (hasPendingWork()) {
+            scheduleFollow(LOOK_MS);
+          }
+        }
+      });
+    inFlightLook = p;
+  };
+
   const scheduleFollow = (delayMs: number) => {
     if (stopped || !eventDriven || looking !== null) return;
     looking = setTimeout(() => {
       looking = null;
-      if (stopped) return;
-      void follows.look().finally(() => {
-        if (!stopped && hasPendingWork()) scheduleFollow(LOOK_MS);
-      });
+      tick();
     }, delayMs);
     looking.unref();
   };
 
   if (eventDriven) {
     // Prime `known` once on start so we know whether any change triggers exist without holding a timer.
-    follows.read();
-    if (hasPendingWork()) scheduleFollow(LOOK_MS);
+    const prime = follows
+      .read()
+      .catch(failed)
+      .finally(() => {
+        if (inFlightRead === prime) inFlightRead = null;
+        if (!stopped && hasPendingWork()) scheduleFollow(LOOK_MS);
+      });
+    inFlightRead = prime;
+    follows.ready = prime;
     unsubCommit = kernel.onCommit(() => {
       if (stopped) return;
       scheduleFollow(50);
     });
   } else {
-    lookingInterval = setInterval(() => void follows.look(), at.lookMs);
+    lookingInterval = setInterval(tick, at.lookMs);
     lookingInterval.unref();
   }
   return follows;

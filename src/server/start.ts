@@ -97,9 +97,9 @@ export interface Started extends Serving {
  */
 export interface StartOptions extends Omit<ServeOptions, "watch" | "mcp"> {
   /** For tests: who asks a request, in place of the guest. Nothing else sets it. */
-  askedBy?: (req: Request) => Asker;
+  askedBy?: (req: Request) => Asker | Promise<Asker>;
   /** For tests: who asks a request under a host of the gateway, in place of its token or the guest. Nothing else sets it. */
-  askedOnHost?: (req: Request) => Asker;
+  askedOnHost?: (req: Request) => Asker | Promise<Asker>;
   /** For tests: the time as the flows' processes are held to it (F6, F11), how long one has to load, and how often Atom looks at them (F6). */
   flows?: { now?: () => number; readyMs?: number; lookMs?: number };
   /** For tests: how often the triggers are read and looked at (TR5); none: by hand. */
@@ -127,23 +127,23 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
   // DI8: probe and clean any stale Unix socket before opening the store; an active socket stops start immediately.
   if (settings.socket !== null) await prepareSocket(settings.socket);
   // SC12: the secret folders are kept out of the index of names: no search answers them, nor spends anything on them.
-  const kernel = Kernel.open(settings.store, { unindexed: SECRET_FOLDERS, ...(options.changesKept === undefined ? {} : { plan: { ...PLAN, kept: options.changesKept } }) });
-  let cleanup: Array<() => void> = [];
+  const kernel = await Kernel.open(settings.store, { unindexed: SECRET_FOLDERS, ...(options.changesKept === undefined ? {} : { plan: { ...PLAN, kept: options.changesKept } }) });
+  let cleanup: Array<() => void | Promise<void>> = [];
   try {
     // ST6: a store of an earlier format was brought to this one, and a copy of it as it was lies beside it: Atom says where.
     if (kernel.copy !== null) log.info(`the store was brought to format ${FORMAT}; as it was before, it is in ${kernel.copy}: keep it as carefully as the store, and remove it when nobody will go back to it`);
     const seed = options.seed ?? snapshotOf(SEED_TEXT, "seed/system.yaml");
     // A52, SU2: a store that no server has started yet (no fingerprint, no seed_revision, no other users, nothing sealed)
     // gets the seed whole and its revision in one transaction.
-    loadSeedFresh(kernel, seed, log);
+    await loadSeedFresh(kernel, seed, log);
 
-    const key = keyOfStore(kernel, settings, options.keychain);
+    const key = await keyOfStore(kernel, settings, options.keychain);
     if (key.from === "made") log.info(`a key was made for this store: ${settings.keychain !== null ? `keychain:${settings.keychain}` : settings.keyFile}`);
     if (key.from === "memory") log.info("the store is in memory, and so is its key");
     if (key.forgotten > 0) log.info(`the key was replaced: ${key.forgotten} passwords, second steps, provider secrets and vault versions are gone`);
 
     // SU2 to SU7: once the key is found and matches, bring a store behind the seed forward in one transaction.
-    upgradeSeed(kernel, seed, log);
+    await upgradeSeed(kernel, seed, log);
 
     // The origin and the cookie are known once the port is: before any request is answered.
     const gate = gateOf(kernel, key.key, "http://localhost:0", settings.plainHttp, settings.profileName);
@@ -167,7 +167,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       uploading: new Map(),
       now: () => Date.now(),
     };
-    tidy(kernel, archives.files, archives.now(), archives.uploadMs);
+    await tidy(kernel, archives.files, archives.now(), archives.uploadMs);
     // F5, F6, VT6 to VT8: the processes of the flows Atom runs: in `running`, beside what is unpacked; looked at every ten seconds.
     const clock = options.flows?.now ?? (() => Date.now());
     const flows = openFlows({
@@ -175,24 +175,37 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       seconds: settings.flowSeconds,
       folder: settings.files,
       unpacked,
-      still: (entry, version, digest, file) => kernel.reading(() => stillRuns(kernel, entry, version, digest, file)),
+      still: (entry, version, digest, file) => kernel.reading(tx => stillRuns(tx, entry, version, digest, file)),
       readyMs: options.flows?.readyMs ?? READY_MS,
       now: clock,
       log,
-      hasSecrets: (entry, version) => kernel.reading(() => hasVersionSecrets(kernel, entry, version)),
+      hasSecrets: (entry, version) => kernel.reading(tx => hasVersionSecrets(tx, entry, version)),
       secret: (entry, version, name, runId, leg) => readSecretForLeg(kernel, key.key, entry, version, name, runId, leg, clock()),
       recordRead: task => recordSecretRead(kernel, task),
     });
     // F6, DI14: hold the flow-pool look timer ONLY while at least one flow process or cooldown is active.
     const flowLookMs = options.flows?.lookMs ?? LOOK_MS;
     let flowTimer: ReturnType<typeof setInterval> | null = null;
+    let lookingFlows = false;
+    let flowStopped = false;
+    let flowLookInFlight: Promise<void> | null = null;
     const syncFlowTimer = () => {
+      if (flowStopped) return;
       const snap = flows.snapshot();
       const needed = snap.processes.length > 0 || snap.held.length > 0;
       if (needed && flowTimer === null) {
         flowTimer = setInterval(() => {
-          flows.look();
-          syncFlowTimer();
+          if (lookingFlows) return;
+          lookingFlows = true;
+          const p = flows
+            .look()
+            .catch(() => {})
+            .finally(() => {
+              if (flowLookInFlight === p) flowLookInFlight = null;
+              lookingFlows = false;
+              syncFlowTimer();
+            });
+          flowLookInFlight = p;
         }, flowLookMs);
         flowTimer.unref();
       } else if (!needed && flowTimer !== null) {
@@ -201,12 +214,14 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       }
     };
     const stopFlowLifecycle = flows.onLifecycle(syncFlowTimer);
-    cleanup.push(() => {
+    cleanup.push(async () => {
+      flowStopped = true;
       stopFlowLifecycle();
       if (flowTimer !== null) {
         clearInterval(flowTimer);
         flowTimer = null;
       }
+      if (flowLookInFlight !== null) await flowLookInFlight;
     });
     // DI9: daily installation-wide update check (no timer when updates are off or keys unconfigured).
     const updates = openUpdates(settings, log, options.updates);
@@ -303,13 +318,13 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     // A10: on this machine over http, a browser keeps cookies apart by name, not by port.
     if (new URL(serving.origin).hostname === "localhost") log.info(`the session cookie is ${gate.cookie}: other servers on localhost receive it, and can set it`);
     try {
-      setupCodeFor(gate, settings.store, log, options.terminal ?? Boolean(process.stdout.isTTY), settings.recover);
+      await setupCodeFor(gate, settings.store, log, options.terminal ?? Boolean(process.stdout.isTTY), settings.recover);
     } catch (error) {
       await serving.stop();
       stopFlowLifecycle();
       if (flowTimer !== null) clearInterval(flowTimer);
       updates.stop();
-      runs.stop();
+      await runs.stop();
       throw error;
     }
     // TR13: firing begins when Atom has started; it has no request behind it.
@@ -318,6 +333,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     const following = openFollows({ kernel, flows, runs, log, now: clock, longest: LONGEST_FIRING_MS, lookMs: options.fires?.lookMs, kept: options.changesKept });
     // SR5: finish any text-index sweep another Atom left, and sweep after future type search-path changes.
     const sweeper = openSweeper(kernel, log);
+    await Promise.all([runs.ready, fires.ready, following.ready]);
     return {
       ...serving,
       kernel,
@@ -335,32 +351,35 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       sweeper,
       updates,
       async stop() {
-        // TR13, RN18, SR5, DI9: stop background workers before closing the store.
+        // TR13, RN18, SR5, DI9: stop background workers and drain in-flight reads before closing the store.
         updates.stop();
-        sweeper.stop();
-        fires.stop();
-        following.stop();
-        runs.stop();
+        await Promise.all([sweeper.stop(), fires.stop(), following.stop(), runs.stop()]);
         await serving.stop();
         // F6: when Atom stops, every process is ended.
+        flowStopped = true;
         stopFlowLifecycle();
         if (flowTimer !== null) {
           clearInterval(flowTimer);
           flowTimer = null;
         }
+        if (flowLookInFlight !== null) await flowLookInFlight;
         await flows.stop();
-        kernel.close();
+        await kernel.close();
       },
     };
   } catch (error) {
     for (const fn of cleanup.reverse()) {
       try {
-        fn();
+        await fn();
       } catch {
         // Ignore cleanup failure on startup error.
       }
     }
-    kernel.close();
+    try {
+      await kernel.close();
+    } catch {
+      // Never mask the startup failure with a cleanup error.
+    }
     throw error;
   }
 }

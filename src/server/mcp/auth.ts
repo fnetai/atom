@@ -4,7 +4,7 @@
 // tokens (`typeof doc.app === "string"`) BEFORE writing `used`.
 
 import type { ErrorCode, Id } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelWriter } from "../../kernel/kernel";
 import type { Asker, Scope } from "../asker";
 import { appTokenStands, forget } from "../apps/tokens";
 import { digestOf } from "../secrets";
@@ -40,7 +40,7 @@ export interface McpAuth {
  * - Live app token -> `403 permission.denied` naming `atom.get` BEFORE writing `used`.
  * - Valid personal token -> updates `used` unless `quiet` (`GET /mcp` SSE is read-only).
  */
-export function authenticateMcp(kernel: Kernel, req: Request, quiet: boolean): McpAuth {
+export async function authenticateMcp(kernel: KernelWriter, req: Request, quiet: boolean): Promise<McpAuth> {
   const authorization = req.headers.get("authorization") ?? "";
   if (!/^bearer\s+/i.test(authorization)) {
     throw new McpHttpError("token.unknown", 401, { "WWW-Authenticate": WWW_AUTHENTICATE });
@@ -50,31 +50,31 @@ export function authenticateMcp(kernel: Kernel, req: Request, quiet: boolean): M
     throw new McpHttpError("token.unknown", 401, { "WWW-Authenticate": WWW_AUTHENTICATE });
   }
 
-  const found = kernel.reading(() => tokenOf(kernel, raw));
+  const found = await kernel.reading(tx => tokenOf(tx, raw));
   if (found.state === "unknown") {
     throw new McpHttpError("token.unknown", 401, { "WWW-Authenticate": WWW_AUTHENTICATE });
   }
   if (found.state === "ended") {
     const off = found.token;
     if (off !== undefined) {
-      kernel.transaction(() => endToken(kernel, off, "switched off"));
+      await kernel.transaction(tx => endToken(tx, off, "switched off"));
     }
     throw new McpHttpError("token.ended", 401, { "WWW-Authenticate": WWW_AUTHENTICATE });
   }
 
   // SH10, SH18, MC4: refuse app frame tokens before writing `used` (401 token.ended if ended, 403 permission.denied if live).
   if (typeof found.token.doc.app === "string") {
-    const stands = kernel.reading(() => appTokenStands(kernel, found.token));
+    const stands = await kernel.reading(tx => appTokenStands(tx, found.token));
     if (!stands) {
       const owner = found.user.id;
-      kernel.transaction(() => forget(kernel, owner, found.token));
+      await kernel.transaction(tx => forget(tx, owner, found.token));
       throw new McpHttpError("token.ended", 401, { "WWW-Authenticate": WWW_AUTHENTICATE });
     }
     throw new McpHttpError("permission.denied", 403, {}, { permission: "atom.get" });
   }
 
   if (!quiet) {
-    kernel.transaction(() => used(kernel, found.token));
+    await kernel.transaction(tx => used(tx, found.token));
   }
 
   const { permissions, atoms } = found.token.doc;

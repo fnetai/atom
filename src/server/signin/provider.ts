@@ -7,7 +7,7 @@ import { discover, exchange, pkce, verifyIdToken } from "../oidc";
 import { digestOf, newToken, same } from "../secrets";
 import { addressOf, cleared, type Handler } from "../serve";
 import { folderOf, USER } from "../store/folders";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelReader } from "../../kernel/kernel";
 import { type Admits, keepLink, linkedUser, providerOf, providerSecret } from "../store/providers";
 import { endedAt, sessionNumbers } from "../store/sessions";
 import { addressKey, triesOf } from "../throttle";
@@ -21,8 +21,8 @@ const FLOWS_AT_MOST = 10_000;
 const FLOWS_OF_ONE_AT_MOST = 10;
 
 /** A44, A43: providers are on, and not over plain http from elsewhere. */
-export function providersOn(gate: Gate, req: Request): void {
-  const ways = gate.kernel.reading(() => gate.kernel.byUrn("settings/sign-in")?.doc.ways) as { provider?: unknown } | undefined;
+export async function providersOn(gate: Gate, req: Request, kernel: KernelReader = gate.kernel): Promise<void> {
+  const ways = (await kernel.reading(async tx => (await tx.byUrn("settings/sign-in"))?.doc.ways)) as { provider?: unknown } | undefined;
   if (ways?.provider !== true || overPlainHttp(gate, req)) throw new AtomError("sign_in.way_off");
 }
 
@@ -71,18 +71,18 @@ export async function leave(gate: Gate, req: Request, provider: Atom, why: { lin
 }
 
 /** A24: the session, by its digest, is the user's and still on. */
-function sessionOn(kernel: Kernel, user: Id, digest: string): boolean {
-  const session = kernel.byUrn(`session/${digest}`);
-  const folder = folderOf(kernel, "sessions", user, false);
-  return session !== null && folder !== null && session.parent_id === folder.id && endedAt(session, sessionNumbers(kernel).idleDays) === null && kernel.get(user)?.doc.off !== true;
+async function sessionOn(kernel: KernelReader, user: Id, digest: string): Promise<boolean> {
+  const session = await kernel.byUrn(`session/${digest}`);
+  const folder = await folderOf(kernel, "sessions", user, false);
+  return session !== null && folder !== null && session.parent_id === folder.id && endedAt(session, (await sessionNumbers(kernel)).idleDays) === null && (await kernel.get(user))?.doc.off !== true;
 }
 
 /** A24: whether a user is named as the address is, in any letters; asked only of an address a provider lets in, before a user is made. */
-function namedAlike(kernel: Kernel, email: string): boolean {
-  const users = kernel.byUrn("users")!;
+async function namedAlike(kernel: KernelReader, email: string): Promise<boolean> {
+  const users = (await kernel.byUrn("users"))!;
   let after: string | undefined;
   do {
-    const page = kernel.children(users.id, { limit: 1000, after });
+    const page = await kernel.children(users.id, { limit: 1000, after });
     if (page.atoms.some(user => user.type === USER && user.name.toLowerCase() === email)) return true;
     after = page.next ?? undefined;
   } while (after !== undefined);
@@ -118,11 +118,11 @@ function leavingFromAtom(gate: Gate, req: Request): void {
 /** A23: off to the provider: 303 to its authorization endpoint; A15: counted by the address, as its return is. */
 export const goToProvider = (gate: Gate): Handler => async (req, { id }) => {
   const { kernel } = gate;
-  providersOn(gate, req);
+  await providersOn(gate, req);
   leavingFromAtom(gate, req);
   const byAddress = `address ${addressKey(addressOf(req))}`;
-  gate.addresses.begin(byAddress, triesOf(kernel.reading(() => kernel.byUrn("settings/sign-in")?.doc)));
-  const provider = kernel.reading(() => providerOf(kernel, id!));
+  gate.addresses.begin(byAddress, triesOf(await kernel.reading(async tx => (await tx.byUrn("settings/sign-in"))?.doc)));
+  const provider = await kernel.reading(tx => providerOf(tx, id!));
   if (provider === null) throw new AtomError("atom.not_found");
   const { location, cookie } = await leave(gate, req, provider);
   gate.addresses.succeeded(byAddress);
@@ -138,10 +138,10 @@ export const goToProvider = (gate: Gate): Handler => async (req, { id }) => {
  */
 export const backFromProvider = (gate: Gate): Handler => async (req, { id }) => {
   const { kernel } = gate;
-  providersOn(gate, req);
+  await providersOn(gate, req);
   // A15: counted by the address; A16: never by a name.
   const byAddress = `address ${addressKey(addressOf(req))}`;
-  gate.addresses.begin(byAddress, triesOf(kernel.reading(() => kernel.byUrn("settings/sign-in")?.doc)));
+  gate.addresses.begin(byAddress, triesOf(await kernel.reading(async tx => (await tx.byUrn("settings/sign-in"))?.doc)));
   const url = new URL(req.url);
   const state = url.searchParams.get("state") ?? "";
   const code = url.searchParams.get("code");
@@ -151,12 +151,12 @@ export const backFromProvider = (gate: Gate): Handler => async (req, { id }) => 
   const browser = cookieOf(req, providerCookieOf(gate));
   if (flow === undefined || browser === null || !same(digestOf(browser), flow.browser) || Date.now() > flow.until || flow.provider !== id) throw new AtomError("sign_in.refused");
   if (code === null || url.searchParams.has("error")) throw new AtomError("sign_in.refused");
-  const provider = kernel.reading(() => providerOf(kernel, flow.provider));
+  const provider = await kernel.reading(tx => providerOf(tx, flow.provider));
   if (provider === null) throw new AtomError("sign_in.refused");
   const issuer = String(provider.doc.issuer);
   const clientId = String(provider.doc.client_id);
   const discovery = await discover(issuer);
-  const secret = kernel.reading(() => providerSecret(gate.key, provider));
+  const secret = providerSecret(gate.key, provider);
   const idToken = await exchange(discovery, { code, redirectUri: returnOf(gate, provider), clientId, clientSecret: secret, verifier: flow.verifier });
   const claims = await verifyIdToken(idToken, { issuer, clientId, nonce: flow.nonce, jwksUri: discovery.jwks_uri });
   // A25: an address counts only when the provider's token says it is verified; it is taken in lower case.
@@ -169,9 +169,9 @@ export const backFromProvider = (gate: Gate): Handler => async (req, { id }) => 
     // part of the address that stays in the browser.
     const left = (flow.until - FLOW_MINUTES * 60_000) / 1000;
     if (typeof claims.auth_time !== "number" || claims.auth_time < left - 60) throw new AtomError("sign_in.refused");
-    kernel.reading(() => {
-      const linked = linkedUser(kernel, issuer, claims.sub);
-      if (linked === null || linked.id !== proof.user || !sessionOn(kernel, proof.user, proof.session)) throw new AtomError("sign_in.refused");
+    await kernel.reading(async tx => {
+      const linked = await linkedUser(tx, issuer, claims.sub);
+      if (linked === null || linked.id !== proof.user || !(await sessionOn(tx, proof.user, proof.session))) throw new AtomError("sign_in.refused");
     });
     const given = newProof(gate, proof.user, proof.session);
     gate.addresses.succeeded(byAddress);
@@ -181,29 +181,29 @@ export const backFromProvider = (gate: Gate): Handler => async (req, { id }) => 
   if (link !== undefined) {
     // A24: linked only from a session of that user: the one that asked, still on. W10: found by
     // what the flow kept, not by the session cookie, which a request that makes a session does not read.
-    kernel.transaction(() => {
-      if (!sessionOn(kernel, link.user, link.session)) throw new AtomError("sign_in.refused");
-      const linked = linkedUser(kernel, issuer, claims.sub);
+    await kernel.transaction(async tx => {
+      if (!(await sessionOn(tx, link.user, link.session))) throw new AtomError("sign_in.refused");
+      const linked = await linkedUser(tx, issuer, claims.sub);
       if (linked !== null && linked.id !== link.user) throw new AtomError("sign_in.refused");
-      if (linked === null) keepLink(kernel, link.user, provider, issuer, claims.sub, email);
+      if (linked === null) await keepLink(tx, link.user, provider, issuer, claims.sub, email);
       // C3: the link is by the user who asked for it in a session, though this request reads none.
     }, link.user);
     gate.addresses.succeeded(byAddress);
     return redirect(`${gate.origin}/`, [clear]);
   }
   let providerWay: { way_id?: string; way_at?: string } = {};
-  const answered = signedIn(
+  const answered = await signedIn(
     gate,
     null,
     "provider",
     200,
-    () => {
-      const linked = linkedUser(kernel, issuer, claims.sub);
+    async tx => {
+      const linked = await linkedUser(tx, issuer, claims.sub);
       if (linked !== null) {
         // A4: a user switched off gets no session.
         if (linked.doc.off === true) throw new AtomError("sign_in.refused");
-        const folder = folderOf(kernel, "sign-in", linked.id, false);
-        const linkAtom = folder === null ? null : kernel.children(folder.id, { limit: 1000 }).atoms.find(a => a.type === "atom.user.idp" && a.doc.provider === provider.id);
+        const folder = await folderOf(tx, "sign-in", linked.id, false);
+        const linkAtom = folder === null ? null : (await tx.children(folder.id, { limit: 1000 })).atoms.find(a => a.type === "atom.user.idp" && a.doc.provider === provider.id);
         if (linkAtom !== undefined && linkAtom !== null) {
           providerWay = { way_id: linkAtom.id, way_at: typeof linkAtom.doc.at === "string" ? linkAtom.doc.at : undefined };
         }
@@ -211,13 +211,13 @@ export const backFromProvider = (gate: Gate): Handler => async (req, { id }) => 
       }
       if (email === null || !admitted(provider.doc.admits, email)) throw new AtomError("sign_in.refused");
       // A24: an address that is an existing user's, in any letters, without a link, is refused: nothing is linked or made.
-      if (namedAlike(kernel, email)) throw new AtomError("sign_in.refused");
-      const users = kernel.byUrn("users")!;
-      const user = kernel.create({ parent_id: users.id, doc: { name: email, type: USER } });
-      welcome(kernel, user, { user: user.id, how: "session" });
-      keepLink(kernel, user.id, provider, issuer, claims.sub, email);
-      const folder = folderOf(kernel, "sign-in", user.id, false);
-      const linkAtom = folder === null ? null : kernel.children(folder.id, { limit: 1000 }).atoms.find(a => a.type === "atom.user.idp" && a.doc.provider === provider.id);
+      if (await namedAlike(tx, email)) throw new AtomError("sign_in.refused");
+      const users = (await tx.byUrn("users"))!;
+      const user = await tx.create({ parent_id: users.id, doc: { name: email, type: USER } });
+      await welcome(tx, user, { user: user.id, how: "session" });
+      await keepLink(tx, user.id, provider, issuer, claims.sub, email);
+      const folder = await folderOf(tx, "sign-in", user.id, false);
+      const linkAtom = folder === null ? null : (await tx.children(folder.id, { limit: 1000 })).atoms.find(a => a.type === "atom.user.idp" && a.doc.provider === provider.id);
       if (linkAtom !== undefined && linkAtom !== null) {
         providerWay = { way_id: linkAtom.id, way_at: typeof linkAtom.doc.at === "string" ? linkAtom.doc.at : undefined };
       }

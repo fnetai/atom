@@ -118,22 +118,22 @@ beforeAll(async () => {
   cookie = setup.headers.getSetCookie().map(line => line.split(";")[0]!).join("; ");
   guard = ((await setup.json()) as { guard: string }).guard;
   const kernel = atom.kernel;
-  const users = kernel.byUrn("users")!.id;
-  ids.admin = kernel.children(users, { limit: 100 }).atoms.find(user => user.name === ADMIN.name)!.id;
+  const users = (await kernel.byUrn("users"))!.id;
+  ids.admin = (await kernel.children(users, { limit: 100 })).atoms.find(user => user.name === ADMIN.name)!.id;
   ids.other = await made(users, { name: OTHER.name, type: "atom.user" });
   expect((await asAdmin("PUT", `/api/v1/users/${ids.other}/password`, { password: OTHER.password, current: ADMIN.password })).status).toBe(200);
 
   // My Atoms: a folder of a hundred documents, a document with many fields, and a long way of long names.
-  const mine = kernel.child(kernel.byUrn("userdirs")!.id, ids.admin)!.id;
-  ids.many = kernel.create({ parent_id: mine, doc: { name: "Many", type: "atom.folder" } }).id;
-  for (let i = 0; i < 100; i++) kernel.create({ parent_id: ids.many, doc: { name: `Note ${String(i).padStart(3, "0")}`, type: "atom" } });
+  const mine = (await kernel.child((await kernel.byUrn("userdirs"))!.id, ids.admin))!.id;
+  ids.many = (await kernel.create({ parent_id: mine, doc: { name: "Many", type: "atom.folder" } })).id;
+  for (let i = 0; i < 100; i++) await kernel.create({ parent_id: ids.many, doc: { name: `Note ${String(i).padStart(3, "0")}`, type: "atom" } });
   const fields: Record<string, string> = {};
   for (let i = 0; i < 60; i++) fields[`field_${String(i).padStart(2, "0")}`] = `value ${i}`;
-  ids.long = kernel.create({ parent_id: mine, doc: { name: "Long document", type: "atom", ...fields } }).id;
+  ids.long = (await kernel.create({ parent_id: mine, doc: { name: "Long document", type: "atom", ...fields } })).id;
   let parent = mine;
-  for (let i = 0; i < 8; i++) parent = kernel.create({ parent_id: parent, doc: { name: `A folder with a rather long name, step ${i + 1}`, type: "atom.folder" } }).id;
+  for (let i = 0; i < 8; i++) parent = (await kernel.create({ parent_id: parent, doc: { name: `A folder with a rather long name, step ${i + 1}`, type: "atom.folder" } })).id;
   ids.deep = parent;
-  ids.deepDoc = kernel.create({ parent_id: parent, doc: { name: "A document at the end of the way", type: "atom" } }).id;
+  ids.deepDoc = (await kernel.create({ parent_id: parent, doc: { name: "A document at the end of the way", type: "atom" } })).id;
 
   // A flow that asks the administrator, and a site that serves it: Sites' hosts and Waiting's count.
   const sent = archive([

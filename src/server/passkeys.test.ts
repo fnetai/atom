@@ -194,7 +194,7 @@ beforeAll(async () => {
   const setup = await ask("POST", "/api/v1/setup", { body: { code, name: "admin@atom.test", password: ADMIN_PASSWORD } });
   ids.admin = setup.body.user.id;
   const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
-  const people = kernel.byUrn("users")!.id;
+  const people = (await kernel.byUrn("users"))!.id;
   for (const name of ["keys@atom.test", "other@atom.test", "stepped@atom.test", "off@atom.test", "counted@atom.test"]) {
     const made = await ask("POST", "/api/v1/atoms", { session: admin, body: { parent_id: people, doc: { name, type: "atom.user" } } });
     ids[name] = made.body.id;
@@ -249,11 +249,11 @@ describe("server: passkeys", () => {
     const session = await signIn("keys@atom.test");
     for (const kind of ["ES256", "EdDSA", "RS256"] as const) {
       const device = await new Device(kind).ready();
-      const before = newest(kernel);
+      const before = await newest(kernel);
       const added = await addPasskey(session, device, `a ${kind} key`);
       expect([kind, added.status]).toEqual([kind, 201]);
       // C3 (the-record-of-changes.md): a passkey is written in the name of the user who added it.
-      expect([kind, writers(kernel, before)]).toEqual([kind, [ids["keys@atom.test"]!]]);
+      expect([kind, await writers(kernel, before)]).toEqual([kind, [ids["keys@atom.test"]!]]);
       expect(added.body).toMatchObject({ kind: "passkey", name: `a ${kind} key` });
       const signed = await passkeySignIn(device);
       expect([kind, signed.status]).toEqual([kind, 200]);
@@ -268,8 +268,8 @@ describe("server: passkeys", () => {
     expect(ways.map((w: { name: string }) => w.name).sort()).toEqual(["a ES256 key", "a EdDSA key", "a RS256 key"]);
     expect(typeof ways[0].used).toBe("string");
     // What is kept is the public key, under a urn of the digest of the device's id: nothing that signs.
-    const folder = kernel.child(kernel.byUrn("sign-in")!.id, ids["keys@atom.test"]!)!;
-    const kept = kernel.children(folder.id).atoms.filter(a => a.type === "atom.user.passkey");
+    const folder = (await kernel.child((await kernel.byUrn("sign-in"))!.id, ids["keys@atom.test"]!))!;
+    const kept = (await kernel.children(folder.id)).atoms.filter(a => a.type === "atom.user.passkey");
     for (const passkey of kept) expect(passkey.urn).toMatch(/^passkey\/[0-9a-f]{64}$/);
     expect(JSON.stringify(kept)).not.toContain('"d"');
   });
@@ -347,8 +347,8 @@ describe("server: passkeys", () => {
     expect((await addPasskey(session, racing, "racing")).status).toBe(201);
     const verify = crypto.subtle.verify.bind(crypto.subtle);
     const removed = spyOn(crypto.subtle, "verify").mockImplementation(async (...args: Parameters<typeof crypto.subtle.verify>) => {
-      const kept = kernel.byUrn(`passkey/${createHash("sha256").update(racing.id).digest("hex")}`);
-      if (kept !== null) kernel.remove(kept.id);
+      const kept = await kernel.byUrn(`passkey/${createHash("sha256").update(racing.id).digest("hex")}`);
+      if (kept !== null) await kernel.remove(kept.id);
       return verify(...args);
     });
     try {
@@ -364,18 +364,18 @@ describe("server: passkeys", () => {
     const digest = createHash("sha256").update(planted.id).digest("hex");
     const jwk = (await crypto.subtle.exportKey("jwk", planted.pair.publicKey)) as Record<string, string>;
     const doc = { name: "planted", type: "atom.user.passkey", key: { kty: "EC", crv: "P-256", x: jwk.x!, y: jwk.y! }, alg: -7, counter: 0 };
-    const elsewhere = kernel.create({ parent_id: null, doc: { name: ids["keys@atom.test"]!, type: "atom.folder" } });
-    const notAUser = kernel.create({ parent_id: kernel.byUrn("sign-in")!.id, doc: { name: kernel.byUrn("users")!.id, type: "atom.folder" } });
-    for (const [parent, owner] of [[elsewhere.id, ids["keys@atom.test"]!], [notAUser.id, kernel.byUrn("users")!.id]] as const) {
+    const elsewhere = await kernel.create({ parent_id: null, doc: { name: ids["keys@atom.test"]!, type: "atom.folder" } });
+    const notAUser = await kernel.create({ parent_id: (await kernel.byUrn("sign-in"))!.id, doc: { name: (await kernel.byUrn("users"))!.id, type: "atom.folder" } });
+    for (const [parent, owner] of [[elsewhere.id, ids["keys@atom.test"]!], [notAUser.id, (await kernel.byUrn("users"))!.id]] as const) {
       // The device says the user the folder is named for, so that only where the folder lies refuses it.
       planted.user = owner;
-      const atomOf = kernel.create({ parent_id: parent, doc, urn: `passkey/${digest}` });
+      const atomOf = await kernel.create({ parent_id: parent, doc, urn: `passkey/${digest}` });
       from = `127.0.56.${++tests}`;
       expect((await passkeySignIn(planted)).status).toBe(401);
-      kernel.remove(atomOf.id);
+      await kernel.remove(atomOf.id);
     }
-    kernel.remove(elsewhere.id);
-    kernel.remove(notAUser.id);
+    await kernel.remove(elsewhere.id);
+    await kernel.remove(notAUser.id);
   });
 
   test("A18 A27 a passkey is added with proof, for a challenge of this user and this session, once; a device makes one", async () => {
@@ -463,10 +463,10 @@ describe("server: passkeys", () => {
     const off = await signIn("off@atom.test");
     const offDevice = await new Device().ready();
     expect((await addPasskey(off, offDevice)).status).toBe(201);
-    const user = kernel.get(ids["off@atom.test"]!)!;
-    kernel.update(user.id, { doc: { ...user.doc, off: true } });
+    const user = (await kernel.get(ids["off@atom.test"]!))!;
+    await kernel.update(user.id, { doc: { ...user.doc, off: true } });
     expect((await passkeySignIn(offDevice)).status).toBe(401);
-    kernel.update(user.id, { doc: user.doc });
+    await kernel.update(user.id, { doc: user.doc });
     expect((await passkeySignIn(offDevice)).status).toBe(200);
     // A28: a new password ends no passkey, and says those added since the password before.
     const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
@@ -501,8 +501,8 @@ describe("server: passkeys", () => {
   });
 
   test("A44 A43 W18 passkeys that are off, or over plain http from elsewhere, are not taken; their urns are Atom's", async () => {
-    const settings = kernel.byUrn("settings/sign-in")!;
-    kernel.update(settings.id, { doc: { ...settings.doc, ways: { ...(settings.doc.ways as object), passkey: false } } });
+    const settings = (await kernel.byUrn("settings/sign-in"))!;
+    await kernel.update(settings.id, { doc: { ...settings.doc, ways: { ...(settings.doc.ways as object), passkey: false } } });
     try {
       expect(await ask("POST", "/api/v1/sign-in/passkey/challenge", { body: {} })).toMatchObject({ status: 403, body: { error: "sign_in.way_off" } });
       expect(await ask("POST", "/api/v1/sign-in/passkey", { body: {} })).toMatchObject({ status: 403, body: { error: "sign_in.way_off" } });
@@ -510,7 +510,7 @@ describe("server: passkeys", () => {
       expect(await ask("POST", "/api/v1/me/ways/passkey/options", { session, body: { current: PASSWORD } })).toMatchObject({ status: 403, body: { error: "sign_in.way_off" } });
       expect(await ask("POST", "/api/v1/me/ways/passkey", { session, body: {} })).toMatchObject({ status: 403, body: { error: "sign_in.way_off" } });
     } finally {
-      kernel.update(settings.id, { doc: settings.doc });
+      await kernel.update(settings.id, { doc: settings.doc });
     }
     expect(await ask("POST", "/api/v1/sign-in/passkey/challenge", { body: {}, headers: { "x-forwarded-for": "192.0.2.20" } })).toMatchObject({ status: 403, body: { error: "sign_in.way_off" } });
     const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
@@ -535,7 +535,7 @@ describe("server: passkeys", () => {
       const made = await bareAsk("POST", "/api/v1/setup", { code, name: "admin@atom.test", password: ADMIN_PASSWORD });
       const session = { cookie: first(made.cookies, `avioos-session-${port}`)!, guard: made.body.guard };
       const { keepPasskey } = await import("./store/passkeys");
-      bare.kernel.transaction(() => keepPasskey(bare.kernel, made.body.user.id, { id: Uint8Array.of(1, 2, 3), key: { jwk: {}, alg: -7 } as never, counter: 0, label: "a key" }));
+      await bare.kernel.transaction(tx => keepPasskey(tx, made.body.user.id, { id: Uint8Array.of(1, 2, 3), key: { jwk: {}, alg: -7 } as never, counter: 0, label: "a key" }));
       expect((await bareAsk("PUT", "/api/v1/sign-in/settings", { ways: { password: false }, current: ADMIN_PASSWORD }, session)).body.error).toBe("input.invalid");
     } finally {
       await bare.stop();
@@ -547,7 +547,7 @@ describe("server: passkeys", () => {
     const device = await new Device().ready();
     const options = await ask("POST", "/api/v1/me/ways/passkey/options", { session: admin, body: { current: ADMIN_PASSWORD } });
     expect((await ask("POST", "/api/v1/me/ways/passkey", { session: admin, body: { name: "the admin's key", ...(await device.create(options.body)) } })).status).toBe(201);
-    const settings = kernel.byUrn("settings/sign-in")!;
+    const settings = (await kernel.byUrn("settings/sign-in"))!;
     try {
       const changed = await ask("PUT", "/api/v1/sign-in/settings", { session: admin, body: { ways: { password: false, provider: false }, current: ADMIN_PASSWORD } });
       expect(changed.body.ways).toEqual({ password: false, passkey: true, totp: true, provider: false });
@@ -557,7 +557,7 @@ describe("server: passkeys", () => {
       expect((await ask("DELETE", `/api/v1/me/ways/${key}`, { session: admin, body: { current: ADMIN_PASSWORD } })).body.error).toBe("input.invalid");
       expect((await passkeySignIn(device)).status).toBe(200);
     } finally {
-      kernel.update(settings.id, { doc: settings.doc });
+      await kernel.update(settings.id, { doc: settings.doc });
     }
   });
 
@@ -605,11 +605,11 @@ describe("server: passkeys", () => {
     const options = await challenge();
     expect(options.userVerification).toBe("required");
     expect(options.allowCredentials.length).toBeGreaterThan(0);
-    const proving = newest(kernel);
+    const proving = await newest(kernel);
     const proved = await ask("POST", "/api/v1/me/proof/passkey", { session, body: await device.get({ ...options, rpId: options.rpId }) });
     expect(proved.status).toBe(200);
     // C3 (the-record-of-changes.md): what a proof keeps of the passkey it was given by is written in the name of the user who proved.
-    expect(writers(kernel, proving)).toEqual([ids["keys@atom.test"]!]);
+    expect(await writers(kernel, proving)).toEqual([ids["keys@atom.test"]!]);
     expect(proved.body.proof).toMatch(/^[A-Za-z0-9_-]{40,}$/);
     expect(Date.parse(proved.body.until) - Date.now()).toBeGreaterThan(4 * 60_000);
     const made = await ask("POST", "/api/v1/me/tokens", { session, body: { name: "by a passkey", permissions: ["atom.get"], proof: proved.body.proof } });
@@ -653,13 +653,13 @@ describe("server: passkeys", () => {
     expect((await ask("POST", "/api/v1/me/proof/passkey", { session, body: { response: {} } })).status).toBe(429);
     // A44: not while passkeys are off.
     from = "127.0.59.2";
-    const settings = kernel.byUrn("settings/sign-in")!;
-    kernel.update(settings.id, { doc: { ...settings.doc, ways: { ...(settings.doc.ways as object), passkey: false } } });
+    const settings = (await kernel.byUrn("settings/sign-in"))!;
+    await kernel.update(settings.id, { doc: { ...settings.doc, ways: { ...(settings.doc.ways as object), passkey: false } } });
     try {
       expect((await ask("POST", "/api/v1/me/proof/passkey/options", { session, body: {} })).body.error).toBe("sign_in.way_off");
       expect((await ask("POST", "/api/v1/me/proof/passkey", { session, body: {} })).body.error).toBe("sign_in.way_off");
     } finally {
-      kernel.update(settings.id, { doc: settings.doc });
+      await kernel.update(settings.id, { doc: settings.doc });
     }
   });
 

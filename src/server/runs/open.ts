@@ -7,7 +7,7 @@
 // it, before anything is run. Looking after the runs has no request behind it, and stops as Atom does.
 
 import { AtomError, type Atom, type Change, type Id, type Json, type JsonObject } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { Kernel, KernelReader, ReadTx, WriteTx } from "../../kernel/kernel";
 import { out } from "../atoms";
 import type { Asked, Flows, Leg, Outcome, Taken, Waits } from "../flows/pool";
 import type { Ran } from "../gateway/flow";
@@ -44,7 +44,7 @@ export interface RunsAt {
   /** RN11: how long a leg may be on its way at most, in milliseconds: one that is longer was lost. */
   longest: number;
   /** For tests: override `sync()` before `look()` (e.g. simulating an Atom that has not heard a claim yet, RN9). */
-  follow?: () => void;
+  follow?: () => void | Promise<void>;
   /** For tests: another time than RN8's. */
   lookMs?: number;
 }
@@ -70,9 +70,9 @@ export interface Keeping {
   /** C3: in whose name it is written: who asked the request; nobody, of a firing. */
   by: Id | null;
   /** F4, F6, TR7: whether what began the run would begin it still, asked in the transaction that makes it. */
-  still(): boolean;
+  still(tx?: KernelReader): boolean | Promise<boolean>;
   /** RN4: of a firing, the trigger's record, written in the transaction that makes the run. */
-  also?(): void;
+  also?(tx: WriteTx): void | Promise<void>;
 }
 
 /** RN5: why a run could not be kept: there are so many, it is too long, the store has no `runs`, or what began it would begin it no more. */
@@ -82,11 +82,11 @@ export interface Runs {
   /** RN1: what a first leg is given of its run. */
   first(): First;
   /** RN3, RN5, RN14, AS4: makes the run of a first leg that waits; or says why it cannot be kept. */
-  keep(keeping: Keeping, waits: Waits): Unkept | null;
+  keep(keeping: Keeping, waits: Waits): Promise<Unkept | null>;
   /** A run as this Atom wrote it just now. */
   wrote(atom: Atom): void;
   /** AS4, AS5: advances `Memory` up to the current `kernel.reading` snapshot (multi-Atom read-after-write consistency). */
-  sync(): void;
+  sync(tx?: ReadTx): Promise<void>;
   /** AS5: active waiting asks in deterministic order (`until` asc nulls last → `asked_at` asc → `id` asc by bytes). */
   sortedAsks(): readonly Known[];
   /** AC1: lazily-rebuilt bucketed sorted runs (`updated desc, id asc by ASCII bytes`), doc-free. */
@@ -97,8 +97,10 @@ export interface Runs {
   look(): Promise<void>;
   /** How many runs this Atom knows of. */
   known(): number;
+  /** Resolves once the initial startup sync finishes. */
+  ready: Promise<void>;
   /** RN18: no leg is begun after this, and a leg that ends after it writes nothing. */
-  stop(): void;
+  stop(): Promise<void>;
 }
 
 /** What one transaction about a run left: a leg that was claimed, the run as it was read or written, or what is gone. */
@@ -122,7 +124,7 @@ const since = (one: Known): number => one.tried ?? one.owed ?? one.until ?? 0;
  * target resolves to `user/guest` or `group/unauthenticated`, canonicalizes resolvable
  * `group:<urn>` targets to `group:<id>`, and silently omits `about` if it falls under W14.
  */
-function prepareAsk(kernel: Kernel, entry: Id, version: string, askText: string, forNames: readonly string[] | undefined): Ask | null {
+async function prepareAsk(kernel: KernelReader, entry: Id, version: string, askText: string, forNames: readonly string[] | undefined): Promise<Ask | null> {
   let raw: unknown;
   try {
     raw = JSON.parse(askText);
@@ -132,8 +134,8 @@ function prepareAsk(kernel: Kernel, entry: Id, version: string, askText: string,
   const parsed = parseAsk(raw, forNames);
   if (parsed === null) return null;
   const ask = parsed.ask;
-  const cfg = readRunRoles(kernel, entry, version);
-  const bounds = principalBounds(kernel);
+  const cfg = await readRunRoles(kernel, entry, version);
+  const bounds = await principalBounds(kernel);
   const canonicalOf: string[] = [];
   const seen = new Set<string>();
   for (const target of ask.of) {
@@ -150,9 +152,9 @@ function prepareAsk(kernel: Kernel, entry: Id, version: string, askText: string,
       const suffix = target.slice(6);
       if (bounds.unauthId !== null && suffix === bounds.unauthId) return null;
       // Reject if suffix names `group/unauthenticated` by URN too.
-      const byUrn = kernel.byUrn(suffix);
+      const byUrn = await kernel.byUrn(suffix);
       if (byUrn !== null && bounds.unauthId !== null && byUrn.id === bounds.unauthId) return null;
-      const resolvedId = resolveGroupSuffix(kernel, suffix, bounds);
+      const resolvedId = await resolveGroupSuffix(kernel, suffix, bounds);
       const norm = resolvedId !== null ? `group:${resolvedId}` : target;
       if (!seen.has(norm)) {
         seen.add(norm);
@@ -168,8 +170,8 @@ function prepareAsk(kernel: Kernel, entry: Id, version: string, askText: string,
   }
   let about = ask.about;
   if (about !== undefined) {
-    const aboutAtom = kernel.get(about);
-    if (aboutAtom !== null && out(kernel).ofReach(aboutAtom)) {
+    const aboutAtom = await kernel.get(about);
+    if (aboutAtom !== null && (await (await out(kernel)).ofReach(aboutAtom))) {
       // AS4: silently omit `about` when out of reach under W14 — zero secret-atom existence oracle.
       about = undefined;
     }
@@ -198,6 +200,11 @@ export function openRuns(at: RunsAt): Runs {
 
   /** RN18: a failure of Atom's own in looking after the runs is logged once for as long as it lasts. */
   function failed(error: unknown): void {
+    // ST13: a closed store ends run housekeeping quietly on shutdown.
+    if (error instanceof AtomError && error.code === "store.closed") {
+      stopped = true;
+      return;
+    }
     if (error instanceof AtomError && error.code === "store.too_new") {
       stopped = true;
       at.log.error("no run that waits is looked after: the store is of a newer Atom");
@@ -212,18 +219,18 @@ export function openRuns(at: RunsAt): Runs {
   }
 
   /** RN14: where there are so many, a run that is over is removed for the new one: the one over longest that this Atom knows, asked again here that it is over for a minute. */
-  function room(folder: Atom, source: Id, now: number, removed: Id[]): void {
+  async function room(tx: WriteTx, folder: Atom, source: Id, now: number, removed: Id[]): Promise<void> {
     for (const of of [source, null]) {
-      const full = of === null ? kernel.ofTypeAtLeast(RUN, at.most) : kernel.childrenOfTypeAtLeast(folder.id, RUN, share);
+      const full = of === null ? await tx.ofTypeAtLeast(RUN, at.most) : await tx.childrenOfTypeAtLeast(folder.id, RUN, share);
       if (!full) continue;
       let made = false;
       for (const one of memory.overBy(now - KEPT_AT_LEAST_MS, of)) {
         if (removed.includes(one.atom)) continue;
-        const found = runOf(kernel, one.id);
+        const found = await runOf(tx, one.id);
         const run = found === null ? null : runIn(found.run);
         // Gone already, or not over so long as the store has it: the next that this Atom knows.
         if (found === null || run === null || !isOver(run.state) || run.over === undefined || run.over > now - KEPT_AT_LEAST_MS) continue;
-        kernel.remove(found.run.id);
+        await tx.remove(found.run.id);
         removed.push(found.run.id);
         made = true;
         break;
@@ -232,7 +239,7 @@ export function openRuns(at: RunsAt): Runs {
     }
   }
 
-  function keep(keeping: Keeping, waits: Waits): Unkept | null {
+  async function keep(keeping: Keeping, waits: Waits): Promise<Unkept | null> {
     const { first, ran } = keeping;
     // RN17: what began it is kept with it, and is so long at most.
     if (Buffer.byteLength(JSON.stringify(keeping.request ?? keeping.trigger ?? null)) > BEGAN_BYTES) return "long";
@@ -242,23 +249,23 @@ export function openRuns(at: RunsAt): Runs {
     const removed: Id[] = [];
     let made: Atom;
     try {
-      made = kernel.transaction(() => {
-        const runs = runsOf(kernel);
+      made = await kernel.transaction(async tx => {
+        const runs = await runsOf(tx);
         if (runs === null) throw new Unkeepable("none");
         // RN3: what RN10 asks of a leg is asked here too: what began it is there, and would begin it still.
-        const began = kernel.get(keeping.source);
-        if (began === null || began.updated_by === null || !keeping.still()) throw new Unkeepable("gone");
+        const began = await tx.get(keeping.source);
+        if (began === null || began.updated_by === null || !(await keeping.still(tx))) throw new Unkeepable("gone");
         // AS4: verify roles, direct, guest/unauth, and W14 `about` inside the persistence transaction.
         let preparedAsk: Ask | undefined;
         if (waits.ask !== undefined) {
-          const prepared = prepareAsk(kernel, ran.entry, ran.version, waits.ask, waits.for);
+          const prepared = await prepareAsk(tx, ran.entry, ran.version, waits.ask, waits.for);
           if (prepared === null) throw new Unkeepable("gone");
           preparedAsk = prepared;
         }
         const now = at.now();
         // The folder of what began it: read, and made where it is not there, here.
-        const folder = sourceOf(kernel, runs.id, keeping.source) ?? kernel.create({ parent_id: runs.id, doc: { name: keeping.source, type: SOURCE } });
-        room(folder, keeping.source, now, removed);
+        const folder = (await sourceOf(tx, runs.id, keeping.source)) ?? (await tx.create({ parent_id: runs.id, doc: { name: keeping.source, type: SOURCE } }));
+        await room(tx, folder, keeping.source, now, removed);
         const key = digestOf(first.run.key);
         const run: Run = {
           id: first.run.id,
@@ -285,8 +292,8 @@ export function openRuns(at: RunsAt): Runs {
           waited: key,
           again: 0,
         };
-        const atom = kernel.create({ parent_id: folder.id, urn: `run/${run.id}`, doc: docOf(run) });
-        keeping.also?.();
+        const atom = await tx.create({ parent_id: folder.id, urn: `run/${run.id}`, doc: docOf(run) });
+        await keeping.also?.(tx);
         return atom;
       }, keeping.by ?? undefined);
     } catch (error) {
@@ -302,7 +309,7 @@ export function openRuns(at: RunsAt): Runs {
 
   /** What is run of a run, and whether it may go on still (RN10), asked of the store as it is then. */
   function askedOf(one: Pick<Run, "source" | "by" | "entry" | "version" | "digest" | "file" | "flow" | "scope">): Asked {
-    return { digest: one.digest, file: one.file, scope: one.scope, entry: one.entry, version: one.version, still: () => kernel.reading(() => stops(kernel, one) === null) };
+    return { digest: one.digest, file: one.file, scope: one.scope, entry: one.entry, version: one.version, still: () => kernel.reading(async tx => (await stops(tx, one)) === null) };
   }
 
   /**
@@ -311,29 +318,29 @@ export function openRuns(at: RunsAt): Runs {
    * (RN10, RN13, RN14) is seen to; then, where a leg is asked for, RN9 and RN11: a leg that
    * is owed, or was lost, is claimed by writing that it is on its way.
    */
-  function see(id: string, leg: boolean): Seen {
+  async function see(id: string, leg: boolean): Promise<Seen> {
     const known = memory.get(id);
-    return kernel.transaction(() => {
-      const found = runOf(kernel, id);
+    return await kernel.transaction(async tx => {
+      const found = await runOf(tx, id);
       if (found === null) return known === undefined ? null : { kind: "gone", atom: known.atom, folder: false };
       const run = runIn(found.run);
       const now = at.now();
       if (isOver(run.state)) {
         // RN14: asked again that it is over so long.
         if (run.over === undefined || now - run.over < KEPT_OVER_MS) return { kind: "read", atom: found.run };
-        kernel.remove(found.run.id);
+        await tx.remove(found.run.id);
         return { kind: "gone", atom: found.run.id, folder: false };
       }
-      const write = (next: Run): Atom => kernel.update(found.run.id, { doc: docOf(next), expecting: found.run.revision });
+      const write = (next: Run): Promise<Atom> => tx.update(found.run.id, { doc: docOf(next), expecting: found.run.revision });
       // RN13: a run that is not over at its end is over then; no leg of it is begun after.
-      if (run.ends <= now) return { kind: "read", atom: write(ended(run, "expired", now)) };
-      const why = stops(kernel, run);
+      if (run.ends <= now) return { kind: "read", atom: await write(ended(run, "expired", now)) };
+      const why = await stops(tx, run);
       // RN14: the runs of an address or a trigger that is gone go with their folder, in one operation.
       if (why === "gone") {
-        kernel.remove(found.source.id);
+        await tx.remove(found.source.id);
         return { kind: "gone", atom: found.source.id, folder: true };
       }
-      if (why !== null) return { kind: "read", atom: write(ended(run, "nothing", now, { why })) };
+      if (why !== null) return { kind: "read", atom: await write(ended(run, "nothing", now, { why })) };
       if (!leg) return { kind: "read", atom: found.run };
       let next: Run;
       if (run.state === "waiting") {
@@ -348,13 +355,13 @@ export function openRuns(at: RunsAt): Runs {
       } else {
         // RN11: on its way for longer than a leg may be, and not this Atom's own: lost with its Atom.
         if (mine.has(id) || run.on === undefined || now - run.on <= at.longest) return { kind: "read", atom: found.run };
-        if (run.again >= AGAIN_AT_MOST) return { kind: "read", atom: write(ended(run, "lost", now)) };
+        if (run.again >= AGAIN_AT_MOST) return { kind: "read", atom: await write(ended(run, "lost", now)) };
         next = { ...run, again: run.again + 1 };
       }
       const key = chance();
       const { for: _for, until: _until, ask: _ask, asked_at: _askedAt, tried: _tried, owed: _owed, ...rest } = next;
       const claimed: Run = { ...rest, state: "running", on: now, key: digestOf(key) };
-      return { kind: "claimed", atom: write(claimed), run: claimed, key };
+      return { kind: "claimed", atom: await write(claimed), run: claimed, key };
     });
   }
 
@@ -368,16 +375,16 @@ export function openRuns(at: RunsAt): Runs {
   }
 
   /** RN12, AS4: what a leg came to is written to the run, where the run is still as the claim left it. */
-  function finish(atom: Atom, run: Run, key: string, outcome: Outcome): void {
+  async function finish(atom: Atom, run: Run, key: string, outcome: Outcome): Promise<void> {
     // AS4: a leg 2+ wait with `ask` wraps RN10 + role/direct/about verification and the update in one transaction, updating `Memory` strictly after commit.
     if (outcome.kind === "wait" && outcome.ask !== undefined) {
       let updated: Atom | null = null;
       try {
-        updated = kernel.transaction(() => {
+        updated = await kernel.transaction(async tx => {
           const now = at.now();
           const until = outcome.until === undefined ? undefined : Date.parse(outcome.until);
           let next: Run;
-          const why = stops(kernel, run);
+          const why = await stops(tx, run);
           if (why === "gone") return null;
           if (why !== null) {
             next = ended(run, "nothing", now, { why });
@@ -386,7 +393,7 @@ export function openRuns(at: RunsAt): Runs {
           } else if (run.leg >= LEGS_AT_MOST) {
             next = ended(run, "failed", now, { why: "legs" });
           } else {
-            const prepared = prepareAsk(kernel, run.entry, run.version, outcome.ask!, outcome.for);
+            const prepared = await prepareAsk(tx, run.entry, run.version, outcome.ask!, outcome.for);
             if (prepared === null) {
               next = ended(run, "failed", now);
             } else {
@@ -406,10 +413,10 @@ export function openRuns(at: RunsAt): Runs {
             }
           }
           try {
-            return kernel.update(atom.id, { doc: docOf(next), expecting: atom.revision });
+            return await tx.update(atom.id, { doc: docOf(next), expecting: atom.revision });
           } catch (error) {
             if (!isTooLarge(error)) throw error;
-            return kernel.update(atom.id, { doc: docOf(ended(run, "failed", now)), expecting: atom.revision });
+            return await tx.update(atom.id, { doc: docOf(ended(run, "failed", now)), expecting: atom.revision });
           }
         });
       } catch (error) {
@@ -456,7 +463,13 @@ export function openRuns(at: RunsAt): Runs {
         break;
       // RN10: asked again when its file had loaded, it may not go on: over, where what began it is there still; else its folder goes at a look.
       case "gone": {
-        const why = kernel.reading(() => stops(kernel, run));
+        let why: Awaited<ReturnType<typeof stops>>;
+        try {
+          why = await kernel.reading(tx => stops(tx, run));
+        } catch (error) {
+          failed(error);
+          return;
+        }
         if (why === "gone") return;
         next = why === null ? owedAgain(run, now) : ended(run, "nothing", now, { why });
         break;
@@ -468,14 +481,14 @@ export function openRuns(at: RunsAt): Runs {
         next = owedAgain(run, now);
         break;
     }
-    const write = (as: Run): void => memory.put(kernel.update(atom.id, { doc: docOf(as), expecting: atom.revision }));
+    const write = async (as: Run): Promise<void> => memory.put(await kernel.update(atom.id, { doc: docOf(as), expecting: atom.revision }));
     try {
       try {
-        write(next);
+        await write(next);
       } catch (error) {
         if (!isTooLarge(error)) throw error;
         // RN12: what it kept or returned is nested deeper than an atom holds: as a value that JSON cannot write, the run has failed.
-        write(ended(run, "failed", now));
+        await write(ended(run, "failed", now));
       }
     } catch (error) {
       // RN11: taken for lost, ended or removed meanwhile: what the leg came to is thrown away.
@@ -493,7 +506,7 @@ export function openRuns(at: RunsAt): Runs {
     const { run } = claimed;
     let outcome: Outcome;
     try {
-      const ask = kernel.reading(() => askConfigOf(kernel, run.entry, run.version));
+      const ask = await kernel.reading(tx => askConfigOf(tx, run.entry, run.version));
       const message =
         run.message === undefined
           ? undefined
@@ -524,7 +537,7 @@ export function openRuns(at: RunsAt): Runs {
     if (active?.revision === claimed.atom.revision) mine.delete(run.id);
     // RN18: a leg that ends after Atom was told to stop writes nothing: it is lost, and begun again by an Atom that is there.
     if (stopped) return;
-    finish(claimed.atom, run, claimed.key, outcome);
+    await finish(claimed.atom, run, claimed.key, outcome);
   }
 
   /**
@@ -532,16 +545,16 @@ export function openRuns(at: RunsAt): Runs {
    * claimed, and nothing is written of it (`null`). Else the store was asked: the leg that was claimed, on its way; or `"seen"`,
    * where none was.
    */
-  function begin(one: Known): Promise<void> | "seen" | null {
+  async function begin(one: Known): Promise<{ leg: Promise<void> } | "seen" | null> {
     // RN11: a leg lost for the last time is not begun: saying so needs no place.
     const last = one.state === "running" && one.again >= AGAIN_AT_MOST;
-    const taken = last ? null : at.flows.take(askedOf(one));
+    const taken = last ? null : await at.flows.take(askedOf(one));
     // RN10: where it may not go on, the store says so, in the transaction below.
     if (taken !== null && "kind" in taken && taken.kind !== "gone") return null;
     const place = taken !== null && !("kind" in taken) ? taken : null;
     let seen: Seen;
     try {
-      seen = see(one.id, true);
+      seen = await see(one.id, true);
     } catch (error) {
       place?.back();
       // Another Atom wrote the run meanwhile: nothing is run.
@@ -555,35 +568,35 @@ export function openRuns(at: RunsAt): Runs {
     }
     if (place === null) {
       // It may go on after all, and has no place: owed again.
-      finish(seen.atom, seen.run, seen.key, { kind: "busy" });
+      await finish(seen.atom, seen.run, seen.key, { kind: "busy" });
       return "seen";
     }
     mine.set(one.id, { revision: seen.atom.revision, abort: () => place.abort() });
-    return run(seen, place);
+    return { leg: run(seen, place) };
   }
 
   /** One run seen to without a leg: ended, removed, or read anew. */
-  function tend(id: string): void {
+  async function tend(id: string): Promise<void> {
     try {
-      held(see(id, false));
+      held(await see(id, false));
     } catch (error) {
       if (!isRefused(error)) throw error;
     }
   }
 
   /** RN16, AS4: the runs as the store has them, read a page at a time (skipping non-`run.source` folders such as `run.entry`). */
-  function anew(): void {
+  async function anew(tx: KernelReader): Promise<void> {
     memory.clear();
-    const runs = runsOf(kernel);
+    const runs = await runsOf(tx);
     if (runs === null) return;
     root = runs.id;
     for (let after: string | undefined; ; ) {
-      const names = kernel.namesOfChildren(runs.id, PAGE, after);
+      const names = await tx.namesOfChildren(runs.id, PAGE, after);
       for (const name of names) {
-        const folder = sourceOf(kernel, runs.id, name);
+        const folder = await sourceOf(tx, runs.id, name);
         if (folder === null) continue;
         for (let next: string | undefined; ; ) {
-          const page = kernel.children(folder.id, { limit: PAGE, ...(next === undefined ? {} : { after: next }) });
+          const page = await tx.children(folder.id, { limit: PAGE, ...(next === undefined ? {} : { after: next }) });
           for (const atom of page.atoms) if (atom.type === RUN) memory.put(atom);
           if (page.next === null) break;
           next = page.next;
@@ -595,8 +608,8 @@ export function openRuns(at: RunsAt): Runs {
   }
 
   /** RN16, AS4: a change met by `sync()`: of a run, read anew where this Atom did not write it itself; a run or `run.source` that went is forgotten. */
-  function change(entry: Change): void {
-    root ??= runsOf(kernel)?.id ?? null;
+  async function change(tx: KernelReader, entry: Change): Promise<void> {
+    root ??= (await runsOf(tx))?.id ?? null;
     if (root === null || !entry.path.includes(root)) return;
     if (entry.kind === "removed") {
       // AS4: guard forget to `RUN` (O(1)) / `SOURCE` (folder scan) so removing `run.roles`, `run.entry`, or already-forgotten runs never scans `Memory`.
@@ -607,7 +620,7 @@ export function openRuns(at: RunsAt): Runs {
     if (entry.type !== RUN) return;
     const known = memory.at(entry.id);
     if (known !== undefined && known.revision >= entry.revision) return;
-    const atom = kernel.get(entry.id);
+    const atom = await tx.get(entry.id);
     if (atom !== null && atom.type === RUN) memory.put(atom);
   }
 
@@ -621,62 +634,62 @@ export function openRuns(at: RunsAt): Runs {
     }
   }
 
+  async function syncWith(tx: ReadTx): Promise<void> {
+    const folder = await runsOf(tx);
+    if (folder === null) {
+      memory.clear();
+      position = null;
+      root = null;
+      reconcileMine();
+      return;
+    }
+    root = folder.id;
+    let page = await tx.changes(position ?? Number.MAX_SAFE_INTEGER, PAGE);
+    if (position === null || page.missed || page.last - position > SYNC_CHANGES_AT_MOST) {
+      await anew(tx);
+      position = page.last;
+      reconcileMine();
+      return;
+    }
+    while (position < page.last) {
+      for (const entry of page.changes) {
+        await change(tx, entry);
+        position = entry.number;
+      }
+      if (page.changes.length < PAGE || position >= page.last) break;
+      page = await tx.changes(position, PAGE);
+    }
+    reconcileMine();
+  }
+
   /**
    * AS4, AS5, AC3: advances `Memory` to the exact `page.last` of the caller's `kernel.reading`
    * snapshot (decoupled from `triggers/follow.ts`, so multi-Atom reads see writes immediately
    * and work even on stores without `triggers`/`firings`) and reconciles `mine` for cross-Atom aborts.
    */
-  function sync(): void {
-    kernel.reading(() => {
-      const folder = runsOf(kernel);
-      if (folder === null) {
-        memory.clear();
-        position = null;
-        root = null;
-        reconcileMine();
-        return;
-      }
-      root = folder.id;
-      let page = kernel.changes(position ?? Number.MAX_SAFE_INTEGER, PAGE);
-      if (position === null || page.missed || page.last - position > SYNC_CHANGES_AT_MOST) {
-        anew();
-        position = page.last;
-        reconcileMine();
-        return;
-      }
-      while (position < page.last) {
-        for (const entry of page.changes) {
-          change(entry);
-          position = entry.number;
-        }
-        if (page.changes.length < PAGE || position >= page.last) break;
-        page = kernel.changes(position, PAGE);
-      }
-      reconcileMine();
-    });
+  async function sync(tx?: ReadTx): Promise<void> {
+    if (tx !== undefined) {
+      await syncWith(tx);
+      return;
+    }
+    await kernel.reading(syncWith);
   }
 
   /** RN14, RN16, AS3: ten folders at a look, in turn: a `run.source` or `run.entry` whose address, trigger, or entry is gone is removed. */
-  function folders(runs: Atom): void {
-    const names = kernel.namesOfChildren(runs.id, FOLDERS_AT_A_LOOK, folderAfter);
+  async function folders(runs: Atom): Promise<void> {
+    const names = await kernel.namesOfChildren(runs.id, FOLDERS_AT_A_LOOK, folderAfter);
     folderAfter = names.length < FOLDERS_AT_A_LOOK ? undefined : names.at(-1);
     for (const name of names) {
-      if (kernel.get(name) !== null) continue;
-      const gone = kernel.transaction(() => {
-        const folder = kernel.child(runs.id, name);
-        if (folder === null || (folder.type !== SOURCE && folder.type !== RUN_ENTRY) || kernel.get(name) !== null) return null;
-        kernel.remove(folder.id);
+      if (stopped) return;
+      if ((await kernel.get(name)) !== null) continue;
+      const gone = await kernel.transaction(async tx => {
+        const folder = await tx.child(runs.id, name);
+        if (folder === null || (folder.type !== SOURCE && folder.type !== RUN_ENTRY) || (await tx.get(name)) !== null) return null;
+        await tx.remove(folder.id);
         return folder.type === SOURCE ? folder.id : null;
       });
       if (gone !== null) memory.forgetFolder(gone);
     }
-  }
-
-  // AS4, RN16: initialize `Memory` once at Atom startup (inside one reading) so the first request never pays a cold full scan.
-  try {
-    kernel.reading(() => sync());
-  } catch (error) {
-    failed(error);
   }
 
   const runs: Runs = {
@@ -684,8 +697,8 @@ export function openRuns(at: RunsAt): Runs {
       const began = at.now();
       return { run: { id: chance(), key: chance(), leg: 1, again: 0 }, began, ends: began + at.days * DAY_MS };
     },
-    keep(keeping, waits) {
-      const res = keep(keeping, waits);
+    async keep(keeping, waits) {
+      const res = await keep(keeping, waits);
       if (res === null) scheduleRunLook(0);
       return res;
     },
@@ -703,7 +716,7 @@ export function openRuns(at: RunsAt): Runs {
       if (stopped) return;
       const legs: Promise<void>[] = [];
       try {
-        const folder = runsOf(kernel);
+        const folder = await runsOf(kernel);
         // RN19: a store without `runs` keeps none, and nothing is looked after.
         if (folder === null) {
           memory.clear();
@@ -711,48 +724,62 @@ export function openRuns(at: RunsAt): Runs {
           root = null;
           return;
         }
-        if (at.follow) at.follow();
-        else kernel.reading(() => sync());
+        if (at.follow) await at.follow();
+        else await sync();
         const now = at.now();
         const all = memory.all();
         // RN8, RN9: the legs that are owed, those owed longest first; one whose file has no place is passed over.
         let begun = 0;
         let skippedBusy = false;
         for (const one of all.filter(one => owes(one, now) && (one.tried === undefined || now - one.tried >= APART_MS)).sort((a, b) => since(a) - since(b))) {
-          if (begun >= AT_A_LOOK) break;
-          const leg = begin(one);
-          if (leg === null) {
+          if (begun >= AT_A_LOOK || stopped) break;
+          const started = await begin(one);
+          if (started === null) {
             skippedBusy = true;
             continue;
           }
-          if (leg !== "seen") legs.push(leg);
+          if (started !== "seen") legs.push(started.leg);
           begun++;
         }
         // RN11: the legs that were lost: counted as the owed ones are, so that those whose file has no place hold back no others.
         let lost = 0;
         for (const one of all.filter(one => one.state === "running" && !mine.has(one.id) && one.on !== undefined && now - one.on > at.longest)) {
-          if (lost >= AT_A_LOOK) break;
-          const leg = begin(one);
-          if (leg === null) {
+          if (lost >= AT_A_LOOK || stopped) break;
+          const started = await begin(one);
+          if (started === null) {
             skippedBusy = true;
             continue;
           }
-          if (leg !== "seen") legs.push(leg);
+          if (started !== "seen") legs.push(started.leg);
           lost++;
         }
         // RN13: the runs past their end. RN14: those that were over for a week.
-        for (const one of all.filter(one => !isOver(one.state) && one.ends <= now).slice(0, AT_A_LOOK)) tend(one.id);
-        for (const one of all.filter(one => isOver(one.state) && one.over !== undefined && now - one.over >= KEPT_OVER_MS).slice(0, AT_A_LOOK)) tend(one.id);
+        for (const one of all.filter(one => !isOver(one.state) && one.ends <= now).slice(0, AT_A_LOOK)) {
+          if (stopped) break;
+          await tend(one.id);
+        }
+        for (const one of all.filter(one => isOver(one.state) && one.over !== undefined && now - one.over >= KEPT_OVER_MS).slice(0, AT_A_LOOK)) {
+          if (stopped) break;
+          await tend(one.id);
+        }
         // RN16: and of a hundred of the runs that are not over, in turn, what RN10 asks of a leg.
         const live = all.filter(one => !isOver(one.state));
-        if (live.length > 0) {
+        if (live.length > 0 && !stopped) {
           turn %= live.length;
           const asked = [...live.slice(turn), ...live.slice(0, turn)].slice(0, AT_A_LOOK);
           turn += AT_A_LOOK;
           // Asked in one reading; the store is written only for a run that may not go on, in a transaction that asks again.
-          for (const one of kernel.reading(() => asked.filter(one => stops(kernel, one) !== null))) tend(one.id);
+          const stopping = await kernel.reading(async tx => {
+            const list: Known[] = [];
+            for (const one of asked) if ((await stops(tx, one)) !== null) list.push(one);
+            return list;
+          });
+          for (const one of stopping) {
+            if (stopped) break;
+            await tend(one.id);
+          }
         }
-        folders(folder);
+        if (!stopped) await folders(folder);
         failing = null;
         lastLookBackoff = skippedBusy;
       } catch (error) {
@@ -762,7 +789,8 @@ export function openRuns(at: RunsAt): Runs {
       await Promise.all(legs);
     },
     known: () => memory.all().length,
-    stop() {
+    ready: Promise.resolve(),
+    async stop() {
       stopped = true;
       unsubCommit?.();
       if (looking !== null) {
@@ -774,6 +802,7 @@ export function openRuns(at: RunsAt): Runs {
         clearInterval(lookingInterval);
         lookingInterval = null;
       }
+      await Promise.allSettled([inFlightSync, inFlightLook].filter((p): p is Promise<void> => p !== null));
     },
   };
 
@@ -785,6 +814,36 @@ export function openRuns(at: RunsAt): Runs {
   let lookingInterval: ReturnType<typeof setInterval> | null = null;
   let unsubCommit: (() => void) | null = null;
   let lastLookBackoff = false;
+  let busy = false;
+  let pendingTick = false;
+  let inFlightSync: Promise<void> | null = null;
+  let inFlightLook: Promise<void> | null = null;
+
+  const tick = () => {
+    if (stopped) return;
+    if (busy) {
+      pendingTick = true;
+      return;
+    }
+    busy = true;
+    pendingTick = false;
+    const p = runs
+      .look()
+      .catch(failed)
+      .finally(() => {
+        if (inFlightLook === p) inFlightLook = null;
+        busy = false;
+        if (!stopped && eventDriven) {
+          if (pendingTick) {
+            pendingTick = false;
+            scheduleRunLook(0);
+          } else {
+            scheduleRunLook();
+          }
+        }
+      });
+    inFlightLook = p;
+  };
 
   const nextRunDelay = (): number | null => {
     const all = memory.all();
@@ -840,15 +899,24 @@ export function openRuns(at: RunsAt): Runs {
     looking = setTimeout(() => {
       looking = null;
       lookingAt = null;
-      if (stopped) return;
-      void runs.look().finally(() => scheduleRunLook());
+      tick();
     }, delay);
     looking.unref();
   };
 
+  // AS4, RN16: initialize `Memory` once at Atom startup (inside one reading) so the first request never pays a cold full scan.
+  const initialSync = sync()
+    .then(() => {
+      if (!stopped && eventDriven) scheduleRunLook();
+    })
+    .catch(failed)
+    .finally(() => {
+      if (inFlightSync === initialSync) inFlightSync = null;
+    });
+  inFlightSync = initialSync;
+  runs.ready = initialSync;
+
   if (eventDriven) {
-    // `sync()` already ran once at startup above; schedule only if runs already exist in `memory`.
-    scheduleRunLook();
     unsubCommit = kernel.onCommit(paths => {
       if (stopped) return;
       // Only wake when commits touch `runs` (or when live runs exist that might be invalidated by a revocation/removal).
@@ -857,7 +925,7 @@ export function openRuns(at: RunsAt): Runs {
       if (touchesRuns || memory.all().length > 0) scheduleRunLook(50);
     });
   } else {
-    lookingInterval = setInterval(() => void runs.look(), at.lookMs);
+    lookingInterval = setInterval(tick, at.lookMs);
     lookingInterval.unref();
   }
   return runs;

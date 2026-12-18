@@ -116,26 +116,27 @@ const letRun = async (version: string, flows = ["main", "quote"], file = HOST_FI
   expect([version, said.status, said.body.error]).toEqual([version, 200, undefined]);
   return said;
 };
-const mark = (version: string): Atom | null => kernel.child(ids.entry!, `runs:${version}`);
+const mark = (version: string): Promise<Atom | null> => kernel.child(ids.entry!, `runs:${version}`);
 const served = (at: string, session = admin) => ask("GET", `/api/v1/gateway/served?at=${encodeURIComponent(at)}`, { session });
 const flow = (more: Record<string, unknown> = {}) => ({ flow: { of: SHOP, ...more } });
 /** An address made by a request about atoms. */
 const address = (parent: Id, name: string, serves: unknown, by: { session?: Session; token?: string } = { session: admin }) => ask("POST", A, { ...by, body: { parent_id: parent, doc: { name, type: "gateway.address", serves } } });
 
 /** A grant list of its own for an atom, with the administrators in it, and one user given a role. */
-function granted(on: Id, user: Id, role: string): void {
-  const lists = kernel.byUrn("rbac")!;
-  const list = kernel.child(lists.id, on) ?? kernel.create({ parent_id: lists.id, doc: { name: on, type: "atom.rbac" } });
-  const administrators = kernel.byUrn("group/administrators")!.id;
-  if (kernel.child(list.id, administrators) === null) kernel.create({ parent_id: list.id, doc: { name: administrators, type: "atom.rbac.group", role_id: kernel.byUrn("role/owner")!.id } });
-  kernel.create({ parent_id: list.id, doc: { name: user, type: "atom.rbac.user", role_id: kernel.byUrn(`role/${role}`)!.id } });
+async function granted(on: Id, user: Id, role: string): Promise<void> {
+  const lists = (await kernel.byUrn("rbac"))!;
+  const list = (await kernel.child(lists.id, on)) ?? (await kernel.create({ parent_id: lists.id, doc: { name: on, type: "atom.rbac" } }));
+  const administrators = (await kernel.byUrn("group/administrators"))!.id;
+  if ((await kernel.child(list.id, administrators)) === null) await kernel.create({ parent_id: list.id, doc: { name: administrators, type: "atom.rbac.group", role_id: (await kernel.byUrn("role/owner"))!.id } });
+  await kernel.create({ parent_id: list.id, doc: { name: user, type: "atom.rbac.user", role_id: (await kernel.byUrn(`role/${role}`))!.id } });
 }
 
-const members = () => kernel.byUrn("group/administrators/members")!.id;
-const administers = (user: Id, is: boolean) => {
-  const there = kernel.child(members(), user);
-  if (is && there === null) kernel.create({ parent_id: members(), doc: { name: user, type: "atom.group.member" } });
-  if (!is && there !== null) kernel.remove(there.id);
+const members = async () => (await kernel.byUrn("group/administrators/members"))!.id;
+const administers = async (user: Id, is: boolean) => {
+  const m = await members();
+  const there = await kernel.child(m, user);
+  if (is && there === null) await kernel.create({ parent_id: m, doc: { name: user, type: "atom.group.member" } });
+  if (!is && there !== null) await kernel.remove(there.id);
 };
 
 beforeAll(async () => {
@@ -145,30 +146,32 @@ beforeAll(async () => {
   const setup = await ask("POST", "/api/v1/setup", { body: { code, name: "admin@atom.test", password: ADMIN_PASSWORD } });
   ids.admin = setup.body.user.id;
   admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
+  const usersFolder = (await kernel.byUrn("users"))!.id;
   for (const name of ["second", "counted", "maker", "other"]) {
-    const made = await ask("POST", A, { session: admin, body: { parent_id: kernel.byUrn("users")!.id, doc: { name: `${name}@atom.test`, type: "atom.user" } } });
+    const made = await ask("POST", A, { session: admin, body: { parent_id: usersFolder, doc: { name: `${name}@atom.test`, type: "atom.user" } } });
     ids[name] = made.body.id;
     expect((await ask("PUT", `/api/v1/users/${made.body.id}/password`, { session: admin, body: { password: PASSWORD, current: ADMIN_PASSWORD } })).status).toBe(200);
   }
-  administers(ids.second!, true);
+  await administers(ids.second!, true);
   // An administrator whose tries a test uses up.
-  administers(ids.counted!, true);
+  await administers(ids.counted!, true);
   second = await signIn("second@atom.test");
   // The maker publishes: who makes a scope holds `role/owner` on it (G9), and so may take its versions back.
-  granted(kernel.byUrn("registry")!.id, ids.maker!, "publisher");
+  await granted((await kernel.byUrn("registry"))!.id, ids.maker!, "publisher");
   maker = await signIn("maker@atom.test");
   for (const version of ["1.0.0", "1.1.0", "1.2.0", "3.0.0"]) ids[`digest ${version}`] = await published(version);
   // A version without an archive.
   expect((await ask("PUT", `${R}/${SHOP}/2.0.0`, { session: maker, body: { kind: "fnet.flow" } })).status).toBe(201);
-  const scope = kernel.child(kernel.byUrn("registry")!.id, "@acme")!;
-  ids.entry = kernel.child(scope.id, "shop")!.id;
+  const scope = (await kernel.child((await kernel.byUrn("registry"))!.id, "@acme"))!;
+  ids.entry = (await kernel.child(scope.id, "shop"))!.id;
   // A host of the administrators', and one the maker may write under.
+  const gw = (await kernel.byUrn("gateway"))!.id;
   for (const name of ["api", "makers"]) {
-    const made = await ask("POST", A, { session: admin, body: { parent_id: kernel.byUrn("gateway")!.id, doc: { name: `${name}.localhost`, type: "gateway.host" } } });
+    const made = await ask("POST", A, { session: admin, body: { parent_id: gw, doc: { name: `${name}.localhost`, type: "gateway.host" } } });
     expect(made.status).toBe(201);
     ids[`${name}.localhost`] = made.body.id;
   }
-  granted(ids["makers.localhost"]!, ids.maker!, "owner");
+  await granted(ids["makers.localhost"]!, ids.maker!, "owner");
 });
 
 afterAll(async () => {
@@ -181,26 +184,26 @@ beforeEach(() => {
 
 describe("flows: a version is let run (F2)", () => {
   test("F2 an administrator says it with proof, and it is kept beside the version as a mark that says the file and the flows", async () => {
-    const before = kernel.child(ids.entry!, "1.0.0")!;
+    const before = (await kernel.child(ids.entry!, "1.0.0"))!;
     const said = await runs("1.0.0", { runs: true, file: HOST_FILE, flows: ["main", "quote"], current: ADMIN_PASSWORD });
     expect(said.status).toBe(200);
     expect(Object.keys(said.body).sort()).toEqual(["entry", "scope", "version"]);
     expect(said.body.version.runs).toEqual({ file: HOST_FILE, flows: ["main", "quote"] });
-    const kept = mark("1.0.0")!;
+    const kept = (await mark("1.0.0"))!;
     expect({ type: kept.type, doc: kept.doc, by: kept.updated_by }).toEqual({ type: "registry.mark", doc: { name: "runs:1.0.0", type: "registry.mark", file: HOST_FILE, flows: ["main", "quote"] }, by: ids.admin! });
     // The version's own atom stays as it was published.
-    expect(kernel.child(ids.entry!, "1.0.0")).toEqual(before);
+    expect(await kernel.child(ids.entry!, "1.0.0")).toEqual(before);
     // A version answers it, read alone and in the list; one that was not let run says false.
     expect((await ask("GET", `${R}/${SHOP}/1.0.0`, { session: maker })).body.version.runs).toEqual({ file: HOST_FILE, flows: ["main", "quote"] });
     const listed = (await ask("GET", `${R}/${SHOP}`, { session: maker })).body.versions as { version: string; runs: unknown }[];
     expect(Object.fromEntries(listed.map(version => [version.version, version.runs]))).toEqual({ "3.0.0": false, "2.0.0": false, "1.2.0": false, "1.1.0": false, "1.0.0": { file: HOST_FILE, flows: ["main", "quote"] } });
     // G22: the mark is an atom read as any, so whoever reads the version reads what it was let run: the registry answers no less.
-    granted(ids.entry!, ids.other!, "publisher");
+    await granted(ids.entry!, ids.other!, "publisher");
     const reader = await signIn("other@atom.test");
     expect((await ask("GET", `${R}/${SHOP}/1.0.0`, { session: reader })).body.version.runs).toEqual({ file: HOST_FILE, flows: ["main", "quote"] });
     const asAtom = await ask("GET", `${A}/${ids.entry!}/child/runs:1.0.0`, { session: reader });
     expect([asAtom.status, asAtom.body.doc]).toEqual([200, kept.doc]);
-    kernel.remove(kernel.child(kernel.byUrn("rbac")!.id, ids.entry!)!.id);
+    await kernel.remove((await kernel.child((await kernel.byUrn("rbac"))!.id, ids.entry!))!.id);
   });
 
   test("F2 it is asked of a member of the administrators and of nobody else; what may not be seen is not there", async () => {
@@ -215,15 +218,15 @@ describe("flows: a version is let run (F2)", () => {
     // A version that is not there, to an administrator.
     expect(await runs("9.9.9", { ...say, current: ADMIN_PASSWORD }).then(a => [a.status, a.body])).toEqual([404, { error: "atom.not_found" }]);
     // The guest is nobody's member to be asked as: were it put among the administrators, it would see the entry and still not say it (G8).
-    const guest = kernel.byUrn("user/guest")!.id;
-    administers(guest, true);
+    const guest = (await kernel.byUrn("user/guest"))!.id;
+    await administers(guest, true);
     expect(await runs("1.1.0", say, {}).then(a => [a.status, a.body])).toEqual([403, { error: "permission.denied", permission: "flow.run" }]);
     expect(await address(ids["api.localhost"]!, "by-the-guest", flow(), {}).then(a => [a.status, a.body])).toEqual([403, { error: "permission.denied", permission: "flow.run" }]);
-    administers(guest, false);
+    await administers(guest, false);
     // W11: a browser's change with a session carries the guard Atom gave that session.
     const forged = await ask("PUT", `${R}/${SHOP}/1.1.0/runs`, { session: admin, body: { ...say, current: ADMIN_PASSWORD }, headers: { "x-atom-guard": "not the guard" } });
     expect([forged.status, forged.body]).toEqual([403, { error: "request.forged" }]);
-    expect(mark("1.1.0")).toBeNull();
+    expect(await mark("1.1.0")).toBeNull();
   });
 
   test("F2 A27 in a session it carries proof in the same request; a wrong one counts; taking it back carries none", async () => {
@@ -232,21 +235,21 @@ describe("flows: a version is let run (F2)", () => {
     expect(await runs("1.1.0", { ...say, current: "not the password" }).then(a => [a.status, a.body])).toEqual([401, { error: "sign_in.again" }]);
     // A proof that is no ticket.
     expect(await runs("1.1.0", { ...say, proof: "no ticket" }).then(a => [a.status, a.body])).toEqual([401, { error: "sign_in.again" }]);
-    expect(mark("1.1.0")).toBeNull();
+    expect(await mark("1.1.0")).toBeNull();
     // A15: tries are counted with those of signing in as that user: after five failures the next waits, the right one too.
     const counted = await signIn("counted@atom.test");
     from = "127.0.31.1";
     for (let i = 0; i < 5; i++) expect((await runs("1.1.0", { ...say, current: "not the password" }, { session: counted })).status).toBe(401);
     const sixth = await runs("1.1.0", { ...say, current: PASSWORD }, { session: counted });
     expect([sixth.status, sixth.body.error, typeof sixth.body.wait, sixth.headers.get("retry-after") !== null]).toEqual([429, "sign_in.too_many", "number", true]);
-    expect(mark("1.1.0")).toBeNull();
+    expect(await mark("1.1.0")).toBeNull();
     // The right proof clears what was counted of the first administrator.
     from = "127.0.31.2";
-    const before = newest(kernel);
+    const before = await newest(kernel);
     expect((await runs("1.1.0", { ...say, current: ADMIN_PASSWORD })).status).toBe(200);
     expect((await runs("1.1.0", { runs: false })).status).toBe(200);
     // C3 (the-record-of-changes.md): the mark that lets a version run is made, and taken away, in the name of the administrator who asked.
-    expect(since(kernel, before).map(change => [change.kind, change.name, change.by])).toEqual([
+    expect((await since(kernel, before)).map(change => [change.kind, change.name, change.by])).toEqual([
       ["created", "runs:1.1.0", ids.admin!],
       ["removed", "runs:1.1.0", ids.admin!],
     ]);
@@ -268,19 +271,19 @@ describe("flows: a version is let run (F2)", () => {
     expect(await runs("1.2.0", say, { token: without }).then(a => [a.status, a.body])).toEqual(denied);
     expect(await runs("1.2.0", { runs: false }, { token: without }).then(a => [a.status, a.body])).toEqual(denied);
     // One that names it and is bound to atoms the entry is not below: to it the entry is not there (A33, W3).
-    const elsewhere = await tokenFor(admin, { permissions: ["flow.run", "atom.get"], atoms: [kernel.byUrn("gateway")!.id] }, ADMIN_PASSWORD);
+    const elsewhere = await tokenFor(admin, { permissions: ["flow.run", "atom.get"], atoms: [(await kernel.byUrn("gateway"))!.id] }, ADMIN_PASSWORD);
     expect(await runs("1.2.0", say, { token: elsewhere }).then(a => [a.status, a.body])).toEqual([404, { error: "atom.not_found" }]);
     // The maker's token names it too: a permission is named by whoever makes a token, and held by no role.
     const makers = await tokenFor(maker, { permissions: ["flow.run", "atom.get", "atom.edit"] }, PASSWORD);
     expect(await runs("1.2.0", say, { token: makers }).then(a => [a.status, a.body])).toEqual(denied);
-    expect(mark("1.2.0")).toBeNull();
+    expect(await mark("1.2.0")).toBeNull();
     // An administrator's that names it, bound to the entry: said, and taken back.
     const named = await tokenFor(admin, { permissions: ["flow.run", "atom.get"], atoms: [ids.entry!] }, ADMIN_PASSWORD);
     const said = await runs("1.2.0", say, { token: named });
     expect([said.status, said.body.version.runs]).toEqual([200, { file: HOST_FILE, flows: ["main"] }]);
-    expect(mark("1.2.0")!.updated_by).toBe(ids.admin!);
+    expect((await mark("1.2.0"))!.updated_by).toBe(ids.admin!);
     expect((await runs("1.2.0", { runs: false }, { token: named })).body.version.runs).toBe(false);
-    expect(mark("1.2.0")).toBeNull();
+    expect(await mark("1.2.0")).toBeNull();
   });
 
   test("F2 what is said is a body of its own keys: a file that is a path of an archive, 1 to 64 flows each once", async () => {
@@ -323,35 +326,37 @@ describe("flows: a version is let run (F2)", () => {
 
   test("F2 said again as it is by who said it last changes nothing; by another, or with other flows, the mark says what was said then", async () => {
     await letRun("3.0.0", ["main"]);
-    const first = mark("3.0.0")!;
+    const first = (await mark("3.0.0"))!;
     await letRun("3.0.0", ["main"]);
-    expect(mark("3.0.0")).toEqual(first);
+    expect(await mark("3.0.0")).toEqual(first);
     // Another administrator says the same: the mark is theirs from then on.
     expect((await runs("3.0.0", { runs: true, file: HOST_FILE, flows: ["main"], current: PASSWORD }, { session: second })).status).toBe(200);
-    expect({ id: mark("3.0.0")!.id, by: mark("3.0.0")!.updated_by, doc: mark("3.0.0")!.doc }).toEqual({ id: first.id, by: ids.second!, doc: first.doc });
+    const afterSecond = (await mark("3.0.0"))!;
+    expect({ id: afterSecond.id, by: afterSecond.updated_by, doc: afterSecond.doc }).toEqual({ id: first.id, by: ids.second!, doc: first.doc });
     // The first says other flows, and another file.
     const other = await runs("3.0.0", { runs: true, file: "package/fine/computed.js", flows: ["quote", "pay"], current: ADMIN_PASSWORD });
     expect(other.body.version.runs).toEqual({ file: "package/fine/computed.js", flows: ["quote", "pay"] });
-    expect({ id: mark("3.0.0")!.id, by: mark("3.0.0")!.updated_by }).toEqual({ id: first.id, by: ids.admin! });
+    const afterOther = (await mark("3.0.0"))!;
+    expect({ id: afterOther.id, by: afterOther.updated_by }).toEqual({ id: first.id, by: ids.admin! });
     // The order of the flows is part of what is said.
     await letRun("3.0.0", ["pay", "quote"], "package/fine/computed.js");
-    expect(mark("3.0.0")!.doc.flows).toEqual(["pay", "quote"]);
+    expect((await mark("3.0.0"))!.doc.flows).toEqual(["pay", "quote"]);
     // Taken back, the mark is gone; taken back again, nothing changes.
     for (let i = 0; i < 2; i++) {
       const back = await runs("3.0.0", { runs: false });
       expect([back.status, back.body.version.runs]).toEqual([200, false]);
-      expect(mark("3.0.0")).toBeNull();
+      expect(await mark("3.0.0")).toBeNull();
     }
   });
 
   test("F2 G22 a mark is the registry's: a request about atoms neither makes, changes nor removes one", async () => {
     await letRun("3.0.0", ["main"]);
-    const kept = mark("3.0.0")!;
+    const kept = (await mark("3.0.0"))!;
     expect((await ask("POST", A, { session: admin, body: { parent_id: ids.entry!, doc: { name: "runs:1.2.0", type: "registry.mark", file: HOST_FILE, flows: ["main"] } } })).body).toEqual({ error: "atom.kept" });
     expect((await ask("PATCH", `${A}/${kept.id}`, { session: admin, body: { doc: { ...kept.doc, flows: ["main", "more"] } } })).body).toEqual({ error: "atom.kept" });
     expect((await ask("DELETE", `${A}/${kept.id}`, { session: admin })).body).toEqual({ error: "atom.kept" });
-    expect(mark("3.0.0")).toEqual(kept);
-    expect(mark("1.2.0")).toBeNull();
+    expect(await mark("3.0.0")).toEqual(kept);
+    expect(await mark("1.2.0")).toBeNull();
     await runs("3.0.0", { runs: false });
   });
 
@@ -397,7 +402,7 @@ describe("flows: what is let run is looked at first (F3)", () => {
     // The packages Bun carries itself are Bun's own.
     expect((await runs("1.2.0", { runs: true, file: "package/fine/carried.js", flows: ["main"], current: ADMIN_PASSWORD })).status).toBe(200);
     // Refused, it leaves what was said before as it was.
-    expect(mark("1.2.0")!.doc.file).toBe("package/fine/carried.js");
+    expect((await mark("1.2.0"))!.doc.file).toBe("package/fine/carried.js");
     await runs("1.2.0", { runs: false });
   });
 
@@ -460,11 +465,11 @@ describe("flows: what is let run is looked at first (F3)", () => {
         return of(digest, owner);
       };
       expect(await runs("7.0.1", { runs: true, file: HOST_FILE, flows: ["main"], current: ADMIN_PASSWORD }).then(a => [a.status, a.body])).toEqual([410, { error: "files.withdrawn" }]);
-      expect([mark("7.0.0"), mark("7.0.1")]).toEqual([null, null]);
+      expect([await mark("7.0.0"), await mark("7.0.1")]).toEqual([null, null]);
     } finally {
       atom.unpacked.of = of;
     }
-    expect(mark("1.2.0")).toBeNull();
+    expect(await mark("1.2.0")).toBeNull();
   });
 
   test("F2 a withdrawn version is not let run, and what it was let run before can still be taken back", async () => {
@@ -476,7 +481,7 @@ describe("flows: what is let run is looked at first (F3)", () => {
     expect(await unfit("5.0.0", "package/bad/package.js")).toEqual([410, { error: "files.withdrawn" }]);
     // The proof is asked before it: without one, the answer is the proof's.
     expect((await runs("5.0.0", { runs: true, file: HOST_FILE, flows: ["main"] })).status).toBe(401);
-    expect(mark("5.0.0")).not.toBeNull();
+    expect(await mark("5.0.0")).not.toBeNull();
     expect((await runs("5.0.0", { runs: false })).body.version).toMatchObject({ withdrawn: true, runs: false });
   });
 });
@@ -532,7 +537,7 @@ describe("flows: an address that runs a flow (F1)", () => {
     const made = await address(ids["api.localhost"]!, "quote", flow({ version: "^1.0.0", flow: "quote" }));
     expect(made.status).toBe(201);
     ids.quote = made.body.id;
-    expect(kernel.get(ids.quote!)!.updated_by).toBe(ids.admin!);
+    expect((await kernel.get(ids.quote!))!.updated_by).toBe(ids.admin!);
   });
 
   test("F1 A33 by a token: one of an administrator that names flow.run, and the entry within what it reaches (GW9)", async () => {
@@ -544,7 +549,7 @@ describe("flows: an address that runs a flow (F1)", () => {
     const makers = await tokenFor(maker, { permissions: [...writes, "flow.run"] }, PASSWORD);
     expect(await address(ids["makers.localhost"]!, "by-token", flow(), { token: makers }).then(a => [a.status, a.body])).toEqual(denied);
     // Named, and bound to the gateway alone: the entry is not within it, and is refused as one that is not there.
-    const bound = await tokenFor(admin, { permissions: [...writes, "flow.run"], atoms: [kernel.byUrn("gateway")!.id] }, ADMIN_PASSWORD);
+    const bound = await tokenFor(admin, { permissions: [...writes, "flow.run"], atoms: [(await kernel.byUrn("gateway"))!.id] }, ADMIN_PASSWORD);
     expect(await address(ids["api.localhost"]!, "by-token", flow(), { token: bound }).then(a => [a.status, a.body])).toEqual(refused("serves.flow.of"));
     const named = await tokenFor(admin, { permissions: [...writes, "flow.run"] }, ADMIN_PASSWORD);
     expect((await address(ids["api.localhost"]!, "by-token", flow(), { token: named })).status).toBe(201);
@@ -555,7 +560,7 @@ describe("flows: an address that runs a flow (F1)", () => {
     const made = await address(ids["makers.localhost"]!, "run", flow({ flow: "quote" }));
     expect(made.status).toBe(201);
     const id = made.body.id as Id;
-    const doc = kernel.get(id)!.doc;
+    const doc = (await kernel.get(id))!.doc;
     // The maker may edit, move and remove what is under its host: an address that runs a flow it does not leave as one.
     expect(await ask("PATCH", `${A}/${id}`, { session: maker, body: { doc: { ...doc, name: "renamed" } } }).then(a => [a.status, a.body])).toEqual(denied);
     expect(await ask("PATCH", `${A}/${id}`, { session: maker, body: { doc: { ...doc, serves: flow({ flow: "pay", methods: ["GET"] }) } } }).then(a => [a.status, a.body])).toEqual(denied);
@@ -563,8 +568,9 @@ describe("flows: an address that runs a flow (F1)", () => {
     const below = (await address(ids["makers.localhost"]!, "below", undefined, { session: maker })).body.id as Id;
     expect(await ask("POST", `${A}/${id}/move`, { session: maker, body: { parent_id: below } }).then(a => [a.status, a.body])).toEqual(denied);
     // An address of its own does not become one by a change.
-    expect(await ask("PATCH", `${A}/${below}`, { session: maker, body: { doc: { ...kernel.get(below)!.doc, serves: flow() } } }).then(a => [a.status, a.body])).toEqual(denied);
-    expect({ doc: kernel.get(id)!.doc, parent: kernel.get(id)!.parent_id, by: kernel.get(id)!.updated_by }).toEqual({ doc, parent: ids["makers.localhost"]!, by: ids.admin! });
+    expect(await ask("PATCH", `${A}/${below}`, { session: maker, body: { doc: { ...(await kernel.get(below))!.doc, serves: flow() } } }).then(a => [a.status, a.body])).toEqual(denied);
+    const afterDenied = (await kernel.get(id))!;
+    expect({ doc: afterDenied.doc, parent: afterDenied.parent_id, by: afterDenied.updated_by }).toEqual({ doc, parent: ids["makers.localhost"]!, by: ids.admin! });
     // It may make it serve files, which takes the flow down, and remove it.
     expect((await ask("PATCH", `${A}/${id}`, { session: maker, body: { doc: { ...doc, serves: { files: { of: SHOP } } } } })).status).toBe(200);
     expect((await ask("DELETE", `${A}/${id}`, { session: maker })).status).toBe(200);
@@ -572,7 +578,7 @@ describe("flows: an address that runs a flow (F1)", () => {
     const again = (await address(ids["makers.localhost"]!, "run", flow({ flow: "quote" }))).body.id as Id;
     expect((await ask("PATCH", `${A}/${again}`, { session: second, body: { doc: { ...doc, name: "run-2", serves: flow({ flow: "pay" }) } } })).status).toBe(200);
     expect((await ask("POST", `${A}/${again}/move`, { session: second, body: { parent_id: below } })).status).toBe(200);
-    expect(kernel.get(again)!.updated_by).toBe(ids.second!);
+    expect((await kernel.get(again))!.updated_by).toBe(ids.second!);
     expect((await ask("DELETE", `${A}/${again}`, { session: admin })).status).toBe(200);
   });
 });
@@ -627,7 +633,7 @@ describe("flows: which version an address runs (F4, F13)", () => {
     expect((await yanked("1.1.0", false)).status).toBe(200);
     expect(await said()).toEqual({ serves: "flow", version: "1.1.0", flow: "quote" });
     expect(await said("api.localhost/pinned")).toEqual({ serves: "flow", version: "1.1.0", flow: "quote" });
-    kernel.remove(pinned);
+    await kernel.remove(pinned);
   });
 
   test("F4 a withdrawn version does not run, whatever its mark says: the range gives the one before that may", async () => {
@@ -636,10 +642,10 @@ describe("flows: which version an address runs (F4, F13)", () => {
     expect(await said()).toEqual({ serves: "flow", version: "1.4.0", flow: "quote" });
     const pinned = (await address(ids["api.localhost"]!, "pinned", flow({ version: "1.4.0", flow: "quote" }))).body.id as Id;
     expect((await ask("PUT", `${R}/${SHOP}/1.4.0/withdrawn`, { session: admin, body: { withdrawn: true } })).status).toBe(200);
-    expect(mark("1.4.0")).not.toBeNull();
+    expect(await mark("1.4.0")).not.toBeNull();
     expect(await said()).toEqual({ serves: "flow", version: "1.1.0", flow: "quote" });
     expect(await said("api.localhost/pinned")).toEqual({ serves: "flow", nothing: "version" });
-    kernel.remove(pinned);
+    await kernel.remove(pinned);
   });
 
   test("F4 a mark counts while who said it last is a member of the administrators and on; another administrator takes it over by saying it again", async () => {
@@ -647,21 +653,21 @@ describe("flows: which version an address runs (F4, F13)", () => {
     expect((await runs("1.2.0", { runs: true, file: HOST_FILE, flows: ["quote"], current: PASSWORD }, { session: second })).status).toBe(200);
     expect(await said()).toEqual({ serves: "flow", version: "1.2.0", flow: "quote" });
     // No administrator any more: what it said lets nothing run, and the range gives the one before that may.
-    administers(ids.second!, false);
+    await administers(ids.second!, false);
     expect(await said()).toEqual({ serves: "flow", version: "1.1.0", flow: "quote" });
     // The mark is still there, and the version still answers what it says.
     expect((await ask("GET", `${R}/${SHOP}/1.2.0`, { session: admin })).body.version.runs).toEqual({ file: HOST_FILE, flows: ["quote"] });
-    administers(ids.second!, true);
+    await administers(ids.second!, true);
     expect(await said()).toEqual({ serves: "flow", version: "1.2.0", flow: "quote" });
     // Switched off, the same.
-    const user = kernel.get(ids.second!)!;
-    kernel.update(user.id, { doc: { ...user.doc, off: true } });
+    const user = (await kernel.get(ids.second!))!;
+    await kernel.update(user.id, { doc: { ...user.doc, off: true } });
     expect(await said()).toEqual({ serves: "flow", version: "1.1.0", flow: "quote" });
     // Said again as it is by another administrator, it is theirs and counts.
     await letRun("1.2.0", ["quote"]);
-    expect(mark("1.2.0")!.updated_by).toBe(ids.admin!);
+    expect((await mark("1.2.0"))!.updated_by).toBe(ids.admin!);
     expect(await said()).toEqual({ serves: "flow", version: "1.2.0", flow: "quote" });
-    kernel.update(user.id, { doc: user.doc });
+    await kernel.update(user.id, { doc: user.doc });
     await runs("1.2.0", { runs: false });
   });
 
@@ -670,39 +676,40 @@ describe("flows: which version an address runs (F4, F13)", () => {
     const id = (await address(ids["api.localhost"]!, "theirs", flow({ flow: "quote" }), { session: second })).body.id as Id;
     const theirs = "api.localhost/theirs";
     expect(await said(theirs)).toEqual({ serves: "flow", version: "1.1.0", flow: "quote" });
-    administers(ids.second!, false);
+    await administers(ids.second!, false);
     expect(await said(theirs)).toEqual({ serves: "flow", nothing: "writer" });
-    administers(ids.second!, true);
-    const user = kernel.get(ids.second!)!;
-    kernel.update(user.id, { doc: { ...user.doc, off: true } });
+    await administers(ids.second!, true);
+    const user = (await kernel.get(ids.second!))!;
+    await kernel.update(user.id, { doc: { ...user.doc, off: true } });
     expect(await said(theirs)).toEqual({ serves: "flow", nothing: "writer" });
-    kernel.update(user.id, { doc: user.doc });
+    await kernel.update(user.id, { doc: user.doc });
     expect(await said(theirs)).toEqual({ serves: "flow", version: "1.1.0", flow: "quote" });
     // An address that reached the store another way and names no writer, or one that is no user.
-    const serves = servesOf(kernel.get(id)!.doc) as Flow;
-    expect(ranBy(kernel, { ...kernel.get(id)!, updated_by: null }, serves)).toEqual({ nothing: "writer" });
-    expect(ranBy(kernel, { ...kernel.get(id)!, updated_by: ids["api.localhost"]! }, serves)).toEqual({ nothing: "writer" });
+    const addr = (await kernel.get(id))!;
+    const serves = servesOf(addr.doc) as Flow;
+    expect(await ranBy(kernel, { ...addr, updated_by: null }, serves)).toEqual({ nothing: "writer" });
+    expect(await ranBy(kernel, { ...addr, updated_by: ids["api.localhost"]! }, serves)).toEqual({ nothing: "writer" });
     // What is no user answers for nothing, though its id were put among the administrators' members.
-    administers(ids["api.localhost"]!, true);
-    expect(ranBy(kernel, { ...kernel.get(id)!, updated_by: ids["api.localhost"]! }, serves)).toEqual({ nothing: "writer" });
-    administers(ids["api.localhost"]!, false);
+    await administers(ids["api.localhost"]!, true);
+    expect(await ranBy(kernel, { ...addr, updated_by: ids["api.localhost"]! }, serves)).toEqual({ nothing: "writer" });
+    await administers(ids["api.localhost"]!, false);
     // An administrator who may not get the entry: a grant list of the entry's own that the kernel made without them.
-    const lists = kernel.byUrn("rbac")!.id;
-    const own = kernel.create({ parent_id: lists, doc: { name: ids.entry!, type: "atom.rbac" } });
-    kernel.create({ parent_id: own.id, doc: { name: ids.maker!, type: "atom.rbac.user", role_id: kernel.byUrn("role/owner")!.id } });
-    expect(kernel.can(ids.second!, "atom.get", ids.entry!)).toBe(false);
-    expect(ranBy(kernel, kernel.get(id)!, serves)).toEqual({ nothing: "writer" });
-    kernel.remove(own.id);
+    const lists = (await kernel.byUrn("rbac"))!.id;
+    const own = await kernel.create({ parent_id: lists, doc: { name: ids.entry!, type: "atom.rbac" } });
+    await kernel.create({ parent_id: own.id, doc: { name: ids.maker!, type: "atom.rbac.user", role_id: (await kernel.byUrn("role/owner"))!.id } });
+    expect(await kernel.can(ids.second!, "atom.get", ids.entry!)).toBe(false);
+    expect(await ranBy(kernel, (await kernel.get(id))!, serves)).toEqual({ nothing: "writer" });
+    await kernel.remove(own.id);
     // An entry that is not there any more is the writer's to answer for, too.
-    expect(ranBy(kernel, kernel.get(id)!, { ...serves, name: "gone" })).toEqual({ nothing: "writer" });
-    expect(ranBy(kernel, kernel.get(id)!, serves)).toMatchObject({ version: "1.1.0", file: HOST_FILE, flow: "quote", digest: ids["digest 1.1.0"]! });
-    kernel.remove(id);
+    expect(await ranBy(kernel, (await kernel.get(id))!, { ...serves, name: "gone" })).toEqual({ nothing: "writer" });
+    expect(await ranBy(kernel, (await kernel.get(id))!, serves)).toMatchObject({ version: "1.1.0", file: HOST_FILE, flow: "quote", digest: ids["digest 1.1.0"]! });
+    await kernel.remove(id);
   });
 
   test("F13 GW14 served says the version and the flow to who may get the entry, and starts nothing", async () => {
     // Someone who may get the address and not the entry is told what it serves, and no more.
     // `role/publisher` holds `atom.get`: on the address alone, that is to get it and nothing of the registry.
-    granted(ids.quote!, ids.other!, "publisher");
+    await granted(ids.quote!, ids.other!, "publisher");
     const other = await signIn("other@atom.test");
     const told = await served(at, other);
     expect([told.status, told.body.serves, told.body.version, told.body.flow]).toEqual([200, "flow", undefined, undefined]);
@@ -725,7 +732,7 @@ describe("flows: which version an address runs (F4, F13)", () => {
 describe("flows: a store started before the seed had flow.run", () => {
   test("A52 A33 an administrator lets a version run and writes its address in a session; a token cannot name what is not there", async () => {
     // The last test of this file: the permission is taken out of the store, as in one a server started before the seed had it.
-    kernel.remove(kernel.byUrn("permission/flow.run")!.id);
+    await kernel.remove((await kernel.byUrn("permission/flow.run"))!.id);
     const named = await ask("POST", "/api/v1/me/tokens", { session: admin, body: { current: ADMIN_PASSWORD, name: "names what is not there", permissions: ["flow.run", "atom.get"] } });
     expect([named.status, named.body.error]).toEqual([400, "permission.unknown"]);
     await published("6.0.0");

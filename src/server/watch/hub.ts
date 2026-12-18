@@ -6,7 +6,7 @@
 
 import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
 import { AtomError, NAME_LIMIT, type Change, type Id } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { Kernel, KernelReader } from "../../kernel/kernel";
 import type { Asker, Scope } from "../asker";
 import { isActiveAdministrator } from "../activity/access";
 import type { Flows } from "../flows/pool";
@@ -65,7 +65,7 @@ export interface WatchOptions {
   origin: () => string;
   origins: readonly string[];
   /** LV2: read-only asker resolution (never writes `used`). */
-  askerOf: (req: Request) => Asker;
+  askerOf: (req: Request) => Asker | Promise<Asker>;
   log: Log;
   now?: () => number;
   /** AC6: optional flow process pool for local admin-only process lifecycle nudges. */
@@ -90,9 +90,9 @@ export interface WatchHub extends WatchEndpoint {
   /** Number of completed `watch` handshakes processed so far (for deterministic live-test synchronization). */
   readonly watchCount: number;
   /** Immediately re-checks open sockets and closes any whose session/token ended (4401). */
-  reap(): void;
+  reap(): Promise<void>;
   /** Runs one follower pass immediately (for tests). */
-  tickNow(): void;
+  tickNow(): Promise<void>;
 }
 
 interface ConnData extends WatcherTarget {
@@ -107,16 +107,19 @@ interface ConnData extends WatcherTarget {
   pending: Dirty;
   pendingCursorNumber: number;
   flushTimer: ReturnType<typeof setTimeout> | null;
+  flushing: boolean;
   /** AC6: separate >= 1,000 ms throttle slot for `activity: true` notices so `atoms`/`asks` are never delayed. */
   activityPending: boolean;
   activityFromStore: boolean;
   activityFromPool: boolean;
   activityCursorNumber: number;
   activityTimer: ReturnType<typeof setTimeout> | null;
+  flushingActivity: boolean;
   lastActivitySent: number;
   stalledSince: number | null;
   reserved: boolean;
   closed: boolean;
+  msgQueue: Promise<void>;
   ws: ServerWebSocket<ConnData> | null;
 }
 
@@ -221,14 +224,18 @@ export function openWatch(options: WatchOptions): WatchHub {
   let failing: string | null = null;
   let readCount = 0;
   let watchCount = 0;
+  let ticking: Promise<void> | null = null;
+  let tickQueued = false;
+  let reaping: Promise<void> | null = null;
+  let reapQueued = false;
   /** Cached folder ids for zero-query in-memory revocation detection in `onCommit`. */
   let authFolderIds: { sessions: Id | null; tokens: Id | null; users: Id | null } | null = null;
 
-  function refreshAuthFolderIds(): void {
+  async function refreshAuthFolderIds(tx: KernelReader): Promise<void> {
     authFolderIds = {
-      sessions: kernel.placeByUrn("sessions")?.id ?? null,
-      tokens: kernel.placeByUrn("tokens")?.id ?? null,
-      users: kernel.placeByUrn("users")?.id ?? null,
+      sessions: (await tx.placeByUrn("sessions"))?.id ?? null,
+      tokens: (await tx.placeByUrn("tokens"))?.id ?? null,
+      users: (await tx.placeByUrn("users"))?.id ?? null,
     };
   }
 
@@ -246,13 +253,13 @@ export function openWatch(options: WatchOptions): WatchHub {
   }
 
   /** Read-only liveness check inside an active `kernel.reading` (LV2). */
-  function stillLive(conn: ConnData): boolean {
+  async function stillLive(tx: KernelReader, conn: ConnData): Promise<boolean> {
     const t = now();
     if (conn.how === "session") {
-      if (conn.syntheticSession) return kernel.place(conn.user) !== null;
-      return conn.sessionDigest !== undefined && sessionStandsByDigest(kernel, conn.sessionDigest, t);
+      if (conn.syntheticSession) return (await tx.place(conn.user)) !== null;
+      return conn.sessionDigest !== undefined && (await sessionStandsByDigest(tx, conn.sessionDigest, t));
     }
-    return conn.tokenId !== undefined && tokenStandsById(kernel, conn.tokenId, t);
+    return conn.tokenId !== undefined && (await tokenStandsById(tx, conn.tokenId, t));
   }
 
   function incUser(user: Id): void {
@@ -329,7 +336,9 @@ export function openWatch(options: WatchOptions): WatchHub {
 
   function ensureLookTimer(): void {
     if (stopped || lookTimer !== null || allConns.size === 0) return;
-    lookTimer = setInterval(() => tick(), lookMs);
+    lookTimer = setInterval(() => {
+      void tick();
+    }, lookMs);
     lookTimer.unref();
   }
 
@@ -361,71 +370,112 @@ export function openWatch(options: WatchOptions): WatchHub {
     }
   }
 
-  function flushConn(conn: ConnData): void {
+  const inFlightFlushes = new Set<Promise<void>>();
+  function trackFlush(p: Promise<void>): Promise<void> {
+    inFlightFlushes.add(p);
+    p.finally(() => inFlightFlushes.delete(p));
+    return p;
+  }
+
+  function flushConn(conn: ConnData): Promise<void> {
+    return trackFlush(runFlushConn(conn));
+  }
+
+  async function runFlushConn(conn: ConnData): Promise<void> {
     conn.flushTimer = null;
-    if (conn.closed || !isDirty(conn.pending)) return;
-    // LV2: re-check session/token liveness immediately before flushing any queued notice.
-    let live = false;
+    if (stopped || conn.closed || conn.flushing || !isDirty(conn.pending)) return;
+    conn.flushing = true;
     try {
-      live = kernel.reading(() => stillLive(conn));
-    } catch (error) {
-      handleStoreError(error);
-      // ST11: on transient store.busy, reschedule flush so `conn.pending` is never stranded.
-      if (!stopped && !conn.closed && error instanceof AtomError && error.code === "store.busy" && conn.flushTimer === null) {
-        conn.flushTimer = setTimeout(() => flushConn(conn), batchMs);
+      // LV2: re-check session/token liveness immediately before flushing any queued notice.
+      let live = false;
+      try {
+        live = await kernel.reading(tx => stillLive(tx, conn));
+      } catch (error) {
+        handleStoreError(error);
+        // ST11: on transient store.busy, reschedule flush so `conn.pending` is never stranded.
+        if (!stopped && !conn.closed && error instanceof AtomError && error.code === "store.busy" && conn.flushTimer === null) {
+          conn.flushTimer = setTimeout(() => {
+            void flushConn(conn);
+          }, batchMs);
+          conn.flushTimer.unref();
+        }
+        return;
+      }
+      if (stopped || conn.closed) return;
+      if (!live) {
+        closeConn(conn, CLOSE_SESSION_ENDED, "session ended");
+        return;
+      }
+      if (!isDirty(conn.pending)) return;
+      const dirty = conn.pending;
+      conn.pending = emptyDirty();
+      if (dirty.reset) clearActivityPending(conn);
+      conn.pendingCursorNumber = Math.max(conn.pendingCursorNumber, conn.activityCursorNumber);
+      const cursor = sealCursor(key, conn.user, conn.pendingCursorNumber);
+      sendOrBackpressure(conn, noticeJson(dirty, cursor), dirty.reset);
+    } finally {
+      conn.flushing = false;
+      if (!stopped && !conn.closed && isDirty(conn.pending) && conn.flushTimer === null) {
+        conn.flushTimer = setTimeout(() => {
+          void flushConn(conn);
+        }, batchMs);
         conn.flushTimer.unref();
       }
-      return;
     }
-    if (!live) {
-      closeConn(conn, CLOSE_SESSION_ENDED, "session ended");
-      return;
-    }
-    const dirty = conn.pending;
-    conn.pending = emptyDirty();
-    if (dirty.reset) clearActivityPending(conn);
-    conn.pendingCursorNumber = Math.max(conn.pendingCursorNumber, conn.activityCursorNumber);
-    const cursor = sealCursor(key, conn.user, conn.pendingCursorNumber);
-    sendOrBackpressure(conn, noticeJson(dirty, cursor), dirty.reset);
   }
 
   /** AC6: flushes a throttled `activity: true` notice on its own >= 1,000 ms timer, re-checking liveness and admin standing for pool nudges. */
-  function flushActivity(conn: ConnData): void {
+  function flushActivity(conn: ConnData): Promise<void> {
+    return trackFlush(runFlushActivity(conn));
+  }
+
+  async function runFlushActivity(conn: ConnData): Promise<void> {
     conn.activityTimer = null;
-    if (conn.closed || !conn.activityPending || !conn.activity || conn.pending.reset) {
-      clearActivityPending(conn);
+    if (stopped || conn.closed || conn.flushingActivity || !conn.activityPending || !conn.activity || conn.pending.reset) {
+      if (!conn.flushingActivity) clearActivityPending(conn);
       return;
     }
-    const fromStore = conn.activityFromStore;
-    const fromPool = conn.activityFromPool;
-    let live = false;
-    let allowed = false;
+    conn.flushingActivity = true;
     try {
-      kernel.reading(() => {
-        live = stillLive(conn);
-        if (!live) return;
-        allowed = fromStore || (fromPool && isActiveAdministrator(kernel, conn.user));
-      });
-    } catch (error) {
-      handleStoreError(error);
-      if (!stopped && !conn.closed && error instanceof AtomError && error.code === "store.busy" && conn.activityTimer === null) {
-        conn.activityTimer = setTimeout(() => flushActivity(conn), Math.min(batchMs, activityThrottleMs));
-        conn.activityTimer.unref();
+      const fromStore = conn.activityFromStore;
+      const fromPool = conn.activityFromPool;
+      let live = false;
+      let allowed = false;
+      try {
+        await kernel.reading(async tx => {
+          live = await stillLive(tx, conn);
+          if (!live) return;
+          allowed = fromStore || (fromPool && (await isActiveAdministrator(tx, conn.user)));
+        });
+      } catch (error) {
+        handleStoreError(error);
+        if (!stopped && !conn.closed && error instanceof AtomError && error.code === "store.busy" && conn.activityTimer === null) {
+          conn.activityTimer = setTimeout(() => {
+            void flushActivity(conn);
+          }, Math.min(batchMs, activityThrottleMs));
+          conn.activityTimer.unref();
+        }
+        return;
       }
-      return;
+      if (stopped || conn.closed) return;
+      if (!live) {
+        closeConn(conn, CLOSE_SESSION_ENDED, "session ended");
+        return;
+      }
+      clearActivityPending(conn);
+      if (!allowed) return;
+      const cursorNum = Math.max(conn.pendingCursorNumber, conn.activityCursorNumber);
+      conn.pendingCursorNumber = cursorNum;
+      conn.activityCursorNumber = cursorNum;
+      conn.lastActivitySent = now();
+      const cursor = sealCursor(key, conn.user, cursorNum);
+      sendOrBackpressure(conn, JSON.stringify({ kind: "changed", activity: true, cursor }), false);
+    } finally {
+      conn.flushingActivity = false;
+      if (!stopped && !conn.closed && conn.activityPending && conn.activity && !conn.pending.reset && conn.activityTimer === null) {
+        scheduleActivityFlush(conn);
+      }
     }
-    if (!live) {
-      closeConn(conn, CLOSE_SESSION_ENDED, "session ended");
-      return;
-    }
-    clearActivityPending(conn);
-    if (!allowed) return;
-    const cursorNum = Math.max(conn.pendingCursorNumber, conn.activityCursorNumber);
-    conn.pendingCursorNumber = cursorNum;
-    conn.activityCursorNumber = cursorNum;
-    conn.lastActivitySent = now();
-    const cursor = sealCursor(key, conn.user, cursorNum);
-    sendOrBackpressure(conn, JSON.stringify({ kind: "changed", activity: true, cursor }), false);
   }
 
   function scheduleActivityFlush(conn: ConnData): void {
@@ -433,7 +483,9 @@ export function openWatch(options: WatchOptions): WatchHub {
     const t = now();
     const elapsed = t - conn.lastActivitySent;
     const wait = conn.lastActivitySent === 0 || elapsed >= activityThrottleMs ? Math.min(batchMs, activityThrottleMs) : Math.max(0, activityThrottleMs - elapsed);
-    conn.activityTimer = setTimeout(() => flushActivity(conn), wait);
+    conn.activityTimer = setTimeout(() => {
+      void flushActivity(conn);
+    }, wait);
     conn.activityTimer.unref();
   }
 
@@ -444,7 +496,9 @@ export function openWatch(options: WatchOptions): WatchHub {
       mergeDirty(conn.pending, dirty);
       conn.pendingCursorNumber = Math.max(conn.pendingCursorNumber, conn.activityCursorNumber, cursorNumber);
       if (conn.flushTimer === null) {
-        conn.flushTimer = setTimeout(() => flushConn(conn), batchMs);
+        conn.flushTimer = setTimeout(() => {
+          void flushConn(conn);
+        }, batchMs);
         conn.flushTimer.unref();
       }
       return;
@@ -460,7 +514,9 @@ export function openWatch(options: WatchOptions): WatchHub {
     mergeDirty(conn.pending, rest);
     conn.pendingCursorNumber = Math.max(conn.pendingCursorNumber, cursorNumber);
     if (conn.flushTimer === null) {
-      conn.flushTimer = setTimeout(() => flushConn(conn), batchMs);
+      conn.flushTimer = setTimeout(() => {
+        void flushConn(conn);
+      }, batchMs);
       conn.flushTimer.unref();
     }
   }
@@ -480,24 +536,43 @@ export function openWatch(options: WatchOptions): WatchHub {
   }
 
   /** LV2: immediately reap any open sockets whose session or token has ended. */
-  function reap(): void {
+  async function runReap(): Promise<void> {
     if (stopped || allConns.size === 0) return;
     const dead: ConnData[] = [];
     try {
-      kernel.reading(() => {
+      await kernel.reading(async tx => {
         for (const conn of allConns) {
-          if (!stillLive(conn)) dead.push(conn);
+          if (!(await stillLive(tx, conn))) dead.push(conn);
         }
       });
     } catch (error) {
       handleStoreError(error);
       return;
     }
+    if (stopped) return;
     for (const conn of dead) closeConn(conn, CLOSE_SESSION_ENDED, "session ended");
   }
 
+  function reap(): Promise<void> {
+    if (stopped || allConns.size === 0) return Promise.resolve();
+    if (reaping !== null) {
+      reapQueued = true;
+      return reaping;
+    }
+    const run = (async () => {
+      do {
+        reapQueued = false;
+        await runReap();
+      } while (reapQueued && !stopped && allConns.size > 0);
+    })().finally(() => {
+      reaping = null;
+    });
+    reaping = run;
+    return run;
+  }
+
   /** LV9, LV10: one follower pass inside a single `kernel.reading`, before any socket writes. */
-  function tick(): void {
+  async function runTick(): Promise<void> {
     if (stopped || allConns.size === 0) return;
     const dead: ConnData[] = [];
     const stalled: ConnData[] = [];
@@ -512,11 +587,11 @@ export function openWatch(options: WatchOptions): WatchHub {
     if (allConns.size === 0) return;
 
     try {
-      kernel.reading(() => {
-        if (authFolderIds === null) refreshAuthFolderIds();
+      await kernel.reading(async tx => {
+        if (authFolderIds === null) await refreshAuthFolderIds(tx);
         // LV2: check session/token liveness on every tick even on a quiet store.
         for (const conn of allConns) {
-          if (!stillLive(conn)) dead.push(conn);
+          if (!(await stillLive(tx, conn))) dead.push(conn);
         }
         const liveWatchers = [...activeWatchers].filter(c => !dead.includes(c));
         if (liveWatchers.length === 0) return;
@@ -524,7 +599,7 @@ export function openWatch(options: WatchOptions): WatchHub {
         readCount++;
         const pos = position;
         if (pos === null) {
-          const head = kernel.changes(0, 1);
+          const head = await tx.changes(0, 1);
           position = head.last;
           return;
         }
@@ -535,7 +610,7 @@ export function openWatch(options: WatchOptions): WatchHub {
         let last = pos;
         let missed = false;
         while (collected.length < FOLLOWED_AT_MOST) {
-          const page = kernel.changes(cursor, Math.min(CHANGES_PAGE, FOLLOWED_AT_MOST - collected.length));
+          const page = await tx.changes(cursor, Math.min(CHANGES_PAGE, FOLLOWED_AT_MOST - collected.length));
           last = page.last;
           if (page.missed) {
             missed = true;
@@ -549,7 +624,7 @@ export function openWatch(options: WatchOptions): WatchHub {
 
         if (missed) {
           position = last;
-          if (askTracker.active) askTracker.seed(kernel, last);
+          if (askTracker.active) await askTracker.seed(tx, last);
           if (activityTracker.active) activityTracker.seed(last);
           for (const w of liveWatchers) {
             if (!hasTargets(w)) continue;
@@ -563,9 +638,9 @@ export function openWatch(options: WatchOptions): WatchHub {
         position = collected.length > 0 ? collected.at(-1)!.number : Math.max(pos, last);
         if (collected.length === 0) return;
 
-        const folders = foldersOf(kernel);
+        const folders = await foldersOf(tx);
         const global = newGlobalBudget();
-        const matched = matchChanges(kernel, collected, liveWatchers, folders, global, askTracker, activityTracker);
+        const matched = await matchChanges(tx, collected, liveWatchers, folders, global, askTracker, activityTracker);
         const endNum = collected.at(-1)!.number;
         for (const [w, dirty] of matched) {
           toNotify.push({ conn: w as ConnData, dirty, last: endNum });
@@ -577,11 +652,30 @@ export function openWatch(options: WatchOptions): WatchHub {
       return;
     }
 
+    if (stopped) return;
     // All store reads are finished; now perform socket closes and writes (LV10).
     for (const conn of dead) closeConn(conn, CLOSE_SESSION_ENDED, "session ended");
     for (const { conn, dirty, last } of toNotify) {
       if (!conn.closed) queueDirty(conn, dirty, last);
     }
+  }
+
+  function tick(): Promise<void> {
+    if (stopped || allConns.size === 0) return Promise.resolve();
+    if (ticking !== null) {
+      tickQueued = true;
+      return ticking;
+    }
+    const run = (async () => {
+      do {
+        tickQueued = false;
+        await runTick();
+      } while (tickQueued && !stopped && allConns.size > 0);
+    })().finally(() => {
+      ticking = null;
+    });
+    ticking = run;
+    return run;
   }
 
   // LV9: post-commit local-write nudge batched over 100 ms (zero SQLite queries on normal writes);
@@ -599,13 +693,13 @@ export function openWatch(options: WatchOptions): WatchHub {
           break;
         }
       }
-      if (mayHaveRevoked) reap();
+      if (mayHaveRevoked) void reap();
     }
     if (allConns.size === 0) return;
     if (nudgeTimer === null) {
       nudgeTimer = setTimeout(() => {
         nudgeTimer = null;
-        tick();
+        void tick();
       }, batchMs);
       nudgeTimer.unref();
     }
@@ -638,7 +732,7 @@ export function openWatch(options: WatchOptions): WatchHub {
     return [...seen];
   }
 
-  function handleWatch(conn: ConnData, watchRaw: unknown, afterRaw: unknown): void {
+  async function handleWatch(conn: ConnData, watchRaw: unknown, afterRaw: unknown): Promise<void> {
     if (!isPlainObject(watchRaw)) {
       closeConn(conn, CLOSE_BAD_MESSAGE, "watch must be an object");
       return;
@@ -702,9 +796,9 @@ export function openWatch(options: WatchOptions): WatchHub {
     let ackLast = 0;
 
     try {
-      kernel.reading(() => {
-        if (authFolderIds === null) refreshAuthFolderIds();
-        live = stillLive(conn);
+      await kernel.reading(async tx => {
+        if (authFolderIds === null) await refreshAuthFolderIds(tx);
+        live = await stillLive(tx, conn);
         if (!live) return;
 
         // Replace watched set in place (LV3, AS10, AC6).
@@ -724,18 +818,18 @@ export function openWatch(options: WatchOptions): WatchHub {
         }
         clearActivityPending(conn);
 
-        const head = kernel.changes(0, 1);
+        const head = await tx.changes(0, 1);
         const last = head.last;
         ackLast = last;
-        const folders = foldersOf(kernel);
-        const allReadable = recordWatched(kernel, conn, folders);
+        const folders = await foldersOf(tx);
+        const allReadable = await recordWatched(tx, conn, folders);
         conn.since = last;
 
         // LV9: 0 -> 1 watchers seeds follower position from this reading's `last`.
         if (activeWatchers.size === 0) position = last;
         activeWatchers.add(conn);
         // AS10, LV9: seed ask routing snapshot 0 -> 1 at `last`, clear 1 -> 0.
-        if (conn.asks && !askTracker.active) askTracker.seed(kernel, last);
+        if (conn.asks && !askTracker.active) await askTracker.seed(tx, last);
         else if (!conn.asks && askTracker.active && !hasAsksWatchers()) askTracker.clear();
         // AC6, LV9: enable activity tracker 0 -> 1 at `last` (zero store reads), clear 1 -> 0.
         if (conn.activity && !activityTracker.active) activityTracker.seed(last);
@@ -766,7 +860,7 @@ export function openWatch(options: WatchOptions): WatchHub {
           return;
         }
 
-        const catchup = kernel.changes(unsealed.number, CATCHUP_MAX);
+        const catchup = await tx.changes(unsealed.number, CATCHUP_MAX);
         if (catchup.missed || (catchup.changes.length === 0 && last > unsealed.number)) {
           isReset = true;
           ackPayload = JSON.stringify({ kind: "reset", cursor });
@@ -775,7 +869,7 @@ export function openWatch(options: WatchOptions): WatchHub {
 
         // Evaluate `(unsealed.number, last]` against the newly registered watched set.
         conn.since = unsealed.number;
-        const matched = matchChanges(kernel, catchup.changes, [conn], folders, newGlobalBudget());
+        const matched = await matchChanges(tx, catchup.changes, [conn], folders, newGlobalBudget());
         conn.since = last;
         const dirty = matched.get(conn);
         if (dirty === undefined || !isDirty(dirty)) {
@@ -794,6 +888,7 @@ export function openWatch(options: WatchOptions): WatchHub {
       return;
     }
 
+    if (stopped || conn.closed) return;
     if (!live) {
       closeConn(conn, CLOSE_SESSION_ENDED, "session ended");
       return;
@@ -804,7 +899,7 @@ export function openWatch(options: WatchOptions): WatchHub {
     watchCount++;
   }
 
-  function handleMessage(ws: ServerWebSocket<ConnData>, raw: string | Buffer): void {
+  async function handleMessage(ws: ServerWebSocket<ConnData>, raw: string | Buffer): Promise<void> {
     const conn = ws.data;
     if (conn.closed) return;
 
@@ -850,7 +945,7 @@ export function openWatch(options: WatchOptions): WatchHub {
         }
         return;
       }
-      handleWatch(conn, parsed.watch, parsed.after);
+      await handleWatch(conn, parsed.watch, parsed.after);
       return;
     }
 
@@ -869,7 +964,7 @@ export function openWatch(options: WatchOptions): WatchHub {
       closeConn(conn, CLOSE_BAD_MESSAGE, "watch required");
       return;
     }
-    handleWatch(conn, parsed.watch, parsed.after);
+    await handleWatch(conn, parsed.watch, parsed.after);
   }
 
   const websocket: WebSocketHandler<unknown> = {
@@ -885,11 +980,9 @@ export function openWatch(options: WatchOptions): WatchHub {
       }
       allConns.add(conn);
       if (authFolderIds === null) {
-        try {
-          kernel.reading(() => refreshAuthFolderIds());
-        } catch {
+        void kernel.reading(tx => refreshAuthFolderIds(tx)).catch(() => {
           // Will initialize on next tick/watch.
-        }
+        });
       }
       ensureLookTimer();
       if (!conn.authed) {
@@ -900,12 +993,18 @@ export function openWatch(options: WatchOptions): WatchHub {
       }
     },
     message(ws, raw) {
-      handleMessage(ws as ServerWebSocket<ConnData>, raw);
+      const conn = ws.data as ConnData;
+      conn.msgQueue = conn.msgQueue
+        .then(() => handleMessage(ws as ServerWebSocket<ConnData>, raw))
+        .catch(error => {
+          handleStoreError(error);
+          if (!conn.closed) closeConn(conn, CLOSE_NORMAL);
+        });
     },
     drain(ws) {
       const conn = ws.data as ConnData;
       conn.stalledSince = null;
-      if (!conn.closed && isDirty(conn.pending)) flushConn(conn);
+      if (!conn.closed && isDirty(conn.pending)) void flushConn(conn);
     },
     error(err, ws) {
       const conn = ws.data as ConnData;
@@ -920,13 +1019,13 @@ export function openWatch(options: WatchOptions): WatchHub {
   };
 
   /** LV1, LV2, LV10: validates and upgrades `GET /api/v1/watch` in the exact LV1 check order. */
-  function upgrade(req: Request, server: Server<unknown> | undefined): Response | undefined {
+  async function upgrade(req: Request, server: Server<unknown> | undefined): Promise<Response | undefined> {
     // Step 4: Origin: null is refused before authentication even for an app's token (SH14, LV1).
     const reqOrigin = req.headers.get("origin");
     if (reqOrigin === "null") throw new AtomError("request.forged");
 
     // Steps 5 & 6: plain HTTP check (A43) and read-only session/token lookup (W10, LV2, no `used` write).
-    const asker = options.askerOf(req);
+    const asker = await options.askerOf(req);
 
     // Step 7: Origin checks (LV2).
     const own = options.origin();
@@ -961,8 +1060,8 @@ export function openWatch(options: WatchOptions): WatchHub {
 
     // Step 10: Connection caps (counting pre-guard sockets) & per-user upgrade rate limit (LV10).
     const t = now();
-    const uUpgrades = pruneWindow(upgradeTimesByUser.get(asker.user) ?? [], t);
-    const userConns = countByUser.get(asker.user) ?? 0;
+    let uUpgrades = pruneWindow(upgradeTimesByUser.get(asker.user) ?? [], t);
+    let userConns = countByUser.get(asker.user) ?? 0;
     if (totalCount >= maxTotal || userConns >= maxPerUser || uUpgrades.length >= MAX_UPGRADES_PER_USER) {
       throw new AtomError("watch.too_many", String(RETRY_AFTER_SECONDS));
     }
@@ -973,7 +1072,14 @@ export function openWatch(options: WatchOptions): WatchHub {
       options.syntheticSessions === true &&
       asker.how === "session" &&
       asker.session !== undefined &&
-      !kernel.reading(() => sessionStandsByDigest(kernel, asker.session!, t));
+      !(await kernel.reading(tx => sessionStandsByDigest(tx, asker.session!, t)));
+
+    // Re-check caps after any await so concurrent upgrades cannot race past caps.
+    uUpgrades = pruneWindow(upgradeTimesByUser.get(asker.user) ?? [], now());
+    userConns = countByUser.get(asker.user) ?? 0;
+    if (totalCount >= maxTotal || userConns >= maxPerUser || uUpgrades.length >= MAX_UPGRADES_PER_USER) {
+      throw new AtomError("watch.too_many", String(RETRY_AFTER_SECONDS));
+    }
 
     const data: ConnData = {
       user: asker.user,
@@ -998,15 +1104,18 @@ export function openWatch(options: WatchOptions): WatchHub {
       pending: emptyDirty(),
       pendingCursorNumber: 0,
       flushTimer: null,
+      flushing: false,
       activityPending: false,
       activityFromStore: false,
       activityFromPool: false,
       activityCursorNumber: 0,
       activityTimer: null,
+      flushingActivity: false,
       lastActivitySent: 0,
       stalledSince: null,
       reserved: true,
       closed: false,
+      msgQueue: Promise.resolve(),
       ws: null,
     };
 
@@ -1023,7 +1132,7 @@ export function openWatch(options: WatchOptions): WatchHub {
     return undefined;
   }
 
-  function stop(): void {
+  async function stop(): Promise<void> {
     stopped = true;
     unsubscribeCommit();
     unsubscribePool?.();
@@ -1035,7 +1144,11 @@ export function openWatch(options: WatchOptions): WatchHub {
       clearTimeout(nudgeTimer);
       nudgeTimer = null;
     }
-    for (const conn of [...allConns]) closeConn(conn, CLOSE_GOING_AWAY, "going away");
+    const conns = [...allConns];
+    for (const conn of conns) closeConn(conn, CLOSE_GOING_AWAY, "going away");
+    await Promise.allSettled(
+      [ticking, reaping, ...inFlightFlushes, ...conns.map(c => c.msgQueue)].filter((p): p is Promise<void> => p !== null),
+    );
   }
 
   return {

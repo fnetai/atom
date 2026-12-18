@@ -1,6 +1,6 @@
 // The requests of signing in (the-api.md): each path, and the function that answers it.
 
-import type { Asker } from "../asker";
+import type { AskerOf } from "../atoms";
 import type { Routes } from "../serve";
 import { allowApproval, createApproval, denyApproval, inspectApproval, pollApproval } from "./approvals";
 import type { Gate } from "./gate";
@@ -14,7 +14,7 @@ import { checkWelcome, createWelcome, takeWelcome, welcomePasskeyOptions } from 
 import { askerOf, whoAsks } from "./who";
 
 /** `asking` is who asks `/api/v1/me`: Atom's own way, or the one the tests choose. */
-export function signInRoutes(gate: Gate, asking: (req: Request) => Asker = req => askerOf(gate, req)): Routes {
+export function signInRoutes(gate: Gate, asking: AskerOf = req => askerOf(gate, req)): Routes {
   return {
     "/api/v1/sign-in/password": { POST: signInWithPassword(gate) },
     "/api/v1/sign-in/step": { POST: signInWithStep(gate) },

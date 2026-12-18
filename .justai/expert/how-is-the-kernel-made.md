@@ -7,11 +7,14 @@ tags:
   - performance
 
 summary: |
-  The kernel of Atom is one class, Kernel, over a SQLite store inside the process
-  (bun:sqlite). Its operations are synchronous. One that writes is one transaction, and
-  whatever is asked is read from one state of the store, so nothing comes between what it
-  checks and what it does. A path is the ids joined by a slash, a subtree is a range of paths,
-  a permission is answered in a few index searches written in code, and a page mark is sealed.
+  The kernel of Atom is an asynchronous contract (`KernelReader`, `ReadTx`, `KernelWriter`,
+  `WriteTx`, `Kernel`) currently implemented over a SQLite store inside the process
+  (`bun:sqlite`, CL1). Internal SQLite statement helpers stay synchronous while `reading` and
+  `transaction`/`tryTransaction` manage explicit SQLite transactions and savepoints under an
+  in-process mutex and per-file write lock so nothing comes between what it checks and what it
+  does, also when another Atom has the same store open (ST1). A path is the ids joined by a
+  slash, a subtree is a range of paths, a permission is answered in a few index searches
+  written in code, and a page mark is sealed.
 
 queries:
   # Questions
@@ -22,7 +25,7 @@ queries:
   - "Which tables does Atom have?"
   - "How does the kernel write the record of changes?"
   - "What does a write cost with the record of changes?"
-  - "Why are the operations of the kernel synchronous?"
+  - "Why are the operations of the kernel asynchronous?"
   - "How does Atom find everything below an atom?"
   - "How does Atom move a subtree?"
   - "How is a permission checked in the kernel?"
@@ -91,21 +94,27 @@ queries:
 ```ts
 import { Kernel } from "./src/kernel/kernel";
 
-const atom = Kernel.open("atom.sqlite");          // or Kernel.open() for a store in memory
-const folder = atom.create({ parent_id: null, doc: { name: "notes", type: "atom.folder" } });
-atom.create({ parent_id: folder.id, doc: { name: "first", type: "atom", text: "..." } });
-atom.children(folder.id).atoms;                   // a page: { atoms, next }
-atom.close();
+const atom = await Kernel.open("atom.sqlite");    // or await Kernel.open() for a store in memory
+const folder = await atom.create({ parent_id: null, doc: { name: "notes", type: "atom.folder" } });
+await atom.create({ parent_id: folder.id, doc: { name: "first", type: "atom", text: "..." } });
+(await atom.children(folder.id)).atoms;           // a page: { atoms, next }
+await atom.close();
 ```
 
-`Kernel.open(file, { durability, wait })` takes two choices: how a write is put on the disk
+`await Kernel.open(file, { durability, wait })` takes two choices: how a write is put on the disk
 (below), and how long an operation waits, in milliseconds, for another Atom that is writing
 to the same store (5,000 unless said; `Infinity` for as long as it takes).
 
-## Synchronous, and whole
+## Asynchronous, and whole
 
-The store is in the process, so nothing is waited for. Every operation of `Kernel` returns
-its result, not a promise.
+Every operation of `Kernel` returns a `Promise` matching `Model` (`contract/model.ts`), shared
+between SQLite (`bun:sqlite`) and the upcoming PostgreSQL store (`CL1` in
+`contract/the-cloud.md`). On SQLite, internal statement helpers stay synchronous with an
+uncontended fast path (zero extra mutex promises or `AsyncLocalStorage` scopes for single
+operations), while explicit `BEGIN DEFERRED`/`BEGIN IMMEDIATE`/`SAVEPOINT`/`RELEASE`/`ROLLBACK`
+statements run under a per-connection async mutex and a per-canonical-file in-process write
+lock (preventing same-process multi-`Kernel` deadlocks inside SQLite's synchronous C
+`busy_timeout`).
 
 - **An operation that writes is one transaction.** Nothing comes between what it checks (is
   the name free, is the parent there, is this a cycle, is it too deep) and what it writes.
@@ -118,17 +127,25 @@ its result, not a promise.
   not know.
 
 That is how the kernel keeps its rules by code alone, also with several Atoms on one file
-(ST1). `kernel.reading(() => { ... })` answers several reads from one state of the store, without
-holding another Atom from writing: the server reads what a request asks and whether the
-user may, in one. It is for reads only: a write inside it is refused with `input.invalid`
-(ST18). `kernel.transaction(() => { ... })` runs several operations as one; one inside
-another is whole in itself, so when it fails and the outer one goes on, nothing of it stays.
-Given a user (`kernel.transaction(work, by)`), the operations in it that say no user are by
-that one, and none in it can say that it is by nobody, in the atom and in the record of changes (C3 in
-`contract/the-record-of-changes.md`): that is how the server writes all that a request
-asked for in the name of the one who asks.
-`kernel.close()` lets go of the store: whatever is asked of that kernel afterwards fails
-with `store.closed`, and closing inside `kernel.transaction` is refused (ST13).
+(ST1). `await kernel.reading(async tx => { ... })` answers several reads from one state of
+the store through a `ReadTx` handle, without holding another Atom from writing: the server
+reads what a request asks and whether the user may, in one. It is for reads only: a write
+inside it is refused with `input.invalid` (ST18). `await kernel.transaction(async tx => { ... })`
+runs several operations as one through a `WriteTx` handle; one inside another is whole in
+itself (with O(1) savepoint undo logs for deferred FTS5 updates and commit notifications), so
+when it fails and the outer one goes on, nothing of it stays. `tryTransaction` fails
+immediately with `store.busy` when contended (VT7). Callers inside `reading`/`transaction`
+must use `tx` (which omits `close()` and refuses stale use after the reading or transaction
+ends), never the outer
+`kernel` handle. Given a user (`kernel.transaction(work, by)`), the operations in it that say
+no user are by that one, and none in it can say that it is by nobody, in the atom and in the
+record of changes (C3 in `contract/the-record-of-changes.md`): that is how the server writes
+all that a request asked for in the name of the one who asks.
+`await kernel.close()` lets go of the store: whatever is asked of that kernel afterwards fails
+with `store.closed`, and calling `close()` while any `reading` or `transaction` is active is
+refused with `input.invalid` (`ST13`, `CL1`). `R13` (`fits()` in `src/kernel/rules.ts`) also
+forbids raw NUL (`\u0000`) in `name`,
+`type`, and `urn` (while `doc` and `config` JSON still hold JSON-escaped `\u0000`, CL2).
 
 Every failure leaves the kernel with a name (`contract/failures.md`). The rules the kernel
 checks throw their names themselves; what the store refuses (SQLite's own errors) is given
@@ -136,8 +153,7 @@ a name in `src/kernel/failures.ts`, and what the system refuses about a file whi
 is opened is `store.failed`. What the work given to `kernel.transaction` throws itself is
 the caller's: it undoes the transaction and leaves as it came, whatever it is.
 
-`asModel(kernel)` gives the same kernel the promise shape of `Model`, which the contract is
-written against and which a store that is not in the process will need.
+`asModel(kernel)` gives the same kernel the exact `Model` surface the contract is written against.
 
 ## The tables
 
@@ -341,10 +357,11 @@ lost. The copy that an upgrade makes is synced before it gets its name.
 
 ## Why bun:sqlite
 
-It is synchronous, which is what lets one operation be one uninterrupted transaction, and
-an answer comes back without the way through a promise that `Bun.SQL` takes for each
-statement. `Bun.SQL` is where a store shared by several kernels over a network (PostgreSQL)
-will come from, behind the same contract (ST9).
+Its statement calls are synchronous, which lets the SQLite kernel keep its internal multi-step
+operations (`can`, `childrenAs`, `subtree`, `move`, `remove`) uninterrupted inside explicit
+transactions with zero per-statement promise overhead, even behind the async `Kernel` contract
+(`CL1`). `Bun.SQL` is where a store shared by several kernels over a network (PostgreSQL) will
+come from, behind the same async contract (`ST9`, `CL1`–`CL5`).
 
 On macOS Bun uses Apple's SQLite, elsewhere its own. The kernel needs SQLite 3.43 or newer:
 `strict` tables (3.37), the JSON function `json_each` built in (3.38), `VACUUM INTO` (3.27),
@@ -404,6 +421,15 @@ hundred thousand, the taking away of an older one. Creating an atom as a transac
 own took 182 µs in the mean (durability normal; 143 µs in the table above, without the
 record, on a quiet machine). The store is 420 MB, 28 MB more than it was without the
 record; what the hundred thousand changes it keeps take of that was not measured.
+
+With the async kernel refactor on format 9 (2026-12-18, `CL1`, same machine, Bun 1.4.5,
+darwin arm64, 1,010,101 atoms with all format 8/9 search tables, measured before and after
+`bun bench/targets.ts 100 normal` and `bun bench/targets.ts 100 full`), every target holds
+with negligible async overhead (and bulk creation sped up in both modes via O(1) savepoint
+undo logs — `100 normal` 169.3 s → 168.7 s, `100 full` 175.7 s → 157.6 s):
+
+- `100 normal`: `get` 8.3 µs mean / 15.5 µs p99 (before: 6.9 / 13.1 µs); `can` 56.1 µs mean / 96.2 µs p99 (before: 46.1 / 58.3 µs); `childrenAs` 514.4 µs mean / 0.91 ms p99 (before: 394.1 µs / 0.65 ms); `create` 1.34 ms mean / 15.6 ms p99 (before: 0.98 / 11.5 ms); `move` ~10,174 atoms 59.0 ms (before: 40.2 ms); `remove` ~10,186 atoms 1,503 ms (before: 1,144 ms); 1,010,101 atoms created in 168.7 s (before: 169.3 s); store 796 MB, RSS 102 MB.
+- `100 full`: `get` 7.6 µs mean / 14.2 µs p99 (before: 8.0 / 14.5 µs); `can` 51.7 µs mean / 69.7 µs p99 (before: 50.9 / 68.4 µs); `childrenAs` 450.5 µs mean / 0.81 ms p99 (before: 424.4 µs / 0.68 ms); `create` 1.70 ms mean / 12.6 ms p99 (before: 1.43 / 10.7 ms); `move` ~10,192 atoms 40.2 ms (before: 43.1 ms); `remove` ~10,201 atoms 1,178 ms (before: 1,141 ms); 1,010,101 atoms created in 157.6 s (before: 175.7 s); store 795 MB, RSS 99 MB.
 
 What the registry asks of the kernel is not in that command. It was measured once each, when
 it was made (2026-12-12, the same machine): the names of ten thousand children whose docs

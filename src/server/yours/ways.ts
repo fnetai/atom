@@ -2,7 +2,7 @@
 // passkeys (A18 to A20) and providers (A24) added with proof; an app, a passkey or a provider removed with proof.
 
 import { type Atom, AtomError, type Id } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelReader, KernelWriter } from "../../kernel/kernel";
 import { writingAs } from "../asker";
 import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
 import { ALGORITHMS, madePasskey, relyingPartyOf } from "../passkeys";
@@ -22,11 +22,10 @@ import { countTry, proven } from "./proof";
 import { withSession } from "./shared";
 
 /** A30, A35: a user's ways, as that they are there. */
-export function waysOf(kernel: Kernel, user: Id) {
-  const folder = folderOf(kernel, "sign-in", user, false);
+export async function waysOf(kernel: KernelReader, user: Id) {
+  const folder = await folderOf(kernel, "sign-in", user, false);
   if (folder === null) return [];
-  return kernel
-    .children(folder.id, { limit: 1000 })
+  return (await kernel.children(folder.id, { limit: 1000 }))
     // The user's apps (the-shell-and-its-apps.md, SH15) lie beside the ways, and are none.
     .atoms.filter(way => way.doc.pending !== true && !(way.name === "apps" && way.type === "atom.folder"))
     .map(way => {
@@ -43,45 +42,45 @@ export function waysOf(kernel: Kernel, user: Id) {
 }
 
 /** A21, A18, A24: a way of a user that removing a way removes, by its id: its app, one of its passkeys or providers; else not there, or not removed this way. */
-export function appOf(kernel: Kernel, user: Id, id: Id): Atom {
-  const folder = folderOf(kernel, "sign-in", user, false);
-  const way = kernel.get(id);
+export async function appOf(kernel: KernelReader, user: Id, id: Id): Promise<Atom> {
+  const folder = await folderOf(kernel, "sign-in", user, false);
+  const way = await kernel.get(id);
   if (folder === null || way === null || way.parent_id !== folder.id || way.doc.pending === true) throw new AtomError("atom.not_found");
   if (way.type !== TOTP && way.type !== PASSKEY && way.type !== LINK) throw new AtomError("input.invalid", "only an app, a passkey or a provider is removed this way: a password is set again, and recovery codes are asked for anew");
   return way;
 }
 
 /** Whether the way was there: an app goes with its recovery codes (A21), a passkey (A18) or a provider (A24) alone. */
-export function removeWay(kernel: Kernel, user: Id, id: Id): boolean {
-  const way = kernel.get(id);
+export async function removeWay(kernel: KernelWriter, user: Id, id: Id): Promise<boolean> {
+  const way = await kernel.get(id);
   if (way === null) return false;
   if (way.type === PASSKEY || way.type === LINK) {
-    appOf(kernel, user, id);
-    kernel.remove(id);
+    await appOf(kernel, user, id);
+    await kernel.remove(id);
     return true;
   }
   return removeSecondStep(kernel, user);
 }
 
 /** A30, A35: one's ways, as that they are there. */
-export const listWays = (gate: Gate): Handler => req => {
+export const listWays = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
-  const asker = withSession(gate, req, false);
-  return kernel.reading(() => answer({ ways: waysOf(kernel, asker.user) }));
+  const asker = await withSession(gate, req, false);
+  return kernel.reading(async tx => answer({ ways: await waysOf(tx, asker.user) }));
 };
 
 /** A21, A27, A44: an authenticator app, added with proof, to be confirmed by a code of it. */
 export const addApp = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
-  const asker = withSession(gate, req, true);
+  const asker = await withSession(gate, req, true);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
   // A44: the second step that is off is not added; one a user has is still asked.
-  const ways = kernel.reading(() => kernel.byUrn("settings/sign-in")?.doc.ways) as { totp?: unknown } | undefined;
+  const ways = (await kernel.reading(async tx => (await tx.byUrn("settings/sign-in"))?.doc.ways)) as { totp?: unknown } | undefined;
   if (ways?.totp !== true) throw new AtomError("sign_in.way_off");
   await proven(gate, req, asker.user, body);
   const secret = newTotpSecret();
-  writingAs(kernel, asker, () => keepPendingApp(kernel, gate.key, asker.user, secret));
-  const name = kernel.reading(() => kernel.get(asker.user)!.name);
+  await writingAs(kernel, asker, tx => keepPendingApp(tx, gate.key, asker.user, secret));
+  const name = await kernel.reading(async tx => (await tx.get(asker.user))!.name);
   const issuer = `Atom ${new URL(gate.origin).host}`;
   const uri = `otpauth://totp/${encodeURIComponent(`${issuer}:${name}`)}?secret=${base32(secret)}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
   return answer({ secret: base32(secret), uri }, 201);
@@ -90,19 +89,19 @@ export const addApp = (gate: Gate): Handler => async req => {
 /** A21, A22: the app being added confirmed by a code of it; ten recovery codes, shown once. */
 export const confirmOwnApp = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
-  const asker = withSession(gate, req, true);
+  const asker = await withSession(gate, req, true);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
   const code = typeof body.code === "string" ? body.code.trim() : "";
   // A44: nor confirmed once the second step is off.
-  const ways = kernel.reading(() => kernel.byUrn("settings/sign-in")?.doc.ways) as { totp?: unknown } | undefined;
+  const ways = (await kernel.reading(async tx => (await tx.byUrn("settings/sign-in"))?.doc.ways)) as { totp?: unknown } | undefined;
   if (ways?.totp !== true) throw new AtomError("sign_in.way_off");
-  const counted = countTry(gate, req, asker.user);
-  const codes = writingAs(kernel, asker, () => {
-    const secret = pendingApp(kernel, gate.key, asker.user);
+  const counted = await countTry(gate, req, asker.user);
+  const codes = await writingAs(kernel, asker, async tx => {
+    const secret = await pendingApp(tx, gate.key, asker.user);
     if (secret === null) throw new AtomError("atom.not_found");
     const step = totpStep(secret, code, 0);
     if (step === null) throw new AtomError("sign_in.refused");
-    return confirmApp(kernel, gate.key, asker.user, secret, step);
+    return confirmApp(tx, gate.key, asker.user, secret, step);
   });
   counted();
   return answer({ recovery: codes });
@@ -111,21 +110,21 @@ export const confirmOwnApp = (gate: Gate): Handler => async req => {
 /** A22, A27: ten new recovery codes, with proof, in place of the old. */
 export const renewRecovery = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
-  const asker = withSession(gate, req, true);
+  const asker = await withSession(gate, req, true);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
-  if (kernel.reading(() => secondStepOf(kernel, asker.user)) === null) throw new AtomError("atom.not_found");
+  if ((await kernel.reading(tx => secondStepOf(tx, asker.user))) === null) throw new AtomError("atom.not_found");
   await proven(gate, req, asker.user, body);
-  return answer({ recovery: writingAs(kernel, asker, () => newRecovery(kernel, asker.user)) });
+  return answer({ recovery: await writingAs(kernel, asker, tx => newRecovery(tx, asker.user)) });
 };
 
 /** A21, A18, A27, OW9, OW14: one's app, passkey, provider, or password (when another way stays) removed with proof — or within 60 s of a recovery take for ways in `stays`. */
 export const removeOwnWay = (gate: Gate): Handler => async (req, { id }) => {
   const { kernel } = gate;
-  const asker = withSession(gate, req, true);
+  const asker = await withSession(gate, req, true);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
-  const ownRemovable = (): Atom => {
-    const folder = folderOf(kernel, "sign-in", asker.user, false);
-    const way = kernel.get(id!);
+  const ownRemovable = async (tx: KernelReader): Promise<Atom> => {
+    const folder = await folderOf(tx, "sign-in", asker.user, false);
+    const way = await tx.get(id!);
     if (folder === null || way === null || way.parent_id !== folder.id || way.doc.pending === true) throw new AtomError("atom.not_found");
     if (way.type !== TOTP && way.type !== PASSKEY && way.type !== LINK && way.type !== PASSWORD) {
       throw new AtomError("input.invalid", "only a password, an app, a passkey or a provider is removed this way");
@@ -133,23 +132,23 @@ export const removeOwnWay = (gate: Gate): Handler => async (req, { id }) => {
     return way;
   };
   // A38, A44: not the last way of one's own that signs in alone: asked before the proof, so that a refused removal takes no code, and again as it removes.
-  const keeps = () => keepsAWay(gate, asker.user, waysOn(kernel), { way: id! });
-  kernel.reading(() => {
-    ownRemovable();
-    keeps();
+  const keeps = async (tx: KernelReader) => keepsAWay(gate, asker.user, await waysOn(tx), { way: id! }, false, tx);
+  await kernel.reading(async tx => {
+    await ownRemovable(tx);
+    await keeps(tx);
   });
   // OW9: 60-second no-proof exemption strictly for ways in `stays` of THIS recovery session.
   const rec = body.recovery === true && asker.session !== undefined ? gate.recoverySessions.get(asker.session) : undefined;
   const exempt = rec !== undefined && rec.user === asker.user && Date.now() <= rec.until && rec.staysWays.has(id!);
   if (!exempt) await proven(gate, req, asker.user, body);
-  const removed = writingAs(kernel, asker, () => {
-    const way = ownRemovable();
-    keeps();
+  const removed = await writingAs(kernel, asker, async tx => {
+    const way = await ownRemovable(tx);
+    await keeps(tx);
     if (way.type === PASSWORD) {
-      kernel.remove(way.id);
+      await tx.remove(way.id);
       return true;
     }
-    return removeWay(kernel, asker.user, id!);
+    return removeWay(tx, asker.user, id!);
   });
   if (exempt && removed) rec!.staysWays.delete(id!);
   return answer({ removed });
@@ -158,12 +157,12 @@ export const removeOwnWay = (gate: Gate): Handler => async (req, { id }) => {
 /** A18 to A20, A27, OW12: the options of a passkey to add, with proof, for a challenge bound to the user and the session. */
 export const passkeyOptions = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
-  const asker = withSession(gate, req, true);
+  const asker = await withSession(gate, req, true);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
-  passkeysOn(gate, req);
+  await passkeysOn(gate, req);
   await proven(gate, req, asker.user, body);
   const challenge = newChallenge(gate, { purpose: "add", until: 0, user: asker.user, session: asker.session });
-  const { name, existing } = kernel.reading(() => ({ name: kernel.get(asker.user)!.name, existing: passkeyIdsOf(kernel, asker.user) }));
+  const { name, existing } = await kernel.reading(async tx => ({ name: (await tx.get(asker.user))!.name, existing: await passkeyIdsOf(tx, asker.user) }));
   return answer({
     challenge,
     rp: { id: relyingPartyOf(gate.origin), name: "avioos" },
@@ -180,9 +179,9 @@ export const passkeyOptions = (gate: Gate): Handler => async req => {
 /** A18, A19: the device's answer to that challenge: a passkey kept. */
 export const addPasskey = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
-  const asker = withSession(gate, req, true);
+  const asker = await withSession(gate, req, true);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
-  passkeysOn(gate, req);
+  await passkeysOn(gate, req);
   const label = body.name === undefined ? "a passkey" : body.name;
   if (typeof label !== "string" || label.trim() === "" || [...label].length > 100) throw new AtomError("input.invalid", "name: 1 to 100 characters");
   const response = (body.response ?? {}) as Record<string, unknown>;
@@ -190,7 +189,7 @@ export const addPasskey = (gate: Gate): Handler => async req => {
   const entry = takeChallenge(gate, clientDataJSON);
   if (entry.purpose !== "add" || entry.user !== asker.user || entry.session !== asker.session) throw new AtomError("sign_in.refused");
   const made = await madePasskey({ clientDataJSON, attestationObject: bytesOf(response.attestationObject) }, gate.origin);
-  const kept = writingAs(kernel, asker, () => keepPasskey(kernel, asker.user, { ...made, label }));
+  const kept = await writingAs(kernel, asker, tx => keepPasskey(tx, asker.user, { ...made, label }));
   return answer({ id: kept.id, kind: "passkey", name: label }, 201);
 };
 
@@ -202,10 +201,10 @@ export const addPasskey = (gate: Gate): Handler => async req => {
  */
 export const linkProvider = (gate: Gate): Handler => async (req, { id }) => {
   const { kernel } = gate;
-  const asker = withSession(gate, req, true);
+  const asker = await withSession(gate, req, true);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
-  providersOn(gate, req);
-  const provider = kernel.reading(() => providerOf(kernel, id!));
+  await providersOn(gate, req);
+  const provider = await kernel.reading(tx => providerOf(tx, id!));
   if (provider === null) throw new AtomError("atom.not_found");
   await proven(gate, req, asker.user, body);
   const { location, cookie } = await leave(gate, req, provider, { link: { user: asker.user, session: asker.session! } });

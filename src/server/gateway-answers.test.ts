@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { connect } from "node:net";
 import type { Atom, Id, NewAtom } from "../../contract/model";
-import type { Kernel } from "../kernel/kernel";
+import type { Kernel, ReadTx } from "../kernel/kernel";
 import type { Asker, Scope } from "./asker";
 import { nameUnder } from "./gateway/names";
 import { goesTo } from "./gateway/redirect";
@@ -62,39 +62,42 @@ function raw(lines: string[], on: Started = atom): Promise<{ status: number; hea
   });
 }
 
-const tested = (kernel: () => Kernel) => (req: Request): Asker => {
-  const as = req.headers.get("x-test-as");
-  if (as === null) return { user: kernel().byUrn("user/guest")!.id, how: "guest" };
-  const token = req.headers.get("x-test-token");
-  if (token === null) return { user: as, how: "token" };
-  const said = JSON.parse(token) as Partial<Scope>;
-  return { user: as, how: "token", scope: { token: "a-token", permissions: said.permissions ?? [], atoms: said.atoms ?? null } };
-};
+const tested = (kernel: () => Kernel) =>
+  (async (req: Request): Promise<Asker> => {
+    const as = req.headers.get("x-test-as");
+    if (as === null) return { user: (await kernel().byUrn("user/guest"))!.id, how: "guest" };
+    const token = req.headers.get("x-test-token");
+    if (token === null) return { user: as, how: "token" };
+    const said = JSON.parse(token) as Partial<Scope>;
+    return { user: as, how: "token", scope: { token: "a-token", permissions: said.permissions ?? [], atoms: said.atoms ?? null } };
+  }) as unknown as (req: Request) => Asker;
 
-const made = (parent: Atom | Id, doc: Record<string, unknown>, as: Id = users.root!): Atom => kernel.create({ parent_id: typeof parent === "string" ? parent : parent.id, doc: doc as NewAtom["doc"] }, as);
+const made = (parent: Atom | Id, doc: Record<string, unknown>, as: Id = users.root!): Promise<Atom> => kernel.create({ parent_id: typeof parent === "string" ? parent : parent.id, doc: doc as NewAtom["doc"] }, as);
 const host = (name: string, serves?: unknown) => made(gateway, { name, type: "gateway.host", ...(serves === undefined ? {} : { serves }) });
 const address = (parent: Atom | Id, name: string, serves?: unknown) => made(parent, { name, type: "gateway.address", ...(serves === undefined ? {} : { serves }) });
 const to = (where: string, more: Record<string, unknown> = {}) => ({ redirect: { to: where, ...more } });
 
 /** A grant list of its own for an atom, with the administrators in it, and the grants given. */
-function listed(on: Atom | Id, ...grants: [Id, string, ("user" | "group")?][]): Atom {
+async function listed(on: Atom | Id, ...grants: [Id, string, ("user" | "group")?][]): Promise<Atom> {
   const id = typeof on === "string" ? on : on.id;
-  const lists = kernel.byUrn("rbac")!;
-  const list = kernel.child(lists.id, id) ?? kernel.create({ parent_id: lists.id, doc: { name: id, type: "atom.rbac" } });
-  if (kernel.child(list.id, kernel.byUrn("group/administrators")!.id) === null) kernel.create({ parent_id: list.id, doc: { name: kernel.byUrn("group/administrators")!.id, type: "atom.rbac.group", role_id: roles.owner! } });
-  for (const [to_, role, kind] of grants) kernel.create({ parent_id: list.id, doc: { name: to_, type: `atom.rbac.${kind ?? "user"}`, role_id: roles[role]! } });
+  const lists = (await kernel.byUrn("rbac"))!;
+  const list = (await kernel.child(lists.id, id)) ?? (await kernel.create({ parent_id: lists.id, doc: { name: id, type: "atom.rbac" } }));
+  const admins = (await kernel.byUrn("group/administrators"))!.id;
+  if ((await kernel.child(list.id, admins)) === null) await kernel.create({ parent_id: list.id, doc: { name: admins, type: "atom.rbac.group", role_id: roles.owner! } });
+  for (const [to_, role, kind] of grants) await kernel.create({ parent_id: list.id, doc: { name: to_, type: `atom.rbac.${kind ?? "user"}`, role_id: roles[role]! } });
   return list;
 }
 
 beforeAll(async () => {
   atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested(() => kernel), askedOnHost: tested(() => kernel) });
   kernel = atom.kernel;
-  gateway = kernel.byUrn("gateway")!;
-  users.root = kernel.byUrn("user/root")!.id;
-  users.guest = kernel.byUrn("user/guest")!.id;
-  for (const name of ["alice", "bob"]) users[name] = (await ask(null, A, { method: "POST", as: "root", body: { parent_id: kernel.byUrn("users")!.id, doc: { name: `${name}@atom.test`, type: "atom.user" } } })).body.id;
-  roles.owner = kernel.byUrn("role/owner")!.id;
-  roles.visitor = kernel.byUrn("role/visitor")!.id;
+  gateway = (await kernel.byUrn("gateway"))!;
+  users.root = (await kernel.byUrn("user/root"))!.id;
+  users.guest = (await kernel.byUrn("user/guest"))!.id;
+  const usersFolder = (await kernel.byUrn("users"))!.id;
+  for (const name of ["alice", "bob"]) users[name] = (await ask(null, A, { method: "POST", as: "root", body: { parent_id: usersFolder, doc: { name: `${name}@atom.test`, type: "atom.user" } } })).body.id;
+  roles.owner = (await kernel.byUrn("role/owner"))!.id;
+  roles.visitor = (await kernel.byUrn("role/visitor"))!.id;
 });
 
 afterAll(async () => {
@@ -103,7 +106,7 @@ afterAll(async () => {
 
 describe("server: the gateway answers", () => {
   test("GW3 a request is the gateway's by its Host, and then nothing of the API is there", async () => {
-    host("gw3.localhost", to("/elsewhere"));
+    await host("gw3.localhost", to("/elsewhere"));
     // Under Atom's own name the API answers, and no address is served.
     expect((await ask(null, "/health")).body).toEqual({ up: true, store: true });
     // SH1: and a path that is not the API's is the shell's page; no address is served there either.
@@ -142,7 +145,7 @@ describe("server: the gateway answers", () => {
     const other = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_ORIGINS: "https://app.example.com" }), log);
     try {
       const k = other.kernel;
-      k.create({ parent_id: k.byUrn("gateway")!.id, doc: { name: "w13.localhost", type: "gateway.host", serves: to("/served") } }, k.byUrn("user/root")!.id);
+      await k.create({ parent_id: (await k.byUrn("gateway"))!.id, doc: { name: "w13.localhost", type: "gateway.host", serves: to("/served") } }, (await k.byUrn("user/root"))!.id);
       const origin = { origin: "https://app.example.com" };
       // The API tells a named origin that it may read, and that its answers differ by `Origin`.
       const api = await ask(null, "/health", { on: other, headers: origin });
@@ -169,9 +172,10 @@ describe("server: the gateway answers", () => {
     const other = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_HOSTS: "atom.example.com:8443", AVIOOS_ORIGINS: "https://app.example.com", AVIOOS_GATEWAY_HOSTS: "*.example.com" }), log);
     try {
       const k = other.kernel;
-      const root = k.byUrn("user/root")!.id;
+      const root = (await k.byUrn("user/root"))!.id;
+      const gw = (await k.byUrn("gateway"))!.id;
       // Written past the requests about atoms, as a snapshot could: hosts named as Atom itself and as an origin that reads its answers.
-      for (const name of ["atom.example.com", "app.example.com", "shop.example.com", "hello.localhost"]) k.create({ parent_id: k.byUrn("gateway")!.id, doc: { name, type: "gateway.host", serves: to("/served") } }, root);
+      for (const name of ["atom.example.com", "app.example.com", "shop.example.com", "hello.localhost"]) await k.create({ parent_id: gw, doc: { name, type: "gateway.host", serves: to("/served") } }, root);
       const under = async (header: string) => (await raw(["GET /health HTTP/1.1", `Host: ${header}`], other)).status;
       // Under its own name, as the settings say it, Atom is the API.
       expect(await under("atom.example.com:8443")).toBe(200);
@@ -190,35 +194,35 @@ describe("server: the gateway answers", () => {
     const real = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log);
     try {
       const k = real.kernel;
-      const root = k.byUrn("user/root")!.id;
-      const under = k.byUrn("gateway")!.id;
-      const open = k.create({ parent_id: under, doc: { name: "open.localhost", type: "gateway.host", serves: to("/open") } }, root);
-      const closed = k.create({ parent_id: under, doc: { name: "closed.localhost", type: "gateway.host", serves: to("/closed") } }, root);
-      const lists = k.byUrn("rbac")!;
-      const list = k.create({ parent_id: lists.id, doc: { name: closed.id, type: "atom.rbac" } });
-      k.create({ parent_id: list.id, doc: { name: k.byUrn("group/administrators")!.id, type: "atom.rbac.group", role_id: k.byUrn("role/owner")!.id } });
+      const root = (await k.byUrn("user/root"))!.id;
+      const under = (await k.byUrn("gateway"))!.id;
+      const open = await k.create({ parent_id: under, doc: { name: "open.localhost", type: "gateway.host", serves: to("/open") } }, root);
+      const closed = await k.create({ parent_id: under, doc: { name: "closed.localhost", type: "gateway.host", serves: to("/closed") } }, root);
+      const lists = (await k.byUrn("rbac"))!;
+      const list = await k.create({ parent_id: lists.id, doc: { name: closed.id, type: "atom.rbac" } });
+      await k.create({ parent_id: list.id, doc: { name: (await k.byUrn("group/administrators"))!.id, type: "atom.rbac.group", role_id: (await k.byUrn("role/owner"))!.id } });
       const on = (name: string, headers: Record<string, string> = {}) => ask(name, "/", { on: real, headers });
-      const bearer = (permissions: string[], atoms: Id[] | null = null) => ({ authorization: `Bearer ${makeToken(k, root, { label: "t", permissions, atoms, days: 1 }).token}` });
+      const bearer = async (permissions: string[], atoms: Id[] | null = null) => ({ authorization: `Bearer ${(await makeToken(k, root, { label: "t", permissions, atoms, days: 1 })).token}` });
 
       // The guest opens what is public, and not what has a list of its own that does not say so.
       expect((await on("open.localhost")).status).toBe(302);
       expect(await on("closed.localhost")).toMatchObject({ status: 404, body: UNKNOWN });
       // A session's cookie is not read: under a host its user is the guest, and no cookie is set or cleared.
-      const session = makeSession(k, root, "password").token;
+      const session = (await makeSession(k, root, "password")).token;
       const cookie = { cookie: `${real.gate.cookie}=${session}` };
       expect((await ask(null, "/api/v1/me", { on: real, headers: cookie })).body).toMatchObject({ guest: false });
       expect(await on("closed.localhost", cookie)).toMatchObject({ status: 404, body: UNKNOWN });
       expect((await on("closed.localhost", { cookie: `${real.gate.cookie}=nothing-atom-knows` })).status).toBe(404);
       expect((await on("open.localhost", cookie)).headers.get("set-cookie")).toBeNull();
       // A token opens with the permissions and on the atoms it names (A33).
-      expect((await on("closed.localhost", bearer(["address.open"]))).headers.get("location")).toBe("/closed");
-      expect((await on("closed.localhost", bearer(["address.open"], [closed.id]))).status).toBe(302);
-      expect((await on("closed.localhost", bearer(["address.open"], [under]))).status).toBe(302);
-      expect((await on("closed.localhost", bearer(["address.open"], [open.id]))).status).toBe(404);
+      expect((await on("closed.localhost", await bearer(["address.open"]))).headers.get("location")).toBe("/closed");
+      expect((await on("closed.localhost", await bearer(["address.open"], [closed.id]))).status).toBe(302);
+      expect((await on("closed.localhost", await bearer(["address.open"], [under]))).status).toBe(302);
+      expect((await on("closed.localhost", await bearer(["address.open"], [open.id]))).status).toBe(404);
       // One that does not name `address.open` opens nothing, a public address neither.
-      expect((await on("closed.localhost", bearer(["atom.get", "atom.edit"]))).status).toBe(404);
-      expect((await on("open.localhost", bearer(["atom.get"]))).status).toBe(404);
-      expect((await on("open.localhost", bearer(["address.open"]))).status).toBe(302);
+      expect((await on("closed.localhost", await bearer(["atom.get", "atom.edit"]))).status).toBe(404);
+      expect((await on("open.localhost", await bearer(["atom.get"]))).status).toBe(404);
+      expect((await on("open.localhost", await bearer(["address.open"]))).status).toBe(302);
       // A token that is unknown or ended is answered so, whatever is asked, and not as the guest (W10).
       expect(await on("open.localhost", { authorization: "Bearer atom_nothing" })).toMatchObject({ status: 401, body: { error: "token.unknown" } });
       expect(await on("nobody.localhost", { authorization: "Bearer atom_nothing" })).toMatchObject({ status: 401, body: { error: "token.unknown" } });
@@ -229,14 +233,14 @@ describe("server: the gateway answers", () => {
   });
 
   test("GW4, GW5 the deepest address that serves is asked, each part a name byte for byte", async () => {
-    const h = host("gw4.localhost", to("/at-host"));
-    const guide = address(h, "guide", to("/at-guide"));
-    const start_ = address(guide, "start");
-    address(start_, "now", to("/at-now"));
-    address(h, "Guide", to("/at-Guide"));
-    address(h, "über", to("/at-uber"));
-    address(h, "a b", to("/at-space"));
-    address(h, "%41", to("/at-percent"));
+    const h = await host("gw4.localhost", to("/at-host"));
+    const guide = await address(h, "guide", to("/at-guide"));
+    const start_ = await address(guide, "start");
+    await address(start_, "now", to("/at-now"));
+    await address(h, "Guide", to("/at-Guide"));
+    await address(h, "über", to("/at-uber"));
+    await address(h, "a b", to("/at-space"));
+    await address(h, "%41", to("/at-percent"));
     const at = async (path: string) => (await ask("gw4.localhost", path)).headers.get("location");
 
     expect(await at("/")).toBe("/at-host");
@@ -271,38 +275,38 @@ describe("server: the gateway answers", () => {
     }
 
     // At most 32 parts name addresses.
-    const deep = host("deep.localhost", to("/depth-0"));
+    const deep = await host("deep.localhost", to("/depth-0"));
     let last: Atom = deep;
-    for (let depth = 1; depth <= PARTS_DEEP + 1; depth++) last = address(last, "d", to(`/depth-${depth}`));
+    for (let depth = 1; depth <= PARTS_DEEP + 1; depth++) last = await address(last, "d", to(`/depth-${depth}`));
     const down = (parts: number) => ask("deep.localhost", "/d".repeat(parts));
     expect((await down(PARTS_DEEP)).headers.get("location")).toBe(`/depth-${PARTS_DEEP}`);
     expect((await down(PARTS_DEEP + 1)).headers.get("location")).toBe(`/depth-${PARTS_DEEP}`);
 
     // Only a host's type right under `gateway`, and addresses' types below it, are on the way.
-    made(gateway, { name: "folder.localhost", type: "atom.folder", serves: to("/never") });
+    await made(gateway, { name: "folder.localhost", type: "atom.folder", serves: to("/never") });
     expect(await ask("folder.localhost", "/")).toMatchObject({ status: 404, body: UNKNOWN });
-    const inner = made(h, { name: "folder", type: "atom.folder", serves: to("/never") });
-    address(inner, "below", to("/never"));
+    const inner = await made(h, { name: "folder", type: "atom.folder", serves: to("/never") });
+    await address(inner, "below", to("/never"));
     expect(await at("/folder")).toBe("/at-host");
     expect(await at("/folder/below")).toBe("/at-host");
     // Where none serves: nothing.
-    const bare = host("bare.localhost");
-    address(bare, "a");
+    const bare = await host("bare.localhost");
+    await address(bare, "a");
     for (const path of ["/", "/a", "/a/b"]) expect({ path, ...(await ask("bare.localhost", path)) }).toMatchObject({ path, status: 404, body: UNKNOWN });
     // A `serves` Atom cannot read serves nothing, as if none were said.
-    address(h, "wrong", { proxy: { to: "http://127.0.0.1/" } });
-    address(h, "wrong-to", to("nowhere"));
+    await address(h, "wrong", { proxy: { to: "http://127.0.0.1/" } });
+    await address(h, "wrong-to", to("nowhere"));
     expect(await at("/wrong")).toBe("/at-host");
     expect(await at("/wrong-to")).toBe("/at-host");
   });
 
   test("GW4, GW7 an address opens to who holds address.open, and one that may not be opened covers its path", async () => {
-    const h = host("gw7.localhost", to("/public/", { rest: true }));
-    const priv = address(h, "private", to("/secret"));
-    address(priv, "inner", to("/inner"));
-    const shared = address(priv, "shared", to("/shared"));
-    listed(priv, [users.alice!, "visitor"]);
-    listed(shared, [kernel.byUrn("group/unauthenticated")!.id, "visitor", "group"], [kernel.byUrn("group/authenticated")!.id, "visitor", "group"]);
+    const h = await host("gw7.localhost", to("/public/", { rest: true }));
+    const priv = await address(h, "private", to("/secret"));
+    await address(priv, "inner", to("/inner"));
+    const shared = await address(priv, "shared", to("/shared"));
+    await listed(priv, [users.alice!, "visitor"]);
+    await listed(shared, [(await kernel.byUrn("group/unauthenticated"))!.id, "visitor", "group"], [(await kernel.byUrn("group/authenticated"))!.id, "visitor", "group"]);
     const at = async (path: string, as?: string, token?: Partial<Scope>) => {
       const answered = await ask("gw7.localhost", path, { as, token });
       return answered.status === 302 ? answered.headers.get("location") : answered.status;
@@ -329,18 +333,18 @@ describe("server: the gateway answers", () => {
     expect(await at("/private", "alice", { permissions: ["address.open"], atoms: [shared.id] })).toBe(404);
 
     // What is above is told that its path is covered: it has nothing of its own there (files answer no file, GW10).
-    const way = (path: string, user: Id) => {
-      const serving = servingOf(kernel, { user, how: "token" }, gateway, h, path.slice(1).split("/"));
+    const way = async (path: string, user: Id) => {
+      const serving = await servingOf(kernel, { user, how: "token" }, gateway, h, path.slice(1).split("/"));
       return serving === null ? null : { at: serving.atom.name, covered: serving.covered, left: serving.left };
     };
-    expect(way("/private/x", users.guest!)).toEqual({ at: "gw7.localhost", covered: true, left: ["private", "x"] });
-    expect(way("/private/inner", users.guest!)).toEqual({ at: "gw7.localhost", covered: true, left: ["private", "inner"] });
-    expect(way("/private/x", users.alice!)).toEqual({ at: "private", covered: false, left: ["x"] });
-    expect(way("/nobody-made-this/x", users.guest!)).toEqual({ at: "gw7.localhost", covered: false, left: ["nobody-made-this", "x"] });
-    expect(way("/private/shared/x", users.guest!)).toEqual({ at: "shared", covered: false, left: ["x"] });
+    expect(await way("/private/x", users.guest!)).toEqual({ at: "gw7.localhost", covered: true, left: ["private", "x"] });
+    expect(await way("/private/inner", users.guest!)).toEqual({ at: "gw7.localhost", covered: true, left: ["private", "inner"] });
+    expect(await way("/private/x", users.alice!)).toEqual({ at: "private", covered: false, left: ["x"] });
+    expect(await way("/nobody-made-this/x", users.guest!)).toEqual({ at: "gw7.localhost", covered: false, left: ["nobody-made-this", "x"] });
+    expect(await way("/private/shared/x", users.guest!)).toEqual({ at: "shared", covered: false, left: ["x"] });
     // Where nothing above may be opened either, the answer is the one of a host nobody made.
-    const closed = host("closed7.localhost", to("/closed"));
-    listed(closed);
+    const closed = await host("closed7.localhost", to("/closed"));
+    await listed(closed);
     const hidden = await ask("closed7.localhost", "/");
     const absent = await ask("nobody7.localhost", "/");
     expect({ status: hidden.status, text: hidden.text, headers: [...hidden.headers.keys()].sort() }).toEqual({ status: absent.status, text: absent.text, headers: [...absent.headers.keys()].sort() });
@@ -349,11 +353,19 @@ describe("server: the gateway answers", () => {
     const asked = async (name: string, path: string) => {
       let count = 0;
       const can = kernel.can.bind(kernel);
+      const reading = kernel.reading.bind(kernel);
+      const wrap = (tx: ReadTx): ReadTx => ({
+        ...tx,
+        can: (...args) => (count++, tx.can(...args)),
+        reading: work => tx.reading(inner => work(wrap(inner))),
+      });
       kernel.can = (...args: Parameters<typeof can>) => (count++, can(...args));
+      kernel.reading = work => reading(tx => work(wrap(tx)));
       try {
         await ask(name, path);
       } finally {
         kernel.can = can;
+        kernel.reading = reading;
       }
       return count;
     };
@@ -373,21 +385,21 @@ describe("server: the gateway answers", () => {
       expect({ name, path, asked: await asked(name, path) }).toEqual({ name, path, asked: count });
     }
     // An address that is there and says no `serves` is asked as a name nobody made.
-    const silent = host("silent.localhost", to("/silent"));
-    address(silent, "plain");
-    listed(address(silent, "private", to("/secret")));
+    const silent = await host("silent.localhost", to("/silent"));
+    await address(silent, "plain");
+    await listed(await address(silent, "private", to("/secret")));
     const counts = await Promise.all(["/plain", "/nobody-made-this", "/private"].map(path => asked("silent.localhost", path)));
     expect(counts).toEqual([counts[0]!, counts[0]!, counts[0]!]);
     expect((await ask("silent.localhost", "/plain")).headers.get("location")).toBe("/silent");
 
     // Of the atoms that say `serves`, the four deepest are asked: past them nothing serves, whatever lies above.
     expect(ASKED_AT_MOST).toBe(4);
-    const tower = host("tower.localhost", to("/level-0"));
+    const tower = await host("tower.localhost", to("/level-0"));
     let level: Atom = tower;
     const levels: Atom[] = [];
     for (let n = 1; n <= ASKED_AT_MOST + 2; n++) {
-      level = address(level, "l", to(`/level-${n}`));
-      listed(level, [users.alice!, "visitor"]);
+      level = await address(level, "l", to(`/level-${n}`));
+      await listed(level, [users.alice!, "visitor"]);
       levels.push(level);
     }
     const up = async (parts: number, as?: string) => {
@@ -408,17 +420,17 @@ describe("server: the gateway answers", () => {
     expect(await missing(2)).toBe("/level-0");
     expect(await missing(3)).toBe(404);
     // And so is an address that is there and says no `serves`.
-    address(levels[1]!, "plain");
-    address(levels[2]!, "plain");
+    await address(levels[1]!, "plain");
+    await address(levels[2]!, "plain");
     expect((await ask("tower.localhost", "/l/l/plain")).headers.get("location")).toBe("/level-0");
     expect((await ask("tower.localhost", "/l/l/l/plain")).status).toBe(404);
     for (const path of ["/l".repeat(6), `${"/l".repeat(6)}/x`, `${"/l".repeat(3)}/x`, "/l".repeat(4)]) expect({ path, asked: await asked("tower.localhost", path) }).toEqual({ path, asked: ASKED_AT_MOST });
     expect(await asked("tower.localhost", "/l/l/x")).toBe(ASKED_AT_MOST);
     expect(await asked("tower.localhost", "/l/x")).toBe(3);
     // An atom that says no `serves` is not counted.
-    const quiet = host("quiet.localhost", to("/quiet"));
+    const quiet = await host("quiet.localhost", to("/quiet"));
     let below: Atom = quiet;
-    for (let n = 0; n < 10; n++) below = address(below, "q");
+    for (let n = 0; n < 10; n++) below = await address(below, "q");
     expect((await ask("quiet.localhost", "/q".repeat(10))).headers.get("location")).toBe("/quiet");
 
     // Whatever the method: a method tells nothing of an address that may not be opened.
@@ -426,12 +438,12 @@ describe("server: the gateway answers", () => {
   });
 
   test("GW13 a redirect names where to go", async () => {
-    const h = host("gw13.localhost", to("https://example.com/landing?from=atom#top"));
-    address(h, "moved", to("/new/", { status: 301, rest: true }));
-    address(h, "away", to("https://docs.example.com/v2/", { status: 308, rest: true }));
-    address(h, "temp", to("/t", { status: 307 }));
-    address(h, "plain", to("/p"));
-    address(h, "root", to("/", { rest: true }));
+    const h = await host("gw13.localhost", to("https://example.com/landing?from=atom#top"));
+    await address(h, "moved", to("/new/", { status: 301, rest: true }));
+    await address(h, "away", to("https://docs.example.com/v2/", { status: 308, rest: true }));
+    await address(h, "temp", to("/t", { status: 307 }));
+    await address(h, "plain", to("/p"));
+    await address(h, "root", to("/", { rest: true }));
     const at = async (path: string, method = "GET") => {
       const answered = await raw([`${method} ${path} HTTP/1.1`, "Host: gw13.localhost"]);
       return answered.status >= 300 && answered.status < 400 ? `${answered.status} ${answered.headers.location}` : `${answered.status} ${answered.text}`;
@@ -475,7 +487,7 @@ describe("server: the gateway answers", () => {
   });
 
   test("GW15 what a gateway request is asked, in order", async () => {
-    host("gw15.localhost", to("/x"));
+    await host("gw15.localhost", to("/x"));
     // The Host, then where it comes from, then who asks, then the address.
     const forwarded = { "x-forwarded-for": "203.0.113.9" };
     expect((await ask("gw15.example.com", "/", { headers: forwarded })).status).toBe(421);

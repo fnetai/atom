@@ -102,9 +102,9 @@ async function resize(p: Page, width: number, height: number, mobile: boolean): 
 }
 
 /** Returns all session atoms belonging to `userId` (stored under `sessions/<userId>`, A6). */
-function userSessions(userId: Id) {
-  const parent = atom!.kernel.child(atom!.kernel.byUrn("sessions")!.id, userId);
-  return parent ? atom!.kernel.children(parent.id, { limit: 100 }).atoms : [];
+async function userSessions(userId: Id) {
+  const parent = await atom!.kernel.child((await atom!.kernel.byUrn("sessions"))!.id, userId);
+  return parent ? (await atom!.kernel.children(parent.id, { limit: 100 })).atoms : [];
 }
 
 /** Navigates to `url` and waits for the new page's WebSocket to complete its initial `watch` handshake. */
@@ -188,12 +188,12 @@ beforeAll(async () => {
 
   // Create non-admin user Alice with a password (only sees My Atoms initially -> mineOnly = true).
   const createdAlice = await adminAsk("POST", "/api/v1/atoms", {
-    parent_id: kernel.byUrn("users")!.id,
+    parent_id: (await kernel.byUrn("users"))!.id,
     doc: { name: ALICE.name, type: "atom.user" },
   });
   expect(createdAlice.status).toBe(201);
   aliceId = createdAlice.body.id;
-  aliceDir = kernel.child(kernel.byUrn("userdirs")!.id, aliceId)!.id;
+  aliceDir = (await kernel.child((await kernel.byUrn("userdirs"))!.id, aliceId))!.id;
   expect(
     (await adminAsk("PUT", `/api/v1/users/${aliceId}/password`, { password: ALICE.password, current: ADMIN.password })).status,
   ).toBe(200);
@@ -287,8 +287,8 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
 
     // Backdate the browser's session `used` timestamp by 5 minutes so any non-passive GET would overwrite it (A30, LV2).
     const backdated = new Date(Date.now() - 5 * 60_000).toISOString();
-    for (const s of userSessions(adminId)) {
-      atom!.kernel.update(s.id, { doc: { ...s.doc, used: backdated } });
+    for (const s of await userSessions(adminId)) {
+      await atom!.kernel.update(s.id, { doc: { ...s.doc, used: backdated } });
     }
 
     // Focus row "bravo" and create a new sibling "delta" externally.
@@ -314,7 +314,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     expect(afterCreate.fetches.some(f => f.url.includes(`/api/v1/atoms/${folder}/children`) && f.passive === "1")).toBe(true);
 
     // Check browser session `used` did not advance (ignore adminAsk's own session which was updated by non-GET POST).
-    const untouchedCount = userSessions(adminId).filter(s => s.doc.used === backdated).length;
+    const untouchedCount = (await userSessions(adminId)).filter(s => s.doc.used === backdated).length;
     expect(untouchedCount).toBeGreaterThanOrEqual(1);
 
     // LV6 focus recovery: remove focused "bravo" -> focus moves to next surviving row ("charlie").
@@ -508,7 +508,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
 
     // 6. Sites live updates: host create, address add, host rename, host removal.
     await resize(p, 1280, 800, false);
-    const gatewayId = atom!.kernel.byUrn("gateway")!.id;
+    const gatewayId = (await atom!.kernel.byUrn("gateway"))!.id;
     await goLive(p, `${origin}/sites`);
     await waitFor(() => p.evaluate<string>(`document.querySelector('.top-bar-title')?.textContent ?? ""`), t => t === "Sites", 5000, "Sites open");
     const hostId = (
@@ -560,11 +560,11 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
 
     // Grant Alice read/list on a new shared root.
     const sharedRoot = (await adminAsk("POST", "/api/v1/atoms", { parent_id: null, doc: { name: "shared-root", type: "atom.folder" } })).body.id as Id;
-    const readerRole = atom!.kernel.create({ parent_id: atom!.kernel.byUrn("roles")!.id, doc: { name: "live-reader", type: "atom.role" } });
-    atom!.kernel.create({ parent_id: readerRole.id, doc: { name: atom!.kernel.byUrn("permission/atom.get")!.id, type: "atom.role.permission" } });
-    atom!.kernel.create({ parent_id: readerRole.id, doc: { name: atom!.kernel.byUrn("permission/atom.list")!.id, type: "atom.role.permission" } });
-    const list = atom!.kernel.create({ parent_id: atom!.kernel.byUrn("rbac")!.id, doc: { name: sharedRoot, type: "atom.rbac" } });
-    atom!.kernel.create({ parent_id: list.id, doc: { name: aliceId, type: "atom.rbac.user", role_id: readerRole.id } });
+    const readerRole = await atom!.kernel.create({ parent_id: (await atom!.kernel.byUrn("roles"))!.id, doc: { name: "live-reader", type: "atom.role" } });
+    await atom!.kernel.create({ parent_id: readerRole.id, doc: { name: (await atom!.kernel.byUrn("permission/atom.get"))!.id, type: "atom.role.permission" } });
+    await atom!.kernel.create({ parent_id: readerRole.id, doc: { name: (await atom!.kernel.byUrn("permission/atom.list"))!.id, type: "atom.role.permission" } });
+    const list = await atom!.kernel.create({ parent_id: (await atom!.kernel.byUrn("rbac"))!.id, doc: { name: sharedRoot, type: "atom.rbac" } });
+    await atom!.kernel.create({ parent_id: list.id, doc: { name: aliceId, type: "atom.rbac.user", role_id: readerRole.id } });
 
     await waitFor(() => p.evaluate<string>(`location.pathname`), path => path === `/atoms/${aliceDir}`, 5000, "mineOnly replaced URL to /atoms/<aliceDir>");
     await waitFor(
@@ -772,7 +772,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await goLive(p2, `${origin}/atoms`);
       await waitFor(() => p2.evaluate<boolean>(`Boolean(document.querySelector('.shell'))`), Boolean, 5000, "Alice shell open");
 
-      for (const s of userSessions(aliceId)) atom!.kernel.remove(s.id);
+      for (const s of await userSessions(aliceId)) await atom!.kernel.remove(s.id);
       await waitFor(() => p2.evaluate<boolean>(`Boolean(document.querySelector('main.sign-in'))`), Boolean, 5000, "4401 signed out Alice");
       expect(await p2.evaluate<string>(`location.pathname`)).toBe("/");
       expect(await p2.evaluate<string>(`document.querySelector('.sign-in .banner-text')?.textContent ?? ""`)).toBe(SAID["session.ended"]!);
@@ -887,7 +887,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await waitFor(() => p2.evaluate<boolean>(`!document.querySelector('.banner.info')`), Boolean, 5000, "banner cleared on reconnect");
 
       // 1006 close when session actually ended (401 on passive /api/v1/me) -> signs out without retrying!
-      for (const s of userSessions(aliceId)) atom!.kernel.remove(s.id);
+      for (const s of await userSessions(aliceId)) await atom!.kernel.remove(s.id);
       await p2.evaluate(`window.__lastWS.onclose(new CloseEvent("close", { code: 1006 }))`);
       await waitFor(() => p2.evaluate<boolean>(`Boolean(document.querySelector('main.sign-in'))`), Boolean, 5000, "1006 + 401 signed out Alice");
       expect(await p2.evaluate<string>(`document.querySelector('.sign-in .banner-text')?.textContent ?? ""`)).toBe(SAID["session.ended"]!);

@@ -358,7 +358,7 @@ describe("CLI owner flows (OW5 to OW7, OW9, OW13 to OW15)", () => {
       expect(readFileSync(tokenPath, "utf8").trim()).toStartWith("atom_");
 
       // 2. `avioos key create --name planner --permissions atom.get,atom.edit --places <dir>` prints key once; `token` alias works too.
-      const dirId = env.atom.kernel.byUrn("userdirs")!.id;
+      const dirId = (await env.atom.kernel.byUrn("userdirs"))!.id;
       const keyRes = await approveWhenOpened(["key", "create", "--name", "planner", "--permissions", "atom.get,atom.edit", "--places", dirId, "--json"]);
       expect(keyRes.exitCode).toBe(EXIT_OK);
       const madeKey = JSON.parse(keyRes.stdout) as { id: string; token: string; name: string; atoms?: string[] };
