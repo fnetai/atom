@@ -3,11 +3,15 @@
 # `AVIOOS_UPDATES=no`, `AVIOOS_KEY_IN_ENVIRONMENT=no`, and NO listen/plain_http/origin defaults
 # so the container starts only with settings A42 and A43 accept.
 
+# Both base images are pinned by digest, so a re-run of the release's `container` job rebuilds the
+# same image (DI12). BUN_VERSION must equal `.bun-version`, and BUN_IMAGE_DIGEST is the digest of
+# `oven/bun:<BUN_VERSION>-debian` (checked by release.test.ts): change them together.
 ARG BUN_VERSION=1.4.5
+ARG BUN_IMAGE_DIGEST=sha256:3dddea58e1f8f2240eca906b023fedb944f9a8352515a35309fd0c879fe00aaa
 
 # Run the builder natively on $BUILDPLATFORM and cross-compile via `bun build --target`
 # so multi-arch arm64 builds never execute Bun's JSC engine under QEMU emulation.
-FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION}-debian AS builder
+FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION}-debian@${BUN_IMAGE_DIGEST} AS builder
 WORKDIR /src
 
 COPY package.json bun.lock ./
@@ -43,7 +47,7 @@ RUN set -eu; \
 
 # Distroless Debian 12 nonroot (glibc + dynamic loader, no shell, uid 65532).
 # Copying `/rootfs` into `/` preserves mode 0700 and uid/gid 65532 on `/data` and `/data/files`.
-FROM gcr.io/distroless/base-debian12:nonroot
+FROM gcr.io/distroless/base-debian12:nonroot@sha256:7f0c72cd138b442ae0deeb69c08b1acf5525439ba251a49ad93c320a061567e5
 
 COPY --from=builder /rootfs /
 

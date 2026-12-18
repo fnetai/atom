@@ -26,6 +26,7 @@ interface JobDef {
   permissions?: Record<string, string>;
   concurrency?: { group?: string; "cancel-in-progress"?: boolean };
   "runs-on"?: string;
+  environment?: string | { name?: string };
   steps?: StepDef[];
 }
 
@@ -285,15 +286,28 @@ describe("RT12: GitHub Actions workflow invariants", () => {
       expect(needsList(job.needs)).toContain("meta");
     }
 
-    // `sign-macos` restores umask 022 for bundle/signature/staple permissions and counts `<key>` occurrences on single-line XML.
-    const signMacRuns = allStepRuns(jobs["sign-macos"]);
+    // One release asks for one approval: exactly one job uses the `release` environment, and it is
+    // the job that both signs (Apple, release and freshness keys) and publishes.
+    const envName = (e: JobDef["environment"]) => (typeof e === "string" ? e : e?.name);
+    const gated = Object.entries(jobs).filter(([, job]) => envName(job.environment) === "release").map(([name]) => name);
+    expect(gated).toEqual(["sign-and-publish"]);
+    expect(jobs.container?.environment).toBeUndefined();
+    // The container job reads no secret but GITHUB_TOKEN.
+    const containerText = JSON.stringify(jobs.container ?? {});
+    expect((containerText.match(/secrets\.[A-Za-z_]+/g) ?? []).filter(s => s !== "secrets.GITHUB_TOKEN")).toEqual([]);
+    expect(needsList(jobs.container?.needs)).toContain("sign-and-publish");
+    expect(jobs.publish).toBeUndefined();
+    expect(jobs["sign-macos"]).toBeUndefined();
+
+    // `sign-and-publish` restores umask 022 for bundle/signature/staple permissions and counts `<key>` occurrences on single-line XML.
+    const signMacRuns = allStepRuns(jobs["sign-and-publish"]);
     expect(signMacRuns).toContain("umask 022");
     expect(signMacRuns).toContain("grep -o '<key>'");
     expect(signMacRuns).toContain("xcrun stapler staple");
     expect(signMacRuns).toContain("/usr/sbin/spctl --assess");
 
-    // `publish` extracts notes via train.ts, re-fetches & guards tag commit against GITHUB_SHA, and passes --verify-tag + --notes-file (no --target).
-    const publishRuns = allStepRuns(jobs.publish);
+    // `sign-and-publish` extracts notes via train.ts, re-fetches & guards tag commit against GITHUB_SHA, and passes --verify-tag + --notes-file (no --target).
+    const publishRuns = allStepRuns(jobs["sign-and-publish"]);
     expect(publishRuns).toContain("bun scripts/release/train.ts");
     expect(publishRuns).toContain('git fetch --depth=1 --force --no-tags origin "refs/tags/${TAG}:refs/tags/${TAG}"');
     expect(publishRuns).toContain("git rev-parse --verify");

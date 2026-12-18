@@ -5,9 +5,10 @@ name: release
 #
 # Security boundary (DI6):
 # - Triggered ONLY by a v* tag push, NEVER by pull_request or branch push.
-# - The signing, notarization, publish, and container jobs run inside the protected `release`
-#   environment, which requires manual human approval before accessing signing secrets or
-#   Apple Developer ID credentials.
+# - Signing, notarization and publishing run in ONE job (`sign-and-publish`) inside the protected
+#   `release` environment, which requires a person's approval before it reads the release signing
+#   keys or the Apple Developer ID credentials. A release therefore asks for one approval. The
+#   `container` job reads no environment secret and runs only after that job.
 # - Gated on repository variable `RELEASE_ENABLED == 'true'` so workflows skip cleanly until
 #   the signing environments and secrets are configured.
 on:
@@ -126,29 +127,34 @@ jobs:
           path: dist/avioos-${{ matrix.target }}
           retention-days: 1
 
-  sign-macos:
+  sign-and-publish:
     needs: [meta, build]
+    # The one job of a release that a person approves (`release` environment): it signs,
+    # notarizes and publishes in one place, so a release asks for one approval, not one per job.
     environment: release
     runs-on: macos-26
-    strategy:
-      fail-fast: true
-      matrix:
-        target: [darwin-arm64]
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The public repository needs no stored token for the later `git fetch` of the tag.
+          persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: .bun-version
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: bin-${{ matrix.target }}
+          name: bin-darwin-arm64
           path: dist
       - name: Assemble, sign, notarize, staple, and zip avioos.app (DI6, DI15)
         env:
           TAG: ${{ needs.meta.outputs.tag }}
           VERSION: ${{ needs.meta.outputs.version }}
           TARGET_SHA: ${{ github.sha }}
-          TARGET: ${{ matrix.target }}
+          TARGET: darwin-arm64
           APPLE_DEVELOPER_ID_CERT_P12: ${{ secrets.APPLE_DEVELOPER_ID_CERT_P12 }}
           APPLE_DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
           APPLE_DEVELOPER_ID_IDENTITY: ${{ secrets.APPLE_DEVELOPER_ID_IDENTITY }}
@@ -184,7 +190,8 @@ jobs:
           CERT_FILE="${SECRET_DIR}/dev-id.p12"
           NOTARY_KEY="${SECRET_DIR}/notary-key.p8"
           NOTARY_ZIP="${SECRET_DIR}/avioos-${TARGET}-notary.zip"
-          trap 'security delete-keychain "${KEYCHAIN}" 2>/dev/null || true; rm -rf "${SECRET_DIR}"' EXIT
+          # Later steps of this job (gh, git, bun) run with the user's keychain search list restored.
+          trap 'security delete-keychain "${KEYCHAIN}" 2>/dev/null || true; security list-keychains -d user -s "${HOME}/Library/Keychains/login.keychain-db" 2>/dev/null || true; rm -rf "${SECRET_DIR}"' EXIT
 
           (
             umask 077
@@ -253,31 +260,11 @@ jobs:
           /usr/sbin/spctl --assess --type execute --verbose=2 "${APP}"
 
           bun scripts/release/build-macos-bundle.ts --zip-only "${APP}" --out-zip "${OUT_ZIP}"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: signed-${{ matrix.target }}
-          path: dist/avioos-${{ matrix.target }}.zip
-          retention-days: 1
-
-  publish:
-    needs: [meta, build, sign-macos]
-    environment: release
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version-file: .bun-version
-      - name: Download all 5 targets
-        run: mkdir -p release-in release-out
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: signed-darwin-arm64
-          path: release-in
+      - name: Gather the signed macOS archive beside the four Linux targets
+        run: |
+          set -euo pipefail
+          mkdir -p release-in release-out
+          cp dist/avioos-darwin-arm64.zip release-in/avioos-darwin-arm64.zip
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: bin-linux-x64
@@ -329,6 +316,7 @@ jobs:
             --out-notes "${NOTES_FILE}" \
             --out-changes "${CHANGES_FILE}"
 
+          # Empty arrays are expanded as `${A[@]+"${A[@]}"}` so `set -u` holds on any bash the macOS runner has.
           # Fetch previous channel manifest (if any) to enforce DI14's 10% size-growth bound.
           PREV_ARGS=()
           if gh release download "${CHANNEL}" -p release.json -D "${RUNNER_TEMP}/prev" 2>/dev/null; then
@@ -347,8 +335,8 @@ jobs:
             --channel "${CHANNEL}" \
             --base-url "${BASE_URL}" \
             --changes-file "${CHANGES_FILE}" \
-            "${PREV_ARGS[@]}" \
-            "${ROT_ARGS[@]}"
+            ${PREV_ARGS[@]+"${PREV_ARGS[@]}"} \
+            ${ROT_ARGS[@]+"${ROT_ARGS[@]}"}
 
           if [ "${CHANNEL}" = "stable" ]; then
             bun scripts/release/render-homebrew.ts \
@@ -413,8 +401,9 @@ jobs:
             release-out/fresh.json.sig
 
   container:
-    needs: [meta, publish]
-    environment: release
+    # Reads no secret of the `release` environment (GITHUB_TOKEN and keyless cosign only), so it
+    # asks for no approval of its own; it runs only after the approved `sign-and-publish`.
+    needs: [meta, sign-and-publish]
     runs-on: ubuntu-latest
     permissions:
       contents: read
