@@ -134,7 +134,7 @@ word "before" in ST15, which only an Atom that died at that moment would show.
 | Store | For | State |
 | --- | --- | --- |
 | SQLite, in the process | one machine: local and self-hosted. The default | exists |
-| PostgreSQL | several Atoms as a cluster in a cloud | planned |
+| PostgreSQL | several Atoms as a cluster in a cloud | designed (`the-cloud.md`, CL1 to CL5) |
 
 They are two kernels under one contract, each written in the terms of its store, and what
 the contract says is what makes them one product: the order of a list is by the bytes of
