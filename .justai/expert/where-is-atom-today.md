@@ -41,7 +41,7 @@ summary: |
   macOS keychain and XDG key separation, Unix socket transport, launchd/systemd user services,
   and daily logs), Distribution Part 2 (DI6, DI7, DI11, DI12: Ed25519 signing/verification,
   `release.json`/`fresh.json`, offline key rotation, `install.sh`, Homebrew formula, distroless
-  container, and release workflows, with real keys since 0.1.0-beta.4),
+  container, and release workflows, with real keys since 0.1.0-beta.1),
   and Distribution Part 3 + macOS bundle (DI9, DI10, DI13, DI14, DI15: daily installation-wide update check,
   `/api/v1/system/update`, shell update notices, one-step `update`/`rollback`, clean
   `uninstall`, event-driven idle looks with measured CPU/child-process bound, and the minimal
@@ -216,13 +216,13 @@ anything important. The order proposed, each one a design first:
 A mounted file system (FSKit, FUSE) needs none of 3 to 5 and can come as early as third.
 Then step 8.
 
-Beside these, with no fixed place in the order yet:
+Beside these and the chapters above, with no fixed place in the order yet:
 
 | | Gives | Rule |
 | --- | --- | --- |
-| Export and import of everything | all atoms out of a store and into another; part of chapter 2, Backup, above, which also carries what ST8 leaves out | ST8 |
+| Export and import of everything | all atoms out of a store and into another (proposed to come with chapter 2, Backup, which also carries what ST8 leaves out) | ST8 |
 | The PostgreSQL store | several Atoms as a cluster in a cloud | ST9 |
-| The first release | `contract/the-distribution.md` (DI1 to DI15, built): `avioos` program, `AVIOOS_` settings, local/remote profiles, Unix socket, launchd (`avioos.app` + `AssociatedBundleIdentifiers`) / systemd user services, daily logs, Ed25519 release/freshness signing & verification, key rotation, minimal signed/notarized/stapled `avioos.app` bundle + icon (`packaging/macos/avioos.icns`; optional Icon Composer `Assets.car`), strict in-process ZIP extractor & designated `/usr/bin/codesign -R`, `install.sh`, Homebrew formula, distroless `nonroot` container, GitHub Actions workflows, daily update check, `/api/v1/system/update` (`409 update.reinstall` pre-proof), shell notices, atomic `update`/`rollback`, clean `uninstall`, Finder/Spotlight LaunchServices UX, and event-driven idle bound (live: signed, notarized releases since 0.1.0-beta.4; the Apple Team ID pinned in `install.sh` and `src/cli/keys.ts` since 0.1.0-beta.5 (#153), from which macOS installs and updates work) | DI1 to DI15 |
+| The first release | `contract/the-distribution.md` (DI1 to DI15, built): `avioos` program, `AVIOOS_` settings, local/remote profiles, Unix socket, launchd (`avioos.app` + `AssociatedBundleIdentifiers`) / systemd user services, daily logs, Ed25519 release/freshness signing & verification, key rotation, minimal signed/notarized/stapled `avioos.app` bundle + icon (`packaging/macos/avioos.icns`; optional Icon Composer `Assets.car`), strict in-process ZIP extractor & designated `/usr/bin/codesign -R`, `install.sh`, Homebrew formula, distroless `nonroot` container, GitHub Actions workflows, daily update check, `/api/v1/system/update` (`409 update.reinstall` pre-proof), shell notices, atomic `update`/`rollback`, clean `uninstall`, Finder/Spotlight LaunchServices UX, and event-driven idle bound (live: signed, notarized releases since 0.1.0-beta.1; the `avioos.app` bundle since 0.1.0-beta.4; the Apple Team ID pinned in `install.sh` and `src/cli/keys.ts` since 0.1.0-beta.5 (#153), from which macOS installs and updates work) | DI1 to DI15 |
 | The release trains | `contract/the-release-trains.md` (RT1 to RT12): built (merge queue on since 2026-12-17; `scripts/ci/tier.ts`, `scripts/release/{dev-due,train}.ts`, `scripts/ci/workflows.test.ts`, fast/full test tiers in `kernel.test.ts` and `chrome.ts`, `CHANGELOG.md`, `bun run test:fast`, tiered `test.yml` with `ci`/`main-red`/`dev-release` caller, `workflow_call`-only `dev-release.yml`, and train-gated `release.yml`) | RT1 to RT12 |
 | The owner | `contract/the-owner.md` (OW1 to OW15): built (store format 9, seed revision 13; socket-only welcome/recovery links, passkey-first `Door` views, `avioos setup`/`recover`/`login`/`key`, durable `atom.recovery` marks, browser-approved keys, `You › Signing in`) | OW1 to OW15 |
 

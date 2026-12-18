@@ -109,8 +109,9 @@ DOORS      the shell (in a browser; avioos.app opens it there) · the `avioos` C
 APPS       an atom opens in the app of its type; the app holds a token for that atom
 PACKAGES   later: the unit of install, what one thing brings and what it needs
 ADAPTERS   later: connections to devices, models and other Atoms, each with a token of its own
-──── the line: who asks (A1 to A56), what they may (P1 to P23), the secret folders (W14),
-     a token's limits (A33): asked by the server before it calls the kernel ────
+──── the line: the server asks who asks (A1), what a token may (A33) and the secret
+     folders (W14), and asks the kernel what they may (P1 to P23), before it changes
+     or shows anything ────
 SERVICES   Vault · Waiting · Activity · Sites · Search · Updates · later Notifications,
            Backup and Peers
 FLOWS      Flownet's runs: by an address, a time or a change; runs that wait
@@ -122,9 +123,10 @@ HOST       macOS 26 or later on Apple silicon (launchd) · Linux (systemd) · a 
 
 - **Above the line, everything is a request.** A person in the shell, a program with a
   token, an AI agent over MCP, an app with the token of the atom it opened: each comes in as
-  someone, and the server asks what they may do before it calls the kernel. A device or
-  another Atom will come in the same way, as an adapter with a token of its own, never as a
-  driver below the line.
+  someone; the server asks who it is, and asks the kernel what they may do, before it
+  changes or shows anything. A device or another Atom is meant to come in the same way, as
+  an adapter with a token of its own, not as a driver below the line (proposed, see "The
+  next chapters" in `where-is-atom-today.md`).
 - **Below the line is code Atom trusts.** The services are the server's own code, and what
   they write of their own is written as Atom (C3, T15). A flow's code runs as the account
   Atom runs as, with no wall around it, so it could read the store and every secret (F5,
@@ -132,15 +134,15 @@ HOST       macOS 26 or later on Apple silicon (launchd) · Linux (systemd) · a 
   `avioos rollback --store` work on the store's file itself (ST5, ST6, SU5, DI10). A wall
   around a flow's process is not built.
 - **What the layers hold is kept in one tree.** An app, a trigger, a secret and a run that
-  waited are atoms, in the same tree as everything one keeps. The secret folders (`vault`,
-  `runs` and those of sign-in) are reached only by their own requests (W14), and what the
+  waited are atoms, in the same tree as everything one keeps. The secret folders (among
+  them `vault`, `runs` and those of sign-in; W14 names them all) are reached only by their own requests (W14), and what the
   record of changes gives a reader leaves them out (C8).
 - **The atom tree is to avioos what the file system is to Unix.** A run is a process, a
   service is a daemon, the Vault is the keychain, Activity is Activity Monitor, and Waiting
   is where a run asks a person something (AS1).
 
-A package here is the unit of install of avioos. It is not the registry's `fnet.package`
-kind, which is one of the kinds of entry Flownet publishes (`contract/the-registry.md`).
+A package here would be the unit of install of avioos (proposed, like the adapters). It
+is not the registry's `fnet.package` kind, which is one of the kinds of entry Flownet publishes (`contract/the-registry.md`).
 
 What is built today, layer by layer:
 
@@ -150,7 +152,7 @@ What is built today, layer by layer:
 | Apps | apps that say which types they open, and are let open them (SH5, SH6; `contract/the-shell-and-its-apps.md`) | |
 | Packages | the pieces: the registry, letting a version run, triggers, addresses, apps that say which types they open | one package installed at once, with one consent, and taken away at once |
 | Adapters | | all of them |
-| Services | Vault, Waiting, Activity, Sites, Search, Updates | Notifications outside an open shell; a backup that also holds what ST8 leaves out; Peers (step 8) |
+| Services | Vault, Waiting, Activity, Sites, Search, Updates | Notifications outside an open shell; a backup (ST8, not built), with what ST8 leaves out; Peers (step 8) |
 | Flows | runs by an address, a time and a change; runs that wait | a wall around a flow's process; services that keep running |
 | Kernel, runtime, host | all of them | the PostgreSQL store (ST9) |
 
