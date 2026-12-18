@@ -18,7 +18,7 @@ main() {
 
   # DI15: pinned Apple Developer ID Team ID (10 uppercase alphanumeric chars), set by maintainer
   # alongside the Ed25519 public keys per `.justai/expert/how/set-up-releases.md` Step 5.
-  APPLE_TEAM_ID=""
+  APPLE_TEAM_ID="MWDNLBPYH3"
 
   need_cmd() {
     if ! command -v "$1" >/dev/null 2>&1; then
