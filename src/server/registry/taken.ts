@@ -83,8 +83,8 @@ export function withdraw(at: Registry): Handler {
       await clearVersionSecrets(tx, entry.id, version.name);
       return answer(await shownWhole(tx, asker, scope, entry, version));
     });
-    // G21: the bytes of an archive nothing names any more go, once the transaction has held.
-    await gone(at.kernel, at.archives.files);
+    // G21, CL8: the bytes of an archive nothing names any more go (or respect 20-min grace on shared storage), once the transaction has held.
+    await gone(at.kernel, at.archives.files, at.archives.now(), at.archives.uploadMs);
     return answered;
   };
 }

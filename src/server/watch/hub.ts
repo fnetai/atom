@@ -45,6 +45,8 @@ export const BATCH_MS = 100;
 /** AC6: minimum interval between `activity: true` notices per connection. */
 export const ACTIVITY_THROTTLE_MS = 1000;
 export const LOOK_MS = 1000;
+/** CL15: protocol-level WebSocket ping interval (<= 20 s) to survive 30 s edge load-balancer idle timeouts. */
+export const HEARTBEAT_MS = 20_000;
 export const IDLE_TIMEOUT_SECONDS = 60;
 export const BACKPRESSURE_BYTES = 64 * 1024;
 export const STALL_CLOSE_MS = 5000;
@@ -75,6 +77,7 @@ export interface WatchOptions {
   syntheticSessions?: boolean;
   /** For tests: override timers/limits cleanly without touching production defaults. */
   lookMs?: number;
+  heartbeatMs?: number;
   batchMs?: number;
   activityThrottleMs?: number;
   guardMs?: number;
@@ -90,6 +93,10 @@ export interface WatchHub extends WatchEndpoint {
   readonly readCount: number;
   /** Number of completed `watch` handshakes processed so far (for deterministic live-test synchronization). */
   readonly watchCount: number;
+  /** Number of currently active timers held by WatchHub (for DI14/CL15 zero-timers-at-idle tests). */
+  readonly timerCount: number;
+  /** Number of CL15 protocol-level WebSocket ping frames sent so far (for tests). */
+  readonly pingCount: number;
   /** Immediately re-checks open sockets and closes any whose session/token ended (4401). */
   reap(): Promise<void>;
   /** Runs one follower pass immediately (for tests). */
@@ -188,6 +195,7 @@ export function openWatch(options: WatchOptions): WatchHub {
   const { kernel, key, log } = options;
   const now = options.now ?? (() => Date.now());
   const lookMs = options.lookMs ?? LOOK_MS;
+  const heartbeatMs = options.heartbeatMs ?? HEARTBEAT_MS;
   const batchMs = options.batchMs ?? BATCH_MS;
   const activityThrottleMs = options.activityThrottleMs ?? ACTIVITY_THROTTLE_MS;
   const guardMs = options.guardMs ?? GUARD_TIMEOUT_MS;
@@ -220,11 +228,13 @@ export function openWatch(options: WatchOptions): WatchHub {
   let totalCount = 0;
   let position: number | null = null;
   let lookTimer: ReturnType<typeof setInterval> | null = null;
+  let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   let nudgeTimer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
   let failing: string | null = null;
   let readCount = 0;
   let watchCount = 0;
+  let pingCount = 0;
   let ticking: Promise<void> | null = null;
   let tickQueued = false;
   let reaping: Promise<void> | null = null;
@@ -321,10 +331,16 @@ export function openWatch(options: WatchOptions): WatchHub {
       decUser(conn.user);
     }
     if (!countByUser.has(conn.user)) pruneRateMaps(now());
-    // LV9: 1 -> 0 watchers stops follower and clears position (zero store reads when idle).
-    if (allConns.size === 0 && lookTimer !== null) {
-      clearInterval(lookTimer);
-      lookTimer = null;
+    // LV9, CL15, DI14: 1 -> 0 connections stops follower and heartbeat timers (zero timers and zero store reads when idle).
+    if (allConns.size === 0) {
+      if (lookTimer !== null) {
+        clearInterval(lookTimer);
+        lookTimer = null;
+      }
+      if (heartbeatTimer !== null) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
     }
     if (activeWatchers.size === 0) {
       position = null;
@@ -346,6 +362,30 @@ export function openWatch(options: WatchOptions): WatchHub {
       void tick();
     }, lookMs);
     lookTimer.unref();
+  }
+
+  /** CL15: send protocol-level WebSocket ping frames to every open socket via one shared timer. */
+  function sendHeartbeats(): void {
+    if (stopped || allConns.size === 0) return;
+    for (const conn of [...allConns]) {
+      const ws = conn.ws;
+      if (conn.closed || ws === null) continue;
+      try {
+        // CL15: Bun's empty-payload `ws.ping()` returns 0 on success (not > 0).
+        ws.ping();
+        pingCount++;
+      } catch {
+        closeConn(conn, CLOSE_NORMAL);
+      }
+    }
+  }
+
+  function ensureHeartbeatTimer(): void {
+    if (stopped || heartbeatTimer !== null || allConns.size === 0) return;
+    heartbeatTimer = setInterval(() => {
+      sendHeartbeats();
+    }, heartbeatMs);
+    heartbeatTimer.unref();
   }
 
   function sendOrBackpressure(conn: ConnData, payload: string, isReset: boolean): void {
@@ -1029,6 +1069,7 @@ export function openWatch(options: WatchOptions): WatchHub {
         });
       }
       ensureLookTimer();
+      ensureHeartbeatTimer();
       if (!conn.authed) {
         conn.guardTimer = setTimeout(() => {
           if (!conn.authed && !conn.closed) closeConn(conn, CLOSE_GUARD_FAILED, "guard timeout");
@@ -1064,6 +1105,7 @@ export function openWatch(options: WatchOptions): WatchHub {
 
   /** LV1, LV2, LV10: validates and upgrades `GET /api/v1/watch` in the exact LV1 check order. */
   async function upgrade(req: Request, server: Server<unknown> | undefined): Promise<Response | undefined> {
+    if (stopped) throw new AtomError("store.closed");
     // Step 4: Origin: null is refused before authentication even for an app's token (SH14, LV1).
     const reqOrigin = req.headers.get("origin");
     if (reqOrigin === "null") throw new AtomError("request.forged");
@@ -1127,7 +1169,8 @@ export function openWatch(options: WatchOptions): WatchHub {
             return id === null ? new Set<Id>() : new Set<Id>([id]);
           });
 
-    // Re-check caps after any await so concurrent upgrades cannot race past caps.
+    // Re-check stopped and caps after any await so concurrent upgrades cannot race past drain or caps.
+    if (stopped) throw new AtomError("store.closed");
     uUpgrades = pruneWindow(upgradeTimesByUser.get(asker.user) ?? [], now());
     userConns = countByUser.get(asker.user) ?? 0;
     if (totalCount >= maxTotal || userConns >= maxPerUser || uUpgrades.length >= MAX_UPGRADES_PER_USER) {
@@ -1196,6 +1239,10 @@ export function openWatch(options: WatchOptions): WatchHub {
       clearInterval(lookTimer);
       lookTimer = null;
     }
+    if (heartbeatTimer !== null) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
     if (nudgeTimer !== null) {
       clearTimeout(nudgeTimer);
       nudgeTimer = null;
@@ -1221,6 +1268,21 @@ export function openWatch(options: WatchOptions): WatchHub {
     },
     get watchCount() {
       return watchCount;
+    },
+    get timerCount() {
+      let n = 0;
+      if (lookTimer !== null) n++;
+      if (heartbeatTimer !== null) n++;
+      if (nudgeTimer !== null) n++;
+      for (const c of allConns) {
+        if (c.guardTimer !== null) n++;
+        if (c.flushTimer !== null) n++;
+        if (c.activityTimer !== null) n++;
+      }
+      return n;
+    },
+    get pingCount() {
+      return pingCount;
     },
   };
 }

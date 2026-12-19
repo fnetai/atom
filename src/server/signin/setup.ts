@@ -7,7 +7,7 @@ import type { KernelReader, KernelWriter } from "../../kernel/kernel";
 import { isPostgresUrl } from "../../kernel/pg-url";
 import { bodyOf, OTHER_BODY_LIMIT, welcome } from "../changes";
 import { digestOf, newCode, same } from "../secrets";
-import { addressOf, type Handler, type Log } from "../serve";
+import { addressOf, peerAddressOf, type Handler, type Log } from "../serve";
 import { isLoopback } from "../settings";
 import { everyOne, folderOf, SESSION, TOKEN } from "../store/folders";
 import { checkPassword, hashOf, keepPassword, passwordOf } from "../store/passwords";
@@ -160,8 +160,8 @@ export const setUp = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
   fromAtom(gate, req);
   if (overPlainHttp(gate, req)) throw new AtomError("sign_in.way_off");
-  // A39: only on this machine: a loopback address, and a loopback name in Host.
-  if (!isLoopback(addressOf(req)) || !/^(localhost|127\.0\.0\.1|\[::1\]):\d+$/.test(req.headers.get("host") ?? "")) {
+  // A39, CL16: only on this machine: BOTH direct TCP/Unix peer and resolved address must be loopback, with loopback Host.
+  if (!isLoopback(peerAddressOf(req)) || !isLoopback(addressOf(req)) || !/^(localhost|127\.0\.0\.1|\[::1\]):\d+$/.test(req.headers.get("host") ?? "")) {
     throw new AtomError("setup.refused");
   }
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");

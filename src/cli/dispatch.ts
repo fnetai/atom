@@ -593,6 +593,8 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         if (env === process.env) {
           delete process.env.AVIOOS_KEY;
           delete process.env.ATOM_KEY;
+          delete process.env.AVIOOS_S3_ACCESS_KEY_ID;
+          delete process.env.AVIOOS_S3_SECRET_ACCESS_KEY;
           if (typeof process.env.AVIOOS_STORE === "string" && /^postgres(?:ql)?:\/\//i.test(process.env.AVIOOS_STORE.trim())) {
             delete process.env.AVIOOS_STORE;
           }

@@ -12,6 +12,7 @@ import {
   fsyncSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readSync,
   realpathSync,
@@ -39,8 +40,10 @@ import { levelOf, newId, pathUnder, readConfig, readDoc, readUrn, SEPARATOR } fr
 import { FORMAT } from "../kernel/store";
 import { TYPE_CHAIN_MAX } from "../kernel/text";
 import { SECRET_FOLDERS } from "../server/atoms";
+import type { Files, Incoming } from "../server/registry/files/folder";
+import { isObjectFilesUrl, openS3Files, openWorkloadIdentityFiles, parseHttpsFilesUrl, parseS3FilesUrl } from "../server/registry/files/object";
 import { TarReader } from "../server/registry/files/tar";
-import { FILES_LIMIT_MIB, FILES_UNPACKED_LIMIT_MIB, readSecretFile } from "../server/settings";
+import { FILES_LIMIT_MIB, FILES_UNPACKED_LIMIT_MIB, readObjectFilesConfig, readSecretFile } from "../server/settings";
 import { CliError, EXIT_FAIL, EXIT_USAGE } from "./errors";
 import type { EnvMap } from "./paths";
 import { ensurePrivateDir, loadProfile, resolveProfile, type LocalProfile, type ProfileEnv } from "./profiles";
@@ -176,11 +179,13 @@ function readStoreFile(filePath: string, label: string): string {
   }
 }
 
-/** Matches `settings.ts` `yesOrNo` semantics for `AVIOOS_KEY_IN_ENVIRONMENT` (`no`, `false`, `0`). */
+/** Matches `settings.ts` `yesOrNo` semantics for `AVIOOS_KEY_IN_ENVIRONMENT` (fails closed on invalid values). */
 function isKeyInEnvDisabled(value: string | undefined): boolean {
-  if (value === undefined) return false;
+  if (value === undefined || value.trim() === "") return false;
   const norm = value.trim().toLowerCase();
-  return norm === "no" || norm === "false" || norm === "0";
+  if (norm === "yes" || norm === "true" || norm === "1") return false;
+  if (norm === "no" || norm === "false" || norm === "0") return true;
+  throw new CliError("settings.invalid", "AVIOOS_KEY_IN_ENVIRONMENT must be yes or no", { exitCode: EXIT_FAIL });
 }
 
 /** Resolves the store path and archive directory for `export` or `import` per CL6, CL7, and G21. */
@@ -273,13 +278,21 @@ async function resolveStoreTarget(
     throw new CliError("settings.invalid", "invalid store path or unsupported store URL", { exitCode: EXIT_FAIL });
   }
   const envFiles = opts.env.AVIOOS_FILES?.trim();
+  const resolveFilesTarget = (raw: string | undefined): string | null => {
+    if (raw === undefined || raw === "") return null;
+    if (isObjectFilesUrl(raw)) return raw;
+    if (raw.includes("://")) {
+      throw new CliError("settings.invalid", "AVIOOS_FILES is not a supported archive storage URL", { exitCode: EXIT_FAIL });
+    }
+    return resolve(raw);
+  };
   if (isPostgresUrl(rawStore)) {
     try {
       parsePostgresUrl(rawStore);
     } catch {
       throw new CliError("settings.invalid", "invalid PostgreSQL store URL", { exitCode: EXIT_FAIL });
     }
-    const filesDir = envFiles && envFiles !== "" ? resolve(envFiles) : null;
+    const filesDir = resolveFilesTarget(envFiles);
     return { store: rawStore, filesDir, fromStoreFile, isPostgres: true };
   }
   if (rawStore.includes("://")) {
@@ -290,7 +303,7 @@ async function resolveStoreTarget(
   }
   const storePath = resolve(rawStore);
   // G21 / src/server/settings.ts: default archive directory is `${store}.files`.
-  const filesDir = envFiles && envFiles !== "" ? resolve(envFiles) : profileFiles ? resolve(profileFiles) : `${storePath}.files`;
+  const filesDir = resolveFilesTarget(envFiles) ?? (profileFiles ? resolveFilesTarget(profileFiles) : `${storePath}.files`);
   return { store: storePath, filesDir, fromStoreFile, isPostgres: false };
 }
 
@@ -312,16 +325,93 @@ function readFilesLimits(env: EnvMap): { limit: number; unpackedLimit: number } 
   };
 }
 
-/** Validates a local `--archives <dir>` argument (Part 1 is POSIX directory only; object-store URLs come in CL8). */
+/** CL7, CL8: validates `--archives <dir-or-url>` (local POSIX directory, `s3://...`, or `https://...`). */
 function validateArchiveDirArg(raw: string): string {
   const trimmed = raw.trim();
   if (trimmed === "" || trimmed.includes("\u0000")) {
-    throw new CliError("input.invalid", "--archives must be a directory path", { exitCode: EXIT_USAGE });
+    throw new CliError("input.invalid", "--archives must be a directory path or object-storage URL", { exitCode: EXIT_USAGE });
   }
-  if (REMOTE_ARCHIVE_URL_RE.test(trimmed)) {
-    throw new CliError("store.unsupported", "object-storage URLs for --archives are not supported yet in this build", { exitCode: EXIT_FAIL });
+  if (isObjectFilesUrl(trimmed)) {
+    try {
+      if (trimmed.toLowerCase().startsWith("s3://")) parseS3FilesUrl(trimmed);
+      else parseHttpsFilesUrl(trimmed);
+    } catch (error) {
+      const msg = error instanceof AtomError ? error.about ?? "invalid archive storage URL" : "invalid archive storage URL";
+      throw new CliError("settings.invalid", msg, { exitCode: EXIT_FAIL });
+    }
+    return trimmed;
+  }
+  if (REMOTE_ARCHIVE_URL_RE.test(trimmed) || trimmed.includes("://")) {
+    throw new CliError("settings.invalid", "--archives URL must be s3:// or https://", { exitCode: EXIT_FAIL });
   }
   return resolve(trimmed);
+}
+
+type ArchiveEndpoint =
+  | { kind: "dir"; dir: string; cleanup?: undefined }
+  | { kind: "object"; files: Files; cleanup: () => void };
+
+function openArchiveEndpoint(target: string, env: EnvMap, mode: "read" | "write", label: string): ArchiveEndpoint {
+  if (!isObjectFilesUrl(target)) {
+    if (mode === "read") checkExistingArchiveDir(target, label);
+    else ensurePrivateDir(target);
+    return { kind: "dir", dir: target };
+  }
+  let cfg;
+  try {
+    cfg = readObjectFilesConfig(target, env);
+  } catch (error) {
+    const msg = error instanceof AtomError ? error.about ?? "invalid object storage settings" : "invalid object storage settings";
+    throw new CliError("settings.invalid", msg, { exitCode: EXIT_FAIL });
+  }
+  const envCache = env.AVIOOS_CACHE?.trim();
+  let scratchRoot: string;
+  let ownedScratch = false;
+  if (envCache !== undefined && envCache !== "") {
+    scratchRoot = resolve(envCache);
+  } else {
+    scratchRoot = mkdtempSync(join(tmpdir(), "avioos-archives-"));
+    ownedScratch = true;
+  }
+  const cleanupScratch = () => {
+    if (ownedScratch) {
+      try {
+        rmSync(scratchRoot, { recursive: true, force: true });
+      } catch {
+        // Ignore scratch cleanup error.
+      }
+    }
+  };
+  let files: Files;
+  try {
+    files =
+      cfg.kind === "s3"
+        ? openS3Files({
+            bucket: cfg.bucket,
+            prefix: cfg.prefix,
+            endpoint: cfg.endpoint,
+            region: cfg.region,
+            accessKeyId: cfg.accessKeyId,
+            secretAccessKey: cfg.secretAccessKey,
+            cacheDir: scratchRoot,
+          })
+        : openWorkloadIdentityFiles({
+            baseUrl: cfg.baseUrl,
+            prefix: cfg.prefix,
+            tokenUrl: cfg.tokenUrl,
+            tokenHeader: cfg.tokenHeader,
+            cacheDir: scratchRoot,
+          });
+  } catch (error) {
+    cleanupScratch();
+    const msg = error instanceof AtomError ? error.about ?? "invalid object storage cache directory" : "invalid object storage cache directory";
+    throw new CliError("settings.invalid", msg, { exitCode: EXIT_FAIL });
+  }
+  return {
+    kind: "object",
+    files,
+    cleanup: cleanupScratch,
+  };
 }
 
 /** Opens a directory for reading/writing archives, verifying it is a real directory owned by the current user with no symlinks. */
@@ -344,56 +434,67 @@ function checkExistingArchiveDir(dir: string, label: string): void {
 }
 
 /**
- * CL7, G18, G19: streams a single archive from `srcDir/<digest>`, verifies regular non-symlink
- * file status, SHA-256 digest, exact byte size, gzip-to-EOF, and `TarReader` archive validity,
- * and atomically writes it to `dstDir/<digest>` with mode `0600` and `O_NOFOLLOW`.
+ * CL7, CL8, G18, G19: streams a single archive from a local POSIX directory or object store,
+ * verifies regular non-symlink status (on POSIX), SHA-256 digest, exact byte size, gzip-to-EOF,
+ * and `TarReader` archive validity, and writes it atomically to the destination POSIX directory
+ * (`0600` + `O_NOFOLLOW`) or object store (`Files.keep`).
  */
 async function verifyAndCopyArchive(
-  srcDir: string,
-  dstDir: string,
+  src: ArchiveEndpoint,
+  dst: ArchiveEndpoint,
   ref: ArchiveRef,
   limits: { limit: number; unpackedLimit: number },
 ): Promise<VerifiedArchive> {
   if (!DIGEST_RE.test(ref.digest)) {
     throw new CliError("store.failed", `invalid archive digest ${JSON.stringify(ref.digest)}`, { exitCode: EXIT_FAIL });
   }
-  const srcPath = join(srcDir, ref.digest);
-  let srcStat;
-  try {
-    srcStat = lstatSync(srcPath);
-  } catch (error) {
-    throw new CliError("store.failed", `missing archive ${ref.digest}`, { exitCode: EXIT_FAIL, cause: error });
-  }
-  if (srcStat.isSymbolicLink() || !srcStat.isFile()) {
-    throw new CliError("store.failed", `archive ${ref.digest} is not a regular file`, { exitCode: EXIT_FAIL });
-  }
 
-  const openReadFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
-  let srcFd: number;
-  try {
-    srcFd = openSync(srcPath, openReadFlags);
-  } catch (error) {
-    throw new CliError("store.failed", `archive ${ref.digest} cannot be opened`, { exitCode: EXIT_FAIL, cause: error });
-  }
+  let srcFd: number | null = null;
+  let srcStreamReader: { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel(): Promise<void> } | null = null;
+  let srcInlineBytes: Uint8Array | null = null;
 
-  // Verify destination leaf is not a symlink before staging.
-  const dstPath = join(dstDir, ref.digest);
-  try {
-    const existingDst = lstatSync(dstPath);
-    if (existingDst.isSymbolicLink() || !existingDst.isFile()) {
-      closeSync(srcFd);
-      throw new CliError("store.failed", `destination archive ${ref.digest} is not a regular file`, { exitCode: EXIT_FAIL });
+  if (src.kind === "dir") {
+    const srcPath = join(src.dir, ref.digest);
+    let srcStat;
+    try {
+      srcStat = lstatSync(srcPath);
+    } catch (error) {
+      throw new CliError("store.failed", `missing archive ${ref.digest}`, { exitCode: EXIT_FAIL, cause: error });
     }
-  } catch (error) {
-    if ((error as { code?: unknown }).code !== "ENOENT") {
-      closeSync(srcFd);
-      throw error;
+    if (srcStat.isSymbolicLink() || !srcStat.isFile()) {
+      throw new CliError("store.failed", `archive ${ref.digest} is not a regular file`, { exitCode: EXIT_FAIL });
+    }
+    const openReadFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+    try {
+      srcFd = openSync(srcPath, openReadFlags);
+    } catch (error) {
+      throw new CliError("store.failed", `archive ${ref.digest} cannot be opened`, { exitCode: EXIT_FAIL, cause: error });
+    }
+  } else {
+    let body: Blob | Uint8Array | ReadableStream<Uint8Array> | null;
+    try {
+      body = await src.files.body(ref.digest);
+    } catch (error) {
+      throw new CliError("store.failed", `archive ${ref.digest} could not be read from object storage`, { exitCode: EXIT_FAIL, cause: error });
+    }
+    if (body === null) {
+      throw new CliError("store.failed", `missing archive ${ref.digest}`, { exitCode: EXIT_FAIL });
+    }
+    if (body instanceof Uint8Array) {
+      srcInlineBytes = body;
+    } else if (body instanceof Blob) {
+      srcStreamReader = body.stream().getReader();
+    } else {
+      srcStreamReader = body.getReader();
     }
   }
 
-  const tmpPath = join(dstDir, `.tmp-${ref.digest}-${process.pid}-${randomBytes(6).toString("hex")}`);
-  const openWriteFlags = constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0);
+  let dstPath: string | null = null;
+  let tmpPath: string | null = null;
   let dstFd: number | null = null;
+  let dstIncoming: Incoming | null = null;
+
+  const openWriteFlags = constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0);
   const gunzip = createGunzip();
   const tar = new TarReader(limits.unpackedLimit);
   const unpacked = (async () => {
@@ -403,33 +504,73 @@ async function verifyAndCopyArchive(
   unpacked.catch(() => {});
 
   try {
-    const fdStat = fstatSync(srcFd);
-    if (!fdStat.isFile()) throw new CliError("store.failed", `archive ${ref.digest} is not a regular file`, { exitCode: EXIT_FAIL });
-    if (fdStat.size > limits.limit) throw new CliError("store.failed", `archive ${ref.digest} exceeds files limit`, { exitCode: EXIT_FAIL });
-    if (ref.expectedSize !== null && fdStat.size !== ref.expectedSize) {
-      throw new CliError("store.failed", `archive ${ref.digest} size mismatch`, { exitCode: EXIT_FAIL });
+    if (dst.kind === "dir") {
+      // Verify destination leaf is not a symlink before staging.
+      dstPath = join(dst.dir, ref.digest);
+      try {
+        const existingDst = lstatSync(dstPath);
+        if (existingDst.isSymbolicLink() || !existingDst.isFile()) {
+          throw new CliError("store.failed", `destination archive ${ref.digest} is not a regular file`, { exitCode: EXIT_FAIL });
+        }
+      } catch (error) {
+        if (error instanceof CliError) throw error;
+        if ((error as { code?: unknown }).code !== "ENOENT") throw error;
+      }
+      tmpPath = join(dst.dir, `.tmp-${ref.digest}-${process.pid}-${randomBytes(6).toString("hex")}`);
     }
 
-    dstFd = openSync(tmpPath, openWriteFlags, 0o600);
+    if (srcFd !== null) {
+      const fdStat = fstatSync(srcFd);
+      if (!fdStat.isFile()) throw new CliError("store.failed", `archive ${ref.digest} is not a regular file`, { exitCode: EXIT_FAIL });
+      if (fdStat.size > limits.limit) throw new CliError("store.failed", `archive ${ref.digest} exceeds files limit`, { exitCode: EXIT_FAIL });
+      if (ref.expectedSize !== null && fdStat.size !== ref.expectedSize) {
+        throw new CliError("store.failed", `archive ${ref.digest} size mismatch`, { exitCode: EXIT_FAIL });
+      }
+    }
+
+    if (dst.kind === "dir") {
+      dstFd = openSync(tmpPath!, openWriteFlags, 0o600);
+    } else {
+      dstIncoming = dst.files.begin();
+    }
+
     const hasher = new Bun.CryptoHasher("sha256");
-    const buf = Buffer.allocUnsafe(64 * 1024);
     let totalBytes = 0;
 
-    for (;;) {
-      const n = readSync(srcFd, buf, 0, buf.length, null);
-      if (n === 0) break;
-      const chunk = buf.subarray(0, n);
-      totalBytes += n;
+    const processChunk = async (chunk: Uint8Array): Promise<void> => {
+      if (chunk.byteLength === 0) return;
+      totalBytes += chunk.byteLength;
       if (totalBytes > limits.limit) {
         throw new CliError("store.failed", `archive ${ref.digest} exceeds files limit`, { exitCode: EXIT_FAIL });
       }
       hasher.update(chunk);
-      for (let written = 0; written < chunk.length; ) {
-        written += writeSync(dstFd, chunk, written, chunk.length - written);
+      if (dstFd !== null) {
+        for (let written = 0; written < chunk.byteLength; ) {
+          written += writeSync(dstFd, chunk, written, chunk.byteLength - written);
+        }
+      } else if (dstIncoming !== null) {
+        dstIncoming.write(chunk);
       }
       const gunzipChunk = Buffer.from(chunk);
       const fed = new Promise<void>((done, failed) => gunzip.write(gunzipChunk, err => (err ? failed(err) : done())));
       await Promise.race([fed, unpacked.then(() => {})]);
+    };
+
+    if (srcFd !== null) {
+      const buf = Buffer.allocUnsafe(64 * 1024);
+      for (;;) {
+        const n = readSync(srcFd, buf, 0, buf.length, null);
+        if (n === 0) break;
+        await processChunk(buf.subarray(0, n));
+      }
+    } else if (srcInlineBytes !== null) {
+      await processChunk(srcInlineBytes);
+    } else if (srcStreamReader !== null) {
+      for (;;) {
+        const { done, value } = await srcStreamReader.read();
+        if (done) break;
+        if (value) await processChunk(value);
+      }
     }
 
     gunzip.end();
@@ -448,11 +589,18 @@ async function verifyAndCopyArchive(
       throw new CliError("store.failed", `archive ${ref.digest} file count mismatch`, { exitCode: EXIT_FAIL });
     }
 
-    fchmodSync(dstFd, 0o600);
-    fsyncSync(dstFd);
-    closeSync(dstFd);
-    dstFd = null;
-    renameSync(tmpPath, dstPath);
+    if (dst.kind === "dir") {
+      fchmodSync(dstFd!, 0o600);
+      fsyncSync(dstFd!);
+      closeSync(dstFd!);
+      dstFd = null;
+      renameSync(tmpPath!, dstPath!);
+    } else {
+      dstIncoming!.finish();
+      await dst.files.keep(dstIncoming!, ref.digest);
+      dstIncoming!.drop();
+      dstIncoming = null;
+    }
 
     return { digest: ref.digest, size: totalBytes, count: read.count, held: ref.held };
   } catch (error) {
@@ -464,21 +612,29 @@ async function verifyAndCopyArchive(
         // Ignore close error on cleanup.
       }
     }
-    try {
-      rmSync(tmpPath, { force: true });
-    } catch {
-      // Ignore cleanup error.
+    if (tmpPath !== null) {
+      try {
+        rmSync(tmpPath, { force: true });
+      } catch {
+        // Ignore cleanup error.
+      }
     }
+    dstIncoming?.drop();
     if (error instanceof CliError) throw error;
     if (error instanceof AtomError) {
       throw new CliError("store.failed", `archive ${ref.digest} failed validation (${error.code})`, { exitCode: EXIT_FAIL, cause: error });
     }
     throw new CliError("store.failed", `archive ${ref.digest} is corrupt or unreadable`, { exitCode: EXIT_FAIL, cause: error });
   } finally {
-    try {
-      closeSync(srcFd);
-    } catch {
-      // Ignore close error.
+    if (srcFd !== null) {
+      try {
+        closeSync(srcFd);
+      } catch {
+        // Ignore close error.
+      }
+    }
+    if (srcStreamReader !== null) {
+      await srcStreamReader.cancel().catch(() => {});
     }
   }
 }
@@ -682,7 +838,7 @@ export async function exportStore(opts: ExportCommandOptions): Promise<ExportRes
   const target = await resolveStoreTarget("export", opts);
   const storeLabel = target.fromStoreFile || target.isPostgres ? "store" : `store ${target.store}`;
   const archivesOutDir = opts.archives !== undefined ? validateArchiveDirArg(opts.archives) : null;
-  if (archivesOutDir !== null) {
+  if (archivesOutDir !== null && !isObjectFilesUrl(archivesOutDir)) {
     ensurePrivateDir(archivesOutDir);
   }
 
@@ -833,12 +989,20 @@ export async function exportStore(opts: ExportCommandOptions): Promise<ExportRes
         if (target.filesDir === null) {
           throw new CliError("settings.invalid", "AVIOOS_FILES is required with --archives when exporting a PostgreSQL store", { exitCode: EXIT_FAIL });
         }
-        checkExistingArchiveDir(target.filesDir, "source files directory");
-        for (const ref of refs.values()) {
-          await verifyAndCopyArchive(target.filesDir, archivesOutDir, ref, limits);
-          archiveCount++;
+        let srcEndpoint: ArchiveEndpoint | null = null;
+        let dstEndpoint: ArchiveEndpoint | null = null;
+        try {
+          srcEndpoint = openArchiveEndpoint(target.filesDir, opts.env, "read", "source files directory");
+          dstEndpoint = openArchiveEndpoint(archivesOutDir, opts.env, "write", "--archives destination");
+          for (const ref of refs.values()) {
+            await verifyAndCopyArchive(srcEndpoint, dstEndpoint, ref, limits);
+            archiveCount++;
+          }
+          if (dstEndpoint.kind === "dir") syncDirBestEffort(dstEndpoint.dir);
+        } finally {
+          srcEndpoint?.cleanup?.();
+          dstEndpoint?.cleanup?.();
         }
-        syncDirBestEffort(archivesOutDir);
       }
     }
 
@@ -1282,7 +1446,7 @@ export async function importStore(opts: ImportCommandOptions): Promise<ImportRes
   const target = await resolveStoreTarget("import", opts);
   const storeLabel = target.fromStoreFile || target.isPostgres ? "target store" : `target store ${target.store}`;
   const archivesInDir = opts.archives !== undefined ? validateArchiveDirArg(opts.archives) : null;
-  if (archivesInDir !== null) {
+  if (archivesInDir !== null && !isObjectFilesUrl(archivesInDir)) {
     checkExistingArchiveDir(archivesInDir, "--archives directory");
   }
 
@@ -1349,17 +1513,25 @@ export async function importStore(opts: ImportCommandOptions): Promise<ImportRes
       }
     }
 
-    // CL7: copy verified archives into target AVIOOS_FILES *before* acquiring the store write lock.
+    // CL7, CL8: copy verified archives into target AVIOOS_FILES *before* acquiring the store write lock.
     const copiedArchives: VerifiedArchive[] = [];
     if (archivesInDir !== null && verified.archiveRefs.size > 0) {
       if (target.filesDir === null) {
         throw new CliError("settings.invalid", "AVIOOS_FILES is required with --archives when targeting a PostgreSQL store", { exitCode: EXIT_FAIL });
       }
-      ensurePrivateDir(target.filesDir);
-      for (const ref of verified.archiveRefs.values()) {
-        copiedArchives.push(await verifyAndCopyArchive(archivesInDir, target.filesDir, ref, limits));
+      let srcEndpoint: ArchiveEndpoint | null = null;
+      let dstEndpoint: ArchiveEndpoint | null = null;
+      try {
+        srcEndpoint = openArchiveEndpoint(archivesInDir, opts.env, "read", "--archives directory");
+        dstEndpoint = openArchiveEndpoint(target.filesDir, opts.env, "write", "target files directory");
+        for (const ref of verified.archiveRefs.values()) {
+          copiedArchives.push(await verifyAndCopyArchive(srcEndpoint, dstEndpoint, ref, limits));
+        }
+        if (dstEndpoint.kind === "dir") syncDirBestEffort(dstEndpoint.dir);
+      } finally {
+        srcEndpoint?.cleanup?.();
+        dstEndpoint?.cleanup?.();
       }
-      syncDirBestEffort(target.filesDir);
     }
 
     // Pass 2: open target store and stream verified rows all-or-nothing in one write transaction,

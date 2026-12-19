@@ -211,7 +211,7 @@ export function openUnpacked(archives: Files, store: string | null | Store, limi
     // GW12: making one asks the room an upload asks (G21); and its archive has to be there still.
     const room = archives.room();
     if (room !== null && room < limits.free) throw new AtomError("files.no_space");
-    if (!archives.has(digest)) throw new AtomError("address.unknown");
+    if (!(await archives.has(digest))) throw new AtomError("address.unknown");
     const files = new Map<string, Place>();
     const folders = new Set<string>();
     const tar = reader(files, folders);
@@ -229,8 +229,13 @@ export function openUnpacked(archives: Files, store: string | null | Store, limi
         }
       })();
       unpacking.catch(() => {});
-      const body = archives.body(digest);
-      const pieces: AsyncIterable<Uint8Array> | Iterable<Uint8Array> = body instanceof Uint8Array ? [body] : (body.stream() as unknown as AsyncIterable<Uint8Array>);
+      const body = await archives.body(digest);
+      const pieces: AsyncIterable<Uint8Array> | Iterable<Uint8Array> =
+        body instanceof Uint8Array
+          ? [body]
+          : body instanceof Blob
+            ? (body.stream() as unknown as AsyncIterable<Uint8Array>)
+            : (body as unknown as AsyncIterable<Uint8Array>);
       for await (const piece of pieces) {
         // The unpacking keeps step with the reading: a piece is not taken before the one before it was unpacked.
         const written = new Promise<void>((done, failed) => gunzip.write(piece, error => (error ? failed(error) : done())));
@@ -254,7 +259,7 @@ export function openUnpacked(archives: Files, store: string | null | Store, limi
   async function make(digest: string, owner: string): Promise<Opened> {
     const { holder, size, files, folders } = (await again(digest)) ?? (await unpack(digest));
     // One being made when its archive goes, goes too.
-    if (!archives.has(digest)) {
+    if (!(await archives.has(digest))) {
       holder.remove();
       throw new AtomError("address.unknown");
     }
@@ -350,7 +355,8 @@ function onDisk(folder: string, archives: Files, all: number): Store {
       const digest = UNPACKED.exec(name)?.[1];
       try {
         const is = lstatSync(path);
-        if (digest !== undefined && !archives.has(digest)) unlink(path);
+        const missingLocal = digest !== undefined && !archives.shared && !archives.has(digest);
+        if (missingLocal) unlink(path);
         else if (digest !== undefined && is.isFile()) left.push({ path, size: is.size, made: is.mtimeMs });
         else if (name.startsWith(MAKING) && is.mtimeMs < stale) unlink(path);
       } catch {

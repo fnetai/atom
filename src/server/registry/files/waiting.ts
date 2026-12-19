@@ -57,14 +57,31 @@ async function write(kernel: KernelWriter, user: Id, atom: Atom | null, waiting:
  */
 const going = new WeakMap<Files, Set<string>>();
 
-/** G21: the bytes of the archives no atom names any more are removed. After every transaction that may have let one go. */
-export async function gone(kernel: Kernel, files: Files): Promise<void> {
+/** G21, CL8: the bytes of the archives no atom names any more are removed. After every transaction that may have let one go. */
+export async function gone(kernel: Kernel, files: Files, now = Date.now(), uploadMs = 10 * 60_000): Promise<void> {
   const digests = going.get(files);
   if (digests === undefined || digests.size === 0) return;
   going.delete(files);
+  if (files.shared) {
+    // CL8: race-free 20-minute grace GC outside DB write locks — delete only if unreferenced AND older than `2 * uploadMs`.
+    const unreferenced = await kernel.reading(async tx => {
+      const archives = await folder(tx, "archives");
+      const absent: string[] = [];
+      for (const digest of digests) {
+        if ((await tx.child(archives.id, digest)) === null) absent.push(digest);
+      }
+      return absent;
+    });
+    const cutoff = now - 2 * uploadMs;
+    for (const digest of unreferenced) {
+      if (files.removeIfOlder) await files.removeIfOlder(digest, cutoff);
+      else await files.remove(digest);
+    }
+    return;
+  }
   await kernel.transaction(async tx => {
     const archives = await folder(tx, "archives");
-    for (const digest of digests) if ((await tx.child(archives.id, digest)) === null) files.remove(digest);
+    for (const digest of digests) if ((await tx.child(archives.id, digest)) === null) await files.remove(digest);
   });
 }
 
@@ -98,12 +115,21 @@ async function still(kernel: KernelWriter, files: Files, user: Id, now: number):
  * that user. `true` when it was waiting so already: its hour then begins again. A ninth
  * takes the place of the one that waited longest.
  */
-export async function wait(kernel: KernelWriter, files: Files, user: Id, name: string, incoming: Incoming, held: Held, now: number): Promise<boolean> {
+export async function wait(
+  kernel: KernelWriter,
+  files: Files,
+  user: Id,
+  name: string,
+  incoming: Incoming,
+  held: Held,
+  now: number,
+  alreadyKept = false,
+): Promise<boolean> {
   const { atom, waiting } = await still(kernel, files, user, now);
   const until = now + WAITING_MS;
   const there = waiting.find(one => one.digest === held.digest && one.for === name);
-  // The bytes get their digest's name here, in the transaction: placing and removing are one after the other, whoever does them.
-  files.keep(incoming, held.digest);
+  // Single-node local mode renames inside the transaction; shared/object mode (`CL8`) persists BEFORE `STORE_WRITE_LOCK`.
+  if (!alreadyKept) await files.keep(incoming, held.digest);
   const archives = await folder(kernel, "archives");
   const archive = await kernel.child(archives.id, held.digest);
   if (there !== undefined) {
@@ -153,6 +179,39 @@ export async function tidy(kernel: Kernel, files: Files, now: number, uploadMs: 
   const uploads = await kernel.byUrn("uploads");
   const archives = await kernel.byUrn("archives");
   if (uploads === null || archives === null) return;
+  const cutoff = now - 2 * uploadMs;
+  if (files.shared) {
+    // CL8: expire waiting uploads in DB first without holding `STORE_WRITE_LOCK` over storage I/O.
+    await kernel.transaction(async tx => {
+      let after: string | undefined;
+      for (;;) {
+        const users = await tx.namesOfChildren(uploads.id, 1000, after);
+        for (const user of users) await still(tx, files, user, now);
+        if (users.length < 1000) break;
+        after = users.at(-1);
+      }
+    });
+    await gone(kernel, files, now, uploadMs);
+    // CL8: delete unreferenced shared/object archives ONLY when `LastModified`/`mtime` is older than `2 * UPLOAD_MINUTES` (20 min).
+    const listed = files.keptEntries
+      ? await files.keptEntries(cutoff)
+      : (await files.kept(cutoff)).map(digest => ({ digest, modifiedAt: null }));
+    const oldCandidates = listed.filter(e => e.modifiedAt !== null && e.modifiedAt < cutoff);
+    if (oldCandidates.length > 0) {
+      const unreferenced = await kernel.reading(async tx => {
+        const absent: string[] = [];
+        for (const entry of oldCandidates) {
+          if ((await tx.child(archives.id, entry.digest)) === null) absent.push(entry.digest);
+        }
+        return absent;
+      });
+      for (const digest of unreferenced) {
+        if (files.removeIfOlder) await files.removeIfOlder(digest, cutoff);
+        else await files.remove(digest);
+      }
+    }
+    return;
+  }
   await kernel.transaction(async tx => {
     let after: string | undefined;
     for (;;) {
@@ -162,7 +221,7 @@ export async function tidy(kernel: Kernel, files: Files, now: number, uploadMs: 
       after = users.at(-1);
     }
     // What an upload left behind goes when it was begun longer ago than an upload may take, twice over: one begun since may be on its way to another Atom.
-    for (const digest of files.kept(now - 2 * uploadMs)) if ((await tx.child(archives.id, digest)) === null) files.remove(digest);
+    for (const digest of await files.kept(cutoff)) if ((await tx.child(archives.id, digest)) === null) await files.remove(digest);
   });
-  await gone(kernel, files);
+  await gone(kernel, files, now, uploadMs);
 }

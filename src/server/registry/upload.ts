@@ -131,13 +131,23 @@ export function upload(at: Registry): Handler {
       if (got.digest !== digest) throw new AtomError("files.invalid", "an archive that is not the digest it was sent under");
       incoming.finish();
       const kept = incoming;
+      // CL8: in shared/object storage mode, upload immutable content-addressed bytes BEFORE taking `STORE_WRITE_LOCK`.
+      const preKept = archives.files.shared === true;
+      if (preKept) {
+        try {
+          await archives.files.keep(kept, digest);
+        } catch (error) {
+          if (error instanceof AtomError) throw error;
+          throw new AtomError("store.failed", "an archive could not be written");
+        }
+      }
       const again = await kernel.transaction(async tx => {
         // Who may is asked again, in the transaction that keeps it: the body took its time.
         await maySend(tx, asker, scope, name);
-        return await wait(tx, archives.files, asker.user, `${scope}/${name}`, kept, { digest, size: got.size, count: got.read.count }, archives.now());
+        return await wait(tx, archives.files, asker.user, `${scope}/${name}`, kept, { digest, size: got.size, count: got.read.count }, archives.now(), preKept);
       }, askedBy(asker));
       // An archive this one took the place of, or one that waited no more, goes once the transaction has held.
-      await gone(kernel, archives.files);
+      await gone(kernel, archives.files, archives.now(), archives.uploadMs);
       return answer({ digest, size: got.size, count: got.read.count }, again ? 200 : 201);
     } catch (error) {
       return refused(error);

@@ -2,6 +2,8 @@
 // when it has never been started as a server (A52), its key is found (A45), and then it
 // answers (A40, A41). Nothing is answered before the store and its key are known.
 
+import { join } from "node:path";
+import { AtomError } from "../../contract/model";
 import { snapshotOf, type Snapshot } from "../../contract/snapshot";
 import seedText from "../../seed/system.yaml" with { type: "text" };
 import { Kernel } from "../kernel/kernel";
@@ -18,7 +20,16 @@ import { askerOf, askerOnHost } from "./signin/who";
 import { yourRoutes } from "./yours/routes";
 import { agentRoutes } from "./agents/routes";
 import type { Archives } from "./registry/asked";
-import { openFiles } from "./registry/files/folder";
+import { openFiles, type Files } from "./registry/files/folder";
+import {
+  isHttpsFilesUrl,
+  isObjectFilesUrl,
+  isS3FilesUrl,
+  openS3Files,
+  openWorkloadIdentityFiles,
+  parseHttpsFilesUrl,
+  parseS3FilesUrl,
+} from "./registry/files/object";
 import { tidy } from "./registry/files/waiting";
 import { registryRoutes } from "./registry/routes";
 import { atomRoutes } from "./atoms";
@@ -113,8 +124,8 @@ export interface StartOptions extends Omit<ServeOptions, "watch" | "mcp"> {
   changesKept?: number;
   /** A38: whether Atom's output is a terminal, where the setup code is said; its own stdout's when not said. */
   terminal?: boolean;
-  /** For tests: live-updates timing and cap overrides (LV1 to LV10, AC6). */
-  watch?: { lookMs?: number; batchMs?: number; activityThrottleMs?: number; guardMs?: number; stallMs?: number; maxConnsPerUser?: number; maxConnsTotal?: number };
+  /** For tests: live-updates timing and cap overrides (LV1 to LV10, AC6, CL15). */
+  watch?: { lookMs?: number; heartbeatMs?: number; batchMs?: number; activityThrottleMs?: number; guardMs?: number; stallMs?: number; maxConnsPerUser?: number; maxConnsTotal?: number };
   /** For tests: MCP timing, rate, and cap overrides (MC1 to MC12). */
   mcp?: Omit<McpOptions, "kernel" | "log" | "searchRate">;
   /** For tests: a seed snapshot in place of `seed/system.yaml` (SU1 to SU9). */
@@ -203,17 +214,54 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     });
 
     const asking = recordedBy(options.askedBy) ?? ((req: Request) => askerOf(gate, req));
-    // G21: the folder of the archives, made if it is not there; what was left in it of uploads that never ended goes.
-    const kept = openFiles(settings.files);
-    // GW12: what the gateway unpacks lies beside the archives, is held to a limit, and goes with its archive.
-    const unpacked = openUnpacked(kept, settings.files, { all: settings.gatewayUnpackedLimit, one: settings.filesUnpackedLimit, free: settings.filesFree, keepMs: KEEP_MINUTES * 60_000, atOnce: AT_ONCE, now: () => Date.now() });
+    // G21, CL8: open archive storage (local/shared POSIX folder, S3, workload-identity HTTPS, or memory).
+    let kept: Files;
+    const isObjectStore = settings.files !== null && isObjectFilesUrl(settings.files);
+    if (settings.files !== null && isS3FilesUrl(settings.files) && settings.s3 !== null && settings.cache !== null) {
+      const loc = parseS3FilesUrl(settings.files);
+      kept = openS3Files({
+        bucket: loc.bucket,
+        prefix: loc.prefix,
+        endpoint: settings.s3.endpoint,
+        region: settings.s3.region,
+        accessKeyId: settings.s3.accessKeyId,
+        secretAccessKey: settings.s3.secretAccessKey,
+        cacheDir: settings.cache,
+      });
+    } else if (settings.files !== null && isHttpsFilesUrl(settings.files) && settings.workloadIdentity !== null && settings.cache !== null) {
+      const loc = parseHttpsFilesUrl(settings.files);
+      kept = openWorkloadIdentityFiles({
+        baseUrl: loc.baseUrl,
+        prefix: loc.prefix,
+        tokenUrl: settings.workloadIdentity.tokenUrl,
+        tokenHeader: settings.workloadIdentity.tokenHeader,
+        cacheDir: settings.cache,
+      });
+    } else {
+      const sharedPosix = settings.files !== null && (pgStore || settings.cache !== null);
+      kept = openFiles(
+        settings.files,
+        sharedPosix ? { ...(settings.cache !== null ? { scratchDir: join(settings.cache, "incoming") } : {}), shared: true } : undefined,
+      );
+    }
+    // GW12, CL8: unpacked gateway files and local flow `running` live under pod-local `AVIOOS_CACHE` when configured, else beside local archives.
+    const localCacheRoot = settings.cache ?? (!isObjectStore ? settings.files : null);
+    const unpacked = openUnpacked(kept, localCacheRoot, { all: settings.gatewayUnpackedLimit, one: settings.filesUnpackedLimit, free: settings.filesFree, keepMs: KEEP_MINUTES * 60_000, atOnce: AT_ONCE, now: () => Date.now() });
     const archives: Archives = {
       files: {
         ...kept,
         remove(digest) {
-          kept.remove(digest);
           unpacked.drop(digest);
+          return kept.remove(digest);
         },
+        ...(kept.removeIfOlder
+          ? {
+              async removeIfOlder(digest: string, olderThanMs: number) {
+                unpacked.drop(digest);
+                return await kept.removeIfOlder!(digest, olderThanMs);
+              },
+            }
+          : {}),
       },
       limit: settings.filesLimit,
       unpackedLimit: settings.filesUnpackedLimit,
@@ -223,12 +271,12 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       now: () => Date.now(),
     };
     await tidy(kernel, archives.files, archives.now(), archives.uploadMs);
-    // F5, F6, VT6 to VT8: the processes of the flows Atom runs: in `running`, beside what is unpacked; looked at every ten seconds.
+    // F5, F6, VT6 to VT8, CL8: local flow processes run under pod-local `AVIOOS_CACHE/running` (or beside local archives).
     const clock = options.flows?.now ?? (() => Date.now());
     const flows = openFlows({
       most: settings.flows,
       seconds: settings.flowSeconds,
-      folder: settings.files,
+      folder: localCacheRoot,
       unpacked,
       still: (entry, version, digest, file) => kernel.reading(tx => stillRuns(tx, entry, version, digest, file)),
       readyMs: options.flows?.readyMs ?? READY_MS,
@@ -374,6 +422,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       shell: (req, path) => answerOfShell(shell, req, path),
       watch,
       mcp,
+      testPeerIp: options.testPeerIp,
     };
     let serving: Serving;
     if (startingServer !== null) {
@@ -423,10 +472,18 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       updates,
       processStateSync,
       async stop() {
-        // TR13, RN18, SR5, DI9: stop background workers and drain in-flight reads before closing the store.
+        // CL14, TR13, RN18, SR5, DI9: flip `/health/ready` and `/health` to `503` IMMEDIATELY,
+        // stop claiming new trigger firings & waiting-run legs, close WS (1001) & MCP SSE,
+        // and drain in-flight HTTP requests up to `AVIOOS_SHUTDOWN_SECONDS` before closing the store.
+        serving.beginDrain?.();
         updates.stop();
-        await Promise.all([sweeper.stop(), fires.stop(), following.stop(), runs.stop()]);
-        await serving.stop();
+        await Promise.all([
+          sweeper.stop(),
+          fires.stop(),
+          following.stop(),
+          runs.stop(),
+          serving.stop(settings.shutdownSeconds * 1000),
+        ]);
         // F6: when Atom stops, every process is ended.
         flowStopped = true;
         stopFlowLifecycle();
@@ -437,7 +494,25 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
         if (flowLookInFlight !== null) await flowLookInFlight;
         await flows.stop();
         await processStateSync.stop();
-        await kernel.close();
+        // CL14, ST13: wait briefly if a forced-drain handler is still unwinding a kernel reading/transaction
+        // so `kernel.close()` never throws an unhandled `ST13` rejection during `SIGTERM` shutdown.
+        const closeDeadline = Date.now() + 2_000;
+        for (;;) {
+          try {
+            await kernel.close();
+            break;
+          } catch (error) {
+            if (error instanceof AtomError && error.code === "input.invalid" && Date.now() < closeDeadline) {
+              await new Promise(r => setTimeout(r, 25));
+              continue;
+            }
+            if (error instanceof AtomError && error.code === "input.invalid") {
+              log.error("shutdown drain expired with an active store transaction still unwinding; exiting without closing the store handle");
+              break;
+            }
+            throw error;
+          }
+        }
       },
     };
   } catch (error) {
