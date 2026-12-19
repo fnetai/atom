@@ -75,6 +75,7 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | [Installing, updating and removing avioos](the-distribution.md) | DI1 to DI15 (built) | `src/cli/*.test.ts`, `src/server/updates.test.ts` |
 | [The release trains](the-release-trains.md) | RT1 to RT12 (built; merge queue on since 2026-12-17) | `scripts/ci/{tier,workflows}.test.ts`, `scripts/release/{dev-due,train}.test.ts`, `src/kernel/kernel.test.ts`, `src/server/testing/chrome.test.ts` |
 | [The owner](the-owner.md) | OW1 to OW15 (built) | `src/server/{welcome,approvals,shell-welcome,shell-words}.test.ts`, `src/cli/{cli,owner,words}.test.ts` |
+| [Agents](the-agents.md) | AG1 to AG17 (designed; not yet built) | planned: `src/server/{agents,held-calls,shell-agents,approvals}.test.ts`, `src/cli/agent.test.ts`, `src/cli/bundle.test.ts` (AG15) |
 | [The cloud](the-cloud.md) | CL1 to CL16 (Part 1 built; Parts 2 to 4 designed) | `src/cli/export.test.ts`, `src/kernel/store.test.ts`; planned: `src/kernel/postgres.test.ts`, `src/server/{cluster,files-object,probes,runner}.test.ts` |
 | [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST18 | `src/kernel/store.test.ts`, `src/cli/export.test.ts` (ST8) |
 | [Who is asking](who-is-asking.md) | A1 to A56 | `src/server/*.test.ts` for A1 to A56 (A56 in `src/server/system.test.ts`), and `src/cli/export.test.ts` for A35's snapshot (`ST8`) |
