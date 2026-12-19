@@ -1,0 +1,287 @@
+---
+tags:
+  - atom
+  - contract
+  - agents
+  - mcp
+  - tokens
+  - waiting
+  - approvals
+  - activity
+  - security
+
+summary: |
+  Chapter 1 (Agents), designed (rules AG1 to AG17; not yet built): an AI agent becomes
+  someone of its own in Atom, under one person, its owner (not the owner of the installation,
+  OW). What an agent may do is what its key, the agent and its owner allow together, asked at
+  every call; it holds no grants of its own, names only permissions about atoms and opening
+  addresses, and is never an administrator: the asker carries the agent, and every check for
+  an administrator refuses it. Hold rules make some of its calls wait for the owner: by
+  default every delete, every move, every flow run and every write outside the owner's own
+  atoms; they are asked on every door (the API, MCP, the gateway, messages to runs). A held
+  call is kept with what it would touch (revisions, the size of a subtree, the exact code of a
+  run), capped and rate-limited, shown in Waiting in Atom's own words, and done only when the
+  owner allows it in a session (fresh proof for a delete), in one transaction that refuses it
+  if anything changed. Stopping an agent ends its keys for good; one switch stops all of a
+  person's agents. The record keeps the agent, the person it acted for and who allowed it; an
+  atom an agent wrote carries no authority. Activity shows what each agent did, within what the
+  viewer may see, and the owner can put back what an agent changed; a native notification on the Mac says that something waits, in fixed words.
+  Atom holds an agent at its doors only: a program that runs as the person's own account can
+  do what the account can (OW13).
+
+queries:
+  # Questions
+  - "How do AI agents work in Atom?"
+  - "Can an agent have its own identity in avioos?"
+  - "How do I give an AI agent access to my atoms?"
+  - "Can an agent's action wait for my approval?"
+  - "How do I stop an AI agent?"
+  - "How do I stop all my agents at once?"
+  - "What did my agents change today?"
+  - "Can an agent do more than I can?"
+  - "Can an agent read the Vault?"
+  - "Can an agent be an administrator?"
+  - "Can an agent bypass approval through the API?"
+  - "Can an agent copy my private atoms somewhere else?"
+  - "Why does deleting through an agent ask me to confirm it's me?"
+  - "Who is shown as the author of a change an agent made?"
+  - "How do I connect Claude Code to avioos as an agent?"
+  - "Is Claude Code on my own account limited by avioos?"
+  - "Does avioos notify me when an agent waits for approval?"
+  - "What is a held call?"
+  - "Why did my agent's call answer 202?"
+  - "Is Agents chapter 1 designed?"
+
+  # Noun/keyword phrases
+  - "agents"
+  - "agent identity"
+  - "agent key"
+  - "hold rules"
+  - "held call"
+  - "approval gate"
+  - "human in the loop"
+  - "kill switch"
+  - "agent audit"
+  - "You › Agents"
+  - "Activity › Agents"
+  - "avioos agent create"
+  - "avioos agent connect"
+  - "avioos mcp --agent"
+
+  # Imperative/task forms
+  - "Make an agent"
+  - "Stop an agent"
+  - "Allow a held call"
+  - "Don't allow a held call"
+  - "Hold every delete an agent makes"
+  - "Connect an MCP host as an agent"
+
+  # Symptoms
+  - "an MCP client acts with my personal token"
+  - "I cannot tell what my agent changed from what I changed"
+  - "my agent deleted something I did not want deleted"
+  - "409 held_call.stale after allowing"
+  - "410 held_call.ended"
+  - "409 held_call.full"
+  - "429 held_call.too_fast"
+  - "429 agent.too_fast"
+  - "409 agent.trail_full"
+  - "Put back what my agent changed"
+---
+
+# Agents
+
+An AI agent that works on a person's atoms today holds that person's own key (MC4, A33). Four
+things follow, and none of them is acceptable for agents that act on people's data:
+
+- **The record cannot tell them apart.** What the agent changed and what the person changed
+  carry the same `by` (C3).
+- **One agent cannot be stopped by itself.** Stopping it means finding the right key among the
+  person's own.
+- **There is no "ask me first".** MCP's bans (MC8) are all or nothing.
+- **Nobody sees what agents did.** Activity shows runs, triggers and processes (AC1 to AC5).
+
+This chapter makes an agent someone of its own, under one person, its **owner**. (An agent's
+owner is the person it works for. It is not the owner of the installation, `the-owner.md`.)
+The owner decides what the agent may do, which of its calls wait for them, and when it stops.
+In the shell a token is called a key, and a held call a request.
+
+## What it defends against, and what it does not
+
+| Threat | What holds |
+| --- | --- |
+| An agent's key leaks | The key is the agent's, narrowed (AG2, AG5); hold rules still apply to it (AG7); stopping the agent ends it for good (AG11); it never reaches what AG3 bans. |
+| An agent is steered by what it reads (prompt injection) | It may do at most what its key, itself and its owner allow (AG2); destructive calls and writes outside the owner's own atoms wait (AG7); Waiting tells a held call in Atom's own words, and shows the agent's reason apart, after them (AG14). |
+| An agent copies private atoms out (read, then write elsewhere) | A write into a place governed by another grant list than the owner's own directory waits by default (AG7). What a host sends out through its own tools (the web, a shell) is outside Atom (below). |
+| An agent goes round a hold through another door | Hold rules are asked on every door: the API, `/mcp`, the gateway's addresses that run a flow, and messages to runs that wait (AG7). |
+| An agent deletes the parent of a held folder, moves an atom out of it first, or creates outside and moves in | A hold rule matches the whole subtree a call touches, and both places of a move (AG8). |
+| An agent sets off a flow by writing where a trigger listens | A write is held by its own hold rules, never as a run: AG8 says so plainly, and the default hold on writes outside the owner's atoms covers shared places. |
+| An administrator's agent does what only administrators may | The asker carries the agent, and every check for an administrator refuses an agent (AG3). An atom an agent wrote gives no authority (AG12). |
+| What was allowed is not what runs | A held call keeps what it would touch; allowing it refuses it if a revision, a subtree, a destination or the code of a run changed (AG9, AG10). |
+| An agent overwrites the owner's atoms, or writes fast enough to push its trail out of the record | Atom keeps what each agent update replaced, apart from the record, never evicted early: when it is full the agent's writes are refused, and the owner can put any update back (AG13); one rate per agent counts every door and every Atom (AG17). |
+| A runaway agent floods the owner or the store | Caps on waiting held calls, a rate of new ones, a cap on kept ones, and one notification per agent (AG9, AG15, AG17); stopping one agent, or all, is one action (AG11). |
+| The owner leaves | An agent has no grants of its own; switching its owner off or removing them stops it (AG1, AG11). |
+| **A host that runs as the owner's own account** (for example a coding agent that runs shell commands) | **Not held by these rules.** Such a program can read the owner's key file, speak over the profile's socket and ask for approvals there, as any program of the account can (OW13). Atom says so when such a host is connected (AG16) and recommends a host that runs sandboxed or as another account. |
+
+## What is decided, and why
+
+| | Why |
+| --- | --- |
+| **An agent is its owner with less, and holds no grants of its own.** | Grants of its own would let an agent outlive a person who left, or reach what its owner cannot. Asking the owner at every call means a change to the owner reaches the agent at once. |
+| **The asker carries the agent.** | Some thirty-five checks today (`isAdministrator` and `isActiveAdministrator` in `src/server`) decide "administrator" from the asker's user. If an agent were only a narrower key of its owner, an administrator's agent would pass them all. Checking the asker, not its user, closes every one, and a test can find any check that still reads the user. |
+| **A fixed list of permissions an agent may name.** | Atom's other permissions (running versions, the record, the Vault, apps) are an administrator's or a session's. An agent names only what is about atoms and opening addresses. |
+| **One human owner, not a group.** | Someone always answers for an agent. A team's shared approvals go through a flow that asks a role (AS3) until a later chapter adds approvers. |
+| **Hold rules only add waiting; they never widen.** | Holds sit on top of permissions, never beside them. |
+| **Defaults: every delete, move and flow run, and every write outside the owner's own atoms, waits.** | A delete cannot be put back (no bin yet); a move changes where things are; a run reaches outside the tree; a write into a place others read is how data leaves a person's own atoms. A write inside the owner's own atoms does not wait, because Atom keeps what it replaced and the owner can put it back (AG13). |
+| **What an agent changed can be put back.** | Atom keeps no earlier doc of an atom (C2, `open-questions.md`), so an update that replaces a doc loses what was there. For an agent's writes, Atom keeps the doc each one replaced, bounded, beside the atoms, so the owner can put an atom back as it was. |
+| **A rate on every door.** | An agent that writes fast through the API could push its own trail out of the record (C6). One rate per agent, and one for an owner's agents together, counts every door. |
+| **MC8's ban on a move that changes what governs an atom stays.** | Allowing such a move would let an agent, with one Touch ID, make a private atom public. An agent never moves across a grant list. |
+| **Held calls live in their own secret folder.** | Not under `runs`, which has its own layout and eviction (RN14, RN16), and not among agents, whose names would collide with it. |
+| **Answering is session-only, as asks are.** | A34 stays: no key answers anything. |
+| **Fresh proof for allowing a delete, once for up to ten.** | A delete loses data. One proof may allow several held deletes of one agent chosen together, so that cleaning up is not ten Touch IDs. |
+| **Stopping ends keys for good, with no proof.** | It is the switch used when a key leaked: it must be fast, and the same keys must never come back (A4 says the same of a user). |
+| **Others see the owner, not the agent.** | Which agents a person has, and their names, are the person's. |
+| **No log of reads; counts beside the atoms.** | A log of reads would be a log of everything an agent looked at. Counts are kept beside the atoms, not as atoms, so they make no change and cannot push real changes out of the record (C1, C6). |
+| **A native notification in fixed words.** | A notification is seen on a locked screen: it says that something waits and who asks, never an atom's name, a reason or a question written by someone else. |
+
+## The interface
+
+An operation's `by` (C3) is today one user's id. With agents it becomes who asked: a user, or
+an agent with the user it acts for and, for a held call, the user who allowed it. The `Model`'s
+`create`, `update`, `move` and `remove` take that; an `Atom` gains `created_via` and
+`updated_via`, and a `Change` gains `for` and `allowed_by` (C2 and C3, and their tests, gain
+them). R1 and R10 stay as they are: `created_by` and `updated_by` name a user, the owner. The
+old Atom has no agents, so the oracle maps who asked to its user alone, and the rules taken from
+it pass unchanged. This is said here so that the first part of the build carries it whole.
+
+## The rules
+
+Decided for the new Atom (kind new). Designed; none is built yet. Store changes take the next
+format of the store and the next seed revision when the first part is built (ST4, SU5); this
+design fixes no number.
+
+### The agent
+
+| Rule | |
+| --- | --- |
+| AG1 | **An agent is someone of its own, under one person.** The seed makes two secret folders under `system`, as VT1 makes `vault`: `agents` and `held` (W14: no request about atoms reaches them; A35: they leave no snapshot). An agent is an atom of type `atom.agent` at `agents/<owner's id>/<agent's id>`; its type lets it lie nowhere else (T6), and Atom takes for an agent only an atom of that type in that place. Its doc holds `name` (1 to 64 code points, AS1's plain-text restriction, unique among its owner's agents, `409 agent.exists`), `description` (up to 300 code points, the same restriction), the permissions and atoms it names (AG2), its hold rules (AG7), whether it is stopped (AG11), and `until`, at most 365 days after it was made or last widened. When `until` passes, the agent is stopped (AG11). A person has at most 32 agents (`409 agent.too_many`). An agent is not a user: it signs in no way and has no session, password or directory, and is a member of no group. |
+| AG2 | **What an agent may do is what its key, the agent and its owner allow together.** A call is asked of the key's permissions and atoms, the agent's, and the owner's at that moment (P1 to P23), and is let only where all three allow it. An agent may name only `atom.get`, `atom.list`, `atom.create`, `atom.edit`, `atom.delete`, `system.get`, `system.list` and `address.open`; another permission that exists is `403 permission.denied` naming it, one that does not `400 permission.unknown` (A33). An atom its owner may not read is `404 atom.not_found`. When the agent names atoms, its owner must hold each permission it names on each of them when it is made or widened (`403 permission.denied`); when it names none, every call is asked of the owner then. An agent whose owner no longer holds what it names does at most what its owner may now. |
+| AG3 | **An agent is never an administrator, and never does what MCP never does.** The asker carries the agent (its id and its owner), and a check that asks for a member of the administrators asks it of the asker: an agent is refused, whoever owns it. On every door (the API, `/mcp`, the gateway), an agent is refused everything MC8 refuses on `/mcp`, among them: the Vault (VT1 to VT17); `settings/sign-in` and the ways of signing in; letting a version run (F2); letting an app open atoms (SH6); a write at or below `system`, `gateway`, `triggers`, `registry`, `runs`, `firings`, `vault`, `agents`, `held` or any secret folder, or at `userdirs` itself; a root made or moved to; a user's directory, a system atom or a root as the target; deleting a subtree that holds a user's directory, a kept atom or a system atom; writing `doc.system`; types that are or extend `gateway.host`, `gateway.address`, `trigger`, `atom.user`, `atom.user.directory`, `atom.agent` or `atom.held_call`; a move that changes what governs an atom (P21); reading the record of changes (C8); and asks and held calls, listed or answered (AS5, AS7, AG10). Beyond MC8, it neither withdraws nor takes back a version of the registry (G15). It makes, changes and stops no agent and no key. |
+| AG4 | **Only the owner makes, widens and narrows an agent, in a session.** Making an agent and widening it (a permission, an atom, a later `until`, a hold rule removed) need fresh proof (A27). Narrowing it (a permission or an atom taken off, an earlier `until`, a hold rule added) needs a session and no proof. In the shell: You › Agents. From the command line, `avioos agent create <name>` asks for the browser's approval as OW13 does, and the person makes the agent there; the command holds no session. An administrator sees every agent (its name, its owner, when it was last used) and may stop one (AG11), but makes, widens and narrows only their own. |
+| AG5 | **An agent's keys are asked as the agent.** An agent has at most 8 keys that have not ended (`409 token.too_many`), counted apart from its owner's hundred (A54), each made by its owner in a session with fresh proof, shown once, kept as A31 keeps a token (a digest, never the secret), naming at most what the agent names, and ending no later than the agent's `until` (A32). A request with an agent's key is asked as the agent on every door: the API (`/api/v1`), `/mcp` (MC4) and the gateway's addresses. A key ends when its agent is stopped or removed. At most 8 ended keys are kept for each agent, the one that ended longest ago going first; an ended key answers `401 token.ended`, and `401 token.unknown` once it is no longer kept (A32). |
+| AG6 | **Atom holds an agent at its doors, and says where that ends.** These rules bound what an agent does through Atom's doors with an agent's key. A program that runs as its owner's account can do what that account can (OW13): read the owner's key file, speak over the profile's socket, ask for an approval there; such a program is not held by these rules. So the approval page of a key asked for a program (OW13) says, in the person's words, that a key is not an agent: what it does is not held and is recorded as the person; and `avioos agent connect` and `avioos mcp --agent` say where the hold ends (AG16). |
+
+### Hold rules and held calls
+
+| Rule | |
+| --- | --- |
+| AG7 | **Hold rules make an agent's call wait for its owner.** An agent holds at most 32 hold rules, each `{ action, under?, entry?, outside? }`: `action` one of `create`, `update`, `move`, `delete` (of atoms) and `run` (of a flow); `under` the id of an atom the owner may read, with the actions on atoms; `outside: true` with `create`, `update` and `move` only, not with `under`; `entry` an entry of the registry (`@scope/name`), with `run` only. Anything else is `400 input.invalid`. A rule with none of them holds every such call. `outside: true` holds a call whose place (a create's new parent, an updated atom, either place of a move) is not the owner's own: a place is the owner's own when the grant list that governs it (P21) grants no user but the owner and no group but the administrators (who own every directory, A48), asked at the call. A new agent holds `{ delete }`, `{ move }`, `{ run }`, `{ create, outside: true }` and `{ update, outside: true }`; they are hold rules like any other, listed, counted and changed as AG4 says. A copy into the owner's own place stays readable by the administrators, as everything in a directory is (A48). A hold rule never lets through a call that AG2 or AG3 refuses: those are asked first, and a refused call is refused, not held. Hold rules are asked on every door, the same way: the API, `/mcp`, an address of the gateway that runs a flow, and a message to a run that waits (RN6). |
+| AG8 | **A hold rule matches every place a call touches.** With `under: X`, a rule holds: a create whose new parent is at or below `X`; an update of an atom at or below `X`; a delete of an atom at or below `X`, or of an atom that `X` lies below (a delete takes its subtree, H12); and, whatever its action, every move whose atom or new parent is at or below `X`, or that `X` lies below. With `entry: E`, a rule holds a run of any version of `E` begun at an address or by `flow_run`, and a message to a run of `E` that waits, but for a run this agent began by a call its owner allowed. A write that sets off a trigger by a change (`the-triggers-by-a-change.md`) is held by the hold rules about writes, never as a run. |
+| AG9 | **A held call is kept, and answered at once as waiting.** A held call is not done. Atom keeps it, in the same transaction that asks it, as an atom of type `atom.held_call` at `held/<owner's id>/<its id>`; the type lets it lie nowhere else (T6), Atom takes a held call only from that place and only when the agent it names lies at `agents/<the same owner's id>/…`; its owner is taken from the path and its agent from the agent's atom, and only that owner answers it. It holds: the agent; the owner; the call as it was asked (its door, its action, its arguments, at most 512 KiB, else `413 request.too_large` and nothing is kept); the revision of each atom it names; of a delete, how many atoms its subtree holds (counted to 10,000, "more than 10,000" past that) and the number of the newest change in it (C5); of a move, both places; of a run, the version, the digest of its archive, the file and the flow it resolved to, and its params; the agent's reason if it gave one (at most 200 code points, AS1's plain-text restriction, and no character from U+E0000 to U+E007F); `held_at`; and `until`, 24 hours unless the agent asks otherwise, from 5 minutes to 7 days. The call is answered `202 { status: "waiting", held_call: { id, until } }` on the API and the gateway, and with that as the tool's structured result on `/mcp`. In the same transaction, an agent has at most 32 held calls waiting and an owner at most 100 across their agents (`409 held_call.full`, nothing kept), and an agent makes at most 10 a minute (`429 held_call.too_fast`, with `Retry-After`). When its `until` passes, a held call ends `expired`, by nobody (C3), at the next look of held calls (once a minute) or when it is answered or read. A held call that ended is kept 30 days, at most 200 for each agent, the oldest going first. An agent reads its own held calls (`GET /api/v1/held-calls/<id>`, the MCP tool `held_call_get`, the resource `held-call://<id>`) and learns their state and outcome, nothing else; another's answers `404 atom.not_found`, before any other failure. |
+| AG10 | **The owner allows or doesn't, in a session, and nothing changed meanwhile.** Only the owner answers, in a session (A34: no key answers): `POST /api/v1/held-calls/<id>/answer` with `allow` or `refuse`. Allowing a delete needs fresh proof (A27); one proof allows up to 10 held deletes of one agent answered together (`POST /api/v1/held-calls/answer` with their ids), each asked and done or refused on its own, and the answer says each one's outcome. `POST /api/v1/me/agents/<id>/refuse-waiting` refuses all of one agent's waiting held calls, with no proof. On allow, one transaction moves the held call from waiting to allowing, and refuses if it is not waiting (`410 held_call.ended`); asks the call again as the agent at that moment (AG2, AG3, the types T1 to T15); and compares what was kept: each atom's revision, a delete's count and newest change, a move's destination, a run's version, digest, file and flow. Any difference refuses it (`409 held_call.stale`) and nothing is done. A write is done in that transaction. A run is started after it, never inside a write of the store, and only after a second transaction moves the held call from allowing to started, which refuses if it is no longer allowing; so a held call ended `lost` is never started. A held call still allowing five minutes after it was allowed (a run whose start was never recorded) is ended `lost` by the look of held calls, by nobody (C3). The outcome (done, not allowed, stale, failed with its failure's name, expired, lost) is kept on the held call and told to the agent. A held call that ended answers `410 held_call.ended`. |
+
+### Stopping, the record, and what people see
+
+| Rule | |
+| --- | --- |
+| AG11 | **Stopping an agent ends it at once.** The owner, or an administrator, stops one agent; the owner stops all their agents with one request (`POST /api/v1/me/agents/stop`). Stopping needs a session and no proof. A stopped agent's keys end for good: a request with one is `401 token.ended` (or `token.unknown` once it is no longer kept, AG5), and an open stream of one (MC4, LV2, a held call's subscription) closes within a second, by the same check. Its waiting held calls end not allowed, written by who stopped it. Starting it again needs its owner, a session and fresh proof, and gives it no key: new keys are made (AG5). An agent whose `until` passed is stopped by nobody (C3). An agent whose owner is switched off (A4) is stopped; one whose owner is removed is removed with its keys and held calls. A removed agent's kept changes and read counts go with it. |
+| AG12 | **The record keeps the agent, the person it acted for, and who allowed it; an agent's write carries no authority.** A change made by an agent says `by`: the agent's id; `for`: its owner's id; and, for a held call, `allowed_by` (C2, C3, The interface). An atom's `created_by` and `updated_by` (R1, R10) name the owner, and `created_via` and `updated_via` the agent; the agent's id in them is answered to its owner and the administrators, and to anyone else as `true`. Where Atom takes authority from who last wrote an atom (F1, F4, SH6, GW9, TR16, RN10), an atom whose last writer was an agent gives none. A flow set off by a change (TR22) is given, of a change an agent made, `by` as the agent's id (which is no user, so a check of who wrote fails closed), `for` as its owner's id, and `agent: true`. Who is not the agent's owner or an administrator learns that an agent made a change and whose it was ("Alex's agent"), never which agents exist, which one it was, or their names. |
+| AG13 | **Activity › Agents shows what each agent did, within what the viewer may see, and the owner can put it back.** For each agent: when it was last used; what it changed, kept beside the atoms for each agent apart from the record (for 30 days, not pushed out by C6), each update with what it replaced; its held calls with their outcomes; and how many reads it made each day. Of an update, what is kept is the doc, the config and the urn it replaced. The owner may put an atom back as it was before one of its agent's updates: a write by the owner, refused `409 atom.changed` only when someone other than that agent changed the atom since (R12). A create or a move by an agent is undone by the owner's own delete or move. What is kept is at most 256 MiB and 10,000 changes for each owner and goes only when it is 30 days old: while it is full, an agent's write that would keep something more is refused `409 agent.trail_full`, and Activity › Agents says why. Every change and held call shown is asked of the viewer (W3): one the viewer may not read is "an atom you can't see", and no path's ids are shown; to anyone but the owner, a held call shows only its action, its atom, its state and its outcome, never its arguments, params, fields or reason. Reads are counted, never listed: counts are kept in memory and written at most once a minute, as additions, beside the atoms (not as atoms, and making no change, C1); up to a minute of counts may be lost when an Atom stops. The owner sees their agents; an administrator sees every agent; nobody else sees Activity › Agents or an agent's name. |
+| AG14 | **Waiting shows held calls beside asks, in Atom's own words.** `GET /api/v1/me/asks` and Waiting in the shell (AS5, AS6, AS11) list the owner's waiting held calls beside the asks of runs, and `watch: { asks: true }` tells of them (AS10). A held call is told from the call itself, by its action: "Code Agent wants to delete “Invoices”", with what follows ("and 3 atoms inside it", "to “Team”"), naming an atom only where the owner may read it (W3) and counting only what they may read. Opened, it shows what it touches: a delete's atoms (up to 5, and how many more), a move's two places, an update's fields as they are and as they would be (bounded), a run's flow, version and params. Every name is drawn isolated, as the shell draws what others wrote (`asShown`). The agent's reason is shown after Atom's words, apart, as the agent's; never in a row, a title or a notification. |
+| AG15 | **On a Mac, avioos says that something waits.** When an ask or a held call starts to wait for the person who made this avioos theirs (`the-owner.md`), and this Atom runs on that Mac as `avioos.app` (DI15), a notification of macOS says so, attributed to avioos, even with no shell open, and choosing it opens `/waiting/<id>`. It is shown by a small helper inside `avioos.app`, signed and notarized with it, started to show one and gone after (DI14), which takes only an id of a set form over a channel only Atom holds, and builds the address from the profile's own origin; it takes no text and no address from anyone. It says, in fixed words, who waits and how many ("Code Agent is waiting for you", "2 requests"); never an atom's name, a reason, or an ask's question. One notification per agent or flow at a time, brought up to date; taken away when what waited ends. It has no buttons: answering needs a session (AG10). macOS asks the person's permission once, when the shell says why. Waiting for another person, or an Atom on another machine (DI4), is not notified on this Mac. |
+| AG16 | **An MCP host connects as an agent, and is told where Atom's hold ends.** `avioos mcp --agent <name>` bridges standard input and output to `/mcp` (MC3) with that agent's key, kept in the profile's folder (0600) in a file named by the agent's id: `avioos agent create` waits for the browser's approval as OW13's command does, and the key reaches it the same way, over the profile's socket only. Off the socket, OW14's caps hold for an agent's key as for any key a command asks for (no `system.*`). `avioos agent connect <name> --host <host>` prints the settings a host needs (the command and its arguments, never the key) for the person to paste; Atom never writes another program's settings. When the host runs as the profile's account, both commands say that it can do what that account can (AG6), and how to run it sandboxed or as another account. |
+| AG17 | **Limits and failures.** At most 32 agents per owner, 8 keys per agent, 32 hold rules per agent, 32 held calls waiting per agent and 100 per owner, 10 new held calls a minute per agent, 200 ended ones kept per agent, a call of at most 512 KiB, `until` of at most 365 days for an agent and from 5 minutes to 7 days for a held call. An agent's calls are counted on every door together (the API, `/mcp`, the gateway) and across every Atom of one store: 120 a minute for each agent and 240 for an owner's agents together, beside the owner's own (`429 agent.too_fast`, with `Retry-After` and `{ error, wait }`); MC10's per-user rate is counted for the agent within that, and where both are passed, `agent.too_fast` answers. MCP's sessions and streams (MC10) are at most 4 each for an agent and 16 each for an owner's agents together. New failure names, in `failures.md` and the `Model`'s `ErrorCode` when built: `agent.exists` and `agent.too_many` (409), `held_call.full` (409), `held_call.too_fast` (429, with `Retry-After` and `{ error, wait }`), `held_call.stale` (409), `held_call.ended` (410), `agent.too_fast` (429, with `Retry-After` and `{ error, wait }`), `agent.trail_full` (409); and `token.too_many` (409) for an agent's keys. A call refused because the owner may not reach an atom is answered as the owner would be (W3: `404 atom.not_found`). |
+
+## What people see
+
+What the design director set down for the build, so that people decide in two seconds and
+words stay a person's (UX1 to UX22):
+
+| Where | What |
+| --- | --- |
+| Words | A token is a **key**, a held call a **request**, hold rules **Asks you first**, `until` **Works until…** or **Ends…**, a refusal **You didn't allow it**. "Held call", "hold rule", "token", "allowing", type and folder names never reach the shell (tested with the shell's words). |
+| A request in Waiting | Two lines, at least 44 pt: Atom's sentence by action, then what follows and when it ends. Its own sign (`AgentIcon`, a rounded square), so an agent's request is told from a flow's ask by shape, not colour. More than 3 from one agent are one row ("Code Agent · 12 waiting") with **Don't Allow All**. |
+| The request opened | Who asks and when; the sentence as the heading; what it touches; the consequence in a line ("Deleted atoms can't be brought back."); the agent's words apart, marked "Code Agent says"; the actions held at the bottom within the thumb's reach, the primary naming the act ("Delete 4 Atoms"), and **Don't Allow**; a quiet **Stop Code Agent…** at the foot. |
+| Confirming it's you | One press: the action calls the passkey at once (its challenge fetched when the view opens), with the password as the fallback. The words don't name Touch ID or Face ID: the system's sheet does. |
+| Stopping | **Stop all agents** at the foot of You's Agents and in ⌘K. A sheet: "Stop all 3 agents?", what it does in a sentence, **Stop All** and **Cancel**, the focus on Cancel and Enter not pressing Stop (for every sheet that deletes or stops). |
+| Making an agent | A walk-through: a name and what it's for; what it can do as plain choices (Read only; Read and change; Read, change and delete; Choose…) and where; Asks you first, as switches; Works until (90 days unless chosen). The key is shown once, with Copy, wiped from the page after, and "Copy settings for…" for an MCP host. |
+| You | Its own sections: Signing in · Agents · Keys for programs. An agent's page says what it can do in sentences, its keys, What it did ›, and Stop at the foot. Seven days before it stops working, its row says so, with Extend. |
+| Activity › Agents | A segment after Triggers, shown only to who owns an agent or is an administrator, decided at the first load. Changes and requests in people's words, and one quiet line of reads. |
+| The notification | Fixed words; grouped by agent; taken away when answered; no buttons; permission asked in context. |
+
+## What other rules gain
+
+| Rule | Gains |
+| --- | --- |
+| A1 | A request is asked by one user, or by an agent acting for one (AG1, AG2). |
+| A4 | Switching a user off stops their agents; removing a user removes them (AG11). |
+| A31, A32 | An agent's keys are kept and end as tokens do, and also end with their agent (AG5). |
+| A27 | Making or widening an agent, making its key, starting it again, and allowing a held delete carry proof (AG4, AG5, AG10, AG11). |
+| A33 | A key may be an agent's: asked of the key, the agent and its owner (AG2, AG5). |
+| A34 | No key answers a held call (AG10). |
+| A35 | `agents` and `held` leave no snapshot (AG1). |
+| A54 | An agent's keys are counted apart, 8 per agent (AG5). |
+| W14 | `agents` and `held` are secret folders (AG1). |
+| C2, C3 | `by` is who asked, an agent among them; a change says `for` and `allowed_by`; an atom says `created_via` and `updated_via`, answered as AG12 says (AG12, The interface). R1 and R10 stay. |
+| C8 | A switched-off user's agents' keys end as well, and are counted among what is left out (AG11). |
+| F1, F4, SH6, GW9, TR16, RN10 | An atom whose last writer was an agent gives no authority (AG12). |
+| TR22 | A flow is told of an agent's change with `by` the agent's id, `for` its owner and `agent: true` (AG12). |
+| RN6 | A message to a run is held like any call; a held message answers `202` with the held call (AG7, AG9). |
+| F9, F13 | An address that runs a flow answers `202` with the held call when an agent's run is held, asked in F13's order where an agent's call is (AG7, AG9). |
+| MC3 | `avioos mcp --agent` (AG16). |
+| MC4 | `/mcp` takes an agent's key beside a personal one (AG5). |
+| MC5, MC6, MC7, MC11 | Changes are by the agent (AG12); the tool `held_call_get` and the resource `held-call://<id>`, whose changes are told to its agent though it lies in a secret folder (AG9). |
+| MC8 | Its bans hold for an agent on every door (AG3). |
+| MC10 | Its rate, sessions and streams are counted for each agent, and for an owner's agents together (AG17). |
+| AS5, AS6, AS10, AS11 | Waiting and `/me/asks` list held calls beside asks (AG14). |
+| AC1 to AC6, AC9 | Activity gains an Agents part, and its scope bar a segment (AG13). |
+| OW13, OW14, OW15 | `avioos agent create` is approved in the browser and gets its key over the socket (AG4, AG16); a program's key's approval page says that a key is not an agent (AG6); You gains its Agents section. |
+| DI1 | The commands `avioos agent create` and `avioos agent connect` (AG4, AG16). |
+| DI15 | `avioos.app` carries the notification helper (AG15). |
+
+## What it is not
+
+| | |
+| --- | --- |
+| A bound on a host that runs as the owner's account | Such a program can do what the account can (AG6, OW13). Hardening the socket's recoveries and approvals with Touch ID is a question for `the-owner.md`, not this chapter. |
+| What a host sends out through its own tools | The web, a shell or another server the host reaches is outside Atom. |
+| A team's agent owned by a group, and approvers other than the owner | Later. Until then a flow asks a role (AS3). |
+| Atom as an MCP client of other MCP servers (an ads or analytics server with its key in the Vault) | An adapter, chapter 7. Until then a flow wraps such a server, and its `run` is held (AG7). |
+| Notifications for a remote Atom, on the iPhone, by Web Push | With remote access. |
+| A bin, so that a delete could be undone | Not in this chapter; until then a delete waits by default. |
+| Allowing "always" from Waiting | The owner changes the agent's hold rules instead (AG4). |
+
+## Build phasing
+
+1. **The agent and its keys:** AG1 to AG6, AG11, AG12, AG16, AG17, and The interface. The
+   `agents` and `held` folders, `by`/`for`/`allowed_by`, the next store format and seed revision.
+2. **Hold rules and held calls:** AG7 to AG10, AG14, on every door.
+3. **The shell's You › Agents and Activity › Agents:** AG13 (with putting back) and "What people see". The design
+   director reads it.
+4. **The notification on the Mac:** AG15, the helper in `avioos.app` and the release job. The
+   platform verifier reads it.
+
+Each part is read by the roles `CLAUDE.md` names: contract, security, kernel (the store and the
+interface change), platform (where the bundle or a workflow changes), knowledge, and design
+(where the shell changes). On several Atoms of one store (`the-cloud.md`), every cap is counted
+in the transaction that keeps a held call, and moving a held call to allowing is that one
+transaction, so one Atom alone does it.
+
+## Where it will be tested
+
+Planned: `src/server/agents.test.ts` (AG1 to AG6, AG11, AG12, AG17, including a test that fails
+where an administrator's check reads the asker's user), `src/server/approvals.test.ts` (AG6's approval page), `src/server/held-calls.test.ts` (AG7 to
+AG10, on the API, `/mcp`, the gateway and messages to runs), `src/server/shell-agents.test.ts`
+(AG13, AG14), `src/cli/agent.test.ts` (AG4, AG16), and `src/cli/bundle.test.ts` for the helper
+in `avioos.app` (AG15).
+
+## Related
+
+- `the-mcp-server.md`: MCP today (MC1 to MC12)
+- `who-is-asking.md`: keys (A32, A33, A34, A54), proof (A27), switching off (A4)
+- `the-owner.md`: the owner of an installation, approvals in the browser (OW13, OW14)
+- `the-asks.md`: Waiting (AS1 to AS14)
+- `the-activity.md`: Activity (AC1 to AC12)
+- `the-record-of-changes.md`: `by` (C2, C3)
+- `the-cloud.md`: several Atoms on one store
+- `../where-is-atom-today.md`: the chapters, in order
