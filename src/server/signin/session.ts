@@ -19,7 +19,7 @@ export async function signedIn(
   how: string,
   status: number,
   work: (tx: WriteTx) => Id | void | Promise<Id | void>,
-  held: () => void = () => {},
+  held: () => void | Promise<void> = () => {},
   howNow: () => string = () => how,
   more: (who: Id, sessionDigest: string, tx: WriteTx) => object | Promise<object> = () => ({}),
   wayNow?: () => SessionWay | undefined,
@@ -31,7 +31,7 @@ export async function signedIn(
     const digest = String(created.session.urn).slice("session/".length);
     return { who, ...created, digest, name: (await tx.get(who))!.name, more: await more(who, digest, tx) };
   });
-  held();
+  await held();
   const { latestDays } = await sessionNumbers(kernel);
   const https = gate.cookie.startsWith("__Host-");
   // A9, A10: HttpOnly, Secure, SameSite=Lax, Path=/, no domain; over TLS it lasts the session's latest end.

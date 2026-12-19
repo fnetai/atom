@@ -8,7 +8,21 @@ export function nameOf(error: unknown, where?: string): unknown {
   if (error instanceof AtomError) return error;
   const read = said(error);
   if (read === null) return error;
-  const { code, message } = read;
+  const { code, errno, constraint, message } = read;
+
+  // PostgreSQL (`Bun.SQL` `PostgresError` — CL1, CL3): map SQLSTATEs and driver codes without leaking URLs/secrets.
+  if (code.startsWith("ERR_POSTGRES_") || (errno !== null && /^[0-9A-Z]{5}$/.test(errno))) {
+    if (errno === "55P03" || errno === "57014") {
+      return new AtomError("store.busy", where ? `${where}: another Atom is writing to this store` : "another Atom is writing to this store", error);
+    }
+    if (errno === "23505") {
+      if (constraint === "atom_ix_sibling") return new AtomError("atom.name_taken", undefined, error);
+      if (constraint === "atom_ix_urn_one") return new AtomError("atom.urn_taken", undefined, error);
+    }
+    const safeMsg = where ? `${where}: store operation failed` : `store operation failed (${errno ?? code})`;
+    return new AtomError("store.failed", safeMsg, error);
+  }
+
   if (!code.startsWith("SQLITE_")) return error;
   const about = where ? `${where}: ${message}` : `${code}: ${message}`;
 
@@ -26,12 +40,15 @@ export function nameOf(error: unknown, where?: string): unknown {
  * The code and the message of what was thrown, when it has a code. What was thrown can be
  * anything, also something that throws when it is asked what it is: that has neither.
  */
-function said(error: unknown): { code: string; message: string } | null {
+function said(error: unknown): { code: string; errno: string | null; constraint: string | null; message: string } | null {
   try {
-    const code = (error as { code?: unknown } | null)?.code;
-    if (typeof code !== "string") return null;
-    const message = (error as { message?: unknown }).message;
-    return { code, message: typeof message === "string" ? message : "" };
+    const rec = error as { code?: unknown; errno?: unknown; constraint?: unknown; message?: unknown } | null;
+    const code = rec?.code;
+    const errno = typeof rec?.errno === "string" ? rec.errno : null;
+    if (typeof code !== "string" && errno === null) return null;
+    const constraint = typeof rec?.constraint === "string" ? rec.constraint : null;
+    const message = rec?.message;
+    return { code: typeof code === "string" ? code : "", errno, constraint, message: typeof message === "string" ? message : "" };
   } catch {
     return null;
   }

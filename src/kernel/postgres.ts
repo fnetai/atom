@@ -1,0 +1,3793 @@
+// CL1–CL5, CL9, CL10: PostgreSQL 16+ kernel implementation on `Bun.SQL`, sharing the exact
+// async `Kernel` contract, rules, folding, search tiers, and invariants with `SqliteKernel`.
+
+import { AsyncLocalStorage } from "node:async_hooks";
+import { SQL, type ReservedSQL, type TransactionSQL } from "bun";
+import {
+  AtomError,
+  CHANGES_KEPT,
+  DEPTH_LIMIT,
+  GROUP_GRANTS_LIMIT,
+  GRANT_LIMIT,
+  PAGE,
+  PAGE_BYTES,
+  PAGE_LIMIT,
+  type Atom,
+  type AtomChange,
+  type Change,
+  type Changes,
+  type Found,
+  type FoundAtom,
+  type FoundHow,
+  type Id,
+  type JsonObject,
+  type MatchRange,
+  type NewAtom,
+  type Page,
+  type PageAs,
+  type PageRequest,
+  type SearchIn,
+} from "../../contract/model";
+import { nameOf } from "./failures";
+import {
+  delKeysOfName,
+  delKeysOfWord,
+  FOLDING,
+  fold,
+  hasAccents,
+  NEAR_QUERY_MAX,
+  NEAR_QUERY_MIN,
+  strip,
+  WORD_BREAKS,
+  wordsOf,
+} from "./fold";
+import type {
+  ExportMeta,
+  ExportRow,
+  ImportOptions,
+  Kernel,
+  Place,
+  ReadTx,
+  WriteTx,
+} from "./kernel";
+import {
+  ASK_AT_MOST,
+  CLOSING_AT_MOST,
+  COUNTED_AT_MOST,
+  FIND_LIMIT,
+  FIND_LIMIT_MOST,
+  FIND_READS,
+  FIND_TEXT_MOST,
+  later,
+  LOOK_AT_MOST,
+  matchInName,
+  matchNearInName,
+  TYPE_READS_AT_MOST,
+} from "./kernel";
+import { Marks, newKey } from "./mark";
+import type { EphemeralBackend, EphemeralRow, ProcessStateBackend, ProcessStateRow } from "./operational";
+import { createPostgresSql, parsePostgresUrl } from "./pg-url";
+import {
+  asked,
+  below,
+  isAtOrUnder,
+  newId,
+  pathUnder,
+  readConfig,
+  readDoc,
+  readExpecting,
+  readUrn,
+  roleOf,
+  SEPARATOR,
+  text,
+  textOrNothing,
+  textOrNull,
+  levelOf,
+} from "./rules";
+import { FORMAT, type StoreOptions } from "./store";
+import {
+  extractText,
+  fingerprintOfPaths,
+  pgTokensOf,
+  pgTsQueryOf,
+  searchPathsFromDoc,
+  SEARCH_WORDS_MAX,
+  SWEEP_ATOMS_LIMIT,
+  SWEEP_DOC_BYTES,
+  SWEEP_TEXT_BYTES,
+  trigramsOf,
+  TYPE_CHAIN_MAX,
+  type SearchPath,
+} from "./text";
+
+/** CL3, CL5: 64-bit PostgreSQL advisory lock keys (strict lock order: `UPGRADE_LOCK_KEY` -> `STORE_WRITE_LOCK`). */
+export const STORE_WRITE_LOCK = 6_410_298_311_201;
+export const UPGRADE_LOCK_KEY = 6_410_298_311_202;
+
+/** CL2: minimum supported PostgreSQL `server_version_num` (16.0.0). */
+const MIN_PG_VERSION_NUM = 160_000;
+const DEFAULT_WAIT_MS = 5000;
+const LONGEST_WAIT_MS = 2 ** 31 - 1;
+const DEFAULT_UPGRADE_SECONDS = 300;
+const WHOLE_AT_A_TIME = 64;
+const IMPORT_BATCH_SIZE = 250;
+
+const ROOTS = "";
+const GRANT_LIST = "atom.rbac";
+const GRANT_TO_USER = "atom.rbac.user";
+const GRANT_TO_GROUP = "atom.rbac.group";
+const FIXED = new Set([GRANT_LIST, GRANT_TO_USER, GRANT_TO_GROUP]);
+const SYSTEM = "system";
+const KEPT = ["rbac", "roles", "groups", "permissions"] as const;
+const ATOM_TYPE = "atom.type";
+const BASE_TYPE = "atom";
+const MEMBERS = "members";
+
+/** CL2: complete PostgreSQL core + search + operational DDL (`COLLATE "C"` on every string column & index). */
+const PG_CORE_DDL: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS atom (
+    id          text COLLATE "C" PRIMARY KEY,
+    parent_id   text COLLATE "C",
+    path        text COLLATE "C" NOT NULL,
+    name        text COLLATE "C" NOT NULL,
+    type        text COLLATE "C" NOT NULL,
+    system      smallint NOT NULL,
+    doc         text NOT NULL,
+    config      text,
+    urn         text COLLATE "C",
+    revision    integer NOT NULL DEFAULT 1,
+    created_at  text COLLATE "C" NOT NULL,
+    updated_at  text COLLATE "C" NOT NULL,
+    created_by  text COLLATE "C",
+    updated_by  text COLLATE "C"
+  )`,
+  `CREATE TABLE IF NOT EXISTS store (
+    name  text COLLATE "C" PRIMARY KEY,
+    value text NOT NULL
+  ) WITH (fillfactor = 50)`,
+  `CREATE TABLE IF NOT EXISTS change (
+    number       bigint PRIMARY KEY,
+    kind         text COLLATE "C" NOT NULL,
+    id           text COLLATE "C" NOT NULL,
+    parent_id    text COLLATE "C",
+    path         text COLLATE "C" NOT NULL,
+    name         text COLLATE "C" NOT NULL,
+    type         text COLLATE "C" NOT NULL,
+    revision     integer NOT NULL,
+    at           text COLLATE "C" NOT NULL,
+    by           text COLLATE "C",
+    from_parent  text COLLATE "C",
+    from_path    text COLLATE "C",
+    was_name     text COLLATE "C",
+    was_type     text COLLATE "C",
+    atoms        integer
+  )`,
+  `CREATE TABLE IF NOT EXISTS name_key (
+    word  smallint NOT NULL,
+    key   text COLLATE "C" NOT NULL,
+    id    text COLLATE "C" NOT NULL,
+    PRIMARY KEY (word, key, id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS name_text (
+    id         text COLLATE "C" PRIMARY KEY,
+    name       text NOT NULL,
+    plain      text NOT NULL,
+    name_trgm  text[] NOT NULL,
+    plain_trgm text[] NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS name_del (
+    del text COLLATE "C" NOT NULL,
+    id  text COLLATE "C" NOT NULL,
+    PRIMARY KEY (del, id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS atom_text (
+    id  text COLLATE "C" PRIMARY KEY,
+    seq bigint NOT NULL,
+    tsv tsvector NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS type_search (
+    type        text COLLATE "C" PRIMARY KEY,
+    fingerprint text COLLATE "C" NOT NULL
+  )`,
+];
+
+const PG_OPERATIONAL_DDL: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS ephemeral (
+    kind       text COLLATE "C" NOT NULL,
+    key_digest text COLLATE "C" NOT NULL,
+    payload    bytea NOT NULL,
+    expires_at bigint NOT NULL,
+    PRIMARY KEY (kind, key_digest)
+  )`,
+  `CREATE INDEX IF NOT EXISTS ephemeral_ix_expires ON ephemeral (expires_at)`,
+  `CREATE TABLE IF NOT EXISTS process_state (
+    replica_id text COLLATE "C" PRIMARY KEY,
+    updated_at bigint NOT NULL,
+    expires_at bigint NOT NULL,
+    payload    text NOT NULL
+  )`,
+];
+
+const PG_INDEX_DDL: readonly string[] = [
+  `CREATE UNIQUE INDEX IF NOT EXISTS atom_ix_sibling ON atom ((coalesce(parent_id, '') COLLATE "C"), name COLLATE "C")`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS atom_ix_path ON atom (path COLLATE "C")`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS atom_ix_urn_one ON atom (urn COLLATE "C") WHERE urn IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS atom_ix_kind ON atom ((coalesce(parent_id, '') COLLATE "C"), type COLLATE "C", name COLLATE "C")`,
+  `CREATE INDEX IF NOT EXISTS atom_ix_type ON atom (type COLLATE "C")`,
+  `CREATE INDEX IF NOT EXISTS atom_ix_type_at ON atom (type COLLATE "C", updated_at COLLATE "C", id COLLATE "C")`,
+  `CREATE INDEX IF NOT EXISTS name_text_ix_trgm ON name_text USING gin (name_trgm)`,
+  `CREATE INDEX IF NOT EXISTS name_text_ix_plain_trgm ON name_text USING gin (plain_trgm)`,
+  // CL4: GIN (tsv) alone — NO competing `seq DESC` B-tree index that invites backward full-table scans.
+  `CREATE INDEX IF NOT EXISTS atom_text_ix_tsv ON atom_text USING gin (tsv)`,
+];
+
+interface Row {
+  id: string;
+  parent_id: string | null;
+  path: string;
+  name: string;
+  type: string;
+  system: number;
+  doc: string;
+  config: string | null;
+  urn: string | null;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+  created_by: string | null;
+  updated_by: string | null;
+}
+
+interface NameIndex {
+  folders: string[];
+  fold: string;
+}
+
+interface PgWriteState {
+  by: string | null;
+  committedPaths: string[];
+  typesTouched: boolean;
+  textOps: Id[];
+  bodyOps: Id[];
+  changeLast: number | null;
+  changeDirty: boolean;
+  textSeq: number | null;
+  textSeqDirty: boolean;
+  /** Pre-loaded `name_index` folder list inside this locked write tx (avoids repeated `store` reads). */
+  listedFolders: readonly string[] | null;
+  /** Freshly created atoms in this tx (avoids re-SELECTing atom + deleting non-existent `atom_text`). */
+  freshCreated: Map<Id, { type: string; doc: string; indexed: boolean }>;
+}
+
+interface PgTxContext {
+  readonly owner: PostgresKernel;
+  readonly parent: PgTxContext | null;
+  readonly kind: "read" | "write";
+  readonly inWrite: boolean;
+  readonly pg: TransactionSQL;
+  readonly writeState: PgWriteState | null;
+  active: boolean;
+  subLocked: boolean;
+  subWaiters: Array<() => void>;
+}
+
+interface Asking {
+  left: number;
+}
+
+interface Who {
+  lists: Id;
+  roles: Id | null;
+  groups: Id | null;
+}
+
+interface Seen {
+  place: Place;
+  held?: boolean;
+  mark: string;
+}
+
+interface PgChangeRow {
+  number: string | number;
+  kind: Change["kind"];
+  id: string;
+  parent_id: string | null;
+  path: string;
+  name: string;
+  type: string;
+  revision: number;
+  at: string;
+  by: string | null;
+  from_parent: string | null;
+  from_path: string | null;
+  was_name: string | null;
+  was_type: string | null;
+  atoms: number | null;
+}
+
+function tooNew(found: number, known: number): AtomError {
+  return new AtomError("store.too_new", `store has format ${found}, this Atom reads up to ${known}`);
+}
+
+function counted(n: unknown, most: number = TYPE_READS_AT_MOST): number {
+  if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > most) {
+    throw new AtomError("input.invalid", `a whole number from 1 to ${most}`);
+  }
+  return n;
+}
+
+function whole(value: unknown, unless: number, least: number, most: number, what: string): number {
+  if (value === undefined) return unless;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < least || value > most) {
+    throw new AtomError("input.invalid", `${what}: a whole number from ${least} to ${most}`);
+  }
+  return value;
+}
+
+function closedOf(closing: unknown): Set<Id> {
+  if (closing === undefined) return new Set();
+  if (!Array.isArray(closing)) throw new AtomError("input.invalid", `closing: at most ${CLOSING_AT_MOST} ids`);
+  const closed = new Set<Id>();
+  for (let i = 0; i < closing.length; i++) {
+    closed.add(text(closing[i], "closing"));
+    if (closed.size > CLOSING_AT_MOST) throw new AtomError("input.invalid", `closing: at most ${CLOSING_AT_MOST} ids`);
+  }
+  return closed;
+}
+
+function listOf(...parts: string[]): string {
+  return JSON.stringify(parts);
+}
+
+function sizeOf(row: Row): number {
+  return Buffer.byteLength(row.doc, "utf8") + (row.config === null ? 0 : Buffer.byteLength(row.config, "utf8"));
+}
+
+function small(said: { type: string; json: string }): void {
+  if ((said.type === GRANT_TO_USER || said.type === GRANT_TO_GROUP) && Buffer.byteLength(said.json, "utf8") > GRANT_LIMIT) {
+    throw new AtomError("atom.too_large", `a grant: at most ${GRANT_LIMIT} bytes as JSON`);
+  }
+}
+
+function kept(urn: string, about: string): AtomError {
+  return new AtomError("atom.kept", `${urn} ${about}`);
+}
+
+function fixed(about: string): AtomError {
+  return new AtomError("grant.fixed", about);
+}
+
+function tooMany(): AtomError {
+  return new AtomError("atom.too_many", `a grant list holds at most ${GROUP_GRANTS_LIMIT} grants to groups`);
+}
+
+function toAtom(row: Row): Atom {
+  return {
+    id: row.id,
+    parent_id: row.parent_id,
+    path: row.path.split(SEPARATOR),
+    name: row.name,
+    type: row.type,
+    system: Number(row.system) === 1,
+    doc: JSON.parse(row.doc) as JsonObject,
+    config: row.config === null ? null : (JSON.parse(row.config) as JsonObject),
+    urn: row.urn,
+    revision: Number(row.revision),
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+    created_by: row.created_by,
+    updated_by: row.updated_by,
+  };
+}
+
+function toChange(row: PgChangeRow): Change {
+  const change: Change = {
+    number: Number(row.number),
+    kind: row.kind,
+    id: row.id,
+    parent_id: row.parent_id,
+    path: row.path.split(SEPARATOR),
+    name: row.name,
+    type: row.type,
+    revision: Number(row.revision),
+    at: row.at,
+    by: row.by,
+  };
+  if (row.from_path !== null) change.from = { parent_id: row.from_parent, path: row.from_path.split(SEPARATOR) };
+  if (row.was_name !== null && row.was_type !== null) change.was = { name: row.was_name, type: row.was_type };
+  if (row.atoms !== null) change.atoms = Number(row.atoms);
+  return change;
+}
+
+function normalizeRow(row: Row): Row {
+  return {
+    ...row,
+    system: Number(row.system),
+    revision: Number(row.revision),
+  };
+}
+
+function normalizePlace(row: Place): Place {
+  return {
+    ...row,
+    system: Number(row.system),
+  };
+}
+
+function waitOfPg(wait: number | undefined): number {
+  if (wait === undefined) return DEFAULT_WAIT_MS;
+  if (typeof wait !== "number" || Number.isNaN(wait) || wait < 0) {
+    throw new AtomError("input.invalid", "wait: milliseconds, zero or more, or Infinity");
+  }
+  if (wait === Infinity) return Infinity;
+  return Math.min(Math.trunc(wait), LONGEST_WAIT_MS);
+}
+
+/**
+ * CL1–CL5, CL9, CL10: PostgreSQL 16+ `Kernel` implementation on `Bun.SQL`.
+ */
+export class PostgresKernel implements Kernel {
+  readonly kind = "postgres" as const;
+  readonly copy: string | null = null;
+  readonly ephemeral: EphemeralBackend;
+  readonly processState: ProcessStateBackend;
+
+  readonly #sql: SQL;
+  readonly #format: number;
+  readonly #durability: "full" | "normal";
+  readonly #waitMs: number;
+  readonly #remembers: number;
+  readonly #marks: Marks;
+  readonly #upgradeSeconds: number;
+  readonly #als = new AsyncLocalStorage<PgTxContext>();
+  readonly #onCommit = new Set<(paths: readonly string[]) => void>();
+  readonly #onTypeChange = new Set<() => void>();
+
+  #closed = false;
+  #closing = false;
+  #closePromise: Promise<void> | null = null;
+  #activeTx = 0;
+  #unindexed: readonly string[] = [];
+  #listRead: { text: string | null; list: readonly string[] } = { text: null, list: [] };
+  #sweepCursor: { type: string; fingerprint: string; updated_at: string; id: string } | null = null;
+
+  private constructor(
+    sql: SQL,
+    format: number,
+    durability: "full" | "normal",
+    waitMs: number,
+    kept: number,
+    marks: Marks,
+    unindexed: readonly string[],
+    upgradeSeconds: number,
+  ) {
+    this.#sql = sql;
+    this.#format = format;
+    this.#durability = durability;
+    this.#waitMs = waitMs;
+    this.#remembers = kept;
+    this.#marks = marks;
+    this.#unindexed = unindexed;
+    this.#upgradeSeconds = upgradeSeconds;
+    this.ephemeral = this.#makeEphemeralBackend();
+    this.processState = this.#makeProcessStateBackend();
+  }
+
+  /**
+   * CL1, CL2, CL5: opens a PostgreSQL 16+ UTF-8 store, verifies version & encoding read-only,
+   * initializes or checks format under `UPGRADE_LOCK_KEY` -> `STORE_WRITE_LOCK`, enforces
+   * `AVIOOS_UPGRADE_COPY` on non-empty older-format stores, settles derived tables/indexes/marks,
+   * and returns a ready `PostgresKernel`.
+   */
+  static async open(url: string, options: StoreOptions = {}): Promise<PostgresKernel> {
+    if (typeof options !== "object" || options === null || Array.isArray(options)) {
+      throw new AtomError("input.invalid", "options: an object, or nothing");
+    }
+    if (options.durability !== undefined && options.durability !== "full" && options.durability !== "normal") {
+      throw new AtomError("input.invalid", "durability: full or normal");
+    }
+    const durability = options.durability ?? "full";
+    const waitMs = waitOfPg(options.wait);
+    const kept = options.plan?.kept ?? CHANGES_KEPT;
+    if (!Number.isInteger(kept) || kept < 1) {
+      throw new AtomError("input.invalid", "kept: a whole number, 1 or more");
+    }
+    const targetFormat = options.plan?.format ?? FORMAT;
+    const upgradeSeconds = options.upgradeSeconds ?? DEFAULT_UPGRADE_SECONDS;
+    if (!Number.isInteger(upgradeSeconds) || upgradeSeconds < 1 || upgradeSeconds > 3600) {
+      throw new AtomError("input.invalid", "upgradeSeconds: a whole number from 1 to 3600");
+    }
+    const upgradeCopy = options.upgradeCopy ?? null;
+    if (upgradeCopy !== null && (!Number.isInteger(upgradeCopy) || upgradeCopy < 1)) {
+      throw new AtomError("input.invalid", "upgradeCopy: a whole number, 1 or more");
+    }
+
+    if (options.poolMax !== undefined && (!Number.isInteger(options.poolMax) || options.poolMax < 1 || options.poolMax > 200)) {
+      throw new AtomError("input.invalid", "poolMax: a whole number from 1 to 200");
+    }
+    const connectOpts = parsePostgresUrl(url, { max: Math.max(options.poolMax ?? 10, 4) });
+    const sql = createPostgresSql(connectOpts);
+
+    try {
+      // CL2: probe PostgreSQL version (>= 16) and server_encoding (UTF8) read-only before any write.
+      let verNum = 0;
+      let encoding = "";
+      try {
+        const [probe] = await sql<{ ver: string; enc: string }[]>`
+          SELECT current_setting('server_version_num') AS ver, current_setting('server_encoding') AS enc
+        `;
+        verNum = Number(probe?.ver ?? 0);
+        encoding = probe?.enc ?? "";
+      } catch (error) {
+        throw nameOf(error, "postgres");
+      }
+      if (!Number.isFinite(verNum) || verNum < MIN_PG_VERSION_NUM) {
+        throw new AtomError("store.unsupported", `PostgreSQL 16 or later is required (found server_version_num ${verNum})`);
+      }
+      if (encoding.toUpperCase() !== "UTF8") {
+        throw new AtomError("store.unsupported", `PostgreSQL server_encoding must be UTF8 (found ${encoding || "unknown"})`);
+      }
+
+      // CL5: serialize initialization, format upgrades, and `#settleNames()` search rebuilds across
+      // replicas under `UPGRADE_LOCK_KEY` (strict lock order: `UPGRADE_LOCK_KEY` -> `STORE_WRITE_LOCK`).
+      return await PostgresKernel.#runUnderUpgradeLock(sql, upgradeSeconds, async () => {
+        // Read-only schema check before writing anything.
+        let atomReg: string | null = null;
+        let storeReg: string | null = null;
+        try {
+          const [regs] = await sql<{ a: string | null; s: string | null }[]>`
+            SELECT to_regclass('atom')::text AS a, to_regclass('store')::text AS s
+          `;
+          atomReg = regs?.a ?? null;
+          storeReg = regs?.s ?? null;
+        } catch (error) {
+          throw nameOf(error, "postgres");
+        }
+
+        if ((atomReg === null) !== (storeReg === null)) {
+          throw new AtomError("store.failed", "database has an incomplete or incompatible Atom schema");
+        }
+
+        const isBrandNew = atomReg === null && storeReg === null;
+        if (isBrandNew) {
+          let existingTables: { tablename: string }[];
+          try {
+            existingTables = await sql<{ tablename: string }[]>`
+              SELECT tablename FROM pg_tables WHERE schemaname = current_schema()
+            `;
+          } catch (error) {
+            throw nameOf(error, "postgres");
+          }
+          if (existingTables.length > 0) {
+            throw new AtomError("store.failed", "PostgreSQL database contains existing non-Atom tables");
+          }
+        }
+        let currentFormat: number | null = null;
+
+        if (!isBrandNew) {
+          let fmtRow: { value: string } | undefined;
+          try {
+            [fmtRow] = await sql<{ value: string }[]>`SELECT value FROM store WHERE name = 'format'`;
+          } catch (error) {
+            throw nameOf(error, "postgres");
+          }
+          if (!fmtRow || !/^[1-9]\d*$/.test(fmtRow.value)) {
+            throw new AtomError("store.failed", "store has no valid format number");
+          }
+          currentFormat = Number(fmtRow.value);
+          // ST4 / CL5: fail closed before any write if store is newer than this Atom.
+          if (currentFormat > targetFormat) {
+            throw tooNew(currentFormat, targetFormat);
+          }
+
+          if (currentFormat < targetFormat) {
+            // CL5 / ST6 pre-upgrade copy guard: refuse unbacked upgrade on non-empty PostgreSQL store.
+            let nonEmpty = false;
+            try {
+              const [hasAtom] = await sql`SELECT 1 FROM atom LIMIT 1`;
+              const [hasChange] = await sql`SELECT 1 FROM change LIMIT 1`;
+              const [hasMeta] = await sql`SELECT 1 FROM store WHERE name IN ('key_fingerprint', 'seed_revision') LIMIT 1`;
+              nonEmpty = Boolean(hasAtom || hasChange || hasMeta);
+            } catch (error) {
+              throw nameOf(error, "postgres");
+            }
+            if (nonEmpty && upgradeCopy !== currentFormat) {
+              throw new AtomError(
+                "store.failed",
+                `PostgreSQL store is at format ${currentFormat} (this Atom writes format ${targetFormat}); back up the database and set AVIOOS_UPGRADE_COPY=${currentFormat} to upgrade`,
+              );
+            }
+          }
+        }
+
+        // Write initialization / format upgrade / derived tables & indexes under STORE_WRITE_LOCK.
+        let resolvedMarkKey = "";
+        try {
+          await sql.begin(async pgTx => {
+            await pgTx`SELECT set_config('synchronous_commit', ${durability === "full" ? "on" : "off"}, true)`;
+            await pgTx`SELECT pg_advisory_xact_lock(${STORE_WRITE_LOCK})`;
+
+            // Re-check format inside STORE_WRITE_LOCK so no concurrent writer raced ahead.
+            if (!isBrandNew) {
+              const [recheck] = await pgTx<{ value: string }[]>`SELECT value FROM store WHERE name = 'format'`;
+              if (!recheck || !/^[1-9]\d*$/.test(recheck.value)) {
+                throw new AtomError("store.failed", "store has no valid format number");
+              }
+              const liveFmt = Number(recheck.value);
+              if (liveFmt > targetFormat) throw tooNew(liveFmt, targetFormat);
+              currentFormat = liveFmt;
+            }
+
+            if (isBrandNew || (currentFormat !== null && currentFormat < targetFormat)) {
+              for (const ddl of PG_CORE_DDL) await pgTx.unsafe(ddl);
+              for (const ddl of PG_OPERATIONAL_DDL) await pgTx.unsafe(ddl);
+              for (const ddl of PG_INDEX_DDL) await pgTx.unsafe(ddl);
+
+              if (options.plan?.steps && currentFormat !== null && currentFormat < targetFormat) {
+                for (let step = currentFormat + 1; step <= targetFormat; step++) {
+                  const stmts = options.plan.steps[step];
+                  if (stmts) {
+                    for (const stmt of stmts) await pgTx.unsafe(stmt);
+                  }
+                }
+              }
+
+              await pgTx`
+                INSERT INTO store (name, value) VALUES ('format', ${String(targetFormat)})
+                ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value
+              `;
+              await pgTx`
+                INSERT INTO store (name, value) VALUES ('change_last', '0')
+                ON CONFLICT (name) DO NOTHING
+              `;
+              await pgTx`
+                INSERT INTO store (name, value) VALUES ('text_seq', '0')
+                ON CONFLICT (name) DO NOTHING
+              `;
+            } else {
+              // Ensure derived operational tables and indexes exist idempotently (`ST3`).
+              for (const ddl of PG_OPERATIONAL_DDL) await pgTx.unsafe(ddl);
+              for (const ddl of PG_INDEX_DDL) await pgTx.unsafe(ddl);
+            }
+
+            // Ensure mark_key exists (`ST3`).
+            const [existingKey] = await pgTx<{ value: string }[]>`SELECT value FROM store WHERE name = 'mark_key'`;
+            if (existingKey) {
+              resolvedMarkKey = existingKey.value;
+            } else {
+              resolvedMarkKey = newKey();
+              await pgTx`INSERT INTO store (name, value) VALUES ('mark_key', ${resolvedMarkKey})`;
+            }
+          });
+        } catch (error) {
+          throw nameOf(error, "postgres");
+        }
+
+        const marks = new Marks(resolvedMarkKey);
+        const kernel = new PostgresKernel(sql, targetFormat, durability, waitMs, kept, marks, [], upgradeSeconds);
+        await kernel.#settleNames(options.unindexed);
+        return kernel;
+      });
+    } catch (error) {
+      try {
+        await sql.close();
+      } catch {
+        // Ignore close error on failed open.
+      }
+      throw error;
+    }
+  }
+
+  /** CL5: reserves a dedicated connection and holds session advisory lock `UPGRADE_LOCK_KEY` for `work()`. */
+  static async #runUnderUpgradeLock<T>(sql: SQL, seconds: number, work: () => Promise<T>): Promise<T> {
+    let reserved: ReservedSQL;
+    try {
+      reserved = await sql.reserve();
+    } catch (error) {
+      throw nameOf(error, "postgres");
+    }
+    let locked = false;
+    let closeOnExit = false;
+    try {
+      const timeoutMs = seconds * 1000;
+      try {
+        await reserved`SELECT set_config('statement_timeout', ${`${timeoutMs}ms`}, false)`;
+        await reserved`SELECT pg_advisory_lock(${UPGRADE_LOCK_KEY})`;
+        locked = true;
+      } catch (error) {
+        closeOnExit = true;
+        throw nameOf(error, "postgres");
+      }
+      try {
+        await reserved`SELECT set_config('statement_timeout', '0', false)`;
+      } catch (error) {
+        closeOnExit = true;
+        throw nameOf(error, "postgres");
+      }
+      return await work();
+    } catch (error) {
+      closeOnExit = true;
+      throw error;
+    } finally {
+      if (closeOnExit) {
+        // CL5: error paths call `reserved.close()` so PostgreSQL drops the session lock immediately.
+        try {
+          await reserved.close();
+        } catch {
+          // Ignore close error.
+        }
+      } else {
+        try {
+          if (locked) await reserved`SELECT pg_advisory_unlock(${UPGRADE_LOCK_KEY})`;
+          await reserved.release();
+        } catch {
+          try {
+            await reserved.close();
+          } catch {
+            // Ignore close error.
+          }
+        }
+      }
+    }
+  }
+
+  /** CL5: runs server startup work (seed, key fingerprint, setup code, seed upgrades) under `UPGRADE_LOCK_KEY`. */
+  async withUpgradeLock<T>(work: () => Promise<T>, options?: { seconds?: number }): Promise<T> {
+    if (this.#isClosed) throw new AtomError("store.closed");
+    const seconds = options?.seconds ?? this.#upgradeSeconds;
+    if (!Number.isInteger(seconds) || seconds < 1 || seconds > 3600) {
+      throw new AtomError("input.invalid", "seconds: a whole number from 1 to 3600");
+    }
+    return await PostgresKernel.#runUnderUpgradeLock(this.#sql, seconds, work);
+  }
+
+  /** CL14: fast read-only probe confirming PostgreSQL answers and `format <= this.#format`. */
+  async ping(): Promise<boolean> {
+    if (this.#isClosed) return false;
+    try {
+      const [row] = await this.#sql<{ value: string }[]>`SELECT value FROM store WHERE name = 'format'`;
+      if (!row) return false;
+      const live = Number(row.value);
+      return Number.isInteger(live) && live <= this.#format;
+    } catch {
+      return false;
+    }
+  }
+
+  /** SQLite-only diagnostic pragma; unsupported on PostgreSQL. */
+  pragma(_name: "synchronous" | "fullfsync" | "journal_mode" | "user_version" | "busy_timeout"): unknown {
+    throw new AtomError("store.unsupported", "pragma is only available on SQLite stores");
+  }
+
+  onCommit(listener: (paths: readonly string[]) => void): () => void {
+    this.#onCommit.add(listener);
+    return () => {
+      this.#onCommit.delete(listener);
+    };
+  }
+
+  onTypeChange(listener: () => void): () => void {
+    this.#onTypeChange.add(listener);
+    return () => {
+      this.#onTypeChange.delete(listener);
+    };
+  }
+
+  transaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Id): Promise<T> {
+    return this.#runTransaction(work, by, false, undefined);
+  }
+
+  tryTransaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Id): Promise<T> {
+    return this.#runTransaction(work, by, true, undefined);
+  }
+
+  reading<T>(work: (tx: ReadTx) => T | Promise<T>): Promise<T> {
+    return this.#runReading(work, undefined);
+  }
+
+  // ---- Public Kernel operations (delegate via active tx or standalone tx) ----
+
+  create(atom: NewAtom, by?: Id): Promise<Atom> {
+    return this.#writeOp(undefined, (pg, ws) => this.#createPg(pg, ws, atom, by));
+  }
+
+  get(id: Id): Promise<Atom | null> {
+    return this.#readOp(undefined, pg => this.#getPg(pg, id));
+  }
+
+  child(parent_id: Id | null, name: string): Promise<Atom | null> {
+    return this.#readOp(undefined, pg => this.#childPg(pg, parent_id, name));
+  }
+
+  children(parent_id: Id | null, page?: PageRequest): Promise<Page> {
+    return this.#readOp(undefined, pg => this.#childrenPg(pg, parent_id, page));
+  }
+
+  subtree(id: Id, page?: PageRequest): Promise<Page> {
+    return this.#readOp(undefined, pg => this.#subtreePg(pg, id, page));
+  }
+
+  byUrn(urn: string): Promise<Atom | null> {
+    return this.#readOp(undefined, pg => this.#byUrnPg(pg, urn));
+  }
+
+  update(id: Id, change: AtomChange, by?: Id): Promise<Atom> {
+    return this.#writeOp(undefined, (pg, ws) => this.#updatePg(pg, ws, id, change, by));
+  }
+
+  move(id: Id, parent_id: Id | null, by?: Id): Promise<Atom> {
+    return this.#writeOp(undefined, (pg, ws) => this.#movePg(pg, ws, id, parent_id, by));
+  }
+
+  remove(id: Id, by?: Id): Promise<number> {
+    return this.#writeOp(undefined, (pg, ws) => this.#removePg(pg, ws, id, by));
+  }
+
+  changes(after?: number, limit?: number): Promise<Changes> {
+    return this.#changesOp(undefined, after, limit);
+  }
+
+  governing(atom_id: Id): Promise<Id | null> {
+    return this.#readOp(undefined, pg => this.#governingPublicPg(pg, atom_id));
+  }
+
+  listedBelow(atom_id: Id, limit: number): Promise<Id[]> {
+    return this.#readOp(undefined, pg => this.#listedBelowPg(pg, atom_id, limit));
+  }
+
+  ofTypeAtLeast(type: string, n: number): Promise<boolean> {
+    return this.#readOp(undefined, pg => this.#ofTypeAtLeastPg(pg, type, n));
+  }
+
+  childrenOfTypeAtLeast(parent_id: Id | null, type: string, n: number): Promise<boolean> {
+    return this.#readOp(undefined, pg => this.#childrenOfTypeAtLeastPg(pg, parent_id, type, n));
+  }
+
+  typesOfChildren(parent_id: Id | null, limit: number): Promise<string[]> {
+    return this.#readOp(undefined, pg => this.#typesOfChildrenPg(pg, parent_id, limit));
+  }
+
+  namesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<string[]> {
+    return this.#readOp(undefined, pg => this.#namesOfChildrenPg(pg, parent_id, limit, after));
+  }
+
+  keyFingerprint(): Promise<string | null> {
+    return this.#readOp(undefined, pg => this.#keyFingerprintPg(pg));
+  }
+
+  setKeyFingerprint(fingerprint: string): Promise<void> {
+    return this.#writeOp(undefined, pg => this.#setKeyFingerprintPg(pg, fingerprint));
+  }
+
+  seedRevision(): Promise<number | null> {
+    return this.#readOp(undefined, pg => this.#seedRevisionPg(pg));
+  }
+
+  setSeedRevision(revision: number): Promise<void> {
+    return this.#writeOp(undefined, pg => this.#setSeedRevisionPg(pg, revision));
+  }
+
+  can(user_id: Id, permission: string, atom_id: Id): Promise<boolean> {
+    return this.#readOp(undefined, pg => this.#canPg(pg, user_id, permission, atom_id));
+  }
+
+  canBudgeted(
+    user_id: Id,
+    permission: string,
+    atom_id: Id,
+    asking: { left: number },
+    cache?: Map<string, boolean>,
+  ): Promise<boolean | null> {
+    return this.#readOp(undefined, pg => this.#canBudgetedPg(pg, user_id, permission, atom_id, asking, cache));
+  }
+
+  place(id: Id): Promise<Place | null> {
+    return this.#readOp(undefined, pg => this.#placePg(pg, id));
+  }
+
+  placeByUrn(urn: string): Promise<Place | null> {
+    return this.#readOp(undefined, pg => this.#placeByUrnPg(pg, urn));
+  }
+
+  childPlace(parent_id: Id | null, name: string): Promise<Place | null> {
+    return this.#readOp(undefined, pg => this.#childPlacePg(pg, parent_id, name));
+  }
+
+  placesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<Place[]> {
+    return this.#readOp(undefined, pg => this.#placesOfChildrenPg(pg, parent_id, limit, after));
+  }
+
+  isMember(user_id: Id, group_id: Id): Promise<boolean> {
+    return this.#readOp(undefined, pg => this.#isMemberPublicPg(pg, user_id, group_id));
+  }
+
+  searchPathsOf(typeName: string): Promise<SearchPath[]> {
+    return this.#readOp(undefined, pg => this.#searchPathsOfPg(pg, text(typeName, "type")));
+  }
+
+  childrenAs(user_id: Id, permission: string, parent_id: Id | null, page?: PageRequest, also?: string): Promise<PageAs> {
+    return this.#readOp(undefined, pg => this.#childrenAsPg(pg, user_id, permission, parent_id, page, also));
+  }
+
+  subtreeAs(user_id: Id, permission: string, id: Id, page?: PageRequest, also?: string, closing?: Id[]): Promise<PageAs> {
+    return this.#readOp(undefined, pg => this.#subtreeAsPg(pg, user_id, permission, id, page, also, closing));
+  }
+
+  findAs(
+    user_id: Id,
+    permission: string,
+    sought: string,
+    limit?: number,
+    also?: (place: Place) => boolean | Promise<boolean>,
+    from?: Id,
+    within: SearchIn = "all",
+  ): Promise<Found> {
+    return this.#findAsOp(undefined, user_id, permission, sought, limit, also, from, within);
+  }
+
+  async sweepPending(): Promise<string[]> {
+    return await this.#readOp(undefined, async pg => (await this.#pendingSweepTypesPg(pg)).map(entry => entry.type));
+  }
+
+  async sweepBatch(options?: { beforeWrite?: () => void | Promise<void> }): Promise<{ type: string | null; swept: number; more: boolean }> {
+    if (this.#isClosed) throw new AtomError("store.closed");
+
+    const plan = await this.#readOp(undefined, async pg => {
+      const pending = await this.#pendingSweepTypesPg(pg);
+      if (pending.length === 0) {
+        this.#sweepCursor = null;
+        return null;
+      }
+      const chosen =
+        this.#sweepCursor !== null
+          ? pending.find(entry => entry.type === this.#sweepCursor!.type && entry.fingerprint === this.#sweepCursor!.fingerprint) ?? pending[0]!
+          : pending[0]!;
+      if (this.#sweepCursor === null || this.#sweepCursor.type !== chosen.type || this.#sweepCursor.fingerprint !== chosen.fingerprint) {
+        this.#sweepCursor = { type: chosen.type, fingerprint: chosen.fingerprint, updated_at: "", id: "" };
+      }
+
+      const rows = await pg<{ id: string; path: string; type: string; doc: string; urn: string | null; revision: number; updated_at: string }[]>`
+        SELECT id, path, type, doc, urn, revision, updated_at
+        FROM atom
+        WHERE type = ${chosen.type}
+          AND (updated_at, id) > (${this.#sweepCursor.updated_at}, ${this.#sweepCursor.id})
+        ORDER BY updated_at ASC, id ASC
+        LIMIT ${SWEEP_ATOMS_LIMIT + 1}
+      `;
+
+      const prepared: { id: string; revision: number; folded: string }[] = [];
+      let scanned = 0;
+      let docBytes = 0;
+      let textBytes = 0;
+      let lastAt = this.#sweepCursor.updated_at;
+      let lastId = this.#sweepCursor.id;
+      let reachedEnd = true;
+
+      for (const row of rows) {
+        if (scanned >= SWEEP_ATOMS_LIMIT) {
+          reachedEnd = false;
+          break;
+        }
+        const docSize = Buffer.byteLength(row.doc, "utf8");
+        if (scanned > 0 && docBytes + docSize > SWEEP_DOC_BYTES) {
+          reachedEnd = false;
+          break;
+        }
+        if (!(await this.#indexedPg(pg, row.path, row.urn))) {
+          docBytes += docSize;
+          scanned++;
+          lastAt = row.updated_at;
+          lastId = row.id;
+          continue;
+        }
+        const folded = chosen.paths.length > 0 ? strip(extractText(JSON.parse(row.doc) as JsonObject, chosen.paths)) : "";
+        const textSize = Buffer.byteLength(folded, "utf8");
+        if (scanned > 0 && textBytes + textSize > SWEEP_TEXT_BYTES) {
+          reachedEnd = false;
+          break;
+        }
+        docBytes += docSize;
+        textBytes += textSize;
+        scanned++;
+        prepared.push({ id: row.id, revision: Number(row.revision), folded });
+        lastAt = row.updated_at;
+        lastId = row.id;
+      }
+
+      return {
+        type: chosen.type,
+        fingerprint: chosen.fingerprint,
+        prepared,
+        lastAt,
+        lastId,
+        reachedEnd,
+        otherPending: pending.length > 1,
+      };
+    });
+
+    if (plan === null) return { type: null, swept: 0, more: false };
+    if (options?.beforeWrite) await options.beforeWrite();
+
+    let swept = 0;
+    await this.#writeOp(undefined, async (pg, ws) => {
+      for (const item of plan.prepared) {
+        const [now] = await pg<{ revision: number; path: string; urn: string | null; type: string }[]>`
+          SELECT revision, path, urn, type FROM atom WHERE id = ${item.id}
+        `;
+        if (!now || Number(now.revision) !== item.revision || now.type !== plan.type || !(await this.#indexedPg(pg, now.path, now.urn))) continue;
+        await this.#putAtomTextPg(pg, ws, item.id, item.folded);
+        swept++;
+      }
+      if (plan.reachedEnd) {
+        if (plan.fingerprint === "") {
+          await pg`DELETE FROM type_search WHERE type = ${plan.type}`;
+        } else {
+          await pg`
+            INSERT INTO type_search (type, fingerprint) VALUES (${plan.type}, ${plan.fingerprint})
+            ON CONFLICT (type) DO UPDATE SET fingerprint = EXCLUDED.fingerprint
+          `;
+        }
+      }
+    });
+
+    this.#sweepCursor = plan.reachedEnd ? null : { type: plan.type, fingerprint: plan.fingerprint, updated_at: plan.lastAt, id: plan.lastId };
+    const more = !plan.reachedEnd || plan.otherPending || (await this.sweepPending()).length > 0;
+    return { type: plan.type, swept, more };
+  }
+
+  async sweep(): Promise<number> {
+    let total = 0;
+    for (;;) {
+      if (this.#closed) return total;
+      const step = await this.sweepBatch();
+      total += step.swept;
+      if (!step.more) return total;
+      await Bun.sleep(0);
+    }
+  }
+
+  /** CL6 (ST8): streams every atom in parent-before-child UTF-8 path order inside one REPEATABLE READ snapshot. */
+  async exportSnapshot(
+    onHeader: (meta: ExportMeta, tx: ReadTx) => void | Promise<void>,
+    onAtom: (row: ExportRow, tx: ReadTx) => void | Promise<void>,
+  ): Promise<void> {
+    await this.reading(async tx => {
+      const ctx = this.#als.getStore()!;
+      let meta: ExportMeta;
+      try {
+        meta = {
+          format: this.#format,
+          seed_revision: await this.#seedRevisionPg(ctx.pg),
+          unindexed: [...(await this.#listedPg(ctx.pg))],
+        };
+      } catch (error) {
+        throw nameOf(error);
+      }
+      await onHeader(meta, tx);
+      let after = "";
+      for (;;) {
+        let batch: Row[];
+        try {
+          batch = await ctx.pg<Row[]>`
+            SELECT id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by
+            FROM atom
+            WHERE path > ${after}
+            ORDER BY path ASC
+            LIMIT ${PAGE_LIMIT}
+          `;
+        } catch (error) {
+          throw nameOf(error);
+        }
+        if (batch.length === 0) break;
+        for (const raw of batch) {
+          const row = normalizeRow(raw);
+          await onAtom(row, tx);
+          after = row.path;
+        }
+        if (batch.length < PAGE_LIMIT) break;
+      }
+    });
+  }
+
+  /** CL6, CL7 (ST8): atomically bulk-loads a verified stream via batched multi-row inserts into an empty PostgreSQL store. */
+  async importSnapshot(input: ImportOptions): Promise<{ atoms: number }> {
+    return await this.transaction(async () => {
+      const ctx = this.#als.getStore()!;
+      const pg = ctx.pg;
+      let empty = false;
+      try {
+        const [a] = await pg`SELECT 1 FROM atom LIMIT 1`;
+        const [c] = await pg`SELECT 1 FROM change LIMIT 1`;
+        const [m] = await pg`SELECT 1 FROM store WHERE name IN ('key_fingerprint', 'seed_revision') LIMIT 1`;
+        empty = !a && !c && !m;
+      } catch (error) {
+        throw nameOf(error);
+      }
+      if (!empty) {
+        throw new AtomError("store.failed", "target store is not empty");
+      }
+
+      let atoms = 0;
+      let insertActive = true;
+      const batch: ExportRow[] = [];
+
+      const flushBatch = async (): Promise<void> => {
+        if (batch.length === 0) return;
+        const rows = batch.splice(0, batch.length);
+        try {
+          await pg`
+            INSERT INTO atom (
+              id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by
+            )
+            SELECT * FROM UNNEST(
+              ${pg.array(rows.map(r => r.id), "TEXT")}::text[],
+              ${pg.array(rows.map(r => r.parent_id), "TEXT")}::text[],
+              ${pg.array(rows.map(r => r.path), "TEXT")}::text[],
+              ${pg.array(rows.map(r => r.name), "TEXT")}::text[],
+              ${pg.array(rows.map(r => r.type), "TEXT")}::text[],
+              ${pg.array(rows.map(r => r.system), "INT2")}::smallint[],
+              ${pg.array(rows.map(r => r.doc), "TEXT")}::text[],
+              ${pg.array(rows.map(r => r.config), "TEXT")}::text[],
+              ${pg.array(rows.map(r => r.urn), "TEXT")}::text[],
+              ${pg.array(rows.map(r => r.revision), "INT4")}::integer[],
+              ${pg.array(rows.map(r => r.created_at), "TEXT")}::text[],
+              ${pg.array(rows.map(r => r.updated_at), "TEXT")}::text[],
+              ${pg.array(rows.map(r => r.created_by), "TEXT")}::text[],
+              ${pg.array(rows.map(r => r.updated_by), "TEXT")}::text[]
+            )
+          `;
+        } catch (error) {
+          throw nameOf(error);
+        }
+      };
+
+      const bulkInsert = (row: ExportRow): void => {
+        if (!insertActive) throw new AtomError("input.invalid", "transaction has ended");
+        batch.push(row);
+        atoms++;
+      };
+
+      const prevUnindexed = this.#unindexed;
+      const prevListRead = this.#listRead;
+      try {
+        for await (const row of input.rows) {
+          bulkInsert(row);
+          if (batch.length >= IMPORT_BATCH_SIZE) await flushBatch();
+        }
+        await flushBatch();
+        if (input.onBeforeCommit) {
+          await input.onBeforeCommit(bulkInsert);
+        }
+        await flushBatch();
+        try {
+          if (input.seed_revision !== null) {
+            await this.#setSeedRevisionPg(pg, input.seed_revision);
+          }
+          await this.#rebuildSearchIndexesPg(pg, ctx.writeState!, input.unindexed);
+        } catch (error) {
+          throw nameOf(error);
+        }
+        return { atoms };
+      } catch (error) {
+        this.#unindexed = prevUnindexed;
+        this.#listRead = prevListRead;
+        throw error;
+      } finally {
+        insertActive = false;
+      }
+    });
+  }
+
+  /** ST13 / CL1: refuses while any transaction or reading is active; otherwise closes the connection pool. */
+  async close(): Promise<void> {
+    if (this.#closed) return;
+    if (this.#activeTx > 0) {
+      throw new AtomError("input.invalid", "close: not inside a transaction");
+    }
+    const activeCtx = this.#als.getStore();
+    if (activeCtx !== undefined && activeCtx.owner === this && this.#isCtxActive(activeCtx)) {
+      throw new AtomError("input.invalid", "close: not inside a transaction");
+    }
+    if (this.#closePromise !== null) return await this.#closePromise;
+    this.#closing = true;
+    this.#closePromise = (async () => {
+      try {
+        if (this.#closed) return;
+        this.#closed = true;
+        this.#closing = false;
+        this.#onCommit.clear();
+        this.#onTypeChange.clear();
+        await this.#sql.close();
+      } catch (error) {
+        throw nameOf(error);
+      }
+    })();
+    await this.#closePromise;
+  }
+
+  // ---- Transaction, savepoint, sub-lock, and handle machinery (CL1, CL3, ST13, ST18, C7, VT7) ----
+
+  get #isClosed(): boolean {
+    return this.#closed || this.#closing;
+  }
+
+  #isCtxActive(ctx: PgTxContext): boolean {
+    for (let cur: PgTxContext | null = ctx; cur !== null; cur = cur.parent) {
+      if (!cur.active) return false;
+    }
+    return true;
+  }
+
+  #resolveCtx(explicit: PgTxContext | undefined): PgTxContext | null {
+    if (explicit !== undefined) {
+      if (!this.#isCtxActive(explicit)) throw new AtomError("input.invalid", "transaction has ended");
+      return explicit;
+    }
+    const inherited = this.#als.getStore();
+    if (inherited !== undefined && inherited.owner === this && this.#isCtxActive(inherited)) {
+      return inherited;
+    }
+    return null;
+  }
+
+  #acquireSubLock(parent: PgTxContext): Promise<void> {
+    if (!parent.subLocked) {
+      parent.subLocked = true;
+      return Promise.resolve();
+    }
+    return new Promise<void>(resolve => {
+      parent.subWaiters.push(resolve);
+    });
+  }
+
+  #releaseSubLock(parent: PgTxContext): void {
+    const next = parent.subWaiters.shift();
+    if (next !== undefined) next();
+    else parent.subLocked = false;
+  }
+
+  async #currentPg(pg: TransactionSQL): Promise<void> {
+    const [row] = await pg<{ value: string }[]>`SELECT value FROM store WHERE name = 'format'`;
+    if (!row) throw new AtomError("store.failed", "store has no format number");
+    const live = Number(row.value);
+    if (live !== this.#format) throw tooNew(live, this.#format);
+  }
+
+  async #readOp<T>(explicit: PgTxContext | undefined, fn: (pg: TransactionSQL) => Promise<T>): Promise<T> {
+    if (this.#closed) throw new AtomError("store.closed");
+    const ctx = this.#resolveCtx(explicit);
+    if (ctx !== null) {
+      try {
+        return await fn(ctx.pg);
+      } catch (error) {
+        throw nameOf(error);
+      }
+    }
+    return await this.#runReading(async () => {
+      const inner = this.#als.getStore()!;
+      try {
+        return await fn(inner.pg);
+      } catch (error) {
+        throw nameOf(error);
+      }
+    }, undefined);
+  }
+
+  async #writeOp<T>(explicit: PgTxContext | undefined, fn: (pg: TransactionSQL, ws: PgWriteState) => Promise<T>): Promise<T> {
+    if (this.#closed) throw new AtomError("store.closed");
+    const ctx = this.#resolveCtx(explicit);
+    if (ctx !== null) {
+      if (ctx.kind === "read") throw new AtomError("input.invalid", "a write inside a reading");
+      await this.#acquireSubLock(ctx);
+      try {
+        if (this.#closed) throw new AtomError("store.closed");
+        if (!this.#isCtxActive(ctx)) throw new AtomError("input.invalid", "transaction has ended");
+        return await this.#writeOpInside(ctx.pg, ctx.writeState!, fn);
+      } finally {
+        this.#releaseSubLock(ctx);
+      }
+    }
+    return await this.#runTransaction(
+      async () => {
+        const inner = this.#als.getStore()!;
+        try {
+          return await fn(inner.pg, inner.writeState!);
+        } catch (error) {
+          throw nameOf(error);
+        }
+      },
+      undefined,
+      false,
+      undefined,
+    );
+  }
+
+  async #writeOpInside<T>(pg: TransactionSQL, ws: PgWriteState, fn: (pg: TransactionSQL, ws: PgWriteState) => Promise<T>): Promise<T> {
+    const savedLen = ws.committedPaths.length;
+    const savedTypesTouched = ws.typesTouched;
+    const savedTextLen = ws.textOps.length;
+    const savedBodyLen = ws.bodyOps.length;
+    const savedChangeLast = ws.changeLast;
+    const savedChangeDirty = ws.changeDirty;
+    const savedTextSeq = ws.textSeq;
+    const savedTextSeqDirty = ws.textSeqDirty;
+    const savedListedFolders = ws.listedFolders;
+    const savedFreshCreated = new Map(ws.freshCreated);
+    try {
+      return await pg.savepoint(async sp => {
+        try {
+          return await fn(sp, ws);
+        } catch (error) {
+          throw nameOf(error);
+        }
+      });
+    } catch (error) {
+      ws.committedPaths.length = savedLen;
+      ws.typesTouched = savedTypesTouched;
+      ws.textOps.length = savedTextLen;
+      ws.bodyOps.length = savedBodyLen;
+      ws.changeLast = savedChangeLast;
+      ws.changeDirty = savedChangeDirty;
+      ws.textSeq = savedTextSeq;
+      ws.textSeqDirty = savedTextSeqDirty;
+      ws.listedFolders = savedListedFolders;
+      ws.freshCreated = savedFreshCreated;
+      throw nameOf(error);
+    }
+  }
+
+  async #changesOp(explicit: PgTxContext | undefined, after: number | undefined, limit: number | undefined): Promise<Changes> {
+    if (this.#closed) throw new AtomError("store.closed");
+    const ctx = this.#resolveCtx(explicit);
+    if (ctx !== null && ctx.inWrite) {
+      throw new AtomError("input.invalid", "changes: not inside a transaction");
+    }
+    const from = whole(after, 0, 0, Number.MAX_SAFE_INTEGER, "after");
+    const most = whole(limit, PAGE, 1, PAGE_LIMIT, "limit");
+    return await this.#readOp(explicit, pg => this.#changesPg(pg, from, most));
+  }
+
+  async #findAsOp(
+    explicit: PgTxContext | undefined,
+    user_id: Id,
+    permission: string,
+    sought: string,
+    limit: number | undefined,
+    also: ((place: Place) => boolean | Promise<boolean>) | undefined,
+    from: Id | undefined,
+    within: SearchIn,
+  ): Promise<Found> {
+    if (this.#closed) throw new AtomError("store.closed");
+    const ctx = this.#resolveCtx(explicit);
+    if (ctx !== null) {
+      try {
+        return await this.#findAsPg(ctx.pg, ctx.writeState, user_id, permission, sought, limit, also, from, within);
+      } catch (error) {
+        throw nameOf(error);
+      }
+    }
+    return await this.#runReading(async () => {
+      const inner = this.#als.getStore()!;
+      try {
+        return await this.#findAsPg(inner.pg, null, user_id, permission, sought, limit, also, from, within);
+      } catch (error) {
+        throw nameOf(error);
+      }
+    }, undefined);
+  }
+
+  async #runReading<T>(work: (tx: ReadTx) => T | Promise<T>, explicit: PgTxContext | undefined): Promise<T> {
+    if (this.#closed) throw new AtomError("store.closed");
+    const outer = this.#resolveCtx(explicit);
+    if (outer !== null) {
+      const child: PgTxContext = {
+        owner: this,
+        parent: outer,
+        kind: "read",
+        inWrite: outer.inWrite,
+        pg: outer.pg,
+        writeState: outer.writeState,
+        active: true,
+        subLocked: false,
+        subWaiters: [],
+      };
+      const tx = this.#makeReadTx(child);
+      try {
+        return await this.#als.run(child, () => work(tx));
+      } finally {
+        child.active = false;
+      }
+    }
+
+    if (this.#isClosed) throw new AtomError("store.closed");
+    this.#activeTx++;
+    try {
+      let caught: unknown;
+      let hasCaught = false;
+      try {
+        return await this.#sql.begin("isolation level repeatable read, read only", async pgTx => {
+          try {
+            if (this.#isClosed) throw new AtomError("store.closed");
+            await this.#currentPg(pgTx);
+          } catch (error) {
+            throw nameOf(error);
+          }
+          const ctx: PgTxContext = {
+            owner: this,
+            parent: null,
+            kind: "read",
+            inWrite: false,
+            pg: pgTx,
+            writeState: null,
+            active: true,
+            subLocked: false,
+            subWaiters: [],
+          };
+          const tx = this.#makeReadTx(ctx);
+          try {
+            return await this.#als.run(ctx, () => work(tx));
+          } catch (err) {
+            caught = err;
+            hasCaught = true;
+            throw err;
+          } finally {
+            ctx.active = false;
+          }
+        });
+      } catch (error) {
+        if (hasCaught) throw caught;
+        throw nameOf(error);
+      }
+    } finally {
+      this.#activeTx--;
+    }
+  }
+
+  async #runTransaction<T>(
+    work: (tx: WriteTx) => T | Promise<T>,
+    by: Id | undefined,
+    tryNow: boolean,
+    explicit: PgTxContext | undefined,
+  ): Promise<T> {
+    if (this.#closed) throw new AtomError("store.closed");
+    const outer = this.#resolveCtx(explicit);
+    if (outer !== null) {
+      if (outer.kind === "read") throw new AtomError("input.invalid", "a write inside a reading");
+      const said = textOrNothing(by, "by");
+      await this.#acquireSubLock(outer);
+      const ws = outer.writeState!;
+      let savedCaptured = false;
+      let savedBy: string | null = null;
+      let savedLen = 0;
+      let savedTypesTouched = false;
+      let savedTextLen = 0;
+      let savedBodyLen = 0;
+      let savedChangeLast: number | null = null;
+      let savedChangeDirty = false;
+      let savedTextSeq: number | null = null;
+      let savedTextSeqDirty = false;
+      let savedListedFolders: readonly string[] | null = null;
+      let savedFreshCreated: Map<Id, { type: string; doc: string; indexed: boolean }> | null = null;
+      try {
+        if (this.#closed) throw new AtomError("store.closed");
+        if (!this.#isCtxActive(outer)) throw new AtomError("input.invalid", "transaction has ended");
+        savedBy = ws.by;
+        savedLen = ws.committedPaths.length;
+        savedTypesTouched = ws.typesTouched;
+        savedTextLen = ws.textOps.length;
+        savedBodyLen = ws.bodyOps.length;
+        savedChangeLast = ws.changeLast;
+        savedChangeDirty = ws.changeDirty;
+        savedTextSeq = ws.textSeq;
+        savedTextSeqDirty = ws.textSeqDirty;
+        savedListedFolders = ws.listedFolders;
+        savedFreshCreated = new Map(ws.freshCreated);
+        savedCaptured = true;
+
+        let caught: unknown;
+        let hasCaught = false;
+        try {
+          return await outer.pg.savepoint(async spTx => {
+            const child: PgTxContext = {
+              owner: this,
+              parent: outer,
+              kind: "write",
+              inWrite: true,
+              pg: spTx,
+              writeState: ws,
+              active: true,
+              subLocked: false,
+              subWaiters: [],
+            };
+            const tx = this.#makeWriteTx(child);
+            if (said !== null) ws.by = said;
+            try {
+              const result = await this.#als.run(child, () => work(tx));
+              child.active = false;
+              if (!this.#isCtxActive(outer)) throw new AtomError("input.invalid", "transaction has ended");
+              return result;
+            } catch (err) {
+              child.active = false;
+              caught = err;
+              hasCaught = true;
+              throw err;
+            } finally {
+              child.active = false;
+            }
+          });
+        } catch (error) {
+          if (savedCaptured && this.#isCtxActive(outer)) {
+            ws.committedPaths.length = savedLen;
+            ws.typesTouched = savedTypesTouched;
+            ws.textOps.length = savedTextLen;
+            ws.bodyOps.length = savedBodyLen;
+            ws.changeLast = savedChangeLast;
+            ws.changeDirty = savedChangeDirty;
+            ws.textSeq = savedTextSeq;
+            ws.textSeqDirty = savedTextSeqDirty;
+            ws.listedFolders = savedListedFolders;
+            if (savedFreshCreated !== null) ws.freshCreated = savedFreshCreated;
+          }
+          if (hasCaught) throw caught;
+          throw nameOf(error);
+        }
+      } finally {
+        if (savedCaptured && this.#isCtxActive(outer)) ws.by = savedBy;
+        this.#releaseSubLock(outer);
+      }
+    }
+
+    if (this.#isClosed) throw new AtomError("store.closed");
+    const saidBy = textOrNothing(by, "by");
+    this.#activeTx++;
+    const ws: PgWriteState = {
+      by: saidBy,
+      committedPaths: [],
+      typesTouched: false,
+      textOps: [],
+      bodyOps: [],
+      changeLast: null,
+      changeDirty: false,
+      textSeq: null,
+      textSeqDirty: false,
+      listedFolders: null,
+      freshCreated: new Map(),
+    };
+    let committed = false;
+    try {
+      let caught: unknown;
+      let hasCaught = false;
+      let result!: T;
+      try {
+        result = await this.#sql.begin(async pgTx => {
+          try {
+            if (this.#isClosed) throw new AtomError("store.closed");
+            const syncVal = this.#durability === "full" ? "on" : "off";
+            // CL1 / ST10 / CL3 / ST11 / VT7: set durability + lock_timeout and acquire single write lock.
+            if (tryNow || this.#waitMs === 0) {
+              const [lockRow] = await pgTx<{ ok: boolean }[]>`
+                SELECT
+                  set_config('synchronous_commit', ${syncVal}, true),
+                  pg_try_advisory_xact_lock(${STORE_WRITE_LOCK}) AS ok
+              `;
+              if (!lockRow?.ok) {
+                throw new AtomError("store.busy", "another Atom is writing to this store");
+              }
+            } else if (Number.isFinite(this.#waitMs)) {
+              await pgTx`
+                SELECT
+                  set_config('synchronous_commit', ${syncVal}, true),
+                  set_config('lock_timeout', ${`${this.#waitMs}ms`}, true)
+              `;
+              await pgTx`SELECT pg_advisory_xact_lock(${STORE_WRITE_LOCK})`;
+            } else {
+              await pgTx`
+                SELECT
+                  set_config('synchronous_commit', ${syncVal}, true),
+                  set_config('lock_timeout', '0', true)
+              `;
+              await pgTx`SELECT pg_advisory_xact_lock(${STORE_WRITE_LOCK})`;
+            }
+            // ST12 + forced lock_timeout reset + single-RTT preload of format, name_index, change_last, text_seq under STORE_WRITE_LOCK.
+            const metaRows = await pgTx<{ name: string; value: string }[]>`
+              SELECT name, value FROM store WHERE name IN ('format', 'name_index', 'change_last', 'text_seq')
+              UNION ALL
+              SELECT '_lt', set_config('lock_timeout', '0', true)
+            `;
+            let liveFormat: number | null = null;
+            let rawNameIndex: string | null = null;
+            for (const r of metaRows) {
+              if (r.name === "format") liveFormat = /^[1-9]\d*$/.test(r.value) ? Number(r.value) : NaN;
+              else if (r.name === "name_index") rawNameIndex = r.value;
+              else if (r.name === "change_last") ws.changeLast = Number(r.value);
+              else if (r.name === "text_seq") ws.textSeq = Number(r.value);
+            }
+            if (liveFormat === null || !Number.isInteger(liveFormat)) {
+              throw new AtomError("store.failed", "store has no valid format number");
+            }
+            if (liveFormat !== this.#format) {
+              throw tooNew(liveFormat, this.#format);
+            }
+            if (rawNameIndex !== this.#listRead.text) {
+              const keptIdx = rawNameIndex === null ? null : (JSON.parse(rawNameIndex) as NameIndex | string[]);
+              this.#listRead = {
+                text: rawNameIndex,
+                list: keptIdx === null ? this.#unindexed : Array.isArray(keptIdx) ? keptIdx : keptIdx.folders,
+              };
+            }
+            ws.listedFolders = this.#listRead.list;
+          } catch (error) {
+            throw nameOf(error);
+          }
+
+          const ctx: PgTxContext = {
+            owner: this,
+            parent: null,
+            kind: "write",
+            inWrite: true,
+            pg: pgTx,
+            writeState: ws,
+            active: true,
+            subLocked: false,
+            subWaiters: [],
+          };
+          const tx = this.#makeWriteTx(ctx);
+          let out: T;
+          try {
+            out = await this.#als.run(ctx, () => work(tx));
+          } catch (err) {
+            caught = err;
+            hasCaught = true;
+            throw err;
+          } finally {
+            ctx.active = false;
+          }
+
+          try {
+            await this.#writeTextsPg(pgTx, ws, true);
+            await this.#writeBodyTextsPg(pgTx, ws, true);
+            await this.#flushCountersPg(pgTx, ws);
+          } catch (error) {
+            throw nameOf(error);
+          }
+          return out;
+        });
+        committed = true;
+      } catch (error) {
+        if (hasCaught) throw caught;
+        throw nameOf(error);
+      }
+      return result;
+    } finally {
+      this.#activeTx--;
+      if (committed) this.#notifyCommit(ws);
+    }
+  }
+
+  #notifyCommit(ws: PgWriteState): void {
+    if (ws.committedPaths.length > 0 && this.#onCommit.size > 0) {
+      const committed = ws.committedPaths;
+      for (const listener of this.#onCommit) {
+        try {
+          listener(committed);
+        } catch {
+          // Post-commit listeners must never turn a committed write into a failure.
+        }
+      }
+    }
+    if (ws.typesTouched && this.#onTypeChange.size > 0) {
+      for (const listener of this.#onTypeChange) {
+        try {
+          listener();
+        } catch {
+          // Post-commit listeners must never turn a committed write into a failure.
+        }
+      }
+    }
+  }
+
+  #makeReadTx(ctx: PgTxContext): ReadTx {
+    return {
+      get: id => this.#readOp(ctx, pg => this.#getPg(pg, id)),
+      child: (parent_id, name) => this.#readOp(ctx, pg => this.#childPg(pg, parent_id, name)),
+      children: (parent_id, page) => this.#readOp(ctx, pg => this.#childrenPg(pg, parent_id, page)),
+      subtree: (id, page) => this.#readOp(ctx, pg => this.#subtreePg(pg, id, page)),
+      byUrn: urn => this.#readOp(ctx, pg => this.#byUrnPg(pg, urn)),
+      can: (user_id, permission, atom_id) => this.#readOp(ctx, pg => this.#canPg(pg, user_id, permission, atom_id)),
+      canBudgeted: (user_id, permission, atom_id, asking, cache) =>
+        this.#readOp(ctx, pg => this.#canBudgetedPg(pg, user_id, permission, atom_id, asking, cache)),
+      governing: atom_id => this.#readOp(ctx, pg => this.#governingPublicPg(pg, atom_id)),
+      listedBelow: (atom_id, limit) => this.#readOp(ctx, pg => this.#listedBelowPg(pg, atom_id, limit)),
+      ofTypeAtLeast: (type, n) => this.#readOp(ctx, pg => this.#ofTypeAtLeastPg(pg, type, n)),
+      childrenOfTypeAtLeast: (parent_id, type, n) => this.#readOp(ctx, pg => this.#childrenOfTypeAtLeastPg(pg, parent_id, type, n)),
+      typesOfChildren: (parent_id, limit) => this.#readOp(ctx, pg => this.#typesOfChildrenPg(pg, parent_id, limit)),
+      namesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, pg => this.#namesOfChildrenPg(pg, parent_id, limit, after)),
+      childrenAs: (user_id, permission, parent_id, page, also) =>
+        this.#readOp(ctx, pg => this.#childrenAsPg(pg, user_id, permission, parent_id, page, also)),
+      subtreeAs: (user_id, permission, id, page, also, closing) =>
+        this.#readOp(ctx, pg => this.#subtreeAsPg(pg, user_id, permission, id, page, also, closing)),
+      findAs: (user_id, permission, sought, limit, also, from, within) =>
+        this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within),
+      place: id => this.#readOp(ctx, pg => this.#placePg(pg, id)),
+      placeByUrn: urn => this.#readOp(ctx, pg => this.#placeByUrnPg(pg, urn)),
+      childPlace: (parent_id, name) => this.#readOp(ctx, pg => this.#childPlacePg(pg, parent_id, name)),
+      placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, pg => this.#placesOfChildrenPg(pg, parent_id, limit, after)),
+      isMember: (user_id, group_id) => this.#readOp(ctx, pg => this.#isMemberPublicPg(pg, user_id, group_id)),
+      keyFingerprint: () => this.#readOp(ctx, pg => this.#keyFingerprintPg(pg)),
+      seedRevision: () => this.#readOp(ctx, pg => this.#seedRevisionPg(pg)),
+      searchPathsOf: typeName => this.#readOp(ctx, pg => this.#searchPathsOfPg(pg, text(typeName, "type"))),
+      changes: (after, limit) => this.#changesOp(ctx, after, limit),
+      reading: work => this.#runReading(work, ctx),
+    };
+  }
+
+  #makeWriteTx(ctx: PgTxContext): WriteTx {
+    return {
+      get: id => this.#readOp(ctx, pg => this.#getPg(pg, id)),
+      child: (parent_id, name) => this.#readOp(ctx, pg => this.#childPg(pg, parent_id, name)),
+      children: (parent_id, page) => this.#readOp(ctx, pg => this.#childrenPg(pg, parent_id, page)),
+      subtree: (id, page) => this.#readOp(ctx, pg => this.#subtreePg(pg, id, page)),
+      byUrn: urn => this.#readOp(ctx, pg => this.#byUrnPg(pg, urn)),
+      can: (user_id, permission, atom_id) => this.#readOp(ctx, pg => this.#canPg(pg, user_id, permission, atom_id)),
+      canBudgeted: (user_id, permission, atom_id, asking, cache) =>
+        this.#readOp(ctx, pg => this.#canBudgetedPg(pg, user_id, permission, atom_id, asking, cache)),
+      governing: atom_id => this.#readOp(ctx, pg => this.#governingPublicPg(pg, atom_id)),
+      listedBelow: (atom_id, limit) => this.#readOp(ctx, pg => this.#listedBelowPg(pg, atom_id, limit)),
+      ofTypeAtLeast: (type, n) => this.#readOp(ctx, pg => this.#ofTypeAtLeastPg(pg, type, n)),
+      childrenOfTypeAtLeast: (parent_id, type, n) => this.#readOp(ctx, pg => this.#childrenOfTypeAtLeastPg(pg, parent_id, type, n)),
+      typesOfChildren: (parent_id, limit) => this.#readOp(ctx, pg => this.#typesOfChildrenPg(pg, parent_id, limit)),
+      namesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, pg => this.#namesOfChildrenPg(pg, parent_id, limit, after)),
+      childrenAs: (user_id, permission, parent_id, page, also) =>
+        this.#readOp(ctx, pg => this.#childrenAsPg(pg, user_id, permission, parent_id, page, also)),
+      subtreeAs: (user_id, permission, id, page, also, closing) =>
+        this.#readOp(ctx, pg => this.#subtreeAsPg(pg, user_id, permission, id, page, also, closing)),
+      findAs: (user_id, permission, sought, limit, also, from, within) =>
+        this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within),
+      place: id => this.#readOp(ctx, pg => this.#placePg(pg, id)),
+      placeByUrn: urn => this.#readOp(ctx, pg => this.#placeByUrnPg(pg, urn)),
+      childPlace: (parent_id, name) => this.#readOp(ctx, pg => this.#childPlacePg(pg, parent_id, name)),
+      placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, pg => this.#placesOfChildrenPg(pg, parent_id, limit, after)),
+      isMember: (user_id, group_id) => this.#readOp(ctx, pg => this.#isMemberPublicPg(pg, user_id, group_id)),
+      keyFingerprint: () => this.#readOp(ctx, pg => this.#keyFingerprintPg(pg)),
+      seedRevision: () => this.#readOp(ctx, pg => this.#seedRevisionPg(pg)),
+      searchPathsOf: typeName => this.#readOp(ctx, pg => this.#searchPathsOfPg(pg, text(typeName, "type"))),
+      reading: work => this.#runReading(work, ctx),
+      create: (atom, by) => this.#writeOp(ctx, (pg, ws) => this.#createPg(pg, ws, atom, by)),
+      update: (id, change, by) => this.#writeOp(ctx, (pg, ws) => this.#updatePg(pg, ws, id, change, by)),
+      move: (id, parent_id, by) => this.#writeOp(ctx, (pg, ws) => this.#movePg(pg, ws, id, parent_id, by)),
+      remove: (id, by) => this.#writeOp(ctx, (pg, ws) => this.#removePg(pg, ws, id, by)),
+      setKeyFingerprint: fingerprint => this.#writeOp(ctx, pg => this.#setKeyFingerprintPg(pg, fingerprint)),
+      setSeedRevision: revision => this.#writeOp(ctx, pg => this.#setSeedRevisionPg(pg, revision)),
+      transaction: (work, by) => this.#runTransaction(work, by, false, ctx),
+      tryTransaction: (work, by) => this.#runTransaction(work, by, true, ctx),
+    };
+  }
+
+  // ---- Core CRUD, hierarchy, permissions, changes, and search operations ----
+
+  async #getRowPg(pg: TransactionSQL, id: Id): Promise<Row | null> {
+    const [row] = await pg<Row[]>`SELECT * FROM atom WHERE id = ${id}`;
+    return row ? normalizeRow(row) : null;
+  }
+
+  async #existingPg(pg: TransactionSQL, id: Id): Promise<Row> {
+    const row = await this.#getRowPg(pg, id);
+    if (!row) throw new AtomError("atom.not_found", id);
+    return row;
+  }
+
+  async #placeRowPg(pg: TransactionSQL, id: Id): Promise<Place | null> {
+    const [row] = await pg<Place[]>`SELECT id, parent_id, path, name, type, system FROM atom WHERE id = ${id}`;
+    return row ? normalizePlace(row) : null;
+  }
+
+  async #placeByUrnRowPg(pg: TransactionSQL, urn: string): Promise<Place | null> {
+    const [row] = await pg<Place[]>`SELECT id, parent_id, path, name, type, system FROM atom WHERE urn = ${urn}`;
+    return row ? normalizePlace(row) : null;
+  }
+
+  async #childRowPg(pg: TransactionSQL, parent_id: string, name: string): Promise<Row | null> {
+    const [row] = await pg<Row[]>`SELECT * FROM atom WHERE coalesce(parent_id, '') = ${parent_id} AND name = ${name}`;
+    return row ? normalizeRow(row) : null;
+  }
+
+  async #childPlaceRowPg(pg: TransactionSQL, parent_id: string, name: string): Promise<Place | null> {
+    const [row] = await pg<Place[]>`
+      SELECT id, parent_id, path, name, type, system
+      FROM atom
+      WHERE coalesce(parent_id, '') = ${parent_id} AND name = ${name}
+    `;
+    return row ? normalizePlace(row) : null;
+  }
+
+  async #createPg(pg: TransactionSQL, ws: PgWriteState, atom: NewAtom, by?: Id): Promise<Atom> {
+    if (typeof atom !== "object" || atom === null) throw new AtomError("input.invalid", "an atom to create: an object");
+    const parent_id = textOrNull(atom.parent_id, "parent_id");
+    const said = readDoc(atom.doc);
+    const config = readConfig(atom.config);
+    const urn = readUrn(atom.urn);
+    const maker = textOrNothing(by, "by") ?? ws.by;
+
+    // Single-RTT precheck: parent place, duplicate sibling, duplicate URN, and `types/<said.type>` definition.
+    const preRows = await pg<{
+      tag: string;
+      id: string | null;
+      parent_id: string | null;
+      path: string | null;
+      name: string | null;
+      type: string | null;
+      system: number | null;
+      urn: string | null;
+    }[]>`
+      SELECT 'parent' AS tag, id, parent_id, path, name, type, system, urn
+      FROM atom WHERE ${parent_id !== null} AND id = ${parent_id ?? ""}
+      UNION ALL
+      SELECT 'dup' AS tag, id, parent_id, path, name, type, system, urn
+      FROM atom WHERE coalesce(parent_id, '') = ${parent_id ?? ROOTS} AND name = ${said.name}
+      UNION ALL
+      SELECT 'urn' AS tag, id, parent_id, path, name, type, system, urn
+      FROM atom WHERE ${urn !== null} AND urn = ${urn ?? ""}
+      UNION ALL
+      SELECT 'typedef' AS tag, c.id, c.parent_id, c.path, c.name, c.type, c.system, c.urn
+      FROM atom p
+      JOIN atom c ON coalesce(c.parent_id, '') = p.id
+      WHERE p.urn = 'types' AND c.type = 'atom.type' AND c.name = ${said.type}
+    `;
+
+    let parent: Place | null = null;
+    let hasDup = false;
+    let hasUrn = false;
+    let typeDefFound = false;
+    let typeDefBuiltIn = false;
+    for (const r of preRows) {
+      if (r.tag === "parent" && r.id !== null) {
+        parent = normalizePlace({
+          id: r.id,
+          parent_id: r.parent_id,
+          path: r.path!,
+          name: r.name!,
+          type: r.type!,
+          system: r.system!,
+        });
+      } else if (r.tag === "dup") {
+        hasDup = true;
+      } else if (r.tag === "urn") {
+        hasUrn = true;
+      } else if (r.tag === "typedef") {
+        typeDefFound = true;
+        if (r.urn !== null && r.urn.startsWith("type/")) typeDefBuiltIn = true;
+      }
+    }
+
+    if (parent_id !== null) {
+      if (!parent) throw new AtomError("atom.parent_not_found", parent_id);
+      if (levelOf(parent.path) >= DEPTH_LIMIT) throw new AtomError("atom.too_deep", `at most ${DEPTH_LIMIT} levels`);
+    }
+    if (hasDup) throw new AtomError("atom.name_taken", said.name);
+    if (urn !== null && hasUrn) throw new AtomError("atom.urn_taken", urn);
+    small(said);
+    await this.#placedPg(pg, parent, said.type);
+    await this.#roomPg(pg, parent, said.type);
+
+    const id = newId();
+    const now = new Date().toISOString();
+    const row: Row = {
+      id,
+      parent_id,
+      path: pathUnder(parent?.path ?? null, id),
+      name: said.name,
+      type: said.type,
+      system: said.system ? 1 : 0,
+      doc: said.json,
+      config,
+      urn,
+      revision: 1,
+      created_at: now,
+      updated_at: now,
+      created_by: maker,
+      updated_by: maker,
+    };
+
+    const isIndexed = await this.#indexedPg(pg, row.path, urn, ws);
+    if (this.#onCommit.size > 0) ws.committedPaths.push(row.path);
+    if (ws.changeLast === null) {
+      const [maxRow] = await pg<{ n: string | null }[]>`SELECT max(number) AS n FROM change`;
+      ws.changeLast = maxRow?.n !== null && maxRow?.n !== undefined ? Number(maxRow.n) : 0;
+    }
+    ws.changeLast++;
+    ws.changeDirty = true;
+    const changeNum = ws.changeLast;
+
+    if (isIndexed) {
+      const keys = this.#keysOf(row.name);
+      const dels = delKeysOfName(row.name);
+      const folded = fold(row.name);
+      const plain = strip(row.name);
+      const nameTrgm = trigramsOf(folded);
+      const plainTrgm = trigramsOf(plain);
+      const kWords = keys.map(x => x[0]);
+      const kKeys = keys.map(x => x[1]);
+      // Single-RTT atomic writable CTE: atom + name_key + name_del + name_text + change.
+      await pg`
+        WITH
+          ins_atom AS (
+            INSERT INTO atom (id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by)
+            VALUES (
+              ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${row.type}, ${row.system},
+              ${row.doc}, ${row.config}, ${row.urn}, ${row.revision},
+              ${row.created_at}, ${row.updated_at}, ${row.created_by}, ${row.updated_by}
+            )
+          ),
+          ins_key AS (
+            INSERT INTO name_key (word, key, id)
+            SELECT w, k, ${row.id}
+            FROM UNNEST(${pg.array(kWords, "INT2")}::smallint[], ${pg.array(kKeys, "TEXT")}::text[]) AS t(w, k)
+            ON CONFLICT DO NOTHING
+          ),
+          ins_del AS (
+            INSERT INTO name_del (del, id)
+            SELECT d, ${row.id}
+            FROM UNNEST(${pg.array(dels, "TEXT")}::text[]) AS t(d)
+            ON CONFLICT DO NOTHING
+          ),
+          ins_ntext AS (
+            INSERT INTO name_text (id, name, plain, name_trgm, plain_trgm)
+            VALUES (${row.id}, ${folded}, ${plain}, ${pg.array(nameTrgm, "TEXT")}, ${pg.array(plainTrgm, "TEXT")})
+            ON CONFLICT (id) DO UPDATE SET
+              name = EXCLUDED.name,
+              plain = EXCLUDED.plain,
+              name_trgm = EXCLUDED.name_trgm,
+              plain_trgm = EXCLUDED.plain_trgm
+          )
+        INSERT INTO change (
+          number, kind, id, parent_id, path, name, type, revision, at, by, from_parent, from_path, was_name, was_type, atoms
+        ) VALUES (
+          ${changeNum}, 'created', ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${row.type}, ${row.revision},
+          ${row.updated_at}, ${maker}, ${null}, ${null}, ${null}, ${null}, ${null}
+        )
+      `;
+      if (!typeDefBuiltIn) {
+        ws.freshCreated.set(id, { type: row.type, doc: row.doc, indexed: true });
+        if (typeDefFound) ws.bodyOps.push(id);
+      }
+    } else {
+      await pg`
+        WITH ins_atom AS (
+          INSERT INTO atom (id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by)
+          VALUES (
+            ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${row.type}, ${row.system},
+            ${row.doc}, ${row.config}, ${row.urn}, ${row.revision},
+            ${row.created_at}, ${row.updated_at}, ${row.created_by}, ${row.updated_by}
+          )
+        )
+        INSERT INTO change (
+          number, kind, id, parent_id, path, name, type, revision, at, by, from_parent, from_path, was_name, was_type, atoms
+        ) VALUES (
+          ${changeNum}, 'created', ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${row.type}, ${row.revision},
+          ${row.updated_at}, ${maker}, ${null}, ${null}, ${null}, ${null}, ${null}
+        )
+      `;
+    }
+    if (await this.#touchesTypesPg(pg, parent_id, row.type, urn)) ws.typesTouched = true;
+    return toAtom(row);
+  }
+
+  async #getPg(pg: TransactionSQL, id: Id): Promise<Atom | null> {
+    const row = await this.#getRowPg(pg, text(id, "id"));
+    return row ? toAtom(row) : null;
+  }
+
+  async #childPg(pg: TransactionSQL, parent_id: Id | null, name: string): Promise<Atom | null> {
+    const row = await this.#childRowPg(pg, textOrNull(parent_id, "parent_id") ?? ROOTS, text(name, "name"));
+    return row ? toAtom(row) : null;
+  }
+
+  async #childrenPg(pg: TransactionSQL, parent_id: Id | null, page?: PageRequest): Promise<Page> {
+    const parent = textOrNull(parent_id, "parent_id") ?? ROOTS;
+    const list = listOf("children", parent);
+    const { after, limit } = asked(page);
+    const from = after === null ? ROOTS : this.#marks.open(list, after);
+    const rows = await pg<Row[]>`
+      SELECT * FROM atom
+      WHERE coalesce(parent_id, '') = ${parent} AND name > ${from}
+      ORDER BY name ASC
+      LIMIT ${limit + 1}
+    `;
+    return this.#page(rows.map(normalizeRow), limit, row => this.#marks.seal(list, row.name));
+  }
+
+  async #subtreePg(pg: TransactionSQL, id: Id, page?: PageRequest): Promise<Page> {
+    const top = await this.#getRowPg(pg, text(id, "id"));
+    const { after, limit } = asked(page);
+    if (!top) {
+      if (after !== null) throw new AtomError("page.invalid", "after: not a mark that Atom gave for this list");
+      return { atoms: [], next: null };
+    }
+    const list = listOf("subtree", top.path);
+    const { lower, upper } = below(top.path);
+    const from = after === null ? null : this.#marks.open(list, after);
+    const rangeStart = from === null || from < lower ? lower : from;
+    const rangeRows = await pg<Row[]>`
+      SELECT * FROM atom
+      WHERE path > ${rangeStart} AND path < ${upper}
+      ORDER BY path ASC
+      LIMIT ${limit + 1}
+    `;
+    const rows: Row[] = from === null ? [top, ...rangeRows.map(normalizeRow)] : rangeRows.map(normalizeRow);
+    return this.#page(rows, limit, row => this.#marks.seal(list, row.path));
+  }
+
+  async #byUrnPg(pg: TransactionSQL, urn: string): Promise<Atom | null> {
+    const [row] = await pg<Row[]>`SELECT * FROM atom WHERE urn = ${text(urn, "urn")}`;
+    return row ? toAtom(normalizeRow(row)) : null;
+  }
+
+  async #updatePg(pg: TransactionSQL, ws: PgWriteState, id: Id, change: AtomChange, by?: Id): Promise<Atom> {
+    if (typeof change !== "object" || change === null) throw new AtomError("input.invalid", "a change: an object");
+    const given: { doc?: unknown; config?: unknown; urn?: unknown; expecting?: unknown } = change;
+    const { doc, config: newConfig, urn: newUrn } = given;
+    const expecting = readExpecting(given.expecting);
+    const maker = textOrNothing(by, "by") ?? ws.by;
+    const row = await this.#existingPg(pg, text(id, "id"));
+    if (expecting !== null && expecting !== row.revision) throw new AtomError("atom.changed", id);
+
+    const said = doc === undefined ? null : readDoc(doc);
+    if (said) small(said);
+    if (said && said.name !== row.name && (await this.#childPlaceRowPg(pg, row.parent_id ?? ROOTS, said.name))) {
+      throw new AtomError("atom.name_taken", said.name);
+    }
+    const config = newConfig === undefined ? row.config : readConfig(newConfig);
+    const urn = newUrn === undefined ? row.urn : readUrn(newUrn);
+    if (urn !== null && urn !== row.urn && (await this.#placeByUrnRowPg(pg, urn))) {
+      throw new AtomError("atom.urn_taken", urn);
+    }
+    if (said && said.type !== row.type && (FIXED.has(row.type) || FIXED.has(said.type))) {
+      throw fixed("is made as what it is, and stays it");
+    }
+    if (said && row.type === GRANT_LIST && said.name !== row.name) throw fixed("a grant list keeps its name");
+    if (row.urn !== null && (await this.#keptPg(pg)).some(place => place.id === row.id)) {
+      if (urn !== row.urn || (said && (said.name !== row.name || said.type !== row.type || (said.system ? 1 : 0) !== row.system))) {
+        throw kept(row.urn, "keeps its urn, its name, its type and its system mark");
+      }
+    }
+
+    const listed = await this.#listedPg(pg);
+    const listedNow = urn !== null && listed.includes(urn);
+    const listedBefore = row.urn !== null && listed.includes(row.urn);
+    const wasIndexed = await this.#indexedPg(pg, row.path, row.urn);
+    const updated: Row = {
+      ...row,
+      name: said ? said.name : row.name,
+      type: said ? said.type : row.type,
+      system: said ? (said.system ? 1 : 0) : row.system,
+      doc: said ? said.json : row.doc,
+      config,
+      urn,
+      revision: row.revision + 1,
+      updated_at: later(row.updated_at),
+      updated_by: maker ?? row.updated_by,
+    };
+    const renamed = updated.name !== row.name;
+
+    if (listedNow !== listedBefore) {
+      const { lower: under, upper: over } = below(row.path);
+      await this.#unindexBelowPg(pg, ws, row.path, under, over);
+      await pg`
+        UPDATE atom
+        SET name = ${updated.name}, type = ${updated.type}, system = ${updated.system},
+            doc = ${updated.doc}, config = ${config}, urn = ${urn},
+            revision = ${updated.revision}, updated_at = ${updated.updated_at}, updated_by = ${updated.updated_by}
+        WHERE id = ${id}
+      `;
+      const subRows = await pg<{ id: string; path: string; name: string; urn: string | null }[]>`
+        SELECT id, path, name, urn FROM atom WHERE path = ${row.path} OR (path > ${under} AND path < ${over})
+      `;
+      for (const atom of subRows) {
+        if (await this.#indexedPg(pg, atom.path, atom.urn)) await this.#indexPg(pg, ws, atom.id, atom.name);
+      }
+    } else {
+      await pg`
+        UPDATE atom
+        SET name = ${updated.name}, type = ${updated.type}, system = ${updated.system},
+            doc = ${updated.doc}, config = ${config}, urn = ${urn},
+            revision = ${updated.revision}, updated_at = ${updated.updated_at}, updated_by = ${updated.updated_by}
+        WHERE id = ${id}
+      `;
+      const isIndexed = await this.#indexedPg(pg, row.path, urn, ws);
+      if (wasIndexed && (!isIndexed || renamed)) await this.#unindexNamePg(pg, ws, id, row.name);
+      if (isIndexed && (!wasIndexed || renamed)) await this.#indexNamePg(pg, ws, id, updated.name);
+      ws.freshCreated.delete(id);
+      if (wasIndexed || isIndexed) ws.bodyOps.push(id);
+    }
+
+    if ((await this.#touchesTypesPg(pg, row.parent_id, row.type, row.urn)) || (await this.#touchesTypesPg(pg, row.parent_id, updated.type, urn))) {
+      ws.typesTouched = true;
+    }
+    const was = updated.name !== row.name || updated.type !== row.type ? { name: row.name, type: row.type } : undefined;
+    await this.#changedPg(pg, ws, "updated", updated, maker, { was });
+    return toAtom(updated);
+  }
+
+  async #movePg(pg: TransactionSQL, ws: PgWriteState, id: Id, parent_id: Id | null, by?: Id): Promise<Atom> {
+    const to = textOrNull(parent_id, "parent_id");
+    const maker = textOrNothing(by, "by") ?? ws.by;
+    const row = await this.#existingPg(pg, text(id, "id"));
+    const { lower, upper } = below(row.path);
+
+    let parent: Place | null = null;
+    if (to !== null) {
+      parent = await this.#placeRowPg(pg, to);
+      if (!parent) throw new AtomError("atom.parent_not_found", to);
+      if (isAtOrUnder(parent.path, row.path)) throw new AtomError("atom.cycle", `${id} under ${to}`);
+    }
+    const [deep] = await pg<{ n: number | null }[]>`
+      SELECT max(length(path) - length(replace(path, '/', '')))::int AS n
+      FROM atom
+      WHERE path = ${row.path} OR (path > ${lower} AND path < ${upper})
+    `;
+    const levels = (deep?.n ?? 0) + 1 - levelOf(row.path);
+    const level = (parent === null ? 0 : levelOf(parent.path)) + 1;
+    if (level + levels > DEPTH_LIMIT) throw new AtomError("atom.too_deep", `at most ${DEPTH_LIMIT} levels`);
+
+    const sibling = await this.#childPlaceRowPg(pg, to ?? ROOTS, row.name);
+    if (sibling && sibling.id !== id) throw new AtomError("atom.name_taken", row.name);
+    if (FIXED.has(row.type) && to !== row.parent_id) throw fixed("is not moved");
+    if (to !== row.parent_id) {
+      const held = (await this.#keptPg(pg)).find(place => isAtOrUnder(place.path, row.path));
+      if (held) throw kept(held.urn, "is not moved, nor what it lies in");
+    }
+
+    const path = pathUnder(parent?.path ?? null, id);
+    if ((await this.#indexedPg(pg, row.path, row.urn)) !== (await this.#indexedPg(pg, path, row.urn))) {
+      throw new AtomError("input.invalid", "nothing is moved into or out of a folder kept out of the index of names");
+    }
+    await pg`
+      UPDATE atom
+      SET path = ${path} || substr(path, ${row.path.length + 1})
+      WHERE path = ${row.path} OR (path > ${lower} AND path < ${upper})
+    `;
+    const revision = row.revision + 1;
+    const updated_at = later(row.updated_at);
+    const updated_by = maker ?? row.updated_by;
+    await pg`
+      UPDATE atom
+      SET parent_id = ${to}, revision = ${revision}, updated_at = ${updated_at}, updated_by = ${updated_by}
+      WHERE id = ${id}
+    `;
+    ws.freshCreated.clear();
+    if (await this.#indexedPg(pg, path, row.urn, ws)) {
+      const [hasText] = await pg`SELECT 1 FROM atom_text WHERE id = ${id}`;
+      if (hasText || (await this.#searchPathsOfPg(pg, row.type)).length > 0) {
+        ws.bodyOps.push(id);
+      }
+    }
+    if ((await this.#touchesTypesPg(pg, row.parent_id, row.type, row.urn)) || (await this.#touchesTypesPg(pg, to, row.type, row.urn))) {
+      ws.typesTouched = true;
+    }
+    const moved: Row = { ...row, parent_id: to, path, revision, updated_at, updated_by };
+    await this.#changedPg(pg, ws, "moved", moved, maker, { from: { parent_id: row.parent_id, path: row.path } });
+    return toAtom(moved);
+  }
+
+  async #removePg(pg: TransactionSQL, ws: PgWriteState, id: Id, by?: Id): Promise<number> {
+    const maker = textOrNothing(by, "by") ?? ws.by;
+    const row = await this.#existingPg(pg, text(id, "id"));
+    const { lower, upper } = below(row.path);
+    const held = (await this.#keptPg(pg)).find(place => isAtOrUnder(place.path, row.path));
+    if (held) throw kept(held.urn, "is not removed, nor what it lies in");
+    const [cnt] = await pg<{ n: string | number }[]>`
+      SELECT count(*)::int AS n FROM atom WHERE path = ${row.path} OR (path > ${lower} AND path < ${upper})
+    `;
+    const removed = Number(cnt?.n ?? 0);
+
+    const lists = await this.#placeByUrnRowPg(pg, "rbac");
+    if (lists && !isAtOrUnder(lists.path, row.path)) {
+      const govLists = await pg<{ id: string; path: string }[]>`
+        SELECT list.id, list.path
+        FROM atom list
+        JOIN atom target ON target.id = list.name
+        WHERE coalesce(list.parent_id, '') = ${lists.id}
+          AND list.type = 'atom.rbac'
+          AND (target.path = ${row.path} OR (target.path > ${lower} AND target.path < ${upper}))
+      `;
+      for (const list of govLists) {
+        const range = below(list.path);
+        await this.#unindexBelowPg(pg, ws, list.path, range.lower, range.upper);
+        await pg`DELETE FROM atom WHERE path = ${list.path} OR (path > ${range.lower} AND path < ${range.upper})`;
+      }
+    }
+
+    const typesFolder = await this.#placeByUrnRowPg(pg, "types");
+    if ((await this.#touchesTypesPg(pg, row.parent_id, row.type, row.urn)) || (typesFolder !== null && isAtOrUnder(typesFolder.path, row.path))) {
+      ws.typesTouched = true;
+    }
+    await this.#unindexBelowPg(pg, ws, row.path, lower, upper);
+    await pg`DELETE FROM atom WHERE path = ${row.path} OR (path > ${lower} AND path < ${upper})`;
+    await this.#changedPg(pg, ws, "removed", { ...row, updated_at: later(row.updated_at) }, maker, { atoms: removed });
+    return removed;
+  }
+
+  async #changesPg(pg: TransactionSQL, from: number, most: number): Promise<Changes> {
+    const [lastRow] = await pg<{ n: string | null }[]>`SELECT max(number) AS n FROM change`;
+    const [firstRow] = await pg<{ n: string | null }[]>`SELECT min(number) AS n FROM change`;
+    const last = lastRow?.n !== null && lastRow?.n !== undefined ? Number(lastRow.n) : 0;
+    const first = firstRow?.n !== null && firstRow?.n !== undefined ? Number(firstRow.n) : last + 1;
+    if (from > last || from < first - 1) return { changes: [], first, last, missed: true };
+    const rows = await pg<PgChangeRow[]>`
+      SELECT number, kind, id, parent_id, path, name, type, revision, at, by, from_parent, from_path, was_name, was_type, atoms
+      FROM change
+      WHERE number > ${from}
+      ORDER BY number ASC
+      LIMIT ${most}
+    `;
+    return { changes: rows.map(toChange), first, last, missed: false };
+  }
+
+  async #governingPublicPg(pg: TransactionSQL, atom_id: Id): Promise<Id | null> {
+    const atom = await this.#placeRowPg(pg, text(atom_id, "atom_id"));
+    const who = await this.#whoPg(pg);
+    if (!atom || !who) return null;
+    const list = await this.#governingPg(pg, who, atom.path);
+    return list === null ? null : (await this.#placeRowPg(pg, list))!.name;
+  }
+
+  async #listedBelowPg(pg: TransactionSQL, atom_id: Id, limit: number): Promise<Id[]> {
+    if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > LOOK_AT_MOST) {
+      throw new AtomError("input.invalid", `limit: a whole number from 1 to ${LOOK_AT_MOST}`);
+    }
+    const atom = await this.#placeRowPg(pg, text(atom_id, "atom_id"));
+    const who = await this.#whoPg(pg);
+    if (!atom || !who) return [];
+    const { lower, upper } = below(atom.path);
+    const rows = await pg<{ name: string }[]>`
+      SELECT list.name
+      FROM atom list
+      JOIN atom target ON target.id = list.name
+      WHERE coalesce(list.parent_id, '') = ${who.lists}
+        AND list.type = 'atom.rbac'
+        AND (target.path = ${atom.path} OR (target.path > ${lower} AND target.path < ${upper}))
+      ORDER BY list.name ASC
+      LIMIT ${limit}
+    `;
+    return rows.map(r => r.name);
+  }
+
+  async #ofTypeAtLeastPg(pg: TransactionSQL, type: string, n: number): Promise<boolean> {
+    const offset = counted(n, COUNTED_AT_MOST) - 1;
+    const [row] = await pg`SELECT 1 FROM atom WHERE type = ${text(type, "type")} LIMIT 1 OFFSET ${offset}`;
+    return Boolean(row);
+  }
+
+  async #childrenOfTypeAtLeastPg(pg: TransactionSQL, parent_id: Id | null, type: string, n: number): Promise<boolean> {
+    const parent = textOrNull(parent_id, "parent_id") ?? ROOTS;
+    const offset = counted(n, COUNTED_AT_MOST) - 1;
+    const [row] = await pg`
+      SELECT 1 FROM atom
+      WHERE coalesce(parent_id, '') = ${parent} AND type = ${text(type, "type")}
+      LIMIT 1 OFFSET ${offset}
+    `;
+    return Boolean(row);
+  }
+
+  async #typesOfChildrenPg(pg: TransactionSQL, parent_id: Id | null, limit: number): Promise<string[]> {
+    const parent = textOrNull(parent_id, "parent_id") ?? ROOTS;
+    const most = counted(limit);
+    const types: string[] = [];
+    let after = "";
+    while (types.length < most) {
+      const [next] = await pg<{ type: string }[]>`
+        SELECT type FROM atom
+        WHERE coalesce(parent_id, '') = ${parent} AND type > ${after}
+        ORDER BY type ASC
+        LIMIT 1
+      `;
+      if (!next) break;
+      types.push(next.type);
+      after = next.type;
+    }
+    return types;
+  }
+
+  async #namesOfChildrenPg(pg: TransactionSQL, parent_id: Id | null, limit: number, after?: string): Promise<string[]> {
+    const parent = textOrNull(parent_id, "parent_id") ?? ROOTS;
+    const from = after === undefined ? "" : text(after, "after");
+    const rows = await pg<{ name: string }[]>`
+      SELECT name FROM atom
+      WHERE coalesce(parent_id, '') = ${parent} AND name > ${from}
+      ORDER BY name ASC
+      LIMIT ${counted(limit)}
+    `;
+    return rows.map(r => r.name);
+  }
+
+  async #keyFingerprintPg(pg: TransactionSQL): Promise<string | null> {
+    const [row] = await pg<{ value: string }[]>`SELECT value FROM store WHERE name = 'key_fingerprint'`;
+    return row?.value ?? null;
+  }
+
+  async #setKeyFingerprintPg(pg: TransactionSQL, fingerprint: string): Promise<void> {
+    const val = text(fingerprint, "fingerprint");
+    const prev = await this.#keyFingerprintPg(pg);
+    await pg`
+      INSERT INTO store (name, value) VALUES ('key_fingerprint', ${val})
+      ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value
+    `;
+    // CL9, A45: key replacement atomically clears all sealed `ephemeral` rows inside the same transaction.
+    if (prev !== val) {
+      await pg`DELETE FROM ephemeral`;
+    }
+  }
+
+  async #seedRevisionPg(pg: TransactionSQL): Promise<number | null> {
+    const [row] = await pg<{ value: string }[]>`SELECT value FROM store WHERE name = 'seed_revision'`;
+    if (!row) return null;
+    if (!/^(0|[1-9]\d*)$/.test(row.value)) throw new AtomError("store.failed", "seed_revision in store is not a whole number");
+    const n = Number(row.value);
+    if (!Number.isSafeInteger(n)) throw new AtomError("store.failed", "seed_revision in store is out of range");
+    return n;
+  }
+
+  async #setSeedRevisionPg(pg: TransactionSQL, revision: number): Promise<void> {
+    if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) {
+      throw new AtomError("input.invalid", "revision: a whole number, 0 or more");
+    }
+    await pg`
+      INSERT INTO store (name, value) VALUES ('seed_revision', ${String(revision)})
+      ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value
+    `;
+  }
+
+  async #canPg(pg: TransactionSQL, user_id: Id, permission: string, atom_id: Id): Promise<boolean> {
+    const user = text(user_id, "user_id");
+    const id = text(atom_id, "atom_id");
+    const ask = await this.#askerPg(pg, permission);
+    const atom = await this.#placeRowPg(pg, id);
+    if (!atom) return false;
+    const who = await this.#whoPg(pg);
+    if (!who) return false;
+    const list = await this.#governingPg(pg, who, atom.path);
+    const permission_id = await ask(atom);
+    return list !== null && permission_id !== null && (await this.#holdsPg(pg, who, list, user, permission_id)) === true;
+  }
+
+  async #canBudgetedPg(
+    pg: TransactionSQL,
+    user_id: Id,
+    permission: string,
+    atom_id: Id,
+    asking: { left: number },
+    cache?: Map<string, boolean>,
+  ): Promise<boolean | null> {
+    if (typeof asking !== "object" || asking === null || typeof asking.left !== "number" || !Number.isInteger(asking.left) || asking.left < 0) {
+      throw new AtomError("input.invalid", "asking.left: a whole number >= 0");
+    }
+    const user = text(user_id, "user_id");
+    const id = text(atom_id, "atom_id");
+    const ask = await this.#askerPg(pg, permission);
+    const atom = await this.#placeRowPg(pg, id);
+    if (!atom) return false;
+    const who = await this.#whoPg(pg);
+    if (!who) return false;
+    const list = await this.#governingPg(pg, who, atom.path);
+    const permission_id = await ask(atom);
+    if (list === null || permission_id === null) return false;
+    const key = JSON.stringify([user, list, permission_id]);
+    const cached = cache?.get(key);
+    if (cached !== undefined) return cached;
+    const held = await this.#holdsPg(pg, who, list, user, permission_id, asking);
+    if (held === null) return null;
+    cache?.set(key, held);
+    return held;
+  }
+
+  async #placePg(pg: TransactionSQL, id: Id): Promise<Place | null> {
+    return await this.#placeRowPg(pg, text(id, "id"));
+  }
+
+  async #placeByUrnPg(pg: TransactionSQL, urn: string): Promise<Place | null> {
+    return await this.#placeByUrnRowPg(pg, text(urn, "urn"));
+  }
+
+  async #childPlacePg(pg: TransactionSQL, parent_id: Id | null, name: string): Promise<Place | null> {
+    return await this.#childPlaceRowPg(pg, textOrNull(parent_id, "parent_id") ?? ROOTS, text(name, "name"));
+  }
+
+  async #placesOfChildrenPg(pg: TransactionSQL, parent_id: Id | null, limit: number, after?: string): Promise<Place[]> {
+    const parent = textOrNull(parent_id, "parent_id") ?? ROOTS;
+    const from = after === undefined ? "" : text(after, "after");
+    const rows = await pg<Place[]>`
+      SELECT id, parent_id, path, name, type, system
+      FROM atom
+      WHERE coalesce(parent_id, '') = ${parent} AND name > ${from}
+      ORDER BY name ASC
+      LIMIT ${counted(limit)}
+    `;
+    return rows.map(normalizePlace);
+  }
+
+  async #isMemberPublicPg(pg: TransactionSQL, user_id: Id, group_id: Id): Promise<boolean> {
+    const who = await this.#whoPg(pg);
+    return who !== null && (await this.#isMemberPg(pg, who, text(group_id, "group_id"), text(user_id, "user_id")));
+  }
+
+  // ---- Search (CL4: tier-for-tier match with SQLite) ----
+
+  async #findAsPg(
+    pg: TransactionSQL,
+    ws: PgWriteState | null,
+    user_id: Id,
+    permission: string,
+    sought: string,
+    limit?: number,
+    also?: (place: Place) => boolean | Promise<boolean>,
+    from?: Id,
+    within: SearchIn = "all",
+  ): Promise<Found> {
+    const user = text(user_id, "user_id");
+    if (typeof sought !== "string") throw new AtomError("input.invalid", "text: what is looked for");
+    if (within !== "names" && within !== "text" && within !== "all") throw new AtomError("input.invalid", "in: names, text or all");
+    const said = sought.trim();
+    const length = [...said].length;
+    if (length < 1 || length > FIND_TEXT_MOST) throw new AtomError("input.invalid", `text: 1 to ${FIND_TEXT_MOST} characters`);
+    if (/[\u0000-\u001f\u007f]/.test(said)) throw new AtomError("input.invalid", "text: no control characters");
+    const strippedQ = strip(said);
+    const qWords = wordsOf(strippedQ);
+    if (qWords.length > SEARCH_WORDS_MAX) throw new AtomError("input.invalid", `text: at most ${SEARCH_WORDS_MAX} words`);
+    const most = whole(limit, FIND_LIMIT, 1, FIND_LIMIT_MOST, "limit");
+    const own = from === undefined ? undefined : text(from, "from");
+    const ask = await this.#askerPg(pg, permission);
+    const who = await this.#whoPg(pg);
+    if (!who) return { atoms: [], more: false };
+    if (!said.isWellFormed()) return { atoms: [], more: false };
+
+    // Inside a write transaction, flush pending text/body updates without clearing undo logs.
+    if (ws !== null) {
+      if (ws.textOps.length > 0) await this.#writeTextsPg(pg, ws, false);
+      if (ws.bodyOps.length > 0) await this.#writeBodyTextsPg(pg, ws, false);
+    }
+
+    const may = new Map<Id, boolean>();
+    const visible = async (place: Place): Promise<boolean> => {
+      const known = may.get(place.id);
+      if (known !== undefined) return known;
+      const ids = place.path.split(SEPARATOR);
+      const start = own === undefined ? 0 : Math.max(0, ids.indexOf(own));
+      let holds = true;
+      for (const id of ids.slice(start)) {
+        let answer = may.get(id);
+        if (answer === undefined) {
+          const at = id === place.id ? place : await this.#placeRowPg(pg, id);
+          const list = at ? await this.#governingPg(pg, who, at.path) : null;
+          const permission_id = at ? await ask(at) : null;
+          let ok =
+            at !== null &&
+            at !== undefined &&
+            list !== null &&
+            permission_id !== null &&
+            (await this.#holdsPg(pg, who, list, user, permission_id)) === true;
+          if (ok && also !== undefined) {
+            const extra = also(at!);
+            ok = extra instanceof Promise ? await extra : extra;
+          }
+          answer = ok;
+          may.set(id, answer);
+        }
+        if (!answer) {
+          holds = false;
+          break;
+        }
+      }
+      may.set(place.id, holds);
+      return holds;
+    };
+
+    const isOwn = (place: Place): boolean => own !== undefined && place.path.split(SEPARATOR).includes(own);
+    const compareNameTier = (a: Place & { updated_at: string }, b: Place & { updated_at: string }) =>
+      (isOwn(a) ? 0 : 1) - (isOwn(b) ? 0 : 1) ||
+      [...a.name].length - [...b.name].length ||
+      (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0) ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    const compareTextTier = (a: Place & { updated_at: string }, b: Place & { updated_at: string }) =>
+      (isOwn(a) ? 0 : 1) - (isOwn(b) ? 0 : 1) ||
+      (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0) ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+    const accented = hasAccents(said);
+    const qComp = accented ? fold(said) : strippedQ;
+    const qCompLen = [...qComp].length;
+
+    const seenRowOf = async (id: Id): Promise<(Place & { updated_at: string }) | null> => {
+      const [row] = await pg<(Place & { updated_at: string })[]>`
+        SELECT id, parent_id, path, name, type, system, updated_at FROM atom WHERE id = ${id}
+      `;
+      return row ? { ...normalizePlace(row), updated_at: row.updated_at } : null;
+    };
+
+    type Hit = { place: Place & { updated_at: string }; found: FoundHow; matched: MatchRange[] };
+    const found: Hit[] = [];
+    const taken = new Set<Id>();
+    let left = FIND_READS;
+    let stopped = false;
+
+    // 1. SC9 + SR1 + SR3 + CL4: name tiers.
+    if (within !== "text") {
+      const wWhole = accented ? 0 : 2;
+      const wWord = accented ? 1 : 3;
+      const end = qComp + "\u{10FFFF}";
+      const qTrigrams = qCompLen >= 3 ? trigramsOf(qComp) : [];
+
+      const tiers: { kind: "equal" | "begins" | "word" | "holds"; read: (n: number) => Promise<{ id: string }[]> }[] = [
+        {
+          kind: "equal",
+          read: n => pg<{ id: string }[]>`SELECT id FROM name_key WHERE word = ${wWhole} AND key = ${qComp} LIMIT ${n}`,
+        },
+        {
+          kind: "begins",
+          read: n => pg<{ id: string }[]>`SELECT id FROM name_key WHERE word = ${wWhole} AND key > ${qComp} AND key < ${end} ORDER BY key ASC LIMIT ${n}`,
+        },
+        {
+          kind: "word",
+          read: n => pg<{ id: string }[]>`SELECT id FROM name_key WHERE word = ${wWord} AND key >= ${qComp} AND key < ${end} ORDER BY key ASC LIMIT ${n}`,
+        },
+      ];
+      if (qCompLen >= 3 && qTrigrams.length > 0) {
+        tiers.push({
+          kind: "holds",
+          read: n =>
+            accented
+              ? pg<{ id: string }[]>`
+                  SELECT id FROM name_text
+                  WHERE name_trgm @> ${pg.array(qTrigrams, "TEXT")} AND strpos(name, ${qComp}) > 0
+                  LIMIT ${n}
+                `
+              : pg<{ id: string }[]>`
+                  SELECT id FROM name_text
+                  WHERE plain_trgm @> ${pg.array(qTrigrams, "TEXT")} AND strpos(plain, ${qComp}) > 0
+                  LIMIT ${n}
+                `,
+        });
+      }
+
+      for (const tier of tiers) {
+        if (left <= 0) {
+          stopped = true;
+          break;
+        }
+        const read = await tier.read(left + 1);
+        if (read.length > left) {
+          stopped = true;
+          read.length = left;
+        }
+        left -= read.length;
+        const these: (Place & { updated_at: string })[] = [];
+        for (const { id } of read) {
+          if (taken.has(id)) continue;
+          taken.add(id);
+          const row = await seenRowOf(id);
+          if (row && (await visible(row))) these.push(row);
+        }
+        these.sort(compareNameTier);
+        for (const row of these) {
+          found.push({ place: row, found: "name", matched: matchInName(row.name, qComp, !accented, tier.kind) });
+        }
+        if (found.length > most || stopped) break;
+      }
+    }
+
+    // 2. SR7 + SR3 + CL4: text word index (`atom_text` GIN on `tsv`, ordered by `seq DESC` newest written first).
+    if (within !== "names" && qWords.length > 0 && found.length <= most && !stopped) {
+      if (left <= 0) {
+        stopped = true;
+      } else {
+        const tsQuery = pgTsQueryOf(qWords);
+        const read = await pg<{ id: string }[]>`
+          SELECT id FROM atom_text
+          WHERE tsv @@ ${tsQuery}::tsquery
+          ORDER BY seq DESC
+          LIMIT ${left + 1}
+        `;
+        if (read.length > left) {
+          stopped = true;
+          read.length = left;
+        }
+        left -= read.length;
+        const these: (Place & { updated_at: string })[] = [];
+        for (const { id } of read) {
+          if (taken.has(id)) continue;
+          taken.add(id);
+          const row = await seenRowOf(id);
+          if (row && (await visible(row))) these.push(row);
+        }
+        these.sort(compareTextTier);
+        for (const row of these) {
+          found.push({ place: row, found: "text", matched: [] });
+        }
+      }
+    }
+
+    // 3. SR2 + SR3 + CL4: near tier (one-edit Damerau-Levenshtein via `name_del`).
+    if (
+      within !== "text" &&
+      found.length <= most &&
+      !stopped &&
+      qCompLen >= NEAR_QUERY_MIN &&
+      qCompLen <= NEAR_QUERY_MAX &&
+      ![...qComp].some(ch => WORD_BREAKS.has(ch))
+    ) {
+      const qNearChars = [...strippedQ];
+      if (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX) {
+        if (left <= 0) {
+          stopped = true;
+        } else {
+          const keys = delKeysOfWord(strippedQ);
+          const read =
+            keys.length === 0
+              ? []
+              : await pg<{ id: string }[]>`
+                  SELECT DISTINCT id FROM name_del WHERE del = ANY(${pg.array(keys, "TEXT")}) LIMIT ${left + 1}
+                `;
+          if (read.length > left) {
+            stopped = true;
+            read.length = left;
+          }
+          left -= read.length;
+          const these: { place: Place & { updated_at: string }; matched: MatchRange[] }[] = [];
+          for (const { id } of read) {
+            if (taken.has(id)) continue;
+            taken.add(id);
+            const row = await seenRowOf(id);
+            if (!row) continue;
+            const matched = matchNearInName(row.name, qNearChars);
+            if (matched.length === 0) continue;
+            if (await visible(row)) these.push({ place: row, matched });
+          }
+          these.sort((a, b) => compareNameTier(a.place, b.place));
+          for (const hit of these) {
+            found.push({ place: hit.place, found: "near", matched: hit.matched });
+          }
+        }
+      }
+    }
+
+    const picked = found.slice(0, most);
+    const atoms: FoundAtom[] = [];
+    if (picked.length > 0) {
+      const wholeRows = await pg<Row[]>`SELECT * FROM atom WHERE id = ANY(${pg.array(picked.map(h => h.place.id), "TEXT")})`;
+      const byId = new Map(wholeRows.map(r => [r.id, normalizeRow(r)]));
+      for (const hit of picked) {
+        atoms.push({ ...toAtom(byId.get(hit.place.id)!), found: hit.found, matched: hit.matched });
+      }
+    }
+    return { atoms, more: found.length > most || stopped };
+  }
+
+  // ---- Permission-filtered listings (P5, P10, P11, P14, P19, P20, P23) ----
+
+  async #childrenAsPg(
+    pg: TransactionSQL,
+    user_id: Id,
+    permission: string,
+    parent_id: Id | null,
+    page?: PageRequest,
+    also?: string,
+  ): Promise<PageAs> {
+    const user = text(user_id, "user_id");
+    const parent = textOrNull(parent_id, "parent_id");
+    const asking = await this.#askingAsPg(pg, user, permission, also);
+    const list = listOf("childrenAs", parent ?? ROOTS, user, ...asking.names);
+    const { after, limit } = asked(page);
+    let cursor = after === null ? ROOTS : this.#marks.open(list, after);
+
+    const who = await this.#whoPg(pg);
+    if (!who) return asking.empty();
+
+    let inherited: Id | null = null;
+    if (parent !== null) {
+      const above = await this.#placeRowPg(pg, parent);
+      if (!above) return asking.empty();
+      inherited = await this.#governingPg(pg, who, above.path);
+    }
+
+    const seen: Seen[] = [];
+    let left = LOOK_AT_MOST;
+    for (;;) {
+      const step = Math.min(Math.max(limit + 1, PAGE), PAGE_LIMIT, left);
+      const lookedRaw = await pg<Place[]>`
+        SELECT id, parent_id, path, name, type, system
+        FROM atom
+        WHERE coalesce(parent_id, '') = ${parent ?? ROOTS} AND name > ${cursor}
+        ORDER BY name ASC
+        LIMIT ${step}
+      `;
+      const looked = lookedRaw.map(normalizePlace);
+      left -= looked.length;
+
+      const own = await this.#listsForMapPg(pg, who.lists, looked.map(p => p.id));
+      for (const place of looked) {
+        const verdict = await asking.verdict(who, own.get(place.id) ?? inherited, place);
+        if (verdict === null) return await this.#shownPg(pg, seen, list, cursor, asking.also);
+        if (verdict.holds) {
+          if (seen.length === limit) return await this.#shownPg(pg, seen, list, seen[limit - 1]!.place.name, asking.also);
+          seen.push({ place, held: verdict.held, mark: place.name });
+        }
+        cursor = place.name;
+      }
+
+      if (looked.length < step) return await this.#shownPg(pg, seen, list, null, asking.also);
+      if (left <= 0) return await this.#shownPg(pg, seen, list, cursor, asking.also);
+    }
+  }
+
+  async #subtreeAsPg(
+    pg: TransactionSQL,
+    user_id: Id,
+    permission: string,
+    id: Id,
+    page?: PageRequest,
+    also?: string,
+    closing?: Id[],
+  ): Promise<PageAs> {
+    const user = text(user_id, "user_id");
+    const top = await this.#placeRowPg(pg, text(id, "id"));
+    const asking = await this.#askingAsPg(pg, user, permission, also);
+    const closed = closedOf(closing);
+    const { after, limit } = asked(page);
+    if (!top) {
+      if (after !== null) throw new AtomError("page.invalid", "after: not a mark that Atom gave for this list");
+      return asking.empty();
+    }
+    const list = listOf("subtreeAs", top.path, user, ...asking.names, ...[...closed].sort());
+    const { lower } = below(top.path);
+    const upper = closed.has(top.id) ? lower : below(top.path).upper;
+    let cursor: string | null = after === null ? null : this.#marks.open(list, after);
+
+    const shut: string[] = [];
+    for (const closedId of closed) {
+      const p = (await this.#placeRowPg(pg, closedId))?.path;
+      if (p !== undefined && p > lower && p < upper) shut.push(p);
+    }
+    shut.sort();
+
+    const who = await this.#whoPg(pg);
+    if (!who) return asking.empty();
+
+    const governs = new Map<string, Id | null>();
+    const inherited = async (path: string): Promise<Id | null> => {
+      const at = path.lastIndexOf(SEPARATOR);
+      if (at === -1) return null;
+      const above = path.slice(0, at);
+      if (!governs.has(above)) governs.set(above, await this.#governingPg(pg, who, above));
+      return governs.get(above)!;
+    };
+
+    const seen: Seen[] = [];
+    let left = LOOK_AT_MOST;
+    let hidden: string | null = null;
+    for (;;) {
+      const step = Math.min(Math.max(limit + 1, PAGE), PAGE_LIMIT, left);
+      const from = cursor === null || cursor < lower ? lower : cursor;
+      const next = shut.find(path => path > from);
+      const until = next === undefined ? upper : next + SEPARATOR;
+      const take = cursor === null ? step - 1 : step;
+      const belowRaw =
+        take > 0
+          ? await pg<Place[]>`
+              SELECT id, parent_id, path, name, type, system
+              FROM atom
+              WHERE path > ${cursor === null ? lower : from} AND path < ${until}
+              ORDER BY path ASC
+              LIMIT ${take}
+            `
+          : [];
+      const looked: Place[] = cursor === null ? [top, ...belowRaw.map(normalizePlace)] : belowRaw.map(normalizePlace);
+      left -= looked.length;
+
+      const own = await this.#listsForMapPg(pg, who.lists, looked.map(p => p.id));
+      for (const place of looked) {
+        if (hidden !== null && place.path.startsWith(hidden)) continue;
+        const grants = own.get(place.id) ?? (await inherited(place.path));
+        const verdict = await asking.verdict(who, grants, place);
+        if (verdict === null) return await this.#shownPg(pg, seen, list, cursor, asking.also);
+        if (verdict.holds) {
+          if (seen.length === limit) return await this.#shownPg(pg, seen, list, seen[limit - 1]!.mark, asking.also);
+          const isShut = closed.has(place.id);
+          seen.push({ place, held: verdict.held, mark: isShut ? below(place.path).upper : place.path });
+          governs.set(place.path, grants);
+          cursor = isShut ? below(place.path).upper : place.path;
+        } else {
+          hidden = place.path + SEPARATOR;
+          cursor = below(place.path).upper;
+        }
+      }
+
+      if (looked.length < step && until === upper) return await this.#shownPg(pg, seen, list, null, asking.also);
+      if (looked.length < step && (cursor === null || cursor < below(next!).upper)) cursor = below(next!).upper;
+      if (left <= 0) return await this.#shownPg(pg, seen, list, cursor, asking.also);
+    }
+  }
+
+  // ---- Change recording, counters, paging, indexing, and permission helpers ----
+
+  async #changedPg(
+    pg: TransactionSQL,
+    ws: PgWriteState,
+    kind: Change["kind"],
+    row: Row,
+    by: string | null,
+    more: { from?: { parent_id: string | null; path: string }; was?: { name: string; type: string }; atoms?: number } = {},
+  ): Promise<void> {
+    if (this.#onCommit.size > 0) {
+      ws.committedPaths.push(row.path);
+      if (more.from !== undefined) ws.committedPaths.push(more.from.path);
+    }
+    if (ws.changeLast === null) {
+      const [lastRow] = await pg<{ value: string }[]>`SELECT value FROM store WHERE name = 'change_last'`;
+      const stored = lastRow ? Number(lastRow.value) : 0;
+      const [maxRow] = await pg<{ n: string | null }[]>`SELECT max(number) AS n FROM change`;
+      const liveMax = maxRow?.n !== null && maxRow?.n !== undefined ? Number(maxRow.n) : 0;
+      ws.changeLast = Math.max(stored, liveMax);
+    }
+    ws.changeLast++;
+    ws.changeDirty = true;
+    const num = ws.changeLast;
+    await pg`
+      INSERT INTO change (
+        number, kind, id, parent_id, path, name, type, revision, at, by, from_parent, from_path, was_name, was_type, atoms
+      ) VALUES (
+        ${num}, ${kind}, ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${row.type}, ${row.revision},
+        ${row.updated_at}, ${by}, ${more.from?.parent_id ?? null}, ${more.from?.path ?? null},
+        ${more.was?.name ?? null}, ${more.was?.type ?? null}, ${more.atoms ?? null}
+      )
+    `;
+  }
+
+  async #flushCountersPg(pg: TransactionSQL, ws: PgWriteState): Promise<void> {
+    if (ws.changeDirty && ws.changeLast !== null) {
+      await pg`
+        INSERT INTO store (name, value) VALUES ('change_last', ${String(ws.changeLast)})
+        ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value
+      `;
+      if (ws.changeLast > this.#remembers) {
+        await pg`DELETE FROM change WHERE number <= ${ws.changeLast - this.#remembers}`;
+      }
+      ws.changeDirty = false;
+    }
+    if (ws.textSeqDirty && ws.textSeq !== null) {
+      await pg`
+        INSERT INTO store (name, value) VALUES ('text_seq', ${String(ws.textSeq)})
+        ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value
+      `;
+      ws.textSeqDirty = false;
+    }
+  }
+
+  async #nextTextSeqPg(pg: TransactionSQL, ws: PgWriteState): Promise<number> {
+    if (ws.textSeq === null) {
+      const [row] = await pg<{ value: string }[]>`SELECT value FROM store WHERE name = 'text_seq'`;
+      const stored = row ? Number(row.value) : 0;
+      const [maxRow] = await pg<{ n: string | null }[]>`SELECT max(seq) AS n FROM atom_text`;
+      const liveMax = maxRow?.n !== null && maxRow?.n !== undefined ? Number(maxRow.n) : 0;
+      ws.textSeq = Math.max(stored, liveMax);
+    }
+    ws.textSeq++;
+    ws.textSeqDirty = true;
+    return ws.textSeq;
+  }
+
+  #page(rows: Row[], limit: number, mark: (row: Row) => string): Page {
+    const keptRows: Row[] = [];
+    let bytes = 0;
+    let more = false;
+    for (const row of rows) {
+      const size = sizeOf(row);
+      if (keptRows.length === limit || (keptRows.length > 0 && bytes + size > PAGE_BYTES)) {
+        more = true;
+        break;
+      }
+      keptRows.push(row);
+      bytes += size;
+    }
+    return { atoms: keptRows.map(toAtom), next: more ? mark(keptRows[keptRows.length - 1]!) : null };
+  }
+
+  async #shownPg(pg: TransactionSQL, seen: Seen[], list: string, after: string | null, also: boolean): Promise<PageAs> {
+    const atoms: Atom[] = [];
+    let bytes = 0;
+    const page = (next: string | null): PageAs =>
+      also ? { atoms, next, held: seen.slice(0, atoms.length).map(one => one.held === true) } : { atoms, next };
+    for (let at = 0; at < seen.length; at += WHOLE_AT_A_TIME) {
+      const some = seen.slice(at, at + WHOLE_AT_A_TIME);
+      const rows = await pg<Row[]>`SELECT * FROM atom WHERE id = ANY(${pg.array(some.map(one => one.place.id), "TEXT")})`;
+      const wholeMap = new Map(rows.map(row => [row.id, normalizeRow(row)]));
+      for (const one of some) {
+        const row = wholeMap.get(one.place.id)!;
+        const size = sizeOf(row);
+        if (atoms.length > 0 && bytes + size > PAGE_BYTES) return page(this.#marks.seal(list, seen[atoms.length - 1]!.mark));
+        atoms.push(toAtom(row));
+        bytes += size;
+      }
+    }
+    return page(after === null ? null : this.#marks.seal(list, after));
+  }
+
+  async #listedPg(pg: TransactionSQL, ws?: PgWriteState): Promise<readonly string[]> {
+    if (ws !== undefined && ws.listedFolders !== null) return ws.listedFolders;
+    const [row] = await pg<{ value: string }[]>`SELECT value FROM store WHERE name = 'name_index'`;
+    const raw = row ? row.value : null;
+    if (raw !== this.#listRead.text) {
+      const keptIdx = raw === null ? null : (JSON.parse(raw) as NameIndex | string[]);
+      this.#listRead = { text: raw, list: keptIdx === null ? this.#unindexed : Array.isArray(keptIdx) ? keptIdx : keptIdx.folders };
+    }
+    if (ws !== undefined) ws.listedFolders = this.#listRead.list;
+    return this.#listRead.list;
+  }
+
+  async #indexedPg(pg: TransactionSQL, path: string, urn: string | null, ws?: PgWriteState): Promise<boolean> {
+    const listed = await this.#listedPg(pg, ws);
+    if (listed.length === 0) return true;
+    if (urn !== null && listed.includes(urn)) return false;
+    for (const folder of listed) {
+      const place = await this.#placeByUrnRowPg(pg, folder);
+      if (place && isAtOrUnder(path, place.path)) return false;
+    }
+    return true;
+  }
+
+  #keysOf(name: string): [number, string][] {
+    const add = (base: number, key: string, out: [number, string][]) => {
+      out.push([base, key]);
+      const chars = [...key];
+      for (let i = 1; i < chars.length; i++) {
+        if (WORD_BREAKS.has(chars[i - 1]!) && !WORD_BREAKS.has(chars[i]!)) out.push([base + 1, chars.slice(i).join("")]);
+      }
+    };
+    const keys: [number, string][] = [];
+    add(0, fold(name), keys);
+    add(2, strip(name), keys);
+    return keys;
+  }
+
+  async #indexNamePg(pg: TransactionSQL, ws: PgWriteState, id: Id, name: string): Promise<void> {
+    const keys = this.#keysOf(name);
+    if (keys.length > 0) {
+      await pg`
+        INSERT INTO name_key (word, key, id)
+        SELECT w, k, ${id}
+        FROM UNNEST(${pg.array(keys.map(x => x[0]), "INT2")}::smallint[], ${pg.array(keys.map(x => x[1]), "TEXT")}::text[]) AS t(w, k)
+        ON CONFLICT DO NOTHING
+      `;
+    }
+    const dels = delKeysOfName(name);
+    if (dels.length > 0) {
+      await pg`
+        INSERT INTO name_del (del, id)
+        SELECT d, ${id}
+        FROM UNNEST(${pg.array(dels, "TEXT")}::text[]) AS t(d)
+        ON CONFLICT DO NOTHING
+      `;
+    }
+    ws.textOps.push(id);
+  }
+
+  async #indexPg(pg: TransactionSQL, ws: PgWriteState, id: Id, name: string): Promise<void> {
+    await this.#indexNamePg(pg, ws, id, name);
+    ws.bodyOps.push(id);
+  }
+
+  async #unindexNamePg(pg: TransactionSQL, ws: PgWriteState, id: Id, name: string): Promise<void> {
+    const keys = this.#keysOf(name);
+    if (keys.length > 0) {
+      await pg`
+        DELETE FROM name_key
+        WHERE id = ${id} AND (word, key) IN (
+          SELECT w, k FROM UNNEST(${pg.array(keys.map(x => x[0]), "INT2")}::smallint[], ${pg.array(keys.map(x => x[1]), "TEXT")}::text[]) AS t(w, k)
+        )
+      `;
+    }
+    const dels = delKeysOfName(name);
+    if (dels.length > 0) {
+      await pg`DELETE FROM name_del WHERE id = ${id} AND del = ANY(${pg.array(dels, "TEXT")})`;
+    }
+    ws.textOps.push(id);
+  }
+
+  async #unindexBelowPg(pg: TransactionSQL, ws: PgWriteState, path: string, lower: string, upper: string): Promise<void> {
+    const atoms = await pg<{ id: string; name: string }[]>`
+      SELECT id, name FROM atom WHERE path = ${path} OR (path > ${lower} AND path < ${upper})
+    `;
+    if (atoms.length === 0) return;
+    const BATCH_IDS = 1000;
+    const BATCH_TUPLES = 2500;
+
+    // Delete `name_text` and `atom_text` directly in batched `ANY(...)` queries (rolled back automatically on savepoint).
+    for (let i = 0; i < atoms.length; i += BATCH_IDS) {
+      const slice = atoms.slice(i, i + BATCH_IDS);
+      const ids = slice.map(a => a.id);
+      for (const id of ids) ws.freshCreated.delete(id);
+      const idArr = pg.array(ids, "TEXT");
+      await pg`
+        WITH del_nt AS (DELETE FROM name_text WHERE id = ANY(${idArr}))
+        DELETE FROM atom_text WHERE id = ANY(${idArr})
+      `;
+    }
+
+    // Batch-delete `name_key` and `name_del` via `USING UNNEST(...)` so removing large subtrees stays O(batches) RTTs.
+    let kWords: number[] = [];
+    let kKeys: string[] = [];
+    let kIds: string[] = [];
+    const flushKeys = async () => {
+      if (kIds.length === 0) return;
+      await pg`
+        DELETE FROM name_key nk
+        USING UNNEST(
+          ${pg.array(kWords, "INT2")}::smallint[],
+          ${pg.array(kKeys, "TEXT")}::text[],
+          ${pg.array(kIds, "TEXT")}::text[]
+        ) AS t(w, k, id)
+        WHERE nk.word = t.w AND nk.key = t.k AND nk.id = t.id
+      `;
+      kWords = [];
+      kKeys = [];
+      kIds = [];
+    };
+
+    let dDels: string[] = [];
+    let dIds: string[] = [];
+    const flushDels = async () => {
+      if (dIds.length === 0) return;
+      await pg`
+        DELETE FROM name_del nd
+        USING UNNEST(
+          ${pg.array(dDels, "TEXT")}::text[],
+          ${pg.array(dIds, "TEXT")}::text[]
+        ) AS t(d, id)
+        WHERE nd.del = t.d AND nd.id = t.id
+      `;
+      dDels = [];
+      dIds = [];
+    };
+
+    for (const atom of atoms) {
+      for (const [w, k] of this.#keysOf(atom.name)) {
+        kWords.push(w);
+        kKeys.push(k);
+        kIds.push(atom.id);
+      }
+      if (kIds.length >= BATCH_TUPLES) await flushKeys();
+      for (const d of delKeysOfName(atom.name)) {
+        dDels.push(d);
+        dIds.push(atom.id);
+      }
+      if (dIds.length >= BATCH_TUPLES) await flushDels();
+    }
+    await flushKeys();
+    await flushDels();
+  }
+
+  async #writeTextsPg(pg: TransactionSQL, ws: PgWriteState, clear = true): Promise<void> {
+    if (ws.textOps.length === 0) return;
+    const unique = [...new Set(ws.textOps)];
+    for (const id of unique) {
+      const [atom] = await pg<{ name: string; path: string; urn: string | null }[]>`SELECT name, path, urn FROM atom WHERE id = ${id}`;
+      if (atom && (await this.#indexedPg(pg, atom.path, atom.urn))) {
+        const folded = fold(atom.name);
+        const plain = strip(atom.name);
+        const nameTrgm = trigramsOf(folded);
+        const plainTrgm = trigramsOf(plain);
+        await pg`
+          INSERT INTO name_text (id, name, plain, name_trgm, plain_trgm)
+          VALUES (${id}, ${folded}, ${plain}, ${pg.array(nameTrgm, "TEXT")}, ${pg.array(plainTrgm, "TEXT")})
+          ON CONFLICT (id) DO UPDATE SET
+            name = EXCLUDED.name,
+            plain = EXCLUDED.plain,
+            name_trgm = EXCLUDED.name_trgm,
+            plain_trgm = EXCLUDED.plain_trgm
+        `;
+      } else {
+        await pg`DELETE FROM name_text WHERE id = ${id}`;
+      }
+    }
+    if (clear) ws.textOps.length = 0;
+  }
+
+  async #putAtomTextPg(pg: TransactionSQL, ws: PgWriteState, id: Id, strippedBody: string): Promise<void> {
+    const tokens = pgTokensOf(strippedBody);
+    if (tokens.length === 0) {
+      await pg`DELETE FROM atom_text WHERE id = ${id}`;
+      return;
+    }
+    const seq = await this.#nextTextSeqPg(pg, ws);
+    await pg`
+      INSERT INTO atom_text (id, seq, tsv)
+      VALUES (${id}, ${seq}, array_to_tsvector(${pg.array(tokens, "TEXT")}))
+      ON CONFLICT (id) DO UPDATE SET seq = EXCLUDED.seq, tsv = EXCLUDED.tsv
+    `;
+  }
+
+  async #writeBodyTextsPg(pg: TransactionSQL, ws: PgWriteState, clear = true): Promise<void> {
+    if (ws.bodyOps.length === 0 && !(ws.typesTouched && ws.freshCreated.size > 0)) return;
+    const seen = new Set<Id>();
+    const ordered: Id[] = [];
+    for (let i = ws.bodyOps.length - 1; i >= 0; i--) {
+      const id = ws.bodyOps[i]!;
+      if (!seen.has(id)) {
+        seen.add(id);
+        ordered.push(id);
+      }
+    }
+    ordered.reverse();
+    if (ws.typesTouched && ws.freshCreated.size > 0) {
+      for (const id of ws.freshCreated.keys()) {
+        if (!seen.has(id)) {
+          seen.add(id);
+          ordered.push(id);
+        }
+      }
+    }
+    const pathsByType = new Map<string, SearchPath[]>();
+    const pathsFor = async (typeName: string): Promise<SearchPath[]> => {
+      let cached = pathsByType.get(typeName);
+      if (cached === undefined) {
+        cached = await this.#searchPathsOfPg(pg, typeName);
+        pathsByType.set(typeName, cached);
+      }
+      return cached;
+    };
+
+    for (const id of ordered) {
+      const fresh = ws.freshCreated.get(id);
+      if (fresh !== undefined) {
+        if (fresh.indexed) {
+          const paths = await pathsFor(fresh.type);
+          if (paths.length > 0) {
+            const body = strip(extractText(JSON.parse(fresh.doc) as JsonObject, paths));
+            if (body !== "") await this.#putAtomTextPg(pg, ws, id, body);
+          }
+        }
+        continue;
+      }
+      const [atom] = await pg<{ type: string; doc: string; path: string; urn: string | null }[]>`
+        SELECT type, doc, path, urn FROM atom WHERE id = ${id}
+      `;
+      if (atom && (await this.#indexedPg(pg, atom.path, atom.urn, ws))) {
+        const paths = await pathsFor(atom.type);
+        const body = paths.length > 0 ? strip(extractText(JSON.parse(atom.doc) as JsonObject, paths)) : "";
+        await this.#putAtomTextPg(pg, ws, id, body);
+      } else {
+        await pg`DELETE FROM atom_text WHERE id = ${id}`;
+      }
+    }
+    if (clear) {
+      ws.bodyOps.length = 0;
+      ws.freshCreated.clear();
+    }
+  }
+
+  async #touchesTypesPg(pg: TransactionSQL, parent_id: Id | null, type: string, urn: string | null): Promise<boolean> {
+    if (urn === "types") return true;
+    if (type !== ATOM_TYPE || parent_id === null) return false;
+    const types = await this.#placeByUrnRowPg(pg, "types");
+    return types !== null && parent_id === types.id;
+  }
+
+  async #searchPathsOfPg(pg: TransactionSQL, typeName: string): Promise<SearchPath[]> {
+    const collected: SearchPath[] = [];
+    const seenPaths = new Set<string>();
+    const seenTypes = new Set<string>();
+    let currentName: string | null = typeName;
+    for (let depth = 0; currentName !== null && depth <= TYPE_CHAIN_MAX; depth++) {
+      if (seenTypes.has(currentName)) break;
+      seenTypes.add(currentName);
+      const [row] = await pg<{ urn: string | null; doc: string }[]>`
+        SELECT c.urn, c.doc
+        FROM atom p
+        JOIN atom c ON coalesce(c.parent_id, '') = p.id
+        WHERE p.urn = 'types' AND c.type = 'atom.type' AND c.name = ${currentName}
+      `;
+      if (!row) break;
+      if (row.urn !== null && row.urn.startsWith("type/")) {
+        if (depth === 0) return [];
+        const doc = JSON.parse(row.doc) as JsonObject;
+        currentName = typeof doc.extends === "string" && doc.extends !== BASE_TYPE ? doc.extends : null;
+        continue;
+      }
+      const doc = JSON.parse(row.doc) as JsonObject;
+      for (const path of searchPathsFromDoc(doc)) {
+        if (!seenPaths.has(path.name)) {
+          seenPaths.add(path.name);
+          collected.push(path);
+        }
+      }
+      currentName = typeof doc.extends === "string" && doc.extends !== BASE_TYPE ? doc.extends : null;
+    }
+    return collected;
+  }
+
+  async #allTypeSearchPathsPg(pg: TransactionSQL): Promise<Map<string, SearchPath[]>> {
+    const result = new Map<string, SearchPath[]>();
+    const types = await this.#placeByUrnRowPg(pg, "types");
+    if (!types) return result;
+    const rawByName = new Map<string, { urn: string | null; doc: JsonObject }>();
+    let after = "";
+    for (;;) {
+      const batch = await pg<{ name: string; urn: string | null; doc: string }[]>`
+        SELECT name, urn, doc FROM atom
+        WHERE coalesce(parent_id, '') = ${types.id} AND type = 'atom.type' AND name > ${after}
+        ORDER BY name ASC
+        LIMIT ${PAGE_LIMIT}
+      `;
+      if (batch.length === 0) break;
+      for (const row of batch) {
+        rawByName.set(row.name, { urn: row.urn, doc: JSON.parse(row.doc) as JsonObject });
+        after = row.name;
+      }
+      if (batch.length < PAGE_LIMIT) break;
+    }
+    for (const typeName of rawByName.keys()) {
+      const collected: SearchPath[] = [];
+      const seenPaths = new Set<string>();
+      const seenTypes = new Set<string>();
+      let currentName: string | null = typeName;
+      for (let depth = 0; currentName !== null && depth <= TYPE_CHAIN_MAX; depth++) {
+        if (seenTypes.has(currentName)) break;
+        seenTypes.add(currentName);
+        const entry = rawByName.get(currentName);
+        if (!entry) break;
+        if (entry.urn !== null && entry.urn.startsWith("type/")) {
+          if (depth === 0) break;
+          currentName = typeof entry.doc.extends === "string" && entry.doc.extends !== BASE_TYPE ? entry.doc.extends : null;
+          continue;
+        }
+        for (const path of searchPathsFromDoc(entry.doc)) {
+          if (!seenPaths.has(path.name)) {
+            seenPaths.add(path.name);
+            collected.push(path);
+          }
+        }
+        currentName = typeof entry.doc.extends === "string" && entry.doc.extends !== BASE_TYPE ? entry.doc.extends : null;
+      }
+      result.set(typeName, collected);
+    }
+    return result;
+  }
+
+  async #pendingSweepTypesPg(pg: TransactionSQL): Promise<{ type: string; paths: SearchPath[]; fingerprint: string }[]> {
+    const current = await this.#allTypeSearchPathsPg(pg);
+    const stored = new Map<string, string>();
+    let after = "";
+    for (;;) {
+      const batch = await pg<{ type: string; fingerprint: string }[]>`
+        SELECT type, fingerprint FROM type_search WHERE type > ${after} ORDER BY type ASC LIMIT ${PAGE_LIMIT}
+      `;
+      if (batch.length === 0) break;
+      for (const row of batch) {
+        stored.set(row.type, row.fingerprint);
+        after = row.type;
+      }
+      if (batch.length < PAGE_LIMIT) break;
+    }
+    const allNames = new Set<string>([...current.keys(), ...stored.keys()]);
+    const pending: { type: string; paths: SearchPath[]; fingerprint: string }[] = [];
+    for (const name of [...allNames].sort()) {
+      const paths = current.get(name) ?? [];
+      const fp = fingerprintOfPaths(paths);
+      const keptFp = stored.get(name) ?? "";
+      if (fp !== keptFp) pending.push({ type: name, paths, fingerprint: fp });
+    }
+    return pending;
+  }
+
+  async #settleNames(said: readonly string[] | undefined): Promise<void> {
+    const storedFrom = async (conn: SQL | TransactionSQL): Promise<NameIndex | null> => {
+      const [row] = await conn<{ value: string }[]>`SELECT value FROM store WHERE name = 'name_index'`;
+      return row ? (JSON.parse(row.value) as NameIndex) : null;
+    };
+    const foldersOf = (now: NameIndex | string[] | null): string[] | undefined => (Array.isArray(now) ? now : now?.folders);
+    const want = (now: NameIndex | null): NameIndex => ({
+      folders: said === undefined ? (foldersOf(now) ?? []) : [...new Set(said)].sort(),
+      fold: FOLDING,
+    });
+    const same = (a: NameIndex | null, b: NameIndex) => a !== null && JSON.stringify(a.folders) === JSON.stringify(b.folders) && a.fold === b.fold;
+
+    let before: NameIndex | null;
+    try {
+      before = await storedFrom(this.#sql);
+    } catch (error) {
+      throw nameOf(error, "postgres");
+    }
+    this.#unindexed = want(before).folders;
+    if (same(before, want(before))) return;
+
+    await this.transaction(async () => {
+      const ctx = this.#als.getStore()!;
+      const now = await storedFrom(ctx.pg);
+      const next = want(now);
+      this.#unindexed = next.folders;
+      if (same(now, next)) return;
+      await this.#rebuildSearchIndexesPg(ctx.pg, ctx.writeState!, next.folders);
+    });
+  }
+
+  async #rebuildSearchIndexesPg(pg: TransactionSQL, ws: PgWriteState, folders: readonly string[]): Promise<void> {
+    const next: NameIndex = { folders: [...new Set(folders)].sort(), fold: FOLDING };
+    this.#unindexed = next.folders;
+    this.#listRead = { text: null, list: next.folders };
+    ws.listedFolders = next.folders;
+    await pg`
+      INSERT INTO store (name, value) VALUES ('name_index', ${JSON.stringify(next)})
+      ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value
+    `;
+    await pg`DELETE FROM name_key`;
+    await pg`DELETE FROM name_del`;
+    await pg`DELETE FROM name_text`;
+    await pg`DELETE FROM atom_text`;
+    await pg`DELETE FROM type_search`;
+
+    const pathsByType = await this.#allTypeSearchPathsPg(pg);
+    for (const [typeName, paths] of pathsByType) {
+      const fp = fingerprintOfPaths(paths);
+      if (fp !== "") {
+        await pg`
+          INSERT INTO type_search (type, fingerprint) VALUES (${typeName}, ${fp})
+          ON CONFLICT (type) DO UPDATE SET fingerprint = EXCLUDED.fingerprint
+        `;
+      }
+    }
+
+    // Stream atoms in oldest-first order so `atom_text.seq` matches SR5/SR7 last-written order.
+    let lastAt = "";
+    let lastId = "";
+    for (;;) {
+      const batch = await pg<{ id: string; path: string; name: string; type: string; doc: string; urn: string | null; updated_at: string }[]>`
+        SELECT id, path, name, type, doc, urn, updated_at
+        FROM atom
+        WHERE updated_at > ${lastAt} OR (updated_at = ${lastAt} AND id > ${lastId})
+        ORDER BY updated_at ASC, id ASC
+        LIMIT ${PAGE_LIMIT}
+      `;
+      if (batch.length === 0) break;
+      for (const row of batch) {
+        lastAt = row.updated_at;
+        lastId = row.id;
+        if (!(await this.#indexedPg(pg, row.path, row.urn))) continue;
+        await this.#indexNamePg(pg, ws, row.id, row.name);
+        const paths = pathsByType.get(row.type);
+        if (paths && paths.length > 0) {
+          const body = strip(extractText(JSON.parse(row.doc) as JsonObject, paths));
+          if (body.length > 0) await this.#putAtomTextPg(pg, ws, row.id, body);
+        }
+      }
+      if (batch.length < PAGE_LIMIT) break;
+    }
+    await this.#writeTextsPg(pg, ws, true);
+    ws.bodyOps.length = 0;
+  }
+
+  async #askerPg(pg: TransactionSQL, name: string): Promise<(place: Place) => Promise<Id | null>> {
+    const wanted = text(name, "permission");
+    const askedId = await this.#permissionPg(pg, wanted);
+    const counterpart = wanted.startsWith("atom.") ? `system.${wanted.slice("atom.".length)}` : null;
+    let systemId: Id | null | undefined;
+    return async place => {
+      if (place.system !== 1 || counterpart === null) return askedId;
+      if (systemId === undefined) {
+        const folder = await this.#placeByUrnRowPg(pg, "permissions");
+        const found = folder ? await this.#childPlaceRowPg(pg, folder.id, counterpart) : null;
+        systemId = found && found.type === "atom.permission" ? found.id : null;
+      }
+      return systemId;
+    };
+  }
+
+  async #askingAsPg(pg: TransactionSQL, user: Id, permission: string, also: string | undefined) {
+    const ask = await this.#askerPg(pg, permission);
+    const askAlso = also === undefined ? null : await this.#askerPg(pg, text(also, "also"));
+    const verdicts = new Map<string, boolean>();
+    const budget: Asking = { left: ASK_AT_MOST };
+    const permitted = async (who: Who, grants: Id, permission_id: Id | null): Promise<boolean | null> => {
+      if (permission_id === null) return false;
+      const key = `${grants} ${permission_id}`;
+      const known = verdicts.get(key);
+      if (known !== undefined) return known;
+      const verdict = await this.#holdsPg(pg, who, grants, user, permission_id, budget);
+      if (verdict !== null) verdicts.set(key, verdict);
+      return verdict;
+    };
+    return {
+      names: also === undefined ? [permission] : [permission, also],
+      also: askAlso !== null,
+      empty: (): PageAs => (askAlso !== null ? { atoms: [], next: null, held: [] } : { atoms: [], next: null }),
+      verdict: async (who: Who, grants: Id | null, place: Place): Promise<{ holds: boolean; held?: boolean } | null> => {
+        if (grants === null) return { holds: false };
+        const holds = await permitted(who, grants, await ask(place));
+        if (holds === null) return null;
+        if (!holds || askAlso === null) return { holds };
+        const held = await permitted(who, grants, await askAlso(place));
+        return held === null ? null : { holds, held };
+      },
+    };
+  }
+
+  async #keptPg(pg: TransactionSQL): Promise<(Place & { urn: string })[]> {
+    const system = await this.#placeByUrnRowPg(pg, SYSTEM);
+    if (!system || system.parent_id !== null) return [];
+    const folders: (Place & { urn: string })[] = [];
+    for (const urn of KEPT) {
+      const folder = await this.#placeByUrnRowPg(pg, urn);
+      if (folder && folder.parent_id === system.id) folders.push({ ...folder, urn });
+    }
+    return folders.length === 0 ? [] : [{ ...system, urn: SYSTEM }, ...folders];
+  }
+
+  async #placedPg(pg: TransactionSQL, parent: Place | null, type: string): Promise<void> {
+    if (type === GRANT_LIST) {
+      const lists = await this.#placeByUrnRowPg(pg, "rbac");
+      if (lists === null || parent === null || parent.id !== lists.id) throw fixed("a grant list is made under the folder of the lists");
+    } else if (FIXED.has(type) && (parent === null || parent.type !== GRANT_LIST)) {
+      throw fixed("a grant is made in a grant list");
+    }
+  }
+
+  async #roomPg(pg: TransactionSQL, parent: Place | null, type: string): Promise<void> {
+    if (type !== GRANT_TO_GROUP || parent === null || parent.type !== GRANT_LIST) return;
+    const [row] = await pg`
+      SELECT 1 FROM atom
+      WHERE coalesce(parent_id, '') = ${parent.id} AND type = ${GRANT_TO_GROUP}
+      LIMIT 1 OFFSET ${GROUP_GRANTS_LIMIT - 1}
+    `;
+    if (row) throw tooMany();
+  }
+
+  async #permissionPg(pg: TransactionSQL, name: string): Promise<Id> {
+    const wanted = text(name, "permission");
+    const folder = await this.#placeByUrnRowPg(pg, "permissions");
+    const permission = folder ? await this.#childPlaceRowPg(pg, folder.id, wanted) : null;
+    if (!permission || permission.type !== "atom.permission") throw new AtomError("permission.unknown", name);
+    return permission.id;
+  }
+
+  async #whoPg(pg: TransactionSQL): Promise<Who | null> {
+    const lists = await this.#placeByUrnRowPg(pg, "rbac");
+    if (!lists) return null;
+    return {
+      lists: lists.id,
+      roles: (await this.#placeByUrnRowPg(pg, "roles"))?.id ?? null,
+      groups: (await this.#placeByUrnRowPg(pg, "groups"))?.id ?? null,
+    };
+  }
+
+  async #listsForMapPg(pg: TransactionSQL, listsParent: Id, names: readonly string[]): Promise<Map<string, Id>> {
+    const out = new Map<string, Id>();
+    if (names.length === 0) return out;
+    const rows = await pg<{ id: string; name: string }[]>`
+      SELECT id, name FROM atom
+      WHERE coalesce(parent_id, '') = ${listsParent} AND type = 'atom.rbac' AND name = ANY(${pg.array([...names], "TEXT")})
+    `;
+    for (const r of rows) out.set(r.name, r.id);
+    return out;
+  }
+
+  async #governingPg(pg: TransactionSQL, who: Who, path: string): Promise<Id | null> {
+    const ids = path.split(SEPARATOR);
+    const rows = await pg<{ id: string; name: string }[]>`
+      SELECT id, name FROM atom
+      WHERE coalesce(parent_id, '') = ${who.lists} AND type = 'atom.rbac' AND name = ANY(${pg.array(ids, "TEXT")})
+    `;
+    let nearest: Id | null = null;
+    let depth = -1;
+    for (const list of rows) {
+      const at = ids.lastIndexOf(list.name);
+      if (at > depth) {
+        depth = at;
+        nearest = list.id;
+      }
+    }
+    return nearest;
+  }
+
+  async #holdsPg(pg: TransactionSQL, who: Who, list: Id, user_id: Id, permission_id: Id, asking?: Asking): Promise<boolean | null> {
+    const [direct] = await pg<{ doc: string }[]>`
+      SELECT doc FROM atom WHERE coalesce(parent_id, '') = ${list} AND type = ${GRANT_TO_USER} AND name = ${user_id}
+    `;
+    if (direct && (await this.#roleHoldsPg(pg, who, roleOf(direct.doc), permission_id))) return true;
+
+    const groups = await pg<{ name: string }[]>`
+      SELECT name FROM atom
+      WHERE coalesce(parent_id, '') = ${list} AND type = ${GRANT_TO_GROUP}
+      ORDER BY name ASC
+      LIMIT ${GROUP_GRANTS_LIMIT}
+    `;
+    if (asking && groups.length > asking.left) return null;
+    for (const { name } of groups) {
+      if (asking) asking.left--;
+      if (!(await this.#isMemberPg(pg, who, name, user_id))) continue;
+      const [grant] = await pg<{ doc: string }[]>`
+        SELECT doc FROM atom WHERE coalesce(parent_id, '') = ${list} AND type = ${GRANT_TO_GROUP} AND name = ${name}
+      `;
+      if (grant && (await this.#roleHoldsPg(pg, who, roleOf(grant.doc), permission_id))) return true;
+    }
+    return false;
+  }
+
+  async #roleHoldsPg(pg: TransactionSQL, who: Who, role_id: string | null, permission_id: Id): Promise<boolean> {
+    if (role_id === null || who.roles === null) return false;
+    const role = await this.#placeRowPg(pg, role_id);
+    if (!role || role.type !== "atom.role" || role.parent_id !== who.roles) return false;
+    const [row] = await pg`
+      SELECT 1 FROM atom WHERE coalesce(parent_id, '') = ${role_id} AND name = ${permission_id} AND type = 'atom.role.permission'
+    `;
+    return Boolean(row);
+  }
+
+  async #isMemberPg(pg: TransactionSQL, who: Who, group_id: Id, user_id: Id): Promise<boolean> {
+    if (who.groups === null) return false;
+    const group = await this.#placeRowPg(pg, group_id);
+    if (!group || group.type !== "atom.group" || group.parent_id !== who.groups) return false;
+    const [members] = await pg<{ id: string; type: string }[]>`
+      SELECT id, type FROM atom WHERE coalesce(parent_id, '') = ${group_id} AND name = ${MEMBERS}
+    `;
+    if (!members || members.type !== "atom.group.member.folder") return false;
+    const [row] = await pg`
+      SELECT 1 FROM atom WHERE coalesce(parent_id, '') = ${members.id} AND name = ${user_id} AND type = 'atom.group.member'
+    `;
+    return Boolean(row);
+  }
+
+  // ---- CL9 (`ephemeral`) and CL10 (`process_state`) operational backends ----
+
+  #makeEphemeralBackend(): EphemeralBackend {
+    return {
+      put: async (kind, keyDigest, payload, expiresAt, cap, nowMs) => {
+        if (this.#isClosed) throw new AtomError("store.closed");
+        try {
+          await this.#sql.begin(async pg => {
+            await pg`
+              INSERT INTO ephemeral (kind, key_digest, payload, expires_at)
+              VALUES (${kind}, ${keyDigest}, ${Buffer.from(payload)}, ${expiresAt})
+              ON CONFLICT (kind, key_digest) DO UPDATE
+                SET payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at
+            `;
+            // Bounded cap: prune expired rows of this kind first, then oldest if `cap > 0` and still above `cap`.
+            await pg`DELETE FROM ephemeral WHERE kind = ${kind} AND expires_at <= ${nowMs}`;
+            if (cap > 0) {
+              await pg`
+                DELETE FROM ephemeral
+                WHERE kind = ${kind}
+                  AND key_digest IN (
+                    SELECT key_digest FROM ephemeral
+                    WHERE kind = ${kind}
+                    ORDER BY expires_at DESC, key_digest DESC
+                    OFFSET ${cap}
+                  )
+              `;
+            }
+          });
+        } catch (error) {
+          throw nameOf(error);
+        }
+      },
+
+      putIfAbsent: async (kind, keyDigest, payload, expiresAt, nowMs) => {
+        if (this.#isClosed) throw new AtomError("store.closed");
+        try {
+          return await this.#sql.begin(async pg => {
+            await pg`DELETE FROM ephemeral WHERE kind = ${kind} AND key_digest = ${keyDigest} AND expires_at <= ${nowMs}`;
+            for (let attempt = 0; attempt < 4; attempt++) {
+              const inserted = await pg<{ payload: Uint8Array; expires_at: string | number }[]>`
+                INSERT INTO ephemeral (kind, key_digest, payload, expires_at)
+                VALUES (${kind}, ${keyDigest}, ${Buffer.from(payload)}, ${expiresAt})
+                ON CONFLICT (kind, key_digest) DO NOTHING
+                RETURNING payload, expires_at
+              `;
+              if (inserted.length > 0) {
+                const r = inserted[0]!;
+                return { inserted: true, row: { payload: Buffer.from(r.payload), expiresAt: Number(r.expires_at) } };
+              }
+              const [existing] = await pg<{ payload: Uint8Array; expires_at: string | number }[]>`
+                SELECT payload, expires_at FROM ephemeral WHERE kind = ${kind} AND key_digest = ${keyDigest}
+              `;
+              if (existing) {
+                return { inserted: false, row: { payload: Buffer.from(existing.payload), expiresAt: Number(existing.expires_at) } };
+              }
+            }
+            throw new AtomError("store.busy", "ephemeral putIfAbsent contended");
+          });
+        } catch (error) {
+          throw nameOf(error);
+        }
+      },
+
+      consume: async (kind, keyDigest, nowMs) => {
+        if (this.#isClosed) throw new AtomError("store.closed");
+        try {
+          const active = this.#als.getStore();
+          const conn = active !== undefined && active.owner === this && active.inWrite && this.#isCtxActive(active) ? active.pg : this.#sql;
+          const rows = await conn<{ payload: Uint8Array; expires_at: string | number }[]>`
+            DELETE FROM ephemeral
+            WHERE kind = ${kind} AND key_digest = ${keyDigest} AND expires_at > ${nowMs}
+            RETURNING payload, expires_at
+          `;
+          if (rows.length === 0) return null;
+          const r = rows[0]!;
+          return { payload: Buffer.from(r.payload), expiresAt: Number(r.expires_at) };
+        } catch (error) {
+          throw nameOf(error);
+        }
+      },
+
+      get: async (kind, keyDigest, nowMs) => {
+        if (this.#isClosed) throw new AtomError("store.closed");
+        try {
+          const [row] = await this.#sql<{ payload: Uint8Array; expires_at: string | number }[]>`
+            SELECT payload, expires_at FROM ephemeral
+            WHERE kind = ${kind} AND key_digest = ${keyDigest} AND expires_at > ${nowMs}
+          `;
+          if (!row) return null;
+          return { payload: Buffer.from(row.payload), expiresAt: Number(row.expires_at) };
+        } catch (error) {
+          throw nameOf(error);
+        }
+      },
+
+      update: async (kind, keyDigest, payload, expiresAt, nowMs) => {
+        if (this.#isClosed) throw new AtomError("store.closed");
+        try {
+          const rows = await this.#sql<{ key_digest: string }[]>`
+            UPDATE ephemeral
+            SET payload = ${Buffer.from(payload)}, expires_at = ${expiresAt}
+            WHERE kind = ${kind} AND key_digest = ${keyDigest} AND expires_at > ${nowMs}
+            RETURNING key_digest
+          `;
+          return rows.length > 0;
+        } catch (error) {
+          throw nameOf(error);
+        }
+      },
+
+      mutate: async (kind, keyDigest, nowMs, work) => {
+        if (this.#isClosed) throw new AtomError("store.closed");
+        try {
+          return await this.#sql.begin(async pg => {
+            const [row] = await pg<{ payload: Uint8Array; expires_at: string | number }[]>`
+              SELECT payload, expires_at FROM ephemeral
+              WHERE kind = ${kind} AND key_digest = ${keyDigest}
+              FOR UPDATE
+            `;
+            let current: EphemeralRow | null = null;
+            if (row) {
+              const exp = Number(row.expires_at);
+              if (exp > nowMs) {
+                current = { payload: Buffer.from(row.payload), expiresAt: exp };
+              } else {
+                await pg`DELETE FROM ephemeral WHERE kind = ${kind} AND key_digest = ${keyDigest}`;
+              }
+            }
+            const decision = work(current);
+            if (decision.action === "delete") {
+              await pg`DELETE FROM ephemeral WHERE kind = ${kind} AND key_digest = ${keyDigest}`;
+            } else if (decision.action === "set") {
+              await pg`
+                INSERT INTO ephemeral (kind, key_digest, payload, expires_at)
+                VALUES (${kind}, ${keyDigest}, ${Buffer.from(decision.payload)}, ${decision.expiresAt})
+                ON CONFLICT (kind, key_digest) DO UPDATE
+                  SET payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at
+              `;
+            }
+            return decision.result;
+          });
+        } catch (error) {
+          throw nameOf(error);
+        }
+      },
+
+      delete: async (kind, keyDigest) => {
+        if (this.#isClosed) throw new AtomError("store.closed");
+        try {
+          await this.#sql`DELETE FROM ephemeral WHERE kind = ${kind} AND key_digest = ${keyDigest}`;
+        } catch (error) {
+          throw nameOf(error);
+        }
+      },
+
+      deleteAll: async () => {
+        if (this.#isClosed) throw new AtomError("store.closed");
+        try {
+          // If called inside an active write transaction (e.g. A45 key replacement), run on that transaction so it commits atomically!
+          const ctx = this.#als.getStore();
+          if (ctx !== undefined && ctx.owner === this && this.#isCtxActive(ctx) && ctx.inWrite) {
+            await ctx.pg`DELETE FROM ephemeral`;
+          } else {
+            await this.#sql`DELETE FROM ephemeral`;
+          }
+        } catch (error) {
+          throw nameOf(error);
+        }
+      },
+
+      countActive: async (kind, nowMs) => {
+        if (this.#isClosed) throw new AtomError("store.closed");
+        try {
+          const [row] = await this.#sql<{ n: string | number }[]>`
+            SELECT count(*)::int AS n FROM ephemeral WHERE kind = ${kind} AND expires_at > ${nowMs}
+          `;
+          return Number(row?.n ?? 0);
+        } catch (error) {
+          throw nameOf(error);
+        }
+      },
+
+      sweepExpired: async nowMs => {
+        if (this.#isClosed) return 0;
+        try {
+          const rows = await this.#sql<{ key_digest: string }[]>`
+            DELETE FROM ephemeral WHERE expires_at <= ${nowMs} RETURNING key_digest
+          `;
+          return rows.length;
+        } catch (error) {
+          throw nameOf(error);
+        }
+      },
+    };
+  }
+
+  #makeProcessStateBackend(): ProcessStateBackend {
+    return {
+      upsert: async (replicaId, updatedAt, expiresAt, payload) => {
+        if (this.#isClosed) throw new AtomError("store.closed");
+        try {
+          await this.#sql`
+            INSERT INTO process_state (replica_id, updated_at, expires_at, payload)
+            VALUES (${replicaId}, ${updatedAt}, ${expiresAt}, ${payload})
+            ON CONFLICT (replica_id) DO UPDATE
+              SET updated_at = EXCLUDED.updated_at,
+                  expires_at = EXCLUDED.expires_at,
+                  payload = EXCLUDED.payload
+          `;
+        } catch (error) {
+          throw nameOf(error);
+        }
+      },
+
+      remove: async replicaId => {
+        if (this.#isClosed) return;
+        try {
+          await this.#sql`DELETE FROM process_state WHERE replica_id = ${replicaId}`;
+        } catch (error) {
+          throw nameOf(error);
+        }
+      },
+
+      listActive: async nowMs => {
+        if (this.#isClosed) throw new AtomError("store.closed");
+        try {
+          const rows = await this.#sql<{ replica_id: string; updated_at: string | number; expires_at: string | number; payload: string }[]>`
+            SELECT replica_id, updated_at, expires_at, payload
+            FROM process_state
+            WHERE expires_at > ${nowMs}
+            ORDER BY replica_id ASC
+          `;
+          return rows.map<ProcessStateRow>(r => ({
+            replicaId: r.replica_id,
+            updatedAt: Number(r.updated_at),
+            expiresAt: Number(r.expires_at),
+            payload: r.payload,
+          }));
+        } catch (error) {
+          throw nameOf(error);
+        }
+      },
+
+      maxUpdatedAt: async nowMs => {
+        if (this.#isClosed) return null;
+        try {
+          const [row] = await this.#sql<{ m: string | number | null }[]>`
+            SELECT max(updated_at) AS m FROM process_state WHERE expires_at > ${nowMs}
+          `;
+          return row?.m !== null && row?.m !== undefined ? Number(row.m) : null;
+        } catch (error) {
+          throw nameOf(error);
+        }
+      },
+    };
+  }
+}

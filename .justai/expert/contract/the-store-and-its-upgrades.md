@@ -103,11 +103,12 @@ queries:
 
 # The store and its upgrades
 
-Decided for the new Atom. They are tested in `src/kernel/store.test.ts`, and ST8 in
+Decided for the new Atom. They are tested in `src/kernel/store.test.ts`, ST8 in
 `src/cli/export.test.ts` (`avioos export` / `avioos import`, `CL6` & `CL7` in `the-cloud.md`),
-except the part of ST9 that is about a second kind of store, the words "on the disk" in ST6
-and ST10, which no test can show without cutting the power, and the word "before" in ST15,
-which only an Atom that died at that moment would show.
+and ST9's PostgreSQL store in `src/kernel/postgres.test.ts` (run locally via `bun run test:cluster`,
+or `bun test` with `AVIOOS_TEST_POSTGRES` set), except the words "on the disk" in ST6 and ST10, which no
+test can show without cutting the power, and the word "before" in ST15, which only an Atom that
+died at that moment would show.
 
 | Rule | |
 | --- | --- |
@@ -135,7 +136,7 @@ which only an Atom that died at that moment would show.
 | Store | For | State |
 | --- | --- | --- |
 | SQLite, in the process | one machine: local and self-hosted. The default | exists |
-| PostgreSQL | several Atoms as a cluster in a cloud | designed (`the-cloud.md`, CL1 to CL5) |
+| PostgreSQL | several Atoms as a cluster in a cloud | exists (`the-cloud.md`, CL1 to CL5) |
 
 They are two kernels under one contract, each written in the terms of its store, and what
 the contract says is what makes them one product: the order of a list is by the bytes of

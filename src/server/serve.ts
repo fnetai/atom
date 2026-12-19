@@ -6,8 +6,8 @@ import { chmodSync, lstatSync, rmSync } from "node:fs";
 import { createConnection } from "node:net";
 import { AtomError, type ErrorCode } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
-import { LOOPBACK, originOf, type StartSettings } from "./settings";
-import { nameUnder } from "./gateway/names";
+import { LOOPBACK, originOf, ownNames, type StartSettings } from "./settings";
+import { namesOf, nameUnder } from "./gateway/names";
 import { VaultRefusal } from "./vault/refusal";
 
 /**
@@ -34,6 +34,12 @@ export interface Serving {
   stop(): Promise<void>;
 }
 
+/** CL5, CL14: a listener bound in starting mode before startup upgrades complete, then activated with full routes. */
+export interface StartingServer extends Serving {
+  activate(kernel: Kernel, options?: ServeOptions): void;
+  markTooNew(): void;
+}
+
 /** The parts of a path a route names with `:name`, as Bun gives them: decoded. */
 export type Params = Record<string, string>;
 export type Handler = (req: Request, params: Params) => Response | Promise<Response>;
@@ -46,7 +52,7 @@ export interface WatchEndpoint {
   /** Bun WebSocket lifecycle callbacks (`open`, `message`, `close`, `drain`, bounds). */
   websocket: WebSocketHandler<unknown>;
   /** LV9: closes every open WebSocket with `1001` before the HTTP server stops. */
-  stop(): void;
+  stop(): void | Promise<void>;
 }
 
 /** MC2: the MCP Streamable HTTP endpoint (`/mcp`), wired into `Bun.serve`. */
@@ -54,7 +60,7 @@ export interface McpEndpoint {
   /** Handles `GET`, `POST`, and `DELETE` on `/mcp` with access to `server` for `server.timeout(...)`. */
   handle(req: Request, server: Server<unknown> | undefined): Response | Promise<Response>;
   /** MC2: synchronously closes every open SSE stream and clears timers before the HTTP servers stop. */
-  stop(): void;
+  stop(): void | Promise<void>;
 }
 
 export interface ServeOptions {
@@ -163,27 +169,74 @@ export function isSocketRequest(req: Request): boolean {
   return socketRequests.has(req);
 }
 
+const READY_PROBE_TIMEOUT_MS = 2_000;
+const READY_CACHE_MS = 1_000;
+
 /**
- * A40, A41. Listens where the settings say: without a certificate, on this machine's
- * loopback addresses only. Every answer is given only to a request whose `Host` is one
- * Atom answers to.
+ * CL5, CL14: binds the HTTP/Unix listener immediately in starting mode (`200` on `/health/live`,
+ * `503` on `/health/ready`, `/health`, and all non-probe routes) before startup upgrades run;
+ * `activate()` swaps in full routes and flips readiness to `true` without rebinding ports.
  */
-export function serve(kernel: Kernel, settings: StartSettings, log: Log, options: ServeOptions = {}): Serving {
-  const routes: Routes = {
-    "/health": { GET: () => health(kernel) },
-    ...(options.watch ? { "/api/v1/watch": { GET: () => failure("input.invalid") } } : {}),
-    ...options.routes,
+export function openStartingServer(settings: StartSettings, log: Log): StartingServer {
+  let active: { kernel: Kernel; options: ServeOptions; routes: Routes } | null = null;
+  let stopping = false;
+  let tooNew = false;
+  let readyCache: { ok: boolean; at: number } | null = null;
+  let readyInFlight: Promise<boolean> | null = null;
+
+  const markTooNew = (): void => {
+    tooNew = true;
+    readyCache = null;
   };
+
+  async function probeStoreReady(): Promise<boolean> {
+    if (stopping || tooNew || active === null) return false;
+    const now = Date.now();
+    if (readyCache !== null && now - readyCache.at < READY_CACHE_MS) return readyCache.ok;
+    if (readyInFlight !== null) return readyInFlight;
+    const kernel = active.kernel;
+    const run = (async () => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        const ok = await Promise.race([
+          kernel.ping(),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new AtomError("store.busy", "readiness probe timed out")), READY_PROBE_TIMEOUT_MS);
+            timer.unref();
+          }),
+        ]);
+        if (stopping || tooNew || !ok) {
+          readyCache = { ok: false, at: Date.now() };
+          return false;
+        }
+        readyCache = { ok: true, at: Date.now() };
+        return true;
+      } catch (error) {
+        if (error instanceof AtomError && error.code === "store.too_new") {
+          markTooNew();
+        } else {
+          readyCache = { ok: false, at: Date.now() };
+        }
+        return false;
+      } finally {
+        if (timer !== null) clearTimeout(timer);
+      }
+    })().finally(() => {
+      readyInFlight = null;
+    });
+    readyInFlight = run;
+    return run;
+  }
 
   /**
    * W5: a failure is answered by its name, and nothing of the store, a path or a stack. What
    * it was is for the log, when it is a failure of Atom's: what a request did wrong is its
    * answer alone, so that whoever asks cannot fill the log, nor write lines of their own into it.
    */
-  // One failure that is the answer to many requests, as a provider's that is kept a while (A23), is logged once.
   const logged = new WeakSet<object>();
   const failed = (error: unknown): Response => {
     const name = error instanceof AtomError ? error.code : "server.failed";
+    if (name === "store.too_new") markTooNew();
     const again = typeof error === "object" && error !== null && logged.has(error);
     if (typeof error === "object" && error !== null) logged.add(error);
     if ((STATUS[name as ErrorCode] ?? 500) >= 500 && !again) log.error(`a request failed: ${JSON.stringify(error instanceof AtomError ? error.message : String(error))}`, error);
@@ -200,20 +253,51 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     // VT3, VT5: vault refusals carry safe identifiers (never a secret value).
     if (error instanceof VaultRefusal) return failure(error.code, {}, error.said);
     // A8: a session that ended or is unknown clears the cookie.
-    if ((name === "session.ended" || name === "session.unknown") && options.cookie) return failure(name, { "Set-Cookie": cleared(options.cookie()) });
+    if ((name === "session.ended" || name === "session.unknown") && active?.options.cookie) return failure(name, { "Set-Cookie": cleared(active.options.cookie()) });
     return failure(name);
   };
 
   let hosts = new Set<string>();
   let ownOrigin = "";
   let unixServer: Server<unknown> | null = null;
-  const guarded = (handler: (req: Request, params: Params, server?: Server<unknown>) => Response | undefined | Promise<Response | undefined>) => async (req: Request, params: Params, server?: Server<unknown>) => {
-    // A41: what a page elsewhere points at this machine under its own name gets nothing.
+  // GW3: gateway host matcher computed upfront so starting mode never answers Atom's probes on a gateway host.
+  const startingGatewayNames = namesOf(settings.gatewayHosts, ownNames(settings));
+
+  const dispatch = async (req: Request, server: Server<unknown>): Promise<Response> => {
     const host = req.headers.get("host")?.toLowerCase();
+    const gateway = active?.options.gateway;
     // GW3: a name that is not Atom's own and that the settings let is the gateway's, whatever path a route matched.
-    const under = host === undefined || hosts.has(host) || options.gateway === undefined ? null : nameUnder(host);
-    const hosting = under !== null && options.gateway!.lets(under) ? options.gateway! : null;
-    if (host === undefined || (!hosts.has(host) && hosting === null)) return failure("request.misdirected", { Vary: "Origin" });
+    const under = host === undefined || hosts.has(host) ? null : nameUnder(host);
+    const isGatewayHost = under !== null && (gateway !== undefined ? gateway.lets(under) : startingGatewayNames.lets(under));
+    const hosting = isGatewayHost && gateway !== undefined ? gateway : null;
+
+    let pathname: string | null = null;
+    try {
+      pathname = new URL(req.url).pathname;
+    } catch {
+      pathname = null;
+    }
+
+    // CL14: exact `GET`/`HEAD` `/health/live` and `/health/ready` probes are Host-exempt (unless matching a
+    // GW3 gateway host), bypass CORS (`readableBy`), never emit `Access-Control-*`, and expose no version (`DI9`).
+    if (!isGatewayHost && (pathname === "/health/live" || pathname === "/health/ready")) {
+      if (req.method === "GET" || req.method === "HEAD") {
+        if (pathname === "/health/live") {
+          return answer({ up: true }, 200);
+        }
+        const ok = await probeStoreReady();
+        return answer({ ready: ok, store: ok }, ok ? 200 : 503);
+      }
+      if (host !== undefined && hosts.has(host)) {
+        return failure("method.unknown", { Allow: "GET, HEAD" });
+      }
+    }
+
+    // A41: what a page elsewhere points at this machine under its own name gets nothing.
+    if (host === undefined || pathname === null || (!hosts.has(host) && !isGatewayHost)) {
+      return failure("request.misdirected", { Vary: "Origin" });
+    }
+
     // A17, DI8: the address is the connection's; on the Unix domain socket `requestIP` is null,
     // which means this machine (`127.0.0.1`), and forwarded headers are never trusted over it.
     const onSocket = unixServer !== null && server === unixServer;
@@ -221,8 +305,24 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     const rawIp = server?.requestIP(req)?.address ?? null;
     const address = addressFrom(req, onSocket ? "127.0.0.1" : rawIp, onSocket ? [] : settings.front);
     // W13: an answer of the API says that it differs by `Origin`; under a host of the gateway none does (GW3).
-    if (address === null) return failure("request.forwarded", hosting === null ? { Vary: "Origin" } : {});
+    if (address === null) return failure("request.forwarded", !isGatewayHost ? { Vary: "Origin" } : {});
     addresses.set(req, address);
+
+    // CL5: before startup upgrades complete, `/health` answers 503 `{ up: true, store: false }` and non-probe routes answer `503 store.busy`.
+    if (active === null) {
+      if (isGatewayHost) {
+        return failure("store.busy");
+      }
+      if (pathname === "/health") {
+        if (req.method !== "GET" && req.method !== "HEAD") {
+          return readableBy(req, failure("method.unknown", { Allow: "GET, HEAD" }), settings.origins);
+        }
+        return readableBy(req, answer({ up: true, store: false }, 503), settings.origins);
+      }
+      return readableBy(req, failure("store.busy"), settings.origins);
+    }
+
+    const { options, routes } = active;
     if (hosting !== null) {
       // GW3: nothing of the API is there: no route, no other origin answered about (W13).
       try {
@@ -232,8 +332,8 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
         return failed(error);
       }
     }
+
     const reqOrigin = req.headers.get("origin");
-    const pathname = new URL(req.url).pathname;
     const isMcp = pathname === "/mcp" || pathname.startsWith("/mcp/");
     if (isMcp) {
       // MC2, MC4 step 3: pre-auth Origin validation on EVERY method (including OPTIONS),
@@ -270,9 +370,8 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
         return readableBy(req, answered, settings.origins, false, true);
       }
     }
-    // SH14: a request of no origin is refused before anything else, whatever its method, unless it carries an app's token;
-    // LV1: `/api/v1/watch` refuses `Origin: null` before authentication even for an app's token (never setting ACAO: null);
-    // AS5, AS7: the ask routes refuse `Origin: null` before authentication on every method, `OPTIONS` included, never setting ACAO: null.
+
+    // SH14, LV1, AS5, AS7, AC1-AC5, VT3, DI9-DI10, OW1-OW14: Origin: null handling.
     const fromNowhere = reqOrigin === "null";
     const framePath = fromNowhere && FRAME_PATH.test(pathname);
     const watchPath = fromNowhere && pathname === "/api/v1/watch";
@@ -284,9 +383,49 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     if (askPath || activityPath || vaultPath || updatePath || welcomeApprovalPath) return failure("request.forged", { Vary: "Origin" });
     const byApp = fromNowhere && !framePath && !watchPath && req.method !== "OPTIONS" && ((await options.byApp?.(req)) ?? false);
     if (fromNowhere && !framePath && req.method !== "OPTIONS" && !byApp) return failure("request.forged", { Vary: "Origin" });
+
     let answered: Response | undefined;
     try {
-      answered = await handler(req, params, server);
+      // SH8, SH9: what lies under an app's frame, whatever its depth.
+      const framedAnswer = (await options.frames?.(req, pathname)) ?? null;
+      if (framedAnswer !== null) {
+        answered = framedAnswer;
+      } else {
+        const found = matching(routes, pathname);
+        if (found.length === 0) {
+          // SH1: a path that no route takes, and is not the API's, is the shell's.
+          answered = options.shell?.(req, pathname) ?? failure("path.unknown");
+        } else {
+          const allowedHere = new Set(found.flatMap(({ methods }) => Object.keys(methods)));
+          const asking = req.headers.get("origin") ?? "";
+          if (req.method === "OPTIONS" && (settings.origins.includes(asking) || asking === "null")) {
+            answered = new Response(null, {
+              status: 204,
+              headers: {
+                "Access-Control-Allow-Methods": [...allowedHere].join(", "),
+                "Access-Control-Allow-Headers": "authorization, content-type, if-match",
+                "Access-Control-Max-Age": "600",
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+              },
+            });
+          } else {
+            const want = (req.method === "HEAD" ? "GET" : req.method) as keyof Routes[string];
+            const route = found.find(({ methods }) => methods[want] !== undefined);
+            if (route !== undefined) {
+              if (pathname === "/api/v1/watch" && want === "GET" && options.watch) {
+                answered = await options.watch.upgrade(req, server);
+              } else {
+                answered = await route.methods[want]!(req, route.params);
+              }
+            } else {
+              const allowed = new Set(found.flatMap(({ methods }) => Object.keys(methods)));
+              if (allowed.has("GET")) allowed.add("HEAD");
+              answered = failure("method.unknown", { Allow: [...allowed].join(", ") });
+            }
+          }
+        }
+      }
     } catch (error) {
       answered = failed(error);
     }
@@ -294,78 +433,36 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     return readableBy(req, answered, settings.origins, byApp || (fromNowhere && !framePath && req.method === "OPTIONS"));
   };
 
-  // Bun gives a route the server as its second argument, and what the path names as `req.params`.
-  const bunRoutes: Record<string, Record<string, (req: Request, server: Server<unknown>) => Response | Promise<Response>>> = {};
-  for (const [path, methods] of Object.entries(routes)) {
-    bunRoutes[path] = Object.fromEntries(
-      Object.entries(methods).map(([method, handler]) => {
-        const invoke =
-          path === "/api/v1/watch" && method === "GET" && options.watch
-            ? (req: Request, _params: Params, server?: Server<unknown>) => options.watch!.upgrade(req, server)
-            : (req: Request, params: Params) => handler!(req, params);
-        const answered = guarded(invoke);
-        return [method, (req: Request, server: Server<unknown>) => answered(req, (req as Request & { params?: Params }).params ?? {}, server)];
-      }),
-    );
-  }
-
-  const unmatched = (req: Request, server: Server<unknown>) => guarded(async () => {
-    // The path only: the rest of `req.url` is made of the `Host` the request sent. Bun's
-    // routes match the path as it was sent, `req.url` has it made plain (`/x/../health` is
-    // `/health`), and a method a route does not take comes here too: what the routes did
-    // not answer is matched here again, by the plain path.
-    const path = new URL(req.url).pathname;
-    // SH8, SH9: what lies under an app's frame, whatever its depth.
-    const framedAnswer = (await options.frames?.(req, path)) ?? null;
-    if (framedAnswer !== null) return framedAnswer;
-    const found = matching(routes, path);
-    // SH1: a path that no route takes, and is not the API's, is the shell's.
-    if (found.length === 0) return options.shell?.(req, path) ?? failure("path.unknown");
-    // W13: a browser asks first whether another origin may send this request; one the start
-    // settings name is told which methods and headers it may send, and the cookie is not one.
-    const allowedHere = new Set(found.flatMap(({ methods }) => Object.keys(methods)));
-    const asking = req.headers.get("origin") ?? "";
-    // SH14: a page of no origin is told it may send a token, which the request itself is then asked for.
-    if (req.method === "OPTIONS" && (settings.origins.includes(asking) || asking === "null")) {
-      return new Response(null, {
-        status: 204,
-        headers: {
-          "Access-Control-Allow-Methods": [...allowedHere].join(", "),
-          "Access-Control-Allow-Headers": "authorization, content-type, if-match",
-          "Access-Control-Max-Age": "600",
-          // W22: kept by no cache and read as nothing else; with no body, it has no type.
-          "Cache-Control": "no-store",
-          "X-Content-Type-Options": "nosniff",
-        },
-      });
-    }
-    // HEAD is answered as GET is, as Bun answers it.
-    const want = (req.method === "HEAD" ? "GET" : req.method) as keyof Routes[string];
-    const route = found.find(({ methods }) => methods[want] !== undefined);
-    if (route !== undefined) {
-      if (path === "/api/v1/watch" && want === "GET" && options.watch) return options.watch.upgrade(req, server);
-      return route.methods[want]!(req, route.params);
-    }
-    const allowed = new Set(found.flatMap(({ methods }) => Object.keys(methods)));
-    if (allowed.has("GET")) allowed.add("HEAD");
-    return failure("method.unknown", { Allow: [...allowed].join(", ") });
-  })(req, {}, server);
+  // Forwarding WebSocket handler so `Bun.serve` can accept upgrades once `activate()` wires `watch`.
+  const websocket: WebSocketHandler<unknown> = {
+    maxPayloadLength: 4096,
+    idleTimeout: 60,
+    open(ws) {
+      active?.options.watch?.websocket.open?.(ws);
+    },
+    message(ws, msg) {
+      active?.options.watch?.websocket.message?.(ws, msg);
+    },
+    close(ws, code, reason) {
+      active?.options.watch?.websocket.close?.(ws, code, reason);
+    },
+    drain(ws) {
+      active?.options.watch?.websocket.drain?.(ws);
+    },
+    error(err, ws) {
+      active?.options.watch?.websocket.error?.(err, ws);
+    },
+  };
 
   const options_ = (hostname: string, port: number) => ({
     hostname,
     port,
-    // With `development: false` and this left unsaid, Bun 1.4.5 shares the port with another
-    // process that listens on it (macOS and Linux; the types say the default is false): a
-    // second Atom would take half of the requests. Said, the second is refused.
     reusePort: false,
     development: false,
-    // G19: four times the longest archive, where that is more: so that an archive too long is Atom's to refuse by name.
     maxRequestBodySize: Math.max(BODY_LIMIT, 4 * settings.filesLimit),
     ...(settings.tls ? { tls: { cert: Bun.file(settings.tls.cert), key: Bun.file(settings.tls.key) } } : {}),
-    ...(options.watch ? { websocket: options.watch.websocket } : {}),
-    routes: bunRoutes,
-    // Bun gives `fetch` the server as its second argument, never params.
-    fetch: (req: Request, server: Server<unknown>) => unmatched(req, server),
+    websocket,
+    fetch: (req: Request, server: Server<unknown>) => dispatch(req, server),
     error: failed,
   });
 
@@ -391,8 +488,6 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
 
   const port = servers[0]!.port!;
   hosts = new Set([...["localhost", "127.0.0.1", "[::1]"].map(name => `${name}:${port}`), ...settings.hosts]);
-  // W13: Atom's own origin is never one of the others. Said in the settings, they refuse it;
-  // made of the port, it is known only now, and Atom does not start with it named.
   const origin = originOf(settings, port);
   ownOrigin = origin;
   if (settings.origins.includes(origin)) {
@@ -401,7 +496,6 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
   }
 
   // DI8: second `Bun.serve` on the profile's Unix socket sharing the exact same handler and routes.
-  // Wrap bind in umask 0o177 so the socket inode is atomically created 0600 (no bind->chmod race window).
   let unixInode: { dev: number; ino: number } | null = null;
   if (settings.socket !== null) {
     try {
@@ -411,9 +505,8 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
           unix: settings.socket,
           development: false,
           maxRequestBodySize: Math.max(BODY_LIMIT, 4 * settings.filesLimit),
-          ...(options.watch ? { websocket: options.watch.websocket } : {}),
-          routes: bunRoutes,
-          fetch: (req: Request, server: Server<unknown>) => unmatched(req, server),
+          websocket,
+          fetch: (req: Request, server: Server<unknown>) => dispatch(req, server),
           error: failed,
         });
       } finally {
@@ -435,23 +528,49 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     origin,
     urls: servers.filter(s => s !== unixServer).map(server => server.url.href),
     socket: settings.socket,
+    activate(kernel: Kernel, options: ServeOptions = {}) {
+      const routes: Routes = {
+        "/health": {
+          GET: () => (stopping || tooNew ? answer({ up: true, store: false }, 503) : health(kernel, markTooNew)),
+        },
+        ...(options.watch ? { "/api/v1/watch": { GET: () => failure("input.invalid") } } : {}),
+        ...options.routes,
+      };
+      active = { kernel, options, routes };
+      readyCache = null;
+    },
+    markTooNew,
     async stop() {
+      stopping = true;
+      readyCache = null;
+      const cur = active;
       // MC2, LV9: close open MCP SSE streams and WebSockets before stopping the HTTP servers so stop() returns promptly.
       await Promise.allSettled([
-        Promise.resolve(options.mcp?.stop()),
-        Promise.resolve(options.watch?.stop()),
+        Promise.resolve(cur?.options.mcp?.stop()),
+        Promise.resolve(cur?.options.watch?.stop()),
         ...servers.map(server => server.stop()),
       ]);
       if (settings.socket !== null && unixInode !== null) {
         try {
-          const cur = lstatSync(settings.socket);
-          if (cur.dev === unixInode.dev && cur.ino === unixInode.ino) rmSync(settings.socket, { force: true });
+          const stat = lstatSync(settings.socket);
+          if (stat.dev === unixInode.dev && stat.ino === unixInode.ino) rmSync(settings.socket, { force: true });
         } catch {
           // Already removed.
         }
       }
     },
   };
+}
+
+/**
+ * A40, A41. Listens where the settings say: without a certificate, on this machine's
+ * loopback addresses only. Every answer is given only to a request whose `Host` is one
+ * Atom answers to.
+ */
+export function serve(kernel: Kernel, settings: StartSettings, log: Log, options: ServeOptions = {}): Serving {
+  const starting = openStartingServer(settings, log);
+  starting.activate(kernel, options);
+  return starting;
 }
 
 /**
@@ -589,13 +708,12 @@ export function goesWithout(address: string, error: unknown, settings: Pick<Star
 }
 
 /** W19: whether the process is up, and whether its store answers. Nothing else. */
-async function health(kernel: Kernel): Promise<Response> {
+async function health(kernel: Kernel, onTooNew?: () => void): Promise<Response> {
   let answers: boolean;
   try {
-    // Any read of the store will do; this is the smallest.
-    await kernel.keyFingerprint();
-    answers = true;
-  } catch {
+    answers = await kernel.ping();
+  } catch (error) {
+    if (error instanceof AtomError && error.code === "store.too_new") onTooNew?.();
     answers = false;
   }
   return answer({ up: true, store: answers }, answers ? 200 : 503);

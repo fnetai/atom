@@ -5,12 +5,11 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { AtomError } from "../../contract/model";
-import { Kernel } from "../kernel/kernel";
-import { answer, goesWithout, type Log } from "./serve";
+import { asModel, Kernel, SqliteKernel } from "../kernel/kernel";
+import { answer, goesWithout, openStartingServer, type Log } from "./serve";
 import { readSettings } from "./settings";
 import { SEED, start, type Started } from "./start";
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
-import { asModel } from "../kernel/kernel";
 
 const folder = realpathSync(mkdtempSync(join(tmpdir(), "atom-serve-")));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
@@ -292,7 +291,7 @@ describe("server: starting", () => {
     const store = join(folder, "keyed.db");
     const env = { AVIOOS_STORE: store, XDG_CONFIG_HOME: join(folder, "config-keyed") };
     await (await running(env)).stop();
-    const closed = spyOn(Kernel.prototype, "close");
+    const closed = spyOn(SqliteKernel.prototype, "close");
     try {
       const refused = await running({ ...env, AVIOOS_KEY: "44".repeat(32) }).then(
         () => null,
@@ -304,6 +303,99 @@ describe("server: starting", () => {
       expect(closed).toHaveBeenCalledTimes(1);
     } finally {
       closed.mockRestore();
+    }
+  });
+
+  test("CL14, GW3: /health/live & /health/ready enforce GET/HEAD Host-exemption, zero CORS, 421/405 on other methods, and GW3 gateway precedence in starting and active modes", async () => {
+    const allowedOrigin = "https://console.example";
+    const settings = readSettings({
+      AVIOOS_STORE: ":memory:",
+      AVIOOS_PORT: "0",
+      AVIOOS_ORIGINS: allowedOrigin,
+      AVIOOS_GATEWAY_HOSTS: "*.localhost",
+    });
+    const starting = openStartingServer(settings, log);
+    const k = await Kernel.open(":memory:");
+    try {
+      const probe = (path: string, host: string, method = "GET", extraHeaders: Record<string, string> = {}) =>
+        fetch(`http://127.0.0.1:${starting.port}${path}`, {
+          method,
+          headers: { host, origin: allowedOrigin, ...extraHeaders },
+        });
+
+      // 1. Starting mode (`active === null`):
+      // GET & HEAD on /health/live -> 200 Host-exempt, zero CORS even with allowed Origin.
+      const liveStarting = await probe("/health/live", `10.0.0.5:${starting.port}`);
+      expect(liveStarting.status).toBe(200);
+      expect(await liveStarting.json()).toEqual({ up: true });
+      expect(liveStarting.headers.get("access-control-allow-origin")).toBeNull();
+
+      const headLive = await probe("/health/live", `10.0.0.5:${starting.port}`, "HEAD");
+      expect(headLive.status).toBe(200);
+      expect(headLive.headers.get("access-control-allow-origin")).toBeNull();
+
+      // GET & HEAD on /health/ready -> 503 Host-exempt, zero CORS.
+      const readyStarting = await probe("/health/ready", `10.0.0.5:${starting.port}`);
+      expect(readyStarting.status).toBe(503);
+      expect(await readyStarting.json()).toEqual({ ready: false, store: false });
+      expect(readyStarting.headers.get("access-control-allow-origin")).toBeNull();
+
+      const headReady = await probe("/health/ready", `10.0.0.5:${starting.port}`, "HEAD");
+      expect(headReady.status).toBe(503);
+      expect(headReady.headers.get("access-control-allow-origin")).toBeNull();
+
+      // Non-GET/HEAD with spoofed Host -> 421 request.misdirected; with valid Host -> 405 Allow: GET, HEAD, zero CORS.
+      const postBadHost = await probe("/health/live", "evil.example", "POST");
+      expect(postBadHost.status).toBe(421);
+      expect(((await postBadHost.json()) as { error: string }).error).toBe("request.misdirected");
+
+      const postGoodHost = await probe("/health/live", `localhost:${starting.port}`, "POST");
+      expect(postGoodHost.status).toBe(405);
+      expect(postGoodHost.headers.get("allow")).toBe("GET, HEAD");
+      expect(postGoodHost.headers.get("access-control-allow-origin")).toBeNull();
+
+      // GW3 precedence in starting mode: gateway host `app.localhost` NEVER answers Atom's `/health/live` 200 `{ up: true }`.
+      const gwStartingLive = await probe("/health/live", `app.localhost:${starting.port}`);
+      expect(gwStartingLive.status).toBe(503);
+      expect(((await gwStartingLive.json()) as { error: string }).error).toBe("store.busy");
+      expect(gwStartingLive.headers.get("access-control-allow-origin")).toBeNull();
+
+      // 2. Active mode with gateway handler:
+      let gatewaySeen = 0;
+      starting.activate(k, {
+        gateway: {
+          lets: name => name === "app.localhost",
+          answer: () => {
+            gatewaySeen++;
+            return answer({ from: "gateway" }, 200);
+          },
+        },
+      });
+
+      const readyActive = await probe("/health/ready", `10.0.0.5:${starting.port}`);
+      expect(readyActive.status).toBe(200);
+      expect(await readyActive.json()).toEqual({ ready: true, store: true });
+      expect(readyActive.headers.get("access-control-allow-origin")).toBeNull();
+
+      // GW3 precedence in active mode: gateway host routes to gateway even for `/health/live` and `/health/ready`.
+      const gwActiveLive = await probe("/health/live", `app.localhost:${starting.port}`);
+      expect(gwActiveLive.status).toBe(200);
+      expect(await gwActiveLive.json()).toEqual({ from: "gateway" });
+      const gwActiveReady = await probe("/health/ready", `app.localhost:${starting.port}`);
+      expect(gwActiveReady.status).toBe(200);
+      expect(await gwActiveReady.json()).toEqual({ from: "gateway" });
+      expect(gatewaySeen).toBe(2);
+
+      // `markTooNew()` immediately flips BOTH `/health/ready` and `/health` to 503.
+      starting.markTooNew();
+      const readyTooNew = await probe("/health/ready", `10.0.0.5:${starting.port}`);
+      expect(readyTooNew.status).toBe(503);
+      const healthTooNew = await probe("/health", `localhost:${starting.port}`);
+      expect(healthTooNew.status).toBe(503);
+      expect(await healthTooNew.json()).toEqual({ up: true, store: false });
+    } finally {
+      await starting.stop();
+      await k.close();
     }
   });
 });

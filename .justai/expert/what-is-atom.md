@@ -116,7 +116,7 @@ SERVICES   Vault · Waiting · Activity · Sites · Search · Updates · later N
            Backup and Peers
 FLOWS      Flownet's runs: by an address, a time or a change; runs that wait
 KERNEL     the atom tree · types · permissions · the record of changes · events
-RUNTIME    one compiled Bun program · its SQLite store · the installation's key
+RUNTIME    one compiled Bun program · its SQLite or PostgreSQL 16+ store · the installation's key
            (the macOS keychain, or a file only its account reads)
 HOST       macOS 26 or later on Apple silicon (launchd) · Linux (systemd) · a container
 ```
@@ -154,7 +154,7 @@ What is built today, layer by layer:
 | Adapters | | all of them |
 | Services | Vault, Waiting, Activity, Sites, Search, Updates, streaming store export/import (`ST8`, `CL6`, `CL7` in `contract/the-cloud.md`) | Notifications outside an open shell; a sealed backup (chapter 3); Peers (step 8) |
 | Flows | runs by an address, a time and a change; runs that wait | a credential wall around a flow's process (`contract/the-cloud.md`, CL11 to CL13, designed); services that keep running |
-| Kernel, runtime, host | all of them | the PostgreSQL store (`contract/the-cloud.md`, CL1 to CL5, designed) |
+| Kernel, runtime, host | SQLite and PostgreSQL 16+ stores (`contract/the-cloud.md`, CL1 to CL5), runtime, host | |
 
 ### Where Flownet stops and Atom starts
 

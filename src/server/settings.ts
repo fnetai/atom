@@ -2,12 +2,14 @@
 // from its environment or from a file of its owner; never from the store, and no request
 // changes them. See .justai/expert/how-do-i-start-atom.md for each of them.
 
-import { closeSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { AtomError } from "../../contract/model";
+import { hasPostgresCredentials, isPostgresUrl, parsePostgresUrl } from "../kernel/pg-url";
+import { isValidReplicaId } from "./activity/process-state";
 import { isPattern, withoutPort } from "./gateway/names";
 import { PROFILE_NAME_RE } from "./keychain";
 
@@ -78,10 +80,18 @@ export interface StartSettings {
   logs: string | null;
   /** DI9, DI12: whether daily installation update checks are enabled (`AVIOOS_UPDATES`). */
   updates: boolean;
-  /** DI12: whether `AVIOOS_KEY` in the environment is accepted (`AVIOOS_KEY_IN_ENVIRONMENT`). */
+  /** DI12: whether `AVIOOS_KEY` (and inline credential env vars) in the environment is accepted (`AVIOOS_KEY_IN_ENVIRONMENT`). */
   keyInEnvironment: boolean;
   /** A47, OW12: the profile's name (when started by a profile), used for non-`default` passkey display names; null otherwise. */
   profileName: string | null;
+  /** CL5: explicit one-shot pre-upgrade copy acknowledgement for PostgreSQL format upgrades (env-only, `AVIOOS_UPGRADE_COPY`). */
+  upgradeCopy: number | null;
+  /** CL5: maximum seconds to wait for PostgreSQL's startup upgrade advisory lock (`1..3600`, default `300`, `AVIOOS_UPGRADE_SECONDS`). */
+  upgradeSeconds: number;
+  /** CL10, CL16: optional opaque replica label (`1..64` safe ASCII, `AVIOOS_REPLICA_ID`). */
+  replicaId: string | null;
+  /** CL9, CL16: optional local container/pod cache directory (`0700`, `AVIOOS_CACHE`). */
+  cache: string | null;
 }
 
 /** G19, G18, G21: what the archives are held to when nothing is said, in mebibytes. */
@@ -98,6 +108,10 @@ export const FLOW_SECONDS_AT_MOST = 240;
 /** RN13, RN14: the runs that wait Atom keeps, and the days one lives, when nothing is said. */
 export const RUNS = 10_000;
 export const RUN_DAYS = 30;
+/** CL5: startup upgrade lock wait timeout in seconds (1..3600, default 300). */
+export const UPGRADE_SECONDS = 300;
+export const UPGRADE_SECONDS_AT_MOST = 3600;
+const SECRET_FILE_MAX_BYTES = 64 * 1024;
 const MIB = 1024 * 1024;
 
 type Environment = Record<string, string | undefined>;
@@ -105,6 +119,7 @@ type Environment = Record<string, string | undefined>;
 /** What the file of settings may name, and how. The key itself and a replaced key are not kept in a file (A47). */
 const IN_FILE = [
   "store",
+  "store_file",
   "port",
   "listen",
   "hosts",
@@ -130,12 +145,16 @@ const IN_FILE = [
   "updates",
   "key_in_environment",
   "profile_name",
+  "upgrade_seconds",
+  "replica_id",
+  "cache",
 ] as const;
 type InFile = (typeof IN_FILE)[number];
 
 /** The environment's name for each setting a file may hold too (DI2). */
 const IN_ENVIRONMENT: Record<InFile, string> = {
   store: "AVIOOS_STORE",
+  store_file: "AVIOOS_STORE_FILE",
   port: "AVIOOS_PORT",
   listen: "AVIOOS_LISTEN",
   hosts: "AVIOOS_HOSTS",
@@ -161,6 +180,9 @@ const IN_ENVIRONMENT: Record<InFile, string> = {
   updates: "AVIOOS_UPDATES",
   key_in_environment: "AVIOOS_KEY_IN_ENVIRONMENT",
   profile_name: "AVIOOS_PROFILE_NAME",
+  upgrade_seconds: "AVIOOS_UPGRADE_SECONDS",
+  replica_id: "AVIOOS_REPLICA_ID",
+  cache: "AVIOOS_CACHE",
 };
 
 /**
@@ -209,6 +231,11 @@ export function readSettings(env: Environment = process.env, options: { platform
   delete env.AVIOOS_KEY;
   const hadOldKey = env.ATOM_KEY !== undefined;
   delete env.ATOM_KEY;
+  // CL1, A37: capture and strip PostgreSQL store URLs from `env` immediately so child processes never inherit credentials.
+  const rawEnvStore = env.AVIOOS_STORE;
+  if (typeof rawEnvStore === "string" && isPostgresUrl(rawEnvStore.trim())) {
+    delete env.AVIOOS_STORE;
+  }
 
   // DI2: refuse any old ATOM_ start setting by name alone, never its value.
   const oldFound: string[] = [];
@@ -222,7 +249,7 @@ export function readSettings(env: Environment = process.env, options: { platform
 
   const file = env.AVIOOS_SETTINGS ? readFile(env.AVIOOS_SETTINGS) : {};
   const said = (name: InFile): unknown => {
-    const fromEnvironment = env[IN_ENVIRONMENT[name]];
+    const fromEnvironment = name === "store" ? rawEnvStore : env[IN_ENVIRONMENT[name]];
     return fromEnvironment !== undefined && fromEnvironment !== "" ? fromEnvironment : file[name];
   };
 
@@ -231,7 +258,27 @@ export function readSettings(env: Environment = process.env, options: { platform
     throw invalid("AVIOOS_KEY", "is not allowed when key_in_environment (AVIOOS_KEY_IN_ENVIRONMENT) is no");
   }
 
-  const store = readStore(said("store"));
+  // A47, CL16: raw credentials are never accepted in AVIOOS_SETTINGS JSON (even if overridden by env/store_file).
+  if (typeof file.store === "string" && isPostgresUrl(file.store.trim()) && hasPostgresCredentials(file.store.trim())) {
+    throw invalid("store", "with embedded credentials is not allowed in AVIOOS_SETTINGS; use store_file (AVIOOS_STORE_FILE)");
+  }
+
+  // CL1, CL16: `AVIOOS_STORE_FILE` (`store_file`) overrides container-default `AVIOOS_STORE` paths.
+  const storeFileSaid = said("store_file");
+  let store: string;
+  if (storeFileSaid !== undefined) {
+    const storeFilePath = readPath(storeFileSaid, "store_file");
+    const content = readSecretFile(storeFilePath, "store_file").trim();
+    if (content === "") throw invalid("store_file", "is empty");
+    store = readStore(content, "store_file");
+  } else {
+    const envStorePresent = rawEnvStore !== undefined && rawEnvStore !== "";
+    if (envStorePresent && isPostgresUrl(rawEnvStore.trim()) && hasPostgresCredentials(rawEnvStore.trim()) && !keyInEnvironment) {
+      throw invalid("store", "with embedded credentials is not allowed when key_in_environment (AVIOOS_KEY_IN_ENVIRONMENT) is no; use store_file (AVIOOS_STORE_FILE)");
+    }
+    store = readStore(said("store"), "store");
+  }
+  const pgStore = isPostgresUrl(store);
   const port = readPort(said("port"));
   const listenSaid = said("listen");
   const listen = listenSaid === undefined ? [...LOOPBACK] : list(listenSaid, "listen").map(address => readAddress(address, "listen"));
@@ -264,22 +311,36 @@ export function readSettings(env: Environment = process.env, options: { platform
   if (gatewayUnpackedLimit < 4 * filesUnpackedLimit) throw invalid("gateway_unpacked_limit", "is less than four times what one archive may unpack to (files_unpacked_limit)");
 
   const keyReplaced = readReplaced(env.AVIOOS_KEY_REPLACED);
+  // CL5: explicit one-shot PostgreSQL pre-upgrade copy acknowledgement, env-only.
+  const upgradeCopy = readUpgradeCopy(env.AVIOOS_UPGRADE_COPY);
+  const upgradeSeconds = whole(said("upgrade_seconds"), "upgrade_seconds", UPGRADE_SECONDS, 1, UPGRADE_SECONDS_AT_MOST);
+  const replicaIdSaid = said("replica_id");
+  const replicaId = replicaIdSaid === undefined ? null : readReplicaId(replicaIdSaid);
+  const cacheSaid = said("cache");
+  const cache = cacheSaid === undefined ? null : readCacheDir(cacheSaid);
   // A55: said for one start, in the environment only, as a replaced key is (A47).
   const recover = env.AVIOOS_RECOVER === undefined || env.AVIOOS_RECOVER.trim() === "" ? null : env.AVIOOS_RECOVER.trim();
   const keyFileSaid = said("key_file");
   const platform = options.platform ?? process.platform;
+  const hasInlineKey = key !== undefined && key !== "";
   let keyFile: string | null;
   let keychain: string | null = null;
   if (keyFileSaid !== undefined) {
     const parsedKey = readKeyLocation(keyFileSaid, platform);
     keyFile = parsedKey.keyFile;
     keychain = parsedKey.keychain;
+  } else if (pgStore) {
+    // CL16: PostgreSQL stores never compute defaultKeyFile(store); require explicit key_file or AVIOOS_KEY.
+    if (!hasInlineKey) {
+      throw invalid("key_file", "or AVIOOS_KEY is required when store (AVIOOS_STORE) is PostgreSQL");
+    }
+    keyFile = null;
   } else {
     keyFile = store === ":memory:" ? null : defaultKeyFile(store, env);
   }
-  // G21: beside the store, by its name; a store in memory keeps its archives in memory unless a folder is said.
+  // G21, CL1: beside the store, by its name; in-memory and PostgreSQL stores without `files` keep archives in memory until configured.
   const filesSaid = said("files");
-  const files = filesSaid !== undefined ? readPath(filesSaid, "files") : store === ":memory:" ? null : `${store}.files`;
+  const files = filesSaid !== undefined ? readPath(filesSaid, "files") : store === ":memory:" || pgStore ? null : `${store}.files`;
   const socketSaid = said("socket");
   const socket = socketSaid === undefined ? null : readSocket(socketSaid, platform);
   const logsSaid = said("logs");
@@ -297,7 +358,7 @@ export function readSettings(env: Environment = process.env, options: { platform
     tls,
     keyFile,
     keychain,
-    key: key === undefined || key === "" ? null : key,
+    key: hasInlineKey ? key : null,
     keyReplaced,
     recover,
     plainHttp,
@@ -319,6 +380,10 @@ export function readSettings(env: Environment = process.env, options: { platform
     updates,
     keyInEnvironment,
     profileName,
+    upgradeCopy,
+    upgradeSeconds,
+    replicaId,
+    cache,
   };
 }
 
@@ -386,10 +451,99 @@ function readFile(path: string): Partial<Record<InFile, unknown>> {
   return parsed as Partial<Record<InFile, unknown>>;
 }
 
-function readStore(value: unknown): string {
-  if (value === undefined) throw invalid("store", "is needed: the store file, or :memory:");
+function readStore(value: unknown, sourceName: "store" | "store_file" = "store"): string {
+  if (value === undefined) throw invalid(sourceName, "is needed: the store file, a PostgreSQL URL, or :memory:");
   if (value === ":memory:") return value;
-  return readPath(value, "store");
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (isPostgresUrl(trimmed)) {
+      // CL1: validate URL structure without ever echoing credentials or raw URL.
+      try {
+        parsePostgresUrl(trimmed);
+      } catch (error) {
+        if (error instanceof AtomError && error.code === "settings.invalid") throw error;
+        throw invalid(sourceName, "is not a valid PostgreSQL URL");
+      }
+      return trimmed;
+    }
+    if (trimmed.includes("://")) {
+      throw invalid(sourceName, "is not a supported store URL");
+    }
+  }
+  return readPath(value, sourceName);
+}
+
+/**
+ * CL16, A37: reads a mounted secret file (`store_file`, etc.) via `openSync` -> `fstatSync(fd)` -> bounded read (<= 64 KiB),
+ * following volume symlinks (e.g. `..data/`). Must be a regular file owned either by `geteuid()` with `(mode & 0o077) === 0`,
+ * or (when non-root) by UID `0` with `(mode & 0o037) === 0 && (mode & 0o040) !== 0` and GID matching `getegid()` or `getgroups()`.
+ */
+export function readSecretFile(path: string, name: string): string {
+  let fd: number | null = null;
+  try {
+    fd = openSync(path, "r");
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw invalid(name, `${path} is not a file`);
+    if (st.size > SECRET_FILE_MAX_BYTES) throw invalid(name, `${path} exceeds ${SECRET_FILE_MAX_BYTES} bytes`);
+    const euid = process.geteuid ? process.geteuid() : process.getuid ? process.getuid() : null;
+    if (euid !== null) {
+      if (st.uid === euid) {
+        if ((st.mode & 0o077) !== 0) throw invalid(name, `${path} can be read or written by others than its owner`);
+      } else if (euid !== 0 && st.uid === 0) {
+        const egid = process.getegid ? process.getegid() : null;
+        const groups = process.getgroups ? process.getgroups() : [];
+        const gidOk = (egid !== null && st.gid === egid) || groups.includes(st.gid);
+        if (!gidOk || (st.mode & 0o037) !== 0 || (st.mode & 0o040) === 0) {
+          throw invalid(name, `${path} has unsafe permissions or group ownership`);
+        }
+      } else {
+        throw invalid(name, `${path} belongs to another user`);
+      }
+    }
+    const buf = Buffer.allocUnsafe(SECRET_FILE_MAX_BYTES + 1);
+    let total = 0;
+    for (;;) {
+      const n = readSync(fd, buf, total, buf.length - total, null);
+      if (n === 0) break;
+      total += n;
+      if (total > SECRET_FILE_MAX_BYTES) throw invalid(name, `${path} exceeds ${SECRET_FILE_MAX_BYTES} bytes`);
+    }
+    return buf.subarray(0, total).toString("utf8");
+  } catch (error) {
+    if (error instanceof AtomError) throw error;
+    throw invalid(name, `${path} cannot be read`, error);
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
+function readUpgradeCopy(value: string | undefined): number | null {
+  if (value === undefined || value === "") return null;
+  if (!/^[1-9]\d{0,5}$/.test(value)) {
+    throw invalid("AVIOOS_UPGRADE_COPY", "must be the store's current format number (a positive whole number)");
+  }
+  return Number(value);
+}
+
+function readReplicaId(value: unknown): string {
+  if (typeof value !== "string" || !isValidReplicaId(value)) {
+    throw invalid("replica_id", "must be 1 to 64 safe ASCII characters (A-Z, a-z, 0-9, ., _, :, -)");
+  }
+  return value;
+}
+
+function readCacheDir(value: unknown): string {
+  const path = readPath(value, "cache");
+  try {
+    const st = lstatSync(path);
+    if (st.isSymbolicLink() || !st.isDirectory()) throw invalid("cache", `${path} is not a folder`);
+    if (process.getuid && st.uid !== process.getuid()) throw invalid("cache", `${path} belongs to another user`);
+    if ((st.mode & 0o077) !== 0) throw invalid("cache", `${path} is accessible to others than its owner`);
+  } catch (error) {
+    if (error instanceof AtomError) throw error;
+    if ((error as { code?: unknown }).code !== "ENOENT") throw invalid("cache", `${path} cannot be inspected`, error);
+  }
+  return path;
 }
 
 function readPath(value: unknown, name: string): string {

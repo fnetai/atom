@@ -278,6 +278,15 @@ export interface StoreOptions {
    * says another builds it anew. Not said: the list the store has, or none for a new store.
    */
   unindexed?: readonly string[];
+  /**
+   * CL5 (ST6): explicit operator acknowledgement (`AVIOOS_UPGRADE_COPY=<from-format>`) allowing
+   * a forward format upgrade on a non-empty PostgreSQL store from that exact format number.
+   */
+  upgradeCopy?: number | null;
+  /** CL5: seconds to wait for PostgreSQL's `UPGRADE_LOCK_KEY` during startup (1..3600, default 300). */
+  upgradeSeconds?: number;
+  /** CL1, CL5: PostgreSQL connection pool max size (>= 2; default 10). */
+  poolMax?: number;
 }
 
 export interface Opened {

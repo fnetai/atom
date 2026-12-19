@@ -228,6 +228,8 @@ export function openWatch(options: WatchOptions): WatchHub {
   let tickQueued = false;
   let reaping: Promise<void> | null = null;
   let reapQueued = false;
+  /** CL10: last observed `MAX(updated_at)` on PostgreSQL `process_state` (seeded/checked only while an active-admin `activity: true` watcher is open). */
+  let lastProcessStateUpdatedAt: number | null | undefined = undefined;
   /** Cached folder ids for zero-query in-memory revocation detection in `onCommit`. */
   let authFolderIds: { sessions: Id | null; tokens: Id | null; users: Id | null } | null = null;
 
@@ -331,7 +333,10 @@ export function openWatch(options: WatchOptions): WatchHub {
       }
     }
     if (askTracker.active && !hasAsksWatchers()) askTracker.clear();
-    if (activityTracker.active && !hasActivityWatchers()) activityTracker.clear();
+    if (activityTracker.active && !hasActivityWatchers()) {
+      activityTracker.clear();
+      lastProcessStateUpdatedAt = undefined;
+    }
   }
 
   function ensureLookTimer(): void {
@@ -577,6 +582,7 @@ export function openWatch(options: WatchOptions): WatchHub {
     const dead: ConnData[] = [];
     const stalled: ConnData[] = [];
     const toNotify: Array<{ conn: ConnData; dirty: Dirty; last: number }> = [];
+    const clusterActivityNudge: ConnData[] = [];
     const t = now();
     pruneRateMaps(t);
 
@@ -595,6 +601,27 @@ export function openWatch(options: WatchOptions): WatchHub {
         }
         const liveWatchers = [...activeWatchers].filter(c => !dead.includes(c));
         if (liveWatchers.length === 0) return;
+
+        // CL10 (AC6, DI14): on PostgreSQL, check `MAX(updated_at)` on `process_state` ONLY while
+        // at least one active-administrator `activity: true` watcher is open (zero idle reads).
+        if (kernel.processState !== null) {
+          const activityWatchers = liveWatchers.filter(w => w.activity && !w.pending.reset);
+          if (activityWatchers.length > 0) {
+            const adminActivityWatchers: ConnData[] = [];
+            for (const w of activityWatchers) {
+              if (await isActiveAdministrator(tx, w.user)) adminActivityWatchers.push(w);
+            }
+            if (adminActivityWatchers.length > 0) {
+              const latest = await kernel.processState.maxUpdatedAt(t);
+              if (lastProcessStateUpdatedAt === undefined) {
+                lastProcessStateUpdatedAt = latest;
+              } else if (latest !== lastProcessStateUpdatedAt) {
+                lastProcessStateUpdatedAt = latest;
+                for (const w of adminActivityWatchers) clusterActivityNudge.push(w);
+              }
+            }
+          }
+        }
 
         readCount++;
         const pos = position;
@@ -657,6 +684,13 @@ export function openWatch(options: WatchOptions): WatchHub {
     for (const conn of dead) closeConn(conn, CLOSE_SESSION_ENDED, "session ended");
     for (const { conn, dirty, last } of toNotify) {
       if (!conn.closed) queueDirty(conn, dirty, last);
+    }
+    for (const conn of clusterActivityNudge) {
+      if (conn.closed || !conn.activity || conn.pending.reset) continue;
+      conn.activityPending = true;
+      conn.activityFromPool = true;
+      conn.activityCursorNumber = Math.max(conn.activityCursorNumber, conn.pendingCursorNumber);
+      scheduleActivityFlush(conn);
     }
   }
 
@@ -831,9 +865,18 @@ export function openWatch(options: WatchOptions): WatchHub {
         // AS10, LV9: seed ask routing snapshot 0 -> 1 at `last`, clear 1 -> 0.
         if (conn.asks && !askTracker.active) await askTracker.seed(tx, last);
         else if (!conn.asks && askTracker.active && !hasAsksWatchers()) askTracker.clear();
-        // AC6, LV9: enable activity tracker 0 -> 1 at `last` (zero store reads), clear 1 -> 0.
-        if (conn.activity && !activityTracker.active) activityTracker.seed(last);
-        else if (!conn.activity && activityTracker.active && !hasActivityWatchers()) activityTracker.clear();
+        // AC6, LV9, CL10: enable activity tracker 0 -> 1 at `last`, clear 1 -> 0; seed PostgreSQL `process_state` watermark for admins.
+        if (conn.activity && !activityTracker.active) {
+          activityTracker.seed(last);
+          if (kernel.processState !== null && (await isActiveAdministrator(tx, conn.user))) {
+            lastProcessStateUpdatedAt = await kernel.processState.maxUpdatedAt(t);
+          }
+        } else if (conn.activity && kernel.processState !== null && lastProcessStateUpdatedAt === undefined && (await isActiveAdministrator(tx, conn.user))) {
+          lastProcessStateUpdatedAt = await kernel.processState.maxUpdatedAt(t);
+        } else if (!conn.activity && activityTracker.active && !hasActivityWatchers()) {
+          activityTracker.clear();
+          lastProcessStateUpdatedAt = undefined;
+        }
 
         const cursor = sealCursor(key, conn.user, last);
 

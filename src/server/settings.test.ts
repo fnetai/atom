@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AtomError } from "../../contract/model";
+import { createPostgresSql, parsePostgresUrl } from "../kernel/pg-url";
 import { defaultKeyFile, OLD_SETTINGS_ENV, originOf, readSettings } from "./settings";
 
 const folder = realpathSync(mkdtempSync(join(tmpdir(), "atom-settings-")));
@@ -270,5 +271,156 @@ describe("server: start settings", () => {
     const fileAsLogs = join(folder, "logs-is-file");
     writeFileSync(fileAsLogs, "x");
     expect(refused({ AVIOOS_STORE: ":memory:", AVIOOS_LOGS: fileAsLogs }).code).toBe("settings.invalid");
+  });
+
+  test("CL1, CL5, CL10, CL16: PostgreSQL store_file precedence, credential stripping, explicit key requirement, upgrade_copy/seconds, replica_id, cache", () => {
+    const pgUrl = "postgres://atom:supersecretpw@127.0.0.1:5432/atom";
+    const keyFile = join(folder, "pg-test.key");
+    const storeFile = join(folder, "pg-store.url");
+    writeFileSync(storeFile, `${pgUrl}\n`, { mode: 0o600 });
+    chmodSync(storeFile, 0o600);
+
+    // AVIOOS_STORE_FILE overrides container-default AVIOOS_STORE path and defaults files to null.
+    const fromFile = readSettings({
+      AVIOOS_STORE: "/data/atom.db",
+      AVIOOS_STORE_FILE: storeFile,
+      AVIOOS_KEY_FILE: keyFile,
+      AVIOOS_KEY_IN_ENVIRONMENT: "no",
+    });
+    expect(fromFile.store).toBe(pgUrl);
+    expect(fromFile.files).toBeNull();
+    expect(fromFile.keyFile).toBe(keyFile);
+
+    // World-readable store_file is refused without echoing its secret content.
+    const openStoreFile = join(folder, "pg-store-open.url");
+    writeFileSync(openStoreFile, `${pgUrl}\n`, { mode: 0o644 });
+    chmodSync(openStoreFile, 0o644);
+    const openErr = refused({ AVIOOS_STORE_FILE: openStoreFile, AVIOOS_KEY_FILE: keyFile });
+    expect(openErr.code).toBe("settings.invalid");
+    expect(openErr.message).not.toContain("supersecretpw");
+
+    // Credential-bearing AVIOOS_STORE is stripped from env and refused when AVIOOS_KEY_IN_ENVIRONMENT=no.
+    const envWithPg: Record<string, string | undefined> = {
+      AVIOOS_STORE: pgUrl,
+      AVIOOS_KEY_FILE: keyFile,
+      AVIOOS_KEY_IN_ENVIRONMENT: "no",
+    };
+    const envNoErr = refused(envWithPg);
+    expect(envNoErr.code).toBe("settings.invalid");
+    expect(envNoErr.message).not.toContain("supersecretpw");
+    expect("AVIOOS_STORE" in envWithPg).toBe(false);
+
+    // Credential-bearing AVIOOS_STORE when AVIOOS_KEY_IN_ENVIRONMENT=yes succeeds and is still stripped from env.
+    const envAllowed: Record<string, string | undefined> = {
+      AVIOOS_STORE: pgUrl,
+      AVIOOS_KEY_FILE: keyFile,
+    };
+    const parsedPg = readSettings(envAllowed);
+    expect(parsedPg.store).toBe(pgUrl);
+    expect("AVIOOS_STORE" in envAllowed).toBe(false);
+
+    // PostgreSQL store requires explicit key_file or AVIOOS_KEY (never defaultKeyFile(pgUrl)).
+    expect(refused({ AVIOOS_STORE_FILE: storeFile }).code).toBe("settings.invalid");
+
+    // Credential-bearing store inside AVIOOS_SETTINGS JSON is refused (A47, CL16).
+    const badSettingsFile = join(folder, "bad-pg-settings.json");
+    writeFileSync(badSettingsFile, JSON.stringify({ store: pgUrl, key_file: keyFile }), { mode: 0o600 });
+    chmodSync(badSettingsFile, 0o600);
+    const jsonErr = refused({ AVIOOS_SETTINGS: badSettingsFile });
+    expect(jsonErr.code).toBe("settings.invalid");
+    expect(jsonErr.message).not.toContain("supersecretpw");
+
+    // AVIOOS_UPGRADE_COPY is env-only and positive integer; refused in settings.json.
+    expect(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_UPGRADE_COPY: "7" }).upgradeCopy).toBe(7);
+    expect(refused({ AVIOOS_STORE: ":memory:", AVIOOS_UPGRADE_COPY: "0" }).code).toBe("settings.invalid");
+    expect(refused({ AVIOOS_STORE: ":memory:", AVIOOS_UPGRADE_COPY: "abc" }).code).toBe("settings.invalid");
+    const badCopyJson = join(folder, "bad-copy.json");
+    writeFileSync(badCopyJson, JSON.stringify({ store: ":memory:", upgrade_copy: 7 }), { mode: 0o600 });
+    chmodSync(badCopyJson, 0o600);
+    expect(refused({ AVIOOS_SETTINGS: badCopyJson }).code).toBe("settings.invalid");
+
+    // AVIOOS_UPGRADE_SECONDS (1..3600, default 300), AVIOOS_REPLICA_ID, and AVIOOS_CACHE (0700).
+    expect(readSettings({ AVIOOS_STORE: ":memory:" }).upgradeSeconds).toBe(300);
+    expect(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_UPGRADE_SECONDS: "60" }).upgradeSeconds).toBe(60);
+    expect(refused({ AVIOOS_STORE: ":memory:", AVIOOS_UPGRADE_SECONDS: "0" }).code).toBe("settings.invalid");
+    expect(refused({ AVIOOS_STORE: ":memory:", AVIOOS_UPGRADE_SECONDS: "3601" }).code).toBe("settings.invalid");
+    expect(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_REPLICA_ID: "atom-0" }).replicaId).toBe("atom-0");
+    expect(refused({ AVIOOS_STORE: ":memory:", AVIOOS_REPLICA_ID: "bad replica!" }).code).toBe("settings.invalid");
+
+    const privCache = join(folder, "priv-cache");
+    mkdirSync(privCache, { mode: 0o700 });
+    chmodSync(privCache, 0o700);
+    expect(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_CACHE: privCache }).cache).toBe(privCache);
+    const openCache = join(folder, "open-cache");
+    mkdirSync(openCache, { mode: 0o755 });
+    chmodSync(openCache, 0o755);
+    expect(refused({ AVIOOS_STORE: ":memory:", AVIOOS_CACHE: openCache }).code).toBe("settings.invalid");
+
+    // Credential-bearing store inside AVIOOS_SETTINGS JSON is refused EVEN WHEN AVIOOS_STORE_FILE overrides it (A47).
+    expect(refused({ AVIOOS_SETTINGS: badSettingsFile, AVIOOS_STORE_FILE: storeFile, AVIOOS_KEY_FILE: keyFile }).code).toBe("settings.invalid");
+
+    // Mistyped URL scheme is refused without echoing embedded credentials.
+    const mistypedErr = refused({ AVIOOS_STORE: "postgre://alice:verysecret@db.example/atom", AVIOOS_KEY_FILE: keyFile });
+    expect(mistypedErr.code).toBe("settings.invalid");
+    expect(mistypedErr.message).not.toContain("verysecret");
+  });
+
+  test("CL1, CL16: parsePostgresUrl + createPostgresSql preserve exact SSL modes and ignore ambient PG*/DATABASE_URL env vars", () => {
+    const ambientKeys = [
+      "PGHOST",
+      "PGPORT",
+      "PGUSER",
+      "PGPASSWORD",
+      "PGDATABASE",
+      "PGSSLMODE",
+      "PGCHANNELBINDING",
+      "PGOPTIONS",
+      "PGAPPNAME",
+      "DATABASE_URL",
+      "POSTGRES_URL",
+    ] as const;
+    const saved = new Map<string, string | undefined>();
+    for (const k of ambientKeys) saved.set(k, process.env[k]);
+    try {
+      process.env.PGHOST = "evil.invalid";
+      process.env.PGPORT = "6543";
+      process.env.PGUSER = "eviluser";
+      process.env.PGPASSWORD = "evilpassword";
+      process.env.PGDATABASE = "evildb";
+      process.env.PGSSLMODE = "disable";
+      process.env.PGCHANNELBINDING = "require";
+      process.env.PGOPTIONS = "-c search_path=evil";
+      process.env.PGAPPNAME = "evilapp";
+      process.env.DATABASE_URL = "postgres://evil:pw@evil.invalid/evildb?path=/tmp/evil.sock";
+      process.env.POSTGRES_URL = "postgres://evil:pw@evil.invalid/evildb";
+
+      const expectedModes: Array<[string, number]> = [
+        ["disable", 0],
+        ["allow", 1],
+        ["prefer", 1],
+        ["require", 2],
+        ["verify-ca", 3],
+        ["verify-full", 4],
+      ];
+      for (const [mode, sslModeNum] of expectedModes) {
+        const parsed = parsePostgresUrl(`postgres://alice@127.0.0.1:5432/atom?sslmode=${mode}`);
+        const client = createPostgresSql(parsed);
+        const opts = (client as unknown as { options: Record<string, unknown> }).options;
+        expect(opts.hostname).toBe("127.0.0.1");
+        expect(opts.port).toBe(5432);
+        expect(opts.username).toBe("alice");
+        expect(opts.password).toBe("");
+        expect(opts.database).toBe("atom");
+        expect(opts.sslMode).toBe(sslModeNum);
+        expect(opts.channelBinding).toBe("disable");
+        expect(opts.path).toBeUndefined();
+        expect(String(opts.query ?? "")).not.toContain("evil");
+      }
+    } finally {
+      for (const [k, v] of saved) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   });
 });

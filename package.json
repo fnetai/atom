@@ -10,6 +10,7 @@
     "try": "bun try/local.ts",
     "test": "bun test",
     "test:fast": "bun scripts/ci/tier.ts --run",
+    "test:cluster": "bun scripts/test-cluster.ts",
     "typecheck": "bun check && bun check -p src/shell",
     "oracle:up": "sh oracle/up.sh",
     "oracle:down": "sh oracle/down.sh"

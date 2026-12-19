@@ -14,7 +14,8 @@ import type { Flows } from "../flows/pool";
 import type { Gateway } from "../gateway/written";
 import type { Runs } from "../runs/open";
 import { SearchRate } from "../search/find";
-import { same } from "../secrets";
+import { digestOf, same } from "../secrets";
+import { openEphemeralStore, type EphemeralStore } from "../ephemeral";
 import { STATUS, type Log, type McpEndpoint } from "../serve";
 import { tokenStandsById } from "../store/tokens";
 import {
@@ -97,6 +98,11 @@ export interface McpOptions {
   runs?: Runs;
   flowSeconds?: number;
   now?: () => number;
+  /** CL9: installation key (or pre-built EphemeralStore) for sealed PostgreSQL MCP session state. */
+  key?: Uint8Array;
+  ephemeral?: EphemeralStore | null;
+  /** CL5, CL14: notified when `/mcp` observes `store.too_new` so `/health/ready` flips to 503 immediately. */
+  onTooNew?: () => void;
   /** Test overrides (deterministic clocks and bounds). */
   rateLimit?: number;
   rateWindowMs?: number;
@@ -135,6 +141,14 @@ interface SseState {
   stalledSince: number | null;
 }
 
+interface StoredMcpSession {
+  user: Id;
+  tokenId: Id;
+  tokenDigest: string;
+  subscribedIds: Id[];
+  lastSeen: number;
+}
+
 interface McpSession {
   readonly id: string;
   readonly user: Id;
@@ -143,6 +157,7 @@ interface McpSession {
   readonly asker: Asker & { how: "token"; scope: Scope };
   readonly watcher: WatcherTarget;
   lastSeen: number;
+  lastEphemeralTouch: number;
   sse: SseState | null;
   pendingUris: Set<Id>;
   flushTimer: ReturnType<typeof setTimeout> | null;
@@ -276,6 +291,12 @@ function parseResourceUri(uri: unknown): Id {
 export function openMcp(options: McpOptions): McpHub {
   const { kernel, log } = options;
   const now = options.now ?? (() => Date.now());
+  const ephemeral: EphemeralStore | null =
+    options.ephemeral !== undefined
+      ? options.ephemeral
+      : kernel.ephemeral !== null && options.key !== undefined
+        ? openEphemeralStore(kernel.ephemeral, options.key, now)
+        : null;
   const searchRate = options.searchRate ?? new SearchRate(now);
   const gateway: Gateway = options.gateway ?? { names: { lets: () => false } };
   const toolCtx: McpToolContext = {
@@ -397,13 +418,16 @@ export function openMcp(options: McpOptions): McpHub {
     syncTimers();
   }
 
-  function destroySession(session: McpSession): void {
+  function destroySession(session: McpSession, deleteRemote = false): void {
     if (session.closed) return;
     session.closed = true;
     closeSse(session);
     session.watcher.atoms.clear();
     session.watcher.paths.clear();
     sessions.delete(session.id);
+    if (deleteRemote && ephemeral !== null) {
+      void ephemeral.delete("mcp_session", digestOf(session.id)).catch(() => {});
+    }
     syncTimers();
   }
 
@@ -470,7 +494,7 @@ export function openMcp(options: McpOptions): McpHub {
       }
       if (stopped || session.closed || session.sse === null) return;
       if (!live) {
-        destroySession(session);
+        destroySession(session, true);
         return;
       }
       if (session.pendingUris.size === 0) return;
@@ -513,6 +537,7 @@ export function openMcp(options: McpOptions): McpHub {
 
   function handleStoreError(error: unknown): void {
     if (error instanceof AtomError && error.code === "store.too_new") {
+      options.onTooNew?.();
       stopped = true;
       log.error("mcp follower stopped: the store is of a newer Atom");
       for (const s of [...sessions.values()]) destroySession(s);
@@ -551,7 +576,7 @@ export function openMcp(options: McpOptions): McpHub {
       return;
     }
     if (stopped) return;
-    for (const s of dead) destroySession(s);
+    for (const s of dead) destroySession(s, true);
   }
 
   function reap(checkTokens = true): Promise<void> {
@@ -593,6 +618,67 @@ export function openMcp(options: McpOptions): McpHub {
     if (sseSessions.size === 0) return;
 
     const dead: McpSession[] = [];
+    const syncedNeedsRefresh = new Set<McpSession>();
+
+    // CL9: on PostgreSQL, sync open SSE sessions with the shared `ephemeral` table so cross-replica
+    // `DELETE /mcp` closes streams promptly, cross-replica `resources/subscribe` updates propagate,
+    // and active SSE streams keep their sliding TTL alive.
+    if (ephemeral !== null) {
+      const touchInterval = Math.min(60_000, Math.max(1_000, Math.floor(idleSessionMs / 2)));
+      for (const s of [...sseSessions]) {
+        try {
+          const opened = await ephemeral.get<StoredMcpSession>("mcp_session", digestOf(s.id), t);
+          if (opened === null) {
+            dead.push(s);
+            continue;
+          }
+          const remoteSet = new Set(opened.data.subscribedIds);
+          let changed = remoteSet.size !== s.watcher.atoms.size;
+          if (!changed) {
+            for (const id of remoteSet) {
+              if (!s.watcher.atoms.has(id)) {
+                changed = true;
+                break;
+              }
+            }
+          }
+          if (changed) {
+            s.watcher.atoms.clear();
+            for (const id of remoteSet) s.watcher.atoms.add(id);
+            for (const id of [...s.watcher.paths.keys()]) {
+              if (!remoteSet.has(id)) s.watcher.paths.delete(id);
+            }
+            syncedNeedsRefresh.add(s);
+          }
+          if (t - s.lastEphemeralTouch >= touchInterval) {
+            s.lastEphemeralTouch = t;
+            s.lastSeen = t;
+            // CL9: atomic row-locked touch so concurrent cross-replica `subscribedIds` mutations are never overwritten.
+            const kept = await ephemeral.mutate<StoredMcpSession, boolean>("mcp_session", digestOf(s.id), t, current => {
+              if (current === null) return { action: "keep", result: false };
+              return {
+                action: "set",
+                data: { ...current.data, lastSeen: t },
+                expiresAt: t + idleSessionMs,
+                result: true,
+              };
+            });
+            if (!kept) {
+              dead.push(s);
+              continue;
+            }
+          }
+        } catch (error) {
+          handleStoreError(error);
+          return;
+        }
+      }
+      if (stopped) return;
+      for (const s of dead) destroySession(s, false);
+      dead.length = 0;
+      if (sseSessions.size === 0) return;
+    }
+
     const notices = new Map<McpSession, Set<Id>>();
     const addNotice = (s: McpSession, id: Id) => {
       let set = notices.get(s);
@@ -613,6 +699,16 @@ export function openMcp(options: McpOptions): McpHub {
         const liveSubscribed = [...sseSessions].filter(s => !dead.includes(s) && s.watcher.atoms.size > 0);
         // DI14: zero `kernel.changes` reads when no open SSE stream holds any subscription.
         if (liveSubscribed.length === 0) return;
+
+        if (syncedNeedsRefresh.size > 0) {
+          const folders = await foldersOf(tx);
+          const hidden = await signInHiddenSet(tx);
+          for (const s of liveSubscribed) {
+            if (!syncedNeedsRefresh.has(s)) continue;
+            s.watcher.hidden = hidden;
+            await recordWatched(tx, s.watcher, folders);
+          }
+        }
 
         readCount++;
         const pos = position;
@@ -691,7 +787,7 @@ export function openMcp(options: McpOptions): McpHub {
     }
 
     if (stopped) return;
-    for (const s of dead) destroySession(s);
+    for (const s of dead) destroySession(s, true);
     for (const [s, ids] of notices) {
       if (!s.closed && s.sse !== null) queueNotifications(s, ids);
     }
@@ -740,10 +836,86 @@ export function openMcp(options: McpOptions): McpHub {
     }
   });
 
-  function lookupSession(sessionId: string, auth: McpAuth): McpSession | null {
+  function hydrateLocalSession(id: string, auth: McpAuth, subscribedIds: readonly Id[], t: number): McpSession {
+    const watcher: WatcherTarget = {
+      user: auth.asker.user,
+      scope: auth.asker.scope,
+      atoms: new Set(subscribedIds),
+      subtrees: new Set(),
+      roots: false,
+      apps: false,
+      asks: false,
+      activity: false,
+      paths: new Map(),
+      gatewayEntries: new Map(),
+      since: 0,
+      getOnly: true,
+      selfOnly: true,
+    };
+    const session: McpSession = {
+      id,
+      user: auth.asker.user,
+      tokenId: auth.tokenId,
+      tokenDigest: auth.tokenDigest,
+      asker: auth.asker,
+      watcher,
+      lastSeen: t,
+      lastEphemeralTouch: t,
+      sse: null,
+      pendingUris: new Set(),
+      flushTimer: null,
+      flushing: false,
+      closed: false,
+    };
+    if (sessions.size >= maxSessionsTotal) {
+      const evictable = [...sessions.values()].filter(s => s.sse === null).sort((a, b) => a.lastSeen - b.lastSeen);
+      if (evictable.length > 0) destroySession(evictable[0]!, false);
+    }
+    sessions.set(id, session);
+    return session;
+  }
+
+  async function lookupSession(sessionId: string, auth: McpAuth): Promise<McpSession | null> {
+    const t = now();
+    if (ephemeral !== null) {
+      const keyDigest = digestOf(sessionId);
+      // CL9, MC2, MC4: atomically verify token binding and slide `expires_at` under `SELECT ... FOR UPDATE`
+      // so concurrent cross-replica `resources/subscribe` updates are never clobbered.
+      const res = await ephemeral.mutate<StoredMcpSession, { status: "missing" | "mismatch" | "ok"; data?: StoredMcpSession }>(
+        "mcp_session",
+        keyDigest,
+        t,
+        current => {
+          if (current === null) return { action: "keep", result: { status: "missing" } };
+          const rec = current.data;
+          if (!same(rec.tokenDigest, auth.tokenDigest) || rec.user !== auth.asker.user || rec.tokenId !== auth.tokenId) {
+            return { action: "keep", result: { status: "mismatch" } };
+          }
+          const updated: StoredMcpSession = { ...rec, lastSeen: t };
+          return { action: "set", data: updated, expiresAt: t + idleSessionMs, result: { status: "ok", data: updated } };
+        },
+      );
+      if (res.status === "missing") {
+        const local = sessions.get(sessionId);
+        if (local !== undefined) destroySession(local, false);
+        return null;
+      }
+      if (res.status === "mismatch" || res.data === undefined) return null;
+      const rec = res.data;
+      let session = sessions.get(sessionId);
+      if (session === undefined || session.closed) {
+        session = hydrateLocalSession(sessionId, auth, rec.subscribedIds, t);
+      } else {
+        session.lastSeen = t;
+        session.watcher.atoms.clear();
+        for (const id of rec.subscribedIds) session.watcher.atoms.add(id);
+      }
+      session.lastEphemeralTouch = t;
+      return session;
+    }
+
     const session = sessions.get(sessionId);
     if (session === undefined || session.closed) return null;
-    const t = now();
     if (session.sse === null && t - session.lastSeen >= idleSessionMs) {
       destroySession(session);
       return null;
@@ -760,54 +932,42 @@ export function openMcp(options: McpOptions): McpHub {
     const userSessions = () => [...sessions.values()].filter(s => s.user === auth.asker.user);
     let mine = userSessions();
 
+    let clusterTotal = ephemeral !== null ? await ephemeral.countActive("mcp_session", t) : sessions.size;
+
     // MC10: before refusing with 429, LRU-evict this user's own oldest idle session with no open SSE stream
     // (never touching other users' sessions).
-    if (mine.length >= maxSessionsPerUser || sessions.size >= maxSessionsTotal) {
+    if (mine.length >= maxSessionsPerUser || sessions.size >= maxSessionsTotal || clusterTotal >= maxSessionsTotal) {
       const evictable = mine.filter(s => s.sse === null).sort((a, b) => a.lastSeen - b.lastSeen);
-      while ((mine.length >= maxSessionsPerUser || sessions.size >= maxSessionsTotal) && evictable.length > 0) {
+      while ((mine.length >= maxSessionsPerUser || sessions.size >= maxSessionsTotal || clusterTotal >= maxSessionsTotal) && evictable.length > 0) {
         const oldest = evictable.shift()!;
-        destroySession(oldest);
+        destroySession(oldest, false);
+        if (ephemeral !== null) {
+          await ephemeral.delete("mcp_session", digestOf(oldest.id));
+          clusterTotal = Math.max(0, clusterTotal - 1);
+        } else {
+          clusterTotal = sessions.size;
+        }
         mine = userSessions();
       }
     }
 
-    if (mine.length >= maxSessionsPerUser || sessions.size >= maxSessionsTotal) {
+    if (mine.length >= maxSessionsPerUser || sessions.size >= maxSessionsTotal || clusterTotal >= maxSessionsTotal) {
       throw new McpHttpError("mcp.too_many", 429, { "Retry-After": String(RETRY_AFTER_SECONDS) }, { wait: RETRY_AFTER_SECONDS });
     }
 
     const id = randomBytes(24).toString("base64url");
-    const watcher: WatcherTarget = {
-      user: auth.asker.user,
-      scope: auth.asker.scope,
-      atoms: new Set(),
-      subtrees: new Set(),
-      roots: false,
-      apps: false,
-      asks: false,
-      activity: false,
-      paths: new Map(),
-      gatewayEntries: new Map(),
-      since: 0,
-      getOnly: true,
-      selfOnly: true,
-    };
-
-    const session: McpSession = {
-      id,
-      user: auth.asker.user,
-      tokenId: auth.tokenId,
-      tokenDigest: auth.tokenDigest,
-      asker: auth.asker,
-      watcher,
-      lastSeen: t,
-      sse: null,
-      pendingUris: new Set(),
-      flushTimer: null,
-      flushing: false,
-      closed: false,
-    };
-    sessions.set(id, session);
-    return session;
+    if (ephemeral !== null) {
+      const stored: StoredMcpSession = {
+        user: auth.asker.user,
+        tokenId: auth.tokenId,
+        tokenDigest: auth.tokenDigest,
+        subscribedIds: [],
+        lastSeen: t,
+      };
+      // MC10: pass `cap = 0` so `ephemeral.put` never evicts another user's active session or SSE stream.
+      await ephemeral.put("mcp_session", digestOf(id), stored, t + idleSessionMs, 0, t);
+    }
+    return hydrateLocalSession(id, auth, [], t);
   }
 
   async function handleInitialize(auth: McpAuth, params: unknown): Promise<{ session: McpSession; result: Record<string, unknown> }> {
@@ -917,6 +1077,25 @@ export function openMcp(options: McpOptions): McpHub {
         throw new McpHttpError("mcp.session_unknown", 404);
       }
     }
+    if (ephemeral !== null) {
+      const t = now();
+      const status = await ephemeral.mutate<StoredMcpSession, "ok" | "not_found" | "too_many">("mcp_session", digestOf(session.id), t, current => {
+        if (current === null) return { action: "keep", result: "not_found" };
+        const nextIds = current.data.subscribedIds.includes(id)
+          ? current.data.subscribedIds
+          : [...current.data.subscribedIds, id];
+        if (nextIds.length > maxSubscriptions) return { action: "keep", result: "too_many" };
+        return {
+          action: "set",
+          data: { ...current.data, subscribedIds: nextIds, lastSeen: t },
+          expiresAt: t + idleSessionMs,
+          result: "ok",
+        };
+      });
+      if (status === "not_found") throw new McpHttpError("mcp.session_unknown", 404);
+      if (status === "too_many") throw new JsonRpcError(-32602, `at most ${maxSubscriptions} resource subscriptions per session`);
+      session.lastEphemeralTouch = t;
+    }
     session.watcher.atoms.add(id);
 
     await kernel.reading(async tx => {
@@ -934,7 +1113,7 @@ export function openMcp(options: McpOptions): McpHub {
     return {};
   }
 
-  function handleResourcesUnsubscribe(session: McpSession, params: unknown): Record<string, unknown> {
+  async function handleResourcesUnsubscribe(session: McpSession, params: unknown): Promise<Record<string, unknown>> {
     if (!isPlainObject(params)) {
       throw new JsonRpcError(-32602, "params must be an object");
     }
@@ -942,6 +1121,19 @@ export function openMcp(options: McpOptions): McpHub {
     session.watcher.atoms.delete(id);
     session.watcher.paths.delete(id);
     session.pendingUris.delete(id);
+    if (ephemeral !== null) {
+      const t = now();
+      await ephemeral.mutate<StoredMcpSession, void>("mcp_session", digestOf(session.id), t, current => {
+        if (current === null) return { action: "keep", result: undefined };
+        return {
+          action: "set",
+          data: { ...current.data, subscribedIds: current.data.subscribedIds.filter(x => x !== id), lastSeen: t },
+          expiresAt: t + idleSessionMs,
+          result: undefined,
+        };
+      });
+      session.lastEphemeralTouch = t;
+    }
     syncTimers();
     return {};
   }
@@ -954,7 +1146,7 @@ export function openMcp(options: McpOptions): McpHub {
     if (sessionId === null || sessionId.trim() === "") {
       return httpErrorResponse("input.invalid", 400);
     }
-    const session = lookupSession(sessionId, auth);
+    const session = await lookupSession(sessionId, auth);
     if (session === null) {
       return httpErrorResponse("mcp.session_unknown", 404);
     }
@@ -1051,16 +1243,19 @@ export function openMcp(options: McpOptions): McpHub {
     });
   }
 
-  function handleDelete(req: Request, auth: McpAuth): Response {
+  async function handleDelete(req: Request, auth: McpAuth): Promise<Response> {
     const sessionId = req.headers.get("mcp-session-id");
     if (sessionId === null || sessionId.trim() === "") {
       return httpErrorResponse("input.invalid", 400);
     }
-    const session = lookupSession(sessionId, auth);
+    const session = await lookupSession(sessionId, auth);
     if (session === null) {
       return httpErrorResponse("mcp.session_unknown", 404);
     }
-    destroySession(session);
+    if (ephemeral !== null) {
+      await ephemeral.delete("mcp_session", digestOf(sessionId));
+    }
+    destroySession(session, false);
     return new Response(null, { status: 204, headers: { ...BASE_HEADERS } });
   }
 
@@ -1079,7 +1274,7 @@ export function openMcp(options: McpOptions): McpHub {
       if (sessionHeader.trim() === "") {
         return httpErrorResponse("input.invalid", 400);
       }
-      session = lookupSession(sessionHeader, auth);
+      session = await lookupSession(sessionHeader, auth);
       if (session === null) {
         return httpErrorResponse("mcp.session_unknown", 404);
       }
@@ -1097,8 +1292,15 @@ export function openMcp(options: McpOptions): McpHub {
     if (session !== null && session.closed) {
       return httpErrorResponse("mcp.session_unknown", 404);
     }
+    if (session !== null && ephemeral !== null) {
+      const stillOpen = await ephemeral.get<StoredMcpSession>("mcp_session", digestOf(session.id), now());
+      if (stillOpen === null) {
+        destroySession(session, false);
+        return httpErrorResponse("mcp.session_unknown", 404);
+      }
+    }
     if (!(await kernel.reading(tx => tokenStandsById(tx, auth.tokenId, now())))) {
-      if (session !== null) destroySession(session);
+      if (session !== null) destroySession(session, true);
       return httpErrorResponse("token.ended", 401, { "WWW-Authenticate": WWW_AUTHENTICATE });
     }
     let parsed: unknown;
@@ -1207,7 +1409,7 @@ export function openMcp(options: McpOptions): McpHub {
         case "resources/subscribe":
           return jsonRpcResult(rpcId, await handleResourcesSubscribe(session, parsed.params));
         case "resources/unsubscribe":
-          return jsonRpcResult(rpcId, handleResourcesUnsubscribe(session, parsed.params));
+          return jsonRpcResult(rpcId, await handleResourcesUnsubscribe(session, parsed.params));
         default:
           return jsonRpcError(rpcId, -32601, "Method not found");
       }
@@ -1242,7 +1444,7 @@ export function openMcp(options: McpOptions): McpHub {
 
       // MC4 step 8–9: method-specific validation, session verification, and dispatch.
       if (req.method === "GET") return await handleGetSse(req, auth, server);
-      if (req.method === "DELETE") return handleDelete(req, auth);
+      if (req.method === "DELETE") return await handleDelete(req, auth);
       return await handlePost(req, auth, server);
     } catch (error) {
       if (error instanceof McpHttpError) {
@@ -1250,6 +1452,9 @@ export function openMcp(options: McpOptions): McpHub {
       }
       if (error instanceof AtomError && error.code === "mcp.too_many" && /^\d+$/.test(error.about ?? "")) {
         return httpErrorResponse("mcp.too_many", 429, { "Retry-After": error.about! }, { wait: Number(error.about) });
+      }
+      if (error instanceof AtomError && error.code === "store.too_new") {
+        options.onTooNew?.();
       }
       if (error instanceof AtomError && (STATUS[error.code] ?? 500) < 500) {
         return httpErrorResponse(error.code);

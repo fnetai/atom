@@ -5,6 +5,7 @@ At each beta, the lines under `## Unreleased` move under `## <beta>`; at each st
 
 ## Unreleased
 
+- avioos can now run on PostgreSQL 16+ across multiple replicas with coordinated startup upgrades (`AVIOOS_UPGRADE_COPY`), shared sign-in/approval/MCP sessions, cluster-wide Activity process visibility, `/health/live` and `/health/ready` probes, and SQLite-to-PostgreSQL store migration via `avioos export` and `avioos import`.
 - `avioos export` and `avioos import` move an avioos store out as a verified snapshot and back into an empty store, keeping atom IDs and leaving secrets, sessions, and recovery records out (`--archives` moves published version archives alongside it).
 
 ## 0.1.0-beta.5

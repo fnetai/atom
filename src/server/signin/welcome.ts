@@ -255,7 +255,7 @@ export const welcomePasskeyOptions = (gate: Gate): Handler => async req => {
 
   // OW3, A18: strictly one waiting challenge per welcome link.
   clearWelcomeChallenges(gate, digest);
-  const challenge = newChallenge(gate, { purpose: "welcome", until: 0, welcome: digest, userHandle });
+  const challenge = await newChallenge(gate, { purpose: "welcome", until: 0, welcome: digest, userHandle });
   return answer({
     challenge,
     rp: { id: relyingPartyOf(gate.origin), name: "avioos" },
@@ -316,7 +316,7 @@ export const takeWelcome = (gate: Gate): Handler => async req => {
     passkeyLabel = labelRaw.trim();
     const response = (wayObj.response ?? {}) as Record<string, unknown>;
     const clientDataJSON = bytesOf(response.clientDataJSON);
-    const entry = takeChallenge(gate, clientDataJSON);
+    const entry = await takeChallenge(gate, clientDataJSON);
     if (entry.purpose !== "welcome" || entry.welcome !== digest) throw new AtomError("sign_in.refused");
     passkeyHandle = entry.userHandle;
     passkeyMade = await madePasskey({ clientDataJSON, attestationObject: bytesOf(response.attestationObject) }, gate.origin);
@@ -423,19 +423,34 @@ export const takeWelcome = (gate: Gate): Handler => async req => {
           gate.setup = null;
           if (file !== null) rmSync(file, { force: true });
         }
+        if (gate.ephemeral !== null) {
+          void gate.ephemeral.delete("setup", digestOf("cluster-setup")).catch(() => {});
+        }
       }
     },
     undefined,
-    (who, sessionDigest) => {
+    async (who, sessionDigest) => {
       if (link.purpose === "recover") {
         // Prune expired recovery sessions before recording this one.
         const now = Date.now();
-        for (const [k, v] of gate.recoverySessions) if (now > v.until) gate.recoverySessions.delete(k);
-        gate.recoverySessions.set(sessionDigest, {
-          user: who,
-          until: now + RECOVERY_REMOVE_MS,
-          staysWays: new Set(recoverStaysIds),
-        });
+        const until = now + RECOVERY_REMOVE_MS;
+        if (gate.ephemeral !== null) {
+          await gate.ephemeral.put(
+            "recovery_session",
+            sessionDigest,
+            { user: who, until, staysWays: recoverStaysIds },
+            until,
+            10_000,
+            now,
+          );
+        } else {
+          for (const [k, v] of gate.recoverySessions) if (now > v.until) gate.recoverySessions.delete(k);
+          gate.recoverySessions.set(sessionDigest, {
+            user: who,
+            until,
+            staysWays: new Set(recoverStaysIds),
+          });
+        }
         return recoverExtras;
       }
       return {};

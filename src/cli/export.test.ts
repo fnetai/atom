@@ -398,9 +398,10 @@ describe("CL6, CL7 (ST8): avioos export and import", () => {
     expect(r4.exitCode).toBe(EXIT_FAIL);
     expect(readFileSync(realFile, "utf8")).toBe("untouched");
 
-    // --store-file works for local path and refuses symlink
+    // --store-file works for 0600 file and K8s-style volume symlink to 0600 file (CL16), while refusing world-readable 0644 files
     const storeFile = join(dir, "store.txt");
     writeFileSync(storeFile, `${db}\n`, { mode: 0o600 });
+    chmodSync(storeFile, 0o600);
     const outOk = join(dir, "ok.ndjson");
     const r5 = await dispatch(["export", "--store-file", storeFile, "--out", outOk, "--json"], cliCtx(dir));
     expect(r5.exitCode).toBe(EXIT_OK);
@@ -408,8 +409,14 @@ describe("CL6, CL7 (ST8): avioos export and import", () => {
     const linkStoreFile = join(dir, "store-link.txt");
     symlinkSync(storeFile, linkStoreFile);
     const r6 = await dispatch(["export", "--store-file", linkStoreFile, "--out", join(dir, "ok2.ndjson"), "--json"], cliCtx(dir));
-    expect(r6.exitCode).toBe(EXIT_FAIL);
-    expect(JSON.parse(r6.stderr).error).toBe("settings.invalid");
+    expect(r6.exitCode).toBe(EXIT_OK);
+
+    const openStoreFile = join(dir, "store-open.txt");
+    writeFileSync(openStoreFile, `${db}\n`, { mode: 0o644 });
+    chmodSync(openStoreFile, 0o644);
+    const r6b = await dispatch(["export", "--store-file", openStoreFile, "--out", join(dir, "ok3.ndjson"), "--json"], cliCtx(dir));
+    expect(r6b.exitCode).toBe(EXIT_FAIL);
+    expect(JSON.parse(r6b.stderr).error).toBe("settings.invalid");
 
     // Remote profile refused on export
     const addRem = await dispatch(

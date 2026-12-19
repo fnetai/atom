@@ -58,6 +58,9 @@ import {
   wordsOf,
 } from "./fold";
 import { Marks } from "./mark";
+import type { EphemeralBackend, ProcessStateBackend } from "./operational";
+import { isPostgresUrl } from "./pg-url";
+import { PostgresKernel } from "./postgres";
 import {
   asked,
   below,
@@ -199,6 +202,45 @@ export interface KernelWriter extends KernelReader {
 /** CL1: a write transaction handle; omits `close()` and `changes()`. */
 export interface WriteTx extends KernelWriter {}
 
+/** CL1: shared async kernel contract implemented by both `SqliteKernel` and `PostgresKernel`. */
+export interface Kernel extends ReadTx, WriteTx {
+  readonly kind: "sqlite" | "postgres";
+  /** Where the copy of the store went, when opening it meant an upgrade (SQLite). */
+  readonly copy: string | null;
+  /** CL9: PostgreSQL operational `ephemeral` backend (`null` on SQLite). */
+  readonly ephemeral: EphemeralBackend | null;
+  /** CL10: PostgreSQL operational `process_state` backend (`null` on SQLite). */
+  readonly processState: ProcessStateBackend | null;
+  onCommit(listener: (paths: readonly string[]) => void): () => void;
+  onTypeChange(listener: () => void): () => void;
+  sweepPending(): Promise<string[]>;
+  sweepBatch(options?: { beforeWrite?: () => void | Promise<void> }): Promise<{ type: string | null; swept: number; more: boolean }>;
+  sweep(): Promise<number>;
+  exportSnapshot(
+    onHeader: (meta: ExportMeta, tx: ReadTx) => void | Promise<void>,
+    onAtom: (row: ExportRow, tx: ReadTx) => void | Promise<void>,
+  ): Promise<void>;
+  importSnapshot(input: ImportOptions): Promise<{ atoms: number }>;
+  /** CL5: runs server startup steps under PostgreSQL's `UPGRADE_LOCK_KEY` (direct passthrough on SQLite). */
+  withUpgradeLock<T>(work: () => Promise<T>, options?: { seconds?: number }): Promise<T>;
+  /** CL14: fast read-only probe confirming the store answers with `format <= FORMAT`. */
+  ping(): Promise<boolean>;
+  /** SQLite diagnostic pragma (throws `store.unsupported` on PostgreSQL). */
+  pragma(name: "synchronous" | "fullfsync" | "journal_mode" | "user_version" | "busy_timeout"): unknown;
+  /** ST13 / CL1: lets go of the store; refuses while any transaction or reading is active. */
+  close(): Promise<void>;
+}
+
+/** CL1: opens either a SQLite store (file path or `:memory:`) or a PostgreSQL 16+ store (`postgres://`/`postgresql://`). */
+export const Kernel = {
+  async open(file = ":memory:", options?: StoreOptions): Promise<Kernel> {
+    if (typeof file === "string" && isPostgresUrl(file)) {
+      return await PostgresKernel.open(file, options);
+    }
+    return await SqliteKernel.open(file, options);
+  },
+};
+
 /** Per-outermost-write-transaction mutable state, snapshotted in O(1) across nested savepoints. */
 interface WriteState {
   by: string | null;
@@ -274,9 +316,9 @@ interface NameIndex {
 }
 
 /** SC8, SC11: what a search looks for, how many it answers, and how many index rows it reads at most. */
-const FIND_TEXT_MOST = 100;
-const FIND_LIMIT = 20;
-const FIND_LIMIT_MOST = 50;
+export const FIND_TEXT_MOST = 100;
+export const FIND_LIMIT = 20;
+export const FIND_LIMIT_MOST = 50;
 export const FIND_READS = 1000;
 const ATOM_TYPE = "atom.type";
 const BASE_TYPE = "atom";
@@ -457,7 +499,10 @@ function releaseFileWriteLockRef(key: string | null, lock: FileWriteLock | null)
   }
 }
 
-export class Kernel implements ReadTx, WriteTx {
+export class SqliteKernel implements Kernel {
+  readonly kind = "sqlite" as const;
+  readonly ephemeral: EphemeralBackend | null = null;
+  readonly processState: ProcessStateBackend | null = null;
   /** Where the copy of the store went, when opening it meant an upgrade. */
   readonly copy: string | null;
   readonly #db: Database;
@@ -687,13 +732,29 @@ export class Kernel implements ReadTx, WriteTx {
   }
 
   /** Opens the store in `file`, or a store in memory when no file is given. */
-  static async open(file = ":memory:", options?: StoreOptions): Promise<Kernel> {
+  static async open(file = ":memory:", options?: StoreOptions): Promise<SqliteKernel> {
     const { db, format, copy } = openStore(file, options);
     try {
-      return new Kernel(db, format, copy, options?.plan?.kept, options?.unindexed, file, options?.wait ?? 5000);
+      return new SqliteKernel(db, format, copy, options?.plan?.kept, options?.unindexed, file, options?.wait ?? 5000);
     } catch (error) {
       db.close(true);
       throw unopened(error, file);
+    }
+  }
+
+  /** CL5: direct passthrough on SQLite (file locking handles local startup upgrades). */
+  async withUpgradeLock<T>(work: () => Promise<T>, _options?: { seconds?: number }): Promise<T> {
+    return await work();
+  }
+
+  /** CL14: fast read-only probe confirming SQLite answers with `format <= FORMAT`. */
+  async ping(): Promise<boolean> {
+    if (this.#isClosed) return false;
+    try {
+      await this.reading(async () => {});
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -3366,7 +3427,7 @@ function toAtom(row: Row): Atom {
 }
 
 /** R10: a time after `previous`, also when the clock has not moved since. */
-function later(previous: string): string {
+export function later(previous: string): string {
   const now = Date.now();
   const before = Date.parse(previous);
   return new Date(now > before ? now : before + 1).toISOString();
@@ -3400,7 +3461,7 @@ export function asModel(kernel: Kernel): Model {
 }
 
 /** SR6: maps a name-tier match (`needle` in folded or stripped form) back to UTF-16 ranges in `name`. */
-function matchInName(name: string, needle: string, stripped: boolean, tier: "equal" | "begins" | "word" | "holds"): MatchRange[] {
+export function matchInName(name: string, needle: string, stripped: boolean, tier: "equal" | "begins" | "word" | "holds"): MatchRange[] {
   if (tier === "equal") return name.length > 0 ? [[0, name.length]] : [];
   const mapped = mapText(name, stripped);
   if (tier === "begins") {
@@ -3428,7 +3489,7 @@ function matchInName(name: string, needle: string, stripped: boolean, tier: "equ
 }
 
 /** SR2, SR6: verifies a candidate name has a word (3..25 chars) within 1 edit of `qNearChars`, returning its UTF-16 range in `name`. */
-function matchNearInName(name: string, qNearChars: readonly string[]): MatchRange[] {
+export function matchNearInName(name: string, qNearChars: readonly string[]): MatchRange[] {
   const mapped = mapText(name, true);
   for (const span of nameWordSpans(mapped.text)) {
     if (span.chars.length < NEAR_WORD_MIN || span.chars.length > NEAR_WORD_MAX) continue;
