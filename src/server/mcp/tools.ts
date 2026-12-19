@@ -40,6 +40,7 @@ import { STATUS } from "../serve";
 import { TriggerRefusal } from "../triggers/refusal";
 import { TypeRefusal } from "../types/refusal";
 import { VaultRefusal } from "../vault/refusal";
+import { refuseHeld } from "../agents/holds";
 import { assertNoProtectedDescendants, isSignInSettingsAtom, refuseCreate, refuseMove, refuseRemove, refuseUpdate, SIGN_IN_SETTINGS_URN } from "./bans";
 import {
   frameAtomPayload,
@@ -949,6 +950,14 @@ export async function callTool(
       const resolved = await kernel.reading(tx => resolveGatewayFlow(tx, gateway.names, asker, host, rawPath, method));
       if ("refusal" in resolved) {
         return toolDomainError("method.unknown");
+      }
+      // AG7, AG8: an agent's run that its hold rules hold is refused until held calls are built (Part 1a).
+      if (asker.agent !== undefined) {
+        try {
+          await kernel.reading(tx => refuseHeld(tx, asker, { action: "run", entry: `${resolved.serves.scope}/${resolved.serves.name}` }));
+        } catch (error) {
+          return mapDomainError(error);
+        }
       }
 
       const exec = await runGatewayFlow(

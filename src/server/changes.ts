@@ -22,6 +22,7 @@ import { triggerAsLeft } from "./triggers/written";
 import { VaultRefusal } from "./vault/refusal";
 import { readConfig, readDoc } from "../kernel/rules";
 import { assertNoProtectedDescendants, refuseCreate, refuseMove, refuseRemove, refuseUpdate } from "./mcp/bans";
+import { refuseHeld } from "./agents/holds";
 
 /** W9: a body about an atom, and any other. */
 export const ATOM_BODY_LIMIT = 2.5 * 1024 * 1024;
@@ -200,6 +201,8 @@ export async function createAtom(kernel: KernelWriter, asker: Asker, gateway: Ga
   // TR4: and a trigger what TR2 to TR4 ask of it.
   await triggerAsLeft(kernel, asker, String(doc.type), doc);
 
+  // AG7, AG8: what an agent's hold rules hold is refused until held calls are built (Part 1a); AG3 refused the roots already.
+  if (asker.agent !== undefined && into !== null) await refuseHeld(kernel, asker, { action: "create", parent: into });
   const made = await kernel.create({ parent_id, doc, config: body.config as NewAtom["config"], urn: urn as string | null }, askedBy(asker));
 
   if (made.type === GRANT_LIST && lists !== null && made.parent_id === lists.id) await administratorsIn(kernel, made, asker);
@@ -284,6 +287,8 @@ export async function updateAtom(kernel: KernelWriter, asker: Asker, gateway: Ga
   await addressAsLeft(kernel, asker, gateway, String((doc ?? atom.doc).type), doc ?? atom.doc);
   await triggerAsLeft(kernel, asker, String((doc ?? atom.doc).type), doc ?? atom.doc);
 
+  // AG7, AG8: what an agent's hold rules hold is refused until held calls are built (Part 1a).
+  await refuseHeld(kernel, asker, { action: "update", atom });
   const changed = await kernel.update(id, change, askedBy(asker));
   // A4: switching a user off ends its sessions at once; switching it back on brings none back.
   if (atom.type === USER && changed.doc.off === true && atom.doc.off !== true) await endAllOf(kernel, atom.id, "switched off", asker.user);
@@ -334,6 +339,8 @@ export async function moveAtom(kernel: KernelWriter, asker: Asker, gateway: Gate
   await triggerAsLeft(kernel, asker, atom.type, atom.doc);
   // AG3, MC8: and nothing is moved with what an agent may never move below it, asked after the permissions.
   if (asker.agent !== undefined) await assertNoProtectedDescendants(kernel, atom);
+  // AG7, AG8: what an agent's hold rules hold, either place of the move, is refused until held calls are built (Part 1a).
+  if (asker.agent !== undefined && to !== null) await refuseHeld(kernel, asker, { action: "move", atom, to });
 
   return await kernel.move(id, parent_id, askedBy(asker));
 }
@@ -386,6 +393,8 @@ export async function removeAtom(kernel: KernelWriter, asker: Asker, id: Id): Pr
   }
   // AG3, MC8: and nothing is removed with what an agent may never remove below it, asked after the permissions.
   if (asker.agent !== undefined) await assertNoProtectedDescendants(kernel, atom);
+  // AG7, AG8: what an agent's hold rules hold, the whole subtree it takes, is refused until held calls are built (Part 1a).
+  await refuseHeld(kernel, asker, { action: "delete", atom });
   await kernel.remove(id);
   return { removed: id };
 }

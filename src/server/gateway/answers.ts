@@ -3,6 +3,7 @@
 // serves: a redirect (GW13), a file of a version, read out of its archive (GW9 to GW12), or
 // a flow of a version, run in the process of its file (F7 to F12).
 
+import { refuseHeld } from "../agents/holds";
 import { AtomError, type Atom, type Id, type JsonObject } from "../../../contract/model";
 import type { Kernel, KernelReader } from "../../kernel/kernel";
 import type { Asker } from "../asker";
@@ -182,6 +183,8 @@ export function hostingOf(at: Answering): Hosting {
       if (found instanceof Response) return found;
       // GW12: an archive is unpacked, and a flow run, while the store is not held.
       if (!("ran" in found)) return file(at, asker, req, url, found);
+      // AG7, AG8: an agent's run that its hold rules hold is refused until held calls are built (Part 1a), after F13's own refusals.
+      if (asker.agent !== undefined) await at.kernel.reading(tx => refuseHeld(tx, asker, { action: "run", entry: `${found.serves.scope}/${found.serves.name}` }));
       // F4, F6: asked again as it was asked at first, of the store as it is then: the same address serving the same flow of the same version, for the one who asks.
       const still = async (): Promise<boolean> => {
         try {

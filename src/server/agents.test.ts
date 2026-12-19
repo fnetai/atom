@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
-import type { Atom, Change, Id } from "../../contract/model";
+import type { Atom, Change, Id, Json } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import { authorOf } from "./agents/seen";
 import { AGENTS_AT_MOST } from "./agents/kept";
@@ -350,8 +350,9 @@ describe("server: agents (AG1 to AG5, AG11, AG12, Part 1a)", () => {
     const page = await ask("POST", "/api/v1/atoms", { token, body: { parent_id: ids.elsewhere, doc: { name: "by the agent", type: "atom" } } });
     expect(page.status).toBe(201);
     expect((await ask("PATCH", `/api/v1/atoms/${page.body.id}`, { token, body: { doc: { name: "by the agent", type: "atom", n: 2 } } })).status).toBe(200);
-    expect((await ask("POST", `/api/v1/atoms/${page.body.id}/move`, { token, body: { parent_id: mine } })).status).toBe(200);
-    expect((await ask("DELETE", `/api/v1/atoms/${page.body.id}`, { token })).status).toBe(200);
+    // a move and a delete it may do are held by a new agent's hold rules: refused in Part 1a (AG7)
+    await refused("POST", `/api/v1/atoms/${page.body.id}/move`, { parent_id: mine }, "atom.delete");
+    await refused("DELETE", `/api/v1/atoms/${page.body.id}`, undefined, "atom.delete");
   });
 
   test("AG3 MC4 MC8 /mcp takes an agent's key, asked as the agent, with MCP's bans and AG3's", async () => {
@@ -488,9 +489,11 @@ describe("server: agents (AG1 to AG5, AG11, AG12, Part 1a)", () => {
     const shared = await folderIn(owner, ids.directory!, "shared");
     await grant(shared, ids["owner@atom.test"]!, "owner");
     await grant(shared, ids["other@atom.test"]!, "owner");
-    const made = await ask("POST", "/api/v1/atoms", { token, body: { parent_id: shared, doc: { name: "written by the agent", type: "atom" } } });
+    // the agent writes in its owner's own place (a write outside it is held, AG7); its owner moves it into the shared one
+    const made = await ask("POST", "/api/v1/atoms", { token, body: { parent_id: ids.elsewhere, doc: { name: "written by the agent", type: "atom" } } });
     expect(made.body).toMatchObject({ created_by: ids["owner@atom.test"], updated_by: ids["owner@atom.test"], created_via: true, updated_via: true });
     const id = made.body.id as Id;
+    await kernel.move(id, shared);
     // the owner and the administrators are told which agent; anyone else that an agent wrote it
     expect((await ask("GET", `/api/v1/atoms/${id}`, { session: owner })).body).toMatchObject({ created_via: agent.id, updated_via: agent.id });
     const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
@@ -513,6 +516,7 @@ describe("server: agents (AG1 to AG5, AG11, AG12, Part 1a)", () => {
     const ofIt = (record.body.changes as Change[]).filter(change => change.id === id);
     expect(ofIt.map(change => [change.kind, change.by, change.for])).toEqual([
       ["created", agent.id, ids["owner@atom.test"]],
+      ["moved", null, undefined],
       ["updated", ids["owner@atom.test"], undefined],
     ]);
     // TR22: a flow is told of it with `agent: true`, and `by` is no user
@@ -532,5 +536,94 @@ describe("server: agents (AG1 to AG5, AG11, AG12, Part 1a)", () => {
     const atomNow = (await kernel.get(made.body.id))!;
     await ask("PATCH", `/api/v1/atoms/${made.body.id}`, { session: owner, body: { doc: { ...atomNow.doc, n: 1 } } });
     expect(authorOf((await kernel.get(made.body.id))!)).toBe(ids["owner@atom.test"]!);
+  });
+
+  test("AG7 AG8 Part 1a: what a new agent's hold rules hold is refused on every door, naming the permission asked for", async () => {
+    const owner = await signIn("owner@atom.test");
+    const agent = await agentOf(owner);
+    const { token } = await keyOf(owner, agent.id);
+    const refused = async (method: string, path: string, body: unknown, permission: string) => {
+      expect([method, path, await ask(method, path, { token, body })]).toMatchObject([method, path, { status: 403, body: { error: "permission.denied", permission } }]);
+    };
+    const home = await folderIn(owner, ids.directory!, `held ${agent.id}`);
+    const leaf = await folderIn(owner, home, "leaf");
+    const away = await folderIn(owner, ids.directory!, `away ${agent.id}`);
+    // a place that is not its owner's own: its list grants another user
+    const shared = await folderIn(owner, ids.directory!, `shared ${agent.id}`);
+    await grant(shared, ids["owner@atom.test"]!, "owner");
+    await grant(shared, ids["other@atom.test"]!, "publisher");
+    const inShared = await folderIn(owner, shared, "in shared");
+    // { delete }: every delete
+    await refused("DELETE", `/api/v1/atoms/${leaf}`, undefined, "atom.delete");
+    await refused("DELETE", `/api/v1/atoms/${home}`, undefined, "atom.delete");
+    // { move }: every move, within its owner's own place too
+    await refused("POST", `/api/v1/atoms/${leaf}/move`, { parent_id: away }, "atom.delete");
+    // { create, outside: true }: a create outside its owner's own place, and not inside it
+    await refused("POST", "/api/v1/atoms", { parent_id: shared, doc: { name: "out", type: "atom" } }, "atom.create");
+    expect((await ask("POST", "/api/v1/atoms", { token, body: { parent_id: home, doc: { name: "in", type: "atom" } } })).status).toBe(201);
+    // { update, outside: true }: an update outside, and not inside
+    const sharedNow = (await kernel.get(inShared))!;
+    await refused("PATCH", `/api/v1/atoms/${inShared}`, { doc: { ...sharedNow.doc, n: 1 } }, "atom.edit");
+    const leafNow = (await kernel.get(leaf))!;
+    expect((await ask("PATCH", `/api/v1/atoms/${leaf}`, { token, body: { doc: { ...leafNow.doc, n: 1 } } })).status).toBe(200);
+    // { run }: every run of a flow and every message to a run, of any entry
+    const { refuseHeld } = await import("./agents/holds");
+    const asker = { user: ids["owner@atom.test"]!, how: "token" as const, agent: { id: agent.id, owner: ids["owner@atom.test"]! } };
+    expect(await kernel.reading(tx => refuseHeld(tx, asker, { action: "run", entry: "@any/flow" })).catch(error => [error.code, error.about])).toEqual(["permission.denied", "address.open"]);
+    // nothing was done
+    expect([await kernel.get(leaf), await kernel.get(home)].every(atom => atom !== null)).toBe(true);
+    expect((await kernel.get(leaf))!.parent_id).toBe(home);
+    // the same on /mcp
+    const post = (payload: unknown, sid?: string) =>
+      fetch(`http://127.0.0.1:${atom.port}/mcp`, {
+        method: "POST",
+        headers: { host: `localhost:${atom.port}`, authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25", ...(sid ? { "mcp-session-id": sid } : {}) },
+        body: JSON.stringify(payload),
+      });
+    const init = await post({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "agent", version: "1" } } });
+    const sid = init.headers.get("mcp-session-id")!;
+    const call = async (name: string, args: unknown) => ((await (await post({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } }, sid)).json()) as any).result;
+    expect((await call("atom_delete", { id: leaf })).structuredContent).toEqual({ error: "permission.denied", permission: "atom.delete" });
+    expect((await call("atom_move", { id: leaf, parent_id: away })).structuredContent).toEqual({ error: "permission.denied", permission: "atom.delete" });
+    expect((await call("atom_create", { parent_id: shared, doc: { name: "out", type: "atom" } })).structuredContent).toEqual({ error: "permission.denied", permission: "atom.create" });
+    // a user's own calls are held by nothing
+    expect((await ask("DELETE", `/api/v1/atoms/${leaf}`, { session: owner })).status).toBe(200);
+  });
+
+  test("AG8 Part 1a: a hold rule with `under` holds the whole subtree a call touches: a delete of a folder's parent, a move out of or into a held place", async () => {
+    const owner = await signIn("owner@atom.test");
+    const agent = await agentOf(owner);
+    const { token } = await keyOf(owner, agent.id);
+    const top = await folderIn(owner, ids.directory!, `top ${agent.id}`);
+    const held = await folderIn(owner, top, "held");
+    const inside = await folderIn(owner, held, "inside");
+    const beside = await folderIn(owner, top, "beside");
+    const away = await folderIn(owner, ids.directory!, `away ${agent.id}`);
+    const holding = async (holds: Json) => {
+      const now = (await kernel.get(agent.id))!;
+      await kernel.update(agent.id, { doc: { ...now.doc, holds } });
+    };
+    const status = async (method: string, path: string, body?: unknown) => {
+      const answer = await ask(method, path, { token, body });
+      return [answer.status, answer.body?.permission];
+    };
+    // { delete, under: held }: a delete of what lies below it, and of the folder it lies in
+    await holding([{ action: "delete", under: held }]);
+    expect(await status("DELETE", `/api/v1/atoms/${top}`)).toEqual([403, "atom.delete"]);
+    expect(await status("DELETE", `/api/v1/atoms/${inside}`)).toEqual([403, "atom.delete"]);
+    expect(await status("DELETE", `/api/v1/atoms/${beside}`)).toEqual([200, undefined]);
+    // { update, under: held }: whatever its action, every move that touches it
+    await holding([{ action: "update", under: held }]);
+    expect(await status("POST", `/api/v1/atoms/${inside}/move`, { parent_id: away })).toEqual([403, "atom.delete"]);
+    expect(await status("POST", `/api/v1/atoms/${away}/move`, { parent_id: held })).toEqual([403, "atom.create"]);
+    expect(await status("POST", `/api/v1/atoms/${top}/move`, { parent_id: away })).toEqual([403, "atom.delete"]);
+    const insideNow = (await kernel.get(inside))!;
+    expect(await status("PATCH", `/api/v1/atoms/${inside}`, { doc: { ...insideNow.doc, n: 1 } })).toEqual([403, "atom.edit"]);
+    // and nothing else
+    const spare = await folderIn(owner, ids.directory!, `spare ${agent.id}`);
+    expect(await status("POST", `/api/v1/atoms/${spare}/move`, { parent_id: away })).toEqual([200, undefined]);
+    // an agent whose hold rules cannot be read holds as a new one does
+    await holding("none");
+    expect(await status("DELETE", `/api/v1/atoms/${spare}`)).toEqual([403, "atom.delete"]);
   });
 });

@@ -34,6 +34,9 @@ type Answer = { status: number; headers: Headers; text: string; body: any };
 const tested = (of: () => Kernel) =>
   (async (req: Request): Promise<Asker> => {
     const as = req.headers.get("x-test-as");
+    // AG5: with `x-test-agent`, asked as that agent of the user.
+    const agent = req.headers.get("x-test-agent");
+    if (as !== null && agent !== null) return { user: as, how: "token", agent: { id: agent, owner: as } };
     return as === null ? { user: (await of().byUrn("user/guest"))!.id, how: "guest" } : { user: as, how: "token" };
   }) as unknown as (req: Request) => Asker;
 
@@ -200,6 +203,19 @@ describe("flows: a request runs the flow once (F7)", () => {
     expect([second.count, second.pid]).toEqual([first.count + 1, first.pid]);
     expect((await run(main, "/where")).body.pid).toBe(first.pid);
     expect(main.atom.flows.size()).toBe(1);
+  });
+
+  test("AG7 AG8 F13 Part 1a: an agent's run is held by a new agent's { run }: refused before anything is run, naming address.open", async () => {
+    const before = (await run(main, "/count")).body.count;
+    // an agent of root that keeps no hold rules Atom can read holds as a new agent does
+    const refused = await ask(main, "POST", "/count", { name: "api.localhost", as: main.root, body: {}, headers: { "x-test-agent": "no-such-agent" } });
+    expect([refused.status, refused.body]).toEqual([403, { error: "permission.denied", permission: "address.open" }]);
+    // F13: what is refused before it is held still is: a browser's request from elsewhere
+    const elsewhere = await ask(main, "POST", "/count", { name: "api.localhost", as: main.root, body: {}, headers: { "x-test-agent": "no-such-agent", origin: "https://elsewhere.example", "sec-fetch-site": "cross-site" } });
+    expect(elsewhere.status).toBe(403);
+    expect(elsewhere.body.error).not.toBe("permission.denied");
+    // nothing ran: the next run counts one more than before
+    expect((await run(main, "/count")).body.count).toBe(before + 1);
   });
 
   test("F7 the methods are those the address says; a GET and a DELETE have no body that is read, and the params are {}", async () => {

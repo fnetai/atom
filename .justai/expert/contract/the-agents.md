@@ -176,8 +176,9 @@ Decided for the new Atom (kind new). **Built in Part 1a:** AG1 to AG5, AG11 and 
 AG17's limits of agents and keys and its failure names `agent.exists`, `agent.too_many` and
 `token.too_many` (store format 10, ST4; seed revision 14, SU5). AG6 holds as a statement; its
 words (the approval page of OW13, AG16's commands) come with Part 1b. **Not built yet:** AG7 to
-AG10 and AG14 (hold rules are kept with each agent from the start, and nothing asks them yet: in
-Part 1a no call of an agent waits), AG13, AG15, AG16, and AG17's rates and MCP caps. How each
+AG10 and AG14 as held calls: in Part 1a an agent's hold rules are asked on every door, as AG7
+and AG8 match them, and a call one of them would hold is **refused** (fail closed), not kept
+and not done; AG13, AG15, AG16, and AG17's rates and MCP caps. How each
 built rule is answered is in "As built (Part 1a)" below.
 
 ### The agent
@@ -223,6 +224,7 @@ built rule is answered is in "As built (Part 1a)" below.
 | An agent's keys | Tokens of its owner (`tokens/<owner>/…`, A31: a digest as the urn) whose doc says `agent`. They are counted apart from the owner's hundred (A54) and from an app's (SH10), left out of `GET /api/v1/me/tokens`, and ended with everything else of the owner by `DELETE /api/v1/me/tokens` and by switching the owner off. A key's `ends` is no later than its agent's `until`. |
 | Who asks | `Asker.agent` (`{ id, owner }`): `user` is the owner (the kernel asks the owner's grants at every call) and `scope` is the key's and the agent's together, made anew at every request (`src/server/agents/scope.ts`), also for each request of an MCP session. `isAdministrator` and `isActiveAdministrator` take the asker and refuse an agent; `memberOfAdministrators` is for a user found as such (a writer). |
 | Requests, all in a session | `GET`/`POST /api/v1/me/agents` (make: fresh proof); `GET`/`PATCH`/`DELETE /api/v1/me/agents/:id` (widen with fresh proof, narrow and remove without); `POST /api/v1/me/agents/:id/stop`, `POST /api/v1/me/agents/stop` (no proof); `POST /api/v1/me/agents/:id/start` (fresh proof; `until` where its time ended); `GET`/`POST /api/v1/me/agents/:id/keys` (make: fresh proof, shown once) and `DELETE …/keys/:key`; for an administrator, `GET /api/v1/agents` and `POST /api/v1/agents/:id/stop`. Another's agent is `404 atom.not_found`; a non-administrator asking for every agent is `403 permission.denied` (`system.get`, `system.edit` to stop). A key of a stopped agent is not made (`400 input.invalid`). |
+| AG7, AG8 until held calls (fail closed) | `src/server/agents/holds.ts`: before an agent's write is done, and after what AG2 and AG3 refuse, its hold rules (`doc.holds`; an agent whose rules cannot be read holds as a new one does) are matched as AG8 says: `under` the whole subtree a call touches (a delete of what lies below, or of what the place lies below; every move whose atom or new parent lies below, or that the place lies below, whatever the rule's action), `outside: true` a place not the owner's own (its governing grant list grants no user but the owner and no group but the administrators), `entry` a run of that entry. A call one holds is `403 permission.denied` naming the permission it asked for (`atom.create`, `atom.edit`, `atom.delete`; of a move, `atom.delete` where its atom's side is held and `atom.create` where its new parent's is; of a run or a message to a run, `address.open`), the same on the API, `/mcp` (the tools share the API's writes; `flow_run` asks it too), the gateway (after F13's own refusals) and messages to runs (RN6). Nothing is done and nothing is kept. So with a new agent's rules, every delete, every move, every run and every write outside the owner's own atoms is refused. **Part 2 replaces each such refusal with a held call**: the call is kept (AG9), answered `202 { status: "waiting", held_call }`, and done only on the owner's allow (AG10); until then hold rules cannot be changed over the API. |
 | AG3 on every door | `src/server/mcp/bans.ts` holds MC8's checks, with `agents`, `held`, `atom.agent` and `atom.held_call` added; `/mcp` asks them of everyone, the API's atom writes of an agent (`src/server/changes.ts`), and every write of the registry refuses an agent (`registry/asked.ts`: G15 among them). What else MC8 refuses is refused to an agent by the permissions it cannot name, by A34 (session-only requests), or by the check for an administrator. |
 | AG11 | Stopping writes `stopped` and ends every key of the agent (`src/server/agents/stop.ts`); `tokenStandsById` asks the agent too, so open streams close by their one-second check. The owner switched off stops their agents (`endAllOf`); removed, their `agents/<owner>` and `held/<owner>` go (`forgetUser`). An agent whose `until` passed is written stopped, by nobody, when one of its keys is next used. |
 | AG12 | The API answers `created_via` and `updated_via` as the agent's id to the user named beside it and to the administrators, as `true` to anyone else (`src/server/agents/seen.ts`). `authorOf` gives no author where the last writer was an agent, at F1/F4 (`gateway/flow.ts`), SH6 (`apps/marks.ts`), GW9 (`gateway/files.ts`), TR16 (`triggers/follow.ts`), RN10 (`runs/asks.ts`, `runs/open.ts`) and the vault's bindings. TR22's changes carry `agent: true` (`told` in `triggers/follow.ts`). |
@@ -310,8 +312,10 @@ transaction, so one Atom alone does it.
 ## Where it is tested
 
 Built (Part 1a): `src/server/agents.test.ts` (AG1 to AG5, AG11, AG12, AG17's limits, MC4 and
-MC8 for an agent's key, and a test that fails where an administrator's check reads the asker's
-user); C2 and C3 with agents in `contract/rules/changes.ts`; format 10 in
+MC8 for an agent's key, a test that fails where an administrator's check reads the asker's
+user, and AG7/AG8 failing closed: each new agent's rule on the API and `/mcp`, and `under` rules
+on a delete of a folder's parent and a move out of or into a held place);
+`src/server/flows-run.test.ts` (a new agent's `{ run }` on the gateway, after F13); C2 and C3 with agents in `contract/rules/changes.ts`; format 10 in
 `src/kernel/store.test.ts` (ST7, from the store of format 9); revision 14 in
 `src/server/seed-upgrades.test.ts`. Planned: `src/server/approvals.test.ts` (AG6's approval page), `src/server/held-calls.test.ts` (AG7 to
 AG10, on the API, `/mcp`, the gateway and messages to runs), `src/server/shell-agents.test.ts`
