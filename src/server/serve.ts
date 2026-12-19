@@ -202,7 +202,14 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
 
   const trackPing = <T>(p: Promise<T>): Promise<T> => {
     inFlightPings.add(p);
-    void p.finally(() => inFlightPings.delete(p));
+    void p.then(
+      () => {
+        inFlightPings.delete(p);
+      },
+      () => {
+        inFlightPings.delete(p);
+      },
+    );
     return p;
   };
 
