@@ -140,7 +140,10 @@ ends), never the outer
 `kernel` handle. Given a user (`kernel.transaction(work, by)`), the operations in it that say
 no user are by that one, and none in it can say that it is by nobody, in the atom and in the
 record of changes (C3 in `contract/the-record-of-changes.md`): that is how the server writes
-all that a request asked for in the name of the one who asks.
+all that a request asked for in the name of the one who asks. Who asked is a user's id, or an
+agent with the user it acts for (`{ agent, for, allowed_by? }`, AG12 in
+`contract/the-agents.md`): the atom names the user in `created_by`/`updated_by` and the agent in
+`created_via`/`updated_via`, and the change says the agent as `by` and the user as `for`.
 `await kernel.close()` lets go of the store: whatever is asked of that kernel afterwards fails
 with `store.closed`, and calling `close()` while any `reading` or `transaction` is active is
 refused with `input.invalid` (`ST13`, `CL1`). `R13` (`fits()` in `src/kernel/rules.ts`) also
@@ -162,6 +165,7 @@ the caller's: it undoes the transaction and leaves as it came, whatever it is.
 | Column | |
 | --- | --- |
 | `id`, `parent_id`, `doc`, `config`, `urn`, `revision`, `created_at`, `updated_at`, `created_by`, `updated_by` | the record |
+| `created_via`, `updated_via` | the agent that made it and changed it last, where one did (format 10, AG12); empty otherwise |
 | `path` | the ids from the root to the atom, joined by `/` |
 | `name`, `type`, `system` | what the doc says, repeated so that it can be found and ordered without reading the doc; the kernel writes them with every doc |
 
@@ -186,10 +190,12 @@ operation.
 | `from_parent`, `from_path` | of a `moved`: where it lay before |
 | `was_name`, `was_type` | of an `updated` that left another name or another type: those it had |
 | `atoms` | of a `removed`: how many atoms went |
+| `for_user`, `allowed_by` | of an agent's change (format 10, AG12): the user it acted for (`by` is then the agent), and who allowed it where it was held |
 
 Each operation writes its row with one statement, and with one more takes away the row
 that it puts out of the last hundred thousand (`CHANGES_KEPT`): the record is bounded, and
-so is what a write does for it. It has no index but its key: `kernel.changes(after, limit)`
+so is what a write does for it. Beside its key it has one index, `change_ix_by` on `(by, number
+desc)` (format 10), for what one asker changed, newest first (AG13); `kernel.changes(after, limit)`
 reads the rows after a number in their order, and the numbers of the oldest row kept and
 of the newest (`first`, `last`), each a search in the key. `changes` is one of the reads of a `kernel.reading`, and is refused inside
 `kernel.transaction` (`input.invalid`): there it would give numbers that are not there when
@@ -304,7 +310,7 @@ changes what a mark holds also gives the store a new `mark_key` in its steps.) N
 that is on `main`; a test keeps the fingerprint of each. Then write a store with the Atom
 of the format before, put it in `src/kernel/fixtures/`, and add the format to the lists in
 `store.test.ts` and `kernel.test.ts`. The formats so far: 1 the table of atoms; 2 the count
-of an atom's changes, one atom to a urn, and the table `store`; 3 the table `change`; 4 the index of names (`name_key`, `name_text`, `name_row`, and `name_index` in `store`); 5 the full-text table without a copy of the names; 6 the folding that composes first and knows Turkish's i (a change of the folding is a format); 7 `vault` excluded from the name index (VT13 in `contract/the-vault.md`, fixture `format-6.sqlite`); 8 accent-stripped name keys and trigrams, deletion keys (`name_del`), the word index of atoms' text (`atom_text`, `atom_text_row`), and per-type search-path fingerprints (`type_search`) (SR1 to SR12 in `contract/the-search.md`, fixture `format-7.sqlite`, derived indexes `atom_ix_text_row` and `atom_ix_type_at`); 9 `system/recoveries` kept seed folder for `atom.recovery` marks (OW9 in `contract/the-owner.md`, `W17`, `SU8`, empty SQL step, fixture `format-8.sqlite`). To change an index: put it in `DERIVED` under a new
+of an atom's changes, one atom to a urn, and the table `store`; 3 the table `change`; 4 the index of names (`name_key`, `name_text`, `name_row`, and `name_index` in `store`); 5 the full-text table without a copy of the names; 6 the folding that composes first and knows Turkish's i (a change of the folding is a format); 7 `vault` excluded from the name index (VT13 in `contract/the-vault.md`, fixture `format-6.sqlite`); 8 accent-stripped name keys and trigrams, deletion keys (`name_del`), the word index of atoms' text (`atom_text`, `atom_text_row`), and per-type search-path fingerprints (`type_search`) (SR1 to SR12 in `contract/the-search.md`, fixture `format-7.sqlite`, derived indexes `atom_ix_text_row` and `atom_ix_type_at`); 9 `system/recoveries` kept seed folder for `atom.recovery` marks (OW9 in `contract/the-owner.md`, `W17`, `SU8`, empty SQL step, fixture `format-8.sqlite`); 10 who an agent wrote for (AG12 in `contract/the-agents.md`): `atom.created_via`, `atom.updated_via`, `change.for_user`, `change.allowed_by`, and the index `change_ix_by` on `change (by, number desc)`, made by the step because it is of the record and not derived from the atoms (fixture `format-9.sqlite`). To change an index: put it in `DERIVED` under a new
 name and its old name in `RETIRED`; that is not a format.
 
 Opening a store goes in this order:

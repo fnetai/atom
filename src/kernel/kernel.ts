@@ -22,6 +22,7 @@ import {
   PAGE_BYTES,
   PAGE_LIMIT,
   type Atom,
+  type Asked,
   type AtomChange,
   type Change,
   type Changes,
@@ -75,7 +76,6 @@ import {
   roleOf,
   SEPARATOR,
   text,
-  textOrNothing,
   textOrNull,
 } from "./rules";
 import { openStore, tooNew, type StoreOptions } from "./store";
@@ -108,6 +108,9 @@ type Row = {
   updated_at: string;
   created_by: string | null;
   updated_by: string | null;
+  /** AG12: the agent that made it and that changed it last, beside the user they wrote for. */
+  created_via: string | null;
+  updated_via: string | null;
 };
 
 /** What is read of an atom when its doc is not needed. */
@@ -127,8 +130,8 @@ export interface ExportMeta {
   unindexed: string[];
 }
 
-/** CL6: one atom row as streamed by `ST8` export and accepted by `ST8` import. */
-export type ExportRow = Row;
+/** CL6: one atom row as streamed by `ST8` export and accepted by `ST8` import; an export written before agents (format 9) has no `*_via`. */
+export type ExportRow = Omit<Row, "created_via" | "updated_via"> & { created_via?: string | null; updated_via?: string | null };
 
 /** CL6, CL7: options for `Kernel.importSnapshot`, loading a verified stream atomically into an empty store. */
 export interface ImportOptions {
@@ -189,14 +192,14 @@ export interface ReadTx extends KernelReader {
 
 /** CL1: read/write kernel operations shared by `WriteTx` and `Kernel`; refuses `changes()` inside a transaction (C7). */
 export interface KernelWriter extends KernelReader {
-  create(atom: NewAtom, by?: Id): Promise<Atom>;
-  update(id: Id, change: AtomChange, by?: Id): Promise<Atom>;
-  move(id: Id, parent_id: Id | null, by?: Id): Promise<Atom>;
-  remove(id: Id, by?: Id): Promise<number>;
+  create(atom: NewAtom, by?: Asked): Promise<Atom>;
+  update(id: Id, change: AtomChange, by?: Asked): Promise<Atom>;
+  move(id: Id, parent_id: Id | null, by?: Asked): Promise<Atom>;
+  remove(id: Id, by?: Asked): Promise<number>;
   setKeyFingerprint(fingerprint: string): Promise<void>;
   setSeedRevision(revision: number): Promise<void>;
-  transaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Id): Promise<T>;
-  tryTransaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Id): Promise<T>;
+  transaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Asked): Promise<T>;
+  tryTransaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Asked): Promise<T>;
 }
 
 /** CL1: a write transaction handle; omits `close()` and `changes()`. */
@@ -243,7 +246,7 @@ export const Kernel = {
 
 /** Per-outermost-write-transaction mutable state, snapshotted in O(1) across nested savepoints. */
 interface WriteState {
-  by: string | null;
+  by: Maker | null;
   committedPaths: string[];
   typesTouched: boolean;
   /** SC12: append-only log of atom ids whose `name_text` row needs syncing at commit (O(1) savepoint rollback). */
@@ -349,10 +352,10 @@ export const STATEMENTS = {
   byUrn: "select * from atom where urn = ?",
   placeByUrn: "select id, parent_id, path, name, type, system from atom where urn = ?",
   childPlace: "select id, parent_id, path, name, type, system from atom where coalesce(parent_id, '') = ?1 and name = ?2",
-  insert: `insert into atom (id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by)
-           values ($id, $parent_id, $path, $name, $type, $system, $doc, $config, $urn, $revision, $created_at, $updated_at, $created_by, $updated_by)`,
-  write: "update atom set name = ?, type = ?, system = ?, doc = ?, config = ?, urn = ?, revision = ?, updated_at = ?, updated_by = ? where id = ?",
-  reparent: "update atom set parent_id = ?, revision = ?, updated_at = ?, updated_by = ? where id = ?",
+  insert: `insert into atom (id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via)
+           values ($id, $parent_id, $path, $name, $type, $system, $doc, $config, $urn, $revision, $created_at, $updated_at, $created_by, $updated_by, $created_via, $updated_via)`,
+  write: "update atom set name = ?, type = ?, system = ?, doc = ?, config = ?, urn = ?, revision = ?, updated_at = ?, updated_by = ?, updated_via = ? where id = ?",
+  reparent: "update atom set parent_id = ?, revision = ?, updated_at = ?, updated_by = ?, updated_via = ? where id = ?",
   // H7: the new path of the moved atom, then what followed the old one.
   repath: `update atom set path = ?1 || substr(path, ?2) where ${inSubtree(3)}`,
   count: `select count(*) as n from atom where ${inSubtree(1)}`,
@@ -390,8 +393,8 @@ export const STATEMENTS = {
   seedRevision: "select value from store where name = 'seed_revision'",
   setSeedRevision: "insert into store (name, value) values ('seed_revision', ?1) on conflict (name) do update set value = excluded.value",
   // C1, C2: what the record says of one operation that held.
-  record: `insert into change (kind, id, parent_id, path, name, type, revision, at, by, from_parent, from_path, was_name, was_type, atoms)
-           values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)`,
+  record: `insert into change (kind, id, parent_id, path, name, type, revision, at, by, from_parent, from_path, was_name, was_type, atoms, for_user, allowed_by)
+           values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)`,
   // C6: the changes whose number is at or below ?1 are not kept.
   forget: "delete from change where number <= ?1",
   // C7: the changes after ?1, in the order of their numbers.
@@ -446,7 +449,7 @@ export const STATEMENTS = {
   setNameIndex: "insert into store (name, value) values ('name_index', ?1) on conflict (name) do update set value = excluded.value",
   // CL6 (ST8): keyset-paginated export in strict parent-before-child UTF-8 path order, and empty-store checks.
   exportBatch:
-    "select id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by from atom where path > ?1 order by path limit ?2",
+    "select id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via from atom where path > ?1 order by path limit ?2",
   anyAtom: "select 1 as one from atom indexed by atom_ix_path where path > '' limit 1",
   anyChange: "select 1 as one from change where number > 0 limit 1",
 } as const;
@@ -555,8 +558,8 @@ export class SqliteKernel implements Kernel {
   readonly #placeByUrn: Statement<Place, [string]>;
   readonly #childPlace: Statement<Place, [string, string]>;
   readonly #insert: Statement<unknown, [Row]>;
-  readonly #write: Statement<unknown, [string, string, number, string, string | null, string | null, number, string, string | null, string]>;
-  readonly #reparent: Statement<unknown, [string | null, number, string, string | null, string]>;
+  readonly #write: Statement<unknown, [string, string, number, string, string | null, string | null, number, string, string | null, string | null, string]>;
+  readonly #reparent: Statement<unknown, [string | null, number, string, string | null, string | null, string]>;
   readonly #repath: Statement<unknown, [string, number, string, string, string]>;
   readonly #count: Statement<{ n: number }, [string, string, string]>;
   readonly #deepest: Statement<{ n: number | null }, [string, string, string]>;
@@ -765,7 +768,7 @@ export class SqliteKernel implements Kernel {
    * transaction inside it too, unless it says another. An operation in it cannot say that
    * it is by nobody: what is to be by nobody is written outside it.
    */
-  transaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Id): Promise<T> {
+  transaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Asked): Promise<T> {
     return this.#runTransaction(work, by, false, undefined);
   }
 
@@ -774,7 +777,7 @@ export class SqliteKernel implements Kernel {
    * connection or in-process transaction holds the write lock (`PRAGMA busy_timeout = 0`),
    * rather than delaying the caller.
    */
-  tryTransaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Id): Promise<T> {
+  tryTransaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Asked): Promise<T> {
     return this.#runTransaction(work, by, true, undefined);
   }
 
@@ -788,7 +791,7 @@ export class SqliteKernel implements Kernel {
     return this.#runReading(work, undefined);
   }
 
-  create(atom: NewAtom, by?: Id): Promise<Atom> {
+  create(atom: NewAtom, by?: Asked): Promise<Atom> {
     return this.#writeOp(undefined, ws => this.#createSync(ws, atom, by));
   }
 
@@ -815,15 +818,15 @@ export class SqliteKernel implements Kernel {
     return this.#readOp(undefined, () => this.#byUrnSync(urn));
   }
 
-  update(id: Id, change: AtomChange, by?: Id): Promise<Atom> {
+  update(id: Id, change: AtomChange, by?: Asked): Promise<Atom> {
     return this.#writeOp(undefined, ws => this.#updateSync(ws, id, change, by));
   }
 
-  move(id: Id, parent_id: Id | null, by?: Id): Promise<Atom> {
+  move(id: Id, parent_id: Id | null, by?: Asked): Promise<Atom> {
     return this.#writeOp(undefined, ws => this.#moveSync(ws, id, parent_id, by));
   }
 
-  remove(id: Id, by?: Id): Promise<number> {
+  remove(id: Id, by?: Asked): Promise<number> {
     return this.#writeOp(undefined, ws => this.#removeSync(ws, id, by));
   }
 
@@ -1192,7 +1195,7 @@ export class SqliteKernel implements Kernel {
       const bulkInsert = (row: ExportRow): void => {
         if (!insertActive) throw new AtomError("input.invalid", "transaction has ended");
         try {
-          this.#insert.run(row);
+          this.#insert.run({ ...row, created_via: row.created_via ?? null, updated_via: row.updated_via ?? null });
         } catch (error) {
           throw nameOf(error);
         }
@@ -1228,13 +1231,13 @@ export class SqliteKernel implements Kernel {
 
   // ---- Synchronous internal operation helpers (invoked inside an active SQLite transaction) ----
 
-  #createSync(ws: WriteState, atom: NewAtom, by?: Id): Atom {
+  #createSync(ws: WriteState, atom: NewAtom, by?: Asked): Atom {
     if (typeof atom !== "object" || atom === null) throw new AtomError("input.invalid", "an atom to create: an object");
     const parent_id = textOrNull(atom.parent_id, "parent_id");
     const said = readDoc(atom.doc);
     const config = readConfig(atom.config);
     const urn = readUrn(atom.urn);
-    const maker = textOrNothing(by, "by") ?? ws.by;
+    const maker = makerOf(by) ?? ws.by;
 
     let parent: Place | null = null;
     if (parent_id !== null) {
@@ -1263,8 +1266,10 @@ export class SqliteKernel implements Kernel {
       revision: 1,
       created_at: now,
       updated_at: now,
-      created_by: maker,
-      updated_by: maker,
+      created_by: maker?.user ?? null,
+      updated_by: maker?.user ?? null,
+      created_via: maker?.via ?? null,
+      updated_via: maker?.via ?? null,
     };
     this.#insert.run(row);
     if (this.#indexed(row.path, urn)) this.#index(ws, id, row.name);
@@ -1317,13 +1322,13 @@ export class SqliteKernel implements Kernel {
     return row ? toAtom(row) : null;
   }
 
-  #updateSync(ws: WriteState, id: Id, change: AtomChange, by?: Id): Atom {
+  #updateSync(ws: WriteState, id: Id, change: AtomChange, by?: Asked): Atom {
     if (typeof change !== "object" || change === null) throw new AtomError("input.invalid", "a change: an object");
     // Each part of the change is looked at once.
     const given: { doc?: unknown; config?: unknown; urn?: unknown; expecting?: unknown } = change;
     const { doc, config: newConfig, urn: newUrn } = given;
     const expecting = readExpecting(given.expecting);
-    const maker = textOrNothing(by, "by") ?? ws.by;
+    const maker = makerOf(by) ?? ws.by;
     const row = this.#existing(text(id, "id"));
     if (expecting !== null && expecting !== row.revision) throw new AtomError("atom.changed", id);
 
@@ -1362,16 +1367,18 @@ export class SqliteKernel implements Kernel {
       urn,
       revision: row.revision + 1,
       updated_at: later(row.updated_at),
-      updated_by: maker ?? row.updated_by,
+      // R10, AG12: where nobody is said, who wrote it last with a name stays, the agent with them.
+      updated_by: maker === null ? row.updated_by : maker.user,
+      updated_via: maker === null ? row.updated_via : maker.via,
     };
     const renamed = updated.name !== row.name;
     if (listedNow !== listedBefore) {
       const { lower: under, upper: over } = below(row.path);
       this.#unindexBelow(ws, row.path, under, over);
-      this.#write.run(updated.name, updated.type, updated.system, updated.doc, config, urn, updated.revision, updated.updated_at, updated.updated_by, id);
+      this.#write.run(updated.name, updated.type, updated.system, updated.doc, config, urn, updated.revision, updated.updated_at, updated.updated_by, updated.updated_via, id);
       for (const atom of this.#subtreeNames.iterate(row.path, under, over)) if (this.#indexed(atom.path, atom.urn)) this.#index(ws, atom.id, atom.name);
     } else {
-      this.#write.run(updated.name, updated.type, updated.system, updated.doc, config, urn, updated.revision, updated.updated_at, updated.updated_by, id);
+      this.#write.run(updated.name, updated.type, updated.system, updated.doc, config, urn, updated.revision, updated.updated_at, updated.updated_by, updated.updated_via, id);
       const isIndexed = this.#indexed(row.path, urn);
       if (wasIndexed && (!isIndexed || renamed)) this.#unindexName(ws, id, row.name);
       if (isIndexed && (!wasIndexed || renamed)) this.#indexName(ws, id, updated.name);
@@ -1386,9 +1393,9 @@ export class SqliteKernel implements Kernel {
     return toAtom(updated);
   }
 
-  #moveSync(ws: WriteState, id: Id, parent_id: Id | null, by?: Id): Atom {
+  #moveSync(ws: WriteState, id: Id, parent_id: Id | null, by?: Asked): Atom {
     const to = textOrNull(parent_id, "parent_id");
-    const maker = textOrNothing(by, "by") ?? ws.by;
+    const maker = makerOf(by) ?? ws.by;
     const row = this.#existing(text(id, "id"));
     const { lower, upper } = below(row.path);
 
@@ -1421,20 +1428,21 @@ export class SqliteKernel implements Kernel {
     this.#repath.run(path, row.path.length + 1, row.path, lower, upper);
     const revision = row.revision + 1;
     const updated_at = later(row.updated_at);
-    const updated_by = maker ?? row.updated_by;
-    this.#reparent.run(to, revision, updated_at, updated_by, id);
+    const updated_by = maker === null ? row.updated_by : maker.user;
+    const updated_via = maker === null ? row.updated_via : maker.via;
+    this.#reparent.run(to, revision, updated_at, updated_by, updated_via, id);
     // SR5: `move` increments `revision` on the moved atom; if a sweep skips it by revision, keep `atom_text` current.
     if (this.#indexed(path, row.urn) && (this.#atomTextRowOf.get(id) !== null || this.#searchPathsOf(row.type).length > 0)) {
       this.#touchBodyText(ws, id);
     }
     if (this.#touchesTypes(row.parent_id, row.type, row.urn) || this.#touchesTypes(to, row.type, row.urn)) ws.typesTouched = true;
-    const moved: Row = { ...row, parent_id: to, path, revision, updated_at, updated_by };
+    const moved: Row = { ...row, parent_id: to, path, revision, updated_at, updated_by, updated_via };
     this.#changed(ws, "moved", moved, maker, { from: { parent_id: row.parent_id, path: row.path } });
     return toAtom(moved);
   }
 
-  #removeSync(ws: WriteState, id: Id, by?: Id): number {
-    const maker = textOrNothing(by, "by") ?? ws.by;
+  #removeSync(ws: WriteState, id: Id, by?: Asked): number {
+    const maker = makerOf(by) ?? ws.by;
     const row = this.#existing(text(id, "id"));
     const { lower, upper } = below(row.path);
     // P17: what a permission is read from does not go, nor anything it lies in.
@@ -2409,17 +2417,17 @@ export class SqliteKernel implements Kernel {
     }
   }
 
-  async #runTransaction<T>(work: (tx: WriteTx) => T | Promise<T>, by: Id | undefined, tryNow: boolean, explicit: TxContext | undefined): Promise<T> {
+  async #runTransaction<T>(work: (tx: WriteTx) => T | Promise<T>, by: Asked | undefined, tryNow: boolean, explicit: TxContext | undefined): Promise<T> {
     if (this.#closed) throw new AtomError("store.closed");
     const outer = this.#resolveCtx(explicit);
     if (outer !== null) {
       if (outer.kind === "read") throw new AtomError("input.invalid", "a write inside a reading");
-      const said = textOrNothing(by, "by");
+      const said = makerOf(by);
       if (!outer.subLocked) outer.subLocked = true;
       else await this.#acquireSubLock(outer);
       const ws = outer.writeState!;
       let savedByCaptured = false;
-      let savedBy: string | null = null;
+      let savedBy: Maker | null = null;
       let savedLen = 0;
       let savedTypesTouched = false;
       let savedTextLen = 0;
@@ -2532,7 +2540,7 @@ export class SqliteKernel implements Kernel {
         this.#beginImmediate.run();
         begun = true;
         this.#current();
-        ws.by = textOrNothing(by, "by");
+        ws.by = makerOf(by);
       } catch (error) {
         throw nameOf(error);
       }
@@ -2683,7 +2691,7 @@ export class SqliteKernel implements Kernel {
     ws: WriteState,
     kind: Change["kind"],
     row: Row,
-    by: string | null,
+    by: Maker | null,
     more: { from?: { parent_id: string | null; path: string }; was?: { name: string; type: string }; atoms?: number } = {},
   ): void {
     if (this.#onCommit.size > 0) {
@@ -2699,12 +2707,14 @@ export class SqliteKernel implements Kernel {
       row.type,
       row.revision,
       row.updated_at,
-      by,
+      by?.by ?? null,
       more.from?.parent_id ?? null,
       more.from?.path ?? null,
       more.was?.name ?? null,
       more.was?.type ?? null,
       more.atoms ?? null,
+      by?.for ?? null,
+      by?.allowed_by ?? null,
     );
     const number = Number(written.lastInsertRowid);
     if (number > this.#remembers) this.#forget.run(number - this.#remembers);
@@ -3358,6 +3368,8 @@ type ChangeRow = {
   was_name: string | null;
   was_type: string | null;
   atoms: number | null;
+  for_user: string | null;
+  allowed_by: string | null;
 };
 
 /** What `record` is given, in the order of its places. */
@@ -3376,6 +3388,8 @@ type Recorded = [
   was_name: string | null,
   was_type: string | null,
   atoms: number | null,
+  for_user: string | null,
+  allowed_by: string | null,
 ];
 
 /** C2. */
@@ -3395,7 +3409,41 @@ function toChange(row: ChangeRow): Change {
   if (row.from_path !== null) change.from = { parent_id: row.from_parent, path: row.from_path.split(SEPARATOR) };
   if (row.was_name !== null && row.was_type !== null) change.was = { name: row.was_name, type: row.was_type };
   if (row.atoms !== null) change.atoms = row.atoms;
+  // AG12: of an agent's change, the user it acted for, and who allowed it.
+  if (row.for_user !== null) change.for = row.for_user;
+  if (row.allowed_by !== null) change.allowed_by = row.allowed_by;
   return change;
+}
+
+/**
+ * C3, AG12: who an operation is by, as the store keeps it: `by` in the record (the user, or the
+ * agent), the user an atom names (R1, R10: the agent's owner), the agent beside it, and of an
+ * agent's change the user it acted for and who allowed it.
+ */
+interface Maker {
+  by: string;
+  user: string;
+  via: string | null;
+  for: string | null;
+  allowed_by: string | null;
+}
+
+/** C3: who asked, as an operation is given it: a user's id, or an agent with the user it acts for; `input.invalid` else. */
+function makerOf(by: unknown): Maker | null {
+  if (by === undefined || by === null) return null;
+  if (typeof by === "string") {
+    const user = text(by, "by");
+    return { by: user, user, via: null, for: null, allowed_by: null };
+  }
+  if (typeof by !== "object" || Array.isArray(by)) throw new AtomError("input.invalid", "by: a user's id, or { agent, for, allowed_by? }");
+  const said = by as Record<string, unknown>;
+  for (const key of Object.keys(said)) {
+    if (key !== "agent" && key !== "for" && key !== "allowed_by") throw new AtomError("input.invalid", "by: a user's id, or { agent, for, allowed_by? }");
+  }
+  const agent = text(said.agent, "by.agent");
+  const user = text(said.for, "by.for");
+  const allowed = said.allowed_by === undefined ? null : text(said.allowed_by, "by.allowed_by");
+  return { by: agent, user, via: agent, for: user, allowed_by: allowed };
 }
 
 /** C7: a whole number from `least` to `most`, `unless` when nothing is said. */
@@ -3408,7 +3456,7 @@ function whole(value: unknown, unless: number, least: number, most: number, what
 }
 
 function toAtom(row: Row): Atom {
-  return {
+  const atom: Atom = {
     id: row.id,
     parent_id: row.parent_id,
     path: row.path.split(SEPARATOR),
@@ -3424,6 +3472,10 @@ function toAtom(row: Row): Atom {
     created_by: row.created_by,
     updated_by: row.updated_by,
   };
+  // AG12: the agent beside its owner, only where an agent wrote.
+  if (row.created_via !== null) atom.created_via = row.created_via;
+  if (row.updated_via !== null) atom.updated_via = row.updated_via;
+  return atom;
 }
 
 /** R10: a time after `previous`, also when the clock has not moved since. */

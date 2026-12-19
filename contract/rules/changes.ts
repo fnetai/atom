@@ -113,6 +113,18 @@ export function changeRules(subject: Subject) {
       for (const kept of ["in the doc", "another", "in the config", made.urn!]) expect(said).not.toContain(kept);
       const fields = new Set([c1, c2, c3, c4, c5, c6, c7, c8].flatMap(change => Object.keys(change!)));
       expect([...fields].sort()).toEqual(["at", "atoms", "by", "from", "id", "kind", "name", "number", "parent_id", "path", "revision", "type", "was"]);
+
+      // AG12: a change an agent made says the agent as `by` and the user it acted for as `for`;
+      // one it made by a held call, who allowed it as `allowed_by`. A user's change says neither.
+      const [owner, agent, allower] = ["user-owner", "agent-of-owner", "user-allower"];
+      const mark = await last(m);
+      const byAgent = await m.create({ parent_id: root.id, doc: { name: "by an agent", type: "atom" } }, { agent, for: owner });
+      const allowed = await m.update(byAgent.id, { doc: { name: "by an agent", type: "atom", n: 1 } }, { agent, for: owner, allowed_by: allower });
+      await m.remove(byAgent.id, { agent, for: owner });
+      const [a1, a2, a3] = await since(m, mark);
+      expect(a1).toEqual({ number: mark + 1, kind: "created", ...of(byAgent), by: agent, for: owner });
+      expect(a2).toEqual({ number: mark + 2, kind: "updated", ...of(allowed), by: agent, for: owner, allowed_by: allower });
+      expect([a3!.kind, a3!.by, a3!.for, a3!.allowed_by]).toEqual(["removed", agent, owner, undefined]);
     });
 
     c.rule("C3", "by is the user who asked: every operation takes it, remove too, and it is null where none is said", "new", async m => {
@@ -142,6 +154,33 @@ export function changeRules(subject: Subject) {
       ]);
       await fails(m.remove(root.id, 7 as unknown as string), "input.invalid");
       await fails(m.remove(root.id, "" as string), "input.invalid");
+
+      // AG12: who asked may be an agent with the user it acts for. The atom names that user as
+      // who made it and changed it last (R1, R10), and the agent beside it; the change names the agent.
+      const agent = "agent-of-a";
+      const at = await last(m);
+      const byAgent = await m.create({ parent_id: root.id, doc: { name: "two", type: "atom" } }, { agent, for: ada });
+      expect([byAgent.created_by, byAgent.updated_by, byAgent.created_via, byAgent.updated_via]).toEqual([ada, ada, agent, agent]);
+      // where none is said, who wrote it last stays, the agent with them
+      const unsaid = await m.update(byAgent.id, { doc: { name: "two", type: "atom", n: 1 } });
+      expect([unsaid.updated_by, unsaid.updated_via]).toEqual([ada, agent]);
+      // a user's write leaves no agent as who changed it last, and the one who made it stays
+      const byUser = await m.move(byAgent.id, root.id, bo);
+      expect([byUser.created_by, byUser.created_via, byUser.updated_by, "updated_via" in byUser]).toEqual([ada, agent, bo, false]);
+      expect(await m.get(byAgent.id)).toEqual(byUser);
+      // a user's atom says no agent at all
+      expect(["created_via" in made, "updated_via" in made]).toEqual([false, false]);
+      await m.remove(byAgent.id, { agent, for: ada });
+      expect((await since(m, at)).map(change => [change.kind, change.by, change.for ?? null])).toEqual([
+        ["created", agent, ada],
+        ["updated", null, null],
+        ["moved", bo, null],
+        ["removed", agent, ada],
+      ]);
+      // anything else is not who asked
+      for (const by of [{ agent }, { for: ada }, { agent, for: "" }, { agent: 7, for: ada }, { agent, for: ada, allowed_by: 7 }, { agent, for: ada, more: true }, [agent]]) {
+        await fails(m.remove(root.id, by as unknown as string), "input.invalid");
+      }
     });
 
     c.rule("C4", "one operation is one change, which covers what it touched by its paths", "new", async m => {

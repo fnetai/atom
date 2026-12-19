@@ -571,7 +571,11 @@ function formatAtomLine(row: ExportRow): string {
     `"doc":${row.doc},"config":${row.config === null ? "null" : row.config},` +
     `"urn":${JSON.stringify(row.urn)},"revision":${row.revision},` +
     `"created_at":${JSON.stringify(row.created_at)},"updated_at":${JSON.stringify(row.updated_at)},` +
-    `"created_by":${JSON.stringify(row.created_by)},"updated_by":${JSON.stringify(row.updated_by)}}\n`
+    `"created_by":${JSON.stringify(row.created_by)},"updated_by":${JSON.stringify(row.updated_by)}` +
+    // AG12: the agent beside its owner, only where an agent wrote, so that what no agent wrote is written as before.
+    (row.created_via == null ? "" : `,"created_via":${JSON.stringify(row.created_via)}`) +
+    (row.updated_via == null ? "" : `,"updated_via":${JSON.stringify(row.updated_via)}`) +
+    `}\n`
   );
 }
 
@@ -1016,6 +1020,8 @@ interface ParsedAtomLine {
   updated_at: string;
   created_by: string | null;
   updated_by: string | null;
+  created_via: string | null;
+  updated_via: string | null;
 }
 
 function parseAndValidateAtomLine(obj: Record<string, unknown>): ParsedAtomLine {
@@ -1046,6 +1052,9 @@ function parseAndValidateAtomLine(obj: Record<string, unknown>): ParsedAtomLine 
   const updated_at = validTextField(obj.updated_at, `atom ${id} updated_at`);
   const created_by = validNullableTextField(obj.created_by, `atom ${id} created_by`);
   const updated_by = validNullableTextField(obj.updated_by, `atom ${id} updated_by`);
+  // AG12: absent where no agent wrote it, and in an export written before agents.
+  const created_via = obj.created_via === undefined ? null : validNullableTextField(obj.created_via, `atom ${id} created_via`);
+  const updated_via = obj.updated_via === undefined ? null : validNullableTextField(obj.updated_via, `atom ${id} updated_via`);
 
   return {
     id,
@@ -1062,6 +1071,8 @@ function parseAndValidateAtomLine(obj: Record<string, unknown>): ParsedAtomLine 
     updated_at,
     created_by,
     updated_by,
+    created_via,
+    updated_via,
   };
 }
 
@@ -1419,6 +1430,8 @@ export async function importStore(opts: ImportCommandOptions): Promise<ImportRes
             updated_at: parsed.updated_at,
             created_by: parsed.created_by,
             updated_by: parsed.updated_by,
+            created_via: parsed.created_via,
+            updated_via: parsed.updated_via,
           };
         }
       }
