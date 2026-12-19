@@ -28,20 +28,21 @@ let page: Page | undefined;
 let origin: string;
 const ids: Record<string, Id> = {};
 
-const tested = (req: Request): Asker => {
+const tested = async (req: Request): Promise<Asker> => {
   const as = req.headers.get("x-test-as");
   if (as !== null) return { user: as, how: "token" };
   const cookie = req.headers.get("cookie") ?? "";
-  if (cookie.includes("as=guest")) return { user: atom!.kernel.byUrn("user/guest")!.id, how: "guest" };
+  if (cookie.includes("as=guest")) return { user: (await atom!.kernel.byUrn("user/guest"))!.id, how: "guest" };
   if (cookie.includes("as=nobody")) return { user: ids.nobody!, how: "session", session: "n-session" };
   if (cookie.includes("as=partial")) return { user: ids.partial!, how: "session", session: "p-session" };
   if (cookie.includes("avioos-session")) return askerOf(atom!.gate, req);
-  return { user: atom!.kernel.byUrn("user/root")!.id, how: "session", session: "a-session" };
+  return { user: (await atom!.kernel.byUrn("user/root"))!.id, how: "session", session: "a-session" };
 };
 
-async function ask(method: string, path: string, body?: unknown, as = atom!.kernel.byUrn("user/root")!.id): Promise<{ status: number; body: any }> {
+async function ask(method: string, path: string, body?: unknown, as?: Id): Promise<{ status: number; body: any }> {
+  const who = as ?? (await atom!.kernel.byUrn("user/root"))!.id;
   const raw = body instanceof Uint8Array;
-  const headers: Record<string, string> = { host: `localhost:${atom!.port}`, "x-test-as": as };
+  const headers: Record<string, string> = { host: `localhost:${atom!.port}`, "x-test-as": who };
   if (body !== undefined && !raw) headers["content-type"] = "application/json";
   const answer = await fetch(`http://127.0.0.1:${atom!.port}${path}`, { method, headers, body: body === undefined ? undefined : raw ? (body as never) : JSON.stringify(body) });
   const text = await answer.text();
@@ -55,20 +56,23 @@ const as = (who: "guest" | "nobody" | "partial" | "root") =>
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested, askedOnHost: tested });
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
+    askedBy: tested as unknown as (req: Request) => Asker,
+    askedOnHost: tested as unknown as (req: Request) => Asker,
+  });
   origin = `http://localhost:${atom.port}`;
   const kernel = atom.kernel;
-  const rootId = kernel.byUrn("user/root")!.id;
-  const gatewayId = kernel.byUrn("gateway")!.id;
+  const rootId = (await kernel.byUrn("user/root"))!.id;
+  const gatewayId = (await kernel.byUrn("gateway"))!.id;
 
   // An administrator who can sign in by password (SC3) and let a flow run (F2).
   const code = lines.findLast(line => line.startsWith("the setup code: "))!.slice("the setup code: ".length);
   expect((await fetch(`${origin}/api/v1/setup`, { method: "POST", headers: { "content-type": "application/json", origin }, body: JSON.stringify({ code, ...ADMIN }) })).status).toBe(201);
   // Two non-admin users: `nobody` has no access to gateway; `partial` may list/get gateway, get `alpha.localhost`, and only list `beta.localhost`.
-  ids.nobody = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: "nobody@atom.test", type: "atom.user" } }).id;
-  ids.partial = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: "partial@atom.test", type: "atom.user" } }).id;
+  ids.nobody = (await kernel.create({ parent_id: (await kernel.byUrn("users"))!.id, doc: { name: "nobody@atom.test", type: "atom.user" } })).id;
+  ids.partial = (await kernel.create({ parent_id: (await kernel.byUrn("users"))!.id, doc: { name: "partial@atom.test", type: "atom.user" } })).id;
   // A non-host atom to test `/sites/<non-host-id>` refusal.
-  ids.folder = kernel.create({ parent_id: kernel.child(kernel.byUrn("userdirs")!.id, rootId)!.id, doc: { name: "not-a-host", type: "atom.folder" } }).id;
+  ids.folder = (await kernel.create({ parent_id: (await kernel.child((await kernel.byUrn("userdirs"))!.id, rootId))!.id, doc: { name: "not-a-host", type: "atom.folder" } })).id;
 
   // Publish packages: `@sites/web` 1.2.0 (files), `@sites/gone` 1.0.0 (withdrawn), and `@sites/api` 1.0.0 (runnable flow).
   const webArchive = archive([{ path: "package/dist/app/esm/index.html", content: "<!doctype html><title>Web</title>" }]);
@@ -98,42 +102,44 @@ beforeAll(async () => {
   // Host `alpha.localhost`: root serves `@sites/web` ^1.0.0, plus out-of-order children:
   // `zebra` (redirect), `api` (container without serves) -> `v1` (private flow), `broken` (unmatched version ^9.0.0),
   // `withdrawn` (withdrawn version), and `ışık` (Unicode path segment).
-  kernel.transaction(() => {
+  await kernel.transaction(async tx => {
     // Host `beta.localhost`: empty host (no serves, no children).
-    ids.beta = kernel.create({ parent_id: gatewayId, doc: { name: "beta.localhost", type: "gateway.host" } }).id;
+    ids.beta = (await tx.create({ parent_id: gatewayId, doc: { name: "beta.localhost", type: "gateway.host" } })).id;
 
-    ids.alpha = kernel.create({
-      parent_id: gatewayId,
-      doc: { name: "alpha.localhost", type: "gateway.host", serves: { files: { of: "@sites/web", version: "^1.0.0", folder: "package/dist/app/esm" } } },
-    }).id;
-    kernel.create({ parent_id: ids.alpha, doc: { name: "zebra", type: "gateway.address", serves: { redirect: { to: "/docs/", status: 301 } } } });
-    const apiDir = kernel.create({ parent_id: ids.alpha, doc: { name: "api", type: "gateway.address" } });
-    const v1 = kernel.create({ parent_id: apiDir.id, doc: { name: "v1", type: "gateway.address", serves: { flow: { of: "@sites/api", version: "1.0.0", flow: "main" } } } });
-    kernel.create({ parent_id: apiDir.id, doc: { name: "review", type: "gateway.address", serves: { flow: { of: "@sites/api", version: "^1.0.0", flow: "ask" } } } });
+    ids.alpha = (
+      await tx.create({
+        parent_id: gatewayId,
+        doc: { name: "alpha.localhost", type: "gateway.host", serves: { files: { of: "@sites/web", version: "^1.0.0", folder: "package/dist/app/esm" } } },
+      })
+    ).id;
+    await tx.create({ parent_id: ids.alpha, doc: { name: "zebra", type: "gateway.address", serves: { redirect: { to: "/docs/", status: 301 } } } });
+    const apiDir = await tx.create({ parent_id: ids.alpha, doc: { name: "api", type: "gateway.address" } });
+    const v1 = await tx.create({ parent_id: apiDir.id, doc: { name: "v1", type: "gateway.address", serves: { flow: { of: "@sites/api", version: "1.0.0", flow: "main" } } } });
+    await tx.create({ parent_id: apiDir.id, doc: { name: "review", type: "gateway.address", serves: { flow: { of: "@sites/api", version: "^1.0.0", flow: "ask" } } } });
     // Make `v1` private (only administrators hold owner; no visitor role).
-    const v1List = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: v1.id, type: "atom.rbac" } });
-    kernel.create({ parent_id: v1List.id, doc: { name: kernel.byUrn("group/administrators")!.id, type: "atom.rbac.group", role_id: kernel.byUrn("role/owner")!.id } });
-    kernel.create({ parent_id: ids.alpha, doc: { name: "broken", type: "gateway.address", serves: { files: { of: "@sites/web", version: "^9.0.0" } } } });
-    kernel.create({ parent_id: ids.alpha, doc: { name: "withdrawn", type: "gateway.address", serves: { files: { of: "@sites/gone", version: "1.0.0" } } } });
-    kernel.create({ parent_id: ids.alpha, doc: { name: "ışık", type: "gateway.address", serves: { files: { of: "@sites/web", version: "1.2.0" } } } });
+    const v1List = await tx.create({ parent_id: (await tx.byUrn("rbac"))!.id, doc: { name: v1.id, type: "atom.rbac" } });
+    await tx.create({ parent_id: v1List.id, doc: { name: (await tx.byUrn("group/administrators"))!.id, type: "atom.rbac.group", role_id: (await tx.byUrn("role/owner"))!.id } });
+    await tx.create({ parent_id: ids.alpha, doc: { name: "broken", type: "gateway.address", serves: { files: { of: "@sites/web", version: "^9.0.0" } } } });
+    await tx.create({ parent_id: ids.alpha, doc: { name: "withdrawn", type: "gateway.address", serves: { files: { of: "@sites/gone", version: "1.0.0" } } } });
+    await tx.create({ parent_id: ids.alpha, doc: { name: "ışık", type: "gateway.address", serves: { files: { of: "@sites/web", version: "1.2.0" } } } });
   }, rootId);
 
   // Permissions for `partial`:
   // - `reader` role holds `atom.get` + `atom.list`; `lister` holds `atom.list` alone (no `atom.get`).
-  const permGet = kernel.byUrn("permission/atom.get")!.id;
-  const permList = kernel.byUrn("permission/atom.list")!.id;
-  const readerRole = kernel.create({ parent_id: kernel.byUrn("roles")!.id, doc: { name: "site-reader", type: "atom.role" } });
-  kernel.create({ parent_id: readerRole.id, doc: { name: permGet, type: "atom.role.permission" } });
-  kernel.create({ parent_id: readerRole.id, doc: { name: permList, type: "atom.role.permission" } });
-  const lister = kernel.create({ parent_id: kernel.byUrn("roles")!.id, doc: { name: "lister", type: "atom.role" } });
-  kernel.create({ parent_id: lister.id, doc: { name: permList, type: "atom.role.permission" } });
+  const permGet = (await kernel.byUrn("permission/atom.get"))!.id;
+  const permList = (await kernel.byUrn("permission/atom.list"))!.id;
+  const readerRole = await kernel.create({ parent_id: (await kernel.byUrn("roles"))!.id, doc: { name: "site-reader", type: "atom.role" } });
+  await kernel.create({ parent_id: readerRole.id, doc: { name: permGet, type: "atom.role.permission" } });
+  await kernel.create({ parent_id: readerRole.id, doc: { name: permList, type: "atom.role.permission" } });
+  const lister = await kernel.create({ parent_id: (await kernel.byUrn("roles"))!.id, doc: { name: "lister", type: "atom.role" } });
+  await kernel.create({ parent_id: lister.id, doc: { name: permList, type: "atom.role.permission" } });
   // - Grant `partial` `site-reader` on `gateway` (preserving existing grants on gateway's rbac list).
-  const gwList = kernel.child(kernel.byUrn("rbac")!.id, gatewayId)!;
-  kernel.create({ parent_id: gwList.id, doc: { name: ids.partial, type: "atom.rbac.user", role_id: readerRole.id } });
+  const gwList = (await kernel.child((await kernel.byUrn("rbac"))!.id, gatewayId))!;
+  await kernel.create({ parent_id: gwList.id, doc: { name: ids.partial, type: "atom.rbac.user", role_id: readerRole.id } });
   // - Override `beta.localhost` so `partial` holds `lister` (`atom.list` only, NOT `atom.get`), while administrators keep `role/owner`.
-  const betaList = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: ids.beta!, type: "atom.rbac" } });
-  kernel.create({ parent_id: betaList.id, doc: { name: kernel.byUrn("group/administrators")!.id, type: "atom.rbac.group", role_id: kernel.byUrn("role/owner")!.id } });
-  kernel.create({ parent_id: betaList.id, doc: { name: ids.partial, type: "atom.rbac.user", role_id: lister.id } });
+  const betaList = await kernel.create({ parent_id: (await kernel.byUrn("rbac"))!.id, doc: { name: ids.beta!, type: "atom.rbac" } });
+  await kernel.create({ parent_id: betaList.id, doc: { name: (await kernel.byUrn("group/administrators"))!.id, type: "atom.rbac.group", role_id: (await kernel.byUrn("role/owner"))!.id } });
+  await kernel.create({ parent_id: betaList.id, doc: { name: ids.partial, type: "atom.rbac.user", role_id: lister.id } });
 
   page = await openChrome(chrome);
   await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -396,13 +402,13 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
 
   test("SC4 H15 hosts are loaded a page at a time with Load more", async () => {
     const kernel = atom!.kernel;
-    const gatewayId = kernel.byUrn("gateway")!.id;
-    const rootId = kernel.byUrn("user/root")!.id;
+    const gatewayId = (await kernel.byUrn("gateway"))!.id;
+    const rootId = (await kernel.byUrn("user/root"))!.id;
     // Create 105 hosts so the first page (100) has `next` and Load more fetches the remainder.
     const extra: Id[] = [];
-    kernel.transaction(() => {
+    await kernel.transaction(async tx => {
       for (let i = 1; i <= 105; i++) {
-        extra.push(kernel.create({ parent_id: gatewayId, doc: { name: `site-${String(i).padStart(3, "0")}.localhost`, type: "gateway.host" } }).id);
+        extra.push((await tx.create({ parent_id: gatewayId, doc: { name: `site-${String(i).padStart(3, "0")}.localhost`, type: "gateway.host" } })).id);
       }
     }, rootId);
     try {
@@ -414,8 +420,8 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
       expect(await page!.until(`document.querySelectorAll(".sites-list-pane .row-title").length === 107`)).toBe(true);
       expect(await page!.evaluate<boolean>(`![...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Load more")`)).toBe(true);
     } finally {
-      kernel.transaction(() => {
-        for (const id of extra) kernel.remove(id);
+      await kernel.transaction(async tx => {
+        for (const id of extra) await tx.remove(id);
       }, rootId);
     }
   }, 30_000);

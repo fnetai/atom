@@ -59,10 +59,9 @@ export async function framed(at: Framing, req: Request, path: string): Promise<R
   const refused = (error: string, status: number) =>
     new Response(JSON.stringify({ error }), { status, headers: { "Content-Type": "application/json", "Content-Security-Policy": "sandbox; default-src 'none'; frame-ancestors 'none'", "Access-Control-Allow-Origin": "*", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" } });
   if (req.method !== "GET" && req.method !== "HEAD") return refused("method.unknown", 405);
-  const found = at.kernel.reading(() => {
-    const frame = frameOf(at.kernel, key);
-    const app = frame === null || frame.app !== id ? null : appById(at.kernel, id);
-    return app;
+  const found = await at.kernel.reading(async tx => {
+    const frame = await frameOf(tx, key);
+    return frame === null || frame.app !== id ? null : await appById(tx, id);
   });
   if (found === null) return refused("address.unknown", 404);
   // Made of what was found: the app's id and a key that is one.

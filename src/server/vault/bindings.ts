@@ -6,7 +6,7 @@
 //   optional pinned `version`, and last-read record (`read_at`, `read_by`).
 
 import { AtomError, type Atom, type Id, type JsonObject } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelReader, KernelWriter } from "../../kernel/kernel";
 import type { Asker } from "../asker";
 import { marked } from "../registry/places";
 import { runsOf as runsMarkOf } from "../registry/runs";
@@ -119,14 +119,14 @@ export function parseSecretsInput(raw: unknown): Record<string, ParsedSecretBind
  * every declared name appears in `version.doc.secrets`, and every named secret (and pinned version)
  * exists under `vault`. Never reveals vault contents before proof.
  */
-export function resolveSecretsInput(
-  kernel: Kernel,
+export async function resolveSecretsInput(
+  kernel: KernelReader,
   versionAtom: Atom,
   input: Record<string, ParsedSecretBinding> | undefined,
-): Record<string, ResolvedSecretBinding> | undefined {
+): Promise<Record<string, ResolvedSecretBinding> | undefined> {
   if (input === undefined) return undefined;
-  const vault = requireVault(kernel);
-  if (runsOf(kernel) === null) {
+  const vault = await requireVault(kernel);
+  if ((await runsOf(kernel)) === null) {
     throw new AtomError("store.failed", "the store has no runs");
   }
   const declared = new Set<string>(
@@ -139,12 +139,12 @@ export function resolveSecretsInput(
     if (!declared.has(declaredName)) {
       throw new VaultRefusal("input.invalid", { name: declaredName });
     }
-    const secretAtom = kernel.child(vault.id, spec.secret);
+    const secretAtom = await kernel.child(vault.id, spec.secret);
     if (secretAtom === null || secretAtom.type !== VAULT_SECRET) {
       throw new VaultRefusal("input.invalid", { name: spec.secret });
     }
     if (spec.version !== undefined) {
-      const verAtom = kernel.child(secretAtom.id, String(spec.version));
+      const verAtom = await kernel.child(secretAtom.id, String(spec.version));
       if (verAtom === null || verAtom.type !== VAULT_VERSION) {
         throw new VaultRefusal("input.invalid", { name: spec.secret });
       }
@@ -158,16 +158,16 @@ export function resolveSecretsInput(
 }
 
 /** VT5: removes a version's `run.secrets` folder and prunes an empty `run.entry` folder. */
-export function clearVersionSecrets(kernel: Kernel, entryId: Id, version: string): boolean {
-  const runs = runsOf(kernel);
+export async function clearVersionSecrets(kernel: KernelWriter, entryId: Id, version: string): Promise<boolean> {
+  const runs = await runsOf(kernel);
   if (runs === null) return false;
-  const entryFolder = kernel.child(runs.id, entryId);
+  const entryFolder = await kernel.child(runs.id, entryId);
   if (entryFolder === null || entryFolder.type !== RUN_ENTRY) return false;
-  const secretsFolder = kernel.child(entryFolder.id, secretsFolderName(version));
+  const secretsFolder = await kernel.child(entryFolder.id, secretsFolderName(version));
   if (secretsFolder === null || secretsFolder.type !== RUN_SECRETS) return false;
-  kernel.remove(secretsFolder.id);
-  if (kernel.namesOfChildren(entryFolder.id, 1).length === 0) {
-    kernel.remove(entryFolder.id);
+  await kernel.remove(secretsFolder.id);
+  if ((await kernel.namesOfChildren(entryFolder.id, 1)).length === 0) {
+    await kernel.remove(entryFolder.id);
   }
   return true;
 }
@@ -177,34 +177,34 @@ export function clearVersionSecrets(kernel: Kernel, entryId: Id, version: string
  * transaction. When `resolved === undefined`, leaves existing bindings untouched and returns `false`.
  * Returns `true` if any binding changed.
  */
-export function writeVersionSecrets(
-  kernel: Kernel,
+export async function writeVersionSecrets(
+  kernel: KernelWriter,
   asker: Asker,
   entryId: Id,
   version: string,
   resolved: Record<string, ResolvedSecretBinding> | null | undefined,
-): boolean {
+): Promise<boolean> {
   if (resolved === undefined) return false;
   if (resolved === null || Object.keys(resolved).length === 0) {
-    return clearVersionSecrets(kernel, entryId, version);
+    return await clearVersionSecrets(kernel, entryId, version);
   }
-  const runs = runsOf(kernel);
+  const runs = await runsOf(kernel);
   if (runs === null) throw new AtomError("store.failed", "the store has no runs");
-  let entryFolder = kernel.child(runs.id, entryId);
+  let entryFolder = await kernel.child(runs.id, entryId);
   if (entryFolder === null) {
-    entryFolder = kernel.create({ parent_id: runs.id, doc: { name: entryId, type: RUN_ENTRY } }, asker.user);
+    entryFolder = await kernel.create({ parent_id: runs.id, doc: { name: entryId, type: RUN_ENTRY } }, asker.user);
   }
   const folderName = secretsFolderName(version);
-  let secretsFolder = kernel.child(entryFolder.id, folderName);
+  let secretsFolder = await kernel.child(entryFolder.id, folderName);
   let changed = false;
   if (secretsFolder === null) {
-    secretsFolder = kernel.create({ parent_id: entryFolder.id, doc: { name: folderName, type: RUN_SECRETS } }, asker.user);
+    secretsFolder = await kernel.create({ parent_id: entryFolder.id, doc: { name: folderName, type: RUN_SECRETS } }, asker.user);
     changed = true;
   }
 
   const existing = new Map<string, Atom>();
   for (let after: string | undefined; ; ) {
-    const page = kernel.children(secretsFolder.id, { limit: PAGE, ...(after === undefined ? {} : { after }) });
+    const page = await kernel.children(secretsFolder.id, { limit: PAGE, ...(after === undefined ? {} : { after }) });
     for (const atom of page.atoms) {
       if (atom.type === RUN_SECRET) existing.set(atom.name, atom);
     }
@@ -214,7 +214,7 @@ export function writeVersionSecrets(
 
   for (const [name, atom] of existing) {
     if (!Object.hasOwn(resolved, name)) {
-      kernel.remove(atom.id);
+      await kernel.remove(atom.id);
       changed = true;
     }
   }
@@ -232,9 +232,9 @@ export function writeVersionSecrets(
       ...(target.version !== undefined ? { version: target.version } : {}),
     };
     if (prev === undefined) {
-      kernel.create({ parent_id: secretsFolder.id, doc }, asker.user);
+      await kernel.create({ parent_id: secretsFolder.id, doc }, asker.user);
     } else {
-      kernel.update(prev.id, { doc }, asker.user);
+      await kernel.update(prev.id, { doc }, asker.user);
     }
     changed = true;
   }
@@ -242,14 +242,14 @@ export function writeVersionSecrets(
 }
 
 /** VT6: whether `(entryId, version)` currently has at least one secret binding. */
-export function hasVersionSecrets(kernel: Kernel, entryId: Id, version: string): boolean {
-  const runs = runsOf(kernel);
+export async function hasVersionSecrets(kernel: KernelReader, entryId: Id, version: string): Promise<boolean> {
+  const runs = await runsOf(kernel);
   if (runs === null) return false;
-  const entryFolder = kernel.child(runs.id, entryId);
+  const entryFolder = await kernel.child(runs.id, entryId);
   if (entryFolder === null || entryFolder.type !== RUN_ENTRY) return false;
-  const secretsFolder = kernel.child(entryFolder.id, secretsFolderName(version));
+  const secretsFolder = await kernel.child(entryFolder.id, secretsFolderName(version));
   if (secretsFolder === null || secretsFolder.type !== RUN_SECRETS) return false;
-  return kernel.placesOfChildren(secretsFolder.id, 1).some(place => place.type === RUN_SECRET);
+  return (await kernel.placesOfChildren(secretsFolder.id, 1)).some(place => place.type === RUN_SECRET);
 }
 
 /**
@@ -257,21 +257,21 @@ export function hasVersionSecrets(kernel: Kernel, entryId: Id, version: string):
  * caller is an administrator's session or an unbound admin token naming `vault.read`.
  * Returns `null` when the version has no bindings.
  */
-export function shownRunSecrets(kernel: Kernel, entryId: Id, version: string): JsonObject | null {
-  const vault = vaultOf(kernel);
-  const runs = runsOf(kernel);
+export async function shownRunSecrets(kernel: KernelReader, entryId: Id, version: string): Promise<JsonObject | null> {
+  const vault = await vaultOf(kernel);
+  const runs = await runsOf(kernel);
   if (vault === null || runs === null) return null;
-  const entryFolder = kernel.child(runs.id, entryId);
+  const entryFolder = await kernel.child(runs.id, entryId);
   if (entryFolder === null || entryFolder.type !== RUN_ENTRY) return null;
-  const secretsFolder = kernel.child(entryFolder.id, secretsFolderName(version));
+  const secretsFolder = await kernel.child(entryFolder.id, secretsFolderName(version));
   if (secretsFolder === null || secretsFolder.type !== RUN_SECRETS) return null;
 
   const entries: Array<[string, JsonObject | string]> = [];
   for (let after: string | undefined; ; ) {
-    const page = kernel.children(secretsFolder.id, { limit: PAGE, ...(after === undefined ? {} : { after }) });
+    const page = await kernel.children(secretsFolder.id, { limit: PAGE, ...(after === undefined ? {} : { after }) });
     for (const atom of page.atoms) {
       if (atom.type !== RUN_SECRET || typeof atom.doc.secret !== "string") continue;
-      const secretAtom = kernel.get(atom.doc.secret);
+      const secretAtom = await kernel.get(atom.doc.secret);
       if (secretAtom === null || secretAtom.type !== VAULT_SECRET || secretAtom.parent_id !== vault.id) continue;
       const pinned = typeof atom.doc.version === "number" && Number.isSafeInteger(atom.doc.version) ? atom.doc.version : undefined;
       entries.push([atom.name, pinned !== undefined ? { secret: secretAtom.name, version: pinned } : secretAtom.name]);
@@ -282,11 +282,11 @@ export function shownRunSecrets(kernel: Kernel, entryId: Id, version: string): J
   return entries.length === 0 ? null : Object.fromEntries(entries);
 }
 
-function entryLabel(kernel: Kernel, entryPlace: { name: string; parent_id: Id | null }, scopeCache: Map<Id, string | null>): string {
+async function entryLabel(kernel: KernelReader, entryPlace: { name: string; parent_id: Id | null }, scopeCache: Map<Id, string | null>): Promise<string> {
   if (entryPlace.parent_id === null) return entryPlace.name;
   let scopeName = scopeCache.get(entryPlace.parent_id);
   if (scopeName === undefined) {
-    scopeName = kernel.place(entryPlace.parent_id)?.name ?? null;
+    scopeName = (await kernel.place(entryPlace.parent_id))?.name ?? null;
     scopeCache.set(entryPlace.parent_id, scopeName);
   }
   return scopeName !== null ? `${scopeName}/${entryPlace.name}` : entryPlace.name;
@@ -303,12 +303,12 @@ function readByOf(raw: unknown): BindingReadBy | null {
  * grouped by `vault.secret` atom ID. Skips orphaned `run.entry` folders whose entry was removed.
  * Uses doc-free `placesOfChildren` + `"secrets:"` prefix-seeking to avoid reading unrelated docs.
  */
-export function allBindings(
-  kernel: Kernel,
+export async function allBindings(
+  kernel: KernelReader,
   options?: { onlySecrets?: ReadonlySet<Id>; stopAfterFirst?: boolean },
-): Map<Id, BindingInfo[]> {
+): Promise<Map<Id, BindingInfo[]>> {
   const bySecret = new Map<Id, BindingInfo[]>();
-  const runs = runsOf(kernel);
+  const runs = await runsOf(kernel);
   if (runs === null) return bySecret;
   const onlySecrets = options?.onlySecrets;
   if (onlySecrets !== undefined && onlySecrets.size === 0) return bySecret;
@@ -316,17 +316,17 @@ export function allBindings(
   const scopeCache = new Map<Id, string | null>();
 
   for (let after: string | undefined; ; ) {
-    const entryFolders = kernel.placesOfChildren(runs.id, PAGE, after);
+    const entryFolders = await kernel.placesOfChildren(runs.id, PAGE, after);
     for (const entryFolder of entryFolders) {
       if (entryFolder.type !== RUN_ENTRY) continue;
       const entryId = entryFolder.name;
-      const entryPlace = kernel.place(entryId);
+      const entryPlace = await kernel.place(entryId);
       if (entryPlace === null) continue;
       let label: string | null = null;
 
       // Prefix-seek `"secrets:"` children under `run.entry` (`secrets:<version>` > `"secrets:"`).
       for (let fAfter: string = SECRETS_PREFIX; ; ) {
-        const folders = kernel.placesOfChildren(entryFolder.id, PAGE, fAfter);
+        const folders = await kernel.placesOfChildren(entryFolder.id, PAGE, fAfter);
         let donePrefix = folders.length < PAGE;
         for (const folder of folders) {
           if (!folder.name.startsWith(SECRETS_PREFIX)) {
@@ -336,12 +336,12 @@ export function allBindings(
           if (folder.type !== RUN_SECRETS) continue;
           const flowVersion = folder.name.slice(SECRETS_PREFIX.length);
           for (let bAfter: string | undefined; ; ) {
-            const bPage = kernel.children(folder.id, { limit: PAGE, ...(bAfter === undefined ? {} : { after: bAfter }) });
+            const bPage = await kernel.children(folder.id, { limit: PAGE, ...(bAfter === undefined ? {} : { after: bAfter }) });
             for (const binding of bPage.atoms) {
               if (binding.type !== RUN_SECRET || typeof binding.doc.secret !== "string") continue;
               const secretId = binding.doc.secret;
               if (onlySecrets !== undefined && !onlySecrets.has(secretId)) continue;
-              if (label === null) label = entryLabel(kernel, entryPlace, scopeCache);
+              if (label === null) label = await entryLabel(kernel, entryPlace, scopeCache);
               const boundVersion =
                 typeof binding.doc.version === "number" && Number.isSafeInteger(binding.doc.version) && binding.doc.version >= 1
                   ? binding.doc.version
@@ -377,10 +377,10 @@ export function allBindings(
 }
 
 /** Lists all `vault.version` atoms of a secret, sorted ascending by version number. */
-export function versionsOfSecret(kernel: Kernel, secretId: Id): Array<{ atom: Atom; version: number }> {
+export async function versionsOfSecret(kernel: KernelReader, secretId: Id): Promise<Array<{ atom: Atom; version: number }>> {
   const list: Array<{ atom: Atom; version: number }> = [];
   for (let after: string | undefined; ; ) {
-    const page = kernel.children(secretId, { limit: PAGE, ...(after === undefined ? {} : { after }) });
+    const page = await kernel.children(secretId, { limit: PAGE, ...(after === undefined ? {} : { after }) });
     for (const atom of page.atoms) {
       if (atom.type !== VAULT_VERSION) continue;
       const num = typeof atom.doc.version === "number" && Number.isSafeInteger(atom.doc.version) && atom.doc.version >= 1
@@ -395,12 +395,12 @@ export function versionsOfSecret(kernel: Kernel, secretId: Id): Array<{ atom: At
   return list;
 }
 
-function versionMayRun(kernel: Kernel, entryId: Id, version: string): boolean {
-  if (marked(kernel, entryId, "withdrawn", version) || marked(kernel, entryId, "yanked", version)) return false;
-  const mark = runsMarkOf(kernel, entryId, version)?.mark;
+async function versionMayRun(kernel: KernelReader, entryId: Id, version: string): Promise<boolean> {
+  if ((await marked(kernel, entryId, "withdrawn", version)) || (await marked(kernel, entryId, "yanked", version))) return false;
+  const mark = (await runsMarkOf(kernel, entryId, version))?.mark;
   if (mark === undefined || mark.updated_by === null) return false;
-  const user = kernel.get(mark.updated_by);
-  return user !== null && user.type === USER_TYPE && user.doc.off !== true && isAdministrator(kernel, user.id);
+  const user = await kernel.get(mark.updated_by);
+  return user !== null && user.type === USER_TYPE && user.doc.off !== true && (await isAdministrator(kernel, user.id));
 }
 
 /**
@@ -408,8 +408,8 @@ function versionMayRun(kernel: Kernel, entryId: Id, version: string): boolean {
  * Returns `null` when unbound, when F4 no longer lets the version run, or when the version
  * cannot be opened (A45). Never logs or stores plaintext.
  */
-export function readSecretForLeg(
-  kernel: Kernel,
+export async function readSecretForLeg(
+  kernel: KernelReader,
   key: Uint8Array,
   entryId: Id,
   version: string,
@@ -417,21 +417,21 @@ export function readSecretForLeg(
   runId: string,
   leg: number,
   now: number,
-): LegSecretResult | null {
+): Promise<LegSecretResult | null> {
   if (!DECLARED_NAME.test(declaredName)) return null;
-  return kernel.reading(() => {
-    const vault = vaultOf(kernel);
-    const runs = runsOf(kernel);
+  return await kernel.reading(async tx => {
+    const vault = await vaultOf(tx);
+    const runs = await runsOf(tx);
     if (vault === null || runs === null) return null;
-    if (!versionMayRun(kernel, entryId, version)) return null;
-    const entryFolder = kernel.child(runs.id, entryId);
+    if (!(await versionMayRun(tx, entryId, version))) return null;
+    const entryFolder = await tx.child(runs.id, entryId);
     if (entryFolder === null || entryFolder.type !== RUN_ENTRY) return null;
-    const secretsFolder = kernel.child(entryFolder.id, secretsFolderName(version));
+    const secretsFolder = await tx.child(entryFolder.id, secretsFolderName(version));
     if (secretsFolder === null || secretsFolder.type !== RUN_SECRETS) return null;
-    const binding = kernel.child(secretsFolder.id, declaredName);
+    const binding = await tx.child(secretsFolder.id, declaredName);
     if (binding === null || binding.type !== RUN_SECRET || typeof binding.doc.secret !== "string") return null;
 
-    const secretAtom = kernel.get(binding.doc.secret);
+    const secretAtom = await tx.get(binding.doc.secret);
     if (secretAtom === null || secretAtom.type !== VAULT_SECRET || secretAtom.parent_id !== vault.id) return null;
 
     const pinned =
@@ -442,13 +442,13 @@ export function readSecretForLeg(
     let targetAtom: Atom | null = null;
     let targetVersion = 0;
     if (pinned !== null) {
-      const candidate = kernel.child(secretAtom.id, String(pinned));
+      const candidate = await tx.child(secretAtom.id, String(pinned));
       if (candidate !== null && candidate.type === VAULT_VERSION) {
         targetAtom = candidate;
         targetVersion = pinned;
       }
     } else {
-      const versions = versionsOfSecret(kernel, secretAtom.id);
+      const versions = await versionsOfSecret(tx, secretAtom.id);
       const latest = versions.at(-1);
       if (latest !== undefined) {
         targetAtom = latest.atom;
@@ -474,14 +474,14 @@ export function readSecretForLeg(
  * VT7: records the last read on a `run.secret` binding at most once a minute by the stored time,
  * written by nobody (C3), using a non-blocking transaction that drops on `store.busy` or any error.
  */
-export function recordSecretRead(kernel: Kernel, task: ReadRecordTask): void {
+export async function recordSecretRead(kernel: KernelWriter, task: ReadRecordTask): Promise<void> {
   try {
-    kernel.tryTransaction(() => {
-      const binding = kernel.get(task.bindingId);
+    await kernel.tryTransaction(async tx => {
+      const binding = await tx.get(task.bindingId);
       if (binding === null || binding.type !== RUN_SECRET) return;
       const prevReadAt = typeof binding.doc.read_at === "string" ? Date.parse(binding.doc.read_at) : NaN;
       if (!Number.isNaN(prevReadAt) && task.now - prevReadAt < READ_RECORD_MS) return;
-      kernel.update(binding.id, {
+      await tx.update(binding.id, {
         doc: {
           ...binding.doc,
           read_at: new Date(task.now).toISOString(),

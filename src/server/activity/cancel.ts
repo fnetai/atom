@@ -62,7 +62,7 @@ async function readCancelBody(req: Request): Promise<void> {
 export function cancelRun(at: CancelDeps): Handler {
   return async (req, params) => {
     // 1. Auth (plain HTTP A43, session/token lookup W10/A8).
-    const asker = at.askerOf(req);
+    const asker = await at.askerOf(req);
     // 2. Session W11 Origin/Sec-Fetch-Site and constant-time X-Atom-Guard.
     at.guard(req, asker);
     // 3. Administrator pre-check before touching `<id>` (zero existence oracle, no A27 proof).
@@ -70,7 +70,7 @@ export function cancelRun(at: CancelDeps): Handler {
     if (asker.how === "token" && (asker.scope === undefined || !asker.scope.permissions.includes("flow.run"))) {
       throw new AtomError("permission.denied", "flow.run");
     }
-    if (!at.kernel.reading(() => isActiveAdministrator(at.kernel, asker.user))) {
+    if (!(await at.kernel.reading(tx => isActiveAdministrator(tx, asker.user)))) {
       throw new AtomError("permission.denied", "flow.run");
     }
 
@@ -79,19 +79,19 @@ export function cancelRun(at: CancelDeps): Handler {
     const id = params.id!;
 
     // 5. Atomic cancellation inside `writingAs` (C3, ST1).
-    const result: { atom: Atom; over: number } = writingAs(at.kernel, asker, () => {
+    const result: { atom: Atom; over: number } = await writingAs(at.kernel, asker, async tx => {
       // Step (0): re-verify active administrator standing inside the transaction (closes TOCTOU demotion window).
-      if (!isActiveAdministrator(at.kernel, asker.user)) {
+      if (!(await isActiveAdministrator(tx, asker.user))) {
         throw new AtomError("permission.denied", "flow.run");
       }
       // Step (1): read run directly from SQLite.
-      const found = runOf(at.kernel, id);
+      const found = await runOf(tx, id);
       if (found === null) throw new AtomError("atom.not_found");
       const run = runIn(found.run);
       const now = at.now();
       // Step (2): verify source still exists and token scope reaches source (W3, A33).
-      const source = at.kernel.get(run.source);
-      if (source === null || (asker.scope !== undefined && !within(at.kernel, asker.scope, "flow.run", source))) {
+      const source = await tx.get(run.source);
+      if (source === null || (asker.scope !== undefined && !(await within(tx, asker.scope, "flow.run", source)))) {
         throw new AtomError("atom.not_found");
       }
       // Step (3): already over or past `ends` -> `409 run.over` (not logged, W5).
@@ -100,7 +100,7 @@ export function cancelRun(at: CancelDeps): Handler {
       }
       // Step (4): write terminal `cancelled` state atomically with `expecting: revision` (R12).
       const next = ended(run, "cancelled", now);
-      const atom = at.kernel.update(found.run.id, { doc: docOf(next), expecting: found.run.revision });
+      const atom = await tx.update(found.run.id, { doc: docOf(next), expecting: found.run.revision });
       return { atom, over: now };
     });
 

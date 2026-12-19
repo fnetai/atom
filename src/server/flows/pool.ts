@@ -81,7 +81,7 @@ export interface Asked {
   entry: Id;
   version: string;
   /** F4, F6: whether the request would still be answered by this run, asked again of the store as it was asked at first. */
-  still(): boolean;
+  still(): boolean | Promise<boolean>;
 }
 
 /** RN1, AS9: the run a leg is of, as the leg is given it. */
@@ -162,27 +162,27 @@ export interface Keeping {
   folder: string | null;
   unpacked: Unpacked;
   /** F6: whether a version that may run still says this archive and this file. */
-  still(entry: Id, version: string, digest: string, file: string): boolean;
+  still(entry: Id, version: string, digest: string, file: string): boolean | Promise<boolean>;
   now(): number;
   /** VT8: Atom's log for leak-guard failures (logs only the secret's name, never its value). */
   log?: Log;
   /** VT6: whether `(entry, version)` has vault secrets bound (isolates its process from other versions). */
-  hasSecrets?: (entry: Id, version: string) => boolean;
+  hasSecrets?: (entry: Id, version: string) => boolean | Promise<boolean>;
   /** VT6: resolves and unseals one bound secret for an active leg. */
-  secret?: (entry: Id, version: string, name: string, runId: string, leg: number) => LegSecretResult | null;
+  secret?: (entry: Id, version: string, name: string, runId: string, leg: number) => LegSecretResult | null | Promise<LegSecretResult | null>;
   /** VT7: best-effort last-read record write (dropped on `store.busy` without delaying the read). */
-  recordRead?: (task: ReadRecordTask) => void;
+  recordRead?: (task: ReadRecordTask) => void | Promise<void>;
 }
 
 export interface Flows {
   /** F7: runs a flow once, in the process of its file, started when there is none. */
   run(asked: Asked, call: Call): Promise<Outcome>;
   /** RN9: takes a place in the process of the file, started when there is none; or says why there is none (`gone`, `unloadable`, `busy`). */
-  take(asked: Asked, byChange?: boolean): Taken | Outcome;
+  take(asked: Asked, byChange?: boolean): Promise<Taken | Outcome>;
   /** F11: whether the process of this file is not started again yet. */
-  held(asked: Pick<Asked, "digest" | "file"> & Partial<Pick<Asked, "entry" | "version">>): boolean;
+  held(asked: Pick<Asked, "digest" | "file"> & Partial<Pick<Asked, "entry" | "version">>): Promise<boolean>;
   /** F6: a look at the processes: those not asked for long, and those no version says any more, are ended. */
-  look(): void;
+  look(): Promise<void>;
   /** How many processes there are. */
   size(): number;
   /** AC5: strictly read-only snapshot of this Atom's pool (never updates `asked`, never starts processes). */
@@ -453,6 +453,35 @@ export function openFlows(at: Keeping): Flows {
     }
   }
 
+  /** VT6, VT7, VT8: resolves one secret read asynchronously, preserving leak-guard ordering and timer/exit checks. */
+  async function resolveSecret(one: Kept, active: ActiveRun, req: { id: number; name: string }): Promise<void> {
+    let found: LegSecretResult | null = null;
+    try {
+      found = (await at.secret?.(active.entry, active.version, req.name, active.runId, active.leg)) ?? null;
+    } catch {
+      found = null;
+    }
+    if (one.ended || one.runs.get(req.id) !== active) return;
+    if (active.settle === null || found === null) {
+      one.process?.send({ secret: req.id });
+      return;
+    }
+    // VT8: record leak-guard forms for the life of this leg (deduplicated, bounded by READS_AT_MOST).
+    const forms = leakForms(found.value);
+    if (forms.length > 0 && !active.given.some(g => g.name === found.secretName && g.forms[0] === forms[0])) {
+      active.given.push({ name: found.secretName, forms });
+    }
+    one.process?.send({ secret: req.id, value: found.value });
+    // VT7: record last read without failing or delaying the read.
+    if (found.record !== null) {
+      try {
+        await at.recordRead?.(found.record);
+      } catch {
+        // VT7: drop on failure without disturbing the read or process.
+      }
+    }
+  }
+
   /** F12, VT6, VT8: what is no message of the caller's ends the process, counted as one that ended by itself. */
   function heard(one: Kept, message: unknown): void {
     // VT6: secret read request from Atom's caller.
@@ -490,19 +519,7 @@ export function openFlows(at: Keeping): Flows {
         one.process?.send({ secret: req.id });
         return;
       }
-      const found = at.secret?.(active.entry, active.version, req.name, active.runId, active.leg) ?? null;
-      if (found === null) {
-        one.process?.send({ secret: req.id });
-        return;
-      }
-      // VT8: record leak-guard forms for the life of this leg (deduplicated, bounded by READS_AT_MOST).
-      const forms = leakForms(found.value);
-      if (forms.length > 0 && !active.given.some(g => g.name === found.secretName && g.forms[0] === forms[0])) {
-        active.given.push({ name: found.secretName, forms });
-      }
-      one.process?.send({ secret: req.id, value: found.value });
-      // VT7: record last read without failing or delaying the read.
-      if (found.record !== null) at.recordRead?.(found.record);
+      void resolveSecret(one, active, req);
       return;
     }
 
@@ -671,11 +688,11 @@ export function openFlows(at: Keeping): Flows {
   }
 
   /** F6, F11, RN9, VT6: a place in the process of the file, one started for it where there is none: counted from here on, as a request that waits for its file to load is. */
-  function take(asked: Asked, byChange: boolean): Taken | Outcome {
+  async function take(asked: Asked, byChange: boolean): Promise<Taken | Outcome> {
     // F4, F6: asked again here, as the request's body was read since the address and its version were found: what may run no more starts nothing.
-    if (!asked.still()) return { kind: "gone" };
+    if (!(await asked.still())) return { kind: "gone" };
     // VT6: a version with bound secrets runs in a process of its own (keyed by digest, file, entry, version).
-    const isolated = at.hasSecrets?.(asked.entry, asked.version) ?? false;
+    const isolated = (await at.hasSecrets?.(asked.entry, asked.version)) ?? false;
     const key = keyOf(asked, isolated);
     if ((heldUntil.get(key)?.until ?? 0) > at.now()) return { kind: "unloadable" };
     let one = kept.get(key);
@@ -748,7 +765,7 @@ export function openFlows(at: Keeping): Flows {
           }
           if (loaded !== "ready") return loaded;
           // And again once it loaded, which may have taken ten seconds: no run is sent for what may run no more.
-          if (!asked.still()) return { kind: "gone" };
+          if (!(await asked.still())) return { kind: "gone" };
           // It ended between its loading and this run (it was ended, or ended by itself).
           if (process.ended || aborted) return { kind: "failed" };
           return await sent(process, asked, call, id => {
@@ -763,43 +780,59 @@ export function openFlows(at: Keeping): Flows {
 
   return {
     async run(asked, call) {
-      const taken = take(asked, call.trigger !== undefined && "changes" in call.trigger);
+      const taken = await take(asked, call.trigger !== undefined && "changes" in call.trigger);
       return "kind" in taken ? taken : taken.run(call);
     },
     take: (asked, byChange = false) => take(asked, byChange),
-    held: asked => {
+    async held(asked) {
       const isolated =
-        asked.entry !== undefined && asked.version !== undefined && (at.hasSecrets?.(asked.entry, asked.version) ?? false);
+        asked.entry !== undefined && asked.version !== undefined && ((await at.hasSecrets?.(asked.entry, asked.version)) ?? false);
       return (heldUntil.get(keyOf(asked, isolated))?.until ?? 0) > at.now();
     },
-    look() {
+    async look() {
       const now = at.now();
       if (pruneHeld(now)) emitLifecycle("cooldown_ended");
       for (const one of [...kept.values()]) {
-        if (one.process === null) continue;
+        if (one.ended || one.process === null) continue;
         if (one.runs.size === 0 && one.waiting === 0 && now - one.asked >= IDLE_MS) {
           end(one);
           continue;
         }
         // F6: no version that may run says its archive and its file any more.
-        for (const [name, source] of one.sources) if (!at.still(source.entry, source.version, one.digest, one.file)) one.sources.delete(name);
+        for (const [name, source] of [...one.sources]) {
+          if (!(await at.still(source.entry, source.version, one.digest, one.file))) one.sources.delete(name);
+        }
+        if (one.ended) continue;
         if (one.sources.size === 0) {
           end(one);
           continue;
         }
         // VT6: when a version is given secrets, the shared process it ran in is ended at the next look.
         if (!one.isolated && at.hasSecrets !== undefined) {
-          if ([...one.sources.values()].some(source => at.hasSecrets!(source.entry, source.version))) {
+          let anySecrets = false;
+          for (const source of [...one.sources.values()]) {
+            if (await at.hasSecrets(source.entry, source.version)) {
+              anySecrets = true;
+              break;
+            }
+          }
+          if (one.ended) continue;
+          if (anySecrets) {
             end(one);
             continue;
           }
         }
         // VT6: an idle isolated process whose version no longer has secrets bound is ended.
-        if (one.isolated && one.runs.size === 0 && one.waiting === 0 && one.entry !== null && one.version !== null && !(at.hasSecrets?.(one.entry, one.version) ?? false)) {
-          end(one);
-          continue;
+        if (one.isolated && one.runs.size === 0 && one.waiting === 0 && one.entry !== null && one.version !== null) {
+          const has = (await at.hasSecrets?.(one.entry, one.version)) ?? false;
+          if (one.ended) continue;
+          if (!has && one.runs.size === 0 && one.waiting === 0) {
+            end(one);
+            continue;
+          }
         }
         // F5: a folder a process lives in is no leftover of a crash.
+        if (one.ended || one.process === null) continue;
         try {
           utimesSync(one.process.folder, new Date(now), new Date(now));
         } catch {

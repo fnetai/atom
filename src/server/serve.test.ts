@@ -56,7 +56,7 @@ describe("server: listening and answering", () => {
 
   test("W19 when the store does not answer, /health says so", async () => {
     const atom = await running();
-    atom.kernel.close();
+    await atom.kernel.close();
     const answer = await ask(atom, "/health");
     expect(answer.status).toBe(503);
     expect(await answer.json()).toEqual({ up: true, store: false });
@@ -232,16 +232,16 @@ describe("server: starting", () => {
     const store = join(folder, "seeded.db");
     const env = { AVIOOS_STORE: store, XDG_CONFIG_HOME: join(folder, "config") };
     const first = await running(env);
-    expect(first.kernel.byUrn("settings/sign-in")).not.toBeNull();
+    expect(await first.kernel.byUrn("settings/sign-in")).not.toBeNull();
     expect(first.keyFrom).toBe("made");
     // What an administrator removes of the seed stays removed.
-    const settings = first.kernel.byUrn("settings/sign-in")!;
-    first.kernel.remove(settings.id);
+    const settings = (await first.kernel.byUrn("settings/sign-in"))!;
+    await first.kernel.remove(settings.id);
     await first.stop();
 
     const second = await running(env);
     expect(second.keyFrom).toBe("file");
-    expect(second.kernel.byUrn("settings/sign-in")).toBeNull();
+    expect(await second.kernel.byUrn("settings/sign-in")).toBeNull();
     await second.stop();
   });
 
@@ -250,41 +250,41 @@ describe("server: starting", () => {
     const fresh = join(folder, "before-key-fresh.db");
     const refusedFresh = await running({ AVIOOS_STORE: fresh, AVIOOS_KEY: "not-a-valid-key" }).then(() => null, error => error);
     expect((refusedFresh as AtomError).code).toBe("store.key");
-    const afterFresh = Kernel.open(fresh);
-    expect(afterFresh.byUrn("settings/sign-in")).not.toBeNull();
-    afterFresh.close();
+    const afterFresh = await Kernel.open(fresh);
+    expect(await afterFresh.byUrn("settings/sign-in")).not.toBeNull();
+    await afterFresh.close();
 
     // 2. Fingerprintless store holding something sealed (SU2, SU6): never given the seed whole; key mismatch stops before upgrade.
     const store = join(folder, "before-key.db");
-    const kernel = Kernel.open(store);
+    const kernel = await Kernel.open(store);
     await loadSnapshot(asModel(kernel), await readSnapshot(SEED));
-    kernel.remove(kernel.byUrn("settings/sign-in")!.id);
-    kernel.create({ parent_id: kernel.byUrn("sign-in")!.id, doc: { name: "a-password", type: "atom.user.password" } });
-    kernel.close();
+    await kernel.remove((await kernel.byUrn("settings/sign-in"))!.id);
+    await kernel.create({ parent_id: (await kernel.byUrn("sign-in"))!.id, doc: { name: "a-password", type: "atom.user.password" } });
+    await kernel.close();
 
     const refused = await running({ AVIOOS_STORE: store, XDG_CONFIG_HOME: join(folder, "config-before-key") }).then(() => null, error => error);
     expect((refused as AtomError).code).toBe("store.key");
-    const after = Kernel.open(store);
-    expect(after.byUrn("settings/sign-in")).toBeNull();
-    after.close();
+    const after = await Kernel.open(store);
+    expect(await after.byUrn("settings/sign-in")).toBeNull();
+    await after.close();
   });
 
-  test("A52 the kernel opened alone does not load the seed", () => {
-    const kernel = Kernel.open(":memory:");
-    expect(kernel.children(null).atoms).toEqual([]);
-    kernel.close();
+  test("A52 the kernel opened alone does not load the seed", async () => {
+    const kernel = await Kernel.open(":memory:");
+    expect((await kernel.children(null)).atoms).toEqual([]);
+    await kernel.close();
   });
 
   test("A52 a start stopped half way through the seed is finished by the next", async () => {
     const store = join(folder, "half.db");
-    const half = Kernel.open(store);
+    const half = await Kernel.open(store);
     // As far as the root `system` and nothing more.
-    half.create({ parent_id: null, doc: { name: "system", type: "atom.folder", system: true } });
-    half.close();
+    await half.create({ parent_id: null, doc: { name: "system", type: "atom.folder", system: true } });
+    await half.close();
 
     const atom = await running({ AVIOOS_STORE: store, XDG_CONFIG_HOME: join(folder, "config-half") });
-    expect(atom.kernel.byUrn("rbac")).not.toBeNull();
-    expect(atom.kernel.byUrn("settings/sign-in")).not.toBeNull();
+    expect(await atom.kernel.byUrn("rbac")).not.toBeNull();
+    expect(await atom.kernel.byUrn("settings/sign-in")).not.toBeNull();
     await atom.stop();
   });
 

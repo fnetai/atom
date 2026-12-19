@@ -21,6 +21,7 @@ type Answer = { status: number; headers: Headers; body: any };
 
 let atom: Started;
 let kernel: Kernel;
+let guest: Id;
 let root: Id;
 let alice: Id;
 let work: Id;
@@ -28,7 +29,7 @@ let clockMs = 1_700_000_000_000;
 
 const tested = (req: Request): Asker => {
   const as = req.headers.get("x-test-as");
-  if (as === null) return { user: kernel.byUrn("user/guest")!.id, how: "guest" };
+  if (as === null) return { user: guest, how: "guest" };
   const session = req.headers.get("x-test-session");
   if (session !== null) return { user: as, how: "session", session };
   const said = JSON.parse(req.headers.get("x-test-token") ?? "{}") as Partial<Scope>;
@@ -58,25 +59,26 @@ const names = async (q: string, who: Id = alice) => (await ask({ q }, as(who))).
 beforeAll(async () => {
   atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested, flows: { now: () => clockMs } });
   kernel = atom.kernel;
-  root = kernel.byUrn("user/root")!.id;
-  alice = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: "alice@atom.test", type: "atom.user" } }).id;
+  guest = (await kernel.byUrn("user/guest"))!.id;
+  root = (await kernel.byUrn("user/root"))!.id;
+  alice = (await kernel.create({ parent_id: (await kernel.byUrn("users"))!.id, doc: { name: "alice@atom.test", type: "atom.user" } })).id;
   // alice may get what is in `work`; `private` is no one's she may see. Root, an administrator, sees both.
-  const role = kernel.create({ parent_id: kernel.byUrn("roles")!.id, doc: { name: "finder", type: "atom.role" } });
-  kernel.create({ parent_id: role.id, doc: { name: kernel.byUrn("permission/atom.get")!.id, type: "atom.role.permission" } });
-  work = kernel.create({ parent_id: null, doc: { name: "work", type: "atom.folder" } }).id;
-  const hidden = kernel.create({ parent_id: null, doc: { name: "private", type: "atom.folder" } }).id;
+  const role = await kernel.create({ parent_id: (await kernel.byUrn("roles"))!.id, doc: { name: "finder", type: "atom.role" } });
+  await kernel.create({ parent_id: role.id, doc: { name: (await kernel.byUrn("permission/atom.get"))!.id, type: "atom.role.permission" } });
+  work = (await kernel.create({ parent_id: null, doc: { name: "work", type: "atom.folder" } })).id;
+  const hidden = (await kernel.create({ parent_id: null, doc: { name: "private", type: "atom.folder" } })).id;
   for (const [place, users] of [
     [work, [alice, root]],
     [hidden, [root]],
   ] as const) {
-    const list = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: place, type: "atom.rbac" } });
-    for (const user of users) kernel.create({ parent_id: list.id, doc: { name: user, type: "atom.rbac.user", role_id: role.id } });
+    const list = await kernel.create({ parent_id: (await kernel.byUrn("rbac"))!.id, doc: { name: place, type: "atom.rbac" } });
+    for (const user of users) await kernel.create({ parent_id: list.id, doc: { name: user, type: "atom.rbac.user", role_id: role.id } });
   }
-  const year = kernel.create({ parent_id: work, doc: { name: "2026", type: "atom.folder" } }).id;
-  for (const name of ["Quarterly Report", "Işık Ölçümleri"]) kernel.create({ parent_id: year, doc: { name, type: "atom" } });
-  kernel.create({ parent_id: hidden, doc: { name: "Quarterly Secrets", type: "atom" } });
+  const year = (await kernel.create({ parent_id: work, doc: { name: "2026", type: "atom.folder" } })).id;
+  for (const name of ["Quarterly Report", "Işık Ölçümleri"]) await kernel.create({ parent_id: year, doc: { name, type: "atom" } });
+  await kernel.create({ parent_id: hidden, doc: { name: "Quarterly Secrets", type: "atom" } });
   // A plain atom below a system folder: a token that does not name system.get may not get its way.
-  kernel.create({ parent_id: kernel.byUrn("system")!.id, doc: { name: "Nested Report", type: "atom" } });
+  await kernel.create({ parent_id: (await kernel.byUrn("system"))!.id, doc: { name: "Nested Report", type: "atom" } });
 });
 
 afterAll(async () => {
@@ -104,21 +106,21 @@ describe("POST /api/v1/search (SC8 to SC11)", () => {
 
   test("SC8 SC10 UX9 in one's own directory: found though user.directories may not be got, its way from the directory, by a session and by a token of one's own; root's directory, a system atom, still asks system.get of a token", async () => {
     // alice's directory, made with alice as a request makes one (A48): an atom.user.directory under user.directories.
-    const directories = kernel.byUrn("userdirs")!.id;
-    const mine = kernel.create({ parent_id: directories, doc: { name: alice, type: "atom.user.directory" } }).id;
-    const list = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: mine, type: "atom.rbac" } });
-    kernel.create({ parent_id: list.id, doc: { name: alice, type: "atom.rbac.user", role_id: kernel.child(kernel.byUrn("roles")!.id, "finder")!.id } });
-    const notes = kernel.create({ parent_id: mine, doc: { name: "zebra notes", type: "atom.folder" } }).id;
-    const plan = kernel.create({ parent_id: notes, doc: { name: "zebra plan", type: "atom" } }).id;
+    const directories = (await kernel.byUrn("userdirs"))!.id;
+    const mine = (await kernel.create({ parent_id: directories, doc: { name: alice, type: "atom.user.directory" } })).id;
+    const list = await kernel.create({ parent_id: (await kernel.byUrn("rbac"))!.id, doc: { name: mine, type: "atom.rbac" } });
+    await kernel.create({ parent_id: list.id, doc: { name: alice, type: "atom.rbac.user", role_id: (await kernel.child((await kernel.byUrn("roles"))!.id, "finder"))!.id } });
+    const notes = (await kernel.create({ parent_id: mine, doc: { name: "zebra notes", type: "atom.folder" } })).id;
+    const plan = (await kernel.create({ parent_id: notes, doc: { name: "zebra plan", type: "atom" } })).id;
     const found = (await ask({ q: "zebra plan" }, as(alice))).body.atoms;
     expect(found).toEqual([{ id: plan, name: "zebra plan", type: "atom", path: [mine, notes, plan], names: [alice, "zebra notes", "zebra plan"], found: "name", matched: [[0, 10]] }]);
     // A token of hers that names atom.get and no atoms finds it too, without system.get.
     expect((await ask({ q: "zebra plan" }, { as: alice, token: { permissions: ["atom.get"] } })).body.atoms.map((atom: { id: Id }) => atom.id)).toEqual([plan]);
     // A request cannot name where to start: anything else in the body is refused.
-    expect((await ask({ q: "zebra plan", from: kernel.byUrn("system")!.id }, as(alice))).status).toBe(400);
+    expect((await ask({ q: "zebra plan", from: (await kernel.byUrn("system"))!.id }, as(alice))).status).toBe(400);
     // Root's directory is marked system in the seed: it is itself asked, so a token without system.get finds nothing in it.
-    const rootsOwn = kernel.byUrn("userdir/root")!.id;
-    kernel.create({ parent_id: rootsOwn, doc: { name: "zebra of root", type: "atom" } });
+    const rootsOwn = (await kernel.byUrn("userdir/root"))!.id;
+    await kernel.create({ parent_id: rootsOwn, doc: { name: "zebra of root", type: "atom" } });
     expect((await ask({ q: "zebra of root" }, { as: root, token: { permissions: ["atom.get"] } })).body.atoms).toEqual([]);
     // W15: root's /me names its directory, marked system as it is.
     const me = await fetch(`http://127.0.0.1:${atom.port}/api/v1/me`, { headers: { host: `localhost:${atom.port}`, "x-test-as": root, "x-test-session": `session-of-${root}` } });
@@ -169,7 +171,7 @@ describe("POST /api/v1/search (SC8 to SC11)", () => {
   test("SR6 SR8 SR11 SR12 in parameter, UTF-16 matched over decomposed accents & emoji, bounded/cut/stale passages, hidden text excluded, and 429 search.too_many on 11th search/s", async () => {
     clockMs += 5000;
     // Create a searchable type via HTTP API (verifying SR4 T10 validation too)
-    const typesId = kernel.byUrn("types")!.id;
+    const typesId = (await kernel.byUrn("types"))!.id;
     const postAtom = async (body: unknown): Promise<{ status: number; body: any }> => {
       const headers = { host: `localhost:${atom.port}`, "content-type": "application/json", "x-test-as": root, "x-test-session": "s-root", "x-atom-guard": guardOf(atom.gate.key, "s-root") };
       const r = await fetch(`http://127.0.0.1:${atom.port}/api/v1/atoms`, { method: "POST", headers, body: JSON.stringify(body) });
@@ -187,13 +189,13 @@ describe("POST /api/v1/search (SC8 to SC11)", () => {
       expect([bad.status, bad.body.error]).toEqual([400, "type.refused"]);
     }
     // SR4: atom's own config.paths may not say search (true or false)
-    const rootsOwnDir = kernel.byUrn("userdir/root")!.id;
+    const rootsOwnDir = (await kernel.byUrn("userdir/root"))!.id;
     for (const val of [true, false]) {
       const badOwn = await postAtom({ parent_id: rootsOwnDir, doc: { name: "bad-own", type: "atom" }, config: { paths: [{ name: "x", type: "string", optional: true, search: val }] } });
       expect([badOwn.status, badOwn.body.error]).toEqual([400, "type.refused"]);
     }
     // SR4, T11: Atom's own `type/` types cannot mark `search: true` via PATCH
-    const folderType = kernel.byUrn("type/atom.folder")!;
+    const folderType = (await kernel.byUrn("type/atom.folder"))!;
     const patchHeaders = { host: `localhost:${atom.port}`, "content-type": "application/json", "x-test-as": root, "x-test-session": "s-root", "x-atom-guard": guardOf(atom.gate.key, "s-root") };
     const patchBuiltIn = await fetch(`http://127.0.0.1:${atom.port}/api/v1/atoms/${folderType.id}`, {
       method: "PATCH",
@@ -212,7 +214,7 @@ describe("POST /api/v1/search (SC8 to SC11)", () => {
 
     // Decomposed accent + emoji in name (UTF-16 offsets)
     const decompName = "🎉 cafe\u0301 plan";
-    const decomp = kernel.create({ parent_id: work, doc: { name: decompName, type: "atom" } });
+    const decomp = await kernel.create({ parent_id: work, doc: { name: decompName, type: "atom" } });
     const decompHit = (await ask({ q: "cafe", in: "names" }, as(alice))).body.atoms.find((a: any) => a.id === decomp.id);
     expect(decompHit.found).toBe("name");
     expect(decompHit.matched).toEqual([[3, 8]]);
@@ -222,10 +224,10 @@ describe("POST /api/v1/search (SC8 to SC11)", () => {
     const longLead = "introductory word ".repeat(14);
     const longTail = " trailing context".repeat(14);
     const bodyText = `${longLead}🎉 cafe\u0301 lantern beacon${longTail}`;
-    const note = kernel.create({ parent_id: work, doc: { name: "field-log", type: "sr6.note", body: bodyText } });
+    const note = await kernel.create({ parent_id: work, doc: { name: "field-log", type: "sr6.note", body: bodyText } });
     // Hidden text atom containing same words must never be answered
-    const hiddenFolder = kernel.child(null, "private")!.id;
-    const secretNote = kernel.create({ parent_id: hiddenFolder, doc: { name: "hidden-log", type: "sr6.note", body: "cafe lantern beacon secret" } });
+    const hiddenFolder = (await kernel.child(null, "private"))!.id;
+    const secretNote = await kernel.create({ parent_id: hiddenFolder, doc: { name: "hidden-log", type: "sr6.note", body: "cafe lantern beacon secret" } });
 
     const textRes = await ask({ q: "cafe beacon", in: "text", limit: 1 }, as(alice));
     expect(textRes.status).toBe(200);
@@ -248,10 +250,10 @@ describe("POST /api/v1/search (SC8 to SC11)", () => {
 
     // SR8 stale passage (unconditional!): because openSweeper yields asynchronously before sweeping,
     // an isolated server with sweeper stopped lets us test the unswept stale-passage fallback deterministically.
-    const staleType = kernel.create({ parent_id: typesId, doc: { name: "sr6.stale", type: "atom.type", paths: [{ name: "a", type: "string", optional: true, search: true }] } });
-    const staleAtom = kernel.create({ parent_id: work, doc: { name: "stale-atom", type: "sr6.stale", a: "oldtoken", b: "newfield ".repeat(30) } });
+    const staleType = await kernel.create({ parent_id: typesId, doc: { name: "sr6.stale", type: "atom.type", paths: [{ name: "a", type: "string", optional: true, search: true }] } });
+    const staleAtom = await kernel.create({ parent_id: work, doc: { name: "stale-atom", type: "sr6.stale", a: "oldtoken", b: "newfield ".repeat(30) } });
     // Change type paths to `b` and query BEFORE the async sweep timer fires: staleAtom is still in `atom_text` under "oldtoken", while today's text is `b` ("newfield ...")!
-    kernel.update(staleType.id, { doc: { name: "sr6.stale", type: "atom.type", paths: [{ name: "b", type: "string", optional: true, search: true }] } });
+    await kernel.update(staleType.id, { doc: { name: "sr6.stale", type: "atom.type", paths: [{ name: "b", type: "string", optional: true, search: true }] } });
     const staleRes = await ask({ q: "oldtoken", in: "text" }, as(alice));
     const sh = staleRes.body.atoms.find((a: any) => a.id === staleAtom.id);
     expect(sh).toBeDefined();
@@ -264,14 +266,14 @@ describe("POST /api/v1/search (SC8 to SC11)", () => {
     // SR11: the 1,000-row index bound is shared across names and text together (998 hidden names + 5 hidden text rows exhaust the budget before the visible text atom)
     clockMs += 5000;
     const boundIds: string[] = [];
-    kernel.transaction(() => {
+    await kernel.transaction(async tx => {
       for (let i = 0; i < 998; i++) {
-        boundIds.push(kernel.create({ parent_id: hiddenFolder, doc: { name: `sharedcap ${String(i).padStart(4, "0")}`, type: "atom" } }).id);
+        boundIds.push((await tx.create({ parent_id: hiddenFolder, doc: { name: `sharedcap ${String(i).padStart(4, "0")}`, type: "atom" } })).id);
       }
       // Visible text atom written earlier (older rowid in atom_text), followed by 5 newer hidden text atoms
-      boundIds.push(kernel.create({ parent_id: work, doc: { name: "visible-text-last", type: "sr6.note", body: "sharedcap" } }).id);
+      boundIds.push((await tx.create({ parent_id: work, doc: { name: "visible-text-last", type: "sr6.note", body: "sharedcap" } })).id);
       for (let i = 0; i < 5; i++) {
-        boundIds.push(kernel.create({ parent_id: hiddenFolder, doc: { name: `hid-text-${i}`, type: "sr6.note", body: "sharedcap" } }).id);
+        boundIds.push((await tx.create({ parent_id: hiddenFolder, doc: { name: `hid-text-${i}`, type: "sr6.note", body: "sharedcap" } })).id);
       }
     });
     const sharedBoundRes = await ask({ q: "sharedcap", in: "all" }, as(alice));
@@ -281,8 +283,8 @@ describe("POST /api/v1/search (SC8 to SC11)", () => {
     // With `in: "text"`, the 998 name rows are not read, so the visible text atom IS found!
     const textOnlyBoundRes = await ask({ q: "sharedcap", in: "text" }, as(alice));
     expect(textOnlyBoundRes.body.atoms.map((a: any) => a.name)).toEqual(["visible-text-last"]);
-    kernel.transaction(() => {
-      for (const id of boundIds) kernel.remove(id);
+    await kernel.transaction(async tx => {
+      for (const id of boundIds) await tx.remove(id);
     });
 
     // SR11: 11th search in one second by one user across two sessions and a token -> 429 search.too_many with Retry-After and wait
@@ -300,12 +302,12 @@ describe("POST /api/v1/search (SC8 to SC11)", () => {
     clockMs += 1001;
     expect((await ask({ q: "quart" }, { as: alice, session: "sess-a" })).status).toBe(200);
 
-    kernel.remove(decomp.id);
-    kernel.remove(note.id);
-    kernel.remove(secretNote.id);
-    kernel.remove(staleAtom.id);
-    kernel.remove(staleType.id);
-    kernel.remove(createdType.body.id);
+    await kernel.remove(decomp.id);
+    await kernel.remove(note.id);
+    await kernel.remove(secretNote.id);
+    await kernel.remove(staleAtom.id);
+    await kernel.remove(staleType.id);
+    await kernel.remove(createdType.body.id);
   });
 });
 
@@ -317,7 +319,7 @@ describe("an index made wrong answers no secret (SC10)", () => {
       const other = await start(readSettings({ AVIOOS_STORE: file, AVIOOS_PORT: "0", AVIOOS_KEY_FILE: join(folder, "atom.key") }), log, { askedBy: tested });
       try {
         const k = other.kernel;
-        const session = k.create({ parent_id: k.byUrn("sessions")!.id, doc: { name: "a1b2c3d4e5f60718", type: "atom" } });
+        const session = await k.create({ parent_id: (await k.byUrn("sessions"))!.id, doc: { name: "a1b2c3d4e5f60718", type: "atom" } });
         // As a wrong index would hold it: keys of its name, deletion keys, trigrams, and body text.
         const db = new Database(file);
         db.run("insert into name_key (word, key, id) values (0, 'a1b2c3d4e5f60718', ?)", [session.id]);
@@ -328,9 +330,9 @@ describe("an index made wrong answers no secret (SC10)", () => {
         const put = db.query("insert into atom_text (body) values ('leakedsecrettext')").run();
         db.run("insert into atom_text_row (id, row) values (?, ?)", [session.id, Number(put.lastInsertRowid)]);
         db.close();
-        const rootOf = k.byUrn("user/root")!.id;
-        expect(k.findAs(rootOf, "atom.get", "a1b2c3d4").atoms.map(found => found.id)).toContain(session.id);
-        expect(k.findAs(rootOf, "atom.get", "leakedsecrettext").atoms.map(found => found.id)).toContain(session.id);
+        const rootOf = (await k.byUrn("user/root"))!.id;
+        expect((await k.findAs(rootOf, "atom.get", "a1b2c3d4")).atoms.map(found => found.id)).toContain(session.id);
+        expect((await k.findAs(rootOf, "atom.get", "leakedsecrettext")).atoms.map(found => found.id)).toContain(session.id);
         const headers = { host: `localhost:${other.port}`, "content-type": "application/json", "x-test-as": rootOf, "x-test-session": "s", "x-atom-guard": guardOf(other.gate.key, "s") };
         const answered = await (await fetch(`http://127.0.0.1:${other.port}${S}`, { method: "POST", headers, body: JSON.stringify({ q: "a1b2c3d4" }) })).json();
         expect(answered).toEqual({ atoms: [], more: false });

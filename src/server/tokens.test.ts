@@ -64,7 +64,7 @@ beforeAll(async () => {
   const setup = await ask("POST", "/api/v1/setup", { body: { code, name: "admin@atom.test", password: ADMIN_PASSWORD } });
   ids.admin = setup.body.user.id;
   const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
-  const people = kernel.byUrn("users")!.id;
+  const people = (await kernel.byUrn("users"))!.id;
   for (const name of ["maker@atom.test", "other@atom.test", "many@atom.test", "off@atom.test", "gone@atom.test"]) {
     const made = await ask("POST", "/api/v1/atoms", { session: admin, body: { parent_id: people, doc: { name, type: "atom.user" } } });
     ids[name] = made.body.id;
@@ -72,7 +72,7 @@ beforeAll(async () => {
   }
   // In the maker's directory: a project with a page in it, and another project beside it.
   const maker = await signIn("maker@atom.test");
-  const directory = kernel.child(kernel.byUrn("userdirs")!.id, ids["maker@atom.test"]!)!.id;
+  const directory = (await kernel.child((await kernel.byUrn("userdirs"))!.id, ids["maker@atom.test"]!))!.id;
   ids.directory = directory;
   for (const [name, parent] of [["project", directory], ["page", "project"], ["elsewhere", directory]] as const) {
     const made = await ask("POST", "/api/v1/atoms", { session: maker, body: { parent_id: ids[parent] ?? parent, doc: { name, type: "atom.folder" } } });
@@ -95,7 +95,7 @@ describe("server: tokens for programs", () => {
     const { token, id, body } = await tokenFor(maker, { name: "the build", permissions: ["atom.get"] });
     expect(token).toMatch(/^atom_[A-Za-z0-9_-]{48}$/);
     expect(Object.keys(body).sort()).toEqual(["atoms", "ends", "id", "made", "name", "permissions", "token", "used"]);
-    const kept = kernel.get(id)!;
+    const kept = (await kernel.get(id))!;
     expect(kept.urn).toBe(`token/${new Bun.CryptoHasher("sha256").update(token).digest("hex")}`);
     expect(JSON.stringify(kept)).not.toContain(token.slice(5));
     // Shown once: the list says its name, never the token.
@@ -124,15 +124,15 @@ describe("server: tokens for programs", () => {
     const urn = `token/${new Bun.CryptoHasher("sha256").update(text).digest("hex")}`;
     const doc = { name: "planted", type: "atom.user.token", label: "planted", permissions: ["atom.get"], atoms: null, made: new Date().toISOString(), used: null, ends: new Date(Date.now() + 86_400_000).toISOString() };
     // Under a folder elsewhere named for a user; under tokens, in a folder named for what is no user.
-    const elsewhere = kernel.create({ parent_id: null, doc: { name: ids["maker@atom.test"]!, type: "atom.folder" } });
-    const notAUser = kernel.create({ parent_id: kernel.byUrn("tokens")!.id, doc: { name: ids.project!, type: "atom.folder" } });
+    const elsewhere = await kernel.create({ parent_id: null, doc: { name: ids["maker@atom.test"]!, type: "atom.folder" } });
+    const notAUser = await kernel.create({ parent_id: (await kernel.byUrn("tokens"))!.id, doc: { name: ids.project!, type: "atom.folder" } });
     for (const parent of [elsewhere.id, notAUser.id]) {
-      const planted = kernel.create({ parent_id: parent, doc, urn });
+      const planted = await kernel.create({ parent_id: parent, doc, urn });
       expect(await ask("GET", "/api/v1/me", { token: text })).toMatchObject({ status: 401, body: { error: "token.unknown" } });
-      kernel.remove(planted.id);
+      await kernel.remove(planted.id);
     }
-    kernel.remove(elsewhere.id);
-    kernel.remove(notAUser.id);
+    await kernel.remove(elsewhere.id);
+    await kernel.remove(notAUser.id);
   });
 
   test("A1 W15 a bearer token asks as its user, and then the cookie is not read; it can ask who it is", async () => {
@@ -151,12 +151,12 @@ describe("server: tokens for programs", () => {
     // An atom the user may no longer read is named by its id only.
     const closed = await ask("POST", "/api/v1/atoms", { session: maker, body: { parent_id: ids.project, doc: { name: "closed", type: "atom.folder" } } });
     const bound = await tokenFor(maker, { name: "closed later", permissions: ["atom.get"], atoms: [closed.body.id] });
-    const list = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: closed.body.id, type: "atom.rbac" } });
-    kernel.create({ parent_id: list.id, doc: { name: kernel.byUrn("group/administrators")!.id, type: "atom.rbac.group", role_id: kernel.byUrn("role/owner")!.id } });
+    const list = await kernel.create({ parent_id: (await kernel.byUrn("rbac"))!.id, doc: { name: closed.body.id, type: "atom.rbac" } });
+    await kernel.create({ parent_id: list.id, doc: { name: (await kernel.byUrn("group/administrators"))!.id, type: "atom.rbac.group", role_id: (await kernel.byUrn("role/owner"))!.id } });
     expect((await ask("GET", "/api/v1/me", { token: bound.token })).body.token.atoms).toEqual([{ id: closed.body.id }]);
-    kernel.transaction(() => {
-      kernel.remove(list.id);
-      kernel.remove(closed.body.id);
+    await kernel.transaction(async tx => {
+      await tx.remove(list.id);
+      await tx.remove(closed.body.id);
     });
     // A token that is unknown is answered so, whatever cookie comes with it.
     expect(await ask("GET", "/api/v1/me", { token: "atom_" + "A".repeat(48), session: other })).toMatchObject({ status: 401, body: { error: "token.unknown" } });
@@ -180,7 +180,7 @@ describe("server: tokens for programs", () => {
     expect(await made({ name: "unknown", permissions: ["atom.fly"] })).toMatchObject({ status: 400, body: { error: "permission.unknown" } });
     expect(await made({ name: "not there", permissions: ["atom.get"], atoms: ["nothing-here"] })).toMatchObject({ status: 404, body: { error: "atom.not_found" } });
     // An atom the maker may not read is not there either (W3).
-    expect(await made({ name: "not theirs", permissions: ["atom.get"], atoms: [kernel.child(kernel.byUrn("userdirs")!.id, ids["other@atom.test"]!)!.id] })).toMatchObject({ status: 404 });
+    expect(await made({ name: "not theirs", permissions: ["atom.get"], atoms: [(await kernel.child((await kernel.byUrn("userdirs"))!.id, ids["other@atom.test"]!))!.id] })).toMatchObject({ status: 404 });
     expect(await made({ name: "too long", permissions: ["atom.get"], days: 366 })).toMatchObject({ status: 400, body: { error: "input.invalid" } });
     expect(await made({ name: "too short", permissions: ["atom.get"], days: 0 })).toMatchObject({ status: 400, body: { error: "input.invalid" } });
     expect(await made({ name: "half", permissions: ["atom.get"], days: 1.5 })).toMatchObject({ status: 400, body: { error: "input.invalid" } });
@@ -196,18 +196,18 @@ describe("server: tokens for programs", () => {
     const year = await tokenFor(maker, { name: "a year", permissions: ["atom.get"], days: 365 });
     expect(Math.abs(Date.parse(year.body.ends) - (now + 365 * 86_400_000))).toBeLessThan(60_000);
     // Past its end: ended.
-    const atomOf = kernel.get(plain.id)!;
-    kernel.update(atomOf.id, { doc: { ...atomOf.doc, ends: new Date(Date.now() - 1000).toISOString() } });
+    const atomOf = (await kernel.get(plain.id))!;
+    await kernel.update(atomOf.id, { doc: { ...atomOf.doc, ends: new Date(Date.now() - 1000).toISOString() } });
     expect(await ask("GET", "/api/v1/me", { token: plain.token })).toMatchObject({ status: 401, body: { error: "token.ended" } });
     expect((await ask("GET", "/api/v1/me/tokens", { session: maker })).body.tokens.map((t: { id: Id }) => t.id)).not.toContain(plain.id);
     // An ended token is remembered ninety days, and then goes when its user next makes one.
-    const folder = kernel.child(kernel.byUrn("tokens")!.id, ids["maker@atom.test"]!)!;
+    const folder = (await kernel.child((await kernel.byUrn("tokens"))!.id, ids["maker@atom.test"]!))!;
     const day = 86_400_000;
-    const forgotten = kernel.create({ parent_id: folder.id, doc: { name: "forgotten", type: "atom.user.token", label: "forgotten", permissions: ["atom.get"], atoms: null, made: new Date(Date.now() - 200 * day).toISOString(), used: null, ends: new Date(Date.now() - 91 * day).toISOString() } });
-    const remembered = kernel.create({ parent_id: folder.id, doc: { name: "remembered", type: "atom.user.token", label: "remembered", permissions: ["atom.get"], atoms: null, made: new Date(Date.now() - 200 * day).toISOString(), used: null, ends: new Date(Date.now() + day).toISOString(), ended: new Date(Date.now() - 89 * day).toISOString() } });
+    const forgotten = await kernel.create({ parent_id: folder.id, doc: { name: "forgotten", type: "atom.user.token", label: "forgotten", permissions: ["atom.get"], atoms: null, made: new Date(Date.now() - 200 * day).toISOString(), used: null, ends: new Date(Date.now() - 91 * day).toISOString() } });
+    const remembered = await kernel.create({ parent_id: folder.id, doc: { name: "remembered", type: "atom.user.token", label: "remembered", permissions: ["atom.get"], atoms: null, made: new Date(Date.now() - 200 * day).toISOString(), used: null, ends: new Date(Date.now() + day).toISOString(), ended: new Date(Date.now() - 89 * day).toISOString() } });
     await tokenFor(maker, { name: "sweeps", permissions: ["atom.get"] });
-    expect(kernel.get(forgotten.id)).toBeNull();
-    expect(kernel.get(remembered.id)).not.toBeNull();
+    expect(await kernel.get(forgotten.id)).toBeNull();
+    expect(await kernel.get(remembered.id)).not.toBeNull();
   });
 
   test("A30 A32 a user sees its tokens and ends one; ending one again ends none; another's is not there", async () => {
@@ -220,7 +220,7 @@ describe("server: tokens for programs", () => {
     // Written at most once a minute.
     await Bun.sleep(5);
     await ask("GET", "/api/v1/me", { token });
-    expect(kernel.get(id)!.doc.used).toBe(seen.used);
+    expect((await kernel.get(id))!.doc.used).toBe(seen.used);
     const other = await signIn("other@atom.test");
     expect((await ask("DELETE", `/api/v1/me/tokens/${id}`, { session: other })).status).toBe(404);
     expect((await ask("DELETE", `/api/v1/me/tokens/${id}`, { session: maker, headers: { "x-atom-guard": "nope" } })).status).toBe(403);
@@ -276,7 +276,7 @@ describe("server: tokens for programs", () => {
 
   test("A33 P18 on a system atom a token uses system permissions, and a list shows what it may list", async () => {
     const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
-    const users = kernel.byUrn("users")!;
+    const users = (await kernel.byUrn("users"))!;
     expect(users.system).toBe(true);
     const plain = await tokenFor(admin, { name: "atom only", permissions: ["atom.get", "atom.list"] }, ADMIN_PASSWORD);
     expect((await ask("GET", `/api/v1/atoms/${users.id}`, { token: plain.token })).status).toBe(404);
@@ -294,14 +294,14 @@ describe("server: tokens for programs", () => {
     const all = (await ask("GET", `/api/v1/atoms/${users.id}/children`, { token: both.token })).body.atoms;
     expect(all.find((a: { name: string }) => a.name === "maker@atom.test")).toEqual({ id: ids["maker@atom.test"], name: "maker@atom.test", type: "atom.user" });
     // In a subtree, what a token may not list hides what is below it.
-    const subtree = (await ask("GET", `/api/v1/atoms/${kernel.byUrn("userdirs")!.id}/subtree?limit=1000`, { token: system.token })).body.atoms;
+    const subtree = (await ask("GET", `/api/v1/atoms/${(await kernel.byUrn("userdirs"))!.id}/subtree?limit=1000`, { token: system.token })).body.atoms;
     expect(subtree.map((a: { name: string }) => a.name)).not.toContain("project");
   });
 
   test("A33 in a subtree, what a token may not list hides what lies below it", async () => {
     const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
-    const held = kernel.create({ parent_id: ids.project!, doc: { name: "held", type: "atom.folder", system: true } });
-    const inside = kernel.create({ parent_id: held.id, doc: { name: "inside", type: "atom.folder" } });
+    const held = await kernel.create({ parent_id: ids.project!, doc: { name: "held", type: "atom.folder", system: true } });
+    const inside = await kernel.create({ parent_id: held.id, doc: { name: "inside", type: "atom.folder" } });
     const { token } = await tokenFor(admin, { name: "atoms only", permissions: ["atom.get", "atom.list"] }, ADMIN_PASSWORD);
     const names = (await ask("GET", `/api/v1/atoms/${ids.project}/subtree?limit=1000`, { token })).body.atoms.map((a: { name: string }) => a.name);
     expect(names).toContain("page");
@@ -310,9 +310,9 @@ describe("server: tokens for programs", () => {
     // Its user sees both.
     const all = (await ask("GET", `/api/v1/atoms/${ids.project}/subtree?limit=1000`, { session: admin })).body.atoms.map((a: { name: string }) => a.name);
     expect(all).toEqual(expect.arrayContaining(["held", "inside"]));
-    kernel.transaction(() => {
-      kernel.remove(inside.id);
-      kernel.remove(held.id);
+    await kernel.transaction(async tx => {
+      await tx.remove(inside.id);
+      await tx.remove(held.id);
     });
   });
 
@@ -363,10 +363,10 @@ describe("server: tokens for programs", () => {
     // One past its end is written as ended then, and not counted.
     const lapsed = await tokenFor(maker, { name: "lapsed", permissions: ["atom.get"] });
     const end = new Date(Date.now() - 3_600_000).toISOString();
-    kernel.update(lapsed.id, { doc: { ...kernel.get(lapsed.id)!.doc, ends: end } });
+    await kernel.update(lapsed.id, { doc: { ...(await kernel.get(lapsed.id))!.doc, ends: end } });
     const everywhere = await ask("DELETE", "/api/v1/me/sessions?everywhere=yes", { session: maker });
     expect(everywhere.body).toEqual({ ended: 1, tokens: 2 });
-    expect(kernel.get(lapsed.id)!.doc.ended).toBe(end);
+    expect((await kernel.get(lapsed.id))!.doc.ended).toBe(end);
     for (const { token } of [older, newer]) expect((await ask("GET", "/api/v1/me", { token })).body).toEqual({ error: "token.ended" });
   });
 
@@ -375,22 +375,22 @@ describe("server: tokens for programs", () => {
     const off = await signIn("off@atom.test");
     const { token } = await tokenFor(off, { name: "off", permissions: ["atom.get"] });
     const user = ids["off@atom.test"]!;
-    const doc = kernel.get(user)!.doc;
+    const doc = (await kernel.get(user))!.doc;
     expect((await ask("PATCH", `/api/v1/atoms/${user}`, { session: admin, body: { doc: { ...doc, off: true } } })).status).toBe(200);
     expect((await ask("PATCH", `/api/v1/atoms/${user}`, { session: admin, body: { doc } })).status).toBe(200);
     expect(await ask("GET", "/api/v1/me", { token })).toMatchObject({ status: 401, body: { error: "token.ended" } });
     // Switched off where no request saw it: its token is ended when it is next used, and stays so.
     const second = await tokenFor(await signIn("off@atom.test"), { name: "found off", permissions: ["atom.get"] });
-    kernel.update(user, { doc: { ...kernel.get(user)!.doc, off: true } });
+    await kernel.update(user, { doc: { ...(await kernel.get(user))!.doc, off: true } });
     expect(await ask("GET", "/api/v1/me", { token: second.token })).toMatchObject({ status: 401, body: { error: "token.ended" } });
-    kernel.update(user, { doc });
-    expect(typeof kernel.get(second.id)!.doc.ended).toBe("string");
+    await kernel.update(user, { doc });
+    expect(typeof (await kernel.get(second.id))!.doc.ended).toBe("string");
     expect(await ask("GET", "/api/v1/me", { token: second.token })).toMatchObject({ status: 401, body: { error: "token.ended" } });
     const gone = await signIn("gone@atom.test");
     const theirs = await tokenFor(gone, { name: "gone", permissions: ["atom.get"] });
     expect((await ask("DELETE", `/api/v1/atoms/${ids["gone@atom.test"]}`, { session: admin })).status).toBe(200);
     expect(await ask("GET", "/api/v1/me", { token: theirs.token })).toMatchObject({ status: 401, body: { error: "token.unknown" } });
-    expect(kernel.get(theirs.id)).toBeNull();
+    expect(await kernel.get(theirs.id)).toBeNull();
   });
 
   test("the administrators see another's tokens and end them, with system.get and system.edit on tokens", async () => {
@@ -407,22 +407,22 @@ describe("server: tokens for programs", () => {
     // The maker may not: not there, and once it may read the other user, refused by name.
     const other = ids["other@atom.test"]!;
     expect((await ask("DELETE", `/api/v1/users/${other}/tokens`, { session: maker })).status).toBe(404);
-    const grant = (on: Id, permissions: string[]) => {
-      const role = kernel.create({ parent_id: kernel.byUrn("roles")!.id, doc: { name: `role-${on}-${permissions.join("-")}`, type: "atom.role" } });
-      for (const permission of permissions) kernel.create({ parent_id: role.id, doc: { name: kernel.byUrn(`permission/${permission}`)!.id, type: "atom.role.permission" } });
-      const list = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: on, type: "atom.rbac" } });
-      kernel.create({ parent_id: list.id, doc: { name: ids["maker@atom.test"]!, type: "atom.rbac.user", role_id: role.id } });
-      kernel.create({ parent_id: list.id, doc: { name: kernel.byUrn("group/administrators")!.id, type: "atom.rbac.group", role_id: kernel.byUrn("role/owner")!.id } });
+    const grant = async (on: Id, permissions: string[]) => {
+      const role = await kernel.create({ parent_id: (await kernel.byUrn("roles"))!.id, doc: { name: `role-${on}-${permissions.join("-")}`, type: "atom.role" } });
+      for (const permission of permissions) await kernel.create({ parent_id: role.id, doc: { name: (await kernel.byUrn(`permission/${permission}`))!.id, type: "atom.role.permission" } });
+      const list = await kernel.create({ parent_id: (await kernel.byUrn("rbac"))!.id, doc: { name: on, type: "atom.rbac" } });
+      await kernel.create({ parent_id: list.id, doc: { name: ids["maker@atom.test"]!, type: "atom.rbac.user", role_id: role.id } });
+      await kernel.create({ parent_id: list.id, doc: { name: (await kernel.byUrn("group/administrators"))!.id, type: "atom.rbac.group", role_id: (await kernel.byUrn("role/owner"))!.id } });
       return list.id;
     };
-    const lists = [grant(other, ["atom.get"]), grant(kernel.byUrn("sign-in")!.id, ["system.get"]), grant(kernel.byUrn("sessions")!.id, ["system.get"])];
+    const lists = [await grant(other, ["atom.get"]), await grant((await kernel.byUrn("sign-in"))!.id, ["system.get"]), await grant((await kernel.byUrn("sessions"))!.id, ["system.get"])];
     // Seeing the ways and the sessions is not seeing the tokens.
     expect(await ask("GET", `/api/v1/users/${other}/sign-in`, { session: maker })).toMatchObject({ status: 403, body: { permission: "system.get" } });
-    lists.push(grant(kernel.byUrn("tokens")!.id, ["system.get"]));
+    lists.push(await grant((await kernel.byUrn("tokens"))!.id, ["system.get"]));
     expect((await ask("GET", `/api/v1/users/${other}/sign-in`, { session: maker })).status).toBe(200);
     // Seeing the tokens is not ending them.
     expect(await ask("DELETE", `/api/v1/users/${other}/tokens`, { session: maker })).toMatchObject({ status: 403, body: { permission: "system.edit" } });
-    for (const list of lists) kernel.remove(list);
+    for (const list of lists) await kernel.remove(list);
   });
 
   test("A34 nor switch a user off, rename it, remove it, or change the settings of sign-in, through the requests about atoms", async () => {
@@ -430,8 +430,8 @@ describe("server: tokens for programs", () => {
     const all = ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete", "system.get", "system.list", "system.create", "system.edit", "system.delete"];
     const { token } = await tokenFor(admin, { name: "provisioning", permissions: all }, ADMIN_PASSWORD);
     const user = ids["other@atom.test"]!;
-    const doc = kernel.get(user)!.doc;
-    const settings = kernel.byUrn("settings/sign-in")!;
+    const doc = (await kernel.get(user))!.doc;
+    const settings = (await kernel.byUrn("settings/sign-in"))!;
     for (const [method, path, body] of [
       ["PATCH", `/api/v1/atoms/${user}`, { doc: { ...doc, off: true } }],
       ["PATCH", `/api/v1/atoms/${user}`, { doc: { ...doc, name: "taken@atom.test" } }],
@@ -442,25 +442,25 @@ describe("server: tokens for programs", () => {
     ] as const) {
       expect([method, path, await ask(method, path, { token, body })]).toMatchObject([method, path, { status: 401, body: { error: "session.unknown" } }]);
     }
-    expect(kernel.get(user)!.doc).toEqual(doc);
-    expect(kernel.get(settings.id)!.doc).toEqual(settings.doc);
+    expect((await kernel.get(user))!.doc).toEqual(doc);
+    expect((await kernel.get(settings.id))!.doc).toEqual(settings.doc);
     // Nor by moving it, and removing where it was put: it is kept where the seed puts it, for anyone (W17).
-    const box = await ask("POST", "/api/v1/atoms", { token, body: { parent_id: kernel.child(kernel.byUrn("userdirs")!.id, ids.admin!)!.id, doc: { name: "box", type: "atom.folder" } } });
+    const box = await ask("POST", "/api/v1/atoms", { token, body: { parent_id: (await kernel.child((await kernel.byUrn("userdirs"))!.id, ids.admin!))!.id, doc: { name: "box", type: "atom.folder" } } });
     expect(box.status).toBe(201);
     for (const asked of [{ token }, { session: admin }]) {
       expect(await ask("POST", `/api/v1/atoms/${settings.id}/move`, { ...asked, body: { parent_id: box.body.id } })).toMatchObject({ status: 409, body: { error: "atom.kept" } });
     }
     expect(await ask("DELETE", `/api/v1/atoms/${settings.id}`, { session: admin })).toMatchObject({ status: 409, body: { error: "atom.kept" } });
-    expect(kernel.byUrn("settings/sign-in")!.parent_id).toBe(settings.parent_id);
+    expect((await kernel.byUrn("settings/sign-in"))!.parent_id).toBe(settings.parent_id);
     expect((await ask("DELETE", `/api/v1/atoms/${box.body.id}`, { session: admin })).status).toBe(200);
     // W17 A44: nor is its doc changed as an atom, with a session: it is changed by its own request, with proof.
     const idle = { ...settings.doc, session: { idle_days: 21 } };
     expect(await ask("PATCH", `/api/v1/atoms/${settings.id}`, { session: admin, body: { doc: idle } })).toMatchObject({ status: 409, body: { error: "atom.kept" } });
-    expect(kernel.byUrn("settings/sign-in")!.doc).toEqual(settings.doc);
+    expect((await kernel.byUrn("settings/sign-in"))!.doc).toEqual(settings.doc);
     // Nor switch one on that a session switched off.
     expect((await ask("PATCH", `/api/v1/atoms/${user}`, { session: admin, body: { doc: { ...doc, off: true } } })).status).toBe(200);
     expect(await ask("PATCH", `/api/v1/atoms/${user}`, { token, body: { doc } })).toMatchObject({ status: 401, body: { error: "session.unknown" } });
-    expect(kernel.get(user)!.doc.off).toBe(true);
+    expect((await kernel.get(user))!.doc.off).toBe(true);
     expect((await ask("PATCH", `/api/v1/atoms/${user}`, { session: admin, body: { doc } })).status).toBe(200);
     // What else it may change of a user, it changes.
     const changed = await ask("PATCH", `/api/v1/atoms/${user}`, { token, body: { doc: { ...doc, note: "by the build" } } });
@@ -470,23 +470,23 @@ describe("server: tokens for programs", () => {
 
   test("A54 a user has at most a hundred tokens on; the next is refused, and ended ones past a hundred go", async () => {
     const user = ids["many@atom.test"]!;
-    kernel.transaction(() => {
-      for (let i = 0; i < TOKENS_AT_MOST; i++) makeToken(kernel, user, { label: `t${i}`, permissions: ["atom.get"], atoms: null, days: 1 });
+    await kernel.transaction(async tx => {
+      for (let i = 0; i < TOKENS_AT_MOST; i++) await makeToken(tx, user, { label: `t${i}`, permissions: ["atom.get"], atoms: null, days: 1 });
     });
     const many = await signIn("many@atom.test");
     expect(await ask("POST", "/api/v1/me/tokens", { session: many, body: { name: "one more", permissions: ["atom.get"], current: PASSWORD } })).toMatchObject({ status: 409, body: { error: "token.too_many" } });
     // Ended, they make room; and of those ended, a hundred are kept, the one that ended longest ago going first.
     expect((await ask("DELETE", "/api/v1/me/sessions?everywhere=yes", { session: many })).body.tokens).toBe(TOKENS_AT_MOST);
     const again = await signIn("many@atom.test");
-    const folder = kernel.child(kernel.byUrn("tokens")!.id, user)!;
+    const folder = (await kernel.child((await kernel.byUrn("tokens"))!.id, user))!;
     // One more ended, a day before the others; and one that ended longer ago than it is remembered.
     const day = 86_400_000;
-    const oldest = kernel.create({ parent_id: folder.id, doc: { name: "oldest", type: "atom.user.token", label: "oldest", permissions: ["atom.get"], atoms: null, made: new Date(Date.now() - 3 * day).toISOString(), used: null, ends: new Date(Date.now() + day).toISOString(), ended: new Date(Date.now() - day).toISOString() } });
-    const forgotten = kernel.create({ parent_id: folder.id, doc: { name: "forgotten", type: "atom.user.token", label: "forgotten", permissions: ["atom.get"], atoms: null, made: new Date(Date.now() - 200 * day).toISOString(), used: null, ends: new Date(Date.now() - 91 * day).toISOString() } });
+    const oldest = await kernel.create({ parent_id: folder.id, doc: { name: "oldest", type: "atom.user.token", label: "oldest", permissions: ["atom.get"], atoms: null, made: new Date(Date.now() - 3 * day).toISOString(), used: null, ends: new Date(Date.now() + day).toISOString(), ended: new Date(Date.now() - day).toISOString() } });
+    const forgotten = await kernel.create({ parent_id: folder.id, doc: { name: "forgotten", type: "atom.user.token", label: "forgotten", permissions: ["atom.get"], atoms: null, made: new Date(Date.now() - 200 * day).toISOString(), used: null, ends: new Date(Date.now() - 91 * day).toISOString() } });
     await tokenFor(again, { name: "room", permissions: ["atom.get"] });
-    const kept = kernel.children(folder.id, { limit: 1000 }).atoms;
+    const kept = (await kernel.children(folder.id, { limit: 1000 })).atoms;
     expect(kept.length).toBe(TOKENS_AT_MOST + 1);
-    expect(kernel.get(oldest.id)).toBeNull();
-    expect(kernel.get(forgotten.id)).toBeNull();
+    expect(await kernel.get(oldest.id)).toBeNull();
+    expect(await kernel.get(forgotten.id)).toBeNull();
   });
 });

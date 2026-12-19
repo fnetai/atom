@@ -103,10 +103,11 @@ queries:
 
 # The store and its upgrades
 
-Decided for the new Atom. They are tested in `src/kernel/store.test.ts`, except ST8, which
-comes with the export, the part of ST9 that is about a second kind of store, the words
-"on the disk" in ST6 and ST10, which no test can show without cutting the power, and the
-word "before" in ST15, which only an Atom that died at that moment would show.
+Decided for the new Atom. They are tested in `src/kernel/store.test.ts`, and ST8 in
+`src/cli/export.test.ts` (`avioos export` / `avioos import`, `CL6` & `CL7` in `the-cloud.md`),
+except the part of ST9 that is about a second kind of store, the words "on the disk" in ST6
+and ST10, which no test can show without cutting the power, and the word "before" in ST15,
+which only an Atom that died at that moment would show.
 
 | Rule | |
 | --- | --- |

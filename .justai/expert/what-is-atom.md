@@ -152,7 +152,7 @@ What is built today, layer by layer:
 | Apps | apps that say which types they open, and are let open them (SH5, SH6; `contract/the-shell-and-its-apps.md`) | |
 | Packages | the pieces: the registry, letting a version run, triggers, addresses, apps that say which types they open | one package installed at once, with one consent, and taken away at once |
 | Adapters | | all of them |
-| Services | Vault, Waiting, Activity, Sites, Search, Updates | Notifications outside an open shell; a backup (`ST8` designed in `contract/the-cloud.md`, CL6, CL7; sealed backup in chapter 3); Peers (step 8) |
+| Services | Vault, Waiting, Activity, Sites, Search, Updates, streaming store export/import (`ST8`, `CL6`, `CL7` in `contract/the-cloud.md`) | Notifications outside an open shell; a sealed backup (chapter 3); Peers (step 8) |
 | Flows | runs by an address, a time and a change; runs that wait | a credential wall around a flow's process (`contract/the-cloud.md`, CL11 to CL13, designed); services that keep running |
 | Kernel, runtime, host | all of them | the PostgreSQL store (`contract/the-cloud.md`, CL1 to CL5, designed) |
 

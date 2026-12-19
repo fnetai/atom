@@ -88,33 +88,35 @@ const fetched = (name: string, version: string, as?: string, headers?: Record<st
 /** A package as `npm pack` lays it out. */
 const pack = (text: string, more: TarEntry[] = []) => archive([{ path: "package/package.json", content: `{"name":"${text}"}` }, { path: "package/dist/index.js", content: `export default ${JSON.stringify(text)};` }, ...more]);
 
-function grant(on: Atom | Id, to: Id, role: string, kind: "user" | "group" = "user"): void {
+async function grant(on: Atom | Id, to: Id, role: string, kind: "user" | "group" = "user"): Promise<void> {
   const id = typeof on === "string" ? on : on.id;
-  const lists = kernel.byUrn("rbac")!;
-  const list = kernel.child(lists.id, id) ?? kernel.create({ parent_id: lists.id, doc: { name: id, type: "atom.rbac" } });
-  if (kernel.child(list.id, kernel.byUrn("group/administrators")!.id) === null) kernel.create({ parent_id: list.id, doc: { name: kernel.byUrn("group/administrators")!.id, type: "atom.rbac.group", role_id: roles.owner! } });
-  kernel.create({ parent_id: list.id, doc: { name: to, type: `atom.rbac.${kind}`, role_id: roles[role]! } });
+  const lists = (await kernel.byUrn("rbac"))!;
+  const list = (await kernel.child(lists.id, id)) ?? (await kernel.create({ parent_id: lists.id, doc: { name: id, type: "atom.rbac" } }));
+  const admins = (await kernel.byUrn("group/administrators"))!.id;
+  if ((await kernel.child(list.id, admins)) === null) await kernel.create({ parent_id: list.id, doc: { name: admins, type: "atom.rbac.group", role_id: roles.owner! } });
+  await kernel.create({ parent_id: list.id, doc: { name: to, type: `atom.rbac.${kind}`, role_id: roles[role]! } });
 }
 
-const waitingOf = (user: string): { digest: string; for: string; until: number }[] => (kernel.child(kernel.byUrn("uploads")!.id, users[user]!)?.doc.waiting ?? []) as never;
-const archiveOf = (digest: string) => kernel.child(kernel.byUrn("archives")!.id, digest);
+const waitingOf = async (user: string): Promise<{ digest: string; for: string; until: number }[]> => ((await kernel.child((await kernel.byUrn("uploads"))!.id, users[user]!))?.doc.waiting ?? []) as never;
+const archiveOf = async (digest: string) => kernel.child((await kernel.byUrn("archives"))!.id, digest);
 
 beforeAll(async () => {
   atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy });
   kernel = atom.kernel;
   clock = Date.now();
   atom.archives.now = () => clock;
-  guestId = kernel.byUrn("user/guest")!.id;
-  users.root = kernel.byUrn("user/root")!.id;
-  registry = kernel.byUrn("registry")!;
-  for (const name of ["alice", "bob", "carol", "dave"]) users[name] = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: `${name}@atom.test`, type: "atom.user" } }).id;
-  roles.owner = kernel.byUrn("role/owner")!.id;
-  roles.publisher = kernel.byUrn("role/publisher")!.id;
-  const reader = kernel.create({ parent_id: kernel.byUrn("roles")!.id, doc: { name: "files-test-reader", type: "atom.role" } });
-  kernel.create({ parent_id: reader.id, doc: { name: kernel.byUrn("permission/atom.get")!.id, type: "atom.role.permission" } });
+  guestId = (await kernel.byUrn("user/guest"))!.id;
+  users.root = (await kernel.byUrn("user/root"))!.id;
+  registry = (await kernel.byUrn("registry"))!;
+  const usersFolder = (await kernel.byUrn("users"))!.id;
+  for (const name of ["alice", "bob", "carol", "dave"]) users[name] = (await kernel.create({ parent_id: usersFolder, doc: { name: `${name}@atom.test`, type: "atom.user" } })).id;
+  roles.owner = (await kernel.byUrn("role/owner"))!.id;
+  roles.publisher = (await kernel.byUrn("role/publisher"))!.id;
+  const reader = await kernel.create({ parent_id: (await kernel.byUrn("roles"))!.id, doc: { name: "files-test-reader", type: "atom.role" } });
+  await kernel.create({ parent_id: reader.id, doc: { name: (await kernel.byUrn("permission/atom.get"))!.id, type: "atom.role.permission" } });
   roles.reader = reader.id;
-  grant(registry, users.alice!, "publisher");
-  grant(registry, users.carol!, "publisher");
+  await grant(registry, users.alice!, "publisher");
+  await grant(registry, users.carol!, "publisher");
 });
 
 afterAll(async () => {
@@ -125,26 +127,26 @@ describe("server: the files of a version", () => {
   test("G16 an archive is sent before its version, named by its digest, and kept only when it is what it was sent as", async () => {
     const sent = pack("g16");
     // Sent for a name that is not there yet, by who could publish it: 201, with what it holds.
-    const before = newest(kernel);
+    const before = await newest(kernel);
     const first = await send("@g16/pkg", sent, "alice");
     expect({ status: first.status, body: first.body }).toEqual({ status: 201, body: { digest: sent.digest, size: sent.bytes.length, count: 2 } });
     // C3 (the-record-of-changes.md): what Atom keeps of an archive that was sent is written in the name of who sent it.
-    expect(writers(kernel, before)).toEqual([users.alice!]);
+    expect(await writers(kernel, before)).toEqual([users.alice!]);
     expect(atom.archives.files.has(sent.digest)).toBe(true);
-    expect(kernel.child(registry.id, "@g16")).toBeNull();
+    expect(await kernel.child(registry.id, "@g16")).toBeNull();
     // Sent again while it waits for that name and that user: 200, and its hour begins again.
-    const until = waitingOf("alice")[0]!.until;
+    const until = (await waitingOf("alice"))[0]!.until;
     clock += 1000;
-    expect({ status: (await send("@g16/pkg", sent, "alice")).status, until: waitingOf("alice")[0]!.until }).toEqual({ status: 200, until: until + 1000 });
-    expect(waitingOf("alice")).toHaveLength(1);
+    expect({ status: (await send("@g16/pkg", sent, "alice")).status, until: (await waitingOf("alice"))[0]!.until }).toEqual({ status: 200, until: until + 1000 });
+    expect(await waitingOf("alice")).toHaveLength(1);
     // Of any Content-Type.
     expect((await ask("PUT", `${R}/@g16/pkg/files/${sent.digest}`, "alice", sent.bytes, { "content-type": "application/json" })).status).toBe(200);
     // Who may send one is who could publish that name, asked before the body is read: who sees nothing, who may not create, the guest.
-    grant(registry, users.dave!, "reader");
+    await grant(registry, users.dave!, "reader");
     expect((await send("@g16/pkg", sent, "bob")).body).toEqual({ error: "atom.not_found" });
     expect((await send("@g16/pkg", sent, "dave")).body).toEqual({ error: "permission.denied", permission: "atom.create" });
     expect((await send("@g16/pkg", sent)).body).toEqual({ error: "atom.not_found" });
-    expect(waitingOf("bob")).toEqual([]);
+    expect(await waitingOf("bob")).toEqual([]);
     // A digest is sha256- and 64 hex digits, lower case; a name and a scope as G1 says.
     for (const digest of ["sha256-abc", `sha256-${"A".repeat(64)}`, `sha512-${"a".repeat(64)}`, "a".repeat(64), `sha256-${"a".repeat(65)}`]) {
       expect({ digest, body: (await ask("PUT", `${R}/@g16/pkg/files/${digest}`, "alice", sent.bytes)).body }).toEqual({ digest, body: { error: "input.invalid" } });
@@ -154,7 +156,7 @@ describe("server: the files of a version", () => {
     const other = pack("g16-other");
     expect((await ask("PUT", `${R}/@g16/pkg/files/${other.digest}`, "alice", sent.bytes)).body).toEqual({ error: "files.invalid" });
     expect(atom.archives.files.has(other.digest)).toBe(false);
-    expect(waitingOf("alice")).toHaveLength(1);
+    expect(await waitingOf("alice")).toHaveLength(1);
     // What is not gzip, gzip that is cut off, gzip of what is no tar, gzip with something after it, and no body at all.
     const whole = sent.bytes;
     const not = [new TextEncoder().encode("not gzip at all"), whole.subarray(0, whole.length - 9), Bun.gzipSync(new TextEncoder().encode("gzip, of no tar")), Buffer.concat([whole, new TextEncoder().encode("after")]), new Uint8Array(0), tar([{ path: "plain.tar", content: "not gzipped" }])];
@@ -187,7 +189,7 @@ describe("server: the files of a version", () => {
     expect((await send("@g16/pkg", npm, "alice")).body).toEqual({ digest: npm.digest, size: npm.bytes.length, count: 2 });
     // The guest sends none, whatever it is granted (G8).
     expect((await ask("PUT", `${R}/@g16`, "alice")).status).toBe(201);
-    grant(kernel.child(registry.id, "@g16")!, kernel.byUrn("group/unauthenticated")!.id, "owner", "group");
+    await grant((await kernel.child(registry.id, "@g16"))!, (await kernel.byUrn("group/unauthenticated"))!.id, "owner", "group");
     expect((await send("@g16/pkg", sent)).body).toEqual({ error: "permission.denied", permission: "atom.create" });
     // Who may is asked before the body is read: each of these is answered while the whole body is still owed.
     const owed = (as: string | undefined, length: number) => head([`PUT ${R}/@g16/pkg/files/${sent.digest} HTTP/1.1`, ...(as === undefined ? [] : [`x-test-as: ${users[as]}`]), `Content-Length: ${length}`]);
@@ -222,21 +224,21 @@ describe("server: the files of a version", () => {
     const made = await publish("@g17/pkg", "1.0.0", "alice", { kind: "fnet.package", files: { build: sent.digest } });
     expect(made.status).toBe(201);
     expect(made.body.version.files).toEqual({ build: { digest: sent.digest, size: sent.bytes.length, count: 2 } });
-    const entry = kernel.child(kernel.child(registry.id, "@g17")!.id, "pkg")!;
-    expect(kernel.child(entry.id, "1.0.0")!.doc.files).toEqual(made.body.version.files);
+    const entry = (await kernel.child((await kernel.child(registry.id, "@g17"))!.id, "pkg"))!;
+    expect((await kernel.child(entry.id, "1.0.0"))!.doc.files).toEqual(made.body.version.files);
     // Named by more than one version of that name within its hour.
     expect((await publish("@g17/pkg", "1.0.1", "alice", { files: { build: sent.digest } })).status).toBe(201);
     // Not for another name, and not by another user, though Atom keeps the bytes and a version holds them.
-    grant(kernel.child(registry.id, "@g17")!, users.carol!, "owner");
+    await grant((await kernel.child(registry.id, "@g17"))!, users.carol!, "owner");
     expect((await publish("@g17/other", "1.0.0", "alice", { kind: "fnet.package", files: { build: sent.digest } })).body).toEqual({ error: "files.unknown" });
     expect((await publish("@g17/pkg", "1.0.2", "carol", { files: { build: sent.digest } })).body).toEqual({ error: "files.unknown" });
-    expect(kernel.child(entry.id, "1.0.2")).toBeNull();
+    expect(await kernel.child(entry.id, "1.0.2")).toBeNull();
     // A digest nobody sent.
     expect((await publish("@g17/pkg", "1.0.2", "alice", { files: { build: `sha256-${"0".repeat(64)}` } })).body).toEqual({ error: "files.unknown" });
     // Carol sends the same bytes for that name herself: then they are hers to name. Atom keeps them once.
     expect((await send("@g17/pkg", sent, "carol")).status).toBe(201);
     expect((await publish("@g17/pkg", "1.0.2", "carol", { files: { build: sent.digest } })).status).toBe(201);
-    expect(archiveOf(sent.digest)!.doc).toMatchObject({ size: sent.bytes.length, count: 2, waiting: 2, held: 3 });
+    expect((await archiveOf(sent.digest))!.doc).toMatchObject({ size: sent.bytes.length, count: 2, waiting: 2, held: 3 });
     // After the hour it waits no more: a new version does not name it; the same publish of one that holds it is still answered (G6).
     clock += WAITING_MS + 1;
     expect((await publish("@g17/pkg", "1.0.3", "alice", { files: { build: sent.digest } })).body).toEqual({ error: "files.unknown" });
@@ -244,7 +246,7 @@ describe("server: the files of a version", () => {
     expect((await publish("@g17/pkg", "1.0.0", "alice", { files: {} })).body).toEqual({ error: "version.exists" });
     // Sent again, it waits again; what stopped waiting is forgotten then.
     expect((await send("@g17/pkg", sent, "alice")).status).toBe(201);
-    expect(waitingOf("alice").map(one => one.for)).toEqual(["@g17/pkg"]);
+    expect((await waitingOf("alice")).map(one => one.for)).toEqual(["@g17/pkg"]);
     expect((await publish("@g17/pkg", "1.0.3", "alice", { files: { build: sent.digest } })).status).toBe(201);
   });
 
@@ -260,11 +262,11 @@ describe("server: the files of a version", () => {
       expect((await send(`@g17b/p${i}`, one, "alice")).status).toBe(201);
     }
     // A ninth took the place of the one that waited longest, whose bytes went, as nothing else named them.
-    const waiting = waitingOf("alice").filter(one => one.for.startsWith("@g17b/"));
+    const waiting = (await waitingOf("alice")).filter(one => one.for.startsWith("@g17b/"));
     expect(waiting.map(one => one.for).sort()).toEqual(["@g17b/p0", ...Array.from({ length: WAITING_AT_MOST - 1 }, (_, i) => `@g17b/p${i + 2}`)]);
-    expect(waitingOf("alice")).toHaveLength(WAITING_AT_MOST);
+    expect(await waitingOf("alice")).toHaveLength(WAITING_AT_MOST);
     expect(atom.archives.files.has(sent[1]!.digest)).toBe(false);
-    expect(archiveOf(sent[1]!.digest)).toBeNull();
+    expect(await archiveOf(sent[1]!.digest)).toBeNull();
     expect(atom.archives.files.has(sent[0]!.digest)).toBe(true);
     expect((await publish("@g17b/p1", "1.0.0", "alice", { kind: "fnet.flow", files: { build: sent[1]!.digest } })).body).toEqual({ error: "files.unknown" });
     expect((await publish("@g17b/p2", "1.0.0", "alice", { kind: "fnet.flow", files: { build: sent[2]!.digest } })).status).toBe(201);
@@ -370,7 +372,7 @@ describe("server: the files of a version", () => {
       expect((await fetched("@g20/pkg", "1.0.0", as, { "if-none-match": `"${sent.digest}"` })).status).toBe(404);
     }
     // To who may get the entry: a reader, and the guest of a public package.
-    grant(kernel.child(registry.id, "@g20")!, kernel.byUrn("group/unauthenticated")!.id, "reader", "group");
+    await grant((await kernel.child(registry.id, "@g20"))!, (await kernel.byUrn("group/unauthenticated"))!.id, "reader", "group");
     expect((await fetched("@g20/pkg", "1.0.0")).status).toBe(200);
     // A version without files, a version that is not there, a file a version has none of, a version that is none.
     expect((await fetched("@g20/pkg", "1.0.1", "alice")).body).toEqual({ error: "atom.not_found" });
@@ -391,11 +393,11 @@ describe("server: the files of a version", () => {
     expect((await send("@g21/pkg", sent, "alice")).status).toBe(200);
     for (const version of ["1.0.0", "1.0.1"]) expect((await publish("@g21/pkg", version, "alice", { kind: "fnet.package", files: { build: sent.digest } })).status).toBe(201);
     // Sent twice, it waits once; two versions name it.
-    expect(archiveOf(sent.digest)!.doc).toMatchObject({ waiting: 1, held: 2 });
+    expect((await archiveOf(sent.digest))!.doc).toMatchObject({ waiting: 1, held: 2 });
     // The upload waits no more: the archive stays, for the versions that name it.
     clock += WAITING_MS + 1;
     expect((await send("@g21/sweep", pack("g21-sweep"), "alice")).status).toBe(201);
-    expect(archiveOf(sent.digest)!.doc).toMatchObject({ waiting: 0, held: 2 });
+    expect((await archiveOf(sent.digest))!.doc).toMatchObject({ waiting: 0, held: 2 });
     expect((await fetched("@g21/pkg", "1.0.1", "alice")).status).toBe(200);
     // Withdrawn: reading its files is 410; it still says what it held.
     const withdrawn = await ask("PUT", `${R}/@g21/pkg/1.0.0/withdrawn`, "root", { withdrawn: true });
@@ -404,12 +406,12 @@ describe("server: the files of a version", () => {
     expect((await fetched("@g21/pkg", "1.0.0", "alice", { "if-none-match": `"${sent.digest}"` })).status).toBe(410);
     // The bytes stay for the version that names them too, counted once though it is said again.
     expect((await ask("PUT", `${R}/@g21/pkg/1.0.0/withdrawn`, "root", { withdrawn: true })).status).toBe(200);
-    expect(archiveOf(sent.digest)!.doc).toMatchObject({ waiting: 0, held: 1 });
+    expect((await archiveOf(sent.digest))!.doc).toMatchObject({ waiting: 0, held: 1 });
     expect((await fetched("@g21/pkg", "1.0.1", "alice")).status).toBe(200);
     // Until it is withdrawn too: then nothing names the archive, and it goes, in that request.
     expect((await ask("PUT", `${R}/@g21/pkg/1.0.1/withdrawn`, "root", { withdrawn: true })).status).toBe(200);
     expect(atom.archives.files.has(sent.digest)).toBe(false);
-    expect(archiveOf(sent.digest)).toBeNull();
+    expect(await archiveOf(sent.digest)).toBeNull();
     // The bytes go after the transaction that let the archive go has held, and only if nothing names them then:
     // a transaction that is undone removes none.
     const undone = pack("g21-undone");
@@ -417,16 +419,16 @@ describe("server: the files of a version", () => {
     expect((await publish("@g21/undone", "1.0.0", "alice", { kind: "fnet.package", files: { build: undone.digest } })).status).toBe(201);
     clock += WAITING_MS + 1;
     expect((await send("@g21/sweep", pack("g21-sweep-2"), "alice")).status).toBe(201);
-    expect(archiveOf(undone.digest)!.doc).toMatchObject({ waiting: 0, held: 1 });
-    expect(() =>
-      kernel.transaction(() => {
-        release(kernel, undone.digest);
-        expect(archiveOf(undone.digest)).toBeNull();
+    expect((await archiveOf(undone.digest))!.doc).toMatchObject({ waiting: 0, held: 1 });
+    await expect(
+      kernel.transaction(async tx => {
+        await release(tx, atom.archives.files, undone.digest);
+        expect(await tx.child((await tx.byUrn("archives"))!.id, undone.digest)).toBeNull();
         throw new Error("undone");
       }),
-    ).toThrow("undone");
-    gone(kernel, atom.archives.files);
-    expect(archiveOf(undone.digest)!.doc).toMatchObject({ waiting: 0, held: 1 });
+    ).rejects.toThrow("undone");
+    await gone(kernel, atom.archives.files);
+    expect((await archiveOf(undone.digest))!.doc).toMatchObject({ waiting: 0, held: 1 });
     expect(atom.archives.files.has(undone.digest)).toBe(true);
     expect((await fetched("@g21/undone", "1.0.0", "alice")).status).toBe(200);
     // A waiting upload keeps an archive too: withdrawn while it waits, the bytes stay until its hour ends.
@@ -434,20 +436,20 @@ describe("server: the files of a version", () => {
     expect((await send("@g21/kept", kept, "alice")).status).toBe(201);
     expect((await publish("@g21/kept", "1.0.0", "alice", { kind: "fnet.package", files: { build: kept.digest } })).status).toBe(201);
     expect((await ask("PUT", `${R}/@g21/kept/1.0.0/withdrawn`, "root", { withdrawn: true })).status).toBe(200);
-    expect(archiveOf(kept.digest)!.doc).toMatchObject({ waiting: 1, held: 0 });
+    expect((await archiveOf(kept.digest))!.doc).toMatchObject({ waiting: 1, held: 0 });
     expect(atom.archives.files.has(kept.digest)).toBe(true);
     clock += WAITING_MS + 1;
     expect((await send("@g21/again", pack("g21-again"), "alice")).status).toBe(201);
     expect(atom.archives.files.has(kept.digest)).toBe(false);
-    expect(archiveOf(kept.digest)).toBeNull();
+    expect(await archiveOf(kept.digest)).toBeNull();
     // Its number is never published again, with the same bytes sent anew either.
     expect((await send("@g21/pkg", sent, "alice")).status).toBe(201);
     expect((await publish("@g21/pkg", "1.0.0", "alice", { files: { build: sent.digest } })).status).toBe(200);
     expect((await fetched("@g21/pkg", "1.0.0", "alice")).status).toBe(410);
     // A52: a store that was started before the seed had these folders has none: sending an archive, and naming one, say so; the rest of the registry goes on.
-    const folders = { uploads: kernel.byUrn("uploads")!, archives: kernel.byUrn("archives")! };
+    const folders = { uploads: (await kernel.byUrn("uploads"))!, archives: (await kernel.byUrn("archives"))! };
     for (const urn of ["uploads", "archives"] as const) {
-      kernel.update(folders[urn].id, { urn: null });
+      await kernel.update(folders[urn].id, { urn: null });
       try {
         lines.length = 0;
         const refused = await send("@g21/none", pack("g21-none"), "alice");
@@ -456,12 +458,12 @@ describe("server: the files of a version", () => {
         expect((await publish("@g21/none", "1.0.0", "alice", { kind: "fnet.flow", files: { build: sent.digest } })).status).toBe(urn === "uploads" ? 500 : 400);
         expect((await publish("@g21/plain", `1.0.${urn.length}`, "alice", { kind: "fnet.flow" })).status).toBe(201);
       } finally {
-        kernel.update(folders[urn].id, { urn });
+        await kernel.update(folders[urn].id, { urn });
       }
     }
     // W14: who sent what, and what is kept, is Atom's own: no request about atoms reaches it, of the administrators either.
     for (const urn of ["uploads", "archives"]) {
-      const folder = kernel.byUrn(urn)!;
+      const folder = (await kernel.byUrn(urn))!;
       expect((await ask("GET", `/api/v1/urn/${urn}`, "root")).status).toBe(404);
       expect((await ask("GET", `/api/v1/atoms/${folder.id}/children`, "root")).status).toBe(404);
       expect((await ask("DELETE", `/api/v1/atoms/${folder.id}`, "root")).status).toBe(404);
@@ -477,7 +479,7 @@ describe("server: the files of a version", () => {
       const files = join(folder, "atom.db.files");
       expect(disk.archives.files.room()).toBeGreaterThan(0);
       expect(statSync(files).mode & 0o777).toBe(0o700);
-      users.diskRoot = disk.kernel.byUrn("user/root")!.id;
+      users.diskRoot = (await disk.kernel.byUrn("user/root"))!.id;
       const sent = pack("g21-disk");
       expect((await send("@disk/pkg", sent, "diskRoot", disk)).status).toBe(201);
       expect((await publish("@disk/pkg", "1.0.0", "diskRoot", { kind: "fnet.package", files: { build: sent.digest } }, disk)).status).toBe(201);
@@ -553,9 +555,9 @@ describe("server: the files of a version", () => {
       expect(readdirSync(files).filter(name => name.startsWith("incoming-"))).toEqual([]);
       // Started again: what the store names is there. What it does not name goes, and what an upload left behind
       // longer ago than an upload may take; an upload that waits no more is forgotten, and its archive with it.
-      const uploads = disk.kernel.child(disk.kernel.byUrn("uploads")!.id, users.diskRoot!)!;
+      const uploads = (await disk.kernel.child((await disk.kernel.byUrn("uploads"))!.id, users.diskRoot!))!;
       expect((uploads.doc.waiting as unknown[]).length).toBe(3);
-      disk.kernel.update(uploads.id, { doc: { ...uploads.doc, waiting: (uploads.doc.waiting as { for: string }[]).map(one => ({ ...one, until: 1 })) as never } });
+      await disk.kernel.update(uploads.id, { doc: { ...uploads.doc, waiting: (uploads.doc.waiting as { for: string }[]).map(one => ({ ...one, until: 1 })) as never } });
       await disk.stop();
       writeFileSync(join(files, `sha256-${"f".repeat(64)}`), "bytes no atom names");
       writeFileSync(join(files, "incoming-just-begun"), "half an upload, of another Atom perhaps");
@@ -564,9 +566,9 @@ describe("server: the files of a version", () => {
       utimesSync(join(files, "incoming-left-behind"), hourAgo, hourAgo);
       disk = await start(settings(), log, { askedBy });
       expect(readdirSync(files).sort()).toEqual(["incoming-just-begun", sent.digest].sort());
-      expect(disk.kernel.child(disk.kernel.byUrn("uploads")!.id, users.diskRoot!)!.doc.waiting).toEqual([]);
-      expect(disk.kernel.child(disk.kernel.byUrn("archives")!.id, waiting.digest)).toBeNull();
-      expect(disk.kernel.child(disk.kernel.byUrn("archives")!.id, sent.digest)!.doc).toMatchObject({ waiting: 0, held: 1 });
+      expect((await disk.kernel.child((await disk.kernel.byUrn("uploads"))!.id, users.diskRoot!))!.doc.waiting).toEqual([]);
+      expect(await disk.kernel.child((await disk.kernel.byUrn("archives"))!.id, waiting.digest)).toBeNull();
+      expect((await disk.kernel.child((await disk.kernel.byUrn("archives"))!.id, sent.digest))!.doc).toMatchObject({ waiting: 0, held: 1 });
       expect(Buffer.from((await fetched("@disk/pkg", "1.0.0", "diskRoot", undefined, disk)).body).equals(Buffer.from(sent.bytes))).toBe(true);
       // A folder of archives that others can open or write is not started on: who can write there can put a link in an archive's place.
       await disk.stop();

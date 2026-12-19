@@ -3,7 +3,7 @@
 
 import { AtomError, DEPTH_LIMIT, type Atom, type Id, type JsonObject } from "../../../contract/model";
 import { getIn, order, refPaths, setIn, type Snapshot, type SnapshotAtom } from "../../../contract/snapshot";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelReader, KernelWriter } from "../../kernel/kernel";
 import { KEPT } from "../changes";
 import { holdsSealed } from "../key";
 import type { Log } from "../serve";
@@ -42,11 +42,11 @@ export function revisionOf(seed: Snapshot): number {
  * SU2: whether the store holds any user other than `user/root` and `user/guest`.
  * Uses O(1) index-only lookups (zero doc reads), catching users anywhere in the store.
  */
-export function hasOtherUsers(kernel: Kernel): boolean {
-  const root = kernel.placeByUrn("user/root");
-  const guest = kernel.placeByUrn("user/guest");
+export async function hasOtherUsers(kernel: KernelReader): Promise<boolean> {
+  const root = await kernel.placeByUrn("user/root");
+  const guest = await kernel.placeByUrn("user/guest");
   const known = (root?.type === "atom.user" ? 1 : 0) + (guest?.type === "atom.user" ? 1 : 0);
-  return kernel.ofTypeAtLeast("atom.user", known + 1);
+  return await kernel.ofTypeAtLeast("atom.user", known + 1);
 }
 
 function normalizeStoreError(context: string, error: unknown): AtomError {
@@ -64,17 +64,17 @@ function normalizeStoreError(context: string, error: unknown): AtomError {
  * inside one immediate write transaction, and records `seed_revision`. Never runs when the
  * store already has a fingerprint, a `seed_revision`, another user, or anything sealed.
  */
-export function loadSeedFresh(kernel: Kernel, seed: Snapshot, log: Log): { created: number; updated: number } | null {
+export async function loadSeedFresh(kernel: KernelWriter, seed: Snapshot, log: Log): Promise<{ created: number; updated: number } | null> {
   const target = revisionOf(seed);
   // Fast read check before taking a write lock on already-started stores.
-  if (kernel.keyFingerprint() !== null || kernel.seedRevision() !== null) return null;
+  if ((await kernel.keyFingerprint()) !== null || (await kernel.seedRevision()) !== null) return null;
 
   let outcome: { created: number; updated: number } | null;
   try {
-    outcome = kernel.transaction(() => {
-      if (kernel.keyFingerprint() !== null) return null;
-      if (kernel.seedRevision() !== null) return null;
-      if (hasOtherUsers(kernel) || holdsSealed(kernel)) return null;
+    outcome = await kernel.transaction(async tx => {
+      if ((await tx.keyFingerprint()) !== null) return null;
+      if ((await tx.seedRevision()) !== null) return null;
+      if ((await hasOtherUsers(tx)) || (await holdsSealed(tx))) return null;
 
       const byLocal = new Map(seed.atoms.map(a => [a.id, a]));
       const types = typesOf(seed);
@@ -102,9 +102,9 @@ export function loadSeedFresh(kernel: Kernel, seed: Snapshot, log: Log): { creat
         if (parent_id === undefined) throw new AtomError("store.failed", `seed: the parent of '${atom.doc.name}' is not loaded`);
 
         const doc = resolveDoc(atom, false);
-        let stored = kernel.child(parent_id, doc.name as string);
+        let stored = await tx.child(parent_id, doc.name as string);
         if (!stored) {
-          stored = kernel.create({ parent_id, doc, config: atom.config, urn: atom.urn });
+          stored = await tx.create({ parent_id, doc, config: atom.config, urn: atom.urn });
           created++;
         }
         atoms.set(local, stored);
@@ -118,11 +118,11 @@ export function loadSeedFresh(kernel: Kernel, seed: Snapshot, log: Log): { creat
           Bun.deepEquals(stored.config ?? null, atom.config ?? null) &&
           (stored.urn ?? null) === (atom.urn ?? null);
         if (same) continue;
-        atoms.set(atom.id, kernel.update(stored.id, { doc, config: atom.config ?? null, urn: atom.urn ?? null }));
+        atoms.set(atom.id, await tx.update(stored.id, { doc, config: atom.config ?? null, urn: atom.urn ?? null }));
         updated++;
       }
 
-      kernel.setSeedRevision(target);
+      await tx.setSeedRevision(target);
       return { created, updated };
     });
   } catch (error) {
@@ -140,7 +140,7 @@ export function loadSeedFresh(kernel: Kernel, seed: Snapshot, log: Log): { creat
  * and type from atoms no request can remove: Atom's own types (T11) and kept folders/roots
  * (W17, P17). A store with none of them is at 0.
  */
-export function inferRevision(kernel: Kernel, seed: Snapshot): number {
+export async function inferRevision(kernel: KernelReader, seed: Snapshot): Promise<number> {
   let highest = 0;
   for (const atom of seed.atoms) {
     if (!atom.urn || typeof atom.since !== "number") continue;
@@ -149,7 +149,7 @@ export function inferRevision(kernel: Kernel, seed: Snapshot): number {
     const isKeptFolder = KEPT_SET.has(atom.urn) && !PEOPLES_KINDS.has(type) && type !== "atom.role";
     if (!isAtomType && !isKeptFolder) continue;
 
-    const found = kernel.placeByUrn(atom.urn);
+    const found = await kernel.placeByUrn(atom.urn);
     if (found !== null && found.type === type && atom.since > highest) highest = atom.since;
   }
   return highest;
@@ -178,12 +178,12 @@ export interface UpgradeResult {
  * SU2 to SU7: brings a store behind the seed forward to `seed.revision` in one immediate
  * write transaction, called once the installation's key is found and matches (SU6).
  */
-export function upgradeSeed(kernel: Kernel, seed: Snapshot, log: Log): UpgradeResult {
+export async function upgradeSeed(kernel: KernelWriter, seed: Snapshot, log: Log): Promise<UpgradeResult> {
   const N = revisionOf(seed);
 
   // Fast lock-free read check: since `seed_revision` never decreases (SU6), an already-current
   // or ahead store needs no write lock on restart.
-  const fastRev = kernel.seedRevision();
+  const fastRev = await kernel.seedRevision();
   if (fastRev !== null && fastRev === N) {
     return { from: N, to: N, inferred: false, ahead: false, made: 0, putBack: 0, givenKeys: 0, notMadeAgain: 0, notMade: 0, details: [] };
   }
@@ -198,8 +198,8 @@ export function upgradeSeed(kernel: Kernel, seed: Snapshot, log: Log): UpgradeRe
 
   let result: UpgradeResult;
   try {
-    result = kernel.transaction(() => {
-      const storedRev = kernel.seedRevision();
+    result = await kernel.transaction(async tx => {
+      const storedRev = await tx.seedRevision();
       if (storedRev !== null && storedRev === N) {
         return { from: N, to: N, inferred: false, ahead: false, made: 0, putBack: 0, givenKeys: 0, notMadeAgain: 0, notMade: 0, details: [] };
       }
@@ -208,9 +208,9 @@ export function upgradeSeed(kernel: Kernel, seed: Snapshot, log: Log): UpgradeRe
       }
 
       const inferred = storedRev === null;
-      const R = storedRev ?? inferRevision(kernel, seed);
+      const R = storedRev ?? (await inferRevision(tx, seed));
       if (R >= N) {
-        if (storedRev === null && R === N) kernel.setSeedRevision(N);
+        if (storedRev === null && R === N) await tx.setSeedRevision(N);
         return { from: R, to: N, inferred, ahead: R > N, made: 0, putBack: 0, givenKeys: 0, notMadeAgain: 0, notMade: 0, details: [] };
       }
 
@@ -240,14 +240,14 @@ export function upgradeSeed(kernel: Kernel, seed: Snapshot, log: Log): UpgradeRe
 
         let found: Atom | null = null;
         if (atom.urn !== null && atom.urn !== undefined) {
-          found = kernel.byUrn(atom.urn);
+          found = await tx.byUrn(atom.urn);
           if (found === null && since <= R && changed !== undefined && changed > R) {
             // SU4 fallback: only when no atom holds the urn, since <= R, changed > R, AND the atom at place
             // has no urn of its own (never hijack an admin-owned atom carrying another custom urn).
             const parentId = atom.parent_id === null ? null : (existing.get(atom.parent_id)?.id ?? undefined);
             const name = parentId === undefined ? null : resolveName(atom, existing);
             if (parentId !== undefined && name !== null) {
-              const candidate = kernel.child(parentId, name);
+              const candidate = await tx.child(parentId, name);
               if (candidate !== null && candidate.urn === null) found = candidate;
             }
           }
@@ -255,7 +255,7 @@ export function upgradeSeed(kernel: Kernel, seed: Snapshot, log: Log): UpgradeRe
           const parentId = atom.parent_id === null ? null : (existing.get(atom.parent_id)?.id ?? undefined);
           const name = parentId === undefined ? null : resolveName(atom, existing);
           if (parentId !== undefined && name !== null) {
-            found = kernel.child(parentId, name);
+            found = await tx.child(parentId, name);
           }
         }
 
@@ -310,7 +310,7 @@ export function upgradeSeed(kernel: Kernel, seed: Snapshot, log: Log): UpgradeRe
         return hops;
       };
 
-      const checkCreateReason = (atom: SnapshotAtom): string | null => {
+      const checkCreateReason = async (atom: SnapshotAtom): Promise<string | null> => {
         const type = atom.doc.type as string;
 
         // People's kinds ownership rules (SU5 a).
@@ -368,7 +368,7 @@ export function upgradeSeed(kernel: Kernel, seed: Snapshot, log: Log): UpgradeRe
         }
 
         // Urn clash check (index-only).
-        if (atom.urn !== null && atom.urn !== undefined && kernel.placeByUrn(atom.urn) !== null) {
+        if (atom.urn !== null && atom.urn !== undefined && (await tx.placeByUrn(atom.urn)) !== null) {
           return "urn taken";
         }
 
@@ -377,7 +377,7 @@ export function upgradeSeed(kernel: Kernel, seed: Snapshot, log: Log): UpgradeRe
         if (parentExists) {
           const parentId = atom.parent_id === null ? null : existing.get(atom.parent_id)!.id;
           const name = resolveName(atom, existing);
-          if (name !== null && kernel.childPlace(parentId, name) !== null) {
+          if (name !== null && (await tx.childPlace(parentId, name)) !== null) {
             return "name taken at place";
           }
         }
@@ -392,7 +392,7 @@ export function upgradeSeed(kernel: Kernel, seed: Snapshot, log: Log): UpgradeRe
         for (const local of ordered) {
           if (!willCreate.has(local)) continue;
           const atom = byId.get(local)!;
-          const reason = checkCreateReason(atom);
+          const reason = await checkCreateReason(atom);
           if (reason !== null) {
             willCreate.delete(local);
             skipReasons.set(local, reason);
@@ -425,7 +425,7 @@ export function upgradeSeed(kernel: Kernel, seed: Snapshot, log: Log): UpgradeRe
         const parent_id = atom.parent_id === null ? null : resolvedAll.get(atom.parent_id)!.id;
         const doc = resolveAtomDoc(atom, resolvedAll, false);
         if (doc === null) throw new AtomError("store.failed", `seed upgrade: unresolved reference in ${atom.id}`);
-        const stored = kernel.create({ parent_id, doc, config: atom.config, urn: atom.urn });
+        const stored = await tx.create({ parent_id, doc, config: atom.config, urn: atom.urn });
         created.set(local, stored);
         resolvedAll.set(local, stored);
         made++;
@@ -448,7 +448,7 @@ export function upgradeSeed(kernel: Kernel, seed: Snapshot, log: Log): UpgradeRe
         const doc = resolveAtomDoc(atom, resolvedAll, true);
         if (doc === null) throw new AtomError("store.failed", `seed upgrade: unresolved deferred reference in ${atom.id}`);
         if (!Bun.deepEquals(stored.doc, doc)) {
-          const updated = kernel.update(stored.id, { doc });
+          const updated = await tx.update(stored.id, { doc });
           created.set(local, updated);
           resolvedAll.set(local, updated);
         }
@@ -496,7 +496,7 @@ export function upgradeSeed(kernel: Kernel, seed: Snapshot, log: Log): UpgradeRe
 
           // Never throw if another atom unexpectedly holds `nextUrn`.
           if (nextUrn !== null && stored.urn !== nextUrn) {
-            const holder = kernel.placeByUrn(nextUrn);
+            const holder = await tx.placeByUrn(nextUrn);
             if (holder !== null && holder.id !== stored.id) {
               details.push({ kind: "not_put_back", place, reason: "urn taken" });
               continue;
@@ -508,7 +508,7 @@ export function upgradeSeed(kernel: Kernel, seed: Snapshot, log: Log): UpgradeRe
             Bun.deepEquals(stored.config ?? null, nextConfig) &&
             (stored.urn ?? null) === nextUrn;
           if (!same) {
-            const updated = kernel.update(stored.id, { doc: resolvedDoc, config: nextConfig, urn: nextUrn });
+            const updated = await tx.update(stored.id, { doc: resolvedDoc, config: nextConfig, urn: nextUrn });
             existing.set(local, updated);
             resolvedAll.set(local, updated);
             putBack++;
@@ -518,7 +518,7 @@ export function upgradeSeed(kernel: Kernel, seed: Snapshot, log: Log): UpgradeRe
           // SU5 (d): settings gain each key they lack, object by object, keeping every value they hold.
           const merged = addMissingKeys(stored.doc, atom.doc, true);
           if (merged.changed) {
-            const updated = kernel.update(stored.id, { doc: merged.next });
+            const updated = await tx.update(stored.id, { doc: merged.next });
             existing.set(local, updated);
             resolvedAll.set(local, updated);
             givenKeys++;
@@ -538,7 +538,7 @@ export function upgradeSeed(kernel: Kernel, seed: Snapshot, log: Log): UpgradeRe
       }
 
       // SU5 (g): advance seed_revision to N inside the same transaction.
-      kernel.setSeedRevision(N);
+      await tx.setSeedRevision(N);
 
       return { from: R, to: N, inferred, ahead: false, made, putBack, givenKeys, notMadeAgain, notMade, details };
     });

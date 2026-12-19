@@ -17,7 +17,7 @@ import {
   type SearchIn,
 } from "../../../contract/model";
 import { strip, wordsOf } from "../../kernel/fold";
-import type { Kernel, Place } from "../../kernel/kernel";
+import type { Kernel, KernelReader, Place } from "../../kernel/kernel";
 import { buildPassage, type SearchPath } from "../../kernel/text";
 import { AppRefusal } from "../apps/refusal";
 import { may, within, type Asker, type Scope } from "../asker";
@@ -356,16 +356,16 @@ function parsePageArgs(args: Record<string, unknown>): PageRequest {
 }
 
 /** MC8: checks whether `atom` is `settings/sign-in` (or lies below it). */
-export function isSignInSettingsAtom(kernel: Kernel, atom: Atom): boolean {
-  const signInId = kernel.placeByUrn(SIGN_IN_SETTINGS_URN)?.id ?? null;
+export async function isSignInSettingsAtom(kernel: KernelReader, atom: Atom): Promise<boolean> {
+  const signInId = (await kernel.placeByUrn(SIGN_IN_SETTINGS_URN))?.id ?? null;
   return signInId !== null && (atom.id === signInId || atom.path.includes(signInId));
 }
 
 /** W14 + W3 + MC8: resolves an atom readable over MCP (refusing secret folders and `settings/sign-in` as null). */
-export function readableForMcp(kernel: Kernel, asker: Asker, id: Id): Atom | null {
-  const found = readable(kernel, asker, kernel.get(id));
+export async function readableForMcp(kernel: KernelReader, asker: Asker, id: Id): Promise<Atom | null> {
+  const found = await readable(kernel, asker, await kernel.get(id));
   if (found === null) return null;
-  if (isSignInSettingsAtom(kernel, found)) return null;
+  if (await isSignInSettingsAtom(kernel, found)) return null;
   return found;
 }
 
@@ -373,32 +373,34 @@ export function readableForMcp(kernel: Kernel, asker: Asker, id: Id): Atom | nul
  * Shared W7 + A33 + W14 + MC8 page shaping for `atom_list_roots`, `atom_list_children`, and `resources/list`.
  * Never leaks secret-folder contents or `settings/sign-in`, and trims `atom.list`-only items to `{ id, name, type }`.
  */
-export function shapeListedPage(
+export async function shapeListedPage(
   page: PageAs,
-  kernel: Kernel,
+  kernel: KernelReader,
   asker: Asker,
   top: Id | null,
-): { atoms: Array<Atom | { id: Id; name: string; type: string }>; next: string | null } {
-  const hidden = out(kernel);
-  const signInId = kernel.placeByUrn(SIGN_IN_SETTINGS_URN)?.id ?? null;
+): Promise<{ atoms: Array<Atom | { id: Id; name: string; type: string }>; next: string | null }> {
+  const hidden = await out(kernel);
+  const signInId = (await kernel.placeByUrn(SIGN_IN_SETTINGS_URN))?.id ?? null;
   const scope = asker.scope;
   const lists = new Map<Id, boolean>();
   const bound = new Map<Id, boolean>();
-  const listable = (atom: Atom): boolean => {
+  const listable = async (atom: Atom): Promise<boolean> => {
     if (scope === undefined || atom.id === top) return true;
     const known = lists.get(atom.id);
     if (known !== undefined) return known;
-    const parent = atom.parent_id === null || atom.parent_id === top ? null : kernel.get(atom.parent_id);
-    const yes = within(kernel, scope, "atom.list", atom, bound) && (parent === null || listable(parent));
+    const parent = atom.parent_id === null || atom.parent_id === top ? null : await kernel.get(atom.parent_id);
+    const yes = (await within(kernel, scope, "atom.list", atom, bound)) && (parent === null || (await listable(parent)));
     lists.set(atom.id, yes);
     return yes;
   };
-  const atoms = page.atoms.flatMap((atom, i) => {
-    if (hidden.ofLists(atom) || !listable(atom)) return [];
-    if (signInId !== null && (atom.id === signInId || atom.path.includes(signInId))) return [];
-    const whole = page.held![i] && (scope === undefined || within(kernel, scope, "atom.get", atom, bound));
-    return [whole ? atom : { id: atom.id, name: atom.name, type: atom.type }];
-  });
+  const atoms: Array<Atom | { id: Id; name: string; type: string }> = [];
+  for (let i = 0; i < page.atoms.length; i++) {
+    const atom = page.atoms[i]!;
+    if ((await hidden.ofLists(atom)) || !(await listable(atom))) continue;
+    if (signInId !== null && (atom.id === signInId || atom.path.includes(signInId))) continue;
+    const whole = page.held![i] && (scope === undefined || (await within(kernel, scope, "atom.get", atom, bound)));
+    atoms.push(whole ? atom : { id: atom.id, name: atom.name, type: atom.type });
+  }
   return { atoms, next: page.next };
 }
 
@@ -413,35 +415,39 @@ interface SearchSeen {
   passage?: string;
 }
 
-function searchSeenOf(kernel: Kernel, atoms: FoundAtom[], own: Id | undefined, qWords: readonly string[]): SearchSeen[] {
+async function searchSeenOf(kernel: KernelReader, atoms: FoundAtom[], own: Id | undefined, qWords: readonly string[]): Promise<SearchSeen[]> {
   const known = new Map<Id, string>(atoms.map(atom => [atom.id, atom.name]));
   const pathsByType = new Map<string, SearchPath[]>();
-  const pathsFor = (type: string): SearchPath[] => {
+  const pathsFor = async (type: string): Promise<SearchPath[]> => {
     let cached = pathsByType.get(type);
     if (cached === undefined) {
-      cached = kernel.searchPathsOf(type);
+      cached = await kernel.searchPathsOf(type);
       pathsByType.set(type, cached);
     }
     return cached;
   };
 
-  return atoms.map(atom => {
+  const results: SearchSeen[] = [];
+  for (const atom of atoms) {
     const at = own === undefined ? -1 : atom.path.indexOf(own);
     const path = at === -1 ? atom.path : atom.path.slice(at);
-    const names = path.map(id => {
+    const names: string[] = [];
+    for (const id of path) {
       let name = known.get(id);
       if (name === undefined) {
-        name = kernel.place(id)?.name ?? "";
+        name = (await kernel.place(id))?.name ?? "";
         known.set(id, name);
       }
-      return name;
-    });
-    if (atom.found === "text") {
-      const { passage, matched } = buildPassage(atom.doc, pathsFor(atom.type), qWords);
-      return { id: atom.id, name: atom.name, type: atom.type, path, names, found: "text", matched, passage };
+      names.push(name);
     }
-    return { id: atom.id, name: atom.name, type: atom.type, path, names, found: atom.found, matched: atom.matched };
-  });
+    if (atom.found === "text") {
+      const { passage, matched } = buildPassage(atom.doc, await pathsFor(atom.type), qWords);
+      results.push({ id: atom.id, name: atom.name, type: atom.type, path, names, found: "text", matched, passage });
+    } else {
+      results.push({ id: atom.id, name: atom.name, type: atom.type, path, names, found: atom.found, matched: atom.matched });
+    }
+  }
+  return results;
 }
 
 function mapDomainError(error: unknown): McpToolResult {
@@ -467,31 +473,31 @@ function mapDomainError(error: unknown): McpToolResult {
 }
 
 /** MC8: true when `atom` lies at or below a blocked subtree root, a W14 secret folder, `settings/sign-in`, or `userdirs` itself. */
-function isInBlockedSubtree(kernel: Kernel, atom: Atom): boolean {
-  if (out(kernel).ofReach(atom)) return true;
-  if (isSignInSettingsAtom(kernel, atom)) return true;
+async function isInBlockedSubtree(kernel: KernelReader, atom: Atom): Promise<boolean> {
+  if (await (await out(kernel)).ofReach(atom)) return true;
+  if (await isSignInSettingsAtom(kernel, atom)) return true;
   for (const urn of BLOCKED_SUBTREE_URNS) {
-    const place = kernel.placeByUrn(urn);
+    const place = await kernel.placeByUrn(urn);
     if (place !== null && (atom.id === place.id || atom.path.includes(place.id))) return true;
   }
-  const userdirs = kernel.placeByUrn("userdirs");
+  const userdirs = await kernel.placeByUrn("userdirs");
   if (userdirs !== null && atom.id === userdirs.id) return true;
   return false;
 }
 
 /** MC8: true when `atom` is blocked as a write target (permitted as destination `parent_id` unless also in a blocked subtree). */
-function isBlockedTargetOnly(kernel: Kernel, atom: Atom): boolean {
+async function isBlockedTargetOnly(kernel: KernelReader, atom: Atom): Promise<boolean> {
   if (atom.parent_id === null) return true;
   if (atom.system) return true;
-  if (atom.type === "atom.user.directory" || isA(kernel, atom.type, "atom.user.directory")) return true;
+  if (atom.type === "atom.user.directory" || (await isA(kernel, atom.type, "atom.user.directory"))) return true;
   if (atom.urn !== null && (KEPT as readonly string[]).includes(atom.urn)) return true;
   return false;
 }
 
 /** MC8: true when `type` is or extends a forbidden MCP control-plane type. */
-function isForbiddenMcpType(kernel: Kernel, type: string): boolean {
+async function isForbiddenMcpType(kernel: KernelReader, type: string): Promise<boolean> {
   for (const base of FORBIDDEN_MCP_TYPES) {
-    if (type === base || isA(kernel, type, base)) return true;
+    if (type === base || (await isA(kernel, type, base))) return true;
   }
   return false;
 }
@@ -502,48 +508,48 @@ function isForbiddenMcpType(kernel: Kernel, type: string): boolean {
  * bounded by `REMOVE_AT_MOST`). Callers MUST check `mayDo` on `atom` first so unauthorized
  * callers cannot trigger a 10,000-row scan or size oracle.
  */
-function assertNoProtectedDescendants(kernel: Kernel, atom: Atom): void {
+async function assertNoProtectedDescendants(kernel: KernelReader, atom: Atom): Promise<void> {
   const blockedRootIds = new Set<Id>();
   for (const urn of BLOCKED_SUBTREE_URNS) {
-    const place = kernel.placeByUrn(urn);
+    const place = await kernel.placeByUrn(urn);
     if (place !== null) blockedRootIds.add(place.id);
   }
-  const userdirsId = kernel.placeByUrn("userdirs")?.id ?? null;
-  const signInId = kernel.placeByUrn(SIGN_IN_SETTINGS_URN)?.id ?? null;
-  const hidden = out(kernel);
+  const userdirsId = (await kernel.placeByUrn("userdirs"))?.id ?? null;
+  const signInId = (await kernel.placeByUrn(SIGN_IN_SETTINGS_URN))?.id ?? null;
+  const hidden = await out(kernel);
 
-  const isProtectedDesc = (desc: Atom): boolean => {
-    if (hidden.ofReach(desc)) return true;
+  const isProtectedDesc = async (desc: Atom): Promise<boolean> => {
+    if (await hidden.ofReach(desc)) return true;
     if (signInId !== null && (desc.id === signInId || desc.path.includes(signInId))) return true;
     for (const rootId of blockedRootIds) {
       if (desc.id === rootId || desc.path.includes(rootId)) return true;
     }
     if (userdirsId !== null && desc.id === userdirsId) return true;
-    if (isBlockedTargetOnly(kernel, desc)) return true;
-    if (isForbiddenMcpType(kernel, desc.type)) return true;
+    if (await isBlockedTargetOnly(kernel, desc)) return true;
+    if (await isForbiddenMcpType(kernel, desc.type)) return true;
     return false;
   };
 
-  const below = kernel.listedBelow(atom.id, REMOVE_AT_MOST);
+  const below = await kernel.listedBelow(atom.id, REMOVE_AT_MOST);
   if (below.length >= REMOVE_AT_MOST) {
     throw new AtomError("atom.too_many");
   }
   for (const listedId of below) {
     if (listedId === atom.id) continue;
-    const desc = kernel.get(listedId);
-    if (desc !== null && isProtectedDesc(desc)) {
+    const desc = await kernel.get(listedId);
+    if (desc !== null && (await isProtectedDesc(desc))) {
       throw new AtomError("permission.denied", "atom.delete");
     }
   }
   let seen = 0;
   let after: string | undefined;
   do {
-    const page = kernel.subtree(atom.id, { limit: PAGE_LIMIT, after });
+    const page = await kernel.subtree(atom.id, { limit: PAGE_LIMIT, after });
     for (const desc of page.atoms) {
       if (desc.id === atom.id) continue;
       seen++;
       if (seen >= REMOVE_AT_MOST) throw new AtomError("atom.too_many");
-      if (isProtectedDesc(desc)) {
+      if (await isProtectedDesc(desc)) {
         throw new AtomError("permission.denied", "atom.delete");
       }
     }
@@ -560,31 +566,31 @@ export interface McpToolContext {
   flowSeconds: number;
 }
 
-function listRunnableFlows(
-  kernel: Kernel,
+async function listRunnableFlows(
+  kernel: KernelReader,
   names: Names,
   asker: Asker & { how: "token"; scope: Scope },
   hostFilter: string | undefined,
   limit: number,
-): Array<Record<string, unknown>> {
-  const gateway = gatewayOf(kernel);
+): Promise<Array<Record<string, unknown>>> {
+  const gateway = await gatewayOf(kernel);
   if (gateway === null) return [];
 
   const found: Array<Record<string, unknown>> = [];
   let visited = 0;
 
-  const walkNode = (hostName: string, node: Atom, segments: readonly string[], depth: number): void => {
+  const walkNode = async (hostName: string, node: Atom, segments: readonly string[], depth: number): Promise<void> => {
     if (found.length >= limit || visited >= FLOW_LIST_MAX_VISITED) return;
     visited++;
 
-    if (readable(kernel, asker, node) !== null && may(kernel, asker, OPEN, node.id)) {
+    if ((await readable(kernel, asker, node)) !== null && (await may(kernel, asker, OPEN, node.id))) {
       const serves = servesOf(node.doc);
       if (serves !== null && serves.kind === "flow") {
-        const ran = ranBy(kernel, node, serves);
+        const ran = await ranBy(kernel, node, serves);
         if (!("nothing" in ran)) {
           const path = segments.length === 0 ? "/" : `/${segments.join("/")}`;
           // GW14, F13, G11: disclose the resolved registry version ONLY when caller also holds `atom.get` on the entry.
-          const getsEntry = may(kernel, asker, "atom.get", ran.entry);
+          const getsEntry = await may(kernel, asker, "atom.get", ran.entry);
           found.push({
             host: hostName,
             path,
@@ -601,11 +607,11 @@ function listRunnableFlows(
     if (depth >= PARTS_DEEP) return;
     let after: string | undefined;
     do {
-      const page = kernel.children(node.id, { limit: PAGE_LIMIT, after });
+      const page = await kernel.children(node.id, { limit: PAGE_LIMIT, after });
       for (const child of page.atoms) {
         if (found.length >= limit || visited >= FLOW_LIST_MAX_VISITED) return;
-        if (kindOf(kernel, child.type) === "address") {
-          walkNode(hostName, child, [...segments, child.name], depth + 1);
+        if ((await kindOf(kernel, child.type)) === "address") {
+          await walkNode(hostName, child, [...segments, child.name], depth + 1);
         } else {
           visited++;
         }
@@ -617,21 +623,21 @@ function listRunnableFlows(
   // Direct lookup when filtering by a single host (no full gateway scan).
   if (hostFilter !== undefined) {
     if (!isHostName(hostFilter) || !names.lets(hostFilter)) return [];
-    const host = hostNamed(kernel, hostFilter);
-    if (host !== null) walkNode(host.name, host, [], 0);
+    const host = await hostNamed(kernel, hostFilter);
+    if (host !== null) await walkNode(host.name, host, [], 0);
     return found;
   }
 
   let after: string | undefined;
   do {
-    const page = kernel.children(gateway.id, { limit: PAGE_LIMIT, after });
+    const page = await kernel.children(gateway.id, { limit: PAGE_LIMIT, after });
     for (const host of page.atoms) {
       if (found.length >= limit || visited >= FLOW_LIST_MAX_VISITED) break;
-      if (kindOf(kernel, host.type) !== "host" || !names.lets(host.name)) {
+      if ((await kindOf(kernel, host.type)) !== "host" || !names.lets(host.name)) {
         visited++;
         continue;
       }
-      walkNode(host.name, host, [], 0);
+      await walkNode(host.name, host, [], 0);
     }
     after = page.next ?? undefined;
   } while (after !== undefined && found.length < limit && visited < FLOW_LIST_MAX_VISITED);
@@ -718,35 +724,39 @@ export async function callTool(
       // SR11: shared 10/s per-user search limit across REST and MCP.
       searchRate.take(asker.user);
 
-      const found = kernel.reading(() => {
-        const secretPlaces = SECRET_FOLDERS.map(urn => kernel.placeByUrn(urn)).filter((place): place is Place => place !== null);
+      const found = await kernel.reading(async tx => {
+        const secretPlaces: Place[] = [];
+        for (const urn of SECRET_FOLDERS) {
+          const place = await tx.placeByUrn(urn);
+          if (place !== null) secretPlaces.push(place);
+        }
         const secretIds = new Set(secretPlaces.map(place => place.id));
-        const signInPlace = kernel.placeByUrn(SIGN_IN_SETTINGS_URN);
-        const rbac = kernel.placeByUrn("rbac");
+        const signInPlace = await tx.placeByUrn(SIGN_IN_SETTINGS_URN);
+        const rbac = await tx.placeByUrn("rbac");
         const underSecret = (path: string): boolean => secretPlaces.some(folder => path === folder.path || path.startsWith(`${folder.path}/`));
-        const governedSecret = (place: Place): boolean => {
+        const governedSecret = async (place: Place): Promise<boolean> => {
           if (rbac === null) return false;
           const prefix = `${rbac.path}/`;
           if (!place.path.startsWith(prefix)) return false;
           const rest = place.path.slice(prefix.length);
           const listId = rest.includes("/") ? rest.slice(0, rest.indexOf("/")) : rest;
-          const list = listId === place.id ? place : kernel.place(listId);
+          const list = listId === place.id ? place : await tx.place(listId);
           if (list === null || list.type !== "atom.rbac") return false;
-          const target = kernel.place(list.name);
+          const target = await tx.place(list.name);
           return target !== null && underSecret(target.path);
         };
         const isSignIn = (place: Place): boolean =>
           signInPlace !== null && (place.id === signInPlace.id || place.path.startsWith(`${signInPlace.path}/`));
         const scope = asker.scope;
-        const also = (place: Place): boolean =>
+        const also = async (place: Place): Promise<boolean> =>
           !secretIds.has(place.id) &&
-          !governedSecret(place) &&
+          !(await governedSecret(place)) &&
           !isSignIn(place) &&
           scope.permissions.includes(place.system ? "system.get" : "atom.get");
-        const own = directoryOf(kernel, asker.user)?.id;
-        const { atoms, more } = kernel.findAs(asker.user, "atom.get", args.q as string, limit, also, own, withinMode);
+        const own = (await directoryOf(tx, asker.user))?.id;
+        const { atoms, more } = await tx.findAs(asker.user, "atom.get", args.q as string, limit, also, own, withinMode);
         const qWords = wordsOf(strip((args.q as string).trim()));
-        return { atoms: searchSeenOf(kernel, atoms, own, qWords), more };
+        return { atoms: await searchSeenOf(tx, atoms, own, qWords), more };
       });
 
       const untrusted = frameListPayload(found.atoms, { more: found.more }, LIST_LIMIT_BYTES);
@@ -761,7 +771,7 @@ export async function callTool(
       if (!validAtomId(args.id)) {
         throw new JsonRpcError(-32602, "id must be a non-empty valid atom ID");
       }
-      const atom = kernel.reading(() => readableForMcp(kernel, asker, args.id as Id));
+      const atom = await kernel.reading(tx => readableForMcp(tx, asker, args.id as Id));
       if (atom === null) return toolDomainError("atom.not_found");
       const untrusted = frameAtomPayload(atom, READ_LIMIT_BYTES);
       return untrustedToolResult(
@@ -773,8 +783,8 @@ export async function callTool(
     if (name === "atom_list_roots") {
       assertOnlyKeys(args, ["limit", "after"]);
       const pageReq = parsePageArgs(args);
-      const listed = kernel.reading(() =>
-        shapeListedPage(kernel.childrenAs(asker.user, "atom.list", null, pageReq, "atom.get"), kernel, asker, null),
+      const listed = await kernel.reading(async tx =>
+        await shapeListedPage(await tx.childrenAs(asker.user, "atom.list", null, pageReq, "atom.get"), tx, asker, null),
       );
       const untrusted = frameListPayload(listed.atoms, { next: listed.next }, LIST_LIMIT_BYTES);
       return untrustedToolResult(
@@ -789,18 +799,18 @@ export async function callTool(
         throw new JsonRpcError(-32602, "id must be a non-empty valid atom ID");
       }
       const pageReq = parsePageArgs(args);
-      const result = kernel.reading(() => {
+      const result = await kernel.reading(async tx => {
         // W14 + W3 + MC8 before permission.denied (zero existence oracle).
-        if (readableForMcp(kernel, asker, args.id as Id) === null) {
+        if ((await readableForMcp(tx, asker, args.id as Id)) === null) {
           return { error: "atom.not_found" as const };
         }
-        if (!may(kernel, asker, "atom.list", args.id as Id)) {
+        if (!(await may(tx, asker, "atom.list", args.id as Id))) {
           return { error: "permission.denied" as const, permission: "atom.list" };
         }
         return {
-          listed: shapeListedPage(
-            kernel.childrenAs(asker.user, "atom.list", args.id as Id, pageReq, "atom.get"),
-            kernel,
+          listed: await shapeListedPage(
+            await tx.childrenAs(asker.user, "atom.list", args.id as Id, pageReq, "atom.get"),
+            tx,
             asker,
             args.id as Id,
           ),
@@ -847,16 +857,16 @@ export async function callTool(
         ...(args.config !== undefined ? { config: args.config as JsonObject | null } : {}),
       };
 
-      const made = kernel.transaction(() => {
+      const made = await kernel.transaction(async tx => {
         // MC8 exact refusal order: W14 + W3 + settings/sign-in FIRST (zero existence oracle).
-        const parent = readableForMcp(kernel, asker, parentId);
+        const parent = await readableForMcp(tx, asker, parentId);
         if (parent === null) throw new AtomError("atom.not_found");
-        if (isInBlockedSubtree(kernel, parent)) throw new AtomError("permission.denied", "atom.create");
+        if (await isInBlockedSubtree(tx, parent)) throw new AtomError("permission.denied", "atom.create");
         if (doc.system === true) throw new AtomError("permission.denied", "system.create");
-        if (typeof doc.type === "string" && isForbiddenMcpType(kernel, doc.type)) {
+        if (typeof doc.type === "string" && (await isForbiddenMcpType(tx, doc.type))) {
           throw new AtomError("permission.denied", "atom.create");
         }
-        return createAtom(kernel, asker, gateway, body);
+        return await createAtom(tx, asker, gateway, body);
       }, asker.user);
 
       const untrusted = frameAtomPayload(made, READ_LIMIT_BYTES);
@@ -902,25 +912,25 @@ export async function callTool(
         ...(args.config !== undefined ? { config: args.config as JsonObject | null } : {}),
       };
 
-      const changed = kernel.transaction(() => {
+      const changed = await kernel.transaction(async tx => {
         // MC8 exact refusal order: W14 + W3 + settings/sign-in FIRST (zero existence oracle).
-        const target = readableForMcp(kernel, asker, id);
+        const target = await readableForMcp(tx, asker, id);
         if (target === null) throw new AtomError("atom.not_found");
-        if (isInBlockedSubtree(kernel, target) || isBlockedTargetOnly(kernel, target)) {
+        if ((await isInBlockedSubtree(tx, target)) || (await isBlockedTargetOnly(tx, target))) {
           throw new AtomError("permission.denied", "atom.edit");
         }
-        if (isForbiddenMcpType(kernel, target.type)) {
+        if (await isForbiddenMcpType(tx, target.type)) {
           throw new AtomError("permission.denied", "atom.edit");
         }
         if (doc !== undefined) {
           if ((doc.system === true) !== target.system) {
             throw new AtomError("permission.denied", "system.create");
           }
-          if (typeof doc.type === "string" && isForbiddenMcpType(kernel, doc.type)) {
+          if (typeof doc.type === "string" && (await isForbiddenMcpType(tx, doc.type))) {
             throw new AtomError("permission.denied", "atom.edit");
           }
         }
-        return updateAtom(kernel, asker, gateway, id, body, expecting);
+        return await updateAtom(tx, asker, gateway, id, body, expecting);
       }, asker.user);
 
       const untrusted = frameAtomPayload(changed, READ_LIMIT_BYTES);
@@ -942,31 +952,31 @@ export async function callTool(
       const id = args.id as Id;
       const parentId = args.parent_id as Id | null;
 
-      const moved = kernel.transaction(() => {
+      const moved = await kernel.transaction(async tx => {
         // MC8 exact refusal order: W14 + W3 + settings/sign-in FIRST on both `id` and `parent_id`.
-        const target = readableForMcp(kernel, asker, id);
+        const target = await readableForMcp(tx, asker, id);
         if (target === null) throw new AtomError("atom.not_found");
         if (parentId === null) throw new AtomError("permission.denied", "system.create");
-        const dest = readableForMcp(kernel, asker, parentId);
+        const dest = await readableForMcp(tx, asker, parentId);
         if (dest === null) throw new AtomError("atom.not_found");
 
-        if (isInBlockedSubtree(kernel, target) || isBlockedTargetOnly(kernel, target) || isForbiddenMcpType(kernel, target.type)) {
+        if ((await isInBlockedSubtree(tx, target)) || (await isBlockedTargetOnly(tx, target)) || (await isForbiddenMcpType(tx, target.type))) {
           throw new AtomError("permission.denied", "atom.delete");
         }
-        if (isInBlockedSubtree(kernel, dest)) {
+        if (await isInBlockedSubtree(tx, dest)) {
           throw new AtomError("permission.denied", "atom.create");
         }
         // MC8: refuse any cross-governance move requiring `atom.share` (W2, P21), even for administrators.
-        const governs = kernel.governing(target.id);
-        if (governs !== target.id && governs !== kernel.governing(dest.id)) {
+        const governs = await tx.governing(target.id);
+        if (governs !== target.id && governs !== (await tx.governing(dest.id))) {
           throw new AtomError("permission.denied", "atom.share");
         }
         // Check move permissions BEFORE scanning descendants (no read-only scan DoS or size oracle).
-        mayDo(kernel, asker, "atom.delete", target);
-        mayDo(kernel, asker, "atom.create", dest);
+        await mayDo(tx, asker, "atom.delete", target);
+        await mayDo(tx, asker, "atom.create", dest);
         // MC8: refuse relocating any folder containing protected descendants.
-        assertNoProtectedDescendants(kernel, target);
-        return moveAtom(kernel, asker, gateway, id, { parent_id: parentId });
+        await assertNoProtectedDescendants(tx, target);
+        return await moveAtom(tx, asker, gateway, id, { parent_id: parentId });
       }, asker.user);
 
       const untrusted = frameAtomPayload(moved, READ_LIMIT_BYTES);
@@ -983,17 +993,17 @@ export async function callTool(
       }
 
       const id = args.id as Id;
-      const removed = kernel.transaction(() => {
+      const removed = await kernel.transaction(async tx => {
         // MC8 exact refusal order: W14 + W3 + settings/sign-in FIRST (zero existence oracle).
-        const target = readableForMcp(kernel, asker, id);
+        const target = await readableForMcp(tx, asker, id);
         if (target === null) throw new AtomError("atom.not_found");
-        if (isInBlockedSubtree(kernel, target) || isBlockedTargetOnly(kernel, target) || isForbiddenMcpType(kernel, target.type)) {
+        if ((await isInBlockedSubtree(tx, target)) || (await isBlockedTargetOnly(tx, target)) || (await isForbiddenMcpType(tx, target.type))) {
           throw new AtomError("permission.denied", "atom.delete");
         }
         // Check `atom.delete` on target BEFORE scanning descendants (no read-only scan DoS or size oracle).
-        mayDo(kernel, asker, "atom.delete", target);
-        assertNoProtectedDescendants(kernel, target);
-        return removeAtom(kernel, asker, id);
+        await mayDo(tx, asker, "atom.delete", target);
+        await assertNoProtectedDescendants(tx, target);
+        return await removeAtom(tx, asker, id);
       }, asker.user);
 
       return untrustedToolResult({ tool: "atom_delete", removed: removed.removed }, { removed: removed.removed });
@@ -1018,7 +1028,7 @@ export async function callTool(
         limit = args.limit;
       }
 
-      const flowsList = kernel.reading(() => listRunnableFlows(kernel, gateway.names, asker, hostFilter, limit));
+      const flowsList = await kernel.reading(tx => listRunnableFlows(tx, gateway.names, asker, hostFilter, limit));
       const untrusted = frameFlowsPayload(flowsList, LIST_LIMIT_BYTES);
       return untrustedToolResult(
         { tool: "flow_list", count: untrusted.flows.length },
@@ -1062,7 +1072,7 @@ export async function callTool(
       }
 
       // MC5: internal gateway flow resolver (never hostingOf.answer() or browser F8 fromElsewhere).
-      const resolved = kernel.reading(() => resolveGatewayFlow(kernel, gateway.names, asker, host, rawPath, method));
+      const resolved = await kernel.reading(tx => resolveGatewayFlow(tx, gateway.names, asker, host, rawPath, method));
       if ("refusal" in resolved) {
         return toolDomainError("method.unknown");
       }

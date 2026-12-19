@@ -2,7 +2,7 @@
 // request writes (C3 of the-record-of-changes.md).
 
 import { AtomError, type Atom, type Id } from "../../contract/model";
-import type { Kernel } from "../kernel/kernel";
+import type { KernelReader, KernelWriter, WriteTx } from "../kernel/kernel";
 
 /** A33: what a token may do: the permissions it names, and, when it names atoms, only on them and below them. */
 export interface Scope {
@@ -26,13 +26,13 @@ export interface Asker {
  * C3 of the-record-of-changes.md: what a request writes for what was asked, as one, in the
  * name of the one who asks: every operation in it that says no user is by that one.
  */
-export function writingAs<T>(kernel: Kernel, asker: Asker, work: () => T): T {
+export function writingAs<T>(kernel: KernelWriter, asker: Asker, work: (tx: WriteTx) => T | Promise<T>): Promise<T> {
   return kernel.transaction(work, asker.user);
 }
 
 /** A1, A2: the guest, `user/guest` of the seed. */
-export function guest(kernel: Kernel): Asker {
-  const user = kernel.byUrn("user/guest");
+export async function guest(kernel: KernelReader): Promise<Asker> {
+  const user = await kernel.byUrn("user/guest");
   if (user === null) throw new AtomError("store.failed", "the store has no user/guest");
   return { user: user.id, how: "guest" };
 }
@@ -43,21 +43,21 @@ export function guest(kernel: Kernel): Asker {
  * system atom is `system.*`), and the atom lies at or below an atom the token names, when it
  * names any.
  */
-export function may(kernel: Kernel, asker: Asker, permission: string, id: Id): boolean {
-  const held = kernel.can(asker.user, permission, id);
-  return asker.scope === undefined ? held : held && within(kernel, asker.scope, permission, kernel.get(id));
+export async function may(kernel: KernelReader, asker: Asker, permission: string, id: Id): Promise<boolean> {
+  const held = await kernel.can(asker.user, permission, id);
+  return asker.scope === undefined ? held : held && (await within(kernel, asker.scope, permission, await kernel.get(id)));
 }
 
 /** A33: whether a token's scope lets it ask the permission on the atom; the user's own grants are asked apart. */
-export function within(kernel: Kernel, scope: Scope, permission: string, atom: Atom | null, seen?: Map<Id, boolean>): boolean {
+export async function within(kernel: KernelReader, scope: Scope, permission: string, atom: Atom | null, seen?: Map<Id, boolean>): Promise<boolean> {
   if (atom === null) return false;
   const asked = atom.system && permission.startsWith("atom.") ? `system.${permission.slice(5)}` : permission;
   if (!scope.permissions.includes(asked)) return false;
-  return scope.atoms === null || below(kernel, scope.atoms, atom, seen);
+  return scope.atoms === null || (await below(kernel, scope.atoms, atom, seen));
 }
 
 /** Whether the atom is one of these or lies below one of them; what was found on the way is kept in `seen`. */
-function below(kernel: Kernel, atoms: readonly Id[], atom: Atom, seen = new Map<Id, boolean>()): boolean {
+async function below(kernel: KernelReader, atoms: readonly Id[], atom: Atom, seen = new Map<Id, boolean>()): Promise<boolean> {
   const path: Id[] = [];
   let at: Atom | null = atom;
   let found = false;
@@ -72,7 +72,7 @@ function below(kernel: Kernel, atoms: readonly Id[], atom: Atom, seen = new Map<
       found = true;
       break;
     }
-    at = at.parent_id === null ? null : kernel.get(at.parent_id);
+    at = at.parent_id === null ? null : await kernel.get(at.parent_id);
   }
   for (const id of path) seen.set(id, found);
   return found;

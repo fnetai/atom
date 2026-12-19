@@ -2,7 +2,7 @@
 // remembered for a while.
 
 import type { Atom, Id, JsonObject } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelReader, KernelWriter } from "../../kernel/kernel";
 import { digestOf, newToken } from "../secrets";
 import { DAY, folderOf, iso, SESSION, USER } from "./folders";
 
@@ -12,8 +12,8 @@ export interface SessionNumbers {
 }
 
 /** A7: the numbers of `settings/sign-in`, 14 and 90 days unless set. */
-export function sessionNumbers(kernel: Kernel): SessionNumbers {
-  const session = (kernel.byUrn("settings/sign-in")?.doc.session ?? {}) as JsonObject;
+export async function sessionNumbers(kernel: KernelReader): Promise<SessionNumbers> {
+  const session = ((await kernel.byUrn("settings/sign-in"))?.doc.session ?? {}) as JsonObject;
   const days = (value: unknown, otherwise: number) => (Number.isInteger(value) && (value as number) > 0 && (value as number) <= 3650 ? (value as number) : otherwise);
   return { idleDays: days(session.idle_days, 14), latestDays: days(session.latest_days, 90) };
 }
@@ -42,36 +42,36 @@ export interface SessionWay {
 }
 
 /** A6: a session, and its token, shown once; only its digest is kept, as its urn. */
-export function makeSession(kernel: Kernel, user: Id, how: string, way?: SessionWay): { token: string; session: Atom } {
+export async function makeSession(kernel: KernelWriter, user: Id, how: string, way?: SessionWay): Promise<{ token: string; session: Atom }> {
   const token = newToken();
   const digest = digestOf(token);
   const now = Date.now();
-  const { latestDays, idleDays } = sessionNumbers(kernel);
-  const folder = folderOf(kernel, "sessions", user, true)!;
+  const { latestDays, idleDays } = await sessionNumbers(kernel);
+  const folder = await folderOf(kernel, "sessions", user, true);
   // A8: what ended longer ago than it is remembered goes; A53: past a hundred on, the one used
   // longest ago ends, and past a hundred ended, the one that ended longest ago goes.
   const on: Atom[] = [];
   const gone: { session: Atom; ended: number }[] = [];
   let after: string | undefined;
   do {
-    const page = kernel.children(folder.id, { limit: 1000, after });
+    const page = await kernel.children(folder.id, { limit: 1000, after });
     for (const session of page.atoms) {
       if (session.type !== SESSION) continue;
       const ended = endedAt(session, idleDays, now);
       if (ended === null) on.push(session);
-      else if (now - ended > REMEMBERED_DAYS * DAY) kernel.remove(session.id);
+      else if (now - ended > REMEMBERED_DAYS * DAY) await kernel.remove(session.id);
       else gone.push({ session, ended });
     }
     after = page.next ?? undefined;
   } while (after !== undefined);
   on.sort((a, b) => String(a.doc.used).localeCompare(String(b.doc.used)));
   for (const session of on.slice(0, Math.max(0, on.length - (SESSIONS_AT_MOST - 1)))) {
-    endSession(kernel, session, "too many sessions");
+    await endSession(kernel, session, "too many sessions");
     gone.push({ session, ended: now });
   }
   gone.sort((a, b) => a.ended - b.ended);
-  for (const { session } of gone.slice(0, Math.max(0, gone.length - SESSIONS_AT_MOST))) kernel.remove(session.id);
-  const session = kernel.create({
+  for (const { session } of gone.slice(0, Math.max(0, gone.length - SESSIONS_AT_MOST))) await kernel.remove(session.id);
+  const session = await kernel.create({
     parent_id: folder.id,
     doc: {
       name: digest.slice(0, 16),
@@ -96,37 +96,37 @@ export type Found = { state: "on"; user: Atom; session: Atom; digest: string } |
  * not used for the idle time, at its latest end, or when its user is switched off; it is
  * unknown when Atom never gave it, or its user was removed with it.
  */
-export function sessionOf(kernel: Kernel, token: string): Found {
+export async function sessionOf(kernel: KernelReader, token: string): Promise<Found> {
   if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return { state: "unknown" };
   const digest = digestOf(token);
-  const session = kernel.byUrn(`session/${digest}`);
+  const session = await kernel.byUrn(`session/${digest}`);
   if (session === null || session.type !== SESSION) return { state: "unknown" };
   // Only what lies in a user's folder under `sessions` is a session.
-  const folder = session.parent_id === null ? null : kernel.get(session.parent_id);
-  const owner = folder === null || folder.parent_id !== kernel.byUrn("sessions")?.id ? null : kernel.get(folder.name);
+  const folder = session.parent_id === null ? null : await kernel.get(session.parent_id);
+  const owner = folder === null || folder.parent_id !== (await kernel.byUrn("sessions"))?.id ? null : await kernel.get(folder.name);
   if (owner === null || owner.type !== USER) return { state: "unknown" };
   if (typeof session.doc.ended === "string") return { state: "ended" };
   // A4: a session of a user found switched off is ended there and then (askerOf writes it): on again, it stays ended.
   if (owner.doc.off === true) return { state: "ended", session };
-  if (endedAt(session, sessionNumbers(kernel).idleDays) !== null) return { state: "ended" };
+  if (endedAt(session, (await sessionNumbers(kernel)).idleDays) !== null) return { state: "ended" };
   return { state: "on", user: owner, session, digest };
 }
 
 /** LV2: read-only session check by digest (no raw token retained, never writes `used`). */
-export function sessionStandsByDigest(kernel: Kernel, digest: string, now = Date.now()): boolean {
-  const session = kernel.byUrn(`session/${digest}`);
+export async function sessionStandsByDigest(kernel: KernelReader, digest: string, now = Date.now()): Promise<boolean> {
+  const session = await kernel.byUrn(`session/${digest}`);
   if (session === null || session.type !== SESSION) return false;
-  const folder = session.parent_id === null ? null : kernel.get(session.parent_id);
-  const owner = folder === null || folder.parent_id !== kernel.byUrn("sessions")?.id ? null : kernel.get(folder.name);
+  const folder = session.parent_id === null ? null : await kernel.get(session.parent_id);
+  const owner = folder === null || folder.parent_id !== (await kernel.byUrn("sessions"))?.id ? null : await kernel.get(folder.name);
   if (owner === null || owner.type !== USER || owner.doc.off === true) return false;
-  return endedAt(session, sessionNumbers(kernel).idleDays, now) === null;
+  return endedAt(session, (await sessionNumbers(kernel)).idleDays, now) === null;
 }
 
 /** A30: when a session or a token was last used is written at most once a minute. */
-export function used(kernel: Kernel, atom: Atom): void {
+export async function used(kernel: KernelWriter, atom: Atom): Promise<void> {
   const now = Date.now();
   if (now - Date.parse(String(atom.doc.used)) < 60_000) return;
-  kernel.update(atom.id, { doc: { ...atom.doc, used: iso(now) } });
+  await kernel.update(atom.id, { doc: { ...atom.doc, used: iso(now) } });
 }
 
 /**
@@ -134,10 +134,10 @@ export function used(kernel: Kernel, atom: Atom): void {
  * is left as it is, and one that lapsed is written as ended when it lapsed, so that A8 and A53
  * count from then, and a longer idle time set later does not bring it back.
  */
-export function endSession(kernel: Kernel, session: Atom, why: string): boolean {
+export async function endSession(kernel: KernelWriter, session: Atom, why: string): Promise<boolean> {
   if (typeof session.doc.ended === "string") return false;
-  const lapsed = endedAt(session, sessionNumbers(kernel).idleDays);
+  const lapsed = endedAt(session, (await sessionNumbers(kernel)).idleDays);
   const at = lapsed === null || Number.isNaN(lapsed) ? Date.now() : lapsed;
-  kernel.update(session.id, { doc: { ...session.doc, ended: iso(at), why } });
+  await kernel.update(session.id, { doc: { ...session.doc, ended: iso(at), why } });
   return lapsed === null;
 }

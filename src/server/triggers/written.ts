@@ -3,7 +3,7 @@
 // types ask (T12), after the permissions: where GW6 is asked of an address.
 
 import { AtomError, type JsonObject } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelReader } from "../../kernel/kernel";
 import { may, type Asker } from "../asker";
 import { readable } from "../atoms";
 import { RUN } from "../gateway/places";
@@ -22,17 +22,17 @@ import { readSaid } from "./said";
  * and after it the place of a trigger by a change, asked the same way: an atom the requests
  * about atoms reach (W14) and the writer may get.
  */
-export function triggerAsLeft(kernel: Kernel, asker: Asker, type: string, doc: JsonObject): void {
-  if (!isTrigger(kernel, type)) return;
+export async function triggerAsLeft(kernel: KernelReader, asker: Asker, type: string, doc: JsonObject): Promise<void> {
+  if (!(await isTrigger(kernel, type))) return;
   const said = readSaid(doc);
   if ("wrong" in said) throw new TriggerRefusal(said.wrong);
-  const administrator = asker.how !== "guest" && isAdministrator(kernel, asker.user) && (asker.scope === undefined || asker.scope.permissions.includes(RUN));
+  const administrator = asker.how !== "guest" && (await isAdministrator(kernel, asker.user)) && (asker.scope === undefined || asker.scope.permissions.includes(RUN));
   if (!administrator) throw new AtomError("permission.denied", RUN);
-  const registry = registryOf(kernel);
-  const scope = kernel.child(registry.id, said.scope);
-  const entry = kernel.child((scope ?? registry).id, said.name);
+  const registry = await registryOf(kernel);
+  const scope = await kernel.child(registry.id, said.scope);
+  const entry = await kernel.child((scope ?? registry).id, said.name);
   const there = scope !== null && entry !== null;
-  const got = may(kernel, asker, "atom.get", (there ? entry : registry).id);
+  const got = await may(kernel, asker, "atom.get", (there ? entry : registry).id);
   if (!there || !got) throw new TriggerRefusal("runs.of");
-  if (said.on !== undefined && readable(kernel, asker, kernel.get(said.on.under)) === null) throw new TriggerRefusal("on.under");
+  if (said.on !== undefined && (await readable(kernel, asker, await kernel.get(said.on.under))) === null) throw new TriggerRefusal("on.under");
 }

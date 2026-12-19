@@ -39,9 +39,9 @@ const now = () => Date.now() + ahead;
 
 type Answer = { status: number; headers: Headers; text: string; body: any };
 
-const tested = (of: () => Kernel) => (req: Request): Asker => {
+const tested = (of: () => Id) => (req: Request): Asker => {
   const as = req.headers.get("x-test-as");
-  if (as === null) return { user: of().byUrn("user/guest")!.id, how: "guest" };
+  if (as === null) return { user: of(), how: "guest" };
   if (req.headers.get("x-test-how") === "session") return { user: as, how: "session", session: "no-such-session" };
   const token = req.headers.get("x-test-token");
   if (token === null) return { user: as, how: "token" };
@@ -130,24 +130,26 @@ const servers: Server[] = [];
 
 /** A server whose runs, triggers and changes are looked at by hand, with a version published and let run, and a host. */
 async function served(settings: Record<string, string> = {}, files: string | null = null, publishes = true): Promise<Server> {
-  let kernel!: Kernel;
+  let guest!: Id;
   const where = files === null ? {} : { AVIOOS_STORE: join(files, "atom.db"), AVIOOS_KEY_FILE: join(files, "atom.key"), AVIOOS_FILES: join(files, "files") };
   const atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FLOW_SECONDS: "5", AVIOOS_GATEWAY_HOSTS: "api.localhost", ...where, ...settings }), log, {
-    askedBy: tested(() => kernel),
-    askedOnHost: tested(() => kernel),
+    askedBy: tested(() => guest),
+    askedOnHost: tested(() => guest),
     flows: { now, readyMs: 1500 },
     fires: { readMs: 3_600_000, lookMs: 3_600_000 },
   });
-  kernel = atom.kernel;
-  const root = kernel.byUrn("user/root")!.id;
-  const on: Server = { atom, kernel, root, guest: kernel.byUrn("user/guest")!.id, host: "", runs: kernel.byUrn("runs")!.id };
+  const kernel = atom.kernel;
+  guest = (await kernel.byUrn("user/guest"))!.id;
+  const root = (await kernel.byUrn("user/root"))!.id;
+  const on: Server = { atom, kernel, root, guest, host: "", runs: (await kernel.byUrn("runs"))!.id };
   servers.push(on);
+  const gateway = (await kernel.byUrn("gateway"))!.id;
   if (!publishes) {
-    on.host = kernel.child(kernel.byUrn("gateway")!.id, "api.localhost")!.id;
+    on.host = (await kernel.child(gateway, "api.localhost"))!.id;
     return on;
   }
   await publish(on, "1.0.0");
-  on.host = (await ask(on, "POST", A, { as: root, body: { parent_id: kernel.byUrn("gateway")!.id, doc: { name: "api.localhost", type: "gateway.host" } } })).body.id;
+  on.host = (await ask(on, "POST", A, { as: root, body: { parent_id: gateway, doc: { name: "api.localhost", type: "gateway.host" } } })).body.id;
   return on;
 }
 
@@ -183,8 +185,8 @@ const run = (on: Server, path: string, body: unknown = {}): Promise<Answer> => a
 const tell = (on: Server, id: string, body: unknown, by: { as?: Id; how?: "session"; token?: Partial<Scope> } = {}): Promise<Answer> => ask(on, "POST", `${RUNS}/${id}/message`, { ...by, body });
 const state = (on: Server, id: string, by: { as?: Id; token?: Partial<Scope> } = {}): Promise<Answer> => ask(on, "GET", `${RUNS}/${id}`, by);
 /** The run as the store has it. */
-const kept = (on: Server, id: string): { atom: Atom; run: Run } => {
-  const found = runOf(on.kernel, id)!;
+const kept = async (on: Server, id: string): Promise<{ atom: Atom; run: Run }> => {
+  const found = (await runOf(on.kernel, id))!;
   return { atom: found.run, run: runIn(found.run) };
 };
 
@@ -244,7 +246,7 @@ describe("runs: a leg that waits (RN1, RN2)", () => {
     expect(noted(to)[1].run.id).not.toBe(leg.run.id);
     expect(noted(to)[1].run.key).not.toBe(leg.run.key);
     // A first leg that did not wait leaves no run (RN3, RN12).
-    expect(runOf(on.kernel, leg.run.id)).toBeNull();
+    expect(await runOf(on.kernel, leg.run.id)).toBeNull();
     expect((await state(on, leg.run.id)).status).toBe(404);
   });
 
@@ -272,7 +274,7 @@ describe("runs: a leg that waits (RN1, RN2)", () => {
     const on = await mainOf();
     const twice = await run(on, (await address(on, "twice")).path);
     expect([twice.status, twice.body.waits]).toEqual([202, { for: ["a"] }]);
-    expect(kept(on, twice.body.run.id).run.kept).toBe(1);
+    expect((await kept(on, twice.body.run.id)).run.kept).toBe(1);
     const stale = await address(on, "stale");
     expect((await run(on, stale.path)).body).toBe("kept one");
     expect([(await run(on, stale.path)).status, (await run(on, stale.path)).body]).toEqual([502, { error: "flow.failed" }]);
@@ -293,7 +295,7 @@ describe("runs: the run that is kept, and what is answered (RN3, RN4, RN5)", () 
   test("RN3 RN4 a request whose leg waits is answered 202 with the run's id, what it waits for and what the flow told; the run is an atom in the folder of its address, written in the name of who asked", async () => {
     const on = await mainOf();
     const at = await address(on);
-    const before = newest(on.kernel);
+    const before = await newest(on.kernel);
     const until = new Date(now() + 60_000).toISOString();
     const answer = await run(on, `${at.path}/a/b?x=1`, { legs: [{ wait: { for: ["paid", "gone"], until, keep: { cart: [1] }, tell: { pay: "https://pay.example/1" } } }], n: 1 });
     expect(answer.status).toBe(202);
@@ -302,19 +304,19 @@ describe("runs: the run that is kept, and what is answered (RN3, RN4, RN5)", () 
     expect(ID.test(id)).toBe(true);
     expect([answer.headers.get("location"), answer.headers.get("cache-control"), answer.headers.get("x-content-type-options"), answer.headers.get("content-type")]).toEqual([`${RUNS}/${id}`, "no-store", "nosniff", "application/json"]);
     // The key is not answered: nothing of it is in the answer, and the run keeps its digest alone.
-    const { atom, run: made } = kept(on, id);
+    const { atom, run: made } = await kept(on, id);
     expect(answer.text).not.toContain("key");
     expect(JSON.stringify(atom.doc)).not.toMatch(/"key":"[A-Za-z0-9_-]{22}"/);
     expect([made.key, made.waited].every(digest => /^[0-9a-f]{64}$/.test(digest!))).toBe(true);
     // An atom of the type `run`, found by its urn, in the folder of what began it, under `runs`.
-    const source = on.kernel.get(atom.parent_id!)!;
+    const source = (await on.kernel.get(atom.parent_id!))!;
     expect([atom.type, atom.urn, atom.name, source.type, source.name, source.parent_id]).toEqual(["run", `run/${id}`, id, "run.source", at.id, on.runs]);
     expect(made).toMatchObject({ id, source: at.id, how: "address", by: on.root, version: "1.0.0", file: FILE, flow: "steps", scope: "@acme", leg: 1, state: "waiting", for: ["paid", "gone"], until: Date.parse(until), kept: { cart: [1] }, again: 0 });
     expect(made.request).toEqual({ method: "POST", path: ["a", "b"], query: { x: "1" } });
     expect(made.params).toMatchObject({ n: 1 });
     expect(made.ends - made.began).toBe(30 * DAY);
     // C3: written in the name of the one who asked: the guest.
-    const changes = since(on.kernel, before).filter(change => change.path.includes(on.runs));
+    const changes = (await since(on.kernel, before)).filter(change => change.path.includes(on.runs));
     expect(changes.map(change => [change.kind, change.type, change.by])).toEqual([
       ["created", "run.source", on.guest],
       ["created", "run", on.guest],
@@ -333,9 +335,9 @@ describe("runs: the run that is kept, and what is answered (RN3, RN4, RN5)", () 
 
   test("RN3 C8 TR17 W14 W18 runs is a secret folder: no request about atoms reaches a run, the record of changes is not answered of it, and run/ is a urn of Atom's", async () => {
     const on = await mainOf();
-    const before = newest(on.kernel);
+    const before = await newest(on.kernel);
     const made = await waiting(on);
-    const { atom } = kept(on, made.id);
+    const { atom } = await kept(on, made.id);
     for (const id of [atom.id, atom.parent_id!, on.runs]) expect((await ask(on, "GET", `${A}/${id}`, { as: on.root })).status).toBe(404);
     expect((await ask(on, "DELETE", `${A}/${atom.id}`, { as: on.root })).status).toBe(404);
     const read = await ask(on, "GET", `/api/v1/changes?after=${before}`, { as: on.root });
@@ -343,7 +345,7 @@ describe("runs: the run that is kept, and what is answered (RN3, RN4, RN5)", () 
     expect(JSON.stringify(read.body)).not.toContain(made.id);
     expect(read.body.changes.some((change: { path: Id[] }) => change.path.includes(on.runs))).toBe(false);
     // W18: a request cannot give an atom a urn that begins as a run's does; W17: the folder is kept.
-    const directory = on.kernel.child(on.kernel.byUrn("userdirs")!.id, on.root)!.id;
+    const directory = (await on.kernel.child((await on.kernel.byUrn("userdirs"))!.id, on.root))!.id;
     expect((await ask(on, "POST", A, { as: on.root, body: { parent_id: directory, urn: "run/AAAAAAAAAAAAAAAAAAAAAA", doc: { name: "mine", type: "atom.folder" } } })).status).toBe(400);
     // T6: and an atom of the type `run` lies nowhere but in a folder of what began it.
     expect((await ask(on, "POST", A, { as: on.root, body: { parent_id: directory, doc: { name: "mine", type: "run" } } })).body.error).toBe("type.refused");
@@ -393,9 +395,9 @@ describe("runs: the run that is kept, and what is answered (RN3, RN4, RN5)", () 
     const over = async (at_: number): Promise<string> => {
       const made = await run(on, at.path, { ahead, legs: [{ wait: { in: 0 } }, { returns: 1 }] });
       await on.atom.runs.look();
-      const found = kept(on, made.body.run.id);
+      const found = await kept(on, made.body.run.id);
       expect(found.run.state).toBe("returned");
-      on.kernel.update(found.atom.id, { doc: docOf({ ...found.run, over: at_ }) });
+      await on.kernel.update(found.atom.id, { doc: docOf({ ...found.run, over: at_ }) });
       return made.body.run.id;
     };
     const begin = () => run(on, at.path, { legs: [{ wait: { for: "a" } }] });
@@ -407,12 +409,12 @@ describe("runs: the run that is kept, and what is answered (RN3, RN4, RN5)", () 
     const third = await begin();
     expect([third.status, (await state(on, first)).status, (await state(on, second)).body.state]).toEqual([202, 404, "returned"]);
     // Full again, with one over; and one that this Atom knows as over longest is gone from the store already.
-    on.kernel.remove(kept(on, second).atom.id);
+    await on.kernel.remove((await kept(on, second)).atom.id);
     const late = await over(now() - 90_000);
     await on.atom.runs.look();
-    const stale = kept(on, late);
+    const stale = await kept(on, late);
     // Removed behind this Atom's back, as another Atom would: put back as over longer ago, and known so, then gone.
-    const older = on.kernel.update(stale.atom.id, { doc: docOf({ ...stale.run, over: now() - 100_000 }) });
+    const older = await on.kernel.update(stale.atom.id, { doc: docOf({ ...stale.run, over: now() - 100_000 }) });
     await on.atom.runs.look();
     expect(on.atom.runs.known()).toBe(2);
     expect(older.revision).toBeGreaterThan(stale.atom.revision);
@@ -425,18 +427,20 @@ describe("runs: the run that is kept, and what is answered (RN3, RN4, RN5)", () 
   test("RN5 TR9 a firing whose run cannot be kept has failed, and says so in the trigger's record", async () => {
     const on = await served({ AVIOOS_RUNS: "1" });
     const to = notes();
-    const made = await ask(on, "POST", A, { as: on.root, body: { parent_id: on.kernel.byUrn("triggers")!.id, doc: { name: "each", type: "trigger", every: 60, runs: { of: SHOP, flow: "steps", params: { to, legs: [{ wait: { for: "never" } }] } } } } });
-    on.atom.fires.read();
-    const record = () => on.kernel.child(on.kernel.byUrn("firings")!.id, made.body.id)!.doc;
+    const made = await ask(on, "POST", A, { as: on.root, body: { parent_id: (await on.kernel.byUrn("triggers"))!.id, doc: { name: "each", type: "trigger", every: 60, runs: { of: SHOP, flow: "steps", params: { to, legs: [{ wait: { for: "never" } }] } } } } });
+    await on.atom.fires.read();
+    const firingsId = (await on.kernel.byUrn("firings"))!.id;
+    const record = async () => (await on.kernel.child(firingsId, made.body.id))!.doc;
     ahead += 61_000;
     await on.atom.fires.look();
-    expect(record()).toMatchObject({ came: "waiting", run: noted(to)[0].run.id });
+    expect(await record()).toMatchObject({ came: "waiting", run: noted(to)[0].run.id });
     // The next time that is due fires again, a run of its own: there are so many, and it cannot be kept.
     ahead += 60_000;
     await on.atom.fires.look();
     expect(noted(to)).toHaveLength(2);
-    expect([record().came, record().run]).toEqual(["failed", undefined]);
-    expect(runOf(on.kernel, noted(to)[1].run.id)).toBeNull();
+    const rec = await record();
+    expect([rec.came, rec.run]).toEqual(["failed", undefined]);
+    expect(await runOf(on.kernel, noted(to)[1].run.id)).toBeNull();
   });
 
   test("RN5 a run that is too long, a store without runs, and an address that went while the leg ran: 502 flow.failed", async () => {
@@ -444,10 +448,10 @@ describe("runs: the run that is kept, and what is answered (RN3, RN4, RN5)", () 
     const at = await address(on);
     // What began it, as it would be written, is longer than a run keeps.
     const first = on.atom.runs.first();
-    const found = on.kernel.get(at.id)!;
+    const found = (await on.kernel.get(at.id))!;
     const keeping = { first, source: at.id, how: "address" as const, ran: { digest: "d", version: "1.0.0", file: FILE, flow: "steps", entry: found.id }, scope: "@acme", params: {}, by: on.guest, still: () => true };
-    expect(on.atom.runs.keep({ ...keeping, request: { method: "POST", path: [], query: { q: "x".repeat(256 * 1024) } } }, { for: ["a"] })).toBe("long");
-    expect(on.atom.runs.keep({ ...keeping, request: { method: "POST", path: [], query: {} }, still: () => false }, { for: ["a"] })).toBe("gone");
+    expect(await on.atom.runs.keep({ ...keeping, request: { method: "POST", path: [], query: { q: "x".repeat(256 * 1024) } } }, { for: ["a"] })).toBe("long");
+    expect(await on.atom.runs.keep({ ...keeping, request: { method: "POST", path: [], query: {} }, still: () => false }, { for: ["a"] })).toBe("gone");
     // R13: params nested as deep as a body may be: with what a run holds around them, deeper than an atom holds.
     const deep = (levels: number): unknown => Array.from({ length: levels }).reduce<unknown>(inner => ({ in: inner }), 1);
     const nested = await run(on, at.path, { legs: [{ wait: { for: "a" } }], deep: deep(70) });
@@ -467,7 +471,7 @@ describe("runs: the run that is kept, and what is answered (RN3, RN4, RN5)", () 
     expect([(await going).status, (await going).body]).toEqual([502, { error: "flow.failed" }]);
     // RN19: a store that has no `runs` keeps none: a leg that waits has failed, and a request about a run is 404.
     const other = await address(on);
-    on.kernel.remove(on.runs);
+    await on.kernel.remove(on.runs);
     expect((await run(on, other.path, { legs: [{ wait: { for: "a" } }] })).body).toEqual({ error: "flow.failed" });
     expect((await state(on, first.run.id)).status).toBe(404);
     await on.atom.runs.look();
@@ -480,7 +484,7 @@ describe("runs: what ends a wait (RN6, RN7, RN8)", () => {
     const on = await mainOf();
     const to = notes();
     const made = await waiting(on, [{ wait: { for: ["paid", "gone"], key: true, keep: { cart: [1, 2] } } }, { returns: { order: 7 } }], { to });
-    const before = newest(on.kernel);
+    const before = await newest(on.kernel);
     // A name it does not wait for: 409, and nothing is kept for later.
     expect((await tell(on, made.id, { name: "other", key: made.key })).body).toEqual({ error: "run.not_waiting" });
     const taken = await tell(on, made.id, { name: "paid", key: made.key, data: { amount: 5 } });
@@ -489,13 +493,13 @@ describe("runs: what ends a wait (RN6, RN7, RN8)", () => {
     expect((await state(on, made.id)).body).toMatchObject({ state: "owed", leg: 2 });
     expect((await tell(on, made.id, { name: "gone", key: made.key })).status).toBe(409);
     // C3: the message is written in the sender's name, with who sent it and when.
-    expect(since(on.kernel, before).map(change => change.by)).toEqual([on.guest]);
-    expect(kept(on, made.id).run.message).toMatchObject({ name: "paid", data: { amount: 5 }, by: on.guest });
-    const sent = newest(on.kernel);
+    expect((await since(on.kernel, before)).map(change => change.by)).toEqual([on.guest]);
+    expect((await kept(on, made.id)).run.message).toMatchObject({ name: "paid", data: { amount: 5 }, by: on.guest });
+    const sent = await newest(on.kernel);
     await on.atom.runs.look();
     // C3: the claim of the leg and what it came to are written by nobody.
-    const its = kept(on, made.id).atom.id;
-    expect(since(on.kernel, sent).filter(change => change.id === its).map(change => [change.kind, change.type, change.by])).toEqual([
+    const its = (await kept(on, made.id)).atom.id;
+    expect((await since(on.kernel, sent)).filter(change => change.id === its).map(change => [change.kind, change.type, change.by])).toEqual([
       ["updated", "run", null],
       ["updated", "run", null],
     ]);
@@ -508,7 +512,7 @@ describe("runs: what ends a wait (RN6, RN7, RN8)", () => {
     expect(over.body).toEqual({ run: { id: made.id }, state: "returned", leg: 2, began: expect.any(String), ends: expect.any(String), value: { order: 7 } });
     expect(over.headers.get("cache-control")).toBe("no-store");
     // What it waited for, kept and was sent is the flow's, and gone when the run is over; a message with the last wait's key is 409 still.
-    const { run: after } = kept(on, made.id);
+    const { run: after } = await kept(on, made.id);
     expect([after.kept, after.message, after.for]).toEqual([undefined, undefined, undefined]);
     expect((await tell(on, made.id, { name: "paid", key: made.key })).status).toBe(409);
     // And so is one with the key of the last leg, which never waited.
@@ -571,7 +575,7 @@ describe("runs: what ends a wait (RN6, RN7, RN8)", () => {
     await on.atom.runs.look();
     expect(noted(to)[1].run).toEqual({ id: made.id, key: expect.any(String), leg: 2, again: 0, kept: "k" });
     // It waited again, for a time that has come already, and kept nothing: a leg is owed at the next look, and what was kept before is gone.
-    expect(kept(on, made.id).run.kept).toBeUndefined();
+    expect((await kept(on, made.id)).run.kept).toBeUndefined();
     expect((await state(on, made.id)).body).toMatchObject({ state: "owed", leg: 3 });
     await on.atom.runs.look();
     expect(noted(to)[2].run).toEqual({ id: made.id, key: expect.any(String), leg: 3, again: 0 });
@@ -600,25 +604,26 @@ describe("runs: begun by a trigger (RN4, RN7)", () => {
   test("RN4 TR9 TR10 a firing whose leg waits says so in the trigger's record, written with the run by nobody; its messages are the administrators'", async () => {
     const on = await served();
     const to = notes();
-    const triggers = on.kernel.byUrn("triggers")!.id;
+    const triggers = (await on.kernel.byUrn("triggers"))!.id;
+    const firingsId = (await on.kernel.byUrn("firings"))!.id;
     const made = await ask(on, "POST", A, { as: on.root, body: { parent_id: triggers, doc: { name: "nightly", type: "trigger", every: 60, runs: { of: SHOP, flow: "steps", params: { to, legs: [{ wait: { for: "approved" } }, { returns: "ran" }] } } } } });
     expect(made.status).toBe(201);
     const id: Id = made.body.id;
-    on.atom.fires.read();
+    await on.atom.fires.read();
     ahead += 61_000;
-    const before = newest(on.kernel);
+    const before = await newest(on.kernel);
     await on.atom.fires.look();
-    const record = on.kernel.child(on.kernel.byUrn("firings")!.id, id)!;
+    const record = (await on.kernel.child(firingsId, id))!;
     expect(record.doc).toMatchObject({ came: "waiting", run: noted(to)[0].run.id });
     const run = record.doc.run as string;
     // The record and the run are written together, by nobody: the claim, and then the two.
-    expect(since(on.kernel, before).map(change => [change.type, change.by])).toEqual([
+    expect((await since(on.kernel, before)).map(change => [change.type, change.by])).toEqual([
       ["trigger.firing", null],
       ["run.source", null],
       ["run", null],
       ["trigger.firing", null],
     ]);
-    expect(kept(on, run).run).toMatchObject({ how: "trigger", source: id, by: on.root, trigger: { id, name: "nightly" } });
+    expect((await kept(on, run)).run).toMatchObject({ how: "trigger", source: id, by: on.root, trigger: { id, name: "nightly" } });
     const firing = await ask(on, "GET", `/api/v1/triggers/${id}/firing`, { as: on.root });
     expect(firing.body.last).toMatchObject({ came: "waiting", run });
     // RN7: a member of the administrators; with a token, one that names `flow.run`. The guest: 404.
@@ -636,7 +641,7 @@ describe("runs: begun by a trigger (RN4, RN7)", () => {
     // Every leg is given the trigger of the first, and nothing more is written to the trigger's record.
     expect(noted(to)[1].trigger).toEqual(noted(to)[0].trigger);
     expect((await state(on, run, { as: on.root })).body).toMatchObject({ state: "returned", value: "ran" });
-    expect(on.kernel.child(on.kernel.byUrn("firings")!.id, id)!.revision).toBe(record.revision);
+    expect((await on.kernel.child(firingsId, id))!.revision).toBe(record.revision);
   });
 });
 
@@ -644,15 +649,15 @@ describe("runs: begun by a change (RN4, TR17, TR21)", () => {
   test("RN4 TR21 TR17 a firing by a change whose leg waits returned, for what is owed; every leg is given its changes; and no change of a run is a trigger's", async () => {
     const on = await served();
     const to = notes();
-    const directory = on.kernel.child(on.kernel.byUrn("userdirs")!.id, on.root)!.id;
+    const directory = (await on.kernel.child((await on.kernel.byUrn("userdirs"))!.id, on.root))!.id;
     const orders: Id = (await ask(on, "POST", A, { as: on.root, body: { parent_id: directory, doc: { name: "orders", type: "atom.folder" } } })).body.id;
-    const made = await ask(on, "POST", A, { as: on.root, body: { parent_id: on.kernel.byUrn("triggers")!.id, doc: { name: "ordered", type: "trigger", on: { under: orders }, runs: { of: SHOP, flow: "steps", params: { to, legs: [{ wait: { in: 0 } }, { returns: "seen" }] } } } } });
+    const made = await ask(on, "POST", A, { as: on.root, body: { parent_id: (await on.kernel.byUrn("triggers"))!.id, doc: { name: "ordered", type: "trigger", on: { under: orders }, runs: { of: SHOP, flow: "steps", params: { to, legs: [{ wait: { in: 0 } }, { returns: "seen" }] } } } } });
     expect(made.status).toBe(201);
     await on.atom.follows.look();
     const order = async (name: string) => expect((await ask(on, "POST", A, { as: on.root, body: { parent_id: orders, doc: { name, type: "atom.folder" } } })).status).toBe(201);
     await order("one");
     await on.atom.follows.look();
-    const record = on.kernel.child(on.kernel.byUrn("firings")!.id, made.body.id)!;
+    const record = (await on.kernel.child((await on.kernel.byUrn("firings"))!.id, made.body.id))!;
     expect(record.doc).toMatchObject({ came: "waiting", run: noted(to)[0].run.id, taken: { count: 1 }, missed: false });
     await on.atom.runs.look();
     // The second leg is given the trigger of the first, with its changes.
@@ -664,10 +669,11 @@ describe("runs: begun by a change (RN4, TR17, TR21)", () => {
     await on.atom.follows.look();
     expect(noted(to).at(-1).trigger).toMatchObject({ missed: false, changes: [{ name: "two" }] });
     // TR17: a change under `runs` matches no trigger, wherever the trigger's place is.
-    const { atom } = kept(on, noted(to)[0].run.id);
-    const change = since(on.kernel, 0).find(change => change.id === atom.id)!;
-    expect(matches({ under: on.kernel.byUrn("system")!.id, kinds: KINDS, types: null }, change, [on.runs])).toBe(false);
-    expect(matches({ under: on.kernel.byUrn("system")!.id, kinds: KINDS, types: null }, change, [])).toBe(true);
+    const { atom } = await kept(on, noted(to)[0].run.id);
+    const change = (await since(on.kernel, 0)).find(change => change.id === atom.id)!;
+    const systemId = (await on.kernel.byUrn("system"))!.id;
+    expect(matches({ under: systemId, kinds: KINDS, types: null }, change, [on.runs])).toBe(false);
+    expect(matches({ under: systemId, kinds: KINDS, types: null }, change, [])).toBe(true);
   });
 });
 
@@ -684,7 +690,7 @@ describe("runs: the next leg (RN9 to RN12)", () => {
     expect((await tell(second, made.id, { name: "paid", key: made.key })).status).toBe(202);
     await Promise.all([first.atom.runs.look(), second.atom.runs.look(), first.atom.runs.look(), second.atom.runs.look()]);
     expect(noted(to).map(leg => leg.run.leg)).toEqual([1, 2]);
-    expect(kept(first, made.id).run).toMatchObject({ state: "waiting", leg: 2, for: ["more"] });
+    expect((await kept(first, made.id)).run).toMatchObject({ state: "waiting", leg: 2, for: ["more"] });
     // An Atom that starts on the store reads the runs that are there.
     const third = await served({}, files, false);
     await third.atom.runs.look();
@@ -707,7 +713,7 @@ describe("runs: the next leg (RN9 to RN12)", () => {
     // RN18: its Atom is told to stop: the leg that ends after writes nothing.
     await first.atom.stop();
     await going;
-    expect(kept(second, made.id).run).toMatchObject({ state: "running", leg: 2, again: 0 });
+    expect((await kept(second, made.id)).run).toMatchObject({ state: "running", leg: 2, again: 0 });
     // Another Atom sees that it was lost, and begins it again.
     await second.atom.runs.look();
     const legs = noted(to);
@@ -718,8 +724,8 @@ describe("runs: the next leg (RN9 to RN12)", () => {
     expect((await tell(second, made.id, { name: "go", key: legs[1].run.key })).status).toBe(404);
     // Three times at most: a leg that was lost three times and is lost once more ends its run.
     const other = await waiting(second, [{ wait: { for: "go" } }]);
-    const { atom, run } = kept(second, other.id);
-    second.kernel.update(atom.id, { doc: docOf({ ...run, state: "running", leg: 2, on: now() - LONGEST - 1000, again: AGAIN_AT_MOST, for: undefined }) });
+    const { atom, run } = await kept(second, other.id);
+    await second.kernel.update(atom.id, { doc: docOf({ ...run, state: "running", leg: 2, on: now() - LONGEST - 1000, again: AGAIN_AT_MOST, for: undefined }) });
     await second.atom.follows.look();
     await second.atom.runs.look();
     expect((await state(second, other.id)).body).toMatchObject({ state: "lost", leg: 2 });
@@ -747,15 +753,15 @@ describe("runs: the next leg (RN9 to RN12)", () => {
     const here = await waiting(on);
     const also = await run(on, here.at.path, { legs: [{ wait: { in: 0 } }, { returns: 1 }], to: notes() });
     const there = await waiting(on);
-    const folder = kept(on, here.id).atom.parent_id!;
-    const before = newest(on.kernel);
+    const folder = (await kept(on, here.id)).atom.parent_id!;
+    const before = await newest(on.kernel);
     expect((await ask(on, "DELETE", `${A}/${here.at.id}`, { as: on.root })).status).toBe(200);
     expect((await state(on, here.id)).status).toBe(404);
     expect((await tell(on, here.id, { name: "paid", key: here.key })).status).toBe(404);
     await on.atom.runs.look();
-    expect([runOf(on.kernel, here.id), runOf(on.kernel, also.body.run.id), on.kernel.get(folder)]).toEqual([null, null, null]);
+    expect([await runOf(on.kernel, here.id), await runOf(on.kernel, also.body.run.id), await on.kernel.get(folder)]).toEqual([null, null, null]);
     // In one operation, by nobody; and the runs of the other address stay.
-    const removed = since(on.kernel, before).filter(change => change.path.includes(on.runs));
+    const removed = (await since(on.kernel, before)).filter(change => change.path.includes(on.runs));
     expect(removed.map(change => [change.kind, change.type, change.atoms, change.by])).toEqual([["removed", "run.source", 3, null]]);
     expect((await state(on, there.id)).body.state).toBe("waiting");
     expect(on.atom.runs.known()).toBe(1);
@@ -784,10 +790,10 @@ describe("runs: the next leg (RN9 to RN12)", () => {
     const busy = notes();
     const held = Array.from({ length: RUNS_AT_ONCE }, () => run(on, slow.path, { to: busy, legs: [{ ms: 1200 }] }));
     await until(() => noted(busy).length === RUNS_AT_ONCE);
-    const before = kept(on, made.id).atom.revision;
-    const changes = newest(on.kernel);
+    const before = (await kept(on, made.id)).atom.revision;
+    const changes = await newest(on.kernel);
     await on.atom.runs.look();
-    expect([kept(on, made.id).atom.revision, newest(on.kernel), noted(to).length]).toEqual([before, changes, 1]);
+    expect([(await kept(on, made.id)).atom.revision, await newest(on.kernel), noted(to).length]).toEqual([before, changes, 1]);
     await Promise.all(held);
     await on.atom.runs.look();
     expect((await state(on, made.id)).body).toMatchObject({ state: "returned", value: "ran" });
@@ -804,10 +810,10 @@ describe("runs: a leg that could not be run after its claim (RN12)", () => {
     const flows = { take: () => ({ back() {}, run: async (call: Call) => (asked.push(call.run), outcome) }) } as unknown as Flows;
     const other = openRuns({ kernel: on.kernel, flows, log, now, most: 10_000, days: 30, longest: LONGEST, lookMs: 3_600_000 });
     try {
-      on.kernel.reading(() => other.sync());
-      const before = kept(on, made.id).atom.revision;
+      await on.kernel.reading(tx => other.sync(tx));
+      const before = (await kept(on, made.id)).atom.revision;
       await other.look();
-      const { atom, run } = kept(on, made.id);
+      const { atom, run } = await kept(on, made.id);
       expect(asked).toEqual([{ id: made.id, key: expect.any(String), leg: 2, again: 0 }]);
       expect([run.state, run.leg, run.again, run.on, run.tried !== undefined, atom.revision]).toEqual(["owed", 2, 0, undefined, true, before + 2]);
       expect((await state(on, made.id)).body).toMatchObject({ state: "owed", leg: 2 });
@@ -827,7 +833,7 @@ describe("runs: a leg that could not be run after its claim (RN12)", () => {
 
 describe("runs: several Atoms and one run (RN9, RN11, RN12)", () => {
   /** An Atom of its own on a server's store, whose processes are stood in for: each leg is ended by the test. */
-  function standIn(on: Server, takes: "place" | "gone" = "place") {
+  async function standIn(on: Server, takes: "place" | "gone" = "place") {
     const legs: { call: Call; end(outcome: Outcome): void }[] = [];
     const count = { taken: 0, back: 0 };
     const flows = {
@@ -838,31 +844,33 @@ describe("runs: several Atoms and one run (RN9, RN11, RN12)", () => {
       },
     } as unknown as Flows;
     const runs = openRuns({ kernel: on.kernel, flows, log, now, most: 10_000, days: 30, longest: LONGEST, follow: () => {}, lookMs: 3_600_000 });
-    on.kernel.reading(() => runs.sync());
+    await on.kernel.reading(tx => runs.sync(tx));
     return { runs, legs, count };
   }
 
   test("RN11 RN12 a leg that ends after it was taken for lost writes nothing: what the leg begun again came to stays", async () => {
     const on = await served();
     const made = await waiting(on, [{ wait: { in: 0 } }, {}]);
-    const first = standIn(on);
-    const second = standIn(on);
+    const first = await standIn(on);
+    const second = await standIn(on);
     try {
       const going = first.runs.look();
+      await until(() => first.legs.length === 1);
       expect(first.legs).toHaveLength(1);
       // Longer than a leg may be on its way: another Atom takes it for lost, begins it again, and its leg returns.
       ahead += LONGEST + 1000;
-      on.kernel.reading(() => second.runs.sync());
+      await on.kernel.reading(tx => second.runs.sync(tx));
       const again = second.runs.look();
+      await until(() => second.legs.length === 1);
       expect(second.legs.map(leg => leg.call.run.again)).toEqual([1]);
       second.legs[0]!.end({ kind: "value", text: '"second"' });
       await again;
       expect((await state(on, made.id)).body).toMatchObject({ state: "returned", value: "second" });
       // The first leg ends at last: its write expects the run as its own claim left it, and is refused.
-      const before = kept(on, made.id).atom.revision;
+      const before = (await kept(on, made.id)).atom.revision;
       first.legs[0]!.end({ kind: "value", text: '"first"' });
       await going;
-      expect([kept(on, made.id).atom.revision, (await state(on, made.id)).body.value]).toEqual([before, "second"]);
+      expect([(await kept(on, made.id)).atom.revision, (await state(on, made.id)).body.value]).toEqual([before, "second"]);
     } finally {
       first.runs.stop();
       second.runs.stop();
@@ -872,14 +880,15 @@ describe("runs: several Atoms and one run (RN9, RN11, RN12)", () => {
   test("RN9 a place that was taken is given back where the claim did not hold", async () => {
     const on = await served();
     const made = await waiting(on, [{ wait: { in: 0 } }, {}]);
-    const first = standIn(on);
-    const second = standIn(on);
+    const first = await standIn(on);
+    const second = await standIn(on);
     try {
       const going = first.runs.look();
+      await until(() => first.legs.length === 1);
       // The second Atom has not heard that the leg was claimed: it takes a place, asks the store, and gives the place back.
       await second.runs.look();
       expect([first.count, second.count, second.legs.length]).toEqual([{ taken: 1, back: 0 }, { taken: 1, back: 1 }, 0]);
-      expect(kept(on, made.id).run).toMatchObject({ state: "running", leg: 2, again: 0 });
+      expect((await kept(on, made.id)).run).toMatchObject({ state: "running", leg: 2, again: 0 });
       first.legs[0]!.end({ kind: "nothing" });
       await going;
     } finally {
@@ -891,10 +900,10 @@ describe("runs: several Atoms and one run (RN9, RN11, RN12)", () => {
   test("RN9 RN10 where the processes say that a run may not go on and the store says that it may, the leg is owed again and nothing is left on its way", async () => {
     const on = await served();
     const made = await waiting(on, [{ wait: { in: 0 } }, {}]);
-    const other = standIn(on, "gone");
+    const other = await standIn(on, "gone");
     try {
       await other.runs.look();
-      const { run } = kept(on, made.id);
+      const { run } = await kept(on, made.id);
       expect([run.state, run.leg, run.again, run.on, run.tried !== undefined]).toEqual(["owed", 2, 0, undefined, true]);
     } finally {
       other.runs.stop();
@@ -906,7 +915,7 @@ describe("runs: what bounds them (RN13, RN14, RN16, RN19)", () => {
   test("RN13 a run ends: expired at its end, by a look; AVIOOS_RUN_DAYS says how long it lives; and where the 10,000th leg waits, the run is over", async () => {
     const on = await served({ AVIOOS_RUN_DAYS: "2" });
     const made = await waiting(on);
-    const { run } = kept(on, made.id);
+    const { run } = await kept(on, made.id);
     expect(run.ends - run.began).toBe(2 * DAY);
     ahead += 2 * DAY + 1000;
     await on.atom.runs.look();
@@ -914,8 +923,8 @@ describe("runs: what bounds them (RN13, RN14, RN16, RN19)", () => {
     expect((await tell(on, made.id, { name: "paid", key: made.key })).status).toBe(409);
     // The last leg a run has: one that waits ends the run.
     const last = await waiting(on, [{ wait: { in: 0 } }], { after: { wait: { in: 0 } } });
-    const found = kept(on, last.id);
-    on.kernel.update(found.atom.id, { doc: docOf({ ...found.run, leg: LEGS_AT_MOST - 1 }) });
+    const found = await kept(on, last.id);
+    await on.kernel.update(found.atom.id, { doc: docOf({ ...found.run, leg: LEGS_AT_MOST - 1 }) });
     await on.atom.follows.look();
     await on.atom.runs.look();
     expect((await state(on, last.id)).body).toMatchObject({ state: "failed", leg: LEGS_AT_MOST, why: "legs" });
@@ -965,9 +974,10 @@ describe("runs: what bounds them (RN13, RN14, RN16, RN19)", () => {
 
   test("RN19 the seed has the folder runs and the types run and run.source, and the digest of a key is its SHA-256", async () => {
     const on = await mainOf();
-    expect([on.kernel.byUrn("runs")?.type, on.kernel.byUrn("type/run")?.name, on.kernel.byUrn("type/run.source")?.name, on.kernel.byUrn("type/runs")?.name]).toEqual(["runs", "run", "run.source", "runs"]);
+    expect([(await on.kernel.byUrn("runs"))?.type, (await on.kernel.byUrn("type/run"))?.name, (await on.kernel.byUrn("type/run.source"))?.name, (await on.kernel.byUrn("type/runs"))?.name]).toEqual(["runs", "run", "run.source", "runs"]);
     const made = await waiting(on);
-    expect(kept(on, made.id).run.waited).toBe(new Bun.CryptoHasher("sha256").update(made.key).digest("hex"));
-    expect(digestOf(made.key)).toBe(kept(on, made.id).run.key!);
+    const { run } = await kept(on, made.id);
+    expect(run.waited).toBe(new Bun.CryptoHasher("sha256").update(made.key).digest("hex"));
+    expect(digestOf(made.key)).toBe(run.key!);
   });
 });

@@ -3,7 +3,7 @@
 // 30 days have passed), and revocable ("This wasn't me") for everyone.
 
 import { type Atom, AtomError, type Id, type JsonObject } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelReader } from "../../kernel/kernel";
 import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
 import { addressOf, answer, type Handler, isSocketRequest } from "../serve";
 import { isLoopback } from "../settings";
@@ -51,13 +51,13 @@ function stringList(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((x): x is string => typeof x === "string") : [];
 }
 
-function listRecoveryAtoms(kernel: Kernel): Atom[] {
-  const folder = kernel.byUrn("recoveries");
+async function listRecoveryAtoms(kernel: KernelReader): Promise<Atom[]> {
+  const folder = await kernel.byUrn("recoveries");
   if (folder === null) return [];
   const found: Atom[] = [];
   let after: string | undefined;
   do {
-    const page = kernel.children(folder.id, { limit: 1000, after });
+    const page = await kernel.children(folder.id, { limit: 1000, after });
     for (const atom of page.atoms) if (atom.type === "atom.recovery") found.push(atom);
     after = page.next ?? undefined;
   } while (after !== undefined);
@@ -66,21 +66,21 @@ function listRecoveryAtoms(kernel: Kernel): Atom[] {
   return found;
 }
 
-function findRecoveryAtom(kernel: Kernel, id: Id): Atom | null {
-  const folder = kernel.byUrn("recoveries");
+async function findRecoveryAtom(kernel: KernelReader, id: Id): Promise<Atom | null> {
+  const folder = await kernel.byUrn("recoveries");
   if (folder === null) return null;
-  const atom = kernel.get(id);
+  const atom = await kernel.get(id);
   if (atom === null || atom.type !== "atom.recovery" || atom.parent_id !== folder.id) return null;
   return atom;
 }
 
 /** OW9: fast read-only check used by `GET /api/v1/me` so Home stays within 4 requests when no recovery mark is pending (AS11). */
-export function hasPendingRecoveries(kernel: Kernel, user: Id, sessionDigest: string): boolean {
-  if (!isAdministrator(kernel, user)) return false;
-  const session = kernel.byUrn(`session/${sessionDigest}`);
+export async function hasPendingRecoveries(kernel: KernelReader, user: Id, sessionDigest: string): Promise<boolean> {
+  if (!(await isAdministrator(kernel, user))) return false;
+  const session = await kernel.byUrn(`session/${sessionDigest}`);
   if (session === null) return false;
   const wayKey = sessionWayKey(session);
-  for (const rec of listRecoveryAtoms(kernel)) {
+  for (const rec of await listRecoveryAtoms(kernel)) {
     if (rec.doc.revoked === true) continue;
     const recUserId = String(rec.doc.user ?? "");
     if (recUserId === user) {
@@ -99,14 +99,14 @@ export function hasPendingRecoveries(kernel: Kernel, user: Id, sessionDigest: st
  * OW9: `GET /api/v1/me/recoveries` — active recovery marks visible to this session.
  * Non-administrators receive `{ recoveries: [] }`.
  */
-export const listRecoveries = (gate: Gate): Handler => req => {
+export const listRecoveries = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
-  const asker = withSession(gate, req, false);
+  const asker = await withSession(gate, req, false);
   const passive = req.headers.get("x-atom-passive") === "1";
 
-  const { items, markSeen } = kernel.reading(() => {
-    if (!isAdministrator(kernel, asker.user)) return { items: [], markSeen: [] as Atom[] };
-    const session = kernel.byUrn(`session/${asker.session}`);
+  const { items, markSeen } = await kernel.reading(async tx => {
+    if (!(await isAdministrator(tx, asker.user))) return { items: [], markSeen: [] as Atom[] };
+    const session = await tx.byUrn(`session/${asker.session}`);
     if (session === null) return { items: [], markSeen: [] as Atom[] };
     const now = Date.now();
     const wayKey = sessionWayKey(session);
@@ -123,10 +123,10 @@ export const listRecoveries = (gate: Gate): Handler => req => {
     }> = [];
     const markSeen: Atom[] = [];
 
-    for (const rec of listRecoveryAtoms(kernel)) {
+    for (const rec of await listRecoveryAtoms(tx)) {
       if (rec.doc.revoked === true) continue;
       const recUserId = String(rec.doc.user ?? "");
-      const recUserName = String(rec.doc.user_name ?? kernel.get(recUserId)?.name ?? "");
+      const recUserName = String(rec.doc.user_name ?? (await tx.get(recUserId))?.name ?? "");
       const recAt = String(rec.doc.at ?? "");
       const recAtMs = Date.parse(recAt);
       const past30Days = !Number.isNaN(recAtMs) && now - recAtMs >= THIRTY_DAYS_MS;
@@ -174,11 +174,11 @@ export const listRecoveries = (gate: Gate): Handler => req => {
   });
 
   if (markSeen.length > 0) {
-    kernel.transaction(() => {
+    await kernel.transaction(async tx => {
       for (const rec of markSeen) {
-        const fresh = kernel.get(rec.id);
+        const fresh = await tx.get(rec.id);
         if (fresh !== null && fresh.doc.seen_by_recovery_way !== true) {
-          kernel.update(fresh.id, { doc: { ...fresh.doc, seen_by_recovery_way: true } });
+          await tx.update(fresh.id, { doc: { ...fresh.doc, seen_by_recovery_way: true } });
         }
       }
     });
@@ -195,14 +195,14 @@ export const listRecoveries = (gate: Gate): Handler => req => {
  */
 export const dismissRecovery = (gate: Gate): Handler => async (req, { id }) => {
   const { kernel } = gate;
-  const asker = withSession(gate, req, true);
+  const asker = await withSession(gate, req, true);
   await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
 
-  kernel.transaction(() => {
-    if (!isAdministrator(kernel, asker.user)) throw new AtomError("atom.not_found");
-    const rec = findRecoveryAtom(kernel, id!);
+  await kernel.transaction(async tx => {
+    if (!(await isAdministrator(tx, asker.user))) throw new AtomError("atom.not_found");
+    const rec = await findRecoveryAtom(tx, id!);
     if (rec === null) throw new AtomError("atom.not_found");
-    const session = kernel.byUrn(`session/${asker.session}`);
+    const session = await tx.byUrn(`session/${asker.session}`);
     if (session === null) throw new AtomError("session.unknown");
 
     const recUserId = String(rec.doc.user ?? "");
@@ -215,12 +215,12 @@ export const dismissRecovery = (gate: Gate): Handler => async (req, { id }) => {
       const key = sessionWayKey(session);
       const list = stringList(rec.doc.dismissed_by_ways);
       if (!list.includes(key)) {
-        kernel.update(rec.id, { doc: { ...rec.doc, dismissed_by_ways: [...list, key] } });
+        await tx.update(rec.id, { doc: { ...rec.doc, dismissed_by_ways: [...list, key] } });
       }
     } else {
       const list = stringList(rec.doc.dismissed_by_admins);
       if (!list.includes(asker.user)) {
-        kernel.update(rec.id, { doc: { ...rec.doc, dismissed_by_admins: [...list, asker.user] } });
+        await tx.update(rec.id, { doc: { ...rec.doc, dismissed_by_admins: [...list, asker.user] } });
       }
     }
   });
@@ -234,14 +234,14 @@ export const dismissRecovery = (gate: Gate): Handler => async (req, { id }) => {
  */
 export const revokeRecovery = (gate: Gate): Handler => async (req, { id }) => {
   const { kernel } = gate;
-  const asker = withSession(gate, req, true);
+  const asker = await withSession(gate, req, true);
   await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
 
-  const sessionsEnded = kernel.transaction(() => {
-    if (!isAdministrator(kernel, asker.user)) throw new AtomError("atom.not_found");
-    const rec = findRecoveryAtom(kernel, id!);
+  const sessionsEnded = await kernel.transaction(async tx => {
+    if (!(await isAdministrator(tx, asker.user))) throw new AtomError("atom.not_found");
+    const rec = await findRecoveryAtom(tx, id!);
     if (rec === null) throw new AtomError("atom.not_found");
-    const session = kernel.byUrn(`session/${asker.session}`);
+    const session = await tx.byUrn(`session/${asker.session}`);
     if (session === null) throw new AtomError("session.unknown");
 
     const recUserId = String(rec.doc.user ?? "");
@@ -254,29 +254,29 @@ export const revokeRecovery = (gate: Gate): Handler => async (req, { id }) => {
     const recWayId = typeof rec.doc.way_id === "string" ? rec.doc.way_id : null;
     const recWayAt = typeof rec.doc.way_at === "string" ? rec.doc.way_at : null;
     if (recWay === "passkey" && recWayId !== null) {
-      const folder = folderOf(kernel, "sign-in", asker.user, false);
-      const pk = kernel.get(recWayId);
+      const folder = await folderOf(tx, "sign-in", asker.user, false);
+      const pk = await tx.get(recWayId);
       if (folder !== null && pk !== null && pk.parent_id === folder.id && pk.type === PASSKEY) {
-        kernel.remove(pk.id);
+        await tx.remove(pk.id);
       }
     } else if (recWay === "password") {
-      const pw = passwordAtomOf(kernel, asker.user);
+      const pw = await passwordAtomOf(tx, asker.user);
       if (pw !== null && (recWayAt === null || pw.doc.at === recWayAt)) {
-        removePassword(kernel, asker.user);
+        await removePassword(tx, asker.user);
       }
     }
 
     // End all sessions begun by the recovery-made way (never ending caller's own session).
     let ended = 0;
-    for (const s of everyOne(kernel, "sessions", asker.user, SESSION)) {
+    for (const s of await everyOne(tx, "sessions", asker.user, SESSION)) {
       if (s.id === session.id) continue;
-      if (isSessionFromRecoveryWay(s, rec) && endSession(kernel, s, "revoked recovery")) {
+      if (isSessionFromRecoveryWay(s, rec) && (await endSession(tx, s, "revoked recovery"))) {
         ended++;
       }
     }
 
     // Mark resolved for everyone.
-    kernel.update(rec.id, { doc: { ...(rec.doc as JsonObject), revoked: true } });
+    await tx.update(rec.id, { doc: { ...(rec.doc as JsonObject), revoked: true } });
     return ended;
   });
 

@@ -3,8 +3,8 @@
 
 import { randomBytes } from "node:crypto";
 import { rmSync } from "node:fs";
-import { AtomError, type Id, type JsonObject } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import { type Atom, AtomError, type Id, type JsonObject } from "../../../contract/model";
+import type { KernelReader } from "../../kernel/kernel";
 import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
 import { ALGORITHMS, madePasskey, passkeysOffered, relyingPartyOf } from "../passkeys";
 import { digestOf } from "../secrets";
@@ -94,25 +94,31 @@ function validateUserName(raw: unknown): string {
 }
 
 /** OW9, A55: passkeys, linked providers, and active keys that stay after recovery. */
-export function staysAfterRecovery(kernel: Kernel, user: Id, excludePasskeyId?: Id) {
-  const tokens = everyOne(kernel, "tokens", user, TOKEN)
+export async function staysAfterRecovery(kernel: KernelReader, user: Id, excludePasskeyId?: Id) {
+  const tokens = (await everyOne(kernel, "tokens", user, TOKEN))
     .filter(token => typeof token.doc.app !== "string" && tokenEndedAt(token) === null)
     .map(token => ({ id: token.id, name: token.doc.label ?? null, made: token.doc.made ?? null }));
-  const folder = folderOf(kernel, "sign-in", user, false);
-  const children = folder === null ? [] : kernel.children(folder.id, { limit: 1000 }).atoms;
+  const folder = await folderOf(kernel, "sign-in", user, false);
+  const children = folder === null ? [] : (await kernel.children(folder.id, { limit: 1000 })).atoms;
   const passkeys = children
     .filter(way => way.type === PASSKEY && way.id !== excludePasskeyId && way.doc.pending !== true)
     .map(way => ({ id: way.id, name: way.doc.label ?? null, at: way.doc.at ?? null }));
-  const providers = children
-    .filter(way => way.type === LINK && way.doc.pending !== true && linkHolds(kernel, way))
-    .map(way => ({ id: way.id, name: way.doc.label ?? null, email: way.doc.email ?? null, at: way.doc.at ?? null }));
+  const providers: Array<{ id: Id; name: unknown; email: unknown; at: unknown }> = [];
+  for (const way of children) {
+    if (way.type === LINK && way.doc.pending !== true && (await linkHolds(kernel, way))) {
+      providers.push({ id: way.id, name: way.doc.label ?? null, email: way.doc.email ?? null, at: way.doc.at ?? null });
+    }
+  }
   return { passkeys, providers, tokens };
 }
 
-function activeAdministrators(kernel: Kernel) {
-  return administrators(kernel)
-    .map(id => kernel.get(id))
-    .filter((u): u is NonNullable<typeof u> => u !== null && u.doc.off !== true);
+async function activeAdministrators(kernel: KernelReader): Promise<Atom[]> {
+  const active: Atom[] = [];
+  for (const id of await administrators(kernel)) {
+    const u = await kernel.get(id);
+    if (u !== null && u.doc.off !== true) active.push(u);
+  }
+  return active;
 }
 
 /**
@@ -128,22 +134,22 @@ export const createWelcome = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
 
   if (body.recover !== undefined && body.recover !== false) {
-    const target = kernel.reading(() => {
-      const active = activeAdministrators(kernel);
+    const target = await kernel.reading(async tx => {
+      const active = await activeAdministrators(tx);
       if (body.recover === true) {
-        const rootId = kernel.byUrn("user/root")?.id;
+        const rootId = (await tx.byUrn("user/root"))?.id;
         const nonRoot = rootId === undefined ? active : active.filter(a => a.id !== rootId);
         if (nonRoot.length === 1) return nonRoot[0]!;
         if (nonRoot.length > 1) throw new AtomError("input.invalid", "multiple administrators: name one");
         // No non-root active admin: allow recovering `root` only if `root` is active and not an uninitialized store.
         const rootOnly = active.find(a => a.id === rootId);
-        if (rootOnly !== undefined && !nobodyCanSignIn(kernel)) return rootOnly;
+        if (rootOnly !== undefined && !(await nobodyCanSignIn(tx))) return rootOnly;
         throw new AtomError("setup.refused");
       }
       if (typeof body.recover === "string") {
         const wanted = body.recover.trim();
         if (wanted === "" || hasControlOrBidi(wanted)) throw new AtomError("input.invalid", "recover");
-        const found = userNamed(kernel, wanted);
+        const found = await userNamed(tx, wanted);
         if (found === null || found.doc.off === true || !active.some(a => a.id === found.id)) {
           throw new AtomError("setup.refused");
         }
@@ -158,7 +164,7 @@ export const createWelcome = (gate: Gate): Handler => async req => {
     return answer({ token, until: iso(until), purpose: "recover", user: target.name }, 201);
   }
 
-  if (!kernel.reading(() => nobodyCanSignIn(kernel))) throw new AtomError("setup.refused");
+  if (!(await kernel.reading(tx => nobodyCanSignIn(tx)))) throw new AtomError("setup.refused");
   const token = randomBytes(16).toString("base64url");
   const until = Date.now() + WELCOME_MINUTES * 60_000;
   clearAllWelcomes(gate);
@@ -186,10 +192,10 @@ export const checkWelcome = (gate: Gate): Handler => async req => {
     }
     return answer({ waiting: false });
   }
-  const stillValid = gate.kernel.reading(() => {
-    if (link.purpose === "first") return nobodyCanSignIn(gate.kernel);
-    const u = link.user !== undefined ? gate.kernel.get(link.user) : null;
-    return u !== null && u.doc.off !== true && administrators(gate.kernel).includes(u.id);
+  const stillValid = await gate.kernel.reading(async tx => {
+    if (link.purpose === "first") return nobodyCanSignIn(tx);
+    const u = link.user !== undefined ? await tx.get(link.user) : null;
+    return u !== null && u.doc.off !== true && (await administrators(tx)).includes(u.id);
   });
   if (!stillValid) {
     gate.welcomes.delete(digest);
@@ -233,14 +239,17 @@ export const welcomePasskeyOptions = (gate: Gate): Handler => async req => {
   let userHandle: string;
   let existing: string[] = [];
   if (link.purpose === "recover") {
-    const u = gate.kernel.reading(() => gate.kernel.get(link.user!));
-    if (u === null || u.doc.off === true || !gate.kernel.reading(() => administrators(gate.kernel).includes(u.id))) {
-      throw new AtomError("sign_in.refused");
-    }
-    userHandle = Buffer.from(u.id).toString("base64url");
-    existing = gate.kernel.reading(() => passkeyIdsOf(gate.kernel, u.id));
+    const found = await gate.kernel.reading(async tx => {
+      const u = await tx.get(link.user!);
+      if (u === null || u.doc.off === true || !(await administrators(tx)).includes(u.id)) {
+        throw new AtomError("sign_in.refused");
+      }
+      return { id: u.id, existing: await passkeyIdsOf(tx, u.id) };
+    });
+    userHandle = Buffer.from(found.id).toString("base64url");
+    existing = found.existing;
   } else {
-    const there = gate.kernel.reading(() => userNamed(gate.kernel, name));
+    const there = await gate.kernel.reading(tx => userNamed(tx, name));
     userHandle = there !== null ? Buffer.from(there.id).toString("base64url") : randomBytes(16).toString("base64url");
   }
 
@@ -313,9 +322,8 @@ export const takeWelcome = (gate: Gate): Handler => async req => {
     passkeyMade = await madePasskey({ clientDataJSON, attestationObject: bytesOf(response.attestationObject) }, gate.origin);
   }
 
-  const { kernel } = gate;
   let sessionWay: SessionWay = {};
-  let recoverExtras: { stays?: ReturnType<typeof staysAfterRecovery>; way_enabled?: boolean } = {};
+  let recoverExtras: { stays?: Awaited<ReturnType<typeof staysAfterRecovery>>; way_enabled?: boolean } = {};
   let recoverStaysIds: Id[] = [];
 
   const status = link.purpose === "first" ? 201 : 200;
@@ -324,18 +332,18 @@ export const takeWelcome = (gate: Gate): Handler => async req => {
     null,
     link.purpose === "first" ? "welcome" : "recover",
     status,
-    () => {
+    async tx => {
       // OW3: re-check digest, expiry, and OW1's condition inside one transaction.
       if (gate.welcomes.get(digest) !== link || Date.now() > link.until) throw new AtomError("sign_in.refused");
 
       if (link.purpose === "first") {
-        if (!nobodyCanSignIn(kernel)) throw new AtomError("setup.refused");
-        const userId = setupUser(kernel, firstName!);
+        if (!(await nobodyCanSignIn(tx))) throw new AtomError("setup.refused");
+        const userId = await setupUser(tx, firstName!);
         if (kind === "password") {
-          const at = keepPassword(kernel, userId, passwordHash!);
+          const at = await keepPassword(tx, userId, passwordHash!);
           sessionWay = { way_id: "password", way_at: at };
         } else {
-          const pk = keepPasskey(kernel, userId, { ...passkeyMade!, label: passkeyLabel, handle: passkeyHandle });
+          const pk = await keepPasskey(tx, userId, { ...passkeyMade!, label: passkeyLabel, handle: passkeyHandle });
           sessionWay = { way_id: pk.id, way_at: String(pk.doc.at) };
         }
         return userId;
@@ -343,45 +351,45 @@ export const takeWelcome = (gate: Gate): Handler => async req => {
 
       // OW9: recovery for an active administrator.
       const userId = link.user!;
-      const target = kernel.get(userId);
-      if (target === null || target.doc.off === true || !administrators(kernel).includes(userId)) {
+      const target = await tx.get(userId);
+      if (target === null || target.doc.off === true || !(await administrators(tx)).includes(userId)) {
         throw new AtomError("setup.refused");
       }
-      removeSecondStep(kernel, userId);
-      for (const session of everyOne(kernel, "sessions", userId, SESSION)) endSession(kernel, session, "let back in");
+      await removeSecondStep(tx, userId);
+      for (const session of await everyOne(tx, "sessions", userId, SESSION)) await endSession(tx, session, "let back in");
 
       let wayId: string;
       let wayAt: string;
       if (kind === "password") {
-        wayAt = keepPassword(kernel, userId, passwordHash!);
+        wayAt = await keepPassword(tx, userId, passwordHash!);
         wayId = "password";
       } else {
-        removePassword(kernel, userId);
-        const pk = keepPasskey(kernel, userId, { ...passkeyMade!, label: passkeyLabel, handle: passkeyHandle });
+        await removePassword(tx, userId);
+        const pk = await keepPasskey(tx, userId, { ...passkeyMade!, label: passkeyLabel, handle: passkeyHandle });
         wayId = pk.id;
         wayAt = String(pk.doc.at);
       }
 
       // OW9, A44: if the chosen way was turned off in settings/sign-in, turn it on and record it.
       let wayEnabled = false;
-      const signInSettings = kernel.byUrn("settings/sign-in");
+      const signInSettings = await tx.byUrn("settings/sign-in");
       if (signInSettings !== null) {
         const ways = ((signInSettings.doc.ways ?? {}) as JsonObject);
         if (ways[kind] !== true) {
-          kernel.update(signInSettings.id, { doc: { ...signInSettings.doc, ways: { ...ways, [kind]: true } } });
+          await tx.update(signInSettings.id, { doc: { ...signInSettings.doc, ways: { ...ways, [kind]: true } } });
           wayEnabled = true;
         }
       }
 
-      const stays = staysAfterRecovery(kernel, userId, kind === "passkey" ? wayId : undefined);
+      const stays = await staysAfterRecovery(tx, userId, kind === "passkey" ? wayId : undefined);
       recoverExtras = { stays, ...(wayEnabled ? { way_enabled: true } : {}) };
       recoverStaysIds = [...stays.passkeys.map(p => p.id), ...stays.providers.map(p => p.id)];
 
       // OW9: write durable `atom.recovery` mark under `system/recoveries`.
-      const recoveriesFolder = kernel.byUrn("recoveries");
+      const recoveriesFolder = await tx.byUrn("recoveries");
       if (recoveriesFolder === null) throw new AtomError("store.failed", "the store has no recoveries");
       const nowIso = iso(Date.now());
-      const recAtom = kernel.create({
+      const recAtom = await tx.create({
         parent_id: recoveriesFolder.id,
         doc: {
           name: `recovery-${Date.now()}-${randomBytes(4).toString("hex")}`,

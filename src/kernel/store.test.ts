@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { AtomError, CHANGES_KEPT, GROUP_GRANTS_LIMIT, type ErrorCode } from "../../contract/model";
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
-import { ASK_AT_MOST, asModel, Kernel, STATEMENTS } from "./kernel";
+import { ASK_AT_MOST, asModel, Kernel, STATEMENTS, type ReadTx, type WriteTx } from "./kernel";
 import { FORMAT, NEEDS, PLAN, STEPS, type Plan } from "./store";
 
 const folder = mkdtempSync(join(tmpdir(), "atom-store-"));
@@ -20,11 +20,11 @@ const seedFile = Bun.fileURLToPath(new URL("../../seed/system.yaml", import.meta
 const contend = Bun.fileURLToPath(new URL("./testing/contend.ts", import.meta.url));
 
 /** A store with one atom in it, closed. */
-function storeWithAnAtom(): { file: string; id: string } {
+async function storeWithAnAtom(): Promise<{ file: string; id: string }> {
   const file = newFile();
-  const kernel = Kernel.open(file);
-  const { id } = kernel.create({ parent_id: null, doc: { name: "kept", type: "atom" } });
-  kernel.close();
+  const kernel = await Kernel.open(file);
+  const { id } = await kernel.create({ parent_id: null, doc: { name: "kept", type: "atom" } });
+  await kernel.close();
   return { file, id };
 }
 
@@ -52,9 +52,9 @@ function indexesOf(file: string): string[] {
   return names;
 }
 
-function codeOf(work: () => unknown): ErrorCode | "nothing" {
+async function codeOf(work: () => unknown): Promise<ErrorCode | "nothing"> {
   try {
-    work();
+    await work();
   } catch (error) {
     if (error instanceof AtomError) return error.code;
     throw error;
@@ -202,71 +202,75 @@ const broken: Plan = {
 };
 
 describe("kernel: store", () => {
-  test("an atom is there after the store is closed and opened again", () => {
-    const { file, id } = storeWithAnAtom();
-    const kernel = Kernel.open(file);
-    expect(kernel.get(id)?.name).toBe("kept");
+  test("an atom is there after the store is closed and opened again", async () => {
+    const { file, id } = await storeWithAnAtom();
+    const kernel = await Kernel.open(file);
+    expect((await kernel.get(id))?.name).toBe("kept");
     expect(kernel.copy).toBeNull();
-    kernel.close();
+    await kernel.close();
   });
 
-  test("several operations in one transaction hold together or not at all, and so does one inside another", () => {
-    const kernel = Kernel.open();
-    const root = kernel.create({ parent_id: null, doc: { name: "root", type: "atom.folder" } });
-    expect(() =>
-      kernel.transaction(() => {
-        kernel.create({ parent_id: root.id, doc: { name: "a", type: "atom" } });
-        kernel.create({ parent_id: root.id, doc: { name: "a", type: "atom" } });
+  test("several operations in one transaction hold together or not at all, and so does one inside another", async () => {
+    const kernel = await Kernel.open();
+    const root = await kernel.create({ parent_id: null, doc: { name: "root", type: "atom.folder" } });
+    await expect(
+      kernel.transaction(async tx => {
+        await tx.create({ parent_id: root.id, doc: { name: "a", type: "atom" } });
+        await tx.create({ parent_id: root.id, doc: { name: "a", type: "atom" } });
       }),
-    ).toThrow("atom.name_taken");
-    expect(kernel.children(root.id).atoms).toEqual([]);
+    ).rejects.toThrow("atom.name_taken");
+    expect((await kernel.children(root.id)).atoms).toEqual([]);
 
     // the one inside fails after its first half; the one outside goes on: nothing of the inner one stays
-    kernel.transaction(() => {
-      kernel.create({ parent_id: root.id, doc: { name: "outer-a", type: "atom" } });
+    await kernel.transaction(async tx => {
+      await tx.create({ parent_id: root.id, doc: { name: "outer-a", type: "atom" } });
       expect(
-        codeOf(() =>
-          kernel.transaction(() => {
-            kernel.create({ parent_id: root.id, doc: { name: "inner-a", type: "atom" } });
-            kernel.create({ parent_id: root.id, doc: { name: "outer-a", type: "atom" } });
+        await codeOf(() =>
+          tx.transaction(async inner => {
+            await inner.create({ parent_id: root.id, doc: { name: "inner-a", type: "atom" } });
+            await inner.create({ parent_id: root.id, doc: { name: "outer-a", type: "atom" } });
           }),
         ),
       ).toBe("atom.name_taken");
-      kernel.create({ parent_id: root.id, doc: { name: "outer-b", type: "atom" } });
+      await tx.create({ parent_id: root.id, doc: { name: "outer-b", type: "atom" } });
     });
-    expect(kernel.children(root.id).atoms.map(atom => atom.name)).toEqual(["outer-a", "outer-b"]);
-    kernel.close();
+    expect((await kernel.children(root.id)).atoms.map(atom => atom.name)).toEqual(["outer-a", "outer-b"]);
+    await kernel.close();
   });
 
-  test("ST18 several reads in one reading are answered from one state of the store, and hold no other Atom from writing; a write inside is refused", () => {
-    const { file, id } = storeWithAnAtom();
-    const reader = Kernel.open(file);
-    const writer = Kernel.open(file, { wait: 0 });
-    const names = reader.reading(() => {
-      const before = reader.get(id)!.name;
+  test("ST18 several reads in one reading are answered from one state of the store, and hold no other Atom from writing; a write inside is refused", async () => {
+    const { file, id } = await storeWithAnAtom();
+    const reader = await Kernel.open(file);
+    const writer = await Kernel.open(file, { wait: 0 });
+    const names = await reader.reading(async tx => {
+      const before = (await tx.get(id))!.name;
       // Another Atom writes in between, and is not kept waiting.
-      writer.update(id, { doc: { name: "changed", type: "atom" } });
-      return [before, reader.get(id)!.name];
+      await writer.update(id, { doc: { name: "changed", type: "atom" } });
+      return [before, (await tx.get(id))!.name];
     });
     expect(names).toEqual(["kept", "kept"]);
-    expect(reader.get(id)!.name).toBe("changed");
+    expect((await reader.get(id))!.name).toBe("changed");
 
     // For reads only: a write inside is refused by name, also inside a transaction inside it,
     // and what fails in it leaves with its name, or as it came.
-    expect(codeOf(() => reader.reading(() => reader.update(id, { config: null })))).toBe("input.invalid");
-    expect(codeOf(() => reader.reading(() => reader.transaction(() => reader.remove(id))))).toBe("input.invalid");
-    expect(reader.get(id)).not.toBeNull();
-    expect(codeOf(() => reader.reading(() => reader.children(null, { limit: 0 })))).toBe("page.invalid");
+    expect(await codeOf(() => reader.reading(async () => reader.update(id, { config: null })))).toBe("input.invalid");
+    expect(await codeOf(() => reader.reading(async () => reader.transaction(async tx => tx.remove(id))))).toBe("input.invalid");
+    expect(await reader.get(id)).not.toBeNull();
+    expect(await codeOf(() => reader.reading(async tx => tx.children(null, { limit: 0 })))).toBe("page.invalid");
     const mine = new Error("mine");
-    expect(() => reader.reading(() => { throw mine; })).toThrow(mine);
+    await expect(
+      reader.reading(async () => {
+        throw mine;
+      }),
+    ).rejects.toThrow(mine);
     // A write after a reading is a write again.
-    expect(reader.update(id, { config: null }).id).toBe(id);
-    writer.close();
-    reader.close();
+    expect((await reader.update(id, { config: null })).id).toBe(id);
+    await writer.close();
+    await reader.close();
   });
 
-  test("no statement of the kernel reads the whole table", () => {
-    const { file } = storeWithAnAtom();
+  test("no statement of the kernel reads the whole table", async () => {
+    const { file } = await storeWithAnAtom();
     const db = new Database(file);
     for (const [name, sql] of Object.entries(STATEMENTS)) {
       if (sql.startsWith("PRAGMA")) continue;
@@ -303,6 +307,9 @@ describe("kernel: store", () => {
     }
     expect(plan(STATEMENTS.findText)).toContain("USING COVERING INDEX atom_ix_text_row");
     expect(plan(STATEMENTS.sweepSlice)).toContain("USING INDEX atom_ix_type_at");
+    // CL6 (ST8): exportBatch keyset-paginates strictly by path index with no TEMP B-TREE.
+    expect(plan(STATEMENTS.exportBatch)).toContain("USING INDEX atom_ix_path");
+    expect(plan(STATEMENTS.exportBatch)).not.toContain("TEMP B-TREE");
     db.close(true);
   });
 
@@ -328,54 +335,54 @@ describe("kernel: store", () => {
     db.close(true);
   });
 
-  test("a mark given by one Atom is read by another on the same store, and by none on another store", () => {
+  test("a mark given by one Atom is read by another on the same store, and by none on another store", async () => {
     const file = newFile();
-    const one = Kernel.open(file);
-    const two = Kernel.open(file);
-    const elsewhere = Kernel.open();
+    const one = await Kernel.open(file);
+    const two = await Kernel.open(file);
+    const elsewhere = await Kernel.open();
     for (const kernel of [one, elsewhere]) {
-      for (const name of ["a", "b", "c"]) kernel.create({ parent_id: null, doc: { name, type: "atom" } });
+      for (const name of ["a", "b", "c"]) await kernel.create({ parent_id: null, doc: { name, type: "atom" } });
     }
 
-    const mark = one.children(null, { limit: 1 }).next!;
-    expect(two.children(null, { limit: 1, after: mark }).atoms.map(atom => atom.name)).toEqual(["b"]);
-    expect(codeOf(() => elsewhere.children(null, { limit: 1, after: mark }))).toBe("page.invalid");
-    for (const kernel of [one, two, elsewhere]) kernel.close();
+    const mark = (await one.children(null, { limit: 1 })).next!;
+    expect((await two.children(null, { limit: 1, after: mark })).atoms.map(atom => atom.name)).toEqual(["b"]);
+    expect(await codeOf(() => elsewhere.children(null, { limit: 1, after: mark }))).toBe("page.invalid");
+    for (const kernel of [one, two, elsewhere]) await kernel.close();
   });
 
-  test("ST1 two Atoms on one store keep the rules between them", () => {
+  test("ST1 two Atoms on one store keep the rules between them", async () => {
     const file = newFile();
-    const one = Kernel.open(file);
-    const two = Kernel.open(file);
-    const root = one.create({ parent_id: null, doc: { name: "root", type: "atom.folder" } });
+    const one = await Kernel.open(file);
+    const two = await Kernel.open(file);
+    const root = await one.create({ parent_id: null, doc: { name: "root", type: "atom.folder" } });
 
-    one.create({ parent_id: root.id, doc: { name: "a", type: "atom" }, urn: "the-one" });
-    expect(() => two.create({ parent_id: root.id, doc: { name: "a", type: "atom" } })).toThrow("atom.name_taken");
-    expect(() => two.create({ parent_id: root.id, doc: { name: "b", type: "atom" }, urn: "the-one" })).toThrow("atom.urn_taken");
-    two.create({ parent_id: root.id, doc: { name: "b", type: "atom" } });
-    expect(one.children(root.id).atoms.map(atom => atom.name)).toEqual(["a", "b"]);
+    await one.create({ parent_id: root.id, doc: { name: "a", type: "atom" }, urn: "the-one" });
+    await expect(two.create({ parent_id: root.id, doc: { name: "a", type: "atom" } })).rejects.toThrow("atom.name_taken");
+    await expect(two.create({ parent_id: root.id, doc: { name: "b", type: "atom" }, urn: "the-one" })).rejects.toThrow("atom.urn_taken");
+    await two.create({ parent_id: root.id, doc: { name: "b", type: "atom" } });
+    expect((await one.children(root.id)).atoms.map(atom => atom.name)).toEqual(["a", "b"]);
 
-    one.close();
-    two.close();
+    await one.close();
+    await two.close();
   });
 
   test("ST1 a question about a permission is answered from one state of the store, while another Atom writes", async () => {
     const file = newFile();
-    const kernel = Kernel.open(file);
+    const kernel = await Kernel.open(file);
     await loadSnapshot(asModel(kernel), await readSnapshot(seedFile));
-    const at = (urn: string) => kernel.byUrn(urn)!.id;
+    const at = async (urn: string) => (await kernel.byUrn(urn))!.id;
 
-    const root = kernel.create({ parent_id: null, doc: { name: "root", type: "atom.folder" } });
-    const leaf = kernel.create({ parent_id: root.id, doc: { name: "leaf", type: "atom" } });
-    const user = kernel.create({ parent_id: at("users"), doc: { name: "user@example.com", type: "atom.user" } });
-    const roleA = kernel.create({ parent_id: at("roles"), doc: { name: "role-a", type: "atom.role" } });
-    const roleB = kernel.create({ parent_id: at("roles"), doc: { name: "role-b", type: "atom.role" } });
+    const root = await kernel.create({ parent_id: null, doc: { name: "root", type: "atom.folder" } });
+    const leaf = await kernel.create({ parent_id: root.id, doc: { name: "leaf", type: "atom" } });
+    const user = await kernel.create({ parent_id: await at("users"), doc: { name: "user@example.com", type: "atom.user" } });
+    const roleA = await kernel.create({ parent_id: await at("roles"), doc: { name: "role-a", type: "atom.role" } });
+    const roleB = await kernel.create({ parent_id: await at("roles"), doc: { name: "role-b", type: "atom.role" } });
     // The grant names role A; the permission is held by role B. The other Atom moves both
     // at once, again and again: in no state of the store does the user's role hold it.
-    const held = kernel.create({ parent_id: roleB.id, doc: { name: at("permission/atom.list"), type: "atom.role.permission" } });
-    const list = kernel.create({ parent_id: at("rbac"), doc: { name: root.id, type: "atom.rbac" } });
-    const grant = kernel.create({ parent_id: list.id, doc: { name: user.id, type: "atom.rbac.user", role_id: roleA.id } });
-    kernel.close();
+    const held = await kernel.create({ parent_id: roleB.id, doc: { name: await at("permission/atom.list"), type: "atom.role.permission" } });
+    const list = await kernel.create({ parent_id: await at("rbac"), doc: { name: root.id, type: "atom.rbac" } });
+    const grant = await kernel.create({ parent_id: list.id, doc: { name: user.id, type: "atom.rbac.user", role_id: roleA.id } });
+    await kernel.close();
 
     const [writer, reader] = await together<[Timed & { swaps: number }, Timed & { asked: number; yes: number; listed: number }]>(
       file,
@@ -389,19 +396,20 @@ describe("kernel: store", () => {
 
   test("ST1 what is below an atom is read from one state of the store, while another Atom moves that atom", async () => {
     const file = newFile();
-    const kernel = Kernel.open(file);
-    const [here, there] = ["here", "there"].map(name => kernel.create({ parent_id: null, doc: { name, type: "atom.folder" } }));
-    const top = kernel.create({ parent_id: here!.id, doc: { name: "top", type: "atom.folder" } });
+    const kernel = await Kernel.open(file);
+    const here = await kernel.create({ parent_id: null, doc: { name: "here", type: "atom.folder" } });
+    const there = await kernel.create({ parent_id: null, doc: { name: "there", type: "atom.folder" } });
+    const top = await kernel.create({ parent_id: here.id, doc: { name: "top", type: "atom.folder" } });
     const below = 300;
-    for (let i = 0; i < below; i++) kernel.create({ parent_id: top.id, doc: { name: `below-${i}`, type: "atom" } });
-    kernel.close();
+    for (let i = 0; i < below; i++) await kernel.create({ parent_id: top.id, doc: { name: `below-${i}`, type: "atom" } });
+    await kernel.close();
 
     // Reading a subtree is two questions: where the atom lies, and what lies below that
     // place. The other Atom moves the atom all the time. Asked of two states of the store,
     // the second question finds nothing where the atom no longer is.
     const [writer, reader] = await together<[Timed & { moves: number }, Timed & { read: number; torn: number }]>(
       file,
-      ["shuttle", top.id, here!.id, there!.id, "600"],
+      ["shuttle", top.id, here.id, there.id, "600"],
       ["census", top.id, String(below + 1), "600"],
     );
     expect(writer.moves).toBeGreaterThanOrEqual(TURNS);
@@ -409,15 +417,15 @@ describe("kernel: store", () => {
     expect(reader.torn).toBe(0);
   }, 20_000);
 
-  test("ST2 the atoms are in one table with the fields of the record, and what repeats the doc says what the doc says", () => {
+  test("ST2 the atoms are in one table with the fields of the record, and what repeats the doc says what the doc says", async () => {
     const file = newFile();
-    const kernel = Kernel.open(file);
-    const root = kernel.create({ parent_id: null, doc: { name: "root", type: "atom.folder", system: true } });
-    const a = kernel.create({ parent_id: root.id, doc: { name: "a", type: "atom", colour: "red", size: 3 } });
-    const b = kernel.create({ parent_id: root.id, doc: { name: "b", type: "atom.folder" } });
-    kernel.update(a.id, { doc: { name: "renamed", type: "atom.note", colour: "blue" } });
-    kernel.move(a.id, b.id);
-    kernel.close();
+    const kernel = await Kernel.open(file);
+    const root = await kernel.create({ parent_id: null, doc: { name: "root", type: "atom.folder", system: true } });
+    const a = await kernel.create({ parent_id: root.id, doc: { name: "a", type: "atom", colour: "red", size: 3 } });
+    const b = await kernel.create({ parent_id: root.id, doc: { name: "b", type: "atom.folder" } });
+    await kernel.update(a.id, { doc: { name: "renamed", type: "atom.note", colour: "blue" } });
+    await kernel.move(a.id, b.id);
+    await kernel.close();
 
     const db = new Database(file);
     const tables = (db.query("select name from sqlite_master where type = 'table' order by name").all() as { name: string }[]).map(row => row.name);
@@ -461,18 +469,18 @@ describe("kernel: store", () => {
     expect(astray(file)).toBe(0);
   });
 
-  test("ST3 what is derived is made again when it is missing; what an earlier Atom made and this one has no use for is dropped; what it does not know is left", () => {
-    const { file, id } = storeWithAnAtom();
+  test("ST3 what is derived is made again when it is missing; what an earlier Atom made and this one has no use for is dropped; what it does not know is left", async () => {
+    const { file, id } = await storeWithAnAtom();
     const db = new Database(file);
     db.run("drop index atom_ix_sibling");
     db.run("create index atom_ix_urn on atom (urn)"); // what format 1 made
     db.run("create index atom_ix_of_a_newer_atom on atom (type)"); // what a later Atom may make
     db.close(true);
 
-    const kernel = Kernel.open(file);
-    expect(() => kernel.create({ parent_id: null, doc: { name: "kept", type: "atom" } })).toThrow("atom.name_taken");
-    expect(kernel.get(id)?.name).toBe("kept");
-    kernel.close();
+    const kernel = await Kernel.open(file);
+    await expect(kernel.create({ parent_id: null, doc: { name: "kept", type: "atom" } })).rejects.toThrow("atom.name_taken");
+    expect((await kernel.get(id))?.name).toBe("kept");
+    await kernel.close();
     expect(indexesOf(file)).toEqual([
       "atom_ix_kind",
       "atom_ix_name_row",
@@ -486,7 +494,7 @@ describe("kernel: store", () => {
     ]);
   });
 
-  test("ST4 a store that is newer than this Atom is refused by name and left as it is", () => {
+  test("ST4 a store that is newer than this Atom is refused by name and left as it is", async () => {
     // In the journal mode this Atom would not set, closed: the file is the same to the byte afterwards.
     const closed = newFile();
     let db = new Database(closed);
@@ -494,7 +502,7 @@ describe("kernel: store", () => {
     db.run(`PRAGMA user_version = ${FORMAT + 5}`);
     db.close(true);
     const before = readFileSync(closed);
-    expect(codeOf(() => Kernel.open(closed))).toBe("store.too_new");
+    expect(await codeOf(() => Kernel.open(closed))).toBe("store.too_new");
     expect(readFileSync(closed).equals(before)).toBe(true);
     expect(existsSync(`${closed}-wal`)).toBe(false);
 
@@ -509,7 +517,7 @@ describe("kernel: store", () => {
     const main = readFileSync(open);
     const wal = readFileSync(`${open}-wal`);
     expect(wal.length).toBeGreaterThan(0);
-    expect(codeOf(() => Kernel.open(open))).toBe("store.too_new");
+    expect(await codeOf(() => Kernel.open(open))).toBe("store.too_new");
     expect(readFileSync(open).equals(main)).toBe(true);
     expect(readFileSync(`${open}-wal`).equals(wal)).toBe(true);
     expect((db.query("select id from atom").all() as { id: string }[]).map(row => row.id)).toEqual(["written-last"]);
@@ -520,7 +528,7 @@ describe("kernel: store", () => {
     // the byte, and nothing was made beside it.
     const alone = newFile();
     copyFileSync(open, alone);
-    expect(codeOf(() => Kernel.open(alone))).toBe("store.too_new");
+    expect(await codeOf(() => Kernel.open(alone))).toBe("store.too_new");
     expect(readFileSync(alone).equals(readFileSync(open))).toBe(true);
     expect(readdirSync(folder).filter(name => name.startsWith(basename(alone)))).toEqual([basename(alone)]);
   });
@@ -539,7 +547,7 @@ describe("kernel: store", () => {
     const wal = readFileSync(`${file}-wal`);
     expect(wal.length).toBeGreaterThan(0);
     for (let attempt = 0; attempt < 2; attempt++) {
-      expect(codeOf(() => Kernel.open(file))).toBe("store.too_new");
+      expect(await codeOf(() => Kernel.open(file))).toBe("store.too_new");
       expect(readFileSync(file).equals(main)).toBe(true);
       expect(readFileSync(`${file}-wal`).equals(wal)).toBe(true);
     }
@@ -558,49 +566,49 @@ describe("kernel: store", () => {
     const holder = another<{ held: boolean }>(file, "newer-held", String(FORMAT + 5), flag, release);
     await until(() => existsSync(flag), "the newer Atom to hold its store");
     const before = readFileSync(file);
-    expect(codeOf(() => Kernel.open(file, { wait: 0 }))).toBe("store.busy");
+    expect(await codeOf(() => Kernel.open(file, { wait: 0 }))).toBe("store.busy");
     expect(readFileSync(file).equals(before)).toBe(true);
     writeFileSync(release, "go");
     await holder;
-    expect(codeOf(() => Kernel.open(file))).toBe("store.too_new");
+    expect(await codeOf(() => Kernel.open(file))).toBe("store.too_new");
 
     // What is not a store at all is refused by name, and left as it is.
     const other = newFile();
     writeFileSync(other, "this is not a store of Atom, it is some text. ".repeat(20));
     const text = readFileSync(other);
-    expect(codeOf(() => Kernel.open(other))).toBe("store.failed");
+    expect(await codeOf(() => Kernel.open(other))).toBe("store.failed");
     expect(readFileSync(other).equals(text)).toBe(true);
-    expect(codeOf(() => Kernel.open(folder))).toBe("store.failed");
-    expect(codeOf(() => Kernel.open(join(folder, "no-such-folder", "store.sqlite")))).toBe("store.failed");
+    expect(await codeOf(() => Kernel.open(folder))).toBe("store.failed");
+    expect(await codeOf(() => Kernel.open(join(folder, "no-such-folder", "store.sqlite")))).toBe("store.failed");
   }, 20_000);
 
-  test("ST5 a newer Atom brings an older store to its format when it opens it, and keeps what was in it", () => {
-    const { file, id } = storeWithAnAtom();
-    const kernel = Kernel.open(file, { plan: next });
-    expect(kernel.get(id)?.name).toBe("kept");
-    kernel.close();
+  test("ST5 a newer Atom brings an older store to its format when it opens it, and keeps what was in it", async () => {
+    const { file, id } = await storeWithAnAtom();
+    const kernel = await Kernel.open(file, { plan: next });
+    expect((await kernel.get(id))?.name).toBe("kept");
+    await kernel.close();
     expect(formatOf(file)).toBe(next.format);
     expect(columnsOf(file)).toContain("note");
   });
 
-  test("ST5 an upgrade that fails half way leaves the store as it was, and can be tried again", () => {
-    const { file, id } = storeWithAnAtom();
+  test("ST5 an upgrade that fails half way leaves the store as it was, and can be tried again", async () => {
+    const { file, id } = await storeWithAnAtom();
     for (let attempt = 0; attempt < 2; attempt++) {
-      expect(codeOf(() => Kernel.open(file, { plan: broken }))).toBe("store.failed");
+      expect(await codeOf(() => Kernel.open(file, { plan: broken }))).toBe("store.failed");
       expect(formatOf(file)).toBe(PLAN.format);
       // the step that held is undone with the one that did not
       expect(columnsOf(file)).not.toContain("note");
     }
 
-    const kernel = Kernel.open(file, { plan: next });
-    expect(kernel.get(id)?.name).toBe("kept");
-    kernel.close();
+    const kernel = await Kernel.open(file, { plan: next });
+    expect((await kernel.get(id))?.name).toBe("kept");
+    await kernel.close();
     expect(formatOf(file)).toBe(next.format);
   });
 
   test("ST5 several Atoms that open an older store at the same moment upgrade it once", async () => {
     for (let round = 0; round < 3; round++) {
-      const { file, id } = storeWithAnAtom();
+      const { file, id } = await storeWithAnAtom();
       type Opened = Timed & { opened: boolean; copy: string | null };
       const opened = await together<Opened[]>(file, ["upgrade"], ["upgrade"], ["upgrade"], ["upgrade"]);
       expect(opened.every(one => one.opened)).toBe(true);
@@ -619,9 +627,9 @@ describe("kernel: store", () => {
 
   test("ST5 a newer Atom upgrades a store that an older one is writing to, one operation after the other", async () => {
     const file = newFile();
-    const kernel = Kernel.open(file);
-    const root = kernel.create({ parent_id: null, doc: { name: "root", type: "atom.folder" } });
-    kernel.close();
+    const kernel = await Kernel.open(file);
+    const root = await kernel.create({ parent_id: null, doc: { name: "root", type: "atom.folder" } });
+    await kernel.close();
 
     // The writer goes on until it is told that the store is newer than it; it says when it has begun.
     const writing = `${file}.writing`;
@@ -647,25 +655,25 @@ describe("kernel: store", () => {
     expect(inStore.low).toBe(101);
   }, 30_000);
 
-  test("ST5 an upgrade that cannot write its copy fails by name and leaves the store as it was", () => {
-    const { file, id } = storeWithAnAtom();
+  test("ST5 an upgrade that cannot write its copy fails by name and leaves the store as it was", async () => {
+    const { file, id } = await storeWithAnAtom();
     // where the copy would go, there is a folder with something in it
     const copy = `${file}.format-${PLAN.format}.copy`;
     mkdirSync(copy);
     writeFileSync(join(copy, "in-the-way"), "");
 
-    expect(codeOf(() => Kernel.open(file, { plan: next }))).toBe("store.failed");
+    expect(await codeOf(() => Kernel.open(file, { plan: next }))).toBe("store.failed");
     expect(formatOf(file)).toBe(PLAN.format);
     expect(columnsOf(file)).not.toContain("note");
     expect(readdirSync(folder).filter(name => name.startsWith(basename(file)) && name.includes(".part"))).toEqual([]);
-    const kernel = Kernel.open(file);
-    expect(kernel.get(id)?.name).toBe("kept");
-    kernel.close();
+    const kernel = await Kernel.open(file);
+    expect((await kernel.get(id))?.name).toBe("kept");
+    await kernel.close();
   });
 
   test("ST12 an Atom that reads without pause while another upgrades the store never reads what is of the newer format", async () => {
     for (let round = 0; round < 4; round++) {
-      const { file, id } = storeWithAnAtom();
+      const { file, id } = await storeWithAnAtom();
       const reading = `${file}.reading`;
       const reader = another<{ read: number; ahead: number; stopped: string | null }>(file, "watch", id, reading);
       await until(() => existsSync(reading), "the older Atom to read");
@@ -687,20 +695,20 @@ describe("kernel: store", () => {
     }
   }, 30_000);
 
-  test("ST6 before an upgrade there is a copy of the store as it was, and a newer copy replaces an older one", () => {
-    const { file, id } = storeWithAnAtom();
+  test("ST6 before an upgrade there is a copy of the store as it was, and a newer copy replaces an older one", async () => {
+    const { file, id } = await storeWithAnAtom();
     const copy = `${file}.format-${PLAN.format}.copy`;
 
     // a first attempt fails; its copy is of the store with one atom
-    expect(codeOf(() => Kernel.open(file, { plan: broken }))).toBe("store.failed");
-    const early = Kernel.open(copy);
-    expect(early.children(null).atoms.map(atom => atom.name)).toEqual(["kept"]);
-    early.close();
+    expect(await codeOf(() => Kernel.open(file, { plan: broken }))).toBe("store.failed");
+    const early = await Kernel.open(copy);
+    expect((await early.children(null)).atoms.map(atom => atom.name)).toEqual(["kept"]);
+    await early.close();
 
     // the store goes on being used, by the Atom of its format
-    const still = Kernel.open(file);
-    still.create({ parent_id: null, doc: { name: "written-between", type: "atom" } });
-    still.close();
+    const still = await Kernel.open(file);
+    await still.create({ parent_id: null, doc: { name: "written-between", type: "atom" } });
+    await still.close();
     // and an Atom that died while it wrote a copy has left a part of one behind
     const left = `${copy}.0192-left-by-one-that-died.part`;
     mkdirSync(left);
@@ -716,40 +724,40 @@ describe("kernel: store", () => {
     writeFileSync(join(others, "copy"), "a copy of another store, being written");
 
     // the upgrade that holds copies the store as it is now
-    const kernel = Kernel.open(file, { plan: next });
+    const kernel = await Kernel.open(file, { plan: next });
     expect(kernel.copy).toBe(copy);
-    kernel.close();
+    await kernel.close();
     expect(formatOf(copy)).toBe(PLAN.format);
-    const late = Kernel.open(copy);
-    expect(late.children(null).atoms.map(atom => atom.name)).toEqual(["kept", "written-between"]);
-    expect(late.get(id)?.name).toBe("kept");
-    late.close();
+    const late = await Kernel.open(copy);
+    expect((await late.children(null)).atoms.map(atom => atom.name)).toEqual(["kept", "written-between"]);
+    expect((await late.get(id))?.name).toBe("kept");
+    await late.close();
     // nothing of an attempt of this store is left beside it, and what is another store's is as it was
     expect(readdirSync(folder).filter(name => name.startsWith(basename(file)) && name.includes(".part"))).toEqual([basename(others)]);
     expect(readFileSync(join(others, "copy"), "utf8")).toBe("a copy of another store, being written");
     rmSync(others, { recursive: true });
   });
 
-  test("ST7 a store of format 1, written by the Atom of that time, opens and is what it was", () => {
+  test("ST7 a store of format 1, written by the Atom of that time, opens and is what it was", async () => {
     const file = newFile();
     copyFileSync(Bun.fileURLToPath(new URL("./fixtures/format-1.sqlite", import.meta.url)), file);
     expect(formatOf(file)).toBe(1);
 
-    const kernel = Kernel.open(file);
+    const kernel = await Kernel.open(file);
     expect(kernel.pragma("user_version")).toBe(FORMAT);
     expect(kernel.copy).toBe(`${file}.format-1.copy`);
     expect(formatOf(kernel.copy!)).toBe(1);
 
     // what was in it
-    const notes = kernel.child(null, "notes")!;
-    expect(kernel.children(notes.id).atoms.map(atom => atom.name)).toEqual(["first", "inner", "second"]);
-    const first = kernel.child(notes.id, "first")!;
+    const notes = (await kernel.child(null, "notes"))!;
+    expect((await kernel.children(notes.id)).atoms.map(atom => atom.name)).toEqual(["first", "inner", "second"]);
+    const first = (await kernel.child(notes.id, "first"))!;
     expect(first.doc).toEqual({ name: "first", type: "atom", text: "changed once" });
-    expect(kernel.child(kernel.child(notes.id, "inner")!.id, "leaf")!.config).toEqual({ k: 1 });
+    expect((await kernel.child((await kernel.child(notes.id, "inner"))!.id, "leaf"))!.config).toEqual({ k: 1 });
     let atoms = 0;
-    for (const top of kernel.children(null).atoms) {
+    for (const top of (await kernel.children(null)).atoms) {
       for (let after: string | undefined; ; ) {
-        const page = kernel.subtree(top.id, { after, limit: 1000 });
+        const page = await kernel.subtree(top.id, { after, limit: 1000 });
         atoms += page.atoms.length;
         // R12: what was there has been written once, as far as anyone can say
         expect(page.atoms.every(atom => atom.revision === 1)).toBe(true);
@@ -760,15 +768,15 @@ describe("kernel: store", () => {
     expect(atoms).toBe(121);
 
     // R11: format 1 let two atoms carry one urn; the one that was found by it keeps it
-    expect(kernel.byUrn("note/first")?.id).toBe(first.id);
-    expect(kernel.child(notes.id, "second")!.urn).toBeNull();
+    expect((await kernel.byUrn("note/first"))?.id).toBe(first.id);
+    expect((await kernel.child(notes.id, "second"))!.urn).toBeNull();
 
     // the seed in it still says who may do what, and the store can be written to
-    const root = kernel.byUrn("user/root")!;
-    expect(kernel.can(root.id, "atom.get", kernel.byUrn("types")!.id)).toBe(true);
-    expect(kernel.can(kernel.byUrn("user/guest")!.id, "atom.get", kernel.byUrn("types")!.id)).toBe(false);
-    expect(kernel.update(first.id, { doc: { ...first.doc, text: "changed twice" }, expecting: 1 }).revision).toBe(2);
-    kernel.close();
+    const root = (await kernel.byUrn("user/root"))!;
+    expect(await kernel.can(root.id, "atom.get", (await kernel.byUrn("types"))!.id)).toBe(true);
+    expect(await kernel.can((await kernel.byUrn("user/guest"))!.id, "atom.get", (await kernel.byUrn("types"))!.id)).toBe(false);
+    expect((await kernel.update(first.id, { doc: { ...first.doc, text: "changed twice" }, expecting: 1 })).revision).toBe(2);
+    await kernel.close();
     // what format 1 made and this Atom has no use for is gone
     expect(indexesOf(file)).toEqual([
       "atom_ix_kind",
@@ -782,7 +790,7 @@ describe("kernel: store", () => {
     ]);
   });
 
-  test("SR10 ST7 a store of format 7 is brought to format 8 with its copy, building accent/near/word indexes and passing over ref search; an Atom of format 7 stops", () => {
+  test("SR10 ST7 a store of format 7 is brought to format 8 with its copy, building accent/near/word indexes and passing over ref search; an Atom of format 7 stops", async () => {
     const file = newFile();
     copyFileSync(Bun.fileURLToPath(new URL("./fixtures/format-7.sqlite", import.meta.url)), file);
     expect(formatOf(file)).toBe(7);
@@ -792,7 +800,7 @@ describe("kernel: store", () => {
     const openOlder = new Database(file);
     expect((openOlder.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(7);
 
-    const upgraded = Kernel.open(file, { unindexed: ["sessions", "vault"] });
+    const upgraded = await Kernel.open(file, { unindexed: ["sessions", "vault"] });
     expect(upgraded.pragma("user_version")).toBe(FORMAT);
     expect(upgraded.copy).toBe(`${file}.format-7.copy`);
     expect(formatOf(upgraded.copy!)).toBe(7);
@@ -800,30 +808,30 @@ describe("kernel: store", () => {
     // ST12: the already-open format-7 connection now sees user_version 8 (beyond format 7) and any format-7 Atom stops with store.too_new
     expect((openOlder.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(FORMAT);
     openOlder.close(true);
-    expect(codeOf(() => Kernel.open(file, { plan: olderPlan }))).toBe("store.too_new");
+    expect(await codeOf(() => Kernel.open(file, { plan: olderPlan }))).toBe("store.too_new");
 
-    const admin = upgraded.byUrn("user/root")!;
-    const notes = upgraded.child(null, "notes")!;
-    const lists = upgraded.byUrn("rbac")!;
-    const list = upgraded.child(lists.id, notes.id) ?? upgraded.create({ parent_id: lists.id, doc: { name: notes.id, type: "atom.rbac" } });
-    const role = upgraded.byUrn("role/owner")!;
-    upgraded.create({ parent_id: list.id, doc: { name: admin.id, type: "atom.rbac.user", role_id: role.id } });
+    const admin = (await upgraded.byUrn("user/root"))!;
+    const notes = (await upgraded.child(null, "notes"))!;
+    const lists = (await upgraded.byUrn("rbac"))!;
+    const list = (await upgraded.child(lists.id, notes.id)) ?? (await upgraded.create({ parent_id: lists.id, doc: { name: notes.id, type: "atom.rbac" } }));
+    const role = (await upgraded.byUrn("role/owner"))!;
+    await upgraded.create({ parent_id: list.id, doc: { name: admin.id, type: "atom.rbac.user", role_id: role.id } });
 
     // SR1: accented names in format-7 fixture are found without accents
-    expect(upgraded.findAs(admin.id, "atom.get", "agac").atoms.map(a => a.name)).toEqual(["Ağaç çizimleri"]);
-    expect(upgraded.findAs(admin.id, "atom.get", "cafe").atoms.map(a => [a.name, a.found])).toEqual([
+    expect((await upgraded.findAs(admin.id, "atom.get", "agac")).atoms.map(a => a.name)).toEqual(["Ağaç çizimleri"]);
+    expect((await upgraded.findAs(admin.id, "atom.get", "cafe")).atoms.map(a => [a.name, a.found])).toEqual([
       ["Café Résumé", "name"],
       ["Field Notes", "text"],
     ]);
     // SR2: deletion keys built on upgrade
-    expect(upgraded.findAs(admin.id, "atom.get", "cafee").atoms.map(a => [a.name, a.found])).toEqual([["Café Résumé", "near"]]);
+    expect((await upgraded.findAs(admin.id, "atom.get", "cafee")).atoms.map(a => [a.name, a.found])).toEqual([["Café Résumé", "near"]]);
     // SR5: text indexed from `body` (`search: true`), while `author` (`ref: true, search: true`) was passed over
-    expect(upgraded.findAs(admin.id, "atom.get", "harbor").atoms.map(a => [a.name, a.found])).toEqual([["Field Notes", "text"]]);
-    const first = upgraded.byUrn("note/first")!;
-    expect(upgraded.findAs(admin.id, "atom.get", first.id).atoms).toEqual([]);
+    expect((await upgraded.findAs(admin.id, "atom.get", "harbor")).atoms.map(a => [a.name, a.found])).toEqual([["Field Notes", "text"]]);
+    const first = (await upgraded.byUrn("note/first"))!;
+    expect((await upgraded.findAs(admin.id, "atom.get", first.id)).atoms).toEqual([]);
     // Secret folder excluded
-    expect(upgraded.findAs(admin.id, "atom.get", "0123456789").atoms).toEqual([]);
-    upgraded.close();
+    expect((await upgraded.findAs(admin.id, "atom.get", "0123456789")).atoms).toEqual([]);
+    await upgraded.close();
   });
 
   test("ST7 the steps of a format that is on main are what they were", () => {
@@ -851,9 +859,9 @@ describe("kernel: store", () => {
 
   test("ST9 two Atoms that make the same atoms at the same moment: each is made once", async () => {
     const file = newFile();
-    const kernel = Kernel.open(file);
-    const root = kernel.create({ parent_id: null, doc: { name: "root", type: "atom.folder" } });
-    kernel.close();
+    const kernel = await Kernel.open(file);
+    const root = await kernel.create({ parent_id: null, doc: { name: "root", type: "atom.folder" } });
+    await kernel.close();
 
     // One begins at the first name and the other at the last, at one moment.
     const total = 4000;
@@ -869,16 +877,19 @@ describe("kernel: store", () => {
 
   test("ST9 two Atoms that move one subtree while a third makes atoms in it: the tree stays whole", async () => {
     const file = newFile();
-    const kernel = Kernel.open(file);
-    const root = kernel.create({ parent_id: null, doc: { name: "root", type: "atom.folder" } });
-    const [a, b, c, d] = ["a", "b", "c", "d"].map(name => kernel.create({ parent_id: root.id, doc: { name, type: "atom.folder" } }));
-    const box = kernel.create({ parent_id: a!.id, doc: { name: "box", type: "atom.folder" } });
-    kernel.close();
+    const kernel = await Kernel.open(file);
+    const root = await kernel.create({ parent_id: null, doc: { name: "root", type: "atom.folder" } });
+    const a = await kernel.create({ parent_id: root.id, doc: { name: "a", type: "atom.folder" } });
+    const b = await kernel.create({ parent_id: root.id, doc: { name: "b", type: "atom.folder" } });
+    const c = await kernel.create({ parent_id: root.id, doc: { name: "c", type: "atom.folder" } });
+    const d = await kernel.create({ parent_id: root.id, doc: { name: "d", type: "atom.folder" } });
+    const box = await kernel.create({ parent_id: a.id, doc: { name: "box", type: "atom.folder" } });
+    await kernel.close();
 
     const [first, second, maker] = await together<[Timed & { moves: number }, Timed & { moves: number }, Timed & { made: number }]>(
       file,
-      ["shuttle", box.id, a!.id, b!.id, "600"],
-      ["shuttle", box.id, c!.id, d!.id, "600"],
+      ["shuttle", box.id, a.id, b.id, "600"],
+      ["shuttle", box.id, c.id, d.id, "600"],
       ["fill", box.id, "600"],
     );
     expect(Math.min(first.moves, second.moves, maker.made)).toBeGreaterThanOrEqual(TURNS);
@@ -890,47 +901,47 @@ describe("kernel: store", () => {
     expect(below.n).toBe(maker.made);
   }, 20_000);
 
-  test("ST10 what an operation has answered is on the disk, unless the store is opened to be faster", () => {
-    const settings = (durability?: "full" | "normal") => {
-      const kernel = Kernel.open(newFile(), { durability });
+  test("ST10 what an operation has answered is on the disk, unless the store is opened to be faster", async () => {
+    const settings = async (durability?: "full" | "normal") => {
+      const kernel = await Kernel.open(newFile(), { durability });
       const values = [kernel.pragma("synchronous"), kernel.pragma("fullfsync")];
-      kernel.close();
+      await kernel.close();
       return values;
     };
-    expect(settings()).toEqual([2, 1]); // FULL, and the system asked not to keep writes back
-    expect(settings("full")).toEqual([2, 1]);
-    expect(settings("normal")).toEqual([1, 0]); // NORMAL
+    expect(await settings()).toEqual([2, 1]); // FULL, and the system asked not to keep writes back
+    expect(await settings("full")).toEqual([2, 1]);
+    expect(await settings("normal")).toEqual([1, 0]); // NORMAL
   });
 
   test("ST11 an Atom that writes waits for another that is writing, and fails with store.busy when the wait is not enough; one that reads does not wait", async () => {
     const file = newFile();
-    const setup = Kernel.open(file);
+    const setup = await Kernel.open(file);
     await loadSnapshot(asModel(setup), await readSnapshot(seedFile));
-    const root = setup.create({ parent_id: null, doc: { name: "root", type: "atom.folder" } });
-    const user = setup.byUrn("user/root")!;
-    setup.close();
+    const root = await setup.create({ parent_id: null, doc: { name: "root", type: "atom.folder" } });
+    const user = (await setup.byUrn("user/root"))!;
+    await setup.close();
 
     // Another Atom holds the store in a transaction until it is told to let go.
     const [held, release, waiting] = [`${file}.held`, `${file}.release`, `${file}.waiting`];
     const holder = another<{ held: boolean }>(file, "hold", held, release);
     await until(() => existsSync(held), "the other Atom to hold the store");
 
-    const impatient = Kernel.open(file, { wait: 0 });
-    expect(codeOf(() => impatient.create({ parent_id: null, doc: { name: "impatient", type: "atom" } }))).toBe("store.busy");
-    impatient.close();
+    const impatient = await Kernel.open(file, { wait: 0 });
+    expect(await codeOf(() => impatient.create({ parent_id: null, doc: { name: "impatient", type: "atom" } }))).toBe("store.busy");
+    await impatient.close();
 
     // One that would wait five seconds to write reads at once, every way there is: these
     // answers come while the store is still held, for nobody has let it go.
-    const reader = Kernel.open(file);
+    const reader = await Kernel.open(file);
     expect(reader.pragma("busy_timeout")).toBe(5000);
-    expect(reader.get(root.id)?.name).toBe("root");
-    expect(reader.child(null, "root")?.id).toBe(root.id);
-    expect(reader.byUrn("user/root")?.id).toBe(user.id);
-    expect(reader.children(root.id).atoms).toEqual([]);
-    expect(reader.subtree(root.id).atoms).toHaveLength(1);
-    expect(reader.can(user.id, "atom.get", root.id)).toBe(false);
-    expect(reader.childrenAs(user.id, "atom.list", root.id).atoms).toEqual([]);
-    reader.close();
+    expect((await reader.get(root.id))?.name).toBe("root");
+    expect((await reader.child(null, "root"))?.id).toBe(root.id);
+    expect((await reader.byUrn("user/root"))?.id).toBe(user.id);
+    expect((await reader.children(root.id)).atoms).toEqual([]);
+    expect((await reader.subtree(root.id)).atoms).toHaveLength(1);
+    expect(await reader.can(user.id, "atom.get", root.id)).toBe(false);
+    expect((await reader.childrenAs(user.id, "atom.list", root.id)).atoms).toEqual([]);
+    await reader.close();
 
     // One that writes waits: it began before the store was let go, and ended after.
     const patient = another<Timed>(file, "make", "patient", waiting);
@@ -943,32 +954,32 @@ describe("kernel: store", () => {
     expect(wrote.began).toBeLessThan(released);
     expect(wrote.ended).toBeGreaterThanOrEqual(released);
 
-    const after = Kernel.open(file);
-    expect(after.child(null, "patient")).not.toBeNull();
-    expect(after.child(null, "impatient")).toBeNull();
-    after.close();
+    const after = await Kernel.open(file);
+    expect(await after.child(null, "patient")).not.toBeNull();
+    expect(await after.child(null, "impatient")).toBeNull();
+    await after.close();
   }, 30_000);
 
-  test("ST11 a wait is milliseconds, and Infinity is as long as it takes", () => {
-    const waitOf = (wait: number) => {
-      const kernel = Kernel.open(newFile(), { wait });
+  test("ST11 a wait is milliseconds, and Infinity is as long as it takes", async () => {
+    const waitOf = async (wait: number) => {
+      const kernel = await Kernel.open(newFile(), { wait });
       const value = kernel.pragma("busy_timeout");
-      kernel.close();
+      await kernel.close();
       return value;
     };
-    expect(waitOf(250)).toBe(250);
-    expect(waitOf(Infinity)).toBe(2 ** 31 - 1);
-    expect(codeOf(() => Kernel.open(newFile(), { wait: NaN }))).toBe("input.invalid");
-    expect(codeOf(() => Kernel.open(newFile(), { wait: -1 }))).toBe("input.invalid");
+    expect(await waitOf(250)).toBe(250);
+    expect(await waitOf(Infinity)).toBe(2 ** 31 - 1);
+    expect(await codeOf(() => Kernel.open(newFile(), { wait: NaN }))).toBe("input.invalid");
+    expect(await codeOf(() => Kernel.open(newFile(), { wait: -1 }))).toBe("input.invalid");
   });
 
   test("ST12 an Atom that is open stops, whatever it is asked, when another has brought the store to a newer format", async () => {
     const file = newFile();
-    const open = Kernel.open(file);
+    const open = await Kernel.open(file);
     await loadSnapshot(asModel(open), await readSnapshot(seedFile));
-    const atom = open.create({ parent_id: null, doc: { name: "kept", type: "atom" }, urn: "kept" });
-    const user = open.byUrn("user/root")!.id;
-    Kernel.open(file, { plan: next }).close();
+    const atom = await open.create({ parent_id: null, doc: { name: "kept", type: "atom" }, urn: "kept" });
+    const user = (await open.byUrn("user/root"))!.id;
+    await (await Kernel.open(file, { plan: next })).close();
 
     for (const work of [
       () => open.get(atom.id),
@@ -986,20 +997,20 @@ describe("kernel: store", () => {
       () => open.tryTransaction(() => 1),
       () => open.reading(() => 1),
     ]) {
-      expect(codeOf(work)).toBe("store.too_new");
+      expect(await codeOf(work)).toBe("store.too_new");
     }
-    open.close();
-    expect(codeOf(() => Kernel.open(file))).toBe("store.too_new");
+    await open.close();
+    expect(await codeOf(() => Kernel.open(file))).toBe("store.too_new");
   });
 
-  test("ST13 an Atom that was closed answers store.closed to everything, and cannot be closed in the middle of a transaction", () => {
-    const { file, id } = storeWithAnAtom();
-    const kernel = Kernel.open(file);
-    expect(codeOf(() => kernel.transaction(() => kernel.close()))).toBe("input.invalid");
-    expect(kernel.get(id)?.name).toBe("kept");
+  test("ST13 an Atom that was closed answers store.closed to everything, and cannot be closed in the middle of a transaction", async () => {
+    const { file, id } = await storeWithAnAtom();
+    const kernel = await Kernel.open(file);
+    expect(await codeOf(() => kernel.transaction(async () => kernel.close()))).toBe("input.invalid");
+    expect((await kernel.get(id))?.name).toBe("kept");
 
-    kernel.close();
-    kernel.close();
+    await kernel.close();
+    await kernel.close();
     const user = "someone";
     for (const work of [
       () => kernel.get(id),
@@ -1018,7 +1029,7 @@ describe("kernel: store", () => {
       () => kernel.reading(() => 1),
       () => kernel.pragma("synchronous"),
     ]) {
-      expect(codeOf(work)).toBe("store.closed");
+      expect(await codeOf(work)).toBe("store.closed");
     }
     // and it has let go of the file: nothing of the write-ahead log is needed to read the store
     expect(formatOf(file)).toBe(FORMAT);
@@ -1030,7 +1041,7 @@ describe("kernel: store", () => {
       // The owner of this store lets others read it. The folder the copy is written in is
       // there only while it is written: another process looks for it, and an upgrade
       // that fails after its copy is tried until that process has seen one.
-      const { file } = storeWithAnAtom();
+      const { file } = await storeWithAnAtom();
       chmodSync(file, 0o644);
       const [watching, seen, stop] = [`${file}.watching`, `${file}.seen`, `${file}.stop`];
       const watcher = another<{ looks: number }>(file, "watch-copy", watching, seen, stop);
@@ -1038,7 +1049,7 @@ describe("kernel: store", () => {
       // Forty copies at least, so that the one who watches sees many of them, at more
       // than one moment of their making; and more, until it has seen one at all.
       for (let attempt = 0; attempt < 500 && (attempt < 40 || !existsSync(seen)); attempt++) {
-        expect(codeOf(() => Kernel.open(file, { plan: broken }))).toBe("store.failed");
+        expect(await codeOf(() => Kernel.open(file, { plan: broken }))).toBe("store.failed");
         await Bun.sleep(1);
       }
       writeFileSync(stop, "stop");
@@ -1053,45 +1064,45 @@ describe("kernel: store", () => {
 
   test.skipIf(process.platform === "win32")(
     "ST14 a store that Atom makes, what lies beside it and every copy of it are for their owner alone; a store that was there keeps its mode, and its copy takes it",
-    () => {
+    async () => {
       const file = newFile();
-      const kernel = Kernel.open(file);
-      kernel.create({ parent_id: null, doc: { name: "kept", type: "atom" } });
+      const kernel = await Kernel.open(file);
+      await kernel.create({ parent_id: null, doc: { name: "kept", type: "atom" } });
       expect([file, `${file}-wal`, `${file}-shm`].map(modeOf)).toEqual(["600", "600", "600"]);
-      kernel.close();
-      const upgraded = Kernel.open(file, { plan: next });
+      await kernel.close();
+      const upgraded = await Kernel.open(file, { plan: next });
       expect(modeOf(upgraded.copy!)).toBe("600");
-      upgraded.close();
+      await upgraded.close();
       expect(modeOf(file)).toBe("600");
 
       // The owner of a store has let a group read it: Atom leaves that as it is, and the copy is like the store.
-      const shared = storeWithAnAtom().file;
+      const shared = (await storeWithAnAtom()).file;
       chmodSync(shared, 0o640);
-      const again = Kernel.open(shared, { plan: next });
+      const again = await Kernel.open(shared, { plan: next });
       expect([shared, again.copy!].map(modeOf)).toEqual(["640", "640"]);
-      again.close();
+      await again.close();
 
       // A file that is there and empty is a store that is about to be made: it keeps the mode it was given.
       const empty = newFile();
       writeFileSync(empty, "", { mode: 0o644 });
       chmodSync(empty, 0o644);
-      Kernel.open(empty).close();
+      await (await Kernel.open(empty)).close();
       expect(modeOf(empty)).toBe("644");
       expect(formatOf(empty)).toBe(FORMAT);
     },
   );
 
-  test("ST15 a copy does not hold the key of the store's marks, whether the upgrade it was made for held or not", () => {
+  test("ST15 a copy does not hold the key of the store's marks, whether the upgrade it was made for held or not", async () => {
     const file = newFile();
-    const before = Kernel.open(file);
-    for (const name of ["a", "b", "c"]) before.create({ parent_id: null, doc: { name, type: "atom" } });
-    const mark = before.children(null, { limit: 1 }).next!;
-    before.close();
+    const before = await Kernel.open(file);
+    for (const name of ["a", "b", "c"]) await before.create({ parent_id: null, doc: { name, type: "atom" } });
+    const mark = (await before.children(null, { limit: 1 })).next!;
+    await before.close();
     const [key] = keysIn(file);
     // what a server keeps beside it, the fingerprint of the key of the installation, is not a secret, and stays in a copy
-    const marked = Kernel.open(file);
-    marked.setKeyFingerprint("the-fingerprint");
-    marked.close();
+    const marked = await Kernel.open(file);
+    await marked.setKeyFingerprint("the-fingerprint");
+    await marked.close();
     const copy = `${file}.format-${PLAN.format}.copy`;
     // the key is text in the file of the store: a search of a file for it finds it when it is there
     expect(readFileSync(file).includes(Buffer.from(key!))).toBe(true);
@@ -1106,29 +1117,29 @@ describe("kernel: store", () => {
     };
 
     // an upgrade that fails leaves its copy behind; the store keeps its key
-    expect(codeOf(() => Kernel.open(file, { plan: broken }))).toBe("store.failed");
+    expect(await codeOf(() => Kernel.open(file, { plan: broken }))).toBe("store.failed");
     withoutIt();
     expect(keysIn(file)).toEqual([key!]);
 
     // one that holds: the copy is without the key, and it is the store as it was in everything else
-    const after = Kernel.open(file, { plan: next });
-    expect(after.children(null, { limit: 1, after: mark }).atoms.map(atom => atom.name)).toEqual(["b"]);
-    after.close();
+    const after = await Kernel.open(file, { plan: next });
+    expect((await after.children(null, { limit: 1, after: mark })).atoms.map(atom => atom.name)).toEqual(["b"]);
+    await after.close();
     withoutIt();
 
     // A copy that is put back as the store gets a key of its own: it gives marks, and a
     // mark of the store it was copied from is nothing to it.
-    const back = Kernel.open(copy);
-    expect(back.children(null).atoms.map(atom => atom.name)).toEqual(["a", "b", "c"]);
-    expect(codeOf(() => back.children(null, { limit: 1, after: mark }))).toBe("page.invalid");
-    const own = back.children(null, { limit: 1 }).next!;
-    expect(back.children(null, { limit: 1, after: own }).atoms.map(atom => atom.name)).toEqual(["b"]);
-    back.close();
+    const back = await Kernel.open(copy);
+    expect((await back.children(null)).atoms.map(atom => atom.name)).toEqual(["a", "b", "c"]);
+    expect(await codeOf(() => back.children(null, { limit: 1, after: mark }))).toBe("page.invalid");
+    const own = (await back.children(null, { limit: 1 })).next!;
+    expect((await back.children(null, { limit: 1, after: own })).atoms.map(atom => atom.name)).toEqual(["b"]);
+    await back.close();
     expect(keysIn(copy)).toHaveLength(1);
     expect(keysIn(copy)).not.toEqual([key!]);
   });
 
-  test("ST16 a store that holds what this Atom's format does not allow is not upgraded: it is refused by name, and is as it was", () => {
+  test("ST16 a store that holds what this Atom's format does not allow is not upgraded: it is refused by name, and is as it was", async () => {
     const long = "n".repeat(256);
     const big = 1024 * 1024 + 1;
     // Each puts one thing into a store of format 1 that this Atom does not allow, one step over its limit.
@@ -1221,7 +1232,7 @@ describe("kernel: store", () => {
 
       let failure: unknown;
       try {
-        Kernel.open(file);
+        await Kernel.open(file);
       } catch (error) {
         failure = error;
       }
@@ -1239,9 +1250,9 @@ describe("kernel: store", () => {
       const again = new Database(file);
       again.run("delete from atom where id like 'zz-%'");
       again.close(true);
-      const kernel = Kernel.open(file);
+      const kernel = await Kernel.open(file);
       expect(kernel.pragma("user_version")).toBe(FORMAT);
-      kernel.close();
+      await kernel.close();
     }
 
     // Exactly at each limit, all of it in one store, the store is upgraded.
@@ -1260,74 +1271,74 @@ describe("kernel: store", () => {
     written(db, { id: "zz-grant", parent_id: "zz-list", name: "someone", type: "atom.rbac.user", doc: docOf({ name: "someone", type: "atom.rbac.user", role_id: "r" }, 1024) });
     db.close(true);
 
-    const kernel = Kernel.open(file);
-    expect(kernel.byUrn(most)?.id).toBe("zz-names");
-    expect(Buffer.byteLength(JSON.stringify(kernel.get("zz-large")!.doc))).toBe(big - 1);
-    expect(Buffer.byteLength(JSON.stringify(kernel.get("zz-large")!.config))).toBe(big - 1);
-    expect(kernel.get(deepest)?.path).toHaveLength(64);
-    expect(kernel.get("zz-nested")?.name).toBe("odd");
-    expect(kernel.children("zz-list", { limit: 1000 }).atoms).toHaveLength(1000);
-    expect(kernel.child("zz-list", "someone")?.id).toBe("zz-grant");
-    kernel.close();
+    const kernel = await Kernel.open(file);
+    expect((await kernel.byUrn(most))?.id).toBe("zz-names");
+    expect(Buffer.byteLength(JSON.stringify((await kernel.get("zz-large"))!.doc))).toBe(big - 1);
+    expect(Buffer.byteLength(JSON.stringify((await kernel.get("zz-large"))!.config))).toBe(big - 1);
+    expect((await kernel.get(deepest))?.path).toHaveLength(64);
+    expect((await kernel.get("zz-nested"))?.name).toBe("odd");
+    expect((await kernel.children("zz-list", { limit: 1000 })).atoms).toHaveLength(1000);
+    expect((await kernel.child("zz-list", "someone"))?.id).toBe("zz-grant");
+    await kernel.close();
   });
 
-  test("ST17 what is given to open a store is a path, and its options an object", () => {
-    for (const file of ["", "with\u0000nul.sqlite", 7, null, {}]) expect(codeOf(() => Kernel.open(file as never))).toBe("input.invalid");
+  test("ST17 what is given to open a store is a path, and its options an object", async () => {
+    for (const file of ["", "with\u0000nul.sqlite", 7, null, {}]) expect(await codeOf(() => Kernel.open(file as never))).toBe("input.invalid");
     for (const options of [null, 5, "full", [], { durability: "fast" }, { durability: 1 }]) {
-      expect(codeOf(() => Kernel.open(":memory:", options as never))).toBe("input.invalid");
+      expect(await codeOf(() => Kernel.open(":memory:", options as never))).toBe("input.invalid");
     }
-    Kernel.open(":memory:", {}).close();
-    Kernel.open(":memory:", { durability: "normal" }).close();
-    Kernel.open().close();
-    Kernel.open(undefined).close();
-    Kernel.open(":memory:", undefined).close();
+    await (await Kernel.open(":memory:", {})).close();
+    await (await Kernel.open(":memory:", { durability: "normal" })).close();
+    await (await Kernel.open()).close();
+    await (await Kernel.open(undefined)).close();
+    await (await Kernel.open(":memory:", undefined)).close();
     // a path that the system cannot take is a failure of the store, by name
-    expect(codeOf(() => Kernel.open(join(folder, "n".repeat(5000))))).toBe("store.failed");
-    expect(codeOf(() => Kernel.open(join(folder, "n".repeat(300))))).toBe("store.failed");
+    expect(await codeOf(() => Kernel.open(join(folder, "n".repeat(5000))))).toBe("store.failed");
+    expect(await codeOf(() => Kernel.open(join(folder, "n".repeat(300))))).toBe("store.failed");
   });
 
   test("P17 an atom that takes one of the urns of permissions where the seed does not put them is not kept, and can be put right", async () => {
     // A store without the seed: someone gives a folder of theirs the urn rbac.
-    const kernel = Kernel.open();
-    const mine = kernel.create({ parent_id: null, doc: { name: "mine", type: "atom.folder" } });
-    const squatter = kernel.create({ parent_id: mine.id, doc: { name: "lists", type: "atom.folder" }, urn: "rbac" });
-    expect(kernel.update(squatter.id, { urn: null }).urn).toBeNull();
-    kernel.update(squatter.id, { urn: "rbac" });
-    expect(kernel.remove(mine.id)).toBe(2);
+    const kernel = await Kernel.open();
+    const mine = await kernel.create({ parent_id: null, doc: { name: "mine", type: "atom.folder" } });
+    const squatter = await kernel.create({ parent_id: mine.id, doc: { name: "lists", type: "atom.folder" }, urn: "rbac" });
+    expect((await kernel.update(squatter.id, { urn: null })).urn).toBeNull();
+    await kernel.update(squatter.id, { urn: "rbac" });
+    expect(await kernel.remove(mine.id)).toBe(2);
     // and the seed then loads, and keeps its own
     await loadSnapshot(asModel(kernel), await readSnapshot(seedFile));
-    const rbac = kernel.byUrn("rbac")!;
-    expect(codeOf(() => kernel.update(rbac.id, { urn: null }))).toBe("atom.kept");
-    kernel.close();
+    const rbac = (await kernel.byUrn("rbac"))!;
+    expect(await codeOf(() => kernel.update(rbac.id, { urn: null }))).toBe("atom.kept");
+    await kernel.close();
 
     // An atom that carries the urn system and is not a root, with an rbac below it, is not
     // what the seed makes either.
-    const other = Kernel.open();
-    const theirs = other.create({ parent_id: null, doc: { name: "theirs", type: "atom.folder" } });
-    const fake = other.create({ parent_id: theirs.id, doc: { name: "system", type: "atom.folder" }, urn: "system" });
-    other.create({ parent_id: fake.id, doc: { name: "rbac", type: "atom.folder" }, urn: "rbac" });
-    expect(other.remove(theirs.id)).toBe(3);
+    const other = await Kernel.open();
+    const theirs = await other.create({ parent_id: null, doc: { name: "theirs", type: "atom.folder" } });
+    const fake = await other.create({ parent_id: theirs.id, doc: { name: "system", type: "atom.folder" }, urn: "system" });
+    await other.create({ parent_id: fake.id, doc: { name: "rbac", type: "atom.folder" }, urn: "rbac" });
+    expect(await other.remove(theirs.id)).toBe(3);
     // nor is an atom with one of the four urns that does not lie directly under the root system
-    const root = other.create({ parent_id: null, doc: { name: "system", type: "atom.folder" }, urn: "system" });
-    const elsewhere = other.create({ parent_id: null, doc: { name: "elsewhere", type: "atom.folder" } });
-    other.create({ parent_id: elsewhere.id, doc: { name: "rbac", type: "atom.folder" }, urn: "rbac" });
-    expect(other.remove(elsewhere.id)).toBe(2);
-    expect(other.remove(root.id)).toBe(1);
-    other.close();
+    const root = await other.create({ parent_id: null, doc: { name: "system", type: "atom.folder" }, urn: "system" });
+    const elsewhere = await other.create({ parent_id: null, doc: { name: "elsewhere", type: "atom.folder" } });
+    await other.create({ parent_id: elsewhere.id, doc: { name: "rbac", type: "atom.folder" }, urn: "rbac" });
+    expect(await other.remove(elsewhere.id)).toBe(2);
+    expect(await other.remove(root.id)).toBe(1);
+    await other.close();
   });
 
-  test("ST2 beside its atoms a store keeps the fingerprint of the key of the installation, when a server gives it one", () => {
+  test("ST2 beside its atoms a store keeps the fingerprint of the key of the installation, when a server gives it one", async () => {
     const file = newFile();
-    const kernel = Kernel.open(file);
-    expect(kernel.keyFingerprint()).toBeNull();
-    kernel.setKeyFingerprint("first");
-    kernel.setKeyFingerprint("second");
-    expect(kernel.keyFingerprint()).toBe("second");
-    kernel.close();
-    const again = Kernel.open(file);
-    expect(again.keyFingerprint()).toBe("second");
-    expect(codeOf(() => again.setKeyFingerprint(""))).toBe("input.invalid");
-    again.close();
+    const kernel = await Kernel.open(file);
+    expect(await kernel.keyFingerprint()).toBeNull();
+    await kernel.setKeyFingerprint("first");
+    await kernel.setKeyFingerprint("second");
+    expect(await kernel.keyFingerprint()).toBe("second");
+    await kernel.close();
+    const again = await Kernel.open(file);
+    expect(await again.keyFingerprint()).toBe("second");
+    expect(await codeOf(() => again.setKeyFingerprint(""))).toBe("input.invalid");
+    await again.close();
     // it is kept in the table of what the store knows of itself, beside the key of its marks
     const db = new Database(file);
     expect((db.query("select name from store order by name").all() as { name: string }[]).map(row => row.name)).toEqual(["key_fingerprint", "mark_key", "name_index"]);
@@ -1343,76 +1354,76 @@ describe("kernel: store", () => {
       db.close(true);
     }
   };
-  const atomNamed = (kernel: Kernel, name: string) => kernel.create({ parent_id: null, doc: { name, type: "atom" } });
+  const atomNamed = (kernel: WriteTx, name: string) => kernel.create({ parent_id: null, doc: { name, type: "atom" } });
 
-  test("C1 a change holds or goes with the transaction its operation is part of, and one that went took no number", () => {
-    const kernel = Kernel.open();
-    const a = atomNamed(kernel, "a");
+  test("C1 a change holds or goes with the transaction its operation is part of, and one that went took no number", async () => {
+    const kernel = await Kernel.open();
+    const a = await atomNamed(kernel, "a");
     class Undone extends Error {}
 
     // a transaction that is undone leaves none
-    expect(() =>
-      kernel.transaction(() => {
-        atomNamed(kernel, "undone");
-        kernel.update(a.id, { config: { undone: true } });
+    await expect(
+      kernel.transaction(async tx => {
+        await atomNamed(tx, "undone");
+        await tx.update(a.id, { config: { undone: true } });
         throw new Undone();
       }),
-    ).toThrow(Undone);
-    expect(kernel.changes().last).toBe(1);
+    ).rejects.toThrow(Undone);
+    expect((await kernel.changes()).last).toBe(1);
 
     // a part that is undone leaves none, and what holds around it has its own
-    kernel.transaction(() => {
-      atomNamed(kernel, "b");
-      expect(() =>
-        kernel.transaction(() => {
-          atomNamed(kernel, "undone");
+    await kernel.transaction(async tx => {
+      await atomNamed(tx, "b");
+      await expect(
+        tx.transaction(async inner => {
+          await atomNamed(inner, "undone");
           throw new Undone();
         }),
-      ).toThrow(Undone);
-      kernel.update(a.id, { config: { held: true } });
+      ).rejects.toThrow(Undone);
+      await tx.update(a.id, { config: { held: true } });
     });
     // C5: the numbers of what was undone were given again: each is one more than the one before
-    expect(kernel.changes().changes.map(change => [change.number, change.kind, change.name])).toEqual([
+    expect((await kernel.changes()).changes.map(change => [change.number, change.kind, change.name])).toEqual([
       [1, "created", "a"],
       [2, "created", "b"],
       [3, "updated", "a"],
     ]);
 
     // what a store keeps beside its atoms is no atom, and writing it is no change
-    kernel.setKeyFingerprint("a-fingerprint");
-    expect(kernel.changes().last).toBe(3);
-    kernel.close();
+    await kernel.setKeyFingerprint("a-fingerprint");
+    expect((await kernel.changes()).last).toBe(3);
+    await kernel.close();
   });
 
-  test("C3 a transaction says who the operations in it are by, where they say none", () => {
-    const kernel = Kernel.open();
-    const by = () => kernel.changes().changes.map(change => [change.name, change.kind, change.by]);
+  test("C3 a transaction says who the operations in it are by, where they say none", async () => {
+    const kernel = await Kernel.open();
+    const by = async () => (await kernel.changes()).changes.map(change => [change.name, change.kind, change.by]);
 
-    const a = kernel.transaction(() => {
-      const made = atomNamed(kernel, "a");
+    const a = await kernel.transaction(async tx => {
+      const made = await atomNamed(tx, "a");
       // one that says a user is by that one
-      kernel.update(made.id, { config: { n: 1 } }, "another");
+      await tx.update(made.id, { config: { n: 1 } }, "another");
       // a transaction inside it is by the same, unless it says another; and after that one, by the same again
-      kernel.transaction(() => kernel.update(made.id, { config: { n: 2 } }));
-      kernel.transaction(() => kernel.update(made.id, { config: { n: 3 } }), "a-third");
-      kernel.move(made.id, null);
+      await tx.transaction(async inner => inner.update(made.id, { config: { n: 2 } }));
+      await tx.transaction(async inner => inner.update(made.id, { config: { n: 3 } }), "a-third");
+      await tx.move(made.id, null);
       return made;
     }, "the-asker");
     // R10: and the atom names who wrote it, as its change does
-    expect([a.created_by, kernel.get(a.id)!.updated_by]).toEqual(["the-asker", "the-asker"]);
+    expect([a.created_by, (await kernel.get(a.id))!.updated_by]).toEqual(["the-asker", "the-asker"]);
     // after it, an operation that says none is by nobody; so is one in a transaction that says none
-    atomNamed(kernel, "b");
-    kernel.transaction(() => kernel.remove(a.id));
+    await atomNamed(kernel, "b");
+    await kernel.transaction(async tx => tx.remove(a.id));
     // one that was undone leaves nobody behind either
-    expect(() =>
-      kernel.transaction(() => {
+    await expect(
+      kernel.transaction(async () => {
         throw new Error("undone");
       }, "the-undone"),
-    ).toThrow("undone");
-    atomNamed(kernel, "c");
-    kernel.transaction(() => kernel.remove(kernel.child(null, "c")!.id), "the-asker");
+    ).rejects.toThrow("undone");
+    await atomNamed(kernel, "c");
+    await kernel.transaction(async tx => tx.remove((await tx.child(null, "c"))!.id), "the-asker");
 
-    expect(by()).toEqual([
+    expect(await by()).toEqual([
       ["a", "created", "the-asker"],
       ["a", "updated", "another"],
       ["a", "updated", "the-asker"],
@@ -1424,16 +1435,16 @@ describe("kernel: store", () => {
       ["c", "removed", "the-asker"],
     ]);
     // who it is by is text, as the user of an operation is
-    expect(codeOf(() => kernel.transaction(() => undefined, "" as string))).toBe("input.invalid");
-    expect(codeOf(() => kernel.transaction(() => undefined, 7 as unknown as string))).toBe("input.invalid");
-    kernel.close();
+    expect(await codeOf(() => kernel.transaction(() => undefined, "" as string))).toBe("input.invalid");
+    expect(await codeOf(() => kernel.transaction(() => undefined, 7 as unknown as string))).toBe("input.invalid");
+    await kernel.close();
   });
 
   test("C5 with several Atoms writing one store, the numbers follow one another and no change appears behind a reader", async () => {
     const file = newFile();
-    const kernel = Kernel.open(file);
-    const root = kernel.create({ parent_id: null, doc: { name: "root", type: "atom.folder" } });
-    kernel.close();
+    const kernel = await Kernel.open(file);
+    const root = await kernel.create({ parent_id: null, doc: { name: "root", type: "atom.folder" } });
+    await kernel.close();
 
     type Wrote = Timed & { held: number };
     type Read = Timed & { read: number; astray: number; after: number };
@@ -1451,141 +1462,141 @@ describe("kernel: store", () => {
     // every change that held is there once, under the next number; what was undone took none
     const held = 1 + one.held + two.held + three.held;
     expect(numbersIn(file)).toEqual(Array.from({ length: held }, (_, n) => n + 1));
-    const after = Kernel.open(file);
-    expect(after.changes(held).last).toBe(held);
-    after.close();
+    const after = await Kernel.open(file);
+    expect((await after.changes(held)).last).toBe(held);
+    await after.close();
   });
 
-  test("C6 the record keeps the last so many changes, and the numbers go on where it forgot", () => {
+  test("C6 the record keeps the last so many changes, and the numbers go on where it forgot", async () => {
     const file = newFile();
     const kept = 5;
-    const kernel = Kernel.open(file, { plan: { ...PLAN, kept } });
-    for (let n = 1; n <= kept; n++) atomNamed(kernel, `n-${n}`);
+    const kernel = await Kernel.open(file, { plan: { ...PLAN, kept } });
+    for (let n = 1; n <= kept; n++) await atomNamed(kernel, `n-${n}`);
     expect(numbersIn(file)).toEqual([1, 2, 3, 4, 5]);
     // the change that puts one out of the last five takes it away, in its own transaction
-    atomNamed(kernel, "n-6");
+    await atomNamed(kernel, "n-6");
     expect(numbersIn(file)).toEqual([2, 3, 4, 5, 6]);
-    for (let n = 7; n <= 12; n++) atomNamed(kernel, `n-${n}`);
+    for (let n = 7; n <= 12; n++) await atomNamed(kernel, `n-${n}`);
     expect(numbersIn(file)).toEqual([8, 9, 10, 11, 12]);
 
     // C7: a reader whose number is the last that was forgotten missed nothing; one before it did, and is given none
-    expect(kernel.changes(7)).toMatchObject({ last: 12, missed: false });
-    expect(kernel.changes(7).changes.map(change => change.number)).toEqual([8, 9, 10, 11, 12]);
-    expect(kernel.changes(6)).toEqual({ changes: [], first: 8, last: 12, missed: true });
-    expect(kernel.changes(0)).toEqual({ changes: [], first: 8, last: 12, missed: true });
-    expect(kernel.changes(12)).toEqual({ changes: [], first: 8, last: 12, missed: false });
-    expect(kernel.changes(13)).toEqual({ changes: [], first: 8, last: 12, missed: true });
+    expect(await kernel.changes(7)).toMatchObject({ last: 12, missed: false });
+    expect((await kernel.changes(7)).changes.map(change => change.number)).toEqual([8, 9, 10, 11, 12]);
+    expect(await kernel.changes(6)).toEqual({ changes: [], first: 8, last: 12, missed: true });
+    expect(await kernel.changes(0)).toEqual({ changes: [], first: 8, last: 12, missed: true });
+    expect(await kernel.changes(12)).toEqual({ changes: [], first: 8, last: 12, missed: false });
+    expect(await kernel.changes(13)).toEqual({ changes: [], first: 8, last: 12, missed: true });
     // C7: `first` is the oldest change kept, of the same state as the rest: one less is the number to read all that is kept from
-    expect(kernel.reading(() => kernel.changes(kernel.changes(12).first - 1)).changes.map(change => change.number)).toEqual([8, 9, 10, 11, 12]);
+    expect((await kernel.reading(async tx => tx.changes((await tx.changes(12)).first - 1))).changes.map(change => change.number)).toEqual([8, 9, 10, 11, 12]);
 
     // one that is undone forgets nothing
-    expect(() =>
-      kernel.transaction(() => {
-        atomNamed(kernel, "undone");
+    await expect(
+      kernel.transaction(async tx => {
+        await atomNamed(tx, "undone");
         throw new Error("undone");
       }),
-    ).toThrow("undone");
+    ).rejects.toThrow("undone");
     expect(numbersIn(file)).toEqual([8, 9, 10, 11, 12]);
-    kernel.close();
+    await kernel.close();
 
     // C5: the numbers are the store's own, and stay when it is packed and opened again
     const db = new Database(file);
     db.run("VACUUM");
     db.close(true);
     expect(numbersIn(file)).toEqual([8, 9, 10, 11, 12]);
-    const again = Kernel.open(file, { plan: { ...PLAN, kept } });
-    atomNamed(again, "n-13");
-    expect(again.changes(12).changes.map(change => [change.number, change.name])).toEqual([[13, "n-13"]]);
-    again.close();
+    const again = await Kernel.open(file, { plan: { ...PLAN, kept } });
+    await atomNamed(again, "n-13");
+    expect((await again.changes(12)).changes.map(change => [change.number, change.name])).toEqual([[13, "n-13"]]);
+    await again.close();
     expect(numbersIn(file)).toEqual([9, 10, 11, 12, 13]);
 
     // C7: `missed` is said by what the record holds, whatever this Atom was told to keep: one that keeps more reads the same
-    const other = Kernel.open(file, { plan: { ...PLAN, kept: 50 } });
-    expect(other.changes(8)).toMatchObject({ first: 9, last: 13, missed: false });
-    expect(other.changes(7)).toEqual({ changes: [], first: 9, last: 13, missed: true });
-    other.close();
+    const other = await Kernel.open(file, { plan: { ...PLAN, kept: 50 } });
+    expect(await other.changes(8)).toMatchObject({ first: 9, last: 13, missed: false });
+    expect(await other.changes(7)).toEqual({ changes: [], first: 9, last: 13, missed: true });
+    await other.close();
 
     // how many it keeps is a whole number, one or more
-    expect(codeOf(() => Kernel.open(newFile(), { plan: { ...PLAN, kept: 0 } }))).toBe("input.invalid");
-    expect(codeOf(() => Kernel.open(newFile(), { plan: { ...PLAN, kept: 1.5 } }))).toBe("input.invalid");
+    expect(await codeOf(() => Kernel.open(newFile(), { plan: { ...PLAN, kept: 0 } }))).toBe("input.invalid");
+    expect(await codeOf(() => Kernel.open(newFile(), { plan: { ...PLAN, kept: 1.5 } }))).toBe("input.invalid");
   });
 
-  test("C6 the record of a store keeps a hundred thousand changes unless a test says fewer", () => {
+  test("C6 the record of a store keeps a hundred thousand changes unless a test says fewer", async () => {
     expect(CHANGES_KEPT).toBe(100_000);
-    const kernel = Kernel.open();
-    for (let n = 1; n <= 7; n++) atomNamed(kernel, `n-${n}`);
+    const kernel = await Kernel.open();
+    for (let n = 1; n <= 7; n++) await atomNamed(kernel, `n-${n}`);
     // nothing of so few is forgotten: a reader from the first is given all, and missed none
-    expect(kernel.changes(0, 1000)).toMatchObject({ last: 7, missed: false });
-    expect(kernel.changes(0, 1000).changes).toHaveLength(7);
-    kernel.close();
+    expect(await kernel.changes(0, 1000)).toMatchObject({ last: 7, missed: false });
+    expect((await kernel.changes(0, 1000)).changes).toHaveLength(7);
+    await kernel.close();
   });
 
-  test("C5 C7 a store that was put back as it was earlier gives again the numbers after the last it holds; a reader ahead of it is told that it missed", () => {
+  test("C5 C7 a store that was put back as it was earlier gives again the numbers after the last it holds; a reader ahead of it is told that it missed", async () => {
     const file = newFile();
-    const kernel = Kernel.open(file);
-    for (const name of ["a", "b", "c"]) atomNamed(kernel, name);
-    kernel.close();
+    const kernel = await Kernel.open(file);
+    for (const name of ["a", "b", "c"]) await atomNamed(kernel, name);
+    await kernel.close();
     const earlier = `${file}.earlier`;
     copyFileSync(file, earlier);
 
-    const on = Kernel.open(file);
-    for (const name of ["d", "e"]) atomNamed(on, name);
-    expect(on.changes(3).changes.map(change => [change.number, change.name])).toEqual([[4, "d"], [5, "e"]]);
-    on.close();
+    const on = await Kernel.open(file);
+    for (const name of ["d", "e"]) await atomNamed(on, name);
+    expect((await on.changes(3)).changes.map(change => [change.number, change.name])).toEqual([[4, "d"], [5, "e"]]);
+    await on.close();
 
     // put back: the store as it was after three changes
     for (const beside of ["-wal", "-shm"]) rmSync(`${file}${beside}`, { force: true });
     copyFileSync(earlier, file);
-    const back = Kernel.open(file);
+    const back = await Kernel.open(file);
     // a reader that had read up to 5 is ahead of this record
-    expect(back.changes(5)).toEqual({ changes: [], first: 1, last: 3, missed: true });
-    atomNamed(back, "f");
-    atomNamed(back, "g");
+    expect(await back.changes(5)).toEqual({ changes: [], first: 1, last: 3, missed: true });
+    await atomNamed(back, "f");
+    await atomNamed(back, "g");
     // the numbers 4 and 5 are given again, to other changes; once the store has passed the reader's number, the reader is not told (C7)
-    expect(back.changes(3).changes.map(change => [change.number, change.name])).toEqual([[4, "f"], [5, "g"]]);
-    expect(back.changes(5)).toEqual({ changes: [], first: 1, last: 5, missed: false });
-    back.close();
+    expect((await back.changes(3)).changes.map(change => [change.number, change.name])).toEqual([[4, "f"], [5, "g"]]);
+    expect(await back.changes(5)).toEqual({ changes: [], first: 1, last: 5, missed: false });
+    await back.close();
   });
 
-  test("C7 changes is one of the reads of a reading, and is refused inside a transaction", () => {
+  test("C7 changes is one of the reads of a reading, and is refused inside a transaction", async () => {
     const file = newFile();
-    const reader = Kernel.open(file);
-    const writer = Kernel.open(file);
-    const a = atomNamed(writer, "a");
+    const reader = await Kernel.open(file);
+    const writer = await Kernel.open(file);
+    const a = await atomNamed(writer, "a");
 
     // in a reading, what changed and the atoms it names are read from one state
-    reader.reading(() => {
-      const before = reader.changes();
-      atomNamed(writer, "b");
-      writer.update(a.id, { config: { later: true } });
-      expect(reader.changes()).toEqual(before);
-      expect(reader.get(before.changes[0]!.id)!.revision).toBe(before.changes[0]!.revision);
+    await reader.reading(async tx => {
+      const before = await tx.changes();
+      await atomNamed(writer, "b");
+      await writer.update(a.id, { config: { later: true } });
+      expect(await tx.changes()).toEqual(before);
+      expect((await tx.get(before.changes[0]!.id))!.revision).toBe(before.changes[0]!.revision);
     });
-    expect(reader.changes().last).toBe(3);
+    expect((await reader.changes()).last).toBe(3);
 
     // inside a transaction it would tell of changes, and give numbers, that are not there when it is undone
-    expect(codeOf(() => writer.transaction(() => writer.changes()))).toBe("input.invalid");
+    expect(await codeOf(() => writer.transaction(async () => writer.changes()))).toBe("input.invalid");
     expect(
-      codeOf(() =>
-        writer.transaction(() => {
-          atomNamed(writer, "c");
-          writer.reading(() => writer.changes());
+      await codeOf(() =>
+        writer.transaction(async tx => {
+          await atomNamed(tx, "c");
+          await tx.reading(async rtx => rtx.changes());
         }),
       ),
     ).toBe("input.invalid");
     // that refusal undid the transaction it was in; and outside one it is answered again
-    expect(writer.changes().last).toBe(3);
-    reader.close();
-    writer.close();
-    expect(codeOf(() => writer.changes())).toBe("store.closed");
+    expect((await writer.changes()).last).toBe(3);
+    await reader.close();
+    await writer.close();
+    expect(await codeOf(() => writer.changes())).toBe("store.closed");
   });
 
-  test("C9 a store of format 2, written by the Atom of that time, is brought to format 3 with an empty record", () => {
+  test("C9 a store of format 2, written by the Atom of that time, is brought to format 3 with an empty record", async () => {
     const file = newFile();
     copyFileSync(Bun.fileURLToPath(new URL("./fixtures/format-2.sqlite", import.meta.url)), file);
     expect(formatOf(file)).toBe(2);
 
-    const kernel = Kernel.open(file);
+    const kernel = await Kernel.open(file);
     expect(kernel.pragma("user_version")).toBe(FORMAT);
     // ST6: the copy is the store as it was: of format 2, and without a record
     expect(kernel.copy).toBe(`${file}.format-2.copy`);
@@ -1595,29 +1606,30 @@ describe("kernel: store", () => {
     copy.close(true);
 
     // what was in it is there: the seed, and what was made, changed, moved and removed after it
-    const notes = kernel.child(null, "notes")!;
-    expect(kernel.children(notes.id).atoms.map(atom => [atom.name, atom.revision])).toEqual([
+    const notes = (await kernel.child(null, "notes"))!;
+    expect((await kernel.children(notes.id)).atoms.map(atom => [atom.name, atom.revision])).toEqual([
       ["first", 2],
       ["leaf", 2],
     ]);
-    expect(kernel.child(notes.id, "first")!.doc).toEqual({ name: "first", type: "atom", text: "changed once" });
-    expect(kernel.byUrn("note/first")!.name).toBe("first");
-    expect(kernel.keyFingerprint()).toBe("a-fingerprint-of-no-key");
-    expect(kernel.can(kernel.byUrn("user/root")!.id, "atom.get", kernel.byUrn("types")!.id)).toBe(true);
+    expect((await kernel.child(notes.id, "first"))!.doc).toEqual({ name: "first", type: "atom", text: "changed once" });
+    expect((await kernel.byUrn("note/first"))!.name).toBe("first");
+    expect(await kernel.keyFingerprint()).toBe("a-fingerprint-of-no-key");
+    const rootId = (await kernel.byUrn("user/root"))!.id;
+    expect(await kernel.can(rootId, "atom.get", (await kernel.byUrn("types"))!.id)).toBe(true);
 
     // what happened before is not in the record: it is empty, and its first change is 1
     // C7: a record that has none yet: its first is the number after the newest
-    expect(kernel.changes()).toEqual({ changes: [], first: 1, last: 0, missed: false });
-    const made = kernel.create({ parent_id: notes.id, doc: { name: "after", type: "atom" } }, kernel.byUrn("user/root")!.id);
-    expect(kernel.changes().changes).toEqual([
-      { number: 1, kind: "created", id: made.id, parent_id: notes.id, path: made.path, name: "after", type: "atom", revision: 1, at: made.created_at, by: kernel.byUrn("user/root")!.id },
+    expect(await kernel.changes()).toEqual({ changes: [], first: 1, last: 0, missed: false });
+    const made = await kernel.create({ parent_id: notes.id, doc: { name: "after", type: "atom" } }, rootId);
+    expect((await kernel.changes()).changes).toEqual([
+      { number: 1, kind: "created", id: made.id, parent_id: notes.id, path: made.path, name: "after", type: "atom", revision: 1, at: made.created_at, by: rootId },
     ]);
-    kernel.close();
+    await kernel.close();
   });
 
-  test("VT7 tryTransaction fails immediately on store.busy, restores busy_timeout before onCommit, and handles errors and nesting", () => {
+  test("VT7 tryTransaction fails immediately on store.busy, restores busy_timeout before onCommit, and handles errors and nesting", async () => {
     const file = newFile();
-    const kernel = Kernel.open(file);
+    const kernel = await Kernel.open(file);
     try {
       expect(kernel.pragma("busy_timeout")).toBe(5000);
 
@@ -1626,19 +1638,19 @@ describe("kernel: store", () => {
       const stop = kernel.onCommit(() => {
         observedTimeouts.push(kernel.pragma("busy_timeout"));
       });
-      const created = kernel.tryTransaction(() => kernel.create({ parent_id: null, doc: { name: "try-ok", type: "atom" } }));
+      const created = await kernel.tryTransaction(async tx => tx.create({ parent_id: null, doc: { name: "try-ok", type: "atom" } }));
       stop();
       expect(observedTimeouts).toEqual([5000]);
       expect(kernel.pragma("busy_timeout")).toBe(5000);
-      expect(kernel.changes().changes.at(-1)?.by).toBeNull();
-      expect(kernel.get(created.id)?.name).toBe("try-ok");
+      expect((await kernel.changes()).changes.at(-1)?.by).toBeNull();
+      expect((await kernel.get(created.id))?.name).toBe("try-ok");
 
       // 2. Contended write lock fails immediately with store.busy and restores busy_timeout.
       const locker = new Database(file);
       locker.run("BEGIN IMMEDIATE");
       try {
         const started = Date.now();
-        expect(codeOf(() => kernel.tryTransaction(() => kernel.create({ parent_id: null, doc: { name: "try-busy", type: "atom" } })))).toBe("store.busy");
+        expect(await codeOf(() => kernel.tryTransaction(async tx => tx.create({ parent_id: null, doc: { name: "try-busy", type: "atom" } })))).toBe("store.busy");
         expect(Date.now() - started).toBeLessThan(1000);
       } finally {
         locker.run("ROLLBACK");
@@ -1648,25 +1660,184 @@ describe("kernel: store", () => {
 
       // 3. Caller error rolls back, rethrows as-is, and restores busy_timeout.
       const boom = new Error("caller-boom");
-      expect(() =>
-        kernel.tryTransaction(() => {
-          kernel.create({ parent_id: null, doc: { name: "try-rolled", type: "atom" } });
+      await expect(
+        kernel.tryTransaction(async tx => {
+          await tx.create({ parent_id: null, doc: { name: "try-rolled", type: "atom" } });
           throw boom;
         }),
-      ).toThrow(boom);
-      expect(kernel.child(null, "try-rolled")).toBeNull();
+      ).rejects.toThrow(boom);
+      expect(await kernel.child(null, "try-rolled")).toBeNull();
       expect(kernel.pragma("busy_timeout")).toBe(5000);
 
       // 4. Nested tryTransaction inside an active transaction succeeds without altering busy_timeout.
-      kernel.transaction(() => {
-        const nested = kernel.tryTransaction(() => kernel.create({ parent_id: null, doc: { name: "try-nested", type: "atom" } }));
+      await kernel.transaction(async tx => {
+        const nested = await tx.tryTransaction(async inner => inner.create({ parent_id: null, doc: { name: "try-nested", type: "atom" } }));
         expect(nested.name).toBe("try-nested");
         expect(kernel.pragma("busy_timeout")).toBe(5000);
       });
-      expect(kernel.child(null, "try-nested")?.name).toBe("try-nested");
+      expect((await kernel.child(null, "try-nested"))?.name).toBe("try-nested");
       expect(kernel.pragma("busy_timeout")).toBe(5000);
     } finally {
-      kernel.close();
+      await kernel.close();
+    }
+  });
+
+  test("R13 CL2 name, type, and urn refuse NUL bytes while doc and config string values round-trip them", async () => {
+    const kernel = await Kernel.open();
+    try {
+      expect(await codeOf(() => kernel.create({ parent_id: null, doc: { name: "bad\u0000name", type: "atom" } }))).toBe("atom.name_invalid");
+      expect(await codeOf(() => kernel.create({ parent_id: null, doc: { name: "ok", type: "bad\u0000type" } }))).toBe("atom.type_invalid");
+      expect(await codeOf(() => kernel.create({ parent_id: null, doc: { name: "ok", type: "atom" }, urn: "bad\u0000urn" }))).toBe("atom.urn_invalid");
+
+      const created = await kernel.create({
+        parent_id: null,
+        doc: { name: "with-nul-payload", type: "atom", note: "before\u0000after", nested: { v: "\u0000" } },
+        config: { setting: "a\u0000b" },
+      });
+      expect(created.doc).toEqual({ name: "with-nul-payload", type: "atom", note: "before\u0000after", nested: { v: "\u0000" } });
+      expect(created.config).toEqual({ setting: "a\u0000b" });
+      const fetched = await kernel.get(created.id);
+      expect(fetched?.doc).toEqual(created.doc);
+      expect(fetched?.config).toEqual(created.config);
+
+      expect(await codeOf(() => kernel.update(created.id, { doc: { name: "u\u0000n", type: "atom" } }))).toBe("atom.name_invalid");
+      expect(await codeOf(() => kernel.update(created.id, { doc: { name: "with-nul-payload", type: "u\u0000t" } }))).toBe("atom.type_invalid");
+      expect(await codeOf(() => kernel.update(created.id, { urn: "u\u0000u" }))).toBe("atom.urn_invalid");
+    } finally {
+      await kernel.close();
+    }
+  });
+
+  test("CL1 tx handles omit close, reject stale use after commit, fail concurrent in-process tryTransaction with store.busy, and support nested tx operations", async () => {
+    const kernel = await Kernel.open();
+    try {
+      let staleReadTx!: ReadTx;
+      await kernel.reading(async tx => {
+        expect("close" in tx).toBe(false);
+        staleReadTx = tx;
+        await tx.reading(async inner => {
+          expect("close" in inner).toBe(false);
+          expect(await inner.children(null)).toEqual({ atoms: [], next: null });
+        });
+      });
+      expect(await codeOf(() => staleReadTx.children(null))).toBe("input.invalid");
+
+      let staleWriteTx!: WriteTx;
+      await kernel.transaction(async tx => {
+        expect("close" in tx).toBe(false);
+        staleWriteTx = tx;
+        await tx.setKeyFingerprint("fp-cl1");
+        await tx.setSeedRevision(7);
+        await tx.transaction(async inner => {
+          expect("close" in inner).toBe(false);
+          await inner.create({ parent_id: null, doc: { name: "cl1-inner", type: "atom" } });
+          await inner.reading(async rtx => {
+            expect("close" in rtx).toBe(false);
+            expect((await rtx.child(null, "cl1-inner"))?.name).toBe("cl1-inner");
+          });
+        });
+        expect(await tx.keyFingerprint()).toBe("fp-cl1");
+        expect(await tx.seedRevision()).toBe(7);
+      });
+      expect(await codeOf(() => staleWriteTx.create({ parent_id: null, doc: { name: "stale", type: "atom" } }))).toBe("input.invalid");
+      expect(await codeOf(() => staleWriteTx.get("anything"))).toBe("input.invalid");
+      expect(await kernel.keyFingerprint()).toBe("fp-cl1");
+      expect(await kernel.seedRevision()).toBe(7);
+      expect((await kernel.child(null, "cl1-inner"))?.name).toBe("cl1-inner");
+
+      // Concurrent in-process tryTransaction fails immediately with store.busy while another transaction holds the lock.
+      let releaseHolder!: () => void;
+      const held = new Promise<void>(resolve => {
+        releaseHolder = resolve;
+      });
+      let entered!: () => void;
+      const inside = new Promise<void>(resolve => {
+        entered = resolve;
+      });
+      const holder = kernel.transaction(async tx => {
+        await tx.create({ parent_id: null, doc: { name: "holder-atom", type: "atom" } });
+        entered();
+        await held;
+      });
+      await inside;
+      // ST13 / CL1: concurrent kernel.close() while another transaction is active is refused with input.invalid.
+      expect(await codeOf(() => kernel.close())).toBe("input.invalid");
+      const started = Date.now();
+      expect(await codeOf(() => kernel.tryTransaction(async tx => tx.create({ parent_id: null, doc: { name: "contender", type: "atom" } })))).toBe("store.busy");
+      expect(Date.now() - started).toBeLessThan(1000);
+      releaseHolder();
+      await holder;
+      expect((await kernel.child(null, "holder-atom"))?.name).toBe("holder-atom");
+      expect(await kernel.child(null, "contender")).toBeNull();
+
+      // Concurrent parent write while child savepoint is active serializes cleanly (child rollback must not roll back parent write).
+      await kernel.transaction(async tx => {
+        let releaseInner!: () => void;
+        const innerHold = new Promise<void>(resolve => {
+          releaseInner = resolve;
+        });
+        let innerReady!: () => void;
+        const innerStarted = new Promise<void>(resolve => {
+          innerReady = resolve;
+        });
+        const failingChild = tx.transaction(async inner => {
+          await inner.create({ parent_id: null, doc: { name: "inner-rolled-back", type: "atom" } });
+          innerReady();
+          await innerHold;
+          throw new Error("rollback inner");
+        }, "child-user");
+        await innerStarted;
+        const parentWrite = tx.create({ parent_id: null, doc: { name: "parent-survives", type: "atom" } });
+        releaseInner();
+        await expect(failingChild).rejects.toThrow("rollback inner");
+        await parentWrite;
+      }, "outer-user");
+      expect(await kernel.child(null, "inner-rolled-back")).toBeNull();
+      const survived = await kernel.child(null, "parent-survives");
+      expect(survived?.name).toBe("parent-survives");
+      expect(survived?.created_by).toBe("outer-user");
+
+      // Queued sibling nested transaction fails with input.invalid if outer transaction ends before it runs.
+      let queuedSiblingCode!: Promise<string>;
+      let releaseFirst!: () => void;
+      const firstHold = new Promise<void>(resolve => {
+        releaseFirst = resolve;
+      });
+      let firstReady!: () => void;
+      const firstStarted = new Promise<void>(resolve => {
+        firstReady = resolve;
+      });
+      await expect(
+        kernel.transaction(async tx => {
+          const p1 = tx.transaction(async inner => {
+            await inner.create({ parent_id: null, doc: { name: "p1", type: "atom" } });
+            firstReady();
+            await firstHold;
+          });
+          await firstStarted;
+          const p2 = tx.transaction(async inner => {
+            await inner.create({ parent_id: null, doc: { name: "p2-stale", type: "atom" } });
+          });
+          queuedSiblingCode = codeOf(() => p2);
+          releaseFirst();
+          await p1;
+          throw new Error("abort outer");
+        }),
+      ).rejects.toThrow("abort outer");
+      expect(await queuedSiblingCode).toBe("input.invalid");
+      expect(await kernel.child(null, "p2-stale")).toBeNull();
+
+      // Unawaited child ReadTx/WriteTx is invalidated when outer transaction ends.
+      let leakedChild!: ReadTx;
+      await kernel.transaction(async tx => {
+        void tx.reading(async rtx => {
+          leakedChild = rtx;
+          await new Promise(resolve => setTimeout(resolve, 20));
+        });
+      });
+      expect(await codeOf(() => leakedChild.children(null))).toBe("input.invalid");
+    } finally {
+      await kernel.close();
     }
   });
 });

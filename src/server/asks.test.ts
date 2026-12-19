@@ -160,8 +160,8 @@ function tempDir(prefix = "atom-asks-"): string {
   return dir;
 }
 
-function makeSessionFor(atom: Started, userId: Id): Session {
-  const made = atom.kernel.transaction(() => makeSession(atom.kernel, userId, "password"));
+async function makeSessionFor(atom: Started, userId: Id): Promise<Session> {
+  const made = await atom.kernel.transaction(tx => makeSession(tx, userId, "password"));
   const digest = made.session.urn!.slice("session/".length);
   return {
     cookie: `${atom.gate.cookie}=${made.token}`,
@@ -170,8 +170,8 @@ function makeSessionFor(atom: Started, userId: Id): Session {
   };
 }
 
-function makeTokenFor(atom: Started, userId: Id, permissions: string[], atoms: Id[] | null = null): string {
-  const made = atom.kernel.transaction(() => makeToken(atom.kernel, userId, { label: "tok", permissions, atoms, days: 7 }));
+async function makeTokenFor(atom: Started, userId: Id, permissions: string[], atoms: Id[] | null = null): Promise<string> {
+  const made = await atom.kernel.transaction(tx => makeToken(tx, userId, { label: "tok", permissions, atoms, days: 7 }));
   return made.token;
 }
 
@@ -230,65 +230,63 @@ async function signIn(atom: Started, name: string, password = PASSWORD): Promise
   return { cookie: sessionCookie, guard: res.body.guard };
 }
 
-function createUser(atom: Started, name: string, admin = false): { id: Id; dir: Id } {
-  const k = atom.kernel;
-  return k.transaction(() => {
-    const users = k.byUrn("users")!;
-    const auth = k.child(k.byUrn("group/authenticated")!.id, "members")!;
-    const userdirs = k.byUrn("userdirs")!;
-    const rbac = k.byUrn("rbac")!;
-    const ownerRole = k.byUrn("role/owner")!;
-    const admins = k.byUrn("group/administrators")!;
-    const user = k.create({ parent_id: users.id, doc: { name, type: "atom.user" } });
-    k.create({ parent_id: auth.id, doc: { name: user.id, type: "atom.group.member" } });
+async function createUser(atom: Started, name: string, admin = false): Promise<{ id: Id; dir: Id }> {
+  return atom.kernel.transaction(async k => {
+    const users = (await k.byUrn("users"))!;
+    const auth = (await k.child((await k.byUrn("group/authenticated"))!.id, "members"))!;
+    const userdirs = (await k.byUrn("userdirs"))!;
+    const rbac = (await k.byUrn("rbac"))!;
+    const ownerRole = (await k.byUrn("role/owner"))!;
+    const admins = (await k.byUrn("group/administrators"))!;
+    const user = await k.create({ parent_id: users.id, doc: { name, type: "atom.user" } });
+    await k.create({ parent_id: auth.id, doc: { name: user.id, type: "atom.group.member" } });
     if (admin) {
-      const adminMembers = k.child(admins.id, "members")!;
-      k.create({ parent_id: adminMembers.id, doc: { name: user.id, type: "atom.group.member" } });
+      const adminMembers = (await k.child(admins.id, "members"))!;
+      await k.create({ parent_id: adminMembers.id, doc: { name: user.id, type: "atom.group.member" } });
     }
-    const dir = k.create({ parent_id: userdirs.id, doc: { name: user.id, type: "atom.user.directory" } });
-    const list = k.create({ parent_id: rbac.id, doc: { name: dir.id, type: "atom.rbac" } });
-    k.create({ parent_id: list.id, doc: { name: user.id, type: "atom.rbac.user", role_id: ownerRole.id } });
-    k.create({ parent_id: list.id, doc: { name: admins.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+    const dir = await k.create({ parent_id: userdirs.id, doc: { name: user.id, type: "atom.user.directory" } });
+    const list = await k.create({ parent_id: rbac.id, doc: { name: dir.id, type: "atom.rbac" } });
+    await k.create({ parent_id: list.id, doc: { name: user.id, type: "atom.rbac.user", role_id: ownerRole.id } });
+    await k.create({ parent_id: list.id, doc: { name: admins.id, type: "atom.rbac.group", role_id: ownerRole.id } });
     return { id: user.id, dir: dir.id };
   });
 }
 
-function createGroup(atom: Started, name: string, memberIds: Id[], urn?: string): { id: Id; members: Id; memberAtoms: Record<Id, Id> } {
-  const k = atom.kernel;
-  return k.transaction(() => {
-    const groups = k.byUrn("groups")!;
-    const g = k.create({ parent_id: groups.id, ...(urn ? { urn } : {}), doc: { name, type: "atom.group" } });
-    const members = k.create({ parent_id: g.id, doc: { name: "members", type: "atom.group.member.folder" } });
+async function createGroup(atom: Started, name: string, memberIds: Id[], urn?: string): Promise<{ id: Id; members: Id; memberAtoms: Record<Id, Id> }> {
+  return atom.kernel.transaction(async k => {
+    const groups = (await k.byUrn("groups"))!;
+    const g = await k.create({ parent_id: groups.id, ...(urn ? { urn } : {}), doc: { name, type: "atom.group" } });
+    const members = await k.create({ parent_id: g.id, doc: { name: "members", type: "atom.group.member.folder" } });
     const memberAtoms: Record<Id, Id> = {};
     for (const m of memberIds) {
-      const created = k.create({ parent_id: members.id, doc: { name: m, type: "atom.group.member" } });
+      const created = await k.create({ parent_id: members.id, doc: { name: m, type: "atom.group.member" } });
       memberAtoms[m] = created.id;
     }
     return { id: g.id, members: members.id, memberAtoms };
   });
 }
 
-function grantRead(atom: Started, targetId: Id, subjectId: Id, isGroup = false): Id {
-  const k = atom.kernel;
-  return k.transaction(() => {
-    const rbac = k.byUrn("rbac")!;
-    const roles = k.byUrn("roles")!;
-    let role = k.child(roles.id, "asks-reader");
+async function grantRead(atom: Started, targetId: Id, subjectId: Id, isGroup = false): Promise<Id> {
+  return atom.kernel.transaction(async k => {
+    const rbac = (await k.byUrn("rbac"))!;
+    const roles = (await k.byUrn("roles"))!;
+    let role = await k.child(roles.id, "asks-reader");
     if (!role) {
-      const getPerm = k.child(k.byUrn("permissions")!.id, "atom.get")!;
-      const listPerm = k.child(k.byUrn("permissions")!.id, "atom.list")!;
-      role = k.create({ parent_id: roles.id, doc: { name: "asks-reader", type: "atom.role" } });
-      k.create({ parent_id: role.id, doc: { name: getPerm.id, type: "atom.role.permission" } });
-      k.create({ parent_id: role.id, doc: { name: listPerm.id, type: "atom.role.permission" } });
+      const perms = (await k.byUrn("permissions"))!.id;
+      const getPerm = (await k.child(perms, "atom.get"))!;
+      const listPerm = (await k.child(perms, "atom.list"))!;
+      role = await k.create({ parent_id: roles.id, doc: { name: "asks-reader", type: "atom.role" } });
+      await k.create({ parent_id: role.id, doc: { name: getPerm.id, type: "atom.role.permission" } });
+      await k.create({ parent_id: role.id, doc: { name: listPerm.id, type: "atom.role.permission" } });
     }
-    const admins = k.byUrn("group/administrators")!;
-    const ownerRole = k.byUrn("role/owner")!;
-    let list = k.child(rbac.id, targetId);
+    const admins = (await k.byUrn("group/administrators"))!;
+    const ownerRole = (await k.byUrn("role/owner"))!;
+    let list = await k.child(rbac.id, targetId);
     if (!list) {
-      list = k.create({ parent_id: rbac.id, doc: { name: targetId, type: "atom.rbac" } });
-      k.create({ parent_id: list.id, doc: { name: admins.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+      list = await k.create({ parent_id: rbac.id, doc: { name: targetId, type: "atom.rbac" } });
+      await k.create({ parent_id: list.id, doc: { name: admins.id, type: "atom.rbac.group", role_id: ownerRole.id } });
     }
-    const g = k.create({ parent_id: list.id, doc: { name: subjectId, type: isGroup ? "atom.rbac.group" : "atom.rbac.user", role_id: role.id } });
+    const g = await k.create({ parent_id: list.id, doc: { name: subjectId, type: isGroup ? "atom.rbac.group" : "atom.rbac.user", role_id: role.id } });
     return g.id;
   });
 }
@@ -312,18 +310,19 @@ async function openEnv(settings: Record<string, string> = {}, dir: string | null
       watch: { batchMs: 25, lookMs: 100, guardMs: 200 },
     },
   );
-  const root = atom.kernel.byUrn("user/root")!.id;
-  let host = atom.kernel.child(atom.kernel.byUrn("gateway")!.id, "api.localhost")?.id ?? "";
+  const root = (await atom.kernel.byUrn("user/root"))!.id;
+  const gatewayId = (await atom.kernel.byUrn("gateway"))!.id;
+  let host = (await atom.kernel.child(gatewayId, "api.localhost"))?.id ?? "";
   if (withHost && !host) {
-    const tok = makeTokenFor(atom, root, ["atom.create", "atom.get", "atom.update", "atom.delete", "atom.list", "flow.run"]);
+    const tok = await makeTokenFor(atom, root, ["atom.create", "atom.get", "atom.update", "atom.delete", "atom.list", "flow.run"]);
     const created = await http(atom, "POST", A, {
       token: tok,
-      body: { parent_id: atom.kernel.byUrn("gateway")!.id, doc: { name: "api.localhost", type: "gateway.host" } },
+      body: { parent_id: gatewayId, doc: { name: "api.localhost", type: "gateway.host" } },
     });
     expect(created.status).toBe(201);
     host = created.body.id;
   }
-  const env: Env = { atom, kernel: atom.kernel, root, host, runs: atom.kernel.byUrn("runs")!.id };
+  const env: Env = { atom, kernel: atom.kernel, root, host, runs: (await atom.kernel.byUrn("runs"))!.id };
   envs.push(env);
   return env;
 }
@@ -333,7 +332,7 @@ async function publishFlow(
   version: string,
   opts: { roles?: Record<string, string[]>; direct?: boolean; flowToken?: string } = {},
 ): Promise<string> {
-  const tok = opts.flowToken ?? makeTokenFor(env.atom, env.root, ["atom.create", "atom.get", "atom.edit", "atom.delete", "atom.list", "address.open", "system.get", "flow.run"]);
+  const tok = opts.flowToken ?? (await makeTokenFor(env.atom, env.root, ["atom.create", "atom.get", "atom.edit", "atom.delete", "atom.list", "address.open", "system.get", "flow.run"]));
   const sent = archive([
     { path: FILE, content: ENGINE },
     { path: "package/VERSION", content: version },
@@ -372,10 +371,10 @@ async function invokeFlow(env: Env, path: string, body: unknown): Promise<Answer
   return http(env.atom, "POST", path, { host: "api.localhost", body });
 }
 
-async function waitFor<T>(fn: () => T | undefined | null | false, timeoutMs = 4000, stepMs = 20): Promise<T> {
+async function waitFor<T>(fn: () => T | undefined | null | false | Promise<T | undefined | null | false>, timeoutMs = 4000, stepMs = 20): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const v = fn();
+    const v = await fn();
     if (v) return v;
     if (Date.now() >= deadline) throw new Error("waitFor timed out");
     await Bun.sleep(stepMs);
@@ -482,7 +481,7 @@ afterAll(async () => {
 describe("Asks Part 1 (AS1 to AS10)", () => {
   test("AS1 AS2: wait({ ask }) validation, form schema constraints, undefined omission, and F12 IPC ingress", async () => {
     const env = await openEnv();
-    const alice = createUser(env.atom, "alice@asks.test");
+    const alice = await createUser(env.atom, "alice@asks.test");
     const tok = await publishFlow(env, "1.0.0", { roles: { reviewer: [`user:${alice.id}`] } });
     const badAddr = await addAddress(env, tok, "bad");
 
@@ -646,17 +645,17 @@ describe("Asks Part 1 (AS1 to AS10)", () => {
     const setupRes = await http(env.atom, "POST", "/api/v1/setup", { body: { code, name: "admin@as3.test", password: ADMIN_PASSWORD } });
     expect(setupRes.status).toBe(201);
     const adminSess = await signIn(env.atom, "admin@as3.test", ADMIN_PASSWORD);
-    const alice = createUser(env.atom, "alice@as3.test");
-    const bob = createUser(env.atom, "bob@as3.test");
-    const team = createGroup(env.atom, "reviewers", [alice.id], "group/reviewers");
-    const guestId = env.kernel.byUrn("user/guest")!.id;
-    const unauthId = env.kernel.byUrn("group/unauthenticated")!.id;
+    const alice = await createUser(env.atom, "alice@as3.test");
+    const bob = await createUser(env.atom, "bob@as3.test");
+    const team = await createGroup(env.atom, "reviewers", [alice.id], "group/reviewers");
+    const guestId = (await env.kernel.byUrn("user/guest"))!.id;
+    const unauthId = (await env.kernel.byUrn("group/unauthenticated"))!.id;
 
     // Publish version 1.0.0 via root token.
     const adminTok = await publishFlow(env, "1.0.0");
-    const aliceSess = makeSessionFor(env.atom, alice.id);
-    const readTok = makeTokenFor(env.atom, env.root, ["atom.get", "atom.list"]);
-    const boundFlowTok = makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "flow.run"], [alice.dir]);
+    const aliceSess = await makeSessionFor(env.atom, alice.id);
+    const readTok = await makeTokenFor(env.atom, env.root, ["atom.get", "atom.list"]);
+    const boundFlowTok = await makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "flow.run"], [alice.dir]);
 
     // Pre-proof syntax checks fail 400 even WITHOUT `current` password proof, and even BEFORE 404/403 (non-admin on nonexistent version).
     const protoRaw = JSON.stringify({ runs: true, file: FILE, flows: FLOWS, roles: { placeholder: [`user:${alice.id}`] } }).replace(
@@ -743,9 +742,9 @@ describe("Asks Part 1 (AS1 to AS10)", () => {
 
     // Grant read on the `@acme/asks` registry scope so non-admins, guests, read-only tokens, and app tokens can read it (`200`),
     // proving they NEVER see `runs.roles` or `runs.direct`!
-    const scopeAtom = env.kernel.child(env.kernel.byUrn("registry")!.id, "@acme")!;
-    grantRead(env.atom, scopeAtom.id, env.kernel.byUrn("group/authenticated")!.id, true);
-    grantRead(env.atom, scopeAtom.id, guestId, false);
+    const scopeAtom = (await env.kernel.child((await env.kernel.byUrn("registry"))!.id, "@acme"))!;
+    await grantRead(env.atom, scopeAtom.id, (await env.kernel.byUrn("group/authenticated"))!.id, true);
+    await grantRead(env.atom, scopeAtom.id, guestId, false);
 
     // Non-admin session, guest, read-only token, and flow.run token bound elsewhere NEVER see roles or direct.
     for (const [label, opts] of [
@@ -771,7 +770,7 @@ describe("Asks Part 1 (AS1 to AS10)", () => {
     expect(cleared.status).toBe(200);
     expect(cleared.body.version.runs.roles).toBeUndefined();
     expect(cleared.body.version.runs.direct).toBeUndefined();
-    const runChildren = env.kernel.children(env.runs).atoms.filter(c => c.doc.type === "run.entry");
+    const runChildren = (await env.kernel.children(env.runs)).atoms.filter(c => c.doc.type === "run.entry");
     expect(runChildren.length).toBe(0);
 
     // Re-set roles, then runs: false removes run.roles atomically.
@@ -783,19 +782,19 @@ describe("Asks Part 1 (AS1 to AS10)", () => {
         })
       ).status,
     ).toBe(200);
-    expect(env.kernel.children(env.runs).atoms.filter(c => c.doc.type === "run.entry").length).toBe(1);
+    expect((await env.kernel.children(env.runs)).atoms.filter(c => c.doc.type === "run.entry").length).toBe(1);
     const off = await http(env.atom, "PUT", `${R}/${SHOP}/1.0.0/runs`, {
       session: adminSess,
       body: { runs: false },
     });
     expect(off.status).toBe(200);
-    expect(env.kernel.children(env.runs).atoms.filter(c => c.doc.type === "run.entry").length).toBe(0);
+    expect((await env.kernel.children(env.runs)).atoms.filter(c => c.doc.type === "run.entry").length).toBe(0);
 
     // Store without `runs` folder refuses roles/direct with 500 store.failed.
     const noRunsDir = tempDir("atom-asks-noruns-");
     const envNoRuns = await openEnv({}, noRunsDir);
     const tokNR = await publishFlow(envNoRuns, "1.0.0");
-    envNoRuns.kernel.transaction(() => envNoRuns.kernel.remove(envNoRuns.runs));
+    await envNoRuns.kernel.transaction(tx => tx.remove(envNoRuns.runs));
     const failNR = await http(envNoRuns.atom, "PUT", `${R}/${SHOP}/1.0.0/runs`, {
       token: tokNR,
       body: { runs: true, file: FILE, flows: FLOWS, direct: true },
@@ -805,10 +804,10 @@ describe("Asks Part 1 (AS1 to AS10)", () => {
 
   test("AS4 AS5 AS6: list/detail, auth order, Origin: null, passive used, sorting, cursors, ?about=, redaction, and 0s revocation", async () => {
     const env = await openEnv();
-    const alice = createUser(env.atom, "alice@as5.test");
-    const bob = createUser(env.atom, "bob@as5.test");
-    const carol = createUser(env.atom, "carol@as5.test");
-    const approvers = createGroup(env.atom, "approvers", [alice.id, bob.id], "group/approvers");
+    const alice = await createUser(env.atom, "alice@as5.test");
+    const bob = await createUser(env.atom, "bob@as5.test");
+    const carol = await createUser(env.atom, "carol@as5.test");
+    const approvers = await createGroup(env.atom, "approvers", [alice.id, bob.id], "group/approvers");
 
     const tok = await publishFlow(env, "1.0.0", {
       roles: { reviewer: [`group:${approvers.id}`], solo: [`user:${alice.id}`] },
@@ -820,21 +819,21 @@ describe("Asks Part 1 (AS1 to AS10)", () => {
     // 1. Alice's own folder -> navigable by Alice, NOT by Bob.
     // 2. A shared folder under Alice's dir where Alice is owner and Bob only has read on child (NOT parent) -> non-SC10-navigable for Bob!
     // 3. A secret folder (under `secrets`) -> out(kernel).ofReach, silently omitted on commit!
-    const aliceNote = env.kernel.transaction(() =>
-      env.kernel.create({ parent_id: alice.dir, doc: { name: "Invoice 42", type: "note" } }),
+    const aliceNote = await env.kernel.transaction(tx =>
+      tx.create({ parent_id: alice.dir, doc: { name: "Invoice 42", type: "note" } }),
     );
-    const sharedChild = env.kernel.transaction(() => {
-      const hiddenParent = env.kernel.create({ parent_id: alice.dir, doc: { name: "Hidden", type: "folder" } });
-      return env.kernel.create({ parent_id: hiddenParent.id, doc: { name: "Deep Doc", type: "note" } });
+    const sharedChild = await env.kernel.transaction(async tx => {
+      const hiddenParent = await tx.create({ parent_id: alice.dir, doc: { name: "Hidden", type: "folder" } });
+      return tx.create({ parent_id: hiddenParent.id, doc: { name: "Deep Doc", type: "note" } });
     });
-    grantRead(env.atom, sharedChild.id, alice.id);
-    grantRead(env.atom, sharedChild.id, bob.id);
-    const aliceSess = makeSessionFor(env.atom, alice.id);
-    const bobSess = makeSessionFor(env.atom, bob.id);
-    const carolSess = makeSessionFor(env.atom, carol.id);
-    const aliceTok = makeTokenFor(env.atom, alice.id, ["atom.get", "atom.list"]);
-    const aliceBoundTok = makeTokenFor(env.atom, alice.id, ["atom.get", "atom.list"], [alice.dir]);
-    const rootSess = makeSessionFor(env.atom, env.root);
+    await grantRead(env.atom, sharedChild.id, alice.id);
+    await grantRead(env.atom, sharedChild.id, bob.id);
+    const aliceSess = await makeSessionFor(env.atom, alice.id);
+    const bobSess = await makeSessionFor(env.atom, bob.id);
+    const carolSess = await makeSessionFor(env.atom, carol.id);
+    const aliceTok = await makeTokenFor(env.atom, alice.id, ["atom.get", "atom.list"]);
+    const aliceBoundTok = await makeTokenFor(env.atom, alice.id, ["atom.get", "atom.list"], [alice.dir]);
+    const rootSess = await makeSessionFor(env.atom, env.root);
     const secretChildId = aliceSess.sessionId!;
 
     // Create 3 asks with distinct `until` ordering:
@@ -862,7 +861,7 @@ describe("Asks Part 1 (AS1 to AS10)", () => {
     const runC = resC.body.run.id as Id;
 
     // Secret `about` was silently omitted on commit.
-    const atomC = runOf(env.kernel, runC)!.run;
+    const atomC = (await runOf(env.kernel, runC))!.run;
     const storedC = runIn(atomC);
     expect(storedC.ask?.about).toBeUndefined();
     expect(typeof atomC.doc.asked_at).toBe("string");
@@ -901,11 +900,11 @@ describe("Asks Part 1 (AS1 to AS10)", () => {
     }
 
     // X-Atom-Passive: 1 does not touch session.doc.used.
-    const usedBefore = env.kernel.get(aliceSess.sessionId!)!.doc.used;
+    const usedBefore = (await env.kernel.get(aliceSess.sessionId!))!.doc.used;
     await Bun.sleep(20);
     const passive = await http(env.atom, "GET", "/api/v1/me/asks", { session: aliceSess, headers: { "x-atom-passive": "1" } });
     expect(passive.status).toBe(200);
-    expect(env.kernel.get(aliceSess.sessionId!)!.doc.used).toBe(usedBefore);
+    expect((await env.kernel.get(aliceSess.sessionId!))!.doc.used).toBe(usedBefore);
 
     // Sorting: C (soonest until), B (later until), A (no until).
     expect(passive.body.asks.map((x: any) => x.run.id)).toEqual([runC, runB, runA]);
@@ -920,7 +919,7 @@ describe("Asks Part 1 (AS1 to AS10)", () => {
     expect(itemCForAlice.about).toBeUndefined();
 
     // Grant Alice read on `@acme` registry scope -> `from.entry` & `from.version` appear (still no `from.source`!).
-    grantRead(env.atom, env.kernel.child(env.kernel.byUrn("registry")!.id, "@acme")!.id, alice.id);
+    await grantRead(env.atom, (await env.kernel.child((await env.kernel.byUrn("registry"))!.id, "@acme"))!.id, alice.id);
     const detailA = await http(env.atom, "GET", `/api/v1/me/asks/${runA}`, { session: aliceSess });
     expect(detailA.status).toBe(200);
     expect(detailA.body.ask.from).toEqual({ flow: "steps", entry: SHOP, version: "1.0.0" });
@@ -959,7 +958,7 @@ describe("Asks Part 1 (AS1 to AS10)", () => {
     expect((await http(env.atom, "GET", "/api/v1/me/asks?limit=51", { session: aliceSess })).status).toBe(400);
 
     // 0-second revocation: remove Bob from approvers group -> Bob loses A and B immediately!
-    env.kernel.transaction(() => env.kernel.remove(approvers.memberAtoms[bob.id]!));
+    await env.kernel.transaction(tx => tx.remove(approvers.memberAtoms[bob.id]!));
     expect((await http(env.atom, "GET", "/api/v1/me/asks", { session: bobSess })).body.asks).toEqual([]);
     expect((await http(env.atom, "GET", `/api/v1/me/asks/${runA}`, { session: bobSess })).status).toBe(404);
 
@@ -971,7 +970,7 @@ describe("Asks Part 1 (AS1 to AS10)", () => {
     });
     expect(keyed.status).toBe(202);
     expect((await http(env.atom, "GET", `/api/v1/me/asks/${runA}`, { session: aliceSess })).status).toBe(404);
-    const afterKey = runIn(runOf(env.kernel, runA)!.run);
+    const afterKey = runIn((await runOf(env.kernel, runA))!.run);
     expect(afterKey.ask).toBeUndefined();
     expect(afterKey.asked_at).toBeUndefined();
     expect(afterKey.asked).toEqual(["reviewer"]);
@@ -984,17 +983,17 @@ describe("Asks Part 1 (AS1 to AS10)", () => {
 
   test("AS7 AS8 AS9: POST /runs/:id/answer validation (422 ask.invalid), check order, concurrency, and run.message", async () => {
     const env = await openEnv();
-    const alice = createUser(env.atom, "alice@as7.test");
-    const bob = createUser(env.atom, "bob@as7.test");
-    const carol = createUser(env.atom, "carol@as7.test");
-    const team = createGroup(env.atom, "team", [alice.id, bob.id]);
+    const alice = await createUser(env.atom, "alice@as7.test");
+    const bob = await createUser(env.atom, "bob@as7.test");
+    const carol = await createUser(env.atom, "carol@as7.test");
+    const team = await createGroup(env.atom, "team", [alice.id, bob.id]);
 
     const tok = await publishFlow(env, "1.0.0", { roles: { reviewer: [`group:${team.id}`] } });
     const addr = await addAddress(env, tok, "steps");
-    const aliceSess = makeSessionFor(env.atom, alice.id);
-    const bobSess = makeSessionFor(env.atom, bob.id);
-    const carolSess = makeSessionFor(env.atom, carol.id);
-    const aliceTok = makeTokenFor(env.atom, alice.id, ["atom.get", "atom.update"]);
+    const aliceSess = await makeSessionFor(env.atom, alice.id);
+    const bobSess = await makeSessionFor(env.atom, bob.id);
+    const carolSess = await makeSessionFor(env.atom, carol.id);
+    const aliceTok = await makeTokenFor(env.atom, alice.id, ["atom.get", "atom.update"]);
 
     const logFile = join(tempDir("atom-asks-log-"), "legs.jsonl");
     const form = {
@@ -1184,8 +1183,8 @@ describe("Asks Part 1 (AS1 to AS10)", () => {
     expect("flag" in leg2.message.data).toBe(false);
 
     // Leg 2 waited WITHOUT ask -> `asked` is cleared from the run atom!
-    await waitFor(() => runIn(runOf(env.kernel, runId)!.run).state === "waiting");
-    const afterLeg2 = runIn(runOf(env.kernel, runId)!.run);
+    await waitFor(async () => runIn((await runOf(env.kernel, runId))!.run).state === "waiting");
+    const afterLeg2 = runIn((await runOf(env.kernel, runId))!.run);
     expect(afterLeg2.ask).toBeUndefined();
     expect(afterLeg2.asked_at).toBeUndefined();
     expect(afterLeg2.asked).toBeUndefined();
@@ -1231,9 +1230,9 @@ describe("Asks Part 1 (AS1 to AS10)", () => {
   test("AS4 multi-Atom: decoupled runs.sync() across two Atoms sharing one SQLite store & concurrent cross-Atom answers", async () => {
     const dir = tempDir("atom-asks-shared-");
     const atomA = await openEnv({}, dir, true);
-    const alice = createUser(atomA.atom, "alice@multi.test");
-    const bob = createUser(atomA.atom, "bob@multi.test");
-    const team = createGroup(atomA.atom, "multi-team", [alice.id, bob.id]);
+    const alice = await createUser(atomA.atom, "alice@multi.test");
+    const bob = await createUser(atomA.atom, "bob@multi.test");
+    const team = await createGroup(atomA.atom, "multi-team", [alice.id, bob.id]);
 
     const tok = await publishFlow(atomA, "1.0.0", { roles: { reviewer: [`group:${team.id}`] } });
     const addr = await addAddress(atomA, tok, "steps");
@@ -1241,9 +1240,9 @@ describe("Asks Part 1 (AS1 to AS10)", () => {
     // Start second Atom B on the exact same SQLite file & files dir.
     const atomB = await openEnv({}, dir, false);
 
-    const aliceOnA = makeSessionFor(atomA.atom, alice.id);
-    const aliceOnB = makeSessionFor(atomB.atom, alice.id);
-    const bobOnB = makeSessionFor(atomB.atom, bob.id);
+    const aliceOnA = await makeSessionFor(atomA.atom, alice.id);
+    const aliceOnB = await makeSessionFor(atomB.atom, alice.id);
+    const bobOnB = await makeSessionFor(atomB.atom, bob.id);
 
     // Create ask on Atom A.
     const logFile = join(tempDir("atom-asks-multi-log-"), "legs.jsonl");
@@ -1287,18 +1286,18 @@ describe("Asks Part 1 (AS1 to AS10)", () => {
 
   test("AS10: live updates watch: { asks: true } — targeted notices, non-ask silence, revocations, bearer 4400", async () => {
     const env = await openEnv();
-    const alice = createUser(env.atom, "alice@watch.test");
-    const bob = createUser(env.atom, "bob@watch.test");
-    const carol = createUser(env.atom, "carol@watch.test");
-    const team = createGroup(env.atom, "watch-team", [alice.id, bob.id]);
+    const alice = await createUser(env.atom, "alice@watch.test");
+    const bob = await createUser(env.atom, "bob@watch.test");
+    const carol = await createUser(env.atom, "carol@watch.test");
+    const team = await createGroup(env.atom, "watch-team", [alice.id, bob.id]);
 
     const tok = await publishFlow(env, "1.0.0", { roles: { reviewer: [`group:${team.id}`] } });
     const addr = await addAddress(env, tok, "steps");
 
-    const aliceSess = makeSessionFor(env.atom, alice.id);
-    const bobSess = makeSessionFor(env.atom, bob.id);
-    const carolSess = makeSessionFor(env.atom, carol.id);
-    const aliceTok = makeTokenFor(env.atom, alice.id, ["atom.get", "atom.list"]);
+    const aliceSess = await makeSessionFor(env.atom, alice.id);
+    const bobSess = await makeSessionFor(env.atom, bob.id);
+    const carolSess = await makeSessionFor(env.atom, carol.id);
+    const aliceTok = await makeTokenFor(env.atom, alice.id, ["atom.get", "atom.list"]);
 
     const wsUrl = `ws://127.0.0.1:${env.atom.port}/api/v1/watch`;
     const host = `localhost:${env.atom.port}`;
@@ -1407,7 +1406,7 @@ describe("Asks Part 1 (AS1 to AS10)", () => {
       expect(ask4.status).toBe(202);
       expect((await wCarol.next()).asks).toBe(true);
 
-      env.kernel.transaction(() => env.kernel.remove(addr.id));
+      await env.kernel.transaction(tx => tx.remove(addr.id));
       expect((await wCarol.next()).asks).toBe(true);
     } finally {
       wAlice.close();
@@ -1418,20 +1417,20 @@ describe("Asks Part 1 (AS1 to AS10)", () => {
 
   test("AS3 AS4 AS7 AS8 AS9 edge cases: until expiry, URN reassignment, no-form unexpected data, lone surrogate", async () => {
     const env = await openEnv();
-    const alice = createUser(env.atom, "alice@edge.test");
-    const carol = createUser(env.atom, "carol@edge.test");
-    const origGroup = createGroup(env.atom, "orig", [alice.id], "group/orig-team");
-    const impostorGroup = createGroup(env.atom, "impostor", [carol.id]);
+    const alice = await createUser(env.atom, "alice@edge.test");
+    const carol = await createUser(env.atom, "carol@edge.test");
+    const origGroup = await createGroup(env.atom, "orig", [alice.id], "group/orig-team");
+    const impostorGroup = await createGroup(env.atom, "impostor", [carol.id]);
 
     const tok = await publishFlow(env, "1.0.0", { roles: { reviewer: ["group:group/orig-team"] } });
     const addr = await addAddress(env, tok, "steps");
-    const aliceSess = makeSessionFor(env.atom, alice.id);
-    const carolSess = makeSessionFor(env.atom, carol.id);
+    const aliceSess = await makeSessionFor(env.atom, alice.id);
+    const carolSess = await makeSessionFor(env.atom, carol.id);
 
     // Reassign URN `group/orig-team` to `impostorGroup` -> canonicalized `group:<id>` MUST NOT redirect asks to Carol!
-    env.kernel.transaction(() => {
-      env.kernel.update(origGroup.id, { urn: null });
-      env.kernel.update(impostorGroup.id, { urn: "group/orig-team" });
+    await env.kernel.transaction(async tx => {
+      await tx.update(origGroup.id, { urn: null });
+      await tx.update(impostorGroup.id, { urn: "group/orig-team" });
     });
 
     const logFile = join(tempDir("atom-asks-edge-"), "legs.jsonl");
@@ -1473,8 +1472,8 @@ describe("Asks Part 1 (AS1 to AS10)", () => {
         }
       });
       expect(leg2.message).toBeUndefined();
-      await waitFor(() => runIn(runOf(env.kernel, run1)!.run).state === "returned");
-      const finalRun = runIn(runOf(env.kernel, run1)!.run);
+      await waitFor(async () => runIn((await runOf(env.kernel, run1))!.run).state === "returned");
+      const finalRun = runIn((await runOf(env.kernel, run1))!.run);
       expect(finalRun.ask).toBeUndefined();
       expect(finalRun.asked_at).toBeUndefined();
       expect(finalRun.asked).toEqual(["reviewer"]);
@@ -1540,7 +1539,7 @@ describe("Asks Part 1 (AS1 to AS10)", () => {
     expect([endNotice.kind, endNotice.asks]).toEqual(["changed", true]);
 
     // AS10 `hasTargets` routes group-member reset to asks-only watcher (Alice removed from `origGroup`).
-    env.kernel.transaction(() => env.kernel.remove(origGroup.memberAtoms[alice.id]!));
+    await env.kernel.transaction(tx => tx.remove(origGroup.memberAtoms[alice.id]!));
     const resetNotice = await wAlice.next();
     expect(resetNotice.kind).toBe("reset");
 
@@ -1548,9 +1547,9 @@ describe("Asks Part 1 (AS1 to AS10)", () => {
     wOther.close();
 
     // AS3: `folders(runs)` sweeps orphaned `run.entry` when its registry entry is removed.
-    const entryAtom = env.kernel.child(env.kernel.child(env.kernel.byUrn("registry")!.id, "@acme")!.id, "asks")!;
-    expect(env.kernel.child(env.runs, entryAtom.id)?.type).toBe("run.entry");
-    env.kernel.transaction(() => env.kernel.remove(entryAtom.id));
-    await waitFor(() => env.kernel.child(env.runs, entryAtom.id) === null);
+    const entryAtom = (await env.kernel.child((await env.kernel.child((await env.kernel.byUrn("registry"))!.id, "@acme"))!.id, "asks"))!;
+    expect((await env.kernel.child(env.runs, entryAtom.id))?.type).toBe("run.entry");
+    await env.kernel.transaction(tx => tx.remove(entryAtom.id));
+    await waitFor(async () => (await env.kernel.child(env.runs, entryAtom.id)) === null);
   });
 });

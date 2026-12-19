@@ -119,8 +119,8 @@ function tempDir(prefix = "atom-activity-"): string {
   return dir;
 }
 
-function makeSessionFor(atom: Started, userId: Id): Session {
-  const made = atom.kernel.transaction(() => makeSession(atom.kernel, userId, "password"));
+async function makeSessionFor(atom: Started, userId: Id): Promise<Session> {
+  const made = await atom.kernel.transaction(tx => makeSession(tx, userId, "password"));
   const digest = made.session.urn!.slice("session/".length);
   return {
     cookie: `${atom.gate.cookie}=${made.token}`,
@@ -129,8 +129,8 @@ function makeSessionFor(atom: Started, userId: Id): Session {
   };
 }
 
-function makeTokenFor(atom: Started, userId: Id, permissions: string[], atoms: Id[] | null = null): string {
-  const made = atom.kernel.transaction(() => makeToken(atom.kernel, userId, { label: "tok", permissions, atoms, days: 7 }));
+async function makeTokenFor(atom: Started, userId: Id, permissions: string[], atoms: Id[] | null = null): Promise<string> {
+  const made = await atom.kernel.transaction(tx => makeToken(tx, userId, { label: "tok", permissions, atoms, days: 7 }));
   return made.token;
 }
 
@@ -178,52 +178,52 @@ async function http(
   return { status: res.status, headers: res.headers, text, body: parsed };
 }
 
-function createUser(kernel: Kernel, name: string, opts: { admin?: boolean } = {}): Id {
-  return kernel.transaction(() => {
-    const users = kernel.byUrn("users")!;
-    const auth = kernel.child(kernel.byUrn("group/authenticated")!.id, "members")!;
-    const user = kernel.create({ parent_id: users.id, doc: { name, type: "atom.user", active: true } });
-    kernel.create({ parent_id: auth.id, doc: { name: user.id, type: "atom.group.member" } });
+async function createUser(kernel: Kernel, name: string, opts: { admin?: boolean } = {}): Promise<Id> {
+  return kernel.transaction(async tx => {
+    const users = (await tx.byUrn("users"))!;
+    const auth = (await tx.child((await tx.byUrn("group/authenticated"))!.id, "members"))!;
+    const user = await tx.create({ parent_id: users.id, doc: { name, type: "atom.user", active: true } });
+    await tx.create({ parent_id: auth.id, doc: { name: user.id, type: "atom.group.member" } });
     if (opts.admin) {
-      const admins = kernel.child(kernel.byUrn("group/administrators")!.id, "members")!;
-      kernel.create({ parent_id: admins.id, doc: { name: user.id, type: "atom.group.member" } });
+      const admins = (await tx.child((await tx.byUrn("group/administrators"))!.id, "members"))!;
+      await tx.create({ parent_id: admins.id, doc: { name: user.id, type: "atom.group.member" } });
     }
     return user.id;
   });
 }
 
-function grantRole(kernel: Kernel, targetId: Id, principalId: Id, roleUrn: string, kind: "user" | "group" = "user"): Id {
-  return kernel.transaction(() => {
-    const rbac = kernel.byUrn("rbac")!;
-    let role = kernel.byUrn(roleUrn);
+async function grantRole(kernel: Kernel, targetId: Id, principalId: Id, roleUrn: string, kind: "user" | "group" = "user"): Promise<Id> {
+  return kernel.transaction(async tx => {
+    const rbac = (await tx.byUrn("rbac"))!;
+    let role = await tx.byUrn(roleUrn);
     if (roleUrn === "role/viewer") {
-      const roles = kernel.byUrn("roles")!;
-      role = kernel.child(roles.id, "activity-reader");
+      const roles = (await tx.byUrn("roles"))!;
+      role = await tx.child(roles.id, "activity-reader");
       if (role === null) {
-        const perms = kernel.byUrn("permissions")!;
-        const getPerm = kernel.child(perms.id, "atom.get")!;
-        const listPerm = kernel.child(perms.id, "atom.list")!;
-        role = kernel.create({ parent_id: roles.id, doc: { name: "activity-reader", type: "atom.role" } });
-        kernel.create({ parent_id: role.id, doc: { name: getPerm.id, type: "atom.role.permission" } });
-        kernel.create({ parent_id: role.id, doc: { name: listPerm.id, type: "atom.role.permission" } });
+        const perms = (await tx.byUrn("permissions"))!;
+        const getPerm = (await tx.child(perms.id, "atom.get"))!;
+        const listPerm = (await tx.child(perms.id, "atom.list"))!;
+        role = await tx.create({ parent_id: roles.id, doc: { name: "activity-reader", type: "atom.role" } });
+        await tx.create({ parent_id: role.id, doc: { name: getPerm.id, type: "atom.role.permission" } });
+        await tx.create({ parent_id: role.id, doc: { name: listPerm.id, type: "atom.role.permission" } });
       }
     }
-    const admins = kernel.byUrn("group/administrators")!;
-    const ownerRole = kernel.byUrn("role/owner")!;
-    let list = kernel.child(rbac.id, targetId);
+    const admins = (await tx.byUrn("group/administrators"))!;
+    const ownerRole = (await tx.byUrn("role/owner"))!;
+    let list = await tx.child(rbac.id, targetId);
     if (list === null) {
-      list = kernel.create({ parent_id: rbac.id, doc: { name: targetId, type: "atom.rbac" } });
-      kernel.create({ parent_id: list.id, doc: { name: admins.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+      list = await tx.create({ parent_id: rbac.id, doc: { name: targetId, type: "atom.rbac" } });
+      await tx.create({ parent_id: list.id, doc: { name: admins.id, type: "atom.rbac.group", role_id: ownerRole.id } });
     }
-    const existing = kernel.child(list.id, principalId);
+    const existing = await tx.child(list.id, principalId);
     if (existing !== null) {
-      kernel.update(existing.id, { doc: { ...existing.doc, role_id: role!.id }, expecting: existing.revision });
+      await tx.update(existing.id, { doc: { ...existing.doc, role_id: role!.id }, expecting: existing.revision });
       return existing.id;
     }
-    return kernel.create({
+    return (await tx.create({
       parent_id: list.id,
       doc: { name: principalId, type: kind === "user" ? "atom.rbac.user" : "atom.rbac.group", role_id: role!.id },
-    }).id;
+    })).id;
   });
 }
 
@@ -256,10 +256,10 @@ async function publishFlowPackage(
     body: { runs: true, file: FILE, flows, direct: true },
   });
   expect(runsRes.status).toBe(200);
-  const entryId = atom.kernel.reading(() => {
-    const reg = atom.kernel.byUrn("registry")!;
-    const sc = atom.kernel.child(reg.id, scope!)!;
-    return atom.kernel.child(sc.id, name!)!.id;
+  const entryId = await atom.kernel.reading(async tx => {
+    const reg = (await tx.byUrn("registry"))!;
+    const sc = (await tx.child(reg.id, scope!))!;
+    return (await tx.child(sc.id, name!))!.id;
   });
   return { entryId, digest: sent.digest };
 }
@@ -287,11 +287,11 @@ async function openEnv(opts: {
     fires: { readMs: 60_000, lookMs: 60_000 },
     watch: opts.watch,
   });
-  const root = atom.kernel.reading(() => atom.kernel.byUrn("user/root")!.id);
-  const adminToken = makeTokenFor(atom, root, ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete", "address.open", "system.get", "system.list", "system.create", "system.edit", "system.delete", "flow.run"]);
+  const root = await atom.kernel.reading(async tx => (await tx.byUrn("user/root"))!.id);
+  const adminToken = await makeTokenFor(atom, root, ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete", "address.open", "system.get", "system.list", "system.create", "system.edit", "system.delete", "flow.run"]);
   const { entryId } = await publishFlowPackage(atom, adminToken);
-  const gatewayId = atom.kernel.reading(() => atom.kernel.byUrn("gateway")!.id);
-  const triggersId = atom.kernel.reading(() => atom.kernel.byUrn("triggers")!.id);
+  const gatewayId = await atom.kernel.reading(async tx => (await tx.byUrn("gateway"))!.id);
+  const triggersId = await atom.kernel.reading(async tx => (await tx.byUrn("triggers"))!.id);
   const hostRes = await http(atom, "POST", A, {
     token: adminToken,
     body: { parent_id: gatewayId, doc: { name: "site.example.test", type: "gateway.host" } },
@@ -387,10 +387,10 @@ class WsClient {
   }
 }
 
-async function waitUntil(cond: () => boolean, timeoutMs = 4000): Promise<void> {
+async function waitUntil(cond: () => boolean | Promise<boolean>, timeoutMs = 4000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (cond()) return;
+    if (await cond()) return;
     await new Promise(r => setTimeout(r, 25));
   }
   throw new Error("waitUntil timed out");
@@ -409,9 +409,9 @@ afterAll(async () => {
 describe("Activity AC1 & AC2: runs list, detail, visibility, buckets, cursors, redaction", () => {
   test("check order, pre-auth Origin: null (incl. OPTIONS), passive header, caller gates, and query validation before store", async () => {
     const env = await openEnv();
-    const adminSession = makeSessionFor(env.atom, env.root);
-    const alice = createUser(env.kernel, "alice");
-    const aliceSession = makeSessionFor(env.atom, alice);
+    const adminSession = await makeSessionFor(env.atom, env.root);
+    const alice = await createUser(env.kernel, "alice");
+    const aliceSession = await makeSessionFor(env.atom, alice);
 
     // Pre-auth Origin: null refused across all 6 Activity/Cancel routes (GET, POST, OPTIONS), never setting ACAO: null.
     const paths = [
@@ -444,7 +444,7 @@ describe("Activity AC1 & AC2: runs list, detail, visibility, buckets, cursors, r
     expect(forwarded.body.error).toBe("request.forwarded");
 
     // Token missing atom.get (only atom.list) -> 403 naming atom.get.
-    const listOnlyTok = makeTokenFor(env.atom, env.root, ["atom.list"]);
+    const listOnlyTok = await makeTokenFor(env.atom, env.root, ["atom.list"]);
     const listOnlyRes = await http(env.atom, "GET", "/api/v1/activity/runs", { token: listOnlyTok });
     expect(listOnlyRes.status).toBe(403);
     expect(listOnlyRes.body).toEqual({ error: "permission.denied", permission: "atom.get" });
@@ -462,13 +462,13 @@ describe("Activity AC1 & AC2: runs list, detail, visibility, buckets, cursors, r
     expect(guestRes.body).toEqual({ error: "permission.denied", permission: "atom.get" });
 
     // Bound token (scope.atoms !== null) -> 403 naming atom.get.
-    const boundTok = makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "system.get", "system.list"], [env.host]);
+    const boundTok = await makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "system.get", "system.list"], [env.host]);
     const boundRes = await http(env.atom, "GET", "/api/v1/activity/runs", { token: boundTok });
     expect(boundRes.status).toBe(403);
     expect(boundRes.body).toEqual({ error: "permission.denied", permission: "atom.get" });
 
     // Token missing atom.list -> 403 naming atom.list.
-    const getOnlyTok = makeTokenFor(env.atom, env.root, ["atom.get"]);
+    const getOnlyTok = await makeTokenFor(env.atom, env.root, ["atom.get"]);
     const getOnlyRes = await http(env.atom, "GET", "/api/v1/activity/runs", { token: getOnlyTok });
     expect(getOnlyRes.status).toBe(403);
     expect(getOnlyRes.body).toEqual({ error: "permission.denied", permission: "atom.list" });
@@ -481,7 +481,7 @@ describe("Activity AC1 & AC2: runs list, detail, visibility, buckets, cursors, r
     expect((await http(env.atom, "GET", "/api/v1/activity/runs?after=invalid", { session: aliceSession })).body.error).toBe("page.invalid");
 
     // X-Atom-Passive: 1 leaves session.doc.used untouched.
-    const usedBefore = env.kernel.reading(() => env.kernel.get(adminSession.sessionId)!.doc.used);
+    const usedBefore = await env.kernel.reading(async tx => (await tx.get(adminSession.sessionId))!.doc.used);
     const passiveRes = await http(env.atom, "GET", "/api/v1/activity/runs", {
       session: adminSession,
       headers: { "x-atom-passive": "1" },
@@ -490,24 +490,24 @@ describe("Activity AC1 & AC2: runs list, detail, visibility, buckets, cursors, r
     expect(passiveRes.headers.get("cache-control")).toBe("no-store");
     expect(passiveRes.headers.get("x-content-type-options")).toBe("nosniff");
     expect(passiveRes.body).toEqual({ runs: [], next: null, can_see_processes: true });
-    const usedAfter = env.kernel.reading(() => env.kernel.get(adminSession.sessionId)!.doc.used);
+    const usedAfter = await env.kernel.reading(async tx => (await tx.get(adminSession.sessionId))!.doc.used);
     expect(usedAfter).toBe(usedBefore);
   });
 
   test("address-begun runs are admin-only (closes RN15 run.id -> value escalation); trigger runs visible to trigger viewers with entry redaction", async () => {
     const env = await openEnv();
-    const adminSession = makeSessionFor(env.atom, env.root);
-    const adminToken = makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
+    const adminSession = await makeSessionFor(env.atom, env.root);
+    const adminToken = await makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
 
     // Non-admin viewer on gateway host (the exact Sites viewer escalation scenario!)
-    const gatewayViewer = createUser(env.kernel, "gw-viewer");
-    grantRole(env.kernel, env.host, gatewayViewer, "role/viewer");
-    const gwViewerSession = makeSessionFor(env.atom, gatewayViewer);
+    const gatewayViewer = await createUser(env.kernel, "gw-viewer");
+    await grantRole(env.kernel, env.host, gatewayViewer, "role/viewer");
+    const gwViewerSession = await makeSessionFor(env.atom, gatewayViewer);
 
     // Non-admin viewer on triggers (with NO access to registry entry!)
-    const trigViewer = createUser(env.kernel, "trig-viewer");
-    grantRole(env.kernel, env.triggers, trigViewer, "role/viewer");
-    const trigViewerSession = makeSessionFor(env.atom, trigViewer);
+    const trigViewer = await createUser(env.kernel, "trig-viewer");
+    await grantRole(env.kernel, env.triggers, trigViewer, "role/viewer");
+    const trigViewerSession = await makeSessionFor(env.atom, trigViewer);
 
     // Create a public gateway address serving steps flow.
     const addrRes = await http(env.atom, "POST", A, {
@@ -524,17 +524,17 @@ describe("Activity AC1 & AC2: runs list, detail, visibility, buckets, cursors, r
     expect(addrRes.status).toBe(201);
     const addrId: Id = addrRes.body.id;
     // Allow guest/authenticated to open the gateway address (RN15 public address).
-    grantRole(env.kernel, addrId, env.kernel.reading(() => env.kernel.byUrn("group/authenticated")!.id), "role/viewer", "group");
-    const addrOpenPerm = env.kernel.reading(() => env.kernel.byUrn("permission/address.open")!.id);
-    env.kernel.transaction(() => {
-      const roles = env.kernel.byUrn("roles")!;
-      const openRole = env.kernel.create({ parent_id: roles.id, doc: { name: "opener", type: "atom.role" } });
-      env.kernel.create({ parent_id: openRole.id, doc: { name: addrOpenPerm, type: "atom.role.permission" } });
-      const rbac = env.kernel.byUrn("rbac")!;
-      const list = env.kernel.child(rbac.id, addrId) ?? env.kernel.create({ parent_id: rbac.id, doc: { name: addrId, type: "atom.rbac" } });
-      env.kernel.create({
+    await grantRole(env.kernel, addrId, await env.kernel.reading(async tx => (await tx.byUrn("group/authenticated"))!.id), "role/viewer", "group");
+    const addrOpenPerm = await env.kernel.reading(async tx => (await tx.byUrn("permission/address.open"))!.id);
+    await env.kernel.transaction(async tx => {
+      const roles = (await tx.byUrn("roles"))!;
+      const openRole = await tx.create({ parent_id: roles.id, doc: { name: "opener", type: "atom.role" } });
+      await tx.create({ parent_id: openRole.id, doc: { name: addrOpenPerm, type: "atom.role.permission" } });
+      const rbac = (await tx.byUrn("rbac"))!;
+      const list = (await tx.child(rbac.id, addrId)) ?? (await tx.create({ parent_id: rbac.id, doc: { name: addrId, type: "atom.rbac" } }));
+      await tx.create({
         parent_id: list.id,
-        doc: { name: env.kernel.byUrn("group/unauthenticated")!.id, type: "atom.rbac.group", role_id: openRole.id },
+        doc: { name: (await tx.byUrn("group/unauthenticated"))!.id, type: "atom.rbac.group", role_id: openRole.id },
       });
     });
 
@@ -599,17 +599,17 @@ describe("Activity AC1 & AC2: runs list, detail, visibility, buckets, cursors, r
     const trigId: Id = trigRes.body.id;
 
     // Advance clock to fire the trigger.
-    env.atom.fires.read();
+    await env.atom.fires.read();
     ahead += 120_000;
     await env.atom.fires.look();
-    await waitUntil(() => {
-      const f = env.kernel.reading(() => {
-        const firings = env.kernel.byUrn("firings")!;
-        return env.kernel.child(firings.id, trigId);
+    await waitUntil(async () => {
+      const f = await env.kernel.reading(async tx => {
+        const firings = (await tx.byUrn("firings"))!;
+        return tx.child(firings.id, trigId);
       });
       return f !== null && typeof f.doc.run === "string";
     });
-    const trigRunId = env.kernel.reading(() => env.kernel.child(env.kernel.byUrn("firings")!.id, trigId)!.doc.run as string);
+    const trigRunId = await env.kernel.reading(async tx => (await tx.child((await tx.byUrn("firings"))!.id, trigId))!.doc.run as string);
 
     // 1. Gateway viewer sees ZERO runs (neither address run nor trigger run) and 404 on detail!
     const gwList = await http(env.atom, "GET", "/api/v1/activity/runs", { session: gwViewerSession });
@@ -680,11 +680,11 @@ describe("Activity AC1 & AC2: runs list, detail, visibility, buckets, cursors, r
 
     // 5. Token P18 (`system: true`) check: mark `nightly-sync` trigger as `system: true` and verify an admin token
     // with `atom.get`+`atom.list` ONLY (no `system.get`/`system.list`) cannot read that system trigger run!
-    env.kernel.transaction(() => {
-      const trigAtom = env.kernel.get(trigId)!;
-      env.kernel.update(trigId, { doc: { ...trigAtom.doc, system: true }, expecting: trigAtom.revision });
+    await env.kernel.transaction(async tx => {
+      const trigAtom = (await tx.get(trigId))!;
+      await tx.update(trigId, { doc: { ...trigAtom.doc, system: true }, expecting: trigAtom.revision });
     });
-    const nonSysAdminTok = makeTokenFor(env.atom, env.root, ["atom.get", "atom.list"]);
+    const nonSysAdminTok = await makeTokenFor(env.atom, env.root, ["atom.get", "atom.list"]);
     const nonSysRes = await http(env.atom, "GET", "/api/v1/activity/runs", { token: nonSysAdminTok });
     expect(nonSysRes.status).toBe(200);
     expect(nonSysRes.body.can_see_processes).toBe(false);
@@ -695,8 +695,8 @@ describe("Activity AC1 & AC2: runs list, detail, visibility, buckets, cursors, r
 
   test("state filters, two-pointer merge of unswept expired runs into problems, ends <= now precedence over until <= now, and sealed cursor binding", async () => {
     const env = await openEnv();
-    const adminSession = makeSessionFor(env.atom, env.root);
-    const adminToken = makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
+    const adminSession = await makeSessionFor(env.atom, env.root);
+    const adminToken = await makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
 
     const addrRes = await http(env.atom, "POST", A, {
       token: adminToken,
@@ -741,10 +741,10 @@ describe("Activity AC1 & AC2: runs list, detail, visibility, buckets, cursors, r
 
     // Mutate idExpired's `ends` & `until` directly into the past (without calling look()) to simulate unswept expired run.
     const past = clock() - 10_000;
-    env.kernel.transaction(() => {
-      const found = runOf(env.kernel, idExpired)!;
+    await env.kernel.transaction(async tx => {
+      const found = (await runOf(tx, idExpired))!;
       const run = runIn(found.run);
-      const updated = env.kernel.update(found.run.id, {
+      const updated = await tx.update(found.run.id, {
         doc: docOf({ ...run, until: past - 5000, ends: past }),
         expecting: found.run.revision,
       });
@@ -792,11 +792,11 @@ describe("Activity AC1 & AC2: runs list, detail, visibility, buckets, cursors, r
     const bySourceOk = await http(env.atom, "GET", `/api/v1/activity/runs?source=${addrId}`, { session: adminSession });
     expect(bySourceOk.status).toBe(200);
     expect(bySourceOk.body.runs.length).toBe(3);
-    const runsFolderId = env.kernel.reading(() => env.kernel.byUrn("runs")!.id);
+    const runsFolderId = await env.kernel.reading(async tx => (await tx.byUrn("runs"))!.id);
     expect((await http(env.atom, "GET", `/api/v1/activity/runs?source=${runsFolderId}`, { session: adminSession })).body.runs).toEqual([]);
     expect((await http(env.atom, "GET", `/api/v1/activity/runs?source=missing-id`, { session: adminSession })).body.runs).toEqual([]);
-    const otherAdmin = createUser(env.kernel, "admin2", { admin: true });
-    const otherSession = makeSessionFor(env.atom, otherAdmin);
+    const otherAdmin = await createUser(env.kernel, "admin2", { admin: true });
+    const otherSession = await makeSessionFor(env.atom, otherAdmin);
     expect((await http(env.atom, "GET", `/api/v1/activity/runs?state=all&after=${encodeURIComponent(page1.body.next)}`, { session: otherSession })).body.error).toBe("page.invalid");
   });
 });
@@ -804,11 +804,11 @@ describe("Activity AC1 & AC2: runs list, detail, visibility, buckets, cursors, r
 describe("Activity AC3: POST /api/v1/runs/<id>/cancel — atomic & cooperative without killing shared process", () => {
   test("check order, W9 body rules, permissions, 409 run.over, atomic ask/wait strip, and cooperative sibling-safe abort", async () => {
     const env = await openEnv();
-    const adminSession = makeSessionFor(env.atom, env.root);
-    const adminToken = makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
-    const noFlowAdminTok = makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "system.get"]);
-    const bob = createUser(env.kernel, "bob");
-    const bobSession = makeSessionFor(env.atom, bob);
+    const adminSession = await makeSessionFor(env.atom, env.root);
+    const adminToken = await makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
+    const noFlowAdminTok = await makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "system.get"]);
+    const bob = await createUser(env.kernel, "bob");
+    const bobSession = await makeSessionFor(env.atom, bob);
 
     // Non-admin / guest / token without flow.run -> 403 permission.denied naming flow.run BEFORE checking id!
     expect((await http(env.atom, "POST", "/api/v1/runs/does-not-exist/cancel")).body).toEqual({ error: "permission.denied", permission: "flow.run" });
@@ -860,7 +860,7 @@ describe("Activity AC3: POST /api/v1/runs/<id>/cancel — atomic & cooperative w
     const waitKey: string = waitingRes.body.tell.key;
 
     // Bound admin token scoped to another atom (addrSlow) -> 404 on addrSteps's run!
-    const boundWrong = makeTokenFor(env.atom, env.root, ["flow.run"], [addrSlow]);
+    const boundWrong = await makeTokenFor(env.atom, env.root, ["flow.run"], [addrSlow]);
     expect((await http(env.atom, "POST", `/api/v1/runs/${waitRunId}/cancel`, { token: boundWrong })).status).toBe(404);
 
     // Cancel with `{}` body succeeds!
@@ -963,7 +963,7 @@ describe("Activity AC3: POST /api/v1/runs/<id>/cancel — atomic & cooperative w
       fires: { readMs: 60_000, lookMs: 60_000 },
     });
     try {
-      const adminToken = makeTokenFor(envA.atom, envA.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
+      const adminToken = await makeTokenFor(envA.atom, envA.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
       await http(envA.atom, "POST", A, {
         token: adminToken,
         body: { parent_id: envA.host, doc: { name: "cross", type: "gateway.address", serves: { flow: { of: PKG, version: "1.0.0", flow: "slow" } } } },
@@ -993,7 +993,7 @@ describe("Activity AC3: POST /api/v1/runs/<id>/cancel — atomic & cooperative w
       });
 
       // Atom B lists the run via runs.sync() and cancels it!
-      const bSession = makeSessionFor(atomB, envA.root);
+      const bSession = await makeSessionFor(atomB, envA.root);
       const bList = await http(atomB, "GET", "/api/v1/activity/runs", { session: bSession });
       expect(bList.body.runs.some((r: any) => r.run.id === runId)).toBe(true);
       const bCancel = await http(atomB, "POST", `/api/v1/runs/${runId}/cancel`, { session: bSession });
@@ -1001,7 +1001,7 @@ describe("Activity AC3: POST /api/v1/runs/<id>/cancel — atomic & cooperative w
       expect(bCancel.body.state).toBe("cancelled");
 
       // Atom A syncs -> reconciles `mine` -> cooperatively aborts leg 2's signal!
-      envA.atom.runs.sync();
+      await envA.atom.runs.sync();
       await waitUntil(() => {
         try {
           return readFileSync(abortedFile, "utf8").includes("aborted");
@@ -1019,11 +1019,11 @@ describe("Activity AC3: POST /api/v1/runs/<id>/cancel — atomic & cooperative w
 describe("Activity AC4: GET /api/v1/activity/triggers & /triggers/<id>", () => {
   test("sealed cursor validation before store, pagination, TR10/TR23 parity, place & entry redaction, invalid triggers, and no params", async () => {
     const env = await openEnv();
-    const adminSession = makeSessionFor(env.atom, env.root);
-    const adminToken = makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
-    const viewer = createUser(env.kernel, "tviewer");
-    grantRole(env.kernel, env.triggers, viewer, "role/viewer");
-    const viewerSession = makeSessionFor(env.atom, viewer);
+    const adminSession = await makeSessionFor(env.atom, env.root);
+    const adminToken = await makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
+    const viewer = await createUser(env.kernel, "tviewer");
+    await grantRole(env.kernel, env.triggers, viewer, "role/viewer");
+    const viewerSession = await makeSessionFor(env.atom, viewer);
 
     // Pre-store cursor validation (zero W3 oracle) & uniform 404 on overlong id (W3).
     expect((await http(env.atom, "GET", "/api/v1/activity/triggers?after=bogus", { session: viewerSession })).body.error).toBe("page.invalid");
@@ -1038,7 +1038,7 @@ describe("Activity AC4: GET /api/v1/activity/triggers & /triggers/<id>", () => {
     });
     expect(folderRes.status).toBe(201);
     const privateFolder = folderRes.body.id as Id;
-    grantRole(env.kernel, privateFolder, env.root, "role/owner");
+    await grantRole(env.kernel, privateFolder, env.root, "role/owner");
 
     // Create 3 triggers: time trigger, change trigger on privateFolder, and paused time trigger.
     const tTimeRes = await http(env.atom, "POST", A, {
@@ -1086,7 +1086,7 @@ describe("Activity AC4: GET /api/v1/activity/triggers & /triggers/<id>", () => {
     const tOff = tOffRes.body.id as Id;
 
     // Fire both time and change triggers.
-    env.atom.fires.read();
+    await env.atom.fires.read();
     ahead += 180_000;
     await env.atom.fires.look();
     const itemRes = await http(env.atom, "POST", A, { token: adminToken, body: { parent_id: privateFolder, doc: { name: "item-1", type: "atom.folder" } } });
@@ -1137,10 +1137,10 @@ describe("Activity AC4: GET /api/v1/activity/triggers & /triggers/<id>", () => {
     expect((await http(env.atom, "GET", `/api/v1/activity/triggers?after=${encodeURIComponent(p1.body.next + "!!!")}`, { session: adminSession })).body.error).toBe("page.invalid");
 
     // TR10/TR23 parity: `last.came === "running"` past `longest` answers `"lost"`, and editing a change trigger hides stale `taking.of !== revision`!
-    env.kernel.transaction(() => {
-      const firings = env.kernel.byUrn("firings")!;
-      const rec = env.kernel.child(firings.id, tTime)!;
-      env.kernel.update(rec.id, {
+    await env.kernel.transaction(async tx => {
+      const firings = (await tx.byUrn("firings"))!;
+      const rec = (await tx.child(firings.id, tTime))!;
+      await tx.update(rec.id, {
         doc: { ...rec.doc, came: "running", began: new Date(clock() - 10 * 60_000).toISOString(), took: null },
         expecting: rec.revision,
       });
@@ -1171,12 +1171,12 @@ describe("Activity AC4: GET /api/v1/activity/triggers & /triggers/<id>", () => {
 describe("Activity AC5: GET /api/v1/activity/processes", () => {
   test("admin-only system.get gate, read-only (does not reset idle timer), idle_ends, held cooldown pruning, and deleted entry omission", async () => {
     const env = await openEnv({ readyMs: 500 });
-    const adminSession = makeSessionFor(env.atom, env.root);
-    const adminSysTok = makeTokenFor(env.atom, env.root, ["system.get"]);
-    const adminFlowOnlyTok = makeTokenFor(env.atom, env.root, ["flow.run"]);
-    const adminBoundSysTok = makeTokenFor(env.atom, env.root, ["system.get"], [env.host]);
-    const alice = createUser(env.kernel, "alice-proc");
-    const aliceSession = makeSessionFor(env.atom, alice);
+    const adminSession = await makeSessionFor(env.atom, env.root);
+    const adminSysTok = await makeTokenFor(env.atom, env.root, ["system.get"]);
+    const adminFlowOnlyTok = await makeTokenFor(env.atom, env.root, ["flow.run"]);
+    const adminBoundSysTok = await makeTokenFor(env.atom, env.root, ["system.get"], [env.host]);
+    const alice = await createUser(env.kernel, "alice-proc");
+    const aliceSession = await makeSessionFor(env.atom, alice);
 
     // Permissions: guest, non-admin, bound token, flow.run-only token -> 403 naming system.get!
     expect((await http(env.atom, "GET", "/api/v1/activity/processes")).body).toEqual({ error: "permission.denied", permission: "system.get" });
@@ -1195,7 +1195,7 @@ describe("Activity AC5: GET /api/v1/activity/processes", () => {
     });
 
     // Start a flow process via a quick gateway request.
-    const adminToken = makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
+    const adminToken = await makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
     await http(env.atom, "POST", A, {
       token: adminToken,
       body: { parent_id: env.host, doc: { name: "ping", type: "gateway.address", serves: { flow: { of: PKG, version: "1.0.0", flow: "sibling" } } } },
@@ -1241,7 +1241,7 @@ describe("Activity AC5: GET /api/v1/activity/processes", () => {
 
     // Advance past IDLE_MS -> pool.look() ends the idle process!
     ahead += IDLE_MS;
-    env.atom.flows.look();
+    await env.atom.flows.look();
     const snap3 = await http(env.atom, "GET", "/api/v1/activity/processes", { session: adminSession });
     expect(snap3.body.processes).toEqual([]);
 
@@ -1261,13 +1261,13 @@ describe("Activity AC5: GET /api/v1/activity/processes", () => {
     expect(heldSnap.body.held[0].file).toBe(FILE);
 
     // Removing the entry omits it cleanly from held[].sources!
-    env.kernel.transaction(() => env.kernel.remove(badEntryId));
+    await env.kernel.transaction(tx => tx.remove(badEntryId));
     const afterRemove = await http(env.atom, "GET", "/api/v1/activity/processes", { session: adminSession });
     expect(afterRemove.body.held[0].sources).toEqual([]);
 
     // Removing the live package entry omits it from processes[].sources too!
     await http(env.atom, "POST", "/ping", { host: "site.example.test", token: adminToken, body: { ms: 5 } });
-    env.kernel.transaction(() => env.kernel.remove(env.entry));
+    await env.kernel.transaction(tx => tx.remove(env.entry));
     const afterRemoveLive = await http(env.atom, "GET", "/api/v1/activity/processes", { session: adminSession });
     expect(afterRemoveLive.body.processes[0].sources).toEqual([]);
 
@@ -1281,12 +1281,12 @@ describe("Activity AC5: GET /api/v1/activity/processes", () => {
 describe("Activity AC6 & AC7: watch: { activity: true } live updates & older stores", () => {
   test("session-only (bearer -> 4400), trigger/address partitioning, zero run.roles notices, separate throttle, admin-only pool nudges, live-only after", async () => {
     const env = await openEnv({ watch: { batchMs: 40, activityThrottleMs: 350, lookMs: 60_000 } });
-    const adminSession = makeSessionFor(env.atom, env.root);
-    const adminToken = makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
+    const adminSession = await makeSessionFor(env.atom, env.root);
+    const adminToken = await makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
 
-    const trigViewer = createUser(env.kernel, "watch-tviewer");
-    grantRole(env.kernel, env.triggers, trigViewer, "role/viewer");
-    const trigViewerSession = makeSessionFor(env.atom, trigViewer);
+    const trigViewer = await createUser(env.kernel, "watch-tviewer");
+    await grantRole(env.kernel, env.triggers, trigViewer, "role/viewer");
+    const trigViewerSession = await makeSessionFor(env.atom, trigViewer);
 
     const wsUrl = env.atom.origin.replace(/^http/, "ws") + "/api/v1/watch";
 
@@ -1332,13 +1332,13 @@ describe("Activity AC6 & AC7: watch: { activity: true } live updates & older sto
     // Wait for any throttled follow-up notice from step 3's process startup + run write to settle and drain it first.
     await new Promise(r => setTimeout(r, 450));
     adminWs.drain();
-    env.kernel.transaction(() => {
-      const runs = env.kernel.byUrn("runs")!;
-      const entryFolder = env.kernel.child(runs.id, env.entry) ?? env.kernel.create({ parent_id: runs.id, doc: { name: env.entry, type: "run.entry" } });
-      const rolesAtom = env.kernel.child(entryFolder.id, "1.0.0")!;
-      env.kernel.update(rolesAtom.id, { doc: { ...rolesAtom.doc, direct: true }, expecting: rolesAtom.revision });
+    await env.kernel.transaction(async tx => {
+      const runs = (await tx.byUrn("runs"))!;
+      const entryFolder = (await tx.child(runs.id, env.entry)) ?? (await tx.create({ parent_id: runs.id, doc: { name: env.entry, type: "run.entry" } }));
+      const rolesAtom = (await tx.child(entryFolder.id, "1.0.0"))!;
+      await tx.update(rolesAtom.id, { doc: { ...rolesAtom.doc, direct: true }, expecting: rolesAtom.revision });
     });
-    env.atom.watch.tickNow();
+    await env.atom.watch.tickNow();
     await adminWs.expectNone(250);
     await viewerWs.expectNone(250);
 
@@ -1356,7 +1356,7 @@ describe("Activity AC6 & AC7: watch: { activity: true } live updates & older sto
 
     // 6. Throttle separates `activity` (>= 350 ms in test) from `atoms` (40 ms)!
     const folder = (await http(env.atom, "POST", A, { session: adminSession, body: { parent_id: null, doc: { name: "fast-atom", type: "atom.folder" } } })).body.id as Id;
-    grantRole(env.kernel, folder, env.root, "role/owner");
+    await grantRole(env.kernel, folder, env.root, "role/owner");
     adminWs.send({ watch: { atoms: [folder], activity: true } });
     const reReady = await adminWs.next();
     expect(reReady.kind).toBe("ready");
@@ -1413,13 +1413,13 @@ describe("Activity AC6 & AC7: watch: { activity: true } live updates & older sto
     });
     const atom = await start(settings, log, { flows: { now: clock, lookMs: 60_000 }, fires: { readMs: 60_000, lookMs: 60_000 } });
     try {
-      const root = atom.kernel.reading(() => atom.kernel.byUrn("user/root")!.id);
-      const adminSession = makeSessionFor(atom, root);
+      const root = await atom.kernel.reading(async tx => (await tx.byUrn("user/root"))!.id);
+      const adminSession = await makeSessionFor(atom, root);
       // Remove `runs`, `triggers`, and `firings` to simulate an older store (RN19, TR14, AC7).
-      atom.kernel.transaction(() => {
+      await atom.kernel.transaction(async tx => {
         for (const urn of ["runs", "triggers", "firings"]) {
-          const folder = atom.kernel.byUrn(urn);
-          if (folder !== null) atom.kernel.remove(folder.id);
+          const folder = await tx.byUrn(urn);
+          if (folder !== null) await tx.remove(folder.id);
         }
       });
 
@@ -1446,15 +1446,15 @@ describe("Activity AC6 & AC7: watch: { activity: true } live updates & older sto
 
   test("AC1–AC6 edge cases: why redaction vs legs, until<=now owed+leg+1, expired cancel 409, invalid trigger, idle readCount, rbac revoke, unwatch cancel, and pool exit nudge", async () => {
     const env = await openEnv({ watch: { batchMs: 40, activityThrottleMs: 350, lookMs: 60_000 } });
-    const adminSession = makeSessionFor(env.atom, env.root);
-    const adminToken = makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
+    const adminSession = await makeSessionFor(env.atom, env.root);
+    const adminToken = await makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
 
     // Zero idle reads before any WebSocket watcher opens (LV9, AC6).
     expect(env.atom.watch.readCount).toBe(0);
 
-    const trigViewer = createUser(env.kernel, "edge-viewer");
-    const trigGrantId = grantRole(env.kernel, env.triggers, trigViewer, "role/viewer");
-    const trigViewerSession = makeSessionFor(env.atom, trigViewer);
+    const trigViewer = await createUser(env.kernel, "edge-viewer");
+    const trigGrantId = await grantRole(env.kernel, env.triggers, trigViewer, "role/viewer");
+    const trigViewerSession = await makeSessionFor(env.atom, trigViewer);
 
     // 1. Trigger run with `why: "writer"` redacted to `"entry"` for non-entry-reader, while `why: "legs"` stays `"legs"`.
     const tRes = await http(env.atom, "POST", A, {
@@ -1471,11 +1471,11 @@ describe("Activity AC6 & AC7: watch: { activity: true } live updates & older sto
     });
     expect(tRes.status).toBe(201);
     const trigId = tRes.body.id as Id;
-    env.atom.fires.read();
+    await env.atom.fires.read();
     ahead += 120_000;
     await env.atom.fires.look();
-    await waitUntil(() => env.kernel.reading(() => typeof env.kernel.child(env.kernel.byUrn("firings")!.id, trigId)?.doc.run === "string"));
-    const runId = env.kernel.reading(() => env.kernel.child(env.kernel.byUrn("firings")!.id, trigId)!.doc.run as string);
+    await waitUntil(() => env.kernel.reading(async tx => typeof (await tx.child((await tx.byUrn("firings"))!.id, trigId))?.doc.run === "string"));
+    const runId = await env.kernel.reading(async tx => (await tx.child((await tx.byUrn("firings"))!.id, trigId))!.doc.run as string);
 
     // Advance past `until` (but before `ends`) -> Activity & RN15 answer `owed` and `leg: 2`!
     ahead += 5_000;
@@ -1485,10 +1485,10 @@ describe("Activity AC6 & AC7: watch: { activity: true } live updates & older sto
     expect(owedDet.body.run.leg).toBe(2);
 
     // Force `ends <= now` and verify `POST /cancel` refuses with `409 run.over` even before `look()` sweeps!
-    env.kernel.transaction(() => {
-      const found = runOf(env.kernel, runId)!;
+    await env.kernel.transaction(async tx => {
+      const found = (await runOf(tx, runId))!;
       const run = runIn(found.run);
-      const updated = env.kernel.update(found.run.id, {
+      const updated = await tx.update(found.run.id, {
         doc: docOf({ ...run, ends: clock() - 1000 }),
         expecting: found.run.revision,
       });
@@ -1499,10 +1499,10 @@ describe("Activity AC6 & AC7: watch: { activity: true } live updates & older sto
     expect(expCancel.body).toEqual({ error: "run.over" });
 
     // Mutate to `nothing` + `why: "writer"` -> redacted to `"entry"` for trigViewer, kept `"writer"` for admin.
-    env.kernel.transaction(() => {
-      const found = runOf(env.kernel, runId)!;
+    await env.kernel.transaction(async tx => {
+      const found = (await runOf(tx, runId))!;
       const run = runIn(found.run);
-      const updated = env.kernel.update(found.run.id, {
+      const updated = await tx.update(found.run.id, {
         doc: docOf({ ...run, state: "nothing", why: "writer", over: clock() }),
         expecting: found.run.revision,
       });
@@ -1512,10 +1512,10 @@ describe("Activity AC6 & AC7: watch: { activity: true } live updates & older sto
     expect((await http(env.atom, "GET", `/api/v1/activity/runs/${runId}`, { session: adminSession })).body.run.why).toBe("writer");
 
     // Mutate to `failed` + `why: "legs"` -> NEVER redacted even for trigViewer!
-    env.kernel.transaction(() => {
-      const found = runOf(env.kernel, runId)!;
+    await env.kernel.transaction(async tx => {
+      const found = (await runOf(tx, runId))!;
       const run = runIn(found.run);
-      const updated = env.kernel.update(found.run.id, {
+      const updated = await tx.update(found.run.id, {
         doc: docOf({ ...run, state: "failed", why: "legs", over: clock() }),
         expecting: found.run.revision,
       });
@@ -1524,9 +1524,7 @@ describe("Activity AC6 & AC7: watch: { activity: true } live updates & older sto
     expect((await http(env.atom, "GET", `/api/v1/activity/runs/${runId}`, { session: trigViewerSession })).body.run.why).toBe("legs");
 
     // 2. Invalid trigger doc (`kind: "invalid"`) in AC4!
-    env.kernel.transaction(() => {
-      env.kernel.create({ parent_id: env.triggers, doc: { name: "z-broken", type: "trigger", every: -5 } });
-    });
+    await env.kernel.transaction(tx => tx.create({ parent_id: env.triggers, doc: { name: "z-broken", type: "trigger", every: -5 } }));
     const trList = await http(env.atom, "GET", "/api/v1/activity/triggers", { session: adminSession });
     const broken = trList.body.triggers.find((t: any) => t.trigger.name === "z-broken");
     expect(broken).toBeDefined();
@@ -1548,7 +1546,7 @@ describe("Activity AC6 & AC7: watch: { activity: true } live updates & older sto
     expect((await viewerWs.next()).kind).toBe("ready");
 
     // Revoke trigViewer's grant on `triggers` -> viewer receives one notice, then silence on later trigger writes!
-    env.kernel.transaction(() => env.kernel.remove(trigGrantId));
+    await env.kernel.transaction(tx => tx.remove(trigGrantId));
     const revokeNotice = await viewerWs.next();
     expect(revokeNotice.kind).toBe("changed");
     expect(revokeNotice.activity).toBe(true);
@@ -1565,7 +1563,7 @@ describe("Activity AC6 & AC7: watch: { activity: true } live updates & older sto
     // Local process exit nudge (via idle look) notifies admin ONLY (never viewer)!
     await new Promise(r => setTimeout(r, 400));
     ahead += IDLE_MS + 1000;
-    env.atom.flows.look();
+    await env.atom.flows.look();
     const exitNotice = await adminWs.next();
     expect(exitNotice.kind).toBe("changed");
     expect(exitNotice.activity).toBe(true);
@@ -1582,7 +1580,7 @@ describe("Activity AC6 & AC7: watch: { activity: true } live updates & older sto
       token: adminToken,
       body: { parent_id: env.triggers, doc: { name: "before-unwatch", type: "trigger", every: 60, runs: { of: PKG, version: "1.0.0", flow: "steps" } } },
     });
-    env.atom.watch.tickNow();
+    await env.atom.watch.tickNow();
     adminWs.send({ watch: {} });
     let msg = await adminWs.next();
     if (msg.kind === "changed") msg = await adminWs.next();
@@ -1595,35 +1593,35 @@ describe("Activity AC6 & AC7: watch: { activity: true } live updates & older sto
 
   test("AC3 & AC6 regressions: P18 system:true trigger silence, pool nudge non-admin preservation, cancel ask watch, removed source 404, runs:* & closing rbac notices", async () => {
     const env = await openEnv({ watch: { batchMs: 40, activityThrottleMs: 300, lookMs: 60_000 } });
-    const adminSession = makeSessionFor(env.atom, env.root);
-    const adminToken = makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
+    const adminSession = await makeSessionFor(env.atom, env.root);
+    const adminToken = await makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
     const wsUrl = env.atom.origin.replace(/^http/, "ws") + "/api/v1/watch";
 
     // (a) P18 `system: true` trigger under `triggers` must NOT leak an `activity: true` notice to a non-admin viewer!
     // (b) A pool lifecycle nudge must NOT suppress a real trigger notice for a non-admin viewer!
-    const viewer2 = createUser(env.kernel, "p18-viewer");
-    grantRole(env.kernel, env.triggers, viewer2, "role/viewer");
-    const viewer2Session = makeSessionFor(env.atom, viewer2);
+    const viewer2 = await createUser(env.kernel, "p18-viewer");
+    await grantRole(env.kernel, env.triggers, viewer2, "role/viewer");
+    const viewer2Session = await makeSessionFor(env.atom, viewer2);
     const v2Ws = new WsClient(wsUrl, { cookie: viewer2Session.cookie, origin: env.atom.origin });
     await v2Ws.opened;
     v2Ws.send({ guard: viewer2Session.guard, watch: { activity: true } });
     expect((await v2Ws.next()).kind).toBe("ready");
 
     // Create a `system: true` trigger directly under `triggers` and write its firing record -> viewer2 must stay silent!
-    const sysTrigId = env.kernel.transaction(() => {
-      const t = env.kernel.create({
+    const sysTrigId = await env.kernel.transaction(async tx => {
+      const t = await tx.create({
         parent_id: env.triggers,
         doc: { name: "sys-only-trig", type: "trigger", system: true, every: 60, runs: { of: PKG, version: "1.0.0", flow: "steps" } },
       });
-      const firings = env.kernel.byUrn("firings")!;
-      env.kernel.create({
+      const firings = (await tx.byUrn("firings"))!;
+      await tx.create({
         parent_id: firings.id,
         doc: { name: t.id, type: "trigger.firing", due: new Date(clock()).toISOString(), began: new Date(clock()).toISOString(), took: 1, came: "returned" },
       });
       return t.id;
     });
     expect(sysTrigId).toBeDefined();
-    env.atom.watch.tickNow();
+    await env.atom.watch.tickNow();
     await v2Ws.expectNone(400);
 
     // Trigger a pool lifecycle event (start a flow process) AND immediately create a readable trigger for viewer2 -> viewer2 MUST receive the notice!
@@ -1641,8 +1639,8 @@ describe("Activity AC6 & AC7: watch: { activity: true } live updates & older sto
     expect(v2Notice.activity).toBe(true);
 
     // (c) `POST /cancel` notifies `watch: { asks: true }` for the targeted user and `404` when source was removed.
-    const askWatcher = createUser(env.kernel, "cancel-ask-user");
-    const askWatcherSession = makeSessionFor(env.atom, askWatcher);
+    const askWatcher = await createUser(env.kernel, "cancel-ask-user");
+    const askWatcherSession = await makeSessionFor(env.atom, askWatcher);
     const askWs = new WsClient(wsUrl, { cookie: askWatcherSession.cookie, origin: env.atom.origin });
     await askWs.opened;
     askWs.send({ guard: askWatcherSession.guard, watch: { asks: true } });
@@ -1669,14 +1667,14 @@ describe("Activity AC6 & AC7: watch: { activity: true } live updates & older sto
       token: adminToken,
       body: { legs: [{ wait: { for: ["ok"] } }] },
     });
-    env.kernel.transaction(() => env.kernel.remove(addrForCancel));
+    await env.kernel.transaction(tx => tx.remove(addrForCancel));
     expect((await http(env.atom, "POST", `/api/v1/runs/${runToOrphan.body.run.id}/cancel`, { session: adminSession })).status).toBe(404);
 
     // (d) `runs:*` mark notifies watcher with `atom.get` on entry, and closing RBAC list on registry entry notifies inherited reader!
-    const regWatcher = createUser(env.kernel, "reg-watcher");
-    const scopeId = env.kernel.reading(() => env.kernel.place(env.entry)!.parent_id!);
-    grantRole(env.kernel, scopeId, regWatcher, "role/viewer");
-    const regWatcherSession = makeSessionFor(env.atom, regWatcher);
+    const regWatcher = await createUser(env.kernel, "reg-watcher");
+    const scopeId = await env.kernel.reading(async tx => (await tx.place(env.entry))!.parent_id!);
+    await grantRole(env.kernel, scopeId, regWatcher, "role/viewer");
+    const regWatcherSession = await makeSessionFor(env.atom, regWatcher);
     const regWs = new WsClient(wsUrl, { cookie: regWatcherSession.cookie, origin: env.atom.origin });
     await regWs.opened;
     regWs.send({ guard: regWatcherSession.guard, watch: { activity: true } });
@@ -1689,9 +1687,9 @@ describe("Activity AC6 & AC7: watch: { activity: true } live updates & older sto
     expect((await regWs.next()).activity).toBe(true);
     await new Promise(r => setTimeout(r, 350));
     // Creating a closing grant list on `env.entry` notifies `regWatcher` (inherited access from registry)!
-    env.kernel.transaction(() => {
-      const rbac = env.kernel.byUrn("rbac")!;
-      env.kernel.create({ parent_id: rbac.id, doc: { name: env.entry, type: "atom.rbac" } });
+    await env.kernel.transaction(async tx => {
+      const rbac = (await tx.byUrn("rbac"))!;
+      await tx.create({ parent_id: rbac.id, doc: { name: env.entry, type: "atom.rbac" } });
     });
     expect((await regWs.next()).activity).toBe(true);
     regWs.close();

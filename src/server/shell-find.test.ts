@@ -26,19 +26,20 @@ let page: Page | undefined;
 let origin: string;
 const ids: Record<string, Id> = {};
 
-const tested = (req: Request): Asker => {
+const tested = async (req: Request): Promise<Asker> => {
   if (req.headers.get("authorization") !== null) return askerOf(atom!.gate, req);
   const as = req.headers.get("x-test-as");
   if (as !== null) return { user: as, how: "token" };
   const cookie = req.headers.get("cookie") ?? "";
-  if (cookie.includes("as=guest")) return { user: atom!.kernel.byUrn("user/guest")!.id, how: "guest" };
+  if (cookie.includes("as=guest")) return { user: (await atom!.kernel.byUrn("user/guest"))!.id, how: "guest" };
   if (cookie.includes("as=homeless")) return { user: ids.homeless!, how: "session", session: "h-session" };
-  return { user: atom!.kernel.byUrn("user/root")!.id, how: "session", session: "a-session" };
+  return { user: (await atom!.kernel.byUrn("user/root"))!.id, how: "session", session: "a-session" };
 };
 
-async function ask(method: string, path: string, body?: unknown, as = atom!.kernel.byUrn("user/root")!.id): Promise<{ status: number; body: any }> {
+async function ask(method: string, path: string, body?: unknown, as?: Id): Promise<{ status: number; body: any }> {
+  const who = as ?? (await atom!.kernel.byUrn("user/root"))!.id;
   const raw = body instanceof Uint8Array;
-  const headers: Record<string, string> = { host: `localhost:${atom!.port}`, "x-test-as": as };
+  const headers: Record<string, string> = { host: `localhost:${atom!.port}`, "x-test-as": who };
   if (body !== undefined && !raw) headers["content-type"] = "application/json";
   const answer = await fetch(`http://127.0.0.1:${atom!.port}${path}`, { method, headers, body: body === undefined ? undefined : raw ? (body as never) : JSON.stringify(body) });
   const text = await answer.text();
@@ -64,42 +65,47 @@ const key = (k: string, opts: { metaKey?: boolean; ctrlKey?: boolean; shiftKey?:
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested, askedOnHost: tested });
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
+    askedBy: tested as unknown as (req: Request) => Asker,
+    askedOnHost: tested as unknown as (req: Request) => Asker,
+  });
   origin = `http://localhost:${atom.port}`;
   const kernel = atom.kernel;
-  const rootId = kernel.byUrn("user/root")!.id;
-  const mine = kernel.child(kernel.byUrn("userdirs")!.id, rootId)!.id;
+  const rootId = (await kernel.byUrn("user/root"))!.id;
+  const mine = (await kernel.child((await kernel.byUrn("userdirs"))!.id, rootId))!.id;
   ids.mine = mine;
 
-  kernel.transaction(() => {
-    ids.work = kernel.create({ parent_id: mine, doc: { name: "Work", type: "atom.folder" } }).id;
-    ids.report = kernel.create({ parent_id: ids.work, doc: { name: "Quarterly Report", type: "atom" } }).id;
-    ids.turkish = kernel.create({ parent_id: ids.work, doc: { name: "Işık Ölçümleri", type: "atom" } }).id;
+  await kernel.transaction(async tx => {
+    ids.work = (await tx.create({ parent_id: mine, doc: { name: "Work", type: "atom.folder" } })).id;
+    ids.report = (await tx.create({ parent_id: ids.work, doc: { name: "Quarterly Report", type: "atom" } })).id;
+    ids.turkish = (await tx.create({ parent_id: ids.work, doc: { name: "Işık Ölçümleri", type: "atom" } })).id;
     // SR9: searchable note type and atoms for text passage, MK13 RTL override + markup, and near match
-    const types = kernel.byUrn("types")!;
-    kernel.create({
+    const types = (await tx.byUrn("types"))!;
+    await tx.create({
       parent_id: types.id,
       doc: { name: "sr9.note", type: "atom.type", paths: [{ name: "body", type: "string", optional: true, search: true }] },
     });
-    ids.bidiFolder = kernel.create({ parent_id: ids.work, doc: { name: "Dir\u202eSafe", type: "atom.folder" } }).id;
-    ids.bidiNote = kernel.create({
-      parent_id: ids.bidiFolder,
-      doc: { name: "Field Journal", type: "sr9.note", body: "Intro \u202e<b>lantern</b> harbor notes" },
-    }).id;
+    ids.bidiFolder = (await tx.create({ parent_id: ids.work, doc: { name: "Dir\u202eSafe", type: "atom.folder" } })).id;
+    ids.bidiNote = (
+      await tx.create({
+        parent_id: ids.bidiFolder,
+        doc: { name: "Field Journal", type: "sr9.note", body: "Intro \u202e<b>lantern</b> harbor notes" },
+      })
+    ).id;
     // Multi-tier query "beacon": name match, text match, and near match together under single "Atoms" heading
-    ids.beaconName = kernel.create({ parent_id: ids.work, doc: { name: "beacon tower", type: "atom" } }).id;
-    ids.beaconText = kernel.create({ parent_id: ids.work, doc: { name: "harbor log", type: "sr9.note", body: "watch the beacon light at dusk" } }).id;
-    ids.beaconNear = kernel.create({ parent_id: ids.work, doc: { name: "baecon", type: "atom" } }).id;
-    ids.nearAtom = kernel.create({ parent_id: ids.work, doc: { name: "compass", type: "atom" } }).id;
+    ids.beaconName = (await tx.create({ parent_id: ids.work, doc: { name: "beacon tower", type: "atom" } })).id;
+    ids.beaconText = (await tx.create({ parent_id: ids.work, doc: { name: "harbor log", type: "sr9.note", body: "watch the beacon light at dusk" } })).id;
+    ids.beaconNear = (await tx.create({ parent_id: ids.work, doc: { name: "baecon", type: "atom" } })).id;
+    ids.nearAtom = (await tx.create({ parent_id: ids.work, doc: { name: "compass", type: "atom" } })).id;
     // User with no directory (to prove `My Atoms` is omitted when `directory` is null).
-    ids.homeless = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: "homeless@atom.test", type: "atom.user" } }).id;
+    ids.homeless = (await tx.create({ parent_id: (await tx.byUrn("users"))!.id, doc: { name: "homeless@atom.test", type: "atom.user" } })).id;
     // Another user and their directory with a note inside (to prove no user id ever appears in search paths).
-    ids.otherUser = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: "ada@atom.test", type: "atom.user" } }).id;
-    ids.otherDir = kernel.create({ parent_id: kernel.byUrn("userdirs")!.id, doc: { name: ids.otherUser, type: "atom.user.directory" } }).id;
-    ids.otherNote = kernel.create({ parent_id: ids.otherDir, doc: { name: "Ada Roadmap", type: "atom" } }).id;
+    ids.otherUser = (await tx.create({ parent_id: (await tx.byUrn("users"))!.id, doc: { name: "ada@atom.test", type: "atom.user" } })).id;
+    ids.otherDir = (await tx.create({ parent_id: (await tx.byUrn("userdirs"))!.id, doc: { name: ids.otherUser, type: "atom.user.directory" } })).id;
+    ids.otherNote = (await tx.create({ parent_id: ids.otherDir, doc: { name: "Ada Roadmap", type: "atom" } })).id;
     // 25 similarly named atoms to trigger `more: true` (default search limit is 20).
     for (let i = 1; i <= 25; i++) {
-      kernel.create({ parent_id: ids.work, doc: { name: `bulk-match-${String(i).padStart(2, "0")}`, type: "atom" } });
+      await tx.create({ parent_id: ids.work, doc: { name: `bulk-match-${String(i).padStart(2, "0")}`, type: "atom" } });
     }
   }, rootId);
 

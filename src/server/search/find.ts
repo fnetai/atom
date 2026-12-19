@@ -6,7 +6,7 @@
 
 import { AtomError, type FoundAtom, type FoundHow, type Id, type JsonObject, type MatchRange, type SearchIn } from "../../../contract/model";
 import { strip, wordsOf } from "../../kernel/fold";
-import type { Kernel, Place } from "../../kernel/kernel";
+import type { Kernel, KernelReader, Place } from "../../kernel/kernel";
 import { buildPassage, type SearchPath } from "../../kernel/text";
 import type { Asker } from "../asker";
 import { SECRET_FOLDERS, type AskerOf } from "../atoms";
@@ -95,74 +95,82 @@ function searching(asker: Asker): void {
  * Resolves ancestor names (without reading ancestor docs) and, for text matches, extracts the
  * bounded SR8 passage and UTF-16 `matched` ranges from the already-read `atom.doc` (SR11).
  */
-function seenOf(kernel: Kernel, atoms: FoundAtom[], own: Id | undefined, qWords: readonly string[]): Seen[] {
+async function seenOf(kernel: KernelReader, atoms: FoundAtom[], own: Id | undefined, qWords: readonly string[]): Promise<Seen[]> {
   const known = new Map<Id, string>(atoms.map(atom => [atom.id, atom.name]));
   const pathsByType = new Map<string, SearchPath[]>();
-  const pathsFor = (type: string): SearchPath[] => {
+  const pathsFor = async (type: string): Promise<SearchPath[]> => {
     let cached = pathsByType.get(type);
     if (cached === undefined) {
-      cached = kernel.searchPathsOf(type);
+      cached = await kernel.searchPathsOf(type);
       pathsByType.set(type, cached);
     }
     return cached;
   };
 
-  return atoms.map(atom => {
+  const out: Seen[] = [];
+  for (const atom of atoms) {
     const at = own === undefined ? -1 : atom.path.indexOf(own);
     const path = at === -1 ? atom.path : atom.path.slice(at);
-    const names = path.map(id => {
+    const names: string[] = [];
+    for (const id of path) {
       let name = known.get(id);
       if (name === undefined) {
-        name = kernel.place(id)?.name ?? "";
+        name = (await kernel.place(id))?.name ?? "";
         known.set(id, name);
       }
-      return name;
-    });
-    if (atom.found === "text") {
-      const { passage, matched } = buildPassage(atom.doc, pathsFor(atom.type), qWords);
-      return { id: atom.id, name: atom.name, type: atom.type, path, names, found: "text", matched, passage };
+      names.push(name);
     }
-    return { id: atom.id, name: atom.name, type: atom.type, path, names, found: atom.found, matched: atom.matched };
-  });
+    if (atom.found === "text") {
+      const { passage, matched } = buildPassage(atom.doc, await pathsFor(atom.type), qWords);
+      out.push({ id: atom.id, name: atom.name, type: atom.type, path, names, found: "text", matched, passage });
+    } else {
+      out.push({ id: atom.id, name: atom.name, type: atom.type, path, names, found: atom.found, matched: atom.matched });
+    }
+  }
+  return out;
 }
 
 /** `POST /api/v1/search`. */
 export function search(kernel: Kernel, askerOf: AskerOf, guard: Guard, now?: () => number, sharedRate?: SearchRate): Handler {
   const rate = sharedRate ?? new SearchRate(now);
   return async req => {
-    const asker = askerOf(req);
+    const asker = await askerOf(req);
     searching(asker);
     // W11: a session's search comes from Atom's own pages, with the guard.
     guard(req, asker);
     const said = saidBy(await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large"));
     // SR11: ten searches a second per user per Atom, across all sessions and tokens.
     rate.take(asker.user);
-    const found = kernel.reading(() => {
+    const found = await kernel.reading(async tx => {
       // SC10, SR12, W14: nothing at or below a secret folder (nor a grant list governing one under `rbac`),
       // whatever the index holds; A33: of a token, what it may get, on the atom and every atom on its way.
-      const secretPlaces = SECRET_FOLDERS.map(urn => kernel.placeByUrn(urn)).filter((place): place is Place => place !== null);
+      const secretPlaces: Place[] = [];
+      for (const urn of SECRET_FOLDERS) {
+        const place = await tx.placeByUrn(urn);
+        if (place !== null) secretPlaces.push(place);
+      }
       const secretIds = new Set(secretPlaces.map(place => place.id));
-      const rbac = kernel.placeByUrn("rbac");
+      const rbac = await tx.placeByUrn("rbac");
       const underSecret = (path: string): boolean => secretPlaces.some(folder => path === folder.path || path.startsWith(`${folder.path}/`));
-      const governedSecret = (place: Place): boolean => {
+      const governedSecret = async (place: Place): Promise<boolean> => {
         if (rbac === null) return false;
         const prefix = `${rbac.path}/`;
         if (!place.path.startsWith(prefix)) return false;
         const rest = place.path.slice(prefix.length);
         const listId = rest.includes("/") ? rest.slice(0, rest.indexOf("/")) : rest;
-        const list = listId === place.id ? place : kernel.place(listId);
+        const list = listId === place.id ? place : await tx.place(listId);
         if (list === null || list.type !== "atom.rbac") return false;
-        const target = kernel.place(list.name);
+        const target = await tx.place(list.name);
         return target !== null && underSecret(target.path);
       };
       const scope = asker.scope;
-      const also = (place: Place): boolean =>
-        !secretIds.has(place.id) && !governedSecret(place) && (scope === undefined || scope.permissions.includes(place.system ? "system.get" : "atom.get"));
+      const also = async (place: Place): Promise<boolean> =>
+        !secretIds.has(place.id) && !(await governedSecret(place)) && (scope === undefined || scope.permissions.includes(place.system ? "system.get" : "atom.get"));
       // SC10, UX9, SR3: the asker's own directory, found here from who asks, never from the request.
-      const own = directoryOf(kernel, asker.user)?.id;
-      const { atoms, more } = kernel.findAs(asker.user, "atom.get", said.q, said.limit, also, own, said.in);
+      const own = (await directoryOf(tx, asker.user))?.id;
+      const { atoms, more } = await tx.findAs(asker.user, "atom.get", said.q, said.limit, also, own, said.in);
       const qWords = wordsOf(strip(said.q.trim()));
-      return { atoms: seenOf(kernel, atoms, own, qWords), more };
+      return { atoms: await seenOf(tx, atoms, own, qWords), more };
     });
     return answer(found);
   };

@@ -97,7 +97,7 @@ find and order atoms without reading docs; `how-is-the-kernel-made.md`.)
 | R10 | An update moves `updated_at` forward and records who made it; a move records who made it too, of the atom moved alone. | new |
 | R11 | A urn names one atom: a second atom cannot take a urn that is in use. | new |
 | R12 | An atom counts its changes, and an update that says which one it expects is refused when there has been another. | new |
-| R13 | A name, a type and a urn are well-formed text of at most 255 bytes; a doc or a config is at most a mebibyte, nested at most 64 levels. | new |
+| R13 | A name, a type and a urn are well-formed text of at most 255 bytes with no NUL (`\u0000`) byte; a doc or a config is at most a mebibyte, nested at most 64 levels. | new |
 | R14 | What is given in a shape it cannot have, or that JSON could not hold as it is, is refused by name. | new |
 
 ## Two people, one atom
@@ -113,7 +113,7 @@ atom that is moved, not for what is below it.
 
 | | At most |
 | --- | --- |
-| a name, a type, a urn | 255 bytes of UTF-8, and well-formed: half of a pair of code units is not text |
+| a name, a type, a urn | 255 bytes of UTF-8, well-formed, and without NUL (`\u0000`): half of a pair of code units is not text (`CL2`; JSON string values in `doc` and `config` still hold JSON-escaped `\u0000`) |
 | a doc, a config | 1,048,576 bytes as JSON, and 64 levels of lists and objects inside each other |
 
 ## What a doc can hold

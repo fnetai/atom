@@ -42,7 +42,7 @@ export type Routes = Record<string, Partial<Record<"GET" | "POST" | "PUT" | "PAT
 /** LV1: the live-updates WebSocket endpoint (`GET /api/v1/watch`), wired into `Bun.serve`. */
 export interface WatchEndpoint {
   /** Validates and upgrades `GET /api/v1/watch`; returns `undefined` once upgraded, or a refusal `Response`. */
-  upgrade(req: Request, server: Server<unknown> | undefined): Response | undefined;
+  upgrade(req: Request, server: Server<unknown> | undefined): Response | undefined | Promise<Response | undefined>;
   /** Bun WebSocket lifecycle callbacks (`open`, `message`, `close`, `drain`, bounds). */
   websocket: WebSocketHandler<unknown>;
   /** LV9: closes every open WebSocket with `1001` before the HTTP server stops. */
@@ -67,7 +67,7 @@ export interface ServeOptions {
   /** SH8, SH9: what a path under an app's frame answers; null for a path that is none of a frame's. */
   frames?: (req: Request, path: string) => Promise<Response | null>;
   /** SH14: whether a request carries an app's token that is on: a request of no origin is answered for one alone. */
-  byApp?: (req: Request) => boolean;
+  byApp?: (req: Request) => boolean | Promise<boolean>;
   /** SH1: what a path at Atom's own names answers of the shell; null where it is the API's. */
   shell?: (req: Request, path: string) => Response | null;
   /** LV1: the WebSocket endpoint for live updates (`GET /api/v1/watch`). */
@@ -282,7 +282,7 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     const updatePath = fromNowhere && UPDATE_PATH.test(pathname);
     const welcomeApprovalPath = fromNowhere && WELCOME_APPROVAL_PATH.test(pathname);
     if (askPath || activityPath || vaultPath || updatePath || welcomeApprovalPath) return failure("request.forged", { Vary: "Origin" });
-    const byApp = fromNowhere && !framePath && !watchPath && req.method !== "OPTIONS" && (options.byApp?.(req) ?? false);
+    const byApp = fromNowhere && !framePath && !watchPath && req.method !== "OPTIONS" && ((await options.byApp?.(req)) ?? false);
     if (fromNowhere && !framePath && req.method !== "OPTIONS" && !byApp) return failure("request.forged", { Vary: "Origin" });
     let answered: Response | undefined;
     try {
@@ -437,9 +437,11 @@ export function serve(kernel: Kernel, settings: StartSettings, log: Log, options
     socket: settings.socket,
     async stop() {
       // MC2, LV9: close open MCP SSE streams and WebSockets before stopping the HTTP servers so stop() returns promptly.
-      options.mcp?.stop();
-      options.watch?.stop();
-      await Promise.all(servers.map(server => server.stop()));
+      await Promise.allSettled([
+        Promise.resolve(options.mcp?.stop()),
+        Promise.resolve(options.watch?.stop()),
+        ...servers.map(server => server.stop()),
+      ]);
       if (settings.socket !== null && unixInode !== null) {
         try {
           const cur = lstatSync(settings.socket);
@@ -587,11 +589,11 @@ export function goesWithout(address: string, error: unknown, settings: Pick<Star
 }
 
 /** W19: whether the process is up, and whether its store answers. Nothing else. */
-function health(kernel: Kernel): Response {
+async function health(kernel: Kernel): Promise<Response> {
   let answers: boolean;
   try {
     // Any read of the store will do; this is the smallest.
-    kernel.keyFingerprint();
+    await kernel.keyFingerprint();
     answers = true;
   } catch {
     answers = false;

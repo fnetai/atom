@@ -183,9 +183,9 @@ async function resize(p: Page, width: number, height: number, mobile: boolean, s
   await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
 }
 
-function userSessions(userId: Id) {
-  const parent = atom!.kernel.child(atom!.kernel.byUrn("sessions")!.id, userId);
-  return parent ? atom!.kernel.children(parent.id, { limit: 100 }).atoms : [];
+async function userSessions(userId: Id) {
+  const parent = await atom!.kernel.child((await atom!.kernel.byUrn("sessions"))!.id, userId);
+  return parent ? (await atom!.kernel.children(parent.id, { limit: 100 })).atoms : [];
 }
 
 async function browserSignIn(p: Page, creds: { name: string; password: string }): Promise<void> {
@@ -222,12 +222,12 @@ async function browserSignOut(p: Page): Promise<void> {
 /** Ends all open asks for Alice via Bob (who shares the `approver` group) or Alice's API cleanup. */
 async function clearOpenAsks(): Promise<void> {
   // Use Bob's session to answer any open `approver` asks, and directly expire/remove via kernel if needed.
-  const runsRoot = atom!.kernel.byUrn("runs")!;
-  for (const src of atom!.kernel.children(runsRoot.id, { limit: 100 }).atoms) {
+  const runsRoot = (await atom!.kernel.byUrn("runs"))!;
+  for (const src of (await atom!.kernel.children(runsRoot.id, { limit: 100 })).atoms) {
     if (src.type !== "run.source") continue;
-    for (const run of atom!.kernel.children(src.id, { limit: 200 }).atoms) {
+    for (const run of (await atom!.kernel.children(src.id, { limit: 200 })).atoms) {
       if (run.doc.ask !== undefined) {
-        atom!.kernel.remove(run.id);
+        await atom!.kernel.remove(run.id);
       }
     }
   }
@@ -253,7 +253,7 @@ beforeAll(async () => {
 
   const kernel = atom.kernel;
   // Create Alice & Bob, plus a `finance` group containing both.
-  const usersRoot = kernel.byUrn("users")!.id;
+  const usersRoot = (await kernel.byUrn("users"))!.id;
   const uAlice = await adminAsk("POST", "/api/v1/atoms", { parent_id: usersRoot, doc: { name: ALICE.name, type: "atom.user" } });
   expect(uAlice.status).toBe(201);
   aliceId = uAlice.body.id;
@@ -274,7 +274,7 @@ beforeAll(async () => {
   bobCookie = bobSign.headers.getSetCookie().map(s => s.split(";")[0]!).join("; ");
   bobGuard = ((await bobSign.json()) as { guard: string }).guard;
 
-  const groupsRoot = kernel.byUrn("groups")!.id;
+  const groupsRoot = (await kernel.byUrn("groups"))!.id;
   const fin = await adminAsk("POST", "/api/v1/atoms", { parent_id: groupsRoot, doc: { name: "finance", type: "atom.group" } });
   expect(fin.status).toBe(201);
   financeGroupId = fin.body.id;
@@ -284,7 +284,7 @@ beforeAll(async () => {
   expect((await adminAsk("POST", "/api/v1/atoms", { parent_id: finMembers.body.id, doc: { name: bobId, type: "atom.group.member" } })).status).toBe(201);
 
   // Create a document in Alice's directory to use as `ask.about`.
-  const aliceDir = kernel.child(kernel.byUrn("userdirs")!.id, aliceId)!.id;
+  const aliceDir = (await kernel.child((await kernel.byUrn("userdirs"))!.id, aliceId))!.id;
   const doc = await adminAsk("POST", "/api/v1/atoms", {
     parent_id: aliceDir,
     doc: { name: "Q4 Budget", type: "atom", summary: "Annual budget sheet" },
@@ -783,7 +783,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
 
     // Verify leg 2 received the exact validated payload + by + asked: true (and omitted blank optional fields).
     const answeredRun = await waitFor(
-      async () => runOf(atom!.kernel, formAskId)?.run.doc as Record<string, any> | undefined,
+      async () => (await runOf(atom!.kernel, formAskId))?.run.doc as Record<string, any> | undefined,
       d => d?.state === "returned",
       6000,
       "leg 2 completion",
@@ -842,7 +842,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     expect(await page!.press("Decline")).toBe(true);
     expect(await page!.until(`location.pathname === "/waiting"`)).toBe(true);
     const declinedRun = await waitFor(
-      async () => runOf(atom!.kernel, declineAskId)?.run.doc as Record<string, any> | undefined,
+      async () => (await runOf(atom!.kernel, declineAskId))?.run.doc as Record<string, any> | undefined,
       d => d?.state === "returned",
       6000,
       "decline leg 2 completion",
@@ -896,7 +896,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     await Bun.sleep(80);
 
     // Capture Alice's session `used` timestamp BEFORE passive live refresh.
-    const usedBefore = userSessions(aliceId).map(s => s.doc.used);
+    const usedBefore = (await userSessions(aliceId)).map(s => s.doc.used);
 
     // Home scroll anchoring when "Waiting for you" arrives live while scrolled down (AS14): Home's pane, on a wide screen (UX20).
     await page!.evaluate(`(() => {
@@ -919,7 +919,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     const moved = (await page!.evaluate<number>(`document.querySelector('.main [data-pane="home"]').scrollTop`)) - scrollBefore;
     expect(Math.abs(moved - grew)).toBeLessThanOrEqual(2);
     // Passive refresh (`X-Atom-Passive: 1`) must NOT bump `session.doc.used`!
-    expect(userSessions(aliceId).map(s => s.doc.used)).toEqual(usedBefore);
+    expect((await userSessions(aliceId)).map(s => s.doc.used)).toEqual(usedBefore);
 
     // Open the ask on phone stack, type a draft, then let Bob answer it concurrently:
     // non-yanking ASK_GONE_OPEN banner appears, typed draft stays visible, buttons disabled, "Back to Waiting" replaces URL!

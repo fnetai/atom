@@ -3,7 +3,7 @@
 // they are before it.
 
 import type { Atom, JsonObject } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelReader } from "../../kernel/kernel";
 import { readDoc } from "../../kernel/rules";
 import { checkFields } from "./fields";
 import { checkChildren, checkCount, checkPlace } from "./place";
@@ -14,49 +14,49 @@ import { checkOwnConfig, checkTypeInUse, checkWrittenType, isTypeAtom } from "./
 const DIRECTORY = "atom.user.directory";
 
 /** T1, T2: the chain of the type an atom says, or `type.unknown`. */
-function chainFor(kernel: Kernel, type: string): TypeDef[] {
-  const def = typeNamed(kernel, type);
+async function chainFor(kernel: KernelReader, type: string): Promise<TypeDef[]> {
+  const def = await typeNamed(kernel, type);
   if (def === null) throw unknown(type);
-  return withBase(kernel, chainOf(kernel, def));
+  return await withBase(kernel, await chainOf(kernel, def));
 }
 
 /** T2: every type is an `atom`, as if it extended it: what `atom` says is asked too. */
-function withBase(kernel: Kernel, chain: TypeDef[]): TypeDef[] {
+async function withBase(kernel: KernelReader, chain: TypeDef[]): Promise<TypeDef[]> {
   if (chain.some(link => link.name === BASE)) return chain;
-  const base = typeNamed(kernel, BASE);
+  const base = await typeNamed(kernel, BASE);
   return base === null ? chain : [...chain, base];
 }
 
 /** T2, T3: the paths asked of an atom: its chain's, and, for an atom that is not a type, its own. */
-function pathsFor(chain: TypeDef[], type: string, config: JsonObject | null) {
-  const own = type === TYPE ? [] : readPaths(config?.paths, () => true, "lenient");
+async function pathsFor(chain: TypeDef[], type: string, config: JsonObject | null) {
+  const own = type === TYPE ? [] : await readPaths(config?.paths, () => true, "lenient");
   return [...chain.flatMap(link => link.paths), ...(typeof own === "string" ? [] : own)];
 }
 
 /** T8: an atom made: T1 and T3 to T7, and, when it is a type, T10. */
-export function typesOnCreate(kernel: Kernel, parent: Atom | null, doc: JsonObject, config: JsonObject | null): void {
-  remembering(kernel, () => typesOnCreateAsked(kernel, parent, doc, config));
+export async function typesOnCreate(kernel: KernelReader, parent: Atom | null, doc: JsonObject, config: JsonObject | null): Promise<void> {
+  await remembering(kernel, () => typesOnCreateAsked(kernel, parent, doc, config));
 }
 
-function typesOnCreateAsked(kernel: Kernel, parent: Atom | null, doc: JsonObject, config: JsonObject | null): void {
+async function typesOnCreateAsked(kernel: KernelReader, parent: Atom | null, doc: JsonObject, config: JsonObject | null): Promise<void> {
   const { type } = readDoc(doc);
-  const chain = chainFor(kernel, type);
-  const isType = isTypeAtom(kernel, parent?.id ?? null, type);
-  if (!isType) checkOwnConfig(kernel, config);
-  checkFields(kernel, doc, pathsFor(chain, type, config));
-  checkPlace(kernel, type, chain, parent);
-  checkCount(kernel, chain);
-  if (isType) checkWrittenType(kernel, { id: null, doc, config }, true);
+  const chain = await chainFor(kernel, type);
+  const isType = await isTypeAtom(kernel, parent?.id ?? null, type);
+  if (!isType) await checkOwnConfig(kernel, config);
+  await checkFields(kernel, doc, await pathsFor(chain, type, config));
+  await checkPlace(kernel, type, chain, parent);
+  await checkCount(kernel, chain);
+  if (isType) await checkWrittenType(kernel, { id: null, doc, config }, true);
 }
 
 /**
  * G2: a version the registry publishes: T1 and T3 to T5 of its doc. Where it lies is the
  * registry's to say, not T6's, and it has no config of its own.
  */
-export function typesOnPublish(kernel: Kernel, doc: JsonObject): void {
-  remembering(kernel, () => {
+export async function typesOnPublish(kernel: KernelReader, doc: JsonObject): Promise<void> {
+  await remembering(kernel, async () => {
     const { type } = readDoc(doc);
-    checkFields(kernel, doc, pathsFor(chainFor(kernel, type), type, null));
+    await checkFields(kernel, doc, await pathsFor(await chainFor(kernel, type), type, null));
   });
 }
 
@@ -64,53 +64,53 @@ export function typesOnPublish(kernel: Kernel, doc: JsonObject): void {
  * T8, T9: an atom's doc or config changed: T1 and T3 to T5 of the whole doc it then has; when
  * its type changes, T6 and T7 too; a type atom as T10 says, and one in use keeps its name and type.
  */
-export function typesOnUpdate(kernel: Kernel, atom: Atom, doc: JsonObject, config: JsonObject | null, configWritten: boolean): void {
-  remembering(kernel, () => typesOnUpdateAsked(kernel, atom, doc, config, configWritten));
+export async function typesOnUpdate(kernel: KernelReader, atom: Atom, doc: JsonObject, config: JsonObject | null, configWritten: boolean): Promise<void> {
+  await remembering(kernel, () => typesOnUpdateAsked(kernel, atom, doc, config, configWritten));
 }
 
-function typesOnUpdateAsked(kernel: Kernel, atom: Atom, doc: JsonObject, config: JsonObject | null, configWritten: boolean): void {
+async function typesOnUpdateAsked(kernel: KernelReader, atom: Atom, doc: JsonObject, config: JsonObject | null, configWritten: boolean): Promise<void> {
   const { name, type } = readDoc(doc);
   const renamed = name !== atom.name;
   const retyped = type !== atom.type;
-  if (renamed || retyped) checkTypeInUse(kernel, atom);
-  const chain = chainFor(kernel, type);
-  const isType = isTypeAtom(kernel, atom.parent_id, type);
+  if (renamed || retyped) await checkTypeInUse(kernel, atom);
+  const chain = await chainFor(kernel, type);
+  const isType = await isTypeAtom(kernel, atom.parent_id, type);
   // T10: what an atom says for itself is asked when it is written, not again with each change of the doc.
-  if (!isType && configWritten) checkOwnConfig(kernel, config);
+  if (!isType && configWritten) await checkOwnConfig(kernel, config);
   // A49: the administrators rename a user's directory to put it away; its name is then not asked T5.
-  const spared = renamed && atom.type === DIRECTORY && atom.parent_id === kernel.byUrn("userdirs")?.id ? new Set(["name"]) : new Set<string>();
-  checkFields(kernel, doc, pathsFor(chain, type, config), spared);
+  const spared = renamed && atom.type === DIRECTORY && atom.parent_id === (await kernel.byUrn("userdirs"))?.id ? new Set(["name"]) : new Set<string>();
+  await checkFields(kernel, doc, await pathsFor(chain, type, config), spared);
   if (retyped) {
-    checkPlace(kernel, type, chain, atom.parent_id === null ? null : kernel.get(atom.parent_id));
-    checkChildren(kernel, { id: atom.id, type, config }, chain);
+    await checkPlace(kernel, type, chain, atom.parent_id === null ? null : await kernel.get(atom.parent_id));
+    await checkChildren(kernel, { id: atom.id, type, config }, chain);
     // T7: an atom already of a counted type, or of one that extends it, is counted there already.
-    checkCount(kernel, chain, atom.type);
+    await checkCount(kernel, chain, atom.type);
   }
-  if (isType) checkWrittenType(kernel, { id: atom.id, doc, config, urn: atom.urn }, !isTypeAtom(kernel, atom.parent_id, atom.type));
+  if (isType) await checkWrittenType(kernel, { id: atom.id, doc, config, urn: atom.urn }, !(await isTypeAtom(kernel, atom.parent_id, atom.type)));
 }
 
 /** T8: an atom moved: T6 against its new parent; a type in use stays under `types`; an atom moved in as a type, T10. */
-export function typesOnMove(kernel: Kernel, atom: Atom, to: Atom | null): void {
-  remembering(kernel, () => typesOnMoveAsked(kernel, atom, to));
+export async function typesOnMove(kernel: KernelReader, atom: Atom, to: Atom | null): Promise<void> {
+  await remembering(kernel, () => typesOnMoveAsked(kernel, atom, to));
 }
 
-function typesOnMoveAsked(kernel: Kernel, atom: Atom, to: Atom | null): void {
-  const types = kernel.byUrn("types");
+async function typesOnMoveAsked(kernel: KernelReader, atom: Atom, to: Atom | null): Promise<void> {
+  const types = await kernel.byUrn("types");
   const leaving = atom.parent_id === types?.id && to?.id !== types?.id;
-  if (leaving) checkTypeInUse(kernel, atom);
+  if (leaving) await checkTypeInUse(kernel, atom);
   // T8: a move asks T6 only: an atom of a type that is not there is asked what its new parent holds.
-  const def = typeNamed(kernel, atom.type);
-  checkPlace(kernel, atom.type, def === null ? [] : chainOf(kernel, def), to);
-  if (to !== null && isTypeAtom(kernel, to.id, atom.type) && !isTypeAtom(kernel, atom.parent_id, atom.type)) {
-    checkWrittenType(kernel, { id: atom.id, doc: atom.doc, config: atom.config, urn: atom.urn }, true);
+  const def = await typeNamed(kernel, atom.type);
+  await checkPlace(kernel, atom.type, def === null ? [] : await chainOf(kernel, def), to);
+  if (to !== null && (await isTypeAtom(kernel, to.id, atom.type)) && !(await isTypeAtom(kernel, atom.parent_id, atom.type))) {
+    await checkWrittenType(kernel, { id: atom.id, doc: atom.doc, config: atom.config, urn: atom.urn }, true);
   }
 }
 
 /** T10: a type in use is not removed. */
-export function typesOnRemove(kernel: Kernel, atom: Atom): void {
-  remembering(kernel, () => typesOnRemoveAsked(kernel, atom));
+export async function typesOnRemove(kernel: KernelReader, atom: Atom): Promise<void> {
+  await remembering(kernel, () => typesOnRemoveAsked(kernel, atom));
 }
 
-function typesOnRemoveAsked(kernel: Kernel, atom: Atom): void {
-  checkTypeInUse(kernel, atom);
+async function typesOnRemoveAsked(kernel: KernelReader, atom: Atom): Promise<void> {
+  await checkTypeInUse(kernel, atom);
 }

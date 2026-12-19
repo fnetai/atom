@@ -1,0 +1,1473 @@
+// CL6, CL7 (ST8): streaming NDJSON store export and import, with optional registry archive transfer.
+// Moves a live Atom store between files or engines preserving atom IDs and empty W14/recoveries
+// folder shells, excluding secret descendants and governed-secret grant lists, validating ST16
+// invariants and SHA-256 integrity on import, and transferring verified G18/G19 registry archives.
+
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  fchmodSync,
+  fstatSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { createGunzip } from "node:zlib";
+import {
+  AtomError,
+  DEPTH_LIMIT,
+  DOC_LIMIT,
+  GRANT_LIMIT,
+  GROUP_GRANTS_LIMIT,
+  NAME_LIMIT,
+  type Id,
+  type JsonObject,
+} from "../../contract/model";
+import { Kernel, type ExportMeta, type ExportRow } from "../kernel/kernel";
+import { levelOf, newId, pathUnder, readConfig, readDoc, readUrn, SEPARATOR } from "../kernel/rules";
+import { FORMAT } from "../kernel/store";
+import { TYPE_CHAIN_MAX } from "../kernel/text";
+import { SECRET_FOLDERS } from "../server/atoms";
+import { TarReader } from "../server/registry/files/tar";
+import { FILES_LIMIT_MIB, FILES_UNPACKED_LIMIT_MIB } from "../server/settings";
+import { CliError, EXIT_FAIL, EXIT_USAGE } from "./errors";
+import type { EnvMap } from "./paths";
+import { ensurePrivateDir, loadProfile, resolveProfile, type LocalProfile, type ProfileEnv } from "./profiles";
+
+const STREAM_VERSION = 1;
+const DIGEST_RE = /^sha256-[0-9a-f]{64}$/;
+const PG_URL_RE = /^postgres(?:ql)?:\/\//i;
+const REMOTE_ARCHIVE_URL_RE = /^(?:s3|https?):\/\//i;
+const ID_BYTES = 12;
+/** Max UTF-8 byte length of one NDJSON line (doc + config + metadata envelope). */
+const MAX_LINE_BYTES = 2 * DOC_LIMIT + 32 * 1024;
+/** Max entries allowed in `header.unindexed` (matches `SC12` bounded folder list). */
+const MAX_UNINDEXED = 256;
+/** G19 / `src/server/settings.ts`: upper bounds in MiB for `AVIOOS_FILES_LIMIT` and `AVIOOS_FILES_UNPACKED_LIMIT`. */
+const FILES_LIMIT_MAX_MIB = 1024;
+const FILES_UNPACKED_LIMIT_MAX_MIB = 65_536;
+const MIB = 1024 * 1024;
+
+const GRANT_LIST = "atom.rbac";
+const GRANT_TO_USER = "atom.rbac.user";
+const GRANT_TO_GROUP = "atom.rbac.group";
+const FIXED_TYPES = new Set([GRANT_LIST, GRANT_TO_USER, GRANT_TO_GROUP]);
+const VERSION_BASE = "registry.version";
+const ARCHIVE_TYPE = "registry.archive";
+
+/** CL6: W14 secret folders plus `system/recoveries` — keep the empty folder shell, exclude descendants. */
+const EXCLUDED_FOLDER_URNS: readonly string[] = [...SECRET_FOLDERS, "recoveries"];
+const EXCLUDED_URN_SET = new Set<string>(EXCLUDED_FOLDER_URNS);
+
+export interface StoreTargetFlags {
+  profile?: string;
+  store?: string;
+  storeFile?: string;
+}
+
+export interface ExportCommandOptions extends StoreTargetFlags {
+  out?: string;
+  archives?: string;
+  json?: boolean;
+  env: EnvMap;
+  profileEnv: ProfileEnv;
+  now?: () => Date;
+  /** Optional sink when streaming to stdout in tests; defaults to writing directly to `process.stdout` with backpressure. */
+  writeStdout?: (chunk: string) => void | Promise<void>;
+}
+
+export interface ExportResult {
+  atoms: number;
+  archives: number;
+  sha256: string;
+  out: string | null;
+}
+
+export interface ImportCommandOptions extends StoreTargetFlags {
+  inPath?: string;
+  archives?: string;
+  env: EnvMap;
+  profileEnv: ProfileEnv;
+  now?: () => Date;
+  /** Optional stdin bytes/stream for tests when `--in` is omitted or `-`. */
+  stdinBytes?: Uint8Array;
+}
+
+export interface ImportResult {
+  atoms: number;
+  archives: number;
+  sha256: string;
+  store: string;
+}
+
+interface ResolvedTarget {
+  store: string;
+  filesDir: string;
+  fromStoreFile: boolean;
+}
+
+interface ArchiveRef {
+  digest: string;
+  expectedSize: number | null;
+  expectedCount: number | null;
+  held: number;
+}
+
+interface VerifiedArchive {
+  digest: string;
+  size: number;
+  count: number;
+  held: number;
+}
+
+/** CL6: checks whether a PostgreSQL URL carries embedded credentials (`userinfo@` or `password=` query param). */
+function hasUrlCredentials(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (u.username !== "" || u.password !== "") return true;
+    for (const key of u.searchParams.keys()) {
+      if (key.toLowerCase() === "password") return true;
+    }
+    return false;
+  } catch {
+    // Malformed URL with `@` in authority or `password=` — fail closed as credential-bearing.
+    return /:\/\/[^/?#]*@/.test(raw) || /[?&]password=/i.test(raw);
+  }
+}
+
+/** Writes a chunk to a Node/Bun writable stream, awaiting `"drain"` on backpressure and failing cleanly on stream error. */
+async function writeWithBackpressure(stream: NodeJS.WriteStream, chunk: string): Promise<void> {
+  if (stream.write(chunk)) return;
+  await new Promise<void>((resolveWrite, rejectWrite) => {
+    const onDrain = () => {
+      stream.off("error", onError);
+      resolveWrite();
+    };
+    const onError = (err: Error) => {
+      stream.off("drain", onDrain);
+      rejectWrite(err);
+    };
+    stream.once("drain", onDrain);
+    stream.once("error", onError);
+  });
+}
+
+/** Opens a regular file refusing symlinks (`O_NOFOLLOW`) and FIFOs (`O_NONBLOCK`), reading at most `maxBytes` via `readSync`. */
+function readRegularFileNoFollow(filePath: string, label: string, maxBytes: number): string {
+  const target = resolve(filePath);
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+  let fd: number;
+  try {
+    fd = openSync(target, flags);
+  } catch (error) {
+    const code = (error as { code?: unknown }).code;
+    if (code === "ELOOP") throw new CliError("settings.invalid", `${label} must not be a symbolic link`, { exitCode: EXIT_FAIL });
+    if (code === "ENOENT") throw new CliError("settings.invalid", `${label} does not exist`, { exitCode: EXIT_FAIL });
+    throw new CliError("settings.invalid", `${label} cannot be opened`, { exitCode: EXIT_FAIL, cause: error });
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw new CliError("settings.invalid", `${label} is not a regular file`, { exitCode: EXIT_FAIL });
+    if (st.size > maxBytes) throw new CliError("settings.invalid", `${label} exceeds ${maxBytes} bytes`, { exitCode: EXIT_FAIL });
+    const buf = Buffer.allocUnsafe(maxBytes + 1);
+    let total = 0;
+    for (;;) {
+      const n = readSync(fd, buf, total, buf.length - total, null);
+      if (n === 0) break;
+      total += n;
+      if (total > maxBytes) {
+        throw new CliError("settings.invalid", `${label} exceeds ${maxBytes} bytes`, { exitCode: EXIT_FAIL });
+      }
+    }
+    return buf.subarray(0, total).toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Resolves the store path and archive directory for `export` or `import` per CL6, CL7, and G21. */
+async function resolveStoreTarget(
+  kind: "export" | "import",
+  opts: StoreTargetFlags & { env: EnvMap; profileEnv: ProfileEnv },
+): Promise<ResolvedTarget> {
+  const hasProfile = opts.profile !== undefined;
+  const hasStore = opts.store !== undefined;
+  const hasStoreFile = opts.storeFile !== undefined;
+
+  if (hasProfile && (hasStore || hasStoreFile)) {
+    throw new CliError("input.invalid", "--profile cannot be combined with --store or --store-file", { exitCode: EXIT_USAGE });
+  }
+  if (hasStore && hasStoreFile) {
+    throw new CliError("input.invalid", "--store cannot be combined with --store-file", { exitCode: EXIT_USAGE });
+  }
+
+  let rawStore: string | undefined;
+  let profileFiles: string | undefined;
+  let fromStoreFile = false;
+
+  if (hasProfile) {
+    const loaded = loadProfile(opts.profileEnv, opts.profile!);
+    if (loaded.kind !== "local") {
+      throw new CliError("input.invalid", `${kind} is only for local profiles (${loaded.name} is remote)`, { exitCode: EXIT_USAGE });
+    }
+    rawStore = loaded.settings.store;
+    profileFiles = loaded.settings.files;
+  } else if (hasStore) {
+    const val = opts.store!.trim();
+    if (val === "") throw new CliError("input.invalid", "--store cannot be empty", { exitCode: EXIT_USAGE });
+    if (PG_URL_RE.test(val)) {
+      if (hasUrlCredentials(val)) {
+        throw new CliError(
+          "settings.invalid",
+          "PostgreSQL URLs with credentials are not accepted in --store; use --store-file or AVIOOS_STORE_FILE",
+          { exitCode: EXIT_FAIL },
+        );
+      }
+      throw new CliError("store.unsupported", "PostgreSQL stores are not supported yet in this build", { exitCode: EXIT_FAIL });
+    }
+    rawStore = val;
+  } else if (hasStoreFile) {
+    fromStoreFile = true;
+    const val = readRegularFileNoFollow(opts.storeFile!, "--store-file", 4096).trim();
+    if (val === "") throw new CliError("settings.invalid", "--store-file is empty", { exitCode: EXIT_FAIL });
+    if (PG_URL_RE.test(val)) {
+      throw new CliError("store.unsupported", "PostgreSQL stores are not supported yet in this build", { exitCode: EXIT_FAIL });
+    }
+    rawStore = val;
+  } else if (opts.env.AVIOOS_STORE_FILE && opts.env.AVIOOS_STORE_FILE.trim() !== "") {
+    fromStoreFile = true;
+    const val = readRegularFileNoFollow(opts.env.AVIOOS_STORE_FILE.trim(), "AVIOOS_STORE_FILE", 4096).trim();
+    if (val === "") throw new CliError("settings.invalid", "AVIOOS_STORE_FILE is empty", { exitCode: EXIT_FAIL });
+    if (PG_URL_RE.test(val)) {
+      throw new CliError("store.unsupported", "PostgreSQL stores are not supported yet in this build", { exitCode: EXIT_FAIL });
+    }
+    rawStore = val;
+  } else if (opts.env.AVIOOS_STORE && opts.env.AVIOOS_STORE.trim() !== "") {
+    const val = opts.env.AVIOOS_STORE.trim();
+    if (PG_URL_RE.test(val)) {
+      throw new CliError("store.unsupported", "PostgreSQL stores are not supported yet in this build", { exitCode: EXIT_FAIL });
+    }
+    rawStore = val;
+  } else if (kind === "export") {
+    const profile = await resolveProfile(opts.profileEnv, undefined, { createDefault: false });
+    if (profile.kind !== "local") {
+      throw new CliError("input.invalid", `export is only for local profiles (${profile.name} is remote)`, { exitCode: EXIT_USAGE });
+    }
+    rawStore = (profile as LocalProfile).settings.store;
+    profileFiles = (profile as LocalProfile).settings.files;
+  } else {
+    throw new CliError("input.invalid", "import requires --store <path>, --store-file <file>, or --profile <name>", { exitCode: EXIT_USAGE });
+  }
+
+  // Never echo raw store strings (which may hold a non-PG URI or secret from --store-file).
+  if (/[\r\n\u0000]/.test(rawStore) || rawStore.includes("://")) {
+    throw new CliError("settings.invalid", "invalid store path or unsupported store URL", { exitCode: EXIT_FAIL });
+  }
+  if (rawStore === ":memory:") {
+    throw new CliError("input.invalid", "store must be a file path", { exitCode: EXIT_USAGE });
+  }
+  const storePath = resolve(rawStore);
+  const envFiles = opts.env.AVIOOS_FILES?.trim();
+  // G21 / src/server/settings.ts: default archive directory is `${store}.files`.
+  const filesDir = envFiles && envFiles !== "" ? resolve(envFiles) : profileFiles ? resolve(profileFiles) : `${storePath}.files`;
+  return { store: storePath, filesDir, fromStoreFile };
+}
+
+function readFilesLimits(env: EnvMap): { limit: number; unpackedLimit: number } {
+  const parseMib = (raw: string | undefined, fallback: number, maxMib: number, name: string): number => {
+    if (raw === undefined || raw.trim() === "") return fallback * MIB;
+    if (!/^[1-9]\d*$/.test(raw.trim())) {
+      throw new CliError("settings.invalid", `${name}: a whole number of mebibytes`, { exitCode: EXIT_FAIL });
+    }
+    const n = Number(raw.trim());
+    if (!Number.isSafeInteger(n) || n > maxMib) {
+      throw new CliError("settings.invalid", `${name}: out of range (1..${maxMib} MiB)`, { exitCode: EXIT_FAIL });
+    }
+    return n * MIB;
+  };
+  return {
+    limit: parseMib(env.AVIOOS_FILES_LIMIT, FILES_LIMIT_MIB, FILES_LIMIT_MAX_MIB, "AVIOOS_FILES_LIMIT"),
+    unpackedLimit: parseMib(env.AVIOOS_FILES_UNPACKED_LIMIT, FILES_UNPACKED_LIMIT_MIB, FILES_UNPACKED_LIMIT_MAX_MIB, "AVIOOS_FILES_UNPACKED_LIMIT"),
+  };
+}
+
+/** Validates a local `--archives <dir>` argument (Part 1 is POSIX directory only; object-store URLs come in CL8). */
+function validateArchiveDirArg(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed === "" || trimmed.includes("\u0000")) {
+    throw new CliError("input.invalid", "--archives must be a directory path", { exitCode: EXIT_USAGE });
+  }
+  if (REMOTE_ARCHIVE_URL_RE.test(trimmed)) {
+    throw new CliError("store.unsupported", "object-storage URLs for --archives are not supported yet in this build", { exitCode: EXIT_FAIL });
+  }
+  return resolve(trimmed);
+}
+
+/** Opens a directory for reading/writing archives, verifying it is a real directory owned by the current user with no symlinks. */
+function checkExistingArchiveDir(dir: string, label: string): void {
+  let st;
+  try {
+    st = lstatSync(dir);
+  } catch (error) {
+    if ((error as { code?: unknown }).code === "ENOENT") {
+      throw new CliError("store.failed", `${label} does not exist`, { exitCode: EXIT_FAIL });
+    }
+    throw new CliError("store.failed", `${label} cannot be inspected`, { exitCode: EXIT_FAIL, cause: error });
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new CliError("store.failed", `${label} is not a real directory`, { exitCode: EXIT_FAIL });
+  }
+  if (process.getuid && st.uid !== process.getuid()) {
+    throw new CliError("store.failed", `${label} belongs to another user`, { exitCode: EXIT_FAIL });
+  }
+}
+
+/**
+ * CL7, G18, G19: streams a single archive from `srcDir/<digest>`, verifies regular non-symlink
+ * file status, SHA-256 digest, exact byte size, gzip-to-EOF, and `TarReader` archive validity,
+ * and atomically writes it to `dstDir/<digest>` with mode `0600` and `O_NOFOLLOW`.
+ */
+async function verifyAndCopyArchive(
+  srcDir: string,
+  dstDir: string,
+  ref: ArchiveRef,
+  limits: { limit: number; unpackedLimit: number },
+): Promise<VerifiedArchive> {
+  if (!DIGEST_RE.test(ref.digest)) {
+    throw new CliError("store.failed", `invalid archive digest ${JSON.stringify(ref.digest)}`, { exitCode: EXIT_FAIL });
+  }
+  const srcPath = join(srcDir, ref.digest);
+  let srcStat;
+  try {
+    srcStat = lstatSync(srcPath);
+  } catch (error) {
+    throw new CliError("store.failed", `missing archive ${ref.digest}`, { exitCode: EXIT_FAIL, cause: error });
+  }
+  if (srcStat.isSymbolicLink() || !srcStat.isFile()) {
+    throw new CliError("store.failed", `archive ${ref.digest} is not a regular file`, { exitCode: EXIT_FAIL });
+  }
+
+  const openReadFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+  let srcFd: number;
+  try {
+    srcFd = openSync(srcPath, openReadFlags);
+  } catch (error) {
+    throw new CliError("store.failed", `archive ${ref.digest} cannot be opened`, { exitCode: EXIT_FAIL, cause: error });
+  }
+
+  // Verify destination leaf is not a symlink before staging.
+  const dstPath = join(dstDir, ref.digest);
+  try {
+    const existingDst = lstatSync(dstPath);
+    if (existingDst.isSymbolicLink() || !existingDst.isFile()) {
+      closeSync(srcFd);
+      throw new CliError("store.failed", `destination archive ${ref.digest} is not a regular file`, { exitCode: EXIT_FAIL });
+    }
+  } catch (error) {
+    if ((error as { code?: unknown }).code !== "ENOENT") {
+      closeSync(srcFd);
+      throw error;
+    }
+  }
+
+  const tmpPath = join(dstDir, `.tmp-${ref.digest}-${process.pid}-${randomBytes(6).toString("hex")}`);
+  const openWriteFlags = constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0);
+  let dstFd: number | null = null;
+  const gunzip = createGunzip();
+  const tar = new TarReader(limits.unpackedLimit);
+  const unpacked = (async () => {
+    for await (const piece of gunzip) tar.push(piece as Uint8Array);
+    return tar.end();
+  })();
+  unpacked.catch(() => {});
+
+  try {
+    const fdStat = fstatSync(srcFd);
+    if (!fdStat.isFile()) throw new CliError("store.failed", `archive ${ref.digest} is not a regular file`, { exitCode: EXIT_FAIL });
+    if (fdStat.size > limits.limit) throw new CliError("store.failed", `archive ${ref.digest} exceeds files limit`, { exitCode: EXIT_FAIL });
+    if (ref.expectedSize !== null && fdStat.size !== ref.expectedSize) {
+      throw new CliError("store.failed", `archive ${ref.digest} size mismatch`, { exitCode: EXIT_FAIL });
+    }
+
+    dstFd = openSync(tmpPath, openWriteFlags, 0o600);
+    const hasher = new Bun.CryptoHasher("sha256");
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    let totalBytes = 0;
+
+    for (;;) {
+      const n = readSync(srcFd, buf, 0, buf.length, null);
+      if (n === 0) break;
+      const chunk = buf.subarray(0, n);
+      totalBytes += n;
+      if (totalBytes > limits.limit) {
+        throw new CliError("store.failed", `archive ${ref.digest} exceeds files limit`, { exitCode: EXIT_FAIL });
+      }
+      hasher.update(chunk);
+      for (let written = 0; written < chunk.length; ) {
+        written += writeSync(dstFd, chunk, written, chunk.length - written);
+      }
+      const gunzipChunk = Buffer.from(chunk);
+      const fed = new Promise<void>((done, failed) => gunzip.write(gunzipChunk, err => (err ? failed(err) : done())));
+      await Promise.race([fed, unpacked.then(() => {})]);
+    }
+
+    gunzip.end();
+    const read = await unpacked;
+    if (gunzip.bytesWritten !== totalBytes) {
+      throw new CliError("store.failed", `archive ${ref.digest} has trailing bytes after gzip stream`, { exitCode: EXIT_FAIL });
+    }
+    const actualDigest = `sha256-${hasher.digest("hex")}`;
+    if (actualDigest !== ref.digest) {
+      throw new CliError("store.failed", `archive ${ref.digest} digest mismatch`, { exitCode: EXIT_FAIL });
+    }
+    if (ref.expectedSize !== null && totalBytes !== ref.expectedSize) {
+      throw new CliError("store.failed", `archive ${ref.digest} size mismatch`, { exitCode: EXIT_FAIL });
+    }
+    if (ref.expectedCount !== null && read.count !== ref.expectedCount) {
+      throw new CliError("store.failed", `archive ${ref.digest} file count mismatch`, { exitCode: EXIT_FAIL });
+    }
+
+    fchmodSync(dstFd, 0o600);
+    fsyncSync(dstFd);
+    closeSync(dstFd);
+    dstFd = null;
+    renameSync(tmpPath, dstPath);
+
+    return { digest: ref.digest, size: totalBytes, count: read.count, held: ref.held };
+  } catch (error) {
+    gunzip.destroy();
+    if (dstFd !== null) {
+      try {
+        closeSync(dstFd);
+      } catch {
+        // Ignore close error on cleanup.
+      }
+    }
+    try {
+      rmSync(tmpPath, { force: true });
+    } catch {
+      // Ignore cleanup error.
+    }
+    if (error instanceof CliError) throw error;
+    if (error instanceof AtomError) {
+      throw new CliError("store.failed", `archive ${ref.digest} failed validation (${error.code})`, { exitCode: EXIT_FAIL, cause: error });
+    }
+    throw new CliError("store.failed", `archive ${ref.digest} is corrupt or unreadable`, { exitCode: EXIT_FAIL, cause: error });
+  } finally {
+    try {
+      closeSync(srcFd);
+    } catch {
+      // Ignore close error.
+    }
+  }
+}
+
+function syncDirBestEffort(dir: string): void {
+  let fd: number | null = null;
+  try {
+    fd = openSync(dir, "r");
+    fsyncSync(fd);
+  } catch {
+    // Some filesystems disallow directory fsync.
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
+/**
+ * Resolves whether `typeName` extends `registry.version` (`G2`) using a pre-collected map of
+ * type atoms (`name -> extends`) from the snapshot.
+ */
+function extendsRegistryVersion(typeName: string, extendsByType: ReadonlyMap<string, string | null>): boolean {
+  if (typeName === VERSION_BASE) return true;
+  const seen = new Set<string>();
+  let current: string | null = typeName;
+  for (let depth = 0; current !== null && depth <= TYPE_CHAIN_MAX; depth++) {
+    if (current === VERSION_BASE) return true;
+    if (seen.has(current)) return false;
+    seen.add(current);
+    current = extendsByType.get(current) ?? null;
+  }
+  return false;
+}
+
+/** Extracts `doc.files` archive references from a candidate published version row. */
+function extractVersionFileRefs(doc: JsonObject): Array<{ digest: string; size: number | null; count: number | null }> {
+  const files = doc.files;
+  if (typeof files !== "object" || files === null || Array.isArray(files)) return [];
+  const out: Array<{ digest: string; size: number | null; count: number | null }> = [];
+  for (const entry of Object.values(files)) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
+    const rec = entry as Record<string, unknown>;
+    if (typeof rec.digest !== "string") continue;
+    if (!DIGEST_RE.test(rec.digest)) {
+      throw new CliError("store.failed", `malformed archive digest in version doc: ${JSON.stringify(rec.digest)}`, { exitCode: EXIT_FAIL });
+    }
+    const size = typeof rec.size === "number" && Number.isSafeInteger(rec.size) && rec.size >= 0 ? rec.size : null;
+    const count = typeof rec.count === "number" && Number.isSafeInteger(rec.count) && rec.count >= 0 ? rec.count : null;
+    out.push({ digest: rec.digest, size, count });
+  }
+  return out;
+}
+
+/** Computes non-withdrawn published version archive references from collected registry/type metadata. */
+function collectActiveArchiveRefs(
+  typesExtends: ReadonlyMap<string, string | null>,
+  withdrawnByEntry: ReadonlyMap<Id, Set<string>>,
+  versionCandidates: ReadonlyArray<{ entryId: Id; name: string; type: string; doc: JsonObject }>,
+): Map<string, ArchiveRef> {
+  const refs = new Map<string, ArchiveRef>();
+  for (const v of versionCandidates) {
+    if (!extendsRegistryVersion(v.type, typesExtends)) continue;
+    if (withdrawnByEntry.get(v.entryId)?.has(v.name)) continue;
+    for (const f of extractVersionFileRefs(v.doc)) {
+      const prev = refs.get(f.digest);
+      if (prev === undefined) {
+        refs.set(f.digest, { digest: f.digest, expectedSize: f.size, expectedCount: f.count, held: 1 });
+      } else {
+        if (prev.expectedSize !== null && f.size !== null && prev.expectedSize !== f.size) {
+          throw new CliError("store.failed", `inconsistent size for archive ${f.digest}`, { exitCode: EXIT_FAIL });
+        }
+        if (prev.expectedCount !== null && f.count !== null && prev.expectedCount !== f.count) {
+          throw new CliError("store.failed", `inconsistent file count for archive ${f.digest}`, { exitCode: EXIT_FAIL });
+        }
+        prev.expectedSize = prev.expectedSize ?? f.size;
+        prev.expectedCount = prev.expectedCount ?? f.count;
+        prev.held++;
+      }
+    }
+  }
+  return refs;
+}
+
+/**
+ * Formats an atom row as a canonical single-line NDJSON object without re-serializing `doc`/`config`
+ * so key order, numeric form, and byte sizes (`R5`, `CL2`) survive verbatim.
+ */
+function formatAtomLine(row: ExportRow): string {
+  return (
+    `{"kind":"atom","id":${JSON.stringify(row.id)},"parent_id":${JSON.stringify(row.parent_id)},` +
+    `"doc":${row.doc},"config":${row.config === null ? "null" : row.config},` +
+    `"urn":${JSON.stringify(row.urn)},"revision":${row.revision},` +
+    `"created_at":${JSON.stringify(row.created_at)},"updated_at":${JSON.stringify(row.updated_at)},` +
+    `"created_by":${JSON.stringify(row.created_by)},"updated_by":${JSON.stringify(row.updated_by)}}\n`
+  );
+}
+
+/** Opens an atomic 0600 `O_NOFOLLOW` writer for `--out <file>`, resolving OS directory links (e.g. `/tmp`) while refusing a symlink output leaf. */
+function openAtomicOutFile(filePath: string): {
+  write: (chunk: string) => void;
+  commit: () => void;
+  abort: () => void;
+  target: string;
+} {
+  const resolved = resolve(filePath);
+  const rawParent = dirname(resolved);
+  let parentStat;
+  try {
+    parentStat = statSync(rawParent);
+  } catch (error) {
+    throw new CliError("settings.invalid", `output directory ${rawParent} does not exist`, { exitCode: EXIT_FAIL, cause: error });
+  }
+  if (!parentStat.isDirectory()) {
+    throw new CliError("settings.invalid", `output directory ${rawParent} is not a directory`, { exitCode: EXIT_FAIL });
+  }
+  const realParent = realpathSync(rawParent);
+  const target = join(realParent, basename(resolved));
+  try {
+    const existing = lstatSync(target);
+    if (existing.isSymbolicLink() || !existing.isFile()) {
+      throw new CliError("settings.invalid", `output path ${target} is not a regular file`, { exitCode: EXIT_FAIL });
+    }
+  } catch (error) {
+    if ((error as { code?: unknown }).code !== "ENOENT") throw error;
+  }
+
+  const tmp = `${target}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+  const openFlags = constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0);
+  let fd: number | null = openSync(tmp, openFlags, 0o600);
+  return {
+    target: resolved,
+    write(chunk: string) {
+      const bytes = Buffer.from(chunk, "utf8");
+      for (let off = 0; off < bytes.length; ) {
+        off += writeSync(fd!, bytes, off, bytes.length - off);
+      }
+    },
+    commit() {
+      // Re-verify target leaf is still not a symlink before renaming over it.
+      try {
+        const existing = lstatSync(target);
+        if (existing.isSymbolicLink() || !existing.isFile()) {
+          throw new CliError("settings.invalid", `output path ${target} is not a regular file`, { exitCode: EXIT_FAIL });
+        }
+      } catch (error) {
+        if ((error as { code?: unknown }).code !== "ENOENT") throw error;
+      }
+      fchmodSync(fd!, 0o600);
+      fsyncSync(fd!);
+      closeSync(fd!);
+      fd = null;
+      renameSync(tmp, target);
+      syncDirBestEffort(realParent);
+    },
+    abort() {
+      if (fd !== null) {
+        try {
+          closeSync(fd);
+        } catch {
+          // Ignore close error on cleanup.
+        }
+        fd = null;
+      }
+      try {
+        rmSync(tmp, { force: true });
+      } catch {
+        // Ignore cleanup error.
+      }
+    },
+  };
+}
+
+/** Opens a kernel for export/import, never echoing `--store-file` contents in failure messages. */
+async function openKernelForTarget(target: ResolvedTarget): Promise<Kernel> {
+  try {
+    return await Kernel.open(target.store);
+  } catch (error) {
+    if (target.fromStoreFile && error instanceof AtomError) {
+      throw new CliError(error.code, "store cannot be opened", { exitCode: EXIT_FAIL });
+    }
+    throw error;
+  }
+}
+
+/**
+ * CL6, CL7 (ST8): exports a live SQLite store as streaming NDJSON from one `reading()` snapshot,
+ * optionally copying verified non-withdrawn registry archives to `--archives <dir>`.
+ */
+export async function exportStore(opts: ExportCommandOptions): Promise<ExportResult> {
+  const outToStdout = opts.out === undefined || opts.out === "-";
+  if (outToStdout && opts.json) {
+    throw new CliError("input.invalid", "--json requires --out <file> so the summary does not mix with the NDJSON stream", {
+      exitCode: EXIT_USAGE,
+    });
+  }
+
+  const target = await resolveStoreTarget("export", opts);
+  const storeLabel = target.fromStoreFile ? "store" : `store ${target.store}`;
+  const archivesOutDir = opts.archives !== undefined ? validateArchiveDirArg(opts.archives) : null;
+  if (archivesOutDir !== null) {
+    ensurePrivateDir(archivesOutDir);
+  }
+
+  // Ensure the source SQLite store exists before opening so `export` never creates an empty file by mistake.
+  let storeStat;
+  try {
+    storeStat = lstatSync(target.store);
+  } catch (error) {
+    if ((error as { code?: unknown }).code === "ENOENT") {
+      throw new CliError("store.failed", `${storeLabel} does not exist`, { exitCode: EXIT_FAIL });
+    }
+    throw new CliError("store.failed", `${storeLabel} cannot be inspected`, { exitCode: EXIT_FAIL, cause: error });
+  }
+  if (storeStat.isSymbolicLink() || !storeStat.isFile()) {
+    throw new CliError("store.failed", `${storeLabel} is not a regular file`, { exitCode: EXIT_FAIL });
+  }
+
+  const limits = readFilesLimits(opts.env);
+  const kernel = await openKernelForTarget(target);
+  let fileSink: ReturnType<typeof openAtomicOutFile> | null = null;
+
+  try {
+    fileSink = outToStdout ? null : openAtomicOutFile(opts.out!);
+    const emit = async (line: string): Promise<void> => {
+      if (fileSink !== null) fileSink.write(line);
+      else if (opts.writeStdout) await opts.writeStdout(line);
+      else await writeWithBackpressure(process.stdout, line);
+    };
+
+    const hasher = new Bun.CryptoHasher("sha256");
+    let atomCount = 0;
+
+    // Collect metadata inside the SAME reading() snapshot to identify excluded secret folders,
+    // governed-secret grant lists, and non-withdrawn registry versions.
+    const typesExtends = new Map<string, string | null>();
+    const withdrawnByEntry = new Map<Id, Set<string>>();
+    const versionCandidates: Array<{ entryId: Id; name: string; type: string; doc: JsonObject }> = [];
+
+    const exportedAt = (opts.now ? opts.now() : new Date()).toISOString();
+
+    const excludedPaths: string[] = [];
+    let rbacPlace: { id: Id; path: string } | null = null;
+    let rbacPrefix: string | null = null;
+    let typesPlace: { id: Id; path: string } | null = null;
+    let registryPrefix: string | null = null;
+    const grantListExcluded = new Map<Id, boolean>();
+
+    const isExcludedDescendantPath = (p: string): boolean => excludedPaths.some(fp => p.startsWith(fp + SEPARATOR));
+    // W14 `governedSecret`: grant lists on the secret/recoveries folder itself OR any descendant are excluded.
+    const isAtOrUnderExcludedPath = (p: string): boolean => excludedPaths.some(fp => p === fp || p.startsWith(fp + SEPARATOR));
+
+    await kernel.exportSnapshot(
+      async (meta: ExportMeta, tx) => {
+        for (const urn of EXCLUDED_FOLDER_URNS) {
+          const place = await tx.placeByUrn(urn);
+          if (place !== null) excludedPaths.push(place.path);
+        }
+        rbacPlace = await tx.placeByUrn("rbac");
+        rbacPrefix = rbacPlace !== null ? rbacPlace.path + SEPARATOR : null;
+        typesPlace = await tx.placeByUrn("types");
+        const registryPlace = await tx.placeByUrn("registry");
+        registryPrefix = registryPlace !== null ? registryPlace.path + SEPARATOR : null;
+
+        const headerLine = `${JSON.stringify({
+          kind: "header",
+          version: STREAM_VERSION,
+          format: meta.format,
+          seed_revision: meta.seed_revision,
+          exported_at: exportedAt,
+          unindexed: [...meta.unindexed].sort(),
+        })}\n`;
+        hasher.update(headerLine);
+        await emit(headerLine);
+      },
+      async (row: ExportRow, tx) => {
+        // Exclude strict descendants of W14 secret folders and system/recoveries, keeping the empty folder shells.
+        if (isExcludedDescendantPath(row.path)) return;
+
+        // Exclude any atom.rbac grant list (and its child grants) governing an excluded folder or descendant.
+        if (rbacPlace !== null && rbacPrefix !== null && row.path.startsWith(rbacPrefix)) {
+          const rest = row.path.slice(rbacPrefix.length);
+          const sepIdx = rest.indexOf(SEPARATOR);
+          const listId = sepIdx === -1 ? rest : rest.slice(0, sepIdx);
+          let excluded = grantListExcluded.get(listId);
+          if (excluded === undefined) {
+            let governedId: Id | null = null;
+            if (listId === row.id) {
+              governedId = row.type === GRANT_LIST ? row.name : null;
+            } else {
+              const listPlace = await tx.place(listId);
+              governedId = listPlace !== null && listPlace.type === GRANT_LIST ? listPlace.name : null;
+            }
+            excluded = false;
+            if (governedId !== null) {
+              const targetPlace = await tx.place(governedId);
+              excluded = targetPlace !== null && isAtOrUnderExcludedPath(targetPlace.path);
+            }
+            grantListExcluded.set(listId, excluded);
+          }
+          if (excluded) return;
+        }
+
+        // Collect type `extends` and registry version metadata while streaming for `--archives`.
+        if (archivesOutDir !== null) {
+          if (typesPlace !== null && row.parent_id === typesPlace.id && row.type === "atom.type") {
+            const doc = JSON.parse(row.doc) as JsonObject;
+            typesExtends.set(row.name, typeof doc.extends === "string" ? doc.extends : null);
+          } else if (registryPrefix !== null && row.path.startsWith(registryPrefix)) {
+            // Relative depth under `registry`: scope (1), entry (2), version or mark (3).
+            const rel = row.path.slice(registryPrefix.length).split(SEPARATOR);
+            if (rel.length === 3 && row.parent_id !== null) {
+              if (row.type === "registry.mark" && row.name.startsWith("withdrawn:")) {
+                let set = withdrawnByEntry.get(row.parent_id);
+                if (set === undefined) {
+                  set = new Set<string>();
+                  withdrawnByEntry.set(row.parent_id, set);
+                }
+                set.add(row.name.slice("withdrawn:".length));
+              } else {
+                versionCandidates.push({
+                  entryId: row.parent_id,
+                  name: row.name,
+                  type: row.type,
+                  doc: JSON.parse(row.doc) as JsonObject,
+                });
+              }
+            }
+          }
+        }
+
+        const line = formatAtomLine(row);
+        hasher.update(line);
+        await emit(line);
+        atomCount++;
+      },
+    );
+
+    const sha256 = hasher.digest("hex");
+    const trailerLine = `${JSON.stringify({ kind: "trailer", count: atomCount, sha256 })}\n`;
+    await emit(trailerLine);
+
+    let archiveCount = 0;
+    if (archivesOutDir !== null) {
+      const refs = collectActiveArchiveRefs(typesExtends, withdrawnByEntry, versionCandidates);
+      if (refs.size > 0) {
+        checkExistingArchiveDir(target.filesDir, "source files directory");
+        for (const ref of refs.values()) {
+          await verifyAndCopyArchive(target.filesDir, archivesOutDir, ref, limits);
+          archiveCount++;
+        }
+        syncDirBestEffort(archivesOutDir);
+      }
+    }
+
+    fileSink?.commit();
+    return { atoms: atomCount, archives: archiveCount, sha256, out: fileSink ? fileSink.target : null };
+  } catch (error) {
+    fileSink?.abort();
+    throw error;
+  } finally {
+    await kernel.close();
+  }
+}
+
+/** Streams lines (with their raw `\n` terminator preserved) from a regular file fd starting at byte 0 with bounded line length. */
+async function* readLinesFromFd(fd: number): AsyncGenerator<{ rawWithNl: Buffer; text: string }> {
+  const chunkBuf = Buffer.allocUnsafe(64 * 1024);
+  let pending: Buffer = Buffer.alloc(0);
+  let position = 0;
+
+  for (;;) {
+    const n = readSync(fd, chunkBuf, 0, chunkBuf.length, position);
+    if (n === 0) break;
+    position += n;
+    const next = pending.length === 0 ? Buffer.from(chunkBuf.subarray(0, n)) : Buffer.concat([pending, chunkBuf.subarray(0, n)]);
+    let start = 0;
+    for (;;) {
+      const nl = next.indexOf(0x0a, start);
+      if (nl === -1) break;
+      const lineLen = nl - start + 1;
+      if (lineLen > MAX_LINE_BYTES) {
+        throw new CliError("store.failed", "export stream line exceeds maximum size", { exitCode: EXIT_FAIL });
+      }
+      const rawWithNl = next.subarray(start, nl + 1);
+      const trimmedEnd = nl > start && next[nl - 1] === 0x0d ? nl - 1 : nl;
+      const text = next.subarray(start, trimmedEnd).toString("utf8");
+      yield { rawWithNl, text };
+      start = nl + 1;
+    }
+    pending = start === next.length ? Buffer.alloc(0) : Buffer.from(next.subarray(start));
+    if (pending.length > MAX_LINE_BYTES) {
+      throw new CliError("store.failed", "export stream line exceeds maximum size", { exitCode: EXIT_FAIL });
+    }
+  }
+
+  if (pending.length > 0) {
+    // Line without trailing newline at EOF.
+    const text = pending.toString("utf8");
+    yield { rawWithNl: pending, text };
+  }
+}
+
+/** Opens an existing file or spools stdin to a private 0600 temp file so Pass 1 + Pass 2 stream cleanly. */
+async function prepareImportInput(
+  inPath: string | undefined,
+  stdinBytes: Uint8Array | undefined,
+): Promise<{ path: string; cleanup: (() => void) | null }> {
+  if (inPath !== undefined && inPath !== "-") {
+    return { path: resolve(inPath), cleanup: null };
+  }
+  const tmpPath = join(tmpdir(), `avioos-import-${process.pid}-${randomBytes(8).toString("hex")}.ndjson`);
+  const openWriteFlags = constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0);
+  let wfd: number | null = openSync(tmpPath, openWriteFlags, 0o600);
+  const cleanup = () => {
+    try {
+      rmSync(tmpPath, { force: true });
+    } catch {
+      // Ignore cleanup error.
+    }
+  };
+  try {
+    if (stdinBytes !== undefined) {
+      for (let off = 0; off < stdinBytes.length; ) {
+        off += writeSync(wfd, stdinBytes, off, stdinBytes.length - off);
+      }
+    } else {
+      for await (const chunk of process.stdin) {
+        const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : Buffer.from(chunk as Uint8Array);
+        for (let off = 0; off < buf.length; ) {
+          off += writeSync(wfd, buf, off, buf.length - off);
+        }
+      }
+    }
+    closeSync(wfd);
+    wfd = null;
+    return { path: tmpPath, cleanup };
+  } catch (error) {
+    if (wfd !== null) {
+      try {
+        closeSync(wfd);
+      } catch {
+        // Ignore close error.
+      }
+    }
+    cleanup();
+    throw error;
+  }
+}
+
+interface ParsedHeader {
+  format: number;
+  seed_revision: number | null;
+  unindexed: string[];
+}
+
+function isPlainObj(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function validIdField(v: unknown, label: string): string {
+  if (typeof v !== "string" || v.length === 0 || !v.isWellFormed() || v.includes("\u0000") || v.includes(SEPARATOR)) {
+    throw new CliError("store.failed", `${label}: invalid atom id`, { exitCode: EXIT_FAIL });
+  }
+  if (Buffer.byteLength(v, "utf8") > ID_BYTES) {
+    throw new CliError("store.failed", `${label}: atom id exceeds ${ID_BYTES} bytes`, { exitCode: EXIT_FAIL });
+  }
+  return v;
+}
+
+function validTextField(v: unknown, label: string): string {
+  if (typeof v !== "string" || v.length === 0 || !v.isWellFormed() || v.includes("\u0000") || Buffer.byteLength(v, "utf8") > NAME_LIMIT) {
+    throw new CliError("store.failed", `${label}: invalid text`, { exitCode: EXIT_FAIL });
+  }
+  return v;
+}
+
+function validNullableTextField(v: unknown, label: string): string | null {
+  if (v === null) return null;
+  return validTextField(v, label);
+}
+
+function parseHeaderLine(text: string): ParsedHeader {
+  let obj: unknown;
+  try {
+    obj = JSON.parse(text);
+  } catch {
+    throw new CliError("store.failed", "invalid export header JSON", { exitCode: EXIT_FAIL });
+  }
+  if (!isPlainObj(obj) || obj.kind !== "header") {
+    throw new CliError("store.failed", "export stream must begin with a header line", { exitCode: EXIT_FAIL });
+  }
+  if (obj.version !== STREAM_VERSION) {
+    throw new CliError("store.failed", `unsupported export version ${String(obj.version)}`, { exitCode: EXIT_FAIL });
+  }
+  if (typeof obj.format !== "number" || !Number.isInteger(obj.format) || obj.format < 1) {
+    throw new CliError("store.failed", "invalid format in export header", { exitCode: EXIT_FAIL });
+  }
+  if (obj.format > FORMAT) {
+    throw new CliError("store.too_new", `export has format ${obj.format}; this Atom reads up to ${FORMAT}`, { exitCode: EXIT_FAIL });
+  }
+  let seed_revision: number | null = null;
+  if (obj.seed_revision !== null && obj.seed_revision !== undefined) {
+    if (typeof obj.seed_revision !== "number" || !Number.isSafeInteger(obj.seed_revision) || obj.seed_revision < 0) {
+      throw new CliError("store.failed", "invalid seed_revision in export header", { exitCode: EXIT_FAIL });
+    }
+    seed_revision = obj.seed_revision;
+  }
+  if (!Array.isArray(obj.unindexed) || obj.unindexed.length > MAX_UNINDEXED) {
+    throw new CliError("store.failed", "invalid unindexed list in export header", { exitCode: EXIT_FAIL });
+  }
+  const unindexed: string[] = [];
+  for (const entry of obj.unindexed) {
+    unindexed.push(validTextField(entry, "header.unindexed"));
+  }
+  return { format: obj.format, seed_revision, unindexed: [...new Set(unindexed)].sort() };
+}
+
+interface ParsedAtomLine {
+  id: string;
+  parent_id: string | null;
+  docObj: JsonObject;
+  name: string;
+  type: string;
+  system: number;
+  docJson: string;
+  configJson: string | null;
+  urn: string | null;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+  created_by: string | null;
+  updated_by: string | null;
+}
+
+function parseAndValidateAtomLine(obj: Record<string, unknown>): ParsedAtomLine {
+  const id = validIdField(obj.id, "atom.id");
+  const parent_id = obj.parent_id === null ? null : validIdField(obj.parent_id, "atom.parent_id");
+
+  let said;
+  let configJson: string | null;
+  let urn: string | null;
+  try {
+    said = readDoc(obj.doc);
+    configJson = readConfig(obj.config);
+    urn = readUrn(obj.urn);
+  } catch (error) {
+    const code = error instanceof AtomError ? error.code : "invalid";
+    throw new CliError("store.failed", `atom ${id} failed ST16 validation (${code})`, { exitCode: EXIT_FAIL, cause: error });
+  }
+
+  // P15: grant size limit.
+  if ((said.type === GRANT_TO_USER || said.type === GRANT_TO_GROUP) && Buffer.byteLength(said.json, "utf8") > GRANT_LIMIT) {
+    throw new CliError("store.failed", `atom ${id} exceeds grant size limit (${GRANT_LIMIT} bytes)`, { exitCode: EXIT_FAIL });
+  }
+
+  if (typeof obj.revision !== "number" || !Number.isSafeInteger(obj.revision) || obj.revision < 1) {
+    throw new CliError("store.failed", `atom ${id} has invalid revision`, { exitCode: EXIT_FAIL });
+  }
+  const created_at = validTextField(obj.created_at, `atom ${id} created_at`);
+  const updated_at = validTextField(obj.updated_at, `atom ${id} updated_at`);
+  const created_by = validNullableTextField(obj.created_by, `atom ${id} created_by`);
+  const updated_by = validNullableTextField(obj.updated_by, `atom ${id} updated_by`);
+
+  return {
+    id,
+    parent_id,
+    docObj: obj.doc as JsonObject,
+    name: said.name,
+    type: said.type,
+    system: said.system ? 1 : 0,
+    docJson: said.json,
+    configJson,
+    urn,
+    revision: obj.revision,
+    created_at,
+    updated_at,
+    created_by,
+    updated_by,
+  };
+}
+
+function verifyTrailerLine(obj: Record<string, unknown>, expectedCount: number, expectedSha256: string): string {
+  if (typeof obj.count !== "number" || !Number.isSafeInteger(obj.count) || obj.count !== expectedCount) {
+    throw new CliError("store.failed", "export trailer count mismatch", { exitCode: EXIT_FAIL });
+  }
+  if (typeof obj.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(obj.sha256)) {
+    throw new CliError("store.failed", "export trailer has invalid sha256", { exitCode: EXIT_FAIL });
+  }
+  const a = Buffer.from(obj.sha256, "hex");
+  const b = Buffer.from(expectedSha256, "hex");
+  if (a.length !== b.length || !timingSafeEqual(a, b)) {
+    throw new CliError("store.failed", "export stream integrity check failed (sha256 mismatch)", { exitCode: EXIT_FAIL });
+  }
+  return obj.sha256;
+}
+
+/**
+ * Pass 1 (pre-lock): verifies the entire NDJSON stream on a single open `O_NOFOLLOW` fd (header,
+ * SHA-256 trailer, parent-before-child ST16 invariants, anti-smuggling) and collects non-withdrawn
+ * registry archive references so `--archives` can be verified and copied to `AVIOOS_FILES` *before*
+ * acquiring the store write lock (CL6, CL7).
+ */
+async function preverifyStream(
+  fd: number,
+  collectArchives: boolean,
+): Promise<{
+  header: ParsedHeader;
+  atomCount: number;
+  sha256: string;
+  archiveRefs: Map<string, ArchiveRef>;
+}> {
+  const hasher = new Bun.CryptoHasher("sha256");
+  let header: ParsedHeader | null = null;
+  let trailerSeen = false;
+  let verifiedSha = "";
+  let atomCount = 0;
+
+  // Minimal per-atom metadata tracked for parent-before-child, depth, uniqueness, P13/P16, and anti-smuggling.
+  const byId = new Map<Id, { path: string; type: string }>();
+  const siblings = new Set<string>();
+  const urns = new Set<string>();
+  const groupGrantsByList = new Map<Id, number>();
+  const excludedFolderIds = new Set<Id>();
+  const grantListTargets: Array<{ id: Id; governedId: Id }> = [];
+  let rbacId: Id | null = null;
+  let typesId: Id | null = null;
+  let registryPathPrefix: string | null = null;
+
+  const typesExtends = new Map<string, string | null>();
+  const withdrawnByEntry = new Map<Id, Set<string>>();
+  const versionCandidates: Array<{ entryId: Id; name: string; type: string; doc: JsonObject }> = [];
+
+  for await (const { rawWithNl, text } of readLinesFromFd(fd)) {
+    if (trailerSeen) {
+      if (text.trim() === "") continue;
+      throw new CliError("store.failed", "unexpected trailing data after export trailer", { exitCode: EXIT_FAIL });
+    }
+    if (header === null) {
+      header = parseHeaderLine(text);
+      hasher.update(rawWithNl);
+      continue;
+    }
+
+    let obj: unknown;
+    try {
+      obj = JSON.parse(text);
+    } catch {
+      throw new CliError("store.failed", "invalid JSON in export stream", { exitCode: EXIT_FAIL });
+    }
+    if (!isPlainObj(obj) || typeof obj.kind !== "string") {
+      throw new CliError("store.failed", "malformed record in export stream", { exitCode: EXIT_FAIL });
+    }
+
+    if (obj.kind === "trailer") {
+      verifiedSha = verifyTrailerLine(obj, atomCount, hasher.digest("hex"));
+      trailerSeen = true;
+      continue;
+    }
+
+    if (obj.kind !== "atom") {
+      throw new CliError("store.failed", `unknown record kind ${JSON.stringify(obj.kind)} in export stream`, { exitCode: EXIT_FAIL });
+    }
+
+    hasher.update(rawWithNl);
+    const parsed = parseAndValidateAtomLine(obj);
+
+    if (byId.has(parsed.id)) {
+      throw new CliError("store.failed", `duplicate atom id ${parsed.id}`, { exitCode: EXIT_FAIL });
+    }
+    let parentPath: string | null = null;
+    let parentType: string | null = null;
+    if (parsed.parent_id !== null) {
+      const parent = byId.get(parsed.parent_id);
+      if (parent === undefined) {
+        throw new CliError("store.failed", `atom ${parsed.id} references missing or out-of-order parent ${parsed.parent_id}`, {
+          exitCode: EXIT_FAIL,
+        });
+      }
+      parentPath = parent.path;
+      parentType = parent.type;
+      // CL6 anti-smuggling: reject any atom whose ancestor is a W14 secret folder or system/recoveries.
+      for (const seg of parent.path.split(SEPARATOR)) {
+        if (excludedFolderIds.has(seg)) {
+          throw new CliError("store.failed", `atom ${parsed.id} lies inside an excluded secret or recoveries folder`, {
+            exitCode: EXIT_FAIL,
+          });
+        }
+      }
+    }
+
+    const path = pathUnder(parentPath, parsed.id);
+    if (levelOf(path) > DEPTH_LIMIT) {
+      throw new CliError("store.failed", `atom ${parsed.id} exceeds depth limit ${DEPTH_LIMIT}`, { exitCode: EXIT_FAIL });
+    }
+
+    const sibKey = `${parsed.parent_id ?? ""}\0${parsed.name}`;
+    if (siblings.has(sibKey)) {
+      throw new CliError("store.failed", `duplicate sibling name ${JSON.stringify(parsed.name)}`, { exitCode: EXIT_FAIL });
+    }
+    siblings.add(sibKey);
+
+    if (parsed.urn !== null) {
+      if (urns.has(parsed.urn)) {
+        throw new CliError("store.failed", `duplicate urn ${JSON.stringify(parsed.urn)}`, { exitCode: EXIT_FAIL });
+      }
+      urns.add(parsed.urn);
+      if (EXCLUDED_URN_SET.has(parsed.urn)) excludedFolderIds.add(parsed.id);
+      if (parsed.urn === "rbac") rbacId = parsed.id;
+      if (parsed.urn === "types") typesId = parsed.id;
+      if (parsed.urn === "registry") registryPathPrefix = path + SEPARATOR;
+    }
+
+    // P16: grant lists live directly under `rbac`, and grants directly under a grant list.
+    if (parsed.type === GRANT_LIST) {
+      if (rbacId === null || parsed.parent_id !== rbacId) {
+        throw new CliError("store.failed", `grant list ${parsed.id} must lie directly under rbac`, { exitCode: EXIT_FAIL });
+      }
+      grantListTargets.push({ id: parsed.id, governedId: parsed.name });
+    } else if (FIXED_TYPES.has(parsed.type)) {
+      if (parentType !== GRANT_LIST) {
+        throw new CliError("store.failed", `grant ${parsed.id} must lie inside a grant list`, { exitCode: EXIT_FAIL });
+      }
+      // P13: at most GROUP_GRANTS_LIMIT grants to groups per list.
+      if (parsed.type === GRANT_TO_GROUP && parsed.parent_id !== null) {
+        const count = (groupGrantsByList.get(parsed.parent_id) ?? 0) + 1;
+        if (count > GROUP_GRANTS_LIMIT) {
+          throw new CliError("store.failed", `grant list ${parsed.parent_id} exceeds ${GROUP_GRANTS_LIMIT} group grants`, {
+            exitCode: EXIT_FAIL,
+          });
+        }
+        groupGrantsByList.set(parsed.parent_id, count);
+      }
+    }
+
+    byId.set(parsed.id, { path, type: parsed.type });
+    atomCount++;
+
+    if (collectArchives) {
+      if (typesId !== null && parsed.parent_id === typesId && parsed.type === "atom.type") {
+        typesExtends.set(parsed.name, typeof parsed.docObj.extends === "string" ? parsed.docObj.extends : null);
+      } else if (registryPathPrefix !== null && path.startsWith(registryPathPrefix) && parsed.parent_id !== null) {
+        const rel = path.slice(registryPathPrefix.length).split(SEPARATOR);
+        if (rel.length === 3) {
+          if (parsed.type === "registry.mark" && parsed.name.startsWith("withdrawn:")) {
+            let set = withdrawnByEntry.get(parsed.parent_id);
+            if (set === undefined) {
+              set = new Set<string>();
+              withdrawnByEntry.set(parsed.parent_id, set);
+            }
+            set.add(parsed.name.slice("withdrawn:".length));
+          } else {
+            versionCandidates.push({
+              entryId: parsed.parent_id,
+              name: parsed.name,
+              type: parsed.type,
+              doc: parsed.docObj,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  if (header === null || !trailerSeen) {
+    throw new CliError("store.failed", "truncated export stream: missing trailer", { exitCode: EXIT_FAIL });
+  }
+
+  // W14 / CL6 anti-smuggling: reject any grant list governing an excluded secret/recoveries folder.
+  for (const g of grantListTargets) {
+    if (excludedFolderIds.has(g.governedId)) {
+      throw new CliError("store.failed", `grant list ${g.id} governs an excluded secret or recoveries folder`, { exitCode: EXIT_FAIL });
+    }
+  }
+
+  const archiveRefs = collectArchives ? collectActiveArchiveRefs(typesExtends, withdrawnByEntry, versionCandidates) : new Map<string, ArchiveRef>();
+  return { header, atomCount, sha256: verifiedSha, archiveRefs };
+}
+
+/**
+ * CL6, CL7 (ST8): verifies a streaming NDJSON export, copies verified `--archives` into the target
+ * store's `AVIOOS_FILES` before acquiring the store write lock, and atomically bulk-loads all atoms
+ * (plus `registry.archive` records) into an empty target store.
+ */
+export async function importStore(opts: ImportCommandOptions): Promise<ImportResult> {
+  const target = await resolveStoreTarget("import", opts);
+  const storeLabel = target.fromStoreFile ? "target store" : `target store ${target.store}`;
+  const archivesInDir = opts.archives !== undefined ? validateArchiveDirArg(opts.archives) : null;
+  if (archivesInDir !== null) {
+    checkExistingArchiveDir(archivesInDir, "--archives directory");
+  }
+
+  const limits = readFilesLimits(opts.env);
+  const prepared = await prepareImportInput(opts.inPath, opts.stdinBytes);
+  const inputFilePath = prepared.path;
+  const cleanupSpool = prepared.cleanup;
+
+  // Keep ONE regular-file `O_NOFOLLOW | O_NONBLOCK` fd open across Pass 1 and Pass 2 (prevents path-swap TOCTOU).
+  const openFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+  let inputFd: number | null = null;
+  try {
+    try {
+      inputFd = openSync(inputFilePath, openFlags);
+    } catch (error) {
+      const code = (error as { code?: unknown }).code;
+      if (code === "ELOOP") throw new CliError("settings.invalid", "--in must not be a symbolic link", { exitCode: EXIT_FAIL });
+      if (code === "ENOENT") throw new CliError("settings.invalid", `--in file ${inputFilePath} does not exist`, { exitCode: EXIT_FAIL });
+      throw new CliError("store.failed", `--in file ${inputFilePath} cannot be opened`, { exitCode: EXIT_FAIL, cause: error });
+    }
+    const st = fstatSync(inputFd);
+    if (!st.isFile()) {
+      throw new CliError("settings.invalid", `--in ${inputFilePath} is not a regular file`, { exitCode: EXIT_FAIL });
+    }
+
+    // Pass 1: full stream integrity, ST16, anti-smuggling, and archive reference discovery BEFORE writing anything or locking the store.
+    const verified = await preverifyStream(inputFd, archivesInDir !== null);
+
+    // Ensure parent directory of target store exists (0700 if created) and verify target path is not a symlink.
+    const storeParent = dirname(target.store);
+    mkdirSync(storeParent, { recursive: true, mode: 0o700 });
+    let targetExists = false;
+    try {
+      const targetStat = lstatSync(target.store);
+      if (targetStat.isSymbolicLink() || !targetStat.isFile()) {
+        throw new CliError("store.failed", `${storeLabel} is not a regular file`, { exitCode: EXIT_FAIL });
+      }
+      targetExists = true;
+    } catch (error) {
+      if ((error as { code?: unknown }).code !== "ENOENT") throw error;
+    }
+
+    // Read-only pre-check when target store already exists and `--archives` would copy files, so a
+    // non-empty or too-new target fails closed without leaving copied archive files behind.
+    if (targetExists && archivesInDir !== null && verified.archiveRefs.size > 0) {
+      const probe = await openKernelForTarget(target);
+      try {
+        const isEmpty = await probe.reading(async tx => {
+          const roots = await tx.children(null, { limit: 1 });
+          if (roots.atoms.length > 0) return false;
+          const ch = await tx.changes(0, 1);
+          if (ch.changes.length > 0 || ch.last > 0) return false;
+          if ((await tx.keyFingerprint()) !== null) return false;
+          if ((await tx.seedRevision()) !== null) return false;
+          return true;
+        });
+        if (!isEmpty) {
+          throw new CliError("store.failed", "target store is not empty", { exitCode: EXIT_FAIL });
+        }
+      } finally {
+        await probe.close();
+      }
+    }
+
+    // CL7: copy verified archives into target AVIOOS_FILES *before* acquiring the store write lock.
+    const copiedArchives: VerifiedArchive[] = [];
+    if (archivesInDir !== null && verified.archiveRefs.size > 0) {
+      ensurePrivateDir(target.filesDir);
+      for (const ref of verified.archiveRefs.values()) {
+        copiedArchives.push(await verifyAndCopyArchive(archivesInDir, target.filesDir, ref, limits));
+      }
+      syncDirBestEffort(target.filesDir);
+    }
+
+    // Pass 2: open target store and stream verified rows all-or-nothing in one write transaction,
+    // re-hashing every line on the same fd and checking count + SHA-256 before commit (prevents in-place TOCTOU).
+    const kernel = await openKernelForTarget(target);
+    try {
+      const pathById = new Map<Id, string>();
+      let archivesFolder: { id: Id; path: string } | null = null;
+      const nowIso = (opts.now ? opts.now() : new Date()).toISOString();
+      const pass2Hasher = new Bun.CryptoHasher("sha256");
+      let pass2Count = 0;
+      let pass2TrailerSeen = false;
+      const expectedShaBuf = Buffer.from(verified.sha256, "hex");
+      const fd = inputFd;
+
+      async function* streamRows(): AsyncGenerator<ExportRow> {
+        let headerSeen = false;
+        for await (const { rawWithNl, text } of readLinesFromFd(fd)) {
+          if (pass2TrailerSeen) {
+            if (text.trim() === "") continue;
+            throw new CliError("store.failed", "export stream modified during import", { exitCode: EXIT_FAIL });
+          }
+          if (!headerSeen) {
+            headerSeen = true;
+            pass2Hasher.update(rawWithNl);
+            continue;
+          }
+          let obj: unknown;
+          try {
+            obj = JSON.parse(text);
+          } catch {
+            throw new CliError("store.failed", "export stream modified during import", { exitCode: EXIT_FAIL });
+          }
+          if (!isPlainObj(obj) || typeof obj.kind !== "string") {
+            throw new CliError("store.failed", "export stream modified during import", { exitCode: EXIT_FAIL });
+          }
+          if (obj.kind === "trailer") {
+            pass2TrailerSeen = true;
+            continue;
+          }
+          if (obj.kind !== "atom") {
+            throw new CliError("store.failed", "export stream modified during import", { exitCode: EXIT_FAIL });
+          }
+          pass2Hasher.update(rawWithNl);
+          const parsed = parseAndValidateAtomLine(obj);
+          const parentPath = parsed.parent_id === null ? null : pathById.get(parsed.parent_id);
+          if (parsed.parent_id !== null && parentPath === undefined) {
+            throw new CliError("store.failed", "export stream modified during import", { exitCode: EXIT_FAIL });
+          }
+          const path = pathUnder(parentPath ?? null, parsed.id);
+          pathById.set(parsed.id, path);
+          if (parsed.urn === "archives") {
+            archivesFolder = { id: parsed.id, path };
+          }
+          pass2Count++;
+          yield {
+            id: parsed.id,
+            parent_id: parsed.parent_id,
+            path,
+            name: parsed.name,
+            type: parsed.type,
+            system: parsed.system,
+            doc: parsed.docJson,
+            config: parsed.configJson,
+            urn: parsed.urn,
+            revision: parsed.revision,
+            created_at: parsed.created_at,
+            updated_at: parsed.updated_at,
+            created_by: parsed.created_by,
+            updated_by: parsed.updated_by,
+          };
+        }
+      }
+
+      const loaded = await kernel.importSnapshot({
+        seed_revision: verified.header.seed_revision,
+        unindexed: verified.header.unindexed,
+        rows: streamRows(),
+        onBeforeCommit: bulkInsert => {
+          const pass2ShaBuf = Buffer.from(pass2Hasher.digest("hex"), "hex");
+          if (
+            !pass2TrailerSeen ||
+            pass2Count !== verified.atomCount ||
+            pass2ShaBuf.length !== expectedShaBuf.length ||
+            !timingSafeEqual(pass2ShaBuf, expectedShaBuf)
+          ) {
+            throw new CliError("store.failed", "export stream integrity check failed during import (modified between passes)", {
+              exitCode: EXIT_FAIL,
+            });
+          }
+          if (copiedArchives.length === 0) return;
+          if (archivesFolder === null) {
+            throw new CliError("store.failed", "imported store has no archives folder for --archives", { exitCode: EXIT_FAIL });
+          }
+          for (const arch of copiedArchives) {
+            const id = newId();
+            const doc = JSON.stringify({
+              name: arch.digest,
+              type: ARCHIVE_TYPE,
+              size: arch.size,
+              count: arch.count,
+              waiting: 0,
+              held: arch.held,
+            });
+            bulkInsert({
+              id,
+              parent_id: archivesFolder.id,
+              path: pathUnder(archivesFolder.path, id),
+              name: arch.digest,
+              type: ARCHIVE_TYPE,
+              system: 0,
+              doc,
+              config: null,
+              urn: null,
+              revision: 1,
+              created_at: nowIso,
+              updated_at: nowIso,
+              created_by: null,
+              updated_by: null,
+            });
+          }
+        },
+      });
+
+      return {
+        atoms: loaded.atoms,
+        archives: copiedArchives.length,
+        sha256: verified.sha256,
+        store: target.fromStoreFile ? "(from store-file)" : target.store,
+      };
+    } finally {
+      await kernel.close();
+    }
+  } finally {
+    if (inputFd !== null) {
+      try {
+        closeSync(inputFd);
+      } catch {
+        // Ignore close error on cleanup.
+      }
+    }
+    cleanupSpool?.();
+  }
+}

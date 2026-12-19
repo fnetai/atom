@@ -1,7 +1,7 @@
 // A new password (A27, A28): with proof, ending the other sessions, saying what stays.
 
 import type { Id } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelWriter } from "../../kernel/kernel";
 import { writingAs } from "../asker";
 import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
 import { answer, type Handler } from "../serve";
@@ -17,17 +17,17 @@ import { tokensOf } from "./tokens";
  * A28: a new password ends the user's other sessions, `keep` (the digest of one) kept; tokens
  * stay, and the answer lists those made since the password before.
  */
-export function newPassword(kernel: Kernel, user: Id, hash: string, keep: string | null) {
-  const before = folderOf(kernel, "sign-in", user, false);
-  const was = before === null ? null : kernel.child(before.id, "password");
+export async function newPassword(kernel: KernelWriter, user: Id, hash: string, keep: string | null) {
+  const before = await folderOf(kernel, "sign-in", user, false);
+  const was = before === null ? null : await kernel.child(before.id, "password");
   const since = was === null ? -Infinity : Date.parse(String(was.doc.at));
   // A28, A18: and the passkeys added since, which a new password does not end either.
-  const passkeys = (before === null ? [] : kernel.children(before.id, { limit: 1000 }).atoms)
+  const passkeys = (before === null ? [] : (await kernel.children(before.id, { limit: 1000 })).atoms)
     .filter(way => way.type === PASSKEY && !(Date.parse(String(way.doc.at)) < since))
     .map(way => ({ id: way.id, name: way.doc.label, at: way.doc.at }));
-  keepPassword(kernel, user, hash);
-  const ended = endAll(kernel, user, keep, "a new password");
-  const tokens = tokensOf(kernel, user)
+  await keepPassword(kernel, user, hash);
+  const ended = await endAll(kernel, user, keep, "a new password");
+  const tokens = (await tokensOf(kernel, user))
     .filter(token => !(Date.parse(String(token.made)) < since))
     .map(token => ({ id: token.id, name: token.name, made: token.made }));
   return { ended, tokens, passkeys };
@@ -36,11 +36,11 @@ export function newPassword(kernel: Kernel, user: Id, hash: string, keep: string
 /** A27, A28: one's new password, with proof. */
 export const setOwnPassword = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
-  const asker = withSession(gate, req, true);
+  const asker = await withSession(gate, req, true);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
   const password = checkPassword(body.password);
   await proven(gate, req, asker.user, body);
   const hash = await hashOf(gate.key, password);
-  return answer(writingAs(kernel, asker, () => newPassword(kernel, asker.user, hash, asker.session ?? null)));
+  return answer(await writingAs(kernel, asker, tx => newPassword(tx, asker.user, hash, asker.session ?? null)));
 };
 

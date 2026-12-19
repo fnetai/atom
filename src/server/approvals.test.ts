@@ -231,9 +231,9 @@ describe("the owner: program approvals (OW13, OW14)", () => {
 
       // Off-socket throttling (A15) and 10-per-address cap both answer `429 sign_in.too_many`.
       // Raise A15 `free` briefly to verify the 10-per-address cap too (`okTcp` is #1; add 9 more, 11th -> 429).
-      atom.kernel.transaction(() => {
-        const s = atom.kernel.byUrn("settings/sign-in")!;
-        atom.kernel.update(s.id, { doc: { ...s.doc, tries: { free: 20, first_wait_seconds: 1, longest_wait_seconds: 10 } } });
+      await atom.kernel.transaction(async tx => {
+        const s = (await tx.byUrn("settings/sign-in"))!;
+        await tx.update(s.id, { doc: { ...s.doc, tries: { free: 20, first_wait_seconds: 1, longest_wait_seconds: 10 } } });
       });
       for (let i = 0; i < 9; i++) {
         const r = await ask(atom, "POST", "/api/v1/approvals", {

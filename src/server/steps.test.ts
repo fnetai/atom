@@ -77,14 +77,14 @@ function fromBase32(text: string): Buffer {
 
 /** A user gets an app as its second step; its secret and its recovery codes. */
 async function withApp(session: Session, password = PASSWORD): Promise<{ secret: string; recovery: string[] }> {
-  const before = newest(kernel);
+  const before = await newest(kernel);
   const added = await ask("POST", "/api/v1/me/ways/app", { session, body: { current: password } });
   expect(added.status).toBe(201);
   const confirmed = await ask("POST", "/api/v1/me/ways/app/confirm", { session, body: { code: codeOf(added.body.secret) } });
   expect(confirmed.status).toBe(200);
   const me = (await ask("GET", "/api/v1/me", { session })).body.user.name;
   // C3 (the-record-of-changes.md): the app being added, the app, and its recovery codes are written in the name of the user who asked.
-  expect([me, writers(kernel, before)]).toEqual([me, [ids[me]!]]);
+  expect([me, await writers(kernel, before)]).toEqual([me, [ids[me]!]]);
   secrets[me] = added.body.secret;
   return { secret: added.body.secret, recovery: confirmed.body.recovery };
 }
@@ -106,7 +106,7 @@ beforeAll(async () => {
   const setup = await ask("POST", "/api/v1/setup", { body: { code, name: "admin@atom.test", password: ADMIN_PASSWORD } });
   ids.admin = setup.body.user.id;
   const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
-  const people = kernel.byUrn("users")!.id;
+  const people = (await kernel.byUrn("users"))!.id;
   for (const name of ["app@atom.test", "codes@atom.test", "lost@atom.test", "guess@atom.test", "race@atom.test", "plain@atom.test", "nobody@atom.test", "second@atom.test", "edge@atom.test", "partial@atom.test", "counted@atom.test", "marked@atom.test"]) {
     const made = await ask("POST", "/api/v1/atoms", { session: admin, body: { parent_id: people, doc: { name, type: "atom.user" } } });
     ids[name] = made.body.id;
@@ -186,8 +186,8 @@ describe("server: the second step", () => {
     expect(ways.map((w: { kind: string }) => w.kind).sort()).toEqual(["app", "password", "recovery"]);
     expect(ways.find((w: { kind: string }) => w.kind === "recovery").left).toBe(10);
     // A36: the secret is sealed, and nothing of it or of the codes is kept as it is.
-    const folder = kernel.child(kernel.byUrn("sign-in")!.id, ids["app@atom.test"]!)!;
-    const kept = JSON.stringify(kernel.children(folder.id).atoms);
+    const folder = (await kernel.child((await kernel.byUrn("sign-in"))!.id, ids["app@atom.test"]!))!;
+    const kept = JSON.stringify((await kernel.children(folder.id)).atoms);
     expect(kept).not.toContain(added.body.secret);
     expect(kept).not.toContain(fromBase32(added.body.secret).toString("hex"));
     for (const code of confirmed.body.recovery) expect(kept).not.toContain(code);
@@ -207,19 +207,19 @@ describe("server: the second step", () => {
   test("A36 a sealed secret is bound to its atom: copied to another, it does not open", async () => {
     const session = await signIn("race@atom.test");
     const { secret } = await withApp(session);
-    const folder = kernel.child(kernel.byUrn("sign-in")!.id, ids["race@atom.test"]!)!;
-    const app = kernel.child(folder.id, "totp")!;
+    const folder = (await kernel.child((await kernel.byUrn("sign-in"))!.id, ids["race@atom.test"]!))!;
+    const app = (await kernel.child(folder.id, "totp"))!;
     const other = await signIn("plain@atom.test");
     const theirs = await withApp(other);
-    const otherFolder = kernel.child(kernel.byUrn("sign-in")!.id, ids["plain@atom.test"]!)!;
-    const otherApp = kernel.child(otherFolder.id, "totp")!;
+    const otherFolder = (await kernel.child((await kernel.byUrn("sign-in"))!.id, ids["plain@atom.test"]!))!;
+    const otherApp = (await kernel.child(otherFolder.id, "totp"))!;
     // The other user's sealed secret replaced by this one's: neither app's code signs in.
-    kernel.update(otherApp.id, { doc: { ...otherApp.doc, secret: app.doc.secret! } });
+    await kernel.update(otherApp.id, { doc: { ...otherApp.doc, secret: app.doc.secret! } });
     const step = await ask("POST", "/api/v1/sign-in/password", { body: { name: "plain@atom.test", password: PASSWORD } });
     for (const code of [laterCode(secret), laterCode(theirs.secret), codeAt(Buffer.alloc(20), stepOf(Date.now()) + 1)]) {
       expect((await ask("POST", "/api/v1/sign-in/step", { body: { handle: step.body.handle, code }, cookie: first(step.cookies, `avioos-step-${atom.port}`) })).status).toBe(401);
     }
-    kernel.update(otherApp.id, { doc: otherApp.doc });
+    await kernel.update(otherApp.id, { doc: otherApp.doc });
   });
 
   test("A21 with a second step, a password alone gets no session: the step, in the browser that began it, within five minutes", async () => {
@@ -262,16 +262,16 @@ describe("server: the second step", () => {
       forgive("codes@atom.test");
       setSystemTime(new Date(base + 90_000));
       const changed = await password();
-      const folder = kernel.child(kernel.byUrn("sign-in")!.id, ids["codes@atom.test"]!)!;
-      const kept = kernel.child(folder.id, "password")!;
-      kernel.update(kept.id, { doc: { ...kept.doc, hash: `${kept.doc.hash}x` } });
+      const folder = (await kernel.child((await kernel.byUrn("sign-in"))!.id, ids["codes@atom.test"]!))!;
+      const kept = (await kernel.child(folder.id, "password"))!;
+      await kernel.update(kept.id, { doc: { ...kept.doc, hash: `${kept.doc.hash}x` } });
       expect(await stepIn(changed.handle, changed.cookie)).toBe(401);
-      kernel.update(kept.id, { doc: kept.doc });
+      await kernel.update(kept.id, { doc: kept.doc });
       const off = await password();
-      const user = kernel.get(ids["codes@atom.test"]!)!;
-      kernel.update(user.id, { doc: { ...user.doc, off: true } });
+      const user = (await kernel.get(ids["codes@atom.test"]!))!;
+      await kernel.update(user.id, { doc: { ...user.doc, off: true } });
       expect(await stepIn(off.handle, off.cookie)).toBe(401);
-      kernel.update(user.id, { doc: user.doc });
+      await kernel.update(user.id, { doc: user.doc });
       // The same code, with neither in the way, signs in.
       forgive("codes@atom.test");
       const holds = await password();
@@ -301,11 +301,11 @@ describe("server: the second step", () => {
     expect((await ask("GET", "/api/v1/me/ways", { session })).body.ways.find((w: { kind: string }) => w.kind === "recovery").left).toBe(9);
     // New ones, with proof of both steps, in place of the old.
     expect(await ask("POST", "/api/v1/me/ways/recovery", { session, body: { current: PASSWORD } })).toMatchObject({ status: 401, body: { error: "sign_in.again" } });
-    const renewing = newest(kernel);
+    const renewing = await newest(kernel);
     const renewed = await ask("POST", "/api/v1/me/ways/recovery", { session, body: { current: PASSWORD, code: recovery[1] } });
     expect(renewed.body.recovery.length).toBe(10);
     // C3 (the-record-of-changes.md): the code the proof took, and the codes made anew, are written in the name of the user who asked: three writes.
-    expect(since(kernel, renewing).map(change => change.by)).toEqual(Array(3).fill(ids["lost@atom.test"]!));
+    expect((await since(kernel, renewing)).map(change => change.by)).toEqual(Array(3).fill(ids["lost@atom.test"]!));
     expect((await (await step())(recovery[2]!)).status).toBe(401);
     expect((await (await step())(renewed.body.recovery[0])).status).toBe(200);
   });
@@ -371,8 +371,8 @@ describe("server: the second step", () => {
   });
 
   test("A44 the second step that is off is not added; one a user has is still asked", async () => {
-    const settings = kernel.byUrn("settings/sign-in")!;
-    kernel.update(settings.id, { doc: { ...settings.doc, ways: { ...(settings.doc.ways as object), totp: false } } });
+    const settings = (await kernel.byUrn("settings/sign-in"))!;
+    await kernel.update(settings.id, { doc: { ...settings.doc, ways: { ...(settings.doc.ways as object), totp: false } } });
     try {
       const fresh = await ask("POST", "/api/v1/sign-in/password", { body: { name: "admin@atom.test", password: ADMIN_PASSWORD } });
       const admin = { cookie: first(fresh.cookies, `avioos-session-${atom.port}`)!, guard: fresh.body.guard };
@@ -380,7 +380,7 @@ describe("server: the second step", () => {
     expect(await ask("POST", "/api/v1/me/ways/app/confirm", { session: admin, body: { code: "000000" } })).toMatchObject({ status: 403, body: { error: "sign_in.way_off" } });
       expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "lost@atom.test", password: PASSWORD } })).body.error).toBe("sign_in.step_required");
     } finally {
-      kernel.update(settings.id, { doc: settings.doc });
+      await kernel.update(settings.id, { doc: settings.doc });
     }
   });
 
@@ -429,12 +429,12 @@ describe("server: the second step", () => {
       ask("POST", "/api/v1/sign-in/step", { body: { handle: asked.body.handle, code: laterCode(secrets["edge@atom.test"] ?? "") }, cookie: first(asked.cookies, `avioos-step-${atom.port}`), headers });
     expect(await step({ origin: "https://elsewhere.example" })).toMatchObject({ status: 403, body: { error: "request.forged" } });
     expect(await step({ "x-forwarded-for": "192.0.2.10" })).toMatchObject({ status: 403, body: { error: "sign_in.way_off" } });
-    const settings = kernel.byUrn("settings/sign-in")!;
-    kernel.update(settings.id, { doc: { ...settings.doc, ways: { ...(settings.doc.ways as object), password: false } } });
+    const settings = (await kernel.byUrn("settings/sign-in"))!;
+    await kernel.update(settings.id, { doc: { ...settings.doc, ways: { ...(settings.doc.ways as object), password: false } } });
     try {
       expect(await step()).toMatchObject({ status: 403, body: { error: "sign_in.way_off" } });
     } finally {
-      kernel.update(settings.id, { doc: settings.doc });
+      await kernel.update(settings.id, { doc: settings.doc });
     }
   });
 
@@ -487,21 +487,21 @@ describe("server: the second step", () => {
   test("W4 removing another's app asks system.edit on sign-in", async () => {
     const partial = await signIn("nobody@atom.test");
     const target = ids["lost@atom.test"]!;
-    const role = (permissions: string[]) => {
-      const made = kernel.create({ parent_id: kernel.byUrn("roles")!.id, doc: { name: `steps-${permissions.join("-")}`, type: "atom.role" } });
-      for (const permission of permissions) kernel.create({ parent_id: made.id, doc: { name: kernel.byUrn(`permission/${permission}`)!.id, type: "atom.role.permission" } });
+    const role = async (permissions: string[]) => {
+      const made = await kernel.create({ parent_id: (await kernel.byUrn("roles"))!.id, doc: { name: `steps-${permissions.join("-")}`, type: "atom.role" } });
+      for (const permission of permissions) await kernel.create({ parent_id: made.id, doc: { name: (await kernel.byUrn(`permission/${permission}`))!.id, type: "atom.role.permission" } });
       return made.id;
     };
-    const grant = (on: Id, role_id: Id) => {
-      const list = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: on, type: "atom.rbac" } });
-      kernel.create({ parent_id: list.id, doc: { name: ids["nobody@atom.test"]!, type: "atom.rbac.user", role_id } });
-      kernel.create({ parent_id: list.id, doc: { name: kernel.byUrn("group/administrators")!.id, type: "atom.rbac.group", role_id: kernel.byUrn("role/owner")!.id } });
+    const grant = async (on: Id, role_id: Id) => {
+      const list = await kernel.create({ parent_id: (await kernel.byUrn("rbac"))!.id, doc: { name: on, type: "atom.rbac" } });
+      await kernel.create({ parent_id: list.id, doc: { name: ids["nobody@atom.test"]!, type: "atom.rbac.user", role_id } });
+      await kernel.create({ parent_id: list.id, doc: { name: (await kernel.byUrn("group/administrators"))!.id, type: "atom.rbac.group", role_id: (await kernel.byUrn("role/owner"))!.id } });
       return list.id;
     };
-    const lists = [grant(target, role(["atom.get"])), grant(kernel.byUrn("sign-in")!.id, role(["system.get"]))];
-    const app = kernel.child(kernel.child(kernel.byUrn("sign-in")!.id, target)!.id, "totp")!.id;
+    const lists = [await grant(target, await role(["atom.get"])), await grant((await kernel.byUrn("sign-in"))!.id, await role(["system.get"]))];
+    const app = (await kernel.child((await kernel.child((await kernel.byUrn("sign-in"))!.id, target))!.id, "totp"))!.id;
     expect(await ask("DELETE", `/api/v1/users/${target}/ways/${app}`, { session: partial, body: { current: PASSWORD } })).toMatchObject({ status: 403, body: { permission: "system.edit" } });
-    for (const list of lists) kernel.remove(list);
+    for (const list of lists) await kernel.remove(list);
   });
 
   test("A16 a browser that signed in as a user is marked, and its tries of that name are counted apart", async () => {
@@ -529,8 +529,8 @@ describe("server: the second step", () => {
     expect((await ask("GET", "/api/v1/me", { cookie: mark })).body.guest).toBe(true);
     // A mark that Atom did not make, made without its key, or of another user, counts as none.
     const [user, issued, nonce] = mark.split("=")[1]!.split(".");
-    const folder = kernel.child(kernel.byUrn("sign-in")!.id, user!)!;
-    const now = digestOf(`${kernel.child(folder.id, "password")!.doc.hash}\n`);
+    const folder = (await kernel.child((await kernel.byUrn("sign-in"))!.id, user!))!;
+    const now = digestOf(`${(await kernel.child(folder.id, "password"))!.doc.hash}\n`);
     const made = (key: Buffer) => `${markName}=${user}.${issued}.${nonce}.${keyed(key, "mark", `${user}\n${issued}\n${nonce}\n${now}`)}`;
     expect(made(atom.key)).toBe(mark);
     expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "nobody@atom.test", password: PASSWORD }, cookie: made(Buffer.alloc(32, 1)) })).status).toBe(429);

@@ -138,17 +138,23 @@ export function recordRules(subject: Subject) {
       const tooManyBytes = "ü".repeat(128);
       // half of a pair of code units is not text
       const half = "half-\ud800";
+      // CL2: raw NUL is forbidden in name, type, and urn (doc and config still round-trip JSON-escaped NUL)
+      const withNul = "bad\u0000name";
 
       expect((await m.create({ parent_id: root.id, doc: { name: longest, type: longest }, urn: unique("u").padEnd(NAME_LIMIT, "u") })).name).toBe(longest);
-      for (const bad of [tooLong, tooManyBytes, half]) {
+      for (const bad of [tooLong, tooManyBytes, half, withNul]) {
         await fails(m.create({ parent_id: root.id, doc: { name: bad, type: "atom" } }), "atom.name_invalid");
         await fails(m.create({ parent_id: root.id, doc: { name: "a", type: bad } }), "atom.type_invalid");
         await fails(m.create({ parent_id: root.id, doc: { name: "a", type: "atom" }, urn: bad }), "atom.urn_invalid");
       }
-      const atom = await m.create({ parent_id: root.id, doc: { name: "a", type: "atom" } });
-      await fails(m.update(atom.id, { doc: { name: tooLong, type: "atom" } }), "atom.name_invalid");
-      await fails(m.update(atom.id, { doc: { name: "a", type: tooLong } }), "atom.type_invalid");
-      await fails(m.update(atom.id, { urn: tooLong }), "atom.urn_invalid");
+      const atom = await m.create({ parent_id: root.id, doc: { name: "a", type: "atom", payload: "ok\u0000value" }, config: { payload: "cfg\u0000value" } });
+      expect(atom.doc.payload).toBe("ok\u0000value");
+      expect(atom.config?.payload).toBe("cfg\u0000value");
+      for (const bad of [tooLong, withNul]) {
+        await fails(m.update(atom.id, { doc: { name: bad, type: "atom" } }), "atom.name_invalid");
+        await fails(m.update(atom.id, { doc: { name: "a", type: bad } }), "atom.type_invalid");
+        await fails(m.update(atom.id, { urn: bad }), "atom.urn_invalid");
+      }
 
       // the size is counted in bytes: this text is under the limit in characters and over it in bytes
       const inBytes = "ü".repeat(DOC_LIMIT / 2 + 8);

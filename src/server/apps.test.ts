@@ -33,18 +33,18 @@ let kernel: Kernel;
 let root: Id;
 let alice: Id;
 
-const tested = (req: Request): Asker => {
+const tested = (async (req: Request): Promise<Asker> => {
   // A real token, an app's among them, is asked as Atom asks it.
-  if (req.headers.get("authorization") !== null) return askerOf(atom.gate, req);
+  if (req.headers.get("authorization") !== null) return await askerOf(atom.gate, req);
   const as = req.headers.get("x-test-as");
-  if (as === null) return { user: kernel.byUrn("user/guest")!.id, how: "guest" };
+  if (as === null) return { user: (await kernel.byUrn("user/guest"))!.id, how: "guest" };
   const session = req.headers.get("x-test-session");
   if (session !== null) return { user: as, how: "session", session };
   const token = req.headers.get("x-test-token");
   if (token === null) return { user: as, how: "token" };
   const said = JSON.parse(token) as Partial<Scope>;
   return { user: as, how: "token", scope: { token: "a-token", permissions: said.permissions ?? [], atoms: said.atoms ?? null } };
-};
+}) as unknown as (req: Request) => Asker;
 
 async function ask(method: string, path: string, more: { as?: Id; body?: unknown; token?: Partial<Scope>; session?: string; guard?: boolean; headers?: Record<string, string> } = {}): Promise<Answer> {
   const headers: Record<string, string> = { host: `localhost:${atom.port}`, ...more.headers };
@@ -78,10 +78,10 @@ const letOpen = (name: string, version: string, body: unknown, more: { as?: Id; 
 beforeAll(async () => {
   atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested, askedOnHost: tested });
   kernel = atom.kernel;
-  root = kernel.byUrn("user/root")!.id;
-  alice = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: "alice@atom.test", type: "atom.user" } }).id;
+  root = (await kernel.byUrn("user/root"))!.id;
+  alice = (await kernel.create({ parent_id: (await kernel.byUrn("users"))!.id, doc: { name: "alice@atom.test", type: "atom.user" } })).id;
   // A type `order`, which extends `atom.folder`.
-  const types = kernel.byUrn("types")!.id;
+  const types = (await kernel.byUrn("types"))!.id;
   expect((await ask("POST", A, { as: root, body: { parent_id: types, doc: { name: "order", type: "atom.type", extends: "atom.folder" } } })).status).toBe(201);
 });
 
@@ -110,7 +110,7 @@ describe("apps: what a version says, and the mark that lets it (SH5, SH6, SH19)"
 
   test("SH6 SH19 an administrator lets a version open atoms, with app.grant on a token; what is let is among what the version says", async () => {
     expect((await publish("@sh6/orders", "1.0.0", said())).status).toBe(201);
-    expect(kernel.byUrn("permission/app.grant")?.name).toBe("app.grant");
+    expect((await kernel.byUrn("permission/app.grant"))?.name).toBe("app.grant");
     // Not an administrator; a token without app.grant.
     expect((await letOpen("@sh6/orders", "1.0.0", { app: true, opens: ["order"], grants: ["atom.get"] }, { as: alice })).status).toBeGreaterThanOrEqual(403);
     expect((await letOpen("@sh6/orders", "1.0.0", { app: true, opens: ["order"], grants: ["atom.get"] }, { token: { permissions: ["flow.run", "atom.get"] } })).body).toEqual({ error: "permission.denied", permission: "app.grant" });
@@ -129,11 +129,11 @@ describe("apps: what a version says, and the mark that lets it (SH5, SH6, SH19)"
     // Let, with a token that names app.grant; the mark lies beside the version.
     const let_ = await letOpen("@sh6/orders", "1.0.0", { app: true, opens: ["order"], grants: ["atom.get", "atom.edit"], defaults: ["order"] }, { token: { permissions: ["app.grant", "atom.get"] } });
     expect(let_.status).toBe(200);
-    const entry = kernel.child(kernel.child(kernel.byUrn("registry")!.id, "@sh6")!.id, "orders")!;
-    expect(kernel.child(entry.id, "app:1.0.0")?.doc).toMatchObject({ opens: ["order"], grants: ["atom.get", "atom.edit"], defaults: ["order"] });
+    const entry = (await kernel.child((await kernel.child((await kernel.byUrn("registry"))!.id, "@sh6"))!.id, "orders"))!;
+    expect((await kernel.child(entry.id, "app:1.0.0"))?.doc).toMatchObject({ opens: ["order"], grants: ["atom.get", "atom.edit"], defaults: ["order"] });
     // Taken back.
     expect((await letOpen("@sh6/orders", "1.0.0", { app: false })).status).toBe(200);
-    expect(kernel.child(entry.id, "app:1.0.0")).toBeNull();
+    expect(await kernel.child(entry.id, "app:1.0.0")).toBeNull();
   });
 });
 
@@ -149,7 +149,7 @@ describe("apps: listed, and in which an atom opens (SH7, SH12)", () => {
     const one = all.find((app: any) => app.name === "orders");
     expect(one).toMatchObject({ scope: "@sh7", version: "1.0.0", opens: ["order"], grants: ["atom.get"], icon: `/api/v1/apps/${one.id}/icon` });
     // An order: the apps of `order` first (let first, then the other), then those of `atom.folder`, which it extends.
-    const directory = kernel.child(kernel.byUrn("userdirs")!.id, root)!.id;
+    const directory = (await kernel.child((await kernel.byUrn("userdirs"))!.id, root))!.id;
     const order = (await ask("POST", A, { as: root, body: { parent_id: directory, doc: { name: "o1", type: "order" } } })).body.id;
     const names = async () => (await ask("GET", `/api/v1/apps?for=${order}`, { as: root })).body.apps.map((app: any) => app.name).filter((name: string) => ["folders", "orders", "more"].includes(name));
     expect(await names()).toEqual(["orders", "more", "folders"]);
@@ -161,7 +161,7 @@ describe("apps: listed, and in which an atom opens (SH7, SH12)", () => {
     expect(await names()).toEqual(["orders", "more", "folders"]);
     // An atom that may not be got, one of a secret folder among them, is not there.
     expect((await ask("GET", `/api/v1/apps?for=${order}`, { as: alice })).status).toBe(404);
-    expect((await ask("GET", `/api/v1/apps?for=${kernel.byUrn("sessions")!.id}`, { as: root })).status).toBe(404);
+    expect((await ask("GET", `/api/v1/apps?for=${(await kernel.byUrn("sessions"))!.id}`, { as: root })).status).toBe(404);
     // A version taken back is no app.
     expect((await ask("PUT", `${R}/@sh7/more/1.0.0/yanked`, { as: root, body: { yanked: true } })).status).toBeLessThan(300);
     expect(await names()).toEqual(["orders", "folders"]);
@@ -174,12 +174,12 @@ describe("apps: listed, and in which an atom opens (SH7, SH12)", () => {
     expect([icon.status, icon.headers.get("content-type"), icon.headers.get("x-content-type-options")]).toEqual([200, "image/svg+xml", "nosniff"]);
     expect(icon.headers.get("content-security-policy")).toStartWith("sandbox");
     expect(icon.body).toBe(SVG);
-    expect((await ask("GET", `/api/v1/apps/${kernel.byUrn("registry")!.id}/icon`, { as: root })).status).toBe(404);
+    expect((await ask("GET", `/api/v1/apps/${(await kernel.byUrn("registry"))!.id}/icon`, { as: root })).status).toBe(404);
   });
 });
 
 /** A session of a user, as signing in makes one: the digest a request of it carries. */
-const sessionFor = (user: Id): string => digestOf(kernel.transaction(() => makeSession(kernel, user, "password")).token);
+const sessionFor = async (user: Id): Promise<string> => digestOf((await kernel.transaction(tx => makeSession(tx, user, "password"))).token);
 
 describe("apps: opening an atom in an app (SH8 to SH11, SH13, SH14)", () => {
   /** An app let open `order` and `atom.folder`, with the grants said. */
@@ -188,21 +188,21 @@ describe("apps: opening an atom in an app (SH8 to SH11, SH13, SH14)", () => {
     expect((await letOpen(name, "1.0.0", { app: true, opens: ["order", "atom.folder"], grants })).status).toBe(200);
     return (await ask("GET", "/api/v1/apps", { as: root })).body.apps.find((one: any) => `${one.scope}/${one.name}` === name).id;
   }
-  const directory = () => kernel.child(kernel.byUrn("userdirs")!.id, root)!.id;
+  const directory = async () => (await kernel.child((await kernel.byUrn("userdirs"))!.id, root))!.id;
   const made = async (parent: Id, name: string, type: string): Promise<Id> => (await ask("POST", A, { as: root, body: { parent_id: parent, doc: { name, type } } })).body.id;
   const open = (id: Id, body: unknown, session: string, guard = true) => ask("POST", `/api/v1/apps/${id}/open`, { as: root, session, guard, body });
 
   test("SH10 SH13 opening needs a session with its guard; reading a leaf needs no consent; more, or a folder, needs it, for the atom or its parent", async () => {
     const reader = await app("@sh10/reader", ["atom.get"]);
     const editor = await app("@sh10/editor", ["atom.get", "atom.list", "atom.edit"]);
-    const session = sessionFor(root);
-    const shop = await made(directory(), "shop10", "atom.folder");
+    const session = await sessionFor(root);
+    const shop = await made(await directory(), "shop10", "atom.folder");
     const order = await made(shop, "o-1", "order");
     // A token, no guard, and what is not there.
     expect((await ask("POST", `/api/v1/apps/${reader}/open`, { as: root, body: { atom: order } })).status).toBe(401);
     expect((await open(reader, { atom: order }, session, false)).body).toEqual({ error: "request.forged" });
-    expect((await open(reader, { atom: kernel.byUrn("sessions")!.id }, session)).status).toBe(404);
-    expect((await open(kernel.byUrn("registry")!.id, { atom: order }, session)).status).toBe(404);
+    expect((await open(reader, { atom: (await kernel.byUrn("sessions"))!.id }, session)).status).toBe(404);
+    expect((await open((await kernel.byUrn("registry"))!.id, { atom: order }, session)).status).toBe(404);
     expect((await open(reader, { atom: order, more: 1 }, session)).status).toBe(400);
     // A reader on a leaf: no consent, a token that reads that atom alone.
     const read = await open(reader, { atom: order }, session);
@@ -216,7 +216,7 @@ describe("apps: opening an atom in an app (SH8 to SH11, SH13, SH14)", () => {
     expect((await open(editor, { atom: order }, session)).body).toEqual({ error: "app.unconsented" });
     expect((await open(reader, { atom: shop }, session)).body).toEqual({ error: "app.unconsented" });
     // Consent for a place that is neither the atom nor its parent.
-    expect((await open(editor, { atom: order, consent: directory() }, session)).body).toEqual({ error: "app.unconsented" });
+    expect((await open(editor, { atom: order, consent: await directory() }, session)).body).toEqual({ error: "app.unconsented" });
     // For the parent: it covers the order, and every order below it after.
     const given = await open(editor, { atom: order, consent: shop }, session);
     expect(given.status).toBe(200);
@@ -230,8 +230,8 @@ describe("apps: opening an atom in an app (SH8 to SH11, SH13, SH14)", () => {
 
   test("SH8 SH9 SH11 the frame's address answers Atom's frame page and the app's files, sandboxed, to who holds the key", async () => {
     const id = await app("@sh8/frame", ["atom.get"]);
-    const session = sessionFor(root);
-    const order = await made(directory(), "o-8", "order");
+    const session = await sessionFor(root);
+    const order = await made(await directory(), "o-8", "order");
     const { frame } = (await open(id, { atom: order }, session)).body;
     const page = await fetch(`http://127.0.0.1:${atom.port}${frame}`, { headers: { host: `localhost:${atom.port}` } });
     const text = await page.text();
@@ -264,8 +264,8 @@ describe("apps: opening an atom in an app (SH8 to SH11, SH13, SH14)", () => {
 
   test("SH14 a page of no origin is answered for an app's token alone, and never with the cookie", async () => {
     const id = await app("@sh14/app", ["atom.get"]);
-    const session = sessionFor(root);
-    const order = await made(directory(), "o-14", "order");
+    const session = await sessionFor(root);
+    const order = await made(await directory(), "o-14", "order");
     const { token } = (await open(id, { atom: order }, session)).body;
     const fromNowhere = (headers: Record<string, string>, method = "GET") => fetch(`http://127.0.0.1:${atom.port}${A}/${order}`, { method, headers: { host: `localhost:${atom.port}`, origin: "null", ...headers } });
     const read = await fromNowhere({ authorization: `Bearer ${token}` });
@@ -275,7 +275,7 @@ describe("apps: opening an atom in an app (SH8 to SH11, SH13, SH14)", () => {
     expect([guest.status, guest.headers.get("access-control-allow-origin")]).toEqual([403, null]);
     expect(await guest.json()).toEqual({ error: "request.forged" });
     expect((await fromNowhere({ "content-type": "application/json" }, "POST")).status).toBe(403);
-    const program = kernel.transaction(() => makeToken(kernel, root, { label: "p", permissions: ["atom.get"], atoms: null, days: 1 })).token;
+    const program = (await kernel.transaction(tx => makeToken(tx, root, { label: "p", permissions: ["atom.get"], atoms: null, days: 1 }))).token;
     expect((await ask("GET", `${A}/${order}`, { headers: { authorization: `Bearer ${program}` } })).status).toBe(200);
     expect((await fromNowhere({ authorization: `Bearer ${program}` })).status).toBe(403);
     // A browser's question before such a request is answered.
@@ -285,8 +285,8 @@ describe("apps: opening an atom in an app (SH8 to SH11, SH13, SH14)", () => {
 
   test("SH10 SH15 SH16 the same app on the same atom ends the token before; the user's choice comes first; taking the app back ends its tokens, its frames and every consent", async () => {
     const id = await app("@sh16/app", ["atom.get", "atom.edit"]);
-    const session = sessionFor(root);
-    const order = await made(directory(), "o-16", "order");
+    const session = await sessionFor(root);
+    const order = await made(await directory(), "o-16", "order");
     const first = (await open(id, { atom: order, consent: order }, session)).body;
     const second = (await open(id, { atom: order }, session)).body;
     const bearer = (token: string) => ({ headers: { authorization: `Bearer ${token}` } });
@@ -314,25 +314,25 @@ describe("apps: what bounds an opening, and what ends it (SH10, SH13, SH15, SH16
     expect((await letOpen(name, "1.0.0", { app: true, opens: ["order", "atom.folder"], grants })).status).toBe(200);
     return (await ask("GET", "/api/v1/apps", { as: root })).body.apps.find((one: any) => `${one.scope}/${one.name}` === name).id;
   }
-  const directory = () => kernel.child(kernel.byUrn("userdirs")!.id, root)!.id;
-  const leaf = (parent: Id, name: string): Id => kernel.create({ parent_id: parent, doc: { name, type: "order" } }).id;
+  const directory = async () => (await kernel.child((await kernel.byUrn("userdirs"))!.id, root))!.id;
+  const leaf = async (parent: Id, name: string): Promise<Id> => (await kernel.create({ parent_id: parent, doc: { name, type: "order" } })).id;
   const open = (id: Id, body: unknown, session: string) => ask("POST", `/api/v1/apps/${id}/open`, { as: root, session, body });
   const bearer = (token: string) => ({ headers: { authorization: `Bearer ${token}` } });
 
   test("SH10 an opening ends in twelve hours at most; a user holds a hundred tokens of apps, the oldest ending to make room", async () => {
     const id = await app("@sh10b/app", ["atom.get"]);
-    const session = sessionFor(root);
-    const place = kernel.create({ parent_id: directory(), doc: { name: "many", type: "atom.folder" } }).id;
-    const first = (await open(id, { atom: leaf(place, "o-0") }, session)).body;
+    const session = await sessionFor(root);
+    const place = (await kernel.create({ parent_id: await directory(), doc: { name: "many", type: "atom.folder" } })).id;
+    const first = (await open(id, { atom: await leaf(place, "o-0") }, session)).body;
     expect(Math.abs(Date.parse(first.ends) - (Date.now() + OPEN_MS))).toBeLessThan(60_000);
     // A millisecond apart: which was made longest ago is told by the time it was made.
     for (let i = 1; i <= APP_TOKENS_AT_MOST; i++) {
       await Bun.sleep(2);
-      expect((await open(id, { atom: leaf(place, `o-${i}`) }, session)).status).toBe(200);
+      expect((await open(id, { atom: await leaf(place, `o-${i}`) }, session)).status).toBe(200);
     }
     // The hundred and first ended the first.
-    expect((await ask("GET", `${A}/${kernel.child(place, "o-0")!.id}`, bearer(first.token))).status).toBe(401);
-    const tokens = kernel.children(kernel.child(kernel.byUrn("tokens")!.id, root)!.id, { limit: 1000 }).atoms.filter(atom => atom.type === "atom.user.token" && typeof atom.doc.app === "string" && atom.doc.app === id);
+    expect((await ask("GET", `${A}/${(await kernel.child(place, "o-0"))!.id}`, bearer(first.token))).status).toBe(401);
+    const tokens = (await kernel.children((await kernel.child((await kernel.byUrn("tokens"))!.id, root))!.id, { limit: 1000 })).atoms.filter(atom => atom.type === "atom.user.token" && typeof atom.doc.app === "string" && atom.doc.app === id);
     expect(tokens).toHaveLength(APP_TOKENS_AT_MOST);
   });
 
@@ -341,8 +341,8 @@ describe("apps: what bounds an opening, and what ends it (SH10, SH13, SH15, SH16
     expect((await publish("@sh13b/app", "1.0.0", said(["order", "atom.folder"], ["atom.get", "atom.edit", "atom.delete"]))).status).toBe(201);
     expect((await letOpen("@sh13b/app", "1.0.0", { app: true, opens: ["order"], grants: ["atom.get", "atom.edit"] })).status).toBe(200);
     const id = (await ask("GET", "/api/v1/apps", { as: root })).body.apps.find((one: any) => one.scope === "@sh13b").id;
-    const session = sessionFor(root);
-    const order = leaf(directory(), "o-13b");
+    const session = await sessionFor(root);
+    const order = await leaf(await directory(), "o-13b");
     expect((await open(id, { atom: order, consent: order }, session)).status).toBe(200);
     expect((await open(id, { atom: order }, session)).status).toBe(200);
     // The same mark said again with more: the consent does not cover it.
@@ -353,23 +353,23 @@ describe("apps: what bounds an opening, and what ends it (SH10, SH13, SH15, SH16
 
   test("SH15 SH16 the user takes back an app's choices and consents; a consent whose place is gone covers nothing; a version taken back forgets them all", async () => {
     const id = await app("@sh15b/app", ["atom.get", "atom.edit"]);
-    const session = sessionFor(root);
-    const place = kernel.create({ parent_id: directory(), doc: { name: "p-15", type: "atom.folder" } }).id;
-    const order = leaf(place, "o-15");
+    const session = await sessionFor(root);
+    const place = (await kernel.create({ parent_id: await directory(), doc: { name: "p-15", type: "atom.folder" } })).id;
+    const order = await leaf(place, "o-15");
     expect((await open(id, { atom: order, consent: place }, session)).status).toBe(200);
     expect((await ask("PUT", `/api/v1/me/apps/${id}`, { as: root, session, body: { default_for: ["order"] } })).status).toBe(200);
-    expect((await ask("PUT", `/api/v1/me/apps/${kernel.byUrn("registry")!.id}`, { as: root, session, body: { default_for: ["order"] } })).status).toBe(404);
+    expect((await ask("PUT", `/api/v1/me/apps/${(await kernel.byUrn("registry"))!.id}`, { as: root, session, body: { default_for: ["order"] } })).status).toBe(404);
     // Taken back by the user, while the app is one.
     expect((await ask("DELETE", `/api/v1/me/apps/${id}`, { as: root, session })).status).toBe(200);
     let mine = (await ask("GET", "/api/v1/me/apps", { as: root, session })).body;
     expect([mine.chosen.filter((one: any) => one.app === id), mine.consents.filter((one: any) => one.app === id)]).toEqual([[], []]);
     // A consent whose place is gone is listed with no place.
     expect((await open(id, { atom: order, consent: place }, session)).status).toBe(200);
-    kernel.remove(place);
+    await kernel.remove(place);
     mine = (await ask("GET", "/api/v1/me/apps", { as: root, session })).body;
     expect(mine.consents.filter((one: any) => one.app === id)).toEqual([expect.objectContaining({ place: null })]);
     // A version taken back: every choice of it and consent to it goes.
-    const again = leaf(directory(), "o-15b");
+    const again = await leaf(await directory(), "o-15b");
     expect((await open(id, { atom: again, consent: again }, session)).status).toBe(200);
     expect((await ask("PUT", `${R}/@sh15b/app/1.0.0/yanked`, { as: root, body: { yanked: true } })).status).toBeLessThan(300);
     mine = (await ask("GET", "/api/v1/me/apps", { as: root, session })).body;
@@ -379,7 +379,7 @@ describe("apps: what bounds an opening, and what ends it (SH10, SH13, SH15, SH16
   });
 
   test("W18 frame/ is a urn of Atom's", async () => {
-    expect((await ask("POST", A, { as: root, body: { parent_id: directory(), urn: "frame/abc", doc: { name: "f", type: "atom.folder" } } })).status).toBe(400);
+    expect((await ask("POST", A, { as: root, body: { parent_id: await directory(), urn: "frame/abc", doc: { name: "f", type: "atom.folder" } } })).status).toBe(400);
   });
 });
 

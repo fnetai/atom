@@ -3,7 +3,7 @@
 // able to get the entry still, and a range is found again each time.
 
 import type { Atom } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelReader } from "../../kernel/kernel";
 import { heldBy, marked, REGISTRY } from "../registry/places";
 import { satisfies } from "../registry/ranges";
 import { isPart } from "./names";
@@ -28,22 +28,22 @@ export interface Given {
  * highest that satisfies it and is neither taken back nor withdrawn. A version without an
  * archive, and a withdrawn one, gives nothing.
  */
-export function givenBy(kernel: Kernel, atom: Atom, serves: Files): Given | { nothing: Nothing } {
-  const writer = atom.updated_by === null ? null : kernel.get(atom.updated_by);
-  const registry = kernel.byUrn(REGISTRY);
-  const scope = registry === null ? null : kernel.child(registry.id, serves.scope);
-  const entry = scope === null ? null : kernel.child(scope.id, serves.name);
-  if (writer === null || writer.type !== USER || writer.doc.off === true || entry === null || !kernel.can(writer.id, "atom.get", entry.id)) return { nothing: "writer" };
+export async function givenBy(kernel: KernelReader, atom: Atom, serves: Files): Promise<Given | { nothing: Nothing }> {
+  const writer = atom.updated_by === null ? null : await kernel.get(atom.updated_by);
+  const registry = await kernel.byUrn(REGISTRY);
+  const scope = registry === null ? null : await kernel.child(registry.id, serves.scope);
+  const entry = scope === null ? null : await kernel.child(scope.id, serves.name);
+  if (writer === null || writer.type !== USER || writer.doc.off === true || entry === null || !(await kernel.can(writer.id, "atom.get", entry.id))) return { nothing: "writer" };
   let name: string | undefined = serves.version;
   if (serves.range !== null) {
     const range = serves.range;
-    const held = heldBy(kernel, entry.id);
+    const held = await heldBy(kernel, entry.id);
     name = held.versions.find(({ name, version }) => satisfies(version, range) && !held.yanked.has(name) && !held.withdrawn.has(name))?.name;
   }
-  const version = name === undefined ? null : kernel.child(entry.id, name);
+  const version = name === undefined ? null : await kernel.child(entry.id, name);
   if (version === null) return { nothing: "version" };
   const digest = ((version.doc.files ?? {}) as Record<string, { digest?: unknown }>).build?.digest;
-  if (typeof digest !== "string" || marked(kernel, entry.id, "withdrawn", version.name)) return { nothing: "archive" };
+  if (typeof digest !== "string" || (await marked(kernel, entry.id, "withdrawn", version.name))) return { nothing: "archive" };
   return { digest, version: version.name };
 }
 

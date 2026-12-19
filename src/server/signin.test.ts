@@ -94,16 +94,16 @@ describe("server: signing in", () => {
     // A16: setting up is a sign-in, and marks the browser.
     expect(taken.mark).toStartWith(`avioos-known-${atom.port}=`);
     const user = taken.body.user.id;
-    expect(kernel.child(kernel.byUrn("group/administrators/members")!.id, user)).not.toBeNull();
-    expect(kernel.child(kernel.byUrn("group/authenticated/members")!.id, user)).not.toBeNull();
-    expect(kernel.child(kernel.byUrn("userdirs")!.id, user)).not.toBeNull();
+    expect(await kernel.child((await kernel.byUrn("group/administrators/members"))!.id, user)).not.toBeNull();
+    expect(await kernel.child((await kernel.byUrn("group/authenticated/members"))!.id, user)).not.toBeNull();
+    expect(await kernel.child((await kernel.byUrn("userdirs"))!.id, user)).not.toBeNull();
     // Once.
     expect(await ask("POST", "/api/v1/setup", { body: { code, name: "second@atom.test", password: PASSWORD } })).toMatchObject({ status: 403, body: { error: "setup.refused" } });
   });
 
-  test("A11 a password is kept as argon2id of its HMAC with the key, with Bun's own settings", () => {
-    const user = kernel.child(kernel.byUrn("users")!.id, "first@atom.test")!;
-    const hash = kernel.child(kernel.child(kernel.byUrn("sign-in")!.id, user.id)!.id, "password")!.doc.hash as string;
+  test("A11 a password is kept as argon2id of its HMAC with the key, with Bun's own settings", async () => {
+    const user = (await kernel.child((await kernel.byUrn("users"))!.id, "first@atom.test"))!;
+    const hash = (await kernel.child((await kernel.child((await kernel.byUrn("sign-in"))!.id, user.id))!.id, "password"))!.doc.hash as string;
     expect(hash).toStartWith("$argon2id$v=19$m=65536,t=2,p=1$");
     expect(Bun.password.verifySync(PASSWORD, hash)).toBe(false);
   });
@@ -127,7 +127,7 @@ describe("server: signing in", () => {
     expect(cookie).not.toContain("Domain");
     expect(cookie).not.toContain("Max-Age");
     const token = sent(cookie).split("=")[1]!;
-    const sessions = kernel.subtree(kernel.byUrn("sessions")!.id, { limit: 1000 }).atoms;
+    const sessions = (await kernel.subtree((await kernel.byUrn("sessions"))!.id, { limit: 1000 })).atoms;
     expect(JSON.stringify(sessions)).not.toContain(token);
     expect(sessions.some(session => session.urn === `session/${new Bun.CryptoHasher("sha256").update(token).digest("hex")}`)).toBe(true);
     expect(cookieNameOf("https://atom.test")).toBe("__Host-avioos-session");
@@ -144,31 +144,31 @@ describe("server: signing in", () => {
     expect(me.body.session.how).toBe("password");
     expect(me.body.guard).toBe(signed.body.guard);
     // W15: one's own directory, the atom.user.directory directly under user.directories named by one's id.
-    const own = kernel.child(kernel.byUrn("userdirs")!.id, me.body.user.id)!;
+    const own = (await kernel.child((await kernel.byUrn("userdirs"))!.id, me.body.user.id))!;
     expect([own.type, me.body.directory]).toEqual(["atom.user.directory", own.id]);
     const guest = (await ask("GET", "/api/v1/me")).body;
     expect([guest.guest, guest.directory]).toEqual([true, null]);
     // Put away (A49), and a plain folder made in its place: none.
-    kernel.update(own.id, { doc: { ...own.doc, name: `${own.name}-away` } });
-    const stand = kernel.create({ parent_id: kernel.byUrn("userdirs")!.id, doc: { name: me.body.user.id, type: "atom.folder" } });
+    await kernel.update(own.id, { doc: { ...own.doc, name: `${own.name}-away` } });
+    const stand = await kernel.create({ parent_id: (await kernel.byUrn("userdirs"))!.id, doc: { name: me.body.user.id, type: "atom.folder" } });
     expect((await ask("GET", "/api/v1/me", { cookie: sent(signed.cookie) })).body.directory).toBe(null);
-    kernel.remove(stand.id);
-    kernel.update(own.id, { doc: { ...kernel.get(own.id)!.doc, name: own.name } });
+    await kernel.remove(stand.id);
+    await kernel.update(own.id, { doc: { ...(await kernel.get(own.id))!.doc, name: own.name } });
     expect((await ask("GET", "/api/v1/me", { cookie: sent(signed.cookie) })).body.directory).toBe(own.id);
     // A bearer token is never the guest: one Atom never gave is unknown.
     expect(await ask("GET", "/api/v1/me", { headers: { authorization: "Bearer atom_x" } })).toMatchObject({ status: 401, body: { error: "token.unknown" } });
   });
 
   test("A13 a sign-in that fails says one thing, whatever failed", async () => {
-    const people = kernel.byUrn("users")!;
-    kernel.create({ parent_id: people.id, doc: { name: "nopassword@atom.test", type: "atom.user" } });
+    const people = (await kernel.byUrn("users"))!;
+    await kernel.create({ parent_id: people.id, doc: { name: "nopassword@atom.test", type: "atom.user" } });
     const fresh = await Promise.all([["first@atom.test", "wrong again!"], ["nobody2@atom.test", PASSWORD]].map(([name, password]) => ask("POST", "/api/v1/sign-in/password", { body: { name, password } })));
     for (const answer of fresh) expect(answer).toMatchObject({ status: 401, body: { error: "sign_in.refused" }, cookie: null });
     // A hash that cannot be read, as of a damaged store, is no password that holds.
-    const nopw = kernel.child(people.id, "nopassword@atom.test")!;
+    const nopw = (await kernel.child(people.id, "nopassword@atom.test"))!;
     const { folderOf } = await import("./store/folders");
-    const ways = folderOf(kernel, "sign-in", nopw.id, true)!;
-    kernel.create({ parent_id: ways.id, doc: { name: "password", type: "atom.user.password", hash: "not a hash" } });
+    const ways = (await folderOf(kernel, "sign-in", nopw.id, true))!;
+    await kernel.create({ parent_id: ways.id, doc: { name: "password", type: "atom.user.password", hash: "not a hash" } });
     expect(await ask("POST", "/api/v1/sign-in/password", { body: { name: "nopassword@atom.test", password: PASSWORD } })).toMatchObject({ status: 401, body: { error: "sign_in.refused" } });
   });
 
@@ -187,8 +187,8 @@ describe("server: signing in", () => {
     for (const [field, when] of [["used", "2000-01-01T00:00:00.000Z"], ["ends", "2000-01-01T00:00:00.000Z"]] as const) {
       const again = await ask("POST", "/api/v1/sign-in/password", { body: { name: "first@atom.test", password: PASSWORD } });
       const token = sent(again.cookie).split("=")[1]!;
-      const session = kernel.byUrn(`session/${new Bun.CryptoHasher("sha256").update(token).digest("hex")}`)!;
-      kernel.update(session.id, { doc: { ...session.doc, [field]: when } });
+      const session = (await kernel.byUrn(`session/${new Bun.CryptoHasher("sha256").update(token).digest("hex")}`))!;
+      await kernel.update(session.id, { doc: { ...session.doc, [field]: when } });
       expect([field, (await ask("GET", "/api/v1/me", { cookie: sent(again.cookie) })).body]).toEqual([field, { error: "session.ended" }]);
     }
   });
@@ -204,7 +204,7 @@ describe("server: signing in", () => {
     expect((await ask("POST", "/api/v1/atoms", { cookie, body: make("ours"), headers: { "x-atom-guard": signed.body.guard } })).status).toBe(201);
     // Not a browser: it says no origin.
     expect((await ask("POST", "/api/v1/atoms", { cookie, body: make("a-program"), origin: null, headers: { "x-atom-guard": signed.body.guard } })).status).toBe(201);
-    expect(kernel.child(null, "no-guard")).toBeNull();
+    expect(await kernel.child(null, "no-guard")).toBeNull();
   });
 
   test("W12 a request that makes a session is Atom's own too, and JSON", async () => {
@@ -213,17 +213,17 @@ describe("server: signing in", () => {
   });
 
   test("A44 a way that is off answers sign_in.way_off", async () => {
-    const settings = kernel.byUrn("settings/sign-in")!;
-    kernel.update(settings.id, { doc: { ...settings.doc, ways: { ...(settings.doc.ways as object), password: false } } });
+    const settings = (await kernel.byUrn("settings/sign-in"))!;
+    await kernel.update(settings.id, { doc: { ...settings.doc, ways: { ...(settings.doc.ways as object), password: false } } });
     try {
       expect(await ask("POST", "/api/v1/sign-in/password", { body: { name: "first@atom.test", password: PASSWORD } })).toMatchObject({ status: 403, body: { error: "sign_in.way_off" } });
     } finally {
-      kernel.update(settings.id, { doc: settings.doc });
+      await kernel.update(settings.id, { doc: settings.doc });
     }
   });
 
   test("A4 a user switched off is asked by nobody, and switching it back on brings no session back; removed, its sessions are unknown", async () => {
-    const people = kernel.byUrn("users")!;
+    const people = (await kernel.byUrn("users"))!;
     const signed = await ask("POST", "/api/v1/sign-in/password", { body: { name: "first@atom.test", password: PASSWORD } });
     const guard = { "x-atom-guard": signed.body.guard };
     const cookie = sent(signed.cookie);
@@ -232,55 +232,55 @@ describe("server: signing in", () => {
     const second = made.body;
     const { hashOf, keepPassword } = await import("./store/passwords");
     const hash = await hashOf(atom.key, PASSWORD);
-    kernel.transaction(() => keepPassword(kernel, second.id, hash));
+    await kernel.transaction(tx => keepPassword(tx, second.id, hash));
     const theirs = sent((await ask("POST", "/api/v1/sign-in/password", { body: { name: "second@atom.test", password: PASSWORD } })).cookie);
     expect((await ask("GET", "/api/v1/me", { cookie: theirs })).body.user.id).toBe(second.id);
 
     // Switched off by any means, its session is asked by nobody.
-    const meantime = kernel.get(second.id)!;
-    kernel.update(second.id, { doc: { ...meantime.doc, off: true } });
+    const meantime = (await kernel.get(second.id))!;
+    await kernel.update(second.id, { doc: { ...meantime.doc, off: true } });
     expect((await ask("GET", "/api/v1/me", { cookie: theirs })).body).toEqual({ error: "session.ended" });
-    kernel.update(second.id, { doc: { ...meantime.doc } });
+    await kernel.update(second.id, { doc: { ...meantime.doc } });
     // Switched back on, it stays ended.
     expect((await ask("GET", "/api/v1/me", { cookie: theirs })).body).toEqual({ error: "session.ended" });
     const theirsAgain = sent((await ask("POST", "/api/v1/sign-in/password", { body: { name: "second@atom.test", password: PASSWORD } })).cookie);
     expect((await ask("GET", "/api/v1/me", { cookie: theirsAgain })).body.user.id).toBe(second.id);
-    const off = await ask("PATCH", `/api/v1/atoms/${second.id}`, { cookie, headers: guard, body: { doc: { ...kernel.get(second.id)!.doc, off: true } } });
+    const off = await ask("PATCH", `/api/v1/atoms/${second.id}`, { cookie, headers: guard, body: { doc: { ...(await kernel.get(second.id))!.doc, off: true } } });
     expect(off.status).toBe(200);
     // At once: ended in the store before anyone asks with it.
-    const theirSessions = kernel.children(kernel.child(kernel.byUrn("sessions")!.id, second.id)!.id, { limit: 1000 }).atoms;
+    const theirSessions = (await kernel.children((await kernel.child((await kernel.byUrn("sessions"))!.id, second.id))!.id, { limit: 1000 })).atoms;
     expect(theirSessions.every(session => typeof session.doc.ended === "string")).toBe(true);
     expect((await ask("GET", "/api/v1/me", { cookie: theirsAgain })).body).toEqual({ error: "session.ended" });
     expect(await ask("POST", "/api/v1/sign-in/password", { body: { name: "second@atom.test", password: PASSWORD } })).toMatchObject({ status: 401, body: { error: "sign_in.refused" } });
     await ask("PATCH", `/api/v1/atoms/${second.id}`, { cookie, headers: guard, body: { doc: { ...second.doc, off: false } } });
     expect((await ask("GET", "/api/v1/me", { cookie: theirsAgain })).body).toEqual({ error: "session.ended" });
     // Switched off while its password is checked: no session is made.
-    const now = kernel.get(second.id)!;
+    const now = (await kernel.get(second.id))!;
     const verify = Bun.password.verify;
     const racing = spyOn(Bun.password, "verify").mockImplementation(async (password, hash) => {
-      kernel.update(second.id, { doc: { ...now.doc, off: true } });
+      await kernel.update(second.id, { doc: { ...now.doc, off: true } });
       return verify(password, hash);
     });
     try {
       expect(await ask("POST", "/api/v1/sign-in/password", { body: { name: "second@atom.test", password: PASSWORD } })).toMatchObject({ status: 401, body: { error: "sign_in.refused" }, cookie: null });
     } finally {
       racing.mockRestore();
-      kernel.update(second.id, { doc: { ...now.doc } });
+      await kernel.update(second.id, { doc: { ...now.doc } });
     }
 
     const again = sent((await ask("POST", "/api/v1/sign-in/password", { body: { name: "second@atom.test", password: PASSWORD } })).cookie);
     expect((await ask("DELETE", `/api/v1/atoms/${second.id}`, { cookie, headers: guard })).status).toBe(200);
     expect((await ask("GET", "/api/v1/me", { cookie: again })).body).toEqual({ error: "session.unknown" });
-    expect(kernel.child(kernel.byUrn("sign-in")!.id, second.id)).toBeNull();
-    expect(kernel.child(kernel.byUrn("sessions")!.id, second.id)).toBeNull();
+    expect(await kernel.child((await kernel.byUrn("sign-in"))!.id, second.id)).toBeNull();
+    expect(await kernel.child((await kernel.byUrn("sessions"))!.id, second.id)).toBeNull();
   });
 
   test("A13 the password function runs once whatever fails: no user, no password, switched off, a wrong password", async () => {
-    const people = kernel.byUrn("users")!;
-    const off = kernel.create({ parent_id: people.id, doc: { name: "off@atom.test", type: "atom.user", off: true } });
+    const people = (await kernel.byUrn("users"))!;
+    const off = await kernel.create({ parent_id: people.id, doc: { name: "off@atom.test", type: "atom.user", off: true } });
     const { hashOf, keepPassword } = await import("./store/passwords");
     const hash = await hashOf(atom.key, PASSWORD);
-    kernel.transaction(() => keepPassword(kernel, off.id, hash));
+    await kernel.transaction(tx => keepPassword(tx, off.id, hash));
     const verify = spyOn(Bun.password, "verify");
     try {
       for (const [name, password] of [["nobody-at-all@atom.test", PASSWORD], ["nopassword@atom.test", PASSWORD], ["off@atom.test", PASSWORD], ["first@atom.test", "not the password"]]) {
@@ -295,33 +295,33 @@ describe("server: signing in", () => {
   });
 
   test("A11 the hash is of the HMAC with this installation's key, and one made otherwise is made again", async () => {
-    const user = kernel.child(kernel.byUrn("users")!.id, "first@atom.test")!;
-    const ways = kernel.child(kernel.byUrn("sign-in")!.id, user.id)!;
-    const password = kernel.child(ways.id, "password")!;
+    const user = (await kernel.child((await kernel.byUrn("users"))!.id, "first@atom.test"))!;
+    const ways = (await kernel.child((await kernel.byUrn("sign-in"))!.id, user.id))!;
+    const password = (await kernel.child(ways.id, "password"))!;
     const hash = password.doc.hash as string;
     expect(await Bun.password.verify(keyed(atom.key, "password", PASSWORD), hash)).toBe(true);
     expect(await Bun.password.verify(keyed(Buffer.alloc(32), "password", PASSWORD), hash)).toBe(false);
     // Made with other settings: made again at the next sign-in that succeeds.
     const weaker = await Bun.password.hash(keyed(atom.key, "password", PASSWORD), { algorithm: "argon2id", memoryCost: 19456, timeCost: 2 });
-    kernel.update(password.id, { doc: { ...password.doc, hash: weaker } });
+    await kernel.update(password.id, { doc: { ...password.doc, hash: weaker } });
     expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "first@atom.test", password: PASSWORD } })).status).toBe(200);
-    expect(kernel.get(password.id)!.doc.hash).toStartWith("$argon2id$v=19$m=65536,t=2,p=1$");
+    expect((await kernel.get(password.id))!.doc.hash).toStartWith("$argon2id$v=19$m=65536,t=2,p=1$");
   });
 
   test("A7 the idle time and the latest end are the settings'", async () => {
-    const settings = kernel.byUrn("settings/sign-in")!;
-    kernel.update(settings.id, { doc: { ...settings.doc, session: { idle_days: 1, latest_days: 2 } } });
+    const settings = (await kernel.byUrn("settings/sign-in"))!;
+    await kernel.update(settings.id, { doc: { ...settings.doc, session: { idle_days: 1, latest_days: 2 } } });
     try {
       const signed = await ask("POST", "/api/v1/sign-in/password", { body: { name: "first@atom.test", password: PASSWORD } });
       const ends = Date.parse(signed.body.ends);
       expect(Math.abs(ends - (Date.now() + 2 * 86_400_000))).toBeLessThan(60_000);
       const token = sent(signed.cookie).split("=")[1]!;
-      const session = kernel.byUrn(`session/${new Bun.CryptoHasher("sha256").update(token).digest("hex")}`)!;
+      const session = (await kernel.byUrn(`session/${new Bun.CryptoHasher("sha256").update(token).digest("hex")}`))!;
       // Used a day and a half ago: idle past one day, though not past fourteen.
-      kernel.update(session.id, { doc: { ...session.doc, used: new Date(Date.now() - 1.5 * 86_400_000).toISOString() } });
+      await kernel.update(session.id, { doc: { ...session.doc, used: new Date(Date.now() - 1.5 * 86_400_000).toISOString() } });
       expect((await ask("GET", "/api/v1/me", { cookie: sent(signed.cookie) })).body).toEqual({ error: "session.ended" });
     } finally {
-      kernel.update(settings.id, { doc: settings.doc });
+      await kernel.update(settings.id, { doc: settings.doc });
     }
   });
 
@@ -337,7 +337,7 @@ describe("server: signing in", () => {
       expect(await ask("POST", "/api/v1/atoms", { cookie, headers: guard, body: { parent_id: null, doc: { name: urn.replace("/", "-"), type: "atom.folder" }, urn } })).toMatchObject({ status: 400, body: { error: "atom.urn_invalid" } });
     }
     await ask("POST", "/api/v1/sign-out", { cookie, headers: guard });
-    expect(await ask("GET", `/api/v1/atoms/${kernel.byUrn("users")!.id}`, { cookie })).toMatchObject({ status: 401, body: { error: "session.ended" } });
+    expect(await ask("GET", `/api/v1/atoms/${(await kernel.byUrn("users"))!.id}`, { cookie })).toMatchObject({ status: 401, body: { error: "session.ended" } });
     // Who asks is found before what is asked: a body that is not JSON, with an ended session, is the session's answer.
     expect(await ask("POST", "/api/v1/atoms", { cookie, headers: { ...guard, "content-type": "text/plain" }, body: "x" })).toMatchObject({ status: 401, body: { error: "session.ended" } });
     const unknown = await ask("GET", "/api/v1/roots", { cookie: `avioos-session-${atom.port}=${"B".repeat(43)}` });
@@ -350,11 +350,11 @@ describe("server: signing in", () => {
   test("A6 a session is only what lies in a user's folder under sessions", async () => {
     const token = "C".repeat(43);
     const digest = new Bun.CryptoHasher("sha256").update(token).digest("hex");
-    const first = kernel.child(kernel.byUrn("users")!.id, "first@atom.test")!;
-    const elsewhere = kernel.create({ parent_id: null, doc: { name: first.id, type: "atom.folder" } });
-    kernel.create({ parent_id: elsewhere.id, doc: { name: "fake", type: "atom.user.session", began: new Date().toISOString(), used: new Date().toISOString(), ends: new Date(Date.now() + 86_400_000).toISOString(), how: "password" }, urn: `session/${digest}` });
+    const first = (await kernel.child((await kernel.byUrn("users"))!.id, "first@atom.test"))!;
+    const elsewhere = await kernel.create({ parent_id: null, doc: { name: first.id, type: "atom.folder" } });
+    await kernel.create({ parent_id: elsewhere.id, doc: { name: "fake", type: "atom.user.session", began: new Date().toISOString(), used: new Date().toISOString(), ends: new Date(Date.now() + 86_400_000).toISOString(), how: "password" }, urn: `session/${digest}` });
     expect((await ask("GET", "/api/v1/me", { cookie: `avioos-session-${atom.port}=${token}` })).body).toEqual({ error: "session.unknown" });
-    kernel.remove(elsewhere.id);
+    await kernel.remove(elsewhere.id);
   });
 
   test("A14 the server checks as many passwords at once as the machine has cores, and a sign-in goes through that", async () => {
@@ -569,7 +569,7 @@ describe("server: the setup code of a store in a file", () => {
     const named = await post(atom.port, "/api/v1/setup", { code, name: "root", password: PASSWORD }, { host: "atom.test" });
     expect([named.status, await named.json()]).toEqual([403, { error: "setup.refused" }]);
     // A user who is not an administrator is not given a password by it.
-    atom.kernel.create({ parent_id: atom.kernel.byUrn("users")!.id, doc: { name: "plain@atom.test", type: "atom.user" } });
+    await atom.kernel.create({ parent_id: (await atom.kernel.byUrn("users"))!.id, doc: { name: "plain@atom.test", type: "atom.user" } });
     const plainUser = await post(atom.port, "/api/v1/setup", { code, name: "plain@atom.test", password: PASSWORD });
     expect([plainUser.status, await plainUser.json()]).toEqual([403, { error: "setup.refused" }]);
     // Wrong codes count under A15, by the address.
@@ -632,10 +632,10 @@ describe("server: the setup code of a store in a file", () => {
     const cookie = made.headers.getSetCookie().find(set => set.startsWith("avioos-session-"))!.split(";")[0]!;
     const { guard } = (await made.json()) as { guard: string };
     const as = { cookie, "x-atom-guard": guard };
-    const users = atom.kernel.byUrn("users")!.id;
+    const users = (await atom.kernel.byUrn("users"))!.id;
     const other = await post(atom.port, "/api/v1/atoms", { parent_id: users, doc: { name: "other@atom.test", type: "atom.user" } }, as);
     const otherId = ((await other.json()) as { id: string }).id;
-    atom.kernel.create({ parent_id: atom.kernel.byUrn("group/administrators/members")!.id, doc: { name: otherId, type: "atom.group.member" } });
+    await atom.kernel.create({ parent_id: (await atom.kernel.byUrn("group/administrators/members"))!.id, doc: { name: otherId, type: "atom.group.member" } });
     // The other administrator signs in; root makes a token for a program.
     expect((await fetch(`http://127.0.0.1:${atom.port}/api/v1/users/${otherId}/password`, { method: "PUT", headers: { host: `localhost:${atom.port}`, "content-type": "application/json", ...as }, body: JSON.stringify({ password: PASSWORD, current: PASSWORD }) })).status).toBe(200);
     const otherSigned = await post(atom.port, "/api/v1/sign-in/password", { name: "other@atom.test", password: PASSWORD });
@@ -644,11 +644,11 @@ describe("server: the setup code of a store in a file", () => {
     // And one ended, which does not stay; and a passkey, which does.
     const ended = (await (await post(atom.port, "/api/v1/me/tokens", { name: "ended", permissions: ["atom.get"], current: PASSWORD }, as)).json()) as { id: string };
     expect((await fetch(`http://127.0.0.1:${atom.port}/api/v1/me/tokens/${ended.id}`, { method: "DELETE", headers: { host: `localhost:${atom.port}`, ...as } })).status).toBe(200);
-    const rootWays = atom.kernel.child(atom.kernel.byUrn("sign-in")!.id, atom.kernel.byUrn("user/root")!.id)!;
-    const passkey = atom.kernel.create({ parent_id: rootWays.id, doc: { name: "passkey-planted", type: "atom.user.passkey", label: "a key", at: new Date().toISOString() } });
+    const rootWays = (await atom.kernel.child((await atom.kernel.byUrn("sign-in"))!.id, (await atom.kernel.byUrn("user/root"))!.id))!;
+    const passkey = await atom.kernel.create({ parent_id: rootWays.id, doc: { name: "passkey-planted", type: "atom.user.passkey", label: "a key", at: new Date().toISOString() } });
     // An administrator whose name has a colon in it.
-    const colon = atom.kernel.create({ parent_id: users, doc: { name: "ops:admin", type: "atom.user" } });
-    atom.kernel.create({ parent_id: atom.kernel.byUrn("group/administrators/members")!.id, doc: { name: colon.id, type: "atom.group.member" } });
+    const colon = await atom.kernel.create({ parent_id: users, doc: { name: "ops:admin", type: "atom.user" } });
+    await atom.kernel.create({ parent_id: (await atom.kernel.byUrn("group/administrators/members"))!.id, doc: { name: colon.id, type: "atom.group.member" } });
     const added = (await (await post(atom.port, "/api/v1/me/ways/app", { current: PASSWORD }, as)).json()) as { secret: string };
     const { codeAt, stepOf } = await import("./steps");
     const secret = Buffer.from(added.secret.split("").map(c => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0")).join("").match(/.{8}/g)!.map(b => parseInt(b, 2)));
@@ -700,21 +700,21 @@ describe("server: the setup code of a store in a file", () => {
     const stays = ((await back.json()) as { stays: { tokens: { name: string }[]; passkeys: unknown[] } }).stays;
     expect(stays.tokens.map(t => t.name)).toEqual(["a program"]);
     expect(stays.passkeys).toEqual([{ id: passkey.id, name: "a key", at: passkey.doc.at }]);
-    expect(atom.kernel.get(passkey.id)).not.toBeNull();
+    expect(await atom.kernel.get(passkey.id)).not.toBeNull();
     // Its second step is gone with its recovery codes, its old session ended, its password the new one.
-    const folder = atom.kernel.child(atom.kernel.byUrn("sign-in")!.id, atom.kernel.byUrn("user/root")!.id)!;
-    expect(atom.kernel.children(folder.id).atoms.map(way => way.type).sort()).toEqual(["atom.user.passkey", "atom.user.password"]);
+    const folder = (await atom.kernel.child((await atom.kernel.byUrn("sign-in"))!.id, (await atom.kernel.byUrn("user/root"))!.id))!;
+    expect((await atom.kernel.children(folder.id)).atoms.map(way => way.type).sort()).toEqual(["atom.user.passkey", "atom.user.password"]);
     // The stamp is of the password and of the second step, each.
-    const root = atom.kernel.byUrn("user/root")!.id;
-    const stamp = recoveryStamp(atom.kernel, root);
-    const kept = atom.kernel.child(folder.id, "password")!;
-    atom.kernel.update(kept.id, { doc: { ...kept.doc, hash: `${kept.doc.hash}x` } });
-    expect(recoveryStamp(atom.kernel, root)).not.toBe(stamp);
-    atom.kernel.update(kept.id, { doc: kept.doc });
-    expect(recoveryStamp(atom.kernel, root)).toBe(stamp);
-    const app = atom.kernel.create({ parent_id: folder.id, doc: { name: "totp", type: "atom.user.totp", at: new Date().toISOString() } });
-    expect(recoveryStamp(atom.kernel, root)).not.toBe(stamp);
-    atom.kernel.remove(app.id);
+    const root = (await atom.kernel.byUrn("user/root"))!.id;
+    const stamp = await recoveryStamp(atom.kernel, root);
+    const kept = (await atom.kernel.child(folder.id, "password"))!;
+    await atom.kernel.update(kept.id, { doc: { ...kept.doc, hash: `${kept.doc.hash}x` } });
+    expect(await recoveryStamp(atom.kernel, root)).not.toBe(stamp);
+    await atom.kernel.update(kept.id, { doc: kept.doc });
+    expect(await recoveryStamp(atom.kernel, root)).toBe(stamp);
+    const app = await atom.kernel.create({ parent_id: folder.id, doc: { name: "totp", type: "atom.user.totp", at: new Date().toISOString() } });
+    expect(await recoveryStamp(atom.kernel, root)).not.toBe(stamp);
+    await atom.kernel.remove(app.id);
     // The cookie is named by the port, which a new start chose anew.
     const me = await fetch(`http://127.0.0.1:${atom.port}/api/v1/me`, { headers: { host: `localhost:${atom.port}`, cookie: `avioos-session-${atom.port}=${cookie.split("=")[1]}` } });
     expect(((await me.json()) as { error: string }).error).toBe("session.ended");

@@ -28,10 +28,12 @@ import { withSession } from "./shared";
 export async function proven(gate: Gate, req: Request, user: Id, body: JsonObject): Promise<void> {
   const current = body.current;
   const { kernel } = gate;
-  const tries = triesOf(kernel.reading(() => kernel.byUrn("settings/sign-in")?.doc));
   const byAddress = `address ${addressKey(addressOf(req))}`;
   // Counted with the tries of signing in as that user: guessing its password one way or the other is one count.
-  const byUser = kernel.reading(() => nameKey(gate, req, kernel.get(user)?.name ?? user, user));
+  const { tries, byUser } = await kernel.reading(async tx => ({
+    tries: triesOf((await tx.byUrn("settings/sign-in"))?.doc),
+    byUser: await nameKey(gate, req, (await tx.get(user))?.name ?? user, user, tx),
+  }));
   gate.addresses.begin(byAddress, tries);
   gate.names.begin(byUser, tries);
   // A27: or a proof given just before by a passkey or a provider, for this user in this session; both steps at once (A21).
@@ -42,13 +44,13 @@ export async function proven(gate: Gate, req: Request, user: Id, body: JsonObjec
     gate.addresses.succeeded(byAddress);
     return;
   }
-  const hash = kernel.reading(() => passwordOf(kernel, user));
+  const hash = await kernel.reading(tx => passwordOf(tx, user));
   const held = await gate.atOnce.run(() => passwordHolds(gate.key, hash, typeof current === "string" ? current : ""));
   if (!held) throw new AtomError("sign_in.again");
   // A27, A21: for a user with a second step, the proof is what signs it in: the step too.
-  if (kernel.reading(() => secondStepOf(kernel, user)) !== null) {
+  if ((await kernel.reading(tx => secondStepOf(tx, user))) !== null) {
     const code = typeof body.code === "string" ? body.code : "";
-    if (kernel.transaction(() => takeStep(kernel, gate.key, user, code), user) === null) throw new AtomError("sign_in.again");
+    if ((await kernel.transaction(tx => takeStep(tx, gate.key, user, code), user)) === null) throw new AtomError("sign_in.again");
   }
   gate.names.clear(byUser);
   gate.addresses.succeeded(byAddress);
@@ -58,11 +60,13 @@ export async function proven(gate: Gate, req: Request, user: Id, body: JsonObjec
  * A22, A15: a try of a code that is not a proof of A27, counted as one: by the user and by
  * the address. What it gives clears the user's count once the try held.
  */
-export function countTry(gate: Gate, req: Request, user: Id): () => void {
+export async function countTry(gate: Gate, req: Request, user: Id): Promise<() => void> {
   const { kernel } = gate;
-  const tries = triesOf(kernel.reading(() => kernel.byUrn("settings/sign-in")?.doc));
   const byAddress = `address ${addressKey(addressOf(req))}`;
-  const byUser = kernel.reading(() => nameKey(gate, req, kernel.get(user)?.name ?? user, user));
+  const { tries, byUser } = await kernel.reading(async tx => ({
+    tries: triesOf((await tx.byUrn("settings/sign-in"))?.doc),
+    byUser: await nameKey(gate, req, (await tx.get(user))?.name ?? user, user, tx),
+  }));
   gate.addresses.begin(byAddress, tries);
   gate.names.begin(byUser, tries);
   return () => {
@@ -72,12 +76,12 @@ export function countTry(gate: Gate, req: Request, user: Id): () => void {
 }
 
 /** A27, A18: a challenge for a passkey of one's own to prove who asks, bound to the user and the session that asked. */
-export const passkeyProofOptions = (gate: Gate): Handler => req => {
+export const passkeyProofOptions = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
-  const asker = withSession(gate, req, true);
-  passkeysOn(gate, req);
+  const asker = await withSession(gate, req, true);
+  await passkeysOn(gate, req);
   const challenge = newChallenge(gate, { purpose: "proof", until: 0, user: asker.user, session: asker.session });
-  const own = kernel.reading(() => passkeyIdsOf(kernel, asker.user));
+  const own = await kernel.reading(tx => passkeyIdsOf(tx, asker.user));
   return answer({ challenge, rpId: relyingPartyOf(gate.origin), userVerification: "required", timeout: CHALLENGE_MINUTES * 60_000, allowCredentials: own.map(id => ({ type: "public-key", id })) });
 };
 
@@ -88,21 +92,21 @@ export const passkeyProofOptions = (gate: Gate): Handler => req => {
  */
 export const proveWithPasskey = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
-  const asker = withSession(gate, req, true);
-  passkeysOn(gate, req);
+  const asker = await withSession(gate, req, true);
+  await passkeysOn(gate, req);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
-  const counted = countTry(gate, req, asker.user);
+  const counted = await countTry(gate, req, asker.user);
   const response = (body.response ?? {}) as Record<string, unknown>;
   const clientDataJSON = bytesOf(response.clientDataJSON);
   const entry = takeChallenge(gate, clientDataJSON);
   if (entry.purpose !== "proof" || entry.user !== asker.user || entry.session !== asker.session) throw new AtomError("sign_in.refused");
-  const found = kernel.reading(() => passkeyOf(kernel, bytesOf(body.rawId ?? body.id)));
+  const found = await kernel.reading(tx => passkeyOf(tx, bytesOf(body.rawId ?? body.id)));
   if (found === null || found.user.id !== asker.user) throw new AtomError("sign_in.refused");
   const counter = await usedPasskey({ clientDataJSON, authenticatorData: bytesOf(response.authenticatorData), signature: bytesOf(response.signature) }, gate.origin, found.key);
-  kernel.transaction(() => {
-    const passkey = kernel.get(found.passkey.id);
+  await kernel.transaction(async tx => {
+    const passkey = await tx.get(found.passkey.id);
     if (passkey === null || passkey.parent_id !== found.passkey.parent_id) throw new AtomError("sign_in.refused");
-    passkeyUsed(kernel, passkey, counter);
+    await passkeyUsed(tx, passkey, counter);
   }, asker.user);
   counted();
   const given = newProof(gate, asker.user, asker.session!);
@@ -116,12 +120,20 @@ export const proveWithPasskey = (gate: Gate): Handler => async req => {
  */
 export const proveWithProvider = (gate: Gate): Handler => async (req, { id }) => {
   const { kernel } = gate;
-  const asker = withSession(gate, req, true);
-  providersOn(gate, req);
-  const provider = kernel.reading(() => {
-    const provider = providerOf(kernel, id!);
-    const folder = folderOf(kernel, "sign-in", asker.user, false);
-    const linked = provider !== null && folder !== null && kernel.children(folder.id, { limit: 1000 }).atoms.some(way => way.type === LINK && way.doc.provider === provider.id && linkHolds(kernel, way));
+  const asker = await withSession(gate, req, true);
+  await providersOn(gate, req);
+  const provider = await kernel.reading(async tx => {
+    const provider = await providerOf(tx, id!);
+    const folder = await folderOf(tx, "sign-in", asker.user, false);
+    let linked = false;
+    if (provider !== null && folder !== null) {
+      for (const way of (await tx.children(folder.id, { limit: 1000 })).atoms) {
+        if (way.type === LINK && way.doc.provider === provider.id && (await linkHolds(tx, way))) {
+          linked = true;
+          break;
+        }
+      }
+    }
     if (!linked) throw new AtomError("atom.not_found");
     return provider!;
   });

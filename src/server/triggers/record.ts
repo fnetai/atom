@@ -3,7 +3,7 @@
 // the trigger's id, in the folder `firings`, which is Atom's own.
 
 import type { Atom, Id, JsonObject } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelReader } from "../../kernel/kernel";
 import type { Outcome } from "../flows/pool";
 import { FIRING } from "./places";
 
@@ -134,7 +134,7 @@ export function takingOf(record: Atom | null): Taking | null {
 }
 
 /** The record of a trigger, by the trigger's id. */
-export function recordOf(kernel: Kernel, firings: Id, trigger: Id): Atom | null {
+export function recordOf(kernel: KernelReader, firings: Id, trigger: Id): Promise<Atom | null> {
   return kernel.child(firings, trigger);
 }
 

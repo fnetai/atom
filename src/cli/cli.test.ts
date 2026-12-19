@@ -633,9 +633,9 @@ describe("DI8: Unix socket transport, stale/active socket handling, login (and 2
       expect(statSync(join(dir, "token")).mode & 0o777).toBe(0o600);
 
       // 7. Create a searchable atom in the kernel to test `ls`, `get`, and `search` over Unix socket.
-      const ownerDir = atom.kernel.byUrn("userdirs")!;
-      const userDir = atom.kernel.children(ownerDir.id, { limit: 10 }).atoms.find(a => a.urn !== "userdir/root")!;
-      const doc = atom.kernel.create({
+      const ownerDir = (await atom.kernel.byUrn("userdirs"))!;
+      const userDir = (await atom.kernel.children(ownerDir.id, { limit: 10 })).atoms.find(a => a.urn !== "userdir/root")!;
+      const doc = await atom.kernel.create({
         parent_id: userDir.id,
         doc: { name: "Solar Inverter Manual", type: "atom.document" },
       });

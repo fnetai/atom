@@ -33,19 +33,20 @@ const ids: Record<string, Id> = {};
  * reader where it set `as=reader`, else the root in a session; a real token (an app's) is
  * asked as Atom asks it.
  */
-const tested = (req: Request): Asker => {
+const tested = async (req: Request): Promise<Asker> => {
   if (req.headers.get("authorization") !== null) return askerOf(atom!.gate, req);
   const as = req.headers.get("x-test-as");
   if (as !== null) return { user: as, how: "token" };
   const cookie = req.headers.get("cookie") ?? "";
-  if (cookie.includes("as=guest")) return { user: atom!.kernel.byUrn("user/guest")!.id, how: "guest" };
+  if (cookie.includes("as=guest")) return { user: (await atom!.kernel.byUrn("user/guest"))!.id, how: "guest" };
   if (cookie.includes("as=reader")) return { user: ids.reader!, how: "session", session: "r-session" };
-  return { user: atom!.kernel.byUrn("user/root")!.id, how: "session", session: "a-session" };
+  return { user: (await atom!.kernel.byUrn("user/root"))!.id, how: "session", session: "a-session" };
 };
 
-async function ask(method: string, path: string, body?: unknown, as = atom!.kernel.byUrn("user/root")!.id): Promise<{ status: number; body: any }> {
+async function ask(method: string, path: string, body?: unknown, as?: Id): Promise<{ status: number; body: any }> {
+  const who = as ?? (await atom!.kernel.byUrn("user/root"))!.id;
   const raw = body instanceof Uint8Array;
-  const headers: Record<string, string> = { host: `localhost:${atom!.port}`, "x-test-as": as };
+  const headers: Record<string, string> = { host: `localhost:${atom!.port}`, "x-test-as": who };
   if (body !== undefined && !raw) headers["content-type"] = "application/json";
   const answer = await fetch(`http://127.0.0.1:${atom!.port}${path}`, { method, headers, body: body === undefined ? undefined : raw ? (body as never) : JSON.stringify(body) });
   const text = await answer.text();
@@ -55,41 +56,44 @@ async function ask(method: string, path: string, body?: unknown, as = atom!.kern
 const at = () => page!.evaluate<string>("location.pathname");
 const crumbs = () => page!.evaluate<string>(`document.querySelector(".crumbs")?.textContent ?? ""`);
 const atomsOf = (...names: string[]) => ["Atoms", ...names].join(" › ");
-const named = (id: Id) => atom!.kernel.get(id)!.name;
+const named = async (id: Id) => (await atom!.kernel.get(id))!.name;
 /** The way to an atom as the shell shows it: from root's own directory, called My Atoms (UX9). */
-const shownWay = (id: Id): string[] => {
-  const path = atom!.kernel.get(id)!.path;
-  const own = atom!.kernel.byUrn("userdir/root")!.id;
-  return path.slice(path.indexOf(own)).map(each => (each === own ? "My Atoms" : named(each)));
+const shownWay = async (id: Id): Promise<string[]> => {
+  const path = (await atom!.kernel.get(id))!.path;
+  const own = (await atom!.kernel.byUrn("userdir/root"))!.id;
+  return Promise.all(path.slice(path.indexOf(own)).map(async each => (each === own ? "My Atoms" : await named(each))));
 };
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested, askedOnHost: tested });
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
+    askedBy: tested as unknown as (req: Request) => Asker,
+    askedOnHost: tested as unknown as (req: Request) => Asker,
+  });
   origin = `http://localhost:${atom.port}`;
   const kernel = atom.kernel;
   // An administrator who signs in with a password (SC3).
   const code = lines.findLast(line => line.startsWith("the setup code: "))!.slice("the setup code: ".length);
   expect((await fetch(`${origin}/api/v1/setup`, { method: "POST", headers: { "content-type": "application/json", origin }, body: JSON.stringify({ code, ...ADMIN }) })).status).toBe(201);
-  ids.reader = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: "reader@atom.test", type: "atom.user" } }).id;
+  ids.reader = (await kernel.create({ parent_id: (await kernel.byUrn("users"))!.id, doc: { name: "reader@atom.test", type: "atom.user" } })).id;
   // A way down: root's directory › projects › 2026 › notes.
-  const mine = kernel.child(kernel.byUrn("userdirs")!.id, kernel.byUrn("user/root")!.id)!.id;
-  ids.projects = kernel.create({ parent_id: mine, doc: { name: "projects", type: "atom.folder" } }).id;
-  ids.year = kernel.create({ parent_id: ids.projects, doc: { name: "2026", type: "atom.folder" } }).id;
-  ids.notes = kernel.create({ parent_id: ids.year, doc: { name: "notes", type: "atom.folder" } }).id;
+  const mine = (await kernel.child((await kernel.byUrn("userdirs"))!.id, (await kernel.byUrn("user/root"))!.id))!.id;
+  ids.projects = (await kernel.create({ parent_id: mine, doc: { name: "projects", type: "atom.folder" } })).id;
+  ids.year = (await kernel.create({ parent_id: ids.projects, doc: { name: "2026", type: "atom.folder" } })).id;
+  ids.notes = (await kernel.create({ parent_id: ids.year, doc: { name: "notes", type: "atom.folder" } })).id;
   // A document, which an app opens and which shows its inspector, having nothing below it (UX11).
-  ids.memo = kernel.create({ parent_id: ids.year, doc: { name: "memo", type: "atom" } }).id;
+  ids.memo = (await kernel.create({ parent_id: ids.year, doc: { name: "memo", type: "atom" } })).id;
   // One the reader may get, under ones they may not (SC2).
   // A way of long names, longer than a top bar (UX1).
   let long = ids.year;
-  for (const n of [1, 2, 3]) long = kernel.create({ parent_id: long, doc: { name: `A folder whose name goes on for a long while, number ${n}`, type: "atom.folder" } }).id;
+  for (const n of [1, 2, 3]) long = (await kernel.create({ parent_id: long, doc: { name: `A folder whose name goes on for a long while, number ${n}`, type: "atom.folder" } })).id;
   ids.long = long;
   // A folder of forty, to scroll (UX5).
-  ids.many = kernel.create({ parent_id: ids.year, doc: { name: "many", type: "atom.folder" } }).id;
-  for (let i = 1; i <= 40; i++) kernel.create({ parent_id: ids.many, doc: { name: `item ${String(i).padStart(2, "0")}`, type: "atom" } });
-  ids.shared = kernel.create({ parent_id: ids.year, doc: { name: "shared", type: "atom.folder" } }).id;
-  const list = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: ids.shared, type: "atom.rbac" } });
-  kernel.create({ parent_id: list.id, doc: { name: ids.reader, type: "atom.rbac.user", role_id: kernel.byUrn("role/owner")!.id } });
+  ids.many = (await kernel.create({ parent_id: ids.year, doc: { name: "many", type: "atom.folder" } })).id;
+  for (let i = 1; i <= 40; i++) await kernel.create({ parent_id: ids.many, doc: { name: `item ${String(i).padStart(2, "0")}`, type: "atom" } });
+  ids.shared = (await kernel.create({ parent_id: ids.year, doc: { name: "shared", type: "atom.folder" } })).id;
+  const list = await kernel.create({ parent_id: (await kernel.byUrn("rbac"))!.id, doc: { name: ids.shared, type: "atom.rbac" } });
+  await kernel.create({ parent_id: list.id, doc: { name: ids.reader, type: "atom.rbac.user", role_id: (await kernel.byUrn("role/owner"))!.id } });
   // An app that opens folders, let by the root.
   const sent = archive([{ path: `package/${ENTRY}`, content: MODULE }]);
   expect((await ask("PUT", `/api/v1/registry/@sc1/viewer/files/${sent.digest}`, sent.bytes)).status).toBeLessThan(202);
@@ -138,15 +142,16 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       form.querySelector('input[name="password"]').value = ${JSON.stringify(ADMIN.password)};
       form.requestSubmit();
     })()`);
-    expect(await page!.until(`document.querySelector(".crumbs")?.textContent === ${JSON.stringify(atomsOf(...shownWay(ids.notes!)))}`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".crumbs")?.textContent === ${JSON.stringify(atomsOf(...(await shownWay(ids.notes!))))}`)).toBe(true);
     expect(await at()).toBe(`/atoms/${ids.notes}`);
   }, 30_000);
 
   test("SC1 going writes its address into the history; back and forward show the view theirs says; a path of no view is Home at /", async () => {
     // My Atoms, at the first level, then projects in it.
-    const first = atom!.kernel.byUrn("userdir/root")!.id;
+    const first = (await atom!.kernel.byUrn("userdir/root"))!.id;
     const second = ids.projects!;
-    const label = (id: Id) => (id === first ? "My Atoms" : named(id));
+    const secondName = await named(second);
+    const label = (id: Id) => (id === first ? "My Atoms" : secondName);
     await as("root");
     await page!.go(`${origin}/atoms`);
     expect(await page!.until(`document.querySelector(".atoms-columns")`)).toBe(true);
@@ -184,7 +189,7 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
   test("SC2 a view opened from a link asks anew; an atom not there and one not to be seen are said in the same words", async () => {
     await as("root");
     await page!.go(`${origin}/atoms/${ids.notes}`);
-    expect(await page!.until(`document.querySelector(".crumbs")?.textContent === ${JSON.stringify(atomsOf(...shownWay(ids.notes!)))}`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".crumbs")?.textContent === ${JSON.stringify(atomsOf(...(await shownWay(ids.notes!))))}`)).toBe(true);
     expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "notes"`)).toBe(true);
     const gone = async () => {
       expect(await page!.until(`document.querySelector(".banner")`)).toBe(true);
@@ -213,7 +218,7 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
     await page!.go(`${origin}/atoms/${ids.notes}`);
     expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "notes"`)).toBe(true);
     // The column of the atom chosen is in view, however deep its way: the first level, and a column for each folder on it, notes too, empty (UX11).
-    expect(await page!.until(`(() => { const box = document.querySelector(".columns").getBoundingClientRect(); const all = document.querySelectorAll(".column"); const last = all[all.length - 1].getBoundingClientRect(); return all.length === ${shownWay(ids.notes!).length + 1} && last.right <= box.right + 1 && last.left >= box.left - 1; })()`)).toBe(true);
+    expect(await page!.until(`(() => { const box = document.querySelector(".columns").getBoundingClientRect(); const all = document.querySelectorAll(".column"); const last = all[all.length - 1].getBoundingClientRect(); return all.length === ${(await shownWay(ids.notes!)).length + 1} && last.right <= box.right + 1 && last.left >= box.left - 1; })()`)).toBe(true);
     expect(await page!.evaluate<string>("document.title")).toBe("notes – avioos");
     // A way longer than the bar keeps its end in view: the last crumb is there, the first cut.
     await page!.go(`${origin}/atoms/${ids.long}`);

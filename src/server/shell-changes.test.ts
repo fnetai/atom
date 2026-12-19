@@ -24,11 +24,11 @@ const tested = (req: Request): Asker => {
   if (as !== null) return { user: as, how: "token" };
   const who = /(?:^|; )as=([a-z]+)/.exec(req.headers.get("cookie") ?? "")?.[1];
   if (who !== undefined && ids[who] !== undefined) return { user: ids[who]!, how: "session", session: `${who}-session` };
-  return { user: atom!.kernel.byUrn("user/root")!.id, how: "session", session: "a-session" };
+  return { user: ids.root!, how: "session", session: "a-session" };
 };
 
 async function ask(method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> {
-  const headers: Record<string, string> = { host: `localhost:${atom!.port}`, "x-test-as": atom!.kernel.byUrn("user/root")!.id };
+  const headers: Record<string, string> = { host: `localhost:${atom!.port}`, "x-test-as": (await atom!.kernel.byUrn("user/root"))!.id };
   if (body !== undefined) headers["content-type"] = "application/json";
   const answer = await fetch(`http://127.0.0.1:${atom!.port}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await answer.text();
@@ -36,20 +36,20 @@ async function ask(method: string, path: string, body?: unknown): Promise<{ stat
 }
 
 /** A user made by a request, with a directory of their own (A48), whose owner they are. */
-const user = async (name: string): Promise<Id> => (await ask("POST", "/api/v1/atoms", { parent_id: atom!.kernel.byUrn("users")!.id, doc: { name, type: "atom.user" } })).body.id;
-const directoryOf = (who: Id): Id => atom!.kernel.child(atom!.kernel.byUrn("userdirs")!.id, who)!.id;
-const make = (parent: Id | null, name: string, type = "atom.folder", more: Record<string, unknown> = {}): Id => atom!.kernel.create({ parent_id: parent, doc: { name, type, ...more } }).id;
-function role(name: string, permissions: string[]): Id {
+const user = async (name: string): Promise<Id> => (await ask("POST", "/api/v1/atoms", { parent_id: (await atom!.kernel.byUrn("users"))!.id, doc: { name, type: "atom.user" } })).body.id;
+const directoryOf = async (who: Id): Promise<Id> => (await atom!.kernel.child((await atom!.kernel.byUrn("userdirs"))!.id, who))!.id;
+const make = async (parent: Id | null, name: string, type = "atom.folder", more: Record<string, unknown> = {}): Promise<Id> => (await atom!.kernel.create({ parent_id: parent, doc: { name, type, ...more } })).id;
+async function role(name: string, permissions: string[]): Promise<Id> {
   const kernel = atom!.kernel;
-  const made = kernel.create({ parent_id: kernel.byUrn("roles")!.id, doc: { name, type: "atom.role" } });
-  for (const permission of permissions) kernel.create({ parent_id: made.id, doc: { name: kernel.byUrn(`permission/${permission}`)!.id, type: "atom.role.permission" } });
+  const made = await kernel.create({ parent_id: (await kernel.byUrn("roles"))!.id, doc: { name, type: "atom.role" } });
+  for (const permission of permissions) await kernel.create({ parent_id: made.id, doc: { name: (await kernel.byUrn(`permission/${permission}`))!.id, type: "atom.role.permission" } });
   return made.id;
 }
-function grant(atomId: Id, who: Id, roleId: Id): void {
+async function grant(atomId: Id, who: Id, roleId: Id): Promise<void> {
   const kernel = atom!.kernel;
-  const lists = kernel.byUrn("rbac")!;
-  const list = kernel.child(lists.id, atomId) ?? kernel.create({ parent_id: lists.id, doc: { name: atomId, type: "atom.rbac" } });
-  kernel.create({ parent_id: list.id, doc: { name: who, type: "atom.rbac.user", role_id: roleId } });
+  const lists = (await kernel.byUrn("rbac"))!;
+  const list = (await kernel.child(lists.id, atomId)) ?? (await kernel.create({ parent_id: lists.id, doc: { name: atomId, type: "atom.rbac" } }));
+  await kernel.create({ parent_id: list.id, doc: { name: who, type: "atom.rbac.user", role_id: roleId } });
 }
 
 beforeAll(async () => {
@@ -57,52 +57,52 @@ beforeAll(async () => {
   atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested });
   origin = `http://localhost:${atom.port}`;
   const kernel = atom.kernel;
-  ids.root = kernel.byUrn("user/root")!.id;
+  ids.root = (await kernel.byUrn("user/root"))!.id;
   // Ada's own atoms: a folder with a document, an empty folder, a folder with a folder in it.
   ids.ada = await user("ada@atom.test");
-  const mine = (ids.mine = directoryOf(ids.ada));
-  ids.work = make(mine, "Work");
-  ids.report = make(ids.work, "Report", "atom", { pages: 3 });
-  ids.notes = make(ids.work, "Notes", "atom");
-  ids.taken = make(ids.work, "New folder");
-  ids.empty = make(mine, "Empty");
-  ids.photos = make(mine, "Photos");
-  ids.trip = make(ids.photos, "Trip");
-  make(ids.trip, "Day one", "atom");
-  ids.letters = make(mine, "Letters", "atom");
-  make(ids.letters, "Page", "atom");
-  ids.odd = make(mine, "odd");
-  ids.loose = make(mine, "Loose", "atom");
-  ids.many = make(mine, "Many folders");
-  for (let i = 1; i <= 30; i++) make(ids.many, `Folder ${String(i).padStart(2, "0")}`);
-  ids.long = make(mine, "A folder whose name is far longer than any phone's top bar can hold whole");
+  const mine = (ids.mine = await directoryOf(ids.ada));
+  ids.work = await make(mine, "Work");
+  ids.report = await make(ids.work, "Report", "atom", { pages: 3 });
+  ids.notes = await make(ids.work, "Notes", "atom");
+  ids.taken = await make(ids.work, "New folder");
+  ids.empty = await make(mine, "Empty");
+  ids.photos = await make(mine, "Photos");
+  ids.trip = await make(ids.photos, "Trip");
+  await make(ids.trip, "Day one", "atom");
+  ids.letters = await make(mine, "Letters", "atom");
+  await make(ids.letters, "Page", "atom");
+  ids.odd = await make(mine, "odd");
+  ids.loose = await make(mine, "Loose", "atom");
+  ids.many = await make(mine, "Many folders");
+  for (let i = 1; i <= 30; i++) await make(ids.many, `Folder ${String(i).padStart(2, "0")}`);
+  ids.long = await make(mine, "A folder whose name is far longer than any phone's top bar can hold whole");
   // One ada may list and not get (W7).
-  ids.closed = make(mine, "closed", "atom");
-  const lister = role("lister", ["atom.list"]);
-  const list = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: ids.closed, type: "atom.rbac" } });
-  kernel.create({ parent_id: list.id, doc: { name: ids.root, type: "atom.rbac.user", role_id: kernel.byUrn("role/owner")!.id } });
-  kernel.create({ parent_id: list.id, doc: { name: ids.ada, type: "atom.rbac.user", role_id: lister } });
+  ids.closed = await make(mine, "closed", "atom");
+  const lister = await role("lister", ["atom.list"]);
+  const list = await kernel.create({ parent_id: (await kernel.byUrn("rbac"))!.id, doc: { name: ids.closed, type: "atom.rbac" } });
+  await kernel.create({ parent_id: list.id, doc: { name: ids.root, type: "atom.rbac.user", role_id: (await kernel.byUrn("role/owner"))!.id } });
+  await kernel.create({ parent_id: list.id, doc: { name: ids.ada, type: "atom.rbac.user", role_id: lister } });
   // A root that is not the seed's, shared: bob may read, cem may edit, dee may edit and share.
   ids.bob = await user("bob@atom.test");
   ids.cem = await user("cem@atom.test");
   ids.dee = await user("dee@atom.test");
-  const viewing = role("viewing", ["atom.get", "atom.list"]);
-  const editing = role("editing", ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete"]);
-  const sharing = role("sharing", ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete", "atom.share"]);
-  ids.team = make(null, "Team");
-  ids.plans = make(ids.team, "Plans");
-  ids.q3 = make(ids.plans, "Q3", "atom");
+  const viewing = await role("viewing", ["atom.get", "atom.list"]);
+  const editing = await role("editing", ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete"]);
+  const sharing = await role("sharing", ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete", "atom.share"]);
+  ids.team = await make(null, "Team");
+  ids.plans = await make(ids.team, "Plans");
+  ids.q3 = await make(ids.plans, "Q3", "atom");
   // Below Plans, a folder of its own list that dee may not delete (P22).
-  ids.locked = make(ids.plans, "Locked");
-  grant(ids.locked, ids.root, kernel.byUrn("role/owner")!.id);
-  grant(ids.locked, ids.dee, viewing);
-  ids.stray = make(ids.team, "stray-dir", "atom.user.directory");
-  grant(ids.team, ids.root, kernel.byUrn("role/owner")!.id);
-  grant(ids.team, ids.bob, viewing);
-  grant(ids.team, ids.cem, editing);
-  grant(ids.team, ids.dee, sharing);
+  ids.locked = await make(ids.plans, "Locked");
+  await grant(ids.locked, ids.root, (await kernel.byUrn("role/owner"))!.id);
+  await grant(ids.locked, ids.dee, viewing);
+  ids.stray = await make(ids.team, "stray-dir", "atom.user.directory");
+  await grant(ids.team, ids.root, (await kernel.byUrn("role/owner"))!.id);
+  await grant(ids.team, ids.bob, viewing);
+  await grant(ids.team, ids.cem, editing);
+  await grant(ids.team, ids.dee, sharing);
   // Below a root of the seed: a folder an administrator could change over the API.
-  ids.underTriggers = make(kernel.byUrn("triggers")!.id, "kept-here");
+  ids.underTriggers = await make((await kernel.byUrn("triggers"))!.id, "kept-here");
   page = await openChrome(chrome);
 }, 60_000);
 
@@ -139,7 +139,7 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
     await wide();
     try {
       // As an administrator, for whom can holds there: none on System, below triggers, on a directory, on one listed and not got.
-      for (const id of [atom!.kernel.byUrn("system")!.id, ids.underTriggers!, ids.mine!, ids.stray!]) {
+      for (const id of [(await atom!.kernel.byUrn("system"))!.id, ids.underTriggers!, ids.mine!, ids.stray!]) {
         await visit("root", `/atoms/${id}`);
         expect(await page!.until(`document.querySelector(".inspector-name")`)).toBe(true);
         await Bun.sleep(300);
@@ -268,13 +268,13 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
     // Unchanged, it may not be pressed.
     expect(await page!.evaluate<boolean>(`[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent === "Rename").disabled`)).toBe(true);
     // Another changes another field meanwhile: kept, the rename sent again unseen.
-    const before = atom!.kernel.get(ids.report!)!;
-    atom!.kernel.update(ids.report!, { doc: { ...before.doc, pages: 4 } });
+    const before = (await atom!.kernel.get(ids.report!))!;
+    await atom!.kernel.update(ids.report!, { doc: { ...before.doc, pages: 4 } });
     await type("Annual report");
     await enter();
     expect(await gone()).toBe(true);
     expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "Annual report"`)).toBe(true);
-    expect(atom!.kernel.get(ids.report!)!.doc).toMatchObject({ name: "Annual report", pages: 4 });
+    expect((await atom!.kernel.get(ids.report!))!.doc).toMatchObject({ name: "Annual report", pages: 4 });
     // Shown wherever it is: its row, the crumbs, the page's title; the focus back on Rename.
     expect(await page!.until(`[...document.querySelectorAll(".column .row-title")].some(t => t.textContent === "Annual report")`)).toBe(true);
     expect(await page!.evaluate<boolean>(`[...document.querySelectorAll(".crumb")].some(c => c.textContent === "Annual report") && document.title.startsWith("Annual report")`)).toBe(true);
@@ -282,8 +282,8 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
     // Another renames it while the sheet is open: said, what was typed kept, the next press renames it.
     expect(await page!.press("Rename")).toBe(true);
     expect(await page!.until(`document.querySelector("dialog[open] input")`)).toBe(true);
-    const now = atom!.kernel.get(ids.report!)!;
-    atom!.kernel.update(ids.report!, { doc: { ...now.doc, name: "Their report" } });
+    const now = (await atom!.kernel.get(ids.report!))!;
+    await atom!.kernel.update(ids.report!, { doc: { ...now.doc, name: "Their report" } });
     await type("My report");
     await enter();
     expect(await page!.until(`document.querySelector("dialog[open] .field-error")?.textContent.includes("Someone renamed this")`)).toBe(true);
@@ -291,10 +291,10 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
     expect((await sheet())!.field).toBe("My report");
     await enter();
     expect(await gone()).toBe(true);
-    expect(atom!.kernel.get(ids.report!)!.doc.name).toBe("My report");
+    expect((await atom!.kernel.get(ids.report!))!.doc.name).toBe("My report");
     // MK13: a name of someone's text, shown as signs, isolated, never the sheet's own words.
-    const odd = atom!.kernel.get(ids.odd!)!;
-    atom!.kernel.update(ids.odd!, { doc: { ...odd.doc, name: "Notes”?\n\nOnly yours.‮" } });
+    const odd = (await atom!.kernel.get(ids.odd!))!;
+    await atom!.kernel.update(ids.odd!, { doc: { ...odd.doc, name: "Notes”?\n\nOnly yours.‮" } });
     await page!.go(`${origin}/atoms/${ids.odd}`);
     expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Delete")`)).toBe(true);
     expect(await page!.press("Delete")).toBe(true);
@@ -332,7 +332,7 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       expect(await page!.until(`location.pathname === "/atoms/${ids.work}" && ![...document.querySelectorAll(".atoms-stack .row-title")].some(t => t.textContent === "Notes")`)).toBe(true);
       expect(await page!.until(`document.querySelector(".moved-banner .banner-text")`)).toBe(true);
       expect(isolates(await page!.evaluate<string>(`document.querySelector(".moved-banner .banner-text").textContent`))).toBe("Moved to “Photos”.");
-      expect(atom!.kernel.get(ids.notes!)!.parent_id).toBe(ids.photos!);
+      expect((await atom!.kernel.get(ids.notes!))!.parent_id).toBe(ids.photos!);
       expect(await page!.press("Show")).toBe(true);
       expect(await page!.until(`location.pathname === "/atoms/${ids.notes}"`)).toBe(true);
       // Under itself: not pressable, said why.
@@ -363,7 +363,7 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       await visit("ada", `/atoms/${ids.trip}`);
       // A document alone gets the document's words; its sheet opens on Cancel.
       expect(await page!.until(`[...document.querySelectorAll(".atoms-stack .row-title")].some(t => t.textContent === "Day one")`)).toBe(true);
-      const day = atom!.kernel.children(ids.trip!, { limit: 10 }).atoms[0]!.id;
+      const day = (await atom!.kernel.children(ids.trip!, { limit: 10 })).atoms[0]!.id;
       await page!.go(`${origin}/atoms/${day}`);
       expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Delete")`)).toBe(true);
       expect(await page!.press("Delete")).toBe(true);
@@ -373,20 +373,20 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
       await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
       expect(await gone()).toBe(true);
-      expect(atom!.kernel.get(day)).not.toBeNull();
+      expect(await atom!.kernel.get(day)).not.toBeNull();
       // Esc closes it too, nothing deleted.
       expect(await page!.press("Delete")).toBe(true);
       expect(await page!.until(`document.querySelector("dialog[open]")`)).toBe(true);
       await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
       expect(await gone()).toBe(true);
-      expect(atom!.kernel.get(day)).not.toBeNull();
+      expect(await atom!.kernel.get(day)).not.toBeNull();
       // Deleted: the list it was in, without it, said; Back does not lead to it.
       expect(await page!.press("Delete")).toBe(true);
       expect(await page!.until(`[...document.querySelectorAll("dialog[open] button")].some(b => b.textContent === "Delete" && !b.disabled)`)).toBe(true);
       expect(await pressIn("Delete")).toBe(true);
       expect(await gone()).toBe(true);
       expect(await page!.until(`location.pathname === "/atoms/${ids.trip}"`)).toBe(true);
-      expect(atom!.kernel.get(day)).toBeNull();
+      expect(await atom!.kernel.get(day)).toBeNull();
       expect(await page!.until(`[...document.querySelectorAll(".banner-text, [role=status]")].some(s => s.textContent.includes("was deleted."))`)).toBe(true);
       await page!.evaluate("history.back()");
       await Bun.sleep(400);
@@ -408,7 +408,7 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       expect(await pressIn("Delete")).toBe(true);
       expect(await page!.until(`document.querySelector("dialog[open] .sheet-line.failure")`)).toBe(true);
       expect(isolates(await page!.evaluate<string>(`document.querySelector("dialog[open] .sheet-line.failure").textContent`))).toBe("You can't delete “Plans” or something in it. Nothing was deleted.");
-      expect(atom!.kernel.get(ids.plans!)).not.toBeNull();
+      expect(await atom!.kernel.get(ids.plans!)).not.toBeNull();
       // A second press could not change it: the action goes, the way out says OK.
       expect(await page!.evaluate<string[]>(`[...document.querySelectorAll("dialog[open] button")].map(b => b.textContent)`)).toEqual(["OK"]);
     } finally {
@@ -435,12 +435,12 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
 
   test("MK10 an atom gone while its sheet is open: one sentence, OK, the list it was in", async () => {
     await wide();
-    const doomed = make(ids.work!, "Doomed", "atom");
+    const doomed = await make(ids.work!, "Doomed", "atom");
     await visit("ada", `/atoms/${doomed}`);
     expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Rename")`)).toBe(true);
     expect(await page!.press("Rename")).toBe(true);
     expect(await page!.until(`document.querySelector("dialog[open] input")`)).toBe(true);
-    atom!.kernel.remove(doomed);
+    await atom!.kernel.remove(doomed);
     await type("Saved");
     await enter();
     expect(await page!.until(`document.querySelector("dialog[open] .sheet-title")?.textContent === "What you were viewing is no longer available."`)).toBe(true);

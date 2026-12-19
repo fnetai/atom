@@ -4,7 +4,7 @@
 // one store snapshot / transaction, with zero existence oracles (W3, W14).
 
 import { AtomError, PAGE_BYTES, type Atom, type Id, type Json, type JsonObject } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { Kernel, KernelReader } from "../../kernel/kernel";
 import { writingAs, type Asker } from "../asker";
 import { out, readable, type AskerOf } from "../atoms";
 import { bodyOf, type Guard } from "../changes";
@@ -95,15 +95,21 @@ function requireSession(asker: Asker): void {
  * open it in Atoms — outside W14 secret folders, and holding `atom.get` on the atom and every
  * ancestor above it up to `My Atoms` when inside their own directory.
  */
-function navigableAbout(kernel: Kernel, asker: Asker, aboutId: Id, ownDir: Id | null, secrets: ReturnType<typeof out>): { id: Id; name: string; type: string } | null {
-  const atom = kernel.get(aboutId);
-  if (atom === null || secrets.ofReach(atom)) return null;
+async function navigableAbout(
+  kernel: KernelReader,
+  asker: Asker,
+  aboutId: Id,
+  ownDir: Id | null,
+  secrets: Awaited<ReturnType<typeof out>>,
+): Promise<{ id: Id; name: string; type: string } | null> {
+  const atom = await kernel.get(aboutId);
+  if (atom === null || (await secrets.ofReach(atom))) return null;
   const start = ownDir !== null ? atom.path.indexOf(ownDir) : -1;
   const check = start === -1 ? atom.path : atom.path.slice(start);
   for (const id of check) {
-    const place = kernel.place(id);
+    const place = await kernel.place(id);
     if (place === null) return null;
-    if (!kernel.can(asker.user, "atom.get", id)) return null;
+    if (!(await kernel.can(asker.user, "atom.get", id))) return null;
   }
   return { id: atom.id, name: atom.name, type: atom.type };
 }
@@ -111,7 +117,13 @@ function navigableAbout(kernel: Kernel, asker: Asker, aboutId: Id, ownDir: Id | 
 const iso = (ms: number): string => new Date(ms).toISOString();
 
 /** AS6: formats one waiting run's ask for `GET /api/v1/me/asks` and `GET /api/v1/me/asks/<id>`. */
-function formatAskItem(kernel: Kernel, asker: Asker, run: Run, ownDir: Id | null, secrets: ReturnType<typeof out>): JsonObject {
+async function formatAskItem(
+  kernel: KernelReader,
+  asker: Asker,
+  run: Run,
+  ownDir: Id | null,
+  secrets: Awaited<ReturnType<typeof out>>,
+): Promise<JsonObject> {
   const ask = run.ask!;
   const answers =
     ask.answers !== undefined
@@ -125,19 +137,19 @@ function formatAskItem(kernel: Kernel, asker: Asker, run: Run, ownDir: Id | null
           form: ask.form !== undefined,
         }));
 
-  const about = ask.about !== undefined ? navigableAbout(kernel, asker, ask.about, ownDir, secrets) : null;
+  const about = ask.about !== undefined ? await navigableAbout(kernel, asker, ask.about, ownDir, secrets) : null;
 
   // AS6: W3-safe attribution (`flow` always; `entry`/`version` only if user holds `atom.get` on entry; `source` only if `atom.get` on source).
   const from: JsonObject = { flow: run.flow };
-  const entryAtom = readable(kernel, asker, kernel.get(run.entry));
+  const entryAtom = await readable(kernel, asker, await kernel.get(run.entry));
   if (entryAtom !== null) {
-    const scopeAtom = entryAtom.parent_id !== null ? kernel.get(entryAtom.parent_id) : null;
+    const scopeAtom = entryAtom.parent_id !== null ? await kernel.get(entryAtom.parent_id) : null;
     if (scopeAtom !== null) {
       from.entry = `${scopeAtom.name}/${entryAtom.name}`;
       from.version = run.version;
     }
   }
-  const sourceAtom = readable(kernel, asker, kernel.get(run.source));
+  const sourceAtom = await readable(kernel, asker, await kernel.get(run.source));
   if (sourceAtom !== null) {
     from.source = sourceAtom.name;
   }
@@ -162,8 +174,8 @@ function formatAskItem(kernel: Kernel, asker: Asker, run: Run, ownDir: Id | null
  * against the shared per-page budget. Returns `true` if standing (`stops === null`), `false` if
  * stopped, or `null` if the per-page budget was exhausted.
  */
-function standsBudgeted(
-  kernel: Kernel,
+async function standsBudgeted(
+  kernel: KernelReader,
   one: Known,
   state: {
     sources: Map<Id, boolean>;
@@ -173,10 +185,10 @@ function standsBudgeted(
     canCache: Map<string, boolean>;
   },
   allowFirst = false,
-): boolean | null {
+): Promise<boolean | null> {
   let hasSource = state.sources.get(one.source);
   if (hasSource === undefined) {
-    hasSource = kernel.place(one.source) !== null;
+    hasSource = (await kernel.place(one.source)) !== null;
     state.sources.set(one.source, hasSource);
   }
   if (!hasSource) return false;
@@ -187,12 +199,12 @@ function standsBudgeted(
   if (state.stopsLeft <= 0) return null;
   state.stopsLeft--;
 
-  const writer = kernel.get(one.by);
-  if (writer === null || writer.type !== "atom.user" || writer.doc.off === true || !isAdministrator(kernel, writer.id)) {
+  const writer = await kernel.get(one.by);
+  if (writer === null || writer.type !== "atom.user" || writer.doc.off === true || !(await isAdministrator(kernel, writer.id))) {
     state.versions.set(vKey, false);
     return false;
   }
-  const entry = kernel.place(one.entry);
+  const entry = await kernel.place(one.entry);
   if (entry === null) {
     state.versions.set(vKey, false);
     return false;
@@ -202,27 +214,27 @@ function standsBudgeted(
   // pagination never stalls with `{ asks: [], next: null }`.
   let canGet: boolean | null;
   if (allowFirst) {
-    canGet = kernel.can(writer.id, "atom.get", entry.id);
+    canGet = await kernel.can(writer.id, "atom.get", entry.id);
     state.lookups.left = Math.max(0, state.lookups.left - 1);
   } else {
-    canGet = kernel.canBudgeted(writer.id, "atom.get", entry.id, state.lookups, state.canCache);
+    canGet = await kernel.canBudgeted(writer.id, "atom.get", entry.id, state.lookups, state.canCache);
     if (canGet === null) return null;
   }
   if (!canGet) {
     state.versions.set(vKey, false);
     return false;
   }
-  if (marked(kernel, entry.id, "withdrawn", one.version) || marked(kernel, entry.id, "yanked", one.version)) {
+  if ((await marked(kernel, entry.id, "withdrawn", one.version)) || (await marked(kernel, entry.id, "yanked", one.version))) {
     state.versions.set(vKey, false);
     return false;
   }
-  const mark = runsMarkOf(kernel, entry.id, one.version);
+  const mark = await runsMarkOf(kernel, entry.id, one.version);
   if (mark === null || mark.mark.updated_by === null) {
     state.versions.set(vKey, false);
     return false;
   }
-  const marker = kernel.get(mark.mark.updated_by);
-  if (marker === null || marker.type !== "atom.user" || marker.doc.off === true || !isAdministrator(kernel, marker.id)) {
+  const marker = await kernel.get(mark.mark.updated_by);
+  if (marker === null || marker.type !== "atom.user" || marker.doc.off === true || !(await isAdministrator(kernel, marker.id))) {
     state.versions.set(vKey, false);
     return false;
   }
@@ -230,7 +242,7 @@ function standsBudgeted(
     state.versions.set(vKey, false);
     return false;
   }
-  const verAtom = kernel.child(entry.id, one.version);
+  const verAtom = await kernel.child(entry.id, one.version);
   const digest = verAtom === null ? undefined : ((verAtom.doc.files ?? {}) as Record<string, { digest?: unknown }>).build?.digest;
   const ok = digest === one.digest;
   state.versions.set(vKey, ok);
@@ -252,8 +264,8 @@ function firstAfter(sorted: readonly Known[], cursor: AskCursor): number {
 
 /** `GET /api/v1/me/asks` (AS5, AS6). */
 export function listAsks(at: Asking): Handler {
-  return req => {
-    const asker = at.askerOf(req);
+  return async req => {
+    const asker = await at.askerOf(req);
     requireSession(asker);
     const query = new URL(req.url).searchParams;
     const rawLimit = query.get("limit");
@@ -280,23 +292,23 @@ export function listAsks(at: Asking): Handler {
       if (after === null) throw new AtomError("page.invalid", "after: invalid cursor");
     }
 
-    const body = at.kernel.reading(() => {
-      const secrets = out(at.kernel);
-      const ownDir = directoryOf(at.kernel, asker.user)?.id ?? null;
+    const body = await at.kernel.reading(async tx => {
+      const secrets = await out(tx);
+      const ownDir = (await directoryOf(tx, asker.user))?.id ?? null;
 
       // AS5 (1): if `?about=` is given and the user cannot navigate to it in Atoms, return empty immediately (zero oracle, zero redaction bypass).
-      if (aboutFilter !== null && navigableAbout(at.kernel, asker, aboutFilter, ownDir, secrets) === null) {
+      if (aboutFilter !== null && (await navigableAbout(tx, asker, aboutFilter, ownDir, secrets)) === null) {
         return { asks: [] as JsonObject[], next: null as string | null };
       }
 
       // AS5 (2): advance `Runs` memory to this exact SQLite snapshot (multi-Atom read-after-write consistency).
-      at.runs.sync();
+      await at.runs.sync(tx);
       const now = at.now();
       const sorted = at.runs.sortedAsks();
       const start = after === null ? 0 : firstAfter(sorted, after);
 
       // Per-request caches and budgets.
-      const bounds = principalBounds(at.kernel);
+      const bounds = await principalBounds(tx);
       const memberCache = new Map<Id, boolean>();
       const rolesCache = new Map<string, RunRoles | null>();
       const lookups = { left: LOOKUPS_AT_MOST };
@@ -304,7 +316,7 @@ export function listAsks(at: Asking): Handler {
 
       const matchCache: MatchCache = {
         bounds,
-        isMember(groupId) {
+        async isMember(groupId) {
           const hit = memberCache.get(groupId);
           if (hit !== undefined) return hit;
           if (lookups.left <= 0) {
@@ -312,14 +324,14 @@ export function listAsks(at: Asking): Handler {
             return false;
           }
           lookups.left--;
-          const held = at.kernel.isMember(asker.user, groupId);
+          const held = await tx.isMember(asker.user, groupId);
           memberCache.set(groupId, held);
           return held;
         },
-        rolesOf(entry, version) {
+        async rolesOf(entry, version) {
           const k = `${entry}\0${version}`;
           if (rolesCache.has(k)) return rolesCache.get(k)!;
-          const v = readRunRoles(at.kernel, entry, version);
+          const v = await readRunRoles(tx, entry, version);
           rolesCache.set(k, v);
           return v;
         },
@@ -356,7 +368,7 @@ export function listAsks(at: Asking): Handler {
           continue;
         }
         // AS5 (4): check dynamic `ask.of` BEFORE calling `stops()`.
-        const matched = mayAnswerTargets(at.kernel, asker.user, one.entry, one.version, one.ask.of, matchCache);
+        const matched = await mayAnswerTargets(tx, asker.user, one.entry, one.version, one.ask.of, matchCache);
         if (budgetHit) {
           if (lastScanned !== null) nextCursor = { until: lastScanned.until, askedAt: lastScanned.ask!.at, id: lastScanned.id };
           break;
@@ -365,7 +377,7 @@ export function listAsks(at: Asking): Handler {
           lastScanned = one;
           continue;
         }
-        const stands = standsBudgeted(at.kernel, one, stopsState, lastScanned === null);
+        const stands = await standsBudgeted(tx, one, stopsState, lastScanned === null);
         if (stands === null) {
           if (lastScanned !== null) nextCursor = { until: lastScanned.until, askedAt: lastScanned.ask!.at, id: lastScanned.id };
           break;
@@ -382,7 +394,7 @@ export function listAsks(at: Asking): Handler {
         }
 
         // AS5 (6): read full run atom ONLY for matched asks on this page, re-verifying `waits` and `ask`.
-        const atom = at.kernel.get(one.atom);
+        const atom = await tx.get(one.atom);
         if (atom === null) {
           lastScanned = one;
           continue;
@@ -392,7 +404,7 @@ export function listAsks(at: Asking): Handler {
           lastScanned = one;
           continue;
         }
-        const item = formatAskItem(at.kernel, asker, full, ownDir, secrets);
+        const item = await formatAskItem(tx, asker, full, ownDir, secrets);
         const itemBytes = Buffer.byteLength(JSON.stringify(item));
         if (asks.length > 0 && bytes + itemBytes > PAGE_BYTES) {
           nextCursor = { until: lastMatched!.until, askedAt: lastMatched!.ask!.at, id: lastMatched!.id };
@@ -415,25 +427,25 @@ export function listAsks(at: Asking): Handler {
 
 /** `GET /api/v1/me/asks/:id` (AS5, AS6): single-ask lookup for `/waiting/<id>` deep links at any queue depth. */
 export function getAsk(at: Asking): Handler {
-  return (req, params) => {
-    const asker = at.askerOf(req);
+  return async (req, params) => {
+    const asker = await at.askerOf(req);
     requireSession(asker);
     const id = params.id!;
-    const item = at.kernel.reading(() => {
-      const found = runOf(at.kernel, id);
+    const item = await at.kernel.reading(async tx => {
+      const found = await runOf(tx, id);
       if (found === null) throw new AtomError("atom.not_found");
       const run = runIn(found.run);
       const now = at.now();
       if (run.ask === undefined || run.asked_at === undefined || !waits(run, now) || run.ends <= now) {
         throw new AtomError("atom.not_found");
       }
-      if (stops(at.kernel, run) !== null) throw new AtomError("atom.not_found");
-      if (!mayAnswerTargets(at.kernel, asker.user, run.entry, run.version, run.ask.of)) {
+      if ((await stops(tx, run)) !== null) throw new AtomError("atom.not_found");
+      if (!(await mayAnswerTargets(tx, asker.user, run.entry, run.version, run.ask.of))) {
         throw new AtomError("atom.not_found");
       }
-      const secrets = out(at.kernel);
-      const ownDir = directoryOf(at.kernel, asker.user)?.id ?? null;
-      return formatAskItem(at.kernel, asker, run, ownDir, secrets);
+      const secrets = await out(tx);
+      const ownDir = (await directoryOf(tx, asker.user))?.id ?? null;
+      return await formatAskItem(tx, asker, run, ownDir, secrets);
     });
     return answer({ ask: item });
   };
@@ -459,7 +471,7 @@ function saidAnswer(body: JsonObject): { name: string; data?: Json } {
 /** `POST /api/v1/runs/:id/answer` (AS7, AS8, AS9): session + guard, no wait key, single transaction. */
 export function answerAsk(at: Asking): Handler {
   return async (req, params) => {
-    const asker = at.askerOf(req);
+    const asker = await at.askerOf(req);
     requireSession(asker);
     at.guard(req, asker);
     const said = saidAnswer(await bodyOf(req, BODY_BYTES, "request.too_large"));
@@ -467,18 +479,18 @@ export function answerAsk(at: Asking): Handler {
 
     let taken: { atom: Atom; leg: number };
     try {
-      taken = writingAs(at.kernel, asker, () => {
+      taken = await writingAs(at.kernel, asker, async tx => {
         // AS7 (1): lookup directly in SQLite.
-        const found = runOf(at.kernel, id);
+        const found = await runOf(tx, id);
         if (found === null) throw new AtomError("atom.not_found");
         const run = runIn(found.run);
         const now = at.now();
-        const why = stops(at.kernel, run);
+        const why = await stops(tx, run);
         if (why === "gone") throw new AtomError("atom.not_found");
 
         // AS7 (2): check dynamic eligibility against `run.ask?.of ?? run.asked` and `stops === null` (zero oracle).
         const target = run.ask?.of ?? run.asked;
-        if (target === undefined || why !== null || !mayAnswerTargets(at.kernel, asker.user, run.entry, run.version, target)) {
+        if (target === undefined || why !== null || !(await mayAnswerTargets(tx, asker.user, run.entry, run.version, target))) {
           throw new AtomError("atom.not_found");
         }
 
@@ -513,7 +525,7 @@ export function answerAsk(at: Asking): Handler {
           },
         };
         try {
-          return { atom: at.kernel.update(found.run.id, { doc: docOf(next), expecting: found.run.revision }), leg: next.leg };
+          return { atom: await tx.update(found.run.id, { doc: docOf(next), expecting: found.run.revision }), leg: next.leg };
         } catch (error) {
           if (isTooLarge(error)) throw new AtomError("input.invalid", "an answer: data nested deeper than a run can hold");
           throw error;

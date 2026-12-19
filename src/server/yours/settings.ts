@@ -2,7 +2,7 @@
 // and changed with the permission on `settings/sign-in` and proof of the one who asks.
 
 import { AtomError, type JsonObject } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelReader } from "../../kernel/kernel";
 import { writingAs } from "../asker";
 import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
 import { answer, type Handler } from "../serve";
@@ -15,12 +15,12 @@ import { mayOn, withSession } from "./shared";
 
 
 /** A44, A7, A15: the settings as they are in effect: a way is on only when it is said to be, a number not set is its default. */
-function settingsOf(kernel: Kernel) {
-  const doc = kernel.byUrn("settings/sign-in")!.doc;
-  const { idleDays, latestDays } = sessionNumbers(kernel);
+async function settingsOf(kernel: KernelReader) {
+  const doc = (await kernel.byUrn("settings/sign-in"))!.doc;
+  const { idleDays, latestDays } = await sessionNumbers(kernel);
   const tries = triesOf(doc);
   return {
-    ways: waysOn(kernel),
+    ways: await waysOn(kernel),
     session: { idle_days: idleDays, latest_days: latestDays },
     tries: { free: tries.free, first_wait_seconds: tries.firstWaitSeconds, longest_wait_seconds: tries.longestWaitSeconds },
   };
@@ -47,12 +47,12 @@ function whole(name: string, least: number, most: number) {
 }
 
 /** A44, W4: the settings of sign-in, with system.get on them. */
-export const seeSignInSettings = (gate: Gate): Handler => req => {
+export const seeSignInSettings = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
-  const asker = withSession(gate, req, false);
-  return kernel.reading(() => {
-    mayOn(kernel, asker, "system.get", "settings/sign-in");
-    return answer(settingsOf(kernel));
+  const asker = await withSession(gate, req, false);
+  return kernel.reading(async tx => {
+    await mayOn(tx, asker, "system.get", "settings/sign-in");
+    return answer(await settingsOf(tx));
   });
 };
 
@@ -63,9 +63,9 @@ export const seeSignInSettings = (gate: Gate): Handler => req => {
  */
 export const setSignInSettings = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
-  const asker = withSession(gate, req, true);
+  const asker = await withSession(gate, req, true);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
-  kernel.reading(() => mayOn(kernel, asker, "system.edit", "settings/sign-in"));
+  await kernel.reading(tx => mayOn(tx, asker, "system.edit", "settings/sign-in"));
   for (const key of Object.keys(body)) if (!["ways", "session", "tries", "current", "code"].includes(key)) throw new AtomError("input.invalid", `${key} is not a setting`);
   const ways = part(body, "ways", WAYS, (field, value) => {
     if (typeof value !== "boolean") throw new AtomError("input.invalid", `ways.${field}: true or false`);
@@ -78,20 +78,20 @@ export const setSignInSettings = (gate: Gate): Handler => async req => {
   });
   // A38: the one who changes them keeps a way of its own that signs in alone, so that a change shuts nobody out who could set it back;
   // asked before the proof, so that a refused change takes no code, and again as it changes.
-  const checked = () => {
-    const now = settingsOf(kernel);
+  const checked = async (tx: KernelReader) => {
+    const now = await settingsOf(tx);
     const next = { ways: { ...now.ways, ...ways }, session: { ...now.session, ...session }, tries: { ...now.tries, ...tries } };
-    keepsAWay(gate, asker.user, next.ways, {}, true);
+    await keepsAWay(gate, asker.user, next.ways, {}, true, tx);
     if (next.tries.first_wait_seconds > next.tries.longest_wait_seconds) throw new AtomError("input.invalid", "tries: the first wait is not longer than the longest");
     return next;
   };
-  kernel.reading(checked);
+  await kernel.reading(checked);
   await proven(gate, req, asker.user, body);
-  const changed = writingAs(kernel, asker, () => {
-    const atom = kernel.byUrn("settings/sign-in")!;
-    const next = checked();
-    kernel.update(atom.id, { doc: { ...atom.doc, ...next } });
-    return settingsOf(kernel);
+  const changed = await writingAs(kernel, asker, async tx => {
+    const atom = (await tx.byUrn("settings/sign-in"))!;
+    const next = await checked(tx);
+    await tx.update(atom.id, { doc: { ...atom.doc, ...next } });
+    return settingsOf(tx);
   });
   return answer(changed);
 };

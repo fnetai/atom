@@ -13,7 +13,7 @@ export interface Sweeper {
   /** Waits until no sweep work is pending or in flight. */
   drain(): Promise<void>;
   /** Stops scheduling further sweep batches before the kernel closes. */
-  stop(): void;
+  stop(): Promise<void>;
 }
 
 const BUSY_WAIT_MS = 50;
@@ -25,6 +25,7 @@ export function openSweeper(kernel: Kernel, log: Log): Sweeper {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let wakePause: (() => void) | null = null;
   let waiters: (() => void)[] = [];
+  let inFlight: Promise<void> | null = null;
 
   const finishWaiters = () => {
     const list = waiters;
@@ -57,7 +58,7 @@ export function openSweeper(kernel: Kernel, log: Log): Sweeper {
         again = false;
         let more = false;
         try {
-          more = kernel.sweepBatch().more;
+          more = (await kernel.sweepBatch()).more;
         } catch (error) {
           if (error instanceof AtomError && error.code === "store.closed") break;
           if (error instanceof AtomError && error.code === "store.busy") {
@@ -82,7 +83,12 @@ export function openSweeper(kernel: Kernel, log: Log): Sweeper {
   const kick = () => {
     if (stopped) return;
     again = true;
-    if (!running) void run();
+    if (!running) {
+      const p = run().finally(() => {
+        if (inFlight === p) inFlight = null;
+      });
+      inFlight = p;
+    }
   };
 
   const unsubscribe = kernel.onTypeChange(kick);
@@ -93,11 +99,11 @@ export function openSweeper(kernel: Kernel, log: Log): Sweeper {
     kick,
     async drain() {
       if (stopped) return;
-      if (!running && kernel.sweepPending().length > 0) kick();
-      if (!running) return;
+      if (!running && (await kernel.sweepPending()).length > 0) kick();
+      if (stopped || !running) return;
       await new Promise<void>(resolve => waiters.push(resolve));
     },
-    stop() {
+    async stop() {
       stopped = true;
       again = false;
       unsubscribe();
@@ -109,6 +115,7 @@ export function openSweeper(kernel: Kernel, log: Log): Sweeper {
       wakePause = null;
       wake?.();
       finishWaiters();
+      if (inFlight !== null) await inFlight.catch(() => {});
     },
   };
 }

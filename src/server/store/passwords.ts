@@ -1,7 +1,7 @@
 // Passwords (A11 to A13): hashed with argon2id from their HMAC with the key of the installation.
 
-import { AtomError, type Id, type JsonObject } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import { type Atom, AtomError, type Id, type JsonObject } from "../../../contract/model";
+import type { KernelReader, KernelWriter } from "../../kernel/kernel";
 import { keyed, newToken } from "../secrets";
 import { folderOf, PASSWORD } from "./folders";
 
@@ -32,35 +32,35 @@ export function hashOf(key: Uint8Array, password: string): Promise<string> {
 }
 
 /** A11: keeps a user's password, made or made again. Returns the timestamp written. */
-export function keepPassword(kernel: Kernel, user: Id, hash: string): string {
-  const folder = folderOf(kernel, "sign-in", user, true)!;
+export async function keepPassword(kernel: KernelWriter, user: Id, hash: string): Promise<string> {
+  const folder = await folderOf(kernel, "sign-in", user, true);
   const at = new Date().toISOString();
   const doc: JsonObject = { name: "password", type: PASSWORD, hash, at };
-  const there = kernel.child(folder.id, "password");
-  if (there === null) kernel.create({ parent_id: folder.id, doc });
-  else kernel.update(there.id, { doc });
+  const there = await kernel.child(folder.id, "password");
+  if (there === null) await kernel.create({ parent_id: folder.id, doc });
+  else await kernel.update(there.id, { doc });
   return at;
 }
 
 /** OW9: removes a user's password when recovery sets a passkey instead. */
-export function removePassword(kernel: Kernel, user: Id): boolean {
-  const folder = folderOf(kernel, "sign-in", user, false);
-  const password = folder === null ? null : kernel.child(folder.id, "password");
+export async function removePassword(kernel: KernelWriter, user: Id): Promise<boolean> {
+  const folder = await folderOf(kernel, "sign-in", user, false);
+  const password = folder === null ? null : await kernel.child(folder.id, "password");
   if (password === null || password.type !== PASSWORD) return false;
-  kernel.remove(password.id);
+  await kernel.remove(password.id);
   return true;
 }
 
 /** The password atom of a user, or null. */
-export function passwordAtomOf(kernel: Kernel, user: Id) {
-  const folder = folderOf(kernel, "sign-in", user, false);
-  const password = folder === null ? null : kernel.child(folder.id, "password");
+export async function passwordAtomOf(kernel: KernelReader, user: Id): Promise<Atom | null> {
+  const folder = await folderOf(kernel, "sign-in", user, false);
+  const password = folder === null ? null : await kernel.child(folder.id, "password");
   return password !== null && password.type === PASSWORD && typeof password.doc.hash === "string" ? password : null;
 }
 
 /** The hash of a user's password, or null. */
-export function passwordOf(kernel: Kernel, user: Id): string | null {
-  const password = passwordAtomOf(kernel, user);
+export async function passwordOf(kernel: KernelReader, user: Id): Promise<string | null> {
+  const password = await passwordAtomOf(kernel, user);
   return password === null ? null : String(password.doc.hash);
 }
 

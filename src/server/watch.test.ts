@@ -113,53 +113,51 @@ class Client {
   }
 }
 
-function createUser(atom: Started, name: string): { id: Id; dir: Id } {
-  const k = atom.kernel;
-  return k.transaction(() => {
-    const users = k.byUrn("users")!;
-    const auth = k.child(k.byUrn("group/authenticated")!.id, "members")!;
-    const userdirs = k.byUrn("userdirs")!;
-    const rbac = k.byUrn("rbac")!;
-    const ownerRole = k.byUrn("role/owner")!;
-    const admins = k.byUrn("group/administrators")!;
-    const user = k.create({ parent_id: users.id, doc: { name, type: "atom.user" } });
-    k.create({ parent_id: auth.id, doc: { name: user.id, type: "atom.group.member" } });
-    const dir = k.create({ parent_id: userdirs.id, doc: { name: user.id, type: "atom.user.directory" } });
-    const list = k.create({ parent_id: rbac.id, doc: { name: dir.id, type: "atom.rbac" } });
-    k.create({ parent_id: list.id, doc: { name: user.id, type: "atom.rbac.user", role_id: ownerRole.id } });
-    k.create({ parent_id: list.id, doc: { name: admins.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+async function createUser(atom: Started, name: string): Promise<{ id: Id; dir: Id }> {
+  return atom.kernel.transaction(async k => {
+    const users = (await k.byUrn("users"))!;
+    const auth = (await k.child((await k.byUrn("group/authenticated"))!.id, "members"))!;
+    const userdirs = (await k.byUrn("userdirs"))!;
+    const rbac = (await k.byUrn("rbac"))!;
+    const ownerRole = (await k.byUrn("role/owner"))!;
+    const admins = (await k.byUrn("group/administrators"))!;
+    const user = await k.create({ parent_id: users.id, doc: { name, type: "atom.user" } });
+    await k.create({ parent_id: auth.id, doc: { name: user.id, type: "atom.group.member" } });
+    const dir = await k.create({ parent_id: userdirs.id, doc: { name: user.id, type: "atom.user.directory" } });
+    const list = await k.create({ parent_id: rbac.id, doc: { name: dir.id, type: "atom.rbac" } });
+    await k.create({ parent_id: list.id, doc: { name: user.id, type: "atom.rbac.user", role_id: ownerRole.id } });
+    await k.create({ parent_id: list.id, doc: { name: admins.id, type: "atom.rbac.group", role_id: ownerRole.id } });
     return { id: user.id, dir: dir.id };
   });
 }
 
-function makeReaderRole(atom: Started): Id {
-  const k = atom.kernel;
-  return k.transaction(() => {
-    const roles = k.byUrn("roles")!;
-    const existing = k.child(roles.id, "watch-reader");
+async function makeReaderRole(atom: Started): Promise<Id> {
+  return atom.kernel.transaction(async k => {
+    const roles = (await k.byUrn("roles"))!;
+    const existing = await k.child(roles.id, "watch-reader");
     if (existing) return existing.id;
-    const getPerm = k.child(k.byUrn("permissions")!.id, "atom.get")!;
-    const listPerm = k.child(k.byUrn("permissions")!.id, "atom.list")!;
-    const role = k.create({ parent_id: roles.id, doc: { name: "watch-reader", type: "atom.role" } });
-    k.create({ parent_id: role.id, doc: { name: getPerm.id, type: "atom.role.permission" } });
-    k.create({ parent_id: role.id, doc: { name: listPerm.id, type: "atom.role.permission" } });
+    const perms = (await k.byUrn("permissions"))!.id;
+    const getPerm = (await k.child(perms, "atom.get"))!;
+    const listPerm = (await k.child(perms, "atom.list"))!;
+    const role = await k.create({ parent_id: roles.id, doc: { name: "watch-reader", type: "atom.role" } });
+    await k.create({ parent_id: role.id, doc: { name: getPerm.id, type: "atom.role.permission" } });
+    await k.create({ parent_id: role.id, doc: { name: listPerm.id, type: "atom.role.permission" } });
     return role.id;
   });
 }
 
-function grant(atom: Started, targetId: Id, subjectId: Id, roleIdOrUrn: string, isGroup = false): { listId: Id; grantId: Id } {
-  const k = atom.kernel;
-  return k.transaction(() => {
-    const rbac = k.byUrn("rbac")!;
-    const roleId = roleIdOrUrn.includes("/") ? k.byUrn(roleIdOrUrn)!.id : roleIdOrUrn;
-    const admins = k.byUrn("group/administrators")!;
-    const ownerRole = k.byUrn("role/owner")!;
-    let list = k.child(rbac.id, targetId);
+async function grant(atom: Started, targetId: Id, subjectId: Id, roleIdOrUrn: string, isGroup = false): Promise<{ listId: Id; grantId: Id }> {
+  return atom.kernel.transaction(async k => {
+    const rbac = (await k.byUrn("rbac"))!;
+    const roleId = roleIdOrUrn.includes("/") ? (await k.byUrn(roleIdOrUrn))!.id : roleIdOrUrn;
+    const admins = (await k.byUrn("group/administrators"))!;
+    const ownerRole = (await k.byUrn("role/owner"))!;
+    let list = await k.child(rbac.id, targetId);
     if (!list) {
-      list = k.create({ parent_id: rbac.id, doc: { name: targetId, type: "atom.rbac" } });
-      k.create({ parent_id: list.id, doc: { name: admins.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+      list = await k.create({ parent_id: rbac.id, doc: { name: targetId, type: "atom.rbac" } });
+      await k.create({ parent_id: list.id, doc: { name: admins.id, type: "atom.rbac.group", role_id: ownerRole.id } });
     }
-    const g = k.create({
+    const g = await k.create({
       parent_id: list.id,
       doc: { name: subjectId, type: isGroup ? "atom.rbac.group" : "atom.rbac.user", role_id: roleId },
     });
@@ -167,8 +165,8 @@ function grant(atom: Started, targetId: Id, subjectId: Id, roleIdOrUrn: string, 
   });
 }
 
-function makeSessionFor(atom: Started, userId: Id): { cookie: string; guard: string; sessionId: Id; digest: string } {
-  const made = atom.kernel.transaction(() => makeSession(atom.kernel, userId, "password"));
+async function makeSessionFor(atom: Started, userId: Id): Promise<{ cookie: string; guard: string; sessionId: Id; digest: string }> {
+  const made = await atom.kernel.transaction(tx => makeSession(tx, userId, "password"));
   const digest = made.session.urn!.slice("session/".length);
   return {
     cookie: `${atom.gate.cookie}=${made.token}`,
@@ -178,8 +176,8 @@ function makeSessionFor(atom: Started, userId: Id): { cookie: string; guard: str
   };
 }
 
-function makeTokenFor(atom: Started, userId: Id, permissions: string[], atoms: Id[] | null = null): { token: string; id: Id } {
-  const made = atom.kernel.transaction(() => makeToken(atom.kernel, userId, { label: "t", permissions, atoms, days: 7 }));
+async function makeTokenFor(atom: Started, userId: Id, permissions: string[], atoms: Id[] | null = null): Promise<{ token: string; id: Id }> {
+  const made = await atom.kernel.transaction(tx => makeToken(tx, userId, { label: "t", permissions, atoms, days: 7 }));
   return { token: made.token, id: made.atom.id };
 }
 
@@ -206,10 +204,10 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
       flows: { now: () => now },
       watch: { batchMs: 25, lookMs: 120, guardMs: 250 },
     });
-    rootId = atom.kernel.byUrn("user/root")!.id;
-    alice = createUser(atom, "alice@atom.test");
-    eve = createUser(atom, "eve@atom.test");
-    bob = createUser(atom, "bob@atom.test");
+    rootId = (await atom.kernel.byUrn("user/root"))!.id;
+    alice = await createUser(atom, "alice@atom.test");
+    eve = await createUser(atom, "eve@atom.test");
+    bob = await createUser(atom, "bob@atom.test");
   });
 
   afterAll(async () => {
@@ -218,11 +216,11 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
 
   test("LV1 LV2 upgrade check order, CSWSH origin & guard, token scope, and passive used preservation", async () => {
     const host = `localhost:${atom.port}`;
-    const aliceSess = makeSessionFor(atom, alice.id);
-    const fullTok = makeTokenFor(atom, alice.id, ["atom.get", "atom.list"]);
-    const getOnlyTok = makeTokenFor(atom, alice.id, ["atom.get"]);
-    const listOnlyTok = makeTokenFor(atom, alice.id, ["atom.list"]);
-    const boundTok = makeTokenFor(atom, alice.id, ["atom.get", "atom.list"], [alice.dir]);
+    const aliceSess = await makeSessionFor(atom, alice.id);
+    const fullTok = await makeTokenFor(atom, alice.id, ["atom.get", "atom.list"]);
+    const getOnlyTok = await makeTokenFor(atom, alice.id, ["atom.get"]);
+    const listOnlyTok = await makeTokenFor(atom, alice.id, ["atom.list"]);
+    const boundTok = await makeTokenFor(atom, alice.id, ["atom.get", "atom.list"], [alice.dir]);
 
     // Wrong Host -> 421; gateway host does not upgrade (GW3).
     const badHost = await fetch(httpUrl("/api/v1/watch"), { headers: { host: "evil.example" } });
@@ -299,9 +297,9 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
 
     // LV2 + A30: watching and X-Atom-Passive: 1 GET never advance `session.doc.used`.
     const oldUsed = new Date(Date.now() - 5 * 60_000).toISOString();
-    atom.kernel.transaction(() => {
-      const s = atom.kernel.get(aliceSess.sessionId)!;
-      atom.kernel.update(s.id, { doc: { ...s.doc, used: oldUsed } });
+    await atom.kernel.transaction(async tx => {
+      const s = (await tx.get(aliceSess.sessionId))!;
+      await tx.update(s.id, { doc: { ...s.doc, used: oldUsed } });
     });
     const passiveWatch = new Client(wsUrl(), { host, origin: atom.origin, cookie: aliceSess.cookie });
     await passiveWatch.opened;
@@ -309,25 +307,25 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     expect((await passiveWatch.next()).kind).toBe("ready");
     const passiveGet = await fetch(httpUrl(`/api/v1/atoms/${alice.dir}`), { headers: { host, cookie: aliceSess.cookie, "x-atom-passive": "1" } });
     expect(passiveGet.status).toBe(200);
-    expect(atom.kernel.get(aliceSess.sessionId)!.doc.used).toBe(oldUsed);
+    expect((await atom.kernel.get(aliceSess.sessionId))!.doc.used).toBe(oldUsed);
     // Normal GET without X-Atom-Passive DOES advance `used`.
     const activeGet = await fetch(httpUrl(`/api/v1/atoms/${alice.dir}`), { headers: { host, cookie: aliceSess.cookie } });
     expect(activeGet.status).toBe(200);
-    expect(atom.kernel.get(aliceSess.sessionId)!.doc.used).not.toBe(oldUsed);
+    expect((await atom.kernel.get(aliceSess.sessionId))!.doc.used).not.toBe(oldUsed);
     passiveWatch.close();
     await passiveWatch.waitClose();
   });
 
   test("LV2 local revocation drops queued notices and closes 4401 immediately; wall-clock lapse closes 4401 on quiet store", async () => {
     const host = `localhost:${atom.port}`;
-    const s1 = makeSessionFor(atom, alice.id);
+    const s1 = await makeSessionFor(atom, alice.id);
     const c1 = new Client(wsUrl(), { host, origin: atom.origin, cookie: s1.cookie });
     await c1.opened;
     c1.send({ guard: s1.guard, watch: { atoms: [alice.dir] } });
     await c1.next();
 
     // Queue a write, then immediately sign out before the 25 ms batch flushes: must get 4401 and no notice.
-    atom.kernel.create({ parent_id: alice.dir, doc: { name: "note-before-signout", type: "note" } });
+    await atom.kernel.create({ parent_id: alice.dir, doc: { name: "note-before-signout", type: "note" } });
     const out = await fetch(httpUrl("/api/v1/sign-out"), {
       method: "POST",
       headers: { host, origin: atom.origin, cookie: s1.cookie, "x-atom-guard": s1.guard },
@@ -337,12 +335,12 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     expect(c1.queue).toHaveLength(0);
 
     // Token ended closes 4401 immediately.
-    const tok = makeTokenFor(atom, alice.id, ["atom.get", "atom.list"]);
+    const tok = await makeTokenFor(atom, alice.id, ["atom.get", "atom.list"]);
     const c2 = new Client(wsUrl(), { host, authorization: `Bearer ${tok.token}` });
     await c2.opened;
     c2.send({ watch: { atoms: [alice.dir] } });
     await c2.next();
-    const s2 = makeSessionFor(atom, alice.id);
+    const s2 = await makeSessionFor(atom, alice.id);
     const delTok = await fetch(httpUrl(`/api/v1/me/tokens/${tok.id}`), {
       method: "DELETE",
       headers: { host, origin: atom.origin, cookie: s2.cookie, "x-atom-guard": s2.guard },
@@ -366,26 +364,26 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
 
   test("LV3 LV4 watch replacement, validation 4400, fixed-length opaque cursor, and after catch-up/reset", async () => {
     const host = `localhost:${atom.port}`;
-    const tok = makeTokenFor(atom, alice.id, ["atom.get", "atom.list"]);
+    const tok = await makeTokenFor(atom, alice.id, ["atom.get", "atom.list"]);
     const c = new Client(wsUrl(), { host, authorization: `Bearer ${tok.token}` });
     await c.opened;
 
-    const f1 = atom.kernel.create({ parent_id: alice.dir, doc: { name: "folder-1", type: "atom.folder" } });
-    const f2 = atom.kernel.create({ parent_id: alice.dir, doc: { name: "folder-2", type: "atom.folder" } });
+    const f1 = await atom.kernel.create({ parent_id: alice.dir, doc: { name: "folder-1", type: "atom.folder" } });
+    const f2 = await atom.kernel.create({ parent_id: alice.dir, doc: { name: "folder-2", type: "atom.folder" } });
 
     // Watching nonexistent, forbidden (eve.dir), and secret folder returns normal ready and reveals nothing (W3).
-    const sessionsFolder = atom.kernel.byUrn("sessions")!;
+    const sessionsFolder = (await atom.kernel.byUrn("sessions"))!;
     c.send({ watch: { atoms: [f1.id, "nonexistent-id", eve.dir, sessionsFolder.id] } });
     const r1 = await c.next();
     expect(r1.kind).toBe("ready");
     expect(r1.cursor).toHaveLength(51);
 
     // Writing to eve.dir emits nothing to alice.
-    atom.kernel.create({ parent_id: eve.dir, doc: { name: "eve-secret", type: "note" } });
+    await atom.kernel.create({ parent_id: eve.dir, doc: { name: "eve-secret", type: "note" } });
     await c.expectNone(120);
 
     // Writing to f1 notifies f1 with no raw Change fields.
-    atom.kernel.create({ parent_id: f1.id, doc: { name: "doc-a", type: "note" } });
+    await atom.kernel.create({ parent_id: f1.id, doc: { name: "doc-a", type: "note" } });
     const n1 = await c.next();
     expect(n1.kind).toBe("changed");
     expect(n1.atoms).toEqual([f1.id]);
@@ -396,9 +394,9 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     c.send({ watch: { atoms: [f2.id] } });
     const r2 = await c.next();
     expect(r2.kind).toBe("ready");
-    atom.kernel.create({ parent_id: f1.id, doc: { name: "doc-b", type: "note" } });
+    await atom.kernel.create({ parent_id: f1.id, doc: { name: "doc-b", type: "note" } });
     await c.expectNone(120);
-    const docC = atom.kernel.create({ parent_id: f2.id, doc: { name: "doc-c", type: "note" } });
+    const docC = await atom.kernel.create({ parent_id: f2.id, doc: { name: "doc-c", type: "note" } });
     const n2 = await c.next();
     expect(n2.kind).toBe("changed");
     expect(n2.atoms).toEqual([f2.id]);
@@ -425,7 +423,7 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     expect((await cBad3.waitClose()).code).toBe(4400);
 
     // Reconnect with `after` catches up to changes made while disconnected.
-    atom.kernel.update(docC.id, { doc: { name: "doc-c-edited", type: "note" } });
+    await atom.kernel.update(docC.id, { doc: { name: "doc-c-edited", type: "note" } });
     const cCatch = new Client(wsUrl(), { host, authorization: `Bearer ${tok.token}` });
     await cCatch.opened;
     cCatch.send({ watch: { atoms: [f2.id, docC.id] }, after: savedCursor });
@@ -437,7 +435,7 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     await cCatch.waitClose();
 
     // Reconnect with `after` when watched atom was removed while disconnected -> `reset`.
-    atom.kernel.remove(docC.id);
+    await atom.kernel.remove(docC.id);
     const cRemoved = new Client(wsUrl(), { host, authorization: `Bearer ${tok.token}` });
     await cRemoved.opened;
     cRemoved.send({ watch: { atoms: [docC.id] }, after: afterCaught });
@@ -453,7 +451,7 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     cTamper.close();
     await cTamper.waitClose();
 
-    const eveTok = makeTokenFor(atom, eve.id, ["atom.get", "atom.list"]);
+    const eveTok = await makeTokenFor(atom, eve.id, ["atom.get", "atom.list"]);
     const cCrossUser = new Client(wsUrl(), { host, authorization: `Bearer ${eveTok.token}` });
     await cCrossUser.opened;
     cCrossUser.send({ watch: { atoms: [eve.dir] }, after: afterCaught });
@@ -464,27 +462,27 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
 
   test("LV5 secret folders, hidden children, post-revocation wiretap drop, P4 ancestor RBAC isolation, groups, roles, and registry marks", async () => {
     const host = `localhost:${atom.port}`;
-    const rootSess = makeSessionFor(atom, rootId);
-    const eveTok = makeTokenFor(atom, eve.id, ["atom.get", "atom.list"]);
-    const bobTok = makeTokenFor(atom, bob.id, ["atom.get", "atom.list"]);
+    const rootSess = await makeSessionFor(atom, rootId);
+    const eveTok = await makeTokenFor(atom, eve.id, ["atom.get", "atom.list"]);
+    const bobTok = await makeTokenFor(atom, bob.id, ["atom.get", "atom.list"]);
 
     // Secret folder writes emit nothing even to root administrator.
     const adminC = new Client(wsUrl(), { host, origin: atom.origin, cookie: rootSess.cookie });
     await adminC.opened;
-    const sessionsFolder = atom.kernel.byUrn("sessions")!;
-    adminC.send({ guard: rootSess.guard, watch: { atoms: [sessionsFolder.id], subtrees: [atom.kernel.byUrn("system")!.id], roots: true } });
+    const sessionsFolder = (await atom.kernel.byUrn("sessions"))!;
+    adminC.send({ guard: rootSess.guard, watch: { atoms: [sessionsFolder.id], subtrees: [(await atom.kernel.byUrn("system"))!.id], roots: true } });
     await adminC.next();
-    makeSessionFor(atom, bob.id);
+    await makeSessionFor(atom, bob.id);
     await adminC.expectNone(120);
     adminC.close();
     await adminC.waitClose();
 
     // Shared folder `shared` inside alice.dir with a hidden subfolder `secretSub` (own closing grant list).
-    const readerRole = makeReaderRole(atom);
-    const shared = atom.kernel.create({ parent_id: alice.dir, doc: { name: "shared-proj", type: "atom.folder" } });
-    const { grantId: eveGrant } = grant(atom, shared.id, eve.id, readerRole);
-    const secretSub = atom.kernel.create({ parent_id: shared.id, doc: { name: "hr-secret", type: "atom.folder" } });
-    grant(atom, secretSub.id, alice.id, "role/owner"); // Closing list excludes Eve (P4).
+    const readerRole = await makeReaderRole(atom);
+    const shared = await atom.kernel.create({ parent_id: alice.dir, doc: { name: "shared-proj", type: "atom.folder" } });
+    const { grantId: eveGrant } = await grant(atom, shared.id, eve.id, readerRole);
+    const secretSub = await atom.kernel.create({ parent_id: shared.id, doc: { name: "hr-secret", type: "atom.folder" } });
+    await grant(atom, secretSub.id, alice.id, "role/owner"); // Closing list excludes Eve (P4).
 
     const eveC = new Client(wsUrl(), { host, authorization: `Bearer ${eveTok.token}` });
     await eveC.opened;
@@ -492,51 +490,51 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     await eveC.next();
 
     // Create, update, deep-remove inside hidden `secretSub`, and move `secretSub` out (own closing list) -> ZERO notices to Eve!
-    const deep = atom.kernel.create({ parent_id: secretSub.id, doc: { name: "layoffs", type: "note" } });
-    atom.kernel.update(deep.id, { doc: { name: "layoffs-2", type: "note" } });
-    atom.kernel.remove(deep.id);
+    const deep = await atom.kernel.create({ parent_id: secretSub.id, doc: { name: "layoffs", type: "note" } });
+    await atom.kernel.update(deep.id, { doc: { name: "layoffs-2", type: "note" } });
+    await atom.kernel.remove(deep.id);
     // Granting Bob inside already-closed secretSub -> ZERO notices to Eve!
-    grant(atom, secretSub.id, bob.id, readerRole);
+    await grant(atom, secretSub.id, bob.id, readerRole);
     // Moving already-closed secretSub out of shared -> ZERO notices to Eve!
-    atom.kernel.move(secretSub.id, alice.dir);
+    await atom.kernel.move(secretSub.id, alice.dir);
     await eveC.expectNone(150);
 
     // Visible child moved out of `shared` to alice's private folder notifies `shared` (never destination).
-    const vis = atom.kernel.create({ parent_id: shared.id, doc: { name: "public-doc", type: "note" } });
+    const vis = await atom.kernel.create({ parent_id: shared.id, doc: { name: "public-doc", type: "note" } });
     expect((await eveC.next()).atoms).toEqual([shared.id]);
-    atom.kernel.move(vis.id, alice.dir);
+    await atom.kernel.move(vis.id, alice.dir);
     const moveNotice = await eveC.next();
     expect(moveNotice.atoms).toEqual([shared.id]);
     expect(JSON.stringify(moveNotice)).not.toContain(alice.dir);
 
     // Ancestor RBAC isolation across P4 closing grant list: Alice edits rbac/<alice.dir> for Bob -> ZERO notices to Eve!
-    grant(atom, alice.dir, bob.id, readerRole);
+    await grant(atom, alice.dir, bob.id, readerRole);
     await eveC.expectNone(150);
 
     // Post-revocation wiretap prevention: revoke Eve's grant on `shared` -> Eve gets 1 final notice and her path is dropped.
-    atom.kernel.remove(eveGrant);
+    await atom.kernel.remove(eveGrant);
     const revNotice = await eveC.next();
     expect(revNotice.atoms).toContain(shared.id);
     // Eve stays connected without re-watching. Further RBAC edits, moves, and removal of `shared` emit NOTHING to Eve!
-    grant(atom, shared.id, bob.id, "role/owner");
-    const otherParent = atom.kernel.create({ parent_id: alice.dir, doc: { name: "moved-dest", type: "atom.folder" } });
-    atom.kernel.move(shared.id, otherParent.id);
-    atom.kernel.remove(shared.id);
+    await grant(atom, shared.id, bob.id, "role/owner");
+    const otherParent = await atom.kernel.create({ parent_id: alice.dir, doc: { name: "moved-dest", type: "atom.folder" } });
+    await atom.kernel.move(shared.id, otherParent.id);
+    await atom.kernel.remove(shared.id);
     await eveC.expectNone(150);
     eveC.close();
     await eveC.waitClose();
 
     // Groups: adding/removing Eve resets Eve alone, not Bob!
-    const groups = atom.kernel.byUrn("groups")!;
-    const team = atom.kernel.create({ parent_id: groups.id, doc: { name: "team-x", type: "atom.group" } });
-    const members = atom.kernel.create({ parent_id: team.id, doc: { name: "members", type: "atom.group.member.folder" } });
+    const groups = (await atom.kernel.byUrn("groups"))!;
+    const team = await atom.kernel.create({ parent_id: groups.id, doc: { name: "team-x", type: "atom.group" } });
+    const members = await atom.kernel.create({ parent_id: team.id, doc: { name: "members", type: "atom.group.member.folder" } });
     const eveG = new Client(wsUrl(), { host, authorization: `Bearer ${eveTok.token}` });
     const bobG = new Client(wsUrl(), { host, authorization: `Bearer ${bobTok.token}` });
     await Promise.all([eveG.opened, bobG.opened]);
     eveG.send({ watch: { atoms: [eve.dir] } });
     bobG.send({ watch: { atoms: [bob.dir] } });
     await Promise.all([eveG.next(), bobG.next()]);
-    atom.kernel.create({ parent_id: members.id, doc: { name: eve.id, type: "atom.group.member" } });
+    await atom.kernel.create({ parent_id: members.id, doc: { name: eve.id, type: "atom.group.member" } });
     expect((await eveG.next()).kind).toBe("reset");
     await bobG.expectNone(150);
     eveG.close();
@@ -544,18 +542,18 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     await Promise.all([eveG.waitClose(), bobG.waitClose()]);
 
     // Registry marks (`app:*`, `yanked:*`, `withdrawn:*`, `runs:*`) for Apps and Sites (GW14).
-    const reg = atom.kernel.byUrn("registry")!;
-    const gw = atom.kernel.byUrn("gateway")!;
-    const scope = atom.kernel.create({ parent_id: reg.id, doc: { name: "@acme", type: "registry.scope" } });
-    const entry = atom.kernel.create({ parent_id: scope.id, doc: { name: "shop", type: "registry.entry" } });
-    grant(atom, entry.id, bob.id, readerRole); // Bob can get entry; Eve cannot!
-    const hostAtom = atom.kernel.create({ parent_id: gw.id, doc: { name: "site.localhost", type: "gateway.host" } });
-    atom.kernel.create({
+    const reg = (await atom.kernel.byUrn("registry"))!;
+    const gw = (await atom.kernel.byUrn("gateway"))!;
+    const scope = await atom.kernel.create({ parent_id: reg.id, doc: { name: "@acme", type: "registry.scope" } });
+    const entry = await atom.kernel.create({ parent_id: scope.id, doc: { name: "shop", type: "registry.entry" } });
+    await grant(atom, entry.id, bob.id, readerRole); // Bob can get entry; Eve cannot!
+    const hostAtom = await atom.kernel.create({ parent_id: gw.id, doc: { name: "site.localhost", type: "gateway.host" } });
+    await atom.kernel.create({
       parent_id: hostAtom.id,
       doc: { name: "app", type: "gateway.address", serves: { files: { of: "@acme/shop", version: "^1.0.0" } } },
     });
-    grant(atom, hostAtom.id, bob.id, readerRole);
-    grant(atom, hostAtom.id, eve.id, readerRole); // Eve can get host, NOT entry (GW14)!
+    await grant(atom, hostAtom.id, bob.id, readerRole);
+    await grant(atom, hostAtom.id, eve.id, readerRole); // Eve can get host, NOT entry (GW14)!
 
     const bobReg = new Client(wsUrl(), { host, authorization: `Bearer ${bobTok.token}` });
     const eveReg = new Client(wsUrl(), { host, authorization: `Bearer ${eveTok.token}` });
@@ -565,7 +563,7 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     await Promise.all([bobReg.next(), eveReg.next()]);
 
     // Publishing `yanked:1.0.0` notifies Bob (apps + host subtree) and emits NOTHING to Eve!
-    atom.kernel.create({ parent_id: entry.id, doc: { name: "yanked:1.0.0", type: "registry.mark" } });
+    await atom.kernel.create({ parent_id: entry.id, doc: { name: "yanked:1.0.0", type: "registry.mark" } });
     const bobNotice = await bobReg.next();
     expect(bobNotice.kind).toBe("changed");
     expect(bobNotice.apps).toBe(true);
@@ -573,7 +571,7 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     await eveReg.expectNone(150);
 
     // `app:1.0.0` notifies Bob (`apps: true`) and not Eve.
-    atom.kernel.create({ parent_id: entry.id, doc: { name: "app:1.0.0", type: "registry.mark" } });
+    await atom.kernel.create({ parent_id: entry.id, doc: { name: "app:1.0.0", type: "registry.mark" } });
     const bobApp = await bobReg.next();
     expect(bobApp.apps).toBe(true);
     await eveReg.expectNone(150);
@@ -593,34 +591,34 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     await Promise.all([emptyWatcher.next(), rootsWatcher.next()]);
 
     // Unshared root created + private grant list created -> Eve (roots: true) gets NOTHING!
-    const privRoot = atom.kernel.create({ parent_id: null, doc: { name: "priv-root", type: "atom.folder" } });
-    grant(atom, privRoot.id, bob.id, readerRole);
+    const privRoot = await atom.kernel.create({ parent_id: null, doc: { name: "priv-root", type: "atom.folder" } });
+    await grant(atom, privRoot.id, bob.id, readerRole);
     await rootsWatcher.expectNone(150);
 
     // Granting Eve on privRoot notifies Eve's roots:true; renaming that grant to Alice notifies Eve's roots:true (was.name).
-    const { grantId: eveRootGrant } = grant(atom, privRoot.id, eve.id, readerRole);
+    const { grantId: eveRootGrant } = await grant(atom, privRoot.id, eve.id, readerRole);
     expect((await rootsWatcher.next()).roots).toBe(true);
-    const oldGrantAtom = atom.kernel.get(eveRootGrant)!;
-    atom.kernel.update(eveRootGrant, { doc: { ...oldGrantAtom.doc, name: alice.id } });
+    const oldGrantAtom = (await atom.kernel.get(eveRootGrant))!;
+    await atom.kernel.update(eveRootGrant, { doc: { ...oldGrantAtom.doc, name: alice.id } });
     expect((await rootsWatcher.next()).roots).toBe(true);
 
     // Roles change resets rootsWatcher (non-empty) and skips emptyWatcher (`watch: {}`).
-    const extraRole = atom.kernel.create({ parent_id: atom.kernel.byUrn("roles")!.id, doc: { name: "temp-role", type: "atom.role" } });
+    const extraRole = await atom.kernel.create({ parent_id: (await atom.kernel.byUrn("roles"))!.id, doc: { name: "temp-role", type: "atom.role" } });
     expect((await rootsWatcher.next()).kind).toBe("reset");
     await emptyWatcher.expectNone(120);
-    atom.kernel.remove(extraRole.id);
+    await atom.kernel.remove(extraRole.id);
     expect((await rootsWatcher.next()).kind).toBe("reset");
 
     // Flipping `system: false -> true` on an atom watched by non-admin notifies once and drops path (P18).
-    const flipAtom = atom.kernel.create({ parent_id: eve.dir, doc: { name: "flip-me", type: "note" } });
+    const flipAtom = await atom.kernel.create({ parent_id: eve.dir, doc: { name: "flip-me", type: "note" } });
     const flipC = new Client(wsUrl(), { host, authorization: `Bearer ${eveTok.token}` });
     await flipC.opened;
     flipC.send({ watch: { atoms: [flipAtom.id] } });
     await flipC.next();
-    atom.kernel.update(flipAtom.id, { doc: { name: "flip-me", type: "note", system: true } });
+    await atom.kernel.update(flipAtom.id, { doc: { name: "flip-me", type: "note", system: true } });
     expect((await flipC.next()).atoms).toEqual([flipAtom.id]);
     // Further edits on the now-system atom emit NOTHING to Eve's non-system token.
-    atom.kernel.update(flipAtom.id, { doc: { name: "flip-me-2", type: "note", system: true } });
+    await atom.kernel.update(flipAtom.id, { doc: { name: "flip-me-2", type: "note", system: true } });
     await flipC.expectNone(150);
 
     emptyWatcher.close();
@@ -642,12 +640,12 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
       b = await start(readSettings({ AVIOOS_STORE: storePath, AVIOOS_KEY_FILE: keyPath, AVIOOS_PORT: "0" }), log, {
         watch: { batchMs: 25, lookMs: 120 },
       });
-      const u = createUser(a, "multi@atom.test");
-      const tok = makeTokenFor(a, u.id, ["atom.get", "atom.list"]);
+      const u = await createUser(a, "multi@atom.test");
+      const tok = await makeTokenFor(a, u.id, ["atom.get", "atom.list"]);
 
       // Zero live-update store reads while no watcher is open on Atom B.
       const beforeReads = b.watch.readCount;
-      for (let i = 0; i < 10; i++) a.kernel.create({ parent_id: u.dir, doc: { name: `idle-${i}`, type: "note" } });
+      for (let i = 0; i < 10; i++) await a.kernel.create({ parent_id: u.dir, doc: { name: `idle-${i}`, type: "note" } });
       await new Promise(r => setTimeout(r, 200));
       expect(b.watch.readCount).toBe(beforeReads);
 
@@ -661,13 +659,13 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
       const readyB = await cB.next();
       expect(readyB.kind).toBe("ready");
 
-      a.kernel.create({ parent_id: u.dir, doc: { name: "from-atom-a", type: "note" } });
+      await a.kernel.create({ parent_id: u.dir, doc: { name: "from-atom-a", type: "note" } });
       const noticeB = await cB.next(2000);
       expect(noticeB.kind).toBe("changed");
       expect(noticeB.atoms).toEqual([u.dir]);
 
       // Cursor sealed by Atom B catches up on Atom A (same installation key A45).
-      a.kernel.create({ parent_id: u.dir, doc: { name: "after-b-cursor", type: "note" } });
+      await a.kernel.create({ parent_id: u.dir, doc: { name: "after-b-cursor", type: "note" } });
       const cA = new Client(`ws://127.0.0.1:${a.port}/api/v1/watch`, {
         host: `localhost:${a.port}`,
         authorization: `Bearer ${tok.token}`,
@@ -699,11 +697,11 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     });
     try {
       const host = `localhost:${capped.port}`;
-      const u1 = createUser(capped, "u1@atom.test");
-      const u2 = createUser(capped, "u2@atom.test");
-      const s1 = makeSessionFor(capped, u1.id);
-      const t1 = makeTokenFor(capped, u1.id, ["atom.get", "atom.list"]);
-      const t2 = makeTokenFor(capped, u2.id, ["atom.get", "atom.list"]);
+      const u1 = await createUser(capped, "u1@atom.test");
+      const u2 = await createUser(capped, "u2@atom.test");
+      const s1 = await makeSessionFor(capped, u1.id);
+      const t1 = await makeTokenFor(capped, u1.id, ["atom.get", "atom.list"]);
+      const t2 = await makeTokenFor(capped, u2.id, ["atom.get", "atom.list"]);
 
       // Pre-guard socket counts toward per-user cap (max 2): 1 pre-guard + 1 token = 2, 3rd -> 429 watch.too_many!
       const preGuard = new Client(`ws://127.0.0.1:${capped.port}/api/v1/watch`, { host, origin: capped.origin, cookie: s1.cookie });
@@ -731,40 +729,39 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
       // Batching: 50 writes in one burst coalesce into one notice.
       tokConn.send({ watch: { atoms: [u1.dir] } });
       await tokConn.next();
-      for (let i = 0; i < 50; i++) capped.kernel.create({ parent_id: u1.dir, doc: { name: `burst-${i}`, type: "note" } });
+      for (let i = 0; i < 50; i++) await capped.kernel.create({ parent_id: u1.dir, doc: { name: `burst-${i}`, type: "note" } });
       const batched = await tokConn.next();
       expect(batched.kind).toBe("changed");
       expect(batched.atoms).toEqual([u1.dir]);
       await tokConn.expectNone(120);
 
       // 1,000-group grant list budget (LV10, P13, P14): 2 folders with 600 group grants each -> > 1,000 group checks -> reset!
-      const k = capped.kernel;
       const groupIds: Id[] = [];
       const heavyFolders: Id[] = [];
-      k.transaction(() => {
-        const rbac = k.byUrn("rbac")!;
-        const viewer = k.byUrn("role/viewer")!;
-        const admins = k.byUrn("group/administrators")!;
-        const owner = k.byUrn("role/owner")!;
-        const gFolder = k.create({ parent_id: u1.dir, doc: { name: "fake-groups", type: "atom.folder" } });
+      await capped.kernel.transaction(async k => {
+        const rbac = (await k.byUrn("rbac"))!;
+        const viewer = (await k.byUrn("role/viewer"))!;
+        const admins = (await k.byUrn("group/administrators"))!;
+        const owner = (await k.byUrn("role/owner"))!;
+        const gFolder = await k.create({ parent_id: u1.dir, doc: { name: "fake-groups", type: "atom.folder" } });
         for (let i = 0; i < 600; i++) {
-          groupIds.push(k.create({ parent_id: gFolder.id, doc: { name: `g-${i}`, type: "atom.group" } }).id);
+          groupIds.push((await k.create({ parent_id: gFolder.id, doc: { name: `g-${i}`, type: "atom.group" } })).id);
         }
         for (let f = 0; f < 3; f++) {
-          const folder = k.create({ parent_id: u1.dir, doc: { name: `heavy-${f}`, type: "atom.folder" } });
+          const folder = await k.create({ parent_id: u1.dir, doc: { name: `heavy-${f}`, type: "atom.folder" } });
           heavyFolders.push(folder.id);
-          const list = k.create({ parent_id: rbac.id, doc: { name: folder.id, type: "atom.rbac" } });
-          k.create({ parent_id: list.id, doc: { name: admins.id, type: "atom.rbac.group", role_id: owner.id } });
+          const list = await k.create({ parent_id: rbac.id, doc: { name: folder.id, type: "atom.rbac" } });
+          await k.create({ parent_id: list.id, doc: { name: admins.id, type: "atom.rbac.group", role_id: owner.id } });
           for (const gid of groupIds) {
-            k.create({ parent_id: list.id, doc: { name: gid, type: "atom.rbac.group", role_id: viewer.id } });
+            await k.create({ parent_id: list.id, doc: { name: gid, type: "atom.rbac.group", role_id: viewer.id } });
           }
         }
       });
       tokConn.send({ watch: { subtrees: [u1.dir] } });
       await tokConn.next();
       // Write a child in each of the 3 heavy folders (3 x 600 = 1,800 > 1,000 group-grant budget per conn -> reset!).
-      k.transaction(() => {
-        for (let f = 0; f < 3; f++) k.create({ parent_id: heavyFolders[f]!, doc: { name: `item-${f}`, type: "note" } });
+      await capped.kernel.transaction(async k => {
+        for (let f = 0; f < 3; f++) await k.create({ parent_id: heavyFolders[f]!, doc: { name: `item-${f}`, type: "note" } });
       });
       const resetMsg = await tokConn.next(2000);
       expect(resetMsg.kind).toBe("reset");
@@ -782,11 +779,11 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
 
   test("LV1-LV5 LV9 LV10 regression proofs: savepoint rollback, app-token Origin:null, A43, system:true & registry RBAC isolation, My Atoms, direct rbac/groups, >200 versions marker loss, F4 flow writer, 1->0 idle, and upgrade rate limit", async () => {
     const host = `localhost:${atom.port}`;
-    const readerRole = makeReaderRole(atom);
-    const aliceSess = makeSessionFor(atom, alice.id);
-    const eveTok = makeTokenFor(atom, eve.id, ["atom.get", "atom.list"]);
-    const bobTok = makeTokenFor(atom, bob.id, ["atom.get", "atom.list"]);
-    const rootSess = makeSessionFor(atom, rootId);
+    const readerRole = await makeReaderRole(atom);
+    const aliceSess = await makeSessionFor(atom, alice.id);
+    const eveTok = await makeTokenFor(atom, eve.id, ["atom.get", "atom.list"]);
+    const bobTok = await makeTokenFor(atom, bob.id, ["atom.get", "atom.list"]);
+    const rootSess = await makeSessionFor(atom, rootId);
 
     // 1. Nested savepoint rollback must NOT fire kernel.onCommit.
     let commits = 0;
@@ -794,10 +791,10 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
       commits++;
     });
     try {
-      atom.kernel.transaction(() => {
+      await atom.kernel.transaction(async tx => {
         try {
-          atom.kernel.transaction(() => {
-            atom.kernel.create({ parent_id: alice.dir, doc: { name: "rolled-back", type: "note" } });
+          await tx.transaction(async inner => {
+            await inner.create({ parent_id: alice.dir, doc: { name: "rolled-back", type: "note" } });
             throw new Error("rollback inner");
           });
         } catch {
@@ -810,9 +807,9 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     }
 
     // 2. Origin: null with a real app token is refused 403 request.forged BEFORE auth and sets NO ACAO: null.
-    const appTok = atom.kernel.transaction(() => {
-      const made = makeToken(atom.kernel, alice.id, { label: "app", permissions: ["atom.get", "atom.list"], atoms: [alice.dir], days: 1 });
-      atom.kernel.update(made.atom.id, { doc: { ...made.atom.doc, app: "fake-app-mark", place: alice.dir, session: aliceSess.digest } });
+    const appTok = await atom.kernel.transaction(async tx => {
+      const made = await makeToken(tx, alice.id, { label: "app", permissions: ["atom.get", "atom.list"], atoms: [alice.dir], days: 1 });
+      await tx.update(made.atom.id, { doc: { ...made.atom.doc, app: "fake-app-mark", place: alice.dir, session: aliceSess.digest } });
       return made.token;
     });
     const appNull = await fetch(httpUrl("/api/v1/watch"), {
@@ -821,7 +818,7 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     expect([appNull.status, await errOf(appNull), appNull.headers.get("access-control-allow-origin")]).toEqual([403, "request.forged", null]);
 
     // 3. Ended session clears cookie (401); ended token returns 401; non-GET with X-Atom-Passive: 1 still advances `used`.
-    const endedSess = makeSessionFor(atom, alice.id);
+    const endedSess = await makeSessionFor(atom, alice.id);
     await fetch(httpUrl("/api/v1/sign-out"), {
       method: "POST",
       headers: { host, origin: atom.origin, cookie: endedSess.cookie, "x-atom-guard": endedSess.guard },
@@ -830,7 +827,7 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     expect([endedResp.status, await errOf(endedResp)]).toEqual([401, "session.ended"]);
     expect(endedResp.headers.get("set-cookie")).toContain("Max-Age=0");
 
-    const endedTok = makeTokenFor(atom, alice.id, ["atom.get", "atom.list"]);
+    const endedTok = await makeTokenFor(atom, alice.id, ["atom.get", "atom.list"]);
     await fetch(httpUrl(`/api/v1/me/tokens/${endedTok.id}`), {
       method: "DELETE",
       headers: { host, origin: atom.origin, cookie: aliceSess.cookie, "x-atom-guard": aliceSess.guard },
@@ -839,9 +836,9 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     expect([endedTokResp.status, await errOf(endedTokResp)]).toEqual([401, "token.ended"]);
 
     const oldUsed = new Date(Date.now() - 5 * 60_000).toISOString();
-    atom.kernel.transaction(() => {
-      const s = atom.kernel.get(aliceSess.sessionId)!;
-      atom.kernel.update(s.id, { doc: { ...s.doc, used: oldUsed } });
+    await atom.kernel.transaction(async tx => {
+      const s = (await tx.get(aliceSess.sessionId))!;
+      await tx.update(s.id, { doc: { ...s.doc, used: oldUsed } });
     });
     const postPassive = await fetch(httpUrl("/api/v1/atoms"), {
       method: "POST",
@@ -849,19 +846,19 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
       body: JSON.stringify({ parent_id: alice.dir, doc: { name: "non-get-passive", type: "atom.folder" } }),
     });
     expect(postPassive.status).toBe(201);
-    expect(atom.kernel.get(aliceSess.sessionId)!.doc.used).not.toBe(oldUsed);
+    expect((await atom.kernel.get(aliceSess.sessionId))!.doc.used).not.toBe(oldUsed);
 
     // 4. Multi-change transaction switching a user off + creating another atom STILL reaps 4401 immediately.
-    const doomed = createUser(atom, "doomed@atom.test");
-    const doomedTok = makeTokenFor(atom, doomed.id, ["atom.get", "atom.list"]);
+    const doomed = await createUser(atom, "doomed@atom.test");
+    const doomedTok = await makeTokenFor(atom, doomed.id, ["atom.get", "atom.list"]);
     const doomedC = new Client(wsUrl(), { host, authorization: `Bearer ${doomedTok.token}` });
     await doomedC.opened;
     doomedC.send({ watch: { atoms: [doomed.dir] } });
     await doomedC.next();
-    atom.kernel.transaction(() => {
-      const u = atom.kernel.get(doomed.id)!;
-      atom.kernel.update(u.id, { doc: { ...u.doc, off: true } });
-      atom.kernel.create({ parent_id: alice.dir, doc: { name: "after-off-in-same-tx", type: "note" } });
+    await atom.kernel.transaction(async tx => {
+      const u = (await tx.get(doomed.id))!;
+      await tx.update(u.id, { doc: { ...u.doc, off: true } });
+      await tx.create({ parent_id: alice.dir, doc: { name: "after-off-in-same-tx", type: "note" } });
     });
     expect((await doomedC.waitClose(500)).code).toBe(4401);
 
@@ -883,11 +880,11 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     //    - Creating a private grant list under `registry` leaks NOTHING to unauthorized `apps: true` watcher.
     //    - Moving a hidden `system: true` child (no own list) or unshared root leaks NOTHING.
     //    - Simultaneous rename + `system: false -> true` flip on watched `subtrees` self notifies once & drops path.
-    const shared = atom.kernel.create({ parent_id: alice.dir, doc: { name: "iso-shared", type: "atom.folder" } });
-    grant(atom, shared.id, eve.id, readerRole);
-    const sysChildNoList = atom.kernel.create({ parent_id: shared.id, doc: { name: "sys-no-list", type: "note", system: true } });
-    const unsharedRoot = atom.kernel.create({ parent_id: null, doc: { name: "unshared-root-move", type: "atom.folder" } });
-    const flipSub = atom.kernel.create({ parent_id: shared.id, doc: { name: "flip-sub", type: "atom.folder" } });
+    const shared = await atom.kernel.create({ parent_id: alice.dir, doc: { name: "iso-shared", type: "atom.folder" } });
+    await grant(atom, shared.id, eve.id, readerRole);
+    const sysChildNoList = await atom.kernel.create({ parent_id: shared.id, doc: { name: "sys-no-list", type: "note", system: true } });
+    const unsharedRoot = await atom.kernel.create({ parent_id: null, doc: { name: "unshared-root-move", type: "atom.folder" } });
+    const flipSub = await atom.kernel.create({ parent_id: shared.id, doc: { name: "flip-sub", type: "atom.folder" } });
 
     const eveIso = new Client(wsUrl(), { host, authorization: `Bearer ${eveTok.token}` });
     await eveIso.opened;
@@ -895,20 +892,20 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     await eveIso.next();
 
     // Update system root & hidden system child, create private registry entry + grant list, move hidden system child & unshared root -> ZERO notices!
-    const sysRoot = atom.kernel.byUrn("system")!;
-    atom.kernel.update(sysRoot.id, { doc: { ...sysRoot.doc, note: "ping" } });
-    atom.kernel.update(sysChildNoList.id, { doc: { name: "sys-no-list", type: "note", system: true, v: 2 } });
-    atom.kernel.move(sysChildNoList.id, alice.dir);
-    atom.kernel.move(unsharedRoot.id, alice.dir);
-    const privScope = atom.kernel.create({ parent_id: atom.kernel.byUrn("registry")!.id, doc: { name: "@priv", type: "registry.scope" } });
-    const privEntry = atom.kernel.create({ parent_id: privScope.id, doc: { name: "internal", type: "registry.entry" } });
-    grant(atom, privEntry.id, bob.id, readerRole);
+    const sysRoot = (await atom.kernel.byUrn("system"))!;
+    await atom.kernel.update(sysRoot.id, { doc: { ...sysRoot.doc, note: "ping" } });
+    await atom.kernel.update(sysChildNoList.id, { doc: { name: "sys-no-list", type: "note", system: true, v: 2 } });
+    await atom.kernel.move(sysChildNoList.id, alice.dir);
+    await atom.kernel.move(unsharedRoot.id, alice.dir);
+    const privScope = await atom.kernel.create({ parent_id: (await atom.kernel.byUrn("registry"))!.id, doc: { name: "@priv", type: "registry.scope" } });
+    const privEntry = await atom.kernel.create({ parent_id: privScope.id, doc: { name: "internal", type: "registry.entry" } });
+    await grant(atom, privEntry.id, bob.id, readerRole);
     await eveIso.expectNone(150);
 
     // Simultaneous rename + system: true on watched `subtrees` root notifies once & drops path (no further wiretap on move).
-    atom.kernel.update(flipSub.id, { doc: { name: "flip-sub-renamed", type: "atom.folder", system: true } });
+    await atom.kernel.update(flipSub.id, { doc: { name: "flip-sub-renamed", type: "atom.folder", system: true } });
     expect((await eveIso.next()).subtrees).toContain(flipSub.id);
-    atom.kernel.move(flipSub.id, alice.dir);
+    await atom.kernel.move(flipSub.id, alice.dir);
     await eveIso.expectNone(150);
     eveIso.close();
     await eveIso.waitClose();
@@ -917,55 +914,55 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     const adminDirect = new Client(wsUrl(), { host, origin: atom.origin, cookie: rootSess.cookie });
     const bobRoots = new Client(wsUrl(), { host, authorization: `Bearer ${bobTok.token}` });
     await Promise.all([adminDirect.opened, bobRoots.opened]);
-    const rbacFolder = atom.kernel.byUrn("rbac")!;
-    const groupsFolder = atom.kernel.byUrn("groups")!;
+    const rbacFolder = (await atom.kernel.byUrn("rbac"))!;
+    const groupsFolder = (await atom.kernel.byUrn("groups"))!;
     adminDirect.send({ guard: rootSess.guard, watch: { atoms: [rbacFolder.id, groupsFolder.id] } });
     bobRoots.send({ watch: { roots: true } });
     await Promise.all([adminDirect.next(), bobRoots.next()]);
-    atom.kernel.create({ parent_id: groupsFolder.id, doc: { name: "direct-group", type: "atom.group" } });
+    await atom.kernel.create({ parent_id: groupsFolder.id, doc: { name: "direct-group", type: "atom.group" } });
     expect((await adminDirect.next()).atoms).toContain(groupsFolder.id);
-    const tmpTarget = atom.kernel.create({ parent_id: alice.dir, doc: { name: "rbac-direct-t", type: "note" } });
-    grant(atom, tmpTarget.id, bob.id, readerRole);
+    const tmpTarget = await atom.kernel.create({ parent_id: alice.dir, doc: { name: "rbac-direct-t", type: "note" } });
+    await grant(atom, tmpTarget.id, bob.id, readerRole);
     expect((await adminDirect.next()).atoms).toContain(rbacFolder.id);
     // Rename Bob's directory away and back -> Bob's roots: true is notified.
-    atom.kernel.update(bob.dir, { doc: { name: `${bob.id}-moved`, type: "atom.user.directory" } });
+    await atom.kernel.update(bob.dir, { doc: { name: `${bob.id}-moved`, type: "atom.user.directory" } });
     expect((await bobRoots.next()).roots).toBe(true);
-    atom.kernel.update(bob.dir, { doc: { name: bob.id, type: "atom.user.directory" } });
+    await atom.kernel.update(bob.dir, { doc: { name: bob.id, type: "atom.user.directory" } });
     expect((await bobRoots.next()).roots).toBe(true);
     adminDirect.close();
     bobRoots.close();
     await Promise.all([adminDirect.waitClose(), bobRoots.waitClose()]);
 
     // 8. Marker loss (`group/administrators` removal) on an entry with > 200 versions AND on a served flow address writer (F4).
-    const admin2 = createUser(atom, "admin2@atom.test");
-    const adminMembers = atom.kernel.child(atom.kernel.byUrn("group/administrators")!.id, "members")!;
-    const admin2Mem = atom.kernel.create({ parent_id: adminMembers.id, doc: { name: admin2.id, type: "atom.group.member" } });
-    const reg = atom.kernel.byUrn("registry")!;
-    const gw = atom.kernel.byUrn("gateway")!;
-    const bigScope = atom.kernel.create({ parent_id: reg.id, doc: { name: "@many", type: "registry.scope" } });
-    const bigEntry = atom.kernel.create({ parent_id: bigScope.id, doc: { name: "vers", type: "registry.entry" } });
-    grant(atom, bigEntry.id, bob.id, readerRole);
-    atom.kernel.transaction(() => {
+    const admin2 = await createUser(atom, "admin2@atom.test");
+    const adminMembers = (await atom.kernel.child((await atom.kernel.byUrn("group/administrators"))!.id, "members"))!;
+    const admin2Mem = await atom.kernel.create({ parent_id: adminMembers.id, doc: { name: admin2.id, type: "atom.group.member" } });
+    const reg = (await atom.kernel.byUrn("registry"))!;
+    const gw = (await atom.kernel.byUrn("gateway"))!;
+    const bigScope = await atom.kernel.create({ parent_id: reg.id, doc: { name: "@many", type: "registry.scope" } });
+    const bigEntry = await atom.kernel.create({ parent_id: bigScope.id, doc: { name: "vers", type: "registry.entry" } });
+    await grant(atom, bigEntry.id, bob.id, readerRole);
+    await atom.kernel.transaction(async tx => {
       for (let i = 0; i < 205; i++) {
-        atom.kernel.create({ parent_id: bigEntry.id, doc: { name: `0.0.${String(i).padStart(3, "0")}`, type: "registry.version" } });
+        await tx.create({ parent_id: bigEntry.id, doc: { name: `0.0.${String(i).padStart(3, "0")}`, type: "registry.version" } });
       }
-      atom.kernel.create({ parent_id: bigEntry.id, doc: { name: "app:0.0.001", type: "registry.mark" } });
+      await tx.create({ parent_id: bigEntry.id, doc: { name: "app:0.0.001", type: "registry.mark" } });
     }, admin2.id);
-    const flowHost = atom.kernel.create({ parent_id: gw.id, doc: { name: "flow.localhost", type: "gateway.host" } });
-    atom.kernel.transaction(() => {
-      atom.kernel.create({
+    const flowHost = await atom.kernel.create({ parent_id: gw.id, doc: { name: "flow.localhost", type: "gateway.host" } });
+    await atom.kernel.transaction(async tx => {
+      await tx.create({
         parent_id: flowHost.id,
         doc: { name: "fn", type: "gateway.address", serves: { flow: { of: "@many/vers", version: "^0.0.1", flow: "go" } } },
       });
     }, admin2.id);
-    grant(atom, flowHost.id, bob.id, readerRole);
+    await grant(atom, flowHost.id, bob.id, readerRole);
 
     const bobMarker = new Client(wsUrl(), { host, authorization: `Bearer ${bobTok.token}` });
     await bobMarker.opened;
     bobMarker.send({ watch: { apps: true, subtrees: [flowHost.id] } });
     await bobMarker.next();
     // Remove admin2 from administrators -> Bob gets BOTH `apps: true` (past 205 versions!) and `subtrees: [flowHost.id]` (F4 flow writer!).
-    atom.kernel.remove(admin2Mem.id);
+    await atom.kernel.remove(admin2Mem.id);
     const markerNotice = await bobMarker.next();
     expect(markerNotice.kind).toBe("changed");
     expect(markerNotice.apps).toBe(true);
@@ -980,9 +977,9 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
       { changesKept: 60, watch: { batchMs: 20, lookMs: 80, maxConnsPerUser: 40, maxConnsTotal: 50 } },
     );
     try {
-      const u = createUser(small, "rate@atom.test");
-      const uSess = makeSessionFor(small, u.id);
-      const uTok = makeTokenFor(small, u.id, ["atom.get", "atom.list"]);
+      const u = await createUser(small, "rate@atom.test");
+      const uSess = await makeSessionFor(small, u.id);
+      const uTok = await makeTokenFor(small, u.id, ["atom.get", "atom.list"]);
       const sHost = `localhost:${small.port}`;
 
       // A43: plain HTTP session from non-loopback address (forwarded by AVIOOS_FRONT) refused 403 sign_in.way_off.
@@ -1000,7 +997,7 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
       await cOne.waitClose();
       const readsAfterClose = small.watch.readCount;
       // Write 70 changes (> changesKept = 60, so rInit.cursor becomes `missed: true`!) while 0 watchers are open.
-      for (let i = 0; i < 70; i++) small.kernel.create({ parent_id: u.dir, doc: { name: `missed-${i}`, type: "note" } });
+      for (let i = 0; i < 70; i++) await small.kernel.create({ parent_id: u.dir, doc: { name: `missed-${i}`, type: "note" } });
       await new Promise(r => setTimeout(r, 150));
       expect(small.watch.readCount).toBe(readsAfterClose);
 

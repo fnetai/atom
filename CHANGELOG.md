@@ -5,6 +5,8 @@ At each beta, the lines under `## Unreleased` move under `## <beta>`; at each st
 
 ## Unreleased
 
+- `avioos export` and `avioos import` move an avioos store out as a verified snapshot and back into an empty store, keeping atom IDs and leaving secrets, sessions, and recovery records out (`--archives` moves published version archives alongside it).
+
 ## 0.1.0-beta.5
 
 Fixes: #152

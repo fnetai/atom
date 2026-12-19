@@ -33,9 +33,9 @@ const now = () => Date.now() + ahead;
 
 type Answer = { status: number; headers: Headers; body: any };
 
-const tested = (of: () => Kernel) => (req: Request): Asker => {
+const tested = (of: () => Id) => (req: Request): Asker => {
   const as = req.headers.get("x-test-as");
-  if (as === null) return { user: of().byUrn("user/guest")!.id, how: "guest" };
+  if (as === null) return { user: of(), how: "guest" };
   if (req.headers.get("x-test-session") !== null) return { user: as, how: "session", session: "a-session" };
   const token = req.headers.get("x-test-token");
   if (token === null) return { user: as, how: "token" };
@@ -99,20 +99,22 @@ async function ask(on: Server, method: string, path: string, more: { name?: stri
 
 /** A server whose triggers are read and looked at by hand, with a version published and let run. */
 async function served(settings: Record<string, string> = {}, files: string | null = null, fires: { readMs?: number; lookMs?: number } = { readMs: 3_600_000, lookMs: 3_600_000 }, publishes = true, clock: () => number = now): Promise<Server> {
-  let kernel!: Kernel;
+  let guest!: Id;
   const atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FLOW_SECONDS: "2", ...(files === null ? {} : { AVIOOS_STORE: join(files, "atom.db"), AVIOOS_KEY_FILE: join(files, "atom.key"), AVIOOS_FILES: join(files, "files") }), ...settings }), log, {
-    askedBy: tested(() => kernel),
-    askedOnHost: tested(() => kernel),
+    askedBy: tested(() => guest),
+    askedOnHost: tested(() => guest),
     flows: { now: clock, readyMs: 1500 },
     fires,
   });
-  kernel = atom.kernel;
-  const root = kernel.byUrn("user/root")!.id;
-  const on: Server = { atom, kernel, root, maker: "", entry: "", triggers: kernel.byUrn("triggers")!.id, firings: kernel.byUrn("firings")!.id };
+  const kernel = atom.kernel;
+  guest = (await kernel.byUrn("user/guest"))!.id;
+  const root = (await kernel.byUrn("user/root"))!.id;
+  const on: Server = { atom, kernel, root, maker: "", entry: "", triggers: (await kernel.byUrn("triggers"))!.id, firings: (await kernel.byUrn("firings"))!.id };
   if (publishes) await publish(on, "1.0.0");
-  const scope = kernel.child(kernel.byUrn("registry")!.id, "@acme");
-  on.entry = scope === null ? "" : kernel.child(scope.id, "shop")!.id;
-  on.maker = kernel.child(kernel.byUrn("users")!.id, "maker@atom.test")?.id ?? (await ask(on, "POST", A, { as: root, body: { parent_id: kernel.byUrn("users")!.id, doc: { name: "maker@atom.test", type: "atom.user" } } })).body.id;
+  const scope = await kernel.child((await kernel.byUrn("registry"))!.id, "@acme");
+  on.entry = scope === null ? "" : (await kernel.child(scope.id, "shop"))!.id;
+  const users = (await kernel.byUrn("users"))!.id;
+  on.maker = (await kernel.child(users, "maker@atom.test"))?.id ?? (await ask(on, "POST", A, { as: root, body: { parent_id: users, doc: { name: "maker@atom.test", type: "atom.user" } } })).body.id;
   return on;
 }
 
@@ -146,10 +148,10 @@ async function made(on: Server, name: string, to: string, more: Record<string, u
   return answer.body.id;
 }
 const firing = (on: Server, id: Id, as: Id = on.root) => ask(on, "GET", `/api/v1/triggers/${id}/firing`, { as });
-const record = (on: Server, id: Id): Atom | null => on.kernel.child(on.firings, id);
+const record = (on: Server, id: Id): Promise<Atom | null> => on.kernel.child(on.firings, id);
 /** What a trigger's record says, read from the store itself. */
-const kept = (on: Server, id: Id): Record<string, unknown> | null => {
-  const atom = record(on, id);
+const kept = async (on: Server, id: Id): Promise<Record<string, unknown> | null> => {
+  const atom = await record(on, id);
   if (atom === null) return null;
   const { name: _, type: __, said, ...rest } = atom.doc;
   return said === undefined ? rest : { ...rest, name: said };
@@ -158,7 +160,7 @@ const kept = (on: Server, id: Id): Record<string, unknown> | null => {
 async function passes(on: Server, every = 60, at = 0): Promise<number> {
   const due = nextAfter({ every, at }, now());
   ahead += due - now() + 250;
-  on.atom.fires.read();
+  await on.atom.fires.read();
   await on.atom.fires.look();
   return due;
 }
@@ -175,29 +177,30 @@ afterAll(async () => {
   rmSync(folder, { recursive: true, force: true });
 });
 
-beforeEach(() => {
+beforeEach(async () => {
   ahead = 0;
   // Each test begins with no trigger on the server they share: what one made does not fire in the next.
-  for (const atom of main.kernel.children(main.triggers, { limit: 1000 }).atoms) main.kernel.remove(atom.id);
-  main.atom.fires.read();
+  for (const atom of (await main.kernel.children(main.triggers, { limit: 1000 })).atoms) await main.kernel.remove(atom.id);
+  await main.atom.fires.read();
 });
 
 describe("triggers: what a trigger is (TR1 to TR4)", () => {
   test("TR1 T6 W17 a trigger lies under triggers and nowhere else, and holds nothing; the root is kept", async () => {
-    const root = main.kernel.get(main.triggers)!;
+    const root = (await main.kernel.get(main.triggers))!;
     expect([root.type, root.urn, root.parent_id]).toEqual(["triggers", "triggers", null]);
     const id = await made(main, "tr1", notes());
-    expect(main.kernel.get(id)!.parent_id).toBe(main.triggers);
+    expect((await main.kernel.get(id))!.parent_id).toBe(main.triggers);
     // Elsewhere it is no trigger's place.
-    const elsewhere = (await ask(main, "POST", A, { as: main.root, body: { parent_id: main.kernel.byUrn("gateway")!.id, doc: doc("tr1-elsewhere", notes()) } })).body;
+    const gateway = (await main.kernel.byUrn("gateway"))!.id;
+    const elsewhere = (await ask(main, "POST", A, { as: main.root, body: { parent_id: gateway, doc: doc("tr1-elsewhere", notes()) } })).body;
     expect(elsewhere.error).toBe("type.refused");
     // Nothing lies in a trigger, another trigger neither; and nothing but a trigger lies under the root.
     expect((await ask(main, "POST", A, { as: main.root, body: { parent_id: id, doc: doc("tr1-inside", notes()) } })).body.error).toBe("type.refused");
     expect((await ask(main, "POST", A, { as: main.root, body: { parent_id: id, doc: { name: "a-folder", type: "atom.folder" } } })).body.error).toBe("type.refused");
-    expect(main.kernel.children(id, { limit: 10 }).atoms).toEqual([]);
+    expect((await main.kernel.children(id, { limit: 10 })).atoms).toEqual([]);
     expect((await ask(main, "POST", A, { as: main.root, body: { parent_id: main.triggers, doc: { name: "a-folder", type: "atom.folder" } } })).body.error).toBe("type.refused");
     // The root is not removed, moved, renamed or given another type.
-    for (const [method, path, body] of [["DELETE", "", undefined], ["PATCH", "", { doc: { ...root.doc, name: "renamed" } }], ["PATCH", "", { doc: { ...root.doc, type: "atom.folder" } }], ["POST", "/move", { parent_id: main.kernel.byUrn("gateway")!.id }]] as const) {
+    for (const [method, path, body] of [["DELETE", "", undefined], ["PATCH", "", { doc: { ...root.doc, name: "renamed" } }], ["PATCH", "", { doc: { ...root.doc, type: "atom.folder" } }], ["POST", "/move", { parent_id: gateway }]] as const) {
       expect([method, path, (await ask(main, method, `${A}/${main.triggers}${path}`, { as: main.root, body })).body.error]).toEqual([method, path, "atom.kept"]);
     }
   });
@@ -254,11 +257,13 @@ describe("triggers: what a trigger is (TR1 to TR4)", () => {
     const denied = [403, { error: "permission.denied", permission: "flow.run" }];
     const refused = (field: string) => [400, { error: "trigger.refused", field }];
     // The maker may write under `triggers` by a grant, and may get the entry: a trigger it does not leave.
-    const lists = main.kernel.byUrn("rbac")!.id;
+    const lists = (await main.kernel.byUrn("rbac"))!.id;
+    const admins = (await main.kernel.byUrn("group/administrators"))!.id;
+    const ownerRole = (await main.kernel.byUrn("role/owner"))!.id;
     for (const on of [main.triggers, main.entry]) {
-      const list = main.kernel.child(lists, on) ?? main.kernel.create({ parent_id: lists, doc: { name: on, type: "atom.rbac" } });
-      if (main.kernel.child(list.id, main.kernel.byUrn("group/administrators")!.id) === null) main.kernel.create({ parent_id: list.id, doc: { name: main.kernel.byUrn("group/administrators")!.id, type: "atom.rbac.group", role_id: main.kernel.byUrn("role/owner")!.id } });
-      main.kernel.create({ parent_id: list.id, doc: { name: main.maker, type: "atom.rbac.user", role_id: main.kernel.byUrn("role/owner")!.id } });
+      const list = (await main.kernel.child(lists, on)) ?? (await main.kernel.create({ parent_id: lists, doc: { name: on, type: "atom.rbac" } }));
+      if ((await main.kernel.child(list.id, admins)) === null) await main.kernel.create({ parent_id: list.id, doc: { name: admins, type: "atom.rbac.group", role_id: ownerRole } });
+      await main.kernel.create({ parent_id: list.id, doc: { name: main.maker, type: "atom.rbac.user", role_id: ownerRole } });
     }
     expect(await written(main, doc("tr4-maker", to), { as: main.maker }).then(a => [a.status, a.body])).toEqual(denied);
     // The shape first, for anyone; then who writes, before anything of the entry; the entry last.
@@ -274,20 +279,20 @@ describe("triggers: what a trigger is (TR1 to TR4)", () => {
     expect((await written(main, doc("tr4-token", to), { as: main.root, token: { permissions: [...writes, "flow.run"] } })).status).toBe(201);
     // Asked of the atom as any request leaves it: a change of any part, `off` too, a rename, a move; and a change of type into a trigger's.
     const id = await made(main, "tr4", to);
-    const before = main.kernel.get(id)!;
+    const before = (await main.kernel.get(id))!;
     for (const body of [{ doc: { ...before.doc, off: true } }, { doc: { ...before.doc, name: "tr4-renamed" } }, { doc: { ...before.doc, every: 120 } }, { config: { note: 1 } }]) {
       expect([JSON.stringify(body).slice(0, 50), ...(await ask(main, "PATCH", `${A}/${id}`, { as: main.maker, body }).then(a => [a.status, a.body]))]).toEqual([JSON.stringify(body).slice(0, 50), ...denied]);
     }
     expect(await ask(main, "POST", `${A}/${id}/move`, { as: main.maker, body: { parent_id: main.triggers } }).then(a => [a.status, a.body])).toEqual(denied);
-    expect(main.kernel.get(id)).toEqual(before);
+    expect(await main.kernel.get(id)).toEqual(before);
     // An administrator changes it, and is who wrote it last.
-    const second = (await ask(main, "POST", A, { as: main.root, body: { parent_id: main.kernel.byUrn("users")!.id, doc: { name: "second@atom.test", type: "atom.user" } } })).body.id as Id;
-    main.kernel.create({ parent_id: main.kernel.byUrn("group/administrators/members")!.id, doc: { name: second, type: "atom.group.member" } });
+    const second = (await ask(main, "POST", A, { as: main.root, body: { parent_id: (await main.kernel.byUrn("users"))!.id, doc: { name: "second@atom.test", type: "atom.user" } } })).body.id as Id;
+    await main.kernel.create({ parent_id: (await main.kernel.byUrn("group/administrators/members"))!.id, doc: { name: second, type: "atom.group.member" } });
     expect((await ask(main, "PATCH", `${A}/${id}`, { as: second, body: { doc: { ...before.doc, off: true } } })).status).toBe(200);
-    expect(main.kernel.get(id)!.updated_by).toBe(second);
+    expect((await main.kernel.get(id))!.updated_by).toBe(second);
     // Removing is asked as removing any atom is: it stops a firing and starts none.
     expect((await ask(main, "DELETE", `${A}/${id}`, { as: main.maker })).status).toBe(200);
-    for (const on of [main.triggers, main.entry]) main.kernel.remove(main.kernel.child(main.kernel.child(lists, on)!.id, main.maker)!.id);
+    for (const on of [main.triggers, main.entry]) await main.kernel.remove((await main.kernel.child((await main.kernel.child(lists, on))!.id, main.maker))!.id);
   });
 });
 
@@ -296,16 +301,16 @@ describe("triggers: a type that extends a trigger's (T2)", () => {
     const one = await served();
     try {
       const to = notes();
-      const type = await ask(one, "POST", A, { as: one.root, body: { parent_id: one.kernel.byUrn("types")!.id, doc: { name: "trigger.nightly", type: "atom.type", extends: "trigger" } } });
+      const type = await ask(one, "POST", A, { as: one.root, body: { parent_id: (await one.kernel.byUrn("types"))!.id, doc: { name: "trigger.nightly", type: "atom.type", extends: "trigger" } } });
       expect([type.status, type.body.error]).toEqual([201, undefined]);
       const nightly = { ...doc("of-another-type", to), type: "trigger.nightly" };
       // What a trigger is asked, it is asked: its shape, who writes it, where it lies.
       expect(await written(one, { ...nightly, every: 1 }).then(a => [a.status, a.body])).toEqual([400, { error: "trigger.refused", field: "every" }]);
-      const lists = one.kernel.byUrn("rbac")!.id;
-      const list = one.kernel.child(lists, one.triggers)!;
-      one.kernel.create({ parent_id: list.id, doc: { name: one.maker, type: "atom.rbac.user", role_id: one.kernel.byUrn("role/owner")!.id } });
+      const lists = (await one.kernel.byUrn("rbac"))!.id;
+      const list = (await one.kernel.child(lists, one.triggers))!;
+      await one.kernel.create({ parent_id: list.id, doc: { name: one.maker, type: "atom.rbac.user", role_id: (await one.kernel.byUrn("role/owner"))!.id } });
       expect(await written(one, nightly, { as: one.maker }).then(a => [a.status, a.body])).toEqual([403, { error: "permission.denied", permission: "flow.run" }]);
-      expect((await ask(one, "POST", A, { as: one.root, body: { parent_id: one.kernel.byUrn("gateway")!.id, doc: nightly } })).body.error).toBe("type.refused");
+      expect((await ask(one, "POST", A, { as: one.root, body: { parent_id: (await one.kernel.byUrn("gateway"))!.id, doc: nightly } })).body.error).toBe("type.refused");
       const made = await written(one, nightly);
       expect(made.status).toBe(201);
       // And it fires, and can be asked.
@@ -313,7 +318,7 @@ describe("triggers: a type that extends a trigger's (T2)", () => {
       expect(noted(to).map(note => note.trigger)).toEqual([{ id: made.body.id, name: "of-another-type", due: iso(due) }]);
       expect((await firing(one, made.body.id)).body.last).toMatchObject({ due: iso(due), came: "returned" });
       // The type is changed so that it extends a trigger's no more: its atoms stay (T8), are triggers no more, and fire nothing, though none of them was written.
-      const kind = one.kernel.byUrn("type/trigger.nightly") ?? one.kernel.child(one.kernel.byUrn("types")!.id, "trigger.nightly")!;
+      const kind = (await one.kernel.byUrn("type/trigger.nightly")) ?? (await one.kernel.child((await one.kernel.byUrn("types"))!.id, "trigger.nightly"))!;
       expect((await ask(one, "PATCH", `${A}/${kind.id}`, { as: one.root, body: { doc: { name: "trigger.nightly", type: "atom.type" } } })).status).toBe(200);
       await passes(one);
       expect([noted(to).length, (await firing(one, made.body.id)).status]).toEqual([1, 404]);
@@ -327,22 +332,22 @@ describe("triggers: a firing (TR5 to TR9)", () => {
   test("TR5 TR8 a trigger fires when its time has come: the flow is run with its params, context.trigger and the signal, and no request; what it returns is thrown away", async () => {
     const to = notes();
     const id = await made(main, "tr8", to, {}, { params: { to, full: true } });
-    const before = main.kernel.get(id)!;
+    const before = (await main.kernel.get(id))!;
     // TR5: Atom reads the triggers every ten seconds, and looks every second.
     expect([READ_MS, LOOK_MS]).toEqual([10_000, 1000]);
     // Its time has not come: nothing is fired, however often Atom looks.
-    main.atom.fires.read();
+    await main.atom.fires.read();
     await main.atom.fires.look();
-    expect([noted(to), record(main, id)]).toEqual([[], null]);
+    expect([noted(to), await record(main, id)]).toEqual([[], null]);
     const due = await passes(main);
     expect(noted(to)).toEqual([{ params: { to, full: true }, keys: ["run", "secret", "signal", "trigger", "wait"], trigger: { id, name: "tr8", due: iso(due) }, signal: true, pid: expect.any(Number) }]);
     // Looked at again within the same time, it fires nothing more.
     await main.atom.fires.look();
-    main.atom.fires.read();
+    await main.atom.fires.read();
     await main.atom.fires.look();
     expect(noted(to).length).toBe(1);
     // TR4: Atom itself never writes the trigger: who wrote it last, and when, is as it was.
-    expect(main.kernel.get(id)).toEqual(before);
+    expect(await main.kernel.get(id)).toEqual(before);
     // The next of its times fires it again, in the same process.
     const next = await passes(main);
     expect([next - due, noted(to).map(note => note.trigger.due), noted(to)[1].pid === noted(to)[0].pid]).toEqual([60_000, [iso(due), iso(next)], true]);
@@ -354,12 +359,12 @@ describe("triggers: a firing (TR5 to TR9)", () => {
     // Before it ever fired.
     const fresh = (await firing(main, id)).body;
     expect(fresh).toEqual({ trigger: { id }, off: false, next: iso(nextAfter({ every: 60, at: 0 }, now())), last: null });
-    const before = newest(main.kernel);
+    const before = await newest(main.kernel);
     const due = await passes(main);
-    const kept = record(main, id)!;
+    const kept = (await record(main, id))!;
     expect([kept.type, kept.parent_id, kept.name]).toEqual(["trigger.firing", main.firings, id]);
     // C3 (the-record-of-changes.md): what Atom keeps of a firing is its own write: made at the claim and written again at the end, by nobody.
-    expect(since(main.kernel, before).filter(change => change.id === kept.id).map(change => [change.kind, change.by])).toEqual([
+    expect((await since(main.kernel, before)).filter(change => change.id === kept.id).map(change => [change.kind, change.by])).toEqual([
       ["created", null],
       ["updated", null],
     ]);
@@ -386,7 +391,7 @@ describe("triggers: a firing (TR5 to TR9)", () => {
     expect(late.took).toBeGreaterThanOrEqual(2000);
     // What a flow came to is in the record and in no log; nothing a failure said is kept.
     expect(lines.filter(line => line.includes("secret") || line.includes("firing a trigger failed"))).toEqual([]);
-    expect(JSON.stringify(main.kernel.children(main.firings, { limit: 1000 }).atoms)).not.toContain("secret");
+    expect(JSON.stringify((await main.kernel.children(main.firings, { limit: 1000 })).atoms)).not.toContain("secret");
     // The pool's ends, each placed.
     expect(cameOf({ kind: "value", text: "1" })).toEqual({ came: "returned" });
     expect(cameOf({ kind: "unknown" })).toEqual({ came: "unloadable" });
@@ -398,13 +403,13 @@ describe("triggers: a firing (TR5 to TR9)", () => {
     const to = notes();
     const id = await made(main, "tr6", to);
     // A time that had come before it was written is not fired, however late Atom looks: its first firing is the next of its times.
-    main.atom.fires.read();
+    await main.atom.fires.read();
     await main.atom.fires.look();
     expect(noted(to)).toEqual([]);
     // No Atom looked for an hour: sixty of its times passed. One is fired, the last.
     ahead += 3_600_000;
     const last = dueBy({ every: 60, at: 0 }, now());
-    main.atom.fires.read();
+    await main.atom.fires.read();
     await main.atom.fires.look();
     expect(noted(to).map(note => note.trigger.due)).toEqual([iso(last)]);
     await main.atom.fires.look();
@@ -415,11 +420,11 @@ describe("triggers: a firing (TR5 to TR9)", () => {
     ahead += 60_000;
     const stale = dueBy({ every: 60, at: 0 }, now());
     // Written by the store's own clock, which this test's clock is far ahead of: so written before that time; made to say a time after it.
-    const atom = main.kernel.get(id)!;
-    main.kernel.update(id, { doc: { ...atom.doc, at: 1 } });
-    const moved = main.kernel.get(id)!;
+    const atom = (await main.kernel.get(id))!;
+    await main.kernel.update(id, { doc: { ...atom.doc, at: 1 } });
+    const moved = (await main.kernel.get(id))!;
     expect(Date.parse(moved.updated_at)).toBeLessThan(stale);
-    main.atom.fires.read();
+    await main.atom.fires.read();
     await main.atom.fires.look();
     // Its time is now a second later than the one that had come: fired, as it was written before it.
     expect(noted(to).map(note => note.trigger.due).at(-1)).toBe(iso(dueBy({ every: 60, at: 1 }, now())));
@@ -434,7 +439,7 @@ describe("triggers: a firing (TR5 to TR9)", () => {
       const to = notes();
       const every = { every: 60, at: 0 };
       const look = async () => {
-        one.atom.fires.read();
+        await one.atom.fires.read();
         await one.atom.fires.look();
         return noted(to).length;
       };
@@ -450,7 +455,7 @@ describe("triggers: a firing (TR5 to TR9)", () => {
       at(first + 60_250);
       expect(await look()).toBe(1);
       // Switched off, its times fire nothing.
-      const atom = one.kernel.get(id)!;
+      const atom = (await one.kernel.get(id))!;
       expect((await ask(one, "PATCH", `${A}/${id}`, { as: one.root, body: { doc: { ...atom.doc, off: true } } })).status).toBe(200);
       expect((await firing(one, id)).body).toMatchObject({ off: true, next: null });
       at(first + 120_250);
@@ -474,13 +479,13 @@ describe("triggers: a firing (TR5 to TR9)", () => {
       // Written in the very moment of one of its times: not before it, and so not fired for it either.
       at(first + 600_000);
       const exact = await made(one, "tr6-in-the-moment", notes());
-      expect(Date.parse(one.kernel.get(exact)!.updated_at)).toBe(first + 600_000);
+      expect(Date.parse((await one.kernel.get(exact))!.updated_at)).toBe(first + 600_000);
       at(first + 630_000);
       await look();
-      expect(record(one, exact)).toBeNull();
+      expect(await record(one, exact)).toBeNull();
       at(first + 660_250);
       await look();
-      expect(kept(one, exact)).toMatchObject({ due: iso(first + 660_000), came: "returned" });
+      expect(await kept(one, exact)).toMatchObject({ due: iso(first + 660_000), came: "returned" });
     } finally {
       setSystemTime();
       await one.atom.stop();
@@ -495,19 +500,19 @@ describe("triggers: a firing (TR5 to TR9)", () => {
       // Read from the store itself: whoever is no administrator for a moment may not ask.
       const why = async (): Promise<any> => {
         await passes(one);
-        return kept(one, id);
+        return await kept(one, id);
       };
       expect((await why()).came).toBe("returned");
       // The one who wrote it is no administrator any more: the time is claimed, and nothing is run: no process is asked for it at all.
-      const member = one.kernel.child(one.kernel.byUrn("group/administrators/members")!.id, one.root)!;
-      one.kernel.remove(member.id);
+      const member = (await one.kernel.child((await one.kernel.byUrn("group/administrators/members"))!.id, one.root))!;
+      await one.kernel.remove(member.id);
       const run = one.atom.flows.run;
       let asked = 0;
       one.atom.flows.run = (...all) => (asked++, run(...all));
       const none = await why();
       one.atom.flows.run = run;
       expect([none.came, none.why, none.took, asked]).toEqual(["nothing", "writer", 0, 0]);
-      one.kernel.create({ parent_id: member.parent_id!, doc: member.doc });
+      await one.kernel.create({ parent_id: member.parent_id!, doc: member.doc });
       expect((await why()).came).toBe("returned");
       // The version is taken back: nothing runs, and no version before it is gone on to.
       const said = (version: string, body: Record<string, unknown>, what: string) => ask(one, "PUT", `${R}/${SHOP}/${version}/${what}`, { as: one.root, body });
@@ -521,9 +526,9 @@ describe("triggers: a firing (TR5 to TR9)", () => {
       expect((await why()).came).toBe("returned");
       expect(noted(to).length).toBe(3);
       // To who may get the trigger and not the entry, why tells nothing of the entry's versions; nor does a refusal's status and name.
-      const lists = one.kernel.byUrn("rbac")!.id;
-      const list = one.kernel.child(lists, one.triggers)!;
-      one.kernel.create({ parent_id: list.id, doc: { name: one.maker, type: "atom.rbac.user", role_id: one.kernel.byUrn("role/publisher")!.id } });
+      const lists = (await one.kernel.byUrn("rbac"))!.id;
+      const list = (await one.kernel.child(lists, one.triggers))!;
+      await one.kernel.create({ parent_id: list.id, doc: { name: one.maker, type: "atom.rbac.user", role_id: (await one.kernel.byUrn("role/publisher"))!.id } });
       await said("1.0.0", { yanked: true }, "yanked");
       await why();
       expect((await firing(one, id, one.maker)).body.last).toMatchObject({ came: "nothing", why: "entry" });
@@ -557,23 +562,23 @@ describe("triggers: a firing (TR5 to TR9)", () => {
         }
         // The process that was started is sent no run; the next look of the flows ends what may run no more.
         ahead += 400_000;
-        one.atom.flows.look();
+        await one.atom.flows.look();
         ahead -= 400_000;
         return (await firing(one, id)).body.last;
       };
       // The trigger is switched off while its file is unpacked: claimed, and nothing run.
-      const atom = one.kernel.get(id)!;
+      const atom = (await one.kernel.get(id))!;
       expect(await during(() => one.kernel.update(id, { doc: { ...atom.doc, off: true } }))).toMatchObject({ came: "nothing", why: "trigger" });
       expect(noted(to)).toEqual([]);
       // Its version's `runs` is taken back meanwhile.
-      one.kernel.update(id, { doc: atom.doc });
+      await one.kernel.update(id, { doc: atom.doc });
       ahead += 61_000;
       expect(await during(() => ask(one, "PUT", `${R}/${SHOP}/1.0.0/runs`, { as: one.root, body: { runs: false } }))).toMatchObject({ came: "nothing", why: "version" });
       await ask(one, "PUT", `${R}/${SHOP}/1.0.0/runs`, { as: one.root, body: { runs: true, file: FILE, flows: FLOWS } });
       // It is removed meanwhile: nothing is run, and its record goes when the triggers are next read.
       ahead += 61_000;
       one.atom.unpacked.of = async (digest, owner) => {
-        one.kernel.remove(id);
+        await one.kernel.remove(id);
         return of(digest, owner);
       };
       try {
@@ -582,9 +587,9 @@ describe("triggers: a firing (TR5 to TR9)", () => {
         one.atom.unpacked.of = of;
       }
       expect(noted(to)).toEqual([]);
-      expect(record(one, id)).not.toBeNull();
-      one.atom.fires.read();
-      expect(record(one, id)).toBeNull();
+      expect(await record(one, id)).not.toBeNull();
+      await one.atom.fires.read();
+      expect(await record(one, id)).toBeNull();
     } finally {
       await one.atom.stop();
     }
@@ -597,7 +602,7 @@ describe("triggers: a firing (TR5 to TR9)", () => {
       const id = await made(one, "tr9-long", to, {}, { flow: "wait", params: { to, ms: 1200 } });
       const first = nextAfter({ every: 60, at: 0 }, now());
       ahead += first - now() + 250;
-      one.atom.fires.read();
+      await one.atom.fires.read();
       const running = one.atom.fires.look();
       await Bun.sleep(300);
       expect((await firing(one, id)).body.last).toMatchObject({ due: iso(first), came: "running", took: null });
@@ -626,7 +631,7 @@ describe("triggers: a firing (TR5 to TR9)", () => {
       await ask(one, "PUT", `${R}/@acme/other/files/${other.digest}`, { as: one.root, body: other.bytes });
       await ask(one, "PUT", `${R}/@acme/other/1.0.0`, { as: one.root, body: { kind: "fnet.flow", files: { build: other.digest } } });
       expect((await ask(one, "PUT", `${R}/@acme/other/1.0.0/runs`, { as: one.root, body: { runs: true, file: "package/other.js", flows: ["main"] } })).status).toBe(200);
-      const host = (await ask(one, "POST", A, { as: one.root, body: { parent_id: one.kernel.byUrn("gateway")!.id, doc: { name: "api.localhost", type: "gateway.host", serves: { flow: { of: "@acme/other" } } } } })).body.id;
+      const host = (await ask(one, "POST", A, { as: one.root, body: { parent_id: (await one.kernel.byUrn("gateway"))!.id, doc: { name: "api.localhost", type: "gateway.host", serves: { flow: { of: "@acme/other" } } } } })).body.id;
       expect(typeof host).toBe("string");
       const held = ask(one, "POST", "/", { name: "api.localhost", body: { ms: 1500 } });
       await Bun.sleep(300);
@@ -636,7 +641,7 @@ describe("triggers: a firing (TR5 to TR9)", () => {
       expect((await held).status).toBe(200);
       // It is over: looked at again within the same time, with a place free now, it is not tried again.
       await one.atom.fires.look();
-      one.atom.fires.read();
+      await one.atom.fires.read();
       await one.atom.fires.look();
       expect([noted(to), (await firing(one, id)).body.last.came]).toEqual([[], "busy"]);
       // The next time that is due is the next firing.
@@ -659,8 +664,8 @@ describe("triggers: several Atoms, clocks, and what Atom cannot read (TR5, TR11)
       for (let round = 0; round < 3; round++) {
         const due = nextAfter({ every: 60, at: 0 }, now());
         ahead += due - now() + 250;
-        first.atom.fires.read();
-        second.atom.fires.read();
+        await first.atom.fires.read();
+        await second.atom.fires.read();
         // Both look in the same moment.
         await Promise.all([first.atom.fires.look(), second.atom.fires.look()]);
         expect([round, noted(to).length, noted(to).at(-1).trigger.due]).toEqual([round, round + 1, iso(due)]);
@@ -690,35 +695,35 @@ describe("triggers: several Atoms, clocks, and what Atom cannot read (TR5, TR11)
       const logged = lines.length;
       // To the second, the record says a time after its now: it is not moved back, and nothing is fired, however often it looks.
       for (let i = 0; i < 3; i++) {
-        behind.atom.fires.read();
+        await behind.atom.fires.read();
         await behind.atom.fires.look();
       }
-      expect([noted(to).length, kept(first, id)!.due]).toEqual([1, iso(due)]);
+      expect([noted(to).length, (await kept(first, id))!.due]).toEqual([1, iso(due)]);
       // Said once for that trigger, as the record is more than a period ahead of it; and once still when its next time comes and the record is still ahead.
       const ahead_ = (from: number) => lines.slice(from).filter(line => line.includes(id) && line.includes("was fired for a time")).length;
       expect(ahead_(logged)).toBe(1);
       ahead += 60_000;
-      behind.atom.fires.read();
+      await behind.atom.fires.read();
       await behind.atom.fires.look();
       expect([noted(to).length, ahead_(logged)]).toEqual([1, 1]);
       ahead -= 60_000;
       // Its clock comes to that time: still claimed. And to the next: it fires that one.
       ahead += 180_000;
-      behind.atom.fires.read();
+      await behind.atom.fires.read();
       await behind.atom.fires.look();
       expect(noted(to).length).toBe(1);
       ahead += 60_000;
       await behind.atom.fires.look();
-      expect([noted(to).length, kept(first, id)!.due]).toEqual([2, iso(due + 60_000)]);
+      expect([noted(to).length, (await kept(first, id))!.due]).toEqual([2, iso(due + 60_000)]);
       // A trigger the first writes now says, to the second, that it was written after its now by more than its period: nothing there until its clock has passed that, said once.
       ahead = 0;
       const other = await made(first, "tr5-written", to);
       const before = lines.length;
       for (let i = 0; i < 2; i++) {
-        behind.atom.fires.read();
+        await behind.atom.fires.read();
         await behind.atom.fires.look();
       }
-      expect([kept(first, other), lines.slice(before).filter(line => line.includes(other) && line.includes("says it was written after now")).length]).toEqual([null, 1]);
+      expect([await kept(first, other), lines.slice(before).filter(line => line.includes(other) && line.includes("says it was written after now")).length]).toEqual([null, 1]);
       // An Atom whose clock is less than a period behind waits the same, and has nothing to say: that much is within what clocks do.
       const near = await served({}, store, undefined, false, () => now() - 20_000);
       try {
@@ -727,10 +732,10 @@ describe("triggers: several Atoms, clocks, and what Atom cannot read (TR5, TR11)
         ahead += 600_000;
         const fired = await passes(first, 60);
         const said = lines.length;
-        near.atom.fires.read();
+        await near.atom.fires.read();
         await near.atom.fires.look();
         // Of this trigger: the others of this test were fired by clocks this test moved back.
-        expect([kept(first, third)!.due, lines.slice(said).filter(line => line.includes(third))]).toEqual([iso(fired), []]);
+        expect([(await kept(first, third))!.due, lines.slice(said).filter(line => line.includes(third))]).toEqual([iso(fired), []]);
       } finally {
         await near.atom.stop();
       }
@@ -746,12 +751,12 @@ describe("triggers: several Atoms, clocks, and what Atom cannot read (TR5, TR11)
     try {
       const to = notes();
       // Written by the kernel, past TR2 to TR4.
-      const unread = one.kernel.create({ parent_id: one.triggers, doc: { name: "unreadable", type: "trigger", every: 5, runs: { of: SHOP } } }, one.root);
-      const byRoot = one.kernel.create({ parent_id: one.triggers, doc: doc("by-root", to) }, one.root);
-      const byNobody = one.kernel.create({ parent_id: one.triggers, doc: doc("by-nobody", to) });
-      const byMaker = one.kernel.create({ parent_id: one.triggers, doc: doc("by-maker", to) }, one.maker);
+      const unread = await one.kernel.create({ parent_id: one.triggers, doc: { name: "unreadable", type: "trigger", every: 5, runs: { of: SHOP } } }, one.root);
+      const byRoot = await one.kernel.create({ parent_id: one.triggers, doc: doc("by-root", to) }, one.root);
+      const byNobody = await one.kernel.create({ parent_id: one.triggers, doc: doc("by-nobody", to) });
+      const byMaker = await one.kernel.create({ parent_id: one.triggers, doc: doc("by-maker", to) }, one.maker);
       await passes(one);
-      expect([noted(to).map(note => note.trigger.name), record(one, unread.id)]).toEqual([["by-root"], null]);
+      expect([noted(to).map(note => note.trigger.name), await record(one, unread.id)]).toEqual([["by-root"], null]);
       expect((await firing(one, unread.id)).body).toEqual({ trigger: { id: unread.id }, off: false, next: null, last: null });
       // Claimed, and nothing run: nobody answers for it.
       for (const id of [byNobody.id, byMaker.id]) expect((await firing(one, id)).body.last).toMatchObject({ came: "nothing", why: "writer" });
@@ -772,21 +777,21 @@ describe("triggers: several Atoms, clocks, and what Atom cannot read (TR5, TR11)
       const to = notes();
       // 999 written past the requests, as a snapshot would: one that sorts first, and 998 that are off.
       const said = (name: string) => ({ name, type: "trigger", every: 60, off: true, runs: { of: SHOP } });
-      one.kernel.transaction(() => {
-        one.kernel.create({ parent_id: one.triggers, doc: doc("a-first", to) }, one.root);
-        for (let i = 0; i < 998; i++) one.kernel.create({ parent_id: one.triggers, doc: said(`t${String(i).padStart(4, "0")}`) }, one.root);
+      await one.kernel.transaction(async tx => {
+        await tx.create({ parent_id: one.triggers, doc: doc("a-first", to) }, one.root);
+        for (let i = 0; i < 998; i++) await tx.create({ parent_id: one.triggers, doc: said(`t${String(i).padStart(4, "0")}`) }, one.root);
       });
       // The thousandth is written by a request; one more is refused, as the type says a count (T7).
       expect((await written(one, doc("t9-the-thousandth", to))).status).toBe(201);
       const more = await written(one, doc("one-more", to));
       expect([more.status, more.body.error]).toEqual([400, "type.refused"]);
       // One more arrives another way, and sorts after all the others: the 1,001st by name.
-      const past = one.kernel.create({ parent_id: one.triggers, doc: doc("u-past-them", to) }, one.root);
+      const past = await one.kernel.create({ parent_id: one.triggers, doc: doc("u-past-them", to) }, one.root);
       await passes(one);
       // The first and the thousandth by name are read and fire; the one after them is not.
       expect(noted(to).map(note => note.trigger.name).sort()).toEqual(["a-first", "t9-the-thousandth"]);
       expect((await firing(one, past.id)).body).toMatchObject({ off: false, next: null, last: null });
-      expect(typeof (await firing(one, one.kernel.child(one.triggers, "t9-the-thousandth")!.id)).body.next).toBe("string");
+      expect(typeof (await firing(one, (await one.kernel.child(one.triggers, "t9-the-thousandth"))!.id)).body.next).toBe("string");
     } finally {
       await one.atom.stop();
     }
@@ -797,33 +802,35 @@ describe("triggers: several Atoms, clocks, and what Atom cannot read (TR5, TR11)
     try {
       // 160 triggers of 60 KiB of params each: more than nine mebibytes, where a page of atoms ends at eight.
       const fill = "x".repeat(60 * 1024);
-      one.kernel.transaction(() => {
-        for (let i = 0; i < 160; i++) one.kernel.create({ parent_id: one.triggers, doc: { name: `long-${String(i).padStart(3, "0")}`, type: "trigger", every: 60, runs: { of: SHOP, flow: "nothing", params: { fill } } } }, one.root);
+      await one.kernel.transaction(async tx => {
+        for (let i = 0; i < 160; i++) await tx.create({ parent_id: one.triggers, doc: { name: `long-${String(i).padStart(3, "0")}`, type: "trigger", every: 60, runs: { of: SHOP, flow: "nothing", params: { fill } } } }, one.root);
       });
       // An entry that many of them name is read once in the look that claims their times.
-      const names = one.kernel.namesOfChildren.bind(one.kernel);
       let ofTheEntry = 0;
-      one.kernel.namesOfChildren = (parent, limit, after) => {
-        if (parent === one.entry) ofTheEntry++;
-        return names(parent, limit, after);
-      };
-      one.kernel.transaction(() => {
-        for (let i = 0; i < 5; i++) one.kernel.create({ parent_id: one.triggers, doc: { name: `ranged-${i}`, type: "trigger", every: 60, runs: { of: SHOP, version: "^1.0.0", flow: "nothing" } } }, one.root);
+      await one.kernel.transaction(async tx => {
+        for (let i = 0; i < 5; i++) await tx.create({ parent_id: one.triggers, doc: { name: `ranged-${i}`, type: "trigger", every: 60, runs: { of: SHOP, version: "^1.0.0", flow: "nothing" } } }, one.root);
       });
       const before = one.kernel.transaction.bind(one.kernel);
       let inTheClaim = 0;
-      one.kernel.transaction = work =>
-        before(() => {
+      one.kernel.transaction = (work, by) =>
+        before(async tx => {
           const from = ofTheEntry;
-          const result = work();
+          const names = tx.namesOfChildren.bind(tx);
+          const wrapped = {
+            ...tx,
+            namesOfChildren: (parent: Id | null, limit: number, after?: string) => {
+              if (parent === one.entry) ofTheEntry++;
+              return names(parent, limit, after);
+            },
+          };
+          const result = await work(wrapped);
           inTheClaim = Math.max(inTheClaim, ofTheEntry - from);
           return result;
-        });
+        }, by);
       await passes(one);
       one.kernel.transaction = before;
-      one.kernel.namesOfChildren = names;
       // Every one of them was claimed: each has its record, whatever came of its run where sixteen have a place.
-      expect(one.kernel.namesOfChildren(one.firings, 1000).length).toBe(165);
+      expect((await one.kernel.namesOfChildren(one.firings, 1000)).length).toBe(165);
       expect(inTheClaim).toBe(1);
     } finally {
       await one.atom.stop();
@@ -841,7 +848,7 @@ describe("triggers: firing stops as Atom does, the request, and the seed (TR10, 
     }
     expect((await ask(main, "POST", `/api/v1/triggers/${id}/firing`, { as: main.root, body: {} })).status).toBe(405);
     // It fires nothing.
-    expect(record(main, id)).toBeNull();
+    expect(await record(main, id)).toBeNull();
   });
 
   test("TR13 Atom fires by itself: the triggers are read and looked at without anyone asking", async () => {
@@ -883,10 +890,10 @@ describe("triggers: firing stops as Atom does, the request, and the seed (TR10, 
     expect(lines.slice(logged).filter(line => line.includes("firing a trigger failed")).length).toBe(2);
     one.atom.flows.run = run;
     // Told to stop: a time that comes after it is not claimed.
-    const before = one.kernel.child(one.firings, id)!;
+    const before = (await one.kernel.child(one.firings, id))!;
     one.atom.fires.stop();
     await passes(one);
-    expect(one.kernel.child(one.firings, id)).toEqual(before);
+    expect(await one.kernel.child(one.firings, id)).toEqual(before);
     await one.atom.stop();
   });
 
@@ -899,7 +906,7 @@ describe("triggers: firing stops as Atom does, the request, and the seed (TR10, 
       const id = await made(first, "tr13-stops", to, {}, { flow: "wait", params: { to, ms: 600 } });
       const due = nextAfter({ every: 60, at: 0 }, now());
       ahead += due - now() + 250;
-      first.atom.fires.read();
+      await first.atom.fires.read();
       const looking = first.atom.fires.look();
       await Bun.sleep(150);
       const logged = lines.length;
@@ -943,7 +950,7 @@ describe("triggers: firing stops as Atom does, the request, and the seed (TR10, 
       const id = await made(one, "tr5-busy", to);
       const due = nextAfter({ every: 60, at: 0 }, now());
       ahead += due - now() + 250;
-      one.atom.fires.read();
+      await one.atom.fires.read();
       // Another holds the store to write, for longer than Atom waits for it.
       const other = new Database(join(store, "atom.db"));
       other.run("BEGIN IMMEDIATE");
@@ -954,24 +961,29 @@ describe("triggers: firing stops as Atom does, the request, and the seed (TR10, 
         other.run("ROLLBACK");
         other.close();
       }
-      expect([noted(to), record(one, id), lines.slice(logged)]).toEqual([[], null, []]);
+      expect([noted(to), await record(one, id), lines.slice(logged)]).toEqual([[], null, []]);
       // The next look fires that time, late.
       await one.atom.fires.look();
       expect(noted(to).map(note => note.trigger.due)).toEqual([iso(due)]);
       // A claim that fails as it is written is undone, said, and tried again at the next look too: what was not written was not seen to.
       const next = nextAfter({ every: 60, at: 0 }, now());
       ahead += next - now() + 250;
-      const update = one.kernel.update.bind(one.kernel);
-      one.kernel.update = () => {
-        throw new AtomError("store.failed", "the store could not be written");
-      };
+      const origTx = one.kernel.transaction.bind(one.kernel);
+      const wrapFailUpdate = <T extends { update: Kernel["update"]; transaction: Kernel["transaction"] }>(tx: T): T => ({
+        ...tx,
+        update: async () => {
+          throw new AtomError("store.failed", "the store could not be written");
+        },
+        transaction: (work, by) => tx.transaction(inner => work(wrapFailUpdate(inner)), by),
+      });
+      one.kernel.transaction = (work, by) => origTx(tx => work(wrapFailUpdate(tx)), by);
       const before = lines.length;
       try {
         await one.atom.fires.look();
       } finally {
-        one.kernel.update = update;
+        one.kernel.transaction = origTx;
       }
-      expect([kept(one, id)!.due, lines.slice(before).filter(line => line.includes("firing a trigger failed")).length]).toEqual([iso(due), 1]);
+      expect([(await kept(one, id))!.due, lines.slice(before).filter(line => line.includes("firing a trigger failed")).length]).toEqual([iso(due), 1]);
       await one.atom.fires.look();
       expect(noted(to).map(note => note.trigger.due)).toEqual([iso(due), iso(next)]);
     } finally {
@@ -1001,7 +1013,7 @@ describe("triggers: firing stops as Atom does, the request, and the seed (TR10, 
       expect(lines.slice(logged).filter(line => line.includes("no trigger is fired")).length).toBe(1);
       expect(lines.slice(logged).length).toBe(1);
       await passes(one);
-      expect([noted(to), record(one, id), lines.slice(logged).length]).toEqual([[], null, 1]);
+      expect([noted(to), await record(one, id), lines.slice(logged).length]).toEqual([[], null, 1]);
     } finally {
       await one.atom.stop();
       rmSync(store, { recursive: true, force: true });
@@ -1015,7 +1027,7 @@ describe("triggers: firing stops as Atom does, the request, and the seed (TR10, 
       await made(one, "tr13-reads", to);
       const names = one.kernel.namesOfChildren.bind(one.kernel);
       const failingRead = () => {
-        one.kernel.namesOfChildren = (parent, limit, after) => {
+        one.kernel.namesOfChildren = async (parent, limit, after) => {
           if (parent === one.firings) throw new AtomError("store.failed", "the store could not be read");
           return names(parent, limit, after);
         };
@@ -1025,16 +1037,16 @@ describe("triggers: firing stops as Atom does, the request, and the seed (TR10, 
       failingRead();
       // Six reads fail the same way, with a look that holds between each two.
       for (let i = 0; i < 6; i++) {
-        one.atom.fires.read();
+        await one.atom.fires.read();
         await passes(one);
       }
       expect([said(logged), noted(to).length]).toEqual([1, 6]);
       // It clears; when it comes back, it is said again.
       one.kernel.namesOfChildren = names;
-      one.atom.fires.read();
+      await one.atom.fires.read();
       failingRead();
-      one.atom.fires.read();
-      one.atom.fires.read();
+      await one.atom.fires.read();
+      await one.atom.fires.read();
       expect(said(logged)).toBe(2);
       one.kernel.namesOfChildren = names;
     } finally {
@@ -1051,14 +1063,14 @@ describe("triggers: firing stops as Atom does, the request, and the seed (TR10, 
       const gone = await made(first, "tr9-gone", to);
       const stays = await made(first, "tr9-stays", to);
       await passes(first);
-      expect([record(first, gone) !== null, record(first, stays) !== null]).toEqual([true, true]);
+      expect([(await record(first, gone)) !== null, (await record(first, stays)) !== null]).toEqual([true, true]);
       expect((await ask(first, "DELETE", `${A}/${gone}`, { as: first.root })).status).toBe(200);
       const logged = lines.length;
       // Both read: the record of the trigger that is gone goes, the other's stays.
-      second.atom.fires.read();
-      first.atom.fires.read();
-      second.atom.fires.read();
-      expect([record(first, gone), record(second, stays) !== null, lines.slice(logged)]).toEqual([null, true, []]);
+      await second.atom.fires.read();
+      await first.atom.fires.read();
+      await second.atom.fires.read();
+      expect([await record(first, gone), (await record(second, stays)) !== null, lines.slice(logged)]).toEqual([null, true, []]);
     } finally {
       await first.atom.stop();
       await second.atom.stop();
@@ -1068,16 +1080,17 @@ describe("triggers: firing stops as Atom does, the request, and the seed (TR10, 
 
   test("TR14 W14 W17 the seed's atoms; firings is Atom's own: no request about atoms reads or changes what is in it, and none gives it a grant list", async () => {
     const { kernel } = main;
-    expect(kernel.byUrn("type/triggers")).not.toBeNull();
-    expect(kernel.byUrn("type/trigger")!.config).toMatchObject({ validations: [{ type: "type", parents: [{ name: "triggers" }] }, { type: "count", count: 1000, scope: "global" }] });
+    expect(await kernel.byUrn("type/triggers")).not.toBeNull();
+    expect((await kernel.byUrn("type/trigger"))!.config).toMatchObject({ validations: [{ type: "type", parents: [{ name: "triggers" }] }, { type: "count", count: 1000, scope: "global" }] });
     // The root's grant list gives the administrators `role/owner` and nobody else anything.
-    const list = kernel.byUrn("rbac/triggers")!;
-    expect(kernel.children(list.id, { limit: 10 }).atoms.map(grant => [kernel.get(grant.name)!.urn, kernel.get(String(grant.doc.role_id))!.urn])).toEqual([["group/administrators", "role/owner"]]);
-    const firings = kernel.get(main.firings)!;
+    const list = (await kernel.byUrn("rbac/triggers"))!;
+    const grants = (await kernel.children(list.id, { limit: 10 })).atoms;
+    expect(await Promise.all(grants.map(async grant => [(await kernel.get(grant.name))!.urn, (await kernel.get(String(grant.doc.role_id)))!.urn]))).toEqual([["group/administrators", "role/owner"]]);
+    const firings = (await kernel.get(main.firings))!;
     expect([firings.urn, firings.type]).toEqual(["firings", "atom.folder"]);
     const id = await made(main, "tr14", notes());
     await passes(main);
-    const kept = record(main, id)!;
+    const kept = (await record(main, id))!;
     // Not reached by a read, of an administrator either; not changed, removed, or added to.
     for (const path of [`${A}/${kept.id}`, `${A}/${main.firings}/child/${id}`, `${A}/${main.firings}/children`]) expect([path, (await ask(main, "GET", path, { as: main.root })).status]).toEqual([path, 404]);
     expect((await ask(main, "PATCH", `${A}/${kept.id}`, { as: main.root, body: { doc: { ...kept.doc, came: "returned", due: "2999-01-01T00:00:00.000Z" } } })).status).toBe(404);
@@ -1085,11 +1098,11 @@ describe("triggers: firing stops as Atom does, the request, and the seed (TR10, 
     expect((await ask(main, "POST", A, { as: main.root, body: { parent_id: main.firings, doc: { name: "forged", type: "trigger.firing", due: "2999-01-01T00:00:00.000Z" } } })).status).toBe(404);
     // The folder itself is out of reach as what is in it: not removed, renamed or moved.
     for (const [method, path, body] of [["GET", "", undefined], ["DELETE", "", undefined], ["PATCH", "", { doc: { ...firings.doc, name: "renamed" } }], ["POST", "/move", { parent_id: null }]] as const) expect([method, (await ask(main, method, `${A}/${main.firings}${path}`, { as: main.root, body })).status]).toEqual([method, 404]);
-    expect(kernel.get(main.firings)).toEqual(firings);
-    const lists = kernel.byUrn("rbac")!.id;
+    expect(await kernel.get(main.firings)).toEqual(firings);
+    const lists = (await kernel.byUrn("rbac"))!.id;
     expect((await ask(main, "POST", A, { as: main.root, body: { parent_id: lists, doc: { name: main.firings, type: "atom.rbac" } } })).status).toBeGreaterThanOrEqual(400);
-    expect(kernel.child(lists, main.firings)).toBeNull();
-    expect(record(main, id)).toEqual(kept);
+    expect(await kernel.child(lists, main.firings)).toBeNull();
+    expect(await record(main, id)).toEqual(kept);
   });
 
   test("TR14 A52 a store that a server started before the seed had these has no root: writing a trigger is type.unknown, the request is 404, and nothing fires", async () => {
@@ -1099,11 +1112,11 @@ describe("triggers: firing stops as Atom does, the request, and the seed (TR10, 
       const id = await made(one, "tr14-before", to);
       const logged = lines.length;
       // As such a store is: without the root, the folder and the types.
-      for (const urn of ["triggers", "firings", "type/trigger", "type/triggers", "type/trigger.firing"]) one.kernel.remove(one.kernel.byUrn(urn)!.id);
+      for (const urn of ["triggers", "firings", "type/trigger", "type/triggers", "type/trigger.firing"]) await one.kernel.remove((await one.kernel.byUrn(urn))!.id);
       await passes(one);
       expect(noted(to)).toEqual([]);
       expect((await firing(one, id)).status).toBe(404);
-      const refused = await ask(one, "POST", A, { as: one.root, body: { parent_id: one.kernel.byUrn("gateway")!.id, doc: doc("anywhere", to) } });
+      const refused = await ask(one, "POST", A, { as: one.root, body: { parent_id: (await one.kernel.byUrn("gateway"))!.id, doc: doc("anywhere", to) } });
       expect([refused.status, refused.body.error]).toEqual([400, "type.unknown"]);
       // Nothing is said of it.
       expect(lines.slice(logged)).toEqual([]);

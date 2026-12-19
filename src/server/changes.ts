@@ -5,7 +5,7 @@
 // A3, A49).
 
 import { AtomError, type Atom, type AtomChange, type Id, type JsonObject, type NewAtom } from "../../contract/model";
-import { LOOK_AT_MOST, type Kernel } from "../kernel/kernel";
+import { LOOK_AT_MOST, type KernelReader, type KernelWriter, type WriteTx } from "../kernel/kernel";
 import { may, type Asker } from "./asker";
 import { endAllOf, forgetUser, isAdministrator } from "./store/users";
 import { out, readable, shown, type AskerOf } from "./atoms";
@@ -68,9 +68,9 @@ export const ATOMS_URNS = ["type/", "role/", "group/", "user/", "permission/", "
 /** W11: what a change asked with a session carries against forgery; nothing to check by default. */
 export type Guard = (req: Request, asker: Asker) => void;
 
-export function changeRoutes(kernel: Kernel, askerOf: AskerOf, gateway: Gateway, guard: Guard = () => {}): Routes {
-  const asking = (req: Request): Asker => {
-    const asker = askerOf(req);
+export function changeRoutes(kernel: KernelWriter, askerOf: AskerOf, gateway: Gateway, guard: Guard = () => {}): Routes {
+  const asking = async (req: Request): Promise<Asker> => {
+    const asker = await askerOf(req);
     guard(req, asker);
     return asker;
   };
@@ -78,27 +78,27 @@ export function changeRoutes(kernel: Kernel, askerOf: AskerOf, gateway: Gateway,
   return {
     "/api/v1/atoms": {
       POST: async req => {
-        const asker = asking(req);
+        const asker = await asking(req);
         const body = await bodyOf(req, ATOM_BODY_LIMIT, "atom.too_large");
-        return changing(kernel, asker, () => create(kernel, asker, gateway, body));
+        return await changing(kernel, asker, tx => create(tx, asker, gateway, body));
       },
     },
     "/api/v1/atoms/:id": {
       PATCH: async (req, { id }) => {
-        const asker = asking(req);
+        const asker = await asking(req);
         const body = await bodyOf(req, ATOM_BODY_LIMIT, "atom.too_large");
-        return changing(kernel, asker, () => update(kernel, asker, gateway, id!, body, expected(req)));
+        return await changing(kernel, asker, tx => update(tx, asker, gateway, id!, body, expected(req)));
       },
       DELETE: async (req, { id }) => {
-        const asker = asking(req);
-        return changing(kernel, asker, () => remove(kernel, asker, id!));
+        const asker = await asking(req);
+        return await changing(kernel, asker, tx => remove(tx, asker, id!));
       },
     },
     "/api/v1/atoms/:id/move": {
       POST: async (req, { id }) => {
-        const asker = asking(req);
+        const asker = await asking(req);
         const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
-        return changing(kernel, asker, () => move(kernel, asker, gateway, id!, body));
+        return await changing(kernel, asker, tx => move(tx, asker, gateway, id!, body));
       },
     },
   };
@@ -109,10 +109,10 @@ export function changeRoutes(kernel: Kernel, askerOf: AskerOf, gateway: Gateway,
  * leaves nothing changed. W4: `permission.denied` says the permission; W5: no other failure
  * says more than its name. A failure of Atom's own goes on to be logged.
  */
-export function changing(kernel: Kernel, asker: Asker, work: () => Response): Response {
+export async function changing(kernel: KernelWriter, asker: Asker, work: (tx: WriteTx) => Response | Promise<Response>): Promise<Response> {
   try {
     // C3: what the request writes is by the one who asks.
-    return kernel.transaction(work, asker.user);
+    return await kernel.transaction(work, asker.user);
   } catch (error) {
     if (!(error instanceof AtomError) || (STATUS[error.code] ?? 500) >= 500) throw error;
     if (error.code === "permission.denied") return failure("permission.denied", {}, { permission: error.about! });
@@ -132,21 +132,21 @@ export function changing(kernel: Kernel, asker: Asker, work: () => Response): Re
 
 // ---- What each request asks ----
 
-function create(kernel: Kernel, asker: Asker, gateway: Gateway, body: JsonObject): Response {
-  return shown(createAtom(kernel, asker, gateway, body), 201);
+async function create(kernel: KernelWriter, asker: Asker, gateway: Gateway, body: JsonObject): Promise<Response> {
+  return shown(await createAtom(kernel, asker, gateway, body), 201);
 }
 
 /** W2, W3, T8, C3: shared domain helper for REST `POST /api/v1/atoms` and MCP `atom_create` (MC5). */
-export function createAtom(kernel: Kernel, asker: Asker, gateway: Gateway, body: JsonObject): Atom {
+export async function createAtom(kernel: KernelWriter, asker: Asker, gateway: Gateway, body: JsonObject): Promise<Atom> {
   const parent_id = body.parent_id === undefined ? null : body.parent_id;
   if (parent_id !== null && typeof parent_id !== "string") throw new AtomError("input.invalid", "parent_id");
   const doc = objectOf(body.doc, "doc");
   const urn = body.urn === undefined ? null : body.urn;
   checkUrn(urn);
 
-  const lists = kernel.byUrn("rbac");
-  const into = parent_id === null ? null : kernel.get(parent_id);
-  const grants = into !== null && listOf(kernel, into) === into;
+  const lists = await kernel.byUrn("rbac");
+  const into = parent_id === null ? null : await kernel.get(parent_id);
+  const grants = into !== null && (await listOf(kernel, into)) === into;
 
   // W3: what is named has to be seen; then what Atom keeps; then the permissions (W2).
   let at: Atom | null;
@@ -155,59 +155,59 @@ export function createAtom(kernel: Kernel, asker: Asker, gateway: Gateway, body:
     // W16: a grant list is made for the atom it is named for, by who may share that atom:
     // `rbac` itself is nobody's to read, and holds grant lists and nothing else.
     at = into;
-    const governed = need(kernel, asker, kernel.get(String(doc.name)));
+    const governed = await need(kernel, asker, await kernel.get(String(doc.name)));
     if (doc.type !== GRANT_LIST) throw new AtomError("grant.fixed", "under rbac, grant lists only");
     // G9: a version of the registry is got with its entry: it has no grant list of its own.
-    keptList(kernel, governed);
+    await keptList(kernel, governed);
     asks.push(["atom.share", governed]);
   } else if (grants) {
     // W16: a grant is made on the atom of its list, and gives no more than its maker holds there.
-    at = reach(kernel, asker, into!);
-    const governed = need(kernel, asker, kernel.get(into!.name));
-    asks.push(["atom.share", governed], ...rolesOf(kernel, doc.role_id).map(permission => [permission, governed] as [string, Atom]));
+    at = await reach(kernel, asker, into!);
+    const governed = await need(kernel, asker, await kernel.get(into!.name));
+    asks.push(["atom.share", governed], ...(await rolesOf(kernel, doc.role_id)).map(permission => [permission, governed] as [string, Atom]));
   } else if (parent_id === null) {
     at = null;
-    asks.push(["system.create", kernel.byUrn("system")!]);
+    asks.push(["system.create", (await kernel.byUrn("system"))!]);
   } else {
-    at = need(kernel, asker, into);
+    at = await need(kernel, asker, into);
     asks.push(["atom.create", at]);
   }
   // A new atom marked as a system atom asks for system.create on its parent too.
-  if (doc.system === true) asks.push(["system.create", at ?? kernel.byUrn("system")!]);
-  if (at !== null) keepsMembers(kernel, at, doc);
+  if (doc.system === true) asks.push(["system.create", at ?? (await kernel.byUrn("system"))!]);
+  if (at !== null) await keepsMembers(kernel, at, doc);
   // G22: what is at or below `registry` is made by the registry's own requests.
-  keptInRegistry(kernel, into);
+  await keptInRegistry(kernel, into);
   // OW9: recovery marks under `recoveries` are written by recovery alone, never by atom requests.
-  keptRecovery(kernel, into, doc.type);
+  await keptRecovery(kernel, into, doc.type);
   // A48: a user is made in `users`, and nowhere else.
-  if (doc.type === USER && (at === null || at.id !== kernel.byUrn("users")?.id)) throw new AtomError("atom.kept", "a user is made in users");
+  if (doc.type === USER && (at === null || at.id !== (await kernel.byUrn("users"))?.id)) throw new AtomError("atom.kept", "a user is made in users");
   // A49: a grant in the list of a user's directory put away is the administrators' to make.
-  if (grants && into !== null) keptPutAwayList(kernel, asker, into);
+  if (grants && into !== null) await keptPutAwayList(kernel, asker, into);
   // A48, A49: a user's directory is made with the user, by Atom, and by no request, anywhere.
   if (doc.type === DIRECTORY) throw new AtomError("atom.kept", "a user's directory is made with the user");
-  for (const [permission, on] of asks) mayDo(kernel, asker, permission, on);
+  for (const [permission, on] of asks) await mayDo(kernel, asker, permission, on);
   // T12: what the types say, after the permissions and after the doc and the config are what R3, R13 and R14 ask.
   readDoc(doc);
   readConfig(body.config);
-  typesOnCreate(kernel, into, doc, configOf(body.config));
+  await typesOnCreate(kernel, into, doc, configOf(body.config));
   // GW6: a host or an address is asked what the gateway asks of it, with the types.
-  addressAsLeft(kernel, asker, gateway, String(doc.type), doc);
+  await addressAsLeft(kernel, asker, gateway, String(doc.type), doc);
   // TR4: and a trigger what TR2 to TR4 ask of it.
-  triggerAsLeft(kernel, asker, String(doc.type), doc);
+  await triggerAsLeft(kernel, asker, String(doc.type), doc);
 
-  const made = kernel.create({ parent_id, doc, config: body.config as NewAtom["config"], urn: urn as string | null }, asker.user);
+  const made = await kernel.create({ parent_id, doc, config: body.config as NewAtom["config"], urn: urn as string | null }, asker.user);
 
-  if (made.type === GRANT_LIST && lists !== null && made.parent_id === lists.id) administratorsIn(kernel, made, asker);
-  if (made.type === USER && made.parent_id === kernel.byUrn("users")?.id) welcome(kernel, made, asker);
+  if (made.type === GRANT_LIST && lists !== null && made.parent_id === lists.id) await administratorsIn(kernel, made, asker);
+  if (made.type === USER && made.parent_id === (await kernel.byUrn("users"))?.id) await welcome(kernel, made, asker);
   return made;
 }
 
-function update(kernel: Kernel, asker: Asker, gateway: Gateway, id: Id, body: JsonObject, expecting: number | undefined): Response {
-  return shown(updateAtom(kernel, asker, gateway, id, body, expecting));
+async function update(kernel: KernelWriter, asker: Asker, gateway: Gateway, id: Id, body: JsonObject, expecting: number | undefined): Promise<Response> {
+  return shown(await updateAtom(kernel, asker, gateway, id, body, expecting));
 }
 
 /** W2, W3, W8, T8, C3: shared domain helper for REST `PATCH /api/v1/atoms/:id` and MCP `atom_update` (MC5). */
-export function updateAtom(kernel: Kernel, asker: Asker, gateway: Gateway, id: Id, body: JsonObject, expecting: number | undefined): Atom {
+export async function updateAtom(kernel: KernelWriter, asker: Asker, gateway: Gateway, id: Id, body: JsonObject, expecting: number | undefined): Promise<Atom> {
   // W2: what the request is, first.
   const change: AtomChange = {};
   if (body.doc !== undefined) change.doc = objectOf(body.doc, "doc");
@@ -217,7 +217,7 @@ export function updateAtom(kernel: Kernel, asker: Asker, gateway: Gateway, id: I
     change.urn = body.urn as string | null;
   }
   if (expecting !== undefined) change.expecting = expecting;
-  const atom = reach(kernel, asker, kernel.get(id));
+  const atom = await reach(kernel, asker, await kernel.get(id));
 
   const doc = change.doc;
   const renamed = doc !== undefined && doc.name !== atom.doc.name;
@@ -230,18 +230,19 @@ export function updateAtom(kernel: Kernel, asker: Asker, gateway: Gateway, id: I
   // W17, A44: the settings of sign-in are changed by their own request, with proof and its checks, not as an atom.
   if (atom.urn === SIGN_IN_SETTINGS) throw new AtomError("atom.kept", "settings/sign-in: changed by PUT /api/v1/sign-in/settings");
   // G22: what was published is changed by the registry's own requests. G9: a scope's maker keeps its grant.
-  keptInRegistry(kernel, atom);
+  await keptInRegistry(kernel, atom);
   // OW9: recovery marks under `recoveries` are never changed by atom requests.
-  keptRecovery(kernel, atom, doc?.type);
-  keptGrant(kernel, asker, atom, listOf(kernel, atom), false);
-  fixedGrant(kernel, atom);
-  keptOwnGrant(kernel, asker, atom);
+  await keptRecovery(kernel, atom, doc?.type);
+  const list = await listOf(kernel, atom);
+  await keptGrant(kernel, asker, atom, list, false);
+  await fixedGrant(kernel, atom);
+  await keptOwnGrant(kernel, asker, atom);
   // A49: a user's directory keeps its type, for everyone: it is put away by a rename or a move, so that its list stays known as a directory's.
   if (retyped && (atom.type === DIRECTORY || doc!.type === DIRECTORY)) throw new AtomError("atom.kept", "a user's directory keeps its type, and nothing takes it");
-  if (renamed || retyped) namedForItsUser(kernel, String(doc!.type), atom.parent_id, String(doc!.name), atom.id);
+  if (renamed || retyped) await namedForItsUser(kernel, String(doc!.type), atom.parent_id, String(doc!.name), atom.id);
   if (renamed || retyped || remarked || reurned) {
-    kept(kernel, asker, atom);
-    keptMember(kernel, atom);
+    await kept(kernel, asker, atom);
+    await keptMember(kernel, atom);
   }
   // T11: Atom's own types keep their name and type; `atom` and `atom.type` are not changed.
   keptType(atom, { renamed, retyped, changed: doc !== undefined || change.config !== undefined });
@@ -250,136 +251,135 @@ export function updateAtom(kernel: Kernel, asker: Asker, gateway: Gateway, id: I
   // W18: a urn that is Atom's is not taken off or changed either: so the directory of user/root keeps its own (A49).
   if (reurned && atom.urn !== null && reserved(atom.urn)) throw new AtomError("atom.kept", atom.urn);
 
-  const list = listOf(kernel, atom);
   if (list !== null) {
     // W16: a grant list and its grants are changed by who may share the atom of the list; a
     // grant gives no more than the one who changes it holds there.
-    const governed = need(kernel, asker, kernel.get(list.name));
-    mayDo(kernel, asker, "atom.share", governed);
+    const governed = await need(kernel, asker, await kernel.get(list.name));
+    await mayDo(kernel, asker, "atom.share", governed);
     if (list !== atom && doc !== undefined && (renamed || doc.role_id !== atom.doc.role_id)) {
-      for (const permission of rolesOf(kernel, doc.role_id)) mayDo(kernel, asker, permission, governed);
+      for (const permission of await rolesOf(kernel, doc.role_id)) await mayDo(kernel, asker, permission, governed);
     }
   } else {
-    mayDo(kernel, asker, "atom.edit", atom);
+    await mayDo(kernel, asker, "atom.edit", atom);
   }
   // A5: a user's name, and whether it is off, only with system.edit on users.
   if (atom.type === USER && doc !== undefined && (renamed || (doc.off === true) !== (atom.doc.off === true))) {
-    mayDo(kernel, asker, "system.edit", kernel.byUrn("users")!);
+    await mayDo(kernel, asker, "system.edit", (await kernel.byUrn("users"))!);
   }
-  if (remarked) mayDo(kernel, asker, "system.create", atom.parent_id === null ? kernel.byUrn("system")! : kernel.get(atom.parent_id)!);
+  if (remarked) await mayDo(kernel, asker, "system.create", atom.parent_id === null ? (await kernel.byUrn("system"))! : (await kernel.get(atom.parent_id))!);
   // T8, T12: a change of the doc or the config is asked what the types say of the whole doc it then has.
   if (doc !== undefined || change.config !== undefined) {
     if (doc !== undefined) readDoc(doc);
     if (change.config !== undefined) readConfig(change.config);
-    typesOnUpdate(kernel, atom, doc ?? atom.doc, change.config !== undefined ? configOf(change.config) : atom.config, change.config !== undefined);
+    await typesOnUpdate(kernel, atom, doc ?? atom.doc, change.config !== undefined ? configOf(change.config) : atom.config, change.config !== undefined);
   }
   // GW6, GW9: whoever changes a host or an address, in any part, answers for the whole of it from then on.
-  addressAsLeft(kernel, asker, gateway, String((doc ?? atom.doc).type), doc ?? atom.doc);
-  triggerAsLeft(kernel, asker, String((doc ?? atom.doc).type), doc ?? atom.doc);
+  await addressAsLeft(kernel, asker, gateway, String((doc ?? atom.doc).type), doc ?? atom.doc);
+  await triggerAsLeft(kernel, asker, String((doc ?? atom.doc).type), doc ?? atom.doc);
 
-  const changed = kernel.update(id, change, asker.user);
+  const changed = await kernel.update(id, change, asker.user);
   // A4: switching a user off ends its sessions at once; switching it back on brings none back.
-  if (atom.type === USER && changed.doc.off === true && atom.doc.off !== true) endAllOf(kernel, atom.id, "switched off");
+  if (atom.type === USER && changed.doc.off === true && atom.doc.off !== true) await endAllOf(kernel, atom.id, "switched off");
   return changed;
 }
 
-function move(kernel: Kernel, asker: Asker, gateway: Gateway, id: Id, body: JsonObject): Response {
-  return shown(moveAtom(kernel, asker, gateway, id, body));
+async function move(kernel: KernelWriter, asker: Asker, gateway: Gateway, id: Id, body: JsonObject): Promise<Response> {
+  return shown(await moveAtom(kernel, asker, gateway, id, body));
 }
 
 /** W2, W3, P21, T8, C3: shared domain helper for REST `POST /api/v1/atoms/:id/move` and MCP `atom_move` (MC5). */
-export function moveAtom(kernel: Kernel, asker: Asker, gateway: Gateway, id: Id, body: JsonObject): Atom {
+export async function moveAtom(kernel: KernelWriter, asker: Asker, gateway: Gateway, id: Id, body: JsonObject): Promise<Atom> {
   // W2: what the request is, first.
   const parent_id = body.parent_id === undefined ? null : body.parent_id;
   if (parent_id !== null && typeof parent_id !== "string") throw new AtomError("input.invalid", "parent_id");
-  const atom = reach(kernel, asker, kernel.get(id));
-  const to = place(kernel, asker, parent_id);
+  const atom = await reach(kernel, asker, await kernel.get(id));
+  const to = await place(kernel, asker, parent_id);
 
-  kept(kernel, asker, atom);
-  keptMember(kernel, atom);
-  keptOwnGrant(kernel, asker, atom);
-  namedForItsUser(kernel, atom.type, parent_id, atom.name, atom.id);
+  await kept(kernel, asker, atom);
+  await keptMember(kernel, atom);
+  await keptOwnGrant(kernel, asker, atom);
+  await namedForItsUser(kernel, atom.type, parent_id, atom.name, atom.id);
   keptType(atom, { moved: true });
   // G22: nothing is moved from the registry, or to it.
-  keptInRegistry(kernel, atom);
-  keptInRegistry(kernel, to);
+  await keptInRegistry(kernel, atom);
+  await keptInRegistry(kernel, to);
   // OW9: nothing is moved from `recoveries`, or to it.
-  keptRecovery(kernel, atom);
-  keptRecovery(kernel, to);
+  await keptRecovery(kernel, atom);
+  await keptRecovery(kernel, to);
   // A3: nothing comes into `authenticated` by a move either.
-  const members = kernel.byUrn("group/authenticated/members");
+  const members = await kernel.byUrn("group/authenticated/members");
   if (to !== null && members !== null && to.id === members.id) throw new AtomError("atom.kept", "a member of authenticated");
   // A48: a user stays in `users`. W16: under `rbac` there are grant lists only, and a list is never moved (P16).
   if (atom.type === USER) throw new AtomError("atom.kept", "a user is made in users");
-  if (to !== null && to.id === kernel.byUrn("rbac")?.id) throw new AtomError("grant.fixed", "under rbac, grant lists only");
-  fixedGrant(kernel, atom);
-  mayDo(kernel, asker, "atom.delete", atom);
-  mayDo(kernel, asker, to === null ? "system.create" : "atom.create", to ?? kernel.byUrn("system")!);
+  if (to !== null && to.id === (await kernel.byUrn("rbac"))?.id) throw new AtomError("grant.fixed", "under rbac, grant lists only");
+  await fixedGrant(kernel, atom);
+  await mayDo(kernel, asker, "atom.delete", atom);
+  await mayDo(kernel, asker, to === null ? "system.create" : "atom.create", to ?? (await kernel.byUrn("system"))!);
   // P21: what governs the atom changes when it has no grant list of its own and its new place is governed otherwise.
-  const governs = kernel.governing(atom.id);
-  if (governs !== atom.id && governs !== (to === null ? null : kernel.governing(to.id))) mayDo(kernel, asker, "atom.share", atom);
+  const governs = await kernel.governing(atom.id);
+  if (governs !== atom.id && governs !== (to === null ? null : await kernel.governing(to.id))) await mayDo(kernel, asker, "atom.share", atom);
   // T8, T12: a move asks where the atom may lie.
-  typesOnMove(kernel, atom, to);
+  await typesOnMove(kernel, atom, to);
   // GW6, GW9: a move is asked as a write: the mover is who the atom says wrote it last (R10).
-  addressAsLeft(kernel, asker, gateway, atom.type, atom.doc);
-  triggerAsLeft(kernel, asker, atom.type, atom.doc);
+  await addressAsLeft(kernel, asker, gateway, atom.type, atom.doc);
+  await triggerAsLeft(kernel, asker, atom.type, atom.doc);
 
-  return kernel.move(id, parent_id, asker.user);
+  return await kernel.move(id, parent_id, asker.user);
 }
 
-function remove(kernel: Kernel, asker: Asker, id: Id): Response {
-  return answer(removeAtom(kernel, asker, id));
+async function remove(kernel: KernelWriter, asker: Asker, id: Id): Promise<Response> {
+  return answer(await removeAtom(kernel, asker, id));
 }
 
 /** W2, W3, W23, P22, T10, C3: shared domain helper for REST `DELETE /api/v1/atoms/:id` and MCP `atom_delete` (MC5). */
-export function removeAtom(kernel: Kernel, asker: Asker, id: Id): { removed: Id } {
-  const atom = reach(kernel, asker, kernel.get(id));
+export async function removeAtom(kernel: KernelWriter, asker: Asker, id: Id): Promise<{ removed: Id }> {
+  const atom = await reach(kernel, asker, await kernel.get(id));
   // A34: removing a user ends its sessions and tokens, and removing the settings of sign-in changes them.
   if (atom.type === USER || atom.urn === SIGN_IN_SETTINGS) bySession(asker);
-  kept(kernel, asker, atom);
-  keptMember(kernel, atom);
-  keptOwnGrant(kernel, asker, atom);
+  await kept(kernel, asker, atom);
+  await keptMember(kernel, atom);
+  await keptOwnGrant(kernel, asker, atom);
   keptType(atom, { removed: true });
   // G22: what was published is not removed. G9: a scope keeps its grant list, and its maker's grant in it.
-  keptInRegistry(kernel, atom);
+  await keptInRegistry(kernel, atom);
   // OW9: recovery marks under `recoveries` are never removed by atom requests.
-  keptRecovery(kernel, atom);
-  keptGrant(kernel, asker, atom, listOf(kernel, atom), true);
-  fixedGrant(kernel, atom);
+  await keptRecovery(kernel, atom);
+  const list = await listOf(kernel, atom);
+  await keptGrant(kernel, asker, atom, list, true);
+  await fixedGrant(kernel, atom);
 
-  const list = listOf(kernel, atom);
   if (list !== null) {
     // W16: a grant list, or a grant, goes with who may share the atom of the list.
-    const governed = kernel.get(list.name);
-    if (governed !== null) mayDo(kernel, asker, "atom.share", need(kernel, asker, governed));
-    else mayDo(kernel, asker, "atom.delete", atom);
+    const governed = await kernel.get(list.name);
+    if (governed !== null) await mayDo(kernel, asker, "atom.share", await need(kernel, asker, governed));
+    else await mayDo(kernel, asker, "atom.delete", atom);
   } else {
-    mayDo(kernel, asker, "atom.delete", atom);
+    await mayDo(kernel, asker, "atom.delete", atom);
     // P22: and on every atom below it that has a grant list of its own.
-    const below = kernel.listedBelow(atom.id, REMOVE_AT_MOST);
+    const below = await kernel.listedBelow(atom.id, REMOVE_AT_MOST);
     if (below.length >= REMOVE_AT_MOST) throw new AtomError("atom.too_many");
     for (const listed of below) {
-      if (listed !== atom.id) mayDo(kernel, asker, "atom.delete", kernel.get(listed)!);
+      if (listed !== atom.id) await mayDo(kernel, asker, "atom.delete", (await kernel.get(listed))!);
     }
   }
 
   // T10: a type in use is not removed.
-  typesOnRemove(kernel, atom);
+  await typesOnRemove(kernel, atom);
   // A50: a removed user's grant in the list of its directory goes with it; the directory stays.
   if (atom.type === USER) {
-    withoutDirectoryGrant(kernel, atom);
+    await withoutDirectoryGrant(kernel, atom);
     // A4: its ways to sign in and its sessions go with it.
-    forgetUser(kernel, atom.id);
+    await forgetUser(kernel, atom.id);
   }
-  kernel.remove(id);
+  await kernel.remove(id);
   return { removed: id };
 }
 
 // ---- What the requests share ----
 
 /** W3, W14: an atom the user may read, or atom.not_found. */
-export function need(kernel: Kernel, asker: Asker, atom: Atom | null): Atom {
-  const found = readable(kernel, asker, atom);
+export async function need(kernel: KernelReader, asker: Asker, atom: Atom | null): Promise<Atom> {
+  const found = await readable(kernel, asker, atom);
   if (found === null) throw new AtomError("atom.not_found");
   return found;
 }
@@ -388,17 +388,17 @@ export function need(kernel: Kernel, asker: Asker, atom: Atom | null): Atom {
  * W3, W16: the atom a request names. A grant list, or a grant, is reached through the atom
  * of its list, which the user has to be able to read; anything else has to be readable itself.
  */
-function reach(kernel: Kernel, asker: Asker, atom: Atom | null): Atom {
-  const list = atom === null ? null : listOf(kernel, atom);
-  if (atom === null || list === null) return need(kernel, asker, atom);
+async function reach(kernel: KernelReader, asker: Asker, atom: Atom | null): Promise<Atom> {
+  const list = atom === null ? null : await listOf(kernel, atom);
+  if (atom === null || list === null) return await need(kernel, asker, atom);
   // A list for what is out of reach is out of reach through it (W14).
-  need(kernel, asker, kernel.get(list.name));
+  await need(kernel, asker, await kernel.get(list.name));
   return atom;
 }
 
 /** The parent of a new atom or the place of a move: null for the roots, else an atom the user may read. */
-function place(kernel: Kernel, asker: Asker, parent_id: Id | null): Atom | null {
-  return parent_id === null ? null : need(kernel, asker, kernel.get(parent_id));
+async function place(kernel: KernelReader, asker: Asker, parent_id: Id | null): Promise<Atom | null> {
+  return parent_id === null ? null : await need(kernel, asker, await kernel.get(parent_id));
 }
 
 /** A34: what changes how someone signs in, or ends sessions or tokens, is not asked with a token. */
@@ -407,8 +407,8 @@ function bySession(asker: Asker): void {
 }
 
 /** W4: the permission, as the kernel asks it (P18: `atom.*` on a system atom is `system.*`), or permission.denied with it. */
-export function mayDo(kernel: Kernel, asker: Asker, permission: string, atom: Atom): void {
-  if (may(kernel, asker, permission, atom.id)) return;
+export async function mayDo(kernel: KernelReader, asker: Asker, permission: string, atom: Atom): Promise<void> {
+  if (await may(kernel, asker, permission, atom.id)) return;
   const asked = atom.system && permission.startsWith("atom.") ? `system.${permission.slice(5)}` : permission;
   throw new AtomError("permission.denied", asked);
 }
@@ -425,27 +425,27 @@ function reserved(urn: string): boolean {
 }
 
 /** W17, OW9: `system/recoveries` and every `atom.recovery` mark below it are written by recovery alone. */
-function keptRecovery(kernel: Kernel, atom: Atom | null, type?: unknown): void {
+async function keptRecovery(kernel: KernelReader, atom: Atom | null, type?: unknown): Promise<void> {
   if (type === "atom.recovery") throw new AtomError("atom.kept", "recoveries");
   if (atom === null) return;
   if (atom.type === "atom.recovery") throw new AtomError("atom.kept", "recoveries");
-  const folder = kernel.byUrn("recoveries");
+  const folder = await kernel.byUrn("recoveries");
   if (folder !== null && (atom.id === folder.id || atom.path.includes(folder.id))) {
     throw new AtomError("atom.kept", "recoveries");
   }
 }
 
 /** W17, A49: what the seed and the administrators rest on stays where and what it is; a user's directory, for anyone but the administrators. */
-function kept(kernel: Kernel, asker: Asker, atom: Atom): void {
+async function kept(kernel: KernelReader, asker: Asker, atom: Atom): Promise<void> {
   if (atom.urn !== null && (KEPT as readonly string[]).includes(atom.urn)) throw new AtomError("atom.kept", atom.urn);
   // W17: nor the grant list of one of them, which is what gives the administrators what is below it.
   // A list the administrators made beside it later is theirs to remove.
-  const ofList = listOf(kernel, atom) === atom && atom.urn !== null && reserved(atom.urn) ? kernel.get(atom.name) : null;
+  const ofList = (await listOf(kernel, atom)) === atom && atom.urn !== null && reserved(atom.urn) ? await kernel.get(atom.name) : null;
   if (ofList !== null && ofList.urn !== null && (KEPT as readonly string[]).includes(ofList.urn)) throw new AtomError("atom.kept", `the grant list of ${ofList.urn}`);
-  const lists = kernel.byUrn("rbac");
-  const isDirectory = atom.type === DIRECTORY && atom.parent_id === kernel.byUrn("userdirs")?.id;
-  const listOfDirectory = lists !== null && atom.type === GRANT_LIST && atom.parent_id === lists.id && kernel.get(atom.name)?.type === DIRECTORY;
-  if ((isDirectory || listOfDirectory) && !administrator(kernel, asker.user)) throw new AtomError("atom.kept", "a user's directory");
+  const lists = await kernel.byUrn("rbac");
+  const isDirectory = atom.type === DIRECTORY && atom.parent_id === (await kernel.byUrn("userdirs"))?.id;
+  const listOfDirectory = lists !== null && atom.type === GRANT_LIST && atom.parent_id === lists.id && (await kernel.get(atom.name))?.type === DIRECTORY;
+  if ((isDirectory || listOfDirectory) && !(await administrator(kernel, asker.user))) throw new AtomError("atom.kept", "a user's directory");
 }
 
 /**
@@ -453,72 +453,73 @@ function kept(kernel: Kernel, asker: Asker, atom: Atom): void {
  * administrators alone: one the user shared their directory with, or the user, does not shut
  * them out of it.
  */
-function keptOwnGrant(kernel: Kernel, asker: Asker, atom: Atom): void {
-  if (administrator(kernel, asker.user)) return;
-  const list = listOf(kernel, atom);
+async function keptOwnGrant(kernel: KernelReader, asker: Asker, atom: Atom): Promise<void> {
+  if (await administrator(kernel, asker.user)) return;
+  const list = await listOf(kernel, atom);
   if (list === null || list === atom) return;
-  const directory = kernel.get(list.name);
+  const directory = await kernel.get(list.name);
   if (directory === null || directory.type !== DIRECTORY) return;
   // Put away, every grant in its list is the administrators' alone; in its place, the user's own grant.
-  if (!inPlace(kernel, directory)) throw new AtomError("atom.kept", "the grant list of a user's directory put away");
+  if (!(await inPlace(kernel, directory))) throw new AtomError("atom.kept", "the grant list of a user's directory put away");
   if (atom.type === GRANT_TO_USER && atom.name === directory.name) throw new AtomError("atom.kept", "a user's own grant to their directory");
 }
 
 /** A49: no grant is made in the list of a user's directory put away, but by the administrators. */
-function keptPutAwayList(kernel: Kernel, asker: Asker, into: Atom): void {
-  if (administrator(kernel, asker.user)) return;
-  const directory = kernel.get(into.name);
-  if (directory !== null && directory.type === DIRECTORY && !inPlace(kernel, directory)) throw new AtomError("atom.kept", "the grant list of a user's directory put away");
+async function keptPutAwayList(kernel: KernelReader, asker: Asker, into: Atom): Promise<void> {
+  if (await administrator(kernel, asker.user)) return;
+  const directory = await kernel.get(into.name);
+  if (directory !== null && directory.type === DIRECTORY && !(await inPlace(kernel, directory))) throw new AtomError("atom.kept", "the grant list of a user's directory put away");
 }
 
 /** A user's directory in its place: directly under `userdirs`, named for a user who is there. */
-const inPlace = (kernel: Kernel, directory: Atom): boolean => directory.parent_id === kernel.byUrn("userdirs")?.id && kernel.get(directory.name)?.type === USER;
+const inPlace = async (kernel: KernelReader, directory: Atom): Promise<boolean> =>
+  directory.parent_id === (await kernel.byUrn("userdirs"))?.id && (await kernel.get(directory.name))?.type === USER;
 
 /**
  * A49: a directory under `userdirs` is named for a user only where its grant list holds that
  * user's grant: a directory put away is put back for its own user, and is never made another's.
  */
-function namedForItsUser(kernel: Kernel, type: string, parent: Id | null, name: string, id: Id): void {
-  const directories = kernel.byUrn("userdirs");
+async function namedForItsUser(kernel: KernelReader, type: string, parent: Id | null, name: string, id: Id): Promise<void> {
+  const directories = await kernel.byUrn("userdirs");
   if (directories === null || parent !== directories.id || type !== DIRECTORY) return;
-  if (kernel.get(name)?.type !== USER) return;
-  const lists = kernel.byUrn("rbac");
-  const list = lists === null ? null : kernel.child(lists.id, id);
-  const grant = list === null ? null : kernel.child(list.id, name);
+  if ((await kernel.get(name))?.type !== USER) return;
+  const lists = await kernel.byUrn("rbac");
+  const list = lists === null ? null : await kernel.child(lists.id, id);
+  const grant = list === null ? null : await kernel.child(list.id, name);
   // The user's own grant, as A48 makes it: they own it.
-  if (grant === null || grant.type !== GRANT_TO_USER || grant.doc.role_id !== kernel.byUrn("role/owner")?.id) throw new AtomError("atom.kept", "a user's directory is named for its own user");
+  if (grant === null || grant.type !== GRANT_TO_USER || grant.doc.role_id !== (await kernel.byUrn("role/owner"))?.id) throw new AtomError("atom.kept", "a user's directory is named for its own user");
 }
 
 /** A3: every user but the guest is in `authenticated`, and a request does not change that. */
-function keptMember(kernel: Kernel, atom: Atom): void {
-  const members = kernel.byUrn("group/authenticated/members");
+async function keptMember(kernel: KernelReader, atom: Atom): Promise<void> {
+  const members = await kernel.byUrn("group/authenticated/members");
   if (members !== null && atom.parent_id === members.id) throw new AtomError("atom.kept", "a member of authenticated");
 }
 
-function keepsMembers(kernel: Kernel, parent: Atom | null, doc: JsonObject): void {
-  const members = kernel.byUrn("group/authenticated/members");
-  if (parent !== null && members !== null && parent.id === members.id && doc.name === kernel.byUrn("user/guest")?.id) {
+async function keepsMembers(kernel: KernelReader, parent: Atom | null, doc: JsonObject): Promise<void> {
+  const members = await kernel.byUrn("group/authenticated/members");
+  if (parent !== null && members !== null && parent.id === members.id && doc.name === (await kernel.byUrn("user/guest"))?.id) {
     throw new AtomError("atom.kept", "the guest is not in authenticated");
   }
 }
 
 /** W21: the grant to the administrators in a grant list keeps its name, its type and its role, and goes only with its list. */
-function fixedGrant(kernel: Kernel, atom: Atom): void {
-  const administrators = kernel.byUrn("group/administrators");
-  const lists = kernel.byUrn("rbac");
+async function fixedGrant(kernel: KernelReader, atom: Atom): Promise<void> {
+  const administrators = await kernel.byUrn("group/administrators");
+  const lists = await kernel.byUrn("rbac");
   if (administrators === null || lists === null) return;
   if (atom.type !== GRANT_TO_GROUP || atom.name !== administrators.id) return;
-  const list = atom.parent_id === null ? null : kernel.get(atom.parent_id);
+  const list = atom.parent_id === null ? null : await kernel.get(atom.parent_id);
   if (list !== null && list.type === GRANT_LIST && list.parent_id === lists.id) throw new AtomError("grant.fixed", "the grant to the administrators");
 }
 
 /** The grant list an atom is, or is in, under `rbac`; else null. */
-export function listOf(kernel: Kernel, atom: Atom): Atom | null {
-  const lists = kernel.byUrn("rbac");
+export async function listOf(kernel: KernelReader, atom: Atom): Promise<Atom | null> {
+  const lists = await kernel.byUrn("rbac");
   if (lists === null) return null;
   if (atom.type === GRANT_LIST && atom.parent_id === lists.id) return atom;
   if (atom.parent_id === null) return null;
-  const parent = kernel.get(atom.parent_id);
+  const parent = await kernel.get(atom.parent_id);
   return parent !== null && parent.type === GRANT_LIST && parent.parent_id === lists.id ? parent : null;
 }
 
@@ -527,16 +528,16 @@ export function listOf(kernel: Kernel, atom: Atom): Atom | null {
  * or changes the grant has to hold each of them on the atom of the list. A role that is
  * not there gives nothing (P12), so asks nothing.
  */
-function rolesOf(kernel: Kernel, role_id: unknown): string[] {
+async function rolesOf(kernel: KernelReader, role_id: unknown): Promise<string[]> {
   if (typeof role_id !== "string") return [];
-  const role = kernel.get(role_id);
+  const role = await kernel.get(role_id);
   if (role === null || role.type !== "atom.role") return [];
   const names: string[] = [];
   let after: string | undefined;
   do {
-    const page = kernel.children(role.id, { limit: 1000, after });
+    const page = await kernel.children(role.id, { limit: 1000, after });
     for (const held of page.atoms) {
-      const permission = held.type === "atom.role.permission" ? kernel.get(held.name) : null;
+      const permission = held.type === "atom.role.permission" ? await kernel.get(held.name) : null;
       if (permission !== null) names.push(permission.name);
     }
     after = page.next ?? undefined;
@@ -545,41 +546,41 @@ function rolesOf(kernel: Kernel, role_id: unknown): string[] {
 }
 
 /** Whether a user is one of the administrators. */
-function administrator(kernel: Kernel, user: Id): boolean {
+function administrator(kernel: KernelReader, user: Id): Promise<boolean> {
   return isAdministrator(kernel, user);
 }
 
 /** W21: a grant list that a request makes holds a grant to the administrators, as owners, from the start. */
-export function administratorsIn(kernel: Kernel, list: Atom, asker: Asker): void {
-  const administrators = kernel.byUrn("group/administrators")!;
-  const owner = kernel.byUrn("role/owner")!;
-  if (kernel.child(list.id, administrators.id) !== null) return;
-  kernel.create({ parent_id: list.id, doc: { name: administrators.id, type: GRANT_TO_GROUP, role_id: owner.id } }, asker.user);
+export async function administratorsIn(kernel: KernelWriter, list: Atom, asker: Asker): Promise<void> {
+  const administrators = (await kernel.byUrn("group/administrators"))!;
+  const owner = (await kernel.byUrn("role/owner"))!;
+  if ((await kernel.child(list.id, administrators.id)) !== null) return;
+  await kernel.create({ parent_id: list.id, doc: { name: administrators.id, type: GRANT_TO_GROUP, role_id: owner.id } }, asker.user);
 }
 
 /**
  * A3, A48: a user made by a request is in `authenticated`, and has a directory of its own
  * under `userdirs`, with a grant list in which it and the administrators are owners.
  */
-export function welcome(kernel: Kernel, user: Atom, asker: Asker): void {
-  const members = kernel.byUrn("group/authenticated/members")!;
-  kernel.create({ parent_id: members.id, doc: { name: user.id, type: MEMBER } }, asker.user);
-  const directories = kernel.byUrn("userdirs")!;
-  const directory = kernel.create({ parent_id: directories.id, doc: { name: user.id, type: DIRECTORY } }, asker.user);
-  const list = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: directory.id, type: GRANT_LIST } }, asker.user);
-  kernel.create({ parent_id: list.id, doc: { name: user.id, type: GRANT_TO_USER, role_id: kernel.byUrn("role/owner")!.id } }, asker.user);
-  administratorsIn(kernel, list, asker);
+export async function welcome(kernel: KernelWriter, user: Atom, asker: Asker): Promise<void> {
+  const members = (await kernel.byUrn("group/authenticated/members"))!;
+  await kernel.create({ parent_id: members.id, doc: { name: user.id, type: MEMBER } }, asker.user);
+  const directories = (await kernel.byUrn("userdirs"))!;
+  const directory = await kernel.create({ parent_id: directories.id, doc: { name: user.id, type: DIRECTORY } }, asker.user);
+  const list = await kernel.create({ parent_id: (await kernel.byUrn("rbac"))!.id, doc: { name: directory.id, type: GRANT_LIST } }, asker.user);
+  await kernel.create({ parent_id: list.id, doc: { name: user.id, type: GRANT_TO_USER, role_id: (await kernel.byUrn("role/owner"))!.id } }, asker.user);
+  await administratorsIn(kernel, list, asker);
 }
 
 /** A50: the grant of a removed user in the list of its directory. */
-function withoutDirectoryGrant(kernel: Kernel, user: Atom): void {
-  const directories = kernel.byUrn("userdirs");
-  const lists = kernel.byUrn("rbac");
+async function withoutDirectoryGrant(kernel: KernelWriter, user: Atom): Promise<void> {
+  const directories = await kernel.byUrn("userdirs");
+  const lists = await kernel.byUrn("rbac");
   if (directories === null || lists === null) return;
-  const directory = kernel.child(directories.id, user.id);
-  const list = directory === null ? null : kernel.child(lists.id, directory.id);
-  const grant = list === null ? null : kernel.child(list.id, user.id);
-  if (grant !== null) kernel.remove(grant.id);
+  const directory = await kernel.child(directories.id, user.id);
+  const list = directory === null ? null : await kernel.child(lists.id, directory.id);
+  const grant = list === null ? null : await kernel.child(list.id, user.id);
+  if (grant !== null) await kernel.remove(grant.id);
 }
 
 /** W8: `If-Match: "<revision>"` is the update that expects that revision. */

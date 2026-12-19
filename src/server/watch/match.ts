@@ -5,7 +5,7 @@
 // per-connection + global permission-check budgets.
 
 import type { Change, Id, JsonObject } from "../../../contract/model";
-import type { Kernel, Place } from "../../kernel/kernel";
+import type { KernelReader, Place } from "../../kernel/kernel";
 import type { Scope } from "../asker";
 import { SECRET_FOLDERS } from "../atoms";
 import type { ActivityWatchTracker } from "./activity-watch";
@@ -110,23 +110,23 @@ export function newGlobalBudget(): GlobalBudget {
 }
 
 /** Resolves the seed folders doc-free inside the active `kernel.reading`. */
-export function foldersOf(kernel: Kernel): Folders {
+export async function foldersOf(kernel: KernelReader): Promise<Folders> {
   const secrets = new Set<Id>();
   for (const urn of SECRET_FOLDERS) {
-    const place = kernel.placeByUrn(urn);
+    const place = await kernel.placeByUrn(urn);
     if (place !== null) secrets.add(place.id);
   }
   return {
     secrets,
-    rbac: kernel.placeByUrn("rbac")?.id ?? null,
-    roles: kernel.placeByUrn("roles")?.id ?? null,
-    groups: kernel.placeByUrn("groups")?.id ?? null,
-    adminGroup: kernel.placeByUrn("group/administrators")?.id ?? null,
-    users: kernel.placeByUrn("users")?.id ?? null,
-    userdirs: kernel.placeByUrn("userdirs")?.id ?? null,
-    registry: kernel.placeByUrn("registry")?.id ?? null,
-    gateway: kernel.placeByUrn("gateway")?.id ?? null,
-    triggers: kernel.placeByUrn("triggers")?.id ?? null,
+    rbac: (await kernel.placeByUrn("rbac"))?.id ?? null,
+    roles: (await kernel.placeByUrn("roles"))?.id ?? null,
+    groups: (await kernel.placeByUrn("groups"))?.id ?? null,
+    adminGroup: (await kernel.placeByUrn("group/administrators"))?.id ?? null,
+    users: (await kernel.placeByUrn("users"))?.id ?? null,
+    userdirs: (await kernel.placeByUrn("userdirs"))?.id ?? null,
+    registry: (await kernel.placeByUrn("registry"))?.id ?? null,
+    gateway: (await kernel.placeByUrn("gateway"))?.id ?? null,
+    triggers: (await kernel.placeByUrn("triggers"))?.id ?? null,
   };
 }
 
@@ -164,15 +164,15 @@ function inHidden(path: readonly Id[], hidden: ReadonlySet<Id> | undefined): boo
 }
 
 /** W14: whether `place` is a grant list under `system/rbac` governing a secret folder or atom inside one (or a grant inside such a list). */
-function isGovernedSecret(kernel: Kernel, place: Place, path: readonly Id[], folders: Folders): boolean {
+async function isGovernedSecret(kernel: KernelReader, place: Place, path: readonly Id[], folders: Folders): Promise<boolean> {
   if (folders.rbac === null) return false;
   const at = path.indexOf(folders.rbac);
   if (at === -1 || at + 1 >= path.length) return false;
   const listId = path[at + 1]!;
-  const list = listId === place.id ? place : kernel.place(listId);
+  const list = listId === place.id ? place : await kernel.place(listId);
   if (list === null || list.type !== "atom.rbac") return false;
   if (folders.secrets.has(list.name)) return true;
-  const target = kernel.place(list.name);
+  const target = await kernel.place(list.name);
   return target !== null && inSecrets(splitPath(target.path), folders.secrets);
 }
 
@@ -180,8 +180,8 @@ function isGovernedSecret(kernel: Kernel, place: Place, path: readonly Id[], fol
  * Budgeted `can` check respecting both per-connection and global budgets plus token scope (A33, P18).
  * Returns `null` if either budget is exhausted (caller must fall back to `reset`).
  */
-function canCheck(
-  kernel: Kernel,
+async function canCheck(
+  kernel: KernelReader,
   w: WatcherTarget,
   permission: "atom.get" | "atom.list" | "system.list",
   atomId: Id,
@@ -189,17 +189,17 @@ function canCheck(
   global: GlobalBudget,
   placeHint?: Place | null,
   folders?: Folders,
-): boolean | null {
-  const place = placeHint !== undefined ? placeHint : kernel.place(atomId);
+): Promise<boolean | null> {
+  const place = placeHint !== undefined ? placeHint : await kernel.place(atomId);
   if (place === null) return false;
   const path = splitPath(place.path);
   if (w.hidden !== undefined && w.hidden.size > 0 && inHidden(path, w.hidden)) return false;
-  if (folders !== undefined && (inSecrets(path, folders.secrets) || isGovernedSecret(kernel, place, path, folders))) return false;
+  if (folders !== undefined && (inSecrets(path, folders.secrets) || (await isGovernedSecret(kernel, place, path, folders)))) return false;
   if (!scopeAllows(w.scope, place, permission)) return false;
   if (conn.cans <= 0 || global.cans <= 0) return null;
   const before = Math.min(conn.groups, global.groups);
   const asking = { left: before };
-  const held = kernel.canBudgeted(w.user, permission, atomId, asking, global.cache);
+  const held = await kernel.canBudgeted(w.user, permission, atomId, asking, global.cache);
   const spent = before - asking.left;
   conn.cans--;
   global.cans--;
@@ -209,25 +209,25 @@ function canCheck(
 }
 
 /** Budgeted & cached `kernel.governing(id)` lookup. Returns `undefined` when budget exhausted. */
-function governingCached(kernel: Kernel, id: Id, conn: ConnBudget, global: GlobalBudget): Id | null | undefined {
+async function governingCached(kernel: KernelReader, id: Id, conn: ConnBudget, global: GlobalBudget): Promise<Id | null | undefined> {
   if (global.govCache.has(id)) return global.govCache.get(id)!;
   if (conn.cans <= 0 || global.cans <= 0) return undefined;
   conn.cans--;
   global.cans--;
-  const gov = kernel.governing(id);
+  const gov = await kernel.governing(id);
   global.govCache.set(id, gov);
   return gov;
 }
 
 /** Budgeted & cached `kernel.isMember(user, group)` lookup. Returns `null` when budget exhausted. */
-function isMemberCached(kernel: Kernel, user: Id, group: Id, conn: ConnBudget, global: GlobalBudget): boolean | null {
+async function isMemberCached(kernel: KernelReader, user: Id, group: Id, conn: ConnBudget, global: GlobalBudget): Promise<boolean | null> {
   const key = JSON.stringify([user, group]);
   const cached = global.memberCache.get(key);
   if (cached !== undefined) return cached;
   if (conn.cans <= 0 || global.cans <= 0) return null;
   conn.cans--;
   global.cans--;
-  const member = kernel.isMember(user, group);
+  const member = await kernel.isMember(user, group);
   global.memberCache.set(key, member);
   return member;
 }
@@ -252,19 +252,19 @@ function servedInfoOf(doc: JsonObject): { of: string; isFlow: boolean } | null {
  * LV3: collects `@scope/entry` names and flow writers (F4) from at most `GATEWAY_SCAN_AT_MOST`
  * readable addresses under a watched `subtrees` atom under `gateway`, using P20 `subtreeAs` checks.
  */
-export function scanGatewayHost(kernel: Kernel, w: WatcherTarget, hostId: Id, folders: Folders, conn: ConnBudget, global: GlobalBudget): GatewayTracked {
+export async function scanGatewayHost(kernel: KernelReader, w: WatcherTarget, hostId: Id, folders: Folders, conn: ConnBudget, global: GlobalBudget): Promise<GatewayTracked> {
   const entries = new Set<string>();
   const flowWriters = new Set<Id>();
-  const host = kernel.place(hostId);
+  const host = await kernel.place(hostId);
   if (host === null || folders.gateway === null) return { entries, flowWriters, capped: false };
   const hostPath = splitPath(host.path);
   if (!hostPath.includes(folders.gateway) || inSecrets(hostPath, folders.secrets)) return { entries, flowWriters, capped: false };
-  const canGet = canCheck(kernel, w, "atom.get", hostId, conn, global, host);
+  const canGet = await canCheck(kernel, w, "atom.get", hostId, conn, global, host);
   if (canGet !== true) return { entries, flowWriters, capped: canGet === null };
-  const canList = canCheck(kernel, w, "atom.list", hostId, conn, global, host);
+  const canList = await canCheck(kernel, w, "atom.list", hostId, conn, global, host);
   if (canList !== true) {
     if (canList === null) return { entries, flowWriters, capped: true };
-    const atom = kernel.get(hostId);
+    const atom = await kernel.get(hostId);
     const info = atom ? servedInfoOf(atom.doc) : null;
     if (info !== null) {
       entries.add(info.of);
@@ -273,11 +273,11 @@ export function scanGatewayHost(kernel: Kernel, w: WatcherTarget, hostId: Id, fo
     return { entries, flowWriters, capped: false };
   }
   const closing = [...folders.secrets];
-  const page = kernel.subtreeAs(w.user, "atom.list", hostId, { limit: GATEWAY_SCAN_AT_MOST }, "atom.get", closing);
+  const page = await kernel.subtreeAs(w.user, "atom.list", hostId, { limit: GATEWAY_SCAN_AT_MOST }, "atom.get", closing);
   for (let i = 0; i < page.atoms.length; i++) {
     const atom = page.atoms[i]!;
     if (page.held?.[i] !== true) continue;
-    const place = kernel.place(atom.id);
+    const place = await kernel.place(atom.id);
     if (place === null || !scopeAllows(w.scope, place, "atom.get") || !scopeAllows(w.scope, place, "atom.list")) continue;
     const info = servedInfoOf(atom.doc);
     if (info !== null) {
@@ -294,7 +294,7 @@ export function scanGatewayHost(kernel: Kernel, w: WatcherTarget, hostId: Id, fo
  * Returns `true` if every watched `atoms`/`subtrees` id is currently readable (`get || list`)
  * within budget; `false` triggers `reset` when `after` is supplied.
  */
-export function recordWatched(kernel: Kernel, w: WatcherTarget, folders: Folders): boolean {
+export async function recordWatched(kernel: KernelReader, w: WatcherTarget, folders: Folders): Promise<boolean> {
   w.paths.clear();
   w.gatewayEntries.clear();
   const conn: ConnBudget = { cans: CANS_PER_CONN, groups: GROUPS_PER_CONN };
@@ -302,24 +302,24 @@ export function recordWatched(kernel: Kernel, w: WatcherTarget, folders: Folders
   let allReadable = true;
   const all = new Set<Id>([...w.atoms, ...w.subtrees]);
   for (const id of all) {
-    const place = kernel.place(id);
+    const place = await kernel.place(id);
     if (place === null) {
       allReadable = false;
       continue;
     }
     const path = splitPath(place.path);
-    if (inSecrets(path, folders.secrets) || inHidden(path, w.hidden) || isGovernedSecret(kernel, place, path, folders)) {
+    if (inSecrets(path, folders.secrets) || inHidden(path, w.hidden) || (await isGovernedSecret(kernel, place, path, folders))) {
       allReadable = false;
       continue;
     }
-    const g = canCheck(kernel, w, "atom.get", id, conn, global, place, folders);
+    const g = await canCheck(kernel, w, "atom.get", id, conn, global, place, folders);
     if (g === null) {
       allReadable = false;
       continue;
     }
     let readable = g;
     if (!readable && !w.getOnly) {
-      const l = canCheck(kernel, w, "atom.list", id, conn, global, place);
+      const l = await canCheck(kernel, w, "atom.list", id, conn, global, place);
       if (l === null) {
         allReadable = false;
         continue;
@@ -336,7 +336,7 @@ export function recordWatched(kernel: Kernel, w: WatcherTarget, folders: Folders
     for (const subId of w.subtrees) {
       const path = w.paths.get(subId);
       if (path !== undefined && path.includes(folders.gateway)) {
-        w.gatewayEntries.set(subId, scanGatewayHost(kernel, w, subId, folders, conn, global));
+        w.gatewayEntries.set(subId, await scanGatewayHost(kernel, w, subId, folders, conn, global));
       }
     }
   }
@@ -344,22 +344,22 @@ export function recordWatched(kernel: Kernel, w: WatcherTarget, folders: Folders
 }
 
 /** Checks P20 visibility along a subtree from `rootId` (inclusive: `atom.get` + `atom.list`) down through `chain` (`atom.list` on each). */
-function subtreeVisible(
-  kernel: Kernel,
+async function subtreeVisible(
+  kernel: KernelReader,
   w: WatcherTarget,
   rootId: Id,
   chain: readonly Id[],
   conn: ConnBudget,
   global: GlobalBudget,
-): boolean | null {
-  const g = canCheck(kernel, w, "atom.get", rootId, conn, global);
+): Promise<boolean | null> {
+  const g = await canCheck(kernel, w, "atom.get", rootId, conn, global);
   if (g === null) return null;
   if (!g) return false;
-  const l = canCheck(kernel, w, "atom.list", rootId, conn, global);
+  const l = await canCheck(kernel, w, "atom.list", rootId, conn, global);
   if (l === null) return null;
   if (!l) return false;
   for (const id of chain) {
-    const ok = canCheck(kernel, w, "atom.list", id, conn, global);
+    const ok = await canCheck(kernel, w, "atom.list", id, conn, global);
     if (ok === null) return null;
     if (!ok) return false;
   }
@@ -367,20 +367,20 @@ function subtreeVisible(
 }
 
 /** Whether `watcher` still holds `atom.get` (or `atom.list` unless `getOnly`) on `id`; returns `null` on budget exhaustion. */
-function stillReadable(kernel: Kernel, w: WatcherTarget, id: Id, conn: ConnBudget, global: GlobalBudget, folders?: Folders): boolean | null {
-  const g = canCheck(kernel, w, "atom.get", id, conn, global, undefined, folders);
+async function stillReadable(kernel: KernelReader, w: WatcherTarget, id: Id, conn: ConnBudget, global: GlobalBudget, folders?: Folders): Promise<boolean | null> {
+  const g = await canCheck(kernel, w, "atom.get", id, conn, global, undefined, folders);
   if (g === null) return null;
   if (g || w.getOnly) return g;
-  return canCheck(kernel, w, "atom.list", id, conn, global, undefined, folders);
+  return await canCheck(kernel, w, "atom.list", id, conn, global, undefined, folders);
 }
 
 /** Seeks children whose names start with `prefix` using doc-free `namesOfChildren` (as `apps/marks.ts:98` does). */
-function prefixedNames(kernel: Kernel, parentId: Id, prefix: string, budget: { left: number }): string[] | null {
+async function prefixedNames(kernel: KernelReader, parentId: Id, prefix: string, budget: { left: number }): Promise<string[] | null> {
   const found: string[] = [];
   let after = prefix;
   while (budget.left > 0) {
     const step = Math.min(100, budget.left);
-    const names = kernel.namesOfChildren(parentId, step, after);
+    const names = await kernel.namesOfChildren(parentId, step, after);
     budget.left -= Math.max(1, names.length);
     for (const name of names) {
       if (!name.startsWith(prefix)) return found;
@@ -397,8 +397,8 @@ function prefixedNames(kernel: Kernel, parentId: Id, prefix: string, budget: { l
  * wrote an `app:*` or `runs:*` mark (using doc-free index seeks, working past >=200 versions)
  * or a served flow address (F4) on any watched gateway host, respecting `changeNumber <= w.since`.
  */
-function notifyMarkerLoss(
-  kernel: Kernel,
+async function notifyMarkerLoss(
+  kernel: KernelReader,
   affectedUser: Id,
   changeNumber: number,
   watchers: readonly WatcherTarget[],
@@ -406,7 +406,7 @@ function notifyMarkerLoss(
   conns: Map<WatcherTarget, ConnBudget>,
   global: GlobalBudget,
   folders: Folders,
-): void {
+): Promise<void> {
   const relevant = watchers.filter(w => changeNumber > w.since && (w.apps || w.gatewayEntries.size > 0) && !dirties.get(w)!.reset);
   if (relevant.length === 0) return;
 
@@ -416,7 +416,7 @@ function notifyMarkerLoss(
     for (const [hostId, tracked] of w.gatewayEntries) {
       if (dirty.subtrees.has(hostId)) continue;
       if (tracked.capped || tracked.flowWriters.has(affectedUser)) {
-        const okHost = canCheck(kernel, w, "atom.get", hostId, conns.get(w)!, global);
+        const okHost = await canCheck(kernel, w, "atom.get", hostId, conns.get(w)!, global);
         if (okHost === null) {
           dirty.reset = true;
           break;
@@ -434,33 +434,33 @@ function notifyMarkerLoss(
 
   let scopeAfter: string | undefined;
   outer: while (scanBudget.left > 0) {
-    const scopeNames = kernel.namesOfChildren(folders.registry, Math.min(100, scanBudget.left), scopeAfter);
+    const scopeNames = await kernel.namesOfChildren(folders.registry, Math.min(100, scanBudget.left), scopeAfter);
     scanBudget.left -= Math.max(1, scopeNames.length);
     for (const scopeName of scopeNames) {
-      const scope = kernel.child(folders.registry, scopeName);
+      const scope = await kernel.child(folders.registry, scopeName);
       if (scope === null) continue;
       let entryAfter: string | undefined;
       while (scanBudget.left > 0) {
-        const entryNames = kernel.namesOfChildren(scope.id, Math.min(100, scanBudget.left), entryAfter);
+        const entryNames = await kernel.namesOfChildren(scope.id, Math.min(100, scanBudget.left), entryAfter);
         scanBudget.left -= Math.max(1, entryNames.length);
         for (const entryName of entryNames) {
-          const entry = kernel.child(scope.id, entryName);
+          const entry = await kernel.child(scope.id, entryName);
           if (entry === null) continue;
-          const appNames = prefixedNames(kernel, entry.id, "app:", scanBudget);
-          const runNames = appNames === null ? null : prefixedNames(kernel, entry.id, "runs:", scanBudget);
+          const appNames = await prefixedNames(kernel, entry.id, "app:", scanBudget);
+          const runNames = appNames === null ? null : await prefixedNames(kernel, entry.id, "runs:", scanBudget);
           if (appNames === null || runNames === null) {
             overflow = true;
             break outer;
           }
           for (const markName of appNames) {
-            const mark = kernel.child(entry.id, markName);
+            const mark = await kernel.child(entry.id, markName);
             if (mark !== null && mark.updated_by === affectedUser) {
               appEntries.push(entry.id);
               break;
             }
           }
           for (const markName of runNames) {
-            const mark = kernel.child(entry.id, markName);
+            const mark = await kernel.child(entry.id, markName);
             if (mark !== null && mark.updated_by === affectedUser) {
               runEntries.set(`${scopeName}/${entryName}`, entry.id);
               break;
@@ -486,7 +486,7 @@ function notifyMarkerLoss(
     const conn = conns.get(w)!;
     if (w.apps && !dirty.apps) {
       for (const entryId of appEntries) {
-        const ok = canCheck(kernel, w, "atom.get", entryId, conn, global);
+        const ok = await canCheck(kernel, w, "atom.get", entryId, conn, global);
         if (ok === null) {
           dirty.reset = true;
           break;
@@ -502,13 +502,13 @@ function notifyMarkerLoss(
         if (dirty.subtrees.has(hostId)) continue;
         for (const [entryRef, entryId] of runEntries) {
           if (!tracked.capped && !tracked.entries.has(entryRef)) continue;
-          const okHost = canCheck(kernel, w, "atom.get", hostId, conn, global);
+          const okHost = await canCheck(kernel, w, "atom.get", hostId, conn, global);
           if (okHost === null) {
             dirty.reset = true;
             break;
           }
           if (!okHost) break;
-          const okEntry = canCheck(kernel, w, "atom.get", entryId, conn, global);
+          const okEntry = await canCheck(kernel, w, "atom.get", entryId, conn, global);
           if (okEntry === null) {
             dirty.reset = true;
             break;
@@ -530,15 +530,15 @@ function notifyMarkerLoss(
  * Also updates `w.paths` (dropping revoked/removed paths, updating moved paths) and
  * refreshes `w.gatewayEntries` (deduplicated & capped) when a watched gateway host's subtree changed.
  */
-export function matchChanges(
-  kernel: Kernel,
+export async function matchChanges(
+  kernel: KernelReader,
   changes: readonly Change[],
   watchers: readonly WatcherTarget[],
   folders: Folders,
   global: GlobalBudget = newGlobalBudget(),
   asksTracker?: AskWatchTracker,
   activityTracker?: ActivityWatchTracker,
-): Map<WatcherTarget, Dirty> {
+): Promise<Map<WatcherTarget, Dirty>> {
   const dirties = new Map<WatcherTarget, Dirty>();
   const conns = new Map<WatcherTarget, ConnBudget>();
   if (changes.length === 0 || watchers.length === 0) return dirties;
@@ -624,7 +624,7 @@ export function matchChanges(
         }
         const touchesAdmins = folders.adminGroup !== null && (change.path.includes(folders.adminGroup) || change.from?.path.includes(folders.adminGroup) === true);
         if (touchesAdmins) {
-          for (const u of affected) notifyMarkerLoss(kernel, u, change.number, watchers, dirties, conns, global, folders);
+          for (const u of affected) await notifyMarkerLoss(kernel, u, change.number, watchers, dirties, conns, global, folders);
         }
       } else if (change.kind === "removed" || change.kind === "moved" || change.was !== undefined) {
         for (const w of watchers) {
@@ -644,24 +644,24 @@ export function matchChanges(
         targetId = change.name;
         listChangeKind = change.kind;
       } else if (change.parent_id !== null) {
-        const listPlace = kernel.place(change.parent_id);
+        const listPlace = await kernel.place(change.parent_id);
         targetId = listPlace?.name ?? null;
         grantNames = [change.name];
         if (change.was && change.was.name !== change.name) grantNames.push(change.was.name);
       }
       if (targetId !== null) {
         // W14 defense-in-depth: never notify for a grant list named for a secret folder or atom inside one.
-        const targetPlace = kernel.place(targetId);
+        const targetPlace = await kernel.place(targetId);
         const targetPath = targetPlace ? splitPath(targetPlace.path) : null;
         if (folders.secrets.has(targetId) || (targetPath !== null && inSecrets(targetPath, folders.secrets))) {
           continue;
         }
 
-        const grantMatches = (w: WatcherTarget, conn: ConnBudget): boolean | null => {
+        const grantMatches = async (w: WatcherTarget, conn: ConnBudget): Promise<boolean | null> => {
           if (grantNames === null) return false;
           for (const name of grantNames) {
             if (name === w.user) return true;
-            const member = isMemberCached(kernel, w.user, name, conn, global);
+            const member = await isMemberCached(kernel, w.user, name, conn, global);
             if (member === null) return null;
             if (member) return true;
           }
@@ -680,7 +680,7 @@ export function matchChanges(
             const targetIdx = recPath.indexOf(targetId);
             if (targetIdx === -1) continue;
             const conn = conns.get(w)!;
-            const gov = governingCached(kernel, target, conn, global);
+            const gov = await governingCached(kernel, target, conn, global);
             if (gov === undefined) {
               dirty.reset = true;
               continue;
@@ -692,7 +692,7 @@ export function matchChanges(
             const isListLifecycle = listChangeKind === "created" || listChangeKind === "removed";
             let matchedGrant: boolean | null = isListLifecycle;
             if (!matchedGrant) {
-              matchedGrant = grantMatches(w, conn);
+              matchedGrant = await grantMatches(w, conn);
               if (matchedGrant === null) {
                 dirty.reset = true;
                 continue;
@@ -701,7 +701,7 @@ export function matchChanges(
             if (!matchedGrant) continue;
             markTarget(w, dirty, target);
             // Drop recorded path if no longer readable (prevents post-revocation wiretap).
-            const ok = stillReadable(kernel, w, target, conn, global, folders);
+            const ok = await stillReadable(kernel, w, target, conn, global, folders);
             if (ok === null) dirty.reset = true;
             else if (!ok) w.paths.delete(target);
           }
@@ -717,7 +717,7 @@ export function matchChanges(
                 const dirty = dirties.get(w)!;
                 if (dirty.reset || dirty.atoms.has(targetPlace.parent_id)) continue;
                 const conn = conns.get(w)!;
-                const okP = subtreeVisible(kernel, w, targetPlace.parent_id, [], conn, global);
+                const okP = await subtreeVisible(kernel, w, targetPlace.parent_id, [], conn, global);
                 if (okP === null) {
                   dirty.reset = true;
                   continue;
@@ -726,14 +726,14 @@ export function matchChanges(
                 const isListLifecycle = listChangeKind === "created" || listChangeKind === "removed";
                 let hit: boolean | null = isListLifecycle;
                 if (!hit) {
-                  hit = grantMatches(w, conn);
+                  hit = await grantMatches(w, conn);
                   if (hit === null) {
                     dirty.reset = true;
                     continue;
                   }
                 }
                 if (!hit) {
-                  const canList = canCheck(kernel, w, "atom.list", targetId, conn, global, targetPlace);
+                  const canList = await canCheck(kernel, w, "atom.list", targetId, conn, global, targetPlace);
                   if (canList === null) {
                     dirty.reset = true;
                     continue;
@@ -756,7 +756,7 @@ export function matchChanges(
               const dirty = dirties.get(w)!;
               if (dirty.reset || dirty.subtrees.has(anc)) continue;
               const conn = conns.get(w)!;
-              const okSub = subtreeVisible(kernel, w, anc, chain, conn, global);
+              const okSub = await subtreeVisible(kernel, w, anc, chain, conn, global);
               if (okSub === null) {
                 dirty.reset = true;
                 continue;
@@ -765,14 +765,14 @@ export function matchChanges(
               const isListLifecycle = listChangeKind === "created" || listChangeKind === "removed";
               let hit: boolean | null = isListLifecycle;
               if (!hit) {
-                hit = grantMatches(w, conn);
+                hit = await grantMatches(w, conn);
                 if (hit === null) {
                   dirty.reset = true;
                   continue;
                 }
               }
               if (!hit) {
-                const canList = canCheck(kernel, w, "atom.list", targetId, conn, global, targetPlace);
+                const canList = await canCheck(kernel, w, "atom.list", targetId, conn, global, targetPlace);
                 if (canList === null) {
                   dirty.reset = true;
                   continue;
@@ -792,14 +792,14 @@ export function matchChanges(
               const conn = conns.get(w)!;
               let hit: boolean | null = listChangeKind === "removed";
               if (!hit) {
-                hit = grantMatches(w, conn);
+                hit = await grantMatches(w, conn);
                 if (hit === null) {
                   dirty.reset = true;
                   continue;
                 }
               }
               if (!hit) {
-                const canList = canCheck(kernel, w, "atom.list", targetId, conn, global, targetPlace);
+                const canList = await canCheck(kernel, w, "atom.list", targetId, conn, global, targetPlace);
                 if (canList === null) {
                   dirty.reset = true;
                   continue;
@@ -817,20 +817,20 @@ export function matchChanges(
           if (regIdx !== -1 && regDepth >= 1 && regDepth <= 3 && appsWatchers.length > 0) {
             const hasAppMark =
               listChangeKind === "removed" && regDepth === 3
-                ? kernel.namesOfChildren(targetId, 1, "app:").some(n => n.startsWith("app:"))
+                ? (await kernel.namesOfChildren(targetId, 1, "app:")).some(n => n.startsWith("app:"))
                 : false;
             for (const w of appsWatchers) {
               if (change.number <= w.since) continue;
               const dirty = dirties.get(w)!;
               if (dirty.reset || dirty.apps) continue;
               const conn = conns.get(w)!;
-              let hit: boolean | null = grantMatches(w, conn);
+              let hit: boolean | null = await grantMatches(w, conn);
               if (hit === null) {
                 dirty.reset = true;
                 continue;
               }
               if (!hit) {
-                const canGet = canCheck(kernel, w, "atom.get", targetId, conn, global, targetPlace);
+                const canGet = await canCheck(kernel, w, "atom.get", targetId, conn, global, targetPlace);
                 if (canGet === null) {
                   dirty.reset = true;
                   continue;
@@ -839,7 +839,7 @@ export function matchChanges(
               }
               if (!hit && listChangeKind === "created" && targetPlace.parent_id !== null) {
                 // Closing list created on a child the watcher could previously read from its parent.
-                const canParent = canCheck(kernel, w, "atom.get", targetPlace.parent_id, conn, global);
+                const canParent = await canCheck(kernel, w, "atom.get", targetPlace.parent_id, conn, global);
                 if (canParent === null) {
                   dirty.reset = true;
                   continue;
@@ -859,14 +859,14 @@ export function matchChanges(
 
     // 4. User switched off or removed (LV5): check if they were an app/runs/flow marker.
     if (folders.users !== null && change.parent_id === folders.users && (change.kind === "removed" || change.kind === "updated")) {
-      const userAtom = change.kind === "removed" ? null : kernel.get(change.id);
+      const userAtom = change.kind === "removed" ? null : await kernel.get(change.id);
       if (change.kind === "removed" || userAtom?.doc.off === true) {
-        notifyMarkerLoss(kernel, change.id, change.number, watchers, dirties, conns, global, folders);
+        await notifyMarkerLoss(kernel, change.id, change.number, watchers, dirties, conns, global, folders);
       }
     }
 
     // 5. Normal atom changes (`created`, `updated`, `moved`, `removed`).
-    const placeNow = change.kind === "removed" ? null : kernel.place(change.id);
+    const placeNow = change.kind === "removed" ? null : await kernel.place(change.id);
 
     if (change.kind === "created" || change.kind === "updated") {
       // 5a. Watched `atoms` containing `change.id` itself.
@@ -877,7 +877,7 @@ export function matchChanges(
           const dirty = dirties.get(w)!;
           if (dirty.reset || dirty.atoms.has(change.id)) continue;
           const conn = conns.get(w)!;
-          const canGet = canCheck(kernel, w, "atom.get", change.id, conn, global, placeNow, folders);
+          const canGet = await canCheck(kernel, w, "atom.get", change.id, conn, global, placeNow, folders);
           if (canGet === null) {
             dirty.reset = true;
             continue;
@@ -888,7 +888,7 @@ export function matchChanges(
             continue;
           }
           if (!w.getOnly && change.was !== undefined) {
-            const canList = canCheck(kernel, w, "atom.list", change.id, conn, global, placeNow, folders);
+            const canList = await canCheck(kernel, w, "atom.list", change.id, conn, global, placeNow, folders);
             if (canList === null) {
               dirty.reset = true;
               continue;
@@ -900,7 +900,7 @@ export function matchChanges(
           }
           // P18: `updated` flipping `system: false -> true` drops non-admin access; verify unreadable before notifying once & dropping path.
           if (change.kind === "updated" && placeNow?.system === 1 && w.paths.has(change.id)) {
-            const ok = stillReadable(kernel, w, change.id, conn, global, folders);
+            const ok = await stillReadable(kernel, w, change.id, conn, global, folders);
             if (ok === null) dirty.reset = true;
             else if (!ok) {
               dirty.atoms.add(change.id);
@@ -919,13 +919,13 @@ export function matchChanges(
             const dirty = dirties.get(w)!;
             if (dirty.reset || dirty.atoms.has(change.parent_id)) continue;
             const conn = conns.get(w)!;
-            const okP = subtreeVisible(kernel, w, change.parent_id, [], conn, global);
+            const okP = await subtreeVisible(kernel, w, change.parent_id, [], conn, global);
             if (okP === null) {
               dirty.reset = true;
               continue;
             }
             if (!okP) continue;
-            const okChild = canCheck(kernel, w, "atom.list", change.id, conn, global, placeNow);
+            const okChild = await canCheck(kernel, w, "atom.list", change.id, conn, global, placeNow);
             if (okChild === null) {
               dirty.reset = true;
               continue;
@@ -949,14 +949,14 @@ export function matchChanges(
           const conn = conns.get(w)!;
           let hit = false;
           if (isRoot) {
-            const g = canCheck(kernel, w, "atom.get", subId, conn, global, placeNow, folders);
+            const g = await canCheck(kernel, w, "atom.get", subId, conn, global, placeNow, folders);
             if (g === null) {
               dirty.reset = true;
               continue;
             }
             if (g) hit = true;
             if (!hit && change.was !== undefined) {
-              const l = canCheck(kernel, w, "atom.list", subId, conn, global, placeNow, folders);
+              const l = await canCheck(kernel, w, "atom.list", subId, conn, global, placeNow, folders);
               if (l === null) {
                 dirty.reset = true;
                 continue;
@@ -965,7 +965,7 @@ export function matchChanges(
             }
             // P18: independent check (not else-if) so simultaneous rename + system:true flip notifies once & drops path.
             if (!hit && change.kind === "updated" && placeNow?.system === 1 && w.paths.has(subId)) {
-              const ok = stillReadable(kernel, w, subId, conn, global, folders);
+              const ok = await stillReadable(kernel, w, subId, conn, global, folders);
               if (ok === null) {
                 dirty.reset = true;
                 continue;
@@ -976,7 +976,7 @@ export function matchChanges(
               }
             }
           } else {
-            const ok = subtreeVisible(kernel, w, subId, chain, conn, global);
+            const ok = await subtreeVisible(kernel, w, subId, chain, conn, global);
             if (ok === null) {
               dirty.reset = true;
               continue;
@@ -997,7 +997,7 @@ export function matchChanges(
           const dirty = dirties.get(w)!;
           if (dirty.reset || dirty.roots) continue;
           const conn = conns.get(w)!;
-          const ok = canCheck(kernel, w, "atom.list", change.id, conn, global, placeNow);
+          const ok = await canCheck(kernel, w, "atom.list", change.id, conn, global, placeNow);
           if (ok === null) {
             dirty.reset = true;
             continue;
@@ -1020,13 +1020,13 @@ export function matchChanges(
             const dirty = dirties.get(w)!;
             if (dirty.reset || dirty.atoms.has(change.parent_id)) continue;
             const conn = conns.get(w)!;
-            const okP = subtreeVisible(kernel, w, change.parent_id, [], conn, global);
+            const okP = await subtreeVisible(kernel, w, change.parent_id, [], conn, global);
             if (okP === null) {
               dirty.reset = true;
               continue;
             }
             if (!okP) continue;
-            const okC = canCheck(kernel, w, "atom.list", change.id, conn, global, placeNow);
+            const okC = await canCheck(kernel, w, "atom.list", change.id, conn, global, placeNow);
             if (okC === null) {
               dirty.reset = true;
               continue;
@@ -1046,8 +1046,8 @@ export function matchChanges(
           if (dirty.reset || dirty.subtrees.has(subId)) continue;
           const conn = conns.get(w)!;
           const ok = subId === change.id
-            ? canCheck(kernel, w, "atom.get", subId, conn, global, placeNow, folders)
-            : subtreeVisible(kernel, w, subId, chain, conn, global);
+            ? await canCheck(kernel, w, "atom.get", subId, conn, global, placeNow, folders)
+            : await subtreeVisible(kernel, w, subId, chain, conn, global);
           if (ok === null) {
             dirty.reset = true;
             continue;
@@ -1064,7 +1064,7 @@ export function matchChanges(
           const dirty = dirties.get(w)!;
           if (dirty.reset || dirty.roots) continue;
           const conn = conns.get(w)!;
-          const ok = canCheck(kernel, w, "atom.list", change.id, conn, global, placeNow);
+          const ok = await canCheck(kernel, w, "atom.list", change.id, conn, global, placeNow);
           if (ok === null) {
             dirty.reset = true;
             continue;
@@ -1077,10 +1077,10 @@ export function matchChanges(
       //  (i) own closing grant list & watcher cannot list it (P4, P21),
       // (ii) moved from root without its own grant list (unshared root, P1),
       // (iii) `system: true` child without own list where watcher lacked `system.list` on old parent (P18).
-      const ownGov = placeNow !== null ? kernel.governing(change.id) === change.id : false;
-      const alreadyHiddenFrom = (w: WatcherTarget, conn: ConnBudget, oldParentId: Id | null): boolean | null => {
+      const ownGov = placeNow !== null ? (await kernel.governing(change.id)) === change.id : false;
+      const alreadyHiddenFrom = async (w: WatcherTarget, conn: ConnBudget, oldParentId: Id | null): Promise<boolean | null> => {
         if (ownGov) {
-          const ok = canCheck(kernel, w, "atom.list", change.id, conn, global, placeNow, folders);
+          const ok = await canCheck(kernel, w, "atom.list", change.id, conn, global, placeNow, folders);
           return ok === null ? null : !ok;
         }
         if (oldParentId === null && placeNow !== null) {
@@ -1089,7 +1089,7 @@ export function matchChanges(
         }
         if (placeNow?.system === 1 && oldParentId !== null) {
           if (!scopeAllows(w.scope, placeNow, "atom.list")) return true;
-          const okSys = canCheck(kernel, w, "system.list", oldParentId, conn, global);
+          const okSys = await canCheck(kernel, w, "system.list", oldParentId, conn, global);
           return okSys === null ? null : !okSys;
         }
         return false;
@@ -1104,13 +1104,13 @@ export function matchChanges(
               const dirty = dirties.get(w)!;
               if (dirty.reset || dirty.atoms.has(change.from.parent_id)) continue;
               const conn = conns.get(w)!;
-              const okP = subtreeVisible(kernel, w, change.from.parent_id, [], conn, global);
+              const okP = await subtreeVisible(kernel, w, change.from.parent_id, [], conn, global);
               if (okP === null) {
                 dirty.reset = true;
                 continue;
               }
               if (!okP) continue;
-              const hidden = alreadyHiddenFrom(w, conn, change.from.parent_id);
+              const hidden = await alreadyHiddenFrom(w, conn, change.from.parent_id);
               if (hidden === null) {
                 dirty.reset = true;
                 continue;
@@ -1130,13 +1130,13 @@ export function matchChanges(
             const dirty = dirties.get(w)!;
             if (dirty.reset || dirty.subtrees.has(subId)) continue;
             const conn = conns.get(w)!;
-            const ok = subtreeVisible(kernel, w, subId, chain, conn, global);
+            const ok = await subtreeVisible(kernel, w, subId, chain, conn, global);
             if (ok === null) {
               dirty.reset = true;
               continue;
             }
             if (!ok) continue;
-            const hidden = alreadyHiddenFrom(w, conn, change.from.parent_id);
+            const hidden = await alreadyHiddenFrom(w, conn, change.from.parent_id);
             if (hidden === null) {
               dirty.reset = true;
               continue;
@@ -1154,7 +1154,7 @@ export function matchChanges(
             const dirty = dirties.get(w)!;
             if (dirty.reset || dirty.roots) continue;
             const conn = conns.get(w)!;
-            const hidden = alreadyHiddenFrom(w, conn, null);
+            const hidden = await alreadyHiddenFrom(w, conn, null);
             if (hidden === null) {
               dirty.reset = true;
               continue;
@@ -1182,12 +1182,12 @@ export function matchChanges(
           if (!w.paths.has(target)) continue;
           markTarget(w, dirty, target);
           const conn = conns.get(w)!;
-          const ok = stillReadable(kernel, w, target, conn, global, folders);
+          const ok = await stillReadable(kernel, w, target, conn, global, folders);
           if (ok === null) {
             dirty.reset = true;
             continue;
           }
-          const tp = ok ? kernel.place(target) : null;
+          const tp = ok ? await kernel.place(target) : null;
           if (tp !== null) {
             const newPath = splitPath(tp.path);
             w.paths.set(target, newPath);
@@ -1207,7 +1207,7 @@ export function matchChanges(
             const dirty = dirties.get(w)!;
             if (dirty.reset || dirty.atoms.has(change.parent_id)) continue;
             const conn = conns.get(w)!;
-            const ok = subtreeVisible(kernel, w, change.parent_id, [], conn, global);
+            const ok = await subtreeVisible(kernel, w, change.parent_id, [], conn, global);
             if (ok === null) {
               dirty.reset = true;
               continue;
@@ -1226,7 +1226,7 @@ export function matchChanges(
           const dirty = dirties.get(w)!;
           if (dirty.reset || dirty.subtrees.has(subId)) continue;
           const conn = conns.get(w)!;
-          const ok = subtreeVisible(kernel, w, subId, chain, conn, global);
+          const ok = await subtreeVisible(kernel, w, subId, chain, conn, global);
           if (ok === null) {
             dirty.reset = true;
             continue;
@@ -1283,7 +1283,7 @@ export function matchChanges(
           const dirty = dirties.get(w)!;
           if (dirty.reset || dirty.apps) continue;
           const conn = conns.get(w)!;
-          const ok = canCheck(kernel, w, "atom.get", permTarget, conn, global);
+          const ok = await canCheck(kernel, w, "atom.get", permTarget, conn, global);
           if (ok === null) {
             dirty.reset = true;
             continue;
@@ -1296,8 +1296,8 @@ export function matchChanges(
       if (gatewayWatchers.length > 0 && ((depthBelowReg === 3 && (isRunsMark || isYankedOrWithdrawn || isVersion)) || isRemovedEntryOrScope)) {
         const scopeId = depthBelowReg >= 1 ? change.path[regIdx + 1]! : null;
         const entryId = depthBelowReg >= 2 ? change.path[regIdx + 2]! : null;
-        const scopePlace = scopeId ? kernel.place(scopeId) : null;
-        const entryPlace = entryId ? kernel.place(entryId) : null;
+        const scopePlace = scopeId ? await kernel.place(scopeId) : null;
+        const entryPlace = entryId ? await kernel.place(entryId) : null;
         const entryRef =
           scopePlace !== null && entryPlace !== null
             ? `${scopePlace.name}/${entryPlace.name}`
@@ -1315,13 +1315,13 @@ export function matchChanges(
             if (dirty.subtrees.has(hostId)) continue;
             const matchesRef = tracked.capped || depthBelowReg === 1 || (entryRef !== null && tracked.entries.has(entryRef));
             if (!matchesRef) continue;
-            const okHost = canCheck(kernel, w, "atom.get", hostId, conn, global);
+            const okHost = await canCheck(kernel, w, "atom.get", hostId, conn, global);
             if (okHost === null) {
               dirty.reset = true;
               break;
             }
             if (!okHost) continue;
-            const okEntry = canCheck(kernel, w, "atom.get", permTarget, conn, global);
+            const okEntry = await canCheck(kernel, w, "atom.get", permTarget, conn, global);
             if (okEntry === null) {
               dirty.reset = true;
               break;
@@ -1354,7 +1354,7 @@ export function matchChanges(
         continue;
       }
       rescans++;
-      const scanned = scanGatewayHost(kernel, w, hostId, folders, conn, global);
+      const scanned = await scanGatewayHost(kernel, w, hostId, folders, conn, global);
       rescanCache.set(cacheKey, scanned);
       w.gatewayEntries.set(hostId, scanned);
     }
@@ -1362,12 +1362,12 @@ export function matchChanges(
 
   // AS10: live-only target-filtered asks matching (never called during `after` catch-up).
   if (asksTracker !== undefined && asksWatchers.length > 0) {
-    asksTracker.matchLive(kernel, changes, asksWatchers, dirties, conns, global, folders);
+    await asksTracker.matchLive(kernel, changes, asksWatchers, dirties, conns, global, folders);
   }
 
   // AC6: live-only target-filtered activity matching (never called during `after` catch-up).
   if (activityTracker !== undefined && activityWatchers.length > 0) {
-    activityTracker.matchLive(kernel, changes, activityWatchers, dirties, conns, global, folders);
+    await activityTracker.matchLive(kernel, changes, activityWatchers, dirties, conns, global, folders);
   }
 
   // Prune recorded paths for watchers receiving `reset` (e.g., from groups/roles/budget) so a client

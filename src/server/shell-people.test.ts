@@ -8,6 +8,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import type { Id } from "../../contract/model";
 import type { Asker } from "./asker";
 import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
@@ -23,13 +24,15 @@ const log: Log = { info: () => {}, error: () => {} };
 let atom: Started;
 let page: Page;
 let origin: string;
+let rootId: Id;
+let guestId: Id;
 
 /** Who asks: a request of the test with `x-test-as`, else the guest where the page set `as=guest`, else the root in a session. */
 const tested = (req: Request): Asker => {
   const as = req.headers.get("x-test-as");
   if (as !== null) return { user: as, how: "token" };
-  if ((req.headers.get("cookie") ?? "").includes("as=guest")) return { user: atom.kernel.byUrn("user/guest")!.id, how: "guest" };
-  return { user: atom.kernel.byUrn("user/root")!.id, how: "session", session: "a-session" };
+  if ((req.headers.get("cookie") ?? "").includes("as=guest")) return { user: guestId, how: "guest" };
+  return { user: rootId, how: "session", session: "a-session" };
 };
 
 const SIZES = [
@@ -140,8 +143,9 @@ beforeAll(async () => {
   atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested });
   origin = `http://localhost:${atom.port}`;
   // A site with files, a redirect and an unmet version so Sites draws healthy and problem rows (UX8).
-  const rootId = atom.kernel.byUrn("user/root")!.id;
-  const gatewayId = atom.kernel.byUrn("gateway")!.id;
+  rootId = (await atom.kernel.byUrn("user/root"))!.id;
+  guestId = (await atom.kernel.byUrn("user/guest"))!.id;
+  const gatewayId = (await atom.kernel.byUrn("gateway"))!.id;
   const sent = archive([{ path: "package/dist/app/esm/index.html", content: "<!doctype html><title>Hello</title>" }]);
   const headers = { host: `localhost:${atom.port}`, "x-test-as": rootId };
   const put = (path: string, body: Uint8Array | Record<string, unknown>) =>
@@ -152,13 +156,13 @@ beforeAll(async () => {
     });
   expect((await put(`/api/v1/registry/@ux/hello/files/${sent.digest}`, sent.bytes)).status).toBeLessThan(202);
   expect((await put("/api/v1/registry/@ux/hello/1.0.0", { kind: "fnet.flow", files: { build: sent.digest } })).status).toBe(201);
-  atom.kernel.transaction(() => {
-    const host = atom.kernel.create({
+  await atom.kernel.transaction(async tx => {
+    const host = await tx.create({
       parent_id: gatewayId,
       doc: { name: "hello.localhost", type: "gateway.host", serves: { files: { of: "@ux/hello", version: "^1.0.0", folder: "package/dist/app/esm" } } },
     });
-    atom.kernel.create({ parent_id: host.id, doc: { name: "docs", type: "gateway.address", serves: { files: { of: "@ux/hello", version: "^2.0.0" } } } });
-    atom.kernel.create({ parent_id: host.id, doc: { name: "old", type: "gateway.address", serves: { redirect: { to: "/docs/", status: 302 } } } });
+    await tx.create({ parent_id: host.id, doc: { name: "docs", type: "gateway.address", serves: { files: { of: "@ux/hello", version: "^2.0.0" } } } });
+    await tx.create({ parent_id: host.id, doc: { name: "old", type: "gateway.address", serves: { redirect: { to: "/docs/", status: 302 } } } });
   }, rootId);
   page = await openChrome(chrome);
 }, 60_000);

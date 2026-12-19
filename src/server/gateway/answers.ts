@@ -4,7 +4,7 @@
 // a flow of a version, run in the process of its file (F7 to F12).
 
 import { AtomError, type Atom, type Id, type JsonObject } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { Kernel, KernelReader } from "../../kernel/kernel";
 import type { Asker } from "../asker";
 import { answerTo } from "../flows/answer";
 import { fromElsewhere } from "../flows/origin";
@@ -29,7 +29,7 @@ export interface Answering {
   /** GW2: the names the start settings let. */
   names: Names;
   /** GW7: who asks on a host: the user of a token, else the guest. */
-  asking: (req: Request) => Asker;
+  asking: (req: Request) => Asker | Promise<Asker>;
   /** GW12: the archives, unpacked. */
   unpacked: Unpacked;
   /** F5: the processes of the flows Atom runs. */
@@ -78,17 +78,17 @@ export type GatewayFlowExecution =
  * Refuses non-flow addresses (`files`, `redirect`), disallowed hosts, and unopenable addresses
  * identically with `AtomError("address.unknown")`.
  */
-export function resolveGatewayFlow(
-  kernel: Kernel,
+export async function resolveGatewayFlow(
+  kernel: KernelReader,
   names: Names,
   asker: Asker,
   host: string,
   pathname: string,
   method: string,
-): RunningFlow | { refusal: "method.unknown"; allow: string } {
+): Promise<RunningFlow | { refusal: "method.unknown"; allow: string }> {
   if (!isHostName(host) || !names.lets(host)) throw unknown();
-  const gateway = gatewayOf(kernel);
-  const serving = gateway === null ? null : servingOf(kernel, asker, gateway, hostNamed(kernel, host), partsOf(pathname));
+  const gateway = await gatewayOf(kernel);
+  const serving = gateway === null ? null : await servingOf(kernel, asker, gateway, await hostNamed(kernel, host), partsOf(pathname));
   if (serving === null) throw unknown();
   const { atom, serves, left, covered } = serving;
   if (serves.kind !== "flow") throw unknown();
@@ -97,7 +97,7 @@ export function resolveGatewayFlow(
   }
   const path = covered ? null : pathOf(left);
   if (path === null) throw unknown();
-  const ran = ranBy(kernel, atom, serves);
+  const ran = await ranBy(kernel, atom, serves);
   if ("nothing" in ran) throw unknown();
   return { atom: atom.id, serves, ran, path };
 }
@@ -119,9 +119,9 @@ export async function runGatewayFlow(
 ): Promise<GatewayFlowExecution> {
   const { serves, ran, path } = running;
   hold(ctx.flowSeconds + BEFORE_A_RUN_SECONDS);
-  const still = (): boolean => {
+  const still = async (): Promise<boolean> => {
     try {
-      const again = ctx.kernel.reading(() => resolveGatewayFlow(ctx.kernel, ctx.names, asker, host, pathname, method));
+      const again = await ctx.kernel.reading(tx => resolveGatewayFlow(tx, ctx.names, asker, host, pathname, method));
       return (
         !("refusal" in again) &&
         again.atom === running.atom &&
@@ -133,7 +133,7 @@ export async function runGatewayFlow(
   };
   const request = { method, path, query };
   const first = ctx.runs.first();
-  const ask = ctx.kernel.reading(() => askConfigOf(ctx.kernel, ran.entry, ran.version));
+  const ask = await ctx.kernel.reading(tx => askConfigOf(tx, ran.entry, ran.version));
   const outcome = await ctx.flows.run(
     { digest: ran.digest, file: ran.file, scope: serves.scope, entry: ran.entry, version: ran.version, still },
     { flow: ran.flow, params, request, run: first.run, ends: first.ends, ask },
@@ -141,7 +141,7 @@ export async function runGatewayFlow(
   if (outcome.kind !== "wait") {
     return { kind: "outcome", outcome };
   }
-  const why = ctx.runs.keep(
+  const why = await ctx.runs.keep(
     { first, source: running.atom, how: "address", ran, scope: serves.scope, params, request, by: asker.user, still },
     outcome,
   );
@@ -172,20 +172,20 @@ const unknown = () => new AtomError("address.unknown");
 export function hostingOf(at: Answering): Hosting {
   return {
     lets: name => at.names.lets(name),
-    answer(req, name, hold) {
+    async answer(req, name, hold) {
       // GW7, W10: who asks is found first; a token that ended or is unknown is answered so.
-      const asker = at.asking(req);
+      const asker = await at.asking(req);
       if (!URL.canParse(req.url)) throw unknown();
       // The path only: the rest of `req.url` is made of the `Host` the request sent.
       const url = new URL(req.url);
-      const found = at.kernel.reading(() => answered(at, asker, req, name, url));
+      const found = await at.kernel.reading(tx => answered(tx, at, asker, req, name, url));
       if (found instanceof Response) return found;
       // GW12: an archive is unpacked, and a flow run, while the store is not held.
       if (!("ran" in found)) return file(at, asker, req, url, found);
       // F4, F6: asked again as it was asked at first, of the store as it is then: the same address serving the same flow of the same version, for the one who asks.
-      const still = (): boolean => {
+      const still = async (): Promise<boolean> => {
         try {
-          const again = at.kernel.reading(() => answered(at, asker, req, name, url));
+          const again = await at.kernel.reading(tx => answered(tx, at, asker, req, name, url));
           return !(again instanceof Response) && "ran" in again && again.atom === found.atom && (["digest", "file", "flow", "version", "entry"] as const).every(key => again.ran[key] === found.ran[key]);
         } catch {
           return false;
@@ -197,11 +197,10 @@ export function hostingOf(at: Answering): Hosting {
 }
 
 /** GW15: the address that serves for the one who asks; a redirect is answered there, and of files, which archive they are of now. */
-function answered(at: Answering, asker: Asker, req: Request, name: string, url: URL): Response | Giving | RunningFlow {
-  const kernel: Kernel = at.kernel;
+async function answered(kernel: KernelReader, at: Answering, asker: Asker, req: Request, name: string, url: URL): Promise<Response | Giving | RunningFlow> {
   // A name without a host is asked as much as a host that may not be opened.
-  const gateway = gatewayOf(kernel);
-  const serving = gateway === null ? null : servingOf(kernel, asker, gateway, hostNamed(kernel, name), partsOf(url.pathname));
+  const gateway = await gatewayOf(kernel);
+  const serving = gateway === null ? null : await servingOf(kernel, asker, gateway, await hostNamed(kernel, name), partsOf(url.pathname));
   if (serving === null) throw unknown();
   const { atom, serves, left, covered } = serving;
   if (serves.kind === "redirect") {
@@ -217,20 +216,28 @@ function answered(at: Answering, asker: Asker, req: Request, name: string, url: 
     const path = covered ? null : pathOf(left);
     if (path === null) throw unknown();
     // F1, F4: who answers for the address, and the version that may run.
-    const ran = ranBy(kernel, atom, serves);
+    const ran = await ranBy(kernel, atom, serves);
     if ("nothing" in ran) throw unknown();
     return { atom: atom.id, serves, ran, path };
   }
   // GW10: files are answered to `GET` and `HEAD`, asked after who may: a method tells nothing of an address that may not be opened.
   if (req.method !== "GET" && req.method !== "HEAD") return failure("method.unknown", { Allow: "GET, HEAD" });
   // GW9, GW10: what it gives now.
-  const given = givenBy(kernel, atom, serves);
+  const given = await givenBy(kernel, atom, serves);
   if ("nothing" in given) throw unknown();
   return { atom, serves, given, left, covered };
 }
 
 /** F7, F13, RN4: the query and the body, then a process for it, and the run: answered with what the flow returned; or, where it waits, with `202` and the run that is kept. */
-async function run(at: Answering, asker: Asker, req: Request, url: URL, running: RunningFlow, hold: (seconds: number) => void, still: () => boolean): Promise<Response> {
+async function run(
+  at: Answering,
+  asker: Asker,
+  req: Request,
+  url: URL,
+  running: RunningFlow,
+  hold: (seconds: number) => void,
+  still: () => boolean | Promise<boolean>,
+): Promise<Response> {
   const { serves, ran, path } = running;
   // F10: Atom keeps the connection for the time of a run.
   hold(at.flowSeconds + BEFORE_A_RUN_SECONDS);
@@ -239,11 +246,11 @@ async function run(at: Answering, asker: Asker, req: Request, url: URL, running:
   const request = { method: req.method, path, query };
   // RN1, AS3: every run is a first leg, given the id of its run, the key of the leg, and the version's ask role names.
   const first = at.runs.first();
-  const ask = at.kernel.reading(() => askConfigOf(at.kernel, ran.entry, ran.version));
+  const ask = await at.kernel.reading(tx => askConfigOf(tx, ran.entry, ran.version));
   const outcome = await at.flows.run({ digest: ran.digest, file: ran.file, scope: serves.scope, entry: ran.entry, version: ran.version, still }, { flow: ran.flow, params, request, run: first.run, ends: first.ends, ask });
   if (outcome.kind !== "wait") return answerTo(outcome);
   // RN3, RN5: the run is made now, in the name of the one who asked; where it cannot be kept, the leg has failed, though it ran.
-  const why = at.runs.keep({ first, source: running.atom, how: "address", ran, scope: serves.scope, params, request, by: asker.user, still }, outcome);
+  const why = await at.runs.keep({ first, source: running.atom, how: "address", ran, scope: serves.scope, params, request, by: asker.user, still }, outcome);
   return why === null ? waiting(first.run.id, outcome) : unkept(why);
 }
 

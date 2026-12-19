@@ -1,7 +1,7 @@
 // One's sessions (A29, A30): seen, and ended.
 
 import { AtomError, type Id } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelReader, KernelWriter } from "../../kernel/kernel";
 import { writingAs } from "../asker";
 import { answer, type Handler } from "../serve";
 import type { Gate } from "../signin/gate";
@@ -11,10 +11,10 @@ import { clearedCookie, own, withSession } from "./shared";
 import { endTokens } from "./tokens";
 
 /** A30, A35: a user's sessions that are on, as when and how; the one that asks marked. */
-export function sessionsOf(kernel: Kernel, user: Id, current: string | undefined) {
-  const { idleDays } = sessionNumbers(kernel);
-  const off = kernel.get(user)?.doc.off === true;
-  return everyOne(kernel, "sessions", user, SESSION)
+export async function sessionsOf(kernel: KernelReader, user: Id, current: string | undefined) {
+  const { idleDays } = await sessionNumbers(kernel);
+  const off = (await kernel.get(user))?.doc.off === true;
+  return (await everyOne(kernel, "sessions", user, SESSION))
     .filter(session => !off && endedAt(session, idleDays) === null)
     .map(session => ({
       id: session.id,
@@ -27,42 +27,42 @@ export function sessionsOf(kernel: Kernel, user: Id, current: string | undefined
 }
 
 /** Every session of a user that is on, but `keep` (the digest of one), ended; how many. */
-export function endAll(kernel: Kernel, user: Id, keep: string | null, why: string): number {
+export async function endAll(kernel: KernelWriter, user: Id, keep: string | null, why: string): Promise<number> {
   let ended = 0;
-  for (const session of everyOne(kernel, "sessions", user, SESSION)) {
+  for (const session of await everyOne(kernel, "sessions", user, SESSION)) {
     if (keep !== null && session.urn === `session/${keep}`) continue;
-    if (endSession(kernel, session, why)) ended++;
+    if (await endSession(kernel, session, why)) ended++;
   }
   return ended;
 }
 
 /** A30, A35: one's sessions that are on, this one marked. */
-export const listSessions = (gate: Gate): Handler => req => {
+export const listSessions = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
-  const asker = withSession(gate, req, false);
-  return kernel.reading(() => answer({ sessions: sessionsOf(kernel, asker.user, asker.session) }));
+  const asker = await withSession(gate, req, false);
+  return kernel.reading(async tx => answer({ sessions: await sessionsOf(tx, asker.user, asker.session) }));
 };
 
 /** A30: every session but this one; A29: with everywhere, this one too, and every token. */
-export const endSessions = (gate: Gate): Handler => req => {
+export const endSessions = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
-  const asker = withSession(gate, req, true);
+  const asker = await withSession(gate, req, true);
   const everywhere = new URL(req.url).searchParams.get("everywhere") === "yes";
-  const ended = writingAs(kernel, asker, () => {
-    const sessions = endAll(kernel, asker.user, everywhere ? null : asker.session!, everywhere ? "ended everywhere" : "ended by its user");
-    return everywhere ? { ended: sessions, tokens: endTokens(kernel, asker.user, "ended everywhere") } : { ended: sessions };
+  const ended = await writingAs(kernel, asker, async tx => {
+    const sessions = await endAll(tx, asker.user, everywhere ? null : asker.session!, everywhere ? "ended everywhere" : "ended by its user");
+    return everywhere ? { ended: sessions, tokens: await endTokens(tx, asker.user, "ended everywhere") } : { ended: sessions };
   });
   return answer(ended, 200, everywhere ? { "Set-Cookie": clearedCookie(gate) } : {});
 };
 
 /** A30: one of one's sessions, by its id. */
-export const endOneSession = (gate: Gate): Handler => (req, { id }) => {
+export const endOneSession = (gate: Gate): Handler => async (req, { id }) => {
   const { kernel } = gate;
-  const asker = withSession(gate, req, true);
-  const { count, self } = writingAs(kernel, asker, () => {
-    const session = own(kernel, "sessions", SESSION, asker.user, id!);
+  const asker = await withSession(gate, req, true);
+  const { count, self } = await writingAs(kernel, asker, async tx => {
+    const session = await own(tx, "sessions", SESSION, asker.user, id!);
     if (session === null) throw new AtomError("atom.not_found");
-    const count = endSession(kernel, session, "ended by its user") ? 1 : 0;
+    const count = (await endSession(tx, session, "ended by its user")) ? 1 : 0;
     return { count, self: session.urn === `session/${asker.session}` };
   });
   return answer({ ended: count }, 200, self ? { "Set-Cookie": clearedCookie(gate) } : {});

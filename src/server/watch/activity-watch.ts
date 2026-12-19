@@ -7,7 +7,7 @@
 // `activityPending` or `dirty.activity` is set, and is NEVER evaluated during `after` catch-up.
 
 import type { Change, Id } from "../../../contract/model";
-import type { Kernel, Place } from "../../kernel/kernel";
+import type { KernelReader, Place } from "../../kernel/kernel";
 import { isActiveAdministrator } from "../activity/access";
 import { RUN, RUN_ENTRY, RUN_ROLES, RUN_SECRET, RUN_SECRETS, runsOf, SOURCE } from "../runs/places";
 import { firingsOf } from "../triggers/places";
@@ -24,14 +24,14 @@ export interface ActivityWatchTracker {
   clear(): void;
   /** Live-only matching pass (NEVER called on `after` catch-up). Sets `dirty.activity` or `dirty.reset`. */
   matchLive(
-    kernel: Kernel,
+    kernel: KernelReader,
     changes: readonly Change[],
     activityWatchers: readonly WatcherTarget[],
     dirties: Map<WatcherTarget, Dirty>,
     conns: Map<WatcherTarget, ConnBudget>,
     global: GlobalBudget,
     folders: Folders,
-  ): void;
+  ): Promise<void>;
 }
 
 /**
@@ -39,18 +39,18 @@ export interface ActivityWatchTracker {
  * `(user, governingList, permission)` cache misses (never per `sourceId` cache hit).
  * Returns `null` if per-connection or global budget is exhausted.
  */
-function canOnMiss(
-  kernel: Kernel,
+async function canOnMiss(
+  kernel: KernelReader,
   w: WatcherTarget,
   permission: "atom.get" | "atom.list",
   place: Place,
   conn: ConnBudget,
   global: GlobalBudget,
   checkedGovPerm: Map<string, boolean>,
-): boolean | null {
+): Promise<boolean | null> {
   let gov = global.govCache.get(place.id);
   if (gov === undefined) {
-    gov = kernel.governing(place.id);
+    gov = await kernel.governing(place.id);
     global.govCache.set(place.id, gov);
   }
   if (gov === null) return false;
@@ -61,7 +61,7 @@ function canOnMiss(
   if (conn.cans <= 0 || global.cans <= 0) return null;
   const before = Math.min(conn.groups, global.groups);
   const asking = { left: before };
-  const held = kernel.canBudgeted(w.user, permission, place.id, asking, global.cache);
+  const held = await kernel.canBudgeted(w.user, permission, place.id, asking, global.cache);
   const spent = before - asking.left;
   conn.cans--;
   global.cans--;
@@ -72,14 +72,14 @@ function canOnMiss(
   return held;
 }
 
-function isMemberOnMiss(kernel: Kernel, user: Id, group: Id, conn: ConnBudget, global: GlobalBudget): boolean | null {
+async function isMemberOnMiss(kernel: KernelReader, user: Id, group: Id, conn: ConnBudget, global: GlobalBudget): Promise<boolean | null> {
   const key = JSON.stringify([user, group]);
   const cached = global.memberCache.get(key);
   if (cached !== undefined) return cached;
   if (conn.groups <= 0 || global.groups <= 0) return null;
   conn.groups--;
   global.groups--;
-  const member = kernel.isMember(user, group);
+  const member = await kernel.isMember(user, group);
   global.memberCache.set(key, member);
   return member;
 }
@@ -105,15 +105,15 @@ export function createActivityWatchTracker(): ActivityWatchTracker {
     seededAt = 0;
   }
 
-  function matchLive(
-    kernel: Kernel,
+  async function matchLive(
+    kernel: KernelReader,
     changes: readonly Change[],
     activityWatchers: readonly WatcherTarget[],
     dirties: Map<WatcherTarget, Dirty>,
     conns: Map<WatcherTarget, ConnBudget>,
     global: GlobalBudget,
     folders: Folders,
-  ): void {
+  ): Promise<void> {
     if (!active || activityWatchers.length === 0) return;
 
     // Stop early only for watchers already queued for a confirmed store-driven activity notice (never pool-only nudges).
@@ -124,33 +124,33 @@ export function createActivityWatchTracker(): ActivityWatchTracker {
     });
     if (candidates.length === 0) return;
 
-    const runsRoot = runsOf(kernel)?.id ?? null;
-    const firingsRoot = firingsOf(kernel)?.id ?? null;
+    const runsRoot = (await runsOf(kernel))?.id ?? null;
+    const firingsRoot = (await firingsOf(kernel))?.id ?? null;
     const triggersRoot = folders.triggers;
-    const triggersPlace = triggersRoot !== null ? kernel.place(triggersRoot) : null;
+    const triggersPlace = triggersRoot !== null ? await kernel.place(triggersRoot) : null;
 
     const checkedGovPerm = new Map<string, boolean>();
     const adminCache = new Map<Id, boolean>();
     const triggersAccessCache = new Map<WatcherTarget, boolean | null>();
     const placeCache = new Map<Id, Place | null>();
 
-    const getPlace = (id: Id): Place | null => {
+    const getPlace = async (id: Id): Promise<Place | null> => {
       if (placeCache.has(id)) return placeCache.get(id)!;
-      const p = kernel.place(id);
+      const p = await kernel.place(id);
       placeCache.set(id, p);
       return p;
     };
 
-    const isAdmin = (w: WatcherTarget): boolean => {
+    const isAdmin = async (w: WatcherTarget): Promise<boolean> => {
       const hit = adminCache.get(w.user);
       if (hit !== undefined) return hit;
-      const val = isActiveAdministrator(kernel, w.user);
+      const val = await isActiveAdministrator(kernel, w.user);
       adminCache.set(w.user, val);
       return val;
     };
 
     /** AC6: 1-check short-circuit for non-admins lacking `atom.get` + `atom.list` on `triggers`. */
-    const canListTriggers = (w: WatcherTarget): boolean | null => {
+    const canListTriggers = async (w: WatcherTarget): Promise<boolean | null> => {
       const hit = triggersAccessCache.get(w);
       if (hit !== undefined) return hit;
       if (triggersPlace === null) {
@@ -158,7 +158,7 @@ export function createActivityWatchTracker(): ActivityWatchTracker {
         return false;
       }
       const conn = conns.get(w)!;
-      const g = canOnMiss(kernel, w, "atom.get", triggersPlace, conn, global, checkedGovPerm);
+      const g = await canOnMiss(kernel, w, "atom.get", triggersPlace, conn, global, checkedGovPerm);
       if (g === null) {
         triggersAccessCache.set(w, null);
         return null;
@@ -167,7 +167,7 @@ export function createActivityWatchTracker(): ActivityWatchTracker {
         triggersAccessCache.set(w, false);
         return false;
       }
-      const l = canOnMiss(kernel, w, "atom.list", triggersPlace, conn, global, checkedGovPerm);
+      const l = await canOnMiss(kernel, w, "atom.list", triggersPlace, conn, global, checkedGovPerm);
       if (l === null) {
         triggersAccessCache.set(w, null);
         return null;
@@ -213,7 +213,7 @@ export function createActivityWatchTracker(): ActivityWatchTracker {
         // AC6, VT11: skip `run.entry`, `run.roles`, `run.secrets`, and `run.secret` completely (zero notices on ask-role or vault-binding/read edits).
         if (change.type === RUN_ENTRY || change.type === RUN_ROLES || change.type === RUN_SECRETS || change.type === RUN_SECRET) continue;
         if (change.type === RUN) {
-          const folderPlace = change.parent_id !== null ? getPlace(change.parent_id) : null;
+          const folderPlace = change.parent_id !== null ? await getPlace(change.parent_id) : null;
           if (folderPlace !== null && folderPlace.type === SOURCE) {
             recordSource(folderPlace.name, change.number);
           }
@@ -281,7 +281,7 @@ export function createActivityWatchTracker(): ActivityWatchTracker {
           targetId = change.name;
           listChangeKind = change.kind;
         } else if (change.parent_id !== null) {
-          targetId = getPlace(change.parent_id)?.name ?? null;
+          targetId = (await getPlace(change.parent_id))?.name ?? null;
           grantNames = [change.name];
           if (change.was && change.was.name !== change.name) grantNames.push(change.was.name);
         }
@@ -301,7 +301,7 @@ export function createActivityWatchTracker(): ActivityWatchTracker {
         continue;
       }
       if (folders.users !== null && change.parent_id === folders.users && (change.kind === "removed" || change.kind === "updated")) {
-        const userAtom = change.kind === "removed" ? null : kernel.get(change.id);
+        const userAtom = change.kind === "removed" ? null : await kernel.get(change.id);
         if (change.kind === "removed" || userAtom?.doc.off === true) {
           if (change.number > adminStatusChangeNum) adminStatusChangeNum = change.number;
         }
@@ -311,7 +311,7 @@ export function createActivityWatchTracker(): ActivityWatchTracker {
 
     // Evaluate touched sources: partition into trigger (`place.parent_id === triggersRoot`) vs address.
     for (const [sourceId, changeNum] of touchedSources) {
-      const place = getPlace(sourceId);
+      const place = await getPlace(sourceId);
       // AC6: emit nothing for `SOURCE`/`firings` sweeps whose source is already gone (removal itself already notified).
       if (place === null) continue;
       if (inSecrets(splitPath(place.path), folders.secrets)) continue;
@@ -321,13 +321,13 @@ export function createActivityWatchTracker(): ActivityWatchTracker {
         for (const w of candidates) {
           if (!needsWatcher(w, changeNum)) continue;
           const dirty = dirties.get(w)!;
-          const okTriggers = canListTriggers(w);
+          const okTriggers = await canListTriggers(w);
           if (okTriggers === null) {
             dirty.reset = true;
             continue;
           }
           if (!okTriggers) continue;
-          const okSource = canOnMiss(kernel, w, "atom.get", place, conns.get(w)!, global, checkedGovPerm);
+          const okSource = await canOnMiss(kernel, w, "atom.get", place, conns.get(w)!, global, checkedGovPerm);
           if (okSource === null) {
             dirty.reset = true;
             continue;
@@ -338,9 +338,9 @@ export function createActivityWatchTracker(): ActivityWatchTracker {
         // Address-begun run source: non-admins skip with ZERO store or budget checks (AC6).
         for (const w of candidates) {
           if (!needsWatcher(w, changeNum)) continue;
-          if (!isAdmin(w)) continue;
+          if (!(await isAdmin(w))) continue;
           const dirty = dirties.get(w)!;
-          const okSource = canOnMiss(kernel, w, "atom.get", place, conns.get(w)!, global, checkedGovPerm);
+          const okSource = await canOnMiss(kernel, w, "atom.get", place, conns.get(w)!, global, checkedGovPerm);
           if (okSource === null) {
             dirty.reset = true;
             continue;
@@ -355,7 +355,7 @@ export function createActivityWatchTracker(): ActivityWatchTracker {
       for (const w of candidates) {
         if (!needsWatcher(w, triggerRemovedNum)) continue;
         const dirty = dirties.get(w)!;
-        const okTriggers = canListTriggers(w);
+        const okTriggers = await canListTriggers(w);
         if (okTriggers === null) dirty.reset = true;
         else if (okTriggers) dirty.activity = true;
       }
@@ -365,18 +365,18 @@ export function createActivityWatchTracker(): ActivityWatchTracker {
     if (gatewayAddressRemovedNum > 0) {
       for (const w of candidates) {
         if (!needsWatcher(w, gatewayAddressRemovedNum)) continue;
-        if (isAdmin(w)) dirties.get(w)!.activity = true;
+        if (await isAdmin(w)) dirties.get(w)!.activity = true;
       }
     }
 
     // Registry `runs:*`/`yanked:*`/`withdrawn:*` marks: notify watchers holding `atom.get` on that entry (LV5, AC6).
     for (const [entryId, changeNum] of touchedRegistryEntries) {
-      const place = getPlace(entryId);
+      const place = await getPlace(entryId);
       if (place === null || inSecrets(splitPath(place.path), folders.secrets)) continue;
       for (const w of candidates) {
         if (!needsWatcher(w, changeNum)) continue;
         const dirty = dirties.get(w)!;
-        const ok = canOnMiss(kernel, w, "atom.get", place, conns.get(w)!, global, checkedGovPerm);
+        const ok = await canOnMiss(kernel, w, "atom.get", place, conns.get(w)!, global, checkedGovPerm);
         if (ok === null) dirty.reset = true;
         else if (ok) dirty.activity = true;
       }
@@ -384,7 +384,7 @@ export function createActivityWatchTracker(): ActivityWatchTracker {
 
     // RBAC changes on `triggers`, `gateway`, or `registry` affecting a watcher's grants.
     for (const ev of rbacEvents) {
-      const targetPlace = getPlace(ev.targetId);
+      const targetPlace = await getPlace(ev.targetId);
       if (folders.secrets.has(ev.targetId)) continue;
       if (targetPlace === null) continue;
       const targetPath = splitPath(targetPlace.path);
@@ -399,7 +399,7 @@ export function createActivityWatchTracker(): ActivityWatchTracker {
       for (const w of candidates) {
         if (!needsWatcher(w, ev.num)) continue;
         // Non-admins never see address runs under gateway.
-        if (onGateway && !isAdmin(w)) continue;
+        if (onGateway && !(await isAdmin(w))) continue;
         const dirty = dirties.get(w)!;
         const conn = conns.get(w)!;
 
@@ -410,7 +410,7 @@ export function createActivityWatchTracker(): ActivityWatchTracker {
               matchedGrant = true;
               break;
             }
-            const member = isMemberOnMiss(kernel, w.user, name, conn, global);
+            const member = await isMemberOnMiss(kernel, w.user, name, conn, global);
             if (member === null) {
               matchedGrant = null;
               break;
@@ -435,22 +435,22 @@ export function createActivityWatchTracker(): ActivityWatchTracker {
             if (ev.targetId === triggersRoot && ev.listChangeKind === "removed") {
               dirty.activity = true;
             } else {
-              const ok = canListTriggers(w);
+              const ok = await canListTriggers(w);
               if (ok === null) dirty.reset = true;
               else if (ok) dirty.activity = true;
             }
-          } else if (onGateway && isAdmin(w)) {
+          } else if (onGateway && (await isAdmin(w))) {
             dirty.activity = true;
           } else if (onRegistry) {
-            let ok = canOnMiss(kernel, w, "atom.get", targetPlace, conn, global, checkedGovPerm);
+            let ok = await canOnMiss(kernel, w, "atom.get", targetPlace, conn, global, checkedGovPerm);
             if (ok === null) {
               dirty.reset = true;
               continue;
             }
             if (!ok && ev.listChangeKind === "created" && targetPlace.parent_id !== null) {
-              const parentPlace = getPlace(targetPlace.parent_id);
+              const parentPlace = await getPlace(targetPlace.parent_id);
               if (parentPlace !== null && !inSecrets(splitPath(parentPlace.path), folders.secrets)) {
-                ok = canOnMiss(kernel, w, "atom.get", parentPlace, conn, global, checkedGovPerm);
+                ok = await canOnMiss(kernel, w, "atom.get", parentPlace, conn, global, checkedGovPerm);
                 if (ok === null) {
                   dirty.reset = true;
                   continue;
@@ -467,7 +467,7 @@ export function createActivityWatchTracker(): ActivityWatchTracker {
     if (adminStatusChangeNum > 0) {
       for (const w of candidates) {
         if (!needsWatcher(w, adminStatusChangeNum)) continue;
-        if (isAdmin(w)) dirties.get(w)!.activity = true;
+        if (await isAdmin(w)) dirties.get(w)!.activity = true;
       }
     }
   }

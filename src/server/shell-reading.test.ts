@@ -24,6 +24,7 @@ const MODULE = "export function createApp({ container }) { return { run(props) {
 let atom: Started | undefined;
 let page: Page | undefined;
 let origin: string;
+let rootId: Id;
 const ids: Record<string, Id> = {};
 
 const tested = (req: Request): Asker => {
@@ -31,12 +32,12 @@ const tested = (req: Request): Asker => {
   if (as !== null) return { user: as, how: "token" };
   const who = /(?:^|; )as=([a-z]+)/.exec(req.headers.get("cookie") ?? "")?.[1];
   if (who !== undefined && ids[who] !== undefined) return { user: ids[who]!, how: "session", session: `${who}-session` };
-  return { user: atom!.kernel.byUrn("user/root")!.id, how: "session", session: "a-session" };
+  return { user: rootId, how: "session", session: "a-session" };
 };
 
 async function ask(method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> {
   const raw = body instanceof Uint8Array;
-  const headers: Record<string, string> = { host: `localhost:${atom!.port}`, "x-test-as": atom!.kernel.byUrn("user/root")!.id };
+  const headers: Record<string, string> = { host: `localhost:${atom!.port}`, "x-test-as": (await atom!.kernel.byUrn("user/root"))!.id };
   if (body !== undefined && !raw) headers["content-type"] = "application/json";
   const answer = await fetch(`http://127.0.0.1:${atom!.port}${path}`, { method, headers, body: body === undefined ? undefined : raw ? (body as never) : JSON.stringify(body) });
   const text = await answer.text();
@@ -44,13 +45,13 @@ async function ask(method: string, path: string, body?: unknown): Promise<{ stat
 }
 
 /** A user made by a request, with a directory (A48). */
-const user = async (name: string): Promise<Id> => (await ask("POST", "/api/v1/atoms", { parent_id: atom!.kernel.byUrn("users")!.id, doc: { name, type: "atom.user" } })).body.id;
-const directoryOf = (who: Id): Id => atom!.kernel.child(atom!.kernel.byUrn("userdirs")!.id, who)!.id;
+const user = async (name: string): Promise<Id> => (await ask("POST", "/api/v1/atoms", { parent_id: (await atom!.kernel.byUrn("users"))!.id, doc: { name, type: "atom.user" } })).body.id;
+const directoryOf = async (who: Id): Promise<Id> => (await atom!.kernel.child((await atom!.kernel.byUrn("userdirs"))!.id, who))!.id;
 /** Makes `doc` under `parent` as if at `when`. */
-function at(when: Date, parent: Id, name: string, type = "atom"): Id {
+async function at(when: Date, parent: Id, name: string, type = "atom"): Promise<Id> {
   setSystemTime(when);
   try {
-    return atom!.kernel.create({ parent_id: parent, doc: { name, type } }).id;
+    return (await atom!.kernel.create({ parent_id: parent, doc: { name, type } })).id;
   } finally {
     setSystemTime();
   }
@@ -72,35 +73,38 @@ beforeAll(async () => {
   atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested });
   origin = `http://localhost:${atom.port}`;
   const kernel = atom.kernel;
+  rootId = (await kernel.byUrn("user/root"))!.id;
   // Ada: eight documents changed at hours that do not follow their names, a folder changed last, and
   // one she may not get changed later still.
   ids.ada = await user("ada@atom.test");
-  const mine = directoryOf(ids.ada);
+  const mine = await directoryOf(ids.ada);
   const hours: [string, number][] = [["alpha", 3], ["bravo", 9], ["charlie", 1], ["delta", 7], ["echo", 5], ["foxtrot", 8], ["golf", 2], ["hotel", 7]];
-  for (const [name, h] of hours) ids[name] = at(hour(h), mine, name);
-  ids.folder = at(hour(11), mine, "a folder", "atom.folder");
-  ids.closed = at(hour(12), mine, "closed");
+  for (const [name, h] of hours) ids[name] = await at(hour(h), mine, name);
+  ids.folder = await at(hour(11), mine, "a folder", "atom.folder");
+  ids.closed = await at(hour(12), mine, "closed");
   // "closed" has a list of its own: the root owns it, and ada may only list it (W7: no time is said of it).
-  const list = kernel.create({ parent_id: kernel.byUrn("rbac")!.id, doc: { name: ids.closed, type: "atom.rbac" } });
-  kernel.create({ parent_id: list.id, doc: { name: kernel.byUrn("user/root")!.id, type: "atom.rbac.user", role_id: kernel.byUrn("role/owner")!.id } });
-  const lister = kernel.create({ parent_id: kernel.byUrn("roles")!.id, doc: { name: "lister", type: "atom.role" } });
-  kernel.create({ parent_id: lister.id, doc: { name: kernel.byUrn("permission/atom.list")!.id, type: "atom.role.permission" } });
-  kernel.create({ parent_id: list.id, doc: { name: ids.ada, type: "atom.rbac.user", role_id: lister.id } });
+  const list = await kernel.create({ parent_id: (await kernel.byUrn("rbac"))!.id, doc: { name: ids.closed, type: "atom.rbac" } });
+  await kernel.create({ parent_id: list.id, doc: { name: rootId, type: "atom.rbac.user", role_id: (await kernel.byUrn("role/owner"))!.id } });
+  const lister = await kernel.create({ parent_id: (await kernel.byUrn("roles"))!.id, doc: { name: "lister", type: "atom.role" } });
+  await kernel.create({ parent_id: lister.id, doc: { name: (await kernel.byUrn("permission/atom.list"))!.id, type: "atom.role.permission" } });
+  await kernel.create({ parent_id: list.id, doc: { name: ids.ada, type: "atom.rbac.user", role_id: lister.id } });
   // Mixed: three documents and four folders.
   ids.mixed = await user("mixed@atom.test");
-  for (const [name, h] of [["one", 1], ["two", 2], ["three", 3]] as const) at(hour(h), directoryOf(ids.mixed), name);
-  for (const name of ["F1", "F2", "F3", "F4"]) at(hour(9), directoryOf(ids.mixed), name, "atom.folder");
+  const mixedDir = await directoryOf(ids.mixed);
+  for (const [name, h] of [["one", 1], ["two", 2], ["three", 3]] as const) await at(hour(h), mixedDir, name);
+  for (const name of ["F1", "F2", "F3", "F4"]) await at(hour(9), mixedDir, name, "atom.folder");
   // Many: 120 documents; the six changed last lie past the first page (H15: 100 by name).
   ids.many = await user("many@atom.test");
-  const many = directoryOf(ids.many);
-  for (let i = 0; i < 120; i++) at(hour(i >= 100 ? 20 : 1), many, `n${String(i).padStart(3, "0")}`);
+  const many = await directoryOf(ids.many);
+  for (let i = 0; i < 120; i++) await at(hour(i >= 100 ? 20 : 1), many, `n${String(i).padStart(3, "0")}`);
   // Folders only; nothing; no directory.
   ids.folders = await user("folders@atom.test");
-  for (const name of ["Work", "Recipes", "Photos"]) kernel.create({ parent_id: directoryOf(ids.folders), doc: { name, type: "atom.folder" } });
+  const foldersDir = await directoryOf(ids.folders);
+  for (const name of ["Work", "Recipes", "Photos"]) await kernel.create({ parent_id: foldersDir, doc: { name, type: "atom.folder" } });
   ids.fresh = await user("fresh@atom.test");
-  ids.nodir = kernel.create({ parent_id: kernel.byUrn("users")!.id, doc: { name: "nodir@atom.test", type: "atom.user" } }).id;
+  ids.nodir = (await kernel.create({ parent_id: (await kernel.byUrn("users"))!.id, doc: { name: "nodir@atom.test", type: "atom.user" } })).id;
   // An empty folder of ada's, for the empty views.
-  ids.empty = kernel.create({ parent_id: mine, doc: { name: "empty", type: "atom.folder" } }).id;
+  ids.empty = (await kernel.create({ parent_id: mine, doc: { name: "empty", type: "atom.folder" } })).id;
   // Two apps: one with no icon, one whose icon does not load.
   await app("viewer");
   await app("editor", "dist/app/esm/broken.svg");
@@ -137,7 +141,7 @@ describe.skipIf(chrome === null)("the shell's second reading (UX12, UX15, UX16, 
     expect(await page!.until(`document.querySelectorAll(".home .inset .row-title").length === 6`)).toBe(true);
     expect(await page!.evaluate<string[]>(`[...document.querySelectorAll(".home .section-heading")].map(h => h.textContent)`)).toEqual(["In My Atoms", "Apps"]);
     // The one ada may list and not get is listed to her without its time: not among them.
-    const listed = (await page!.evaluate<{ name: string; updated_at?: string }[]>(`fetch("/api/v1/atoms/${directoryOf(ids.ada!)}/children").then(r => r.json()).then(d => d.atoms)`)).find(a => a.name === "closed");
+    const listed = (await page!.evaluate<{ name: string; updated_at?: string }[]>(`fetch("/api/v1/atoms/${await directoryOf(ids.ada!)}/children").then(r => r.json()).then(d => d.atoms)`)).find(a => a.name === "closed");
     expect(listed?.name).toBe("closed");
     expect(listed?.updated_at).toBeUndefined();
     expect(await mineRows()).toEqual(["bravo", "foxtrot", "delta", "hotel", "echo", "alpha"]);
@@ -163,8 +167,8 @@ describe.skipIf(chrome === null)("the shell's second reading (UX12, UX15, UX16, 
     await visit("many", "/");
     expect(await page!.until(`document.querySelectorAll(".home .inset .row-title").length === 6`)).toBe(true);
     expect((await mineRows()).every(name => Number(name.slice(1)) < 100)).toBe(true);
-    const rootsOwn = atom!.kernel.byUrn("userdir/root")!.id;
-    for (let i = 0; i < 7; i++) atom!.kernel.create({ parent_id: rootsOwn, doc: { name: `root note ${i}`, type: "atom" } });
+    const rootsOwn = (await atom!.kernel.byUrn("userdir/root"))!.id;
+    for (let i = 0; i < 7; i++) await atom!.kernel.create({ parent_id: rootsOwn, doc: { name: `root note ${i}`, type: "atom" } });
     await visit("root", "/");
     expect(await page!.until(`document.querySelector(".section-action")?.textContent === "See all"`)).toBe(true);
     expect(await page!.press("See all")).toBe(true);
@@ -213,7 +217,7 @@ describe.skipIf(chrome === null)("the shell's second reading (UX12, UX15, UX16, 
       expect(await page!.press("Viewer")).toBe(true);
       expect(await page!.until(`document.querySelector(".sheet")`)).toBe(true);
       expect(await page!.press("Go to My Atoms")).toBe(true);
-      expect(await page!.until(`location.pathname === "/atoms/${atom!.kernel.byUrn("userdir/root")!.id}" && !document.querySelector(".sheet")`)).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms/${(await atom!.kernel.byUrn("userdir/root"))!.id}" && !document.querySelector(".sheet")`)).toBe(true);
     } finally {
       await size(1280, 800, false);
     }
@@ -328,30 +332,30 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
     const kernel = atom!.kernel;
     // Bee's atoms, seen by the root, to whom the apps are listed (SH7). "atom.note" no app opens.
     ids.bee = await user("bee@atom.test");
-    const place = (ids.place = directoryOf(ids.bee));
-    const make = (parent: Id, name: string, type = "atom.note", more: Record<string, unknown> = {}) => kernel.create({ parent_id: parent, doc: { name, type, ...more } }).id;
-    ids.memo = make(place, "memo", "atom");
-    ids.sub = make(place, "sub", "atom.folder");
-    make(ids.sub, "deep");
-    ids.letter = make(place, "letter");
-    for (const name of ["page 1", "page 2"]) make(ids.letter, name);
-    ids.single = make(place, "single");
-    make(ids.single, "only");
-    ids.hundred = make(place, "hundred");
-    for (let i = 0; i < 101; i++) make(ids.hundred, `h${String(i).padStart(3, "0")}`);
-    ids.none = make(place, "none");
-    ids.long = make(place, "A name long enough that the top bar of a phone, or of a tablet beside the rail (UX21), cuts it short, well over a hundred characters");
-    ids.fields = make(place, "fields", "atom", { updated_by: "ada", pageCount: 3, url: "https://example.test/a", done: true, due: "2027-03-02", summary: "A value long enough that it cannot sit beside its name on one line of a phone", URLPath: "/a", line2Text: "x", jsonUri: "y", htmlApi: "z", draft: false, sent: "2027-03-02T12:00:00Z" });
+    const place = (ids.place = await directoryOf(ids.bee));
+    const make = async (parent: Id, name: string, type = "atom.note", more: Record<string, unknown> = {}) => (await kernel.create({ parent_id: parent, doc: { name, type, ...more } })).id;
+    ids.memo = await make(place, "memo", "atom");
+    ids.sub = await make(place, "sub", "atom.folder");
+    await make(ids.sub, "deep");
+    ids.letter = await make(place, "letter");
+    for (const name of ["page 1", "page 2"]) await make(ids.letter, name);
+    ids.single = await make(place, "single");
+    await make(ids.single, "only");
+    ids.hundred = await make(place, "hundred");
+    for (let i = 0; i < 101; i++) await make(ids.hundred, `h${String(i).padStart(3, "0")}`);
+    ids.none = await make(place, "none");
+    ids.long = await make(place, "A name long enough that the top bar of a phone, or of a tablet beside the rail (UX21), cuts it short, well over a hundred characters");
+    ids.fields = await make(place, "fields", "atom", { updated_by: "ada", pageCount: 3, url: "https://example.test/a", done: true, due: "2027-03-02", summary: "A value long enough that it cannot sit beside its name on one line of a phone", URLPath: "/a", line2Text: "x", jsonUri: "y", htmlApi: "z", draft: false, sent: "2027-03-02T12:00:00Z" });
     setSystemTime(new Date(2026, 5, 10, 23, 20));
     try {
-      ids.june = make(place, "june");
+      ids.june = await make(place, "june");
     } finally {
       setSystemTime();
     }
     // A document of 3,000 fields, each too long to sit beside its name on a phone.
     const heavy: Record<string, string> = {};
     for (let i = 0; i < 3000; i++) heavy[`f${i}`] = `${"x".repeat(40)} ${"y".repeat(40)}`;
-    ids.heavy = make(place, "heavy", "atom.note", heavy);
+    ids.heavy = await make(place, "heavy", "atom.note", heavy);
     // A second app named "viewer", of another scope.
     await app("viewer", undefined, "@ux17");
   }, 60_000);

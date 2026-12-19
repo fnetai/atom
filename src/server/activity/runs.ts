@@ -122,8 +122,8 @@ function formatRunItem(
 
 /** AC1: `GET /api/v1/activity/runs`. */
 export function listActivityRuns(at: RunsActivityDeps): Handler {
-  return req => {
-    const asker = at.askerOf(req);
+  return async req => {
+    const asker = await at.askerOf(req);
     requireActivityReader(asker);
 
     // AC1: validate query parameters strictly before touching the store (zero W3 oracle; W7 first value).
@@ -161,37 +161,37 @@ export function listActivityRuns(at: RunsActivityDeps): Handler {
       if (after === null) throw new AtomError("page.invalid", "after: invalid cursor");
     }
 
-    const body = at.kernel.reading(() => {
-      const admin = isActiveAdministrator(at.kernel, asker.user);
+    const body = await at.kernel.reading(async tx => {
+      const admin = await isActiveAdministrator(tx, asker.user);
       const canProcesses = canSeeProcesses(asker, admin);
-      const triggersRoot = triggersOf(at.kernel);
+      const triggersRoot = await triggersOf(tx);
       const canListTriggers =
-        triggersRoot !== null && may(at.kernel, asker, "atom.get", triggersRoot.id) && may(at.kernel, asker, "atom.list", triggersRoot.id);
+        triggersRoot !== null && (await may(tx, asker, "atom.get", triggersRoot.id)) && (await may(tx, asker, "atom.list", triggersRoot.id));
 
       // AC1: non-admin without triggers root read+list immediately returns empty without touching Memory (zero W14 oracle).
       if (!admin && !canListTriggers) {
         return { runs: [] as JsonObject[], next: null as string | null, can_see_processes: false };
       }
 
-      const access: BudgetedAccess = createBudgetedAccess(at.kernel, asker, LOOKUPS_AT_MOST);
+      const access: BudgetedAccess = await createBudgetedAccess(tx, asker, LOOKUPS_AT_MOST);
       const canCancel = canCancelAsReader(asker, admin);
 
       if (sourceFilter !== null) {
-        const srcPlace = access.getPlace(sourceFilter);
-        if (srcPlace === null || access.isSecretPlace(srcPlace)) {
+        const srcPlace = await access.getPlace(sourceFilter);
+        if (srcPlace === null || (await access.isSecretPlace(srcPlace))) {
           return { runs: [] as JsonObject[], next: null as string | null, can_see_processes: canProcesses };
         }
         const isTriggerSource = triggersRoot !== null && srcPlace.parent_id === triggersRoot.id;
         const okSource = isTriggerSource
-          ? canListTriggers && access.canPlace(srcPlace, "atom.get", true) === true
-          : admin && access.canPlace(srcPlace, "atom.get", true) === true;
+          ? canListTriggers && (await access.canPlace(srcPlace, "atom.get", true)) === true
+          : admin && (await access.canPlace(srcPlace, "atom.get", true)) === true;
         if (!okSource) {
           return { runs: [] as JsonObject[], next: null as string | null, can_see_processes: canProcesses };
         }
       }
 
       // AC1: advance Runs Memory to this exact snapshot for multi-Atom consistency.
-      at.runs.sync();
+      await at.runs.sync(tx);
       const now = at.now();
       const scope = admin ? "all" : "trigger";
 
@@ -203,7 +203,7 @@ export function listActivityRuns(at: RunsActivityDeps): Handler {
       let nextCursor: RunActivityCursor | null = null;
 
       /** Evaluates one candidate in sorted order; returns false when the page should stop. */
-      const visit = (one: Known): boolean => {
+      const visit = async (one: Known): Promise<boolean> => {
         const allowFirst = lastScanned === null;
 
         // Defense-in-depth: never let non-admins inspect address-begun runs.
@@ -216,13 +216,13 @@ export function listActivityRuns(at: RunsActivityDeps): Handler {
           return true;
         }
 
-        const sourcePlace = access.getPlace(one.source);
-        if (sourcePlace === null || access.isSecretPlace(sourcePlace)) {
+        const sourcePlace = await access.getPlace(one.source);
+        if (sourcePlace === null || (await access.isSecretPlace(sourcePlace))) {
           lastScanned = one;
           return true;
         }
 
-        const canSource = access.canPlace(sourcePlace, "atom.get", allowFirst);
+        const canSource = await access.canPlace(sourcePlace, "atom.get", allowFirst);
         if (canSource === null) {
           if (lastScanned !== null) nextCursor = { updated: lastScanned.updated, id: lastScanned.id };
           return false;
@@ -238,17 +238,17 @@ export function listActivityRuns(at: RunsActivityDeps): Handler {
           return false;
         }
 
-        const getsEntry = access.canId(one.entry, "atom.get", allowFirst);
+        const getsEntry = await access.canId(one.entry, "atom.get", allowFirst);
         if (getsEntry === null) {
           if (lastScanned !== null) nextCursor = { updated: lastScanned.updated, id: lastScanned.id };
           return false;
         }
-        const openable = access.isOpenable(sourcePlace, allowFirst);
+        const openable = await access.isOpenable(sourcePlace, allowFirst);
         if (openable === null) {
           if (lastScanned !== null) nextCursor = { updated: lastScanned.updated, id: lastScanned.id };
           return false;
         }
-        const entryRef = getsEntry ? access.entryRef(one.entry) : null;
+        const entryRef = getsEntry ? await access.entryRef(one.entry) : null;
         const item = formatRunItem(one, one.updated, sourcePlace, {
           now,
           openable,
@@ -289,7 +289,7 @@ export function listActivityRuns(at: RunsActivityDeps): Handler {
               continue;
             }
           }
-          if (!visit(one)) break;
+          if (!(await visit(one))) break;
         }
       } else if (stateFilter === "problems") {
         // AC1: deterministic two-pointer merge of sorted `problems` bucket and `ends <= now` items from sorted `active` bucket.
@@ -309,7 +309,7 @@ export function listActivityRuns(at: RunsActivityDeps): Handler {
             lastScanned = one;
             continue;
           }
-          if (!visit(one)) break;
+          if (!(await visit(one))) break;
         }
       } else {
         const sorted = at.runs.sortedRuns(scope, stateFilter);
@@ -325,7 +325,7 @@ export function listActivityRuns(at: RunsActivityDeps): Handler {
             lastScanned = one;
             continue;
           }
-          if (!visit(one)) break;
+          if (!(await visit(one))) break;
         }
       }
 
@@ -342,38 +342,38 @@ export function listActivityRuns(at: RunsActivityDeps): Handler {
 
 /** AC2: `GET /api/v1/activity/runs/<id>` — O(1) SQLite lookup without `runs.sync()`. */
 export function getActivityRun(at: RunsActivityDeps): Handler {
-  return (req, params) => {
-    const asker = at.askerOf(req);
+  return async (req, params) => {
+    const asker = await at.askerOf(req);
     requireActivityReader(asker);
     const id = params.id!;
 
-    const item = at.kernel.reading(() => {
-      const found = runOf(at.kernel, id);
+    const item = await at.kernel.reading(async tx => {
+      const found = await runOf(tx, id);
       if (found === null) throw new AtomError("atom.not_found");
       const run = runIn(found.run);
-      const access = createBudgetedAccess(at.kernel, asker, LOOKUPS_AT_MOST);
-      const sourcePlace = access.getPlace(run.source);
-      if (sourcePlace === null || access.isSecretPlace(sourcePlace)) throw new AtomError("atom.not_found");
+      const access = await createBudgetedAccess(tx, asker, LOOKUPS_AT_MOST);
+      const sourcePlace = await access.getPlace(run.source);
+      if (sourcePlace === null || (await access.isSecretPlace(sourcePlace))) throw new AtomError("atom.not_found");
 
-      const admin = isActiveAdministrator(at.kernel, asker.user);
+      const admin = await isActiveAdministrator(tx, asker.user);
       if (run.how === "address") {
-        if (!admin || !may(at.kernel, asker, "atom.get", run.source)) throw new AtomError("atom.not_found");
+        if (!admin || !(await may(tx, asker, "atom.get", run.source))) throw new AtomError("atom.not_found");
       } else {
-        const triggersRoot = triggersOf(at.kernel);
+        const triggersRoot = await triggersOf(tx);
         if (
           triggersRoot === null ||
-          !may(at.kernel, asker, "atom.get", triggersRoot.id) ||
-          !may(at.kernel, asker, "atom.list", triggersRoot.id) ||
-          !may(at.kernel, asker, "atom.get", run.source)
+          !(await may(tx, asker, "atom.get", triggersRoot.id)) ||
+          !(await may(tx, asker, "atom.list", triggersRoot.id)) ||
+          !(await may(tx, asker, "atom.get", run.source))
         ) {
           throw new AtomError("atom.not_found");
         }
       }
 
       const now = at.now();
-      const getsEntry = may(at.kernel, asker, "atom.get", run.entry);
-      const openable = access.isOpenable(sourcePlace, true) === true;
-      const entryRef = getsEntry ? access.entryRef(run.entry) : null;
+      const getsEntry = await may(tx, asker, "atom.get", run.entry);
+      const openable = (await access.isOpenable(sourcePlace, true)) === true;
+      const entryRef = getsEntry ? await access.entryRef(run.entry) : null;
       const canCancel = canCancelAsReader(asker, admin);
       const eff = effectiveOf(run, now);
       const waitingForYou =
@@ -381,8 +381,8 @@ export function getActivityRun(at: RunsActivityDeps): Handler {
         eff.state === "waiting" &&
         run.ask !== undefined &&
         run.asked_at !== undefined &&
-        stops(at.kernel, run) === null &&
-        mayAnswerTargets(at.kernel, asker.user, run.entry, run.version, run.ask.of);
+        (await stops(tx, run)) === null &&
+        (await mayAnswerTargets(tx, asker.user, run.entry, run.version, run.ask.of));
       const parsedUpdated = Date.parse(found.run.updated_at);
       const updatedMs = Number.isNaN(parsedUpdated) ? run.began : parsedUpdated;
 

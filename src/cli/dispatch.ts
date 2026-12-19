@@ -52,6 +52,7 @@ import {
   type OwnerContext,
 } from "./owner";
 import { performUninstall } from "./uninstall";
+import { exportStore, importStore } from "./export";
 import { FORMAT } from "../kernel/store";
 import { findLatestStoreCopy, performRollback, performUpdate, precheckRollback, probePreviousFormat } from "./update";
 import { readFeedUrl, readUpdatesEnabled, writeFeedUrl, writeUpdatesEnabled } from "./updates";
@@ -95,6 +96,10 @@ export interface DispatchContext {
   onNotice?: (line: string) => void;
   hostname?: string;
   appleTeamId?: string;
+  /** Optional streaming stdout writer (used by `main.ts` so `avioos export` streams in O(1) memory with backpressure). */
+  writeStdout?: (chunk: string) => void | Promise<void>;
+  /** Optional raw stdin bytes for `avioos import` tests. */
+  stdinBytes?: Uint8Array;
 }
 
 export interface DispatchResult {
@@ -120,6 +125,9 @@ const VALUE_FLAGS = new Set([
   "name",
   "lines",
   "in",
+  "out",
+  "store-file",
+  "archives",
   "limit",
   "description",
   "atoms",
@@ -127,10 +135,38 @@ const VALUE_FLAGS = new Set([
   "user",
 ]);
 
+/** Detects the primary subcommand before full flag parsing so `--store` can be value-taking for `export`/`import` and boolean for `rollback`. */
+function detectCommand(argv: readonly string[]): string | undefined {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === "--") return argv[i + 1];
+    if (arg === "-h" || arg === "-V") continue;
+    if (arg.startsWith("--")) {
+      const eq = arg.indexOf("=");
+      const key = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
+      if (eq === -1 && VALUE_FLAGS.has(key)) {
+        i++;
+      } else if (eq === -1 && key === "store") {
+        // `--store <path> export|import` precedes the subcommand; `--store rollback` keeps `--store` boolean.
+        const next = argv[i + 1];
+        if (next !== undefined && !next.startsWith("-") && next !== "rollback" && next !== "export" && next !== "import") {
+          i++;
+        }
+      }
+      continue;
+    }
+    if (arg.startsWith("-") && arg.length > 1) continue;
+    return arg;
+  }
+  return undefined;
+}
+
 function parseArgs(argv: readonly string[]): ParsedArgs {
   const positional: string[] = [];
   const flags = new Map<string, string | boolean>();
   let endOfFlags = false;
+  const cmdHint = detectCommand(argv);
+  const storeTakesValue = cmdHint === "export" || cmdHint === "import";
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
@@ -154,12 +190,12 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
       const eq = arg.indexOf("=");
       const key = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
       const inline = eq === -1 ? undefined : arg.slice(eq + 1);
-      if (BOOLEAN_FLAGS.has(key)) {
+      if (key === "store" ? !storeTakesValue : BOOLEAN_FLAGS.has(key)) {
         if (inline !== undefined) throw new CliError("input.invalid", `--${key} takes no value`, { exitCode: EXIT_USAGE });
         flags.set(key, true);
         continue;
       }
-      if (VALUE_FLAGS.has(key)) {
+      if ((key === "store" && storeTakesValue) || VALUE_FLAGS.has(key)) {
         const val = inline ?? argv[++i];
         if (val === undefined) throw new CliError("input.invalid", `--${key} requires a value`, { exitCode: EXIT_USAGE });
         flags.set(key, val);
@@ -221,6 +257,8 @@ Commands:
   get <id or path>             Read an atom
   search <q>                   Search atoms by name and text
   vault set <name>             Write a vault secret (no echo at TTY, or stdin <= 32 KiB)
+  export [options]             Export a store snapshot as streaming NDJSON (--store, --store-file, --out, --archives)
+  import [options]             Import a store snapshot into an empty store (--store, --store-file, --in, --archives)
   channel [stable|beta]        Show or switch the release channel (never to/from dev)
   updates [on|off]             Show or toggle daily update checks for this installation
   feed [<url>|default]         Show or set the HTTPS release feed URL
@@ -1125,6 +1163,69 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
       return ok(`Rolled back avioos from ${outcome.from} to ${outcome.to} (store: ${outcome.store}).${stoppedNote}\n`);
     }
 
+    // `avioos export [--profile <name> | --store <path> | --store-file <file>] [--out <file>] [--archives <dir>] [--json]` — CL6, CL7 (ST8).
+    if (cmd === "export") {
+      if (rest.length > 0) {
+        throw new CliError(
+          "input.invalid",
+          "usage: avioos export [--profile <name> | --store <path> | --store-file <file>] [--out <file>] [--archives <dir>] [--json]",
+          { exitCode: EXIT_USAGE },
+        );
+      }
+      const outPath = stringFlag(flags, "out");
+      const captured: string[] = [];
+      const streamWriter =
+        outPath !== undefined && outPath !== "-"
+          ? undefined
+          : (ctx.writeStdout ??
+            ((chunk: string) => {
+              captured.push(chunk);
+            }));
+      const outcome = await exportStore({
+        profile: parsed.profile,
+        store: stringFlag(flags, "store"),
+        storeFile: stringFlag(flags, "store-file"),
+        out: outPath,
+        archives: stringFlag(flags, "archives"),
+        json,
+        env,
+        profileEnv,
+        now: ctx.now,
+        writeStdout: streamWriter,
+      });
+      if (outPath === undefined || outPath === "-") {
+        return ok(ctx.writeStdout ? "" : captured.join(""));
+      }
+      if (json) return jsonOut(outcome);
+      const archNote = outcome.archives > 0 ? ` and ${outcome.archives} archive${outcome.archives === 1 ? "" : "s"}` : "";
+      return ok(`Exported ${outcome.atoms} atom${outcome.atoms === 1 ? "" : "s"}${archNote} to ${outcome.out} (sha256: ${outcome.sha256}).\n`);
+    }
+
+    // `avioos import [--store <path> | --store-file <file> | --profile <name>] [--in <file>] [--archives <dir>] [--json]` — CL6, CL7 (ST8).
+    if (cmd === "import") {
+      if (rest.length > 0) {
+        throw new CliError(
+          "input.invalid",
+          "usage: avioos import [--store <path> | --store-file <file> | --profile <name>] [--in <file>] [--archives <dir>] [--json]",
+          { exitCode: EXIT_USAGE },
+        );
+      }
+      const outcome = await importStore({
+        profile: parsed.profile,
+        store: stringFlag(flags, "store"),
+        storeFile: stringFlag(flags, "store-file"),
+        inPath: stringFlag(flags, "in"),
+        archives: stringFlag(flags, "archives"),
+        env,
+        profileEnv,
+        now: ctx.now,
+        stdinBytes: ctx.stdinBytes,
+      });
+      if (json) return jsonOut(outcome);
+      const archNote = outcome.archives > 0 ? ` and ${outcome.archives} archive${outcome.archives === 1 ? "" : "s"}` : "";
+      return ok(`Imported ${outcome.atoms} atom${outcome.atoms === 1 ? "" : "s"}${archNote} into ${outcome.store}.\n`);
+    }
+
     // `avioos uninstall [--remove-data]` — DI1, DI13: remove services and program; `--remove-data` requires typed `remove`.
     if (cmd === "uninstall") {
       if (rest.length > 0) throw new CliError("input.invalid", "usage: avioos uninstall [--remove-data]", { exitCode: EXIT_USAGE });
@@ -1161,7 +1262,8 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
       return ok(`Uninstalled avioos.${hbNote}${keptNote}\n`);
     }
 
-    throw new CliError("input.invalid", `unknown command ${JSON.stringify(cmd)}`, { exitCode: EXIT_USAGE });
+    const safeCmd = cmd.includes("://") || cmd.includes("@") ? "(redacted)" : JSON.stringify(cmd);
+    throw new CliError("input.invalid", `unknown command ${safeCmd}`, { exitCode: EXIT_USAGE });
   } catch (error) {
     return failOut(asCliError(error), json);
   }

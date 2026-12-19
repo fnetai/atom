@@ -3,7 +3,7 @@
 // Asked with what the types ask (T12), after the permissions.
 
 import { AtomError, type JsonObject } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { KernelReader } from "../../kernel/kernel";
 import { may, type Asker } from "../asker";
 import { registryOf } from "../registry/places";
 import { isAdministrator } from "../store/users";
@@ -27,8 +27,8 @@ export interface Gateway {
  * and by nobody else, with a token one that names `flow.run` (F1): asked after the shape of
  * `serves`, which tells nothing, and before anything of the entry is.
  */
-export function addressAsLeft(kernel: Kernel, asker: Asker, gateway: Gateway, type: string, doc: JsonObject): void {
-  const kind = kindOf(kernel, type);
+export async function addressAsLeft(kernel: KernelReader, asker: Asker, gateway: Gateway, type: string, doc: JsonObject): Promise<void> {
+  const kind = await kindOf(kernel, type);
   if (kind === null) return;
   const name = String(doc.name);
   if (kind === "host" ? !gateway.names.lets(name) : !isPart(name)) throw new AddressRefusal("name");
@@ -37,15 +37,15 @@ export function addressAsLeft(kernel: Kernel, asker: Asker, gateway: Gateway, ty
   if ("wrong" in serves) throw new AddressRefusal(serves.wrong);
   if (serves.kind === "redirect") return;
   if (serves.kind === "flow") {
-    const administrator = asker.how !== "guest" && isAdministrator(kernel, asker.user) && (asker.scope === undefined || asker.scope.permissions.includes(RUN));
+    const administrator = asker.how !== "guest" && (await isAdministrator(kernel, asker.user)) && (asker.scope === undefined || asker.scope.permissions.includes(RUN));
     if (!administrator) throw new AtomError("permission.denied", RUN);
   }
   // What is not there is asked as much as what is: two names looked up and one permission asked,
   // so that the time of a refusal does not tell an entry that may not be got from none.
-  const registry = registryOf(kernel);
-  const scope = kernel.child(registry.id, serves.scope);
-  const entry = kernel.child((scope ?? registry).id, serves.name);
+  const registry = await registryOf(kernel);
+  const scope = await kernel.child(registry.id, serves.scope);
+  const entry = await kernel.child((scope ?? registry).id, serves.name);
   const there = scope !== null && entry !== null;
-  const got = may(kernel, asker, "atom.get", (there ? entry : registry).id);
+  const got = await may(kernel, asker, "atom.get", (there ? entry : registry).id);
   if (!there || !got) throw new AddressRefusal(`serves.${serves.kind}.of`);
 }

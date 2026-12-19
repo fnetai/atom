@@ -2,7 +2,7 @@
 // would make its first atom.
 
 import { AtomError, type Atom, type JsonObject } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { Kernel, KernelReader } from "../../kernel/kernel";
 import type { Asker } from "../asker";
 import type { Files } from "./files/folder";
 import { readable, type AskerOf } from "../atoms";
@@ -38,8 +38,8 @@ export interface Archives {
 }
 
 /** W10, W11: who asks a change, found before anything of the request is read. */
-export function changedBy(at: Registry, req: Request): Asker {
-  const asker = at.askerOf(req);
+export async function changedBy(at: Registry, req: Request): Promise<Asker> {
+  const asker = await at.askerOf(req);
   at.guard(req, asker);
   return asker;
 }
@@ -90,11 +90,11 @@ export interface Into {
   taken: boolean;
 }
 
-export function intoOf(kernel: Kernel, asker: Asker, place: Place): Into {
-  const entry = place.entry === null ? null : readable(kernel, asker, place.entry);
+export async function intoOf(kernel: KernelReader, asker: Asker, place: Place): Promise<Into> {
+  const entry = place.entry === null ? null : await readable(kernel, asker, place.entry);
   // An entry may be got though its scope may not: it has a grant list of its own.
   if (entry !== null) return { into: entry, scope: place.scope, entry, taken: false };
-  const scope = place.scope === null ? null : readable(kernel, asker, place.scope);
+  const scope = place.scope === null ? null : await readable(kernel, asker, place.scope);
   if (scope !== null) return { into: scope, scope, entry: null, taken: place.entry !== null };
   return { into: place.registry, scope: null, entry: null, taken: place.scope !== null };
 }

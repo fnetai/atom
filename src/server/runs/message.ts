@@ -42,22 +42,22 @@ export function message(at: Messaging): Handler {
   const { kernel } = at;
   return async (req, params) => {
     // RN7: who asks; then the body; then the run, that the one who asks may open what began it, and the key; and only then whether it waits.
-    const asker = at.askerOf(req);
+    const asker = await at.askerOf(req);
     at.guard(req, asker);
     const said = saidIn(await bodyOf(req, BODY_BYTES, "request.too_large"));
     const digest = digestOf(said.key);
-    const taken = writingAs(kernel, asker, () => {
-      const found = runOf(kernel, params.id!);
+    const taken = await writingAs(kernel, asker, async tx => {
+      const found = await runOf(tx, params.id!);
       const run = found === null ? null : runIn(found.run);
       // A run that is not there, one whose address or trigger the one who asks may not open, and a key that is none of the run's, are not there alike.
-      if (found === null || run === null || !opens(kernel, asker, run) || (digest !== run.key && digest !== run.waited)) throw new AtomError("atom.not_found");
+      if (found === null || run === null || !(await opens(tx, asker, run)) || (digest !== run.key && digest !== run.waited)) throw new AtomError("atom.not_found");
       // RN6: the clock is read here, when the store is held: a time that has come has ended the wait, though no look saw it yet.
       const now = at.now();
       if (!waits(run, now) || run.for === undefined || !run.for.includes(said.name)) throw new AtomError("run.not_waiting");
       const { for: _for, until: _until, ask: _ask, asked_at: _askedAt, ...rest } = run;
       const next: Run = { ...rest, state: "owed", leg: run.leg + 1, again: 0, owed: now, message: { name: said.name, ...(said.data === undefined ? {} : { data: said.data }), by: asker.user, at: now } };
       try {
-        return { atom: kernel.update(found.run.id, { doc: docOf(next), expecting: found.run.revision }), leg: next.leg };
+        return { atom: await tx.update(found.run.id, { doc: docOf(next), expecting: found.run.revision }), leg: next.leg };
       } catch (error) {
         // RN6: data nested deeper than a run can hold is no data of a message.
         if (isTooLarge(error)) throw new AtomError("input.invalid", "a message: data nested deeper than a run can hold");
