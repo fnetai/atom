@@ -1,4 +1,4 @@
-// MC4: dedicated personal-bearer-token-only authentication helper for `/mcp`.
+// MC4, AG5: dedicated bearer-key-only authentication helper for `/mcp`: a person's own token or an agent's key.
 // Never calls `askerOf()`, ignores cookies completely (never reading or clearing them,
 // never throwing `sign_in.way_off`), never falls back to the guest, and refuses app frame
 // tokens (`typeof doc.app === "string"`) BEFORE writing `used`.

@@ -200,13 +200,14 @@ const PG_CORE_DDL: readonly string[] = [
 /**
  * ST5, AG12: what a PostgreSQL store of the format before is brought to, by the format it leads
  * to; the tables of a new store are made whole by `PG_CORE_DDL`. Format 10: who an agent wrote for.
+ * Plain `ADD COLUMN`, as on SQLite: a store that already has such a column fails at the upgrade, loudly.
  */
 const PG_STEPS: Record<number, readonly string[]> = {
   10: [
-    `ALTER TABLE atom ADD COLUMN IF NOT EXISTS created_via text COLLATE "C"`,
-    `ALTER TABLE atom ADD COLUMN IF NOT EXISTS updated_via text COLLATE "C"`,
-    `ALTER TABLE change ADD COLUMN IF NOT EXISTS for_user text COLLATE "C"`,
-    `ALTER TABLE change ADD COLUMN IF NOT EXISTS allowed_by text COLLATE "C"`,
+    `ALTER TABLE atom ADD COLUMN created_via text COLLATE "C"`,
+    `ALTER TABLE atom ADD COLUMN updated_via text COLLATE "C"`,
+    `ALTER TABLE change ADD COLUMN for_user text COLLATE "C"`,
+    `ALTER TABLE change ADD COLUMN allowed_by text COLLATE "C"`,
   ],
 };
 
@@ -650,6 +651,11 @@ export class PostgresKernel implements Kernel {
             }
 
             if (isBrandNew || (currentFormat !== null && currentFormat < targetFormat)) {
+              // CL5, ST11: a step that changes a table waits for every reading of it (another replica's, an
+              // ST8 export) and, while it waits, holds back every read of it on every replica. It waits no
+              // longer than the upgrade's bound: past it the upgrade fails `store.busy` (55P03), the store
+              // stays at its format, and the next start tries again.
+              if (!isBrandNew) await pgTx`SELECT set_config('lock_timeout', ${`${upgradeSeconds * 1000}ms`}, true)`;
               for (const ddl of PG_CORE_DDL) await pgTx.unsafe(ddl);
               for (const ddl of PG_OPERATIONAL_DDL) await pgTx.unsafe(ddl);
               for (const ddl of PG_INDEX_DDL) await pgTx.unsafe(ddl);

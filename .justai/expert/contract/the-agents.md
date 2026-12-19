@@ -190,7 +190,7 @@ AG17's limits of agents and keys and its failure names `agent.exists`, `agent.to
 words (the approval page of OW13, AG16's commands) come with Part 1b. **Not built yet:** AG7 to
 AG10 and AG14 as held calls: in Part 1a an agent's hold rules are asked on every door, as AG7
 and AG8 match them, and a call one of them would hold is **refused** (fail closed), not kept
-and not done; AG13, AG15, AG16, and AG17's rates and MCP caps. How each
+and not done; AG13, AG15, AG16, and AG17's rates (its caps of MCP sessions and streams are built). How each
 built rule is answered is in "As built (Part 1a)" below.
 
 ### The agent
@@ -311,7 +311,8 @@ words stay a person's (UX1 to UX22):
    AG11, AG12, AG3's bans on the API and `/mcp`, and AG17's limits of agents and keys. **1b**
    (next): AG16 (`avioos agent create|connect`, `avioos mcp --agent`), AG6's words on the
    approval page, and AG17's rates (120 a minute per agent, 240 for an owner's agents, on every
-   door and every Atom of a store) and MCP's sessions and streams per agent (4) and per owner (16).
+   door and every Atom of a store). AG17's caps of MCP sessions and streams (4 per agent, 16 for an
+   owner's agents together) are built in 1a.
 2. **Hold rules and held calls:** AG7 to AG10, AG14, on every door.
 3. **The shell's You › Agents and Activity › Agents:** AG13 (with putting back) and "What people see". The design
    director reads it.

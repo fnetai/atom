@@ -326,6 +326,27 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       // Mismatched AVIOOS_UPGRADE_COPY -> also refused.
       expect(await catchCode(() => Kernel.open(url, { upgradeCopy: oldFormat - 1 }))).toBe("store.failed");
 
+      // CL5, ST11: an older replica holding a reading of `atom` holds back format 10's `ALTER TABLE`; the
+      // upgrade waits no longer than its bound, fails `store.busy`, and leaves the store at format 9.
+      const older = new SQL(parsePostgresUrl(url));
+      try {
+        const reading = await older.reserve();
+        try {
+          await reading`BEGIN`;
+          await reading`SELECT id FROM atom LIMIT 1`;
+          const began = Date.now();
+          expect(await catchCode(() => Kernel.open(url, { upgradeCopy: oldFormat, upgradeSeconds: 1 }))).toBe("store.busy");
+          expect(Date.now() - began).toBeLessThan(10_000);
+          const [still] = await older<{ value: string }[]>`SELECT value FROM store WHERE name = 'format'`;
+          expect(still!.value).toBe(String(oldFormat));
+          await reading`ROLLBACK`;
+        } finally {
+          reading.release();
+        }
+      } finally {
+        await older.close();
+      }
+
       // Matching AVIOOS_UPGRADE_COPY -> upgrades cleanly to FORMAT and preserves data.
       const upgraded = await Kernel.open(url, { upgradeCopy: oldFormat });
       try {
@@ -346,6 +367,19 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       // Stale AVIOOS_UPGRADE_COPY after already at FORMAT -> ignored cleanly.
       const reopened = await Kernel.open(url, { upgradeCopy: oldFormat });
       await reopened.close();
+
+      // ST5: a store at format 9 that already has one of format 10's columns fails at the upgrade, loudly, and stays as it was.
+      const stray = new SQL(parsePostgresUrl(url));
+      try {
+        await stray`UPDATE store SET value = ${String(oldFormat)} WHERE name = 'format'`;
+        await stray.unsafe("ALTER TABLE atom DROP COLUMN updated_via");
+        await stray.unsafe("ALTER TABLE change DROP COLUMN for_user, DROP COLUMN allowed_by");
+        expect(await catchCode(() => Kernel.open(url, { upgradeCopy: oldFormat }))).toBe("store.failed");
+        const [left] = await stray<{ value: string }[]>`SELECT value FROM store WHERE name = 'format'`;
+        expect(left!.value).toBe(String(oldFormat));
+      } finally {
+        await stray.close();
+      }
     });
   });
 

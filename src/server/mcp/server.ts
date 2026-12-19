@@ -114,6 +114,11 @@ export interface McpOptions {
   rateWindowMs?: number;
   maxSessionsPerUser?: number;
   maxSessionsTotal?: number;
+  /** AG17 test overrides: sessions and SSE streams per agent and per owner's agents together. */
+  maxSessionsPerAgent?: number;
+  maxSessionsOfAgents?: number;
+  maxSsePerAgent?: number;
+  maxSseOfAgents?: number;
   maxSsePerUser?: number;
   maxSseTotal?: number;
   maxSubscriptions?: number;
@@ -321,6 +326,10 @@ export function openMcp(options: McpOptions): McpHub {
   const maxSessionsTotal = options.maxSessionsTotal ?? MAX_SESSIONS_TOTAL;
   const maxSsePerUser = options.maxSsePerUser ?? MAX_SSE_PER_USER;
   const maxSseTotal = options.maxSseTotal ?? MAX_SSE_TOTAL;
+  const maxSessionsPerAgent = options.maxSessionsPerAgent ?? MAX_SESSIONS_PER_AGENT;
+  const maxSessionsOfAgents = options.maxSessionsOfAgents ?? MAX_SESSIONS_OF_AGENTS;
+  const maxSsePerAgent = options.maxSsePerAgent ?? MAX_SSE_PER_AGENT;
+  const maxSseOfAgents = options.maxSseOfAgents ?? MAX_SSE_OF_AGENTS;
   const maxSubscriptions = options.maxSubscriptions ?? MAX_SUBSCRIPTIONS_PER_SESSION;
   const idleSessionMs = options.idleSessionMs ?? IDLE_SESSION_MS;
   const keepaliveMs = options.keepaliveMs ?? KEEPALIVE_MS;
@@ -947,9 +956,9 @@ export function openMcp(options: McpOptions): McpHub {
     const agent = auth.asker.agent !== undefined;
     const userSessions = () => [...sessions.values()].filter(s => s.principal === principal);
     const ofAgents = () => [...sessions.values()].filter(s => s.user === auth.asker.user && s.principal !== s.user).length;
-    const most = agent ? Math.min(maxSessionsPerUser, MAX_SESSIONS_PER_AGENT) : maxSessionsPerUser;
+    const most = agent ? Math.min(maxSessionsPerUser, maxSessionsPerAgent) : maxSessionsPerUser;
     let mine = userSessions();
-    const over = () => mine.length >= most || (agent && ofAgents() >= MAX_SESSIONS_OF_AGENTS) || sessions.size >= maxSessionsTotal;
+    const over = () => mine.length >= most || (agent && ofAgents() >= maxSessionsOfAgents) || sessions.size >= maxSessionsTotal;
 
     let clusterTotal = ephemeral !== null ? await ephemeral.countActive("mcp_session", t) : sessions.size;
     const overAll = () => over() || clusterTotal >= maxSessionsTotal;
@@ -1196,8 +1205,8 @@ export function openMcp(options: McpOptions): McpHub {
       if (s.principal === principalOf(auth.asker)) userSseCount++;
       if (s.user === auth.asker.user && s.principal !== s.user) agentsSseCount++;
     }
-    const sseMost = auth.asker.agent === undefined ? maxSsePerUser : Math.min(maxSsePerUser, MAX_SSE_PER_AGENT);
-    if (userSseCount >= sseMost || (auth.asker.agent !== undefined && agentsSseCount >= MAX_SSE_OF_AGENTS) || sseSessions.size >= maxSseTotal) {
+    const sseMost = auth.asker.agent === undefined ? maxSsePerUser : Math.min(maxSsePerUser, maxSsePerAgent);
+    if (userSseCount >= sseMost || (auth.asker.agent !== undefined && agentsSseCount >= maxSseOfAgents) || sseSessions.size >= maxSseTotal) {
       return httpErrorResponse("mcp.too_many", 429, { "Retry-After": String(RETRY_AFTER_SECONDS) }, { wait: RETRY_AFTER_SECONDS });
     }
 
@@ -1464,7 +1473,7 @@ export function openMcp(options: McpOptions): McpHub {
     }
 
     try {
-      // MC4 step 5: dedicated personal-bearer-token-only auth (`GET /mcp` SSE uses read-only `quiet = true`).
+      // MC4 step 5: dedicated bearer-key-only auth (own token or agent's key) (`GET /mcp` SSE uses read-only `quiet = true`).
       const auth = await authenticateMcp(kernel, req, req.method === "GET");
 
       // MC4 step 6: `MCP-Protocol-Version` header validation on every HTTP request to `/mcp`.

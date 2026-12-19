@@ -119,6 +119,69 @@ beforeEach(() => {
   from = `127.0.40.${++tests}`;
 });
 
+/** An Atom of its own for counting MCP sessions and streams, with one owner, its agents' keys, the owner's own key and another person's. */
+async function mcpWorld(mcp: Record<string, number> = {}) {
+  const own = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), { info: () => {}, error: () => {} }, { mcp: { rateLimit: 100_000, ...mcp } });
+  const k = own.kernel;
+  const { ownerFolderOf, NEW_HOLDS } = await import("./agents/kept");
+  const { makeAgentKey, makeToken } = await import("./store/tokens");
+  const users = (await k.byUrn("users"))!.id;
+  const owner = await k.create({ parent_id: users, doc: { name: "owner@mcp.test", type: "atom.user" } });
+  const other = await k.create({ parent_id: users, doc: { name: "other@mcp.test", type: "atom.user" } });
+  const spec = { label: "k", permissions: ["atom.get"], atoms: null, days: 1 };
+  const ownToken = (await k.transaction(tx => makeToken(tx, owner.id, spec))).token;
+  const othersToken = (await k.transaction(tx => makeToken(tx, other.id, spec))).token;
+  const streams: { cancel(): Promise<void> }[] = [];
+  const headers = (bearer: string, sid?: string) => ({ host: `localhost:${own.port}`, authorization: `Bearer ${bearer}`, "mcp-protocol-version": "2025-11-25", ...(sid ? { "mcp-session-id": sid } : {}) });
+  const initialize = async (bearer: string): Promise<number> => (await opened(bearer)).status;
+  const opened = (bearer: string) =>
+    fetch(`http://127.0.0.1:${own.port}/mcp`, {
+      method: "POST",
+      headers: { ...headers(bearer), "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "c", version: "1" } } }),
+    });
+  const session = async (bearer: string): Promise<string> => {
+    const answer = await opened(bearer);
+    expect(answer.status).toBe(200);
+    return answer.headers.get("mcp-session-id")!;
+  };
+  const stream = async (bearer: string, sid: string): Promise<number> => {
+    const answer = await fetch(`http://127.0.0.1:${own.port}/mcp`, { headers: { ...headers(bearer, sid), accept: "text/event-stream" } });
+    if (answer.status === 200) streams.push(answer.body!.getReader());
+    else await answer.text();
+    return answer.status;
+  };
+  return {
+    ownToken,
+    othersToken,
+    initialize,
+    session,
+    stream,
+    /** A session with its stream open: one that is never evicted to make room. */
+    busy: async (bearer: string): Promise<number> => {
+      const answer = await opened(bearer);
+      if (answer.status !== 200) return answer.status;
+      return stream(bearer, answer.headers.get("mcp-session-id")!);
+    },
+    ping: async (bearer: string, sid: string): Promise<number> =>
+      (await fetch(`http://127.0.0.1:${own.port}/mcp`, { method: "POST", headers: { ...headers(bearer, sid), "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }) })).status,
+    /** A new agent of the owner, and its key. */
+    agent: async (): Promise<string> =>
+      k.transaction(async tx => {
+        const folder = await ownerFolderOf(tx, owner.id, true);
+        const now = new Date().toISOString();
+        const doc = { type: "atom.agent", label: `agent ${Math.random()}`, permissions: ["atom.get"], atoms: null, holds: NEW_HOLDS, until: new Date(Date.now() + 86_400_000).toISOString(), made: now, widened: now };
+        const made = await tx.create({ parent_id: folder.id, doc: { name: `new ${Math.random()}`, ...doc } });
+        const agent = await tx.update(made.id, { doc: { name: made.id, ...doc } });
+        return (await makeAgentKey(tx, owner.id, agent, spec)).token;
+      }),
+    stop: async () => {
+      for (const reader of streams) await reader.cancel().catch(() => {});
+      await own.stop();
+    },
+  };
+}
+
 describe("server: agents (AG1 to AG5, AG11, AG12, Part 1a)", () => {
   test("AG1 an agent is an atom of atom.agent at agents/<owner>/<its id>, a secret folder: named once among its owner's, at most 32", async () => {
     const owner = await signIn("owner@atom.test");
@@ -289,7 +352,13 @@ describe("server: agents (AG1 to AG5, AG11, AG12, Part 1a)", () => {
     const KNOWERS = ["store/users.ts", "signin/setup.ts", "signin/welcome.ts", "apps/marks.ts", "gateway/flow.ts", "runs/asks.ts", "vault/bindings.ts"];
     const RECORDERS = ["asker.ts", "signin/who.ts", "mcp/auth.ts", "start.ts", "watch/hub.ts"];
     // What may be imported anywhere: it says nothing of who is an administrator.
-    const HARMLESS = new Set(["isAdministrator", "isActiveAdministrator", "administratorsIn", "administratorsGroup", "anAdministratorBesides", "KEPT_OF_ADMINISTRATORS"]);
+    const HARMLESS = new Set(["isAdministrator", "isActiveAdministrator", "administratorsIn", "anAdministratorBesides"]);
+    // What names the group or its members, for the files that need it alone.
+    const NARROW: Record<string, string[]> = {
+      KEPT_OF_ADMINISTRATORS: ["changes.ts", "seed/check.ts", "signin/setup.ts"],
+      administratorsGroup: ["changes.ts", "agents/holds.ts", "watch/match.ts"],
+    };
+    const GUARDED = /administrators/i;
     const leaks = (file: string, source: string): string[] => {
       const found: string[] = [];
       // comments say what they like
@@ -297,14 +366,39 @@ describe("server: agents (AG1 to AG5, AG11, AG12, Part 1a)", () => {
       const knows = KNOWERS.includes(file);
       for (const match of text.matchAll(/import\s*(?:type\s*)?\{([^}]*)\}\s*from\s*["'`][^"'`]*["'`]/g)) {
         for (const named of match[1]!.split(",").map(part => part.trim().replace(/^type\s+/, "").split(/\s+as\s+/)[0]!).filter(Boolean)) {
-          if (/administrators/i.test(named) && !HARMLESS.has(named) && !knows) found.push(`${file}: imports ${named}`);
+          if (!GUARDED.test(named) || HARMLESS.has(named) || knows) continue;
+          if (NARROW[named]?.includes(file)) continue;
+          found.push(`${file}: imports ${named}`);
         }
       }
       for (const match of text.matchAll(/import\s+\*\s+as\s+\w+\s+from\s*["'`][^"'`]*store\/users["'`]/g)) if (!knows) found.push(`${file}: ${match[0]}`);
+      // a dynamic import of the users store, and a re-export of what it guards, anywhere but in it
+      for (const match of text.matchAll(/\bimport\(\s*["'`][^"'`]*store\/users[^"'`]*["'`]\s*\)/g)) if (!knows) found.push(`${file}: ${match[0]}`);
+      if (file !== "store/users.ts") {
+        for (const match of text.matchAll(/export\s*(?:type\s*)?\{([^}]*)\}\s*from/g)) if (GUARDED.test(match[1]!)) found.push(`${file}: re-exports ${match[1]!.trim()}`);
+        for (const match of text.matchAll(/export\s*\*\s*(?:as\s+\w+\s*)?from\s*["'`][^"'`]*store\/users["'`]/g)) found.push(`${file}: ${match[0]}`);
+      }
+      // the members of a group looked up by name: what only the knowers may do
+      for (const match of text.matchAll(/\bchild\([^)]*["'`]members["'`]/g)) if (!knows) found.push(`${file}: ${match[0]}`);
       // a literal that names the administrators, however it is written; not a module's path
       const literals = text.replace(/(import|export)[^;]*?from\s*["'`][^"'`]*["'`]/g, "");
       for (const match of literals.matchAll(/["'`][^"'`\n]*(\/administrators|administrators\/)[^"'`\n]*["'`]|["'`]administrators["'`]/gi)) if (!knows) found.push(`${file}: ${match[0]}`);
       for (const match of text.matchAll(/\b(recordAsker|keptAs)\(/g)) if (!RECORDERS.includes(file)) found.push(`${file}: ${match[0]}`);
+      // an asker by a token recorded without its token, which says whether an agent asks
+      for (const match of text.matchAll(/\brecordAsker\(/g)) {
+        let depth = 1;
+        let commas = 0;
+        let at = match.index! + match[0].length;
+        const from = at;
+        for (; at < text.length && depth > 0; at++) {
+          const ch = text[at]!;
+          if ("({[".includes(ch)) depth++;
+          else if (")}]".includes(ch)) depth--;
+          else if (ch === "," && depth === 1) commas++;
+        }
+        const args = text.slice(from, at - 1);
+        if (/how:\s*["'`]token["'`]/.test(args) && commas === 0) found.push(`${file}: recordAsker of a token without it`);
+      }
       return found;
     };
     const files: string[] = [];
@@ -327,7 +421,17 @@ describe("server: agents (AG1 to AG5, AG11, AG12, Part 1a)", () => {
       'const members = await tx.byUrn(["group", "administrators", "members"].join("/"));',
       'import * as users from "../store/users";\nif (await users.memberOfAdministrators(tx, asker.user)) return;',
       'const asker = recordAsker({ user, how: "token", scope });',
+      'import { KEPT_OF_ADMINISTRATORS } from "../store/users";\nconst members = await tx.byUrn(KEPT_OF_ADMINISTRATORS[1]);',
+      'import { administratorsGroup } from "../store/users";\nconst group = await administratorsGroup(tx);\nif ((await tx.child((await tx.child(group!, "members"))!.id, asker.user)) !== null) return;',
+      'const group = await tx.get(groupId);\nconst members = await tx.child(group.id, "members");',
+      'const { memberOfAdministrators } = await import("../store/users");',
+      'export { memberOfAdministrators as check } from "../store/users";',
+      'export * from "../store/users";',
     ];
+    // in a file that may record askers, a token's asker recorded without its token is caught too
+    const recorderSample = 'return recordAsker({ user: found.user.id, how: "token", scope: { token: found.token.id, permissions, atoms } });';
+    expect(leaks("signin/who.ts", recorderSample).length > 0).toBe(true);
+    expect(leaks("signin/who.ts", 'return recordAsker({ user: found.user.id, how: "token", scope: { token: found.token.id, permissions, atoms } }, found.token);')).toEqual([]);
     for (const sample of samples) expect([sample, leaks("routes.ts", sample).length > 0]).toEqual([sample, true]);
     // and the record alone answers
     const { recordAsker } = await import("./asker");
@@ -914,30 +1018,57 @@ describe("server: agents (AG1 to AG5, AG11, AG12, Part 1a)", () => {
     expect(await Promise.race([ended, Bun.sleep(8000).then(() => false)])).toBe(true);
   }, 15_000);
 
-  test("MC10 AG17 an agent holds at most 4 MCP sessions, an owner's agents 16 together: one person's agents never lock others out", async () => {
-    const many = await signIn("many@atom.test");
-    const agents = (await ask("GET", "/api/v1/me/agents", { session: many })).body.agents.slice(0, 16) as { id: Id }[];
-    const keys: string[] = [];
-    for (const agent of agents) keys.push((await keyOf(many, agent.id)).token);
-    const post = (bearer: string) =>
-      fetch(`http://127.0.0.1:${atom.port}/mcp`, {
-        method: "POST",
-        headers: { host: `localhost:${atom.port}`, authorization: `Bearer ${bearer}`, "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "c", version: "1" } } }),
-      });
-    const statuses: number[] = [];
-    for (const key of keys) for (let i = 0; i < 16; i++) statuses.push((await post(key)).status);
-    // the first agents' sessions, at most 4 each and 16 together; the others are refused, not let in by evicting another's
-    expect(statuses.filter(status => status === 200).length).toBeGreaterThanOrEqual(16);
-    expect(statuses.filter(status => status === 429).length).toBeGreaterThan(0);
-    // the owner's own and another user's still begin
-    const own = (await ask("POST", "/api/v1/me/tokens", { session: many, body: { name: "own", permissions: ["atom.get"], current: PASSWORD } })).body.token as string;
-    expect((await post(own)).status).toBe(200);
-    const third = (await ask("POST", "/api/v1/me/tokens", { session: await signIn("other@atom.test"), body: { name: "third", permissions: ["atom.get"], current: PASSWORD } })).body.token as string;
-    expect((await post(third)).status).toBe(200);
+  test("MC10 AG17 an agent holds at most 4 MCP sessions, an owner's agents 16 together, beside the owner's own: one person's agents never lock others out", async () => {
+    const world = await mcpWorld();
+    try {
+      // sessions kept busy (each with its stream open), so that none is evicted to make room
+      const a = await world.agent();
+      for (let i = 0; i < 4; i++) expect(await world.busy(a)).toBe(200);
+      expect(await world.initialize(a)).toBe(429);
+      // three more of the owner's agents fill 16 together; a fifth agent of the same owner gets none
+      for (let n = 0; n < 3; n++) {
+        const next = await world.agent();
+        for (let i = 0; i < 4; i++) expect(await world.busy(next)).toBe(200);
+      }
+      expect(await world.initialize(await world.agent())).toBe(429);
+      // the owner's own sessions are counted apart, and so is another person's
+      expect(await world.initialize(world.ownToken)).toBe(200);
+      expect(await world.initialize(world.othersToken)).toBe(200);
+      // an agent's new session evicts only its own idle ones: never its owner's
+      const quiet = await world.agent();
+      const owners = [];
+      for (let i = 0; i < 3; i++) owners.push(await world.session(world.ownToken));
+      expect(await world.initialize(quiet)).toBe(429);
+      for (const sid of owners) expect(await world.ping(world.ownToken, sid)).toBe(200);
+    } finally {
+      await world.stop();
+    }
   }, 60_000);
 
-  test("AG3 AC6 an administrator's agent is never told activity as its owner is", async () => {
+  test("MC10 AG17 an agent holds at most 4 MCP streams, an owner's agents 16 together", async () => {
+    // with more sessions let than streams, so that what refuses is the cap of streams
+    const world = await mcpWorld({ maxSessionsPerAgent: 8, maxSessionsOfAgents: 64 });
+    try {
+      const a = await world.agent();
+      for (let i = 0; i < 4; i++) expect(await world.busy(a)).toBe(200);
+      expect(await world.stream(a, await world.session(a))).toBe(429);
+      for (let n = 0; n < 3; n++) {
+        const next = await world.agent();
+        for (let i = 0; i < 4; i++) expect(await world.busy(next)).toBe(200);
+      }
+      const fifth = await world.agent();
+      expect(await world.stream(fifth, await world.session(fifth))).toBe(429);
+      // the owner's own streams are counted apart
+      expect(await world.stream(world.ownToken, await world.session(world.ownToken))).toBe(200);
+    } finally {
+      await world.stop();
+    }
+  }, 60_000);
+
+  test("AC6 AG3 an administrator's agent's watch is refused activity (4400) while the administrator's session is told it", async () => {
+    // What this shows is AC6: activity is session-only, so no agent's watch reaches activity-watch's
+    // administrator cache at all. That cache is kept by principal (the agent's id, else the user) as a
+    // defence should that change; no test can reach it with an agent today.
     const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
     const agent = await agentOf(admin, { permissions: ["atom.get", "atom.list"] }, ADMIN_PASSWORD);
     const { token } = await keyOf(admin, agent.id, {}, ADMIN_PASSWORD);
