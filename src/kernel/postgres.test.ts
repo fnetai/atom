@@ -301,11 +301,14 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       await k.create({ parent_id: null, doc: { name: "existing", type: "atom.folder" } });
       await k.close();
 
-      // Simulate an older format store (FORMAT - 1) on a non-empty database.
+      // Simulate an older format store (FORMAT - 1) on a non-empty database: format 9, without the
+      // columns of who an agent wrote for (AG12), which format 10 adds.
       const oldFormat = FORMAT - 1;
       const raw = new SQL(parsePostgresUrl(url));
       try {
         await raw`UPDATE store SET value = ${String(oldFormat)} WHERE name = 'format'`;
+        await raw.unsafe("ALTER TABLE atom DROP COLUMN created_via, DROP COLUMN updated_via");
+        await raw.unsafe("ALTER TABLE change DROP COLUMN for_user, DROP COLUMN allowed_by");
       } finally {
         await raw.close();
       }
@@ -329,6 +332,13 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
         const roots = await upgraded.children(null, { limit: 10 });
         expect(roots.atoms.map(a => a.name)).toEqual(["existing"]);
         expect(await upgraded.ping()).toBe(true);
+        // AG12: what was there says no agent; what an agent writes now keeps the agent and the user it acted for
+        expect("created_via" in roots.atoms[0]!).toBe(false);
+        const before = (await upgraded.changes(Number.MAX_SAFE_INTEGER)).last;
+        const made = await upgraded.create({ parent_id: roots.atoms[0]!.id, doc: { name: "by an agent", type: "atom" } }, { agent: "an-agent-id1", for: "a-user-id12" });
+        expect([made.created_by, made.created_via, (await upgraded.get(made.id))!.updated_via]).toEqual(["a-user-id12", "an-agent-id1", "an-agent-id1"]);
+        const [change] = (await upgraded.changes(before)).changes;
+        expect([change!.by, change!.for]).toEqual(["an-agent-id1", "a-user-id12"]);
       } finally {
         await upgraded.close();
       }
