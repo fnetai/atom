@@ -255,7 +255,7 @@ in the environment and as an array in the file; yes and no as `yes`/`no` (or `tr
 | `AVIOOS_HOSTS` | `hosts` | more names Atom answers in `Host`, as `Host` carries them (`atom.example.org`, `atom.example.org:8443`) | only `localhost`, `127.0.0.1` and `[::1]`, with the port |
 | `AVIOOS_CERT`, `AVIOOS_CERT_KEY` | `cert`, `cert_key` | the certificate and its key, as PEM files: Atom speaks `https` (A40) | plain `http` |
 | `AVIOOS_KEY_FILE` | `key_file` | another file for the key of the installation, or `keychain:<profile>` on macOS (DI3) | below |
-| `AVIOOS_KEY_IN_ENVIRONMENT` | `key_in_environment` | whether inline secret env vars (`AVIOOS_KEY`, credential-bearing `AVIOOS_STORE`, `AVIOOS_S3_SECRET_ACCESS_KEY`) are accepted from the environment (DI12, CL16) | yes |
+| `AVIOOS_KEY_IN_ENVIRONMENT` | `key_in_environment` | whether inline secret env vars (`AVIOOS_KEY`, credential-bearing `AVIOOS_STORE`, `AVIOOS_S3_SECRET_ACCESS_KEY`, `AVIOOS_RUNNER_SECRET`) are accepted from the environment (DI12, CL16) | yes |
 | `AVIOOS_SOCKET` | `socket` | Unix socket path answered as this machine alongside the TCP listener (0600, inside an owner-only folder, DI8) | none |
 | `AVIOOS_PROFILE_NAME` | `profile_name` | the profile's name (`^[a-z][a-z0-9-]{0,31}$`), shown in passkey display names when not `default` (A47, OW12) | none |
 | `AVIOOS_LOGS` | `logs` | folder for daily rotated server logs (`YYYY-MM-DD.log`, 0600, seven kept, DI5) | stderr only |
@@ -279,7 +279,7 @@ in the environment and as an array in the file; yes and no as `yes`/`no` (or `tr
 | `AVIOOS_KEY_REPLACED` | | the key was replaced on purpose, for this one start of this one store: the first 16 hex digits of the store's fingerprint, or `none`, as the refusal shows them (A45) | no |
 | `AVIOOS_SETTINGS` | | the file of settings (owner or UID 0, not group/world writable, A47, CL16) | none |
 
-Additional Cloud settings (`AVIOOS_UPGRADE_COPY`, `AVIOOS_UPGRADE_SECONDS`, `AVIOOS_SHUTDOWN_SECONDS`, `AVIOOS_REPLICA_ID`, `AVIOOS_CACHE`, `AVIOOS_FILES_AUTH`, `AVIOOS_FILES_TOKEN_URL`, `AVIOOS_FILES_TOKEN_HEADER`, `AVIOOS_S3_ENDPOINT`, `AVIOOS_S3_REGION`, `AVIOOS_S3_CREDENTIALS_FILE`, and env fallbacks `AVIOOS_S3_ACCESS_KEY_ID`/`AVIOOS_S3_SECRET_ACCESS_KEY`) are specified in `contract/the-cloud.md` (`CL5`, `CL8`, `CL10`, `CL14`, `CL16`).
+Additional Cloud and runner settings (`AVIOOS_UPGRADE_COPY`, `AVIOOS_UPGRADE_SECONDS`, `AVIOOS_SHUTDOWN_SECONDS`, `AVIOOS_REPLICA_ID`, `AVIOOS_CACHE`, `AVIOOS_FILES_AUTH`, `AVIOOS_FILES_TOKEN_URL`, `AVIOOS_FILES_TOKEN_HEADER`, `AVIOOS_S3_ENDPOINT`, `AVIOOS_S3_REGION`, `AVIOOS_S3_CREDENTIALS_FILE`, env fallbacks `AVIOOS_S3_ACCESS_KEY_ID`/`AVIOOS_S3_SECRET_ACCESS_KEY`, `AVIOOS_FLOW_RUNNER`, `AVIOOS_RUNNER_SECRET_FILE`, `AVIOOS_RUNNER_SECRET`, `AVIOOS_RUNNER_LISTEN`, and `AVIOOS_RUNNER_PORT`) are specified in `contract/the-cloud.md` (`CL5`, `CL8`, `CL10`–`CL12`, `CL14`, `CL16`).
 
 `AVIOOS_KEY` and `AVIOOS_KEY_REPLACED` are never in the file: a key in a file is the key file,
 and a replaced key is said for one start and not kept.

@@ -6,13 +6,14 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpat
 import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { AtomError } from "../../contract/model";
 import { hasPostgresCredentials, isPostgresUrl, parsePostgresUrl } from "../kernel/pg-url";
 import { isValidReplicaId } from "./activity/process-state";
 import { isPattern, withoutPort } from "./gateway/names";
 import { PROFILE_NAME_RE } from "./keychain";
 import { isLoopbackIp, parseFrontCidr } from "./network";
+import { parseFlowRunnerUrl, parseRunnerSecretHex } from "./runner/protocol";
 import {
   isHttpsFilesUrl,
   isObjectFilesUrl,
@@ -110,6 +111,8 @@ export interface StartSettings {
   s3: { endpoint: string; region: string; accessKeyId: string; secretAccessKey: string } | null;
   /** CL8: workload-identity HTTPS object storage configuration when `files` is `https://...`; null otherwise. */
   workloadIdentity: { tokenUrl: string; tokenHeader: ParsedTokenHeader | null } | null;
+  /** CL11, CL16: isolated `avioos runner` endpoint and 32-byte shared secret when `AVIOOS_FLOW_RUNNER` is set; null otherwise. */
+  flowRunner: { url: string; secret: Buffer } | null;
 }
 
 /** G19, G18, G21: what the archives are held to when nothing is said, in mebibytes. */
@@ -176,6 +179,8 @@ const IN_FILE = [
   "s3_endpoint",
   "s3_region",
   "s3_credentials_file",
+  "flow_runner",
+  "runner_secret_file",
 ] as const;
 type InFile = (typeof IN_FILE)[number];
 
@@ -218,6 +223,8 @@ const IN_ENVIRONMENT: Record<InFile, string> = {
   s3_endpoint: "AVIOOS_S3_ENDPOINT",
   s3_region: "AVIOOS_S3_REGION",
   s3_credentials_file: "AVIOOS_S3_CREDENTIALS_FILE",
+  flow_runner: "AVIOOS_FLOW_RUNNER",
+  runner_secret_file: "AVIOOS_RUNNER_SECRET_FILE",
 };
 
 /**
@@ -275,6 +282,8 @@ export function readSettings(env: Environment = process.env, options: { platform
   delete env.AVIOOS_S3_ACCESS_KEY_ID;
   const rawEnvS3SecretAccessKey = env.AVIOOS_S3_SECRET_ACCESS_KEY;
   delete env.AVIOOS_S3_SECRET_ACCESS_KEY;
+  const rawEnvRunnerSecret = env.AVIOOS_RUNNER_SECRET;
+  delete env.AVIOOS_RUNNER_SECRET;
 
   // DI2: refuse any old ATOM_ start setting by name alone, never its value.
   const oldFound: string[] = [];
@@ -298,6 +307,9 @@ export function readSettings(env: Environment = process.env, options: { platform
   }
   if (!keyInEnvironment && rawEnvS3SecretAccessKey !== undefined && rawEnvS3SecretAccessKey !== "") {
     throw invalid("AVIOOS_S3_SECRET_ACCESS_KEY", "is not allowed when key_in_environment (AVIOOS_KEY_IN_ENVIRONMENT) is no; use s3_credentials_file (AVIOOS_S3_CREDENTIALS_FILE)");
+  }
+  if (!keyInEnvironment && rawEnvRunnerSecret !== undefined && rawEnvRunnerSecret !== "") {
+    throw invalid("AVIOOS_RUNNER_SECRET", "is not allowed when key_in_environment (AVIOOS_KEY_IN_ENVIRONMENT) is no; use runner_secret_file (AVIOOS_RUNNER_SECRET_FILE)");
   }
 
   // A47, CL16: raw credentials are never accepted in AVIOOS_SETTINGS JSON (even if overridden by env/store_file).
@@ -464,6 +476,33 @@ export function readSettings(env: Environment = process.env, options: { platform
   const profileNameSaid = said("profile_name");
   const profileName = profileNameSaid === undefined ? null : readProfileName(profileNameSaid);
 
+  // CL11, CL16: optional isolated `avioos runner` endpoint and 32-byte secret (must differ from `AVIOOS_KEY`).
+  const flowRunnerSaid = said("flow_runner");
+  let flowRunner: StartSettings["flowRunner"] = null;
+  if (flowRunnerSaid !== undefined) {
+    if (typeof flowRunnerSaid !== "string" || flowRunnerSaid.trim() === "") {
+      throw invalid("flow_runner", "must be a valid http(s):// or ws(s):// URL");
+    }
+    const runnerUrl = parseFlowRunnerUrl(flowRunnerSaid.trim());
+    const runnerSecretFileSaid = said("runner_secret_file");
+    let runnerSecret: Buffer;
+    if (runnerSecretFileSaid !== undefined) {
+      const secretPath = readPath(runnerSecretFileSaid, "runner_secret_file");
+      runnerSecret = parseRunnerSecretHex(readSecretFile(secretPath, "runner_secret_file"), "runner_secret_file");
+    } else if (rawEnvRunnerSecret !== undefined && rawEnvRunnerSecret.trim() !== "") {
+      runnerSecret = parseRunnerSecretHex(rawEnvRunnerSecret, "AVIOOS_RUNNER_SECRET");
+    } else {
+      throw invalid("runner_secret_file", "or AVIOOS_RUNNER_SECRET is required when flow_runner (AVIOOS_FLOW_RUNNER) is set");
+    }
+    if (hasInlineKey && key !== undefined && /^[0-9a-f]{64}$/i.test(key.trim())) {
+      const keyBuf = Buffer.from(key.trim(), "hex");
+      if (keyBuf.length === runnerSecret.length && timingSafeEqual(keyBuf, runnerSecret)) {
+        throw invalid("runner_secret_file", "runner secret must differ from AVIOOS_KEY");
+      }
+    }
+    flowRunner = { url: runnerUrl, secret: runnerSecret };
+  }
+
   return {
     store,
     port,
@@ -502,6 +541,7 @@ export function readSettings(env: Environment = process.env, options: { platform
     cache,
     s3,
     workloadIdentity,
+    flowRunner,
   };
 }
 

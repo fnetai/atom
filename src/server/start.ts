@@ -2,6 +2,7 @@
 // when it has never been started as a server (A52), its key is found (A45), and then it
 // answers (A40, A41). Nothing is answered before the store and its key are known.
 
+import { timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
 import { AtomError } from "../../contract/model";
 import { snapshotOf, type Snapshot } from "../../contract/snapshot";
@@ -41,6 +42,7 @@ import type { Gateway } from "./gateway/written";
 import { hostingOf } from "./gateway/answers";
 import { gatewayRoutes } from "./gateway/routes";
 import { LOOK_MS, openFlows, READY_MS, type Flows } from "./flows/pool";
+import { openRemoteFlows } from "./runner/client";
 import { FLOW_SECONDS_AT_MOST } from "./settings";
 import { flowRoutes } from "./flows/routes";
 import { appRoutes } from "./apps/routes";
@@ -198,6 +200,14 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       await loadSeedFresh(kernel, seed, log);
 
       const key = await keyOfStore(kernel, settings, options.keychain);
+      // CL12: `AVIOOS_RUNNER_SECRET` must NEVER equal `AVIOOS_KEY` (covers file/keychain-loaded keys too).
+      if (
+        settings.flowRunner !== null &&
+        settings.flowRunner.secret.length === key.key.length &&
+        timingSafeEqual(settings.flowRunner.secret, key.key)
+      ) {
+        throw new AtomError("settings.invalid", "runner secret (AVIOOS_RUNNER_SECRET) must be distinct from AVIOOS_KEY");
+      }
       if (key.from === "made") log.info(`a key was made for this store: ${settings.keychain !== null ? `keychain:${settings.keychain}` : settings.keyFile}`);
       if (key.from === "memory") log.info("the store is in memory, and so is its key");
       if (key.forgotten > 0) log.info(`the key was replaced: ${key.forgotten} passwords, second steps, provider secrets and vault versions are gone`);
@@ -271,21 +281,39 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       now: () => Date.now(),
     };
     await tidy(kernel, archives.files, archives.now(), archives.uploadMs);
-    // F5, F6, VT6 to VT8, CL8: local flow processes run under pod-local `AVIOOS_CACHE/running` (or beside local archives).
+    // F5, F6, VT6 to VT8, CL8, CL11, CL12: run flows via remote `avioos runner` when `AVIOOS_FLOW_RUNNER` is set;
+    // otherwise run local flow processes under pod-local `AVIOOS_CACHE/running` (or beside local archives).
     const clock = options.flows?.now ?? (() => Date.now());
-    const flows = openFlows({
-      most: settings.flows,
-      seconds: settings.flowSeconds,
-      folder: localCacheRoot,
-      unpacked,
-      still: (entry, version, digest, file) => kernel.reading(tx => stillRuns(tx, entry, version, digest, file)),
-      readyMs: options.flows?.readyMs ?? READY_MS,
-      now: clock,
-      log,
-      hasSecrets: (entry, version) => kernel.reading(tx => hasVersionSecrets(tx, entry, version)),
-      secret: (entry, version, name, runId, leg) => readSecretForLeg(kernel, key.key, entry, version, name, runId, leg, clock()),
-      recordRead: task => recordSecretRead(kernel, task),
-    });
+    const flows: Flows =
+      settings.flowRunner !== null
+        ? openRemoteFlows({
+            url: settings.flowRunner.url,
+            secret: settings.flowRunner.secret,
+            atomKey: key.key,
+            most: settings.flows,
+            seconds: settings.flowSeconds,
+            unpacked,
+            still: (entry, version, digest, file) => kernel.reading(tx => stillRuns(tx, entry, version, digest, file)),
+            now: clock,
+            log,
+            hasSecrets: (entry, version) => kernel.reading(tx => hasVersionSecrets(tx, entry, version)),
+            secretRead: (entry, version, name, runId, leg) =>
+              readSecretForLeg(kernel, key.key, entry, version, name, runId, leg, clock()),
+            recordRead: task => recordSecretRead(kernel, task),
+          })
+        : openFlows({
+            most: settings.flows,
+            seconds: settings.flowSeconds,
+            folder: localCacheRoot,
+            unpacked,
+            still: (entry, version, digest, file) => kernel.reading(tx => stillRuns(tx, entry, version, digest, file)),
+            readyMs: options.flows?.readyMs ?? READY_MS,
+            now: clock,
+            log,
+            hasSecrets: (entry, version) => kernel.reading(tx => hasVersionSecrets(tx, entry, version)),
+            secret: (entry, version, name, runId, leg) => readSecretForLeg(kernel, key.key, entry, version, name, runId, leg, clock()),
+            recordRead: task => recordSecretRead(kernel, task),
+          });
     // F6, DI14: hold the flow-pool look timer ONLY while at least one flow process or cooldown is active.
     const flowLookMs = options.flows?.lookMs ?? LOOK_MS;
     let flowTimer: ReturnType<typeof setInterval> | null = null;
