@@ -3,7 +3,7 @@
 // found out before anything is sealed or read with it. The kernel opened alone never reads
 // the key.
 
-import { closeSync, fstatSync, fsyncSync, mkdirSync, openSync, readSync, writeSync } from "node:fs";
+import { closeSync, constants, fstatSync, fsyncSync, mkdirSync, openSync, readSync, writeSync } from "node:fs";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { dirname } from "node:path";
 import { AtomError, type Id } from "../../contract/model";
@@ -112,7 +112,7 @@ export function findKey(settings: StartSettings, keychain?: KeychainStore): { ke
 
   let handle: number;
   try {
-    handle = openSync(settings.keyFile, "r");
+    handle = openSync(settings.keyFile, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
   } catch (error) {
     if ((error as { code?: unknown }).code === "ENOENT") return null;
     throw new AtomError("store.key", `${settings.keyFile} cannot be read`, error);

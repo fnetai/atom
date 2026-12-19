@@ -2,7 +2,7 @@
 // from its environment or from a file of its owner; never from the store, and no request
 // changes them. See .justai/expert/how-do-i-start-atom.md for each of them.
 
-import { closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -418,6 +418,9 @@ export function readSettings(env: Environment = process.env, options: { platform
           if (accessKeyId === "" || secretAccessKey === "") {
             throw invalid("s3_credentials_file", "or AVIOOS_S3_ACCESS_KEY_ID/AVIOOS_S3_SECRET_ACCESS_KEY is required when files (AVIOOS_FILES) is s3://");
           }
+          if (/[\r\n\u0000]/.test(accessKeyId) || /[\r\n\u0000]/.test(secretAccessKey)) {
+            throw invalid("s3_credentials_file", "S3 credentials contain invalid control characters");
+          }
         }
         files = trimmedFiles;
         s3 = { endpoint, region, accessKeyId, secretAccessKey };
@@ -538,6 +541,9 @@ export function readObjectFilesConfig(
       if (accessKeyId === "" || secretAccessKey === "") {
         throw invalid("s3_credentials_file", "or AVIOOS_S3_ACCESS_KEY_ID/AVIOOS_S3_SECRET_ACCESS_KEY is required when files (AVIOOS_FILES) is s3://");
       }
+      if (/[\r\n\u0000]/.test(accessKeyId) || /[\r\n\u0000]/.test(secretAccessKey)) {
+        throw invalid("s3_credentials_file", "S3 credentials contain invalid control characters");
+      }
     }
     return { kind: "s3", bucket: loc.bucket, prefix: loc.prefix, endpoint, region: regionRaw, accessKeyId, secretAccessKey };
   }
@@ -552,9 +558,6 @@ export function readObjectFilesConfig(
     const tokenUrl = parseTokenUrl(tokenUrlRaw);
     const headerRaw = env.AVIOOS_FILES_TOKEN_HEADER;
     const tokenHeader = headerRaw !== undefined && headerRaw.trim() !== "" ? parseTokenHeader(headerRaw) : null;
-    if (headerRaw !== undefined && headerRaw.trim() === "") {
-      throw invalid("files_token_header", "must be a non-empty `<name>: <value>` header");
-    }
     return { kind: "https", baseUrl: loc.baseUrl, prefix: loc.prefix, tokenUrl, tokenHeader };
   }
   throw invalid("files", "is not a supported archive storage URL");
@@ -602,7 +605,7 @@ function readFile(path: string): Partial<Record<InFile, unknown>> {
   let text: string;
   let handle: number | null = null;
   try {
-    handle = openSync(path, "r");
+    handle = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
     const stat = fstatSync(handle);
     if (!stat.isFile()) throw invalid("AVIOOS_SETTINGS", `${path} is not a file`);
     if (stat.size > SECRET_FILE_MAX_BYTES) throw invalid("AVIOOS_SETTINGS", `${path} exceeds ${SECRET_FILE_MAX_BYTES} bytes`);
@@ -670,7 +673,7 @@ function readStore(value: unknown, sourceName: "store" | "store_file" = "store")
 export function readSecretFile(path: string, name: string): string {
   let fd: number | null = null;
   try {
-    fd = openSync(path, "r");
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
     const st = fstatSync(fd);
     if (!st.isFile()) throw invalid(name, `${path} is not a file`);
     if (st.size > SECRET_FILE_MAX_BYTES) throw invalid(name, `${path} exceeds ${SECRET_FILE_MAX_BYTES} bytes`);

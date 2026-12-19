@@ -248,22 +248,23 @@ in the environment and as an array in the file; yes and no as `yes`/`no` (or `tr
 
 | Environment | File | Says | Without it |
 | --- | --- | --- | --- |
-| `AVIOOS_STORE` | `store` | the store file, or `:memory:` | Atom does not start |
+| `AVIOOS_STORE` | `store` | the store file, a `postgres://`/`postgresql://` URL (`CL1`), or `:memory:` | Atom does not start |
+| `AVIOOS_STORE_FILE` | `store_file` | read the store URL from a mounted secret file (`CL1`, `CL16`) | none |
 | `AVIOOS_PORT` | `port` | the port; `0` lets the system choose | `4280` |
 | `AVIOOS_LISTEN` | `listen` | the addresses Atom listens on, as IP addresses, never names | `127.0.0.1`, `::1` |
 | `AVIOOS_HOSTS` | `hosts` | more names Atom answers in `Host`, as `Host` carries them (`atom.example.org`, `atom.example.org:8443`) | only `localhost`, `127.0.0.1` and `[::1]`, with the port |
 | `AVIOOS_CERT`, `AVIOOS_CERT_KEY` | `cert`, `cert_key` | the certificate and its key, as PEM files: Atom speaks `https` (A40) | plain `http` |
 | `AVIOOS_KEY_FILE` | `key_file` | another file for the key of the installation, or `keychain:<profile>` on macOS (DI3) | below |
-| `AVIOOS_KEY_IN_ENVIRONMENT` | `key_in_environment` | whether `AVIOOS_KEY` is accepted from the environment (DI12) | yes |
+| `AVIOOS_KEY_IN_ENVIRONMENT` | `key_in_environment` | whether inline secret env vars (`AVIOOS_KEY`, credential-bearing `AVIOOS_STORE`, `AVIOOS_S3_SECRET_ACCESS_KEY`) are accepted from the environment (DI12, CL16) | yes |
 | `AVIOOS_SOCKET` | `socket` | Unix socket path answered as this machine alongside the TCP listener (0600, inside an owner-only folder, DI8) | none |
 | `AVIOOS_PROFILE_NAME` | `profile_name` | the profile's name (`^[a-z][a-z0-9-]{0,31}$`), shown in passkey display names when not `default` (A47, OW12) | none |
 | `AVIOOS_LOGS` | `logs` | folder for daily rotated server logs (`YYYY-MM-DD.log`, 0600, seven kept, DI5) | stderr only |
 | `AVIOOS_UPDATES` | `updates` | whether this Atom runs the daily update check (DI9, DI12; parsed now, check wired in Part 3) | yes |
 | `AVIOOS_PLAIN_HTTP` | `plain_http` | plain `http` is answered from other machines (A43) | no |
-| `AVIOOS_FRONT` | `front` | the addresses of the front server whose forwarded headers count (A43) | none |
+| `AVIOOS_FRONT` | `front` | IP addresses and IPv4/IPv6 CIDRs of the front server whose forwarded headers count (A17, A43, CL16) | none |
 | `AVIOOS_ORIGIN` | `origin` | Atom's own origin (A42) | `http://localhost:<port>`, `https` with a certificate; needed when Atom listens elsewhere |
 | `AVIOOS_ORIGINS` | `origins` | the other origins that may read answers (W13); never `*` or `null` | none |
-| `AVIOOS_FILES` | `files` | the folder of the registry's archives (G21); one that is there has to be its owner's alone (0700) | the store file's name with `.files`; in memory for a store in memory |
+| `AVIOOS_FILES` | `files` | local or shared POSIX folder (0700, G21), `s3://<bucket>[/<prefix>]`, or `https://<host>/<bucket>[/<prefix>]` (`CL8`) | the store file's name with `.files`; in memory for `:memory:` |
 | `AVIOOS_FILES_LIMIT` | `files_limit` | the longest archive, in whole mebibytes, 1 to 1024 (G19) | `10` |
 | `AVIOOS_FILES_UNPACKED_LIMIT` | `files_unpacked_limit` | the most an archive unpacks to, in whole mebibytes, 1 to 65536 (G18) | `128` |
 | `AVIOOS_FILES_FREE` | `files_free` | the room the disk of the archives has to have left for an upload to be taken, in whole mebibytes, 0 to 1048576 (G21) | `1024` |
@@ -276,7 +277,9 @@ in the environment and as an array in the file; yes and no as `yes`/`no` (or `tr
 | `AVIOOS_KEY` | | the key of the installation, as 64 hex digits; Atom takes it out of its environment once read | the key file |
 | `AVIOOS_RECOVER` | | for a store started outside a profile, lets an administrator who lost its way in back in for this one start: its name, and the stamp Atom says when the name is given alone (`root:<16 hex digits>`); for a profile with a socket, use `avioos recover` instead (A55, OW9) | no |
 | `AVIOOS_KEY_REPLACED` | | the key was replaced on purpose, for this one start of this one store: the first 16 hex digits of the store's fingerprint, or `none`, as the refusal shows them (A45) | no |
-| `AVIOOS_SETTINGS` | | the file of settings | none |
+| `AVIOOS_SETTINGS` | | the file of settings (owner or UID 0, not group/world writable, A47, CL16) | none |
+
+Additional Cloud settings (`AVIOOS_UPGRADE_COPY`, `AVIOOS_UPGRADE_SECONDS`, `AVIOOS_SHUTDOWN_SECONDS`, `AVIOOS_REPLICA_ID`, `AVIOOS_CACHE`, `AVIOOS_FILES_AUTH`, `AVIOOS_FILES_TOKEN_URL`, `AVIOOS_FILES_TOKEN_HEADER`, `AVIOOS_S3_ENDPOINT`, `AVIOOS_S3_REGION`, `AVIOOS_S3_CREDENTIALS_FILE`, and env fallbacks `AVIOOS_S3_ACCESS_KEY_ID`/`AVIOOS_S3_SECRET_ACCESS_KEY`) are specified in `contract/the-cloud.md` (`CL5`, `CL8`, `CL10`, `CL14`, `CL16`).
 
 `AVIOOS_KEY` and `AVIOOS_KEY_REPLACED` are never in the file: a key in a file is the key file,
 and a replaced key is said for one start and not kept.
@@ -314,8 +317,9 @@ $XDG_CONFIG_HOME/atom/<store file name>-<16 hex digits>.key     (~/.config/atom/
 
 The 16 hex digits are the beginning of the SHA-256 of the folder the store is in, with its
 links followed: two stores of the same name in two folders have two keys. The file holds the
-key as 64 hex digits; Atom makes it readable by its owner only, and refuses one that others
-can read. The folder `atom` that Atom makes for it only its owner can open; a folder that was
+key as 64 hex digits; Atom makes it readable by its owner only, and refuses files that others
+can read (in containers running non-root, UID 0 `0440` secret mounts matching the service GID
+or supplementary groups are also accepted; world-readable mounts remain refused, `CL16`). The folder `atom` that Atom makes for it only its owner can open; a folder that was
 there already keeps what it allows.
 
 The store keeps the key's fingerprint, an HMAC of a fixed text (A45). So:
@@ -346,7 +350,8 @@ the gateway answer (`AVIOOS_GATEWAY_HOSTS`: on this machine, unless said, every 
 one label under `localhost`, as `hello.localhost`) is the gateway's, on any port it says: it
 is answered by what an atom says is served under that name, a file of a published version
 or a redirect, and by `404` `{"error":"address.unknown"}` where nothing is (see "Trying the gateway" below, and
-`contract/the-gateway.md`). Anything else, also a request without `Host`, gets `421`
+`contract/the-gateway.md`). Exact `GET`/`HEAD` `/health/live` and `/health/ready` probes outside
+gateway hosts are exempt from `Host` matching (`CL14`). Anything else, also a request without `Host`, gets `421`
 `{"error":"request.misdirected"}`: a page elsewhere that points its own name at this machine
 gets nothing.
 
@@ -363,7 +368,8 @@ A path Atom has nothing at is `404 path.unknown`; a method the path does not tak
 ## The first administrator
 
 A store whose administrators cannot sign in has a setup code (A38): a new store, one loaded
-from a snapshot, one whose key was replaced. Atom writes it to `<store>.setup`, readable by
+from a snapshot, one whose key was replaced. On SQLite Atom writes it to `<store>.setup`
+(on PostgreSQL to `AVIOOS_CACHE/setup.code` when `AVIOOS_CACHE` is set, `CL9`), readable by
 its owner alone, and says where; it says the code itself only when its output is a terminal,
 and for a store in memory. It is good for an hour, once, and only from this machine (A39):
 

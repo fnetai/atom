@@ -1105,6 +1105,7 @@ export function openWatch(options: WatchOptions): WatchHub {
 
   /** LV1, LV2, LV10: validates and upgrades `GET /api/v1/watch` in the exact LV1 check order. */
   async function upgrade(req: Request, server: Server<unknown> | undefined): Promise<Response | undefined> {
+    if (stopped) throw new AtomError("store.closed");
     // Step 4: Origin: null is refused before authentication even for an app's token (SH14, LV1).
     const reqOrigin = req.headers.get("origin");
     if (reqOrigin === "null") throw new AtomError("request.forged");
@@ -1168,7 +1169,8 @@ export function openWatch(options: WatchOptions): WatchHub {
             return id === null ? new Set<Id>() : new Set<Id>([id]);
           });
 
-    // Re-check caps after any await so concurrent upgrades cannot race past caps.
+    // Re-check stopped and caps after any await so concurrent upgrades cannot race past drain or caps.
+    if (stopped) throw new AtomError("store.closed");
     uUpgrades = pruneWindow(upgradeTimesByUser.get(asker.user) ?? [], now());
     userConns = countByUser.get(asker.user) ?? 0;
     if (totalCount >= maxTotal || userConns >= maxPerUser || uUpgrades.length >= MAX_UPGRADES_PER_USER) {

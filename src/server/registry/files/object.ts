@@ -84,7 +84,8 @@ export function isHttpsFilesUrl(raw: string): boolean {
 function validatePrefix(rawPath: string, label: string): string {
   const trimmed = rawPath.replace(/^\/+|\/+$/g, "");
   if (trimmed === "") return "";
-  if (/[?#\\]/.test(trimmed) || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+  // CL8: reject `%` (percent-encoded dot-segments/delimiters like `%2e%2e`, `%2f`, `%00`), `\`, `?`, `#`, whitespace, and controls.
+  if (/[?#\\%\s]/.test(trimmed) || /[\u0000-\u001f\u007f]/.test(trimmed)) {
     throw new AtomError("settings.invalid", `${label} prefix contains invalid characters`);
   }
   const parts = trimmed.split("/");
@@ -94,6 +95,17 @@ function validatePrefix(rawPath: string, label: string): string {
     }
   }
   return parts.join("/");
+}
+
+/** Rejects raw `\` (WHATWG URL path separator quirk) and `@` in the authority portion (including empty `https://@host`). */
+function hasAuthorityAtOrBackslash(raw: string): boolean {
+  if (raw.includes("\\")) return true;
+  const schemeEnd = raw.indexOf("://");
+  if (schemeEnd === -1) return false;
+  const afterScheme = raw.slice(schemeEnd + 3);
+  const authorityEnd = afterScheme.search(/[/?#]/);
+  const authority = authorityEnd === -1 ? afterScheme : afterScheme.slice(0, authorityEnd);
+  return authority.includes("@");
 }
 
 /** CL8: validates `AVIOOS_FILES=s3://<bucket>[/<prefix>]`, refusing credentials, query, fragment, or unsafe prefixes. */
@@ -136,8 +148,8 @@ function isMetadataOrLoopbackHost(hostname: string): boolean {
 
 /** CL8: validates `AVIOOS_S3_ENDPOINT` (`https://`, or `http://` loopback for tests only; no credentials/query/fragment). */
 export function parseS3Endpoint(raw: string): string {
-  if (typeof raw !== "string" || !HTTP_OR_HTTPS_RE.test(raw) || /[\r\n\u0000]/.test(raw)) {
-    throw new AtomError("settings.invalid", "s3_endpoint (AVIOOS_S3_ENDPOINT) must be an https:// URL");
+  if (typeof raw !== "string" || !HTTP_OR_HTTPS_RE.test(raw) || /[\r\n\u0000]/.test(raw) || hasAuthorityAtOrBackslash(raw) || raw.includes("?") || raw.includes("#")) {
+    throw new AtomError("settings.invalid", "s3_endpoint (AVIOOS_S3_ENDPOINT) must be a clean https:// URL without credentials, query, or fragment");
   }
   let url: URL;
   try {
@@ -166,8 +178,8 @@ export function parseS3Endpoint(raw: string): string {
  * Rejects embedded credentials, query, fragment, and unsafe path segments.
  */
 export function parseHttpsFilesUrl(raw: string, opts: { allowLoopbackHttp?: boolean } = {}): ParsedHttpsLocation {
-  if (typeof raw !== "string" || /[\r\n\u0000]/.test(raw)) {
-    throw new AtomError("settings.invalid", "files (AVIOOS_FILES) is not a valid https:// URL");
+  if (typeof raw !== "string" || /[\r\n\u0000]/.test(raw) || hasAuthorityAtOrBackslash(raw) || raw.includes("?") || raw.includes("#")) {
+    throw new AtomError("settings.invalid", "files (AVIOOS_FILES) must be a clean https:// URL without credentials, query, or fragment");
   }
   const allowedScheme = opts.allowLoopbackHttp ? HTTP_OR_HTTPS_RE.test(raw) : HTTPS_SCHEME_RE.test(raw);
   if (!allowedScheme) {
@@ -217,8 +229,8 @@ export function parseHttpsFilesUrl(raw: string, opts: { allowLoopbackHttp?: bool
  * metadata addresses (`169.254.169.254`, `127.0.0.1`, `[::1]`). Rejects embedded credentials and fragments.
  */
 export function parseTokenUrl(raw: string): string {
-  if (typeof raw !== "string" || !HTTP_OR_HTTPS_RE.test(raw) || /[\r\n\u0000]/.test(raw)) {
-    throw new AtomError("settings.invalid", "files_token_url (AVIOOS_FILES_TOKEN_URL) is not a valid URL");
+  if (typeof raw !== "string" || !HTTP_OR_HTTPS_RE.test(raw) || /[\r\n\u0000]/.test(raw) || hasAuthorityAtOrBackslash(raw) || raw.includes("#")) {
+    throw new AtomError("settings.invalid", "files_token_url (AVIOOS_FILES_TOKEN_URL) must be a clean URL without credentials or fragment");
   }
   let url: URL;
   try {
@@ -398,11 +410,13 @@ export function openS3Files(config: S3FilesConfig): Files {
   });
   const listPrefix = keyPrefix(config.prefix);
 
+  const MAX_LIST_PAGES = 1_000;
   const keptEntries = async (stale: number): Promise<KeptArchive[]> => {
     sweepScratchDir(incomingDir, stale);
     const out: KeptArchive[] = [];
     let continuationToken: string | undefined;
-    for (;;) {
+    const seenTokens = new Set<string>();
+    for (let pages = 0; pages < MAX_LIST_PAGES; pages++) {
       let page;
       try {
         page = await withTimeout(client.list({ prefix: listPrefix, continuationToken }), OBJECT_TIMEOUT_MS, "archives could not be listed");
@@ -417,6 +431,8 @@ export function openS3Files(config: S3FilesConfig): Files {
         out.push({ digest: name, modifiedAt: Number.isFinite(mod) ? mod : null });
       }
       if (!page.isTruncated || !page.nextContinuationToken) break;
+      if (seenTokens.has(page.nextContinuationToken)) break;
+      seenTokens.add(page.nextContinuationToken);
       continuationToken = page.nextContinuationToken;
     }
     return out;
@@ -490,10 +506,11 @@ export function openS3Files(config: S3FilesConfig): Files {
 }
 
 /** Reads a fetch Response body up to `maxBytes`, failing closed if larger. */
-async function readBoundedText(res: Response, maxBytes: number): Promise<string> {
+async function readBoundedText(res: Response, maxBytes: number, label = "response"): Promise<string> {
   const cl = res.headers.get("content-length");
   if (cl !== null && Number(cl) > maxBytes) {
-    throw new AtomError("store.failed", "token response exceeded size limit");
+    await res.body?.cancel().catch(() => {});
+    throw new AtomError("store.failed", `${label} exceeded size limit`);
   }
   const reader = res.body?.getReader();
   if (!reader) return "";
@@ -506,7 +523,7 @@ async function readBoundedText(res: Response, maxBytes: number): Promise<string>
       total += next.value.byteLength;
       if (total > maxBytes) {
         await reader.cancel().catch(() => {});
-        throw new AtomError("store.failed", "token response exceeded size limit");
+        throw new AtomError("store.failed", `${label} exceeded size limit`);
       }
       chunks.push(next.value);
     }
@@ -516,18 +533,37 @@ async function readBoundedText(res: Response, maxBytes: number): Promise<string>
   return Buffer.concat(chunks, total).toString("utf8");
 }
 
+function unescapeXml(s: string): string {
+  return s
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
 /** Parses S3 XML `<ListBucketResult>` or JSON `{ items / contents }` listing responses. */
 function parseObjectListResponse(body: string, contentType: string, listPrefix: string): { entries: KeptArchive[]; nextToken: string | null } {
   const entries: KeptArchive[] = [];
   let nextToken: string | null = null;
   const trimmed = body.trim();
   if (contentType.includes("json") || trimmed.startsWith("{")) {
-    const parsed = JSON.parse(trimmed) as {
+    let parsed: {
       items?: Array<{ name?: string; updated?: string; key?: string; lastModified?: string }>;
       contents?: Array<{ name?: string; updated?: string; key?: string; lastModified?: string }>;
       nextPageToken?: string;
       nextContinuationToken?: string;
     };
+    try {
+      const raw = JSON.parse(trimmed);
+      if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+        throw new AtomError("store.failed", "archives could not be listed");
+      }
+      parsed = raw as typeof parsed;
+    } catch (error) {
+      if (error instanceof AtomError) throw error;
+      throw new AtomError("store.failed", "archives could not be listed");
+    }
     const list = parsed.items ?? parsed.contents ?? [];
     for (const item of list) {
       const key = item.name ?? item.key;
@@ -549,7 +585,7 @@ function parseObjectListResponse(body: string, contentType: string, listPrefix: 
     const keyMatch = /<Key>([^<]+)<\/Key>/.exec(block);
     const modMatch = /<LastModified>([^<]+)<\/LastModified>/.exec(block);
     if (!keyMatch) continue;
-    const key = keyMatch[1]!;
+    const key = unescapeXml(keyMatch[1]!);
     if (!key.startsWith(listPrefix)) continue;
     const name = key.slice(listPrefix.length);
     if (!DIGEST_RE.test(name)) continue;
@@ -559,7 +595,7 @@ function parseObjectListResponse(body: string, contentType: string, listPrefix: 
   const truncated = /<IsTruncated>\s*true\s*<\/IsTruncated>/i.test(body);
   if (truncated) {
     const tokMatch = /<NextContinuationToken>([^<]+)<\/NextContinuationToken>/.exec(body);
-    nextToken = tokMatch ? tokMatch[1]! : null;
+    nextToken = tokMatch ? unescapeXml(tokMatch[1]!) : null;
   }
   return { entries, nextToken };
 }
@@ -606,9 +642,10 @@ export function openWorkloadIdentityFiles(config: WorkloadIdentityFilesConfig): 
         throw new AtomError("store.failed", "workload identity token request failed");
       }
       if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
         throw new AtomError("store.failed", "workload identity token request refused");
       }
-      const text = await readBoundedText(res, MAX_TOKEN_RESPONSE_BYTES);
+      const text = await readBoundedText(res, MAX_TOKEN_RESPONSE_BYTES, "token response");
       let parsed: unknown;
       try {
         parsed = JSON.parse(text);
@@ -621,8 +658,7 @@ export function openWorkloadIdentityFiles(config: WorkloadIdentityFilesConfig): 
       const rec = parsed as { access_token?: unknown; expires_in?: unknown };
       if (
         typeof rec.access_token !== "string" ||
-        rec.access_token.trim() === "" ||
-        /[\r\n\u0000]/.test(rec.access_token) ||
+        !/^[\x21-\x7E]+$/.test(rec.access_token) ||
         typeof rec.expires_in !== "number" ||
         !Number.isFinite(rec.expires_in) ||
         rec.expires_in <= 0
@@ -666,11 +702,13 @@ export function openWorkloadIdentityFiles(config: WorkloadIdentityFilesConfig): 
 
   const objectUrl = (digest: string): string => `${loc.baseUrl}/${objectKey(loc.prefix, digest)}`;
 
+  const MAX_LIST_PAGES = 1_000;
   const keptEntries = async (stale: number): Promise<KeptArchive[]> => {
     sweepScratchDir(incomingDir, stale);
     const out: KeptArchive[] = [];
     let nextToken: string | null = null;
-    for (;;) {
+    const seenTokens = new Set<string>();
+    for (let pages = 0; pages < MAX_LIST_PAGES; pages++) {
       const params = new URLSearchParams({ "list-type": "2", prefix: listPrefix });
       if (nextToken !== null) params.set("continuation-token", nextToken);
       const res = await authedFetch(`${loc.baseUrl}?${params.toString()}`, { method: "GET" });
@@ -678,10 +716,12 @@ export function openWorkloadIdentityFiles(config: WorkloadIdentityFilesConfig): 
         await res.body?.cancel().catch(() => {});
         throw new AtomError("store.failed", "archives could not be listed");
       }
-      const text = await readBoundedText(res, 4 * 1024 * 1024);
+      const text = await readBoundedText(res, 4 * 1024 * 1024, "archive list response");
       const parsed = parseObjectListResponse(text, res.headers.get("content-type") ?? "", listPrefix);
       out.push(...parsed.entries);
       if (parsed.nextToken === null) break;
+      if (seenTokens.has(parsed.nextToken)) break;
+      seenTokens.add(parsed.nextToken);
       nextToken = parsed.nextToken;
     }
     return out;
@@ -755,7 +795,7 @@ export function openWorkloadIdentityFiles(config: WorkloadIdentityFilesConfig): 
         headers.Range = `bytes=${range.start}-${range.end}`;
       }
       const res = await authedFetch(url, { method: "GET", headers });
-      if (range !== undefined ? res.status !== 206 && res.status !== 200 : !res.ok) {
+      if (range !== undefined ? res.status !== 206 : !res.ok) {
         await res.body?.cancel().catch(() => {});
         throw new Error(`archive ${digest} could not be read from object storage`);
       }

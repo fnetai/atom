@@ -137,7 +137,7 @@ function onDisk(folder: string, opts: DiskFilesOptions = {}): Files {
         const stage = join(folder, `${BEGUN}${crypto.randomUUID()}`);
         try {
           copyFileSync(src, stage);
-          const fd = openSync(stage, "r");
+          const fd = openSync(stage, "r+");
           try {
             fsyncSync(fd);
           } finally {

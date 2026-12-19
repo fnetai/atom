@@ -87,6 +87,7 @@ describe("CL8: object storage validation, S3, workload-identity HTTPS, and 20-mi
     expect(parseS3FilesUrl("s3://atom-archives/team-a/prod")).toEqual({ kind: "s3", bucket: "atom-archives", prefix: "team-a/prod" });
     expect(refused(() => parseS3FilesUrl("s3://user:secret@bucket/p")).code).toBe("settings.invalid");
     expect(refused(() => parseS3FilesUrl("s3://bucket/a/../b")).code).toBe("settings.invalid");
+    expect(refused(() => parseS3FilesUrl("s3://bucket/%2e%2e/other")).code).toBe("settings.invalid");
     expect(refused(() => parseS3FilesUrl("s3://bucket/p?foo=bar")).code).toBe("settings.invalid");
     expect(refused(() => parseS3FilesUrl("s3://bucket/p#frag")).code).toBe("settings.invalid");
 
@@ -96,6 +97,8 @@ describe("CL8: object storage validation, S3, workload-identity HTTPS, and 20-mi
     expect(parseS3Endpoint("http://[::1]:9000")).toBe("http://[::1]:9000");
     expect(refused(() => parseS3Endpoint("http://10.0.0.5:9000")).code).toBe("settings.invalid");
     expect(refused(() => parseS3Endpoint("https://user:pw@s3.storage.example")).code).toBe("settings.invalid");
+    expect(refused(() => parseS3Endpoint("https://@s3.storage.example")).code).toBe("settings.invalid");
+    expect(refused(() => parseS3Endpoint("https://s3.storage.example\\foo")).code).toBe("settings.invalid");
     expect(refused(() => parseS3Endpoint("https://s3.storage.example?x=1")).code).toBe("settings.invalid");
     expect(refused(() => parseS3Endpoint("https://s3.storage.example#frag")).code).toBe("settings.invalid");
 
@@ -107,6 +110,9 @@ describe("CL8: object storage validation, S3, workload-identity HTTPS, and 20-mi
     });
     expect(refused(() => parseHttpsFilesUrl("http://objects.example/atom-bucket")).code).toBe("settings.invalid");
     expect(refused(() => parseHttpsFilesUrl("https://u:p@objects.example/atom-bucket")).code).toBe("settings.invalid");
+    expect(refused(() => parseHttpsFilesUrl("https://@objects.example/atom-bucket")).code).toBe("settings.invalid");
+    expect(refused(() => parseHttpsFilesUrl("https://objects.example\\bucket/prefix")).code).toBe("settings.invalid");
+    expect(refused(() => parseHttpsFilesUrl("https://objects.example/atom-bucket/%2e%2e/other")).code).toBe("settings.invalid");
     expect(refused(() => parseHttpsFilesUrl("https://objects.example/atom-bucket?x=1")).code).toBe("settings.invalid");
     expect(refused(() => parseHttpsFilesUrl("https://objects.example/atom-bucket/a/../b")).code).toBe("settings.invalid");
 
@@ -119,6 +125,8 @@ describe("CL8: object storage validation, S3, workload-identity HTTPS, and 20-mi
     expect(refused(() => parseTokenUrl("http://metadata.internal/token")).code).toBe("settings.invalid");
     expect(refused(() => parseTokenUrl("http://127.0.0.2/token")).code).toBe("settings.invalid");
     expect(refused(() => parseTokenUrl("https://u:p@idp.internal/token")).code).toBe("settings.invalid");
+    expect(refused(() => parseTokenUrl("https://@idp.internal/token")).code).toBe("settings.invalid");
+    expect(refused(() => parseTokenUrl("https://idp.internal/token#")).code).toBe("settings.invalid");
 
     // Token header: strict RFC 7230, forbidding Host/Authorization/Content-Length/Transfer-Encoding and CR/LF/NUL
     expect(parseTokenHeader("X-Metadata-Flavor: Internal")).toEqual({ name: "X-Metadata-Flavor", value: "Internal" });
@@ -350,8 +358,9 @@ describe("CL8: object storage validation, S3, workload-identity HTTPS, and 20-mi
   test("CL8: workload-identity HTTPS backend fetches/caches tokens, enforces redirect:error & 64 KiB cap, and runs 20-min grace GC", async () => {
     const objects = new Map<string, { bytes: Buffer; lastModified: number }>();
     let tokenFetches = 0;
-    let tokenMode: "ok" | "redirect" | "oversized" | "bad-expiry" = "ok";
+    let tokenMode: "ok" | "redirect" | "oversized" | "bad-expiry" | "bad-chars" = "ok";
     let objectRedirect = false;
+    let badListJson = false;
     let clockNow = Date.parse("2026-06-01T12:00:00.000Z");
 
     const metadataSrv = Bun.serve({
@@ -370,6 +379,9 @@ describe("CL8: object storage validation, S3, workload-identity HTTPS, and 20-mi
         }
         if (tokenMode === "bad-expiry") {
           return Response.json({ access_token: "tok", expires_in: -5 });
+        }
+        if (tokenMode === "bad-chars") {
+          return Response.json({ access_token: "bad\u0100token", expires_in: 300 });
         }
         return Response.json({ access_token: `wi-token-${tokenFetches}`, expires_in: 300 });
       },
@@ -390,6 +402,10 @@ describe("CL8: object storage validation, S3, workload-identity HTTPS, and 20-mi
         const u = new URL(req.url);
         const key = u.pathname.replace(/^\/atom-wi\/?/, "");
         if (req.method === "GET" && u.searchParams.get("list-type") === "2") {
+          if (badListJson) {
+            badListJson = false;
+            return new Response("{broken json", { status: 200, headers: { "content-type": "application/json" } });
+          }
           const pref = u.searchParams.get("prefix") ?? "";
           const items = [...objects.entries()]
             .filter(([k]) => k.startsWith(pref))
@@ -481,10 +497,17 @@ describe("CL8: object storage validation, S3, workload-identity HTTPS, and 20-mi
       tokenMode = "bad-expiry";
       await expect(files.keep(inc2, pkg.digest)).rejects.toThrow(/expires_in/);
 
+      tokenMode = "bad-chars";
+      await expect(files.keep(inc2, pkg.digest)).rejects.toThrow(/access_token/);
+
       tokenMode = "ok";
       await files.keep(inc2, pkg.digest);
       inc2.drop();
-      expect(tokenFetches).toBe(5);
+      expect(tokenFetches).toBe(6);
+
+      // Malformed JSON list response fails cleanly with `store.failed` (never raw SyntaxError).
+      badListJson = true;
+      await expect(files.keptEntries!(clockNow - 20 * 60_000)).rejects.toThrow(/archives could not be listed/);
     } finally {
       metadataSrv.stop(true);
       objectSrv.stop(true);

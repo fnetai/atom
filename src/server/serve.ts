@@ -84,6 +84,8 @@ export interface ServeOptions {
   watch?: WatchEndpoint;
   /** MC2: the MCP Streamable HTTP endpoint (`/mcp`). */
   mcp?: McpEndpoint;
+  /** For tests only: override the direct TCP peer IP (CL16 direct-peer loopback anti-spoofing tests). */
+  testPeerIp?: (req: Request) => string | null;
 }
 
 /** SH8, SH11: the paths under an app's frame, and the frame page's own script, which a page of no origin reaches without a token. */
@@ -194,8 +196,15 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
   let tooNew = false;
   let readyCache: { ok: boolean; at: number } | null = null;
   let readyInFlight: Promise<boolean> | null = null;
+  const inFlightPings = new Set<Promise<unknown>>();
   let inFlightHttp = 0;
   let drainWaiters: Array<() => void> = [];
+
+  const trackPing = <T>(p: Promise<T>): Promise<T> => {
+    inFlightPings.add(p);
+    void p.finally(() => inFlightPings.delete(p));
+    return p;
+  };
 
   const beginDrain = (): void => {
     stopping = true;
@@ -225,8 +234,9 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
     const run = (async () => {
       let timer: ReturnType<typeof setTimeout> | null = null;
       try {
+        const pingPromise = trackPing(kernel.ping());
         const ok = await Promise.race([
-          kernel.ping(),
+          pingPromise,
           new Promise<never>((_, reject) => {
             timer = setTimeout(() => reject(new AtomError("store.busy", "readiness probe timed out")), READY_PROBE_TIMEOUT_MS);
             timer.unref();
@@ -329,10 +339,10 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
     // client address (trusting `X-Forwarded-For` only from `settings.front` IPs/CIDRs, never on Unix socket).
     const onSocket = unixServer !== null && server === unixServer;
     if (onSocket) socketRequests.add(req);
-    const rawIp = server?.requestIP(req)?.address ?? null;
+    const rawIp = onSocket ? "127.0.0.1" : (active?.options.testPeerIp?.(req) ?? server?.requestIP(req)?.address ?? null);
     const directPeer = onSocket ? "127.0.0.1" : rawIp === null ? "unknown" : plain(rawIp);
     peerAddresses.set(req, directPeer);
-    const address = addressFrom(req, onSocket ? "127.0.0.1" : rawIp, onSocket ? [] : settings.front);
+    const address = addressFrom(req, rawIp, onSocket ? [] : settings.front);
     // W13: an answer of the API says that it differs by `Origin`; under a host of the gateway none does (GW3).
     if (address === null) return failure("request.forwarded", !isGatewayHost ? { Vary: "Origin" } : {});
     addresses.set(req, address);
@@ -578,7 +588,7 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
     activate(kernel: Kernel, options: ServeOptions = {}) {
       const routes: Routes = {
         "/health": {
-          GET: () => (stopping || tooNew ? answer({ up: true, store: false }, 503) : health(kernel, markTooNew)),
+          GET: () => (stopping || tooNew ? answer({ up: true, store: false }, 503) : trackPing(health(kernel, markTooNew))),
         },
         ...(options.watch ? { "/api/v1/watch": { GET: () => failure("input.invalid") } } : {}),
         ...options.routes,
@@ -590,47 +600,76 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
     beginDrain,
     async stop(drainMs = 0) {
       beginDrain();
+      const drainStart = Date.now();
       const cur = active;
       // MC2, LV9, CL14: close open WebSockets (1001) and MCP SSE streams immediately so long-lived streams never block drain.
       await Promise.allSettled([
         Promise.resolve(cur?.options.mcp?.stop()),
         Promise.resolve(cur?.options.watch?.stop()),
       ]);
-      // CL14: wait up to `drainMs` (`AVIOOS_SHUTDOWN_SECONDS`) for in-flight HTTP requests while `/health/live` stays 200 and `/health/ready` stays 503.
+      // CL14: wait up to `drainMs` (`AVIOOS_SHUTDOWN_SECONDS`) for in-flight HTTP requests and store pings
+      // while `/health/live` stays 200 and `/health/ready` stays 503.
       let timedOut = false;
-      if (inFlightHttp > 0 && drainMs > 0) {
+      const waitBudget = (budgetMs: number, work: Promise<unknown>): Promise<void> => {
+        if (budgetMs <= 0) {
+          timedOut = true;
+          return Promise.resolve();
+        }
         let timer: ReturnType<typeof setTimeout> | null = null;
-        await Promise.race([
-          new Promise<void>(resolve => {
-            if (inFlightHttp === 0) resolve();
-            else drainWaiters.push(resolve);
-          }),
+        return Promise.race([
+          work.then(() => {}),
           new Promise<void>(resolve => {
             timer = setTimeout(() => {
               timedOut = true;
               resolve();
-            }, drainMs);
+            }, budgetMs);
             timer.unref();
           }),
-        ]);
-        if (timer !== null) clearTimeout(timer);
+        ]).finally(() => {
+          if (timer !== null) clearTimeout(timer);
+        });
+      };
+      const remainingMs = () => Math.max(0, drainMs - (Date.now() - drainStart));
+      if (drainMs > 0 && (inFlightHttp > 0 || inFlightPings.size > 0)) {
+        const waitAll = (async () => {
+          while (inFlightHttp > 0 || inFlightPings.size > 0) {
+            if (inFlightHttp > 0) {
+              await new Promise<void>(resolve => {
+                if (inFlightHttp === 0) resolve();
+                else drainWaiters.push(resolve);
+              });
+            }
+            if (inFlightPings.size > 0) {
+              await Promise.allSettled([...inFlightPings]);
+            }
+          }
+        })();
+        await waitBudget(remainingMs(), waitAll);
+      } else if (inFlightPings.size > 0) {
+        // Even with drainMs = 0 (test default), wait briefly for any in-flight /health or /health/ready ping to finish its reading (ST13).
+        await waitBudget(2_000, Promise.allSettled([...inFlightPings]));
       }
       // Stop HTTP/Unix listeners cleanly (or force-close if drain window expired).
       if (timedOut) {
         for (const server of servers) server.stop(true);
       } else {
         let forceTimer: ReturnType<typeof setTimeout> | null = null;
+        const stopBudget = drainMs > 0 ? Math.max(1_000, remainingMs()) : 5_000;
         await Promise.race([
           Promise.allSettled(servers.map(server => server.stop())),
           new Promise<void>(resolve => {
             forceTimer = setTimeout(() => {
               for (const server of servers) server.stop(true);
               resolve();
-            }, Math.max(1_000, Math.min(drainMs || 5_000, 5_000)));
+            }, stopBudget);
             forceTimer.unref();
           }),
         ]);
         if (forceTimer !== null) clearTimeout(forceTimer);
+      }
+      // Final brief wait for any in-flight pings spawned just before server.stop() to release their reading before kernel.close() (ST13).
+      if (inFlightPings.size > 0 && !timedOut) {
+        await waitBudget(Math.min(1_000, Math.max(200, remainingMs())), Promise.allSettled([...inFlightPings]));
       }
       if (settings.socket !== null && unixInode !== null) {
         try {

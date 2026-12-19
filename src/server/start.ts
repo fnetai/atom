@@ -3,6 +3,7 @@
 // answers (A40, A41). Nothing is answered before the store and its key are known.
 
 import { join } from "node:path";
+import { AtomError } from "../../contract/model";
 import { snapshotOf, type Snapshot } from "../../contract/snapshot";
 import seedText from "../../seed/system.yaml" with { type: "text" };
 import { Kernel } from "../kernel/kernel";
@@ -237,8 +238,11 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
         cacheDir: settings.cache,
       });
     } else {
-      const sharedPosix = settings.files !== null && (pgStore || settings.cache !== null) && settings.cache !== null;
-      kept = openFiles(settings.files, sharedPosix ? { scratchDir: join(settings.cache!, "incoming"), shared: true } : undefined);
+      const sharedPosix = settings.files !== null && (pgStore || settings.cache !== null);
+      kept = openFiles(
+        settings.files,
+        sharedPosix ? { ...(settings.cache !== null ? { scratchDir: join(settings.cache, "incoming") } : {}), shared: true } : undefined,
+      );
     }
     // GW12, CL8: unpacked gateway files and local flow `running` live under pod-local `AVIOOS_CACHE` when configured, else beside local archives.
     const localCacheRoot = settings.cache ?? (!isObjectStore ? settings.files : null);
@@ -418,6 +422,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       shell: (req, path) => answerOfShell(shell, req, path),
       watch,
       mcp,
+      testPeerIp: options.testPeerIp,
     };
     let serving: Serving;
     if (startingServer !== null) {
@@ -489,7 +494,25 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
         if (flowLookInFlight !== null) await flowLookInFlight;
         await flows.stop();
         await processStateSync.stop();
-        await kernel.close();
+        // CL14, ST13: wait briefly if a forced-drain handler is still unwinding a kernel reading/transaction
+        // so `kernel.close()` never throws an unhandled `ST13` rejection during `SIGTERM` shutdown.
+        const closeDeadline = Date.now() + 2_000;
+        for (;;) {
+          try {
+            await kernel.close();
+            break;
+          } catch (error) {
+            if (error instanceof AtomError && error.code === "input.invalid" && Date.now() < closeDeadline) {
+              await new Promise(r => setTimeout(r, 25));
+              continue;
+            }
+            if (error instanceof AtomError && error.code === "input.invalid") {
+              log.error("shutdown drain expired with an active store transaction still unwinding; exiting without closing the store handle");
+              break;
+            }
+            throw error;
+          }
+        }
       },
     };
   } catch (error) {

@@ -1176,10 +1176,15 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
       let sseText = "";
       try {
         const sseDeadline = Date.now() + 3_000;
-        while ((sseText.match(/: keepalive\n\n/g)?.length ?? 0) < 2 && Date.now() < sseDeadline) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          sseText += decoder.decode(value, { stream: true });
+        while ((sseText.match(/: keepalive\n\n/g)?.length ?? 0) < 2) {
+          const remaining = sseDeadline - Date.now();
+          if (remaining <= 0) break;
+          const next = await Promise.race([
+            reader.read(),
+            new Promise<{ done: true; value: undefined }>(resolve => setTimeout(() => resolve({ done: true, value: undefined }), remaining)),
+          ]);
+          if (next.done || !next.value) break;
+          sseText += decoder.decode(next.value, { stream: true });
         }
         expect(sseText).toContain(": ok\n\n");
         expect(sseText.match(/: keepalive\n\n/g)?.length ?? 0).toBeGreaterThanOrEqual(2);

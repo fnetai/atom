@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { AtomError } from "../../contract/model";
 import { findKey } from "./key";
 import { frontMatches, isLoopbackIp, parseFrontCidr, plainIp } from "./network";
-import { addressFrom, answer, type Log } from "./serve";
+import { addressFrom, addressOf, answer, peerAddressOf, type Log } from "./serve";
 import { readSettings } from "./settings";
 import { requireLoopbackHost } from "./signin/welcome";
 import { start } from "./start";
@@ -203,6 +203,112 @@ describe("CL14 & CL16: graceful drain, AVIOOS_FRONT CIDRs, direct-peer loopback,
     } finally {
       await atom.stop();
     }
+
+    // CL16 direct-peer anti-spoofing: a NON-LOOPBACK peer inside AVIOOS_FRONT (`10.10.0.5` in `10.10.0.0/24`)
+    // spoofing `X-Forwarded-For: 127.0.0.1` + `Host: localhost:<port>` resolves `addressOf(req) === "127.0.0.1"`
+    // while `peerAddressOf(req) === "10.10.0.5"`. BOTH A39 (`/api/v1/setup`) and OW3 (`/api/v1/welcome/check`)
+    // MUST refuse it (fails immediately if `!isLoopback(peerAddressOf(req))` is ever removed).
+    const spoofDb = join(folder, "a39-spoof.db");
+    let seenPeer = "";
+    let seenResolved = "";
+    const spoofAtom = await start(
+      readSettings({
+        AVIOOS_STORE: spoofDb,
+        AVIOOS_PORT: "0",
+        AVIOOS_FRONT: "10.10.0.0/24",
+        AVIOOS_CERT: join(fixtures, "localhost.cert.pem"),
+        AVIOOS_CERT_KEY: join(fixtures, "localhost.key.pem"),
+      }),
+      silentLog,
+      {
+        terminal: false,
+        testPeerIp: () => "10.10.0.5",
+        routes: {
+          "/api/v1/test-peer-split": {
+            GET: req => {
+              seenPeer = peerAddressOf(req);
+              seenResolved = addressOf(req);
+              return Response.json({ peer: seenPeer, resolved: seenResolved });
+            },
+          },
+        },
+      },
+    );
+    try {
+      const checkRes = await fetch(`https://127.0.0.1:${spoofAtom.port}/api/v1/test-peer-split`, {
+        headers: { host: `localhost:${spoofAtom.port}`, "x-forwarded-for": "127.0.0.1" },
+        tls: { rejectUnauthorized: false },
+      });
+      expect(checkRes.status).toBe(200);
+      expect(seenPeer).toBe("10.10.0.5");
+      expect(seenResolved).toBe("127.0.0.1");
+
+      const setupSpoof = await fetch(`https://127.0.0.1:${spoofAtom.port}/api/v1/setup`, {
+        method: "POST",
+        headers: { host: `localhost:${spoofAtom.port}`, "content-type": "application/json", "x-forwarded-for": "127.0.0.1" },
+        body: JSON.stringify({ code: "123456", name: "root", password: "long-enough-password-123" }),
+        tls: { rejectUnauthorized: false },
+      });
+      expect(setupSpoof.status).toBe(403);
+      expect(((await setupSpoof.json()) as { error: string }).error).toBe("setup.refused");
+
+      const welcomeSpoof = await fetch(`https://127.0.0.1:${spoofAtom.port}/api/v1/welcome/check`, {
+        method: "POST",
+        headers: { host: `localhost:${spoofAtom.port}`, "content-type": "application/json", "x-forwarded-for": "127.0.0.1" },
+        body: JSON.stringify({ token: "nonexistent" }),
+        tls: { rejectUnauthorized: false },
+      });
+      expect(welcomeSpoof.status).toBe(403);
+      expect(((await welcomeSpoof.json()) as { error: string }).error).toBe("setup.refused");
+    } finally {
+      await spoofAtom.stop();
+    }
+  });
+
+  test("CL14, ST13: stop() handles active kernel reading past drain timeout and rejects new WS upgrades during drain", async () => {
+    let releaseReading!: () => void;
+    let enteredReading!: () => void;
+    const readingEntered = new Promise<void>(r => {
+      enteredReading = r;
+    });
+    const readingGate = new Promise<void>(r => {
+      releaseReading = r;
+    });
+    const atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_SHUTDOWN_SECONDS: "1" }), silentLog, {
+      routes: {
+        "/api/v1/test-tx-hang": {
+          GET: async () => {
+            await atom.kernel.reading(async () => {
+              enteredReading();
+              await readingGate;
+            });
+            return Response.json({ ok: true });
+          },
+        },
+      },
+    });
+    const reqP = fetch(`http://127.0.0.1:${atom.port}/api/v1/test-tx-hang`, {
+      headers: { host: `localhost:${atom.port}` },
+    }).catch(() => null);
+    await readingEntered;
+
+    const stopP = atom.stop();
+    // During drain, a new WebSocket upgrade attempt MUST be rejected with 503 store.closed (never running kernel.reading).
+    await new Promise(r => setTimeout(r, 40));
+    const wsDuringDrain = await fetch(`http://127.0.0.1:${atom.port}/api/v1/watch`, {
+      headers: {
+        host: `localhost:${atom.port}`,
+        upgrade: "websocket",
+        connection: "Upgrade",
+        "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+        "sec-websocket-version": "13",
+      },
+    });
+    expect(wsDuringDrain.status).toBe(503);
+    // Unwind the reading shortly after drain timeout expires; stop() MUST resolve cleanly without ST13 throw!
+    setTimeout(() => releaseReading(), 1_150);
+    await expect(stopP).resolves.toBeUndefined();
+    await reqP;
   });
 
   test("CL16: split secret (0400/0600, symlink ok, 0444/0644 refused) vs AVIOOS_SETTINGS (0644/0444/symlink ok, 0664 refused) + inline S3 secret refusal", () => {
@@ -278,6 +384,23 @@ describe("CL14 & CL16: graceful drain, AVIOOS_FRONT CIDRs, direct-peer loopback,
         }),
       ).code,
     ).toBe("settings.invalid");
+
+    expect(
+      refused(() =>
+        readSettings({
+          AVIOOS_STORE: ":memory:",
+          AVIOOS_FILES: "https://objects.example/my-bucket",
+          AVIOOS_FILES_AUTH: "workload-identity",
+          AVIOOS_FILES_TOKEN_URL: "https://idp.internal/token",
+        }),
+      ).code,
+    ).toBe("settings.invalid");
+
+    // AVIOOS_SETTINGS JSON must refuse raw `s3_secret_access_key` (CL16, A47).
+    const secretInSettings = join(dir, "secret-settings.json");
+    writeFileSync(secretInSettings, JSON.stringify({ store: ":memory:", s3_secret_access_key: "nope" }), { mode: 0o600 });
+    chmodSync(secretInSettings, 0o600);
+    expect(refused(() => readSettings({ AVIOOS_SETTINGS: secretInSettings })).code).toBe("settings.invalid");
 
     // Inline AVIOOS_S3_SECRET_ACCESS_KEY refused when AVIOOS_KEY_IN_ENVIRONMENT=no and always stripped from env!
     const envWithS3: Record<string, string | undefined> = {
