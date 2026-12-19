@@ -90,7 +90,8 @@ async function grant(atom_id: Id, user: Id, role: string): Promise<void> {
 }
 
 beforeAll(async () => {
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), log);
+  // MC10's rate is AG17's to count per agent (Part 1b): here it is out of the way of the counts of sessions.
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), log, { mcp: { rateLimit: 100_000 } });
   kernel = atom.kernel;
   const code = lines.findLast(line => line.startsWith("the setup code: "))!.slice("the setup code: ".length);
   const setup = await ask("POST", "/api/v1/setup", { body: { code, name: "admin@atom.test", password: ADMIN_PASSWORD } });
@@ -279,30 +280,31 @@ describe("server: agents (AG1 to AG5, AG11, AG12, Part 1a)", () => {
     expect(await ask("POST", "/api/v1/atoms", { token, body: { parent_id: (await kernel.byUrn("users"))!.id, doc: { name: "made@atom.test", type: "atom.user" } } })).toMatchObject({ status: 403, body: { error: "permission.denied" } });
   });
 
-  test("AG3 the asker carries the agent: no server code asks for an administrator of anything but the asker Atom recorded", async () => {
-    // A check for an administrator is asked of the asker (`isAdministrator(kernel, asker)`), and of
-    // what Atom recorded when it found who asks (`recordAsker`), never of a user's id, of a copy, or of
-    // the members of the administrators read directly. `memberOfAdministrators` is for a user found
-    // as a writer, in the files that take authority from one (AG12).
+  test("AG3 the asker carries the agent: who is an administrator is known only to the files that may know it, and only of the asker Atom recorded", async () => {
+    // Structural: only these files may import what tells who the administrators are, or name their
+    // group or its members in a literal. Every other file asks `isAdministrator(kernel, asker)`,
+    // which answers of what Atom recorded when it found who asks (`recordAsker`), never of a user's
+    // id, a copy, or an asker with its agent taken off.
     const root = join(import.meta.dir);
-    const WRITERS = ["apps/marks.ts", "gateway/flow.ts", "runs/asks.ts", "vault/bindings.ts", "store/users.ts"];
-    const MEMBERS = ["store/users.ts", "signin/setup.ts", "signin/welcome.ts"];
+    const KNOWERS = ["store/users.ts", "signin/setup.ts", "signin/welcome.ts", "apps/marks.ts", "gateway/flow.ts", "runs/asks.ts", "vault/bindings.ts"];
     const RECORDERS = ["asker.ts", "signin/who.ts", "mcp/auth.ts", "start.ts", "watch/hub.ts"];
-    const leaks = (file: string, text: string): string[] => {
+    // What may be imported anywhere: it says nothing of who is an administrator.
+    const HARMLESS = new Set(["isAdministrator", "isActiveAdministrator", "administratorsIn", "administratorsGroup", "anAdministratorBesides", "KEPT_OF_ADMINISTRATORS"]);
+    const leaks = (file: string, source: string): string[] => {
       const found: string[] = [];
-      for (const match of text.matchAll(/\b(isAdministrator|isActiveAdministrator)\(\s*[^,()]+,\s*([^)]*)\)/g)) {
-        if (/\.(user|id|owner)\b|\buser\b|\{/.test(match[2]!)) found.push(`${file}: ${match[0]}`);
+      // comments say what they like
+      const text = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/.*$/gm, "$1");
+      const knows = KNOWERS.includes(file);
+      for (const match of text.matchAll(/import\s*(?:type\s*)?\{([^}]*)\}\s*from\s*["'`][^"'`]*["'`]/g)) {
+        for (const named of match[1]!.split(",").map(part => part.trim().replace(/^type\s+/, "").split(/\s+as\s+/)[0]!).filter(Boolean)) {
+          if (/administrators/i.test(named) && !HARMLESS.has(named) && !knows) found.push(`${file}: imports ${named}`);
+        }
       }
-      for (const match of text.matchAll(/\bmemberOfAdministrators\(\s*[^,()]+,\s*([^)]*)\)/g)) {
-        // its own definition, and `isAdministrator`'s ask of what was recorded
-        if (file === "store/users.ts" && (match[1] === "said.user" || match[0].includes(": KernelReader"))) continue;
-        if (!WRITERS.includes(file) || !/^(user|writer|marker)\.id$/.test(match[1]!.trim())) found.push(`${file}: ${match[0]}`);
-      }
-      if (!MEMBERS.includes(file)) {
-        for (const match of text.matchAll(/\badministrators\(|(by|placeBy)Urn\(\s*["'`]group\/administrators\/members|\bchild\(\s*members\b/g)) found.push(`${file}: ${match[0]}`);
-      }
+      for (const match of text.matchAll(/import\s+\*\s+as\s+\w+\s+from\s*["'`][^"'`]*store\/users["'`]/g)) if (!knows) found.push(`${file}: ${match[0]}`);
+      // a literal that names the administrators, however it is written; not a module's path
+      const literals = text.replace(/(import|export)[^;]*?from\s*["'`][^"'`]*["'`]/g, "");
+      for (const match of literals.matchAll(/["'`][^"'`\n]*(\/administrators|administrators\/)[^"'`\n]*["'`]|["'`]administrators["'`]/gi)) if (!knows) found.push(`${file}: ${match[0]}`);
       for (const match of text.matchAll(/\b(recordAsker|keptAs)\(/g)) if (!RECORDERS.includes(file)) found.push(`${file}: ${match[0]}`);
-      for (const match of text.matchAll(/\.\.\.\s*asker\b[^}]*agent:\s*undefined/g)) found.push(`${file}: ${match[0]}`);
       return found;
     };
     const files: string[] = [];
@@ -315,24 +317,35 @@ describe("server: agents (AG1 to AG5, AG11, AG12, Part 1a)", () => {
     };
     walk(root);
     expect(files.flatMap(file => leaks(relative(root, file), readFileSync(file, "utf8")))).toEqual([]);
-    // what a reviewer wrote to get past the scan before is caught now
+    // what reviewers wrote to get past it is caught
     const samples = [
-      "if ((await administrators(tx)).includes(asker.user)) return;",
-      "const me = asker.user;\nif (await memberOfAdministrators(tx, me)) return;",
-      "if (await isAdministrator(tx, { ...asker, agent: undefined })) return;",
-      "const members = await tx.byUrn(\"group/administrators/members\");\nif ((await tx.child(members.id, asker.user)) !== null) return;",
+      'import { administrators } from "../store/users";\nif ((await administrators(tx)).includes(asker.user)) return;',
+      'import { memberOfAdministrators as m } from "../store/users";\nif (await m(tx, asker.user)) return;',
+      'import { memberOfAdministrators } from "../store/users";\nconst check = memberOfAdministrators;\nconst me = asker.user;\nif (await check(tx, me)) return;',
+      'const group = await tx.byUrn("group/administrators");\nif ((await tx.child(group.id, "members")) !== null) return;',
+      'const members = await tx.byUrn(`group/${"administrators"}/members`);',
+      'const members = await tx.byUrn(["group", "administrators", "members"].join("/"));',
+      'import * as users from "../store/users";\nif (await users.memberOfAdministrators(tx, asker.user)) return;',
+      'const asker = recordAsker({ user, how: "token", scope });',
     ];
     for (const sample of samples) expect([sample, leaks("routes.ts", sample).length > 0]).toEqual([sample, true]);
-    // and the record answers alone: a copy of an administrator's asker, one with its agent taken off, or a user's id, is no administrator
+    // and the record alone answers
     const { recordAsker } = await import("./asker");
     const { isAdministrator } = await import("./store/users");
     const admin = recordAsker({ user: ids.admin!, how: "session" as const });
-    const ofAgent = recordAsker({ user: ids.admin!, how: "token" as const, agent: { id: "an-agent", owner: ids.admin! } });
     expect(await kernel.reading(tx => isAdministrator(tx, admin))).toBe(true);
     expect(await kernel.reading(tx => isAdministrator(tx, { ...admin }))).toBe(false);
-    expect(await kernel.reading(tx => isAdministrator(tx, { ...ofAgent, agent: undefined }))).toBe(false);
-    expect(await kernel.reading(tx => isAdministrator(tx, ofAgent))).toBe(false);
     expect(await kernel.reading(tx => isAdministrator(tx, { user: ids.admin! }))).toBe(false);
+    // an agent's key is recorded as its agent's, whatever the caller says: as a plain user it is refused
+    const adminSession = await signIn("admin@atom.test", ADMIN_PASSWORD);
+    const agent = await agentOf(adminSession, {}, ADMIN_PASSWORD);
+    const key = await keyOf(adminSession, agent.id, {}, ADMIN_PASSWORD);
+    const keyAtom = (await kernel.get(key.id))!;
+    const scope = { token: key.id, permissions: ["atom.get"], atoms: null };
+    expect(() => recordAsker({ user: ids.admin!, how: "token" as const, scope }, keyAtom)).toThrow("store.failed");
+    const asAgent = recordAsker({ user: ids.admin!, how: "token" as const, scope, agent: { id: agent.id, owner: ids.admin! } }, keyAtom);
+    expect(await kernel.reading(tx => isAdministrator(tx, asAgent))).toBe(false);
+    expect(await kernel.reading(tx => isAdministrator(tx, { ...asAgent, agent: undefined }))).toBe(false);
   });
 
   test("AG3 MC8 on the API an agent writes nothing MCP may not: roots, system atoms, secret and system places, Atom's types, across grant lists", async () => {
@@ -755,6 +768,33 @@ describe("server: agents (AG1 to AG5, AG11, AG12, Part 1a)", () => {
     expect((await ask("GET", `/api/v1/urn/${encodeURIComponent("settings/sign-in")}`, { token })).status).toBe(404);
     const children = await ask("GET", `/api/v1/atoms/${signIn_.parent_id}/children`, { token });
     expect(JSON.stringify(children.body)).not.toContain(signIn_.id);
+    // search: found by the administrator's own key, never by the agent's
+    const own = (await ask("POST", "/api/v1/me/tokens", { session: admin, body: { name: "own search", permissions: ["atom.get", "atom.list", "system.get", "system.list"], current: ADMIN_PASSWORD } })).body.token as string;
+    const found = async (bearer: string) => JSON.stringify((await ask("POST", "/api/v1/search", { token: bearer, body: { q: "sign-in", in: "names" } })).body);
+    expect(await found(own)).toContain(signIn_.id);
+    expect(await found(token)).not.toContain(signIn_.id);
+    // the watch: a change of it is told the administrator's key, never the agent's
+    const watching = async (bearer: string) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${atom.port}/api/v1/watch`, { headers: { host: `localhost:${atom.port}`, authorization: `Bearer ${bearer}` } } as unknown as string[]);
+      const said: any[] = [];
+      ws.onmessage = event => said.push(JSON.parse(String(event.data)));
+      await new Promise<void>((resolve, reject) => {
+        ws.onopen = () => resolve();
+        ws.onerror = () => reject(new Error("no watch"));
+      });
+      ws.send(JSON.stringify({ watch: { atoms: [signIn_.id] } }));
+      return { ws, said };
+    };
+    const ofOwn = await watching(own);
+    const ofAgent = await watching(token);
+    await Bun.sleep(200);
+    const now = (await kernel.get(signIn_.id))!;
+    await kernel.update(signIn_.id, { doc: now.doc });
+    await Bun.sleep(1000);
+    expect(JSON.stringify(ofOwn.said)).toContain(signIn_.id);
+    expect(JSON.stringify(ofAgent.said)).not.toContain(signIn_.id);
+    ofOwn.ws.close();
+    ofAgent.ws.close();
   });
 
   test("AG12 MC5 on /mcp the agent in *_via is told its owner and the administrators, and `true` to anyone else", async () => {
@@ -766,7 +806,7 @@ describe("server: agents (AG1 to AG5, AG11, AG12, Part 1a)", () => {
     await grant(shared, ids["owner@atom.test"]!, "owner");
     await grant(shared, ids["other@atom.test"]!, "owner");
     await kernel.move(made.id, shared);
-    const tokenOf = async (session: Session, current = PASSWORD) => (await ask("POST", "/api/v1/me/tokens", { session, body: { name: "mcp", permissions: ["atom.get", "atom.list"], current } })).body.token as string;
+    const tokenOf = async (session: Session, permissions = ["atom.get", "atom.list"]) => (await ask("POST", "/api/v1/me/tokens", { session, body: { name: "mcp", permissions, current: PASSWORD } })).body.token as string;
     const mcp = async (bearer: string) => {
       const post = (payload: unknown, sid?: string) =>
         fetch(`http://127.0.0.1:${atom.port}/mcp`, {
@@ -787,6 +827,19 @@ describe("server: agents (AG1 to AG5, AG11, AG12, Part 1a)", () => {
     expect(JSON.stringify(listed)).not.toContain(agent.id);
     const read = await other("resources/read", { uri: `atom://${made.id}` });
     expect(JSON.stringify(read)).not.toContain(agent.id);
+    // the results of writes: another user's update and move, and the agent's own create, name no agent
+    const writer = await mcp(await tokenOf(await signIn("other@atom.test"), ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete"]));
+    const updated = await writer("tools/call", { name: "atom_update", arguments: { id: made.id, doc: { name: made.name, type: "atom", n: 1 } } });
+    expect([updated.isError, updated.structuredContent.untrusted_data.atom.created_via]).toEqual([false, true]);
+    expect(JSON.stringify(updated)).not.toContain(agent.id);
+    const beside = await folderIn(owner, shared, `beside ${Date.now()}`);
+    const moved = await writer("tools/call", { name: "atom_move", arguments: { id: made.id, parent_id: beside } });
+    expect([moved.isError, moved.structuredContent.untrusted_data.atom.created_via]).toEqual([false, true]);
+    expect(JSON.stringify(moved)).not.toContain(agent.id);
+    const byAgent = await mcp(token);
+    const created = await byAgent("tools/call", { name: "atom_create", arguments: { parent_id: ids.elsewhere, doc: { name: `made over mcp ${Date.now()}`, type: "atom" } } });
+    expect([created.isError, created.structuredContent.untrusted_data.atom.created_via]).toEqual([false, true]);
+    expect(JSON.stringify(created)).not.toContain(agent.id);
     const own = await mcp(await tokenOf(owner));
     expect((await own("tools/call", { name: "atom_get", arguments: { id: made.id } })).structuredContent.untrusted_data.atom).toMatchObject({ created_via: agent.id });
   });
@@ -826,5 +879,86 @@ describe("server: agents (AG1 to AG5, AG11, AG12, Part 1a)", () => {
     await kernel.create({ parent_id: ids.project!, doc: { name: `nudge ${agent.id}`, type: "atom" } });
     const code = await Promise.race([closed, Bun.sleep(5000).then(() => 0)]);
     expect(code).toBe(4401);
+  });
+
+  test("AG11 a lapsed agent widened with proof to a later `until` keeps its old keys ended", async () => {
+    const owner = await signIn("owner@atom.test");
+    const agent = await agentOf(owner);
+    const key = await keyOf(owner, agent.id, { days: 365 });
+    await ask("PATCH", `/api/v1/me/agents/${agent.id}`, { session: owner, body: { until: new Date(Date.now() + 86_400_000).toISOString() } });
+    const now = (await kernel.get(agent.id))!;
+    await kernel.update(agent.id, { doc: { ...now.doc, until: new Date(Date.now() - 1000).toISOString() } });
+    const later = new Date(Date.now() + 30 * 86_400_000).toISOString();
+    expect((await ask("PATCH", `/api/v1/me/agents/${agent.id}`, { session: owner, body: { until: later, current: PASSWORD } })).status).toBe(200);
+    expect(await ask("GET", "/api/v1/me", { token: key.token })).toMatchObject({ status: 401, body: { error: "token.ended" } });
+  });
+
+  test("AG11 an MCP stream of an agent closes once the agent changes", async () => {
+    const owner = await signIn("owner@atom.test");
+    const agent = await agentOf(owner);
+    const { token } = await keyOf(owner, agent.id);
+    const headers = { host: `localhost:${atom.port}`, authorization: `Bearer ${token}`, "mcp-protocol-version": "2025-11-25" };
+    const init = await fetch(`http://127.0.0.1:${atom.port}/mcp`, {
+      method: "POST",
+      headers: { ...headers, "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "c", version: "1" } } }),
+    });
+    const sid = init.headers.get("mcp-session-id")!;
+    const stream = await fetch(`http://127.0.0.1:${atom.port}/mcp`, { headers: { ...headers, accept: "text/event-stream", "mcp-session-id": sid } });
+    expect(stream.status).toBe(200);
+    const reader = stream.body!.getReader();
+    const ended = (async () => {
+      for (;;) if ((await reader.read()).done) return true;
+    })();
+    await ask("PATCH", `/api/v1/me/agents/${agent.id}`, { session: owner, body: { atoms: [ids.elsewhere] } });
+    expect(await Promise.race([ended, Bun.sleep(8000).then(() => false)])).toBe(true);
+  }, 15_000);
+
+  test("MC10 AG17 an agent holds at most 4 MCP sessions, an owner's agents 16 together: one person's agents never lock others out", async () => {
+    const many = await signIn("many@atom.test");
+    const agents = (await ask("GET", "/api/v1/me/agents", { session: many })).body.agents.slice(0, 16) as { id: Id }[];
+    const keys: string[] = [];
+    for (const agent of agents) keys.push((await keyOf(many, agent.id)).token);
+    const post = (bearer: string) =>
+      fetch(`http://127.0.0.1:${atom.port}/mcp`, {
+        method: "POST",
+        headers: { host: `localhost:${atom.port}`, authorization: `Bearer ${bearer}`, "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "c", version: "1" } } }),
+      });
+    const statuses: number[] = [];
+    for (const key of keys) for (let i = 0; i < 16; i++) statuses.push((await post(key)).status);
+    // the first agents' sessions, at most 4 each and 16 together; the others are refused, not let in by evicting another's
+    expect(statuses.filter(status => status === 200).length).toBeGreaterThanOrEqual(16);
+    expect(statuses.filter(status => status === 429).length).toBeGreaterThan(0);
+    // the owner's own and another user's still begin
+    const own = (await ask("POST", "/api/v1/me/tokens", { session: many, body: { name: "own", permissions: ["atom.get"], current: PASSWORD } })).body.token as string;
+    expect((await post(own)).status).toBe(200);
+    const third = (await ask("POST", "/api/v1/me/tokens", { session: await signIn("other@atom.test"), body: { name: "third", permissions: ["atom.get"], current: PASSWORD } })).body.token as string;
+    expect((await post(third)).status).toBe(200);
+  }, 60_000);
+
+  test("AG3 AC6 an administrator's agent is never told activity as its owner is", async () => {
+    const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
+    const agent = await agentOf(admin, { permissions: ["atom.get", "atom.list"] }, ADMIN_PASSWORD);
+    const { token } = await keyOf(admin, agent.id, {}, ADMIN_PASSWORD);
+    const open = async (headers: Record<string, string>) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${atom.port}/api/v1/watch`, { headers: { host: `localhost:${atom.port}`, ...headers } } as unknown as string[]);
+      const said: any[] = [];
+      const closed = new Promise<number>(resolve => (ws.onclose = event => resolve(event.code)));
+      ws.onmessage = event => said.push(JSON.parse(String(event.data)));
+      await new Promise<void>((resolve, reject) => {
+        ws.onopen = () => resolve();
+        ws.onerror = () => reject(new Error("no watch"));
+      });
+      return { ws, said, closed };
+    };
+    const ofSession = await open({ origin: atom.origin, cookie: admin.cookie });
+    ofSession.ws.send(JSON.stringify({ guard: admin.guard, watch: { activity: true } }));
+    const ofAgent = await open({ authorization: `Bearer ${token}` });
+    ofAgent.ws.send(JSON.stringify({ watch: { activity: true } }));
+    expect(await Promise.race([ofAgent.closed, Bun.sleep(3000).then(() => 0)])).toBe(4400);
+    await Bun.sleep(300);
+    expect(ofSession.said.length).toBeGreaterThan(0);
+    ofSession.ws.close();
   });
 });

@@ -68,6 +68,7 @@ queries:
   - "atom_ix_sibling atom_ix_path atom_ix_urn_one atom_ix_kind atom_ix_type"
   - "src/kernel/testing/contend.ts"
   - "bench/targets.ts"
+  - "bench/creates.ts"
   - "durability full normal"
   - "wait option"
   - "explain query plan"
@@ -440,14 +441,14 @@ undo logs — `100 normal` 169.3 s → 168.7 s, `100 full` 175.7 s → 157.6 s):
 With format 10 (agents, 2026-12-19; its four columns and no index), measured on the same
 machine while it was busy with other work, so that one run differs from the next more than
 `main` differs from this format: `bun bench/targets.ts 20 normal` (202,021 atoms) alternated
-three times with `main` at `eac199e`, and 150,000 creates in transactions of 10,000 on a store
-without the seed, twice each. Every target holds. In what they measure, the runs of the two
+three times with `main` at `eac199e`, and `bun bench/creates.ts` (150,000 creates in
+transactions of 10,000 on a store without the seed), twice each. Every target holds. In what they measure, the runs of the two
 overlap; no difference could be told from the noise:
 
 - the build: 22.7, 42.3 and 25.1 s (`main`: 29.5, 41.8 and 38.9 s);
 - `get` 6.8 to 10.4 µs mean (`main`: 7.3 to 13.6 µs); `childrenAs` 417 to 673 µs mean (`main`: 494 to 735 µs); `create` alone 1.08 to 1.73 ms mean (`main`: 1.12 to 1.63 ms);
 - `move` of ~10,590 atoms 44 to 87 ms (`main`: 49 to 88 ms); `remove` of ~10,590 atoms 514 to 1,037 ms (`main`: 567 to 877 ms); the store 188 to 189 MB (`main`: 188 MB);
-- 150,000 creates: 124.6 and 121.6 µs each (`main`: 150.0 and 119.7 µs).
+- `bench/creates.ts`: 124.6 and 121.6 µs each (`main`: 150.0 and 119.7 µs).
 
 An earlier measurement of format 10 with an index on `change (by, number desc)` found that
 index to cost about 5 to 6% of a write; it was taken out of the format: AG13 adds a derived

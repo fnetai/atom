@@ -7,7 +7,7 @@
 import { AtomError, type Atom, type AtomChange, type Id, type JsonObject, type NewAtom } from "../../contract/model";
 import { LOOK_AT_MOST, type KernelReader, type KernelWriter, type WriteTx } from "../kernel/kernel";
 import { askedBy, may, type Asker } from "./asker";
-import { endAllOf, forgetUser, isAdministrator } from "./store/users";
+import { administratorsGroup, endAllOf, forgetUser, isAdministrator, KEPT_OF_ADMINISTRATORS } from "./store/users";
 import { out, readable, shownTo, type AskerOf } from "./atoms";
 import { answer, failure, STATUS, type Params, type Routes } from "./serve";
 import { typesOnCreate, typesOnMove, typesOnRemove, typesOnUpdate } from "./types/check";
@@ -44,7 +44,7 @@ export const KEPT = [
   // A34, A44: which ways are on, and the numbers of sessions: changed in place, never moved or removed.
   "settings/sign-in",
   "sign-in", "sessions", "tokens", "idps", "uploads", "archives",
-  "group/administrators", "group/administrators/members", "role/owner",
+  ...KEPT_OF_ADMINISTRATORS, "role/owner",
   // A1 to A3 rest on these: who the guest is, who root is, and the groups of who is signed in.
   "user/guest", "user/root",
   "group/authenticated", "group/authenticated/members", "group/unauthenticated", "group/unauthenticated/members",
@@ -529,10 +529,10 @@ async function keepsMembers(kernel: KernelReader, parent: Atom | null, doc: Json
 
 /** W21: the grant to the administrators in a grant list keeps its name, its type and its role, and goes only with its list. */
 async function fixedGrant(kernel: KernelReader, atom: Atom): Promise<void> {
-  const administrators = await kernel.byUrn("group/administrators");
+  const administrators = await administratorsGroup(kernel);
   const lists = await kernel.byUrn("rbac");
   if (administrators === null || lists === null) return;
-  if (atom.type !== GRANT_TO_GROUP || atom.name !== administrators.id) return;
+  if (atom.type !== GRANT_TO_GROUP || atom.name !== administrators) return;
   const list = atom.parent_id === null ? null : await kernel.get(atom.parent_id);
   if (list !== null && list.type === GRANT_LIST && list.parent_id === lists.id) throw new AtomError("grant.fixed", "the grant to the administrators");
 }
@@ -572,10 +572,10 @@ async function rolesOf(kernel: KernelReader, role_id: unknown): Promise<string[]
 
 /** W21: a grant list that a request makes holds a grant to the administrators, as owners, from the start. */
 export async function administratorsIn(kernel: KernelWriter, list: Atom, asker: Asker): Promise<void> {
-  const administrators = (await kernel.byUrn("group/administrators"))!;
+  const administrators = (await administratorsGroup(kernel))!;
   const owner = (await kernel.byUrn("role/owner"))!;
-  if ((await kernel.child(list.id, administrators.id)) !== null) return;
-  await kernel.create({ parent_id: list.id, doc: { name: administrators.id, type: GRANT_TO_GROUP, role_id: owner.id } }, askedBy(asker));
+  if ((await kernel.child(list.id, administrators)) !== null) return;
+  await kernel.create({ parent_id: list.id, doc: { name: administrators, type: GRANT_TO_GROUP, role_id: owner.id } }, askedBy(asker));
 }
 
 /**

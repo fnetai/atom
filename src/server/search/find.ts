@@ -164,8 +164,13 @@ export function search(kernel: Kernel, askerOf: AskerOf, guard: Guard, now?: () 
         return target !== null && underSecret(target.path);
       };
       const scope = asker.scope;
+      // AG3, MC8: `settings/sign-in` is not there to an agent.
+      const signIn = asker.agent === undefined ? null : await tx.placeByUrn("settings/sign-in");
       const also = async (place: Place): Promise<boolean> =>
-        !secretIds.has(place.id) && !(await governedSecret(place)) && (scope === undefined || scope.permissions.includes(place.system ? "system.get" : "atom.get"));
+        !secretIds.has(place.id) &&
+        !(signIn !== null && (place.path === signIn.path || place.path.startsWith(`${signIn.path}/`))) &&
+        !(await governedSecret(place)) &&
+        (scope === undefined || scope.permissions.includes(place.system ? "system.get" : "atom.get"));
       // SC10, UX9, SR3: the asker's own directory, found here from who asks, never from the request.
       const own = (await directoryOf(tx, asker.user))?.id;
       const { atoms, more } = await tx.findAs(asker.user, "atom.get", said.q, said.limit, also, own, said.in);

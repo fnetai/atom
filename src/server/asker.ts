@@ -33,9 +33,17 @@ export interface Asker {
  */
 const RECORDED = new WeakMap<object, { user: Id; agent: boolean }>();
 
-/** AG3: records an asker as Atom found it, and freezes it; the same object back. */
-export function recordAsker<T extends Asker>(asker: T): T {
-  RECORDED.set(asker, { user: asker.user, agent: asker.agent !== undefined });
+/**
+ * AG3: records an asker as Atom found it, and freezes it; the same object back. With a token, the
+ * token says whether an agent asks (its `doc.agent`), not the caller: an agent's key recorded as a
+ * plain user's is refused (`store.failed`), and is recorded as its agent's in any case.
+ */
+export function recordAsker<T extends Asker>(asker: T, token?: Atom): T {
+  const agent = token === undefined ? asker.agent !== undefined : typeof token.doc.agent === "string";
+  if (token !== undefined && (asker.how !== "token" || asker.scope?.token !== token.id || (asker.agent?.id ?? null) !== (agent ? token.doc.agent : null))) {
+    throw new AtomError("store.failed", "an asker by a token is recorded as its token says");
+  }
+  RECORDED.set(asker, { user: asker.user, agent });
   return Object.freeze(asker);
 }
 

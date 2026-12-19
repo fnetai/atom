@@ -81,7 +81,7 @@ export async function authenticateMcp(kernel: KernelWriter, req: Request, quiet:
   if (agent !== undefined) {
     const scope = await kernel.reading(tx => agentScope(tx, found.token, agent));
     return {
-      asker: recordAsker({ user: found.user.id, how: "token" as const, scope, agent: { id: agent.id, owner: found.user.id, revision: agent.revision } }),
+      asker: recordAsker({ user: found.user.id, how: "token" as const, scope, agent: { id: agent.id, owner: found.user.id, revision: agent.revision } }, found.token),
       tokenId: found.token.id,
       tokenDigest: digestOf(raw),
     };
@@ -93,7 +93,7 @@ export async function authenticateMcp(kernel: KernelWriter, req: Request, quiet:
     atoms: Array.isArray(atoms) ? atoms.map(String) : null,
   };
   return {
-    asker: recordAsker({ user: found.user.id, how: "token" as const, scope }),
+    asker: recordAsker({ user: found.user.id, how: "token" as const, scope }, found.token),
     tokenId: found.token.id,
     tokenDigest: digestOf(raw),
   };

@@ -73,14 +73,14 @@ async function bearer(gate: Gate, text: string, quiet = false): Promise<Asker> {
   const agent = found.agent;
   if (agent !== undefined) {
     const scope = await kernel.reading(tx => agentScope(tx, found.token, agent));
-    return recordAsker({ user: found.user.id, how: "token", scope, agent: { id: agent.id, owner: found.user.id, revision: agent.revision } });
+    return recordAsker({ user: found.user.id, how: "token", scope, agent: { id: agent.id, owner: found.user.id, revision: agent.revision } }, found.token);
   }
   const { permissions, atoms } = found.token.doc;
   return recordAsker({
     user: found.user.id,
     how: "token",
     scope: { token: found.token.id, permissions: Array.isArray(permissions) ? permissions.map(String) : [], atoms: Array.isArray(atoms) ? atoms.map(String) : null },
-  });
+  }, found.token);
 }
 
 /** W15: `GET /api/v1/me`, asked as `asking` says: Atom's own way, or the one the tests choose. */

@@ -57,6 +57,11 @@ export const MAX_SESSIONS_PER_USER = 16;
 export const MAX_SESSIONS_TOTAL = 256;
 export const MAX_SSE_PER_USER = 16;
 export const MAX_SSE_TOTAL = 256;
+/** MC10, AG17: an agent has at most 4 sessions and 4 streams; an owner's agents together at most 16 of each, apart from the owner's own 16. */
+export const MAX_SESSIONS_PER_AGENT = 4;
+export const MAX_SSE_PER_AGENT = 4;
+export const MAX_SESSIONS_OF_AGENTS = 16;
+export const MAX_SSE_OF_AGENTS = 16;
 export const MAX_SUBSCRIPTIONS_PER_SESSION = 32;
 export const IDLE_SESSION_MS = 30 * 60_000;
 export const KEEPALIVE_MS = 20_000;
@@ -935,18 +940,25 @@ export function openMcp(options: McpOptions): McpHub {
     await reap(true);
     const t = now();
 
-    // MC10, AG17: counted and evicted by principal, so that an agent never pushes its owner's sessions out, nor the owner its agent's.
+    // MC10, AG17: counted by principal: a user's own sessions (16), an agent's (4), and an owner's agents together (16),
+    // so that a user and all its agents hold at most 32 of the Atom's 256. Evicted by principal alone: an agent never
+    // pushes its owner's sessions out, nor another agent's, nor the owner its agent's.
     const principal = principalOf(auth.asker);
+    const agent = auth.asker.agent !== undefined;
     const userSessions = () => [...sessions.values()].filter(s => s.principal === principal);
+    const ofAgents = () => [...sessions.values()].filter(s => s.user === auth.asker.user && s.principal !== s.user).length;
+    const most = agent ? Math.min(maxSessionsPerUser, MAX_SESSIONS_PER_AGENT) : maxSessionsPerUser;
     let mine = userSessions();
+    const over = () => mine.length >= most || (agent && ofAgents() >= MAX_SESSIONS_OF_AGENTS) || sessions.size >= maxSessionsTotal;
 
     let clusterTotal = ephemeral !== null ? await ephemeral.countActive("mcp_session", t) : sessions.size;
+    const overAll = () => over() || clusterTotal >= maxSessionsTotal;
 
-    // MC10: before refusing with 429, LRU-evict this user's own oldest idle session with no open SSE stream
-    // (never touching other users' sessions).
-    if (mine.length >= maxSessionsPerUser || sessions.size >= maxSessionsTotal || clusterTotal >= maxSessionsTotal) {
+    // MC10: before refusing with 429, LRU-evict this principal's own oldest idle session with no open SSE stream
+    // (never touching another's sessions).
+    if (overAll()) {
       const evictable = mine.filter(s => s.sse === null).sort((a, b) => a.lastSeen - b.lastSeen);
-      while ((mine.length >= maxSessionsPerUser || sessions.size >= maxSessionsTotal || clusterTotal >= maxSessionsTotal) && evictable.length > 0) {
+      while (overAll() && evictable.length > 0) {
         const oldest = evictable.shift()!;
         destroySession(oldest, false);
         if (ephemeral !== null) {
@@ -959,7 +971,7 @@ export function openMcp(options: McpOptions): McpHub {
       }
     }
 
-    if (mine.length >= maxSessionsPerUser || sessions.size >= maxSessionsTotal || clusterTotal >= maxSessionsTotal) {
+    if (overAll()) {
       throw new McpHttpError("mcp.too_many", 429, { "Retry-After": String(RETRY_AFTER_SECONDS) }, { wait: RETRY_AFTER_SECONDS });
     }
 
@@ -1177,11 +1189,15 @@ export function openMcp(options: McpOptions): McpHub {
       return httpErrorResponse("mcp.too_many", 429, { "Retry-After": String(RETRY_AFTER_SECONDS) }, { wait: RETRY_AFTER_SECONDS });
     }
 
+    // MC10, AG17: streams counted as sessions are: a user's own 16, an agent's 4, an owner's agents together 16.
     let userSseCount = 0;
+    let agentsSseCount = 0;
     for (const s of sseSessions) {
       if (s.principal === principalOf(auth.asker)) userSseCount++;
+      if (s.user === auth.asker.user && s.principal !== s.user) agentsSseCount++;
     }
-    if (userSseCount >= maxSsePerUser || sseSessions.size >= maxSseTotal) {
+    const sseMost = auth.asker.agent === undefined ? maxSsePerUser : Math.min(maxSsePerUser, MAX_SSE_PER_AGENT);
+    if (userSseCount >= sseMost || (auth.asker.agent !== undefined && agentsSseCount >= MAX_SSE_OF_AGENTS) || sseSessions.size >= maxSseTotal) {
       return httpErrorResponse("mcp.too_many", 429, { "Retry-After": String(RETRY_AFTER_SECONDS) }, { wait: RETRY_AFTER_SECONDS });
     }
 

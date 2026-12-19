@@ -610,7 +610,7 @@ export function openWatch(options: WatchOptions): WatchHub {
           if (activityWatchers.length > 0) {
             const adminActivityWatchers: ConnData[] = [];
             for (const w of activityWatchers) {
-              if (await isActiveAdministrator(tx, w.user)) adminActivityWatchers.push(w);
+              if (await isActiveAdministrator(tx, w)) adminActivityWatchers.push(w);
             }
             if (adminActivityWatchers.length > 0) {
               const latest = await kernel.processState.maxUpdatedAt(t);
@@ -869,10 +869,10 @@ export function openWatch(options: WatchOptions): WatchHub {
         // AC6, LV9, CL10: enable activity tracker 0 -> 1 at `last`, clear 1 -> 0; seed PostgreSQL `process_state` watermark for admins.
         if (conn.activity && !activityTracker.active) {
           activityTracker.seed(last);
-          if (kernel.processState !== null && (await isActiveAdministrator(tx, conn.user))) {
+          if (kernel.processState !== null && (await isActiveAdministrator(tx, conn))) {
             lastProcessStateUpdatedAt = await kernel.processState.maxUpdatedAt(t);
           }
-        } else if (conn.activity && kernel.processState !== null && lastProcessStateUpdatedAt === undefined && (await isActiveAdministrator(tx, conn.user))) {
+        } else if (conn.activity && kernel.processState !== null && lastProcessStateUpdatedAt === undefined && (await isActiveAdministrator(tx, conn))) {
           lastProcessStateUpdatedAt = await kernel.processState.maxUpdatedAt(t);
         } else if (!conn.activity && activityTracker.active && !hasActivityWatchers()) {
           activityTracker.clear();
@@ -1118,6 +1118,15 @@ export function openWatch(options: WatchOptions): WatchHub {
       asker.session !== undefined &&
       !(await kernel.reading(tx => sessionStandsByDigest(tx, asker.session!, t)));
 
+    // AG3, MC8: `settings/sign-in` is not there to an agent: hidden from its watch, as MCP hides it (MC7).
+    const hidden =
+      asker.agent === undefined
+        ? undefined
+        : await kernel.reading(async tx => {
+            const id = (await tx.placeByUrn("settings/sign-in"))?.id ?? null;
+            return id === null ? new Set<Id>() : new Set<Id>([id]);
+          });
+
     // Re-check caps after any await so concurrent upgrades cannot race past caps.
     uUpgrades = pruneWindow(upgradeTimesByUser.get(asker.user) ?? [], now());
     userConns = countByUser.get(asker.user) ?? 0;
@@ -1127,7 +1136,7 @@ export function openWatch(options: WatchOptions): WatchHub {
 
     const data: ConnData = {
       user: asker.user,
-      ...(asker.agent === undefined ? {} : { agent: asker.agent }),
+      ...(asker.agent === undefined ? {} : { agent: asker.agent, hidden }),
       how: asker.how,
       sessionDigest: asker.session,
       syntheticSession,

@@ -1,5 +1,6 @@
 // SU1, SU8: holds every change to `seed/system.yaml` to the rules of seed upgrades.
 
+import { KEPT_OF_ADMINISTRATORS } from "../store/users";
 import { createHash } from "node:crypto";
 import type { JsonObject } from "../../../contract/model";
 import type { Snapshot, SnapshotAtom } from "../../../contract/snapshot";
@@ -183,7 +184,7 @@ export function validateSeed(
       if (grant.parent_id !== governing.id) continue;
       if (grant.doc.type !== "atom.rbac.group" && grant.doc.type !== "atom.rbac.user") continue;
       const grantee = typeof grant.doc.name === "string" ? byId.get(grant.doc.name) : undefined;
-      if (grantee?.urn === "group/administrators") continue;
+      if (grantee?.urn === KEPT_OF_ADMINISTRATORS[0]) continue;
       // `user/root` holds direct owner grants on `system` and `userdirs` in rev 1; only exempt `user/root` under `system`, not `userdirs` (already rejected above).
       if (grantee?.urn === "user/root" && governing.urn === "rbac/system") continue;
       const roleId = typeof grant.doc.role_id === "string" ? grant.doc.role_id : null;

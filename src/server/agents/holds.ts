@@ -3,6 +3,7 @@
 // permission the call asks for). Held calls (AG9, AG10) are Part 2: until then Atom fails
 // closed, and Part 2 answers such a call `202` with a held call in place of the refusal.
 
+import { administratorsGroup } from "../store/users";
 import { type Atom, AtomError, type Id, type JsonObject } from "../../../contract/model";
 import type { KernelReader } from "../../kernel/kernel";
 import type { Asker } from "../asker";
@@ -53,7 +54,7 @@ const GRANTS_LOOKED_AT_MOST = 2000;
 async function ownPlace(kernel: KernelReader, owner: Id, atom: Atom): Promise<boolean> {
   const governs = await kernel.governing(atom.id);
   const lists = await kernel.byUrn("rbac");
-  const administrators = (await kernel.byUrn("group/administrators"))?.id ?? null;
+  const administrators = await administratorsGroup(kernel);
   if (governs === null || lists === null) return false;
   const list = await kernel.child(lists.id, governs);
   if (list === null) return false;

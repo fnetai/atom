@@ -24,6 +24,17 @@ export async function hasWay(kernel: KernelReader, user: Id): Promise<boolean> {
   return (await kernel.children(folder.id, { limit: 1000 })).atoms.some(way => way.type === PASSWORD || way.type === "atom.user.passkey" || way.type === "atom.user.idp");
 }
 
+/** W17: the urns of the administrators' group and its members, kept as the seed made them. */
+export const KEPT_OF_ADMINISTRATORS = ["group/administrators", "group/administrators/members"] as const;
+
+/**
+ * W21, AG7: the id of the administrators' group, for what names it (a grant list's grant to it); never
+ * to ask whether someone is an administrator: that is `isAdministrator`, of the one who asks.
+ */
+export async function administratorsGroup(kernel: KernelReader): Promise<Id | null> {
+  return (await kernel.placeByUrn(KEPT_OF_ADMINISTRATORS[0]))?.id ?? null;
+}
+
 /**
  * AG3: who a check for an administrator is asked of: the one who asks, who carries the agent
  * with an agent's key (an `Asker`, or a watcher that keeps what its asker was).
@@ -47,13 +58,13 @@ export async function isAdministrator(kernel: KernelReader, asker: AskedOf): Pro
  * (AG3). Where the user is who last wrote an atom, AG12's `authorOf` is asked first.
  */
 export async function memberOfAdministrators(kernel: KernelReader, user: Id): Promise<boolean> {
-  const members = await kernel.byUrn("group/administrators/members");
+  const members = await kernel.byUrn(KEPT_OF_ADMINISTRATORS[1]);
   return members !== null && (await kernel.child(members.id, user)) !== null;
 }
 
 /** The administrators, by the members of `group/administrators`. */
 export async function administrators(kernel: KernelReader): Promise<Id[]> {
-  const members = await kernel.byUrn("group/administrators/members");
+  const members = await kernel.byUrn(KEPT_OF_ADMINISTRATORS[1]);
   if (members === null) return [];
   const found: Id[] = [];
   let after: string | undefined;
