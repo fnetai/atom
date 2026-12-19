@@ -437,6 +437,14 @@ undo logs — `100 normal` 169.3 s → 168.7 s, `100 full` 175.7 s → 157.6 s):
 - `100 normal`: `get` 8.3 µs mean / 15.5 µs p99 (before: 6.9 / 13.1 µs); `can` 56.1 µs mean / 96.2 µs p99 (before: 46.1 / 58.3 µs); `childrenAs` 514.4 µs mean / 0.91 ms p99 (before: 394.1 µs / 0.65 ms); `create` 1.34 ms mean / 15.6 ms p99 (before: 0.98 / 11.5 ms); `move` ~10,174 atoms 59.0 ms (before: 40.2 ms); `remove` ~10,186 atoms 1,503 ms (before: 1,144 ms); 1,010,101 atoms created in 168.7 s (before: 169.3 s); store 796 MB, RSS 102 MB.
 - `100 full`: `get` 7.6 µs mean / 14.2 µs p99 (before: 8.0 / 14.5 µs); `can` 51.7 µs mean / 69.7 µs p99 (before: 50.9 / 68.4 µs); `childrenAs` 450.5 µs mean / 0.81 ms p99 (before: 424.4 µs / 0.68 ms); `create` 1.70 ms mean / 12.6 ms p99 (before: 1.43 / 10.7 ms); `move` ~10,192 atoms 40.2 ms (before: 43.1 ms); `remove` ~10,201 atoms 1,178 ms (before: 1,141 ms); 1,010,101 atoms created in 157.6 s (before: 175.7 s); store 795 MB, RSS 99 MB.
 
+With format 10 (agents, 2026-12-19, the same machine busy with other work, Bun 1.4.5, darwin
+arm64, `bun bench/targets.ts … normal` on `main` at `eac199e` and on this format, one after the
+other), every target holds and nothing moved beyond what the machine moves from run to run:
+
+- `100 normal` (1,010,101 atoms): `get` 9.0 µs mean / 20.6 µs p99 (before: 7.6 / 12.9 µs); `can` 54.8 / 90.9 µs (before: 51.7 / 66.3 µs); `childrenAs` 537.7 µs / 0.99 ms (before: 456.4 µs / 0.77 ms); `create` 1.25 ms / 13.7 ms (before: 1.07 / 12.3 ms); `move` ~10,200 atoms 52.6 ms (before: 56.5 ms); `remove` ~10,190 atoms 1,358 ms (before: 1,274 ms); the million made in 184.6 s (before: 161.1 s); store 796 MB (before: 795 MB).
+- `20 normal` (202,021 atoms), alternated: made in 21.6 and 22.5 s (before: 21.0 s; the same format without `change_ix_by`: 21.0 s); in two earlier alternations, with the machine busier, 29.7 and 30.5 s (before: 24.9 and 24.4 s). `get` 7.1 to 7.2 µs mean (before: 6.6 to 6.9), `childrenAs` 409 to 419 µs (before: 387 to 412), `move` 55.6 and 62.3 ms (before: 55.3 and 62.1 ms), `remove` 536 ms (before: 513 to 529 ms; one run of each took 3.6 s, the machine's). Store 191 MB (before: 188 MB).
+- 150,000 creates in transactions of 10,000 on a store without the seed, twice each: 143 and 146 µs each (before: 139 and 147 µs; without the index: 130 and 158 µs).
+
 What the registry asks of the kernel is not in that command. It was measured once each, when
 it was made (2026-12-12, the same machine): the names of ten thousand children whose docs
 are 20 KB each are read in about a millisecond (H20), where reading the atoms took 53 ms;

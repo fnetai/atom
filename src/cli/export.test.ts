@@ -134,6 +134,8 @@ describe("CL6, CL7 (ST8): avioos export and import", () => {
       { doc: { name: "Café Plan", type: "note.custom", body: "emerald harbor beacon v2" } },
       rootUser.id,
     );
+    // AG12: what an agent wrote keeps the agent beside the user it acted for.
+    const byAgent = await src.create({ parent_id: folder.id, doc: { name: "by an agent", type: "atom" } }, { agent: "an-agent-id1", for: rootUser.id });
 
     // Populate descendants in every W14 secret folder + recoveries, plus a governedSecret grant list under rbac.
     const secretChildIds: string[] = [];
@@ -220,6 +222,8 @@ describe("CL6, CL7 (ST8): avioos export and import", () => {
       expect(impNote!.revision).toBe(2);
       expect(impNote!.updated_at).toBe(updatedNote.updated_at);
       expect(impNote!.doc).toEqual(updatedNote.doc);
+      expect(["created_via" in impNote!, "updated_via" in impNote!]).toEqual([false, false]);
+      expect(await dst.get(byAgent.id)).toEqual(byAgent);
 
       // Every W14 secret folder + recoveries shell exists and is empty!
       for (const urn of [...SECRET_FOLDERS, "recoveries"]) {
