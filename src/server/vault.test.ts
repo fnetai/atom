@@ -1608,7 +1608,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
 
       // 11. Single-use passkey proof ticket succeeds once, replay fails 401 sign_in.again!
       const adminSessionDigest = digestOf(env.admin.cookie.split("=")[1]!);
-      const ticket = newProof(env.atom.gate, env.admin.userId, adminSessionDigest).proof;
+      const ticket = (await newProof(env.atom.gate, env.admin.userId, adminSessionDigest)).proof;
       const ok2 = await env.ask("POST", "/api/v1/vault/reveal_sec/versions/1/reveal", {
         session: env.admin,
         body: { proof: ticket },
@@ -2003,7 +2003,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
 
       // Post-proof 404 counts toward the 10/min cap (consumes slot #1), then 9 successful reveals consume slots #2..#10!
       const adminSessionDigest = digestOf(env.admin.cookie.split("=")[1]!);
-      const t404 = newProof(env.atom.gate, env.admin.userId, adminSessionDigest).proof;
+      const t404 = (await newProof(env.atom.gate, env.admin.userId, adminSessionDigest)).proof;
       const missingCounted = await env.ask("POST", "/api/v1/vault/no_such_rate_sec/versions/1/reveal", {
         session: env.admin,
         body: { proof: t404 },
@@ -2011,7 +2011,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       expect(missingCounted.status).toBe(404);
 
       for (let i = 0; i < 9; i++) {
-        const ticket = newProof(env.atom.gate, env.admin.userId, adminSessionDigest).proof;
+        const ticket = (await newProof(env.atom.gate, env.admin.userId, adminSessionDigest)).proof;
         const ok = await env.ask("POST", "/api/v1/vault/rate_sec/versions/1/reveal", {
           session: env.admin,
           body: { proof: ticket },
@@ -2021,7 +2021,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       }
 
       // 11th with a fresh single-use ticket -> 429 vault.too_many BEFORE spending the ticket!
-      const preservedTicket = newProof(env.atom.gate, env.admin.userId, adminSessionDigest).proof;
+      const preservedTicket = (await newProof(env.atom.gate, env.admin.userId, adminSessionDigest)).proof;
       const errBefore429 = env.errors.length;
       const limited = await env.ask("POST", "/api/v1/vault/rate_sec/versions/1/reveal", {
         session: env.admin,

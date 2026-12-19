@@ -108,7 +108,7 @@ to the same store (5,000 unless said; `Infinity` for as long as it takes).
 ## Asynchronous, and whole
 
 Every operation of `Kernel` returns a `Promise` matching `Model` (`contract/model.ts`), shared
-between SQLite (`bun:sqlite`) and the upcoming PostgreSQL store (`CL1` in
+between SQLite (`bun:sqlite`) and PostgreSQL 16+ (`Bun.SQL`, `CL1`–`CL5` in
 `contract/the-cloud.md`). On SQLite, internal statement helpers stay synchronous with an
 uncontended fast path (zero extra mutex promises or `AsyncLocalStorage` scopes for single
 operations), while explicit `BEGIN DEFERRED`/`BEGIN IMMEDIATE`/`SAVEPOINT`/`RELEASE`/`ROLLBACK`
@@ -360,8 +360,8 @@ lost. The copy that an upgrade makes is synced before it gets its name.
 Its statement calls are synchronous, which lets the SQLite kernel keep its internal multi-step
 operations (`can`, `childrenAs`, `subtree`, `move`, `remove`) uninterrupted inside explicit
 transactions with zero per-statement promise overhead, even behind the async `Kernel` contract
-(`CL1`). `Bun.SQL` is where a store shared by several kernels over a network (PostgreSQL) will
-come from, behind the same async contract (`ST9`, `CL1`–`CL5`).
+(`CL1`). `Bun.SQL` backs the PostgreSQL 16+ kernel (`src/kernel/postgres.ts`) for clusters
+sharing one store over a network, behind the same async contract (`ST9`, `CL1`–`CL5`).
 
 On macOS Bun uses Apple's SQLite, elsewhere its own. The kernel needs SQLite 3.43 or newer:
 `strict` tables (3.37), the JSON function `json_each` built in (3.38), `VACUUM INTO` (3.27),

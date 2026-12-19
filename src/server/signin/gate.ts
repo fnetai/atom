@@ -5,6 +5,7 @@
 import { AtomError, type Id } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
 import type { Asker } from "../asker";
+import { openEphemeralStore, type EphemeralStore } from "../ephemeral";
 import { guardOf, same } from "../secrets";
 import { addressOf } from "../serve";
 import { isLoopback } from "../settings";
@@ -13,6 +14,8 @@ import { AtOnce, Counted } from "../throttle";
 
 export interface Gate {
   kernel: Kernel;
+  /** CL9: sealed PostgreSQL ephemeral store (non-null on PostgreSQL; null on SQLite, where in-memory maps hold state). */
+  ephemeral: EphemeralStore | null;
   /** A43: Atom answers plain http from other machines: there, only tokens are taken. */
   plainHttp: boolean;
   key: Buffer;
@@ -79,7 +82,7 @@ export interface ApprovalRequest {
   until: number;
   wrongCodes: number;
   lastPollAt: number;
-  state: "pending" | "approved" | "denied" | "ended";
+  state: "pending" | "claiming" | "approved" | "denied" | "ended";
   result?: Record<string, unknown>;
 }
 
@@ -108,7 +111,7 @@ export interface Flow {
 }
 
 /** A21: a password that held, for a user with a second step, waiting for the step in the browser that gave it. */
-interface Waiting {
+export interface Waiting {
   user: Id;
   /** The digest of the value of the step cookie of that browser. */
   browser: string;
@@ -149,6 +152,7 @@ export function gateOf(kernel: Kernel, key: Buffer, origin: string, plainHttp = 
   void nothingToCheck();
   return {
     kernel,
+    ephemeral: kernel.ephemeral === null ? null : openEphemeralStore(kernel.ephemeral, key),
     plainHttp,
     key,
     origin,

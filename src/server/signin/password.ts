@@ -23,15 +23,21 @@ const WAITING_OF_ONE_AT_MOST = 10;
  * A21: the answer to a password that held for a user with a second step: `sign_in.step_required`
  * with a handle, and a cookie that binds the handle to this browser for five minutes.
  */
-function stepRequired(gate: Gate, user: Id, hash: string, again: string | null, byName: string): Response {
+async function stepRequired(gate: Gate, user: Id, hash: string, again: string | null, byName: string): Promise<Response> {
   const now = Date.now();
-  for (const [handle, waiting] of gate.steps) if (now > waiting.until) gate.steps.delete(handle);
-  const theirs = [...gate.steps].filter(([, waiting]) => waiting.user === user);
-  for (const [handle] of theirs.slice(0, Math.max(0, theirs.length - (WAITING_OF_ONE_AT_MOST - 1)))) gate.steps.delete(handle);
-  while (gate.steps.size >= WAITING_AT_MOST) gate.steps.delete(gate.steps.keys().next().value!);
+  const until = now + STEP_MINUTES * 60_000;
   const handle = newToken();
   const browser = newToken();
-  gate.steps.set(digestOf(handle), { user, browser: digestOf(browser), until: now + STEP_MINUTES * 60_000, hash, again, byName });
+  const waiting = { user, browser: digestOf(browser), until, hash, again, byName };
+  if (gate.ephemeral !== null) {
+    await gate.ephemeral.put("step", digestOf(handle), waiting, until, WAITING_AT_MOST, now);
+  } else {
+    for (const [h, w] of gate.steps) if (now > w.until) gate.steps.delete(h);
+    const theirs = [...gate.steps].filter(([, w]) => w.user === user);
+    for (const [h] of theirs.slice(0, Math.max(0, theirs.length - (WAITING_OF_ONE_AT_MOST - 1)))) gate.steps.delete(h);
+    while (gate.steps.size >= WAITING_AT_MOST) gate.steps.delete(gate.steps.keys().next().value!);
+    gate.steps.set(digestOf(handle), waiting);
+  }
   const cookie = new Bun.Cookie(stepCookieOf(gate), browser, { path: "/", httpOnly: true, secure: true, sameSite: "strict", maxAge: STEP_MINUTES * 60 }).serialize();
   return failure("sign_in.step_required", { "Set-Cookie": cookie }, { handle });
 }
@@ -69,7 +75,7 @@ export const signInWithPassword = (gate: Gate): Handler => async req => {
     // A21: a user with a second step gets no session for a password alone; the count of
     // the name is cleared by the step, so that a password that is known does not open
     // more tries of the step.
-    if ((await kernel.reading(tx => secondStepOf(tx, found.user!.id))) !== null) return stepRequired(gate, found.user.id, found.hash!, again, byName);
+    if ((await kernel.reading(tx => secondStepOf(tx, found.user!.id))) !== null) return await stepRequired(gate, found.user.id, found.hash!, again, byName);
     gate.names.clear(byName);
     let wayAt: string | undefined;
     return signedIn(gate, found.user.id, "password", 200, async tx => {

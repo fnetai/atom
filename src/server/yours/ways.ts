@@ -138,8 +138,21 @@ export const removeOwnWay = (gate: Gate): Handler => async (req, { id }) => {
     await keeps(tx);
   });
   // OW9: 60-second no-proof exemption strictly for ways in `stays` of THIS recovery session.
-  const rec = body.recovery === true && asker.session !== undefined ? gate.recoverySessions.get(asker.session) : undefined;
-  const exempt = rec !== undefined && rec.user === asker.user && Date.now() <= rec.until && rec.staysWays.has(id!);
+  let exempt = false;
+  let localRec: ReturnType<Gate["recoverySessions"]["get"]>;
+  if (body.recovery === true && asker.session !== undefined) {
+    if (gate.ephemeral !== null) {
+      const opened = await gate.ephemeral.get<{ user: Id; until: number; staysWays: Id[] }>("recovery_session", asker.session);
+      exempt =
+        opened !== null &&
+        opened.data.user === asker.user &&
+        Date.now() <= opened.data.until &&
+        opened.data.staysWays.includes(id!);
+    } else {
+      localRec = gate.recoverySessions.get(asker.session);
+      exempt = localRec !== undefined && localRec.user === asker.user && Date.now() <= localRec.until && localRec.staysWays.has(id!);
+    }
+  }
   if (!exempt) await proven(gate, req, asker.user, body);
   const removed = await writingAs(kernel, asker, async tx => {
     const way = await ownRemovable(tx);
@@ -150,7 +163,18 @@ export const removeOwnWay = (gate: Gate): Handler => async (req, { id }) => {
     }
     return removeWay(tx, asker.user, id!);
   });
-  if (exempt && removed) rec!.staysWays.delete(id!);
+  if (exempt && removed) {
+    if (gate.ephemeral !== null && asker.session !== undefined) {
+      await gate.ephemeral.mutate<{ user: Id; until: number; staysWays: Id[] }, void>("recovery_session", asker.session, Date.now(), current => {
+        if (current === null) return { action: "keep", result: undefined };
+        const nextWays = current.data.staysWays.filter(w => w !== id!);
+        if (nextWays.length === 0) return { action: "delete", result: undefined };
+        return { action: "set", data: { ...current.data, staysWays: nextWays }, expiresAt: current.expiresAt, result: undefined };
+      });
+    } else {
+      localRec?.staysWays.delete(id!);
+    }
+  }
   return answer({ removed });
 };
 
@@ -161,7 +185,7 @@ export const passkeyOptions = (gate: Gate): Handler => async req => {
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
   await passkeysOn(gate, req);
   await proven(gate, req, asker.user, body);
-  const challenge = newChallenge(gate, { purpose: "add", until: 0, user: asker.user, session: asker.session });
+  const challenge = await newChallenge(gate, { purpose: "add", until: 0, user: asker.user, session: asker.session });
   const { name, existing } = await kernel.reading(async tx => ({ name: (await tx.get(asker.user))!.name, existing: await passkeyIdsOf(tx, asker.user) }));
   return answer({
     challenge,
@@ -186,7 +210,7 @@ export const addPasskey = (gate: Gate): Handler => async req => {
   if (typeof label !== "string" || label.trim() === "" || [...label].length > 100) throw new AtomError("input.invalid", "name: 1 to 100 characters");
   const response = (body.response ?? {}) as Record<string, unknown>;
   const clientDataJSON = bytesOf(response.clientDataJSON);
-  const entry = takeChallenge(gate, clientDataJSON);
+  const entry = await takeChallenge(gate, clientDataJSON);
   if (entry.purpose !== "add" || entry.user !== asker.user || entry.session !== asker.session) throw new AtomError("sign_in.refused");
   const made = await madePasskey({ clientDataJSON, attestationObject: bytesOf(response.attestationObject) }, gate.origin);
   const kept = await writingAs(kernel, asker, tx => keepPasskey(tx, asker.user, { ...made, label }));

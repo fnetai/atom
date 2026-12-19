@@ -152,20 +152,24 @@ export const createApproval = (gate: Gate): Handler => async req => {
   }
 
   const now = Date.now();
-  pruneApprovals(gate, now);
-
   const addr = addressOf(req);
   const addrKey = addressKey(addr);
-  if (!onSocket) {
+  if (gate.ephemeral === null) {
+    pruneApprovals(gate, now);
+    if (!onSocket) {
+      const settings = await gate.kernel.reading(async tx => (await tx.byUrn("settings/sign-in"))?.doc);
+      gate.addresses.begin(`approval ${addrKey}`, triesOf(settings));
+      let byAddr = 0;
+      for (const entry of gate.approvals.values()) {
+        if (!entry.onSocket && addressKey(entry.address) === addrKey && entry.state === "pending") byAddr++;
+      }
+      if (byAddr >= APPROVALS_PER_ADDRESS) throw new AtomError("sign_in.too_many", "60");
+    }
+    if (gate.approvals.size >= APPROVALS_AT_MOST) throw new AtomError("sign_in.too_many", "60");
+  } else if (!onSocket) {
     const settings = await gate.kernel.reading(async tx => (await tx.byUrn("settings/sign-in"))?.doc);
     gate.addresses.begin(`approval ${addrKey}`, triesOf(settings));
-    let byAddr = 0;
-    for (const entry of gate.approvals.values()) {
-      if (!entry.onSocket && addressKey(entry.address) === addrKey && entry.state === "pending") byAddr++;
-    }
-    if (byAddr >= APPROVALS_PER_ADDRESS) throw new AtomError("sign_in.too_many", "60");
   }
-  if (gate.approvals.size >= APPROVALS_AT_MOST) throw new AtomError("sign_in.too_many", "60");
 
   const id = randomBytes(16).toString("base64url");
   const secret = randomBytes(16).toString("base64url");
@@ -189,7 +193,11 @@ export const createApproval = (gate: Gate): Handler => async req => {
     lastPollAt: 0,
     state: "pending",
   };
-  gate.approvals.set(digestOf(id), entry);
+  if (gate.ephemeral !== null) {
+    await gate.ephemeral.put("approval", digestOf(id), entry, until, APPROVALS_AT_MOST, now);
+  } else {
+    gate.approvals.set(digestOf(id), entry);
+  }
   return answer({ id, secret, code, until: iso(until) }, 201);
 };
 
@@ -198,10 +206,14 @@ export const createApproval = (gate: Gate): Handler => async req => {
  */
 export const inspectApproval = (gate: Gate): Handler => async (req, { id }) => {
   const asker = await withSession(gate, req, false);
-  const entry = gate.approvals.get(digestOf(id!));
+  const entry =
+    gate.ephemeral !== null
+      ? (await gate.ephemeral.get<ApprovalRequest>("approval", digestOf(id!)))?.data
+      : gate.approvals.get(digestOf(id!));
   if (entry === undefined) throw new AtomError("atom.not_found");
   const now = Date.now();
-  if (entry.state === "pending" && now > entry.until) entry.state = "ended";
+  const displayState = entry.state === "claiming" ? "pending" : entry.state === "pending" && now > entry.until ? "ended" : entry.state;
+  if (gate.ephemeral === null && entry.state === "pending" && now > entry.until) entry.state = "ended";
 
   // OW13: classify where the request came from as Atom saw it, never trusting a claimed name.
   let source: "socket" | "loopback_tcp" | "same_network" | "other_network";
@@ -242,7 +254,7 @@ export const inspectApproval = (gate: Gate): Handler => async (req, { id }) => {
     at: entry.at,
     until: iso(entry.until),
     ends: iso(now + entry.days * DAY),
-    state: entry.state,
+    state: displayState,
     ...(entry.tokenId !== undefined ? { token_id: entry.tokenId } : {}),
   });
 };
@@ -255,14 +267,7 @@ export const allowApproval = (gate: Gate): Handler => async (req, { id }) => {
   const { kernel } = gate;
   const asker = await withSession(gate, req, true);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
-
-  const entry = gate.approvals.get(digestOf(id!));
-  if (entry === undefined) throw new AtomError("atom.not_found");
-  if (entry.state !== "pending") throw new AtomError("approval.ended");
-  if (Date.now() > entry.until) {
-    entry.state = "ended";
-    throw new AtomError("approval.ended");
-  }
+  const digest = digestOf(id!);
 
   // OW13: normalize typed code (case-insensitive, optional dash), count wrong tries under A15, end at 5.
   const verify = typeof body.verify === "string" ? body.verify.trim().toUpperCase().replace(/-/g, "") : "";
@@ -272,6 +277,85 @@ export const allowApproval = (gate: Gate): Handler => async (req, { id }) => {
   }));
   const tries = triesOf(settings);
   const byAddress = `address ${addressKey(addressOf(req))}`;
+
+  if (gate.ephemeral !== null) {
+    // CL9: Phase 1 — row-locked `SELECT ... FOR UPDATE` check of state + confirmation code + wrongCodes increment.
+    const checked = await gate.ephemeral.mutate<ApprovalRequest, { status: "not_found" | "ended" | "wrong_code" | "wrong_code_ended" | "ok" }>(
+      "approval",
+      digest,
+      Date.now(),
+      current => {
+        if (current === null) return { action: "keep", result: { status: "not_found" } };
+        const e = current.data;
+        if (e.state !== "pending" || Date.now() > e.until) {
+          return { action: "keep", result: { status: "ended" } };
+        }
+        if (!same(verify, e.code)) {
+          const nextWrong = e.wrongCodes + 1;
+          const ended = nextWrong >= WRONG_CODES_MAX;
+          const updated: ApprovalRequest = { ...e, wrongCodes: nextWrong, state: ended ? "ended" : "pending" };
+          return { action: "set", data: updated, expiresAt: current.expiresAt, result: { status: ended ? "wrong_code_ended" : "wrong_code" } };
+        }
+        return { action: "keep", result: { status: "ok" } };
+      },
+    );
+    if (checked.status === "not_found") throw new AtomError("atom.not_found");
+    if (checked.status === "wrong_code" || checked.status === "wrong_code_ended") {
+      gate.addresses.begin(byAddress, tries);
+      gate.names.begin(byUser, tries);
+      throw new AtomError(checked.status === "wrong_code_ended" ? "approval.ended" : "approval.wrong_code");
+    }
+    if (checked.status === "ended") {
+      throw new AtomError("approval.ended");
+    }
+
+    // OW13: approving asks A27 proof (after code matched, so a typo never spends a proof ticket).
+    await proven(gate, req, asker.user, body);
+
+    // CL9: Phase 2 — atomically claim `pending -> claiming` under `SELECT ... FOR UPDATE` so at most one
+    // replica across the cluster mints a bearer token for this approval request.
+    const claimed = await gate.ephemeral.mutate<ApprovalRequest, ApprovalRequest | null>("approval", digest, Date.now(), current => {
+      if (current === null || current.data.state !== "pending" || Date.now() > current.data.until) {
+        return { action: "keep", result: null };
+      }
+      const next: ApprovalRequest = { ...current.data, state: "claiming" };
+      return { action: "set", data: next, expiresAt: current.expiresAt, result: next };
+    });
+    if (claimed === null) throw new AtomError("approval.ended");
+
+    let result: Record<string, unknown>;
+    try {
+      const userName = await kernel.reading(async tx => (await tx.get(asker.user))?.name ?? "");
+      result = await executeApprovalAction(kernel, asker, userName, claimed);
+    } catch (error) {
+      // Revert `claiming -> pending` if action failed (e.g. unreadable scoped atom or missing token) without minting.
+      await gate.ephemeral
+        .mutate<ApprovalRequest, void>("approval", digest, Date.now(), current => {
+          if (current !== null && current.data.state === "claiming") {
+            return { action: "set", data: { ...current.data, state: "pending" }, expiresAt: current.expiresAt, result: undefined };
+          }
+          return { action: "keep", result: undefined };
+        })
+        .catch(() => {});
+      throw error;
+    }
+
+    // CL9: Phase 3 — record `approved` + one-time result atomically under `SELECT ... FOR UPDATE`.
+    await gate.ephemeral.mutate<ApprovalRequest, void>("approval", digest, Date.now(), current => {
+      if (current === null) return { action: "keep", result: undefined };
+      const next: ApprovalRequest = { ...current.data, state: "approved", result };
+      return { action: "set", data: next, expiresAt: current.expiresAt, result: undefined };
+    });
+    return answer({ allowed: true });
+  }
+
+  const entry = gate.approvals.get(digest);
+  if (entry === undefined) throw new AtomError("atom.not_found");
+  if (entry.state !== "pending") throw new AtomError("approval.ended");
+  if (Date.now() > entry.until) {
+    entry.state = "ended";
+    throw new AtomError("approval.ended");
+  }
 
   if (!same(verify, entry.code)) {
     gate.addresses.begin(byAddress, tries);
@@ -287,15 +371,36 @@ export const allowApproval = (gate: Gate): Handler => async (req, { id }) => {
   // OW13: approving asks A27 proof (after code matched, so a typo never spends a proof ticket).
   await proven(gate, req, asker.user, body);
 
-  // Re-check state after async proof verification.
+  // Re-check state after async proof verification and claim synchronously before async execution
+  // so two concurrent POSTs cannot both mint bearer tokens.
   if (entry.state !== "pending") throw new AtomError("approval.ended");
   if (Date.now() > entry.until) {
     entry.state = "ended";
     throw new AtomError("approval.ended");
   }
+  entry.state = "claiming";
 
-  const userName = await kernel.reading(async tx => (await tx.get(asker.user))?.name ?? "");
-  const result = await writingAs(kernel, asker, async (tx): Promise<Record<string, unknown>> => {
+  let result: Record<string, unknown>;
+  try {
+    const userName = await kernel.reading(async tx => (await tx.get(asker.user))?.name ?? "");
+    result = await executeApprovalAction(kernel, asker, userName, entry);
+  } catch (error) {
+    if (entry.state === "claiming") entry.state = "pending";
+    throw error;
+  }
+
+  entry.result = result;
+  entry.state = "approved";
+  return answer({ allowed: true });
+};
+
+async function executeApprovalAction(
+  kernel: Gate["kernel"],
+  asker: Awaited<ReturnType<typeof withSession>>,
+  userName: string,
+  entry: ApprovalRequest,
+): Promise<Record<string, unknown>> {
+  return writingAs(kernel, asker, async (tx): Promise<Record<string, unknown>> => {
     if (entry.kind === "login" || entry.kind === "key") {
       if (entry.atoms !== null) {
         for (const atomId of entry.atoms) {
@@ -337,17 +442,26 @@ export const allowApproval = (gate: Gate): Handler => async (req, { id }) => {
       id: entry.tokenId,
     };
   });
-
-  entry.result = result;
-  entry.state = "approved";
-  return answer({ allowed: true });
-};
+}
 
 /** OW13: `POST /api/v1/approvals/:id/deny` — denies a waiting request immediately. */
 export const denyApproval = (gate: Gate): Handler => async (req, { id }) => {
   await withSession(gate, req, true);
   await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
-  const entry = gate.approvals.get(digestOf(id!));
+  const digest = digestOf(id!);
+  if (gate.ephemeral !== null) {
+    const status = await gate.ephemeral.mutate<ApprovalRequest, "ok" | "not_found" | "ended">("approval", digest, Date.now(), current => {
+      if (current === null) return { action: "keep", result: "not_found" };
+      if (current.data.state !== "pending" || Date.now() > current.data.until) {
+        return { action: "keep", result: "ended" };
+      }
+      return { action: "set", data: { ...current.data, state: "denied" }, expiresAt: current.expiresAt, result: "ok" };
+    });
+    if (status === "not_found") throw new AtomError("atom.not_found");
+    if (status === "ended") throw new AtomError("approval.ended");
+    return answer({ denied: true });
+  }
+  const entry = gate.approvals.get(digest);
   if (entry === undefined) throw new AtomError("atom.not_found");
   if (entry.state !== "pending") throw new AtomError("approval.ended");
   if (Date.now() > entry.until) {
@@ -369,12 +483,51 @@ export const pollApproval = (gate: Gate): Handler => async (req, { id }) => {
   if (typeof body.secret !== "string" || body.secret === "") throw new AtomError("atom.not_found");
 
   const digest = digestOf(id!);
+  const secretDigest = digestOf(body.secret);
+  const now = Date.now();
+
+  if (gate.ephemeral !== null) {
+    const outcome = await gate.ephemeral.mutate<
+      ApprovalRequest,
+      | { kind: "not_found" }
+      | { kind: "ended" }
+      | { kind: "denied" }
+      | { kind: "slow_down" }
+      | { kind: "pending" }
+      | { kind: "approved"; result: Record<string, unknown> }
+    >("approval", digest, now, current => {
+      if (current === null || !same(secretDigest, current.data.secretDigest)) {
+        return { action: "keep", result: { kind: "not_found" } };
+      }
+      const e = current.data;
+      if (e.state === "ended" || (e.state === "pending" && now > e.until)) {
+        return { action: "delete", result: { kind: "ended" } };
+      }
+      if (e.state === "denied") {
+        return { action: "delete", result: { kind: "denied" } };
+      }
+      if (e.state === "approved") {
+        // CL9: atomic row-locked deletion so the bearer token is never delivered twice across replicas.
+        return { action: "delete", result: { kind: "approved", result: e.result! } };
+      }
+      if (e.lastPollAt > 0 && now - e.lastPollAt < APPROVAL_POLL_SECONDS * 1000) {
+        return { action: "keep", result: { kind: "slow_down" } };
+      }
+      return { action: "set", data: { ...e, lastPollAt: now }, expiresAt: current.expiresAt, result: { kind: "pending" } };
+    });
+    if (outcome.kind === "not_found") throw new AtomError("atom.not_found");
+    if (outcome.kind === "ended") throw new AtomError("approval.ended");
+    if (outcome.kind === "denied") throw new AtomError("approval.denied");
+    if (outcome.kind === "slow_down") throw new AtomError("approval.slow_down", String(APPROVAL_POLL_SECONDS));
+    if (outcome.kind === "approved") return answer(outcome.result, 200);
+    return answer({ status: "pending", interval: APPROVAL_POLL_SECONDS }, 202);
+  }
+
   const entry = gate.approvals.get(digest);
-  if (entry === undefined || !same(digestOf(body.secret), entry.secretDigest)) {
+  if (entry === undefined || !same(secretDigest, entry.secretDigest)) {
     throw new AtomError("atom.not_found");
   }
 
-  const now = Date.now();
   if (entry.state === "pending" && now > entry.until) entry.state = "ended";
 
   if (entry.state === "ended") {

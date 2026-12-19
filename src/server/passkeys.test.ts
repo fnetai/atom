@@ -666,14 +666,15 @@ describe("server: passkeys", () => {
   test("A27 at most ten tickets of proof of one user wait, and ten thousand in all", async () => {
     const { newProof } = await import("./signin/proof");
     atom.gate.proofs.clear();
-    const given = Array.from({ length: 11 }, () => newProof(atom.gate, ids["keys@atom.test"]!, "a session").proof);
+    const given: string[] = [];
+    for (let i = 0; i < 11; i++) given.push((await newProof(atom.gate, ids["keys@atom.test"]!, "a session")).proof);
     expect(atom.gate.proofs.size).toBe(10);
     const digest = (text: string) => createHash("sha256").update(text).digest("hex");
     expect(atom.gate.proofs.has(digest(given[0]!))).toBe(false);
     expect(atom.gate.proofs.has(digest(given[10]!))).toBe(true);
     atom.gate.proofs.clear();
     for (let i = 0; i < 10_000; i++) atom.gate.proofs.set(`waiting ${i}`, { user: `user ${i}`, session: "s", until: Date.now() + 60_000 });
-    newProof(atom.gate, ids["keys@atom.test"]!, "a session");
+    await newProof(atom.gate, ids["keys@atom.test"]!, "a session");
     expect(atom.gate.proofs.size).toBe(10_000);
     expect(atom.gate.proofs.has("waiting 0")).toBe(false);
     atom.gate.proofs.clear();

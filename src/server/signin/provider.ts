@@ -11,7 +11,7 @@ import type { KernelReader } from "../../kernel/kernel";
 import { type Admits, keepLink, linkedUser, providerOf, providerSecret } from "../store/providers";
 import { endedAt, sessionNumbers } from "../store/sessions";
 import { addressKey, triesOf } from "../throttle";
-import { cookieOf, type Gate, overPlainHttp, providerCookieOf } from "./gate";
+import { cookieOf, type Flow, type Gate, overPlainHttp, providerCookieOf } from "./gate";
 import { newProof } from "./proof";
 import { signedIn } from "./session";
 
@@ -47,11 +47,17 @@ export async function leave(gate: Gate, req: Request, provider: Atom, why: { lin
   const { verifier, challenge } = pkce();
   const now = Date.now();
   const address = addressKey(addressOf(req));
-  for (const [digest, flow] of gate.flows) if (now > flow.until) gate.flows.delete(digest);
-  const theirs = [...gate.flows].filter(([, flow]) => flow.address === address || (asker !== undefined && (flow.link ?? flow.proof)?.user === asker.user));
-  for (const [digest] of theirs.slice(0, Math.max(0, theirs.length - (FLOWS_OF_ONE_AT_MOST - 1)))) gate.flows.delete(digest);
-  while (gate.flows.size >= FLOWS_AT_MOST) gate.flows.delete(gate.flows.keys().next().value!);
-  gate.flows.set(digestOf(state), { provider: provider.id, verifier, nonce, browser: digestOf(browser), until: now + FLOW_MINUTES * 60_000, address, ...why });
+  const until = now + FLOW_MINUTES * 60_000;
+  const entry: Flow = { provider: provider.id, verifier, nonce, browser: digestOf(browser), until, address, ...why };
+  if (gate.ephemeral !== null) {
+    await gate.ephemeral.put("oidc_flow", digestOf(state), entry, until, FLOWS_AT_MOST, now);
+  } else {
+    for (const [digest, flow] of gate.flows) if (now > flow.until) gate.flows.delete(digest);
+    const theirs = [...gate.flows].filter(([, flow]) => flow.address === address || (asker !== undefined && (flow.link ?? flow.proof)?.user === asker.user));
+    for (const [digest] of theirs.slice(0, Math.max(0, theirs.length - (FLOWS_OF_ONE_AT_MOST - 1)))) gate.flows.delete(digest);
+    while (gate.flows.size >= FLOWS_AT_MOST) gate.flows.delete(gate.flows.keys().next().value!);
+    gate.flows.set(digestOf(state), entry);
+  }
   const query = new URLSearchParams({
     response_type: "code",
     client_id: String(provider.doc.client_id),
@@ -146,8 +152,13 @@ export const backFromProvider = (gate: Gate): Handler => async (req, { id }) => 
   const state = url.searchParams.get("state") ?? "";
   const code = url.searchParams.get("code");
   const digest = digestOf(state);
-  const flow = gate.flows.get(digest);
-  gate.flows.delete(digest);
+  let flow: Flow | undefined;
+  if (gate.ephemeral !== null) {
+    flow = (await gate.ephemeral.consume<Flow>("oidc_flow", digest))?.data;
+  } else {
+    flow = gate.flows.get(digest);
+    gate.flows.delete(digest);
+  }
   const browser = cookieOf(req, providerCookieOf(gate));
   if (flow === undefined || browser === null || !same(digestOf(browser), flow.browser) || Date.now() > flow.until || flow.provider !== id) throw new AtomError("sign_in.refused");
   if (code === null || url.searchParams.has("error")) throw new AtomError("sign_in.refused");
@@ -173,7 +184,7 @@ export const backFromProvider = (gate: Gate): Handler => async (req, { id }) => 
       const linked = await linkedUser(tx, issuer, claims.sub);
       if (linked === null || linked.id !== proof.user || !(await sessionOn(tx, proof.user, proof.session))) throw new AtomError("sign_in.refused");
     });
-    const given = newProof(gate, proof.user, proof.session);
+    const given = await newProof(gate, proof.user, proof.session);
     gate.addresses.succeeded(byAddress);
     return redirect(`${gate.origin}/#atom-proof=${given.proof}`, [clear]);
   }

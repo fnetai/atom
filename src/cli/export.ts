@@ -34,12 +34,13 @@ import {
   type JsonObject,
 } from "../../contract/model";
 import { Kernel, type ExportMeta, type ExportRow } from "../kernel/kernel";
+import { hasPostgresCredentials, isPostgresUrl, parsePostgresUrl } from "../kernel/pg-url";
 import { levelOf, newId, pathUnder, readConfig, readDoc, readUrn, SEPARATOR } from "../kernel/rules";
 import { FORMAT } from "../kernel/store";
 import { TYPE_CHAIN_MAX } from "../kernel/text";
 import { SECRET_FOLDERS } from "../server/atoms";
 import { TarReader } from "../server/registry/files/tar";
-import { FILES_LIMIT_MIB, FILES_UNPACKED_LIMIT_MIB } from "../server/settings";
+import { FILES_LIMIT_MIB, FILES_UNPACKED_LIMIT_MIB, readSecretFile } from "../server/settings";
 import { CliError, EXIT_FAIL, EXIT_USAGE } from "./errors";
 import type { EnvMap } from "./paths";
 import { ensurePrivateDir, loadProfile, resolveProfile, type LocalProfile, type ProfileEnv } from "./profiles";
@@ -112,8 +113,9 @@ export interface ImportResult {
 
 interface ResolvedTarget {
   store: string;
-  filesDir: string;
+  filesDir: string | null;
   fromStoreFile: boolean;
+  isPostgres: boolean;
 }
 
 interface ArchiveRef {
@@ -162,37 +164,23 @@ async function writeWithBackpressure(stream: NodeJS.WriteStream, chunk: string):
   });
 }
 
-/** Opens a regular file refusing symlinks (`O_NOFOLLOW`) and FIFOs (`O_NONBLOCK`), reading at most `maxBytes` via `readSync`. */
-function readRegularFileNoFollow(filePath: string, label: string, maxBytes: number): string {
-  const target = resolve(filePath);
-  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
-  let fd: number;
+/** CL16: reads a secret store-URL file via `readSecretFile` (follows K8s volume symlinks, enforces owner/group mode, <= 64 KiB). */
+function readStoreFile(filePath: string, label: string): string {
   try {
-    fd = openSync(target, flags);
+    return readSecretFile(resolve(filePath), label).trim();
   } catch (error) {
-    const code = (error as { code?: unknown }).code;
-    if (code === "ELOOP") throw new CliError("settings.invalid", `${label} must not be a symbolic link`, { exitCode: EXIT_FAIL });
-    if (code === "ENOENT") throw new CliError("settings.invalid", `${label} does not exist`, { exitCode: EXIT_FAIL });
-    throw new CliError("settings.invalid", `${label} cannot be opened`, { exitCode: EXIT_FAIL, cause: error });
-  }
-  try {
-    const st = fstatSync(fd);
-    if (!st.isFile()) throw new CliError("settings.invalid", `${label} is not a regular file`, { exitCode: EXIT_FAIL });
-    if (st.size > maxBytes) throw new CliError("settings.invalid", `${label} exceeds ${maxBytes} bytes`, { exitCode: EXIT_FAIL });
-    const buf = Buffer.allocUnsafe(maxBytes + 1);
-    let total = 0;
-    for (;;) {
-      const n = readSync(fd, buf, total, buf.length - total, null);
-      if (n === 0) break;
-      total += n;
-      if (total > maxBytes) {
-        throw new CliError("settings.invalid", `${label} exceeds ${maxBytes} bytes`, { exitCode: EXIT_FAIL });
-      }
+    if (error instanceof AtomError) {
+      throw new CliError("settings.invalid", error.about ?? `${label} cannot be read`, { exitCode: EXIT_FAIL });
     }
-    return buf.subarray(0, total).toString("utf8");
-  } finally {
-    closeSync(fd);
+    throw new CliError("settings.invalid", `${label} cannot be read`, { exitCode: EXIT_FAIL });
   }
+}
+
+/** Matches `settings.ts` `yesOrNo` semantics for `AVIOOS_KEY_IN_ENVIRONMENT` (`no`, `false`, `0`). */
+function isKeyInEnvDisabled(value: string | undefined): boolean {
+  if (value === undefined) return false;
+  const norm = value.trim().toLowerCase();
+  return norm === "no" || norm === "false" || norm === "0";
 }
 
 /** Resolves the store path and archive directory for `export` or `import` per CL6, CL7, and G21. */
@@ -221,41 +209,45 @@ async function resolveStoreTarget(
       throw new CliError("input.invalid", `${kind} is only for local profiles (${loaded.name} is remote)`, { exitCode: EXIT_USAGE });
     }
     rawStore = loaded.settings.store;
+    if (isPostgresUrl(rawStore.trim()) && (hasUrlCredentials(rawStore.trim()) || hasPostgresCredentials(rawStore.trim()))) {
+      throw new CliError(
+        "settings.invalid",
+        "PostgreSQL URLs with credentials are not allowed in profile settings; use --store-file or AVIOOS_STORE_FILE",
+        { exitCode: EXIT_FAIL },
+      );
+    }
     profileFiles = loaded.settings.files;
   } else if (hasStore) {
     const val = opts.store!.trim();
     if (val === "") throw new CliError("input.invalid", "--store cannot be empty", { exitCode: EXIT_USAGE });
     if (PG_URL_RE.test(val)) {
-      if (hasUrlCredentials(val)) {
+      if (hasUrlCredentials(val) || hasPostgresCredentials(val)) {
         throw new CliError(
           "settings.invalid",
           "PostgreSQL URLs with credentials are not accepted in --store; use --store-file or AVIOOS_STORE_FILE",
           { exitCode: EXIT_FAIL },
         );
       }
-      throw new CliError("store.unsupported", "PostgreSQL stores are not supported yet in this build", { exitCode: EXIT_FAIL });
     }
     rawStore = val;
   } else if (hasStoreFile) {
     fromStoreFile = true;
-    const val = readRegularFileNoFollow(opts.storeFile!, "--store-file", 4096).trim();
+    const val = readStoreFile(opts.storeFile!, "--store-file");
     if (val === "") throw new CliError("settings.invalid", "--store-file is empty", { exitCode: EXIT_FAIL });
-    if (PG_URL_RE.test(val)) {
-      throw new CliError("store.unsupported", "PostgreSQL stores are not supported yet in this build", { exitCode: EXIT_FAIL });
-    }
     rawStore = val;
   } else if (opts.env.AVIOOS_STORE_FILE && opts.env.AVIOOS_STORE_FILE.trim() !== "") {
     fromStoreFile = true;
-    const val = readRegularFileNoFollow(opts.env.AVIOOS_STORE_FILE.trim(), "AVIOOS_STORE_FILE", 4096).trim();
+    const val = readStoreFile(opts.env.AVIOOS_STORE_FILE.trim(), "AVIOOS_STORE_FILE");
     if (val === "") throw new CliError("settings.invalid", "AVIOOS_STORE_FILE is empty", { exitCode: EXIT_FAIL });
-    if (PG_URL_RE.test(val)) {
-      throw new CliError("store.unsupported", "PostgreSQL stores are not supported yet in this build", { exitCode: EXIT_FAIL });
-    }
     rawStore = val;
   } else if (opts.env.AVIOOS_STORE && opts.env.AVIOOS_STORE.trim() !== "") {
     const val = opts.env.AVIOOS_STORE.trim();
-    if (PG_URL_RE.test(val)) {
-      throw new CliError("store.unsupported", "PostgreSQL stores are not supported yet in this build", { exitCode: EXIT_FAIL });
+    if (PG_URL_RE.test(val) && (hasUrlCredentials(val) || hasPostgresCredentials(val)) && isKeyInEnvDisabled(opts.env.AVIOOS_KEY_IN_ENVIRONMENT)) {
+      throw new CliError(
+        "settings.invalid",
+        "AVIOOS_STORE with embedded credentials is not allowed when AVIOOS_KEY_IN_ENVIRONMENT is no; use --store-file or AVIOOS_STORE_FILE",
+        { exitCode: EXIT_FAIL },
+      );
     }
     rawStore = val;
   } else if (kind === "export") {
@@ -264,23 +256,42 @@ async function resolveStoreTarget(
       throw new CliError("input.invalid", `export is only for local profiles (${profile.name} is remote)`, { exitCode: EXIT_USAGE });
     }
     rawStore = (profile as LocalProfile).settings.store;
+    if (isPostgresUrl(rawStore.trim()) && (hasUrlCredentials(rawStore.trim()) || hasPostgresCredentials(rawStore.trim()))) {
+      throw new CliError(
+        "settings.invalid",
+        "PostgreSQL URLs with credentials are not allowed in profile settings; use --store-file or AVIOOS_STORE_FILE",
+        { exitCode: EXIT_FAIL },
+      );
+    }
     profileFiles = (profile as LocalProfile).settings.files;
   } else {
     throw new CliError("input.invalid", "import requires --store <path>, --store-file <file>, or --profile <name>", { exitCode: EXIT_USAGE });
   }
 
-  // Never echo raw store strings (which may hold a non-PG URI or secret from --store-file).
-  if (/[\r\n\u0000]/.test(rawStore) || rawStore.includes("://")) {
+  // Never echo raw store strings (which may hold a PostgreSQL URL or secret from --store-file).
+  if (/[\r\n\u0000]/.test(rawStore)) {
+    throw new CliError("settings.invalid", "invalid store path or unsupported store URL", { exitCode: EXIT_FAIL });
+  }
+  const envFiles = opts.env.AVIOOS_FILES?.trim();
+  if (isPostgresUrl(rawStore)) {
+    try {
+      parsePostgresUrl(rawStore);
+    } catch {
+      throw new CliError("settings.invalid", "invalid PostgreSQL store URL", { exitCode: EXIT_FAIL });
+    }
+    const filesDir = envFiles && envFiles !== "" ? resolve(envFiles) : null;
+    return { store: rawStore, filesDir, fromStoreFile, isPostgres: true };
+  }
+  if (rawStore.includes("://")) {
     throw new CliError("settings.invalid", "invalid store path or unsupported store URL", { exitCode: EXIT_FAIL });
   }
   if (rawStore === ":memory:") {
     throw new CliError("input.invalid", "store must be a file path", { exitCode: EXIT_USAGE });
   }
   const storePath = resolve(rawStore);
-  const envFiles = opts.env.AVIOOS_FILES?.trim();
   // G21 / src/server/settings.ts: default archive directory is `${store}.files`.
   const filesDir = envFiles && envFiles !== "" ? resolve(envFiles) : profileFiles ? resolve(profileFiles) : `${storePath}.files`;
-  return { store: storePath, filesDir, fromStoreFile };
+  return { store: storePath, filesDir, fromStoreFile, isPostgres: false };
 }
 
 function readFilesLimits(env: EnvMap): { limit: number; unpackedLimit: number } {
@@ -639,13 +650,14 @@ function openAtomicOutFile(filePath: string): {
   };
 }
 
-/** Opens a kernel for export/import, never echoing `--store-file` contents in failure messages. */
+/** Opens a kernel for export/import, never echoing `--store-file` or PostgreSQL URLs in failure messages. */
 async function openKernelForTarget(target: ResolvedTarget): Promise<Kernel> {
   try {
     return await Kernel.open(target.store);
   } catch (error) {
-    if (target.fromStoreFile && error instanceof AtomError) {
-      throw new CliError(error.code, "store cannot be opened", { exitCode: EXIT_FAIL });
+    if (target.fromStoreFile || target.isPostgres) {
+      const code = error instanceof AtomError ? error.code : "store.failed";
+      throw new CliError(code, "store cannot be opened", { exitCode: EXIT_FAIL });
     }
     throw error;
   }
@@ -664,24 +676,26 @@ export async function exportStore(opts: ExportCommandOptions): Promise<ExportRes
   }
 
   const target = await resolveStoreTarget("export", opts);
-  const storeLabel = target.fromStoreFile ? "store" : `store ${target.store}`;
+  const storeLabel = target.fromStoreFile || target.isPostgres ? "store" : `store ${target.store}`;
   const archivesOutDir = opts.archives !== undefined ? validateArchiveDirArg(opts.archives) : null;
   if (archivesOutDir !== null) {
     ensurePrivateDir(archivesOutDir);
   }
 
-  // Ensure the source SQLite store exists before opening so `export` never creates an empty file by mistake.
-  let storeStat;
-  try {
-    storeStat = lstatSync(target.store);
-  } catch (error) {
-    if ((error as { code?: unknown }).code === "ENOENT") {
-      throw new CliError("store.failed", `${storeLabel} does not exist`, { exitCode: EXIT_FAIL });
+  // Ensure a source SQLite store exists before opening so `export` never creates an empty file by mistake.
+  if (!target.isPostgres) {
+    let storeStat;
+    try {
+      storeStat = lstatSync(target.store);
+    } catch (error) {
+      if ((error as { code?: unknown }).code === "ENOENT") {
+        throw new CliError("store.failed", `${storeLabel} does not exist`, { exitCode: EXIT_FAIL });
+      }
+      throw new CliError("store.failed", `${storeLabel} cannot be inspected`, { exitCode: EXIT_FAIL, cause: error });
     }
-    throw new CliError("store.failed", `${storeLabel} cannot be inspected`, { exitCode: EXIT_FAIL, cause: error });
-  }
-  if (storeStat.isSymbolicLink() || !storeStat.isFile()) {
-    throw new CliError("store.failed", `${storeLabel} is not a regular file`, { exitCode: EXIT_FAIL });
+    if (storeStat.isSymbolicLink() || !storeStat.isFile()) {
+      throw new CliError("store.failed", `${storeLabel} is not a regular file`, { exitCode: EXIT_FAIL });
+    }
   }
 
   const limits = readFilesLimits(opts.env);
@@ -812,6 +826,9 @@ export async function exportStore(opts: ExportCommandOptions): Promise<ExportRes
     if (archivesOutDir !== null) {
       const refs = collectActiveArchiveRefs(typesExtends, withdrawnByEntry, versionCandidates);
       if (refs.size > 0) {
+        if (target.filesDir === null) {
+          throw new CliError("settings.invalid", "AVIOOS_FILES is required with --archives when exporting a PostgreSQL store", { exitCode: EXIT_FAIL });
+        }
         checkExistingArchiveDir(target.filesDir, "source files directory");
         for (const ref of refs.values()) {
           await verifyAndCopyArchive(target.filesDir, archivesOutDir, ref, limits);
@@ -1252,7 +1269,7 @@ async function preverifyStream(
  */
 export async function importStore(opts: ImportCommandOptions): Promise<ImportResult> {
   const target = await resolveStoreTarget("import", opts);
-  const storeLabel = target.fromStoreFile ? "target store" : `target store ${target.store}`;
+  const storeLabel = target.fromStoreFile || target.isPostgres ? "target store" : `target store ${target.store}`;
   const archivesInDir = opts.archives !== undefined ? validateArchiveDirArg(opts.archives) : null;
   if (archivesInDir !== null) {
     checkExistingArchiveDir(archivesInDir, "--archives directory");
@@ -1283,23 +1300,25 @@ export async function importStore(opts: ImportCommandOptions): Promise<ImportRes
     // Pass 1: full stream integrity, ST16, anti-smuggling, and archive reference discovery BEFORE writing anything or locking the store.
     const verified = await preverifyStream(inputFd, archivesInDir !== null);
 
-    // Ensure parent directory of target store exists (0700 if created) and verify target path is not a symlink.
-    const storeParent = dirname(target.store);
-    mkdirSync(storeParent, { recursive: true, mode: 0o700 });
+    // Ensure parent directory of a SQLite target store exists (0700 if created) and verify target path is not a symlink.
     let targetExists = false;
-    try {
-      const targetStat = lstatSync(target.store);
-      if (targetStat.isSymbolicLink() || !targetStat.isFile()) {
-        throw new CliError("store.failed", `${storeLabel} is not a regular file`, { exitCode: EXIT_FAIL });
+    if (!target.isPostgres) {
+      const storeParent = dirname(target.store);
+      mkdirSync(storeParent, { recursive: true, mode: 0o700 });
+      try {
+        const targetStat = lstatSync(target.store);
+        if (targetStat.isSymbolicLink() || !targetStat.isFile()) {
+          throw new CliError("store.failed", `${storeLabel} is not a regular file`, { exitCode: EXIT_FAIL });
+        }
+        targetExists = true;
+      } catch (error) {
+        if ((error as { code?: unknown }).code !== "ENOENT") throw error;
       }
-      targetExists = true;
-    } catch (error) {
-      if ((error as { code?: unknown }).code !== "ENOENT") throw error;
     }
 
-    // Read-only pre-check when target store already exists and `--archives` would copy files, so a
-    // non-empty or too-new target fails closed without leaving copied archive files behind.
-    if (targetExists && archivesInDir !== null && verified.archiveRefs.size > 0) {
+    // Read-only pre-check when target store already exists (or is PostgreSQL) and `--archives` would copy files,
+    // so a non-empty or too-new target fails closed without leaving copied archive files behind.
+    if ((target.isPostgres || targetExists) && archivesInDir !== null && verified.archiveRefs.size > 0) {
       const probe = await openKernelForTarget(target);
       try {
         const isEmpty = await probe.reading(async tx => {
@@ -1322,6 +1341,9 @@ export async function importStore(opts: ImportCommandOptions): Promise<ImportRes
     // CL7: copy verified archives into target AVIOOS_FILES *before* acquiring the store write lock.
     const copiedArchives: VerifiedArchive[] = [];
     if (archivesInDir !== null && verified.archiveRefs.size > 0) {
+      if (target.filesDir === null) {
+        throw new CliError("settings.invalid", "AVIOOS_FILES is required with --archives when targeting a PostgreSQL store", { exitCode: EXIT_FAIL });
+      }
       ensurePrivateDir(target.filesDir);
       for (const ref of verified.archiveRefs.values()) {
         copiedArchives.push(await verifyAndCopyArchive(archivesInDir, target.filesDir, ref, limits));
@@ -1455,7 +1477,7 @@ export async function importStore(opts: ImportCommandOptions): Promise<ImportRes
         atoms: loaded.atoms,
         archives: copiedArchives.length,
         sha256: verified.sha256,
-        store: target.fromStoreFile ? "(from store-file)" : target.store,
+        store: target.fromStoreFile ? "(from store-file)" : target.isPostgres ? "(postgresql)" : target.store,
       };
     } finally {
       await kernel.close();

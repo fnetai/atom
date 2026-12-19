@@ -1,0 +1,753 @@
+// CL1–CL7: PostgreSQL 16+ kernel contract, concurrency, search parity, EXPLAIN plans, ST9
+// multi-process contention, CL5 AVIOOS_UPGRADE_COPY guard, and ST8 SQLite <-> PostgreSQL round-trip.
+// Strictly gated on `AVIOOS_TEST_POSTGRES` (reports as skipped when unset, never as passed).
+
+import { afterAll, describe, expect, test } from "bun:test";
+import { SQL } from "bun";
+import { randomBytes } from "node:crypto";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
+import { contract } from "../../contract";
+import { AtomError, type Id, type Model } from "../../contract/model";
+import { exportStore, importStore } from "../cli/export";
+import type { ProfileEnv } from "../cli/profiles";
+import { asModel, Kernel, SqliteKernel } from "./kernel";
+import { parsePostgresUrl } from "./pg-url";
+import { FORMAT } from "./store";
+
+const PG_URL = process.env.AVIOOS_TEST_POSTGRES?.trim() ?? "";
+
+const tempDir = realpathSync(mkdtempSync(join(tmpdir(), "atom-pg-test-")));
+afterAll(() => rmSync(tempDir, { recursive: true, force: true }));
+
+function dbUrlFor(baseUrl: string, dbName: string): string {
+  const u = new URL(baseUrl);
+  u.pathname = `/${dbName}`;
+  return u.toString();
+}
+
+async function createTempDatabase(baseUrl: string, opts: { encoding?: string; template?: string } = {}): Promise<{ dbName: string; url: string; drop: () => Promise<void> }> {
+  const dbName = `atom_t_${randomBytes(6).toString("hex")}`;
+  const admin = new SQL(parsePostgresUrl(baseUrl));
+  try {
+    const templateClause = opts.template ? ` TEMPLATE ${opts.template}` : "";
+    const encodingClause = opts.encoding ? ` ENCODING '${opts.encoding}'` : " ENCODING 'UTF8'";
+    const localeClause = opts.encoding && opts.encoding !== "UTF8" ? " LC_COLLATE 'C' LC_CTYPE 'C'" : "";
+    await admin.unsafe(`CREATE DATABASE "${dbName}"${templateClause}${encodingClause}${localeClause}`);
+  } finally {
+    await admin.close();
+  }
+  const url = dbUrlFor(baseUrl, dbName);
+  return {
+    dbName,
+    url,
+    async drop() {
+      const cleanup = new SQL(parsePostgresUrl(baseUrl));
+      try {
+        await cleanup.unsafe(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${dbName}' AND pid <> pg_backend_pid()`);
+        await cleanup.unsafe(`DROP DATABASE IF EXISTS "${dbName}"`);
+      } finally {
+        await cleanup.close();
+      }
+    },
+  };
+}
+
+async function withFreshDb<T>(fn: (url: string, dbName: string) => Promise<T>): Promise<T> {
+  const db = await createTempDatabase(PG_URL);
+  try {
+    return await fn(db.url, db.dbName);
+  } finally {
+    await db.drop();
+  }
+}
+
+async function catchCode(work: () => Promise<unknown>): Promise<string | null> {
+  try {
+    await work();
+    return null;
+  } catch (error) {
+    return error instanceof AtomError ? error.code : `OTHER:${String(error)}`;
+  }
+}
+
+// Run the full shared contract suite (`record`, `hierarchy`, `snapshot`, `permissions`, `types`, `changes`)
+// against PostgreSQL whenever `AVIOOS_TEST_POSTGRES` is provided.
+if (PG_URL !== "") {
+  contract({
+    name: "postgres-kernel",
+    oracle: false,
+    open: async () => {
+      const db = await createTempDatabase(PG_URL);
+      // Match SQLite `:memory:` contract runner throughput (no per-atom VM WAL fsync on 20k-atom P11 test);
+      // dedicated PostgreSQL tests below run with default `durability: "full"`.
+      const kernel = await Kernel.open(db.url, { durability: "normal" });
+      const model = asModel(kernel);
+      const origClose = model.close.bind(model);
+      const wrapped: Model = {
+        ...model,
+        async close() {
+          try {
+            await origClose();
+          } finally {
+            await db.drop();
+          }
+        },
+      };
+      return wrapped;
+    },
+  });
+}
+
+describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
+  test("CL2: UTF-8 text doc/config fidelity, R13 no-NUL parity, COLLATE C order, non-UTF8 & alien schema refusal", async () => {
+    await withFreshDb(async url => {
+      const k = await Kernel.open(url);
+      try {
+        // Exact JSON key order, numeric form (`1.0`), and JSON-escaped `\u0000` in doc/config (`text`, never `jsonb`).
+        const a = await k.create({
+          parent_id: null,
+          doc: { z: 1, a: 2, name: "Zebra", type: "atom.folder", note: "has\u0000nul" },
+          config: { b: 1, a: 2 },
+        });
+        const got = await k.get(a.id);
+        expect(got).not.toBeNull();
+        expect(Object.keys(got!.doc)).toEqual(["z", "a", "name", "type", "note"]);
+        expect(got!.doc.note).toBe("has\u0000nul");
+        expect(Object.keys(got!.config!)).toEqual(["b", "a"]);
+
+        // R13: raw NUL forbidden in name, type, and urn.
+        expect(await catchCode(() => k.create({ parent_id: null, doc: { name: "bad\u0000name", type: "atom.folder" } }))).toBe("atom.name_invalid");
+        expect(await catchCode(() => k.create({ parent_id: null, doc: { name: "ok", type: "bad\u0000type" } }))).toBe("atom.type_invalid");
+        expect(await catchCode(() => k.create({ parent_id: null, doc: { name: "ok2", type: "atom.folder" }, urn: "bad\u0000urn" }))).toBe("atom.urn_invalid");
+
+        // COLLATE "C" byte order: uppercase ASCII < lowercase ASCII < UTF-8 multibyte.
+        const parent = await k.create({ parent_id: null, doc: { name: "order-root", type: "atom.folder" } });
+        for (const n of ["élan", "alpha", "Alpha", "beta", "Zeta"]) {
+          await k.create({ parent_id: parent.id, doc: { name: n, type: "atom.folder" } });
+        }
+        const kids = await k.children(parent.id, { limit: 100 });
+        expect(kids.atoms.map(x => x.name)).toEqual(["Alpha", "Zeta", "alpha", "beta", "élan"]);
+      } finally {
+        await k.close();
+      }
+    });
+
+    // Non-UTF8 database fails closed with `store.unsupported` leaving DB untouched.
+    const asciiDb = await createTempDatabase(PG_URL, { encoding: "SQL_ASCII", template: "template0" });
+    try {
+      expect(await catchCode(() => Kernel.open(asciiDb.url))).toBe("store.unsupported");
+      const verify = new SQL(parsePostgresUrl(asciiDb.url));
+      try {
+        const tables = await verify<{ tablename: string }[]>`SELECT tablename FROM pg_tables WHERE schemaname = 'public'`;
+        expect([...tables]).toEqual([]);
+      } finally {
+        await verify.close();
+      }
+    } finally {
+      await asciiDb.drop();
+    }
+
+    // Alien schema (one table missing / foreign tables) fails closed with `store.failed`.
+    await withFreshDb(async url => {
+      const raw = new SQL(parsePostgresUrl(url));
+      try {
+        await raw`CREATE TABLE alien_table (id integer primary key)`;
+      } finally {
+        await raw.close();
+      }
+      expect(await catchCode(() => Kernel.open(url))).toBe("store.failed");
+    });
+  });
+
+  test("CL3, ST11, ST12, ST13, ST18, C5, C7, VT7: isolation, advisory write lock timeouts, savepoints, too_new, active-tx close refusal", async () => {
+    await withFreshDb(async url => {
+      const k1 = await Kernel.open(url);
+      const k2 = await Kernel.open(url, { wait: 150 });
+      const kZero = await Kernel.open(url, { wait: 0 });
+      const kInf = await Kernel.open(url, { wait: Infinity });
+      try {
+        // ST18: ReadTx refuses writes and nested write transactions; C7: WriteTx refuses changes().
+        expect(
+          await catchCode(() =>
+            k1.reading(async () => {
+              await k1.create({ parent_id: null, doc: { name: "nope", type: "atom.folder" } });
+            }),
+          ),
+        ).toBe("input.invalid");
+        expect(
+          await catchCode(() =>
+            k1.reading(async () => {
+              await k1.transaction(async () => {});
+            }),
+          ),
+        ).toBe("input.invalid");
+        expect(
+          await catchCode(() =>
+            k1.transaction(async () => {
+              await k1.changes(0, 10);
+            }),
+          ),
+        ).toBe("input.invalid");
+
+        // C5: rolled-back transaction and rolled-back savepoint leave zero gaps in change numbers.
+        const root = await k1.create({ parent_id: null, doc: { name: "r1", type: "atom.folder" } });
+        await k1.transaction(async tx => {
+          await tx.create({ parent_id: root.id, doc: { name: "kept", type: "atom.folder" } });
+          try {
+            await tx.transaction(async inner => {
+              await inner.create({ parent_id: root.id, doc: { name: "rolled-back", type: "atom.folder" } });
+              throw new Error("abort savepoint");
+            });
+          } catch {
+            // Expected rollback.
+          }
+          await tx.create({ parent_id: root.id, doc: { name: "kept2", type: "atom.folder" } });
+        });
+        try {
+          await k1.transaction(async tx => {
+            await tx.create({ parent_id: root.id, doc: { name: "whole-abort", type: "atom.folder" } });
+            throw new Error("abort outer");
+          });
+        } catch {
+          // Expected rollback.
+        }
+        const after = await k1.create({ parent_id: root.id, doc: { name: "after", type: "atom.folder" } });
+        const ch = await k1.changes(0, 100);
+        expect(ch.changes.map(c => c.number)).toEqual([1, 2, 3, 4]);
+        expect(ch.last).toBe(4);
+        expect(after.name).toBe("after");
+
+        // ST13: close() refuses while a transaction is active; REPEATABLE READ snapshot isolation + VT7 tryTransaction + ST11 wait: 0/finite/Infinity.
+        let releaseLock!: () => void;
+        const holdLock = new Promise<void>(resolve => {
+          releaseLock = resolve;
+        });
+        let lockAcquired!: () => void;
+        const lockReady = new Promise<void>(resolve => {
+          lockAcquired = resolve;
+        });
+
+        const holder = k1.transaction(async tx => {
+          await tx.create({ parent_id: root.id, doc: { name: "during-lock", type: "atom.folder" } });
+          lockAcquired();
+          await holdLock;
+        });
+        await lockReady;
+
+        let infWrite!: Promise<import("../../contract/model").Atom>;
+        try {
+          // ST13: close() while active transaction fails with store.busy / input.invalid.
+          expect(await catchCode(() => k1.close())).toBe("input.invalid");
+
+          // ST18: reading() does NOT block on an active write lock and sees consistent MVCC snapshot.
+          const snapNames = await k2.reading(async tx => {
+            const kids = await tx.children(root.id, { limit: 100 });
+            return kids.atoms.map(x => x.name);
+          });
+          expect(snapNames).not.toContain("during-lock");
+
+          // VT7: tryTransaction() fails immediately with `store.busy` without waiting.
+          expect(
+            await catchCode(() =>
+              k2.tryTransaction(async tx => {
+                await tx.create({ parent_id: root.id, doc: { name: "should-not-run", type: "atom.folder" } });
+                return "ran";
+              }),
+            ),
+          ).toBe("store.busy");
+
+          // wait: 0 returns store.busy immediately.
+          expect(await catchCode(() => kZero.create({ parent_id: root.id, doc: { name: "zero-wait", type: "atom.folder" } }))).toBe("store.busy");
+
+          // finite wait: 150ms times out with store.busy.
+          expect(await catchCode(() => k2.create({ parent_id: root.id, doc: { name: "timeout-wait", type: "atom.folder" } }))).toBe("store.busy");
+
+          // wait: Infinity waits until holder releases and succeeds!
+          infWrite = kInf.create({ parent_id: root.id, doc: { name: "inf-wait", type: "atom.folder" } });
+          await Bun.sleep(50);
+        } finally {
+          releaseLock();
+          await holder;
+        }
+        const infAtom = await infWrite;
+        expect(infAtom.name).toBe("inf-wait");
+
+        // ST12: format > FORMAT fails with store.too_new both on live reads/writes and fresh open.
+        const raw = new SQL(parsePostgresUrl(url));
+        try {
+          await raw`UPDATE store SET value = ${String(FORMAT + 1)} WHERE name = 'format'`;
+        } finally {
+          await raw.close();
+        }
+        expect(await catchCode(() => k1.get(root.id))).toBe("store.too_new");
+        expect(await catchCode(() => k1.create({ parent_id: root.id, doc: { name: "too-new", type: "atom.folder" } }))).toBe("store.too_new");
+        expect(await k1.ping()).toBe(false);
+        expect(await catchCode(() => Kernel.open(url))).toBe("store.too_new");
+      } finally {
+        await kInf.close();
+        await kZero.close();
+        await k2.close();
+        await k1.close();
+      }
+    });
+  });
+
+  test("CL5: AVIOOS_UPGRADE_COPY refuses unacknowledged non-empty older-format PG upgrade and succeeds when matched", async () => {
+    await withFreshDb(async url => {
+      const k = await Kernel.open(url);
+      await k.create({ parent_id: null, doc: { name: "existing", type: "atom.folder" } });
+      await k.close();
+
+      // Simulate an older format store (FORMAT - 1) on a non-empty database.
+      const oldFormat = FORMAT - 1;
+      const raw = new SQL(parsePostgresUrl(url));
+      try {
+        await raw`UPDATE store SET value = ${String(oldFormat)} WHERE name = 'format'`;
+      } finally {
+        await raw.close();
+      }
+
+      // Without AVIOOS_UPGRADE_COPY -> refused with `store.failed` naming current format, leaving DB untouched.
+      let errMsg = "";
+      try {
+        await Kernel.open(url);
+      } catch (error) {
+        expect(error instanceof AtomError && error.code === "store.failed").toBe(true);
+        errMsg = (error as Error).message;
+      }
+      expect(errMsg).toContain(`AVIOOS_UPGRADE_COPY=${oldFormat}`);
+
+      // Mismatched AVIOOS_UPGRADE_COPY -> also refused.
+      expect(await catchCode(() => Kernel.open(url, { upgradeCopy: oldFormat - 1 }))).toBe("store.failed");
+
+      // Matching AVIOOS_UPGRADE_COPY -> upgrades cleanly to FORMAT and preserves data.
+      const upgraded = await Kernel.open(url, { upgradeCopy: oldFormat });
+      try {
+        const roots = await upgraded.children(null, { limit: 10 });
+        expect(roots.atoms.map(a => a.name)).toEqual(["existing"]);
+        expect(await upgraded.ping()).toBe(true);
+      } finally {
+        await upgraded.close();
+      }
+
+      // Stale AVIOOS_UPGRADE_COPY after already at FORMAT -> ignored cleanly.
+      const reopened = await Kernel.open(url, { upgradeCopy: oldFormat });
+      await reopened.close();
+    });
+  });
+
+  test("CL4, SC8–SC13, SR1–SR12: PostgreSQL search parity (Turkish/accents/punctuation/emoji/CJK/>2046B tokens/W14) + EXPLAIN (FORMAT JSON) plan checks", async () => {
+    await withFreshDb(async url => {
+      const k = await Kernel.open(url, { unindexed: ["secret-box"] });
+      try {
+        // Set up users, permissions, roles, & root grant so findAs can read everything cleanly.
+        const user = await k.create({ parent_id: null, doc: { name: "alice", type: "atom.user" } });
+        const perms = await k.create({ parent_id: null, doc: { name: "permissions", type: "atom.folder" }, urn: "permissions" });
+        const permGet = await k.create({ parent_id: perms.id, doc: { name: "atom.get", type: "atom.permission" }, urn: "permission/atom.get" });
+        const roles = await k.create({ parent_id: null, doc: { name: "roles", type: "atom.folder" }, urn: "roles" });
+        const readerRole = await k.create({ parent_id: roles.id, doc: { name: "reader", type: "atom.role" } });
+        await k.create({ parent_id: readerRole.id, doc: { name: permGet.id, type: "atom.role.permission" } });
+        const rbac = await k.create({ parent_id: null, doc: { name: "rbac", type: "atom.folder" }, urn: "rbac" });
+        const types = await k.create({ parent_id: null, doc: { name: "types", type: "atom.folder" }, urn: "types" });
+        await k.create({
+          parent_id: types.id,
+          doc: {
+            name: "note.doc",
+            type: "atom.type",
+            paths: [{ name: "body", type: "string", search: true }],
+          },
+        });
+        const workspace = await k.create({ parent_id: null, doc: { name: "workspace", type: "atom.folder" } });
+        const secret = await k.create({ parent_id: null, doc: { name: "secret-box", type: "atom.folder" }, urn: "secret-box" });
+        await k.create({ parent_id: secret.id, doc: { name: "hidden-trigram-needle", type: "note.doc", body: "supersecretword" } });
+
+        // Grant alice atom.get on workspace and secret (W14 unindexed still excludes secret!).
+        const g1 = await k.create({ parent_id: rbac.id, doc: { name: workspace.id, type: "atom.rbac" } });
+        await k.create({ parent_id: g1.id, doc: { name: user.id, type: "atom.rbac.user", role_id: readerRole.id } });
+        const g2 = await k.create({ parent_id: rbac.id, doc: { name: secret.id, type: "atom.rbac" } });
+        await k.create({ parent_id: g2.id, doc: { name: user.id, type: "atom.rbac.user", role_id: readerRole.id } });
+
+        // Multicultural, punctuation, emoji, CJK, near-match, and > 2046-byte token test atoms.
+        const samples = [
+          { name: "İstanbul Öğrenci Rehberi", body: "Türkçe büyük Iğdır harfleri" },
+          { name: "Café Résumé", body: "accented latin résumé" },
+          { name: "Αθήνα Ελλάδα", body: "ελληνικά κείμενα" },
+          { name: "Ёжик в тумане", body: "кириллица ежик" },
+          { name: "東京都港区ビル", body: "日本語テスト" },
+          { name: "release-v1.2-final", body: "dash a-b punctuation" },
+          { name: "rocket 🔥🚀✨ launch", body: "emoji test" },
+          { name: "first-written-item", body: "sharedtoken alpha" },
+          { name: "second-written-item", body: "sharedtoken beta" },
+          { name: "long-token-holder", body: `${"x".repeat(3000)} findabletail` },
+        ];
+        for (const s of samples) {
+          await k.create({ parent_id: workspace.id, doc: { name: s.name, type: "note.doc", body: s.body } });
+        }
+
+        // Exact & Turkish SC9 folding.
+        expect((await k.findAs(user.id, "atom.get", "istanbul")).atoms.some(a => a.name === "İstanbul Öğrenci Rehberi")).toBe(true);
+        expect((await k.findAs(user.id, "atom.get", "ogrenci")).atoms.some(a => a.name === "İstanbul Öğrenci Rehberi")).toBe(true);
+        expect((await k.findAs(user.id, "atom.get", "igdir", 20, undefined, undefined, "text")).atoms.some(a => a.name === "İstanbul Öğrenci Rehberi")).toBe(true);
+        // Accents (Latin, Greek, Cyrillic).
+        expect((await k.findAs(user.id, "atom.get", "cafe")).atoms.some(a => a.name === "Café Résumé")).toBe(true);
+        expect((await k.findAs(user.id, "atom.get", "αθηνα")).atoms.some(a => a.name === "Αθήνα Ελλάδα")).toBe(true);
+        expect((await k.findAs(user.id, "atom.get", "ежик")).atoms.some(a => a.name === "Ёжик в тумане")).toBe(true);
+        // Trigram substrings: CJK, punctuation `v1.2`, emoji `🔥🚀✨`.
+        expect((await k.findAs(user.id, "atom.get", "大阪港")).atoms.some(a => a.name === "東京都港区ビル")).toBe(false);
+        expect((await k.findAs(user.id, "atom.get", "京都港")).atoms.some(a => a.name === "東京都港区ビル")).toBe(true);
+        expect((await k.findAs(user.id, "atom.get", "京都港区")).atoms.some(a => a.name === "東京都港区ビル")).toBe(true);
+        expect((await k.findAs(user.id, "atom.get", "v1.2")).atoms.some(a => a.name === "release-v1.2-final")).toBe(true);
+        expect((await k.findAs(user.id, "atom.get", "🔥🚀✨")).atoms.some(a => a.name === "rocket 🔥🚀✨ launch")).toBe(true);
+        // Near match (SR2: single-word 1-edit Damerau-Levenshtein).
+        expect((await k.findAs(user.id, "atom.get", "relesae")).atoms.some(a => a.name === "release-v1.2-final")).toBe(true);
+        // Content search: SR7 last-written-first + > 2046-byte token didn't crash 54000.
+        const contentHits = await k.findAs(user.id, "atom.get", "sharedtoken", 20, undefined, undefined, "text");
+        expect(contentHits.atoms.map(a => a.name)).toEqual(["second-written-item", "first-written-item"]);
+        expect((await k.findAs(user.id, "atom.get", "findabletail", 20, undefined, undefined, "text")).atoms.some(a => a.name === "long-token-holder")).toBe(true);
+        // SC12: unindexed folder excluded from both name and content search.
+        expect((await k.findAs(user.id, "atom.get", "hidden-trigram-needle")).atoms).toEqual([]);
+        expect((await k.findAs(user.id, "atom.get", "supersecretword")).atoms).toEqual([]);
+
+        // CL4: EXPLAIN (FORMAT JSON) plan verification — populate 1,500 rows + ANALYZE and verify
+        // real default-planner GIN/B-tree index usage (zero sequential scans).
+        await k.transaction(async tx => {
+          for (let i = 0; i < 1500; i++) {
+            await tx.create({
+              parent_id: workspace.id,
+              doc: { name: `item-${String(i).padStart(4, "0")}-record`, type: "note.doc", body: `payload word${i} commonbucket` },
+            });
+          }
+        });
+
+        const raw = new SQL(parsePostgresUrl(url));
+        try {
+          await raw`VACUUM ANALYZE atom, name_key, name_text, name_del, atom_text`;
+          const collectNodeTypes = (plan: Record<string, unknown>, out: string[] = []): string[] => {
+            if (typeof plan["Node Type"] === "string") out.push(plan["Node Type"]);
+            if (Array.isArray(plan.Plans)) {
+              for (const child of plan.Plans) collectNodeTypes(child as Record<string, unknown>, out);
+            }
+            return out;
+          };
+
+          const [pKey] = await raw<{ "QUERY PLAN": Array<{ Plan: Record<string, unknown> }> }[]>`
+            EXPLAIN (FORMAT JSON) SELECT id FROM name_key WHERE word = 0 AND key >= 'item-0010' AND key < 'item-0010\uFFFF' LIMIT 20
+          `;
+          expect(collectNodeTypes(pKey!["QUERY PLAN"][0]!.Plan).some(t => t.includes("Index"))).toBe(true);
+
+          const [pTrgm] = await raw<{ "QUERY PLAN": Array<{ Plan: Record<string, unknown> }> }[]>`
+            EXPLAIN (FORMAT JSON) SELECT id FROM name_text WHERE name_trgm @> ARRAY['v1.','1.2']::text[] AND strpos(name, 'v1.2') > 0 LIMIT 20
+          `;
+          const trgmNodes = collectNodeTypes(pTrgm!["QUERY PLAN"][0]!.Plan);
+          expect(trgmNodes.some(t => t.includes("Bitmap Index Scan") || t.includes("Index"))).toBe(true);
+          expect(trgmNodes).not.toContain("Seq Scan");
+
+          const [pTsv] = await raw<{ "QUERY PLAN": Array<{ Plan: Record<string, unknown> }> }[]>`
+            EXPLAIN (FORMAT JSON) SELECT id FROM atom_text WHERE tsv @@ '''word123'''::tsquery ORDER BY seq DESC LIMIT 1000
+          `;
+          const tsvNodes = collectNodeTypes(pTsv!["QUERY PLAN"][0]!.Plan);
+          expect(tsvNodes.some(t => t.includes("Bitmap Index Scan") || t.includes("Index"))).toBe(true);
+          expect(tsvNodes).not.toContain("Seq Scan");
+
+          const [pDel] = await raw<{ "QUERY PLAN": Array<{ Plan: Record<string, unknown> }> }[]>`
+            EXPLAIN (FORMAT JSON) SELECT id FROM name_del WHERE del = 'cafe' LIMIT 20
+          `;
+          expect(collectNodeTypes(pDel!["QUERY PLAN"][0]!.Plan).some(t => t.includes("Index"))).toBe(true);
+        } finally {
+          await raw.close();
+        }
+      } finally {
+        await k.close();
+      }
+    });
+  });
+
+  test("ST9, C5: multi-process contention against PostgreSQL preserves gap-free commit-ordered change numbers and sibling uniqueness", async () => {
+    await withFreshDb(async url => {
+      const k = await Kernel.open(url);
+      const root = await k.create({ parent_id: null, doc: { name: "contend-root", type: "atom.folder" } });
+      await k.close();
+
+      // Write a tiny child worker script inside tempDir that opens PostgresKernel independently
+      // and executes 25 concurrent writes + updates + deliberate duplicate-name contention.
+      const workerPath = join(tempDir, "pg-contend-worker.ts");
+      const kernelMod = join(import.meta.dir, "kernel.ts");
+      writeFileSync(
+        workerPath,
+        `import { Kernel } from ${JSON.stringify(kernelMod)};
+const url = process.env.WORKER_PG_URL!;
+const rootId = process.env.WORKER_ROOT_ID!;
+const wid = process.env.WORKER_ID!;
+const k = await Kernel.open(url, { wait: 15000 });
+try {
+  // Contend on one shared sibling name across all workers: exactly 1 succeeds, others get atom.name_taken.
+  let wonShared = false;
+  try {
+    await k.create({ parent_id: rootId, doc: { name: "shared-race", type: "atom.folder" } });
+    wonShared = true;
+  } catch (e: any) {
+    if (e?.code !== "atom.name_taken") throw e;
+  }
+  for (let i = 0; i < 20; i++) {
+    const a = await k.create({ parent_id: rootId, doc: { name: \`w\${wid}-item-\${i}\`, type: "atom.folder", n: i } });
+    await k.update(a.id, { doc: { name: a.name, type: "atom.folder", n: i + 100 } });
+  }
+  console.log(JSON.stringify({ wid, wonShared }));
+} finally {
+  await k.close();
+}
+`,
+      );
+
+      const workers = Array.from({ length: 4 }, (_, idx) =>
+        Bun.spawn(["bun", workerPath], {
+          stdout: "pipe",
+          stderr: "pipe",
+          env: { ...process.env, WORKER_PG_URL: url, WORKER_ROOT_ID: root.id, WORKER_ID: String(idx) },
+        }),
+      );
+
+      const results = await Promise.all(
+        workers.map(async proc => {
+          const [stdout, stderr, code] = await Promise.all([
+            new Response(proc.stdout).text(),
+            new Response(proc.stderr).text(),
+            proc.exited,
+          ]);
+          return { code, stdout: stdout.trim(), stderr: stderr.trim() };
+        }),
+      );
+
+      for (const r of results) {
+        if (r.code !== 0) throw new Error(`worker failed: ${r.stderr}`);
+      }
+      const parsed = results.map(r => JSON.parse(r.stdout) as { wid: string; wonShared: boolean });
+      expect(parsed.filter(p => p.wonShared).length).toBe(1);
+
+      // Verify exact gap-free contiguous C5 change numbers:
+      // 1 (root) + 1 (shared-race) + 4 * 20 * 2 (create + update) = 162!
+      const verify = await Kernel.open(url);
+      try {
+        const ch = await verify.changes(0, 1000);
+        expect(ch.last).toBe(162);
+        expect(ch.changes.length).toBe(162);
+        expect(ch.changes.map(c => c.number)).toEqual(Array.from({ length: 162 }, (_, i) => i + 1));
+        const kids = await verify.children(root.id, { limit: 1000 });
+        expect(kids.atoms.length).toBe(81);
+      } finally {
+        await verify.close();
+      }
+    });
+  }, 30_000);
+
+  test("ST8, CL6, CL7: SQLite -> PostgreSQL -> SQLite export/import round-trip preserves IDs, shells, search, and archives", async () => {
+    await withFreshDb(async pgUrl => {
+      const workDir = mkdtempSync(join(tempDir, "st8-roundtrip-"));
+      const sqliteSrc = join(workDir, "src.sqlite");
+      const sqliteDst = join(workDir, "dst.sqlite");
+      const pgUrlFile = join(workDir, "pg.url");
+      writeFileSync(pgUrlFile, `${pgUrl}\n`, { mode: 0o600 });
+      chmodSync(pgUrlFile, 0o600);
+
+      const ndjson1 = join(workDir, "from-sqlite.ndjson");
+      const ndjson2 = join(workDir, "from-pg.ndjson");
+      const profileEnv: ProfileEnv = { env: { HOME: workDir }, platform: process.platform, channel: "stable" };
+
+      // 1. Populate SQLite source store with users, secret folder shell + secret child, content, and a published registry version archive!
+      const srcFilesDir = `${sqliteSrc}.files`;
+      const pgFilesDir = join(workDir, "pg-files");
+      const archStage1 = join(workDir, "arch-stage-1");
+      const archStage2 = join(workDir, "arch-stage-2");
+      mkdirSync(srcFilesDir, { mode: 0o700, recursive: true });
+      mkdirSync(pgFilesDir, { mode: 0o700, recursive: true });
+
+      // Build a real POSIX ustar `.tar.gz` archive for a published registry version.
+      const fileContent = Buffer.from("export default function() { return 'ok'; }\n", "utf8");
+      const hdr = Buffer.alloc(512, 0);
+      hdr.write("flow.js", 0, 7, "utf8");
+      hdr.write("0000644\0", 100, 8, "ascii");
+      hdr.write("0000000\0", 108, 8, "ascii");
+      hdr.write("0000000\0", 116, 8, "ascii");
+      hdr.write(`${fileContent.length.toString(8).padStart(11, "0")}\0`, 124, 12, "ascii");
+      hdr.write(`${Math.floor(Date.now() / 1000).toString(8).padStart(11, "0")}\0`, 136, 12, "ascii");
+      hdr.fill(0x20, 148, 156);
+      hdr[156] = 0x30;
+      hdr.write("ustar\0", 257, 6, "ascii");
+      hdr.write("00", 263, 2, "ascii");
+      let csum = 0;
+      for (let i = 0; i < 512; i++) csum += hdr[i]!;
+      hdr.write(`${csum.toString(8).padStart(6, "0")}\0 `, 148, 8, "ascii");
+      const bodyPad = Buffer.alloc(Math.ceil(fileContent.length / 512) * 512, 0);
+      fileContent.copy(bodyPad);
+      const gzBytes = Buffer.from(gzipSync(Buffer.concat([hdr, bodyPad, Buffer.alloc(1024, 0)])));
+      const hasher = new Bun.CryptoHasher("sha256");
+      hasher.update(gzBytes);
+      const archDigest = `sha256-${hasher.digest("hex")}`;
+      writeFileSync(join(srcFilesDir, archDigest), gzBytes, { mode: 0o600 });
+
+      const kSrc = await SqliteKernel.open(sqliteSrc, { unindexed: ["sign-in", "vault"] });
+      let noteId: Id;
+      let signInId: Id;
+      try {
+        await kSrc.setSeedRevision(7);
+        await kSrc.setKeyFingerprint("a".repeat(64));
+        const types = await kSrc.create({ parent_id: null, doc: { name: "types", type: "atom.folder" }, urn: "types" });
+        await kSrc.create({
+          parent_id: types.id,
+          doc: { name: "demo.note", type: "atom.type", paths: [{ name: "body", type: "string", search: true }] },
+        });
+        await kSrc.create({ parent_id: types.id, doc: { name: "site.pkg", type: "atom.type", extends: "registry.entry" } });
+        await kSrc.create({ parent_id: types.id, doc: { name: "site.pkg.version", type: "atom.type", extends: "registry.version" } });
+        const registry = await kSrc.create({ parent_id: null, doc: { name: "registry", type: "atom.folder" }, urn: "registry" });
+        await kSrc.create({ parent_id: null, doc: { name: "archives", type: "atom.folder" }, urn: "archives" });
+        const scope = await kSrc.create({ parent_id: registry.id, doc: { name: "@demo", type: "registry.scope" } });
+        const entry = await kSrc.create({ parent_id: scope.id, doc: { name: "app", type: "site.pkg" } });
+        await kSrc.create({
+          parent_id: entry.id,
+          doc: { name: "1.0.0", type: "site.pkg.version", files: { build: { digest: archDigest, size: gzBytes.length, count: 1 } } },
+        });
+        const signIn = await kSrc.create({ parent_id: null, doc: { name: "sign-in", type: "atom.folder" }, urn: "sign-in" });
+        signInId = signIn.id;
+        await kSrc.create({ parent_id: signIn.id, doc: { name: "secret-pw", type: "atom.user.password", hash: "topsecret" } });
+        const docs = await kSrc.create({ parent_id: null, doc: { name: "docs", type: "atom.folder" } });
+        const note = await kSrc.create({
+          parent_id: docs.id,
+          doc: { name: "migration-guide", type: "demo.note", body: "postgres roundtrip keyword" },
+        });
+        noteId = note.id;
+      } finally {
+        await kSrc.close();
+      }
+
+      // Verify CL6/CL16 CLI credential & secret-file protections on PostgreSQL targets:
+      // 1) Embedded credentials in `--store` argv refused with `settings.invalid` (never echoing password).
+      const credErr = await importStore({ store: pgUrl, inPath: ndjson1, env: {}, profileEnv }).then(() => null, e => e);
+      expect(credErr?.code).toBe("settings.invalid");
+      // 2) World-readable `0644` `--store-file` / `AVIOOS_STORE_FILE` refused by `readSecretFile` (CL16).
+      const badModeFile = join(workDir, "bad-mode.url");
+      writeFileSync(badModeFile, `${pgUrl}\n`, { mode: 0o644 });
+      chmodSync(badModeFile, 0o644);
+      const badModeErr = await importStore({ storeFile: badModeFile, inPath: ndjson1, env: {}, profileEnv }).then(() => null, e => e);
+      expect(badModeErr?.code).toBe("settings.invalid");
+      // 3) Kubernetes-style symlink (`..data/pg.url`) pointing to a `0600` secret file is accepted via `AVIOOS_STORE_FILE`.
+      const symUrlFile = join(workDir, "k8s-pg.url");
+      symlinkSync(pgUrlFile, symUrlFile);
+
+      // 2. Export SQLite (with `--archives`) -> import into PostgreSQL via `AVIOOS_STORE_FILE` + `AVIOOS_FILES`.
+      const exp1 = await exportStore({ store: sqliteSrc, out: ndjson1, archives: archStage1, env: {}, profileEnv });
+      expect(exp1.atoms).toBe(12);
+      expect(exp1.archives).toBe(1);
+      expect(lstatSync(join(archStage1, archDigest)).mode & 0o777).toBe(0o600);
+
+      const impPg = await importStore({
+        inPath: ndjson1,
+        archives: archStage1,
+        env: { AVIOOS_STORE_FILE: symUrlFile, AVIOOS_FILES: pgFilesDir },
+        profileEnv,
+      });
+      expect(impPg.atoms).toBe(13); // 12 exported atoms + 1 imported `registry.archive` child atom
+      expect(impPg.archives).toBe(1);
+      expect(impPg.store).toBe("(from store-file)");
+      expect(readFileSync(join(pgFilesDir, archDigest)).equals(gzBytes)).toBe(true);
+
+      // 3. Verify PostgreSQL store directly: IDs preserved, empty shell, no key_fingerprint, empty change, registry.archive refcount, search rebuilt!
+      const kPg = await Kernel.open(pgUrl);
+      try {
+        const gotNote = await kPg.get(noteId!);
+        expect(gotNote).not.toBeNull();
+        expect(gotNote!.name).toBe("migration-guide");
+        expect((await kPg.children(signInId!, { limit: 10 })).atoms).toEqual([]);
+        expect(await kPg.seedRevision()).toBe(7);
+        expect(await kPg.keyFingerprint()).toBeNull();
+        expect((await kPg.changes(0, 10)).last).toBe(0);
+        const archivesFolder = (await kPg.byUrn("archives"))!;
+        const archAtom = await kPg.child(archivesFolder.id, archDigest);
+        expect(archAtom).not.toBeNull();
+        expect(archAtom!.doc.held).toBe(1);
+        expect(archAtom!.doc.waiting).toBe(0);
+        // Verify search index works on imported PostgreSQL atoms.
+        const user = await kPg.create({ parent_id: null, doc: { name: "reader", type: "atom.user" } });
+        const perms = await kPg.create({ parent_id: null, doc: { name: "permissions", type: "atom.folder" }, urn: "permissions" });
+        const permGet = await kPg.create({ parent_id: perms.id, doc: { name: "atom.get", type: "atom.permission" }, urn: "permission/atom.get" });
+        const roles = await kPg.create({ parent_id: null, doc: { name: "roles", type: "atom.folder" }, urn: "roles" });
+        const role = await kPg.create({ parent_id: roles.id, doc: { name: "reader", type: "atom.role" } });
+        await kPg.create({ parent_id: role.id, doc: { name: permGet.id, type: "atom.role.permission" } });
+        const rbac = await kPg.create({ parent_id: null, doc: { name: "rbac", type: "atom.folder" }, urn: "rbac" });
+        const gl = await kPg.create({ parent_id: rbac.id, doc: { name: gotNote!.parent_id!, type: "atom.rbac" } });
+        await kPg.create({ parent_id: gl.id, doc: { name: user.id, type: "atom.rbac.user", role_id: role.id } });
+        const found = await kPg.findAs(user.id, "atom.get", "roundtrip", 10, undefined, undefined, "text");
+        expect(found.atoms.map(a => a.id)).toEqual([noteId!]);
+      } finally {
+        await kPg.close();
+      }
+
+      // 4. Export PostgreSQL (with `--archives` + `AVIOOS_FILES`) -> import back into fresh SQLite store!
+      const exp2 = await exportStore({
+        storeFile: pgUrlFile,
+        out: ndjson2,
+        archives: archStage2,
+        env: { AVIOOS_FILES: pgFilesDir },
+        profileEnv,
+      });
+      expect(exp2.atoms).toBeGreaterThanOrEqual(12);
+      expect(exp2.archives).toBe(1);
+      const impSqlite = await importStore({ store: sqliteDst, inPath: ndjson2, archives: archStage2, env: {}, profileEnv });
+      expect(impSqlite.atoms).toBe(exp2.atoms + 1); // +1 imported `registry.archive` child atom
+      expect(impSqlite.archives).toBe(1);
+      expect(readFileSync(join(`${sqliteDst}.files`, archDigest)).equals(gzBytes)).toBe(true);
+
+      const kDst = await SqliteKernel.open(sqliteDst);
+      try {
+        expect((await kDst.get(noteId!))?.name).toBe("migration-guide");
+        expect(await kDst.seedRevision()).toBe(7);
+        expect((await kDst.changes(0, 10)).last).toBe(0);
+      } finally {
+        await kDst.close();
+      }
+    });
+  });
+
+  test("C6 & A45: change pruning bounds kept rows and setKeyFingerprint atomically clears ephemeral on key replacement", async () => {
+    await withFreshDb(async url => {
+      const k = await Kernel.open(url, { plan: { format: FORMAT, steps: {}, kept: 5 } });
+      try {
+        for (let i = 0; i < 12; i++) {
+          await k.create({ parent_id: null, doc: { name: `c6-${i}`, type: "atom.folder" } });
+        }
+        const ch = await k.changes(0, 100);
+        expect(ch.missed).toBe(true);
+        expect(ch.last).toBe(12);
+        expect(ch.first).toBe(8);
+        const tail = await k.changes(7, 100);
+        expect(tail.missed).toBe(false);
+        expect(tail.changes.map(c => c.number)).toEqual([8, 9, 10, 11, 12]);
+
+        // A45: replacing key_fingerprint atomically deletes all `ephemeral` rows in the same write tx (and rolls back on tx error).
+        const now = Date.now();
+        await k.setKeyFingerprint("1".repeat(64));
+        await k.ephemeral!.put("proof", "digest-a", Buffer.from("sealed-a"), now + 60_000, 100, now);
+        expect(await k.ephemeral!.get("proof", "digest-a", now)).not.toBeNull();
+
+        // Rollback preserves ephemeral row when key replacement transaction aborts.
+        await expect(
+          k.transaction(async tx => {
+            await tx.setKeyFingerprint("2".repeat(64));
+            throw new AtomError("input.invalid", "abort");
+          }),
+        ).rejects.toThrow();
+        expect(await k.keyFingerprint()).toBe("1".repeat(64));
+        expect(await k.ephemeral!.get("proof", "digest-a", now)).not.toBeNull();
+
+        // Committed key replacement atomically wipes all `ephemeral` rows.
+        await k.setKeyFingerprint("2".repeat(64));
+        expect(await k.keyFingerprint()).toBe("2".repeat(64));
+        expect(await k.ephemeral!.get("proof", "digest-a", now)).toBeNull();
+      } finally {
+        await k.close();
+      }
+    });
+  });
+});

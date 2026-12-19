@@ -125,6 +125,61 @@ export function ftsQueryOfWords(words: readonly string[]): string {
     .join(" ");
 }
 
+/** CL4: maximum UTF-8 bytes per lexeme passed to PostgreSQL `array_to_tsvector` (below PG's 2,046-byte limit). */
+export const PG_LEXEME_MAX_BYTES = 2000;
+
+/**
+ * CL4: exact 3-codepoint sliding-window trigrams of a folded or stripped name, deduplicated.
+ * Matches SQLite FTS5 `trigram` across spaces, punctuation, emoji, CJK, and every Unicode script.
+ */
+export function trigramsOf(text: string): string[] {
+  const cps = [...text];
+  if (cps.length < 3) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (let i = 0; i <= cps.length - 3; i++) {
+    const tri = cps[i]! + cps[i + 1]! + cps[i + 2]!;
+    if (!seen.has(tri)) {
+      seen.add(tri);
+      out.push(tri);
+    }
+  }
+  return out;
+}
+
+/**
+ * CL4: extracts deduplicated, code-point-bounded (<= 2,000 UTF-8 bytes) SR5 word tokens from
+ * already-`strip()`ped body text for PostgreSQL `array_to_tsvector(tx.array(tokens, "TEXT"))`.
+ */
+export function pgTokensOf(strippedBody: string): string[] {
+  if (strippedBody.length === 0) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const m of strippedBody.matchAll(WORD_RE)) {
+    const tok = cutUtf8(m[0], PG_LEXEME_MAX_BYTES);
+    if (tok.length > 0 && !seen.has(tok)) {
+      seen.add(tok);
+      out.push(tok);
+    }
+  }
+  return out;
+}
+
+/**
+ * CL4: formats 1..8 accent-stripped words as a raw PostgreSQL `tsquery` literal (`'w1' & 'w2':*`),
+ * escaping `\` and `'` and appending `:*` only to the last token of length >= 3 code points.
+ */
+export function pgTsQueryOf(words: readonly string[]): string {
+  return words
+    .map((word, index) => {
+      const bounded = cutUtf8(word, PG_LEXEME_MAX_BYTES);
+      const escaped = bounded.replaceAll("\\", "\\\\").replaceAll("'", "''");
+      const suffix = index === words.length - 1 && [...bounded].length >= 3 ? ":*" : "";
+      return `'${escaped}'${suffix}`;
+    })
+    .join(" & ");
+}
+
 /** Code-point UTF-16 start offsets of `text`, plus `text.length` as the final sentinel. */
 function cpOffsetsOf(text: string): number[] {
   const offsets: number[] = [];

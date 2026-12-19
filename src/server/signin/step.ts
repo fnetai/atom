@@ -7,7 +7,7 @@ import { addressOf, cleared, type Handler } from "../serve";
 import { keepPassword, passwordAtomOf } from "../store/passwords";
 import { takeStep } from "../store/second-step";
 import { addressKey, triesOf } from "../throttle";
-import { cookieOf, fromAtom, type Gate, overPlainHttp, stepCookieOf } from "./gate";
+import { cookieOf, fromAtom, type Gate, overPlainHttp, stepCookieOf, type Waiting } from "./gate";
 import { signedIn } from "./session";
 
 /** A21, A22: the handle and a code, in the browser that holds the step's cookie: a session. */
@@ -24,7 +24,7 @@ export const signInWithStep = (gate: Gate): Handler => async req => {
   gate.addresses.begin(byAddress, tries);
   // A21: the handle, in the browser it was given to, within its five minutes.
   const handle = typeof body.handle === "string" ? digestOf(body.handle) : "";
-  const waiting = gate.steps.get(handle);
+  const waiting = gate.ephemeral !== null ? (await gate.ephemeral.get<Waiting>("step", handle))?.data : gate.steps.get(handle);
   const browser = cookieOf(req, stepCookieOf(gate));
   if (waiting === undefined || browser === null || !same(digestOf(browser), waiting.browser) || Date.now() > waiting.until) throw new AtomError("sign_in.refused");
   // A22, A15: a wrong code counts with the tries of signing in as that user, as the password was counted (A16).
@@ -41,6 +41,11 @@ export const signInWithStep = (gate: Gate): Handler => async req => {
     if (pwAtom === null || String(pwAtom.doc.hash) !== waiting.hash) throw new AtomError("sign_in.refused");
     const taken = await takeStep(tx, gate.key, waiting.user, code);
     if (taken === null) throw new AtomError("sign_in.refused");
+    if (gate.ephemeral !== null) {
+      // CL9: atomic single-use consumption across replicas once the step code held.
+      const consumed = await gate.ephemeral.consume<Waiting>("step", handle);
+      if (consumed === null) throw new AtomError("sign_in.refused");
+    }
     how = `password+${taken}`;
     wayAt = typeof pwAtom.doc.at === "string" ? pwAtom.doc.at : undefined;
     if (waiting.again !== null) wayAt = await keepPassword(tx, waiting.user, waiting.again);

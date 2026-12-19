@@ -39,7 +39,7 @@ export async function proven(gate: Gate, req: Request, user: Id, body: JsonObjec
   // A27: or a proof given just before by a passkey or a provider, for this user in this session; both steps at once (A21).
   if (body.proof !== undefined) {
     const cookie = cookieOf(req, gate.cookie);
-    if (typeof body.proof !== "string" || !takeProof(gate, body.proof, user, cookie === null ? undefined : digestOf(cookie))) throw new AtomError("sign_in.again");
+    if (typeof body.proof !== "string" || !(await takeProof(gate, body.proof, user, cookie === null ? undefined : digestOf(cookie)))) throw new AtomError("sign_in.again");
     gate.names.clear(byUser);
     gate.addresses.succeeded(byAddress);
     return;
@@ -80,7 +80,7 @@ export const passkeyProofOptions = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
   const asker = await withSession(gate, req, true);
   await passkeysOn(gate, req);
-  const challenge = newChallenge(gate, { purpose: "proof", until: 0, user: asker.user, session: asker.session });
+  const challenge = await newChallenge(gate, { purpose: "proof", until: 0, user: asker.user, session: asker.session });
   const own = await kernel.reading(tx => passkeyIdsOf(tx, asker.user));
   return answer({ challenge, rpId: relyingPartyOf(gate.origin), userVerification: "required", timeout: CHALLENGE_MINUTES * 60_000, allowCredentials: own.map(id => ({ type: "public-key", id })) });
 };
@@ -98,7 +98,7 @@ export const proveWithPasskey = (gate: Gate): Handler => async req => {
   const counted = await countTry(gate, req, asker.user);
   const response = (body.response ?? {}) as Record<string, unknown>;
   const clientDataJSON = bytesOf(response.clientDataJSON);
-  const entry = takeChallenge(gate, clientDataJSON);
+  const entry = await takeChallenge(gate, clientDataJSON);
   if (entry.purpose !== "proof" || entry.user !== asker.user || entry.session !== asker.session) throw new AtomError("sign_in.refused");
   const found = await kernel.reading(tx => passkeyOf(tx, bytesOf(body.rawId ?? body.id)));
   if (found === null || found.user.id !== asker.user) throw new AtomError("sign_in.refused");
@@ -109,7 +109,7 @@ export const proveWithPasskey = (gate: Gate): Handler => async req => {
     await passkeyUsed(tx, passkey, counter);
   }, asker.user);
   counted();
-  const given = newProof(gate, asker.user, asker.session!);
+  const given = await newProof(gate, asker.user, asker.session!);
   return answer({ proof: given.proof, until: iso(given.until) });
 };
 

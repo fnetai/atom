@@ -24,14 +24,20 @@ export async function passkeysOn(gate: Gate, req: Request, kernel: KernelReader 
 }
 
 /** A18: a challenge of 32 bytes from the system's generator, kept by its digest until it is answered or five minutes pass. */
-export function newChallenge(gate: Gate, entry: Challenge): string {
+export async function newChallenge(gate: Gate, entry: Challenge): Promise<string> {
   const now = Date.now();
+  const until = now + CHALLENGE_MINUTES * 60_000;
+  const challenge = newToken();
+  const stored: Challenge = { ...entry, until };
+  if (gate.ephemeral !== null) {
+    await gate.ephemeral.put("passkey_challenge", digestOf(challenge), stored, until, CHALLENGES_AT_MOST, now);
+    return challenge;
+  }
   for (const [digest, waiting] of gate.challenges) if (now > waiting.until) gate.challenges.delete(digest);
   const same_ = [...gate.challenges].filter(([, waiting]) => (entry.address !== undefined && waiting.address === entry.address) || (entry.user !== undefined && waiting.user === entry.user));
   for (const [digest] of same_.slice(0, Math.max(0, same_.length - (CHALLENGES_OF_ONE_AT_MOST - 1)))) gate.challenges.delete(digest);
   while (gate.challenges.size >= CHALLENGES_AT_MOST) gate.challenges.delete(gate.challenges.keys().next().value!);
-  const challenge = newToken();
-  gate.challenges.set(digestOf(challenge), { ...entry, until: now + CHALLENGE_MINUTES * 60_000 });
+  gate.challenges.set(digestOf(challenge), stored);
   return challenge;
 }
 
@@ -40,7 +46,7 @@ export function newChallenge(gate: Gate, entry: Challenge): string {
  * refused. What it was given for is asked by who takes it: a challenge to sign in is bound to a
  * browser, one to add a passkey to a user and a session, and neither binding holds for the other.
  */
-export function takeChallenge(gate: Gate, clientDataJSON: Uint8Array): Challenge {
+export async function takeChallenge(gate: Gate, clientDataJSON: Uint8Array): Promise<Challenge> {
   let challenge: unknown;
   try {
     challenge = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(clientDataJSON)).challenge;
@@ -49,6 +55,11 @@ export function takeChallenge(gate: Gate, clientDataJSON: Uint8Array): Challenge
   }
   if (typeof challenge !== "string") throw new AtomError("sign_in.refused");
   const digest = digestOf(challenge);
+  if (gate.ephemeral !== null) {
+    const opened = await gate.ephemeral.consume<Challenge>("passkey_challenge", digest);
+    if (opened === null) throw new AtomError("sign_in.refused");
+    return opened.data;
+  }
   const entry = gate.challenges.get(digest);
   gate.challenges.delete(digest);
   if (entry === undefined || Date.now() > entry.until) throw new AtomError("sign_in.refused");
@@ -66,7 +77,7 @@ export const challengeForPasskey = (gate: Gate): Handler => async req => {
   fromAtom(gate, req);
   await passkeysOn(gate, req);
   const browser = newToken();
-  const challenge = newChallenge(gate, { purpose: "sign-in", until: 0, browser: digestOf(browser), address: addressKey(addressOf(req)) });
+  const challenge = await newChallenge(gate, { purpose: "sign-in", until: 0, browser: digestOf(browser), address: addressKey(addressOf(req)) });
   const cookie = new Bun.Cookie(passkeyCookieOf(gate), browser, { path: "/", httpOnly: true, secure: true, sameSite: "strict", maxAge: CHALLENGE_MINUTES * 60 }).serialize();
   // A18: only passkeys the device finds by itself: none is named, so nothing says who has one.
   return answer({ challenge, rpId: relyingPartyOf(gate.origin), userVerification: "required", timeout: CHALLENGE_MINUTES * 60_000, allowCredentials: [] }, 200, { "Set-Cookie": cookie });
@@ -84,7 +95,7 @@ export const signInWithPasskey = (gate: Gate): Handler => async req => {
   gate.addresses.begin(byAddress, triesOf(settings));
   const response = (body.response ?? {}) as Record<string, unknown>;
   const clientDataJSON = bytesOf(response.clientDataJSON);
-  const entry = takeChallenge(gate, clientDataJSON);
+  const entry = await takeChallenge(gate, clientDataJSON);
   const browser = cookieOf(req, passkeyCookieOf(gate));
   if (entry.purpose !== "sign-in" || entry.browser === undefined || browser === null || !same(digestOf(browser), entry.browser)) throw new AtomError("sign_in.refused");
   const found = await kernel.reading(tx => passkeyOf(tx, bytesOf(body.rawId ?? body.id)));

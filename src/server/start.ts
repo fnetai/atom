@@ -5,6 +5,7 @@
 import { snapshotOf, type Snapshot } from "../../contract/snapshot";
 import seedText from "../../seed/system.yaml" with { type: "text" };
 import { Kernel } from "../kernel/kernel";
+import { isPostgresUrl } from "../kernel/pg-url";
 import { FORMAT, PLAN } from "../kernel/store";
 import { loadSeedFresh, upgradeSeed } from "./seed/upgrade";
 import { keyOfStore, type KeyFrom } from "./key";
@@ -21,7 +22,7 @@ import { tidy } from "./registry/files/waiting";
 import { registryRoutes } from "./registry/routes";
 import { atomRoutes } from "./atoms";
 import { changeRoutes } from "./changes";
-import { prepareSocket, serve, type Log, type Routes, type ServeOptions, type Serving } from "./serve";
+import { openStartingServer, prepareSocket, serve, type Log, type Routes, type ServeOptions, type Serving, type StartingServer } from "./serve";
 import { ownNames, type StartSettings } from "./settings";
 import { namesOf } from "./gateway/names";
 import type { Gateway } from "./gateway/written";
@@ -46,6 +47,7 @@ import { recordRoutes } from "./record/routes";
 import { openRuns, type Runs } from "./runs/open";
 import { runRoutes } from "./runs/routes";
 import { activityRoutes } from "./activity/routes";
+import { openProcessStateSync, type ProcessStateSync } from "./activity/process-state";
 import { triggerRoutes } from "./triggers/routes";
 import { openWatch, type WatchHub } from "./watch/hub";
 import { hasVersionSecrets, readSecretForLeg, recordSecretRead } from "./vault/bindings";
@@ -89,6 +91,8 @@ export interface Started extends Serving {
   sweeper: Sweeper;
   /** DI9: daily installation-wide update checker. */
   updates: UpdatesController;
+  /** CL10: PostgreSQL `process_state` cluster sync (no-op on SQLite). */
+  processStateSync: ProcessStateSync;
 }
 
 /**
@@ -118,6 +122,8 @@ export interface StartOptions extends Omit<ServeOptions, "watch" | "mcp"> {
   keychain?: KeychainStore;
   /** For tests: injectable update check/apply options (DI9, DI10). */
   updates?: UpdatesOptions;
+  /** For tests: callback fired right after binding starting-mode listener on PostgreSQL (CL5). */
+  onStarting?: (serving: Pick<Serving, "port" | "origin" | "urls">) => void | Promise<void>;
 }
 
 /** TR10: the longest a firing may take on any Atom of the store: unpacking and loading its file, and the longest run the settings let (F6, F10, F14). */
@@ -126,27 +132,75 @@ const LONGEST_FIRING_MS = READY_MS + FLOW_SECONDS_AT_MOST * 1000 + 15_000;
 export async function start(settings: StartSettings, log: Log, options: StartOptions = {}): Promise<Started> {
   // DI8: probe and clean any stale Unix socket before opening the store; an active socket stops start immediately.
   if (settings.socket !== null) await prepareSocket(settings.socket);
-  // SC12: the secret folders are kept out of the index of names: no search answers them, nor spends anything on them.
-  const kernel = await Kernel.open(settings.store, { unindexed: SECRET_FOLDERS, ...(options.changesKept === undefined ? {} : { plan: { ...PLAN, kept: options.changesKept } }) });
+  const pgStore = isPostgresUrl(settings.store);
+
+  // CL5: on PostgreSQL, bind the HTTP listener in starting mode (`200` on `/health/live`, `503` on
+  // `/health/ready`, `/health`, and non-probe routes) BEFORE running startup upgrades.
+  let startingServer: StartingServer | null = null;
+  if (pgStore) {
+    startingServer = openStartingServer(settings, log);
+    try {
+      await options.onStarting?.(startingServer);
+    } catch (error) {
+      await startingServer.stop();
+      throw error;
+    }
+  }
+
+  let kernel: Kernel;
+  try {
+    // SC12: the secret folders are kept out of the index of names: no search answers them, nor spends anything on them.
+    kernel = await Kernel.open(settings.store, {
+      unindexed: SECRET_FOLDERS,
+      upgradeCopy: settings.upgradeCopy,
+      upgradeSeconds: settings.upgradeSeconds,
+      ...(options.changesKept === undefined ? {} : { plan: { ...PLAN, kept: options.changesKept } }),
+    });
+  } catch (error) {
+    if (startingServer !== null) await startingServer.stop();
+    throw error;
+  }
+
   let cleanup: Array<() => void | Promise<void>> = [];
+  if (startingServer !== null) {
+    const s = startingServer;
+    cleanup.push(() => s.stop());
+  }
   try {
     // ST6: a store of an earlier format was brought to this one, and a copy of it as it was lies beside it: Atom says where.
     if (kernel.copy !== null) log.info(`the store was brought to format ${FORMAT}; as it was before, it is in ${kernel.copy}: keep it as carefully as the store, and remove it when nobody will go back to it`);
+    if (pgStore && settings.upgradeCopy !== null) {
+      if (settings.upgradeCopy < FORMAT) {
+        log.info(`AVIOOS_UPGRADE_COPY=${settings.upgradeCopy} is acknowledged (store is now at format ${FORMAT})`);
+      } else {
+        log.info(`AVIOOS_UPGRADE_COPY=${settings.upgradeCopy} is already satisfied (store is at format ${FORMAT}); you can unset it`);
+      }
+    }
     const seed = options.seed ?? snapshotOf(SEED_TEXT, "seed/system.yaml");
-    // A52, SU2: a store that no server has started yet (no fingerprint, no seed_revision, no other users, nothing sealed)
-    // gets the seed whole and its revision in one transaction.
-    await loadSeedFresh(kernel, seed, log);
 
-    const key = await keyOfStore(kernel, settings, options.keychain);
-    if (key.from === "made") log.info(`a key was made for this store: ${settings.keychain !== null ? `keychain:${settings.keychain}` : settings.keyFile}`);
-    if (key.from === "memory") log.info("the store is in memory, and so is its key");
-    if (key.forgotten > 0) log.info(`the key was replaced: ${key.forgotten} passwords, second steps, provider secrets and vault versions are gone`);
+    // CL5: on PostgreSQL, serialize fresh seed load, key_fingerprint init, seed upgrades, and initial
+    // cluster setup code minting under `UPGRADE_LOCK_KEY` (`UPGRADE_LOCK_KEY` -> `STORE_WRITE_LOCK`).
+    const { key, gate } = await kernel.withUpgradeLock(async () => {
+      // A52, SU2: a store that no server has started yet (no fingerprint, no seed_revision, no other users, nothing sealed)
+      // gets the seed whole and its revision in one transaction.
+      await loadSeedFresh(kernel, seed, log);
 
-    // SU2 to SU7: once the key is found and matches, bring a store behind the seed forward in one transaction.
-    await upgradeSeed(kernel, seed, log);
+      const key = await keyOfStore(kernel, settings, options.keychain);
+      if (key.from === "made") log.info(`a key was made for this store: ${settings.keychain !== null ? `keychain:${settings.keychain}` : settings.keyFile}`);
+      if (key.from === "memory") log.info("the store is in memory, and so is its key");
+      if (key.forgotten > 0) log.info(`the key was replaced: ${key.forgotten} passwords, second steps, provider secrets and vault versions are gone`);
 
-    // The origin and the cookie are known once the port is: before any request is answered.
-    const gate = gateOf(kernel, key.key, "http://localhost:0", settings.plainHttp, settings.profileName);
+      // SU2 to SU7: once the key is found and matches, bring a store behind the seed forward in one transaction.
+      await upgradeSeed(kernel, seed, log);
+
+      // The origin and the cookie are known once the port is: before any request is answered.
+      const gate = gateOf(kernel, key.key, startingServer !== null ? startingServer.origin : "http://localhost:0", settings.plainHttp, settings.profileName);
+      if (pgStore) {
+        await setupCodeFor(gate, settings.store, log, options.terminal ?? Boolean(process.stdout.isTTY), settings.recover, settings.cache);
+      }
+      return { key, gate };
+    });
+
     const asking = options.askedBy ?? ((req: Request) => askerOf(gate, req));
     // G21: the folder of the archives, made if it is not there; what was left in it of uploads that never ended goes.
     const kept = openFiles(settings.files);
@@ -223,6 +277,9 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       }
       if (flowLookInFlight !== null) await flowLookInFlight;
     });
+    // CL10: synchronize local flow process/cooldown snapshots to PostgreSQL `process_state` (no-op on SQLite).
+    const processStateSync = openProcessStateSync({ kernel, flows, replicaId: settings.replicaId, now: clock, log });
+    cleanup.push(() => processStateSync.stop());
     // DI9: daily installation-wide update check (no timer when updates are off or keys unconfigured).
     const updates = openUpdates(settings, log, options.updates);
     cleanup.push(() => updates.stop());
@@ -288,10 +345,13 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       now: clock,
       ...options.watch,
     });
-    // MC1–MC12: MCP Streamable HTTP endpoint (`/mcp`) and sibling LV resource follower.
+    // MC1–MC12, CL9: MCP Streamable HTTP endpoint (`/mcp`) and sibling LV resource follower.
     const mcp = openMcp({
       kernel,
       log,
+      key: key.key,
+      ephemeral: gate.ephemeral,
+      onTooNew: startingServer !== null ? () => startingServer.markTooNew() : undefined,
       searchRate,
       gateway,
       flows,
@@ -301,7 +361,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       ...options.mcp,
     });
     cleanup.push(() => mcp.stop());
-    const serving = serve(kernel, settings, log, {
+    const serveOptions: ServeOptions = {
       routes,
       cookie: () => gate.cookie,
       gateway: hosting,
@@ -312,20 +372,29 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       shell: (req, path) => answerOfShell(shell, req, path),
       watch,
       mcp,
-    });
+    };
+    let serving: Serving;
+    if (startingServer !== null) {
+      startingServer.activate(kernel, serveOptions);
+      serving = startingServer;
+    } else {
+      serving = serve(kernel, settings, log, serveOptions);
+    }
     gate.origin = serving.origin;
     gate.cookie = cookieNameOf(serving.origin);
     // A10: on this machine over http, a browser keeps cookies apart by name, not by port.
     if (new URL(serving.origin).hostname === "localhost") log.info(`the session cookie is ${gate.cookie}: other servers on localhost receive it, and can set it`);
-    try {
-      await setupCodeFor(gate, settings.store, log, options.terminal ?? Boolean(process.stdout.isTTY), settings.recover);
-    } catch (error) {
-      await serving.stop();
-      stopFlowLifecycle();
-      if (flowTimer !== null) clearInterval(flowTimer);
-      updates.stop();
-      await runs.stop();
-      throw error;
+    if (!pgStore) {
+      try {
+        await setupCodeFor(gate, settings.store, log, options.terminal ?? Boolean(process.stdout.isTTY), settings.recover, settings.cache);
+      } catch (error) {
+        await serving.stop();
+        stopFlowLifecycle();
+        if (flowTimer !== null) clearInterval(flowTimer);
+        updates.stop();
+        await runs.stop();
+        throw error;
+      }
     }
     // TR13: firing begins when Atom has started; it has no request behind it.
     const fires = openFires({ kernel, flows, runs, log, now: clock, readMs: options.fires?.readMs, lookMs: options.fires?.lookMs });
@@ -350,6 +419,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       mcp,
       sweeper,
       updates,
+      processStateSync,
       async stop() {
         // TR13, RN18, SR5, DI9: stop background workers and drain in-flight reads before closing the store.
         updates.stop();
@@ -364,6 +434,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
         }
         if (flowLookInFlight !== null) await flowLookInFlight;
         await flows.stop();
+        await processStateSync.stop();
         await kernel.close();
       },
     };

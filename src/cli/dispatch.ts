@@ -588,11 +588,14 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         }
         const profile = requireLocal(loadProfile(profileEnv, parsed.profile), "serve");
         serveEnv = { ...env, AVIOOS_SETTINGS: profile.settingsPath };
-        // A37, DI2: `readSettings(serveEnv)` deletes `AVIOOS_KEY` / `ATOM_KEY` from the object it receives;
-        // when cloning `process.env`, scrub them from `process.env` too so child processes never inherit them.
+        // A37, DI2, CL16: `readSettings(serveEnv)` deletes `AVIOOS_KEY`, `ATOM_KEY`, and PostgreSQL `AVIOOS_STORE`
+        // from the object it receives; when cloning `process.env`, scrub them from `process.env` too so child processes never inherit them.
         if (env === process.env) {
           delete process.env.AVIOOS_KEY;
           delete process.env.ATOM_KEY;
+          if (typeof process.env.AVIOOS_STORE === "string" && /^postgres(?:ql)?:\/\//i.test(process.env.AVIOOS_STORE.trim())) {
+            delete process.env.AVIOOS_STORE;
+          }
         }
       }
       const run = ctx.serve ?? (async e => (await import("./serve")).runServe(e));

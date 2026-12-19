@@ -1,0 +1,836 @@
+// CL5, CL9, CL10, CL14, CL16: Multi-replica PostgreSQL cluster tests.
+// Covers: starting-mode probes, 3-process concurrent startup upgrades + shared cluster setup code,
+// `store.too_new` readiness flip, cross-replica sealed `ephemeral` (Passkey, 2FA, OIDC, A27 proof,
+// OW9 recovery, OW13 concurrent allow/wrongCodes/poll races, tamper rejection, A45 wipe, MCP
+// cross-replica sessions/subscriptions), and `CL10` `process_state` cluster Activity & AC6 nudges.
+// Strictly gated on `AVIOOS_TEST_POSTGRES` (reports as skipped in CI, never as passed).
+
+import { afterAll, describe, expect, test } from "bun:test";
+import { SQL } from "bun";
+import { randomBytes } from "node:crypto";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parsePostgresUrl } from "../kernel/pg-url";
+import { FORMAT } from "../kernel/store";
+import { sanitizeProcessSnapshot } from "./activity/process-state";
+import { keyOfStore } from "./key";
+import { digestOf } from "./secrets";
+import type { Log } from "./serve";
+import { readSettings } from "./settings";
+import { newChallenge, takeChallenge } from "./signin/passkey";
+import { newProof } from "./signin/proof";
+import { start, type Started } from "./start";
+import { codeAt, stepOf } from "./steps";
+import { makeToken } from "./store/tokens";
+
+const PG_URL = process.env.AVIOOS_TEST_POSTGRES?.trim() ?? "";
+
+const tempDir = realpathSync(mkdtempSync(join(tmpdir(), "atom-cluster-test-")));
+afterAll(() => rmSync(tempDir, { recursive: true, force: true }));
+
+function dbUrlFor(baseUrl: string, dbName: string): string {
+  const u = new URL(baseUrl);
+  u.pathname = `/${dbName}`;
+  return u.toString();
+}
+
+async function createTempDatabase(baseUrl: string): Promise<{ dbName: string; url: string; drop: () => Promise<void> }> {
+  const dbName = `atom_c_${randomBytes(6).toString("hex")}`;
+  const admin = new SQL(parsePostgresUrl(baseUrl));
+  try {
+    await admin.unsafe(`CREATE DATABASE "${dbName}" ENCODING 'UTF8'`);
+  } finally {
+    await admin.close();
+  }
+  return {
+    dbName,
+    url: dbUrlFor(baseUrl, dbName),
+    async drop() {
+      const cleanup = new SQL(parsePostgresUrl(baseUrl));
+      try {
+        await cleanup.unsafe(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${dbName}' AND pid <> pg_backend_pid()`);
+        await cleanup.unsafe(`DROP DATABASE IF EXISTS "${dbName}"`);
+      } finally {
+        await cleanup.close();
+      }
+    },
+  };
+}
+
+async function withFreshDb<T>(fn: (url: string, dbName: string) => Promise<T>): Promise<T> {
+  const db = await createTempDatabase(PG_URL);
+  try {
+    return await fn(db.url, db.dbName);
+  } finally {
+    await db.drop();
+  }
+}
+
+function makeKeyFile(dir: string, hex = randomBytes(32).toString("hex")): string {
+  const p = join(dir, `key-${randomBytes(4).toString("hex")}.key`);
+  writeFileSync(p, `${hex}\n`, { mode: 0o600 });
+  chmodSync(p, 0o600);
+  return p;
+}
+
+function makeStoreFile(dir: string, pgUrl: string): string {
+  const p = join(dir, `store-${randomBytes(4).toString("hex")}.url`);
+  writeFileSync(p, `${pgUrl}\n`, { mode: 0o600 });
+  chmodSync(p, 0o600);
+  return p;
+}
+
+function makeLog(): { log: Log; info: string[]; error: string[] } {
+  const info: string[] = [];
+  const error: string[] = [];
+  return {
+    info,
+    error,
+    log: {
+      info: line => info.push(line),
+      error: line => error.push(line),
+    },
+  };
+}
+
+async function startReplica(
+  pgUrl: string,
+  keyFile: string,
+  extraEnv: Record<string, string> = {},
+  options: Parameters<typeof start>[2] = {},
+): Promise<{ atom: Started; logs: { info: string[]; error: string[] } }> {
+  const logs = makeLog();
+  const storeFile = makeStoreFile(tempDir, pgUrl);
+  const settings = readSettings({
+    AVIOOS_STORE_FILE: storeFile,
+    AVIOOS_KEY_FILE: keyFile,
+    AVIOOS_PORT: "0",
+    AVIOOS_UPDATES: "no",
+    ...extraEnv,
+  });
+  const atom = await start(settings, logs.log, { terminal: false, ...options });
+  return { atom, logs };
+}
+
+function parseSetCookies(res: Response): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const raw of res.headers.getSetCookie()) {
+    const first = raw.split(";")[0] ?? "";
+    const eq = first.indexOf("=");
+    if (eq > 0) out[first.slice(0, eq)] = first.slice(eq + 1);
+  }
+  return out;
+}
+
+async function reqJson(
+  atom: Started,
+  method: string,
+  path: string,
+  opts: { body?: unknown; headers?: Record<string, string>; host?: string } = {},
+): Promise<{ status: number; body: Record<string, unknown>; headers: Headers; res: Response }> {
+  const headers: Record<string, string> = {
+    host: opts.host ?? `localhost:${atom.port}`,
+    ...(opts.body !== undefined ? { "content-type": "application/json" } : {}),
+    ...opts.headers,
+  };
+  const res = await fetch(`http://127.0.0.1:${atom.port}${path}`, {
+    method,
+    headers,
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+  });
+  const text = await res.text();
+  let body: Record<string, unknown> = {};
+  try {
+    body = text === "" ? {} : (JSON.parse(text) as Record<string, unknown>);
+  } catch {
+    body = { raw: text };
+  }
+  return { status: res.status, body, headers: res.headers, res };
+}
+
+describe.skipIf(!PG_URL)("CL5, CL9, CL10, CL14: multi-replica PostgreSQL cluster", () => {
+  test("CL5, CL14: starting mode serves /health/live 200 and /health/ready 503; Host-exempt probes; store.too_new flips /health/ready to 503", async () => {
+    await withFreshDb(async url => {
+      const keyFile = makeKeyFile(tempDir);
+      let startingLiveStatus = 0;
+      let startingReadyStatus = 0;
+      let startingHealthStatus = 0;
+      let startingApiStatus = 0;
+      let startingLiveAcao: string | null = "unset";
+
+      const { atom } = await startReplica(url, keyFile, {}, {
+        onStarting: async serving => {
+          const live = await fetch(`http://127.0.0.1:${serving.port}/health/live`, {
+            headers: { host: "10.0.0.5:4280", origin: "https://evil.test" },
+          });
+          startingLiveStatus = live.status;
+          startingLiveAcao = live.headers.get("access-control-allow-origin");
+          const ready = await fetch(`http://127.0.0.1:${serving.port}/health/ready`, {
+            headers: { host: "10.0.0.5:4280" },
+          });
+          startingReadyStatus = ready.status;
+          const health = await fetch(`http://127.0.0.1:${serving.port}/health`, {
+            headers: { host: `localhost:${serving.port}` },
+          });
+          startingHealthStatus = health.status;
+          const api = await fetch(`http://127.0.0.1:${serving.port}/api/v1/roots`, {
+            headers: { host: `localhost:${serving.port}` },
+          });
+          startingApiStatus = api.status;
+        },
+      });
+
+      try {
+        expect(startingLiveStatus).toBe(200);
+        expect(startingLiveAcao).toBeNull();
+        expect(startingReadyStatus).toBe(503);
+        expect(startingHealthStatus).toBe(503);
+        expect(startingApiStatus).toBe(503);
+
+        // Once active: Host-exempt `/health/live` & `/health/ready` answer 200 with zero CORS,
+        // while `/api/v1/atoms` with pod-IP Host still returns 421 request.misdirected.
+        const live = await reqJson(atom, "GET", "/health/live", { host: "10.0.0.5:4280", headers: { origin: "https://other.test" } });
+        expect(live.status).toBe(200);
+        expect(live.body).toEqual({ up: true });
+        expect(live.headers.get("access-control-allow-origin")).toBeNull();
+
+        const ready = await reqJson(atom, "GET", "/health/ready", { host: "10.0.0.5:4280" });
+        expect(ready.status).toBe(200);
+        expect(ready.body).toEqual({ ready: true, store: true });
+        expect(ready.headers.get("access-control-allow-origin")).toBeNull();
+
+        const misdirected = await reqJson(atom, "GET", "/api/v1/roots", { host: "10.0.0.5:4280" });
+        expect(misdirected.status).toBe(421);
+        expect(misdirected.body.error).toBe("request.misdirected");
+
+        // Rolling deploy: bump store format to FORMAT + 1 -> API fails `503 store.too_new`
+        // and `/health/ready` IMMEDIATELY flips to `503 { ready: false, store: false }` (even within cache window!).
+        const raw = new SQL(parsePostgresUrl(url));
+        try {
+          await raw`UPDATE store SET value = ${String(FORMAT + 1)} WHERE name = 'format'`;
+        } finally {
+          await raw.close();
+        }
+        const failApi = await reqJson(atom, "GET", "/api/v1/roots");
+        expect(failApi.status).toBe(503);
+        expect(failApi.body.error).toBe("store.too_new");
+
+        const readyAfter = await reqJson(atom, "GET", "/health/ready", { host: "10.0.0.5:4280" });
+        expect(readyAfter.status).toBe(503);
+        expect(readyAfter.body).toEqual({ ready: false, store: false });
+
+        // `/health/live` STILL stays 200 (never triggers container kill loops on DB issues).
+        const liveAfter = await reqJson(atom, "GET", "/health/live", { host: "10.0.0.5:4280" });
+        expect(liveAfter.status).toBe(200);
+      } finally {
+        await atom.stop();
+      }
+    });
+  });
+
+  test("CL5, CL9: 3 concurrent booting processes run a single upgrade/seed, share one cluster setup code in 0600 AVIOOS_CACHE, and never log the code to non-TTY", async () => {
+    await withFreshDb(async url => {
+      const workDir = mkdtempSync(join(tempDir, "boot3-"));
+      const keyFile = makeKeyFile(workDir);
+      const storeFile = makeStoreFile(workDir, url);
+      const workerPath = join(workDir, "boot-replica.ts");
+      const startMod = join(import.meta.dir, "start.ts");
+      const settingsMod = join(import.meta.dir, "settings.ts");
+
+      writeFileSync(
+        workerPath,
+        `import { readSettings } from ${JSON.stringify(settingsMod)};
+import { start } from ${JSON.stringify(startMod)};
+const info: string[] = [];
+const error: string[] = [];
+const settings = readSettings({
+  AVIOOS_STORE_FILE: process.env.TEST_STORE_FILE!,
+  AVIOOS_KEY_FILE: process.env.TEST_KEY_FILE!,
+  AVIOOS_CACHE: process.env.TEST_CACHE_DIR!,
+  AVIOOS_REPLICA_ID: process.env.TEST_REPLICA_ID!,
+  AVIOOS_PORT: "0",
+  AVIOOS_UPDATES: "no",
+});
+const atom = await start(settings, { info: l => info.push(l), error: l => error.push(l) }, { terminal: false });
+const code = atom.gate.setup?.code ?? null;
+const seedRev = await atom.kernel.seedRevision();
+await atom.stop();
+console.log(JSON.stringify({ replica: process.env.TEST_REPLICA_ID, code, seedRev, info, error }));
+`,
+      );
+
+      const caches = [0, 1, 2].map(i => {
+        const d = join(workDir, `cache-${i}`);
+        mkdirSync(d, { mode: 0o700 });
+        return d;
+      });
+
+      const procs = caches.map((cacheDir, idx) =>
+        Bun.spawn(["bun", workerPath], {
+          stdout: "pipe",
+          stderr: "pipe",
+          env: {
+            ...process.env,
+            TEST_STORE_FILE: storeFile,
+            TEST_KEY_FILE: keyFile,
+            TEST_CACHE_DIR: cacheDir,
+            TEST_REPLICA_ID: `boot-${idx}`,
+          },
+        }),
+      );
+
+      const results = await Promise.all(
+        procs.map(async proc => {
+          const [stdout, stderr, code] = await Promise.all([
+            new Response(proc.stdout).text(),
+            new Response(proc.stderr).text(),
+            proc.exited,
+          ]);
+          return { code, stdout: stdout.trim(), stderr: stderr.trim() };
+        }),
+      );
+
+      for (const r of results) {
+        if (r.code !== 0) throw new Error(`replica boot failed: ${r.stderr}`);
+      }
+      const parsed = results.map(r => JSON.parse(r.stdout) as { replica: string; code: string | null; seedRev: number; info: string[]; error: string[] });
+
+      // All 3 replicas started cleanly and saw the EXACT SAME cluster setup code!
+      expect(parsed[0]!.code).not.toBeNull();
+      expect(parsed[1]!.code).toBe(parsed[0]!.code);
+      expect(parsed[2]!.code).toBe(parsed[0]!.code);
+      const sharedCode = parsed[0]!.code!;
+
+      // Non-TTY logs NEVER echo the setup code, and each cache dir wrote `0600` `setup.code`.
+      for (let i = 0; i < 3; i++) {
+        expect(parsed[i]!.info.join("\n")).not.toContain(sharedCode);
+        expect(parsed[i]!.error).toEqual([]);
+        const setupFile = join(caches[i]!, "setup.code");
+        expect(readFileSync(setupFile, "utf8").trim()).toBe(sharedCode);
+        expect(statSync(setupFile).mode & 0o777).toBe(0o600);
+      }
+
+      // Start two live replicas: redeem the shared cluster setup code on Replica B -> 201; replay on Replica A -> 403 setup.refused!
+      const { atom: repA } = await startReplica(url, keyFile, { AVIOOS_REPLICA_ID: "rep-a" });
+      const { atom: repB } = await startReplica(url, keyFile, { AVIOOS_REPLICA_ID: "rep-b" });
+      try {
+        const ok = await reqJson(repB, "POST", "/api/v1/setup", {
+          headers: { origin: repB.origin },
+          body: { code: sharedCode, name: "admin", password: "correct-horse-battery-staple" },
+        });
+        expect(ok.status).toBe(201);
+
+        const replay = await reqJson(repA, "POST", "/api/v1/setup", {
+          headers: { origin: repA.origin },
+          body: { code: sharedCode, name: "admin2", password: "correct-horse-battery-staple" },
+        });
+        expect(replay.status).toBe(403);
+        expect(replay.body.error).toBe("setup.refused");
+      } finally {
+        await repB.stop();
+        await repA.stop();
+      }
+    });
+  }, 30_000);
+
+  test("CL9: cross-replica Passkey, 2FA, OIDC, A27 proof, OW9 recovery, OW13 concurrent races, tamper rejection, A45 wipe, and MCP sessions", async () => {
+    await withFreshDb(async url => {
+      const keyFile = makeKeyFile(tempDir);
+      // Use a single shared origin header check via `AVIOOS_ORIGINS` isn't needed for loopback;
+      // each replica has its own port/origin, and requests to Replica A/B send their respective Origin + Host.
+      const { atom: repA } = await startReplica(url, keyFile, { AVIOOS_REPLICA_ID: "rep-a" });
+      const { atom: repB } = await startReplica(url, keyFile, { AVIOOS_REPLICA_ID: "rep-b" });
+
+      try {
+        // Set up admin on Replica A.
+        const setupCode = repA.gate.setup!.code;
+        const setupRes = await reqJson(repA, "POST", "/api/v1/setup", {
+          headers: { origin: repA.origin },
+          body: { code: setupCode, name: "owner", password: "correct-horse-battery-staple" },
+        });
+        expect(setupRes.status).toBe(201);
+        const adminId = (setupRes.body.user as { id: string }).id;
+        const guard = String(setupRes.body.guard);
+        const setupCookies = parseSetCookies(setupRes.res);
+        const sessionToken = setupCookies[repA.gate.cookie]!;
+        const sessionDigest = digestOf(sessionToken);
+
+        const sessionHeadersA = {
+          origin: repA.origin,
+          cookie: `${repA.gate.cookie}=${sessionToken}`,
+          "x-atom-guard": guard,
+        };
+        const sessionHeadersB = {
+          origin: repB.origin,
+          cookie: `${repB.gate.cookie}=${sessionToken}`,
+          "x-atom-guard": guard,
+        };
+
+        // 1. A18 Passkey challenge minted on Replica A, consumed atomically on Replica B (single-use).
+        const ch = await newChallenge(repA.gate, { purpose: "sign-in", until: 0, browser: "b-digest", address: "127.0.0.1" });
+        const clientData = new TextEncoder().encode(JSON.stringify({ challenge: ch }));
+        const taken = await takeChallenge(repB.gate, clientData);
+        expect(taken.purpose).toBe("sign-in");
+        expect(taken.browser).toBe("b-digest");
+        // Replay on Replica A fails!
+        await expect(takeChallenge(repA.gate, clientData)).rejects.toThrow();
+
+        // 2. A27 Proof ticket minted on Replica A, spent on Replica B (single-use).
+        const givenProof = await newProof(repA.gate, adminId, sessionDigest);
+        const addAppRes = await reqJson(repB, "POST", "/api/v1/me/ways/app", {
+          headers: sessionHeadersB,
+          body: { proof: givenProof.proof },
+        });
+        expect(addAppRes.status).toBe(201);
+        const totpSecretBase32 = String(addAppRes.body.secret);
+        // Replaying the same proof ticket on Replica A fails with 401 sign_in.again!
+        const replayProof = await reqJson(repA, "POST", "/api/v1/me/ways/app", {
+          headers: sessionHeadersA,
+          body: { proof: givenProof.proof },
+        });
+        expect(replayProof.status).toBe(401);
+        expect(replayProof.body.error).toBe("sign_in.again");
+
+        // Confirm TOTP app on Replica A so 2FA is active.
+        const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+        const decodeBase32 = (s: string): Uint8Array => {
+          let bits = 0;
+          let value = 0;
+          const out: number[] = [];
+          for (const c of s.replace(/=+$/, "").toUpperCase()) {
+            value = (value << 5) | alphabet.indexOf(c);
+            bits += 5;
+            if (bits >= 8) {
+              bits -= 8;
+              out.push((value >>> bits) & 0xff);
+            }
+          }
+          return new Uint8Array(out);
+        };
+        const totpSecret = decodeBase32(totpSecretBase32);
+        const confirmCode = codeAt(totpSecret, stepOf(Date.now()));
+        const confirmRes = await reqJson(repA, "POST", "/api/v1/me/ways/app/confirm", {
+          headers: sessionHeadersA,
+          body: { code: confirmCode },
+        });
+        expect(confirmRes.status).toBe(200);
+        const recoveryCodes = confirmRes.body.recovery as string[];
+        expect(recoveryCodes.length).toBe(10);
+
+        // 3. A21 2FA step handle: sign-in password on Replica A -> complete step on Replica B using a recovery code!
+        const pwRes = await reqJson(repA, "POST", "/api/v1/sign-in/password", {
+          headers: { origin: repA.origin },
+          body: { name: "owner", password: "correct-horse-battery-staple" },
+        });
+        expect(pwRes.status).toBe(401);
+        expect(pwRes.body.error).toBe("sign_in.step_required");
+        const stepHandle = String(pwRes.body.handle);
+        const stepCookies = parseSetCookies(pwRes.res);
+        const stepCookieVal = stepCookies[repA.gate.cookie.replace("session", "step")]!;
+
+        const stepRes = await reqJson(repB, "POST", "/api/v1/sign-in/step", {
+          headers: {
+            origin: repB.origin,
+            cookie: `${repB.gate.cookie.replace("session", "step")}=${stepCookieVal}`,
+          },
+          body: { handle: stepHandle, code: recoveryCodes[0]! },
+        });
+        expect(stepRes.status).toBe(200);
+        // Replay of the same step handle on Replica A fails!
+        const stepReplay = await reqJson(repA, "POST", "/api/v1/sign-in/step", {
+          headers: {
+            origin: repA.origin,
+            cookie: `${repA.gate.cookie.replace("session", "step")}=${stepCookieVal}`,
+          },
+          body: { handle: stepHandle, code: recoveryCodes[1]! },
+        });
+        expect(stepReplay.status).toBe(401);
+
+        // 4. A23 OIDC flow stored via Replica A's ephemeral, consumed atomically once on Replica B.
+        const flowDigest = digestOf("oidc-state-test");
+        await repA.gate.ephemeral!.put("oidc_flow", flowDigest, { provider: "p1", nonce: "n1" }, Date.now() + 60_000, 10_000);
+        const gotFlow = await repB.gate.ephemeral!.consume<{ provider: string; nonce: string }>("oidc_flow", flowDigest);
+        expect(gotFlow?.data).toEqual({ provider: "p1", nonce: "n1" });
+        expect(await repA.gate.ephemeral!.consume("oidc_flow", flowDigest)).toBeNull();
+
+        // 5. CL9 tamper resistance: extending `expires_at` directly in PostgreSQL fails AAD/inner check!
+        const tamperDigest = digestOf("tamper-key");
+        await repA.gate.ephemeral!.put("proof", tamperDigest, { user: adminId, session: sessionDigest, until: Date.now() + 60_000 }, Date.now() + 60_000, 10_000);
+        const raw = new SQL(parsePostgresUrl(url));
+        try {
+          await raw`UPDATE ephemeral SET expires_at = expires_at + 3600000 WHERE kind = 'proof' AND key_digest = ${tamperDigest}`;
+        } finally {
+          await raw.close();
+        }
+        expect(await repB.gate.ephemeral!.get("proof", tamperDigest)).toBeNull();
+
+        // 6. OW9 60-second recovery window stored on Replica A, honored on Replica B (removing TOTP app without A27 proof).
+        const waysList = await reqJson(repA, "GET", "/api/v1/me/ways", { headers: sessionHeadersA });
+        const appWay = (waysList.body.ways as Array<{ id: string; kind: string }>).find(w => w.kind === "app")!;
+        expect(appWay).toBeDefined();
+        await repA.gate.ephemeral!.put(
+          "recovery_session",
+          sessionDigest,
+          { user: adminId, until: Date.now() + 60_000, staysWays: [appWay.id] },
+          Date.now() + 60_000,
+          10_000,
+        );
+        const rmWayRes = await reqJson(repB, "DELETE", `/api/v1/me/ways/${appWay.id}`, {
+          headers: sessionHeadersB,
+          body: { recovery: true },
+        });
+        expect(rmWayRes.status).toBe(200);
+        expect(rmWayRes.body.removed).toBe(true);
+
+        // 7. OW13 program approval cross-replica + poll slow_down + concurrent allow race + concurrent poll race + concurrent wrongCodes race!
+        // 7a. Poll interval (`429 approval.slow_down`) enforced across Replica A -> Replica B,
+        // concurrent `allow` across A & B mints strictly ONE bearer token,
+        // and concurrent `poll` across A & B delivers the bearer token strictly ONCE!
+        const ap2 = await reqJson(repA, "POST", "/api/v1/approvals", {
+          body: { kind: "login", name: "cli-race-test", permissions: ["atom.get", "atom.list", "atom.create", "atom.edit"] },
+        });
+        expect(ap2.status).toBe(201);
+        const ap2Id = String(ap2.body.id);
+        const ap2Secret = String(ap2.body.secret);
+        const ap2Code = String(ap2.body.code);
+
+        const inspect2 = await reqJson(repB, "GET", `/api/v1/approvals/${ap2Id}`, { headers: sessionHeadersB });
+        expect(inspect2.status).toBe(200);
+        expect(inspect2.body.state).toBe("pending");
+
+        const poll1 = await reqJson(repA, "POST", `/api/v1/approvals/${ap2Id}/poll`, { body: { secret: ap2Secret } });
+        expect(poll1.status).toBe(202);
+        const pollTooFast = await reqJson(repB, "POST", `/api/v1/approvals/${ap2Id}/poll`, { body: { secret: ap2Secret } });
+        expect(pollTooFast.status).toBe(429);
+        expect(pollTooFast.body.error).toBe("approval.slow_down");
+
+        const [allowA, allowB] = await Promise.all([
+          reqJson(repA, "POST", `/api/v1/approvals/${ap2Id}/allow`, {
+            headers: sessionHeadersA,
+            body: { verify: ap2Code, current: "correct-horse-battery-staple" },
+          }),
+          reqJson(repB, "POST", `/api/v1/approvals/${ap2Id}/allow`, {
+            headers: sessionHeadersB,
+            body: { verify: ap2Code, current: "correct-horse-battery-staple" },
+          }),
+        ]);
+        const allowStatuses = [allowA.status, allowB.status].sort((x, y) => x - y);
+        expect(allowStatuses).toEqual([200, 410]);
+
+        // Verify strictly ONE token was minted for `cli-race-test`!
+        const tokensRes = await reqJson(repA, "GET", "/api/v1/me/tokens", { headers: sessionHeadersA });
+        const minted = (tokensRes.body.tokens as Array<{ name: string }>).filter(t => t.name === "cli-race-test");
+        expect(minted.length).toBe(1);
+
+        // Two concurrent polls across A and B: strictly ONE gets 200 + bearer token, the other gets 404!
+        const [collectA, collectB] = await Promise.all([
+          reqJson(repA, "POST", `/api/v1/approvals/${ap2Id}/poll`, { body: { secret: ap2Secret } }),
+          reqJson(repB, "POST", `/api/v1/approvals/${ap2Id}/poll`, { body: { secret: ap2Secret } }),
+        ]);
+        const winners = [collectA, collectB].filter(r => r.status === 200);
+        const losers = [collectA, collectB].filter(r => r.status === 404);
+        expect(winners.length).toBe(1);
+        expect(losers.length).toBe(1);
+        const mcpToken = String(winners[0]!.body.token);
+        expect(mcpToken.startsWith("atom_")).toBe(true);
+
+        // 7b. Concurrent wrong confirmation codes across A and B end strictly at 5.
+        const ap1 = await reqJson(repA, "POST", "/api/v1/approvals", {
+          body: { kind: "login", name: "cli-wrong-test", permissions: ["atom.get"] },
+        });
+        expect(ap1.status).toBe(201);
+        const ap1Id = String(ap1.body.id);
+
+        const wrongResults = await Promise.all(
+          Array.from({ length: 6 }, (_, i) =>
+            reqJson(i % 2 === 0 ? repA : repB, "POST", `/api/v1/approvals/${ap1Id}/allow`, {
+              headers: i % 2 === 0 ? sessionHeadersA : sessionHeadersB,
+              body: { verify: "AAAA-AAAA", current: "correct-horse-battery-staple" },
+            }),
+          ),
+        );
+        expect(wrongResults.filter(r => r.status === 400 && r.body.error === "approval.wrong_code").length).toBe(4);
+        expect(wrongResults.filter(r => r.status === 410 && r.body.error === "approval.ended").length).toBe(2);
+
+        // 8. MC2 / MC7 / MC12: Cross-replica MCP session + cross-replica resources/subscribe + SSE delivery + DELETE /mcp!
+        const mcpHeaders = {
+          authorization: `Bearer ${mcpToken}`,
+          "content-type": "application/json",
+          accept: "application/json",
+          "mcp-protocol-version": "2025-11-25",
+        };
+        const initRes = await reqJson(repA, "POST", "/mcp", {
+          headers: mcpHeaders,
+          body: { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "t", version: "1" } } },
+        });
+        expect(initRes.status).toBe(200);
+        const mcpSessionId = initRes.headers.get("mcp-session-id")!;
+        expect(mcpSessionId.length).toBeGreaterThan(10);
+
+        // Use the session created on Replica A directly on Replica B to create an atom under admin's userdir!
+        const userDirs = (await repA.kernel.byUrn("userdirs"))!;
+        const userDir = (await repA.kernel.child(userDirs.id, adminId))!;
+        const createRes = await reqJson(repB, "POST", "/mcp", {
+          headers: { ...mcpHeaders, "mcp-session-id": mcpSessionId },
+          body: {
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: { name: "atom_create", arguments: { parent_id: userDir.id, doc: { name: "mcp-cross-atom", type: "atom" } } },
+          },
+        });
+        expect(createRes.status).toBe(200);
+        const createResult = createRes.body.result as { isError: boolean; structuredContent: { trusted: { id: string } } };
+        expect(createResult.isError).toBe(false);
+        const watchedAtomId = createResult.structuredContent.trusted.id;
+
+        // Open SSE stream on Replica A, subscribe via Replica B, mutate on Replica B, and receive notification on Replica A!
+        const sseAbort = new AbortController();
+        const sseRes = await fetch(`http://127.0.0.1:${repA.port}/mcp`, {
+          method: "GET",
+          headers: {
+            host: `localhost:${repA.port}`,
+            authorization: `Bearer ${mcpToken}`,
+            accept: "text/event-stream",
+            "mcp-protocol-version": "2025-11-25",
+            "mcp-session-id": mcpSessionId,
+          },
+          signal: sseAbort.signal,
+        });
+        expect(sseRes.status).toBe(200);
+        const sseReader = sseRes.body!.getReader();
+        const decoder = new TextDecoder();
+        let sseBuf = "";
+        const readUntil = async (needle: string, timeoutMs = 5_000): Promise<string> => {
+          const deadline = Date.now() + timeoutMs;
+          while (!sseBuf.includes(needle)) {
+            if (Date.now() > deadline) throw new Error(`SSE did not receive ${needle}; got: ${sseBuf}`);
+            const { value, done } = await Promise.race([
+              sseReader.read(),
+              Bun.sleep(150).then(() => ({ value: undefined, done: false })),
+            ]);
+            if (done) break;
+            if (value) sseBuf += decoder.decode(value, { stream: true });
+          }
+          return sseBuf;
+        };
+
+        await readUntil(": ok");
+
+        // Subscribe on Replica B!
+        const subRes = await reqJson(repB, "POST", "/mcp", {
+          headers: { ...mcpHeaders, "mcp-session-id": mcpSessionId },
+          body: { jsonrpc: "2.0", id: 3, method: "resources/subscribe", params: { uri: `atom://${watchedAtomId}` } },
+        });
+        expect(subRes.status).toBe(200);
+
+        // Let Replica A's MCP tick sync the subscription from `ephemeral`, then update atom on Replica B!
+        await repA.mcp.tickNow();
+        await repB.kernel.update(watchedAtomId, { doc: { name: "mcp-cross-atom-v2", type: "atom" } });
+        await repA.mcp.tickNow();
+        const received = await readUntil(`atom://${watchedAtomId}`);
+        expect(received).toContain("notifications/resources/updated");
+
+        // DELETE /mcp on Replica B -> invalidates session on Replica A!
+        const delRes = await reqJson(repB, "DELETE", "/mcp", {
+          headers: {
+            authorization: `Bearer ${mcpToken}`,
+            "mcp-protocol-version": "2025-11-25",
+            "mcp-session-id": mcpSessionId,
+          },
+        });
+        expect(delRes.status).toBe(204);
+        await repA.mcp.tickNow();
+        const afterDel = await reqJson(repA, "POST", "/mcp", {
+          headers: { ...mcpHeaders, "mcp-session-id": mcpSessionId },
+          body: { jsonrpc: "2.0", id: 4, method: "ping" },
+        });
+        expect(afterDel.status).toBe(404);
+        expect(afterDel.body.error).toBe("mcp.session_unknown");
+        sseAbort.abort();
+
+        // 9. A45 key replacement atomically wipes all rows in `ephemeral`!
+        await repA.gate.ephemeral!.put("proof", digestOf("before-a45"), { x: 1 }, Date.now() + 60_000, 100);
+        const keptFp = await repA.kernel.keyFingerprint();
+        const newKeyFile = makeKeyFile(tempDir);
+        const replaceSettings = readSettings({
+          AVIOOS_STORE_FILE: makeStoreFile(tempDir, url),
+          AVIOOS_KEY_FILE: newKeyFile,
+          AVIOOS_KEY_REPLACED: keptFp!.slice(0, 16),
+          AVIOOS_PORT: "0",
+        });
+        await keyOfStore(repA.kernel, replaceSettings);
+
+        const verifySql = new SQL(parsePostgresUrl(url));
+        try {
+          const [cnt] = await verifySql<{ c: string }[]>`SELECT count(*)::text AS c FROM ephemeral`;
+          expect(Number(cnt!.c)).toBe(0);
+        } finally {
+          await verifySql.close();
+        }
+      } finally {
+        await repB.stop();
+        await repA.stop();
+      }
+    });
+  }, 30_000);
+
+  test("CL10, AC5, AC6, DI14: process_state cluster aggregation, allowlist sanitization, active-admin WatchHub nudges, and zero idle writes/timers", async () => {
+    await withFreshDb(async url => {
+      const keyFile = makeKeyFile(tempDir);
+      const { atom: repA } = await startReplica(url, keyFile, { AVIOOS_REPLICA_ID: "rep-a" }, { watch: { lookMs: 100, batchMs: 25, activityThrottleMs: 50 } });
+      const { atom: repB } = await startReplica(url, keyFile, { AVIOOS_REPLICA_ID: "rep-b" }, { watch: { lookMs: 100, batchMs: 25, activityThrottleMs: 50 } });
+
+      try {
+        // DI14: zero idle writes and zero idle timers on `processStateSync`.
+        expect(repA.processStateSync.writeCount).toBe(0);
+        expect(repA.processStateSync.timerCount).toBe(0);
+        expect(repB.processStateSync.writeCount).toBe(0);
+        expect(repB.processStateSync.timerCount).toBe(0);
+
+        // Set up admin + non-admin users.
+        const setupRes = await reqJson(repA, "POST", "/api/v1/setup", {
+          headers: { origin: repA.origin },
+          body: { code: repA.gate.setup!.code, name: "admin", password: "correct-horse-battery-staple" },
+        });
+        expect(setupRes.status).toBe(201);
+        const adminId = (setupRes.body.user as { id: string }).id;
+        const adminGuard = String(setupRes.body.guard);
+        const adminCookieVal = parseSetCookies(setupRes.res)[repA.gate.cookie]!;
+        const adminHeadersB = {
+          origin: repB.origin,
+          cookie: `${repB.gate.cookie}=${adminCookieVal}`,
+          "x-atom-guard": adminGuard,
+        };
+
+        // Create a non-admin user & token.
+        const memberUser = await repA.kernel.create({
+          parent_id: (await repA.kernel.byUrn("users"))!.id,
+          doc: { name: "member", type: "atom.user" },
+        });
+        const memberTok = await repA.kernel.transaction(tx =>
+          makeToken(tx, memberUser.id, { label: "m-tok", permissions: ["atom.get", "system.get"], atoms: null, days: 7 }),
+        );
+
+        // Non-admin is refused `GET /api/v1/activity/processes`.
+        const denied = await reqJson(repB, "GET", "/api/v1/activity/processes", {
+          headers: { authorization: `Bearer ${memberTok.token}` },
+        });
+        expect(denied.status).toBe(403);
+
+        // Idle cluster view answers `scope: "cluster"` with empty arrays.
+        const idleView = await reqJson(repB, "GET", "/api/v1/activity/processes", { headers: adminHeadersB });
+        expect(idleView.status).toBe(200);
+        expect(idleView.body.scope).toBe("cluster");
+        expect(idleView.body.processes).toEqual([]);
+        expect(idleView.body.held).toEqual([]);
+
+        // Sanitizer strips unknown fields (e.g., OS pid/env) and rejects oversized snapshots.
+        const sanitized = sanitizeProcessSnapshot({
+          limits: { processes: 8, runsPerProcess: 16, changeRunsPerProcess: 8, idleSeconds: 300, runSeconds: 30 },
+          processes: [
+            {
+              state: "ready",
+              sources: [{ entry: "e1", version: "1.0.0" }],
+              file: "flow.js",
+              running: 2,
+              waiting: 0,
+              byChange: 1,
+              started: Date.now() - 5000,
+              asked: Date.now(),
+              pid: 99999,
+              env: { SECRET: "leaked" },
+            },
+          ],
+          held: [],
+        });
+        expect(sanitized).not.toBeNull();
+        expect("pid" in (sanitized!.processes[0] as unknown as Record<string, unknown>)).toBe(false);
+        expect("env" in (sanitized!.processes[0] as unknown as Record<string, unknown>)).toBe(false);
+
+        // Open admin `watch: { activity: true }` WebSocket on Replica B!
+        const ws = new WebSocket(`ws://127.0.0.1:${repB.port}/api/v1/watch`, {
+          headers: {
+            host: `localhost:${repB.port}`,
+            origin: repB.origin,
+            cookie: `${repB.gate.cookie}=${adminCookieVal}`,
+          },
+        } as unknown as string[]);
+
+        const messages: Record<string, unknown>[] = [];
+        await new Promise<void>((resolve, reject) => {
+          ws.addEventListener("open", () => {
+            ws.send(JSON.stringify({ guard: adminGuard, watch: { activity: true } }));
+          });
+          ws.addEventListener("message", ev => {
+            const msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
+            messages.push(msg);
+            if (msg.kind === "ready") resolve();
+          });
+          ws.addEventListener("error", () => reject(new Error("ws error")));
+          setTimeout(() => reject(new Error("ws open timeout")), 5_000);
+        });
+
+        // Create a registry scope/entry so `resolveEntry` resolves `demo/tool`.
+        const reg = (await repA.kernel.byUrn("registry"))!;
+        const scopeAtom = await repA.kernel.create({ parent_id: reg.id, doc: { name: "demo", type: "registry.scope" } });
+        const entryAtom = await repA.kernel.create({ parent_id: scopeAtom.id, doc: { name: "tool", type: "registry.entry" } });
+
+        // Publish a live process snapshot from Replica A into PostgreSQL `process_state`!
+        const nowMs = Date.now();
+        await repA.kernel.processState!.upsert(
+          "rep-a",
+          nowMs,
+          nowMs + 45_000,
+          JSON.stringify({
+            limits: { processes: 8, runsPerProcess: 16, changeRunsPerProcess: 8, idleSeconds: 300, runSeconds: 30 },
+            processes: [
+              {
+                state: "ready",
+                sources: [{ entry: entryAtom.id, version: "1.0.0" }],
+                file: "flow.js",
+                running: 1,
+                waiting: 0,
+                byChange: 0,
+                started: nowMs - 1000,
+                asked: nowMs,
+              },
+            ],
+            held: [],
+          }),
+        );
+
+        // Query Replica B's `GET /api/v1/activity/processes` -> sees Replica A's process with `scope: "cluster"` and `replica: "rep-a"`!
+        const clusterView = await reqJson(repB, "GET", "/api/v1/activity/processes", { headers: adminHeadersB });
+        expect(clusterView.status).toBe(200);
+        expect(clusterView.body.scope).toBe("cluster");
+        const procs = clusterView.body.processes as Array<Record<string, unknown>>;
+        expect(procs.length).toBe(1);
+        expect(procs[0]!.replica).toBe("rep-a");
+        expect(procs[0]!.file).toBe("flow.js");
+        expect(procs[0]!.sources).toEqual([{ entry: "demo/tool", version: "1.0.0" }]);
+        expect("pid" in procs[0]!).toBe(false);
+
+        // Replica B's WatchHub tick detects `MAX(updated_at)` change and nudges the admin `activity: true` watcher!
+        await repB.watch.tickNow();
+        const deadline = Date.now() + 3_000;
+        while (!messages.some(m => m.kind === "changed" && m.activity === true)) {
+          if (Date.now() > deadline) throw new Error(`expected activity nudge; got ${JSON.stringify(messages)}`);
+          await Bun.sleep(40);
+        }
+        expect(messages.some(m => m.kind === "changed" && m.activity === true)).toBe(true);
+        ws.close();
+
+        // Removing Replica A's row clears it immediately from cluster view!
+        await repA.kernel.processState!.remove("rep-a");
+        const clearedView = await reqJson(repB, "GET", "/api/v1/activity/processes", { headers: adminHeadersB });
+        expect(clearedView.body.processes).toEqual([]);
+        expect(adminId.length).toBeGreaterThan(0);
+      } finally {
+        await repB.stop();
+        await repA.stop();
+      }
+    });
+  }, 30_000);
+});
