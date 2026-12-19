@@ -128,11 +128,13 @@ HOST       macOS 26 or later on Apple silicon (launchd) · Linux (systemd) · a 
   an adapter with a token of its own, not as a driver below the line (proposed, see "The
   next chapters" in `where-is-atom-today.md`).
 - **Below the line is code Atom trusts.** The services are the server's own code, and what
-  they write of their own is written as Atom (C3, T15). A flow's code runs as the account
-  Atom runs as, with no wall around it, so it could read the store and every secret (F5,
-  A37); that is why a version runs only when an administrator said so. Updates and
-  `avioos rollback --store` work on the store's file itself (ST5, ST6, SU5, DI10). A wall
-  around a flow's process is not built.
+  they write of their own is written as Atom (C3, T15). On a single machine a flow's code runs
+  as the account Atom runs as, with no wall around it, so it could read the store and every
+  secret (F5, A37); in a cluster, `avioos runner` puts a credential and process-space wall
+  around flows (`contract/the-cloud.md`, CL11 to CL13) with no database, installation-key, or
+  storage credentials in its process or container (network sandboxing remains the cluster
+  operator's job, so a version still runs only when an administrator said so). Updates and
+  `avioos rollback --store` work on the store's file itself (ST5, ST6, SU5, DI10).
 - **What the layers hold is kept in one tree.** An app, a trigger, a secret and a run that
   waited are atoms, in the same tree as everything one keeps. The secret folders (among
   them `vault`, `runs` and those of sign-in; W14 names them all) are reached only by their own requests (W14), and what the
@@ -153,7 +155,7 @@ What is built today, layer by layer:
 | Packages | the pieces: the registry, letting a version run, triggers, addresses, apps that say which types they open | one package installed at once, with one consent, and taken away at once |
 | Adapters | | all of them |
 | Services | Vault, Waiting, Activity, Sites, Search, Updates, streaming store export/import (`ST8`, `CL6`, `CL7` in `contract/the-cloud.md`) | Notifications outside an open shell; a sealed backup (chapter 3); Peers (step 8) |
-| Flows | runs by an address, a time and a change; runs that wait | a credential wall around a flow's process (`contract/the-cloud.md`, CL11 to CL13, designed); services that keep running |
+| Flows | runs by an address, a time and a change; runs that wait; optional isolated `avioos runner` credential and process-space wall (`contract/the-cloud.md`, CL11 to CL13) | network sandboxing; services that keep running |
 | Kernel, runtime, host | SQLite and PostgreSQL 16+ stores (`contract/the-cloud.md`, CL1 to CL5), runtime, host | |
 
 ### Where Flownet stops and Atom starts

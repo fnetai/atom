@@ -189,6 +189,8 @@ export interface Flows {
   snapshot(): PoolSnapshot;
   /** AC6: subscribes to process lifecycle transitions (never per-request run ticks); returns unsubscribe. */
   onLifecycle(listener: (event: PoolLifecycleEvent) => void): () => void;
+  /** CL10, CL11: when backed by a remote `avioos runner`, returns its namespaced `runner:<id>` row key (or null if disconnected). */
+  runnerReplicaId?: () => string | null;
   /** F6: Atom stops: every process is ended. */
   stop(): Promise<void>;
 }
@@ -249,7 +251,7 @@ interface Kept {
   byChange: number;
 }
 
-const keyOf = (asked: Pick<Asked, "digest" | "file"> & Partial<Pick<Asked, "entry" | "version">>, isolated = false): string =>
+export const keyOf = (asked: Pick<Asked, "digest" | "file"> & Partial<Pick<Asked, "entry" | "version">>, isolated = false): string =>
   isolated && asked.entry !== undefined && asked.version !== undefined
     ? `i\0${asked.digest}\0${asked.file}\0${asked.entry}\0${asked.version}`
     : `s\0${asked.digest}\0${asked.file}`;
@@ -262,7 +264,7 @@ function secretRequestOf(message: Record<string, unknown>): { id: number; name: 
 }
 
 /** VT8: all text fields a leg may send back out through Atom. */
-function outcomeTexts(outcome: Outcome): string[] {
+export function outcomeTexts(outcome: Outcome): string[] {
   if (outcome.kind === "value") return [outcome.text];
   if (outcome.kind === "refused") return outcome.name === undefined ? [] : [outcome.name];
   if (outcome.kind === "wait") {

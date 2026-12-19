@@ -181,11 +181,19 @@ export function parseProcessStatePayload(payload: string): SanitizedProcessState
  */
 export function openProcessStateSync(options: ProcessStateSyncOptions): ProcessStateSync {
   const { kernel, flows, log } = options;
-  const replicaId = options.replicaId && isValidReplicaId(options.replicaId) ? options.replicaId : defaultReplicaId();
+  const configuredReplicaId =
+    options.replicaId && isValidReplicaId(options.replicaId) ? options.replicaId : defaultReplicaId();
+  const resolveRowId = (): string | null => {
+    if (flows.runnerReplicaId !== undefined) {
+      const rid = flows.runnerReplicaId();
+      return rid !== null && isValidReplicaId(rid) ? rid : null;
+    }
+    return configuredReplicaId;
+  };
   const backend = kernel.processState;
   if (backend === null) {
     return {
-      replicaId,
+      replicaId: configuredReplicaId,
       writeCount: 0,
       timerCount: 0,
       async flushNow() {},
@@ -199,7 +207,7 @@ export function openProcessStateSync(options: ProcessStateSyncOptions): ProcessS
   const minIntervalMs = options.minIntervalMs ?? PROCESS_STATE_MIN_INTERVAL_MS;
 
   let stopped = false;
-  let hasRow = false;
+  let activeRowId: string | null = null;
   let writeCount = 0;
   let lastWriteAt = 0;
   let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -232,13 +240,14 @@ export function openProcessStateSync(options: ProcessStateSyncOptions): ProcessS
   async function doSync(): Promise<void> {
     if (stopped) return;
     const snap: PoolSnapshot = flows.snapshot();
-    const active = snap.processes.length > 0 || snap.held.length > 0;
+    const targetRowId = resolveRowId();
+    const active = targetRowId !== null && (snap.processes.length > 0 || snap.held.length > 0);
     if (!active) {
       clearRefresh();
-      if (hasRow) {
+      if (activeRowId !== null) {
         try {
-          await backend!.remove(replicaId);
-          hasRow = false;
+          await backend!.remove(activeRowId);
+          activeRowId = null;
         } catch (error) {
           log?.error(`process_state remove failed: ${error instanceof Error ? error.message : String(error)}`);
         }
@@ -251,10 +260,18 @@ export function openProcessStateSync(options: ProcessStateSyncOptions): ProcessS
       log?.error("process_state snapshot exceeded bounds and was skipped");
       return;
     }
+    if (activeRowId !== null && activeRowId !== targetRowId) {
+      try {
+        await backend!.remove(activeRowId);
+        activeRowId = null;
+      } catch {
+        // Best-effort cleanup of previous runner row.
+      }
+    }
     const t = now();
     try {
-      await backend!.upsert(replicaId, t, t + ttlMs, JSON.stringify(sanitized));
-      hasRow = true;
+      await backend!.upsert(targetRowId, t, t + ttlMs, JSON.stringify(sanitized));
+      activeRowId = targetRowId;
       lastWriteAt = t;
       writeCount++;
       if (!stopped) ensureRefresh();
@@ -303,7 +320,9 @@ export function openProcessStateSync(options: ProcessStateSyncOptions): ProcessS
   });
 
   return {
-    replicaId,
+    get replicaId() {
+      return resolveRowId() ?? configuredReplicaId;
+    },
     get writeCount() {
       return writeCount;
     },
@@ -323,10 +342,10 @@ export function openProcessStateSync(options: ProcessStateSyncOptions): ProcessS
       if (syncing !== null) {
         await syncing.catch(() => {});
       }
-      if (hasRow) {
+      if (activeRowId !== null) {
         try {
-          await backend.remove(replicaId);
-          hasRow = false;
+          await backend.remove(activeRowId);
+          activeRowId = null;
         } catch {
           // Best-effort cleanup on shutdown.
         }

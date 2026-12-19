@@ -77,6 +77,8 @@ export interface DispatchContext {
   isPortFree?: (port: number) => Promise<boolean>;
   /** Injected handler for `avioos serve` in tests; defaults to running the real server. */
   serve?: (env: EnvMap) => Promise<number>;
+  /** Injected handler for `avioos runner` in tests; defaults to running the isolated flow runner. */
+  runnerServe?: (env: EnvMap) => Promise<number>;
   /** Injected handler for `avioos mcp` in tests; defaults to running the real stdio bridge. */
   mcp?: (profile: Profile, platform: NodeJS.Platform) => Promise<number>;
   /** Optional overrides for update/rollback/uninstall tests (DI9, DI10, DI13). */
@@ -238,6 +240,7 @@ const HELP_TEXT = `Usage: avioos [--profile <name>] [--json] <command>
 
 Commands:
   serve                        Run Atom as a server (reads AVIOOS_* settings, or --profile <name>)
+  runner                       Run an isolated flow runner service (reads AVIOOS_RUNNER_* settings)
   mcp                          Bridge stdio JSON-RPC to the profile's MCP server (/mcp)
   profile create <name>        Create a local profile
   profile add <name> <origin>  Add a remote profile (--token-file <file|-> [--ca-file <path>])
@@ -595,6 +598,7 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
           delete process.env.ATOM_KEY;
           delete process.env.AVIOOS_S3_ACCESS_KEY_ID;
           delete process.env.AVIOOS_S3_SECRET_ACCESS_KEY;
+          delete process.env.AVIOOS_RUNNER_SECRET;
           if (typeof process.env.AVIOOS_STORE === "string" && /^postgres(?:ql)?:\/\//i.test(process.env.AVIOOS_STORE.trim())) {
             delete process.env.AVIOOS_STORE;
           }
@@ -602,6 +606,16 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
       }
       const run = ctx.serve ?? (async e => (await import("./serve")).runServe(e));
       const exitCode = await run(serveEnv);
+      return { exitCode, stdout: "", stderr: "" };
+    }
+
+    // `avioos runner` — CL11: isolated flow runner service, refuses `--json` and `--profile`.
+    if (cmd === "runner") {
+      if (json) throw new CliError("input.invalid", "runner does not support --json", { exitCode: EXIT_USAGE });
+      if (parsed.profile !== undefined) throw new CliError("input.invalid", "runner does not accept --profile", { exitCode: EXIT_USAGE });
+      if (rest.length > 0) throw new CliError("input.invalid", `unexpected argument ${JSON.stringify(rest[0])}`, { exitCode: EXIT_USAGE });
+      const run = ctx.runnerServe ?? (async e => (await import("./runner")).runRunner(e));
+      const exitCode = await run(env);
       return { exitCode, stdout: "", stderr: "" };
     }
 
