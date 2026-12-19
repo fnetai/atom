@@ -17,7 +17,7 @@ export const READ = "changes.read";
  */
 async function administrator(kernel: KernelReader, asker: Asker): Promise<void> {
   const whole = asker.scope === undefined || (asker.scope.permissions.includes(READ) && asker.scope.atoms === null);
-  if (asker.how === "guest" || !(await isAdministrator(kernel, asker.user)) || !whole) throw new AtomError("permission.denied", READ);
+  if (asker.how === "guest" || !(await isAdministrator(kernel, asker)) || !whole) throw new AtomError("permission.denied", READ);
 }
 
 /** C8: a number of the query, written in digits and nothing else, the first where it is said twice; nothing where it is not said. */

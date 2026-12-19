@@ -6,14 +6,15 @@ import type { KernelReader, Place } from "../../kernel/kernel";
 import type { Asker, Scope } from "../asker";
 import { SECRET_FOLDERS } from "../atoms";
 import { directoryOf } from "../directory";
-import { isAdministrator } from "../store/users";
+import { type AskedOf, isAdministrator } from "../store/users";
 
 const GRANT_LIST = "atom.rbac";
 
-/** AC1 to AC6: true iff `user` is an existing, not-switched-off member of `group/administrators`. */
-export async function isActiveAdministrator(kernel: KernelReader, user: Id): Promise<boolean> {
-  const atom = await kernel.get(user);
-  return atom !== null && atom.type === "atom.user" && atom.doc.off !== true && (await isAdministrator(kernel, user));
+/** AC1 to AC6, AG3: true iff the one who asks is no agent, and its user an existing, not-switched-off member of `group/administrators`. */
+export async function isActiveAdministrator(kernel: KernelReader, asker: AskedOf): Promise<boolean> {
+  if (asker.agent !== undefined) return false;
+  const atom = await kernel.get(asker.user);
+  return atom !== null && atom.type === "atom.user" && atom.doc.off !== true && (await isAdministrator(kernel, asker));
 }
 
 /**

@@ -2,10 +2,11 @@
 // beside it, saying which types it opens, what it is granted and for which types it is the
 // administrator's choice. Read here; said by a request of its own (`mark.ts`).
 
+import { authorOf } from "../agents/seen";
 import type { Atom, Id } from "../../../contract/model";
 import type { KernelReader } from "../../kernel/kernel";
 import { marked, markName, registryOf } from "../registry/places";
-import { isAdministrator } from "../store/users";
+import { memberOfAdministrators } from "../store/users";
 import { appSaid, ASKS, type Ask, type AppSaid } from "./said";
 
 const USER = "atom.user";
@@ -40,14 +41,14 @@ export function readMark(mark: Atom | null): AppMark | null {
 /** SH6: the one who said the mark is a user that is there, is on, and is a member of the administrators. */
 async function standsBy(kernel: KernelReader, id: Id | null): Promise<boolean> {
   const user = id === null ? null : await kernel.get(id);
-  return user !== null && user.type === USER && user.doc.off !== true && (await isAdministrator(kernel, user.id));
+  return user !== null && user.type === USER && user.doc.off !== true && (await memberOfAdministrators(kernel, user.id));
 }
 
 /** SH6: the app of a version, where it is one: its mark is as SH6 writes it, said by an administrator, and the version is neither taken back nor withdrawn. */
 export async function appOf(kernel: KernelReader, scope: Atom, entry: Atom, version: Atom): Promise<App | null> {
   const mark = await kernel.child(entry.id, markName("app", version.name));
   const let_ = readMark(mark);
-  if (mark === null || let_ === null || !(await standsBy(kernel, mark.updated_by))) return null;
+  if (mark === null || let_ === null || !(await standsBy(kernel, authorOf(mark)))) return null;
   if ((await marked(kernel, entry.id, "yanked", version.name)) || (await marked(kernel, entry.id, "withdrawn", version.name))) return null;
   let said: AppSaid | null;
   try {

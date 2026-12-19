@@ -40,6 +40,8 @@ export const SAID: Record<string, string> = {
   "token.ended": "That key has ended. Make a new one.",
   "token.unknown": "That key is not known.",
   "token.too_many": "You have as many keys as you may. Remove one first.",
+  "agent.exists": "You already have an agent with that name. Choose another.",
+  "agent.too_many": "You have as many agents as you may. Remove one first.",
   "sign_in.refused": "That did not sign you in. Check the name and the password.",
   "sign_in.again": "Sign in again to do that.",
   "sign_in.step_required": "Enter the code of your second step.",

@@ -1,0 +1,536 @@
+// AG1 to AG5, AG11, AG12, AG17 (the-agents.md, Part 1a): an agent is someone of its own under one
+// person, asked at every call as its key, itself and its owner allow together; never an
+// administrator; stopped at once; and the record keeps it apart from the person it acted for.
+
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
+import type { Atom, Change, Id } from "../../contract/model";
+import type { Kernel } from "../kernel/kernel";
+import { authorOf } from "./agents/seen";
+import { AGENTS_AT_MOST } from "./agents/kept";
+import { told } from "./triggers/follow";
+import type { Log } from "./serve";
+import { readSettings } from "./settings";
+import { start, type Started } from "./start";
+import { AGENT_KEYS_AT_MOST, tokenStandsById } from "./store/tokens";
+
+const PASSWORD = "a long enough password";
+const ADMIN_PASSWORD = "the administrator's own password";
+const lines: string[] = [];
+const log: Log = { info: line => lines.push(line), error: line => lines.push(line) };
+
+let atom: Started;
+let kernel: Kernel;
+let from = "127.0.40.1";
+let tests = 0;
+const ids: Record<string, Id> = {};
+
+interface Answer {
+  status: number;
+  body: any;
+  cookie: string | null;
+}
+
+interface Session {
+  cookie: string;
+  guard: string;
+}
+
+async function ask(method: string, path: string, options: { body?: unknown; session?: Session; token?: string } = {}): Promise<Answer> {
+  const headers: Record<string, string> = { host: `localhost:${atom.port}`, "x-forwarded-for": from };
+  if (options.body !== undefined) headers["content-type"] = "application/json";
+  if (options.session) {
+    headers.origin = atom.origin;
+    headers.cookie = options.session.cookie;
+    if (method !== "GET") headers["x-atom-guard"] = options.session.guard;
+  }
+  if (options.token !== undefined) headers.authorization = `Bearer ${options.token}`;
+  const answer = await fetch(`http://127.0.0.1:${atom.port}${path}`, { method, headers, body: options.body === undefined ? undefined : JSON.stringify(options.body) });
+  const text = await answer.text();
+  return { status: answer.status, body: text === "" ? null : JSON.parse(text), cookie: answer.headers.getSetCookie().filter(set => !/^(__Host-)?avioos-known/.test(set)).join(", ") || null };
+}
+
+async function signIn(name: string, password = PASSWORD): Promise<Session> {
+  const answer = await ask("POST", "/api/v1/sign-in/password", { body: { name, password } });
+  expect([name, answer.status]).toEqual([name, 200]);
+  return { cookie: answer.cookie!.split(";")[0]!, guard: answer.body.guard };
+}
+
+let made = 0;
+/** An agent of the one signed in, made with fresh proof. */
+async function agentOf(session: Session, spec: Record<string, unknown> = {}, current = PASSWORD): Promise<any> {
+  const answer = await ask("POST", "/api/v1/me/agents", { session, body: { name: `agent ${++made}`, permissions: ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete"], current, ...spec } });
+  expect([answer.status, answer.body?.error]).toEqual([201, undefined]);
+  return answer.body;
+}
+
+/** A key of an agent, made with fresh proof. */
+async function keyOf(session: Session, agent: Id, spec: Record<string, unknown> = {}, current = PASSWORD): Promise<{ token: string; id: Id; body: any }> {
+  const answer = await ask("POST", `/api/v1/me/agents/${agent}/keys`, { session, body: { name: "the key", current, ...spec } });
+  expect([answer.status, answer.body?.error]).toEqual([201, undefined]);
+  return { token: answer.body.token, id: answer.body.id, body: answer.body };
+}
+
+async function folderIn(session: Session, parent: Id, name: string): Promise<Id> {
+  const answer = await ask("POST", "/api/v1/atoms", { session, body: { parent_id: parent, doc: { name, type: "atom.folder" } } });
+  expect([name, answer.status]).toEqual([name, 201]);
+  return answer.body.id;
+}
+
+async function grant(atom_id: Id, user: Id, role: string): Promise<void> {
+  const lists = (await kernel.byUrn("rbac"))!;
+  let list = await kernel.child(lists.id, atom_id);
+  if (list === null) {
+    // W21: a list holds the administrators, as owners, from the start.
+    list = await kernel.create({ parent_id: lists.id, doc: { name: atom_id, type: "atom.rbac" } });
+    await kernel.create({ parent_id: list.id, doc: { name: (await kernel.byUrn("group/administrators"))!.id, type: "atom.rbac.group", role_id: (await kernel.byUrn("role/owner"))!.id } });
+  }
+  await kernel.create({ parent_id: list.id, doc: { name: user, type: "atom.rbac.user", role_id: (await kernel.byUrn(`role/${role}`))!.id } });
+}
+
+beforeAll(async () => {
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), log);
+  kernel = atom.kernel;
+  const code = lines.findLast(line => line.startsWith("the setup code: "))!.slice("the setup code: ".length);
+  const setup = await ask("POST", "/api/v1/setup", { body: { code, name: "admin@atom.test", password: ADMIN_PASSWORD } });
+  ids.admin = setup.body.user.id;
+  const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
+  const people = (await kernel.byUrn("users"))!.id;
+  for (const name of ["owner@atom.test", "other@atom.test", "many@atom.test", "off@atom.test", "gone@atom.test"]) {
+    const user = await ask("POST", "/api/v1/atoms", { session: admin, body: { parent_id: people, doc: { name, type: "atom.user" } } });
+    ids[name] = user.body.id;
+    expect((await ask("PUT", `/api/v1/users/${user.body.id}/password`, { session: admin, body: { password: PASSWORD, current: ADMIN_PASSWORD } })).status).toBe(200);
+  }
+  const owner = await signIn("owner@atom.test");
+  ids.directory = (await kernel.child((await kernel.byUrn("userdirs"))!.id, ids["owner@atom.test"]!))!.id;
+  ids.project = await folderIn(owner, ids.directory!, "project");
+  ids.page = await folderIn(owner, ids.project!, "page");
+  ids.elsewhere = await folderIn(owner, ids.directory!, "elsewhere");
+  ids.adminDirectory = (await kernel.child((await kernel.byUrn("userdirs"))!.id, ids.admin!))!.id;
+});
+
+afterAll(async () => {
+  await atom.stop();
+});
+
+beforeEach(() => {
+  from = `127.0.40.${++tests}`;
+});
+
+describe("server: agents (AG1 to AG5, AG11, AG12, Part 1a)", () => {
+  test("AG1 an agent is an atom of atom.agent at agents/<owner>/<its id>, a secret folder: named once among its owner's, at most 32", async () => {
+    const owner = await signIn("owner@atom.test");
+    const made = await agentOf(owner, { name: "Code Agent", description: "Writes the docs", atoms: [ids.project] });
+    expect(Object.keys(made).sort()).toEqual(["atoms", "description", "id", "keys", "made", "name", "permissions", "stopped", "until", "used"]);
+    expect([made.name, made.description, made.atoms, made.stopped, made.keys, made.used]).toEqual(["Code Agent", "Writes the docs", [ids.project], null, [], null]);
+    // 90 days unless said
+    expect(Math.round((Date.parse(made.until) - Date.parse(made.made)) / 86_400_000)).toBe(90);
+    const kept = (await kernel.get(made.id))!;
+    const folder = (await kernel.get(kept.parent_id!))!;
+    expect([kept.type, kept.name, folder.type, folder.name, folder.parent_id]).toEqual(["atom.agent", made.id, "agent.owner", ids["owner@atom.test"], (await kernel.byUrn("agents"))!.id]);
+    expect(kept.doc.holds).toEqual([{ action: "delete" }, { action: "move" }, { action: "run" }, { action: "create", outside: true }, { action: "update", outside: true }]);
+    // W14: no request about atoms reaches it, not even its owner's or an administrator's
+    const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
+    for (const session of [owner, admin]) {
+      expect((await ask("GET", `/api/v1/atoms/${made.id}`, { session })).status).toBe(404);
+      expect((await ask("GET", `/api/v1/urn/agents`, { session })).status).toBe(404);
+      expect((await ask("PATCH", `/api/v1/atoms/${made.id}`, { session, body: { doc: { ...kept.doc, label: "renamed" } } })).status).toBe(404);
+    }
+    // C8: and the record of changes says nothing of it
+    const record = await ask("GET", "/api/v1/changes?after=0&limit=1000", { session: admin });
+    expect(JSON.stringify(record.body.changes)).not.toContain(made.id);
+    // unique among its owner's agents; another's may have the name
+    expect(await ask("POST", "/api/v1/me/agents", { session: owner, body: { name: "Code Agent", permissions: ["atom.get"], current: PASSWORD } })).toMatchObject({ status: 409, body: { error: "agent.exists" } });
+    const other = await signIn("other@atom.test");
+    await agentOf(other, { name: "Code Agent" });
+    // a name and a description are plain text of a bounded length
+    for (const body of [{ name: "" }, { name: "x".repeat(65) }, { name: "a\nb" }, { name: "ok", description: "\u202Eevil" }, { name: "ok", description: "d".repeat(301) }]) {
+      expect(await ask("POST", "/api/v1/me/agents", { session: owner, body: { permissions: ["atom.get"], current: PASSWORD, ...body } })).toMatchObject({ status: 400, body: { error: "input.invalid" } });
+    }
+    // at most 32 of one person's
+    const many = await signIn("many@atom.test");
+    for (let i = 0; i < AGENTS_AT_MOST; i++) await agentOf(many, { permissions: ["atom.get"] });
+    expect(await ask("POST", "/api/v1/me/agents", { session: many, body: { name: "one more", permissions: ["atom.get"], current: PASSWORD } })).toMatchObject({ status: 409, body: { error: "agent.too_many" } });
+  }, 30_000);
+
+  test("AG4 A27 A34 an agent is made in a session with fresh proof; a token makes none", async () => {
+    const owner = await signIn("owner@atom.test");
+    const body = { name: "without proof", permissions: ["atom.get"] };
+    expect(await ask("POST", "/api/v1/me/agents", { session: owner, body })).toMatchObject({ status: 401, body: { error: "sign_in.again" } });
+    expect(await ask("POST", "/api/v1/me/agents", { session: owner, body: { ...body, current: "wrong" } })).toMatchObject({ status: 401, body: { error: "sign_in.again" } });
+    const token = await ask("POST", "/api/v1/me/tokens", { session: owner, body: { name: "a program", permissions: ["atom.get"], current: PASSWORD } });
+    for (const [method, path] of [["GET", "/api/v1/me/agents"], ["POST", "/api/v1/me/agents"], ["POST", "/api/v1/me/agents/stop"], ["GET", "/api/v1/agents"]] as const) {
+      expect([path, await ask(method, path, { token: token.body.token, body: method === "POST" ? { ...body, current: PASSWORD } : undefined })]).toMatchObject([path, { status: 401, body: { error: "session.unknown" } }]);
+    }
+    expect(JSON.stringify((await ask("GET", "/api/v1/me/agents", { session: owner })).body)).not.toContain("without proof");
+  });
+
+  test("AG2 an agent names only permissions about atoms and opening addresses, and atoms its owner may read and holds them on", async () => {
+    const owner = await signIn("owner@atom.test");
+    const asked = (body: Record<string, unknown>) => ask("POST", "/api/v1/me/agents", { session: owner, body: { name: "named", current: PASSWORD, ...body } });
+    // another permission that exists is refused by name; one that does not, as unknown
+    for (const permission of ["flow.run", "changes.read", "vault.read", "system.edit", "atom.share", "app.grant"]) {
+      expect([permission, await asked({ permissions: ["atom.get", permission] })]).toMatchObject([permission, { status: 403, body: { error: "permission.denied", permission } }]);
+    }
+    expect(await asked({ permissions: ["no.such"] })).toMatchObject({ status: 400, body: { error: "permission.unknown" } });
+    // W3: an atom the owner may not read is not there
+    expect(await asked({ permissions: ["atom.get"], atoms: [ids.adminDirectory] })).toMatchObject({ status: 404, body: { error: "atom.not_found" } });
+    // the owner holds each permission it names on each atom it names
+    const other = await signIn("other@atom.test");
+    const otherDirectory = (await kernel.child((await kernel.byUrn("userdirs"))!.id, ids["other@atom.test"]!))!.id;
+    const shown = await folderIn(other, otherDirectory, "shown to the owner");
+    // publisher: atom.create and atom.get, and nothing else
+    await grant(shown, ids["owner@atom.test"]!, "publisher");
+    expect((await asked({ name: "reads it", permissions: ["atom.get"], atoms: [shown] })).status).toBe(201);
+    expect(await asked({ name: "writes it", permissions: ["atom.get", "atom.edit"], atoms: [shown] })).toMatchObject({ status: 403, body: { error: "permission.denied", permission: "atom.edit" } });
+    // until: after now, at most 365 days on
+    for (const until of ["yesterday", new Date(Date.now() - 1000).toISOString(), new Date(Date.now() + 366 * 86_400_000).toISOString()]) {
+      expect(await asked({ name: "until", permissions: ["atom.get"], until })).toMatchObject({ status: 400, body: { error: "input.invalid" } });
+    }
+  });
+
+  test("AG2 AG5 a call with an agent's key is asked of the key, the agent and its owner together, as they are now", async () => {
+    const owner = await signIn("owner@atom.test");
+    const agent = await agentOf(owner, { atoms: [ids.project] });
+    const { token } = await keyOf(owner, agent.id, { permissions: ["atom.get", "atom.list", "atom.create"] });
+    // within the agent's atoms, what the key names
+    expect((await ask("GET", `/api/v1/atoms/${ids.page}`, { token })).status).toBe(200);
+    expect((await ask("GET", `/api/v1/atoms/${ids.elsewhere}`, { token })).status).toBe(404);
+    expect(await ask("PATCH", `/api/v1/atoms/${ids.page}`, { token, body: { doc: { name: "page", type: "atom.folder", n: 1 } } })).toMatchObject({ status: 403, body: { permission: "atom.edit" } });
+    // W15: the key says what it may do, as the agent asks it
+    expect((await ask("GET", "/api/v1/me", { token })).body).toMatchObject({ user: { id: ids["owner@atom.test"] }, token: { permissions: ["atom.get", "atom.list", "atom.create"], atoms: [{ id: ids.project, name: "project" }] } });
+    // the agent narrowed: the key with it, at once, with a session and no proof
+    const narrowed = await ask("PATCH", `/api/v1/me/agents/${agent.id}`, { session: owner, body: { permissions: ["atom.list", "atom.create"], atoms: [ids.page] } });
+    expect([narrowed.status, narrowed.body.permissions, narrowed.body.atoms]).toEqual([200, ["atom.list", "atom.create"], [ids.page]]);
+    expect((await ask("GET", `/api/v1/atoms/${ids.page}`, { token })).status).toBe(404);
+    expect((await ask("GET", "/api/v1/me", { token })).body.token).toMatchObject({ permissions: ["atom.list", "atom.create"], atoms: [{ id: ids.page }] });
+    // widened back: fresh proof
+    const wider = { permissions: ["atom.get", "atom.list", "atom.create"], atoms: [ids.project] };
+    expect(await ask("PATCH", `/api/v1/me/agents/${agent.id}`, { session: owner, body: wider })).toMatchObject({ status: 401, body: { error: "sign_in.again" } });
+    expect((await ask("PATCH", `/api/v1/me/agents/${agent.id}`, { session: owner, body: { ...wider, current: PASSWORD } })).status).toBe(200);
+    expect((await ask("GET", `/api/v1/atoms/${ids.page}`, { token })).status).toBe(200);
+    // a later until widens it too; an earlier one narrows
+    const later = new Date(Date.now() + 200 * 86_400_000).toISOString();
+    expect(await ask("PATCH", `/api/v1/me/agents/${agent.id}`, { session: owner, body: { until: later } })).toMatchObject({ status: 401, body: { error: "sign_in.again" } });
+    const sooner = new Date(Date.now() + 10 * 86_400_000).toISOString();
+    expect((await ask("PATCH", `/api/v1/me/agents/${agent.id}`, { session: owner, body: { until: sooner } })).body.until).toBe(sooner);
+    // the owner may no longer read it: neither may the agent
+    const lists = (await kernel.byUrn("rbac"))!;
+    const closed = await folderIn(owner, ids.project!, "closed");
+    const list = await kernel.create({ parent_id: lists.id, doc: { name: closed, type: "atom.rbac" } });
+    expect((await ask("GET", `/api/v1/atoms/${closed}`, { token })).status).toBe(404);
+    await kernel.remove(list.id);
+    expect((await ask("GET", `/api/v1/atoms/${closed}`, { token })).status).toBe(200);
+    // another's agent, or one that is not there, is not there to its owner's requests
+    const other = await signIn("other@atom.test");
+    expect((await ask("GET", `/api/v1/me/agents/${agent.id}`, { session: other })).status).toBe(404);
+    expect((await ask("POST", `/api/v1/me/agents/${agent.id}/stop`, { session: other })).status).toBe(404);
+  });
+
+  test("AG5 A31 A54 an agent's key is made with proof, shown once, kept as its digest, at most what the agent names, at most 8, apart from its owner's", async () => {
+    const owner = await signIn("owner@atom.test");
+    const agent = await agentOf(owner, { permissions: ["atom.get", "atom.list"], atoms: [ids.project], until: new Date(Date.now() + 30 * 86_400_000).toISOString() });
+    expect(await ask("POST", `/api/v1/me/agents/${agent.id}/keys`, { session: owner, body: { name: "no proof" } })).toMatchObject({ status: 401, body: { error: "sign_in.again" } });
+    const { token, id, body } = await keyOf(owner, agent.id, { days: 365 });
+    expect(token).toMatch(/^atom_[A-Za-z0-9_-]{48}$/);
+    expect(Object.keys(body).sort()).toEqual(["atoms", "ends", "id", "made", "name", "permissions", "token", "used"]);
+    // with no permissions said, the agent's; and it ends no later than the agent
+    expect([body.permissions, body.ends]).toEqual([["atom.get", "atom.list"], agent.until]);
+    const kept = (await kernel.get(id))!;
+    expect([kept.urn, kept.doc.agent]).toEqual([`token/${new Bun.CryptoHasher("sha256").update(token).digest("hex")}`, agent.id]);
+    expect(JSON.stringify(kept)).not.toContain(token.slice(5));
+    const seen = await ask("GET", `/api/v1/me/agents/${agent.id}`, { session: owner });
+    expect(seen.body.keys.map((key: any) => key.id)).toEqual([id]);
+    expect(JSON.stringify(seen.body)).not.toContain(token.slice(5));
+    // not among its owner's own keys for programs
+    expect((await ask("GET", "/api/v1/me/tokens", { session: owner })).body.tokens.map((one: any) => one.id)).not.toContain(id);
+    // at most what the agent names
+    expect(await ask("POST", `/api/v1/me/agents/${agent.id}/keys`, { session: owner, body: { name: "more", permissions: ["atom.edit"], current: PASSWORD } })).toMatchObject({ status: 403, body: { error: "permission.denied", permission: "atom.edit" } });
+    expect(await ask("POST", `/api/v1/me/agents/${agent.id}/keys`, { session: owner, body: { name: "elsewhere", atoms: [ids.elsewhere], current: PASSWORD } })).toMatchObject({ status: 403, body: { error: "permission.denied" } });
+    expect((await ask("POST", `/api/v1/me/agents/${agent.id}/keys`, { session: owner, body: { name: "below", atoms: [ids.page], current: PASSWORD } })).status).toBe(201);
+    // at most 8 that have not ended
+    for (let i = 2; i < AGENT_KEYS_AT_MOST; i++) await keyOf(owner, agent.id);
+    expect(await ask("POST", `/api/v1/me/agents/${agent.id}/keys`, { session: owner, body: { name: "a ninth", current: PASSWORD } })).toMatchObject({ status: 409, body: { error: "token.too_many" } });
+    expect((await ask("GET", `/api/v1/me/agents/${agent.id}/keys`, { session: owner })).body.keys).toHaveLength(AGENT_KEYS_AT_MOST);
+    // and the owner's own still made
+    expect((await ask("POST", "/api/v1/me/tokens", { session: owner, body: { name: "mine", permissions: ["atom.get"], current: PASSWORD } })).status).toBe(201);
+    // a key ended is ended for good, with a session and no proof
+    expect((await ask("DELETE", `/api/v1/me/agents/${agent.id}/keys/${id}`, { session: owner })).body).toEqual({ ended: 1 });
+    expect(await ask("GET", "/api/v1/me", { token })).toMatchObject({ status: 401, body: { error: "token.ended" } });
+    expect((await ask("POST", `/api/v1/me/agents/${agent.id}/keys`, { session: owner, body: { name: "room again", current: PASSWORD } })).status).toBe(201);
+  }, 30_000);
+
+  test("AG3 an agent is never an administrator, whoever owns it", async () => {
+    const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
+    const agent = await agentOf(admin, { permissions: ["atom.get", "atom.list", "atom.create", "atom.delete", "system.get", "system.list"] }, ADMIN_PASSWORD);
+    const { token } = await keyOf(admin, agent.id, {}, ADMIN_PASSWORD);
+    // the administrator's own token that names the same is let; the agent's is not
+    const own = await ask("POST", "/api/v1/me/tokens", { session: admin, body: { name: "own", permissions: ["system.get"], current: ADMIN_PASSWORD } });
+    expect((await ask("GET", "/api/v1/activity/processes", { token: own.body.token })).status).toBe(200);
+    expect(await ask("GET", "/api/v1/activity/processes", { token })).toMatchObject({ status: 403, body: { error: "permission.denied", permission: "system.get" } });
+    // nor does it see every agent, or stop one, or read the record
+    expect((await ask("GET", "/api/v1/agents", { token })).status).toBe(401);
+    expect((await ask("GET", "/api/v1/changes", { token })).status).toBe(403);
+    // what is at or below system it reads, as its owner may, and never writes
+    const system = (await kernel.byUrn("system"))!.id;
+    expect((await ask("GET", `/api/v1/atoms/${system}`, { token })).status).toBe(200);
+    expect(await ask("POST", "/api/v1/atoms", { token, body: { parent_id: system, doc: { name: "by an agent", type: "atom.folder" } } })).toMatchObject({ status: 403, body: { error: "permission.denied", permission: "atom.create" } });
+    expect(await ask("POST", "/api/v1/atoms", { token, body: { parent_id: (await kernel.byUrn("users"))!.id, doc: { name: "made@atom.test", type: "atom.user" } } })).toMatchObject({ status: 403, body: { error: "permission.denied" } });
+  });
+
+  test("AG3 the asker carries the agent: no server code asks for an administrator of the asker's user", () => {
+    // A check for an administrator is asked of the asker (`isAdministrator(kernel, asker)`), which
+    // refuses an agent. One that passed `asker.user`, `conn.user` or the like would let an
+    // administrator's agent through; `memberOfAdministrators` is for a user found as such (a writer).
+    const root = join(import.meta.dir);
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const name of readdirSync(dir)) {
+        const path = join(dir, name);
+        if (statSync(path).isDirectory()) walk(path);
+        else if (path.endsWith(".ts") && !path.endsWith(".test.ts")) files.push(path);
+      }
+    };
+    walk(root);
+    const found: string[] = [];
+    for (const file of files) {
+      const text = readFileSync(file, "utf8");
+      for (const match of text.matchAll(/\b(isAdministrator|isActiveAdministrator)\(\s*[^,()]+,\s*([^)]*)\)/g)) {
+        if (/\.(user|id|owner)\b|\buser\b/.test(match[2]!)) found.push(`${relative(root, file)}: ${match[0]}`);
+      }
+      for (const match of text.matchAll(/\bmemberOfAdministrators\(\s*[^,()]+,\s*([^)]*)\)/g)) {
+        // `isAdministrator` itself asks it of a user once it has refused an agent.
+        if (match[0] === "memberOfAdministrators(kernel, asker.user)" && relative(root, file) === join("store", "users.ts")) continue;
+        if (/\basker\b|\bconn\b|\bsession\b/.test(match[1]!)) found.push(`${relative(root, file)}: ${match[0]}`);
+      }
+    }
+    expect(found).toEqual([]);
+    // and the checks are there to be found
+    expect(files.some(file => readFileSync(file, "utf8").includes("isAdministrator(tx, asker)"))).toBe(true);
+  });
+
+  test("AG3 MC8 on the API an agent writes nothing MCP may not: roots, system atoms, secret and system places, Atom's types, across grant lists", async () => {
+    const owner = await signIn("owner@atom.test");
+    const agent = await agentOf(owner, { permissions: ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete", "system.get", "system.list"] });
+    const { token } = await keyOf(owner, agent.id);
+    const system = (await kernel.byUrn("system"))!.id;
+    const directory = ids.directory!;
+    const refused = async (method: string, path: string, body: unknown, permission: string) => {
+      expect([method, path, await ask(method, path, { token, body })]).toMatchObject([method, path, { status: 403, body: { error: "permission.denied", permission } }]);
+    };
+    // the owner may make a root, and its agent may not
+    expect((await ask("POST", "/api/v1/atoms", { session: (await signIn("admin@atom.test", ADMIN_PASSWORD)), body: { parent_id: null, doc: { name: "a root", type: "atom.folder" } } })).status).toBe(201);
+    await refused("POST", "/api/v1/atoms", { parent_id: null, doc: { name: "agent root", type: "atom.folder" } }, "system.create");
+    // a system atom, and Atom's own types
+    await refused("POST", "/api/v1/atoms", { parent_id: directory, doc: { name: "sys", type: "atom.folder", system: true } }, "system.create");
+    for (const type of ["atom.agent", "atom.held_call", "trigger", "gateway.address", "atom.user"]) {
+      await refused("POST", "/api/v1/atoms", { parent_id: directory, doc: { name: `a ${type}`, type } }, "atom.create");
+    }
+    // its owner's directory as the target
+    await refused("PATCH", `/api/v1/atoms/${directory}`, { doc: { name: ids["owner@atom.test"], type: "atom.user.directory", n: 1 } }, "atom.edit");
+    await refused("DELETE", `/api/v1/atoms/${directory}`, undefined, "atom.delete");
+    // writing doc.system
+    await refused("PATCH", `/api/v1/atoms/${ids.elsewhere}`, { doc: { name: "elsewhere", type: "atom.folder", system: true } }, "system.create");
+    // a move to the roots, and across grant lists
+    await refused("POST", `/api/v1/atoms/${ids.elsewhere}/move`, { parent_id: null }, "system.create");
+    const listed = await folderIn(owner, directory, "listed");
+    await grant(listed, ids["owner@atom.test"]!, "owner");
+    const mine = await folderIn(owner, directory, "mine");
+    await refused("POST", `/api/v1/atoms/${mine}/move`, { parent_id: listed }, "atom.share");
+    // a subtree that holds a system atom is not removed with it
+    const holding = await folderIn(owner, directory, "holding");
+    await kernel.create({ parent_id: holding, doc: { name: "kept", type: "atom.folder", system: true } });
+    await refused("DELETE", `/api/v1/atoms/${holding}`, undefined, "atom.delete");
+    // the registry: nothing written, nothing taken back
+    expect(await ask("PUT", "/api/v1/registry/@scope/name/1.0.0/yanked", { token, body: { yanked: true } })).toMatchObject({ status: 403, body: { error: "permission.denied" } });
+    // what its owner may not see, it may not see either (W3)
+    expect(await ask("POST", "/api/v1/atoms", { token, body: { parent_id: system, doc: { name: "in system", type: "atom.folder" } } })).toMatchObject({ status: 404 });
+    // and within its owner's own atoms it writes
+    const page = await ask("POST", "/api/v1/atoms", { token, body: { parent_id: ids.elsewhere, doc: { name: "by the agent", type: "atom" } } });
+    expect(page.status).toBe(201);
+    expect((await ask("PATCH", `/api/v1/atoms/${page.body.id}`, { token, body: { doc: { name: "by the agent", type: "atom", n: 2 } } })).status).toBe(200);
+    expect((await ask("POST", `/api/v1/atoms/${page.body.id}/move`, { token, body: { parent_id: mine } })).status).toBe(200);
+    expect((await ask("DELETE", `/api/v1/atoms/${page.body.id}`, { token })).status).toBe(200);
+  });
+
+  test("AG3 MC4 MC8 /mcp takes an agent's key, asked as the agent, with MCP's bans and AG3's", async () => {
+    const owner = await signIn("owner@atom.test");
+    const agent = await agentOf(owner, { atoms: [ids.directory] });
+    const { token } = await keyOf(owner, agent.id);
+    const post = (payload: unknown, sid?: string) =>
+      fetch(`http://127.0.0.1:${atom.port}/mcp`, {
+        method: "POST",
+        headers: { host: `localhost:${atom.port}`, authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25", ...(sid ? { "mcp-session-id": sid } : {}) },
+        body: JSON.stringify(payload),
+      });
+    const init = await post({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "agent", version: "1" } } });
+    expect(init.status).toBe(200);
+    const sid = init.headers.get("mcp-session-id")!;
+    const call = async (name: string, args: unknown) => ((await (await post({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } }, sid)).json()) as any).result;
+    expect((await call("atom_get", { id: ids.project })).isError).toBeFalsy();
+    expect((await call("atom_create", { parent_id: ids.project, doc: { name: "an agent", type: "atom.agent" } })).structuredContent).toEqual({ error: "permission.denied", permission: "atom.create" });
+    const madeByMcp = await call("atom_create", { parent_id: ids.project, doc: { name: "by mcp", type: "atom" } });
+    expect(madeByMcp.isError).toBeFalsy();
+    const written = (await kernel.child(ids.project!, "by mcp"))!;
+    expect([written.created_by, written.created_via]).toEqual([ids["owner@atom.test"], agent.id]);
+    // narrowed between two calls of one session: the next call is asked as it is now
+    await ask("PATCH", `/api/v1/me/agents/${agent.id}`, { session: owner, body: { atoms: [ids.elsewhere] } });
+    expect((await call("atom_get", { id: ids.project })).structuredContent).toMatchObject({ error: "atom.not_found" });
+    // stopped: the key is ended on /mcp too
+    await ask("POST", `/api/v1/me/agents/${agent.id}/stop`, { session: owner });
+    const after = await post({ jsonrpc: "2.0", id: 3, method: "ping" }, sid);
+    expect([after.status, ((await after.json()) as any).error]).toEqual([401, "token.ended"]);
+  });
+
+  test("AG11 stopping an agent ends its keys for good; starting it again needs proof and gives it no key", async () => {
+    const owner = await signIn("owner@atom.test");
+    const agent = await agentOf(owner);
+    const { token, id } = await keyOf(owner, agent.id);
+    expect((await ask("GET", "/api/v1/me", { token })).status).toBe(200);
+    expect(await kernel.reading(tx => tokenStandsById(tx, id))).toBe(true);
+    // a session and no proof
+    const stopped = await ask("POST", `/api/v1/me/agents/${agent.id}/stop`, { session: owner });
+    expect([stopped.status, typeof stopped.body.stopped]).toEqual([200, "string"]);
+    expect(await ask("GET", "/api/v1/me", { token })).toMatchObject({ status: 401, body: { error: "token.ended" } });
+    // an open stream of it closes by the same check
+    expect(await kernel.reading(tx => tokenStandsById(tx, id))).toBe(false);
+    expect((await kernel.get(agent.id))!.doc.stopped).toMatchObject({ by: ids["owner@atom.test"] });
+    // no key is made for it while it is stopped
+    expect(await ask("POST", `/api/v1/me/agents/${agent.id}/keys`, { session: owner, body: { name: "k", current: PASSWORD } })).toMatchObject({ status: 400, body: { error: "input.invalid" } });
+    // started again: fresh proof, and its old keys stay ended
+    expect(await ask("POST", `/api/v1/me/agents/${agent.id}/start`, { session: owner, body: {} })).toMatchObject({ status: 401, body: { error: "sign_in.again" } });
+    const started = await ask("POST", `/api/v1/me/agents/${agent.id}/start`, { session: owner, body: { current: PASSWORD } });
+    expect([started.status, started.body.stopped]).toEqual([200, null]);
+    expect(await ask("GET", "/api/v1/me", { token })).toMatchObject({ status: 401, body: { error: "token.ended" } });
+    const again = await keyOf(owner, agent.id);
+    expect((await ask("GET", "/api/v1/me", { token: again.token })).status).toBe(200);
+  });
+
+  test("AG11 one request stops all of one's agents; an administrator stops anyone's, and sees every agent", async () => {
+    const other = await signIn("other@atom.test");
+    const one = await agentOf(other);
+    const two = await agentOf(other);
+    const k1 = await keyOf(other, one.id);
+    const k2 = await keyOf(other, two.id);
+    const all = await ask("POST", "/api/v1/me/agents/stop", { session: other });
+    expect(all.status).toBe(200);
+    expect(all.body.stopped).toBeGreaterThanOrEqual(2);
+    for (const { token } of [k1, k2]) expect((await ask("GET", "/api/v1/me", { token })).status).toBe(401);
+    expect((await ask("GET", "/api/v1/me/agents", { session: other })).body.agents.every((agent: any) => typeof agent.stopped === "string")).toBe(true);
+
+    const owner = await signIn("owner@atom.test");
+    const theirs = await agentOf(owner, { name: "seen by the administrator" });
+    const k3 = await keyOf(owner, theirs.id);
+    await ask("GET", "/api/v1/me", { token: k3.token });
+    // not an administrator: neither
+    expect(await ask("GET", "/api/v1/agents", { session: other })).toMatchObject({ status: 403, body: { error: "permission.denied" } });
+    expect(await ask("POST", `/api/v1/agents/${theirs.id}/stop`, { session: other })).toMatchObject({ status: 403, body: { error: "permission.denied" } });
+    const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
+    const every = await ask("GET", "/api/v1/agents", { session: admin });
+    const listed = every.body.agents.find((agent: any) => agent.id === theirs.id);
+    expect(listed).toMatchObject({ name: "seen by the administrator", owner: { id: ids["owner@atom.test"], name: "owner@atom.test" }, stopped: null });
+    expect(typeof listed.used).toBe("string");
+    expect(Object.keys(listed).sort()).toEqual(["id", "name", "owner", "stopped", "used"]);
+    // stopped by an administrator, in a session and with no proof
+    expect((await ask("POST", `/api/v1/agents/${theirs.id}/stop`, { session: admin })).status).toBe(200);
+    expect((await ask("GET", "/api/v1/me", { token: k3.token })).status).toBe(401);
+    expect((await kernel.get(theirs.id))!.doc.stopped).toMatchObject({ by: ids.admin, why: "stopped by an administrator" });
+    // an administrator makes, widens and narrows only their own
+    expect((await ask("PATCH", `/api/v1/me/agents/${theirs.id}`, { session: admin, body: { permissions: ["atom.get"] } })).status).toBe(404);
+  });
+
+  test("AG11 A4 the owner switched off stops their agents; removed, removes them; until passing stops one by nobody", async () => {
+    const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
+    const offUser = await signIn("off@atom.test");
+    const offAgent = await agentOf(offUser);
+    const offKey = await keyOf(offUser, offAgent.id);
+    const user = (await kernel.get(ids["off@atom.test"]!))!;
+    expect((await ask("PATCH", `/api/v1/atoms/${user.id}`, { session: admin, body: { doc: { ...user.doc, off: true } } })).status).toBe(200);
+    expect((await ask("GET", "/api/v1/me", { token: offKey.token })).status).toBe(401);
+    expect((await kernel.get(offAgent.id))!.doc.stopped).toMatchObject({ by: ids.admin, why: "its owner was switched off" });
+    // switched back on: its agents stay stopped, their keys ended
+    expect((await ask("PATCH", `/api/v1/atoms/${user.id}`, { session: admin, body: { doc: { ...user.doc, off: false } } })).status).toBe(200);
+    expect(await ask("GET", "/api/v1/me", { token: offKey.token })).toMatchObject({ status: 401, body: { error: "token.ended" } });
+
+    const goneUser = await signIn("gone@atom.test");
+    const goneAgent = await agentOf(goneUser);
+    const goneKey = await keyOf(goneUser, goneAgent.id);
+    expect((await ask("DELETE", `/api/v1/atoms/${ids["gone@atom.test"]}`, { session: admin })).status).toBe(200);
+    expect(await kernel.get(goneAgent.id)).toBeNull();
+    expect(await ask("GET", "/api/v1/me", { token: goneKey.token })).toMatchObject({ status: 401, body: { error: "token.unknown" } });
+
+    const owner = await signIn("owner@atom.test");
+    const lapsing = await agentOf(owner);
+    const lapsingKey = await keyOf(owner, lapsing.id);
+    const kept = (await kernel.get(lapsing.id))!;
+    const past = new Date(Date.now() - 1000).toISOString();
+    await kernel.update(kept.id, { doc: { ...kept.doc, until: past } });
+    const lastBefore = (await kernel.changes(Number.MAX_SAFE_INTEGER)).last;
+    expect(await ask("GET", "/api/v1/me", { token: lapsingKey.token })).toMatchObject({ status: 401, body: { error: "token.ended" } });
+    const lapsed = (await kernel.get(lapsing.id))!;
+    expect(lapsed.doc.stopped).toEqual({ at: past, by: null, why: "its time ended" });
+    // by nobody (C3)
+    const written = (await kernel.changes(lastBefore)).changes.find(change => change.id === lapsing.id)!;
+    expect(written.by).toBeNull();
+    expect((await ask("GET", `/api/v1/me/agents/${lapsing.id}`, { session: owner })).body.stopped).toBe(past);
+    // starting again asks for a new until
+    expect(await ask("POST", `/api/v1/me/agents/${lapsing.id}/start`, { session: owner, body: { current: PASSWORD } })).toMatchObject({ status: 400, body: { error: "input.invalid" } });
+    const until = new Date(Date.now() + 5 * 86_400_000).toISOString();
+    expect((await ask("POST", `/api/v1/me/agents/${lapsing.id}/start`, { session: owner, body: { current: PASSWORD, until } })).body).toMatchObject({ stopped: null, until });
+  });
+
+  test("AG12 a change by an agent says the agent and the person it acted for; who it was is told its owner and the administrators", async () => {
+    const owner = await signIn("owner@atom.test");
+    const agent = await agentOf(owner);
+    const { token } = await keyOf(owner, agent.id);
+    // a place its owner shares with another
+    const shared = await folderIn(owner, ids.directory!, "shared");
+    await grant(shared, ids["owner@atom.test"]!, "owner");
+    await grant(shared, ids["other@atom.test"]!, "owner");
+    const made = await ask("POST", "/api/v1/atoms", { token, body: { parent_id: shared, doc: { name: "written by the agent", type: "atom" } } });
+    expect(made.body).toMatchObject({ created_by: ids["owner@atom.test"], updated_by: ids["owner@atom.test"], created_via: true, updated_via: true });
+    const id = made.body.id as Id;
+    // the owner and the administrators are told which agent; anyone else that an agent wrote it
+    expect((await ask("GET", `/api/v1/atoms/${id}`, { session: owner })).body).toMatchObject({ created_via: agent.id, updated_via: agent.id });
+    const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
+    expect((await ask("GET", `/api/v1/atoms/${id}`, { session: admin })).body).toMatchObject({ created_via: agent.id, updated_via: agent.id });
+    const other = await signIn("other@atom.test");
+    const seen = await ask("GET", `/api/v1/atoms/${id}`, { session: other });
+    expect([seen.status, seen.body.created_by, seen.body.created_via, seen.body.updated_via]).toEqual([200, ids["owner@atom.test"], true, true]);
+    expect(JSON.stringify(seen.body)).not.toContain(agent.id);
+    // and so in a list
+    const listedToOwner = await ask("GET", `/api/v1/atoms/${shared}/children`, { session: owner });
+    expect(listedToOwner.body.atoms.find((one: Atom) => one.id === id)).toMatchObject({ created_via: agent.id });
+    const listedToOther = await ask("GET", `/api/v1/atoms/${shared}/children`, { session: other });
+    expect(listedToOther.body.atoms.find((one: Atom) => one.id === id)).toMatchObject({ created_via: true });
+    // the owner's own write leaves no agent as who changed it last; who made it stays
+    const atomNow = (await kernel.get(id))!;
+    const changed = await ask("PATCH", `/api/v1/atoms/${id}`, { session: owner, body: { doc: { ...atomNow.doc, n: 1 } } });
+    expect([changed.body.created_via, "updated_via" in changed.body]).toEqual([agent.id, false]);
+    // the record: by the agent, for its owner
+    const record = await ask("GET", "/api/v1/changes?after=0&limit=1000", { session: admin });
+    const ofIt = (record.body.changes as Change[]).filter(change => change.id === id);
+    expect(ofIt.map(change => [change.kind, change.by, change.for])).toEqual([
+      ["created", agent.id, ids["owner@atom.test"]],
+      ["updated", ids["owner@atom.test"], undefined],
+    ]);
+    // TR22: a flow is told of it with `agent: true`, and `by` is no user
+    const [first] = ofIt;
+    expect(told(first!)).toEqual({ ...first!, agent: true });
+    expect(told(ofIt[1]!)).toEqual(ofIt[1]!);
+    expect((await kernel.get(agent.id))!.type).not.toBe("atom.user");
+  });
+
+  test("AG12 an atom whose last writer was an agent gives no authority (F1, F4, SH6, GW9, TR16, RN10)", async () => {
+    const owner = await signIn("owner@atom.test");
+    const agent = await agentOf(owner);
+    const { token } = await keyOf(owner, agent.id);
+    const made = await ask("POST", "/api/v1/atoms", { token, body: { parent_id: ids.elsewhere, doc: { name: "an agent's", type: "atom" } } });
+    const byAgent = (await kernel.get(made.body.id))!;
+    expect([byAgent.updated_by, authorOf(byAgent)]).toEqual([ids["owner@atom.test"]!, null]);
+    const atomNow = (await kernel.get(made.body.id))!;
+    await ask("PATCH", `/api/v1/atoms/${made.body.id}`, { session: owner, body: { doc: { ...atomNow.doc, n: 1 } } });
+    expect(authorOf((await kernel.get(made.body.id))!)).toBe(ids["owner@atom.test"]!);
+  });
+});

@@ -20,9 +20,9 @@ import { strip, wordsOf } from "../../kernel/fold";
 import type { Kernel, KernelReader, Place } from "../../kernel/kernel";
 import { buildPassage, type SearchPath } from "../../kernel/text";
 import { AppRefusal } from "../apps/refusal";
-import { may, within, type Asker, type Scope } from "../asker";
+import { askedBy, may, within, type Asker, type Scope } from "../asker";
 import { out, readable, SECRET_FOLDERS } from "../atoms";
-import { createAtom, KEPT, mayDo, moveAtom, REMOVE_AT_MOST, removeAtom, updateAtom } from "../changes";
+import { createAtom, mayDo, moveAtom, removeAtom, updateAtom } from "../changes";
 import { directoryOf } from "../directory";
 import type { Flows } from "../flows/pool";
 import { BODY_BYTES, NAME_BYTES, NAMES_AT_MOST, PARTS_AT_MOST, VALUE_BYTES } from "../flows/request";
@@ -38,9 +38,9 @@ import type { Runs } from "../runs/open";
 import type { SearchRate } from "../search/find";
 import { STATUS } from "../serve";
 import { TriggerRefusal } from "../triggers/refusal";
-import { isA } from "../types/read";
 import { TypeRefusal } from "../types/refusal";
 import { VaultRefusal } from "../vault/refusal";
+import { assertNoProtectedDescendants, isSignInSettingsAtom, refuseCreate, refuseMove, refuseRemove, refuseUpdate, SIGN_IN_SETTINGS_URN } from "./bans";
 import {
   frameAtomPayload,
   frameFlowsPayload,
@@ -54,13 +54,7 @@ import {
   type McpToolResult,
 } from "./frame";
 
-export const SIGN_IN_SETTINGS_URN = "settings/sign-in";
-
-/** MC8: URN subtrees blocked as both target atom and destination `parent_id`. */
-const BLOCKED_SUBTREE_URNS = ["system", "gateway", "triggers", "registry", "runs", "firings", "vault"] as const;
-
-/** MC8: types (and any subtype extending them via T2) blocked from MCP creation/update/modification. */
-const FORBIDDEN_MCP_TYPES = ["gateway.host", "gateway.address", "trigger", "atom.user", "atom.user.directory"] as const;
+export { SIGN_IN_SETTINGS_URN, isSignInSettingsAtom } from "./bans";
 
 /** Bounded tree traversal limits for `flow_list` to prevent DoS on large gateway trees. */
 const FLOW_LIST_DEFAULT_LIMIT = 50;
@@ -355,12 +349,6 @@ function parsePageArgs(args: Record<string, unknown>): PageRequest {
   return page;
 }
 
-/** MC8: checks whether `atom` is `settings/sign-in` (or lies below it). */
-export async function isSignInSettingsAtom(kernel: KernelReader, atom: Atom): Promise<boolean> {
-  const signInId = (await kernel.placeByUrn(SIGN_IN_SETTINGS_URN))?.id ?? null;
-  return signInId !== null && (atom.id === signInId || atom.path.includes(signInId));
-}
-
 /** W14 + W3 + MC8: resolves an atom readable over MCP (refusing secret folders and `settings/sign-in` as null). */
 export async function readableForMcp(kernel: KernelReader, asker: Asker, id: Id): Promise<Atom | null> {
   const found = await readable(kernel, asker, await kernel.get(id));
@@ -470,91 +458,6 @@ function mapDomainError(error: unknown): McpToolResult {
     return toolDomainError(error.code);
   }
   throw error;
-}
-
-/** MC8: true when `atom` lies at or below a blocked subtree root, a W14 secret folder, `settings/sign-in`, or `userdirs` itself. */
-async function isInBlockedSubtree(kernel: KernelReader, atom: Atom): Promise<boolean> {
-  if (await (await out(kernel)).ofReach(atom)) return true;
-  if (await isSignInSettingsAtom(kernel, atom)) return true;
-  for (const urn of BLOCKED_SUBTREE_URNS) {
-    const place = await kernel.placeByUrn(urn);
-    if (place !== null && (atom.id === place.id || atom.path.includes(place.id))) return true;
-  }
-  const userdirs = await kernel.placeByUrn("userdirs");
-  if (userdirs !== null && atom.id === userdirs.id) return true;
-  return false;
-}
-
-/** MC8: true when `atom` is blocked as a write target (permitted as destination `parent_id` unless also in a blocked subtree). */
-async function isBlockedTargetOnly(kernel: KernelReader, atom: Atom): Promise<boolean> {
-  if (atom.parent_id === null) return true;
-  if (atom.system) return true;
-  if (atom.type === "atom.user.directory" || (await isA(kernel, atom.type, "atom.user.directory"))) return true;
-  if (atom.urn !== null && (KEPT as readonly string[]).includes(atom.urn)) return true;
-  return false;
-}
-
-/** MC8: true when `type` is or extends a forbidden MCP control-plane type. */
-async function isForbiddenMcpType(kernel: KernelReader, type: string): Promise<boolean> {
-  for (const base of FORBIDDEN_MCP_TYPES) {
-    if (type === base || (await isA(kernel, type, base))) return true;
-  }
-  return false;
-}
-
-/**
- * MC8: blocks recursive deletion or relocation of any put-away `atom.user.directory`, `KEPT`,
- * `system: true`, or forbidden-type descendant (checking both `listedBelow` and the full subtree
- * bounded by `REMOVE_AT_MOST`). Callers MUST check `mayDo` on `atom` first so unauthorized
- * callers cannot trigger a 10,000-row scan or size oracle.
- */
-async function assertNoProtectedDescendants(kernel: KernelReader, atom: Atom): Promise<void> {
-  const blockedRootIds = new Set<Id>();
-  for (const urn of BLOCKED_SUBTREE_URNS) {
-    const place = await kernel.placeByUrn(urn);
-    if (place !== null) blockedRootIds.add(place.id);
-  }
-  const userdirsId = (await kernel.placeByUrn("userdirs"))?.id ?? null;
-  const signInId = (await kernel.placeByUrn(SIGN_IN_SETTINGS_URN))?.id ?? null;
-  const hidden = await out(kernel);
-
-  const isProtectedDesc = async (desc: Atom): Promise<boolean> => {
-    if (await hidden.ofReach(desc)) return true;
-    if (signInId !== null && (desc.id === signInId || desc.path.includes(signInId))) return true;
-    for (const rootId of blockedRootIds) {
-      if (desc.id === rootId || desc.path.includes(rootId)) return true;
-    }
-    if (userdirsId !== null && desc.id === userdirsId) return true;
-    if (await isBlockedTargetOnly(kernel, desc)) return true;
-    if (await isForbiddenMcpType(kernel, desc.type)) return true;
-    return false;
-  };
-
-  const below = await kernel.listedBelow(atom.id, REMOVE_AT_MOST);
-  if (below.length >= REMOVE_AT_MOST) {
-    throw new AtomError("atom.too_many");
-  }
-  for (const listedId of below) {
-    if (listedId === atom.id) continue;
-    const desc = await kernel.get(listedId);
-    if (desc !== null && (await isProtectedDesc(desc))) {
-      throw new AtomError("permission.denied", "atom.delete");
-    }
-  }
-  let seen = 0;
-  let after: string | undefined;
-  do {
-    const page = await kernel.subtree(atom.id, { limit: PAGE_LIMIT, after });
-    for (const desc of page.atoms) {
-      if (desc.id === atom.id) continue;
-      seen++;
-      if (seen >= REMOVE_AT_MOST) throw new AtomError("atom.too_many");
-      if (await isProtectedDesc(desc)) {
-        throw new AtomError("permission.denied", "atom.delete");
-      }
-    }
-    after = page.next ?? undefined;
-  } while (after !== undefined);
 }
 
 export interface McpToolContext {
@@ -861,13 +764,9 @@ export async function callTool(
         // MC8 exact refusal order: W14 + W3 + settings/sign-in FIRST (zero existence oracle).
         const parent = await readableForMcp(tx, asker, parentId);
         if (parent === null) throw new AtomError("atom.not_found");
-        if (await isInBlockedSubtree(tx, parent)) throw new AtomError("permission.denied", "atom.create");
-        if (doc.system === true) throw new AtomError("permission.denied", "system.create");
-        if (typeof doc.type === "string" && (await isForbiddenMcpType(tx, doc.type))) {
-          throw new AtomError("permission.denied", "atom.create");
-        }
+        await refuseCreate(tx, parent, doc);
         return await createAtom(tx, asker, gateway, body);
-      }, asker.user);
+      }, askedBy(asker));
 
       const untrusted = frameAtomPayload(made, READ_LIMIT_BYTES);
       return untrustedToolResult(
@@ -916,22 +815,9 @@ export async function callTool(
         // MC8 exact refusal order: W14 + W3 + settings/sign-in FIRST (zero existence oracle).
         const target = await readableForMcp(tx, asker, id);
         if (target === null) throw new AtomError("atom.not_found");
-        if ((await isInBlockedSubtree(tx, target)) || (await isBlockedTargetOnly(tx, target))) {
-          throw new AtomError("permission.denied", "atom.edit");
-        }
-        if (await isForbiddenMcpType(tx, target.type)) {
-          throw new AtomError("permission.denied", "atom.edit");
-        }
-        if (doc !== undefined) {
-          if ((doc.system === true) !== target.system) {
-            throw new AtomError("permission.denied", "system.create");
-          }
-          if (typeof doc.type === "string" && (await isForbiddenMcpType(tx, doc.type))) {
-            throw new AtomError("permission.denied", "atom.edit");
-          }
-        }
+        await refuseUpdate(tx, target, doc);
         return await updateAtom(tx, asker, gateway, id, body, expecting);
-      }, asker.user);
+      }, askedBy(asker));
 
       const untrusted = frameAtomPayload(changed, READ_LIMIT_BYTES);
       return untrustedToolResult(
@@ -960,24 +846,14 @@ export async function callTool(
         const dest = await readableForMcp(tx, asker, parentId);
         if (dest === null) throw new AtomError("atom.not_found");
 
-        if ((await isInBlockedSubtree(tx, target)) || (await isBlockedTargetOnly(tx, target)) || (await isForbiddenMcpType(tx, target.type))) {
-          throw new AtomError("permission.denied", "atom.delete");
-        }
-        if (await isInBlockedSubtree(tx, dest)) {
-          throw new AtomError("permission.denied", "atom.create");
-        }
-        // MC8: refuse any cross-governance move requiring `atom.share` (W2, P21), even for administrators.
-        const governs = await tx.governing(target.id);
-        if (governs !== target.id && governs !== (await tx.governing(dest.id))) {
-          throw new AtomError("permission.denied", "atom.share");
-        }
+        await refuseMove(tx, target, dest);
         // Check move permissions BEFORE scanning descendants (no read-only scan DoS or size oracle).
         await mayDo(tx, asker, "atom.delete", target);
         await mayDo(tx, asker, "atom.create", dest);
         // MC8: refuse relocating any folder containing protected descendants.
         await assertNoProtectedDescendants(tx, target);
         return await moveAtom(tx, asker, gateway, id, { parent_id: parentId });
-      }, asker.user);
+      }, askedBy(asker));
 
       const untrusted = frameAtomPayload(moved, READ_LIMIT_BYTES);
       return untrustedToolResult(
@@ -997,14 +873,12 @@ export async function callTool(
         // MC8 exact refusal order: W14 + W3 + settings/sign-in FIRST (zero existence oracle).
         const target = await readableForMcp(tx, asker, id);
         if (target === null) throw new AtomError("atom.not_found");
-        if ((await isInBlockedSubtree(tx, target)) || (await isBlockedTargetOnly(tx, target)) || (await isForbiddenMcpType(tx, target.type))) {
-          throw new AtomError("permission.denied", "atom.delete");
-        }
+        await refuseRemove(tx, target);
         // Check `atom.delete` on target BEFORE scanning descendants (no read-only scan DoS or size oracle).
         await mayDo(tx, asker, "atom.delete", target);
         await assertNoProtectedDescendants(tx, target);
         return await removeAtom(tx, asker, id);
-      }, asker.user);
+      }, askedBy(asker));
 
       return untrustedToolResult({ tool: "atom_delete", removed: removed.removed }, { removed: removed.removed });
     }

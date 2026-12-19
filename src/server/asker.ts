@@ -1,7 +1,7 @@
 // Who asks a request (A1), what they may do with how they ask (A33), and in whose name a
 // request writes (C3 of the-record-of-changes.md).
 
-import { AtomError, type Atom, type Id } from "../../contract/model";
+import { AtomError, type Asked, type Atom, type Id } from "../../contract/model";
 import type { KernelReader, KernelWriter, WriteTx } from "../kernel/kernel";
 
 /** A33: what a token may do: the permissions it names, and, when it names atoms, only on them and below them. */
@@ -13,13 +13,21 @@ export interface Scope {
 }
 
 export interface Asker {
+  /** A1, AG2: the user who asks; with an agent's key, the agent's owner, whose grants are asked at every call. */
   user: Id;
   /** How the one who asks is known: the guest, a session, a token (A1). */
   how: "guest" | "session" | "token";
   /** The digest of the session's token, for its guard (W11). */
   session?: string;
-  /** A33: with a token, what it may do. */
+  /** A33: with a token, what it may do; AG2, AG5: with an agent's key, what the key and the agent allow together. */
   scope?: Scope;
+  /** AG3, AG5: with an agent's key, the agent that asks, and its owner (`user`). An agent is never an administrator. */
+  agent?: { id: Id; owner: Id };
+}
+
+/** C3, AG12: who a request's writes are by: its user, or its agent acting for its owner. */
+export function askedBy(asker: Asker): Asked {
+  return asker.agent === undefined ? asker.user : { agent: asker.agent.id, for: asker.agent.owner };
 }
 
 /**
@@ -27,7 +35,7 @@ export interface Asker {
  * name of the one who asks: every operation in it that says no user is by that one.
  */
 export function writingAs<T>(kernel: KernelWriter, asker: Asker, work: (tx: WriteTx) => T | Promise<T>): Promise<T> {
-  return kernel.transaction(work, asker.user);
+  return kernel.transaction(work, askedBy(asker));
 }
 
 /** A1, A2: the guest, `user/guest` of the seed. */

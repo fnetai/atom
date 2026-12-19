@@ -2,7 +2,7 @@
 
 import { AtomError, type Atom } from "../../../contract/model";
 import type { KernelReader, KernelWriter } from "../../kernel/kernel";
-import type { Asker } from "../asker";
+import { askedBy, type Asker } from "../asker";
 import { administratorsIn, changing, mayDo, need } from "../changes";
 import { answer, type Handler } from "../serve";
 import { changedBy, intoOf, signedIn, type Registry } from "./asked";
@@ -23,11 +23,11 @@ export async function alikeTaken(kernel: KernelReader, scope: string): Promise<b
  * the user who asks and the administrators (W21) are owners, in the transaction that makes it.
  */
 export async function newScope(kernel: KernelWriter, asker: Asker, registry: Atom, name: string): Promise<Atom> {
-  const scope = await kernel.create({ parent_id: registry.id, doc: { name, type: SCOPE }, urn: alikeUrn(name) }, asker.user);
+  const scope = await kernel.create({ parent_id: registry.id, doc: { name, type: SCOPE }, urn: alikeUrn(name) }, askedBy(asker));
   const rbac = (await kernel.byUrn("rbac"))!;
-  const list = await kernel.create({ parent_id: rbac.id, doc: { name: scope.id, type: GRANT_LIST } }, asker.user);
+  const list = await kernel.create({ parent_id: rbac.id, doc: { name: scope.id, type: GRANT_LIST } }, askedBy(asker));
   const owner = (await kernel.byUrn("role/owner"))!;
-  await kernel.create({ parent_id: list.id, doc: { name: asker.user, type: GRANT_TO_USER, role_id: owner.id } }, asker.user);
+  await kernel.create({ parent_id: list.id, doc: { name: asker.user, type: GRANT_TO_USER, role_id: owner.id } }, askedBy(asker));
   await administratorsIn(kernel, list, asker);
   return scope;
 }

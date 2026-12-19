@@ -6,7 +6,7 @@
 
 import { AtomError, NAME_LIMIT, type Atom, type Id, type JsonObject } from "../../../contract/model";
 import type { KernelReader, KernelWriter } from "../../kernel/kernel";
-import type { Asker } from "../asker";
+import { askedBy, type Asker } from "../asker";
 import { RUN_ENTRY, RUN_ROLES, runsOf } from "./places";
 
 /** AS3: bounds and syntax for ask role names and principal targets. */
@@ -248,24 +248,24 @@ export async function writeRunRoles(kernel: KernelWriter, asker: Asker, entry: I
 
   if (!hasAny) {
     if (existing === null) return false;
-    await kernel.remove(existing.id, asker.user);
+    await kernel.remove(existing.id, askedBy(asker));
     // Prune empty `run.entry` folder when its last `run.roles` atom is removed.
     if (entryFolder !== null && (await kernel.namesOfChildren(entryFolder.id, 1)).length === 0) {
-      await kernel.remove(entryFolder.id, asker.user);
+      await kernel.remove(entryFolder.id, askedBy(asker));
     }
     return true;
   }
 
   if (sameRunRoles(before, value)) return false;
-  const targetFolder = entryFolder ?? (await kernel.create({ parent_id: runs.id, doc: { name: entry, type: RUN_ENTRY } }, asker.user));
+  const targetFolder = entryFolder ?? (await kernel.create({ parent_id: runs.id, doc: { name: entry, type: RUN_ENTRY } }, askedBy(asker)));
   const doc: JsonObject = {
     name: version,
     type: RUN_ROLES,
     ...(value.roles !== undefined ? { roles: plainRoles(value.roles) } : {}),
     ...(value.direct === true ? { direct: true } : {}),
   };
-  if (existing === null) await kernel.create({ parent_id: targetFolder.id, doc }, asker.user);
-  else await kernel.update(existing.id, { doc }, asker.user);
+  if (existing === null) await kernel.create({ parent_id: targetFolder.id, doc }, askedBy(asker));
+  else await kernel.update(existing.id, { doc }, askedBy(asker));
   return true;
 }
 

@@ -1,6 +1,7 @@
 // The proof of the one who asks (A27): a password and a step in the request, or a ticket a passkey
 // or a provider gave just before; and a code tried that is not a proof (A22), counted as A15 says.
 
+import { askedBy } from "../asker";
 import { AtomError, type Id, type JsonObject } from "../../../contract/model";
 import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
 import { relyingPartyOf, usedPasskey } from "../passkeys";
@@ -107,7 +108,7 @@ export const proveWithPasskey = (gate: Gate): Handler => async req => {
     const passkey = await tx.get(found.passkey.id);
     if (passkey === null || passkey.parent_id !== found.passkey.parent_id) throw new AtomError("sign_in.refused");
     await passkeyUsed(tx, passkey, counter);
-  }, asker.user);
+  }, askedBy(asker));
   counted();
   const given = await newProof(gate, asker.user, asker.session!);
   return answer({ proof: given.proof, until: iso(given.until) });

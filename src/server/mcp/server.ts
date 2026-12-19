@@ -154,7 +154,8 @@ interface McpSession {
   readonly user: Id;
   readonly tokenId: Id;
   readonly tokenDigest: string;
-  readonly asker: Asker & { how: "token"; scope: Scope };
+  /** AG2, AG5: asked anew with every request, so that an agent narrowed since is asked as it is now. */
+  asker: Asker & { how: "token"; scope: Scope };
   readonly watcher: WatcherTarget;
   lastSeen: number;
   lastEphemeralTouch: number;
@@ -839,6 +840,7 @@ export function openMcp(options: McpOptions): McpHub {
   function hydrateLocalSession(id: string, auth: McpAuth, subscribedIds: readonly Id[], t: number): McpSession {
     const watcher: WatcherTarget = {
       user: auth.asker.user,
+      ...(auth.asker.agent === undefined ? {} : { agent: auth.asker.agent }),
       scope: auth.asker.scope,
       atoms: new Set(subscribedIds),
       subtrees: new Set(),
@@ -1279,6 +1281,7 @@ export function openMcp(options: McpOptions): McpHub {
         return httpErrorResponse("mcp.session_unknown", 404);
       }
       session.lastSeen = now();
+      session.asker = auth.asker;
       bodyLimit = ATOM_BODY_LIMIT;
     } else {
       bodyLimit = OTHER_BODY_LIMIT;

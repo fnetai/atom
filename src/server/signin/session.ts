@@ -1,5 +1,6 @@
 // A session made, as signing in in any way makes one (A6, A9, A10), and ended by signing out (A7).
 
+import { askedBy } from "../asker";
 import { AtomError, type Id } from "../../../contract/model";
 import type { WriteTx } from "../../kernel/kernel";
 import { guardOf } from "../secrets";
@@ -51,7 +52,7 @@ export const signOut = (gate: Gate): Handler => async req => {
   await kernel.transaction(async tx => {
     const session = await tx.byUrn(`session/${asker.session}`);
     if (session !== null) await endSession(tx, session, "signed out");
-  }, asker.user);
+  }, askedBy(asker));
   return answer({ signed_out: true }, 200, { "Set-Cookie": cleared(gate.cookie) });
 };
 

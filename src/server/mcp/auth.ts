@@ -9,7 +9,9 @@ import type { Asker, Scope } from "../asker";
 import { appTokenStands, forget } from "../apps/tokens";
 import { digestOf } from "../secrets";
 import { used } from "../store/sessions";
-import { endToken, tokenOf } from "../store/tokens";
+import { tokenOf } from "../store/tokens";
+import { agentScope } from "../agents/scope";
+import { endFound } from "../agents/stop";
 
 export const WWW_AUTHENTICATE = 'Bearer realm="atom"';
 
@@ -55,10 +57,7 @@ export async function authenticateMcp(kernel: KernelWriter, req: Request, quiet:
     throw new McpHttpError("token.unknown", 401, { "WWW-Authenticate": WWW_AUTHENTICATE });
   }
   if (found.state === "ended") {
-    const off = found.token;
-    if (off !== undefined) {
-      await kernel.transaction(tx => endToken(tx, off, "switched off"));
-    }
+    await endFound(kernel, found);
     throw new McpHttpError("token.ended", 401, { "WWW-Authenticate": WWW_AUTHENTICATE });
   }
 
@@ -77,6 +76,16 @@ export async function authenticateMcp(kernel: KernelWriter, req: Request, quiet:
     await kernel.transaction(tx => used(tx, found.token));
   }
 
+  // MC4, AG5: `/mcp` takes an agent's key beside a personal one, asked as the agent (AG2).
+  const agent = found.agent;
+  if (agent !== undefined) {
+    const scope = await kernel.reading(tx => agentScope(tx, found.token, agent));
+    return {
+      asker: { user: found.user.id, how: "token", scope, agent: { id: agent.id, owner: found.user.id } },
+      tokenId: found.token.id,
+      tokenDigest: digestOf(raw),
+    };
+  }
   const { permissions, atoms } = found.token.doc;
   const scope: Scope = {
     token: found.token.id,

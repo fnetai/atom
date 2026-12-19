@@ -2,6 +2,7 @@
 // path names. Read from the store at every request: who last wrote the address has to be
 // able to get the entry still, and a range is found again each time.
 
+import { authorOf } from "../agents/seen";
 import type { Atom } from "../../../contract/model";
 import type { KernelReader } from "../../kernel/kernel";
 import { heldBy, marked, REGISTRY } from "../registry/places";
@@ -29,7 +30,9 @@ export interface Given {
  * archive, and a withdrawn one, gives nothing.
  */
 export async function givenBy(kernel: KernelReader, atom: Atom, serves: Files): Promise<Given | { nothing: Nothing }> {
-  const writer = atom.updated_by === null ? null : await kernel.get(atom.updated_by);
+  // AG12: an address an agent wrote last gives no authority.
+  const author = authorOf(atom);
+  const writer = author === null ? null : await kernel.get(author);
   const registry = await kernel.byUrn(REGISTRY);
   const scope = registry === null ? null : await kernel.child(registry.id, serves.scope);
   const entry = scope === null ? null : await kernel.child(scope.id, serves.name);

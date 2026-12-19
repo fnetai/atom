@@ -1,0 +1,173 @@
+// AG1, AG2, AG4: one's agents, over the API in a session: made and widened with fresh proof
+// (A27), narrowed without it, seen, and removed. An agent's keys are in keys.ts, stopping it in
+// stopping.ts.
+
+import { type Atom, AtomError, type Id, type JsonObject } from "../../../contract/model";
+import type { KernelReader, KernelWriter } from "../../kernel/kernel";
+import { type Asker, writingAs } from "../asker";
+import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
+import { answer, type Handler } from "../serve";
+import type { Gate } from "../signin/gate";
+import { iso } from "../store/folders";
+import { keysOf, tokenEndedAt } from "../store/tokens";
+import { proven } from "../yours/proof";
+import { withSession } from "../yours/shared";
+import { AGENT, AGENTS_AT_MOST, agentOf, agentsOf, NEW_HOLDS, namedBy, ownerFolderOf, shownAgent, stoppedAt, untilAtMost } from "./kept";
+import { type AgentSpec, atomsOf, descriptionOf, nameOf, newAgentSpec, ownerHolds, permissionsOf, untilOf, widens } from "./spec";
+
+/** AG1, W3: one's own agent by its id; another's, or none, is not there. */
+export async function ownAgent(kernel: KernelReader, asker: Asker, id: Id): Promise<Atom> {
+  const found = await agentOf(kernel, id);
+  if (found === null || found.owner.id !== asker.user) throw new AtomError("atom.not_found");
+  return found.agent;
+}
+
+/** AG1: no two of an owner's agents have one name (`409 agent.exists`). */
+async function nameFree(kernel: KernelReader, owner: Id, label: string, besides?: Id): Promise<void> {
+  for (const agent of await agentsOf(kernel, owner)) {
+    if (agent.id !== besides && agent.doc.label === label) throw new AtomError("agent.exists");
+  }
+}
+
+/** AG1: when it was last used: the latest use of any of its keys. */
+export async function lastUsed(kernel: KernelReader, owner: Id, agent: Id): Promise<string | null> {
+  let last: string | null = null;
+  for (const key of await keysOf(kernel, owner, agent)) {
+    const used = key.doc.used;
+    if (typeof used === "string" && (last === null || used > last)) last = used;
+  }
+  return last;
+}
+
+/** AG5: a key as its owner sees it: its name, what it may do, when; never the key. */
+export function shownKey(key: Atom) {
+  const { label, permissions, atoms, made, used, ends } = key.doc;
+  return { id: key.id, name: label, permissions, atoms, made, used, ends };
+}
+
+/** AG1, AG4: an agent with its keys that have not ended and when it was last used. */
+async function shownWhole(kernel: KernelReader, owner: Id, agent: Atom) {
+  const now = Date.now();
+  const keys = (await keysOf(kernel, owner, agent.id)).filter(key => tokenEndedAt(key, now) === null).map(shownKey);
+  return { ...shownAgent(agent, now), used: await lastUsed(kernel, owner, agent.id), keys };
+}
+
+/**
+ * AG1: an agent made: an atom of `atom.agent` at `agents/<owner>/<its own id>`, at most 32 of
+ * an owner's. Made under a name of its own first, then named by its id, in one transaction.
+ */
+async function makeAgent(kernel: KernelWriter, owner: Id, spec: AgentSpec): Promise<Atom> {
+  if ((await agentsOf(kernel, owner)).length >= AGENTS_AT_MOST) throw new AtomError("agent.too_many", String(AGENTS_AT_MOST));
+  await nameFree(kernel, owner, spec.label);
+  const folder = await ownerFolderOf(kernel, owner, true);
+  const now = iso(Date.now());
+  const doc: JsonObject = {
+    type: AGENT,
+    label: spec.label,
+    description: spec.description,
+    permissions: spec.permissions,
+    atoms: spec.atoms,
+    holds: NEW_HOLDS,
+    until: iso(spec.until),
+    made: now,
+    widened: now,
+  };
+  const made = await kernel.create({ parent_id: folder.id, doc: { name: `new-${Bun.randomUUIDv7()}`, ...doc } });
+  return kernel.update(made.id, { doc: { name: made.id, ...doc } });
+}
+
+/** AG1, AG4: `GET /api/v1/me/agents`, one's agents. */
+export const listAgents = (gate: Gate): Handler => async req => {
+  const asker = await withSession(gate, req, false);
+  return gate.kernel.reading(async tx => {
+    const agents = [];
+    for (const agent of await agentsOf(tx, asker.user)) agents.push({ ...shownAgent(agent), used: await lastUsed(tx, asker.user, agent.id) });
+    return answer({ agents });
+  });
+};
+
+/** AG1, AG2, AG4, A27: `POST /api/v1/me/agents`, an agent made by its owner, with fresh proof. */
+export const makeOwnAgent = (gate: Gate): Handler => async req => {
+  const { kernel } = gate;
+  const asker = await withSession(gate, req, true);
+  const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
+  // What the request is, before the proof is asked: a wrong one is not counted for a request that is wrong anyway.
+  await kernel.reading(tx => newAgentSpec(tx, asker, body, Date.now()));
+  await proven(gate, req, asker.user, body);
+  const agent = await writingAs(kernel, asker, async tx => makeAgent(tx, asker.user, await newAgentSpec(tx, asker, body, Date.now())));
+  return answer(await kernel.reading(tx => shownWhole(tx, asker.user, agent)), 201);
+};
+
+/** AG1: `GET /api/v1/me/agents/:id`, one's agent, with its keys. */
+export const seeOwnAgent = (gate: Gate): Handler => async (req, { id }) => {
+  const asker = await withSession(gate, req, false);
+  return gate.kernel.reading(async tx => answer(await shownWhole(tx, asker.user, await ownAgent(tx, asker, id!))));
+};
+
+/** AG4: what a change of an agent makes it, and whether that widens it. */
+async function changed(kernel: KernelReader, asker: Asker, agent: Atom, body: JsonObject, now: number): Promise<{ doc: JsonObject; wider: boolean }> {
+  const was = namedBy(agent);
+  const permissions = body.permissions === undefined ? was.permissions : await permissionsOf(kernel, body.permissions);
+  const atoms = body.atoms === undefined ? was.atoms : ((await atomsOf(kernel, asker, body.atoms))?.map(atom => atom.id) ?? null);
+  const until = Date.parse(String(agent.doc.until));
+  const wider = (await widens(kernel, was, { permissions, atoms })) || (body.until !== undefined && untilOf(body.until, now, untilAtMost(now), until) > until);
+  // AG1: widened, it works at most 365 days from now; narrowed, no later than it did.
+  const said = untilOf(body.until, now, wider ? untilAtMost(now) : Math.max(until, now + 1), until);
+  const doc: JsonObject = { ...agent.doc, permissions, atoms, until: iso(said) };
+  // AG11: an agent whose time ended stays stopped, by nobody, whatever its new `until`: it starts again only by `start`.
+  if (agent.doc.stopped === undefined || agent.doc.stopped === null) {
+    const lapsed = stoppedAt(agent, now);
+    if (lapsed !== null) doc.stopped = { at: iso(lapsed), by: null, why: "its time ended" };
+  }
+  if (body.name !== undefined) doc.label = nameOf(body.name);
+  if (body.description !== undefined) doc.description = descriptionOf(body.description);
+  if (wider) {
+    // AG2: what a wider agent names, its owner holds where it names atoms, now.
+    let named: Atom[] | null = null;
+    if (atoms !== null) {
+      named = [];
+      for (const atomId of atoms) {
+        const atom = await kernel.get(atomId);
+        if (atom === null) throw new AtomError("atom.not_found");
+        named.push(atom);
+      }
+    }
+    await ownerHolds(kernel, asker, permissions, named);
+    doc.widened = iso(now);
+  }
+  return { doc, wider };
+}
+
+/**
+ * AG4, A27: `PATCH /api/v1/me/agents/:id` with what changes (`name`, `description`,
+ * `permissions`, `atoms`, `until`). Widening it (a permission, an atom, a later `until`) needs
+ * fresh proof; narrowing it, a session alone.
+ */
+export const changeOwnAgent = (gate: Gate): Handler => async (req, { id }) => {
+  const { kernel } = gate;
+  const asker = await withSession(gate, req, true);
+  const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
+  const { wider } = await kernel.reading(async tx => changed(tx, asker, await ownAgent(tx, asker, id!), body, Date.now()));
+  if (wider) await proven(gate, req, asker.user, body);
+  const agent = await writingAs(kernel, asker, async tx => {
+    const agent = await ownAgent(tx, asker, id!);
+    const { doc, wider: now } = await changed(tx, asker, agent, body, Date.now());
+    // What was asked again in the transaction widens where it did not before: it is asked with proof.
+    if (now && !wider) throw new AtomError("sign_in.again");
+    if (doc.label !== agent.doc.label) await nameFree(tx, asker.user, String(doc.label), agent.id);
+    return tx.update(agent.id, { doc, expecting: agent.revision });
+  });
+  return answer(await kernel.reading(tx => shownWhole(tx, asker.user, agent)));
+};
+
+/** AG1, AG5: `DELETE /api/v1/me/agents/:id`, an agent removed, with its keys. A session, no proof: it narrows. */
+export const removeOwnAgent = (gate: Gate): Handler => async (req, { id }) => {
+  const { kernel } = gate;
+  const asker = await withSession(gate, req, true);
+  await writingAs(kernel, asker, async tx => {
+    const agent = await ownAgent(tx, asker, id!);
+    for (const key of await keysOf(tx, asker.user, agent.id)) await tx.remove(key.id);
+    await tx.remove(agent.id);
+  });
+  return answer({ removed: id });
+};

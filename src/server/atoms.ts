@@ -6,12 +6,14 @@ import type { Atom, Id, PageAs, PageRequest } from "../../contract/model";
 import type { Kernel, KernelReader, ReadTx } from "../kernel/kernel";
 import { may, within, type Asker } from "./asker";
 import { answer, failure, type Params, type Routes } from "./serve";
+import { type Seen, seenBy } from "./agents/seen";
 
 /** A35, W14: the folders whose content no request about atoms reaches, by their urns. */
 /** G17, G21: and the registry's own record of uploads and archives. */
 /** TR9: and what Atom keeps of each trigger's last firing. */
 /** VT1: and the vault of secrets. */
-export const SECRET_FOLDERS = ["sign-in", "sessions", "tokens", "idps", "uploads", "archives", "firings", "runs", "vault"] as const;
+/** AG1: and the agents, and their held calls. */
+export const SECRET_FOLDERS = ["sign-in", "sessions", "tokens", "idps", "uploads", "archives", "firings", "runs", "vault", "agents", "held"] as const;
 
 const GRANT_LIST = "atom.rbac";
 
@@ -40,8 +42,13 @@ export function atomRoutes(kernel: Kernel, askerOf: AskerOf): Routes {
 }
 
 /** W8: an atom is answered with its revision as its ETag. */
-export function shown(atom: Atom, status = 200): Response {
+export function shown(atom: Atom | Seen, status = 200): Response {
   return answer(atom, status, { ETag: `"${atom.revision}"` });
+}
+
+/** W8, AG12: an atom answered to the one who asks, saying of an agent that wrote it what they may know. */
+export async function shownTo(kernel: KernelReader, asker: Asker, atom: Atom, status = 200): Promise<Response> {
+  return shown(await seenBy(kernel, asker, atom), status);
 }
 
 /**
@@ -59,7 +66,7 @@ export async function readable(kernel: KernelReader, asker: Asker, atom: Atom | 
 
 async function one(kernel: KernelReader, asker: Asker, atom: Atom | null): Promise<Response> {
   const found = await readable(kernel, asker, atom);
-  return found === null ? failure("atom.not_found") : shown(found);
+  return found === null ? failure("atom.not_found") : await shownTo(kernel, asker, found);
 }
 
 /**
@@ -83,11 +90,12 @@ async function listed(page: PageAs, kernel: KernelReader, asker: Asker, top: Id 
     return yes;
   };
   const atoms: unknown[] = [];
+  const admin: { known?: boolean } = {};
   for (let i = 0; i < page.atoms.length; i++) {
     const atom = page.atoms[i]!;
     if ((await hidden.ofLists(atom)) || !(await listable(atom))) continue;
     const whole = page.held![i] && (scope === undefined || (await within(kernel, scope, "atom.get", atom, bound)));
-    atoms.push(whole ? atom : { id: atom.id, name: atom.name, type: atom.type });
+    atoms.push(whole ? await seenBy(kernel, asker, atom, admin) : { id: atom.id, name: atom.name, type: atom.type });
   }
   return answer({ atoms, next: page.next });
 }

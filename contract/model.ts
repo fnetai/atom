@@ -275,6 +275,9 @@ export type ErrorCode =
   | "token.ended"
   | "token.unknown"
   | "token.too_many"
+  // Of agents (the-agents.md).
+  | "agent.exists"
+  | "agent.too_many"
   | "sign_in.refused"
   | "sign_in.again"
   | "sign_in.step_required"

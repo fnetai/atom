@@ -144,7 +144,7 @@ export function createActivityWatchTracker(): ActivityWatchTracker {
     const isAdmin = async (w: WatcherTarget): Promise<boolean> => {
       const hit = adminCache.get(w.user);
       if (hit !== undefined) return hit;
-      const val = await isActiveAdministrator(kernel, w.user);
+      const val = await isActiveAdministrator(kernel, w);
       adminCache.set(w.user, val);
       return val;
     };

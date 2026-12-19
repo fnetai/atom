@@ -749,6 +749,8 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "token.ended": 401,
   "token.unknown": 401,
   "token.too_many": 409,
+  "agent.exists": 409,
+  "agent.too_many": 409,
   "sign_in.refused": 401,
   "sign_in.again": 401,
   "sign_in.step_required": 401,

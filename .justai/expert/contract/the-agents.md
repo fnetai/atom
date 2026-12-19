@@ -11,7 +11,8 @@ tags:
   - security
 
 summary: |
-  Chapter 1 (Agents), designed (rules AG1 to AG17; not yet built): an AI agent becomes
+  Chapter 1 (Agents), designed (rules AG1 to AG17); Part 1a built (AG1 to AG5, AG11, AG12, with
+  AG17's limits of agents and keys, store format 10 and seed revision 14): an AI agent becomes
   someone of its own in Atom, under one person, its owner (not the owner of the installation,
   OW). What an agent may do is what its key, the agent and its owner allow together, asked at
   every call; it holds no grants of its own, names only permissions about atoms and opening
@@ -51,6 +52,10 @@ queries:
   - "What is a held call?"
   - "Why did my agent's call answer 202?"
   - "Is Agents chapter 1 designed?"
+  - "Is Agents chapter 1 built?"
+  - "What does Part 1a of Agents build?"
+  - "Where is an agent's key kept?"
+  - "Why does created_via say true?"
 
   # Noun/keyword phrases
   - "agents"
@@ -67,6 +72,13 @@ queries:
   - "avioos agent create"
   - "avioos agent connect"
   - "avioos mcp --agent"
+  - "POST /api/v1/me/agents"
+  - "POST /api/v1/me/agents/stop"
+  - "GET /api/v1/agents"
+  - "created_via updated_via"
+  - "for allowed_by in a change"
+  - "Asker agent"
+  - "src/server/agents"
 
   # Imperative/task forms
   - "Make an agent"
@@ -86,6 +98,10 @@ queries:
   - "429 held_call.too_fast"
   - "429 agent.too_fast"
   - "409 agent.trail_full"
+  - "409 agent.exists"
+  - "409 agent.too_many"
+  - "409 token.too_many for an agent's keys"
+  - "an administrator's agent gets 403 permission.denied"
   - "Put back what my agent changed"
 ---
 
@@ -156,9 +172,13 @@ it pass unchanged. This is said here so that the first part of the build carries
 
 ## The rules
 
-Decided for the new Atom (kind new). Designed; none is built yet. Store changes take the next
-format of the store and the next seed revision when the first part is built (ST4, SU5); this
-design fixes no number.
+Decided for the new Atom (kind new). **Built in Part 1a:** AG1 to AG5, AG11 and AG12, with
+AG17's limits of agents and keys and its failure names `agent.exists`, `agent.too_many` and
+`token.too_many` (store format 10, ST4; seed revision 14, SU5). AG6 holds as a statement; its
+words (the approval page of OW13, AG16's commands) come with Part 1b. **Not built yet:** AG7 to
+AG10 and AG14 (hold rules are kept with each agent from the start, and nothing asks them yet: in
+Part 1a no call of an agent waits), AG13, AG15, AG16, and AG17's rates and MCP caps. How each
+built rule is answered is in "As built (Part 1a)" below.
 
 ### The agent
 
@@ -191,6 +211,21 @@ design fixes no number.
 | AG15 | **On a Mac, avioos says that something waits.** When an ask or a held call starts to wait for the person who made this avioos theirs (`the-owner.md`), and this Atom runs on that Mac as `avioos.app` (DI15), a notification of macOS says so, attributed to avioos, even with no shell open, and choosing it opens `/waiting/<id>`. It is shown by a small helper inside `avioos.app`, signed and notarized with it, started to show one and gone after (DI14), which takes only an id of a set form over a channel only Atom holds, and builds the address from the profile's own origin; it takes no text and no address from anyone. It says, in fixed words, who waits and how many ("Code Agent is waiting for you", "2 requests"); never an atom's name, a reason, or an ask's question. One notification per agent or flow at a time, brought up to date; taken away when what waited ends. It has no buttons: answering needs a session (AG10). macOS asks the person's permission once, when the shell says why. Waiting for another person, or an Atom on another machine (DI4), is not notified on this Mac. |
 | AG16 | **An MCP host connects as an agent, and is told where Atom's hold ends.** `avioos mcp --agent <name>` bridges standard input and output to `/mcp` (MC3) with that agent's key, kept in the profile's folder (0600) in a file named by the agent's id: `avioos agent create` waits for the browser's approval as OW13's command does, and the key reaches it the same way, over the profile's socket only. Off the socket, OW14's caps hold for an agent's key as for any key a command asks for (no `system.*`). `avioos agent connect <name> --host <host>` prints the settings a host needs (the command and its arguments, never the key) for the person to paste; Atom never writes another program's settings. When the host runs as the profile's account, both commands say that it can do what that account can (AG6), and how to run it sandboxed or as another account. |
 | AG17 | **Limits and failures.** At most 32 agents per owner, 8 keys per agent, 32 hold rules per agent, 32 held calls waiting per agent and 100 per owner, 10 new held calls a minute per agent, 200 ended ones kept per agent, a call of at most 512 KiB, `until` of at most 365 days for an agent and from 5 minutes to 7 days for a held call. An agent's calls are counted on every door together (the API, `/mcp`, the gateway) and across every Atom of one store: 120 a minute for each agent and 240 for an owner's agents together, beside the owner's own (`429 agent.too_fast`, with `Retry-After` and `{ error, wait }`); MC10's per-user rate is counted for the agent within that, and where both are passed, `agent.too_fast` answers. MCP's sessions and streams (MC10) are at most 4 each for an agent and 16 each for an owner's agents together. New failure names, in `failures.md` and the `Model`'s `ErrorCode` when built: `agent.exists` and `agent.too_many` (409), `held_call.full` (409), `held_call.too_fast` (429, with `Retry-After` and `{ error, wait }`), `held_call.stale` (409), `held_call.ended` (410), `agent.too_fast` (429, with `Retry-After` and `{ error, wait }`), `agent.trail_full` (409); and `token.too_many` (409) for an agent's keys. A call refused because the owner may not reach an atom is answered as the owner would be (W3: `404 atom.not_found`). |
+
+## As built (Part 1a)
+
+| | |
+| --- | --- |
+| The interface | `contract/model.ts`: `Asked` (a user's id, or `{ agent, for, allowed_by? }`) is what `create`, `update`, `move` and `remove` take; an `Atom` has `created_via` and `updated_via` only where an agent wrote it; a `Change` has `for` and `allowed_by` only where an agent made it. Where an operation says nobody, the atom keeps who wrote it last with a name, the agent with them (R10). The oracle maps `Asked` to its `for` (`oracle/model.ts`). |
+| The store | Format 10 (`src/kernel/store.ts`): `atom.created_via`, `atom.updated_via`, `change.for_user`, `change.allowed_by`, and the index `change_ix_by` on `change (by, number desc)` for AG13. What was there before is by no agent. |
+| The seed | Revision 14: `system/agents` (type `agents`) and `system/held` (type `held`), the per-owner folder types `agent.owner` and `held.owner`, and `atom.agent` and `atom.held_call`, whose `parents` (T6) let them lie only at `agents/<owner>/<agent>` and `held/<owner>/<id>`. Both folders are W14 secret folders (`SECRET_FOLDERS`, `KEPT`), kept out of the index of names and of the ST8 export (CL6). |
+| An agent's atom | Its name is its own id (it is made under a name of its own and named by its id in the same transaction). Its doc keeps `label` (what the API calls `name`, AS1's plain text, 1 to 64 code points), `description`, `permissions`, `atoms`, `holds` (the five of AG7, kept for Part 2), `until`, `made`, `widened` and, once stopped, `stopped: { at, by, why }`. |
+| An agent's keys | Tokens of its owner (`tokens/<owner>/…`, A31: a digest as the urn) whose doc says `agent`. They are counted apart from the owner's hundred (A54) and from an app's (SH10), left out of `GET /api/v1/me/tokens`, and ended with everything else of the owner by `DELETE /api/v1/me/tokens` and by switching the owner off. A key's `ends` is no later than its agent's `until`. |
+| Who asks | `Asker.agent` (`{ id, owner }`): `user` is the owner (the kernel asks the owner's grants at every call) and `scope` is the key's and the agent's together, made anew at every request (`src/server/agents/scope.ts`), also for each request of an MCP session. `isAdministrator` and `isActiveAdministrator` take the asker and refuse an agent; `memberOfAdministrators` is for a user found as such (a writer). |
+| Requests, all in a session | `GET`/`POST /api/v1/me/agents` (make: fresh proof); `GET`/`PATCH`/`DELETE /api/v1/me/agents/:id` (widen with fresh proof, narrow and remove without); `POST /api/v1/me/agents/:id/stop`, `POST /api/v1/me/agents/stop` (no proof); `POST /api/v1/me/agents/:id/start` (fresh proof; `until` where its time ended); `GET`/`POST /api/v1/me/agents/:id/keys` (make: fresh proof, shown once) and `DELETE …/keys/:key`; for an administrator, `GET /api/v1/agents` and `POST /api/v1/agents/:id/stop`. Another's agent is `404 atom.not_found`; a non-administrator asking for every agent is `403 permission.denied` (`system.get`, `system.edit` to stop). A key of a stopped agent is not made (`400 input.invalid`). |
+| AG3 on every door | `src/server/mcp/bans.ts` holds MC8's checks, with `agents`, `held`, `atom.agent` and `atom.held_call` added; `/mcp` asks them of everyone, the API's atom writes of an agent (`src/server/changes.ts`), and every write of the registry refuses an agent (`registry/asked.ts`: G15 among them). What else MC8 refuses is refused to an agent by the permissions it cannot name, by A34 (session-only requests), or by the check for an administrator. |
+| AG11 | Stopping writes `stopped` and ends every key of the agent (`src/server/agents/stop.ts`); `tokenStandsById` asks the agent too, so open streams close by their one-second check. The owner switched off stops their agents (`endAllOf`); removed, their `agents/<owner>` and `held/<owner>` go (`forgetUser`). An agent whose `until` passed is written stopped, by nobody, when one of its keys is next used. |
+| AG12 | The API answers `created_via` and `updated_via` as the agent's id to the user named beside it and to the administrators, as `true` to anyone else (`src/server/agents/seen.ts`). `authorOf` gives no author where the last writer was an agent, at F1/F4 (`gateway/flow.ts`), SH6 (`apps/marks.ts`), GW9 (`gateway/files.ts`), TR16 (`triggers/follow.ts`), RN10 (`runs/asks.ts`, `runs/open.ts`) and the vault's bindings. TR22's changes carry `agent: true` (`told` in `triggers/follow.ts`). |
 
 ## What people see
 
@@ -255,6 +290,11 @@ words stay a person's (UX1 to UX22):
 
 1. **The agent and its keys:** AG1 to AG6, AG11, AG12, AG16, AG17, and The interface. The
    `agents` and `held` folders, `by`/`for`/`allowed_by`, the next store format and seed revision.
+   Built in two halves: **1a** (built): The interface, format 10 and revision 14, AG1 to AG5,
+   AG11, AG12, AG3's bans on the API and `/mcp`, and AG17's limits of agents and keys. **1b**
+   (next): AG16 (`avioos agent create|connect`, `avioos mcp --agent`), AG6's words on the
+   approval page, and AG17's rates (120 a minute per agent, 240 for an owner's agents, on every
+   door and every Atom of a store) and MCP's sessions and streams per agent (4) and per owner (16).
 2. **Hold rules and held calls:** AG7 to AG10, AG14, on every door.
 3. **The shell's You › Agents and Activity › Agents:** AG13 (with putting back) and "What people see". The design
    director reads it.
@@ -267,10 +307,13 @@ interface change), platform (where the bundle or a workflow changes), knowledge,
 in the transaction that keeps a held call, and moving a held call to allowing is that one
 transaction, so one Atom alone does it.
 
-## Where it will be tested
+## Where it is tested
 
-Planned: `src/server/agents.test.ts` (AG1 to AG6, AG11, AG12, AG17, including a test that fails
-where an administrator's check reads the asker's user), `src/server/approvals.test.ts` (AG6's approval page), `src/server/held-calls.test.ts` (AG7 to
+Built (Part 1a): `src/server/agents.test.ts` (AG1 to AG5, AG11, AG12, AG17's limits, MC4 and
+MC8 for an agent's key, and a test that fails where an administrator's check reads the asker's
+user); C2 and C3 with agents in `contract/rules/changes.ts`; format 10 in
+`src/kernel/store.test.ts` (ST7, from the store of format 9); revision 14 in
+`src/server/seed-upgrades.test.ts`. Planned: `src/server/approvals.test.ts` (AG6's approval page), `src/server/held-calls.test.ts` (AG7 to
 AG10, on the API, `/mcp`, the gateway and messages to runs), `src/server/shell-agents.test.ts`
 (AG13, AG14), `src/cli/agent.test.ts` (AG4, AG16), and `src/cli/bundle.test.ts` for the helper
 in `avioos.app` (AG15).

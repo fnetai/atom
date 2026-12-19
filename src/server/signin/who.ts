@@ -9,7 +9,9 @@ import { guardOf } from "../secrets";
 import { addressOf, answer, type Handler, isSocketRequest } from "../serve";
 import { isLoopback } from "../settings";
 import { endSession, sessionOf, used } from "../store/sessions";
-import { endToken, tokenOf } from "../store/tokens";
+import { tokenOf } from "../store/tokens";
+import { agentScope } from "../agents/scope";
+import { endFound } from "../agents/stop";
 import { administrators, nobodyCanSignIn } from "../store/users";
 import { appTokenStands, forget } from "../apps/tokens";
 import { hasPendingRecoveries } from "../yours/recoveries";
@@ -56,8 +58,7 @@ async function bearer(gate: Gate, text: string, quiet = false): Promise<Asker> {
   const found = await kernel.reading(tx => tokenOf(tx, text));
   if (found.state === "unknown") throw new AtomError("token.unknown");
   if (found.state === "ended") {
-    const off = found.token;
-    if (off !== undefined) await kernel.transaction(tx => endToken(tx, off, "switched off"));
+    await endFound(kernel, found);
     throw new AtomError("token.ended");
   }
   // SH10, SH16: an app's token stands while its session is on and its app is an app.
@@ -68,6 +69,12 @@ async function bearer(gate: Gate, text: string, quiet = false): Promise<Asker> {
     throw new AtomError("token.ended");
   }
   if (!quiet) await kernel.transaction(tx => used(tx, found.token));
+  // AG2, AG5: an agent's key is asked as the agent: of the key, the agent and its owner together.
+  const agent = found.agent;
+  if (agent !== undefined) {
+    const scope = await kernel.reading(tx => agentScope(tx, found.token, agent));
+    return { user: found.user.id, how: "token", scope, agent: { id: agent.id, owner: found.user.id } };
+  }
   const { permissions, atoms } = found.token.doc;
   return {
     user: found.user.id,
@@ -121,7 +128,7 @@ export async function me(gate: Gate, asker: Asker, local = false, kernel: Kernel
   }
   if (asker.how !== "session") return answer(base);
   const session = await kernel.byUrn(`session/${asker.session}`);
-  const pendingRecoveries = asker.session !== undefined && (await hasPendingRecoveries(kernel, asker.user, asker.session));
+  const pendingRecoveries = asker.session !== undefined && (await hasPendingRecoveries(kernel, asker, asker.session));
   return answer({
     ...base,
     directory: (await directoryOf(kernel, asker.user))?.id ?? null,

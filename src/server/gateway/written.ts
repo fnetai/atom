@@ -37,7 +37,7 @@ export async function addressAsLeft(kernel: KernelReader, asker: Asker, gateway:
   if ("wrong" in serves) throw new AddressRefusal(serves.wrong);
   if (serves.kind === "redirect") return;
   if (serves.kind === "flow") {
-    const administrator = asker.how !== "guest" && (await isAdministrator(kernel, asker.user)) && (asker.scope === undefined || asker.scope.permissions.includes(RUN));
+    const administrator = asker.how !== "guest" && (await isAdministrator(kernel, asker)) && (asker.scope === undefined || asker.scope.permissions.includes(RUN));
     if (!administrator) throw new AtomError("permission.denied", RUN);
   }
   // What is not there is asked as much as what is: two names looked up and one permission asked,

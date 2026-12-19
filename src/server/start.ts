@@ -16,6 +16,7 @@ import { signInRoutes } from "./signin/routes";
 import { setupCodeFor } from "./signin/setup";
 import { askerOf, askerOnHost } from "./signin/who";
 import { yourRoutes } from "./yours/routes";
+import { agentRoutes } from "./agents/routes";
 import type { Archives } from "./registry/asked";
 import { openFiles } from "./registry/files/folder";
 import { tidy } from "./registry/files/waiting";
@@ -296,6 +297,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       changeRoutes(kernel, asking, gateway, (req, asker) => guarded(gate, req, asker)),
       signInRoutes(gate, asking),
       yourRoutes(gate),
+      agentRoutes(gate),
       registryRoutes(kernel, asking, archives, (req, asker) => guarded(gate, req, asker)),
       gatewayRoutes(kernel, asking, unpacked, flows, gateway.names),
       // TR10: the longest a firing may take on any Atom of the store: unpacking and loading its file, and the longest run the settings let (F6, F10, F14).

@@ -450,7 +450,7 @@ export function openWatch(options: WatchOptions): WatchHub {
         await kernel.reading(async tx => {
           live = await stillLive(tx, conn);
           if (!live) return;
-          allowed = fromStore || (fromPool && (await isActiveAdministrator(tx, conn.user)));
+          allowed = fromStore || (fromPool && (await isActiveAdministrator(tx, conn)));
         });
       } catch (error) {
         handleStoreError(error);
@@ -1126,6 +1126,7 @@ export function openWatch(options: WatchOptions): WatchHub {
 
     const data: ConnData = {
       user: asker.user,
+      ...(asker.agent === undefined ? {} : { agent: asker.agent }),
       how: asker.how,
       sessionDigest: asker.session,
       syntheticSession,

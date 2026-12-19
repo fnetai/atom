@@ -4,7 +4,7 @@
 
 import { AtomError, type Atom, type JsonObject } from "../../../contract/model";
 import type { KernelReader, KernelWriter } from "../../kernel/kernel";
-import type { Asker } from "../asker";
+import { askedBy, type Asker } from "../asker";
 import { ATOM_BODY_LIMIT, bodyOf, changing, mayDo, need } from "../changes";
 import { answer, type Handler, type Params } from "../serve";
 import { typesOnPublish } from "../types/check";
@@ -93,8 +93,8 @@ async function published(kernel: KernelWriter, archives: Archives, asker: Asker,
   if (at.entry !== null && (await heldBy(kernel, at.entry.id)).versions.length >= VERSIONS_AT_MOST) throw new AtomError("atom.too_many");
 
   const scope = at.scope ?? (await newScope(kernel, asker, place.registry, said.scope));
-  const entry = at.entry ?? (await kernel.create({ parent_id: scope.id, doc: { name: said.name, type: kind } }, asker.user));
-  const made = await kernel.create({ parent_id: entry.id, doc }, asker.user);
+  const entry = at.entry ?? (await kernel.create({ parent_id: scope.id, doc: { name: said.name, type: kind } }, askedBy(asker)));
+  const made = await kernel.create({ parent_id: entry.id, doc }, askedBy(asker));
   // G21: the version names its archives from now on.
   for (const held of Object.values(files)) await hold(kernel, held.digest);
   return answer(await shownWhole(kernel, asker, scope, entry, made), 201);

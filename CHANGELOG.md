@@ -7,6 +7,7 @@ At each beta, the lines under `## Unreleased` move under `## <beta>`; at each st
 
 - avioos can now run on PostgreSQL 16+ across multiple replicas with coordinated startup upgrades (`AVIOOS_UPGRADE_COPY`), shared sign-in/approval/MCP sessions, cluster-wide Activity process visibility, `/health/live` and `/health/ready` probes, and SQLite-to-PostgreSQL store migration via `avioos export` and `avioos import`.
 - `avioos export` and `avioos import` move an avioos store out as a verified snapshot and back into an empty store, keeping atom IDs and leaving secrets, sessions, and recovery records out (`--archives` moves published version archives alongside it).
+- An AI agent can be someone of its own in avioos, under you: you make it, say what it may do and where, give it its own keys, and stop one agent or all of them at once (over the API for now). An agent never does more than you may, is never an administrator, and what it changes is recorded as your agent's, not as you.
 
 ## 0.1.0-beta.5
 
