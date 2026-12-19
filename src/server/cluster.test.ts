@@ -651,21 +651,23 @@ console.log(JSON.stringify({ replica: process.env.TEST_REPLICA_ID, code, seedRev
         sseAbort.abort();
 
         // 8b. AG2 / AG11 / CL9: Cross-replica agent MCP session handoff & agentRevision staleness refusal!
+        const agentProof = await newProof(repA.gate, adminId, sessionDigest);
         const createdAgent = await reqJson(repA, "POST", "/api/v1/me/agents", {
           headers: sessionHeadersA,
           body: {
             name: "cluster-agent",
             permissions: ["atom.get", "atom.list"],
             atoms: [userDir.id],
-            current: "correct-horse-battery-staple",
+            proof: agentProof.proof,
           },
         });
         expect(createdAgent.status).toBe(201);
         const agentId = String(createdAgent.body.id);
 
+        const keyProof = await newProof(repA.gate, adminId, sessionDigest);
         const createdAgentKey = await reqJson(repA, "POST", `/api/v1/me/agents/${agentId}/keys`, {
           headers: sessionHeadersA,
-          body: { name: "cluster-key", current: "correct-horse-battery-staple" },
+          body: { name: "cluster-key", proof: keyProof.proof },
         });
         expect(createdAgentKey.status).toBe(201);
         const agentToken = String(createdAgentKey.body.token);
