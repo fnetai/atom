@@ -11,7 +11,7 @@ import type { Gate } from "../signin/gate";
 import { DAY, iso } from "../store/folders";
 import { proven } from "../yours/proof";
 import { withSession } from "../yours/shared";
-import { lastUsed, ownAgent } from "./agents";
+import { lastUsed, ownAgent, stoppedIfLapsed } from "./agents";
 import { agentOf, agentsOf, shownAgent, stoppedAt, UNTIL_DAYS_AT_MOST } from "./kept";
 import { untilOf } from "./spec";
 import { stopAgent, stopAllOf } from "./stop";
@@ -56,9 +56,11 @@ export const startOwnAgent = (gate: Gate): Handler => async (req, { id }) => {
   });
   await proven(gate, req, asker.user, body);
   const agent = await writingAs(kernel, asker, async tx => {
-    const agent = await ownAgent(tx, asker, id!);
+    // AG11: its keys end for good first, whether it was stopped or its time ended: starting again gives it none.
+    const agent = await stoppedIfLapsed(tx, await ownAgent(tx, asker, id!), asker.user);
     const now = Date.now();
     if (stoppedAt(agent, now) === null) return agent;
+    await stopAgent(tx, agent, asker.user, asker.user, "stopped by its owner");
     const until = asked(now, Date.parse(String(agent.doc.until)));
     const { stopped: _, ...doc } = agent.doc;
     return tx.update(agent.id, { doc: { ...doc, stopped: null, until: iso(until), widened: iso(now) }, expecting: agent.revision });

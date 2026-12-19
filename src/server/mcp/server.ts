@@ -2,6 +2,7 @@
 // Atom's zero-dependency MCP 2025-11-25 Streamable HTTP server endpoint (`/mcp`) and
 // sibling LV change-record follower for `atom://<id>` resource subscriptions.
 
+import { seenBy } from "../agents/seen";
 import type { Server } from "bun";
 import { randomBytes } from "node:crypto";
 import { AtomError, PAGE, type Change, type ErrorCode, type Id } from "../../../contract/model";
@@ -152,6 +153,8 @@ interface StoredMcpSession {
 interface McpSession {
   readonly id: string;
   readonly user: Id;
+  /** MC10, AG17: whose sessions it is counted and evicted among: its agent's, where an agent's key began it, else its user's. */
+  readonly principal: Id;
   readonly tokenId: Id;
   readonly tokenDigest: string;
   /** AG2, AG5: asked anew with every request, so that an agent narrowed since is asked as it is now. */
@@ -482,7 +485,7 @@ export function openMcp(options: McpOptions): McpHub {
       // MC4: re-verify token liveness read-only before every emitted notification.
       let live = false;
       try {
-        live = await kernel.reading(tx => tokenStandsById(tx, session.tokenId, now()));
+        live = await kernel.reading(tx => tokenStandsById(tx, session.tokenId, now(), session.watcher.agent?.revision));
       } catch (error) {
         handleStoreError(error);
         if (!stopped && !session.closed && session.sse !== null && error instanceof AtomError && error.code === "store.busy" && session.flushTimer === null) {
@@ -569,7 +572,7 @@ export function openMcp(options: McpOptions): McpHub {
     try {
       await kernel.reading(async tx => {
         for (const s of sessions.values()) {
-          if (!(await tokenStandsById(tx, s.tokenId, t))) dead.push(s);
+          if (!(await tokenStandsById(tx, s.tokenId, t, s.watcher.agent?.revision))) dead.push(s);
         }
       });
     } catch (error) {
@@ -695,7 +698,7 @@ export function openMcp(options: McpOptions): McpHub {
         if (authFolderIds === null) await refreshAuthFolderIds(tx);
         // MC4: re-verify token liveness read-only for every open SSE stream (even on a quiet store).
         for (const s of sseSessions) {
-          if (!(await tokenStandsById(tx, s.tokenId, t))) dead.push(s);
+          if (!(await tokenStandsById(tx, s.tokenId, t, s.watcher.agent?.revision))) dead.push(s);
         }
         const liveSubscribed = [...sseSessions].filter(s => !dead.includes(s) && s.watcher.atoms.size > 0);
         // DI14: zero `kernel.changes` reads when no open SSE stream holds any subscription.
@@ -857,6 +860,7 @@ export function openMcp(options: McpOptions): McpHub {
     const session: McpSession = {
       id,
       user: auth.asker.user,
+      principal: principalOf(auth.asker),
       tokenId: auth.tokenId,
       tokenDigest: auth.tokenDigest,
       asker: auth.asker,
@@ -931,7 +935,9 @@ export function openMcp(options: McpOptions): McpHub {
     await reap(true);
     const t = now();
 
-    const userSessions = () => [...sessions.values()].filter(s => s.user === auth.asker.user);
+    // MC10, AG17: counted and evicted by principal, so that an agent never pushes its owner's sessions out, nor the owner its agent's.
+    const principal = principalOf(auth.asker);
+    const userSessions = () => [...sessions.values()].filter(s => s.principal === principal);
     let mine = userSessions();
 
     let clusterTotal = ephemeral !== null ? await ephemeral.countActive("mcp_session", t) : sessions.size;
@@ -1043,7 +1049,11 @@ export function openMcp(options: McpOptions): McpHub {
     }
     const id = parseResourceUri(params.uri);
     const uri = `atom://${id}`;
-    const atom = await kernel.reading(tx => readableForMcp(tx, session.asker, id));
+    // AG12: the agent in `*_via`, as the one who asks may know it.
+    const atom = await kernel.reading(async tx => {
+      const found = await readableForMcp(tx, session.asker, id);
+      return found === null ? null : await seenBy(tx, session.asker, found);
+    });
     if (atom === null) {
       // MC6, W3: JSON-RPC -32002 alike for missing, secret, hidden, or unreadable atoms.
       throw new JsonRpcError(-32002, "Resource not found", { uri });
@@ -1169,7 +1179,7 @@ export function openMcp(options: McpOptions): McpHub {
 
     let userSseCount = 0;
     for (const s of sseSessions) {
-      if (s.user === auth.asker.user) userSseCount++;
+      if (s.principal === principalOf(auth.asker)) userSseCount++;
     }
     if (userSseCount >= maxSsePerUser || sseSessions.size >= maxSseTotal) {
       return httpErrorResponse("mcp.too_many", 429, { "Retry-After": String(RETRY_AFTER_SECONDS) }, { wait: RETRY_AFTER_SECONDS });
@@ -1278,6 +1288,11 @@ export function openMcp(options: McpOptions): McpHub {
       }
       session = await lookupSession(sessionHeader, auth);
       if (session === null) {
+        return httpErrorResponse("mcp.session_unknown", 404);
+      }
+      // AG2, AG11: a session of an agent is of the agent as it was when it began: one changed since ends it, as a stop does.
+      if (session.watcher.agent !== undefined && session.watcher.agent.revision !== auth.asker.agent?.revision) {
+        destroySession(session);
         return httpErrorResponse("mcp.session_unknown", 404);
       }
       session.lastSeen = now();
@@ -1506,4 +1521,9 @@ export function openMcp(options: McpOptions): McpHub {
     tickNow: tick,
     reap: () => reap(true),
   };
+}
+
+/** MC10, AG17: the principal of a session: the agent that asks, else the user. */
+function principalOf(asker: Asker): Id {
+  return asker.agent?.id ?? asker.user;
 }

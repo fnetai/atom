@@ -7,7 +7,7 @@
 import { AtomError, type Atom, type AtomChange, type Id, type JsonObject, type NewAtom } from "../../contract/model";
 import { LOOK_AT_MOST, type KernelReader, type KernelWriter, type WriteTx } from "../kernel/kernel";
 import { askedBy, may, type Asker } from "./asker";
-import { endAllOf, forgetUser, memberOfAdministrators } from "./store/users";
+import { endAllOf, forgetUser, isAdministrator } from "./store/users";
 import { out, readable, shownTo, type AskerOf } from "./atoms";
 import { answer, failure, STATUS, type Params, type Routes } from "./serve";
 import { typesOnCreate, typesOnMove, typesOnRemove, typesOnUpdate } from "./types/check";
@@ -469,7 +469,7 @@ async function kept(kernel: KernelReader, asker: Asker, atom: Atom): Promise<voi
   const lists = await kernel.byUrn("rbac");
   const isDirectory = atom.type === DIRECTORY && atom.parent_id === (await kernel.byUrn("userdirs"))?.id;
   const listOfDirectory = lists !== null && atom.type === GRANT_LIST && atom.parent_id === lists.id && (await kernel.get(atom.name))?.type === DIRECTORY;
-  if ((isDirectory || listOfDirectory) && !(await administrator(kernel, asker.user))) throw new AtomError("atom.kept", "a user's directory");
+  if ((isDirectory || listOfDirectory) && !(await isAdministrator(kernel, asker))) throw new AtomError("atom.kept", "a user's directory");
 }
 
 /**
@@ -478,7 +478,7 @@ async function kept(kernel: KernelReader, asker: Asker, atom: Atom): Promise<voi
  * them out of it.
  */
 async function keptOwnGrant(kernel: KernelReader, asker: Asker, atom: Atom): Promise<void> {
-  if (await administrator(kernel, asker.user)) return;
+  if (await isAdministrator(kernel, asker)) return;
   const list = await listOf(kernel, atom);
   if (list === null || list === atom) return;
   const directory = await kernel.get(list.name);
@@ -490,7 +490,7 @@ async function keptOwnGrant(kernel: KernelReader, asker: Asker, atom: Atom): Pro
 
 /** A49: no grant is made in the list of a user's directory put away, but by the administrators. */
 async function keptPutAwayList(kernel: KernelReader, asker: Asker, into: Atom): Promise<void> {
-  if (await administrator(kernel, asker.user)) return;
+  if (await isAdministrator(kernel, asker)) return;
   const directory = await kernel.get(into.name);
   if (directory !== null && directory.type === DIRECTORY && !(await inPlace(kernel, directory))) throw new AtomError("atom.kept", "the grant list of a user's directory put away");
 }
@@ -569,10 +569,6 @@ async function rolesOf(kernel: KernelReader, role_id: unknown): Promise<string[]
   return names;
 }
 
-/** Whether a user is one of the administrators. */
-function administrator(kernel: KernelReader, user: Id): Promise<boolean> {
-  return memberOfAdministrators(kernel, user);
-}
 
 /** W21: a grant list that a request makes holds a grant to the administrators, as owners, from the start. */
 export async function administratorsIn(kernel: KernelWriter, list: Atom, asker: Asker): Promise<void> {

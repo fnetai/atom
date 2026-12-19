@@ -61,6 +61,11 @@ export async function readable(kernel: KernelReader, asker: Asker, atom: Atom | 
   const asked = atom ?? (await kernel.byUrn("system"));
   const allowed = asked !== null && (await may(kernel, asker, "atom.get", asked.id));
   if (atom === null || (await hidden.ofReach(atom))) return null;
+  // AG3, MC8: `settings/sign-in` is not there to an agent, on any door.
+  if (asker.agent !== undefined) {
+    const signIn = await kernel.placeByUrn("settings/sign-in");
+    if (signIn !== null && atom.path.includes(signIn.id)) return null;
+  }
   return allowed ? atom : null;
 }
 
@@ -91,9 +96,12 @@ async function listed(page: PageAs, kernel: KernelReader, asker: Asker, top: Id 
   };
   const atoms: unknown[] = [];
   const admin: { known?: boolean } = {};
+  // AG3, MC8: `settings/sign-in` is in no list of an agent's.
+  const signIn = asker.agent === undefined ? null : await kernel.placeByUrn("settings/sign-in");
   for (let i = 0; i < page.atoms.length; i++) {
     const atom = page.atoms[i]!;
     if ((await hidden.ofLists(atom)) || !(await listable(atom))) continue;
+    if (signIn !== null && atom.path.includes(signIn.id)) continue;
     const whole = page.held![i] && (scope === undefined || (await within(kernel, scope, "atom.get", atom, bound)));
     atoms.push(whole ? await seenBy(kernel, asker, atom, admin) : { id: atom.id, name: atom.name, type: atom.type });
   }

@@ -873,9 +873,8 @@ describe("kernel: store", () => {
     expect(columns("change").slice(-2)).toEqual(["for_user", "allowed_by"]);
     const counted = db.query("select count(*) as atoms, (select count(*) from change) as changes from atom").get() as { atoms: number; changes: number };
     expect(counted).toEqual({ atoms: before.atoms + 1, changes: before.changes + 1 });
-    // AG13: what one asker changed, newest first, is read by an index and not by the whole record
-    const plan = (db.query("explain query plan select number from change where by = ?1 order by number desc limit 10").all("an-agent") as { detail: string }[]).map(row => row.detail);
-    expect(plan.join(" ")).toContain("change_ix_by");
+    // format 10 adds columns and no index: AG13 makes a derived one when it reads by `by`
+    expect((db.query("select name from sqlite_master where type = 'index' and tbl_name = 'change'").all() as { name: string }[]).map(row => row.name)).toEqual([]);
     db.close(true);
     expect(astray(file)).toBe(0);
   });
@@ -894,7 +893,7 @@ describe("kernel: store", () => {
       7: "d5a887fe5bf332cb3e54ae1a5ead6c9f5a430dda7e158413949552ac387ca94b",
       8: "f5888c3269123236fbbdc1967ecde1d61c05774132c207abe219daee4934de64",
       9: "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-      10: "f6425e2b847dd606f8cb1e07dd787495b9c2e45b36929f8dc3fa1d4c68e13db7",
+      10: "6d61af5805ce75f1dcc1683540bb10f52aa65747eb17cb123d9846dde453c07a",
     };
     const now = Object.fromEntries(Object.entries(STEPS).map(([format, steps]) => [format, createHash("sha256").update(JSON.stringify(steps)).digest("hex")]));
     expect(now).toEqual(onMain);

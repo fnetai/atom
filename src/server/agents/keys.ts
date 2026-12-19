@@ -27,7 +27,7 @@ async function keySpec(kernel: KernelReader, asker: Asker, agent: Atom, body: Js
   const { name, days } = body;
   if (typeof name !== "string" || name.trim() === "" || [...name].length > 100) throw new AtomError("input.invalid", "name: 1 to 100 characters");
   // AG11: a stopped agent has no key; starting it again comes first.
-  if (stoppedAt(agent) !== null) throw new AtomError("input.invalid", "the agent is stopped: it is started again first");
+  if (stoppedAt(agent) !== null) throw new AtomError("agent.stopped");
   const named = namedBy(agent);
   const permissions = body.permissions === undefined ? named.permissions : await permissionsOf(kernel, body.permissions);
   for (const permission of permissions) if (!named.permissions.includes(permission)) throw new AtomError("permission.denied", permission);

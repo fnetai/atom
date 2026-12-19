@@ -21,8 +21,8 @@ summary: |
   `atom_text_row`), and per-type search-path fingerprints (`type_search`) (`the-search.md`, SR10),
   and format 9 the kept seed folder `system/recoveries` and `atom.recovery` (`the-owner.md`, OW9, W17, SU8),
   and format 10 who an agent wrote for: `created_via` and `updated_via` beside an atom's
-  `created_by` and `updated_by`, `for_user` and `allowed_by` in a change, and the index
-  `change_ix_by` (`the-agents.md`, AG12, C2, C3).
+  `created_by` and `updated_by`, and `for_user` and `allowed_by` in a change (`the-agents.md`,
+  AG12, C2, C3).
 
 queries:
   # Questions

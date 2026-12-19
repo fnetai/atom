@@ -1,6 +1,7 @@
 // MC1, MC2, MC4, MC5 (Part 1 read tools), MC6 to MC12: MCP Streamable HTTP server tests.
 // Uses 127.0.0.1:${port} with Host: localhost:${port} (Linux CI safe) and always cancels SSE streams in finally.
 
+import { NEW_HOLDS, ownerFolderOf } from "./agents/kept";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,7 +13,7 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { makeToken, endToken } from "./store/tokens";
+import { endToken, makeAgentKey, makeToken } from "./store/tokens";
 import { makeSession } from "./store/sessions";
 import { openFor } from "./apps/tokens";
 import { digestOf } from "./secrets";
@@ -1988,6 +1989,19 @@ export default class Engine {
     expect(echoRes.body.result.structuredContent.untrusted_data.poison).not.toContain("\u202E");
     expect(echoRes.body.result.structuredContent.untrusted_data.poison).not.toContain("\u{E0041}");
     expect(echoRes.body.result.structuredContent.trust_boundary).toContain("Untrusted");
+
+    // AG7, AG8 Part 1a: an agent's flow_run that a new agent's { run } holds is refused, naming address.open.
+    const agentKey = await atom.kernel.transaction(async tx => {
+      const folder = await ownerFolderOf(tx, aliceId, true);
+      const now = new Date().toISOString();
+      const doc = { type: "atom.agent", label: "flow agent", permissions: ["address.open"], atoms: null, holds: NEW_HOLDS, until: new Date(Date.now() + 86_400_000).toISOString(), made: now, widened: now };
+      const made = await tx.create({ parent_id: folder.id, doc: { name: "a new agent", ...doc } });
+      const agent = await tx.update(made.id, { doc: { name: made.id, ...doc } });
+      return (await makeAgentKey(tx, aliceId, agent, { label: "flow key", permissions: ["address.open"], atoms: null, days: 1 })).token;
+    });
+    const sAgent = await initSession(atom, agentKey);
+    const heldRun = await callToolRpc(agentKey, sAgent.sessionId, "flow_run", { host: ALLOWED_FLOW_HOST, path: "/echo/sub", method: "POST", params: { hello: "agent" } }, 21, { origin: ALLOWED_ORIGIN });
+    expect(heldRun.body.result.structuredContent).toEqual({ error: "permission.denied", permission: "address.open" });
 
     // 4. flow_run: 204 empty -> status: "empty", untrusted_data: null
     const emptyRes = await callToolRpc(aliceFlowOnlyToken, sAliceRun.sessionId, "flow_run", {

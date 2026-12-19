@@ -127,7 +127,7 @@ export function changeRules(subject: Subject) {
       expect([a3!.kind, a3!.by, a3!.for, a3!.allowed_by]).toEqual(["removed", agent, owner, undefined]);
     });
 
-    c.rule("C3", "by is the user who asked: every operation takes it, remove too, and it is null where none is said", "new", async m => {
+    c.rule("C3", "by is who asked, a user or an agent acting for one: every operation takes it, remove too, and it is null where none is said", "new", async m => {
       const root = await c.root();
       const from = await last(m);
       const [ada, bo] = ["user-a", "user-b"];

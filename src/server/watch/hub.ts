@@ -14,6 +14,7 @@ import { guardOf, same } from "../secrets";
 import type { Log, WatchEndpoint } from "../serve";
 import { sessionStandsByDigest } from "../store/sessions";
 import { tokenStandsById } from "../store/tokens";
+import { keptAs } from "../asker";
 import { createActivityWatchTracker } from "./activity-watch";
 import { CATCHUP_MAX, sealCursor, unsealCursor } from "./cursor";
 import { createAskWatchTracker } from "./asks-watch";
@@ -261,7 +262,7 @@ export function openWatch(options: WatchOptions): WatchHub {
       if (conn.syntheticSession) return (await tx.place(conn.user)) !== null;
       return conn.sessionDigest !== undefined && (await sessionStandsByDigest(tx, conn.sessionDigest, t));
     }
-    return conn.tokenId !== undefined && (await tokenStandsById(tx, conn.tokenId, t));
+    return conn.tokenId !== undefined && (await tokenStandsById(tx, conn.tokenId, t, conn.agent?.revision));
   }
 
   function incUser(user: Id): void {
@@ -1162,6 +1163,8 @@ export function openWatch(options: WatchOptions): WatchHub {
       msgQueue: Promise.resolve(),
       ws: null,
     };
+    // AG3: the connection is asked as its asker was found.
+    keptAs(data, asker);
 
     // Reserve slot before upgrading so concurrent upgrades cannot race past caps.
     incUser(asker.user);

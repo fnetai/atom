@@ -46,7 +46,9 @@ const tested = (of: () => Id) => (req: Request): Asker => {
   const token = req.headers.get("x-test-token");
   if (token === null) return { user: as, how: "token" };
   const said = JSON.parse(token) as Partial<Scope>;
-  return { user: as, how: "token", scope: { token: "a-token", permissions: said.permissions ?? [], atoms: said.atoms ?? null } };
+  // AG5: with `x-test-agent`, asked as that agent of the user.
+  const agent = req.headers.get("x-test-agent");
+  return { user: as, how: "token", scope: { token: "a-token", permissions: said.permissions ?? [], atoms: said.atoms ?? null }, ...(agent === null ? {} : { agent: { id: agent, owner: as } }) };
 };
 
 /**
@@ -107,8 +109,9 @@ interface Server {
   runs: Id;
 }
 
-async function ask(on: Server, method: string, path: string, more: { name?: string; as?: Id; how?: "session"; token?: Partial<Scope>; body?: unknown } = {}): Promise<Answer> {
+async function ask(on: Server, method: string, path: string, more: { name?: string; as?: Id; how?: "session"; token?: Partial<Scope>; agent?: Id; body?: unknown } = {}): Promise<Answer> {
   const headers: Record<string, string> = { host: more.name === undefined ? `localhost:${on.atom.port}` : `${more.name}:${on.atom.port}` };
+  if (more.agent !== undefined) headers["x-test-agent"] = more.agent;
   if (more.as !== undefined) headers["x-test-as"] = more.as;
   if (more.how !== undefined) headers["x-test-how"] = more.how;
   if (more.token !== undefined) headers["x-test-token"] = JSON.stringify(more.token);
@@ -480,6 +483,17 @@ describe("runs: the run that is kept, and what is answered (RN3, RN4, RN5)", () 
 });
 
 describe("runs: what ends a wait (RN6, RN7, RN8)", () => {
+  test("AG7 AG8 RN6 Part 1a: an agent's message to a run is held by a new agent's { run }: refused, naming address.open, and the run still waits", async () => {
+    const on = await mainOf();
+    const made = await waiting(on);
+    // an agent of root that keeps no hold rules Atom can read holds as a new agent does
+    const refused = await ask(on, "POST", `${RUNS}/${made.id}/message`, { as: on.root, token: { permissions: ["address.open"] }, agent: "no-such-agent", body: { name: "paid", key: made.key } });
+    expect([refused.status, refused.body]).toEqual([403, { error: "permission.denied", permission: "address.open" }]);
+    expect((await state(on, made.id)).body).toMatchObject({ state: "waiting" });
+    // the same message by root's own key is taken
+    expect((await ask(on, "POST", `${RUNS}/${made.id}/message`, { as: on.root, token: { permissions: ["address.open"] }, body: { name: "paid", key: made.key } })).status).toBe(202);
+  });
+
   test("RN6 RN7 a message that the run waits for is taken once, with the key of the wait: the next leg is given it and what was kept, and what it returns is kept to be asked", async () => {
     const on = await mainOf();
     const to = notes();

@@ -279,35 +279,60 @@ describe("server: agents (AG1 to AG5, AG11, AG12, Part 1a)", () => {
     expect(await ask("POST", "/api/v1/atoms", { token, body: { parent_id: (await kernel.byUrn("users"))!.id, doc: { name: "made@atom.test", type: "atom.user" } } })).toMatchObject({ status: 403, body: { error: "permission.denied" } });
   });
 
-  test("AG3 the asker carries the agent: no server code asks for an administrator of the asker's user", () => {
-    // A check for an administrator is asked of the asker (`isAdministrator(kernel, asker)`), which
-    // refuses an agent. One that passed `asker.user`, `conn.user` or the like would let an
-    // administrator's agent through; `memberOfAdministrators` is for a user found as such (a writer).
+  test("AG3 the asker carries the agent: no server code asks for an administrator of anything but the asker Atom recorded", async () => {
+    // A check for an administrator is asked of the asker (`isAdministrator(kernel, asker)`), and of
+    // what Atom recorded when it found who asks (`recordAsker`), never of a user's id, of a copy, or of
+    // the members of the administrators read directly. `memberOfAdministrators` is for a user found
+    // as a writer, in the files that take authority from one (AG12).
     const root = join(import.meta.dir);
+    const WRITERS = ["apps/marks.ts", "gateway/flow.ts", "runs/asks.ts", "vault/bindings.ts", "store/users.ts"];
+    const MEMBERS = ["store/users.ts", "signin/setup.ts", "signin/welcome.ts"];
+    const RECORDERS = ["asker.ts", "signin/who.ts", "mcp/auth.ts", "start.ts", "watch/hub.ts"];
+    const leaks = (file: string, text: string): string[] => {
+      const found: string[] = [];
+      for (const match of text.matchAll(/\b(isAdministrator|isActiveAdministrator)\(\s*[^,()]+,\s*([^)]*)\)/g)) {
+        if (/\.(user|id|owner)\b|\buser\b|\{/.test(match[2]!)) found.push(`${file}: ${match[0]}`);
+      }
+      for (const match of text.matchAll(/\bmemberOfAdministrators\(\s*[^,()]+,\s*([^)]*)\)/g)) {
+        // its own definition, and `isAdministrator`'s ask of what was recorded
+        if (file === "store/users.ts" && (match[1] === "said.user" || match[0].includes(": KernelReader"))) continue;
+        if (!WRITERS.includes(file) || !/^(user|writer|marker)\.id$/.test(match[1]!.trim())) found.push(`${file}: ${match[0]}`);
+      }
+      if (!MEMBERS.includes(file)) {
+        for (const match of text.matchAll(/\badministrators\(|(by|placeBy)Urn\(\s*["'`]group\/administrators\/members|\bchild\(\s*members\b/g)) found.push(`${file}: ${match[0]}`);
+      }
+      for (const match of text.matchAll(/\b(recordAsker|keptAs)\(/g)) if (!RECORDERS.includes(file)) found.push(`${file}: ${match[0]}`);
+      for (const match of text.matchAll(/\.\.\.\s*asker\b[^}]*agent:\s*undefined/g)) found.push(`${file}: ${match[0]}`);
+      return found;
+    };
     const files: string[] = [];
     const walk = (dir: string) => {
       for (const name of readdirSync(dir)) {
         const path = join(dir, name);
         if (statSync(path).isDirectory()) walk(path);
-        else if (path.endsWith(".ts") && !path.endsWith(".test.ts")) files.push(path);
+        else if (path.endsWith(".ts") && !path.endsWith(".test.ts") && !path.includes("/testing/")) files.push(path);
       }
     };
     walk(root);
-    const found: string[] = [];
-    for (const file of files) {
-      const text = readFileSync(file, "utf8");
-      for (const match of text.matchAll(/\b(isAdministrator|isActiveAdministrator)\(\s*[^,()]+,\s*([^)]*)\)/g)) {
-        if (/\.(user|id|owner)\b|\buser\b/.test(match[2]!)) found.push(`${relative(root, file)}: ${match[0]}`);
-      }
-      for (const match of text.matchAll(/\bmemberOfAdministrators\(\s*[^,()]+,\s*([^)]*)\)/g)) {
-        // `isAdministrator` itself asks it of a user once it has refused an agent.
-        if (match[0] === "memberOfAdministrators(kernel, asker.user)" && relative(root, file) === join("store", "users.ts")) continue;
-        if (/\basker\b|\bconn\b|\bsession\b/.test(match[1]!)) found.push(`${relative(root, file)}: ${match[0]}`);
-      }
-    }
-    expect(found).toEqual([]);
-    // and the checks are there to be found
-    expect(files.some(file => readFileSync(file, "utf8").includes("isAdministrator(tx, asker)"))).toBe(true);
+    expect(files.flatMap(file => leaks(relative(root, file), readFileSync(file, "utf8")))).toEqual([]);
+    // what a reviewer wrote to get past the scan before is caught now
+    const samples = [
+      "if ((await administrators(tx)).includes(asker.user)) return;",
+      "const me = asker.user;\nif (await memberOfAdministrators(tx, me)) return;",
+      "if (await isAdministrator(tx, { ...asker, agent: undefined })) return;",
+      "const members = await tx.byUrn(\"group/administrators/members\");\nif ((await tx.child(members.id, asker.user)) !== null) return;",
+    ];
+    for (const sample of samples) expect([sample, leaks("routes.ts", sample).length > 0]).toEqual([sample, true]);
+    // and the record answers alone: a copy of an administrator's asker, one with its agent taken off, or a user's id, is no administrator
+    const { recordAsker } = await import("./asker");
+    const { isAdministrator } = await import("./store/users");
+    const admin = recordAsker({ user: ids.admin!, how: "session" as const });
+    const ofAgent = recordAsker({ user: ids.admin!, how: "token" as const, agent: { id: "an-agent", owner: ids.admin! } });
+    expect(await kernel.reading(tx => isAdministrator(tx, admin))).toBe(true);
+    expect(await kernel.reading(tx => isAdministrator(tx, { ...admin }))).toBe(false);
+    expect(await kernel.reading(tx => isAdministrator(tx, { ...ofAgent, agent: undefined }))).toBe(false);
+    expect(await kernel.reading(tx => isAdministrator(tx, ofAgent))).toBe(false);
+    expect(await kernel.reading(tx => isAdministrator(tx, { user: ids.admin! }))).toBe(false);
   });
 
   test("AG3 MC8 on the API an agent writes nothing MCP may not: roots, system atoms, secret and system places, Atom's types, across grant lists", async () => {
@@ -375,12 +400,17 @@ describe("server: agents (AG1 to AG5, AG11, AG12, Part 1a)", () => {
     expect(madeByMcp.isError).toBeFalsy();
     const written = (await kernel.child(ids.project!, "by mcp"))!;
     expect([written.created_by, written.created_via]).toEqual([ids["owner@atom.test"], agent.id]);
-    // narrowed between two calls of one session: the next call is asked as it is now
+    // narrowed: the session of the agent as it was ends, as a stop ends it; a new one is asked as it is now
     await ask("PATCH", `/api/v1/me/agents/${agent.id}`, { session: owner, body: { atoms: [ids.elsewhere] } });
-    expect((await call("atom_get", { id: ids.project })).structuredContent).toMatchObject({ error: "atom.not_found" });
+    const ended = await post({ jsonrpc: "2.0", id: 3, method: "ping" }, sid);
+    expect([ended.status, ((await ended.json()) as any).error]).toEqual([404, "mcp.session_unknown"]);
+    const again = await post({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "agent", version: "1" } } });
+    const sid2 = again.headers.get("mcp-session-id")!;
+    const call2 = async (name: string, args: unknown) => ((await (await post({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } }, sid2)).json()) as any).result;
+    expect((await call2("atom_get", { id: ids.project })).structuredContent).toMatchObject({ error: "atom.not_found" });
     // stopped: the key is ended on /mcp too
     await ask("POST", `/api/v1/me/agents/${agent.id}/stop`, { session: owner });
-    const after = await post({ jsonrpc: "2.0", id: 3, method: "ping" }, sid);
+    const after = await post({ jsonrpc: "2.0", id: 3, method: "ping" }, sid2);
     expect([after.status, ((await after.json()) as any).error]).toEqual([401, "token.ended"]);
   });
 
@@ -398,7 +428,7 @@ describe("server: agents (AG1 to AG5, AG11, AG12, Part 1a)", () => {
     expect(await kernel.reading(tx => tokenStandsById(tx, id))).toBe(false);
     expect((await kernel.get(agent.id))!.doc.stopped).toMatchObject({ by: ids["owner@atom.test"] });
     // no key is made for it while it is stopped
-    expect(await ask("POST", `/api/v1/me/agents/${agent.id}/keys`, { session: owner, body: { name: "k", current: PASSWORD } })).toMatchObject({ status: 400, body: { error: "input.invalid" } });
+    expect(await ask("POST", `/api/v1/me/agents/${agent.id}/keys`, { session: owner, body: { name: "k", current: PASSWORD } })).toMatchObject({ status: 409, body: { error: "agent.stopped" } });
     // started again: fresh proof, and its old keys stay ended
     expect(await ask("POST", `/api/v1/me/agents/${agent.id}/start`, { session: owner, body: {} })).toMatchObject({ status: 401, body: { error: "sign_in.again" } });
     const started = await ask("POST", `/api/v1/me/agents/${agent.id}/start`, { session: owner, body: { current: PASSWORD } });
@@ -566,10 +596,7 @@ describe("server: agents (AG1 to AG5, AG11, AG12, Part 1a)", () => {
     await refused("PATCH", `/api/v1/atoms/${inShared}`, { doc: { ...sharedNow.doc, n: 1 } }, "atom.edit");
     const leafNow = (await kernel.get(leaf))!;
     expect((await ask("PATCH", `/api/v1/atoms/${leaf}`, { token, body: { doc: { ...leafNow.doc, n: 1 } } })).status).toBe(200);
-    // { run }: every run of a flow and every message to a run, of any entry
-    const { refuseHeld } = await import("./agents/holds");
-    const asker = { user: ids["owner@atom.test"]!, how: "token" as const, agent: { id: agent.id, owner: ids["owner@atom.test"]! } };
-    expect(await kernel.reading(tx => refuseHeld(tx, asker, { action: "run", entry: "@any/flow" })).catch(error => [error.code, error.about])).toEqual(["permission.denied", "address.open"]);
+    // { run }: on the gateway (flows-run.test.ts), messages to runs (runs.test.ts) and flow_run (mcp.test.ts)
     // nothing was done
     expect([await kernel.get(leaf), await kernel.get(home)].every(atom => atom !== null)).toBe(true);
     expect((await kernel.get(leaf))!.parent_id).toBe(home);
@@ -586,6 +613,9 @@ describe("server: agents (AG1 to AG5, AG11, AG12, Part 1a)", () => {
     expect((await call("atom_delete", { id: leaf })).structuredContent).toEqual({ error: "permission.denied", permission: "atom.delete" });
     expect((await call("atom_move", { id: leaf, parent_id: away })).structuredContent).toEqual({ error: "permission.denied", permission: "atom.delete" });
     expect((await call("atom_create", { parent_id: shared, doc: { name: "out", type: "atom" } })).structuredContent).toEqual({ error: "permission.denied", permission: "atom.create" });
+    // { update, outside: true } on /mcp
+    expect((await call("atom_update", { id: inShared, doc: { ...sharedNow.doc, n: 2 } })).structuredContent).toEqual({ error: "permission.denied", permission: "atom.edit" });
+    expect((await kernel.get(inShared))!.doc.n).toBeUndefined();
     // a user's own calls are held by nothing
     expect((await ask("DELETE", `/api/v1/atoms/${leaf}`, { session: owner })).status).toBe(200);
   });
@@ -612,6 +642,11 @@ describe("server: agents (AG1 to AG5, AG11, AG12, Part 1a)", () => {
     expect(await status("DELETE", `/api/v1/atoms/${top}`)).toEqual([403, "atom.delete"]);
     expect(await status("DELETE", `/api/v1/atoms/${inside}`)).toEqual([403, "atom.delete"]);
     expect(await status("DELETE", `/api/v1/atoms/${beside}`)).toEqual([200, undefined]);
+    // { create, under: held }: a create whose new parent is at or below it, and none beside it
+    await holding([{ action: "create", under: held }]);
+    expect(await status("POST", "/api/v1/atoms", { parent_id: inside, doc: { name: "made inside", type: "atom" } })).toEqual([403, "atom.create"]);
+    expect(await status("POST", "/api/v1/atoms", { parent_id: held, doc: { name: "made in it", type: "atom" } })).toEqual([403, "atom.create"]);
+    expect(await status("POST", "/api/v1/atoms", { parent_id: top, doc: { name: "made above", type: "atom" } })).toEqual([201, undefined]);
     // { update, under: held }: whatever its action, every move that touches it
     await holding([{ action: "update", under: held }]);
     expect(await status("POST", `/api/v1/atoms/${inside}/move`, { parent_id: away })).toEqual([403, "atom.delete"]);
@@ -625,5 +660,171 @@ describe("server: agents (AG1 to AG5, AG11, AG12, Part 1a)", () => {
     // an agent whose hold rules cannot be read holds as a new one does
     await holding("none");
     expect(await status("DELETE", `/api/v1/atoms/${spare}`)).toEqual([403, "atom.delete"]);
+  });
+
+  test("AG7 Part 1a: `outside` holds a place whose list grants a group other than the administrators", async () => {
+    const owner = await signIn("owner@atom.test");
+    const agent = await agentOf(owner);
+    const { token } = await keyOf(owner, agent.id);
+    const grouped = await folderIn(owner, ids.directory!, `grouped ${agent.id}`);
+    await grant(grouped, ids["owner@atom.test"]!, "owner");
+    const lists = (await kernel.byUrn("rbac"))!;
+    const list = (await kernel.child(lists.id, grouped))!;
+    await kernel.create({ parent_id: list.id, doc: { name: (await kernel.byUrn("group/authenticated"))!.id, type: "atom.rbac.group", role_id: (await kernel.byUrn("role/publisher"))!.id } });
+    expect(await ask("POST", "/api/v1/atoms", { token, body: { parent_id: grouped, doc: { name: "out", type: "atom" } } })).toMatchObject({ status: 403, body: { error: "permission.denied", permission: "atom.create" } });
+    // the administrators' group alone leaves it the owner's own
+    const theirs = await folderIn(owner, ids.directory!, `administered ${agent.id}`);
+    await grant(theirs, ids["owner@atom.test"]!, "owner");
+    expect((await ask("POST", "/api/v1/atoms", { token, body: { parent_id: theirs, doc: { name: "in", type: "atom" } } })).status).toBe(201);
+  });
+
+  test("AG11 a stopped agent's keys end for good: by its time ending, then changed or started again, the old key stays ended", async () => {
+    const owner = await signIn("owner@atom.test");
+    const lapse = async (id: Id) => {
+      const now = (await kernel.get(id))!;
+      await kernel.update(id, { doc: { ...now.doc, until: new Date(Date.now() - 1000).toISOString() } });
+    };
+    // its time ended, then renamed (no proof) and started again
+    const one = await agentOf(owner);
+    const k1 = await keyOf(owner, one.id, { days: 365 });
+    await ask("PATCH", `/api/v1/me/agents/${one.id}`, { session: owner, body: { until: new Date(Date.now() + 86_400_000).toISOString() } });
+    await lapse(one.id);
+    const renamed = await ask("PATCH", `/api/v1/me/agents/${one.id}`, { session: owner, body: { name: `renamed ${one.id}` } });
+    expect([renamed.status, typeof renamed.body.stopped, renamed.body.keys]).toEqual([200, "string", []]);
+    const until = new Date(Date.now() + 5 * 86_400_000).toISOString();
+    expect((await ask("POST", `/api/v1/me/agents/${one.id}/start`, { session: owner, body: { current: PASSWORD, until } })).body.stopped).toBeNull();
+    expect(await ask("GET", "/api/v1/me", { token: k1.token })).toMatchObject({ status: 401, body: { error: "token.ended" } });
+    // its time ended and started again at once
+    const two = await agentOf(owner);
+    const k2 = await keyOf(owner, two.id, { days: 365 });
+    await ask("PATCH", `/api/v1/me/agents/${two.id}`, { session: owner, body: { until: new Date(Date.now() + 86_400_000).toISOString() } });
+    await lapse(two.id);
+    expect((await ask("POST", `/api/v1/me/agents/${two.id}/start`, { session: owner, body: { current: PASSWORD, until } })).status).toBe(200);
+    expect(await ask("GET", "/api/v1/me", { token: k2.token })).toMatchObject({ status: 401, body: { error: "token.ended" } });
+    // a key asked for a stopped agent: 409 agent.stopped
+    await ask("POST", `/api/v1/me/agents/${two.id}/stop`, { session: owner });
+    expect(await ask("POST", `/api/v1/me/agents/${two.id}/keys`, { session: owner, body: { name: "k", current: PASSWORD } })).toMatchObject({ status: 409, body: { error: "agent.stopped" } });
+    expect((await ask("GET", `/api/v1/me/agents/${two.id}`, { session: owner })).body.keys).toEqual([]);
+  });
+
+  test("AG5 at most 8 ended keys of an agent are kept, the one that ended longest ago going first", async () => {
+    const owner = await signIn("owner@atom.test");
+    const agent = await agentOf(owner);
+    const keys: { token: string; id: Id }[] = [];
+    for (let i = 0; i < 8; i++) keys.push(await keyOf(owner, agent.id));
+    for (const key of keys) await ask("DELETE", `/api/v1/me/agents/${agent.id}/keys/${key.id}`, { session: owner });
+    keys.push(await keyOf(owner, agent.id));
+    await ask("DELETE", `/api/v1/me/agents/${agent.id}/keys/${keys[8]!.id}`, { session: owner });
+    // when each ended, in their order: the first longest ago
+    for (const [i, key] of keys.entries()) {
+      const atomNow = (await kernel.get(key.id))!;
+      await kernel.update(key.id, { doc: { ...atomNow.doc, ended: new Date(Date.now() - (20 - i) * 60_000).toISOString() } });
+    }
+    await keyOf(owner, agent.id);
+    expect(await ask("GET", "/api/v1/me", { token: keys[0]!.token })).toMatchObject({ status: 401, body: { error: "token.unknown" } });
+    for (const key of keys.slice(1)) expect(await ask("GET", "/api/v1/me", { token: key.token })).toMatchObject({ status: 401, body: { error: "token.ended" } });
+  }, 30_000);
+
+  test("AG4 AG11 an agent is renamed without proof, and removed with a session and no proof, its keys with it; DELETE /api/v1/me/tokens ends its keys too", async () => {
+    const owner = await signIn("owner@atom.test");
+    const agent = await agentOf(owner);
+    const key = await keyOf(owner, agent.id);
+    const renamed = await ask("PATCH", `/api/v1/me/agents/${agent.id}`, { session: owner, body: { name: `called ${agent.id}`, description: "now described" } });
+    expect([renamed.status, renamed.body.name, renamed.body.description]).toEqual([200, `called ${agent.id}`, "now described"]);
+    expect((await ask("GET", "/api/v1/me", { token: key.token })).status).toBe(200);
+    // DELETE /api/v1/me/tokens: every key of its owner's ends, an agent's among them
+    expect((await ask("DELETE", "/api/v1/me/tokens", { session: owner })).status).toBe(200);
+    expect(await ask("GET", "/api/v1/me", { token: key.token })).toMatchObject({ status: 401, body: { error: "token.ended" } });
+    // removed: the agent and its keys go
+    const other = await agentOf(owner);
+    const otherKey = await keyOf(owner, other.id);
+    expect(await ask("DELETE", `/api/v1/me/agents/${other.id}`, { session: owner })).toMatchObject({ status: 200, body: { removed: other.id } });
+    expect(await kernel.get(other.id)).toBeNull();
+    expect(await kernel.get(otherKey.id)).toBeNull();
+    expect(await ask("GET", "/api/v1/me", { token: otherKey.token })).toMatchObject({ status: 401, body: { error: "token.unknown" } });
+    expect((await ask("GET", `/api/v1/me/agents/${other.id}`, { session: owner })).status).toBe(404);
+  });
+
+  test("AG3 MC8 settings/sign-in is not there to an agent, on any door", async () => {
+    const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
+    const agent = await agentOf(admin, { permissions: ["atom.get", "atom.list", "system.get", "system.list"] }, ADMIN_PASSWORD);
+    const { token } = await keyOf(admin, agent.id, {}, ADMIN_PASSWORD);
+    const signIn_ = (await kernel.byUrn("settings/sign-in"))!;
+    expect((await ask("GET", `/api/v1/atoms/${signIn_.id}`, { session: admin })).status).toBe(200);
+    expect(await ask("GET", `/api/v1/atoms/${signIn_.id}`, { token })).toMatchObject({ status: 404, body: { error: "atom.not_found" } });
+    expect((await ask("GET", `/api/v1/urn/${encodeURIComponent("settings/sign-in")}`, { token })).status).toBe(404);
+    const children = await ask("GET", `/api/v1/atoms/${signIn_.parent_id}/children`, { token });
+    expect(JSON.stringify(children.body)).not.toContain(signIn_.id);
+  });
+
+  test("AG12 MC5 on /mcp the agent in *_via is told its owner and the administrators, and `true` to anyone else", async () => {
+    const owner = await signIn("owner@atom.test");
+    const agent = await agentOf(owner);
+    const { token } = await keyOf(owner, agent.id);
+    const made = (await ask("POST", "/api/v1/atoms", { token, body: { parent_id: ids.elsewhere, doc: { name: `via mcp ${Date.now()}`, type: "atom" } } })).body;
+    const shared = await folderIn(owner, ids.directory!, `shared via ${agent.id}`);
+    await grant(shared, ids["owner@atom.test"]!, "owner");
+    await grant(shared, ids["other@atom.test"]!, "owner");
+    await kernel.move(made.id, shared);
+    const tokenOf = async (session: Session, current = PASSWORD) => (await ask("POST", "/api/v1/me/tokens", { session, body: { name: "mcp", permissions: ["atom.get", "atom.list"], current } })).body.token as string;
+    const mcp = async (bearer: string) => {
+      const post = (payload: unknown, sid?: string) =>
+        fetch(`http://127.0.0.1:${atom.port}/mcp`, {
+          method: "POST",
+          headers: { host: `localhost:${atom.port}`, authorization: `Bearer ${bearer}`, "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25", ...(sid ? { "mcp-session-id": sid } : {}) },
+          body: JSON.stringify(payload),
+        });
+      const init = await post({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "c", version: "1" } } });
+      const sid = init.headers.get("mcp-session-id")!;
+      return async (method: string, params: unknown) => ((await (await post({ jsonrpc: "2.0", id: 2, method, params }, sid)).json()) as any).result;
+    };
+    const other = await mcp(await tokenOf(await signIn("other@atom.test")));
+    const got = await other("tools/call", { name: "atom_get", arguments: { id: made.id } });
+    expect(got.structuredContent.untrusted_data.atom).toMatchObject({ created_via: true, updated_via: true });
+    expect(JSON.stringify(got)).not.toContain(agent.id);
+    const listed = await other("tools/call", { name: "atom_list_children", arguments: { id: shared } });
+    expect(JSON.stringify(listed)).toContain(made.id);
+    expect(JSON.stringify(listed)).not.toContain(agent.id);
+    const read = await other("resources/read", { uri: `atom://${made.id}` });
+    expect(JSON.stringify(read)).not.toContain(agent.id);
+    const own = await mcp(await tokenOf(owner));
+    expect((await own("tools/call", { name: "atom_get", arguments: { id: made.id } })).structuredContent.untrusted_data.atom).toMatchObject({ created_via: agent.id });
+  });
+
+  test("MC10 AG17 MCP sessions are counted and evicted by principal: an agent's never push its owner's out", async () => {
+    const owner = await signIn("owner@atom.test");
+    const own = (await ask("POST", "/api/v1/me/tokens", { session: owner, body: { name: "own mcp", permissions: ["atom.get"], current: PASSWORD } })).body.token as string;
+    const agent = await agentOf(owner);
+    const { token } = await keyOf(owner, agent.id);
+    const post = (bearer: string, payload: unknown, sid?: string) =>
+      fetch(`http://127.0.0.1:${atom.port}/mcp`, {
+        method: "POST",
+        headers: { host: `localhost:${atom.port}`, authorization: `Bearer ${bearer}`, "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25", ...(sid ? { "mcp-session-id": sid } : {}) },
+        body: JSON.stringify(payload),
+      });
+    const init = (bearer: string) => post(bearer, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "c", version: "1" } } });
+    const mine = (await init(own)).headers.get("mcp-session-id")!;
+    for (let i = 0; i < 20; i++) expect((await init(token)).status).toBe(200);
+    expect((await post(own, { jsonrpc: "2.0", id: 2, method: "ping" }, mine)).status).toBe(200);
+  });
+
+  test("AG2 AG11 an open watch of an agent closes once the agent is changed, as a stop closes it", async () => {
+    const owner = await signIn("owner@atom.test");
+    const agent = await agentOf(owner);
+    const { token } = await keyOf(owner, agent.id, { permissions: ["atom.get", "atom.list"] });
+    const ws = new WebSocket(`ws://127.0.0.1:${atom.port}/api/v1/watch`, { headers: { host: `localhost:${atom.port}`, authorization: `Bearer ${token}` } } as unknown as string[]);
+    const closed = new Promise<number>(resolve => (ws.onclose = event => resolve(event.code)));
+    const first = new Promise<unknown>(resolve => (ws.onmessage = event => resolve(JSON.parse(String(event.data)))));
+    await new Promise<void>((resolve, reject) => {
+      ws.onopen = () => resolve();
+      ws.onerror = () => reject(new Error("no watch"));
+    });
+    ws.send(JSON.stringify({ watch: { atoms: [ids.project] } }));
+    await first;
+    await ask("PATCH", `/api/v1/me/agents/${agent.id}`, { session: owner, body: { atoms: [ids.elsewhere] } });
+    // a write in the store is what the watch's batch looks at
+    await kernel.create({ parent_id: ids.project!, doc: { name: `nudge ${agent.id}`, type: "atom" } });
+    const code = await Promise.race([closed, Bun.sleep(5000).then(() => 0)]);
+    expect(code).toBe(4401);
   });
 });

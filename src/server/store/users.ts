@@ -1,6 +1,7 @@
 // Users as signing in sees them: by name, the administrators, whether one can sign in (A38),
 // and what goes with a user switched off or removed (A4).
 
+import { recorded } from "../asker";
 import type { Atom, Id } from "../../../contract/model";
 import type { KernelReader, KernelWriter } from "../../kernel/kernel";
 import { everyOne, folderOf, PASSWORD, SESSION, TOKEN, USER } from "./folders";
@@ -27,15 +28,17 @@ export async function hasWay(kernel: KernelReader, user: Id): Promise<boolean> {
  * AG3: who a check for an administrator is asked of: the one who asks, who carries the agent
  * with an agent's key (an `Asker`, or a watcher that keeps what its asker was).
  */
-export type AskedOf = { readonly user: Id; readonly agent?: { readonly id: Id; readonly owner: Id } };
+export type AskedOf = { readonly user: Id; readonly agent?: { readonly id: Id; readonly owner: Id; readonly revision?: number } };
 
 /**
  * AG3: whether the one who asks is one of the administrators. An agent never is, whoever owns
  * it: the check is asked of the asker, not of its user.
  */
 export async function isAdministrator(kernel: KernelReader, asker: AskedOf): Promise<boolean> {
-  if (asker.agent !== undefined) return false;
-  return memberOfAdministrators(kernel, asker.user);
+  // AG3: asked of what Atom recorded when it found who asks; anything else is no administrator.
+  const said = recorded(asker);
+  if (said === null || said.agent || asker.agent !== undefined) return false;
+  return memberOfAdministrators(kernel, said.user);
 }
 
 /**
@@ -60,6 +63,11 @@ export async function administrators(kernel: KernelReader): Promise<Id[]> {
     after = page.next ?? undefined;
   } while (after !== undefined);
   return found;
+}
+
+/** OW11: whether there is an administrator other than this user (who `root` is, for a guest asking whether avioos is set up). */
+export async function anAdministratorBesides(kernel: KernelReader, user: Id | undefined): Promise<boolean> {
+  return (await administrators(kernel)).some(id => id !== user);
 }
 
 /** A38: whether no administrator has a way to sign in. */

@@ -5,7 +5,7 @@
 
 import type { ErrorCode, Id } from "../../../contract/model";
 import type { KernelWriter } from "../../kernel/kernel";
-import type { Asker, Scope } from "../asker";
+import { type Asker, recordAsker, type Scope } from "../asker";
 import { appTokenStands, forget } from "../apps/tokens";
 import { digestOf } from "../secrets";
 import { used } from "../store/sessions";
@@ -81,7 +81,7 @@ export async function authenticateMcp(kernel: KernelWriter, req: Request, quiet:
   if (agent !== undefined) {
     const scope = await kernel.reading(tx => agentScope(tx, found.token, agent));
     return {
-      asker: { user: found.user.id, how: "token", scope, agent: { id: agent.id, owner: found.user.id } },
+      asker: recordAsker({ user: found.user.id, how: "token" as const, scope, agent: { id: agent.id, owner: found.user.id, revision: agent.revision } }),
       tokenId: found.token.id,
       tokenDigest: digestOf(raw),
     };
@@ -93,7 +93,7 @@ export async function authenticateMcp(kernel: KernelWriter, req: Request, quiet:
     atoms: Array.isArray(atoms) ? atoms.map(String) : null,
   };
   return {
-    asker: { user: found.user.id, how: "token", scope },
+    asker: recordAsker({ user: found.user.id, how: "token" as const, scope }),
     tokenId: found.token.id,
     tokenDigest: digestOf(raw),
   };

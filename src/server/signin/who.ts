@@ -3,7 +3,7 @@
 import { directoryOf } from "../directory";
 import { AtomError, type Id } from "../../../contract/model";
 import type { KernelReader } from "../../kernel/kernel";
-import { type Asker, guest } from "../asker";
+import { type Asker, recordAsker, guest } from "../asker";
 import { type AskerOf, readable } from "../atoms";
 import { guardOf } from "../secrets";
 import { addressOf, answer, type Handler, isSocketRequest } from "../serve";
@@ -12,7 +12,7 @@ import { endSession, sessionOf, used } from "../store/sessions";
 import { tokenOf } from "../store/tokens";
 import { agentScope } from "../agents/scope";
 import { endFound } from "../agents/stop";
-import { administrators, nobodyCanSignIn } from "../store/users";
+import { anAdministratorBesides, nobodyCanSignIn } from "../store/users";
 import { appTokenStands, forget } from "../apps/tokens";
 import { hasPendingRecoveries } from "../yours/recoveries";
 import { cookieOf, type Gate, overPlainHttp } from "./gate";
@@ -39,7 +39,7 @@ export async function askerOf(gate: Gate, req: Request, passive = false): Promis
     throw new AtomError("session.ended");
   }
   if (!quiet) await gate.kernel.transaction(tx => used(tx, found.session));
-  return { user: found.user.id, how: "session", session: found.digest };
+  return recordAsker({ user: found.user.id, how: "session", session: found.digest });
 }
 
 /**
@@ -73,14 +73,14 @@ async function bearer(gate: Gate, text: string, quiet = false): Promise<Asker> {
   const agent = found.agent;
   if (agent !== undefined) {
     const scope = await kernel.reading(tx => agentScope(tx, found.token, agent));
-    return { user: found.user.id, how: "token", scope, agent: { id: agent.id, owner: found.user.id } };
+    return recordAsker({ user: found.user.id, how: "token", scope, agent: { id: agent.id, owner: found.user.id, revision: agent.revision } });
   }
   const { permissions, atoms } = found.token.doc;
-  return {
+  return recordAsker({
     user: found.user.id,
     how: "token",
     scope: { token: found.token.id, permissions: Array.isArray(permissions) ? permissions.map(String) : [], atoms: Array.isArray(atoms) ? atoms.map(String) : null },
-  };
+  });
 }
 
 /** W15: `GET /api/v1/me`, asked as `asking` says: Atom's own way, or the one the tests choose. */
@@ -108,7 +108,7 @@ export async function me(gate: Gate, asker: Asker, local = false, kernel: Kernel
     let setup: "none" | "recover" | "ready" = "ready";
     if (await nobodyCanSignIn(kernel)) {
       const rootId = (await kernel.byUrn("user/root"))?.id;
-      setup = (await administrators(kernel)).some(id => id !== rootId) ? "recover" : "none";
+      setup = (await anAdministratorBesides(kernel, rootId)) ? "recover" : "none";
     }
     return answer({ ...base, directory: null, setup, platform: process.platform, local: true });
   }

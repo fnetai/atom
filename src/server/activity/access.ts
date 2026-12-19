@@ -12,9 +12,9 @@ const GRANT_LIST = "atom.rbac";
 
 /** AC1 to AC6, AG3: true iff the one who asks is no agent, and its user an existing, not-switched-off member of `group/administrators`. */
 export async function isActiveAdministrator(kernel: KernelReader, asker: AskedOf): Promise<boolean> {
-  if (asker.agent !== undefined) return false;
+  if (!(await isAdministrator(kernel, asker))) return false;
   const atom = await kernel.get(asker.user);
-  return atom !== null && atom.type === "atom.user" && atom.doc.off !== true && (await isAdministrator(kernel, asker));
+  return atom !== null && atom.type === "atom.user" && atom.doc.off !== true;
 }
 
 /**

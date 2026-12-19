@@ -278,6 +278,7 @@ export type ErrorCode =
   // Of agents (the-agents.md).
   | "agent.exists"
   | "agent.too_many"
+  | "agent.stopped"
   | "sign_in.refused"
   | "sign_in.again"
   | "sign_in.step_required"

@@ -41,6 +41,7 @@ import { TriggerRefusal } from "../triggers/refusal";
 import { TypeRefusal } from "../types/refusal";
 import { VaultRefusal } from "../vault/refusal";
 import { refuseHeld } from "../agents/holds";
+import { type Seen, seenBy } from "../agents/seen";
 import { assertNoProtectedDescendants, isSignInSettingsAtom, refuseCreate, refuseMove, refuseRemove, refuseUpdate, SIGN_IN_SETTINGS_URN } from "./bans";
 import {
   frameAtomPayload,
@@ -367,8 +368,9 @@ export async function shapeListedPage(
   kernel: KernelReader,
   asker: Asker,
   top: Id | null,
-): Promise<{ atoms: Array<Atom | { id: Id; name: string; type: string }>; next: string | null }> {
+): Promise<{ atoms: Array<Atom | Seen | { id: Id; name: string; type: string }>; next: string | null }> {
   const hidden = await out(kernel);
+  const admin: { known?: boolean } = {};
   const signInId = (await kernel.placeByUrn(SIGN_IN_SETTINGS_URN))?.id ?? null;
   const scope = asker.scope;
   const lists = new Map<Id, boolean>();
@@ -382,13 +384,14 @@ export async function shapeListedPage(
     lists.set(atom.id, yes);
     return yes;
   };
-  const atoms: Array<Atom | { id: Id; name: string; type: string }> = [];
+  const atoms: Array<Atom | Seen | { id: Id; name: string; type: string }> = [];
   for (let i = 0; i < page.atoms.length; i++) {
     const atom = page.atoms[i]!;
     if ((await hidden.ofLists(atom)) || !(await listable(atom))) continue;
     if (signInId !== null && (atom.id === signInId || atom.path.includes(signInId))) continue;
     const whole = page.held![i] && (scope === undefined || (await within(kernel, scope, "atom.get", atom, bound)));
-    atoms.push(whole ? atom : { id: atom.id, name: atom.name, type: atom.type });
+    // AG12: the agent in `*_via`, as the one who asks may know it.
+    atoms.push(whole ? await seenBy(kernel, asker, atom, admin) : { id: atom.id, name: atom.name, type: atom.type });
   }
   return { atoms, next: page.next };
 }
@@ -675,7 +678,11 @@ export async function callTool(
       if (!validAtomId(args.id)) {
         throw new JsonRpcError(-32602, "id must be a non-empty valid atom ID");
       }
-      const atom = await kernel.reading(tx => readableForMcp(tx, asker, args.id as Id));
+      // AG12: the agent in `*_via`, as the one who asks may know it.
+      const atom = await kernel.reading(async tx => {
+        const found = await readableForMcp(tx, asker, args.id as Id);
+        return found === null ? null : await seenBy(tx, asker, found);
+      });
       if (atom === null) return toolDomainError("atom.not_found");
       const untrusted = frameAtomPayload(atom, READ_LIMIT_BYTES);
       return untrustedToolResult(
@@ -766,7 +773,7 @@ export async function callTool(
         const parent = await readableForMcp(tx, asker, parentId);
         if (parent === null) throw new AtomError("atom.not_found");
         await refuseCreate(tx, parent, doc);
-        return await createAtom(tx, asker, gateway, body);
+        return await seenBy(tx, asker, await createAtom(tx, asker, gateway, body));
       }, askedBy(asker));
 
       const untrusted = frameAtomPayload(made, READ_LIMIT_BYTES);
@@ -817,7 +824,7 @@ export async function callTool(
         const target = await readableForMcp(tx, asker, id);
         if (target === null) throw new AtomError("atom.not_found");
         await refuseUpdate(tx, target, doc);
-        return await updateAtom(tx, asker, gateway, id, body, expecting);
+        return await seenBy(tx, asker, await updateAtom(tx, asker, gateway, id, body, expecting));
       }, askedBy(asker));
 
       const untrusted = frameAtomPayload(changed, READ_LIMIT_BYTES);
@@ -853,7 +860,7 @@ export async function callTool(
         await mayDo(tx, asker, "atom.create", dest);
         // MC8: refuse relocating any folder containing protected descendants.
         await assertNoProtectedDescendants(tx, target);
-        return await moveAtom(tx, asker, gateway, id, { parent_id: parentId });
+        return await seenBy(tx, asker, await moveAtom(tx, asker, gateway, id, { parent_id: parentId }));
       }, askedBy(asker));
 
       const untrusted = frameAtomPayload(moved, READ_LIMIT_BYTES);

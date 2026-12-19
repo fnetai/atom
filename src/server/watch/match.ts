@@ -32,7 +32,7 @@ export interface GatewayTracked {
 export interface WatcherTarget {
   readonly user: Id;
   /** AG3: the agent that asks, with an agent's key; an agent is never an administrator. */
-  readonly agent?: { readonly id: Id; readonly owner: Id };
+  readonly agent?: { readonly id: Id; readonly owner: Id; readonly revision?: number };
   readonly scope: Scope | undefined;
   atoms: Set<Id>;
   subtrees: Set<Id>;

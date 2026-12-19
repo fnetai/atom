@@ -158,8 +158,6 @@ export const STEPS: Record<number, string[]> = {
     `alter table atom add column updated_via text`,
     `alter table change add column for_user text`,
     `alter table change add column allowed_by text`,
-    // AG13: what one asker (a user or an agent) changed, newest first, without reading the record whole.
-    `create index change_ix_by on change (by, number desc)`,
   ],
 };
 

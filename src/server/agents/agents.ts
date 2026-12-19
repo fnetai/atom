@@ -13,6 +13,7 @@ import { keysOf, tokenEndedAt } from "../store/tokens";
 import { proven } from "../yours/proof";
 import { withSession } from "../yours/shared";
 import { AGENT, AGENTS_AT_MOST, agentOf, agentsOf, NEW_HOLDS, namedBy, ownerFolderOf, shownAgent, stoppedAt, untilAtMost } from "./kept";
+import { stopAgent } from "./stop";
 import { type AgentSpec, atomsOf, descriptionOf, nameOf, newAgentSpec, ownerHolds, permissionsOf, untilOf, widens } from "./spec";
 
 /** AG1, W3: one's own agent by its id; another's, or none, is not there. */
@@ -45,10 +46,18 @@ export function shownKey(key: Atom) {
   return { id: key.id, name: label, permissions, atoms, made, used, ends };
 }
 
-/** AG1, AG4: an agent with its keys that have not ended and when it was last used. */
+/** AG11: an agent whose `until` passed and that nobody has written stopped is stopped now, by nobody, its keys ended for good; the agent as it then is. */
+export async function stoppedIfLapsed(kernel: KernelWriter, agent: Atom, owner: Id): Promise<Atom> {
+  const written = typeof agent.doc.stopped === "object" && agent.doc.stopped !== null;
+  if (written || stoppedAt(agent) === null) return agent;
+  await stopAgent(kernel, agent, owner, null, "its time ended");
+  return (await kernel.get(agent.id))!;
+}
+
+/** AG1, AG4, AG11: an agent with its keys that have not ended (a stopped agent has none) and when it was last used. */
 async function shownWhole(kernel: KernelReader, owner: Id, agent: Atom) {
   const now = Date.now();
-  const keys = (await keysOf(kernel, owner, agent.id)).filter(key => tokenEndedAt(key, now) === null).map(shownKey);
+  const keys = stoppedAt(agent, now) !== null ? [] : (await keysOf(kernel, owner, agent.id)).filter(key => tokenEndedAt(key, now) === null).map(shownKey);
   return { ...shownAgent(agent, now), used: await lastUsed(kernel, owner, agent.id), keys };
 }
 
@@ -114,11 +123,6 @@ async function changed(kernel: KernelReader, asker: Asker, agent: Atom, body: Js
   // AG1: widened, it works at most 365 days from now; narrowed, no later than it did.
   const said = untilOf(body.until, now, wider ? untilAtMost(now) : Math.max(until, now + 1), until);
   const doc: JsonObject = { ...agent.doc, permissions, atoms, until: iso(said) };
-  // AG11: an agent whose time ended stays stopped, by nobody, whatever its new `until`: it starts again only by `start`.
-  if (agent.doc.stopped === undefined || agent.doc.stopped === null) {
-    const lapsed = stoppedAt(agent, now);
-    if (lapsed !== null) doc.stopped = { at: iso(lapsed), by: null, why: "its time ended" };
-  }
   if (body.name !== undefined) doc.label = nameOf(body.name);
   if (body.description !== undefined) doc.description = descriptionOf(body.description);
   if (wider) {
@@ -150,7 +154,8 @@ export const changeOwnAgent = (gate: Gate): Handler => async (req, { id }) => {
   const { wider } = await kernel.reading(async tx => changed(tx, asker, await ownAgent(tx, asker, id!), body, Date.now()));
   if (wider) await proven(gate, req, asker.user, body);
   const agent = await writingAs(kernel, asker, async tx => {
-    const agent = await ownAgent(tx, asker, id!);
+    // AG11: an agent whose time ended is stopped, by nobody, with all its keys, before anything else changes it: a later `until` starts it again only by `start`.
+    const agent = await stoppedIfLapsed(tx, await ownAgent(tx, asker, id!), asker.user);
     const { doc, wider: now } = await changed(tx, asker, agent, body, Date.now());
     // What was asked again in the transaction widens where it did not before: it is asked with proof.
     if (now && !wider) throw new AtomError("sign_in.again");

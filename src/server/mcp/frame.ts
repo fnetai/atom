@@ -1,6 +1,7 @@
 // MC9: prompt-injection defense, zero-dependency BiDi/control/Unicode-Tag neutralization,
 // RFC 8259 UTF-16 wire escaping, explicit untrusted-content framing, and structural truncation.
 
+import type { Seen } from "../agents/seen";
 import type { Atom, ErrorCode } from "../../../contract/model";
 import { escapeWireJson, plainShown } from "../../shared/shown";
 import { said } from "../../shared/words";
@@ -130,7 +131,7 @@ export interface TruncatedAtomPayload {
  * MC9: sanitizes and caps an atom payload at `limitBytes` (128 KiB for `atom_get` / `resources/read`).
  * Truncates structurally (never slicing raw JSON strings or splitting UTF-16 surrogates).
  */
-export function frameAtomPayload(atom: Atom, limitBytes = READ_LIMIT_BYTES): TruncatedAtomPayload {
+export function frameAtomPayload(atom: Atom | Seen, limitBytes = READ_LIMIT_BYTES): TruncatedAtomPayload {
   const sanitized = sanitizeStructured(atom) as unknown as Record<string, unknown>;
   const full = { atom: sanitized };
   const totalBytes = Buffer.byteLength(mcpJsonStringify(full), "utf8");

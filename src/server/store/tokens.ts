@@ -129,8 +129,12 @@ export async function tokenOf(kernel: KernelReader, text: string): Promise<Found
   return { state: "on", user: owner, token, agent: of.agent };
 }
 
-/** LV2: read-only token check by atom id (no raw token retained, never writes `used`). */
-export async function tokenStandsById(kernel: KernelReader, tokenId: Id, now = Date.now()): Promise<boolean> {
+/**
+ * LV2: read-only token check by atom id (no raw token retained, never writes `used`). AG2, AG11:
+ * with `agentRevision`, an agent's key stands only while its agent is as it was when the stream
+ * opened: one narrowed, widened or stopped since closes it, as a stop does.
+ */
+export async function tokenStandsById(kernel: KernelReader, tokenId: Id, now = Date.now(), agentRevision?: number): Promise<boolean> {
   const token = await kernel.get(tokenId);
   if (token === null || token.type !== TOKEN) return false;
   const folder = token.parent_id === null ? null : await kernel.get(token.parent_id);
@@ -140,7 +144,7 @@ export async function tokenStandsById(kernel: KernelReader, tokenId: Id, now = D
   // AG11: an agent's key stands while its agent works: a stream of one closes by this same check.
   if (typeof token.doc.agent !== "string") return true;
   const of = await agentOf(kernel, token.doc.agent);
-  return of !== null && of.owner.id === owner.id && stoppedAt(of.agent, now) === null;
+  return of !== null && of.owner.id === owner.id && stoppedAt(of.agent, now) === null && (agentRevision === undefined || of.agent.revision === agentRevision);
 }
 
 /** A32: a token ends, and is remembered as ended. Whether it ended one; one past its end is written as ended then. */
